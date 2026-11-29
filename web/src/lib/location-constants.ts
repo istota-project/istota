@@ -26,6 +26,9 @@ export const ALL_ACTIVITY_TYPES = Object.keys(ACTIVITY_COLORS);
 
 export const DEFAULT_PATH_COLOR = '#4a9eff';
 
+/** Radius of the places sidebar's Nearby filter, around the last tracker fix. */
+export const LOCAL_RADIUS_KM = 50;
+
 // Speed-gradient stops (km/h → color). Log-ish spacing so walking/cycling/driving
 // each land in a visually distinct band despite the wide speed range.
 export const SPEED_GRADIENT_STOPS: Array<[number, string]> = [

@@ -132,8 +132,8 @@ it('selects search places after the list loads and on same-route navigation', as
   render(Page);
   await waitFor(() => expect(getLocationCurrent).toHaveBeenCalledTimes(1));
   locationPlaces.set([
-    { id: 1, name: 'Alpha', lat: 0, lon: 0, radius_meters: 100, category: '' },
-    { id: 2, name: 'Beta', lat: 1, lon: 1, radius_meters: 100, category: '' },
+    { id: 1, name: 'Alpha', lat: 0, lon: 0, radius_meters: 100, category: '', visit_count: 0 },
+    { id: 2, name: 'Beta', lat: 1, lon: 1, radius_meters: 100, category: '', visit_count: 0 },
   ]);
   await waitFor(() => expect(get(selectedPlaceId)).toBe(2));
   expect(flyTo).toHaveBeenLastCalledWith(1, 1, 15);

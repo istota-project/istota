@@ -27,8 +27,24 @@ const MINTED = {
 };
 
 const PLACES: Place[] = [
-  { id: 1, name: 'Home', lat: 52.23, lon: 21.01, radius_meters: 100, category: 'home' },
-  { id: 2, name: 'Office', lat: 52.24, lon: 21.02, radius_meters: 100, category: 'work' },
+  {
+    id: 1,
+    name: 'Home',
+    lat: 52.23,
+    lon: 21.01,
+    radius_meters: 100,
+    category: 'home',
+    visit_count: 0,
+  },
+  {
+    id: 2,
+    name: 'Office',
+    lat: 52.24,
+    lon: 21.02,
+    radius_meters: 100,
+    category: 'work',
+    visit_count: 0,
+  },
 ];
 
 const PLAIN_SAFARI =
