@@ -4,9 +4,11 @@ import sqlite3
 
 import pytest
 
+import unicodedata
+
 from istota.lib.text_match import (
-    MARK_CLOSE, MARK_OPEN, Term, fts5_match, like_predicate, make_snippet,
-    markers_to_offsets, parse_query, terms_to_plain, text_matches,
+    MARK_CLOSE, MARK_OPEN, Term, fold_text, fold_with_map, fts5_match, like_predicate,
+    make_snippet, markers_to_offsets, parse_query, terms_to_plain, text_matches,
 )
 
 
@@ -118,3 +120,70 @@ def test_snippet_keeps_a_match_inside_a_long_word():
     assert make_snippet("abcdefghijklmnop", [], width=8) == ("abcdefghijklmnop", [])
     assert parse_query('"red\nfox"') == [Term("red\nfox", True)]
     assert len(terms_to_plain(parse_query("x" * 201))) == 200
+
+
+def test_fold_with_map_points_each_folded_character_at_its_source():
+    assert fold_with_map("Bułkę") == ("bulke", [0, 1, 2, 3, 4])
+    assert fold_with_map("Straße") == ("strasse", [0, 1, 2, 3, 4, 4, 5])
+    decomposed = unicodedata.normalize("NFD", "ó")
+    assert len(decomposed) == 2
+    assert fold_with_map(decomposed) == ("o", [0])
+    assert fold_with_map("") == ("", [])
+
+
+def test_fold_text_per_code_point_equals_folding_the_whole_text():
+    def whole(s):
+        decomposed = unicodedata.normalize("NFKD", s)
+        stripped = "".join(c for c in decomposed if not unicodedata.combining(c))
+        return stripped.casefold().translate(str.maketrans(
+            {"ł": "l", "đ": "d", "ø": "o", "ß": "ss", "æ": "ae", "œ": "oe", "ı": "i"}))
+
+    every = "".join(chr(c) for c in range(0x30000) if not 0xD800 <= c <= 0xDFFF)
+    assert fold_text(every) == whole(every)
+    for sample in ("Łódź", "Bułkę za Bułkę", "İstanbul", "ﬁne Ǆ", unicodedata.normalize("NFD", "Kraków")):
+        assert fold_text(sample) == whole(sample)
+
+
+def test_folded_snippet_marks_the_original_characters():
+    assert make_snippet("Bułkę za Bułkę", parse_query("bulke"), fold=True) == (
+        "Bułkę za Bułkę", [[0, 5], [9, 14]],
+    )
+    assert make_snippet("Restauracja Łódź", parse_query("lodz"), fold=True) == (
+        "Restauracja Łódź", [[12, 16]],
+    )
+    assert make_snippet("Lange Straße 4", parse_query("strasse"), fold=True) == (
+        "Lange Straße 4", [[6, 12]],
+    )
+    # One `s` of the folded `ss` marks the whole `ß`.
+    assert make_snippet("ß", parse_query("s"), fold=True) == ("ß", [[0, 1]])
+    assert make_snippet("Bułkę", parse_query("BUŁKĘ"), fold=False) == ("Bułkę", [[0, 5]])
+    assert make_snippet("Bulke", parse_query("bułkę"), fold=False) == ("Bulke", [])
+
+
+def test_folded_snippet_keeps_a_combining_mark_with_its_letter():
+    text = unicodedata.normalize("NFD", "Kraków rynek")
+    snippet, highlights = make_snippet(text, parse_query("krakow"), fold=True)
+    assert snippet == text
+    assert highlights == [[0, 7]]
+    assert snippet[highlights[0][0]:highlights[0][1]] == unicodedata.normalize("NFD", "Kraków")
+    # A match ending on the base letter takes the mark that follows it.
+    assert make_snippet(text, parse_query("krako"), fold=True)[1] == [[0, 6]]
+
+
+def test_folded_snippet_offsets_are_code_points():
+    text = "\U0001F35C Łódź"
+    snippet, highlights = make_snippet(text, parse_query("lodz"), fold=True)
+    assert snippet == text
+    assert highlights == [[2, 6]]
+    assert snippet[2:6] == "Łódź"
+
+
+def test_folded_snippet_windows_as_the_plain_one_does():
+    text = "one two three four Łódź six seven eight nine"
+    assert make_snippet(text, parse_query("lodz"), width=20, fold=True) == (
+        "…four Łódź six seven…", [[6, 10]],
+    )
+    assert make_snippet("Fox\n  fox and FOX", parse_query("fox"), fold=True) == (
+        "Fox fox and FOX", [[0, 3], [4, 7], [12, 15]],
+    )
+    assert make_snippet("abc", [Term("\u0301")], fold=True) == ("abc", [])
