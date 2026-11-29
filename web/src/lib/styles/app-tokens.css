@@ -11,6 +11,10 @@
 	   washes out on light tiles. */
   --map-marker-live: #4aff7f;
   --map-marker-browser: #ff9800;
+  /* Every saved place's dot, and the selected place's, which the drag marker
+     over it shares. Blue against amber so the selection reads at a glance. */
+  --map-place-dot: #6cb6ff;
+  --map-place-dot-selected: #ffc107;
   /* MapLibre's control glyphs ship dark: lifted on the dark theme's control
 	   surface, untouched on light. */
   --map-icon-filter: invert(0.8);
@@ -118,6 +122,8 @@
 :root[data-theme='light'] {
   --map-marker-live: #16a34a;
   --map-marker-browser: #ea580c;
+  --map-place-dot: #1d6fd6;
+  --map-place-dot-selected: #d97706;
   --map-icon-filter: none;
 
   --accent-whatsapp: #1c8043;

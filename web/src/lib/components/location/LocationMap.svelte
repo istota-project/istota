@@ -32,6 +32,14 @@
     type BasemapSpec,
   } from '$lib/basemap';
   import { theme } from '$lib/stores/theme';
+  import {
+    OWN_CLICK_LAYERS,
+    OWN_HOVER_LAYERS,
+    PLACE_HIT_LAYERS,
+    hitBox,
+    nearestPlaceHit,
+    shouldSelectPlace,
+  } from './placeHit';
 
   interface Props {
     center?: [number, number];
@@ -51,6 +59,8 @@
     onDismissedClusterClick?: (dismissed: DismissedCluster) => void;
     onPlaceMove?: (placeId: number, lat: number, lon: number) => void;
     onMapClick?: (lat: number, lon: number) => void;
+    onPlaceClick?: (placeId: number) => void;
+    onEmptyClick?: () => void;
   }
 
   let {
@@ -76,6 +86,8 @@
     onDismissedClusterClick,
     onPlaceMove,
     onMapClick,
+    onPlaceClick,
+    onEmptyClick,
   }: Props = $props();
 
   let container: HTMLDivElement;
@@ -110,6 +122,9 @@
   let dragMarker: maplibregl.Marker | undefined;
   let resizeObserver: ResizeObserver | undefined;
   let pickClickHandler: ((e: maplibregl.MapMouseEvent) => void) | null = null;
+  // The newest mousemove waiting for the next animation frame's hover test.
+  let hoverEvent: maplibregl.MapMouseEvent | null = null;
+  let hoverFrame = 0;
 
   export function flyTo(lat: number, lon: number, z?: number) {
     map?.flyTo({ center: [lon, lat], zoom: z ?? 15, duration: 800 });
@@ -215,7 +230,9 @@
       type: 'FeatureCollection',
       features: places.map((p) => ({
         type: 'Feature' as const,
+        id: p.id,
         properties: {
+          id: p.id,
           name: p.name,
           category: p.category,
           radius_meters: p.radius_meters,
@@ -235,6 +252,121 @@
       ['get', 'speed_kmh'],
       ...speedGradientStops(t).flatMap(([kmh, color]) => [kmh, color]),
     ];
+  }
+
+  // Place dots read their colours from app tokens, since a paint property
+  // cannot hold a var(). The fallbacks are the dark theme's values, for a
+  // stylesheet that has not loaded.
+  function tokenColor(name: string, fallback: string): string {
+    const value = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+    return value || fallback;
+  }
+
+  function haloColor(t: 'light' | 'dark'): string {
+    return t === 'light' ? '#ffffff' : '#111111';
+  }
+
+  function isSelectedPlace(): any {
+    return ['==', ['get', 'id'], selectedPlaceId ?? -1];
+  }
+
+  // 3 px at z4 to 5 px from z14; the selected place 7 px at every zoom. The
+  // zoom interpolation has to be the outermost expression, so the selection
+  // case sits inside each stop.
+  function placeDotRadius(): any {
+    const selected = isSelectedPlace();
+    return [
+      'interpolate',
+      ['linear'],
+      ['zoom'],
+      4,
+      ['case', selected, 7, 3],
+      14,
+      ['case', selected, 7, 5],
+    ];
+  }
+
+  function placeDotColor(): any {
+    return [
+      'case',
+      isSelectedPlace(),
+      tokenColor('--map-place-dot-selected', '#ffc107'),
+      tokenColor('--map-place-dot', '#6cb6ff'),
+    ];
+  }
+
+  function updatePlaceDots(t: 'light' | 'dark') {
+    if (!map || !mapLoaded || !map.getLayer('place-dots')) return;
+    map.setPaintProperty('place-dots', 'circle-radius', placeDotRadius());
+    map.setPaintProperty('place-dots', 'circle-color', placeDotColor());
+    map.setPaintProperty('place-dots', 'circle-stroke-color', haloColor(t));
+    map.setLayoutProperty('place-dots', 'circle-sort-key', ['case', isSelectedPlace(), 1, 0]);
+  }
+
+  function presentLayers(ids: string[]): string[] {
+    const m = map;
+    return m ? ids.filter((id) => m.getLayer(id) !== undefined) : [];
+  }
+
+  function hitsLayers(point: maplibregl.Point, ids: string[]): boolean {
+    const layers = presentLayers(ids);
+    if (!map || layers.length === 0) return false;
+    return map.queryRenderedFeatures(point, { layers }).length > 0;
+  }
+
+  // The place a click or hover at `point` means: any place layer within
+  // PLACE_HIT_PX of it, nearest centre first. Longitudes are moved onto the
+  // world copy under the pointer before projecting, so a place across the
+  // antimeridian is measured on the side it is drawn.
+  function placeAt(point: maplibregl.Point, pointerLng: number): number | null {
+    if (!map || !mapLoaded) return null;
+    const layers = presentLayers(PLACE_HIT_LAYERS);
+    if (layers.length === 0) return null;
+    const m = map;
+    const features = m.queryRenderedFeatures(hitBox(point), { layers });
+    return nearestPlaceHit(features, point, ([lon, lat]) =>
+      m.project([lon + 360 * Math.round((pointerLng - lon) / 360), lat]),
+    );
+  }
+
+  // MapLibre fires no click after a drag, so a pan never lands here.
+  function handlePlaceMapClick(e: maplibregl.MapMouseEvent) {
+    const picking = pickingLocation;
+    const hitCluster = !picking && hitsLayers(e.point, OWN_CLICK_LAYERS);
+    if (!shouldSelectPlace({ picking, hitCluster })) return;
+    const placeId = placeAt(e.point, e.lngLat.lng);
+    if (placeId !== null) onPlaceClick?.(placeId);
+    else if (selectedPlaceId !== null) onEmptyClick?.();
+  }
+
+  function setCursor(cursor: string) {
+    if (!map) return;
+    const canvas = map.getCanvas();
+    if (canvas.style.cursor !== cursor) canvas.style.cursor = cursor;
+  }
+
+  function runHoverTest() {
+    hoverFrame = 0;
+    const e = hoverEvent;
+    hoverEvent = null;
+    if (!e || !map || pickingLocation || !onPlaceClick) return;
+    // A button held down is a pan in progress; MapLibre draws its own cursor.
+    if (e.originalEvent.buttons !== 0) return;
+    // The cluster layers set and clear the pointer themselves.
+    if (hitsLayers(e.point, OWN_HOVER_LAYERS)) return;
+    setCursor(placeAt(e.point, e.lngLat.lng) !== null ? 'pointer' : '');
+  }
+
+  function handlePlaceHover(e: maplibregl.MapMouseEvent) {
+    hoverEvent = e;
+    if (hoverFrame === 0) hoverFrame = requestAnimationFrame(runHoverTest);
+  }
+
+  function handlePlaceHoverEnd() {
+    if (hoverFrame !== 0) cancelAnimationFrame(hoverFrame);
+    hoverFrame = 0;
+    hoverEvent = null;
+    if (!pickingLocation) setCursor('');
   }
 
   function metersToPixels(lat: number, meters: number, zoom: number): number {
@@ -435,6 +567,22 @@
       },
     });
 
+    // Place dots: every place gets a mark of a few pixels whatever its radius,
+    // so it can be seen and clicked at city zoom and below. Above the path, so
+    // a track through a place does not hide it.
+    map.addLayer({
+      id: 'place-dots',
+      type: 'circle',
+      source: 'places',
+      layout: { 'circle-sort-key': ['case', isSelectedPlace(), 1, 0] },
+      paint: {
+        'circle-radius': placeDotRadius(),
+        'circle-color': placeDotColor(),
+        'circle-stroke-color': haloColor(get(theme) === 'light' ? 'light' : 'dark'),
+        'circle-stroke-width': 1.5,
+      },
+    });
+
     // Place labels — only at neighbourhood zoom and closer, otherwise they
     // pile up illegibly on country-scale views (Tokyo alone has dozens).
     map.addLayer({
@@ -584,6 +732,11 @@
       map.on('mouseleave', 'dismissed-center', () => {
         if (map) map.getCanvas().style.cursor = '';
       });
+      // One map-level handler rather than one per place layer, so the target
+      // can be larger than the dot. Bound on the Map, so it survives setStyle.
+      map.on('click', handlePlaceMapClick);
+      map.on('mousemove', handlePlaceHover);
+      map.on('mouseout', handlePlaceHoverEnd);
     }
     layerHandlersBound = true;
   }
@@ -705,13 +858,14 @@
   function applyThemeColors(t: 'light' | 'dark') {
     if (!map || !mapLoaded) return;
     const light = t === 'light';
-    const halo = light ? '#ffffff' : '#111111';
+    const halo = haloColor(t);
     map.setPaintProperty('place-labels', 'text-color', light ? '#444444' : '#888888');
     map.setPaintProperty('place-labels', 'text-halo-color', halo);
     map.setPaintProperty('cluster-labels', 'text-halo-color', halo);
     map.setPaintProperty('place-radius', 'circle-stroke-color', light ? '#9a9aa2' : '#555555');
     map.setPaintProperty('dismissed-zones', 'circle-stroke-color', light ? '#9a9aa2' : '#888888');
     map.setPaintProperty('path-line', 'line-color', speedColorExpr(t));
+    updatePlaceDots(t);
   }
 
   function updateLayerVisibility() {
@@ -844,6 +998,7 @@
   });
 
   onDestroy(() => {
+    if (hoverFrame !== 0) cancelAnimationFrame(hoverFrame);
     resizeObserver?.disconnect();
     currentMarker?.remove();
     dragMarker?.remove();
@@ -883,6 +1038,12 @@
     selectedPlaceId;
     places;
     updateDragMarker();
+  });
+
+  $effect(() => {
+    selectedPlaceId;
+    mapLoaded;
+    updatePlaceDots(get(theme) === 'light' ? 'light' : 'dark');
   });
 
   $effect(() => {
@@ -959,11 +1120,12 @@
   :global(.place-drag-marker) {
     width: 18px;
     height: 18px;
-    background: #ffc107;
+    /* The selected place's colour, so the marker over its dot reads as the dot. */
+    background: var(--map-place-dot-selected);
     border: 2px solid var(--surface-base);
     border-radius: var(--radius-round);
     cursor: grab;
-    box-shadow: 0 0 0 3px rgba(255, 193, 7, 0.3);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--map-place-dot-selected) 30%, transparent);
   }
 
   :global(.place-drag-marker:active) {

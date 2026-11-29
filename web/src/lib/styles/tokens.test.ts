@@ -104,6 +104,9 @@ describe('theme parity', () => {
     '--selected-',
     '--row-',
     '--focus-field-',
+    // The location map's markers and place dots, which the map reads off the
+    // stylesheet and so need a value in each theme.
+    '--map-',
   ];
   const isColorToken = (name: string) =>
     COLOR_PREFIXES.some((p) => name.startsWith(p)) &&
