@@ -167,7 +167,7 @@ In the user half:
 
 When someone joins a room that others already read, `room_epochs` records a boundary: the highest `messages.id`, `tasks.id` and cached Talk message id at that moment. `db.front_stage_cutoff` returns the highest boundary of any epoch whose joiner is still present, and every front-stage history read (conversation context, recall over past turns, the classifier's window, memory extraction) starts after it. The bot therefore does not repeat to a newcomer what was said before they arrived.
 
-A Talk or WhatsApp join always splits, since people are added there outside Istota. A web add asks the creator to confirm the newcomer will see the existing transcript, and so does not split. On email, anyone newly copied splits. The first roster a room is seen with is a baseline (`epoch = 0`), not a join. Epochs never bound `CHANNEL.md`, a linked turn's view of the shared room's transcript, or `!export`.
+A Talk or WhatsApp join always splits, since people are added there outside Istota. A web add asks the creator to confirm the newcomer will see the existing transcript, and so does not split. On email, anyone newly copied splits. The first roster a room is seen with is a baseline (`epoch = 0`), not a join. An epoch records its joiner by the spelling they had when they joined, so a guest later linked to a user (a WhatsApp group member whose number is mapped, by a roster or by their own message) goes through `db.bind_room_participant_user`, which rewrites their epochs to `u:<user>`. They keep the boundary they joined at, and their first turn after the link is not a second join. Epochs never bound `CHANNEL.md`, a linked turn's view of the shared room's transcript, or `!export`.
 
 ## Private replies
 

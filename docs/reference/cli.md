@@ -204,6 +204,8 @@ istota secret retire       -u USER --name NAME --yes
 
 Only `-u`/`--user` has a short form. `--service`, `--key`, and `--value` are long-only (`-v` is the global verbose flag).
 
+`ensure` and `remove` also accept a skill plugin's `plugin_*` service and the keys its manifest declares, while that plugin is loaded (see [giving a plugin its credentials](../plugins/installing.md#giving-a-plugin-its-credentials)). A settings plan's secrets take them the same way.
+
 `--value-stdin` reads the value from stdin instead (the whole input, less one trailing line ending), so it is not on the command line, where other processes on the host can read it. The [Ansible management role](../deployment/ansible.md) passes every user secret this way.
 
 
@@ -666,6 +668,8 @@ istota-stack setup-cancel                    # end a setup --web in progress; a 
 istota-stack apply PLAN [--secrets-file FILE] [--no-restart] [--dry-run] [--backup N]   # `istota apply` a plan; restarts the stack on a change
 istota-stack config-apply                    # apply what the web config editor requested
 istota-stack check-image                     # exit 2 when the image lacks what config.toml needs
+istota-stack plugins sync [--force] [--no-restart]   # install the skill plugin wheels in plugins/src/ and restart onto them
+istota-stack plugins status                  # each wheel in plugins/src/, synced or not synced
 istota-stack put-files [--dry-run]           # write secrets/ and config/admins from JSON on stdin, as uid 10001
 istota-stack push-key create|import [--force]   # the private push signing key, new or from stdin; prints its key ID
 istota-stack up | down                       # start or stop the stack (istota-stack.service)
@@ -686,7 +690,7 @@ istota-stack help
 
 `update` refuses a branch, a bare commit, a lightweight or unsigned tag, and a signature the release key in `allowed_signers` does not accept; `--unsigned` drops only the signature checks. `--bundle` takes the one tag from a git bundle (the Mac app's release) instead of fetching from origin, never over a tag the checkout already has, and is refused with `--unsigned`. `--images DIR` loads `images-TAG.tar` from DIR in place of a build, after checking `images-TAG.json`: its signature in the `istota-images` namespace against `allowed_signers`, the tag and the archive's SHA-256 it names, and the ID of every image the load reports. A refused archive changes nothing, and images a refused load replaced are put back. It is also refused with `--unsigned`. Once the stack is up on those images it runs `local-layers`, which builds what no release may carry: Claude Code as `istota:TAG-cc`, which `.env`'s `ISTOTA_IMAGE` then makes daemon and web run, and Google Chrome as `istota-browser:TAG`, the browser Dockerfile's `chrome` stage on the archive's `istota-browser-base:TAG`. `host.env`'s `ISTOTA_LOCAL_LAYERS` picks which; a Claude Code layer that is no longer wanted is removed, and a layer that fails leaves the stack on the release's own image and is tried again on the next run. A Chrome layer built for an older stable release than Google's current one is built again; when Google cannot be asked, the existing layer is kept. No update changes `allowed_signers`: `trust-signer` is the only way the release key changes, and it writes `RELEASE_SIGNING_KEY` in `host.env` with it. A failed build leaves the previous tag running. `rollback` asks the previous image whether it can run the database first. Both reprovision the host when the release changed what `provision.sh` installs.
 
-Every verb that writes (`update`, `rollback`, `setup`, `apply`, `put-files`, `import-bare-metal`, `restore`, `import-standalone`, `retire-bare-metal`, `localize-workspace`, `up`, `down`, `host-env KEY=VALUE`, `trust-signer`, `push-key`, `local-layers`, `reclaim --apply`) takes one lock; `local-layers --status` and `reclaim` with no arguments take none. A second one waits up to ten minutes, then names the verb holding it. `setup --web` never waits, and `config-apply` exits quietly when another verb holds the lock. `setup-cancel` takes no lock, since the setup it ends holds it. `browser-grant-addresses` and `logs` take none either.
+Every verb that writes (`update`, `rollback`, `setup`, `apply`, `put-files`, `import-bare-metal`, `restore`, `import-standalone`, `retire-bare-metal`, `localize-workspace`, `up`, `down`, `host-env KEY=VALUE`, `trust-signer`, `push-key`, `local-layers`, `plugins sync`, `reclaim --apply`) takes one lock; `local-layers --status`, `plugins status` and `reclaim` with no arguments take none. A second one waits up to ten minutes, then names the verb holding it. `setup --web` never waits, and `config-apply` exits quietly when another verb holds the lock. `setup-cancel` takes no lock, since the setup it ends holds it. `browser-grant-addresses` and `logs` take none either.
 
 `logs` redacts every line before printing it: each value the stack holds in a secret file, and the userinfo, query and fragment of every web address. See [container logs](../deployment/running-the-stack.md#container-logs).
 
@@ -694,7 +698,9 @@ Every verb that writes (`update`, `rollback`, `setup`, `apply`, `put-files`, `im
 
 `setup --force` and `setup --web --force` first copy `.env`, `host.env` and `rclone.conf` into `/srv/app/istota/backups/setup-<time>/`, keeping the newest ten. `setup --web --force` then copies the config and the secrets aside, pauses the browser watchdog timer and stops the stack before it prints the address. A finished run installs the new files and starts the stack and the timer again. A run that does not finish (Ctrl-C, `setup-cancel`, an idle hour) puts the previous config and secrets back and starts the stack on them. `--local` publishes the page on `127.0.0.1:<LOCAL_FORWARD_PORT>` from `host.env`, 8080 when that is empty. `restore` and `import-standalone` are for a stack that was never set up, and all three imports refuse while any container of the stack is running.
 
-Exit codes: 0 done, 1 a failure, 2 `apply` changed the config (or `check-image` wants a rebuild), 3 the previous image refused the database (`rollback`), 64 a usage error (a malformed `logs --since` included), 65 a tag refused, 78 a secret file `logs` cannot read, with nothing printed. `exec` and `compose` return the command's own status.
+`plugins sync` is described in [installing a plugin](../plugins/installing.md#what-plugins-sync-does).
+
+Exit codes: 0 done, 1 a failure, 2 `apply` changed the config (or `check-image` wants a rebuild, or `plugins sync` installed a change), 3 the previous image refused the database (`rollback`), 64 a usage error (a malformed `logs --since` included), 65 a tag refused, 78 a secret file `logs` cannot read, with nothing printed. `exec` and `compose` return the command's own status.
 
 ## istota-stack on the Mac
 
