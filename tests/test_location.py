@@ -127,6 +127,13 @@ def _run_cli(fn, db_path, *, exit_code=None, **attrs):
         return _capture(fn, args, exit_code=exit_code)
 
 
+def _places_args(**over):
+    """`places` flags at their parser defaults, overridden by ``over``."""
+    args = {"near": False, "at": None, "within_km": None, "search": None}
+    args.update(over)
+    return args
+
+
 def _patch_nominatim(method, *, returns=None, side_effect=None):
     geolocator = MagicMock()
     getattr(geolocator, method).return_value = returns
@@ -656,11 +663,96 @@ class TestLocationCLI:
         db_path = _init_loc_db(tmp_path)
         pid = _add_place(db_path, "home", radius_meters=150, category="home")
 
-        output = _run_cli(_skill().cmd_places, db_path)
+        output = _run_cli(_skill().cmd_places, db_path, **_places_args())
         assert len(output) == 1
         assert output[0]["id"] == pid
         assert output[0]["name"] == "home"
         assert output[0]["radius_meters"] == 150
+        assert output[0]["visit_count"] == 0
+
+    def test_places_near_within_km_prints_the_envelope(self, tmp_path):
+        db_path = _init_loc_db(tmp_path)
+        _ping(db_path, "2026-03-16T10:00:00Z", 0.0, 0.0)
+        _add_place(db_path, "far", lat=0.0, lon=1.0)
+        _add_place(db_path, "near", lat=0.0, lon=0.01)
+
+        output = _run_cli(_skill().cmd_places, db_path,
+                          **_places_args(near=True, within_km=50))
+
+        assert list(output) == ["anchor", "places"]
+        assert output["anchor"]["source"] == "last_fix"
+        assert output["anchor"]["timestamp"].startswith("2026-03-16T10:00:00")
+        assert [p["name"] for p in output["places"]] == ["near"]
+        assert output["places"][0]["distance_m"] == round(haversine(0.0, 0.0, 0.0, 0.01))
+
+    def test_places_at_measures_from_the_point(self, tmp_path):
+        db_path = _init_loc_db(tmp_path)
+        _add_place(db_path, "b", lat=10.0, lon=10.0)
+        _add_place(db_path, "a", lat=0.0, lon=0.0)
+
+        output = _run_cli(_skill().cmd_places, db_path,
+                          **_places_args(at="10, 10"))
+
+        assert output["anchor"] == {"lat": 10.0, "lon": 10.0, "timestamp": None, "source": "point"}
+        assert [p["name"] for p in output["places"]] == ["b", "a"]
+
+    @pytest.mark.parametrize(("at", "named"), [
+        ("91,0", "--at latitude"),
+        ("0,-181", "--at longitude"),
+        ("nan,0", "--at latitude"),
+        ("1,2,3", "--at must be LAT,LON"),
+        ("north,0", "--at must be LAT,LON"),
+    ])
+    def test_places_at_refuses_a_bad_point(self, tmp_path, at, named):
+        db_path = _init_loc_db(tmp_path)
+        output = _run_cli(_skill().cmd_places, db_path, exit_code=1,
+                          **_places_args(at=at))
+        assert output["status"] == "error"
+        assert output["error"].startswith(named)
+
+    @pytest.mark.parametrize(("args", "message"), [
+        ({"within_km": 50}, "--within-km needs --near or --at"),
+        ({"near": True, "within_km": 0}, "--within-km must be"),
+        ({"near": True, "within_km": float("nan")}, "--within-km must be"),
+    ])
+    def test_places_within_km_refusals(self, tmp_path, args, message):
+        db_path = _init_loc_db(tmp_path)
+        output = _run_cli(_skill().cmd_places, db_path, exit_code=1,
+                          **_places_args(**args))
+        assert output["error"].startswith(message)
+
+    def test_places_near_and_at_are_exclusive(self, capsys):
+        with pytest.raises(SystemExit) as exc:
+            _skill().build_parser().parse_args(["places", "--near", "--at", "0,0"])
+        assert exc.value.code == 2
+        assert "not allowed with" in capsys.readouterr().err
+
+    def test_places_parser_reads_the_flags(self):
+        args = _skill().build_parser().parse_args(
+            ["places", "--near", "--within-km", "50", "--search", "bulke"])
+        assert (args.near, args.at, args.within_km, args.search) == (True, None, 50.0, "bulke")
+
+    def test_places_search_prints_a_bare_list_of_matches(self, tmp_path):
+        db_path = _init_loc_db(tmp_path)
+        _add_place(db_path, "Bułkę i Kawę", lat=52.2, lon=21.0, category="bakery")
+        _add_place(db_path, "Corner Cafe", lat=34.0, lon=-118.0, notes="near the bulk store")
+
+        output = _run_cli(_skill().cmd_places, db_path, **_places_args(search="bulke"))
+
+        assert [p["name"] for p in output] == ["Bułkę i Kawę"]
+
+    def test_places_search_with_near_prints_the_envelope(self, tmp_path):
+        db_path = _init_loc_db(tmp_path)
+        _ping(db_path, "2026-03-16T10:00:00Z", 34.0, -118.0)
+        _add_place(db_path, "Bułkę i Kawę", lat=52.2, lon=21.0)
+        _add_place(db_path, "Corner Cafe", lat=34.0, lon=-118.0)
+
+        output = _run_cli(_skill().cmd_places, db_path,
+                          **_places_args(search="bulke", near=True))
+
+        assert output["anchor"]["source"] == "last_fix"
+        assert [p["name"] for p in output["places"]] == ["Bułkę i Kawę"]
+        assert output["places"][0]["distance_m"] > 9_000_000
 
     def test_update_by_name(self, tmp_path):
         db_path = _init_loc_db(tmp_path)

@@ -20386,8 +20386,8 @@ def _location_query_day_summary(db_path: str, tz_name: str, date: str | None) ->
         )
 
 
-def _location_query_places(db_path: str) -> dict:
-    return location_places(db_path)
+def _location_query_places(db_path: str, near=None, within_m=None, q=None) -> dict:
+    return location_places(db_path, near=near, within_m=within_m, q=q)
 
 
 def _location_create_place(db_path: str, data: dict) -> dict:

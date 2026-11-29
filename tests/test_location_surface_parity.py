@@ -359,6 +359,27 @@ class TestPlacesParity:
         # The envelope is the surface's, the list is the pipeline's.
         assert skill == web["places"]
         assert skill[0]["name"] == "home"
+        assert skill[0]["visit_count"] == 1
+
+    def test_near_returns_the_same_envelope_on_both_surfaces(self, tmp_path):
+        """With an anchor the skill prints the web helper's envelope whole.
+
+        A second deliberate surface difference beside the bare list: the
+        model needs the anchor's age, so ``--near`` keeps it.
+        """
+        from istota.skills.location import cmd_places
+        from istota.webui.app import _location_query_places
+
+        skill_loc, skill_fw = _seed(tmp_path, "skill")
+        web_loc, web_fw = _seed(tmp_path, "web")
+
+        skill = _run_skill(cmd_places, skill_loc, skill_fw, near=True)
+        web = _run_web(_location_query_places, web_fw, str(web_loc), near="last")
+
+        assert skill == web
+        assert skill["anchor"]["source"] == "last_fix"
+        assert skill["places"][0]["name"] == "home"
+        assert isinstance(skill["places"][0]["distance_m"], int)
 
 
 class TestHistoryParity:

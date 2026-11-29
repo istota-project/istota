@@ -3,7 +3,7 @@
 CLI:
     python -m istota.skills.location current
     python -m istota.skills.location history [--limit N] [--date YYYY-MM-DD] [--tz TZ] [--source overland|garmin]
-    python -m istota.skills.location places
+    python -m istota.skills.location places [--near | --at LAT,LON] [--within-km KM] [--search TEXT]
     python -m istota.skills.location learn NAME [--lat N --lon N] [--from-cluster] [--backfill] [--category CAT] [--radius N] [--notes TXT]
     python -m istota.skills.location update (--name NAME | --id ID) [--rename NEW] [--category CAT] [--radius N] [--notes TXT] [--lat N] [--lon N] [--backfill]
     python -m istota.skills.location delete (--name NAME | --id ID)
@@ -198,10 +198,54 @@ def cmd_history(args):
     print(json.dumps(result["pings"]))
 
 
+def _parse_at(value: str) -> tuple[float, float]:
+    parts = value.split(",")
+    try:
+        if len(parts) != 2:
+            raise ValueError
+        lat, lon = float(parts[0]), float(parts[1])
+    except ValueError:
+        _fail(f"--at must be LAT,LON (got {value!r})")
+    # Same wording as learn's checks; NaN fails both comparisons too.
+    if not -90.0 <= lat <= 90.0:
+        _fail(f"--at latitude must be between -90 and 90 (got {lat})")
+    if not -180.0 <= lon <= 180.0:
+        _fail(f"--at longitude must be between -180 and 180 (got {lon})")
+    return lat, lon
+
+
 def cmd_places(args):
+    import math
+
     from istota.location.logic import location_places
 
-    print(json.dumps(location_places(_get_location_db_path())["places"]))
+    near = None
+    if getattr(args, "near", False):
+        near = "last"
+    at = getattr(args, "at", None)
+    if at is not None:
+        near = _parse_at(at)
+
+    within_m = None
+    within_km = getattr(args, "within_km", None)
+    if within_km is not None:
+        if near is None:
+            _fail("--within-km needs --near or --at")
+        if not math.isfinite(within_km) or within_km <= 0:
+            _fail(f"--within-km must be a number greater than 0 (got {within_km})")
+        within_m = within_km * 1000
+
+    result = location_places(
+        _get_location_db_path(),
+        near=near,
+        within_m=within_m,
+        q=getattr(args, "search", None),
+    )
+    if near is None:
+        print(json.dumps(result["places"]))
+    else:
+        # With an anchor the model needs its age to say "near you" honestly.
+        print(json.dumps({"anchor": result["anchor"], "places": result["places"]}))
 
 
 class _LearnRefused(Exception):
@@ -893,7 +937,17 @@ def build_parser():
     hist.add_argument("--source", choices=["overland", "garmin"],
                       help="Only pings from this source (phone or imported watch track)")
 
-    sub.add_parser("places", help="List known places")
+    places = sub.add_parser("places", help="List known places")
+    anchor = places.add_mutually_exclusive_group()
+    anchor.add_argument("--near", action="store_true",
+                        help="Measure distances from the newest tracker fix")
+    anchor.add_argument("--at", metavar="LAT,LON",
+                        help="Measure distances from this point")
+    places.add_argument("--within-km", dest="within_km", type=float, metavar="KM",
+                        help="Only places within KM of the anchor (needs --near or --at)")
+    places.add_argument("--search", metavar="TEXT",
+                        help="Only places whose name, category or notes match "
+                             "every term, ignoring case and diacritics")
 
     learn = sub.add_parser("learn", help="Save a named place, here or at given coordinates")
     learn.add_argument("name", help="Place name")

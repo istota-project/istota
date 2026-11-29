@@ -41,13 +41,25 @@ For another member's current location, load the `room` skill and use `room locat
 ## Places
 
 Places (named geofences) are stored in the database. Full CRUD via CLI:
-- **`places`** — list all saved places (includes `id` for each)
+- **`places`** — list all saved places (includes `id` and `visit_count` for each); `--near`, `--at`, `--within-km` and `--search` narrow it (below)
 - **`learn`** — save a named place, at given coordinates or (with none) at the current GPS position
 - **`update`** — modify an existing place (category, name, radius, coordinates, notes)
 - **`delete`** — remove a place (also clears place assignment from historical pings)
 - **`place-stats`** — visit count, first/last/longest visit, total time spent (derived from pings)
 
 Changes take effect on the next incoming GPS ping (no restart needed).
+
+For "what's near me" or any place question scoped to where the user is, use `places --near --within-km 50`; say how old the anchor is when it is more than a day old. `visit_count: 0` means never visited, which for imported lists is most of them.
+
+To find a saved place by name or address, use `places --search TEXT` (add `--near` for distances) instead of reading the whole list; matching ignores case and Polish/other diacritics.
+
+The four `places` flags:
+- **`--near`** — measure from the newest phone-tracker fix (imported watch tracks never count). Adds `distance_m` to each place and sorts nearest first. With no tracker fix at all, `anchor` is `null` and every place comes back in name order without distances.
+- **`--at LAT,LON`** — measure from that point instead. Not with `--near`.
+- **`--within-km KM`** — keep places within KM of the anchor. Needs `--near` or `--at`.
+- **`--search TEXT`** — keep places whose name, category or notes (imported addresses live in notes) contain every term; `"quoted phrases"` stay whole. Ranked: exact name first, then places whose name holds every term, then the rest.
+
+Without `--near` or `--at` the output is the bare list. With either it is `{"anchor": {...}, "places": [...]}`, where `anchor.timestamp` is the fix's time (`null` for `--at`).
 
 ## Discover and dismiss
 
@@ -75,8 +87,11 @@ istota-skill location history --date 2026-02-15
 istota-skill location history --date 2026-02-15 --tz America/New_York
 istota-skill location history --date 2026-02-15 --source garmin   # imported watch tracks only
 
-# List known places (each entry includes id, name, lat, lon, radius_meters, category, notes)
+# List known places (each entry includes id, name, lat, lon, radius_meters, category, notes, visit_count)
 istota-skill location places
+istota-skill location places --near --within-km 50          # near the last tracker fix
+istota-skill location places --at 48.85,2.35 --within-km 5   # near a given point
+istota-skill location places --search "corner bakery"       # find a place by name or address
 
 # Save a named place (inserts into DB)
 # Takes effect immediately on the next incoming ping
@@ -227,10 +242,39 @@ for "this was a climb" and never as an altimeter reading.
     "lon": -73.98,
     "radius_meters": 150,
     "category": "home",
-    "notes": null
+    "notes": null,
+    "visit_count": 42
   }
 ]
 ```
+
+With `--near` (or `--at`):
+
+```json
+{
+  "anchor": {
+    "lat": 40.7101,
+    "lon": -73.9799,
+    "timestamp": "2026-03-16T20:00:00+00:00",
+    "source": "last_fix"
+  },
+  "places": [
+    {
+      "id": 1,
+      "name": "home",
+      "lat": 40.71,
+      "lon": -73.98,
+      "radius_meters": 150,
+      "category": "home",
+      "notes": null,
+      "visit_count": 42,
+      "distance_m": 12
+    }
+  ]
+}
+```
+
+`source` is `"point"` for `--at`, with `timestamp` null.
 
 ### learn
 
