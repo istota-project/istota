@@ -73,6 +73,11 @@ export function bumpDiscoverDirty(): void {
   discoverDirty.update((n) => n + 1);
 }
 
+/** Whether a place is inside the Nearby radius. False with no `distance_m`, i.e. no anchor. */
+export function isNearby(place: Place): boolean {
+  return place.distance_m !== undefined && place.distance_m <= LOCAL_RADIUS_KM * 1000;
+}
+
 /**
  * The sidebar's search, over every place whatever the toggles say. `active`
  * is false when the query parses to no terms, and `results` is then empty.
@@ -110,10 +115,9 @@ export const visiblePlaces: Readable<Place[]> = derived(
       return selected ? [...results, selected] : results;
     }
     const nearbyApplies = $nearby && $anchor !== null;
-    const radiusM = LOCAL_RADIUS_KM * 1000;
     return $places.filter((p) => {
       if (p.id === $selectedId) return true;
-      if (nearbyApplies && (p.distance_m === undefined || p.distance_m > radiusM)) return false;
+      if (nearbyApplies && !isNearby(p)) return false;
       if ($unvisited && p.visit_count !== 0) return false;
       return true;
     });

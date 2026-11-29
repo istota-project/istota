@@ -15,6 +15,7 @@
   import { elevationSummary } from '$lib/location-elevation';
   import {
     locationPlaces,
+    visiblePlaces,
     mapFlyTo,
     selectedPlaceId,
     onPlaceMove,
@@ -75,8 +76,6 @@
   $effect(() => {
     saveSetting('location.panelOpen', panelOpen);
   });
-
-  let places = $derived($locationPlaces);
 
   let currentPos = $derived(
     current?.last_ping
@@ -193,7 +192,7 @@
       <LocationMap
         bind:this={mapComponent}
         {pings}
-        {places}
+        places={$visiblePlaces}
         currentPosition={currentPos}
         {currentSource}
         showPath={true}

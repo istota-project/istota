@@ -1,0 +1,213 @@
+/**
+ * The places sidebar: the Nearby and Not visited chips, the counts they
+ * change, the empty states they can leave, and the search that suspends them.
+ */
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createRawSnippet } from 'svelte';
+import { get } from 'svelte/store';
+import { fillApiDouble, type ApiDouble } from '$lib/test/apiDouble';
+import type { Place, PlacesAnchor } from '$lib/api';
+
+const api = vi.hoisted(() => ({}) as ApiDouble);
+vi.mock('$lib/api', () => api);
+await fillApiDouble(api);
+
+import { getLocationPlaces, getPlaceStats } from '$lib/api';
+import {
+  locationPlaces,
+  locationPlacesNearby,
+  locationPlacesUnvisited,
+  placesAnchor,
+  placesQuery,
+  selectedPlaceId,
+} from '$lib/stores/location';
+import Layout from './+layout.svelte';
+
+const ANCHOR: PlacesAnchor = {
+  lat: 52.23,
+  lon: 21.01,
+  timestamp: new Date().toISOString(),
+  source: 'last_fix',
+};
+
+function place(id: number, name: string, extra: Partial<Place> = {}): Place {
+  return {
+    id,
+    name,
+    lat: id,
+    lon: id,
+    radius_meters: 100,
+    category: 'other',
+    notes: null,
+    visit_count: 0,
+    ...extra,
+  };
+}
+
+const PLACES: Place[] = [
+  place(1, 'Corner Cafe', { category: 'cafe', distance_m: 400, visit_count: 3 }),
+  place(2, 'Harbour Bakery', { category: 'bakery', distance_m: 12_000 }),
+  place(3, 'Lake Cabin', { category: 'lodging', distance_m: 90_000 }),
+  place(4, 'Ramen Hut', {
+    category: 'restaurant',
+    distance_m: 9_000_000,
+    visit_count: 1,
+    notes: 'Two doors down from the cafe',
+  }),
+];
+
+const children = createRawSnippet(() => ({ render: () => '<div></div>' }));
+
+function serve(places: Place[], anchor: PlacesAnchor | null) {
+  vi.mocked(getLocationPlaces).mockResolvedValue({ places, anchor });
+}
+
+async function open(places: Place[] = PLACES, anchor: PlacesAnchor | null = ANCHOR) {
+  serve(places, anchor);
+  const view = render(Layout, { props: { children } });
+  await waitFor(() => expect(get(locationPlaces)).toHaveLength(places.length));
+  return view;
+}
+
+function rowNames(container: HTMLElement): string[] {
+  return [...container.querySelectorAll('[data-place-id]')].map(
+    (el) => el.querySelector('.ui-list-row-label')?.textContent?.trim() ?? '',
+  );
+}
+
+const searchBox = () => screen.getByRole('searchbox', { name: 'Search places' });
+
+beforeEach(() => {
+  locationPlaces.set([]);
+  placesAnchor.set(null);
+  placesQuery.set('');
+  selectedPlaceId.set(null);
+  locationPlacesNearby.set(true);
+  locationPlacesUnvisited.set(false);
+  vi.mocked(getPlaceStats).mockResolvedValue({
+    place_id: 0,
+    total_visits: 0,
+    first_visit: null,
+    last_visit: null,
+    avg_duration_min: null,
+    total_duration_min: null,
+    longest_visit_min: null,
+  });
+});
+
+afterEach(() => {
+  cleanup();
+  vi.clearAllMocks();
+});
+
+describe('places filters', () => {
+  it('lists the nearby places with their distances and counts them against all', async () => {
+    const { container } = await open();
+
+    expect(await screen.findByText('Places · 2 of 4')).toBeInTheDocument();
+    expect(rowNames(container)).toEqual(['Harbour Bakery', 'Corner Cafe']);
+    expect(screen.getByText('400 m')).toBeInTheDocument();
+    expect(screen.getByText('12.0 km')).toBeInTheDocument();
+    expect(screen.getByText(/Within 50 km of your last position/)).toBeInTheDocument();
+    expect(getLocationPlaces).toHaveBeenCalledWith({ near: 'last' });
+  });
+
+  it('narrows to places never visited', async () => {
+    const { container } = await open();
+    await fireEvent.click(screen.getByRole('button', { name: 'Not visited' }));
+
+    expect(get(locationPlacesUnvisited)).toBe(true);
+    expect(rowNames(container)).toEqual(['Harbour Bakery']);
+    expect(screen.getByText('Places · 1 of 4')).toBeInTheDocument();
+  });
+
+  it('disables Nearby with no tracker position and lists every place', async () => {
+    const plain = PLACES.map(({ distance_m: _d, ...p }) => p);
+    const { container } = await open(plain, null);
+
+    const nearby = screen.getByRole('button', { name: 'Nearby' });
+    expect(nearby).toBeDisabled();
+    expect(nearby).toHaveAttribute('title', 'No tracker position yet');
+    expect(rowNames(container)).toHaveLength(4);
+    expect(screen.queryByText(/ of 4/)).not.toBeInTheDocument();
+    expect(screen.queryByText('400 m')).not.toBeInTheDocument();
+  });
+
+  it('says when nothing is within the radius, and Show all turns both filters off', async () => {
+    const far = PLACES.filter((p) => (p.distance_m ?? 0) > 50_000);
+    locationPlacesUnvisited.set(true);
+    const { container } = await open(far);
+
+    expect(screen.getByText('No places within 50 km')).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole('button', { name: 'Show all' }));
+
+    expect(get(locationPlacesNearby)).toBe(false);
+    expect(get(locationPlacesUnvisited)).toBe(false);
+    expect(rowNames(container)).toEqual(['Lake Cabin', 'Ramen Hut']);
+  });
+
+  it('names the visited filter when the nearby places have all been visited', async () => {
+    locationPlacesUnvisited.set(true);
+    await open(PLACES.filter((p) => p.visit_count > 0));
+
+    expect(screen.getByText('All nearby places visited')).toBeInTheDocument();
+  });
+});
+
+describe('places search', () => {
+  it('lists every match flat in rank order and suspends the chips', async () => {
+    const { container } = await open();
+    await fireEvent.input(searchBox(), { target: { value: 'cafe' } });
+
+    // A name match ranks above a notes-only match, whatever the radius says.
+    expect(rowNames(container)).toEqual(['Corner Cafe', 'Ramen Hut']);
+    expect(container.querySelector('.cat-group')).toBeNull();
+    expect(screen.getByText('restaurant')).toBeInTheDocument();
+    expect(screen.getByText('Places · 2 of 4')).toBeInTheDocument();
+    expect(screen.getByText('Searching all places')).toBeInTheDocument();
+    for (const name of ['Nearby', 'Not visited']) {
+      const chip = screen.getByRole('button', { name });
+      expect(chip).toBeDisabled();
+      expect(chip).toHaveAttribute('title', 'Search looks through all places');
+    }
+    expect(get(locationPlacesNearby)).toBe(true);
+  });
+
+  it('says when nothing matches', async () => {
+    await open();
+    await fireEvent.input(searchBox(), { target: { value: 'zzz' } });
+
+    expect(screen.getByText('No places match “zzz”')).toBeInTheDocument();
+  });
+
+  it('opens the top result on Enter', async () => {
+    await open();
+    await fireEvent.input(searchBox(), { target: { value: 'ramen' } });
+    await fireEvent.keyDown(searchBox(), { key: 'Enter' });
+
+    await waitFor(() => expect(getPlaceStats).toHaveBeenCalledWith(4));
+    expect(get(selectedPlaceId)).toBe(4);
+  });
+
+  it('restores the grouped, filtered list when cleared', async () => {
+    const { container } = await open();
+    await fireEvent.input(searchBox(), { target: { value: 'ramen' } });
+    expect(rowNames(container)).toEqual(['Ramen Hut']);
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
+
+    expect(get(placesQuery)).toBe('');
+    expect(rowNames(container)).toEqual(['Harbour Bakery', 'Corner Cafe']);
+    expect(container.querySelector('.cat-group')).not.toBeNull();
+    expect(screen.getByRole('button', { name: 'Nearby' })).toBeEnabled();
+  });
+
+  it('clears on Escape', async () => {
+    await open();
+    await fireEvent.input(searchBox(), { target: { value: 'ramen' } });
+    await fireEvent.keyDown(searchBox(), { key: 'Escape' });
+
+    expect(get(placesQuery)).toBe('');
+  });
+});

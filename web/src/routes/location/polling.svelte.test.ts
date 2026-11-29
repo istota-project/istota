@@ -8,14 +8,26 @@ vi.mock('$lib/api', () => api);
 await fillApiDouble(api);
 
 const flyTo = vi.hoisted(() => vi.fn());
+// The props object the page handed the map; its getters read the page's current values.
+const mapProps = vi.hoisted(() => ({ current: null as Record<string, unknown> | null }));
 vi.mock('$lib/components/location/LocationMap.svelte', () => ({
-  default: () => ({ flyTo }),
+  default: (_anchor: unknown, props: Record<string, unknown>) => {
+    mapProps.current = props;
+    return { flyTo };
+  },
 }));
 
 import { getDaySummary, getLocationCurrent, getLocationPings } from '$lib/api';
 import Page from './+page.svelte';
 import { get } from 'svelte/store';
-import { locationPlaces, selectedPlaceId } from '$lib/stores/location';
+import {
+  locationPlaces,
+  locationPlacesNearby,
+  locationPlacesUnvisited,
+  placesAnchor,
+  placesQuery,
+  selectedPlaceId,
+} from '$lib/stores/location';
 import { page } from '../../../vitest-stubs/app-state.svelte';
 import { __history } from '../../../vitest-stubs/app-navigation';
 
@@ -59,7 +71,12 @@ function summary(date: string, stops = 0): DaySummary {
 beforeEach(() => {
   __history.reset('/istota/location/');
   locationPlaces.set([]);
+  placesAnchor.set(null);
+  placesQuery.set('');
+  locationPlacesNearby.set(true);
+  locationPlacesUnvisited.set(false);
   selectedPlaceId.set(null);
+  mapProps.current = null;
   vi.useFakeTimers();
   vi.setSystemTime(new Date(2026, 7, 31, 23, 59, 30));
   vi.mocked(getLocationCurrent).mockResolvedValue({ last_ping: null, current_visit: null });
@@ -144,4 +161,24 @@ it('selects search places after the list loads and on same-route navigation', as
   page.url = new URL('http://localhost/istota/location/?place=999');
   page.state = {};
   await waitFor(() => expect(get(selectedPlaceId)).toBe(null));
+});
+
+it('draws the places the sidebar lists, not every place', async () => {
+  vi.useRealTimers();
+  render(Page);
+  await waitFor(() => expect(mapProps.current).not.toBeNull());
+  const near = { radius_meters: 100, category: '', visit_count: 0, lat: 0, lon: 0 };
+  locationPlaces.set([
+    { ...near, id: 1, name: 'Near', distance_m: 300 },
+    { ...near, id: 2, name: 'Far', distance_m: 900_000 },
+  ]);
+  placesAnchor.set({ lat: 0, lon: 0, timestamp: null, source: 'point' });
+  const mapped = () => (mapProps.current?.places as { name: string }[]).map((p) => p.name);
+
+  await waitFor(() => expect(mapped()).toEqual(['Near']));
+  placesQuery.set('far');
+  await waitFor(() => expect(mapped()).toEqual(['Far']));
+  placesQuery.set('');
+  locationPlacesNearby.set(false);
+  await waitFor(() => expect(mapped()).toEqual(['Near', 'Far']));
 });

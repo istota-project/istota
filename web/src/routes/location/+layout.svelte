@@ -16,6 +16,13 @@
   } from '$lib/api';
   import {
     locationPlaces,
+    visiblePlaces,
+    placeSearchResults,
+    placesAnchor,
+    placesQuery,
+    locationPlacesNearby,
+    locationPlacesUnvisited,
+    isNearby,
     reloadPlaces,
     mapFlyTo,
     selectedPlaceId as selectedPlaceIdStore,
@@ -39,13 +46,57 @@
     EmptyState,
     Timestamp,
     HeaderSave,
+    Input,
   } from '@minot/ui';
-  import { Cog, Pencil, X } from '@lucide/svelte';
+  import { Cog, Pencil, Search, X } from '@lucide/svelte';
   import { formatMinutes } from '@minot/ui/dateFormat';
+  import { formatDistance } from '$lib/format';
+  import { LOCAL_RADIUS_KM } from '$lib/location-constants';
 
   let { children } = $props();
 
   let places = $derived($locationPlaces);
+  let anchor = $derived($placesAnchor);
+  let searching = $derived($placeSearchResults.active);
+  let nearbyApplies = $derived($locationPlacesNearby && anchor !== null);
+  let filtering = $derived(searching || nearbyApplies || $locationPlacesUnvisited);
+  // While searching the list is the matches alone; the selected place the map
+  // keeps (visiblePlaces) is not one of them unless it matched.
+  let listedCount = $derived(
+    searching ? $placeSearchResults.results.length : $visiblePlaces.length,
+  );
+  let sidebarTitle = $derived(filtering ? `Places · ${listedCount} of ${places.length}` : 'Places');
+
+  const STALE_ANCHOR_MS = 24 * 60 * 60 * 1000;
+  let anchorStale = $derived.by(() => {
+    const at = anchor?.timestamp ? Date.parse(anchor.timestamp) : NaN;
+    return Number.isFinite(at) && Date.now() - at > STALE_ANCHOR_MS;
+  });
+
+  let filterEmptyMessage = $derived.by(() => {
+    if (searching || places.length === 0 || $visiblePlaces.length > 0) return null;
+    if (nearbyApplies && !places.some(isNearby)) return `No places within ${LOCAL_RADIUS_KM} km`;
+    return nearbyApplies ? 'All nearby places visited' : 'All places visited';
+  });
+
+  function showAllPlaces() {
+    locationPlacesNearby.set(false);
+    locationPlacesUnvisited.set(false);
+  }
+
+  function handleSearchKey(e: KeyboardEvent) {
+    if (e.key === 'Escape' && $placesQuery !== '') {
+      e.preventDefault();
+      placesQuery.set('');
+    } else if (e.key === 'Enter') {
+      const first = $placeSearchResults.results[0];
+      if (!first) return;
+      e.preventDefault();
+      // handlePlaceClick toggles; Enter on the open place keeps it open.
+      if (selectedPlace?.id === first.id) $mapFlyTo?.(first.lat, first.lon, 15);
+      else handlePlaceClick(first);
+    }
+  }
   let sidebarOpen = $state(false);
   let selectedPlace: Place | null = $state(null);
   let placeStats: PlaceStats | null = $state(null);
@@ -184,7 +235,7 @@
 
   let groupedPlaces = $derived.by(() => {
     const groups: Record<string, Place[]> = {};
-    for (const p of places) {
+    for (const p of $visiblePlaces) {
       const cat = p.category || 'other';
       if (!groups[cat]) groups[cat] = [];
       groups[cat].push(p);
@@ -229,6 +280,12 @@
   });
 </script>
 
+{#snippet distance(place: Place)}
+  {#if place.distance_m !== undefined}
+    <span class="caption num">{formatDistance(place.distance_m)}</span>
+  {/if}
+{/snippet}
+
 <AppShell>
   {#snippet header()}
     <ShellHeader
@@ -241,7 +298,7 @@
           <SidebarToggle
             open={sidebarOpen}
             label="Places"
-            count={places.length}
+            count={listedCount}
             onclick={() => (sidebarOpen = !sidebarOpen)}
           />
         {/if}
@@ -264,13 +321,25 @@
   {#snippet sidebar()}
     {#if !onSettings}
       <Sidebar
-        title="Places"
-        count={places.length}
+        title={sidebarTitle}
+        count={filtering ? undefined : places.length}
         open={sidebarOpen}
         onClose={() => (sidebarOpen = false)}
       >
         {#snippet extras()}
           <div class="sidebar-actions">
+            {#snippet searchIcon()}<Icon icon={Search} size="sm" />{/snippet}
+            <Input
+              type="search"
+              size="toolbar"
+              clearable
+              prefix={searchIcon}
+              aria-label="Search places"
+              placeholder="Search places"
+              value={$placesQuery}
+              oninput={(e) => placesQuery.set(e.currentTarget.value)}
+              onkeydown={handleSearchKey}
+            />
             <button
               class="new-place-btn"
               class:active={picking}
@@ -283,6 +352,49 @@
             {#if createError}
               <div class="action-error">{createError}</div>
             {/if}
+            <div class="place-filters">
+              <div
+                class="hstack"
+                style:--hstack-gap="var(--space-1)"
+                role="group"
+                aria-label="Filter places"
+              >
+                <Chip
+                  checked={searching ? $locationPlacesNearby : nearbyApplies}
+                  aria-pressed={searching ? $locationPlacesNearby : nearbyApplies}
+                  disabled={searching || anchor === null}
+                  title={searching
+                    ? 'Search looks through all places'
+                    : anchor === null
+                      ? 'No tracker position yet'
+                      : `Only places within ${LOCAL_RADIUS_KM} km of your last position`}
+                  onclick={() => locationPlacesNearby.update((on) => !on)}>Nearby</Chip
+                >
+                <Chip
+                  checked={$locationPlacesUnvisited}
+                  aria-pressed={$locationPlacesUnvisited}
+                  disabled={searching}
+                  title={searching
+                    ? 'Search looks through all places'
+                    : 'Only places with no recorded visit'}
+                  onclick={() => locationPlacesUnvisited.update((on) => !on)}>Not visited</Chip
+                >
+              </div>
+              <!-- Always rendered at two lines' height, so switching the filters,
+                   or a search starting, never moves the list below it. -->
+              <p class="place-scope caption">
+                {#if searching}
+                  Searching all places
+                {:else if anchor === null}
+                  No tracker position yet
+                {:else if nearbyApplies}
+                  Within {LOCAL_RADIUS_KM} km of your last position{#if anchorStale}
+                    · <Timestamp value={anchor.timestamp} format="relative" />{/if}
+                {:else}
+                  All places
+                {/if}
+              </p>
+            </div>
           </div>
 
           {#if selectedPlace && (statsLoading || placeStats)}
@@ -354,19 +466,42 @@
           {/if}
         {/snippet}
 
-        {#each groupedPlaces as [category, catPlaces] (category)}
-          <CategoryGroup label={category} count={catPlaces.length} collapsible>
-            {#each catPlaces as place (place.id)}
-              <ListRow
-                density="sm"
-                active={selectedPlace?.id === place.id}
-                onclick={() => handlePlaceClick(place)}
-              >
-                {place.name}
-              </ListRow>
-            {/each}
-          </CategoryGroup>
-        {/each}
+        {#if searching}
+          {#each $placeSearchResults.results as place (place.id)}
+            <ListRow
+              density="sm"
+              active={selectedPlace?.id === place.id}
+              onclick={() => handlePlaceClick(place)}
+              data-place-id={place.id}
+            >
+              {place.name}
+              {#snippet badge()}{@render distance(place)}{/snippet}
+              {#snippet meta()}<span class="caption">{place.category || 'other'}</span>{/snippet}
+            </ListRow>
+          {:else}
+            <EmptyState size="sm">No places match “{$placesQuery.trim()}”</EmptyState>
+          {/each}
+        {:else if filterEmptyMessage}
+          <EmptyState size="sm" actionLabel="Show all" onaction={showAllPlaces}>
+            {filterEmptyMessage}
+          </EmptyState>
+        {:else}
+          {#each groupedPlaces as [category, catPlaces] (category)}
+            <CategoryGroup label={category} count={catPlaces.length} collapsible>
+              {#each catPlaces as place (place.id)}
+                <ListRow
+                  density="sm"
+                  active={selectedPlace?.id === place.id}
+                  onclick={() => handlePlaceClick(place)}
+                  data-place-id={place.id}
+                >
+                  {place.name}
+                  {#snippet badge()}{@render distance(place)}{/snippet}
+                </ListRow>
+              {/each}
+            </CategoryGroup>
+          {/each}
+        {/if}
       </Sidebar>
     {/if}
   {/snippet}
@@ -426,6 +561,18 @@
   .new-place-btn.active {
     color: var(--accent-amber);
     border-color: var(--accent-amber);
+  }
+
+  .place-filters {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+  }
+
+  .place-scope {
+    margin: 0;
+    line-height: var(--leading-snug);
+    min-height: calc(2em * var(--leading-snug));
   }
 
   .action-error {
