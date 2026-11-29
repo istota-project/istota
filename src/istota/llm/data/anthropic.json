@@ -136,7 +136,7 @@
       "name": "Claude Opus 4.5",
       "family": "opus",
       "released": "2025-11-24",
-      "deprecated": false,
+      "deprecated": true,
       "context_window": 200000,
       "max_output_tokens": 64000,
       "input": [
