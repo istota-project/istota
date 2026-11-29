@@ -104,9 +104,9 @@ One reviewer reads the diff and the surrounding code itself, with read-only file
 
 | Skill | Keywords | CLI |
 |---|---|---|
-| `google_workspace` | google drive, google docs, google sheets, google calendar, google chat, spreadsheet, gws | yes -- a thin `istota-skill google_workspace …` entry point that execs the `gws` binary |
+| `google_workspace` | google drive, google docs, google sheets, google calendar, google chat, google workspace, gmail, spreadsheet, gws | yes -- a thin `istota-skill google_workspace …` entry point that execs the `gws` binary, plus `connect-link`, which sends the user a one-use link to connect Google from chat |
 
-Requires OAuth connection via the [web dashboard](../features/google-workspace.md). Token injected via `setup_env()` hook.
+Requires an OAuth connection, made in the [web dashboard](../features/google-workspace.md) or from chat through `connect-link` ([connecting from chat](../features/google-workspace.md#connecting-from-chat)). Token injected via `setup_env()` hook.
 
 ## Location
 
