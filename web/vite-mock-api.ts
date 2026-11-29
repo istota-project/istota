@@ -3264,6 +3264,7 @@ interface MockPlace {
   radius_meters: number;
   category: string;
   notes: string;
+  visit_count: number;
 }
 
 const mockPlaces: { places: MockPlace[] } = {
@@ -3276,6 +3277,7 @@ const mockPlaces: { places: MockPlace[] } = {
       radius_meters: 80,
       category: 'home',
       notes: '',
+      visit_count: 214,
     },
     {
       id: 2,
@@ -3285,6 +3287,7 @@ const mockPlaces: { places: MockPlace[] } = {
       radius_meters: 60,
       category: 'work',
       notes: '',
+      visit_count: 96,
     },
     {
       id: 3,
@@ -3294,6 +3297,7 @@ const mockPlaces: { places: MockPlace[] } = {
       radius_meters: 50,
       category: 'social',
       notes: '',
+      visit_count: 0,
     },
     {
       id: 4,
@@ -3303,6 +3307,7 @@ const mockPlaces: { places: MockPlace[] } = {
       radius_meters: 40,
       category: 'gym',
       notes: '',
+      visit_count: 31,
     },
     {
       id: 5,
@@ -3312,6 +3317,7 @@ const mockPlaces: { places: MockPlace[] } = {
       radius_meters: 75,
       category: 'shopping',
       notes: '',
+      visit_count: 5,
     },
     {
       id: 6,
@@ -3321,6 +3327,7 @@ const mockPlaces: { places: MockPlace[] } = {
       radius_meters: 30,
       category: 'food',
       notes: '',
+      visit_count: 0,
     },
     {
       id: 7,
@@ -3330,6 +3337,7 @@ const mockPlaces: { places: MockPlace[] } = {
       radius_meters: 100,
       category: 'family',
       notes: '',
+      visit_count: 12,
     },
     {
       id: 8,
@@ -3339,6 +3347,7 @@ const mockPlaces: { places: MockPlace[] } = {
       radius_meters: 45,
       category: 'work',
       notes: '',
+      visit_count: 0,
     },
     {
       id: 9,
@@ -3348,6 +3357,7 @@ const mockPlaces: { places: MockPlace[] } = {
       radius_meters: 35,
       category: 'medical',
       notes: '',
+      visit_count: 2,
     },
     {
       id: 10,
@@ -3357,6 +3367,7 @@ const mockPlaces: { places: MockPlace[] } = {
       radius_meters: 30,
       category: 'food',
       notes: '',
+      visit_count: 0,
     },
     {
       id: 11,
@@ -3366,6 +3377,7 @@ const mockPlaces: { places: MockPlace[] } = {
       radius_meters: 50,
       category: 'hotel',
       notes: '',
+      visit_count: 0,
     },
     {
       id: 12,
@@ -3375,6 +3387,70 @@ const mockPlaces: { places: MockPlace[] } = {
       radius_meters: 80,
       category: 'friend',
       notes: '',
+      visit_count: 7,
+    },
+    // Outside the 50 km Nearby radius from Berlin, so the filter visibly
+    // narrows the list; Potsdam is inside it. The diacritics and the address in
+    // notes give the search's folding something to find.
+    {
+      id: 13,
+      name: 'Lakeside Boathouse',
+      lat: 52.4009,
+      lon: 13.0591,
+      radius_meters: 60,
+      category: 'social',
+      notes: '',
+      visit_count: 0,
+    },
+    {
+      id: 14,
+      name: 'Riverside Bakery',
+      lat: 52.3472,
+      lon: 14.5506,
+      radius_meters: 40,
+      category: 'food',
+      notes: '',
+      visit_count: 0,
+    },
+    {
+      id: 15,
+      name: 'Pierogarnia pod Łukiem',
+      lat: 50.0614,
+      lon: 19.9366,
+      radius_meters: 40,
+      category: 'food',
+      notes: 'ul. Zielna 4, Kraków',
+      visit_count: 3,
+    },
+    {
+      id: 16,
+      name: 'Kawiarnia Źródło',
+      lat: 50.0647,
+      lon: 19.945,
+      radius_meters: 30,
+      category: 'cafe',
+      notes: '',
+      visit_count: 1,
+    },
+    {
+      id: 17,
+      name: 'Miradouro Café',
+      lat: 38.7139,
+      lon: -9.1334,
+      radius_meters: 40,
+      category: 'cafe',
+      notes: 'From an imported list: Lisbon',
+      visit_count: 0,
+    },
+    {
+      id: 18,
+      name: 'Taquería Luz',
+      lat: 33.9551,
+      lon: -118.3964,
+      radius_meters: 30,
+      category: 'food',
+      notes: 'From an imported list: LA',
+      visit_count: 0,
     },
   ],
 };
@@ -3547,6 +3623,57 @@ function distMeters(a: { lat: number; lon: number }, b: { lat: number; lon: numb
   const lat2 = toRad(b.lat);
   const h = Math.sin(dLat / 2) ** 2 + Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLon / 2) ** 2;
   return 2 * R * Math.asin(Math.sqrt(h));
+}
+
+/**
+ * The anchor `GET /location/places?near=last` measures from. Fresh by default,
+ * at the mock's current position; `VITE_MOCK_PLACES_ANCHOR` reaches the other
+ * sidebar states: `stale` (three days old, so the caption shows its age),
+ * `none` (no tracker fix: Nearby disabled), `krakow` (every nearby place
+ * visited, so Not visited empties the list) and `elsewhere` (nothing saved
+ * within 50 km).
+ */
+function mockPlacesAnchor(): {
+  lat: number;
+  lon: number;
+  timestamp: string;
+  source: 'last_fix';
+} | null {
+  const fix = mockCurrent.last_ping;
+  const at = (lat: number, lon: number, timestamp = fix.timestamp) => ({
+    lat,
+    lon,
+    timestamp,
+    source: 'last_fix' as const,
+  });
+  switch (process.env.VITE_MOCK_PLACES_ANCHOR) {
+    case 'none':
+      return null;
+    case 'stale':
+      return at(fix.lat, fix.lon, new Date(Date.now() - 3 * 86_400_000).toISOString());
+    case 'krakow':
+      return at(50.0619, 19.9369);
+    case 'elsewhere':
+      return at(64.1466, -21.9426);
+    default:
+      return at(fix.lat, fix.lon);
+  }
+}
+
+/** The real route's shape: name order without `near`, nearest first with it. */
+function mockPlacesResponse(url: string) {
+  const params = new URL(`http://x${url}`).searchParams;
+  const byName = (a: MockPlace, b: MockPlace) => a.name.localeCompare(b.name);
+  const places = [...mockPlaces.places].sort(byName);
+  if (params.get('near') !== 'last') return { places };
+  const anchor = mockPlacesAnchor();
+  if (!anchor) return { places, anchor: null };
+  const withinKm = Number(params.get('within_km'));
+  const measured = places
+    .map((p) => ({ ...p, distance_m: Math.round(distMeters(anchor, p)) }))
+    .filter((p) => !(withinKm > 0) || p.distance_m <= withinKm * 1000)
+    .sort((a, b) => a.distance_m - b.distance_m || byName(a, b));
+  return { places: measured, anchor };
 }
 
 function dropClusterNear(point: { lat: number; lon: number }, radius: number): void {
@@ -11499,12 +11626,13 @@ const handlers: MockHandler[] = [
         radius_meters: body?.radius_meters ?? 100,
         category: body?.category ?? 'other',
         notes: body?.notes ?? '',
+        visit_count: 0,
       };
       mockPlaces.places.push(created);
       dropClusterNear(created, created.radius_meters);
       return created;
     }
-    return mockPlaces;
+    return mockPlacesResponse(url);
   },
 
   // Dismissed clusters
