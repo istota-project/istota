@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.53.0] - 2026-11-29
+
 You can now give Istota a password, API key or token without pasting it into chat: ask it to store one and it sends a one-use link to your private chat, so the value never passes through the conversation or the model. Connecting your Google account works the same way. The places list on the Location page shows what is near you and what you have never visited, and finds a place by name, category or notes whatever its accents, as Cmd+K search now does too.
 
 Skills can ship as their own Python packages: copy a plugin's wheel onto the server, run `istota-stack plugins sync`, and enter its credentials in the new Plugins section of Settings. Daily database backups are compressed to about a third of their old size. This release has 88 commits, against 30 in 0.52.0 and 8 in 0.51.0; most of the rest keep one user's tasks and scheduled jobs out of another user's files and rooms, or stop skill jobs' output filling the memory index.
@@ -3618,7 +3620,8 @@ Breaking changes this release:
 - Hybrid context selection: recent N messages always included, older messages triaged by Haiku/Sonnet.
 - Native `imap-tools` + `smtplib` email backend with RFC 5322 References-header threading (replacing the pre-fork himalaya CLI).
 
-[Unreleased]: https://github.com/istota-project/istota/compare/v0.52.0...main
+[Unreleased]: https://github.com/istota-project/istota/compare/v0.53.0...main
+[0.53.0]: https://github.com/istota-project/istota/releases/tag/v0.53.0
 [0.52.0]: https://github.com/istota-project/istota/releases/tag/v0.52.0
 [0.51.0]: https://github.com/istota-project/istota/releases/tag/v0.51.0
 [0.50.0]: https://github.com/istota-project/istota/releases/tag/v0.50.0
