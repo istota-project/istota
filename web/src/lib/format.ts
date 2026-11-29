@@ -65,6 +65,12 @@ export function formatDistance(m: number): string {
   if (m < 1000) return `${Math.round(m)} m`;
   const km = m / 1000;
   // A tenth of a kilometre is worth reading across town, noise across a country.
-  if (Math.round(km * 10) < 100) return `${km.toFixed(1)} km`;
+  if (Math.round(km * 10) < 100) {
+    const tenths = km.toLocaleString(undefined, {
+      minimumFractionDigits: 1,
+      maximumFractionDigits: 1,
+    });
+    return `${tenths} km`;
+  }
   return `${Math.round(km).toLocaleString(undefined)} km`;
 }

@@ -3414,12 +3414,12 @@ const mockPlaces: { places: MockPlace[] } = {
     },
     {
       id: 15,
-      name: 'Pierogarnia pod Łukiem',
+      name: 'Przykładowa Łąka',
       lat: 50.0614,
       lon: 19.9366,
       radius_meters: 40,
       category: 'food',
-      notes: 'ul. Zielna 4, Kraków',
+      notes: 'ul. Przykładowa 1, Kraków',
       visit_count: 3,
     },
     {

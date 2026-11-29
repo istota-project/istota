@@ -7,7 +7,7 @@
  * that motivated the move is written down where the survivor lives.
  */
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { formatAmount, formatBytes, formatDecimal, formatDistance } from '$lib/format';
 
@@ -61,9 +61,19 @@ describe('formatDistance', () => {
   });
 
   it('renders one decimal of a kilometre from 1000 m up to 10 km', () => {
-    expect(formatDistance(1000)).toBe('1.0 km');
-    expect(formatDistance(4200)).toBe('4.2 km');
-    expect(formatDistance(9940)).toBe('9.9 km');
+    const tenths = (km: number) =>
+      `${km.toLocaleString(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} km`;
+    expect(formatDistance(1000)).toBe(tenths(1));
+    expect(formatDistance(4200)).toBe(tenths(4.2));
+    expect(formatDistance(9940)).toBe(tenths(9.9));
+  });
+
+  it('uses the same locale for the decimal as for the thousands', () => {
+    const spy = vi.spyOn(Number.prototype, 'toLocaleString');
+    formatDistance(4200);
+    formatDistance(2312500);
+    expect(spy).toHaveBeenCalledTimes(2);
+    spy.mockRestore();
   });
 
   it('renders whole kilometres from 10 km, grouped by the locale', () => {
