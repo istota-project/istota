@@ -7,9 +7,9 @@
  * that motivated the move is written down where the survivor lives.
  */
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
-import { formatAmount, formatBytes, formatDecimal } from '$lib/format';
+import { formatAmount, formatBytes, formatDecimal, formatDistance } from '$lib/format';
 
 describe('formatBytes', () => {
   it('answers 1536 the way the health helper did, not the way /admin did', () => {
@@ -47,5 +47,38 @@ describe('formatDecimal and formatAmount', () => {
     // figure; `formatAmount` is the one that owns the sign and the currency.
     expect(formatAmount(-1234.5, 'USD')).toBe(`-${formatDecimal(1234.5)} USD`);
     expect(formatAmount(1234.5, 'USD')).toBe(`${formatDecimal(1234.5)} USD`);
+  });
+});
+
+describe('formatDistance', () => {
+  it('renders whole metres under a kilometre', () => {
+    expect(formatDistance(350)).toBe('350 m');
+    expect(formatDistance(12.4)).toBe('12 m');
+  });
+
+  it('chooses the unit before rounding, so 999.6 stays in metres', () => {
+    expect(formatDistance(999.6)).toBe('1000 m');
+  });
+
+  it('renders one decimal of a kilometre from 1000 m up to 10 km', () => {
+    const tenths = (km: number) =>
+      `${km.toLocaleString(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} km`;
+    expect(formatDistance(1000)).toBe(tenths(1));
+    expect(formatDistance(4200)).toBe(tenths(4.2));
+    expect(formatDistance(9940)).toBe(tenths(9.9));
+  });
+
+  it('uses the same locale for the decimal as for the thousands', () => {
+    const spy = vi.spyOn(Number.prototype, 'toLocaleString');
+    formatDistance(4200);
+    formatDistance(2312500);
+    expect(spy).toHaveBeenCalledTimes(2);
+    spy.mockRestore();
+  });
+
+  it('renders whole kilometres from 10 km, grouped by the locale', () => {
+    expect(formatDistance(9960)).toBe('10 km');
+    expect(formatDistance(38000)).toBe('38 km');
+    expect(formatDistance(2312500)).toBe(`${(2313).toLocaleString(undefined)} km`);
   });
 });

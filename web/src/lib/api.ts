@@ -1928,10 +1928,24 @@ export interface Place {
   radius_meters: number;
   category: string;
   notes?: string | null;
+  /** Rows in `visits` for this place; 0 is never visited. */
+  visit_count: number;
+  /** Metres from the response's anchor, present only when there is one. */
+  distance_m?: number;
+}
+
+/** Where `distance_m` was measured from: the newest tracker fix, or a given point. */
+export interface PlacesAnchor {
+  lat: number;
+  lon: number;
+  timestamp: string | null;
+  source: 'last_fix' | 'point';
 }
 
 export interface PlacesResponse {
   places: Place[];
+  /** Present when the request asked for `near`; null when there is no fix yet. */
+  anchor?: PlacesAnchor | null;
 }
 
 export interface PlaceStats {
@@ -2002,8 +2016,9 @@ export async function getDaySummary(date?: string): Promise<DaySummary> {
   return apiFetch<DaySummary>(`/location/day-summary${qs ? '?' + qs : ''}`);
 }
 
-export async function getLocationPlaces(): Promise<PlacesResponse> {
-  return apiFetch<PlacesResponse>('/location/places');
+export async function getLocationPlaces(opts: { near?: 'last' } = {}): Promise<PlacesResponse> {
+  const qs = opts.near ? `?near=${opts.near}` : '';
+  return apiFetch<PlacesResponse>(`/location/places${qs}`);
 }
 
 export async function createPlace(data: {

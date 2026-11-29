@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { LocationPing } from '$lib/api';
+  import { formatDistance } from '$lib/format';
 
   interface Props {
     pings: LocationPing[];
@@ -44,10 +45,6 @@
     };
   });
 
-  function formatDist(m: number): string {
-    return m >= 1000 ? `${(m / 1000).toFixed(1)} km` : `${Math.round(m)} m`;
-  }
-
   function formatSpeed(ms: number): string {
     return `${(ms * 3.6).toFixed(0)} km/h`;
   }
@@ -57,7 +54,7 @@
   <div class="day-stats">
     <div class="stat-row">
       <span class="stat-label caption">Distance</span>
-      <span class="stat-value">{formatDist(stats.totalDist)}</span>
+      <span class="stat-value">{formatDistance(stats.totalDist)}</span>
     </div>
     {#if stats.maxSpeed > 0}
       <div class="stat-row">

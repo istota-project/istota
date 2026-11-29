@@ -15,9 +15,12 @@
   import { elevationSummary } from '$lib/location-elevation';
   import {
     locationPlaces,
+    visiblePlaces,
     mapFlyTo,
     selectedPlaceId,
     onPlaceMove,
+    onPlaceSelect,
+    onPlaceDeselect,
     pickingPlace,
     requestNewPlace,
   } from '$lib/stores/location';
@@ -44,11 +47,24 @@
   });
   urlSelection.start();
 
+  // A deep link is applied once, when its place has loaded. Applying it on every
+  // reload of the places list snapped the map back to it after the user had
+  // picked another place.
   $effect(() => {
-    const place = $locationPlaces.find((p) => p.id === requestedPlaceId);
-    if (requestedPlaceId !== null) {
-      selectedPlaceId.set(place?.id ?? null);
-      if (place) mapComponent?.flyTo(place.lat, place.lon, 15);
+    const id = requestedPlaceId;
+    if (id === null) return;
+    const place = $locationPlaces.find((p) => p.id === id);
+    if (!place) {
+      selectedPlaceId.set(null);
+      return;
+    }
+    requestedPlaceId = null;
+    const select = $onPlaceSelect;
+    if (select) {
+      select(place);
+    } else {
+      selectedPlaceId.set(place.id);
+      mapComponent?.flyTo(place.lat, place.lon, 15);
     }
   });
 
@@ -75,8 +91,6 @@
   $effect(() => {
     saveSetting('location.panelOpen', panelOpen);
   });
-
-  let places = $derived($locationPlaces);
 
   let currentPos = $derived(
     current?.last_ping
@@ -158,6 +172,13 @@
     }
   }
 
+  // Looked up in every place, not the visible ones, so a selected place the
+  // filters only retain still resolves. The layout's handler moves the map.
+  function handlePlaceClick(placeId: number) {
+    const place = $locationPlaces.find((p) => p.id === placeId);
+    if (place) $onPlaceSelect?.(place, { fromMap: true });
+  }
+
   function handleStopClick(stop: DaySummaryStop) {
     mapComponent?.flyTo(stop.lat, stop.lon);
   }
@@ -193,7 +214,7 @@
       <LocationMap
         bind:this={mapComponent}
         {pings}
-        {places}
+        places={$visiblePlaces}
         currentPosition={currentPos}
         {currentSource}
         showPath={true}
@@ -201,6 +222,8 @@
         onPlaceMove={$onPlaceMove}
         pickingLocation={$pickingPlace}
         onMapClick={(lat, lon) => $requestNewPlace?.({ lat, lon })}
+        onPlaceClick={handlePlaceClick}
+        onEmptyClick={() => $onPlaceDeselect?.()}
       />
     </div>
 

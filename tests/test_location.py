@@ -127,6 +127,13 @@ def _run_cli(fn, db_path, *, exit_code=None, **attrs):
         return _capture(fn, args, exit_code=exit_code)
 
 
+def _places_args(**over):
+    """`places` flags at their parser defaults, overridden by ``over``."""
+    args = {"near": False, "at": None, "within_km": None, "search": None}
+    args.update(over)
+    return args
+
+
 def _patch_nominatim(method, *, returns=None, side_effect=None):
     geolocator = MagicMock()
     getattr(geolocator, method).return_value = returns
@@ -656,11 +663,96 @@ class TestLocationCLI:
         db_path = _init_loc_db(tmp_path)
         pid = _add_place(db_path, "home", radius_meters=150, category="home")
 
-        output = _run_cli(_skill().cmd_places, db_path)
+        output = _run_cli(_skill().cmd_places, db_path, **_places_args())
         assert len(output) == 1
         assert output[0]["id"] == pid
         assert output[0]["name"] == "home"
         assert output[0]["radius_meters"] == 150
+        assert output[0]["visit_count"] == 0
+
+    def test_places_near_within_km_prints_the_envelope(self, tmp_path):
+        db_path = _init_loc_db(tmp_path)
+        _ping(db_path, "2026-03-16T10:00:00Z", 0.0, 0.0)
+        _add_place(db_path, "far", lat=0.0, lon=1.0)
+        _add_place(db_path, "near", lat=0.0, lon=0.01)
+
+        output = _run_cli(_skill().cmd_places, db_path,
+                          **_places_args(near=True, within_km=50))
+
+        assert list(output) == ["anchor", "places"]
+        assert output["anchor"]["source"] == "last_fix"
+        assert output["anchor"]["timestamp"].startswith("2026-03-16T10:00:00")
+        assert [p["name"] for p in output["places"]] == ["near"]
+        assert output["places"][0]["distance_m"] == round(haversine(0.0, 0.0, 0.0, 0.01))
+
+    def test_places_at_measures_from_the_point(self, tmp_path):
+        db_path = _init_loc_db(tmp_path)
+        _add_place(db_path, "b", lat=10.0, lon=10.0)
+        _add_place(db_path, "a", lat=0.0, lon=0.0)
+
+        output = _run_cli(_skill().cmd_places, db_path,
+                          **_places_args(at="10, 10"))
+
+        assert output["anchor"] == {"lat": 10.0, "lon": 10.0, "timestamp": None, "source": "point"}
+        assert [p["name"] for p in output["places"]] == ["b", "a"]
+
+    @pytest.mark.parametrize(("at", "named"), [
+        ("91,0", "--at latitude"),
+        ("0,-181", "--at longitude"),
+        ("nan,0", "--at latitude"),
+        ("1,2,3", "--at must be LAT,LON"),
+        ("north,0", "--at must be LAT,LON"),
+    ])
+    def test_places_at_refuses_a_bad_point(self, tmp_path, at, named):
+        db_path = _init_loc_db(tmp_path)
+        output = _run_cli(_skill().cmd_places, db_path, exit_code=1,
+                          **_places_args(at=at))
+        assert output["status"] == "error"
+        assert output["error"].startswith(named)
+
+    @pytest.mark.parametrize(("args", "message"), [
+        ({"within_km": 50}, "--within-km needs --near or --at"),
+        ({"near": True, "within_km": 0}, "--within-km must be"),
+        ({"near": True, "within_km": float("nan")}, "--within-km must be"),
+    ])
+    def test_places_within_km_refusals(self, tmp_path, args, message):
+        db_path = _init_loc_db(tmp_path)
+        output = _run_cli(_skill().cmd_places, db_path, exit_code=1,
+                          **_places_args(**args))
+        assert output["error"].startswith(message)
+
+    def test_places_near_and_at_are_exclusive(self, capsys):
+        with pytest.raises(SystemExit) as exc:
+            _skill().build_parser().parse_args(["places", "--near", "--at", "0,0"])
+        assert exc.value.code == 2
+        assert "not allowed with" in capsys.readouterr().err
+
+    def test_places_parser_reads_the_flags(self):
+        args = _skill().build_parser().parse_args(
+            ["places", "--near", "--within-km", "50", "--search", "bulke"])
+        assert (args.near, args.at, args.within_km, args.search) == (True, None, 50.0, "bulke")
+
+    def test_places_search_prints_a_bare_list_of_matches(self, tmp_path):
+        db_path = _init_loc_db(tmp_path)
+        _add_place(db_path, "Bułkę i Kawę", lat=52.2, lon=21.0, category="bakery")
+        _add_place(db_path, "Corner Cafe", lat=34.0, lon=-118.0, notes="near the bulk store")
+
+        output = _run_cli(_skill().cmd_places, db_path, **_places_args(search="bulke"))
+
+        assert [p["name"] for p in output] == ["Bułkę i Kawę"]
+
+    def test_places_search_with_near_prints_the_envelope(self, tmp_path):
+        db_path = _init_loc_db(tmp_path)
+        _ping(db_path, "2026-03-16T10:00:00Z", 34.0, -118.0)
+        _add_place(db_path, "Bułkę i Kawę", lat=52.2, lon=21.0)
+        _add_place(db_path, "Corner Cafe", lat=34.0, lon=-118.0)
+
+        output = _run_cli(_skill().cmd_places, db_path,
+                          **_places_args(search="bulke", near=True))
+
+        assert output["anchor"]["source"] == "last_fix"
+        assert [p["name"] for p in output["places"]] == ["Bułkę i Kawę"]
+        assert output["places"][0]["distance_m"] > 9_000_000
 
     def test_update_by_name(self, tmp_path):
         db_path = _init_loc_db(tmp_path)
@@ -3037,3 +3129,206 @@ class TestHistoryCarriesSource:
 
         assert [p["source"] for p in dated] == ["garmin"]
         assert [p["source"] for p in undated] == ["overland"]
+
+
+def _ping(db_path, ts, lat, lon, source="overland"):
+    with location_db.connect(db_path) as conn:
+        location_db.insert_ping(conn, ts, lat, lon, accuracy=5.0, source=source)
+        conn.commit()
+
+
+class TestPlacesNear:
+    def test_anchor_orders_by_parsed_time_not_string(self, tmp_path):
+        from istota.location.logic import places_anchor
+        db_path = _init_loc_db(tmp_path)
+        # 21:00+02:00 is 19:00Z: lexically larger, an hour older.
+        _ping(db_path, "2026-03-16T21:00:00+02:00", 52.0, 21.0)
+        _ping(db_path, "2026-03-16T20:00:00Z", 34.0, -118.0)
+        with location_db.connect(db_path) as conn:
+            anchor = places_anchor(conn)
+        assert anchor["lat"] == 34.0 and anchor["lon"] == -118.0
+        assert anchor["source"] == "last_fix"
+        assert anchor["timestamp"].startswith("2026-03-16T20:00:00")
+
+    def test_anchor_ignores_garmin_rows(self, tmp_path):
+        from istota.location.logic import places_anchor
+        db_path = _init_loc_db(tmp_path)
+        _ping(db_path, "2026-03-17T10:00:00Z", 10.0, 10.0, source="garmin")
+        with location_db.connect(db_path) as conn:
+            assert places_anchor(conn) is None
+        _ping(db_path, "2026-03-16T10:00:00Z", 34.0, -118.0)
+        with location_db.connect(db_path) as conn:
+            anchor = places_anchor(conn)
+        assert (anchor["lat"], anchor["lon"]) == (34.0, -118.0)
+
+    def test_anchor_skips_out_of_range_coordinates(self, tmp_path):
+        from istota.location.logic import places_anchor
+        db_path = _init_loc_db(tmp_path)
+        _ping(db_path, "2026-03-16T10:00:00Z", 34.0, -118.0)
+        _ping(db_path, "2026-03-16T11:00:00Z", 95.0, -118.0)
+        with location_db.connect(db_path) as conn:
+            assert places_anchor(conn)["lat"] == 34.0
+
+    def test_anchor_skips_a_fix_stamped_in_the_future(self, tmp_path):
+        from datetime import datetime, timezone
+        from istota.location.logic import places_anchor
+        db_path = _init_loc_db(tmp_path)
+        now = datetime(2026, 3, 16, 12, 0, tzinfo=timezone.utc)
+        _ping(db_path, "2030-01-01T00:00:00Z", 10.0, 10.0)
+        _ping(db_path, "2026-03-16T12:01:00Z", 52.0, 21.0)
+        _ping(db_path, "2026-03-16T11:00:00Z", 34.0, -118.0)
+        with location_db.connect(db_path) as conn:
+            anchor = places_anchor(conn, now)
+        # A minute ahead is clock skew the sharing projection allows too.
+        assert (anchor["lat"], anchor["lon"]) == (52.0, 21.0)
+
+    def test_near_last_sorts_by_distance_then_name(self, tmp_path):
+        from istota.location.logic import location_places
+        db_path = _init_loc_db(tmp_path)
+        _ping(db_path, "2026-03-16T10:00:00Z", 0.0, 0.0)
+        _add_place(db_path, "far", lat=0.0, lon=0.01)
+        _add_place(db_path, "b-near", lat=0.0, lon=0.001)
+        _add_place(db_path, "a-near", lat=0.0, lon=-0.001)
+
+        out = location_places(db_path, near="last")
+
+        assert [p["name"] for p in out["places"]] == ["a-near", "b-near", "far"]
+        assert all(isinstance(p["distance_m"], int) for p in out["places"])
+        assert out["places"][2]["distance_m"] == round(haversine(0.0, 0.0, 0.0, 0.01))
+        assert out["anchor"]["source"] == "last_fix"
+
+    def test_within_m_is_inclusive_at_the_boundary(self, tmp_path):
+        from istota.location.logic import location_places
+        db_path = _init_loc_db(tmp_path)
+        _add_place(db_path, "edge", lat=0.001, lon=0.0)
+        radius = round(haversine(0.0, 0.0, 0.001, 0.0))
+
+        kept = location_places(db_path, near=(0.0, 0.0), within_m=radius)
+        dropped = location_places(db_path, near=(0.0, 0.0), within_m=radius - 1)
+
+        assert [p["name"] for p in kept["places"]] == ["edge"]
+        assert dropped["places"] == []
+
+    def test_no_pings_returns_all_places_in_name_order(self, tmp_path):
+        from istota.location.logic import location_places
+        db_path = _init_loc_db(tmp_path)
+        _ping(db_path, "2026-03-16T10:00:00Z", 0.0, 0.0, source="garmin")
+        _add_place(db_path, "zulu", lat=0.0, lon=10.0)
+        _add_place(db_path, "alpha", lat=0.0, lon=50.0)
+
+        out = location_places(db_path, near="last", within_m=1)
+
+        assert out["anchor"] is None
+        assert [p["name"] for p in out["places"]] == ["alpha", "zulu"]
+        assert all("distance_m" not in p for p in out["places"])
+
+    def test_point_anchor(self, tmp_path):
+        from istota.location.logic import location_places
+        db_path = _init_loc_db(tmp_path)
+        _add_place(db_path, "x", lat=1.0, lon=1.0)
+
+        out = location_places(db_path, near=(1.0, 1.0))
+
+        assert out["anchor"] == {"lat": 1.0, "lon": 1.0, "timestamp": None, "source": "point"}
+        assert out["places"][0]["distance_m"] == 0
+
+    def test_visit_count(self, tmp_path):
+        from istota.location.logic import location_places
+        db_path = _init_loc_db(tmp_path)
+        visited = _add_place(db_path, "visited")
+        _add_place(db_path, "never")
+        with location_db.connect(db_path) as conn:
+            closed = location_db.open_visit(conn, visited, "visited", "2026-03-15T10:00:00Z")
+            location_db.close_visit(conn, closed, "2026-03-15T11:00:00Z")
+            location_db.open_visit(conn, visited, "visited", "2026-03-16T10:00:00Z")
+            location_db.open_visit(conn, None, "elsewhere", "2026-03-16T12:00:00Z")
+            conn.commit()
+
+        out = location_places(db_path)
+
+        assert "anchor" not in out
+        assert {p["name"]: p["visit_count"] for p in out["places"]} == {"never": 0, "visited": 2}
+
+    def test_within_m_without_near_raises(self, tmp_path):
+        from istota.location.logic import location_places
+        with pytest.raises(ValueError):
+            location_places(_init_loc_db(tmp_path), within_m=100)
+
+
+def _search_cases():
+    from pathlib import Path
+    path = Path(__file__).resolve().parents[1] / "web" / "src" / "lib" / "location-search.cases.json"
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+class TestPlaceSearch:
+    @pytest.mark.parametrize(("raw", "folded"), [
+        ("Łódź", "lodz"),
+        ("Bułkę", "bulke"),
+        ("Straße", "strasse"),
+        ("Smørrebrød", "smorrebrod"),
+        ("Dükkanı", "dukkani"),
+    ])
+    def test_fold_text(self, raw, folded):
+        from istota.lib.text_match import fold_text
+        assert fold_text(raw) == folded
+
+    def test_fold_text_composed_and_decomposed_agree(self):
+        import unicodedata
+        from istota.lib.text_match import fold_text
+        composed = unicodedata.normalize("NFC", "Ogród")
+        decomposed = unicodedata.normalize("NFD", "Ogród")
+        assert composed != decomposed
+        assert fold_text(composed) == fold_text(decomposed) == "ogrod"
+
+    @pytest.mark.parametrize("case", _search_cases(), ids=lambda c: c["query"])
+    def test_shared_case_table(self, tmp_path, case):
+        from istota.location.logic import location_places
+        db_path = _init_loc_db(tmp_path)
+        for place in case["places"]:
+            _add_place(db_path, place["name"], category=place.get("category"), notes=place.get("notes"))
+
+        out = location_places(db_path, q=case["query"])
+
+        assert [p["name"] for p in out["places"]] == case["expected"], case["why"]
+
+    def test_query_with_anchor_ranks_tier_then_distance(self, tmp_path):
+        from istota.location.logic import location_places
+        db_path = _init_loc_db(tmp_path)
+        _ping(db_path, "2026-03-16T10:00:00Z", 0.0, 0.0)
+        _add_place(db_path, "Ramen Far", lat=0.0, lon=0.05)
+        _add_place(db_path, "Ramen Near", lat=0.0, lon=0.001)
+        _add_place(db_path, "Noodle Next Door", lat=0.0, lon=0.0001, notes="ramen")
+
+        out = location_places(db_path, near="last", q="ramen")
+
+        assert [p["name"] for p in out["places"]] == ["Ramen Near", "Ramen Far", "Noodle Next Door"]
+        assert out["anchor"]["source"] == "last_fix"
+
+    def test_query_with_within_m_drops_a_far_match(self, tmp_path):
+        from istota.location.logic import location_places
+        db_path = _init_loc_db(tmp_path)
+        _add_place(db_path, "Ramen Near", lat=0.0, lon=0.001)
+        _add_place(db_path, "Ramen Far", lat=0.0, lon=1.0)
+
+        out = location_places(db_path, near=(0.0, 0.0), within_m=1000, q="ramen")
+
+        assert [p["name"] for p in out["places"]] == ["Ramen Near"]
+
+    @pytest.mark.parametrize("q", ["", "   ", "-", '""'])
+    def test_query_without_terms_is_no_query(self, tmp_path, q):
+        from istota.location.logic import location_places
+        db_path = _init_loc_db(tmp_path)
+        _add_place(db_path, "Zulu")
+        _add_place(db_path, "Alpha", notes="x")
+
+        assert location_places(db_path, q=q) == location_places(db_path)
+
+    def test_relaxed_mode_matches_any_term(self):
+        from istota.lib.text_match import parse_query
+        from istota.location.logic import place_search_tier
+        place = {"name": "Ramen Corner", "category": "restaurant", "notes": None}
+        terms = parse_query("ramen absent")
+
+        assert place_search_tier(place, terms, "ramen absent") is None
+        assert place_search_tier(place, terms, "ramen absent", mode="relaxed") == 1

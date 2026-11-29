@@ -15,7 +15,7 @@ Results are grouped by source. Use the up and down arrows to select a result, En
 | Briefings | Archived subjects and bodies | The briefing |
 | Feeds | Entry titles, authors and article text | The entry reader |
 | Health | Your documents, lab panels and markers, encounters, diagnoses and immunizations | The matching health record |
-| Location | Saved place names, categories and notes | The place on the map |
+| Location | Saved place names, categories and notes, ignoring case and accents | The place on the map |
 | Transactions | Payees and narrations in your default ledger | Transactions for that account and year |
 
 Module sources appear only when that module is available and enabled for you. Transactions run only after you choose **Search Transactions** or select Transactions in the source dropdown, because querying a ledger takes longer than the other sources. This uses the transactions page's filter: regular expressions and `#tag` queries work, and words are joined into one filter. There is no partial-match fallback for transactions. Results are posting rows, so one transaction split across accounts can appear more than once.
@@ -28,7 +28,7 @@ Search normally requires every word. A source with no exact matches can return p
 
 Chats and feeds match word prefixes and quoted phrases. Memory uses its existing text index; quoted memory phrases are searched as separate words. Other sources use substring matching over their text fields. Search is text-based and does not use vector embeddings or change the chat `!search` command.
 
-Chats, feeds and indexed memory ignore common accent differences, so `cafe` can match `café`. Case folding for the smaller SQLite sources is ASCII-only: `ÉTÉ` need not match `été`. A continuous run of CJK characters is one token in the full-text indexes; a substring of that run will not match. Try a complete word or a different source when these limits affect a query.
+Chats, feeds and indexed memory ignore common accent differences, so `cafe` can match `café`. Location ignores case and accents too, including letters such as `ł` and `ß` that have no accent to drop, so `lodz` finds `Łódź` and `strasse` finds `Straße`, and the matched letters are marked in the original spelling. Places whose name matches every word come before places matched only by category or notes, and an exact name match comes first. Case folding for the other smaller SQLite sources is ASCII-only: `ÉTÉ` need not match `été`. A continuous run of CJK characters is one token in the full-text indexes; a substring of that run will not match. Try a complete word or a different source when these limits affect a query.
 
 ## Opening results
 

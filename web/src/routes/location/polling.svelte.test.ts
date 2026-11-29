@@ -8,14 +8,28 @@ vi.mock('$lib/api', () => api);
 await fillApiDouble(api);
 
 const flyTo = vi.hoisted(() => vi.fn());
+// The props object the page handed the map; its getters read the page's current values.
+const mapProps = vi.hoisted(() => ({ current: null as Record<string, unknown> | null }));
 vi.mock('$lib/components/location/LocationMap.svelte', () => ({
-  default: () => ({ flyTo }),
+  default: (_anchor: unknown, props: Record<string, unknown>) => {
+    mapProps.current = props;
+    return { flyTo };
+  },
 }));
 
 import { getDaySummary, getLocationCurrent, getLocationPings } from '$lib/api';
 import Page from './+page.svelte';
 import { get } from 'svelte/store';
-import { locationPlaces, selectedPlaceId } from '$lib/stores/location';
+import {
+  locationPlaces,
+  locationPlacesNearby,
+  locationPlacesUnvisited,
+  onPlaceDeselect,
+  onPlaceSelect,
+  placesAnchor,
+  placesQuery,
+  selectedPlaceId,
+} from '$lib/stores/location';
 import { page } from '../../../vitest-stubs/app-state.svelte';
 import { __history } from '../../../vitest-stubs/app-navigation';
 
@@ -59,7 +73,14 @@ function summary(date: string, stops = 0): DaySummary {
 beforeEach(() => {
   __history.reset('/istota/location/');
   locationPlaces.set([]);
+  placesAnchor.set(null);
+  placesQuery.set('');
+  locationPlacesNearby.set(true);
+  locationPlacesUnvisited.set(false);
   selectedPlaceId.set(null);
+  onPlaceSelect.set(undefined);
+  onPlaceDeselect.set(undefined);
+  mapProps.current = null;
   vi.useFakeTimers();
   vi.setSystemTime(new Date(2026, 7, 31, 23, 59, 30));
   vi.mocked(getLocationCurrent).mockResolvedValue({ last_ping: null, current_visit: null });
@@ -132,8 +153,8 @@ it('selects search places after the list loads and on same-route navigation', as
   render(Page);
   await waitFor(() => expect(getLocationCurrent).toHaveBeenCalledTimes(1));
   locationPlaces.set([
-    { id: 1, name: 'Alpha', lat: 0, lon: 0, radius_meters: 100, category: '' },
-    { id: 2, name: 'Beta', lat: 1, lon: 1, radius_meters: 100, category: '' },
+    { id: 1, name: 'Alpha', lat: 0, lon: 0, radius_meters: 100, category: '', visit_count: 0 },
+    { id: 2, name: 'Beta', lat: 1, lon: 1, radius_meters: 100, category: '', visit_count: 0 },
   ]);
   await waitFor(() => expect(get(selectedPlaceId)).toBe(2));
   expect(flyTo).toHaveBeenLastCalledWith(1, 1, 15);
@@ -141,7 +162,83 @@ it('selects search places after the list loads and on same-route navigation', as
   page.state = {};
   await waitFor(() => expect(get(selectedPlaceId)).toBe(1));
   expect(flyTo).toHaveBeenLastCalledWith(0, 0, 15);
+  // A reload of the places list does not re-apply the link over a later pick.
+  selectedPlaceId.set(null);
+  locationPlaces.set([...get(locationPlaces)]);
+  await Promise.resolve();
+  expect(get(selectedPlaceId)).toBe(null);
   page.url = new URL('http://localhost/istota/location/?place=999');
   page.state = {};
   await waitFor(() => expect(get(selectedPlaceId)).toBe(null));
+});
+
+it('draws the places the sidebar lists, not every place', async () => {
+  vi.useRealTimers();
+  render(Page);
+  await waitFor(() => expect(mapProps.current).not.toBeNull());
+  const near = { radius_meters: 100, category: '', visit_count: 0, lat: 0, lon: 0 };
+  locationPlaces.set([
+    { ...near, id: 1, name: 'Near', distance_m: 300 },
+    { ...near, id: 2, name: 'Far', distance_m: 900_000 },
+  ]);
+  placesAnchor.set({ lat: 0, lon: 0, timestamp: null, source: 'point' });
+  const mapped = () => (mapProps.current?.places as { name: string }[]).map((p) => p.name);
+
+  await waitFor(() => expect(mapped()).toEqual(['Near']));
+  placesQuery.set('far');
+  await waitFor(() => expect(mapped()).toEqual(['Far']));
+  placesQuery.set('');
+  locationPlacesNearby.set(false);
+  await waitFor(() => expect(mapped()).toEqual(['Near', 'Far']));
+});
+
+it('hands a deep-linked place to the layout handler once', async () => {
+  vi.useRealTimers();
+  const select = vi.fn();
+  onPlaceSelect.set(select);
+  __history.reset('/istota/location/?place=2');
+  render(Page);
+  await waitFor(() => expect(getLocationCurrent).toHaveBeenCalledTimes(1));
+  const beta = {
+    id: 2,
+    name: 'Beta',
+    lat: 1,
+    lon: 1,
+    radius_meters: 100,
+    category: '',
+    visit_count: 0,
+  };
+  locationPlaces.set([beta]);
+  await waitFor(() => expect(select).toHaveBeenCalledWith(beta));
+  locationPlaces.set([{ ...beta }]);
+  await Promise.resolve();
+  expect(select).toHaveBeenCalledTimes(1);
+});
+
+it('hands a place clicked on the map to the layout, even one the filters hide', async () => {
+  vi.useRealTimers();
+  const select = vi.fn();
+  const deselect = vi.fn();
+  onPlaceSelect.set(select);
+  onPlaceDeselect.set(deselect);
+  render(Page);
+  await waitFor(() => expect(mapProps.current).not.toBeNull());
+  const base = { radius_meters: 100, category: '', visit_count: 0, lat: 0, lon: 0 };
+  const far = { ...base, id: 2, name: 'Far', distance_m: 900_000 };
+  locationPlaces.set([{ ...base, id: 1, name: 'Near', distance_m: 300 }, far]);
+  placesAnchor.set({ lat: 0, lon: 0, timestamp: null, source: 'point' });
+  await waitFor(() =>
+    expect((mapProps.current?.places as { name: string }[]).map((p) => p.name)).toEqual(['Near']),
+  );
+
+  const onPlaceClick = mapProps.current?.onPlaceClick as (id: number) => void;
+  onPlaceClick(2);
+  expect(select).toHaveBeenCalledWith(far, { fromMap: true });
+  onPlaceClick(999);
+  expect(select).toHaveBeenCalledTimes(1);
+
+  (mapProps.current?.onEmptyClick as () => void)();
+  expect(deselect).toHaveBeenCalledTimes(1);
+  // The page does not move the map itself; the layout's handler does.
+  expect(flyTo).not.toHaveBeenCalled();
 });

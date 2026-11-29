@@ -20386,8 +20386,8 @@ def _location_query_day_summary(db_path: str, tz_name: str, date: str | None) ->
         )
 
 
-def _location_query_places(db_path: str) -> dict:
-    return location_places(db_path)
+def _location_query_places(db_path: str, near=None, within_m=None, q=None) -> dict:
+    return location_places(db_path, near=near, within_m=within_m, q=q)
 
 
 def _location_create_place(db_path: str, data: dict) -> dict:
@@ -21002,12 +21002,37 @@ async def api_location_day_summary(
 
 
 @api_router.get("/location/places")
-async def api_location_places(user: dict = Depends(_require_api_auth)):
+async def api_location_places(
+    user: dict = Depends(_require_api_auth),
+    near: str = Query(default=""),
+    lat: float | None = Query(default=None),
+    lon: float | None = Query(default=None),
+    within_km: float | None = Query(default=None, gt=0, le=20000),
+    q: str = Query(default="", max_length=200),
+):
+    if near not in ("", "last"):
+        return JSONResponse({"error": "near must be 'last'"}, status_code=400)
+    if (lat is None) != (lon is None):
+        return JSONResponse({"error": "lat and lon must be given together"}, status_code=400)
+    anchor = "last" if near == "last" else None
+    if lat is not None:
+        # The negated range test also refuses NaN, which compares false.
+        if not -90 <= lat <= 90:
+            return JSONResponse({"error": "lat must be between -90 and 90"}, status_code=400)
+        if not -180 <= lon <= 180:
+            return JSONResponse({"error": "lon must be between -180 and 180"}, status_code=400)
+        anchor = (lat, lon)
+    if within_km is not None and anchor is None:
+        return JSONResponse({"error": "within_km needs near or lat/lon"}, status_code=400)
+    within_m = within_km * 1000 if within_km is not None else None
+
     loc = _get_location_config(user["username"])
     if not loc:
         return JSONResponse({"error": "location not available"}, status_code=404)
     db_path, _user_id, _ = loc
-    return await asyncio.to_thread(_location_query_places, db_path)
+    return await asyncio.to_thread(
+        _location_query_places, db_path, anchor, within_m, q or None,
+    )
 
 
 @api_router.post("/location/places")

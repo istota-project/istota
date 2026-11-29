@@ -1,5 +1,6 @@
 """Literal search terms, SQLite predicates and plain-text snippet offsets."""
 
+import functools
 import re
 import unicodedata
 from dataclasses import dataclass
@@ -28,6 +29,49 @@ def parse_query(q: str, *, phrases: bool = True, max_terms: int = 8) -> list[Ter
         if value and not all(c in _FTS_PUNCTUATION or c.isspace() for c in value):
             terms.append(Term(value, phrase))
     return terms
+
+
+# Letters NFKD leaves whole. Applied after casefold, so lower case only;
+# `web/src/lib/location-search.ts` carries the same table. Final sigma is a
+# no-op here (casefold already maps it) and needed there (toLowerCase keeps it).
+_FOLD_TABLE = str.maketrans(
+    {"ł": "l", "đ": "d", "ø": "o", "ß": "ss", "æ": "ae", "œ": "oe", "ı": "i", "ς": "σ"}
+)
+
+
+def _is_mark(c: str) -> bool:
+    # Every mark, spacing ones included, as the TypeScript side's `\p{M}`.
+    return unicodedata.category(c).startswith("M")
+
+
+@functools.lru_cache(maxsize=4096)
+def _fold_char(c: str) -> str:
+    decomposed = unicodedata.normalize("NFKD", c)
+    stripped = "".join(d for d in decomposed if not _is_mark(d))
+    return stripped.casefold().translate(_FOLD_TABLE)
+
+
+def fold_with_map(s: str) -> tuple[str, list[int]]:
+    """``fold_text(s)`` and, for each folded character, the index of the code
+    point in ``s`` it came from.
+
+    Folding one code point at a time gives the same string as folding the
+    whole text: casefold and the table act per character, and the only
+    thing NFKD reorders is marks, which are dropped.
+    """
+    folded = []
+    source = []
+    for index, char in enumerate(s):
+        piece = _fold_char(char)
+        folded.append(piece)
+        source.extend([index] * len(piece))
+    return "".join(folded), source
+
+
+def fold_text(s: str) -> str:
+    """Case- and accent-blind form of ``s``: NFKD, marks dropped,
+    casefolded, then the table above (``Łódź`` → ``lodz``)."""
+    return fold_with_map(s)[0]
 
 
 def _check_mode(mode: str) -> None:
@@ -117,16 +161,41 @@ def markers_to_offsets(s: object) -> tuple[str, list[list[int]]]:
     return "".join(normalized), _offsets(flags)
 
 
-def make_snippet(text: object, terms: list[Term], width: int = 160) -> tuple[str, list[list[int]]]:
+def _folded_matches(value: str, terms: list[Term]) -> list[tuple[int, int]]:
+    folded, source = fold_with_map(value)
+    matches = []
+    for term in terms:
+        needle = fold_text(" ".join(term.text.split()))
+        if not needle:
+            continue
+        for m in re.finditer(re.escape(needle), folded):
+            start = source[m.start()]
+            end = source[m.end() - 1] + 1
+            # A mark folds to nothing; keep it with its base letter.
+            while end < len(value) and _is_mark(value[end]):
+                end += 1
+            matches.append((start, end))
+    return matches
+
+
+def make_snippet(
+    text: object, terms: list[Term], width: int = 160, *, fold: bool = False,
+) -> tuple[str, list[list[int]]]:
+    """A window of ``text`` around the first match, and the match offsets in
+    code points. ``fold=True`` matches through ``fold_text`` (case- and
+    accent-blind) and maps each match back onto the original characters."""
     raw = str(text) if text else ""
     value = " ".join(raw.replace(MARK_OPEN, "").replace(MARK_CLOSE, "").split())
     if not value or width <= 0:
         return "", []
-    matches = []
-    for term in terms:
-        needle = " ".join(term.text.split())
-        if needle:
-            matches.extend((m.start(), m.end()) for m in re.finditer(re.escape(needle), value, re.IGNORECASE))
+    if fold:
+        matches = _folded_matches(value, terms)
+    else:
+        matches = []
+        for term in terms:
+            needle = " ".join(term.text.split())
+            if needle:
+                matches.extend((m.start(), m.end()) for m in re.finditer(re.escape(needle), value, re.IGNORECASE))
     first = min((start for start, _ in matches), default=0)
     lo = max(0, first - width // 2)
     if lo:
