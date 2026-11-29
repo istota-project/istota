@@ -11,14 +11,17 @@ Per-user split: every helper takes a path to the per-user
 from __future__ import annotations
 
 import math
+import sqlite3
 from collections.abc import Callable
 from datetime import date, datetime, timedelta, timezone, tzinfo
 from pathlib import Path
+from typing import Literal
 from zoneinfo import ZoneInfo
 
 from types import SimpleNamespace
 
 from istota.geo import MAX_STOP_EXTENSION_SECONDS, _parse_ts, haversine, resolve_place
+from istota.lib.text_match import Term, fold_text, parse_query, terms_to_plain
 from istota.location import db as location_db
 from istota.location.garmin_import import parse_ts
 
@@ -701,26 +704,158 @@ def location_history(
         return {"pings": pings, "count": len(pings)}
 
 
-def location_places(db_path: str | Path) -> dict:
+def places_anchor(conn: sqlite3.Connection) -> dict | None:
+    """Newest usable tracker fix as {"lat", "lon", "timestamp", "source": "last_fix"}, or None.
+
+    The selection is ``location_snapshot``'s (Overland only, julianday
+    order, parsed time, finite in-range coordinates) without its freshness,
+    clock-skew and accuracy rules: a fix days old still names the city.
+    """
+    rows = conn.execute(
+        """
+        SELECT timestamp, lat, lon, julianday(timestamp) AS observed_day
+        FROM location_pings
+        WHERE source = 'overland' AND julianday(timestamp) IS NOT NULL
+        ORDER BY julianday(timestamp) DESC, id DESC
+        """
+    )
+    selected = None
+    for row in rows:
+        # julianday rounds to milliseconds; parse_ts settles the leading bucket.
+        if selected is not None and row["observed_day"] < selected[0]["observed_day"]:
+            break
+        try:
+            observed_at = datetime.fromtimestamp(parse_ts(row["timestamp"]), timezone.utc)
+        except (ValueError, TypeError, OverflowError, OSError):
+            continue
+        lat, lon = row["lat"], row["lon"]
+        if not isinstance(lat, (int, float)) or not isinstance(lon, (int, float)):
+            continue
+        if not math.isfinite(lat) or not math.isfinite(lon):
+            continue
+        if not -90 <= lat <= 90 or not -180 <= lon <= 180:
+            continue
+        if selected is None or observed_at > selected[1]:
+            selected = (row, observed_at)
+    if selected is None:
+        return None
+    row, observed_at = selected
+    return {
+        "lat": row["lat"],
+        "lon": row["lon"],
+        "timestamp": observed_at.isoformat(),
+        "source": "last_fix",
+    }
+
+
+_PLACE_SEARCH_FIELDS = ("name", "category", "notes")
+
+
+def place_search_tier(
+    place: dict, terms: list[Term], folded_query: str, mode: str = "strict",
+) -> int | None:
+    """Rank of ``place`` for a query, or None when it does not match.
+
+    ``folded_query`` is ``fold_text`` of the terms' texts joined by one
+    space. Tier 0: the folded name equals it. Tier 1: every term (``relaxed``:
+    some term) is in the folded name. Tier 2: every term (``relaxed``: some
+    term) is in at least one of folded name, category or notes. Terms are
+    substrings after folding. `web/src/lib/location-search.ts` ports this
+    and `location-search.cases.json` holds the two together.
+    """
+    if mode not in ("strict", "relaxed"):
+        raise ValueError(f"unknown match mode: {mode!r}")
+    needles = [fold_text(term.text) for term in terms]
+    if not needles:
+        return None
+    fields = [fold_text(place.get(key) or "") for key in _PLACE_SEARCH_FIELDS]
+    combine = all if mode == "strict" else any
+    if not combine(any(needle in field for field in fields) for needle in needles):
+        return None
+    name = fields[0]
+    if name == folded_query:
+        return 0
+    if combine(needle in name for needle in needles):
+        return 1
+    return 2
+
+
+def location_places(
+    db_path: str | Path,
+    *,
+    near: Literal["last"] | tuple[float, float] | None = None,
+    within_m: float | None = None,
+    q: str | None = None,
+) -> dict:
+    """Every saved place with its ``visit_count``, in name order.
+
+    ``near`` (``"last"`` for the newest tracker fix, or a ``(lat, lon)``
+    point) adds ``distance_m`` to each place, sorts nearest first, keeps
+    places within ``within_m`` when given, and adds ``anchor`` to the
+    result. With ``near="last"`` and no usable fix, ``anchor`` is None and
+    the places come back unfiltered in name order. ``q`` keeps only matching
+    places, ranked by ``place_search_tier`` and then by distance or folded
+    name; a ``q`` that parses to no terms filters nothing.
+    """
+    if within_m is not None and near is None:
+        raise ValueError("within_m needs near")
+    if near is not None and near != "last" and not isinstance(near, tuple):
+        raise ValueError("near must be 'last' or a (lat, lon) tuple")
+    terms = parse_query(q, phrases=True) if q else []
     with location_db.connect(Path(db_path)) as conn:
         rows = conn.execute(
             "SELECT id, name, lat, lon, radius_meters, category, notes "
             "FROM places ORDER BY name"
         ).fetchall()
-        return {
-            "places": [
-                {
-                    "id": r["id"],
-                    "name": r["name"],
-                    "lat": r["lat"],
-                    "lon": r["lon"],
-                    "radius_meters": r["radius_meters"],
-                    "category": r["category"],
-                    "notes": r["notes"],
-                }
-                for r in rows
-            ]
+        visit_counts = {
+            r[0]: r[1]
+            for r in conn.execute(
+                "SELECT place_id, COUNT(*) FROM visits "
+                "WHERE place_id IS NOT NULL GROUP BY place_id"
+            )
         }
+        anchor = None
+        if near == "last":
+            anchor = places_anchor(conn)
+        elif near is not None:
+            lat, lon = near
+            anchor = {"lat": lat, "lon": lon, "timestamp": None, "source": "point"}
+
+    places = [
+        {
+            "id": r["id"],
+            "name": r["name"],
+            "lat": r["lat"],
+            "lon": r["lon"],
+            "radius_meters": r["radius_meters"],
+            "category": r["category"],
+            "notes": r["notes"],
+            "visit_count": visit_counts.get(r["id"], 0),
+        }
+        for r in rows
+    ]
+    if anchor is not None:
+        for place in places:
+            place["distance_m"] = round(haversine(anchor["lat"], anchor["lon"], place["lat"], place["lon"]))
+        if within_m is not None:
+            places = [p for p in places if p["distance_m"] <= within_m]
+        places.sort(key=lambda p: (p["distance_m"], p["name"]))
+
+    if terms:
+        folded_query = fold_text(terms_to_plain(terms))
+        ranked = []
+        for place in places:
+            tier = place_search_tier(place, terms, folded_query)
+            if tier is None:
+                continue
+            within_tier = place["distance_m"] if anchor is not None else fold_text(place["name"])
+            ranked.append(((tier, within_tier, place["name"]), place))
+        ranked.sort(key=lambda item: item[0])
+        places = [place for _, place in ranked]
+
+    if near is None:
+        return {"places": places}
+    return {"places": places, "anchor": anchor}
 
 
 def location_day_summary(

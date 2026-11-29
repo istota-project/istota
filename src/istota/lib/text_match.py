@@ -30,6 +30,19 @@ def parse_query(q: str, *, phrases: bool = True, max_terms: int = 8) -> list[Ter
     return terms
 
 
+# Letters NFKD leaves whole. Applied after casefold, so lower case only;
+# `web/src/lib/location-search.ts` carries the same table.
+_FOLD_TABLE = str.maketrans({"ł": "l", "đ": "d", "ø": "o", "ß": "ss", "æ": "ae", "œ": "oe", "ı": "i"})
+
+
+def fold_text(s: str) -> str:
+    """Case- and accent-blind form of ``s``: NFKD, combining marks dropped,
+    casefolded, then the table above (``Łódź`` → ``lodz``)."""
+    decomposed = unicodedata.normalize("NFKD", s)
+    stripped = "".join(c for c in decomposed if not unicodedata.combining(c))
+    return stripped.casefold().translate(_FOLD_TABLE)
+
+
 def _check_mode(mode: str) -> None:
     if mode not in ("strict", "relaxed"):
         raise ValueError(f"unknown match mode: {mode!r}")
