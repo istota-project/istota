@@ -3,8 +3,14 @@
     "why": "ł does not decompose under NFKD; the fold table maps it, and ę loses its mark",
     "query": "bulke",
     "places": [
-      { "name": "Bułkę i Kawę", "category": "bakery" },
-      { "name": "Bulwar Cafe", "category": "cafe" }
+      {
+        "name": "Bułkę i Kawę",
+        "category": "bakery"
+      },
+      {
+        "name": "Bulwar Cafe",
+        "category": "cafe"
+      }
     ],
     "expected": ["Bułkę i Kawę"]
   },
@@ -12,8 +18,14 @@
     "why": "an upper-case ASCII query finds a name with Ł, ó and ź",
     "query": "LODZ",
     "places": [
-      { "name": "Łódzki Dworek", "category": "restaurant" },
-      { "name": "Lido Bar", "category": "bar" }
+      {
+        "name": "Łódzki Dworek",
+        "category": "restaurant"
+      },
+      {
+        "name": "Lido Bar",
+        "category": "bar"
+      }
     ],
     "expected": ["Łódzki Dworek"]
   },
@@ -21,8 +33,14 @@
     "why": "folding applies to the query as well as the field",
     "query": "łódź",
     "places": [
-      { "name": "Lodz Diner", "category": "restaurant" },
-      { "name": "Lido Bar", "category": "bar" }
+      {
+        "name": "Lodz Diner",
+        "category": "restaurant"
+      },
+      {
+        "name": "Lido Bar",
+        "category": "bar"
+      }
     ],
     "expected": ["Lodz Diner"]
   },
@@ -30,41 +48,73 @@
     "why": "ß folds to ss",
     "query": "strasse",
     "places": [
-      { "name": "Kaffee Straße 9", "category": "cafe" },
-      { "name": "Strand Kiosk", "category": "shop" }
+      {
+        "name": "Kaffee Straße 9",
+        "category": "cafe"
+      },
+      {
+        "name": "Strand Kiosk",
+        "category": "shop"
+      }
     ],
     "expected": ["Kaffee Straße 9"]
   },
   {
     "why": "ø folds to o",
     "query": "smorrebrod",
-    "places": [{ "name": "Smørrebrød Hus", "category": "restaurant" }],
+    "places": [
+      {
+        "name": "Smørrebrød Hus",
+        "category": "restaurant"
+      }
+    ],
     "expected": ["Smørrebrød Hus"]
   },
   {
     "why": "dotless ı folds to i, ü loses its mark",
     "query": "dukkani",
-    "places": [{ "name": "Kahve Dükkanı", "category": "cafe" }],
+    "places": [
+      {
+        "name": "Kahve Dükkanı",
+        "category": "cafe"
+      }
+    ],
     "expected": ["Kahve Dükkanı"]
   },
   {
-    "why": "a decomposed ó in the query matches a composed ó in the name",
+    "why": "a decomposed ó in the query matches a composed ó in the name (both parsers compose the query first, so this pins that step)",
     "query": "ogród",
-    "places": [{ "name": "Ogród Zimowy", "category": "park" }],
+    "places": [
+      {
+        "name": "Ogród Zimowy",
+        "category": "park"
+      }
+    ],
     "expected": ["Ogród Zimowy"]
   },
   {
     "why": "a composed ó in the query matches a decomposed ó in the name",
     "query": "ogród",
-    "places": [{ "name": "Ogród Letni", "category": "park" }],
+    "places": [
+      {
+        "name": "Ogród Letni",
+        "category": "park"
+      }
+    ],
     "expected": ["Ogród Letni"]
   },
   {
     "why": "a quoted phrase must appear whole",
     "query": "\"green tea\"",
     "places": [
-      { "name": "Green Tea House", "category": "cafe" },
-      { "name": "Tea Green Garden", "category": "cafe" }
+      {
+        "name": "Green Tea House",
+        "category": "cafe"
+      },
+      {
+        "name": "Tea Green Garden",
+        "category": "cafe"
+      }
     ],
     "expected": ["Green Tea House"]
   },
@@ -72,8 +122,14 @@
     "why": "the same words unquoted are two terms, matched anywhere in the name",
     "query": "green tea",
     "places": [
-      { "name": "Green Tea House", "category": "cafe" },
-      { "name": "Tea Green Garden", "category": "cafe" }
+      {
+        "name": "Green Tea House",
+        "category": "cafe"
+      },
+      {
+        "name": "Tea Green Garden",
+        "category": "cafe"
+      }
     ],
     "expected": ["Green Tea House", "Tea Green Garden"]
   },
@@ -81,8 +137,15 @@
     "why": "a term found only in notes, where imported addresses live",
     "query": "lipowa",
     "places": [
-      { "name": "Corner Noodles", "category": "restaurant", "notes": "ul. Lipowa 12, Warsaw" },
-      { "name": "Lipton Tea Shop", "category": "shop" }
+      {
+        "name": "Corner Noodles",
+        "category": "restaurant",
+        "notes": "ul. Lipowa 12, Warsaw"
+      },
+      {
+        "name": "Lipton Tea Shop",
+        "category": "shop"
+      }
     ],
     "expected": ["Corner Noodles"]
   },
@@ -90,27 +153,59 @@
     "why": "two terms may match different fields: one the name, one the notes",
     "query": "noodles lipowa",
     "places": [
-      { "name": "Corner Noodles", "category": "restaurant", "notes": "ul. Lipowa 12, Warsaw" },
-      { "name": "Noodle Stop", "category": "restaurant", "notes": "ul. Klonowa 3" },
-      { "name": "Lipowa Bakery", "category": "bakery" }
+      {
+        "name": "Corner Noodles",
+        "category": "restaurant",
+        "notes": "ul. Lipowa 12, Warsaw"
+      },
+      {
+        "name": "Noodle Stop",
+        "category": "restaurant",
+        "notes": "ul. Klonowa 3"
+      },
+      {
+        "name": "Lipowa Bakery",
+        "category": "bakery"
+      }
     ],
     "expected": ["Corner Noodles"]
   },
   {
     "why": "every term must match somewhere",
     "query": "noodles zzz",
-    "places": [{ "name": "Corner Noodles", "category": "restaurant" }],
+    "places": [
+      {
+        "name": "Corner Noodles",
+        "category": "restaurant"
+      }
+    ],
     "expected": []
   },
   {
     "why": "tier 0 (name equals query) before tier 1 (every term in the name) before tier 2 (the rest); folded name within a tier",
     "query": "ramen",
     "places": [
-      { "name": "Alpha Ramen Shop", "category": "restaurant" },
-      { "name": "Noodle Bar", "category": "ramen" },
-      { "name": "Ramen", "category": "restaurant" },
-      { "name": "Ramen Corner", "category": "restaurant" },
-      { "name": "Zebra Cafe", "category": "cafe", "notes": "ramen next door" }
+      {
+        "name": "Alpha Ramen Shop",
+        "category": "restaurant"
+      },
+      {
+        "name": "Noodle Bar",
+        "category": "ramen"
+      },
+      {
+        "name": "Ramen",
+        "category": "restaurant"
+      },
+      {
+        "name": "Ramen Corner",
+        "category": "restaurant"
+      },
+      {
+        "name": "Zebra Cafe",
+        "category": "cafe",
+        "notes": "ramen next door"
+      }
     ],
     "expected": ["Ramen", "Alpha Ramen Shop", "Ramen Corner", "Noodle Bar", "Zebra Cafe"]
   },
@@ -118,8 +213,14 @@
     "why": "tier 0 compares folded name to folded query, so case and accents do not matter",
     "query": "lodzki dworek",
     "places": [
-      { "name": "Dworek Lodzki Annex", "category": "restaurant" },
-      { "name": "Łódzki Dworek", "category": "restaurant" }
+      {
+        "name": "Dworek Lodzki Annex",
+        "category": "restaurant"
+      },
+      {
+        "name": "Łódzki Dworek",
+        "category": "restaurant"
+      }
     ],
     "expected": ["Łódzki Dworek", "Dworek Lodzki Annex"]
   },
@@ -127,8 +228,14 @@
     "why": "within a tier, order is by folded name, so Łąka sorts before Las",
     "query": "park",
     "places": [
-      { "name": "Las", "category": "park" },
-      { "name": "Łąka", "category": "park" }
+      {
+        "name": "Las",
+        "category": "park"
+      },
+      {
+        "name": "Łąka",
+        "category": "park"
+      }
     ],
     "expected": ["Łąka", "Las"]
   },
@@ -136,23 +243,40 @@
     "why": "a punctuation-only term is dropped, and the rest of the query still applies",
     "query": "- ramen",
     "places": [
-      { "name": "Ramen Corner", "category": "restaurant" },
-      { "name": "Noodle Bar", "category": "restaurant" }
+      {
+        "name": "Ramen Corner",
+        "category": "restaurant"
+      },
+      {
+        "name": "Noodle Bar",
+        "category": "restaurant"
+      }
     ],
     "expected": ["Ramen Corner"]
   },
   {
     "why": "only the first 8 terms count; the ninth would match nothing",
     "query": "a b c d e f g h zzz",
-    "places": [{ "name": "abcdefgh", "category": "shop" }],
+    "places": [
+      {
+        "name": "abcdefgh",
+        "category": "shop"
+      }
+    ],
     "expected": ["abcdefgh"]
   },
   {
     "why": "a punctuation-only query is no query: nothing is filtered, list order is unchanged",
     "query": "- * ()",
     "places": [
-      { "name": "Corner Noodles", "category": "restaurant" },
-      { "name": "Ramen Corner", "category": "restaurant" }
+      {
+        "name": "Corner Noodles",
+        "category": "restaurant"
+      },
+      {
+        "name": "Ramen Corner",
+        "category": "restaurant"
+      }
     ],
     "expected": ["Corner Noodles", "Ramen Corner"]
   },
@@ -160,8 +284,14 @@
     "why": "whitespace is no query",
     "query": "   ",
     "places": [
-      { "name": "Corner Noodles", "category": "restaurant" },
-      { "name": "Ramen Corner", "category": "restaurant" }
+      {
+        "name": "Corner Noodles",
+        "category": "restaurant"
+      },
+      {
+        "name": "Ramen Corner",
+        "category": "restaurant"
+      }
     ],
     "expected": ["Corner Noodles", "Ramen Corner"]
   },
@@ -169,9 +299,48 @@
     "why": "an empty pair of quotes is no query",
     "query": "\"\"",
     "places": [
-      { "name": "Corner Noodles", "category": "restaurant" },
-      { "name": "Ramen Corner", "category": "restaurant" }
+      {
+        "name": "Corner Noodles",
+        "category": "restaurant"
+      },
+      {
+        "name": "Ramen Corner",
+        "category": "restaurant"
+      }
     ],
     "expected": ["Corner Noodles", "Ramen Corner"]
+  },
+  {
+    "why": "a query of marks alone folds to nothing and matches nothing",
+    "query": "́",
+    "places": [
+      {
+        "name": "Lido Bar",
+        "category": "bar"
+      }
+    ],
+    "expected": []
+  },
+  {
+    "why": "Greek final sigma folds to sigma on both sides",
+    "query": "οδοσ",
+    "places": [
+      {
+        "name": "ΟΔΟΣ Καφέ",
+        "category": "cafe"
+      }
+    ],
+    "expected": ["ΟΔΟΣ Καφέ"]
+  },
+  {
+    "why": "spacing marks (Devanagari vowel signs) are dropped on both sides",
+    "query": "मदर",
+    "places": [
+      {
+        "name": "मंदिर",
+        "category": "temple"
+      }
+    ],
+    "expected": ["मंदिर"]
   }
 ]

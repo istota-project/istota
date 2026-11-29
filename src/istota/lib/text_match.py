@@ -32,14 +32,22 @@ def parse_query(q: str, *, phrases: bool = True, max_terms: int = 8) -> list[Ter
 
 
 # Letters NFKD leaves whole. Applied after casefold, so lower case only;
-# `web/src/lib/location-search.ts` carries the same table.
-_FOLD_TABLE = str.maketrans({"ł": "l", "đ": "d", "ø": "o", "ß": "ss", "æ": "ae", "œ": "oe", "ı": "i"})
+# `web/src/lib/location-search.ts` carries the same table. Final sigma is a
+# no-op here (casefold already maps it) and needed there (toLowerCase keeps it).
+_FOLD_TABLE = str.maketrans(
+    {"ł": "l", "đ": "d", "ø": "o", "ß": "ss", "æ": "ae", "œ": "oe", "ı": "i", "ς": "σ"}
+)
+
+
+def _is_mark(c: str) -> bool:
+    # Every mark, spacing ones included, as the TypeScript side's `\p{M}`.
+    return unicodedata.category(c).startswith("M")
 
 
 @functools.lru_cache(maxsize=4096)
 def _fold_char(c: str) -> str:
     decomposed = unicodedata.normalize("NFKD", c)
-    stripped = "".join(d for d in decomposed if not unicodedata.combining(d))
+    stripped = "".join(d for d in decomposed if not _is_mark(d))
     return stripped.casefold().translate(_FOLD_TABLE)
 
 
@@ -49,7 +57,7 @@ def fold_with_map(s: str) -> tuple[str, list[int]]:
 
     Folding one code point at a time gives the same string as folding the
     whole text: casefold and the table act per character, and the only
-    thing NFKD reorders is combining marks, which are dropped.
+    thing NFKD reorders is marks, which are dropped.
     """
     folded = []
     source = []
@@ -61,7 +69,7 @@ def fold_with_map(s: str) -> tuple[str, list[int]]:
 
 
 def fold_text(s: str) -> str:
-    """Case- and accent-blind form of ``s``: NFKD, combining marks dropped,
+    """Case- and accent-blind form of ``s``: NFKD, marks dropped,
     casefolded, then the table above (``Łódź`` → ``lodz``)."""
     return fold_with_map(s)[0]
 
@@ -163,8 +171,8 @@ def _folded_matches(value: str, terms: list[Term]) -> list[tuple[int, int]]:
         for m in re.finditer(re.escape(needle), folded):
             start = source[m.start()]
             end = source[m.end() - 1] + 1
-            # A combining mark folds to nothing; keep it with its base letter.
-            while end < len(value) and unicodedata.combining(value[end]):
+            # A mark folds to nothing; keep it with its base letter.
+            while end < len(value) and _is_mark(value[end]):
                 end += 1
             matches.append((start, end))
     return matches

@@ -38,6 +38,8 @@ const FOLD_TABLE: Record<string, string> = {
   æ: 'ae',
   œ: 'oe',
   ı: 'i',
+  // Python's casefold maps final sigma; toLowerCase keeps it.
+  ς: 'σ',
 };
 
 function isOnlyPunctuation(value: string): boolean {
@@ -69,7 +71,7 @@ export function parsePlaceQuery(q: string): PlaceTerm[] {
 /** Case- and accent-blind form of `s`: `Łódź` → `lodz`, `Straße` → `strasse`. */
 export function foldText(s: string): string {
   const lowered = s.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase();
-  return lowered.replace(/[łđøßæœı]/g, (char) => FOLD_TABLE[char]);
+  return lowered.replace(/[łđøßæœıς]/g, (char) => FOLD_TABLE[char]);
 }
 
 /**
@@ -115,7 +117,9 @@ interface Ranked<T> {
 export function searchPlaces<T extends SearchablePlace>(places: T[], q: string): T[] {
   const terms = parsePlaceQuery(q);
   if (terms.length === 0) return places;
-  const needles = terms.map((term) => foldText(term.text));
+  // A term of marks alone folds to '', which every field contains.
+  const needles = terms.map((term) => foldText(term.text)).filter((needle) => needle !== '');
+  if (needles.length === 0) return [];
   const foldedQuery = foldText(terms.map((term) => term.text).join(' '));
 
   const ranked: Ranked<T>[] = [];

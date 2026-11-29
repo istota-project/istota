@@ -134,9 +134,9 @@ def test_fold_with_map_points_each_folded_character_at_its_source():
 def test_fold_text_per_code_point_equals_folding_the_whole_text():
     def whole(s):
         decomposed = unicodedata.normalize("NFKD", s)
-        stripped = "".join(c for c in decomposed if not unicodedata.combining(c))
+        stripped = "".join(c for c in decomposed if not unicodedata.category(c).startswith("M"))
         return stripped.casefold().translate(str.maketrans(
-            {"ł": "l", "đ": "d", "ø": "o", "ß": "ss", "æ": "ae", "œ": "oe", "ı": "i"}))
+            {"ł": "l", "đ": "d", "ø": "o", "ß": "ss", "æ": "ae", "œ": "oe", "ı": "i", "ς": "σ"}))
 
     every = "".join(chr(c) for c in range(0x30000) if not 0xD800 <= c <= 0xDFFF)
     assert fold_text(every) == whole(every)
