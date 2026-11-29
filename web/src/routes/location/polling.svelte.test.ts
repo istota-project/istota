@@ -24,6 +24,8 @@ import {
   locationPlaces,
   locationPlacesNearby,
   locationPlacesUnvisited,
+  onPlaceDeselect,
+  onPlaceSelect,
   placesAnchor,
   placesQuery,
   selectedPlaceId,
@@ -76,6 +78,8 @@ beforeEach(() => {
   locationPlacesNearby.set(true);
   locationPlacesUnvisited.set(false);
   selectedPlaceId.set(null);
+  onPlaceSelect.set(undefined);
+  onPlaceDeselect.set(undefined);
   mapProps.current = null;
   vi.useFakeTimers();
   vi.setSystemTime(new Date(2026, 7, 31, 23, 59, 30));
@@ -181,4 +185,32 @@ it('draws the places the sidebar lists, not every place', async () => {
   placesQuery.set('');
   locationPlacesNearby.set(false);
   await waitFor(() => expect(mapped()).toEqual(['Near', 'Far']));
+});
+
+it('hands a place clicked on the map to the layout, even one the filters hide', async () => {
+  vi.useRealTimers();
+  const select = vi.fn();
+  const deselect = vi.fn();
+  onPlaceSelect.set(select);
+  onPlaceDeselect.set(deselect);
+  render(Page);
+  await waitFor(() => expect(mapProps.current).not.toBeNull());
+  const base = { radius_meters: 100, category: '', visit_count: 0, lat: 0, lon: 0 };
+  const far = { ...base, id: 2, name: 'Far', distance_m: 900_000 };
+  locationPlaces.set([{ ...base, id: 1, name: 'Near', distance_m: 300 }, far]);
+  placesAnchor.set({ lat: 0, lon: 0, timestamp: null, source: 'point' });
+  await waitFor(() =>
+    expect((mapProps.current?.places as { name: string }[]).map((p) => p.name)).toEqual(['Near']),
+  );
+
+  const onPlaceClick = mapProps.current?.onPlaceClick as (id: number) => void;
+  onPlaceClick(2);
+  expect(select).toHaveBeenCalledWith(far);
+  onPlaceClick(999);
+  expect(select).toHaveBeenCalledTimes(1);
+
+  (mapProps.current?.onEmptyClick as () => void)();
+  expect(deselect).toHaveBeenCalledTimes(1);
+  // The page does not move the map itself; the layout's handler does.
+  expect(flyTo).not.toHaveBeenCalled();
 });

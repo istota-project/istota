@@ -52,6 +52,15 @@ export const onPlaceMove = writable<
   ((placeId: number, lat: number, lon: number) => void) | undefined
 >(undefined);
 
+/**
+ * Layout-provided handler for a place clicked on the map: the same toggle as
+ * clicking its sidebar row, plus bringing that row into view.
+ */
+export const onPlaceSelect = writable<((place: Place) => void) | undefined>(undefined);
+
+/** Layout-provided handler for a click on empty map: closes the selected place. */
+export const onPlaceDeselect = writable<(() => void) | undefined>(undefined);
+
 /** True when the user is in "+ New place" picking mode. Set by layout, read by route maps. */
 export const pickingPlace = writable<boolean>(false);
 

@@ -19,6 +19,8 @@
     mapFlyTo,
     selectedPlaceId,
     onPlaceMove,
+    onPlaceSelect,
+    onPlaceDeselect,
     pickingPlace,
     requestNewPlace,
   } from '$lib/stores/location';
@@ -157,6 +159,13 @@
     }
   }
 
+  // Looked up in every place, not the visible ones, so a selected place the
+  // filters only retain still resolves. The layout's handler moves the map.
+  function handlePlaceClick(placeId: number) {
+    const place = $locationPlaces.find((p) => p.id === placeId);
+    if (place) $onPlaceSelect?.(place);
+  }
+
   function handleStopClick(stop: DaySummaryStop) {
     mapComponent?.flyTo(stop.lat, stop.lon);
   }
@@ -200,6 +209,8 @@
         onPlaceMove={$onPlaceMove}
         pickingLocation={$pickingPlace}
         onMapClick={(lat, lon) => $requestNewPlace?.({ lat, lon })}
+        onPlaceClick={handlePlaceClick}
+        onEmptyClick={() => $onPlaceDeselect?.()}
       />
     </div>
 

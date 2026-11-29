@@ -18,6 +18,8 @@ import {
   locationPlaces,
   locationPlacesNearby,
   locationPlacesUnvisited,
+  onPlaceDeselect,
+  onPlaceSelect,
   placesAnchor,
   placesQuery,
   selectedPlaceId,
@@ -209,5 +211,59 @@ describe('places search', () => {
     await fireEvent.keyDown(searchBox(), { key: 'Escape' });
 
     expect(get(placesQuery)).toBe('');
+  });
+});
+
+describe('selecting a place on the map', () => {
+  const scrollIntoView = vi.fn();
+
+  beforeEach(() => {
+    Object.defineProperty(Element.prototype, 'scrollIntoView', {
+      value: scrollIntoView,
+      configurable: true,
+      writable: true,
+    });
+  });
+
+  afterEach(() => {
+    delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+  });
+
+  it('opens its stats, opens its collapsed group and scrolls its row into view', async () => {
+    const { container } = await open();
+    const group = screen.getByRole('button', { name: /^cafe/ });
+    await fireEvent.click(group);
+    expect(group).toHaveAttribute('aria-expanded', 'false');
+    expect(rowNames(container)).toEqual(['Harbour Bakery']);
+
+    get(onPlaceSelect)?.(PLACES[0]);
+
+    await waitFor(() => expect(getPlaceStats).toHaveBeenCalledWith(1));
+    expect(get(selectedPlaceId)).toBe(1);
+    expect(group).toHaveAttribute('aria-expanded', 'true');
+    expect(await screen.findByText('No visits recorded')).toBeInTheDocument();
+    const row = container.querySelector('[data-place-id="1"]');
+    await waitFor(() => expect(scrollIntoView).toHaveBeenCalledTimes(1));
+    expect(scrollIntoView.mock.contexts[0]).toBe(row);
+    expect(scrollIntoView).toHaveBeenCalledWith(expect.objectContaining({ block: 'nearest' }));
+  });
+
+  it('closes the stats when the empty map is clicked', async () => {
+    await open();
+    get(onPlaceSelect)?.(PLACES[1]);
+    expect(await screen.findByText('No visits recorded')).toBeInTheDocument();
+
+    get(onPlaceDeselect)?.();
+
+    await waitFor(() => expect(screen.queryByText('No visits recorded')).not.toBeInTheDocument());
+    expect(get(selectedPlaceId)).toBeNull();
+  });
+
+  it('clears both handlers when the layout goes away', async () => {
+    const view = await open();
+    expect(get(onPlaceSelect)).toBeTypeOf('function');
+    view.unmount();
+    expect(get(onPlaceSelect)).toBeUndefined();
+    expect(get(onPlaceDeselect)).toBeUndefined();
   });
 });

@@ -2,7 +2,7 @@
   import { base } from '$app/paths';
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import { onDocumentVisible } from '@minot/ui/ui/visibility';
   import {
     createPlace,
@@ -27,6 +27,8 @@
     mapFlyTo,
     selectedPlaceId as selectedPlaceIdStore,
     onPlaceMove as onPlaceMoveStore,
+    onPlaceSelect as onPlaceSelectStore,
+    onPlaceDeselect as onPlaceDeselectStore,
     pickingPlace as pickingPlaceStore,
     requestNewPlace as requestNewPlaceStore,
     bumpDiscoverDirty,
@@ -196,6 +198,51 @@
       statsLoading = false;
     }
   }
+
+  function closePlace() {
+    selectedPlace = null;
+    placeStats = null;
+    // A deep-linked place is selected through the store alone.
+    selectedPlaceIdStore.set(null);
+  }
+
+  // Each category group's open state, held here rather than in the group so a
+  // place selected on the map can open a collapsed group to show its row.
+  let openGroups: Record<string, boolean> = $state({});
+
+  function prefersReducedMotion(): boolean {
+    return window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true;
+  }
+
+  async function revealPlaceRow(place: Place) {
+    if (!searching) openGroups[place.category || 'other'] = true;
+    await tick();
+    const row = document.querySelector(`[data-place-id="${place.id}"]`);
+    // jsdom has no scrollIntoView.
+    if (row && typeof row.scrollIntoView === 'function') {
+      row.scrollIntoView({
+        block: 'nearest',
+        behavior: prefersReducedMotion() ? 'auto' : 'smooth',
+      });
+    }
+  }
+
+  // A place clicked on the map: the sidebar row's toggle, then its row brought
+  // into view. handlePlaceClick moves the map; the map itself does not.
+  function selectPlaceFromMap(place: Place) {
+    const opening = selectedPlace?.id !== place.id;
+    void handlePlaceClick(place);
+    if (opening) void revealPlaceRow(place);
+  }
+
+  $effect(() => {
+    onPlaceSelectStore.set(selectPlaceFromMap);
+    onPlaceDeselectStore.set(closePlace);
+    return () => {
+      onPlaceSelectStore.set(undefined);
+      onPlaceDeselectStore.set(undefined);
+    };
+  });
 
   function handleEditPlace(place: Place) {
     editingPlace = place;
@@ -416,10 +463,7 @@
                     touchTarget
                     size="sm"
                     label="Close place stats"
-                    onclick={() => {
-                      selectedPlace = null;
-                      placeStats = null;
-                    }}
+                    onclick={closePlace}
                     icon={X}
                   />
                 </div>
@@ -487,7 +531,14 @@
           </EmptyState>
         {:else}
           {#each groupedPlaces as [category, catPlaces] (category)}
-            <CategoryGroup label={category} count={catPlaces.length} collapsible>
+            <CategoryGroup
+              label={category}
+              count={catPlaces.length}
+              collapsible
+              bind:open={
+                () => openGroups[category] ?? true, (open) => (openGroups[category] = open)
+              }
+            >
               {#each catPlaces as place (place.id)}
                 <ListRow
                   density="sm"
