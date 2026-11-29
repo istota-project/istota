@@ -125,6 +125,11 @@
   // The newest mousemove waiting for the next animation frame's hover test.
   let hoverEvent: maplibregl.MapMouseEvent | null = null;
   let hoverFrame = 0;
+  // A place's name under the pointer, for zooms where its label is not drawn.
+  let hoverPopup: maplibregl.Popup | undefined;
+  let hoverPopupPlace: number | null = null;
+  // The `place-labels` layer's minzoom.
+  const PLACE_LABEL_MINZOOM = 12;
 
   export function flyTo(lat: number, lon: number, z?: number) {
     map?.flyTo({ center: [lon, lat], zoom: z ?? 15, duration: 800 });
@@ -354,7 +359,26 @@
     if (e.originalEvent.buttons !== 0) return;
     // The cluster layers set and clear the pointer themselves.
     if (hitsLayers(e.point, OWN_HOVER_LAYERS)) return;
-    setCursor(placeAt(e.point, e.lngLat.lng) !== null ? 'pointer' : '');
+    const placeId = placeAt(e.point, e.lngLat.lng);
+    setCursor(placeId !== null ? 'pointer' : '');
+    showHoverName(map.getZoom() < PLACE_LABEL_MINZOOM ? placeId : null);
+  }
+
+  function showHoverName(placeId: number | null) {
+    if (placeId === hoverPopupPlace) return;
+    hoverPopupPlace = placeId;
+    const place = placeId === null ? undefined : places.find((p) => p.id === placeId);
+    if (!map || !place) {
+      hoverPopup?.remove();
+      return;
+    }
+    hoverPopup ??= new maplibregl.Popup({
+      closeButton: false,
+      closeOnClick: false,
+      offset: 10,
+      className: 'place-hover-popup',
+    });
+    hoverPopup.setLngLat([place.lon, place.lat]).setText(place.name).addTo(map);
   }
 
   function handlePlaceHover(e: maplibregl.MapMouseEvent) {
@@ -366,6 +390,7 @@
     if (hoverFrame !== 0) cancelAnimationFrame(hoverFrame);
     hoverFrame = 0;
     hoverEvent = null;
+    showHoverName(null);
     if (!pickingLocation) setCursor('');
   }
 
@@ -589,7 +614,7 @@
       id: 'place-labels',
       type: 'symbol',
       source: 'places',
-      minzoom: 12,
+      minzoom: PLACE_LABEL_MINZOOM,
       layout: {
         'text-field': ['get', 'name'],
         'text-size': 10,
@@ -737,6 +762,8 @@
       map.on('click', handlePlaceMapClick);
       map.on('mousemove', handlePlaceHover);
       map.on('mouseout', handlePlaceHoverEnd);
+      // A wheel zoom moves the dots without a mousemove; the next one re-tests.
+      map.on('movestart', () => showHoverName(null));
     }
     layerHandlersBound = true;
   }
@@ -1002,6 +1029,7 @@
     resizeObserver?.disconnect();
     currentMarker?.remove();
     dragMarker?.remove();
+    hoverPopup?.remove();
     map?.remove();
   });
 
@@ -1126,6 +1154,24 @@
     border-radius: var(--radius-round);
     cursor: grab;
     box-shadow: 0 0 0 3px color-mix(in srgb, var(--map-place-dot-selected) 30%, transparent);
+  }
+
+  :global(.place-hover-popup) {
+    pointer-events: none;
+  }
+
+  :global(.place-hover-popup .maplibregl-popup-content) {
+    padding: var(--space-1) var(--space-2);
+    background: var(--surface-raised);
+    color: var(--text-primary);
+    font-size: var(--text-sm);
+    border: 1px solid var(--border-default);
+    border-radius: var(--radius-sm);
+    box-shadow: var(--shadow-md);
+  }
+
+  :global(.place-hover-popup .maplibregl-popup-tip) {
+    display: none;
   }
 
   :global(.place-drag-marker:active) {
