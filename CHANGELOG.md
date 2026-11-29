@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.53.0] - 2026-11-29
 
-You can now give Istota a password, API key or token without pasting it into chat: ask it to store one and it sends a one-use link to your private chat, so the value never passes through the conversation or the model. Connecting your Google account works the same way. The places list on the Location page shows what is near you and what you have never visited, and finds a place by name, category or notes whatever its accents, as Cmd+K search now does too.
+You can now add a password, API key or token from chat without opening the web UI: ask Istota to store one and it sends a one-use link to a form that saves it to your credentials, with no sign-in and nothing passing through the conversation or the model. Connecting your Google account works the same way. The places list on the Location page shows what is near you and what you have never visited, and finds a place by name, category or notes whatever its accents, as Cmd+K search now does too.
 
 Skills can ship as their own Python packages: copy a plugin's wheel onto the server, run `istota-stack plugins sync`, and enter its credentials in the new Plugins section of Settings. Daily database backups are compressed to about a third of their old size. This release has 88 commits, against 30 in 0.52.0 and 8 in 0.51.0; most of the rest keep one user's tasks and scheduled jobs out of another user's files and rooms, or stop skill jobs' output filling the memory index.
 
@@ -25,7 +25,7 @@ Skills can ship as their own Python packages: copy a plugin's wheel onto the ser
 ### Added
 
 - **Skills can live in their own Python package.** Copy a plugin's wheel into `/srv/app/istota/plugins/src/` and run `istota-stack plugins sync`, or list it in the management role's `istota_skill_plugins`. Plugins survive updates and rollbacks, run unsandboxed with the daemon's access, and take credentials in Settings, Plugins. See docs/development/adding-skills.md.
-- **You can give Istota a password without pasting it into chat.** Ask it to store a password, key or token and it sends a short-lived, one-use link to your private chat. The form saves the credential to your account and tells you when a link is used. See docs/configuration/credentials.md.
+- **You can add a credential from chat without opening Settings.** Ask Istota to store a password, key or token and it sends a short-lived, one-use link to your private chat. The form needs no sign-in and saves to Settings, Credentials as if you had added it there. See docs/configuration/credentials.md.
 - **You can connect Google from chat.** Ask Istota to connect your Google account and it sends a one-use link to your private chat, naming the services it will ask Google for. You need not be signed in to the web app. See docs/features/google-workspace.md.
 - **The places list on the Location page shows what is near you.** Nearby keeps places within 50 km of your last position, Not visited the ones you have never been to, and search matches name, category or notes, ignoring accents. Clicking a map place selects it. See docs/features/location.md.
 
