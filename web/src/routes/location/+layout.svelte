@@ -410,13 +410,9 @@
               <div class="action-error">{createError}</div>
             {/if}
             <div class="place-filters">
-              <div
-                class="hstack"
-                style:--hstack-gap="var(--space-1)"
-                role="group"
-                aria-label="Filter places"
-              >
+              <div class="place-filter-row" role="group" aria-label="Filter places">
                 <Chip
+                  class="place-filter"
                   checked={searching ? $locationPlacesNearby : nearbyApplies}
                   aria-pressed={searching ? $locationPlacesNearby : nearbyApplies}
                   disabled={searching || anchor === null}
@@ -428,6 +424,7 @@
                   onclick={() => locationPlacesNearby.update((on) => !on)}>Nearby</Chip
                 >
                 <Chip
+                  class="place-filter"
                   checked={$locationPlacesUnvisited}
                   aria-pressed={$locationPlacesUnvisited}
                   disabled={searching}
@@ -628,6 +625,18 @@
     display: flex;
     flex-direction: column;
     gap: var(--space-1);
+  }
+
+  /* Two equal halves spanning the column, so the pair lines up with the
+     "+ New place" button above. */
+  .place-filter-row {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: var(--space-2);
+  }
+
+  .place-filter-row :global(.place-filter) {
+    justify-content: center;
   }
 
   .place-scope {
