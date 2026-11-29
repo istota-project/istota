@@ -134,6 +134,12 @@ Named geofences stored in the `places` DB table. Manage via CLI or web UI:
 
 Places have an optional `notes` text field for free-form annotations.
 
+### The places sidebar
+
+On `/location` the sidebar shows each place's distance from your last tracker fix, and two filters under "+ New place". **Nearby**, on by default, keeps the places within 50 km of that fix. **Not visited** keeps the places with no recorded visit, which for an imported list is most of them. Both choices are remembered per browser, and the map draws the same places the sidebar lists. With a filter on, the header reads "Places · 34 of 298". The last fix is the newest point from the phone tracker, however old; an imported Garmin track never counts. When that fix is more than a day old the caption under the filters says how old it is, and with no tracker data at all Nearby is greyed out and every place is listed. When the filters leave nothing, the sidebar says which one did it and offers "Show all", which turns both off. A place you open stays on the map and in its stats panel even when a filter would hide it.
+
+The search field above the filters looks through every saved place, whatever the filters say: they grey out while a query is typed and come back as they were when it is cleared. A place matches when each word of the query appears in its name, category or notes, ignoring case and accents, so `lukiem` finds Pierogarnia pod Łukiem and `lodz` finds Łódź. Quote a phrase to keep its words together. Results are one list, names that match first and nearest first within that, each with its category and distance. Enter opens the top result and Escape clears the field. The query is not kept across a reload. The skill and the API use the same rule (`places --search TEXT`, `GET /location/places?q=`).
+
 Place detection uses hysteresis (2 consecutive pings required) to avoid flapping at geofence boundaries. Pings with horizontal accuracy above `accuracy_threshold_m` (default 100 m) are stored but skipped for place matching. A periodic reconciler re-derives closed visits from stored pings so historical visits recover from state-machine drift. Updating a place's location or radius triggers automatic ping reassignment.
 
 ### Silence is not departure
