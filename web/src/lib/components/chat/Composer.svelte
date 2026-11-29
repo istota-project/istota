@@ -1169,6 +1169,7 @@
         size="round"
         tone="muted"
         icon={Plus}
+        touchTarget
         onmousedown={keepFocus}
         label="Attach file"
         title="Attach file"
@@ -1255,13 +1256,14 @@
           size="round"
           tone="muted"
           icon={Trash2}
+          touchTarget
           onmousedown={keepFocus}
           onclick={() => recorder.cancel()}
           label="Discard recording"
           title="Discard recording"
         />
         <button
-          class="mode-btn send"
+          class="mode-btn send touch-target"
           onmousedown={keepFocus}
           onclick={() => recorder.stop()}
           type="button"
@@ -1287,6 +1289,7 @@
             size="round"
             tone="muted"
             icon={Mic}
+            touchTarget
             onmousedown={keepFocus}
             onclick={() => recorder.start()}
             disabled={recorder.starting}
@@ -1307,7 +1310,7 @@
              so it neither moves nor changes meaning mid-gesture. -->
         {#if showStop}
           <button
-            class="mode-btn stop"
+            class="mode-btn stop touch-target"
             onmousedown={keepFocus}
             onclick={() => onCancel?.()}
             type="button"
@@ -1318,7 +1321,7 @@
           </button>
         {/if}
         <button
-          class="mode-btn send"
+          class="mode-btn send touch-target"
           onmousedown={keepFocus}
           onclick={submit}
           type="button"
@@ -1370,6 +1373,10 @@
     border: 1px solid var(--border-default);
     border-radius: 1.6em;
     transition: border-color var(--transition-fast);
+    /* The controls' shared touch overlay: 44px tall, and one button pitch wide
+       (the `.tools` gap) so neighbouring targets tile rather than overlap. */
+    --touch-target-h: var(--touch-comfort);
+    --touch-target-w: calc(100% + 0.35em);
   }
   .composer-row:focus-within {
     border-color: var(--text-dim);
@@ -1420,6 +1427,22 @@
 	   without this it runs up against the pill's rounded edge. */
   .composer-row.multiline {
     --ta-pad-x: var(--ta-pad-x-multi);
+  }
+  /* iOS gives a touch near the caret, or in the empty gap under a focused
+     field, to the text system before the page sees it (#1005). On a single
+     line the text end is kept off the mic: padding rather than margin, since
+     `singleRowWidth` subtracts this element's offsetWidth. On two rows Send
+     sits under the last line, so the controls' targets reach up into a wider
+     gap and stop short of the field, leaving the text the room under it that
+     it had before. */
+  @media (pointer: coarse) {
+    .tools {
+      padding-inline-start: 0.4em;
+    }
+    .composer-row.multiline {
+      row-gap: 0.95em;
+      --touch-target-h: calc(100% + 1.2em);
+    }
   }
 
   textarea {

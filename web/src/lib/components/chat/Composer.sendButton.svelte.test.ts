@@ -448,3 +448,130 @@ describe('send/stop control styling', () => {
     expect(onSend).toHaveBeenCalledWith('send it', [], null);
   });
 });
+
+/**
+ * #1005: a tap on Send with the caret on the line above it did nothing.
+ *
+ * Reproduced in the iOS Simulator: with the caret at the right edge of the last
+ * line, a tap a few px above Send's top edge opened the caret's edit menu
+ * instead of sending, and the textarea's hit region reached ~20px below the
+ * text. A finger centred slightly high, or whose touch area overlapped that
+ * band, lost Send to the text system. A page cannot outrank the caret, so the
+ * fix is geometry: the tool row's targets are 44px, and they are kept clear of
+ * the text in both layouts.
+ */
+describe('tool row touch targets (#1005)', () => {
+  afterEach(() => {
+    cleanup();
+    disableMic();
+  });
+
+  const COARSE = '@media (pointer: coarse)';
+
+  /**
+   * Declarations for a selector, across every rule that names it exactly:
+   * unconditional rules by default, or those under one at-rule.
+   */
+  function declarations(selector: string, atRule?: string): string {
+    return parseRules(css)
+      .filter((r) => r.selector === selector)
+      .filter((r) => (atRule ? r.atRules.join(' ') === atRule : r.atRules.length === 0))
+      .map((r) => r.body)
+      .join(';');
+  }
+  function emValue(selector: string, prop: string, atRule?: string): number {
+    const m = declarations(selector, atRule).match(
+      new RegExp(`(?:^|[;{\\s])${prop}\\s*:\\s*([\\d.]+)em`),
+    );
+    return m ? parseFloat(m[1]) : NaN;
+  }
+
+  // Everything below is in em of the composer row, which is what every size in
+  // it is set in (the row's own font is `--text-base`, under 16px on a phone).
+  // The before-the-fix values: buttons 2.35em, field bottom padding 0.45em, and
+  // the row gap 0.35em both between the rows and between field and tools.
+  const BUTTON = 2.35;
+  const FIELD_PAD = 0.45;
+  const OLD_GAP = 0.35;
+
+  it('opts every tool row control into the shared touch target', async () => {
+    enableMic();
+    const { container, rerender } = render(Composer, {
+      props: { onSend: () => {}, onCancel: () => {}, busy: false },
+    });
+    const controls = () =>
+      [...container.querySelectorAll('.composer-row button')].map((b) => [
+        b.getAttribute('aria-label'),
+        b.classList.contains('touch-target'),
+      ]);
+
+    expect(controls()).toEqual([
+      ['Attach file', true],
+      ['Record voice message', true],
+      ['Send', true],
+    ]);
+    await rerender({ onSend: () => {}, onCancel: () => {}, busy: true });
+    expect(controls()).toContainEqual(['Stop', true]);
+  });
+
+  it('gives the recording controls the target too', () => {
+    // Finish and Discard only render mid-recording, which jsdom cannot start,
+    // so this reads the markup: every mode button and every IconButton in the
+    // row asks for the overlay.
+    const markup = source.slice(source.indexOf('<div class="composer-row"'), styleOpen);
+    const modeButtons = [...markup.matchAll(/class="(mode-btn[^"]*)"/g)].map((m) => m[1]);
+    expect(modeButtons.length).toBe(3);
+    for (const names of modeButtons) expect(names.split(' ')).toContain('touch-target');
+
+    const iconButtons = [...markup.matchAll(/<IconButton\b[\s\S]*?\/>/g)].map((m) => m[0]);
+    expect(iconButtons.length).toBe(3);
+    for (const tag of iconButtons) expect(tag).toMatch(/\btouchTarget\b/);
+  });
+
+  it('sizes the targets at the comfort height and the button pitch', () => {
+    // A flat 44px width would overlap the neighbouring button and hand a tap in
+    // the seam to whichever won the stacking order; the pitch tiles them.
+    const row = declarations('.composer-row');
+    const gap = emValue('.tools', 'gap');
+    expect(gap).toBeGreaterThan(0);
+    expect(row).toContain('--touch-target-h: var(--touch-comfort)');
+    expect(row).toContain(`--touch-target-w: calc(100% + ${gap}em)`);
+  });
+
+  it('gives the gap under the text to the tool row in the two-row layout', () => {
+    // The reported case: the caret on the last line, Send directly under it.
+    // In the Simulator a tap in the empty gap between the field and Send went
+    // to the text system (the caret's edit menu), so Send's target has to
+    // cover the gap — and stop short of the field, whose bottom padding is
+    // where a tap aimed at the last line places the caret.
+    const multi = declarations('.composer-row.multiline', COARSE);
+    const m = multi.match(/--touch-target-h:\s*calc\(100% \+ ([\d.]+)em\)/);
+    expect(m).not.toBeNull();
+    const overhang = parseFloat(m![1]) / 2;
+    const rowGap = emValue('.composer-row.multiline', 'row-gap', COARSE);
+    expect(declarations('textarea')).toMatch(new RegExp(`padding:\\s*${FIELD_PAD}em\\b`));
+
+    // Upward tolerance from Send's centre: half the button before the fix.
+    expect(BUTTON / 2 + overhang).toBeGreaterThanOrEqual(1.4 * (BUTTON / 2));
+    // The target never reaches the field…
+    expect(rowGap - overhang).toBeGreaterThan(0);
+    // …and the text keeps the room below it that it had.
+    expect(FIELD_PAD + rowGap - overhang).toBeCloseTo(FIELD_PAD + OLD_GAP);
+  });
+
+  it('keeps the text end away from the tool row on a single line', () => {
+    // Single line: [+] [text] [mic][send], caret at the end of the text. The
+    // row gap alone put the caret a third of an em from the mic.
+    const between =
+      emValue('.composer-row', 'gap') + emValue('.tools', 'padding-inline-start', COARSE);
+    expect(between).toBeGreaterThanOrEqual(2 * OLD_GAP);
+  });
+
+  it('leaves the layout alone for a fine pointer', () => {
+    // The overlay the gap is sized against exists only for a coarse pointer;
+    // a mouse keeps the visible control as its target and the old spacing.
+    expect(declarations('.composer-row.multiline')).not.toMatch(/row-gap|--touch-target-h/);
+    expect(declarations('.tools')).not.toMatch(/padding/);
+    expect(emValue('.composer-row', 'gap')).toBe(OLD_GAP);
+  });
+});
