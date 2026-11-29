@@ -9,7 +9,7 @@
 
 import { describe, expect, it } from 'vitest';
 
-import { formatAmount, formatBytes, formatDecimal } from '$lib/format';
+import { formatAmount, formatBytes, formatDecimal, formatDistance } from '$lib/format';
 
 describe('formatBytes', () => {
   it('answers 1536 the way the health helper did, not the way /admin did', () => {
@@ -47,5 +47,22 @@ describe('formatDecimal and formatAmount', () => {
     // figure; `formatAmount` is the one that owns the sign and the currency.
     expect(formatAmount(-1234.5, 'USD')).toBe(`-${formatDecimal(1234.5)} USD`);
     expect(formatAmount(1234.5, 'USD')).toBe(`${formatDecimal(1234.5)} USD`);
+  });
+});
+
+describe('formatDistance', () => {
+  it('renders whole metres under a kilometre', () => {
+    expect(formatDistance(350)).toBe('350 m');
+    expect(formatDistance(12.4)).toBe('12 m');
+  });
+
+  it('chooses the unit before rounding, so 999.6 stays in metres', () => {
+    expect(formatDistance(999.6)).toBe('1000 m');
+  });
+
+  it('renders one decimal of a kilometre from 1000 m', () => {
+    expect(formatDistance(1000)).toBe('1.0 km');
+    expect(formatDistance(4200)).toBe('4.2 km');
+    expect(formatDistance(38000)).toBe('38.0 km');
   });
 });

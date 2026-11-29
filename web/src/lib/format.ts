@@ -1,5 +1,5 @@
 /**
- * Number rendering shared across the app: money and file sizes.
+ * Number rendering shared across the app: money, file sizes and distances.
  *
  * Both were already written down once and re-implemented anyway.
  * `money/utils/accounts.formatAmount` was exported and six components declared
@@ -55,4 +55,12 @@ export function formatBytes(bytes: number): string {
   }
   const rounded = value >= 10 || unit === 0 ? Math.round(value) : Math.round(value * 10) / 10;
   return `${rounded} ${units[unit]}`;
+}
+
+/**
+ * A distance in metres: whole metres under 1000, else kilometres to one
+ * decimal. The unit is chosen on the unrounded value, so 999.6 is `1000 m`.
+ */
+export function formatDistance(m: number): string {
+  return m < 1000 ? `${Math.round(m)} m` : `${(m / 1000).toFixed(1)} km`;
 }

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { Timestamp } from '@minot/ui';
+  import { formatDistance } from '$lib/format';
   import type { Trip } from '$lib/location-path';
   import { ACTIVITY_COLORS, ACTIVITY_LABELS, DEFAULT_PATH_COLOR } from '$lib/location-constants';
 
@@ -9,10 +10,6 @@
   }
 
   let { trips, onTripClick }: Props = $props();
-
-  function formatDist(m: number): string {
-    return m >= 1000 ? `${(m / 1000).toFixed(1)} km` : `${m} m`;
-  }
 
   function formatSpeed(ms: number): string {
     return `${(ms * 3.6).toFixed(0)} km/h`;
@@ -42,7 +39,7 @@
             /></span
           >
           <span class="trip-details caption">
-            {formatDist(trip.distance_m)}
+            {formatDistance(trip.distance_m)}
             {#if trip.max_speed}&middot; {formatSpeed(trip.max_speed)}{/if}
             &middot; {tripDuration(trip)}
           </span>
