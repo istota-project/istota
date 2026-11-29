@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Send no longer misses taps on a phone when the text cursor is just above it.** iOS gave a tap landing between the message and Send to the text cursor, which opened its edit menu instead of sending. Send, Stop, the mic and the attach button now have larger tap areas that cover that gap, with room left under the text for placing the cursor.
+
 ## [0.53.0] - 2026-11-29
 
 You can now add a password, API key or token from chat without opening the web UI: ask Istota to store one and it sends a one-use link to a form that saves it to your credentials, with no sign-in and nothing passing through the conversation or the model. Connecting your Google account works the same way. The places list on the Location page shows what is near you and what you have never visited, and finds a place by name, category or notes whatever its accents, as Cmd+K search now does too.
