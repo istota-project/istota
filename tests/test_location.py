@@ -3169,6 +3169,19 @@ class TestPlacesNear:
         with location_db.connect(db_path) as conn:
             assert places_anchor(conn)["lat"] == 34.0
 
+    def test_anchor_skips_a_fix_stamped_in_the_future(self, tmp_path):
+        from datetime import datetime, timezone
+        from istota.location.logic import places_anchor
+        db_path = _init_loc_db(tmp_path)
+        now = datetime(2026, 3, 16, 12, 0, tzinfo=timezone.utc)
+        _ping(db_path, "2030-01-01T00:00:00Z", 10.0, 10.0)
+        _ping(db_path, "2026-03-16T12:01:00Z", 52.0, 21.0)
+        _ping(db_path, "2026-03-16T11:00:00Z", 34.0, -118.0)
+        with location_db.connect(db_path) as conn:
+            anchor = places_anchor(conn, now)
+        # A minute ahead is clock skew the sharing projection allows too.
+        assert (anchor["lat"], anchor["lon"]) == (52.0, 21.0)
+
     def test_near_last_sorts_by_distance_then_name(self, tmp_path):
         from istota.location.logic import location_places
         db_path = _init_loc_db(tmp_path)

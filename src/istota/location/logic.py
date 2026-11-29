@@ -457,6 +457,52 @@ def share_map_url(precision: str, lat: float, lon: float) -> str:
     raise ValueError("precision must be exact or area")
 
 
+# A fix stamped further ahead of now than this is a wrong device clock: it
+# would sort above every real fix after it for as long as the row exists.
+_MAX_CLOCK_SKEW_S = 120
+
+
+def _newest_tracker_fix(
+    conn: sqlite3.Connection, now: datetime,
+) -> tuple[sqlite3.Row, datetime] | None:
+    """The newest Overland row with a parseable time, finite in-range
+    coordinates and a time at most ``_MAX_CLOCK_SKEW_S`` ahead of ``now``, with
+    its parsed time. Shared by ``location_snapshot`` and ``places_anchor``,
+    which differ only in what they require of the fix afterwards."""
+    rows = conn.execute(
+        """
+        SELECT timestamp, lat, lon, accuracy, wifi_zone,
+               julianday(timestamp) AS observed_day
+        FROM location_pings
+        WHERE source = 'overland' AND julianday(timestamp) IS NOT NULL
+        ORDER BY julianday(timestamp) DESC, id DESC
+        """
+    )
+    selected = None
+    for row in rows:
+        # SQLite rounds fractional seconds to milliseconds. Resolve the
+        # leading index bucket with parse_ts so an older insertion with
+        # a higher ID cannot displace a newer sub-millisecond observation.
+        if selected is not None and row["observed_day"] < selected[0]["observed_day"]:
+            break
+        try:
+            observed_at = datetime.fromtimestamp(parse_ts(row["timestamp"]), timezone.utc)
+        except (ValueError, TypeError, OverflowError, OSError):
+            continue
+        lat, lon = row["lat"], row["lon"]
+        if not isinstance(lat, (int, float)) or not isinstance(lon, (int, float)):
+            continue
+        if not math.isfinite(lat) or not math.isfinite(lon):
+            continue
+        if not -90 <= lat <= 90 or not -180 <= lon <= 180:
+            continue
+        if (observed_at - now).total_seconds() > _MAX_CLOCK_SKEW_S:
+            continue
+        if selected is None or observed_at > selected[1]:
+            selected = (row, observed_at)
+    return selected
+
+
 def location_snapshot(
     db_path: str | Path, *, now: datetime, precision: str,
     accuracy_threshold_m: float, allow_last_known: bool = False,
@@ -474,43 +520,13 @@ def location_snapshot(
         raise ValueError("accuracy_threshold_m must be finite and nonnegative")
     now = now.replace(tzinfo=timezone.utc) if now.tzinfo is None else now.astimezone(timezone.utc)
     unavailable = {"error": "no_fresh_location"}
-    selected = None
     with location_db.connect(Path(db_path)) as conn:
-        rows = conn.execute(
-            """
-            SELECT timestamp, lat, lon, accuracy, wifi_zone,
-                   julianday(timestamp) AS observed_day
-            FROM location_pings
-            WHERE source = 'overland' AND julianday(timestamp) IS NOT NULL
-            ORDER BY julianday(timestamp) DESC, id DESC
-            """
-        )
-        for row in rows:
-            # SQLite rounds fractional seconds to milliseconds. Resolve the
-            # leading index bucket with parse_ts so an older insertion with
-            # a higher ID cannot displace a newer sub-millisecond observation.
-            if selected is not None and row["observed_day"] < selected[0]["observed_day"]:
-                break
-            try:
-                observed_at = datetime.fromtimestamp(parse_ts(row["timestamp"]), timezone.utc)
-            except (ValueError, TypeError, OverflowError, OSError):
-                continue
-            lat, lon = row["lat"], row["lon"]
-            if not isinstance(lat, (int, float)) or not isinstance(lon, (int, float)):
-                continue
-            if not math.isfinite(lat) or not math.isfinite(lon):
-                continue
-            if not -90 <= lat <= 90 or not -180 <= lon <= 180:
-                continue
-            age = (now - observed_at).total_seconds()
-            if age < -120:
-                continue
-            if selected is None or observed_at > selected[1]:
-                selected = (row, observed_at, age)
+        selected = _newest_tracker_fix(conn, now)
 
     if selected is None:
         return unavailable
-    row, observed_at, age = selected
+    row, observed_at = selected
+    age = (now - observed_at).total_seconds()
     lat, lon = row["lat"], row["lon"]
     # Accuracy is checked only after selection: a bad new fix cannot make
     # an older good point appear to be the user's current position.
@@ -704,39 +720,15 @@ def location_history(
         return {"pings": pings, "count": len(pings)}
 
 
-def places_anchor(conn: sqlite3.Connection) -> dict | None:
+def places_anchor(conn: sqlite3.Connection, now: datetime | None = None) -> dict | None:
     """Newest usable tracker fix as {"lat", "lon", "timestamp", "source": "last_fix"}, or None.
 
-    The selection is ``location_snapshot``'s (Overland only, julianday
-    order, parsed time, finite in-range coordinates) without its freshness,
-    clock-skew and accuracy rules: a fix days old still names the city.
+    ``_newest_tracker_fix``, the selection ``location_snapshot`` makes,
+    without its freshness and accuracy rules: a fix days old still names the
+    city. A fix stamped in the future is skipped there, or it would stay the
+    anchor until deleted.
     """
-    rows = conn.execute(
-        """
-        SELECT timestamp, lat, lon, julianday(timestamp) AS observed_day
-        FROM location_pings
-        WHERE source = 'overland' AND julianday(timestamp) IS NOT NULL
-        ORDER BY julianday(timestamp) DESC, id DESC
-        """
-    )
-    selected = None
-    for row in rows:
-        # julianday rounds to milliseconds; parse_ts settles the leading bucket.
-        if selected is not None and row["observed_day"] < selected[0]["observed_day"]:
-            break
-        try:
-            observed_at = datetime.fromtimestamp(parse_ts(row["timestamp"]), timezone.utc)
-        except (ValueError, TypeError, OverflowError, OSError):
-            continue
-        lat, lon = row["lat"], row["lon"]
-        if not isinstance(lat, (int, float)) or not isinstance(lon, (int, float)):
-            continue
-        if not math.isfinite(lat) or not math.isfinite(lon):
-            continue
-        if not -90 <= lat <= 90 or not -180 <= lon <= 180:
-            continue
-        if selected is None or observed_at > selected[1]:
-            selected = (row, observed_at)
+    selected = _newest_tracker_fix(conn, now or datetime.now(timezone.utc))
     if selected is None:
         return None
     row, observed_at = selected
@@ -765,7 +757,8 @@ def place_search_tier(
     """
     if mode not in ("strict", "relaxed"):
         raise ValueError(f"unknown match mode: {mode!r}")
-    needles = [fold_text(term.text) for term in terms]
+    # A term of marks alone folds to "", which every field contains.
+    needles = [needle for needle in (fold_text(term.text) for term in terms) if needle]
     if not needles:
         return None
     fields = [fold_text(place.get(key) or "") for key in _PLACE_SEARCH_FIELDS]
