@@ -177,11 +177,11 @@
     }
   }
 
-  async function handlePlaceClick(place: Place) {
-    const fly = $mapFlyTo;
-    if (fly) fly(place.lat, place.lon, 15);
+  async function handlePlaceClick(place: Place, opts: { move?: boolean; toggle?: boolean } = {}) {
+    if (opts.move !== false) $mapFlyTo?.(place.lat, place.lon, 15);
 
     if (selectedPlace?.id === place.id) {
+      if (opts.toggle === false) return;
       selectedPlace = null;
       placeStats = null;
       return;
@@ -227,16 +227,26 @@
     }
   }
 
-  // A place clicked on the map: the sidebar row's toggle, then its row brought
-  // into view. handlePlaceClick moves the map; the map itself does not.
-  function selectPlaceFromMap(place: Place) {
+  // minot's Sidebar is a closed drawer at this width, so the stats panel a map
+  // tap opens would be out of sight.
+  function sidebarIsDrawer(): boolean {
+    return window.matchMedia?.('(max-width: 768px)').matches === true;
+  }
+
+  // A place clicked on the map is already on screen, so the map stays put and
+  // the click toggles like its sidebar row. A deep link opens the place and
+  // moves the map to it.
+  function selectPlace(place: Place, opts: { fromMap?: boolean } = {}) {
     const opening = selectedPlace?.id !== place.id;
-    void handlePlaceClick(place);
-    if (opening) void revealPlaceRow(place);
+    if (opts.fromMap) void handlePlaceClick(place, { move: false });
+    else void handlePlaceClick(place, { toggle: false });
+    if (!opening) return;
+    if (opts.fromMap && sidebarIsDrawer()) sidebarOpen = true;
+    void revealPlaceRow(place);
   }
 
   $effect(() => {
-    onPlaceSelectStore.set(selectPlaceFromMap);
+    onPlaceSelectStore.set(selectPlace);
     onPlaceDeselectStore.set(closePlace);
     return () => {
       onPlaceSelectStore.set(undefined);

@@ -162,6 +162,11 @@ it('selects search places after the list loads and on same-route navigation', as
   page.state = {};
   await waitFor(() => expect(get(selectedPlaceId)).toBe(1));
   expect(flyTo).toHaveBeenLastCalledWith(0, 0, 15);
+  // A reload of the places list does not re-apply the link over a later pick.
+  selectedPlaceId.set(null);
+  locationPlaces.set([...get(locationPlaces)]);
+  await Promise.resolve();
+  expect(get(selectedPlaceId)).toBe(null);
   page.url = new URL('http://localhost/istota/location/?place=999');
   page.state = {};
   await waitFor(() => expect(get(selectedPlaceId)).toBe(null));
@@ -187,6 +192,29 @@ it('draws the places the sidebar lists, not every place', async () => {
   await waitFor(() => expect(mapped()).toEqual(['Near', 'Far']));
 });
 
+it('hands a deep-linked place to the layout handler once', async () => {
+  vi.useRealTimers();
+  const select = vi.fn();
+  onPlaceSelect.set(select);
+  __history.reset('/istota/location/?place=2');
+  render(Page);
+  await waitFor(() => expect(getLocationCurrent).toHaveBeenCalledTimes(1));
+  const beta = {
+    id: 2,
+    name: 'Beta',
+    lat: 1,
+    lon: 1,
+    radius_meters: 100,
+    category: '',
+    visit_count: 0,
+  };
+  locationPlaces.set([beta]);
+  await waitFor(() => expect(select).toHaveBeenCalledWith(beta));
+  locationPlaces.set([{ ...beta }]);
+  await Promise.resolve();
+  expect(select).toHaveBeenCalledTimes(1);
+});
+
 it('hands a place clicked on the map to the layout, even one the filters hide', async () => {
   vi.useRealTimers();
   const select = vi.fn();
@@ -205,7 +233,7 @@ it('hands a place clicked on the map to the layout, even one the filters hide', 
 
   const onPlaceClick = mapProps.current?.onPlaceClick as (id: number) => void;
   onPlaceClick(2);
-  expect(select).toHaveBeenCalledWith(far);
+  expect(select).toHaveBeenCalledWith(far, { fromMap: true });
   onPlaceClick(999);
   expect(select).toHaveBeenCalledTimes(1);
 

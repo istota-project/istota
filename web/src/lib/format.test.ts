@@ -60,9 +60,15 @@ describe('formatDistance', () => {
     expect(formatDistance(999.6)).toBe('1000 m');
   });
 
-  it('renders one decimal of a kilometre from 1000 m', () => {
+  it('renders one decimal of a kilometre from 1000 m up to 10 km', () => {
     expect(formatDistance(1000)).toBe('1.0 km');
     expect(formatDistance(4200)).toBe('4.2 km');
-    expect(formatDistance(38000)).toBe('38.0 km');
+    expect(formatDistance(9940)).toBe('9.9 km');
+  });
+
+  it('renders whole kilometres from 10 km, grouped by the locale', () => {
+    expect(formatDistance(9960)).toBe('10 km');
+    expect(formatDistance(38000)).toBe('38 km');
+    expect(formatDistance(2312500)).toBe(`${(2313).toLocaleString(undefined)} km`);
   });
 });

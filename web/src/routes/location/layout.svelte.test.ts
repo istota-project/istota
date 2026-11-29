@@ -17,6 +17,7 @@ import { getLocationPlaces, getPlaceStats } from '$lib/api';
 import {
   locationPlaces,
   locationPlacesNearby,
+  mapFlyTo,
   locationPlacesUnvisited,
   onPlaceDeselect,
   onPlaceSelect,
@@ -110,7 +111,7 @@ describe('places filters', () => {
     expect(await screen.findByText('Places · 2 of 4')).toBeInTheDocument();
     expect(rowNames(container)).toEqual(['Harbour Bakery', 'Corner Cafe']);
     expect(screen.getByText('400 m')).toBeInTheDocument();
-    expect(screen.getByText('12.0 km')).toBeInTheDocument();
+    expect(screen.getByText('12 km')).toBeInTheDocument();
     expect(screen.getByText(/Within 50 km of your last position/)).toBeInTheDocument();
     expect(getLocationPlaces).toHaveBeenCalledWith({ near: 'last' });
   });
@@ -257,6 +258,51 @@ describe('selecting a place on the map', () => {
 
     await waitFor(() => expect(screen.queryByText('No visits recorded')).not.toBeInTheDocument());
     expect(get(selectedPlaceId)).toBeNull();
+  });
+
+  it('leaves the map where it is for a map click, and toggles like a row', async () => {
+    const fly = vi.fn();
+    mapFlyTo.set(fly);
+    await open();
+    get(onPlaceSelect)?.(PLACES[1], { fromMap: true });
+    expect(await screen.findByText('No visits recorded')).toBeInTheDocument();
+    expect(fly).not.toHaveBeenCalled();
+
+    get(onPlaceSelect)?.(PLACES[1], { fromMap: true });
+    await waitFor(() => expect(get(selectedPlaceId)).toBeNull());
+    mapFlyTo.set(undefined);
+  });
+
+  it('moves the map to a deep-linked place and keeps it open when asked again', async () => {
+    const fly = vi.fn();
+    mapFlyTo.set(fly);
+    await open();
+    get(onPlaceSelect)?.(PLACES[1]);
+    await waitFor(() => expect(get(selectedPlaceId)).toBe(PLACES[1].id));
+    expect(fly).toHaveBeenCalledWith(PLACES[1].lat, PLACES[1].lon, 15);
+
+    get(onPlaceSelect)?.(PLACES[1]);
+    await Promise.resolve();
+    expect(get(selectedPlaceId)).toBe(PLACES[1].id);
+    mapFlyTo.set(undefined);
+  });
+
+  it('opens the drawer for a map click where the sidebar is a drawer', async () => {
+    const matchMedia = vi.fn((query: string) => ({
+      matches: query.includes('max-width'),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }));
+    vi.stubGlobal('matchMedia', matchMedia);
+    try {
+      await open();
+      const toggle = screen.getByRole('button', { name: /Open Places/ });
+      expect(toggle).toHaveAttribute('aria-expanded', 'false');
+      get(onPlaceSelect)?.(PLACES[0], { fromMap: true });
+      await waitFor(() => expect(toggle).toHaveAttribute('aria-expanded', 'true'));
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('clears both handlers when the layout goes away', async () => {

@@ -56,7 +56,9 @@ export const onPlaceMove = writable<
  * Layout-provided handler for a place clicked on the map: the same toggle as
  * clicking its sidebar row, plus bringing that row into view.
  */
-export const onPlaceSelect = writable<((place: Place) => void) | undefined>(undefined);
+export const onPlaceSelect = writable<
+  ((place: Place, opts?: { fromMap?: boolean }) => void) | undefined
+>(undefined);
 
 /** Layout-provided handler for a click on empty map: closes the selected place. */
 export const onPlaceDeselect = writable<(() => void) | undefined>(undefined);
