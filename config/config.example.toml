@@ -558,6 +558,10 @@ business_phone_number = ""      # exact E.164, with the leading +
 # same member's next message, which is then read as its caption so the two get
 # one answer. 0 answers the file at once.
 group_bare_file_hold_seconds = 30
+# A message that reaches Istota more than this long after it was sent (the
+# backlog WhatsApp delivers after an outage) is answered in one catch-up reply
+# per chat, and a late YES or !confirm is refused. 0 answers each on its own.
+catch_up_after_seconds = 600
 
 # Meta's Cloud API adapter, read only under provider = "whatsapp_cloud". The
 # same keys written flat under [whatsapp] are DEPRECATED but still load.

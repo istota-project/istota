@@ -50,7 +50,7 @@ import re
 from typing import TYPE_CHECKING, NamedTuple
 
 from istota import confirmations, db
-from istota.rooms import ack_reaction
+from istota.rooms import ack_reaction, catch_up
 from istota.rooms import policy as room_policy
 from istota.rooms import veto as room_veto
 from .. import participants
@@ -880,6 +880,7 @@ def handle_group_message(
         _media_for_user,
         _report_stranded_media,
         _set_disposition,
+        gather_late_turn,
         media_turn_text,
     )
 
@@ -909,6 +910,16 @@ def handle_group_message(
         _relabel(conn, room.token, identity_rules.normalize_lid(event.group.sender_lid),
                  sender_jid, user_id)
     attached = False
+    # A turn from an outage's backlog (#1009): joins one catch-up task, and
+    # never answers a parked question.
+    late = catch_up.lateness(event.sent_at, config.whatsapp.catch_up_after_seconds)
+
+    def stale() -> "WhatsAppEventResult":
+        return done(WhatsAppEventResult(
+            "confirmation_stale", user_id=user_id,
+            response_text=catch_up.stale_answer_reply(late),
+            response_logical_key=f"confirmation-stale:{event.message_id}",
+        ))
 
     def done(result: "WhatsAppEventResult") -> "WhatsAppEventResult":
         # A file the staging step placed and this turn did not attach is a
@@ -1018,6 +1029,8 @@ def handle_group_message(
 
     is_command = text.startswith("!")
     if user_id and is_command:
+        if late is not None and catch_up.is_confirmation_command(text):
+            return stale()
         # A user's command acts on this room; its answer goes to their own
         # chat with the bot, never into the group.
         return done(WhatsAppEventResult(
@@ -1031,6 +1044,8 @@ def handle_group_message(
         answer = confirmations.parse_answer(text)
         parked = db.get_pending_confirmation(conn, room.token, user_id=user_id)
         if answer is not None and parked is not None:
+            if late is not None:
+                return stale()
             response = confirmations.apply_answer(
                 conn, parked, answer, config, by="whatsapp",
             )
@@ -1052,6 +1067,7 @@ def handle_group_message(
     held = (
         _held_bare_file(conn, room.token, user_id)
         if user_id and text and not attachments and event.message_type in _TEXT_TYPES
+        and late is None
         else None
     )
     if held is not None:
@@ -1084,7 +1100,7 @@ def handle_group_message(
     hold_seconds = max(0, config.whatsapp.group_bare_file_hold_seconds)
     bare = (
         hold_seconds > 0 and attached and not text
-        and event.message_type in _HELD_KINDS
+        and event.message_type in _HELD_KINDS and late is None
     )
     outcome = record_inbound(
         conn, config,
@@ -1108,6 +1124,10 @@ def handle_group_message(
             "WHERE id = ? AND status = 'pending' AND attempt_count = 0",
             (ack_reaction.hold_until(seconds=hold_seconds), outcome.task_id),
         )
+    if outcome.task_id is not None and not outcome.held_for_reaction and not bare:
+        gather_late_turn(conn, task_id=outcome.task_id, late=late)
+    elif late is not None and outcome.task_id is None:
+        catch_up.extend_hold(conn, room.token)
     if claimed is not None and outcome.task_id is not None:
         attached = True
         if not outcome.held_for_reaction:

@@ -150,6 +150,7 @@ Three settings are at this level; each adapter's own are its nested block.
 | `provider` | `"baileys"` | Which adapter sends and receives: `baileys` (a paired WhatsApp Web session, free and unmetered, no Meta account) or `whatsapp_cloud` (Meta's hosted Cloud API) |
 | `business_phone_number` | `""` | Exact E.164 number this deployment sends from, whichever adapter holds it |
 | `group_bare_file_hold_seconds` | `30` | In a group, a member's photo or GIF with no caption waits this long for the same member's next message, which is then read as its caption so the two get one answer. `0` answers the file at once |
+| `catch_up_after_seconds` | `600` | A message that reaches Istota more than this long after it was sent, as an outage's backlog does, is answered in one catch-up reply per chat with the rest of the backlog. A late answer to a waiting question is refused rather than applied. `0` answers each message on its own |
 
 A configuration written before the adapters existed put every `[whatsapp.cloud]` setting below directly under `[whatsapp]`. It still loads: those keys are read as the nested block, and one carrying a `waba_id`, a `phone_number_id` or one of the three credentials selects `whatsapp_cloud` when no `provider` is set, so an existing Cloud deployment keeps its adapter and its webhook. The flat spelling is deprecated and will be removed.
 
