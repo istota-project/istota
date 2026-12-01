@@ -350,6 +350,34 @@ class TestTheBridgeCheck:
         # Falls through to the no-bridge skip, which is the next arm.
         assert _run(cfg, "whatsapp.baileys_bridge").status == doctor.SKIP
 
+    def test_a_library_version_mismatch_never_hides_a_fail(self, tmp_path):
+        """The mismatch arm used to return first. Once the image carried the
+        pin (#1010) it was live on the stack, and its WARN would have kept an
+        unlinked or down session out of the hourly sweep's alert."""
+        cfg = _config(tmp_path)
+        cfg.whatsapp.baileys.library_version = "0.0.1"
+        baileys_bridge.set_active_bridge(_Status(
+            listening=True, connected=True, ready=False,
+            fatal_reason="logged_out", fatal_is_permanent=True,
+        ))
+
+        result = _run(cfg, "whatsapp.baileys_bridge")
+
+        assert result.status == doctor.FAIL
+        assert "logged_out" in result.detail
+        assert "0.0.1" in result.detail
+        assert "--reset" in result.remedy and "library_version" in result.remedy
+
+    def test_a_library_version_mismatch_still_warns_on_a_healthy_bridge(self, tmp_path):
+        cfg = _config(tmp_path)
+        cfg.whatsapp.baileys.library_version = "0.0.1"
+        baileys_bridge.set_active_bridge(_Status(listening=True, connected=True, ready=True))
+
+        result = _run(cfg, "whatsapp.baileys_bridge")
+
+        assert result.status == doctor.WARN
+        assert "0.0.1" in result.detail
+
     @pytest.mark.parametrize(
         "field", ["malformed_lines", "dropped_events", "failed_events"],
     )

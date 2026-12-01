@@ -10,6 +10,11 @@ port, which is the only reason this is a separate process at all.
 `src/istota/transport/whatsapp/baileys_protocol.py`; the daemon side of the link
 is `baileys_bridge.py`.
 
+Move the pin with `scripts/bump-baileys.sh <version>` from the repository
+root, never by hand: it rewrites both files, runs the vendoring tests, builds
+this image and imports the library in it. Doctor's `whatsapp.baileys_release`
+says when a newer release is out.
+
 ## Running it
 
 Two environment variables, and nothing else:

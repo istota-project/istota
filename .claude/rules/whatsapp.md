@@ -146,7 +146,7 @@ Bridge side: `_handle_replaced`, transient while latched, permanent only with `p
 
 **A permanent `fatal` ends the respawn loop**: sidecar stopped, sends refuse definitely, only `ready` clears it. `sidecar_argv=()` (both deployment shapes) listens and supervises nothing. Unlink alerts once per transition, admin-addressed, pushed off-surface, reason via `task_alert._slug`. `whatsapp.baileys_session` surveys, never repairs.
 
-**The bridge starts from scheduler boot (`baileys_runtime.py`), not `serve.py`**: on the stack the web process never sends, and the bridge's asyncio primitives must live on the runtime loop `deliver_whatsapp` uses. `whatsapp.baileys_bridge` SKIPs outside that process (after its `library_version` arm).
+**The bridge starts from scheduler boot (`baileys_runtime.py`), not `serve.py`**: on the stack the web process never sends, and the bridge's asyncio primitives must live on the runtime loop `deliver_whatsapp` uses. `whatsapp.baileys_bridge` SKIPs outside that process, unless `library_version` differs from the pin, which WARNs there and is appended to any FAIL or WARN inside it, never replacing one.
 
 ### Pairing
 
@@ -218,8 +218,8 @@ Both update paths diff `docker/whatsapp-baileys/` and run `npm ci` (unit stopped
 - The session-down latch is set before the alert callback runs, and `_announce_session_down` swallows a failed write, so one failed write means no bridge alert for that outage; doctor's FAIL and the hourly sweep's alert remain.
 - The outage alert and the doctor sweep's move into FAIL are two alerts for one outage, as with an unlink.
 - A first pairing on compose goes through the forced re-pair (the card's typed phrase, or `pair --reset` in attach mode): the unpaired sidecar is already up offering codes, and `_repair`'s confirmation gate keys on `fatal_is_permanent`, not `_session_unpaired`, so an unforced request refuses as `session_live`. Own-sidecar `pair` needs a checkout with Node; no test drives `repair_session(force=True)` against a never-paired session.
-- **Baileys pinned to `7.0.0-rc14` on purpose**: chats are LID-addressed and 6.7.x has no PN→LID mapping; it also fixes GHSA-qvv5-jq5g-4cgg and drops delivery ACKs. Pinned exactly because `6.17.16` outranks every 6.7.x. ESM-only, loaded with `await import` so the sidecar stays CommonJS and testable without `node_modules`; Node 20+.
-- No tier connects to WhatsApp, runs the sidecar image, or executes its unit.
+- **Baileys pinned to `7.0.0-rc14` on purpose**: chats are LID-addressed and 6.7.x has no PN→LID mapping; it also fixes GHSA-qvv5-jq5g-4cgg and drops delivery ACKs. Pinned exactly because `6.17.16` outranks every 6.7.x. ESM-only, loaded with `await import` so the sidecar stays CommonJS and testable without `node_modules`; Node 20+. **The pin moves only through `scripts/bump-baileys.sh <version>`** (#1010): exact versions of 7 or later, `npm install --package-lock-only --save-exact`, the vendoring tests, an image build and an in-image import of every export `index.js` reaches; it commits nothing. `doctor.whatsapp.baileys_release` says when it is due. Never install at start-up or take a range: the sidecar holds a full-account credential.
+- No tier connects to WhatsApp, runs the sidecar image, or executes its unit. The bump script's build and import check is the only automated load of the library in the built image, and it runs only when someone bumps.
 - `istota_update_only` plus `istota_web_only` skips the `/usr/bin/node` guard (ISSUE-494).
 - A hand-written unit moving the session dir without `ISTOTA_BAILEYS_MEDIA_DIR` stages where the daemon never reads.
 - A LID contact with no usable `senderPn` cannot use the surface (`@lid` refused).
