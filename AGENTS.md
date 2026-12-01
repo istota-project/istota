@@ -116,6 +116,7 @@ src/istota/
 ├── rooms/                # The multiplayer room model → transport.md
 │   ├── speech_gate.py    # Whether the bot answers a turn in a multi-human room; every turn is recorded first → transport.md
 │   ├── ack_reaction.py   # A friendly room's thanks answered with a reaction: the held task and settling it → transport.md
+│   ├── catch_up.py       # An outage's late turns folded into one held catch-up task per room; late answers refused as stale → whatsapp.md
 │   ├── egress.py         # What an owner approved for a task's network reach, what it was refused, and the page's view of a subject → sandbox.md
 │   ├── scopes.py         # The withheld-scope set every reach seam reads, the ambient-memory rule, and a task's resolved group set → sandbox.md
 │   ├── policy.py         # Per-room host, guest_reply, audience class and readers; who may change a shared room → transport.md

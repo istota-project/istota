@@ -1851,6 +1851,9 @@ class WhatsAppConfig:
     # Seconds a member's captionless photo or GIF in a group waits for the
     # sender's next words before it is answered alone; 0 answers it at once.
     group_bare_file_hold_seconds: int = 30
+    # A message that reaches us more than this long after it was sent (an
+    # outage's backlog) joins one catch-up reply per room; 0 answers each.
+    catch_up_after_seconds: int = 600
     cloud: WhatsAppCloudConfig = field(default_factory=WhatsAppCloudConfig)
     baileys: WhatsAppBaileysConfig = field(default_factory=WhatsAppBaileysConfig)
 

@@ -41,6 +41,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 
 from istota import commands, confirmations, db
+from istota.rooms import catch_up
 from istota.rooms import veto as room_veto
 from ...config import Config
 from istota.lib.http_headers import header_value
@@ -1106,6 +1107,7 @@ def _dispatch_inbound(
     token = whatsapp_conversation_token(user_id)
     token = db.resolve_room_token(conn, "whatsapp", token) or token
     opted_out = binding is not None and binding.opted_out_at is not None
+    late = catch_up.lateness(event.sent_at, config.whatsapp.catch_up_after_seconds)
 
     if event.message_type in ("reaction", "edited", "revoked"):
         # Acknowledged and recorded, answered by nothing. Each is a change to
@@ -1115,7 +1117,7 @@ def _dispatch_inbound(
     if event.callback_data is not None:
         if room_veto.is_vetoed(conn, token):
             return WhatsAppEventResult("vetoed", user_id=user_id)
-        return _handle_callback(conn, config, event, user_id, token)
+        return _handle_callback(conn, config, event, user_id, token, late=late)
 
     if event.message_type not in _TEXT_TYPES and event.media is None:
         # **Narrowed at the gate rather than by widening `_TEXT_TYPES`**, whose
@@ -1171,6 +1173,8 @@ def _dispatch_inbound(
     answer = confirmations.parse_answer(text) if text else None
     if answer is not None:
         resolution = private_chat_resolution(conn, user_id, token)
+        if late is not None and (resolution.ambiguous or resolution.task is not None):
+            return _stale_answer(conn, config, event, user_id, text, late)
         if resolution.ambiguous:
             # Nothing is decided: the listing names each question's id.
             turn = record_whatsapp_turn(conn, config, user_id, text, record_only=True)
@@ -1209,6 +1213,8 @@ def _dispatch_inbound(
         return WhatsAppEventResult("opted_out", user_id=user_id)
 
     if text.startswith("!"):
+        if late is not None and catch_up.is_confirmation_command(text):
+            return _stale_answer(conn, config, event, user_id, text, late)
         turn = record_whatsapp_turn(conn, config, user_id, text, record_only=True)
         return WhatsAppEventResult(
             "command", user_id=user_id, command_text=text, conversation_token=turn.room_token,
@@ -1240,13 +1246,42 @@ def _dispatch_inbound(
     attachments = (
         [event.media.staged_path] if event.media is not None else []
     )
+    body = media_turn_text(text, event.media, attachments)
     turn = record_whatsapp_turn(
-        conn, config, user_id, media_turn_text(text, event.media, attachments),
+        conn, config, user_id, body,
         external_id=event.message_id, attachments=attachments,
         quoted_message_id=event.reply_to_message_id,
     )
     confirmations.cancel_for_conversation(conn, turn.room_token, user_id, by="whatsapp")
+    if turn.task_id is not None:
+        gather_late_turn(conn, task_id=turn.task_id, late=late)
     return WhatsAppEventResult("task", user_id=user_id, task_id=turn.task_id)
+
+
+def gather_late_turn(conn, *, task_id: int, late) -> None:
+    """Gather a turn into the room's catch-up (#1009; `catch_up.gather`), and
+    point the dedup ledger's rows for a folded task at the one answering them."""
+    folded = catch_up.gather(conn, task_id=task_id, late=late)
+    if folded is not None:
+        conn.execute(
+            "UPDATE processed_whatsapp SET task_id = ? WHERE task_id = ?",
+            (task_id, folded),
+        )
+
+
+def _stale_answer(conn, config, event, user_id, text, late) -> WhatsAppEventResult:
+    """Refuse an answer to a parked question that reached us late (#1009).
+
+    The question may have been asked after the answer was typed, so it is
+    recorded and acknowledged as stale, never applied.
+    """
+    turn = record_whatsapp_turn(conn, config, user_id, text, record_only=True)
+    reply = catch_up.stale_answer_reply(late)
+    _ack_in_private_room(conn, user_id, turn.room_token, reply)
+    return WhatsAppEventResult(
+        "confirmation_stale", user_id=user_id, response_text=reply,
+        response_logical_key=f"confirmation-stale:{event.message_id}",
+    )
 
 
 def _answer_in_private_chat(conn, config, task, answer, user_id, token) -> str:
@@ -1274,6 +1309,7 @@ def _ack_in_private_room(conn, user_id, room_token, ack):
 
 def _handle_callback(
     conn, config: Config, event: InboundWhatsAppEvent, user_id: str, token: str,
+    *, late=None,
 ) -> WhatsAppEventResult:
     parsed = _parse_callback(event.callback_data or "")
     if parsed is None:
@@ -1297,6 +1333,8 @@ def _handle_callback(
     answer = confirmations.parse_answer(choice)
     if answer is None:  # pragma: no cover - `_parse_callback` bounds the choice
         return WhatsAppEventResult("callback_unmatched", user_id=user_id)
+    if late is not None:
+        return _stale_answer(conn, config, event, user_id, choice, late)
     turn = record_whatsapp_turn(conn, config, user_id, choice, record_only=True)
     response = confirmations.apply_answer(conn, task, answer, config, by="whatsapp")
     _ack_in_private_room(conn, user_id, turn.room_token, response)
