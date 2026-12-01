@@ -264,6 +264,23 @@ _PERMANENT_FATALS = frozenset(
 #: probing, and permanent only when a frame says the sidecar has given up.
 FATAL_CONNECTION_REPLACED = "connection_replaced"
 
+#: The sidecar's reasons for a close it reconnects from (#1008): WhatsApp
+#: refused the client version (405), or any other transient close. Neither is
+#: permanent; both clear `ready` and start the outage clock below.
+FATAL_CLIENT_REFUSED = "client_refused"
+FATAL_DISCONNECTED = "disconnected"
+
+#: How long a paired session may stay closed before the bridge raises one
+#: alert and doctor fails (#1008). A transient close reconnects within
+#: seconds, and its backoff tops out at five minutes, so fifteen minutes of
+#: no open session is an outage rather than a blip.
+SESSION_DOWN_ALERT_SECONDS = 900.0
+#: How often the bridge looks at the outage clock.
+SESSION_DOWN_CHECK_SECONDS = 60.0
+#: The largest down time a sidecar frame may claim, so a garbled value cannot
+#: date an outage to before the process existed by years.
+_MAX_DOWN_MS = 30 * 86_400_000
+
 #: How long an unlatched replaced-connection count stays reportable after the
 #: frame that carried it. The sidecar's own window, restated because the two
 #: ends are different languages; a drift changes only what doctor reports.
@@ -1297,6 +1314,13 @@ class BridgeStatus:
     pairing_state: str | None = None
     #: Wall clock, so it means something to a reader in another process.
     pairing_expires_at: float | None = None
+    #: How long a paired session has been closed, in whole seconds, or `None`
+    #: when it is open or the closed state belongs to another arm (unpaired, a
+    #: pairing window, a permanent fault, a latched replaced connection).
+    #: Derived in the `status` property from the same rule the alert uses.
+    session_down_seconds: int | None = None
+    #: Whether that has passed `SESSION_DOWN_ALERT_SECONDS` (#1008).
+    session_down: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -1557,6 +1581,9 @@ class BaileysBridge:
         on_qr=None,
         on_fatal=None,
         on_replaced=None,
+        on_session_down=None,
+        on_session_up=None,
+        session_down_alert_seconds: float = SESSION_DOWN_ALERT_SECONDS,
     ) -> None:
         self._config = config
         self._sidecar_argv = tuple(sidecar_argv)
@@ -1666,6 +1693,15 @@ class BaileysBridge:
         # clock, so an unlatched count can age out of the status.
         self._replaced_seen_at: float | None = None
         self._replaced_count = 0
+        # The outage clock (#1008), monotonic; `None` only while open, and
+        # cleared only by `ready`. `.claude/rules/whatsapp.md` has the rules.
+        self._on_session_down = on_session_down
+        self._on_session_up = on_session_up
+        self._session_down_after = float(session_down_alert_seconds)
+        self._session_down_since: float | None = self._monotonic()
+        self._session_down_alerted = False
+        self._session_down_logged = False
+        self._session_watch: asyncio.Task | None = None
 
         self._status = BridgeStatus(
             socket_path=str(self._socket_path), session_dir=str(self._session_dir),
@@ -1741,7 +1777,96 @@ class BaileysBridge:
         )
         self._status.session_unpaired = self._session_unpaired
         self._status.connection_replaced_recent = self._replaced_recent()
+        down = self._session_down_for(self._monotonic())
+        self._status.session_down_seconds = None if down is None else int(down)
+        self._status.session_down = (
+            down is not None and down >= self._session_down_after
+        )
         return self._status
+
+    @staticmethod
+    def _monotonic() -> float:
+        return time.monotonic()
+
+    # -- the outage clock (#1008) -----------------------------------------
+
+    def _mark_down(self, now: float, *, down_ms: object = None) -> None:
+        """Start the outage clock if it is not running, or move it earlier.
+
+        `down_ms` is the sidecar's own count of how long the session has
+        been down, which dates a run this process joined late (a scheduler
+        restarted mid-outage). A value that is not a plausible count is
+        ignored rather than trusted.
+        """
+        since = now
+        if (
+            isinstance(down_ms, int) and not isinstance(down_ms, bool)
+            and 0 <= down_ms <= _MAX_DOWN_MS
+        ):
+            since = now - down_ms / 1000.0
+        if self._session_down_since is None or since < self._session_down_since:
+            self._session_down_since = since
+
+    def _mark_open(self) -> None:
+        alerted = self._session_down_alerted
+        self._session_down_since = None
+        self._session_down_alerted = False
+        self._session_down_logged = False
+        if alerted:
+            logger.info("whatsapp.baileys.session_up: the WhatsApp session is open again")
+            if self._on_session_up is not None:
+                self._call_back(self._on_session_up, label="session_up")
+
+    def _session_down_for(self, now: float) -> float | None:
+        """Seconds a paired session has been closed, or `None`.
+
+        `None` too for each closed state another arm owns: an unpaired
+        session waits for a scan, a pairing window is the operator at work,
+        a permanent fault and a latched replaced connection have alerts of
+        their own, and a stopping bridge is going away.
+        """
+        if self._session_down_since is None or self._stopping:
+            return None
+        if (
+            self._session_unpaired
+            or self._pairing_window is not None
+            or self._status.fatal_is_permanent
+            or self._status.connection_replaced_latched
+        ):
+            return None
+        return max(0.0, now - self._session_down_since)
+
+    def check_session_down(self, now: float | None = None) -> None:
+        """Raise the outage alert once, past the threshold. Never raises."""
+        if now is None:
+            now = self._monotonic()
+        down = self._session_down_for(now)
+        if down is None or down < self._session_down_after:
+            return
+        if self._session_down_alerted:
+            return
+        self._session_down_alerted = True
+        if self._status.connected:
+            reason = self._status.fatal_reason or "unknown"
+        else:
+            reason = "no_sidecar"
+        logger.error(
+            "whatsapp.baileys.session_down seconds=%d reason=%s: the paired "
+            "WhatsApp session has not been open for %d minutes",
+            int(down), reason, int(down) // 60,
+        )
+        if self._on_session_down is not None:
+            self._call_back(
+                self._on_session_down, int(down), reason, label="session_down",
+            )
+
+    async def _watch_session_down(self) -> None:
+        while True:
+            await asyncio.sleep(SESSION_DOWN_CHECK_SECONDS)
+            try:
+                self.check_session_down()
+            except Exception:
+                logger.warning("whatsapp.baileys.session_watch_failed")
 
     def _replaced_recent(self) -> int:
         """The sidecar's replaced-connection count, while it still describes
@@ -2319,6 +2444,8 @@ class BaileysBridge:
             )
         await self._listen()
         self._worker = asyncio.create_task(self._drain_inbound())
+        self._mark_down(self._monotonic())
+        self._session_watch = asyncio.create_task(self._watch_session_down())
         if self._sidecar_argv:
             self._supervisor = asyncio.create_task(self._supervise())
 
@@ -2417,6 +2544,11 @@ class BaileysBridge:
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await self._worker
             self._worker = None
+        if self._session_watch is not None:
+            self._session_watch.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await self._session_watch
+            self._session_watch = None
         self._close_link(proto.REASON_LINK_LOST)
         if self._server is not None:
             self._server.close()
@@ -2671,6 +2803,7 @@ class BaileysBridge:
         matter.
         """
         self._status.ready = False
+        self._mark_down(self._monotonic())
         self._status.fatal_reason = None
         self._status.fatal_is_permanent = False
         self._status.fatal_run_unrecorded = False
@@ -3558,7 +3691,7 @@ class BaileysBridge:
                 return False
             return self._accept_hello(payload)
 
-    def _close_link(self, reason: str) -> None:
+    def _close_link(self, reason: str, *, now: float | None = None) -> None:
         """Drop the connection and settle everything that was riding on it.
 
         **It closes the transport rather than only forgetting it**, which is
@@ -3571,6 +3704,7 @@ class BaileysBridge:
         writer, self._writer = self._writer, None
         self._status.connected = False
         self._status.ready = False
+        self._mark_down(self._monotonic() if now is None else now)
         self._status.protocol_version = None
         # Set unconditionally, including where there was no writer: the
         # question `repair_session` asks of this latch is "has the link gone
@@ -3670,6 +3804,7 @@ class BaileysBridge:
             self._enqueue(message_type, payload)
         elif message_type == proto.MSG_READY:
             self._status.ready = True
+            self._mark_open()
             self._status.fatal_reason = None
             self._status.fatal_is_permanent = False
             self._status.fatal_run_unrecorded = False
@@ -3809,7 +3944,7 @@ class BaileysBridge:
             self._qr_tasks.add(task)
             task.add_done_callback(self._qr_tasks.discard)
 
-    def _handle_replaced(self, payload: dict) -> None:
+    def _handle_replaced(self, payload: dict, now: float) -> None:
         """A replaced-connection frame from the sidecar (ISSUE-553).
 
         The count is the frame's, never one appended per frame here: the
@@ -3848,6 +3983,7 @@ class BaileysBridge:
         self._status.fatal_reason = FATAL_CONNECTION_REPLACED
         self._status.fatal_run_unrecorded = False
         self._status.ready = False
+        self._mark_down(now)
         if latched or permanent:
             self._status.connection_replaced_latched = True
         # Never cleared here: only `ready` clears a permanent latch, whatever
@@ -3885,14 +4021,24 @@ class BaileysBridge:
                 self._replaced_count,
             )
 
-    def _handle_fatal(self, payload: dict) -> None:
+    def _handle_fatal(self, payload: dict, *, now: float | None = None) -> None:
+        if now is None:
+            now = self._monotonic()
         reason = payload.get("reason")
         reason = reason if isinstance(reason, str) and reason else "unknown"
         if reason == FATAL_CONNECTION_REPLACED:
-            self._handle_replaced(payload)
+            self._handle_replaced(payload, now)
             return
         permanent = payload.get("permanent") is True or reason in _PERMANENT_FATALS
         already = self._status.fatal_is_permanent
+        # A transient fault repeats on every reconnect of a run, so only the
+        # first of a run, or a change of reason, is worth an ERROR line.
+        repeated = (
+            not permanent
+            and self._session_down_logged
+            and self._status.fatal_reason == reason
+        )
+        self._mark_down(now, down_ms=payload.get("down_ms"))
         self._status.fatal_reason = reason
         # Overwritten per frame, exactly as `fatal_reason` is, so the two
         # always describe the same frame. The sidecar reports this on a
@@ -3905,10 +4051,8 @@ class BaileysBridge:
         # here unconditionally meant a *transient* fatal arriving after a
         # permanent one re-opened the send gate against a session that is
         # gone, left `_permanent_fatal` set so the supervisor still refused to
-        # respawn, and re-armed the once-per-outage alert. Nothing the shipped
-        # sidecar sends reaches that today — both its fatals are permanent —
-        # but the branch is written as though a transient one exists, and any
-        # other sidecar has one.
+        # respawn, and re-armed the once-per-outage alert. The shipped sidecar
+        # sends transient ones on every close it reconnects from (#1008).
         if permanent:
             self._status.fatal_is_permanent = True
             # A logged-out or lost credential supersedes a replaced-connection
@@ -3923,6 +4067,11 @@ class BaileysBridge:
                 # clears the latch, so a re-pair re-arms it, which is the
                 # transition an operator wants to hear about twice.
                 self._call_back(self._on_fatal, reason, label="fatal")
+        if repeated:
+            logger.debug("whatsapp.baileys.fatal reason=%s permanent=False", reason)
+            return
+        if not permanent:
+            self._session_down_logged = True
         # Branched, because only the permanent arm refuses anything: `_send`'s
         # gate is `fatal_is_permanent`, so a transient fatal clears `ready` and
         # sends carry on. Telling an operator their sends are blocked when they

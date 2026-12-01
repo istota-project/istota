@@ -1591,7 +1591,12 @@ class TestTheSupervisor:
         finally:
             await instance.stop()
 
-        backoffs = [d for d in delays if d >= bridge_module.RESPAWN_BASE_SECONDS]
+        # The outage watcher's own interval sleep is not a backoff.
+        backoffs = [
+            d for d in delays
+            if bridge_module.RESPAWN_BASE_SECONDS <= d
+            and d != bridge_module.SESSION_DOWN_CHECK_SECONDS
+        ]
         assert len(backoffs) >= 3
         # Every child outlived the reset bar, so none of them is a continuing
         # fault and the delay never leaves the floor. Monotonic doubling gives

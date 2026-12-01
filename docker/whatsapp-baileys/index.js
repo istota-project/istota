@@ -117,6 +117,8 @@ const FATAL_CONNECTION_REPLACED = 'connection_replaced';
 // version this process advertised. Transient; the sidecar reads the version
 // again and reconnects on a backoff.
 const FATAL_CLIENT_REFUSED = 'client_refused';
+// Any other close the sidecar reconnects from (428, 503, 408, ...) (#1008).
+const FATAL_DISCONNECTED = 'disconnected';
 
 // --- inbound media ---------------------------------------------------------
 
@@ -1593,6 +1595,13 @@ const REPLACED_RECONNECT_MS = 30_000;
 const REPLACED_PROBE_DELAYS_MS = [900_000, 3_600_000, 3_600_000];
 const REPLACED_STABLE_MS = 300_000;
 const TRANSIENT_RECONNECT_MS = 3000;
+// So a long outage of any kind is not a login every three seconds (#1008).
+const TRANSIENT_RECONNECT_MAX_MS = 300_000;
+
+function transientReconnectDelayMs(count) {
+  const n = Number.isFinite(count) && count >= 1 ? Math.floor(count) : 1;
+  return Math.min(TRANSIENT_RECONNECT_MS * 2 ** Math.min(n - 1, 20), TRANSIENT_RECONNECT_MAX_MS);
+}
 
 /*
  * The WhatsApp Web version a socket advertises.
@@ -2091,6 +2100,18 @@ class Session {
     // 405 closes since the last open.
     this.waVersion = null;
     this.clientRefusals = 0;
+    // Transient closes since the last open, and when the first of them
+    // happened. Monotonic: a guest clock stepped after a sleep would inflate
+    // `down_ms` and alert the daemon at once (#1008).
+    this.transientCloses = 0;
+    this.downSince = null;
+    this.now = () => performance.now();
+  }
+
+  // How long the session has been down, for the frames that report it.
+  downMs(nowMs) {
+    if (this.downSince === null) return 0;
+    return Math.max(0, Math.floor(nowMs - this.downSince));
   }
 
   async waVersionFor(baileys, nowMs) {
@@ -2151,7 +2172,19 @@ class Session {
       this.sendReplaced();
       return;
     }
-    if (this.open) this.link.send(MSG_READY, {});
+    if (this.open) {
+      this.link.send(MSG_READY, {});
+      return;
+    }
+    // A run of closes in progress: a daemon that restarted during it would
+    // otherwise hear nothing until the session opened again.
+    if (this.downSince !== null && !this.stopping) {
+      this.link.send(MSG_FATAL, {
+        reason: this.clientRefusals > 0 ? FATAL_CLIENT_REFUSED : FATAL_DISCONNECTED,
+        permanent: false,
+        down_ms: this.downMs(this.now()),
+      });
+    }
   }
 
   /*
@@ -2357,6 +2390,8 @@ class Session {
       // does the recorded run of logouts, for the same reason one level out.
       this.startFailures = 0;
       this.clientRefusals = 0;
+      this.transientCloses = 0;
+      this.downSince = null;
       clearLogoutState();
       this.open = true;
       this.link.send(MSG_READY, {});
@@ -2372,6 +2407,7 @@ class Session {
     // reached by another route.
     if (connection !== 'close') return;
     this.open = false;
+    if (this.downSince === null) this.downSince = this.now();
     this.cancelStableTimer();
 
     const status =
@@ -2464,7 +2500,10 @@ class Session {
       log('warn', 'WhatsApp refused the client version', {
         refusals: this.clientRefusals, wait_ms: delay,
       });
-      this.link.send(MSG_FATAL, { reason: FATAL_CLIENT_REFUSED, permanent: false });
+      this.link.send(MSG_FATAL, {
+        reason: FATAL_CLIENT_REFUSED, permanent: false,
+        down_ms: this.downMs(this.now()),
+      });
       setTimeout(() => {
         this.start().catch((err) => this.reportStartFailure(err));
       }, delay);
@@ -2473,9 +2512,16 @@ class Session {
     // Transient. Reconnecting is this process's job, not the daemon's: the
     // daemon's supervisor respawns a sidecar that *exits*, and exiting here
     // would throw away a live socket and a warm session for a blip.
+    this.transientCloses += 1;
+    const delay = transientReconnectDelayMs(this.transientCloses);
+    this.link.send(MSG_FATAL, {
+      reason: FATAL_DISCONNECTED, permanent: false,
+      status: Number.isSafeInteger(status) ? status : 0,
+      down_ms: this.downMs(this.now()),
+    });
     setTimeout(() => {
       this.start().catch((err) => this.reportStartFailure(err));
-    }, TRANSIENT_RECONNECT_MS);
+    }, delay);
   }
 
   // --- a replaced connection (ISSUE-553) ---------------------------------
@@ -3568,6 +3614,9 @@ module.exports = {
   REPLACED_WINDOW_MS,
   REPLACED_RECONNECT_MS,
   TRANSIENT_RECONNECT_MS,
+  TRANSIENT_RECONNECT_MAX_MS,
+  transientReconnectDelayMs,
+  FATAL_DISCONNECTED,
   WA_VERSION_MAX_AGE_MS,
   CLIENT_REFUSED_BASE_MS,
   CLIENT_REFUSED_MAX_MS,

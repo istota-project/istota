@@ -109,6 +109,25 @@ REPLACED_GIVE_UP_REMEDY = (
 )
 
 
+#: A paired session that has stayed closed (#1008). Its own key: the device
+#: is linked and nothing needs re-pairing, so it is not the unlink row.
+_SESSION_DOWN_DEDUP_KEY = "whatsapp:baileys-session-down"
+_SESSION_DOWN_TITLE = "WhatsApp has not been connected for a while"
+
+#: What an operator does about it, shared by the alert and doctor. No
+#: re-pair: the credential is fine, and a re-pair would archive it.
+SESSION_DOWN_REMEDY = (
+    "Read `sidecar.log` in the WhatsApp session directory: each close is "
+    "logged with its status code. A 405 (`client_refused`) means WhatsApp no "
+    "longer accepts the client version the sidecar sends; the sidecar reads "
+    "the current version on its own, and if that keeps failing, a newer "
+    "Baileys release is needed, which `istota-stack update` installs once it "
+    "is in a release. If no sidecar is connected, check that the "
+    "whatsapp-baileys service is running. Do not re-pair: the session is "
+    "still linked."
+)
+
+
 def baileys_bridge_wanted(config: "Config") -> bool:
     """Whether this deployment's WhatsApp surface runs on a paired session.
 
@@ -161,6 +180,10 @@ def start_baileys_bridge(config: "Config") -> bool:
         restart_interval_seconds=config.whatsapp.baileys.restart_interval_seconds,
         on_fatal=lambda reason: _announce_unlink(config, reason),
         on_replaced=lambda level, count: _announce_replaced(config, level, count),
+        on_session_down=lambda seconds, reason: _announce_session_down(
+            config, seconds, reason,
+        ),
+        on_session_up=lambda: _close_session_down(config),
     )
     try:
         run_coro(bridge.start())
@@ -237,6 +260,78 @@ async def _announce_replaced(config: "Config", level: int, count: int) -> None:
             await asyncio.to_thread(_push_baileys_alert, config, item)
     except Exception:
         logger.warning("whatsapp.baileys.replaced_alert_failed", exc_info=True)
+
+
+async def _announce_session_down(config: "Config", seconds: int, reason: str) -> None:
+    """Raise and push the outage alert (#1008).
+
+    The bridge asks once per outage, and an open row under the key is
+    bumped rather than delivered again. Never raises, for
+    `_announce_unlink`'s reason.
+    """
+    try:
+        raised = await asyncio.to_thread(
+            _write_baileys_alerts, config,
+            _SESSION_DOWN_DEDUP_KEY, _SESSION_DOWN_TITLE,
+            _session_down_alert_body(seconds, reason), "session_down",
+        )
+        for item in raised:
+            await asyncio.to_thread(_push_baileys_alert, config, item)
+    except Exception:
+        logger.warning("whatsapp.baileys.session_down_alert_failed", exc_info=True)
+
+
+async def _close_session_down(config: "Config") -> None:
+    """Close the outage row once the session is open again.
+
+    An open row is bumped rather than delivered, so leaving it open after an
+    outage that ended on its own would silence the next one. Never raises.
+    """
+    try:
+        await asyncio.to_thread(_resolve_session_down_rows, config)
+    except Exception:
+        logger.warning("whatsapp.baileys.session_up_close_failed", exc_info=True)
+
+
+def _resolve_session_down_rows(config: "Config") -> int:
+    from ... import db  # noqa: PLC0415
+    from istota.notifications import store  # noqa: PLC0415
+    from istota.notifications.resolvers import task_alert  # noqa: PLC0415
+
+    closed = 0
+    with db.get_db(config.db_path) as conn:
+        for reader in _unlink_readers(config):
+            closed += store.resolve_notification(
+                conn, reader, task_alert.SOURCE, _SESSION_DOWN_DEDUP_KEY,
+                by="session_open",
+            )
+    return closed
+
+
+def _session_down_alert_body(seconds: int, reason: str) -> str:
+    """What an operator is told when a paired session stays closed.
+
+    `reason` comes from the sidecar, so it is bounded through the same slug
+    the unlink body uses before it reaches any alert route.
+    """
+    from istota.notifications.resolvers.task_alert import _slug  # noqa: PLC0415
+
+    minutes = max(int(seconds), 0) // 60
+    label = _slug(reason, fallback="unknown")
+    if label == "client_refused":
+        cause = (
+            "WhatsApp is refusing the client version the sidecar sends "
+            "(status 405)."
+        )
+    elif label == "no_sidecar":
+        cause = "No WhatsApp sidecar is connected to the daemon."
+    else:
+        cause = f"The sidecar keeps reconnecting ({label})."
+    return (
+        f"The WhatsApp session has not been open for {minutes} minutes, so "
+        f"no WhatsApp message is going in or out. {cause} "
+        + SESSION_DOWN_REMEDY
+    )
 
 
 def _replaced_alert_body(level: int, count: int) -> str:
