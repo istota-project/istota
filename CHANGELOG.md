@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **WhatsApp connects again after WhatsApp stopped accepting the client version Istota reported.** Since 2026-12-01 every connection was refused, so no message went in or out, and Istota retried every few seconds. Istota now reads the current WhatsApp Web version before it connects, and backs off when a connection is refused. No re-pairing is needed.
 - **Send no longer misses taps on a phone when the text cursor is just above it.** iOS gave a tap landing between the message and Send to the text cursor, which opened its edit menu instead of sending. Send, Stop, the mic and the attach button now have larger tap areas that cover that gap, with room left under the text for placing the cursor.
 
 ## [0.53.0] - 2026-11-29

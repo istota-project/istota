@@ -113,6 +113,10 @@ const FATAL_CREDENTIAL_UNREADABLE = 'credential_unreadable';
 // connection with 440 (ISSUE-553). Transient while the sidecar is still
 // reconnecting or probing, permanent once it has given up.
 const FATAL_CONNECTION_REPLACED = 'connection_replaced';
+// WhatsApp closed the handshake with 405: it no longer accepts the client
+// version this process advertised. Transient; the sidecar reads the version
+// again and reconnects on a backoff.
+const FATAL_CLIENT_REFUSED = 'client_refused';
 
 // --- inbound media ---------------------------------------------------------
 
@@ -1590,6 +1594,33 @@ const REPLACED_PROBE_DELAYS_MS = [900_000, 3_600_000, 3_600_000];
 const REPLACED_STABLE_MS = 300_000;
 const TRANSIENT_RECONNECT_MS = 3000;
 
+/*
+ * The WhatsApp Web version a socket advertises.
+ *
+ * Baileys ships a version constant, and WhatsApp closes every handshake
+ * advertising one it has retired with 405. On 2026-12-01 that happened to
+ * 7.0.0-rc14's, and the sidecar reconnected every three seconds for a day.
+ * So the version is read from WhatsApp Web itself (`fetchLatestWaWebVersion`,
+ * which never throws) before a socket opens, kept for `WA_VERSION_MAX_AGE_MS`,
+ * and read again after a 405. A read that fails leaves the last good version,
+ * or the library's own when there is none.
+ */
+const WA_VERSION_MAX_AGE_MS = 6 * 3_600_000;
+const WA_VERSION_READ_TIMEOUT_MS = 10_000;
+const CLIENT_REFUSED_STATUS = 405;
+const CLIENT_REFUSED_BASE_MS = 30_000;
+const CLIENT_REFUSED_MAX_MS = 900_000;
+
+function clientRefusedDelayMs(count) {
+  const n = Number.isFinite(count) && count >= 1 ? Math.floor(count) : 1;
+  return Math.min(CLIENT_REFUSED_BASE_MS * 2 ** Math.min(n - 1, 20), CLIENT_REFUSED_MAX_MS);
+}
+
+function usableWaVersion(version) {
+  return Array.isArray(version) && version.length === 3 &&
+    version.every((part) => Number.isSafeInteger(part) && part >= 0);
+}
+
 // Add a replacement at `nowMs` to the recent ones, drop those outside the
 // window, and say whether the run has reached the latch.
 function recordReplacement(times, nowMs) {
@@ -2056,6 +2087,34 @@ class Session {
     // Presence is also "this process has sent the group's roster", which is
     // what makes the first message of an unseen group fetch it first.
     this.groupRosters = new Map();
+    // The last WhatsApp Web version read, `{version, atMs}`, and the run of
+    // 405 closes since the last open.
+    this.waVersion = null;
+    this.clientRefusals = 0;
+  }
+
+  async waVersionFor(baileys, nowMs) {
+    const known = this.waVersion;
+    if (known && nowMs - known.atMs < WA_VERSION_MAX_AGE_MS) return known.version;
+    if (typeof baileys.fetchLatestWaWebVersion !== 'function') return undefined;
+    let answer = null;
+    try {
+      answer = await baileys.fetchLatestWaWebVersion({
+        signal: AbortSignal.timeout(WA_VERSION_READ_TIMEOUT_MS),
+      });
+    } catch (err) {
+      answer = null;
+    }
+    // `isLatest: false` is the library handing back its own constant.
+    if (answer && answer.isLatest === true && usableWaVersion(answer.version)) {
+      this.waVersion = { version: answer.version, atMs: nowMs };
+      log('info', 'read the WhatsApp Web version', { version: answer.version.join('.') });
+      return answer.version;
+    }
+    log('warn', 'could not read the WhatsApp Web version', {
+      using: known ? known.version.join('.') : 'library default',
+    });
+    return known ? known.version : undefined;
   }
 
   // Whether this process is holding a verdict the daemon must be told on
@@ -2156,8 +2215,11 @@ class Session {
       return;
     }
     const { state, saveCreds } = auth;
+    const version = await this.waVersionFor(baileys, Date.now());
+    if (this.stopping) return;
     const logger = silentLogger();
     const sock = baileys.makeWASocket({
+      ...(version ? { version } : {}),
       // **Not `auth: state` directly.** The auth state reads each
       // Signal key back off the disk on demand, so a key written and then
       // immediately read again can miss — and a session that reads as absent
@@ -2294,6 +2356,7 @@ class Session {
       // run of construction failures below starts again from zero — and so
       // does the recorded run of logouts, for the same reason one level out.
       this.startFailures = 0;
+      this.clientRefusals = 0;
       clearLogoutState();
       this.open = true;
       this.link.send(MSG_READY, {});
@@ -2388,6 +2451,23 @@ class Session {
     if (this.stopping) return;
     if (status === baileys.DisconnectReason.connectionReplaced) {
       this.onReplaced(Date.now());
+      return;
+    }
+    if (status === CLIENT_REFUSED_STATUS) {
+      // Not transient: reconnecting on the same version is refused for ever.
+      // The socket is dropped so a send in the wait is a definite
+      // `not_connected`, and the version is read again on the next open.
+      this.sock = null;
+      this.waVersion = null;
+      this.clientRefusals += 1;
+      const delay = clientRefusedDelayMs(this.clientRefusals);
+      log('warn', 'WhatsApp refused the client version', {
+        refusals: this.clientRefusals, wait_ms: delay,
+      });
+      this.link.send(MSG_FATAL, { reason: FATAL_CLIENT_REFUSED, permanent: false });
+      setTimeout(() => {
+        this.start().catch((err) => this.reportStartFailure(err));
+      }, delay);
       return;
     }
     // Transient. Reconnecting is this process's job, not the daemon's: the
@@ -3487,6 +3567,12 @@ module.exports = {
   REPLACED_LATCH_COUNT,
   REPLACED_WINDOW_MS,
   REPLACED_RECONNECT_MS,
+  TRANSIENT_RECONNECT_MS,
+  WA_VERSION_MAX_AGE_MS,
+  CLIENT_REFUSED_BASE_MS,
+  CLIENT_REFUSED_MAX_MS,
+  clientRefusedDelayMs,
+  FATAL_CLIENT_REFUSED,
   REPLACED_PROBE_DELAYS_MS,
   REPLACED_STABLE_MS,
   recordReplacement,

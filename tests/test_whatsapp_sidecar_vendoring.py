@@ -4221,3 +4221,160 @@ class TestAFrameIsHeldWhileTheLinkIsDown:
         assert [f["type"] for f in out["frames"]] == [proto.MSG_INBOUND]
         event = proto.inbound_event(out["frames"][0])
         assert (event.message_id, event.text) == ("H1", "hello there")
+
+
+class TestAClientVersionRefusalIsBounded:
+    """WhatsApp refusing the client version must not become a login loop.
+
+    The sidecar connected with the WhatsApp Web version constant Baileys
+    ships. On 2026-12-01 WhatsApp stopped accepting the one 7.0.0-rc14
+    carries and closed every handshake with 405. The sidecar read that as a
+    transient close and reconnected three seconds later, about 13,000 times
+    in 21 hours, with no alert. Now the version is read from WhatsApp Web
+    itself before a socket opens, a 405 throws the read away so the next
+    open reads again, and repeated refusals back off.
+
+    Driven through `Session` with a stand-in daemon link, a captured
+    `setTimeout` and a stand-in library, so no `node_modules` is needed.
+    """
+
+    _PRELUDE = (
+        "const m = require({program});"
+        "const sent = [];"
+        "const link = {{greeted: true, send: (t, f) => {{"
+        " sent.push(Object.assign({{type: t}}, f)); return true; }}}};"
+        "const timers = [];"
+        "global.setTimeout = (fn, ms) => {{ timers.push({{fn, ms}}); return timers.length; }};"
+        "global.clearTimeout = () => {{}};"
+        "const reads = [];"
+        "const answers = [];"
+        "const baileys = {{"
+        "  DisconnectReason: {{loggedOut: 401, connectionReplaced: 440}},"
+        "  fetchLatestWaWebVersion: async (options) => {{"
+        "    reads.push(Boolean(options && options.signal));"
+        "    return answers.length ? answers.shift()"
+        "      : {{version: [2, 3000, 1], isLatest: true}}; }},"
+        "}};"
+        "const make = () => {{"
+        "  const s = new m.Session(link);"
+        "  s.start = async () => {{}};"
+        "  return s;"
+        "}};"
+        "const close = (s, code) => {{ s.sock = {{}};"
+        "  s.onConnection({{connection: 'close',"
+        "  lastDisconnect: {{error: {{output: {{statusCode: code}}}}}}}}, baileys); }};"
+        "const open = (s) => {{ s.sock = {{}}; s.onConnection({{connection: 'open'}}, baileys); }};"
+    )
+
+    def _go(self, tmp_path, body: str):
+        session = tmp_path / "session"
+        session.mkdir(exist_ok=True)
+        script = (
+            self._PRELUDE.format(program=json.dumps(str(PROGRAM)))
+            + "(async () => {" + body + "})();"
+        )
+        return TestTheLoggedOutBackoff._run(script, session_dir=session)
+
+    def test_repeated_refusals_back_off(self, tmp_path):
+        out = self._go(tmp_path, (
+            "const s = make();"
+            "for (let i = 0; i < 8; i++) close(s, 405);"
+            "process.stdout.write(JSON.stringify({delays: timers.map((t) => t.ms),"
+            " sent, sock: s.sock, stopping: s.stopping,"
+            " base: m.CLIENT_REFUSED_BASE_MS, max: m.CLIENT_REFUSED_MAX_MS,"
+            " transient: m.TRANSIENT_RECONNECT_MS}));"
+        ))
+
+        delays = out["delays"]
+        assert delays[0] == out["base"] > out["transient"]
+        assert delays == sorted(delays)
+        assert delays[1] == 2 * delays[0]
+        assert delays[-1] == out["max"]
+        # Still reconnecting: WhatsApp may take the next version it publishes.
+        assert out["stopping"] is False
+        # Dropped, so a send in the wait is answered `not_connected`
+        # definitely rather than settling `unknown` on a dead socket.
+        assert out["sock"] is None
+        assert out["sent"][0] == {
+            "type": "fatal", "reason": "client_refused", "permanent": False,
+        }
+
+    def test_an_open_starts_the_run_again(self, tmp_path):
+        out = self._go(tmp_path, (
+            "const s = make();"
+            "close(s, 405); close(s, 405); close(s, 405); open(s); close(s, 405);"
+            "process.stdout.write(JSON.stringify({delays: timers.map((t) => t.ms),"
+            " base: m.CLIENT_REFUSED_BASE_MS}));"
+        ))
+
+        assert out["delays"][-1] == out["base"]
+
+    def test_other_closes_keep_the_transient_pace(self, tmp_path):
+        out = self._go(tmp_path, (
+            "const s = make(); close(s, 428); close(s, 503);"
+            "process.stdout.write(JSON.stringify({delays: timers.map((t) => t.ms),"
+            " transient: m.TRANSIENT_RECONNECT_MS}));"
+        ))
+
+        assert out["delays"] == [out["transient"], out["transient"]]
+
+    def test_the_live_version_is_read_once_and_kept(self, tmp_path):
+        out = self._go(tmp_path, (
+            "const s = make();"
+            "answers.push({version: [2, 3000, 42], isLatest: true});"
+            "const first = await s.waVersionFor(baileys, 0);"
+            "const second = await s.waVersionFor(baileys, 1000);"
+            "const later = await s.waVersionFor(baileys, m.WA_VERSION_MAX_AGE_MS + 1);"
+            "process.stdout.write(JSON.stringify({first, second, later, reads}));"
+        ))
+
+        assert out["first"] == [2, 3000, 42]
+        assert out["second"] == [2, 3000, 42]
+        # Bounded by a deadline, and read again once the copy is old.
+        assert out["reads"] == [True, True]
+        assert out["later"] == [2, 3000, 1]
+
+    def test_a_refusal_makes_the_next_open_read_again(self, tmp_path):
+        out = self._go(tmp_path, (
+            "const s = make();"
+            "await s.waVersionFor(baileys, 0);"
+            "close(s, 405);"
+            "answers.push({version: [2, 3000, 77], isLatest: true});"
+            "const after = await s.waVersionFor(baileys, 1000);"
+            "process.stdout.write(JSON.stringify({after, reads: reads.length}));"
+        ))
+
+        assert out["reads"] == 2
+        assert out["after"] == [2, 3000, 77]
+
+    def test_a_failed_read_keeps_the_last_good_version_or_the_librarys(self, tmp_path):
+        out = self._go(tmp_path, (
+            "const s = make();"
+            "answers.push({version: [2, 3000, 5], isLatest: false});"
+            "const none = await s.waVersionFor(baileys, 0);"
+            "answers.push({version: [2, 3000, 9], isLatest: true});"
+            "await s.waVersionFor(baileys, 1);"
+            "answers.push({version: 'junk', isLatest: true});"
+            "const kept = await s.waVersionFor(baileys, m.WA_VERSION_MAX_AGE_MS + 2);"
+            "const bare = make();"
+            "const old = await bare.waVersionFor({DisconnectReason: {}}, 0);"
+            "process.stdout.write(JSON.stringify({none: none ?? null,"
+            " kept, old: old ?? null}));"
+        ))
+
+        # `isLatest: false` is the library handing back its own constant,
+        # which is what WhatsApp refused: leave the version to the library.
+        assert out["none"] is None
+        assert out["kept"] == [2, 3000, 9]
+        # A library without the reader still opens, on its own default.
+        assert out["old"] is None
+
+    def test_open_passes_the_version_to_the_socket(self):
+        body = _js_body("async open_(")
+        assert "this.waVersionFor(baileys" in body
+        assert "version" in body.split("makeWASocket(", 1)[1]
+
+    def test_a_shutdown_during_the_read_opens_nothing(self):
+        body = _js_body("async open_(")
+        read = body.index("this.waVersionFor(baileys")
+        assert "if (this.stopping) return;" in body[read:body.index("makeWASocket(")]
