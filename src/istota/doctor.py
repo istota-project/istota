@@ -9872,31 +9872,36 @@ def check_whatsapp_baileys_bridge(config: "Config", probe: bool) -> CheckResult:
     if skipped is not None:
         return skipped
 
-    from .transport.whatsapp.baileys_bridge import (
-        read_status, shipped_library_version,
-    )
+    from .transport.whatsapp.baileys_bridge import shipped_library_version
 
-    # **Before the in-process skip, because this arm needs no bridge.** It is
-    # a configured string against a file, so it answers from an operator's own
-    # shell — which is the half of this check a process with no bridge can
-    # still be useful about. `[whatsapp.baileys] library_version` had no
-    # reader at all, which is the shape `.claude/rules/leaf-modules.md`
-    # records `config_mapper` being written to catch: declared, documented,
-    # settable, and acted on by nothing.
+    result = _baileys_bridge_status(name)
+    # `[whatsapp.baileys] library_version` against the pin needs no bridge, so
+    # it answers from an operator's shell too. It never replaces a FAIL: since
+    # the image carries the pin (#1010) it is live on the stack, and a WARN
+    # there would keep an outage from the hourly sweep's alert.
     wanted = (config.whatsapp.baileys.library_version or "").strip()
     shipped = shipped_library_version()
-    if wanted and shipped and wanted != shipped:
+    if not (wanted and shipped and wanted != shipped):
+        return result
+    mismatch = (f"[whatsapp.baileys] library_version is {wanted} and the "
+                f"sidecar in this tree pins {shipped}")
+    mismatch_remedy = (
+        "Either clear library_version, or bring the two into line — the "
+        "sidecar's own package.json is what a build installs, so the "
+        "configured value is a statement about which it should be."
+    )
+    if result.status in (FAIL, WARN):
         return CheckResult(
-            name, WARN,
-            f"[whatsapp.baileys] library_version is {wanted} and the sidecar "
-            f"in this tree pins {shipped}",
-            remedy=(
-                "Either clear library_version, or bring the two into line — "
-                "the sidecar's own package.json is what a build installs, so "
-                "the configured value is a statement about which it should be."
-            ),
+            name, result.status, f"{result.detail}; also, {mismatch}",
+            remedy=f"{result.remedy} {mismatch_remedy}".strip(),
             scope=DEPLOYMENT,
         )
+    return CheckResult(name, WARN, mismatch, remedy=mismatch_remedy, scope=DEPLOYMENT)
+
+
+def _baileys_bridge_status(name: str) -> CheckResult:
+    """`whatsapp.baileys_bridge` from the in-process bridge's status alone."""
+    from .transport.whatsapp.baileys_bridge import read_status
 
     status = read_status()
     if status is None:
@@ -10402,6 +10407,68 @@ def check_whatsapp_pairing_relay(config: "Config", probe: bool) -> CheckResult:
         f"{owner}, written {_duration(age)} ago",
         scope=DEPLOYMENT,
     )
+
+
+#: Days a newer Baileys on the pinned line may be out before doctor warns.
+#: Longer than Chrome's 7: releases are rarer and a bump wants a review, and
+#: the urgent case, a protocol change that stops the session, is
+#: `whatsapp.baileys_bridge`'s outage FAIL and alert (#1008) either way.
+BAILEYS_TRAIL_WARN_DAYS = 14
+
+
+def check_whatsapp_baileys_release(config: "Config", probe: bool) -> CheckResult:
+    """Whether a newer Baileys than the sidecar's pin is out on npm (#1010).
+
+    The pin moves only through `scripts/bump-baileys.sh`, a merge and
+    `istota-stack update`, so nothing else says when that is due. Compares
+    within the pinned line (`baileys_release.newer_on_line`). The registry
+    unreachable is OK with the pin named, since that is no fault of the install.
+    """
+    name = "whatsapp.baileys_release"
+    skipped = _baileys_precondition(name, config)
+    if skipped is not None:
+        return skipped
+    if not probe:
+        return CheckResult(name, SKIP, "the npm registry was not probed", scope=DEPLOYMENT)
+
+    from .transport.whatsapp import baileys_release
+    from .transport.whatsapp.baileys_bridge import shipped_library_version
+
+    pinned = shipped_library_version()
+    if not pinned:
+        return CheckResult(
+            name, SKIP, "this install has no sidecar package.json to read the pin from",
+            scope=DEPLOYMENT,
+        )
+    if baileys_release.version_key(pinned) is None:
+        return CheckResult(
+            name, WARN, f"the sidecar pins Baileys as {pinned!r}, which is not an exact version",
+            remedy="Pin an exact version with `scripts/bump-baileys.sh <version>`.",
+            scope=DEPLOYMENT,
+        )
+    try:
+        releases = baileys_release.fetch_releases()
+    except baileys_release.RegistryUnavailable as exc:
+        return CheckResult(
+            name, OK, f"Baileys {pinned}; the npm registry could not be read ({exc})",
+            scope=DEPLOYMENT,
+        )
+    newest, since = baileys_release.newer_on_line(pinned, releases)
+    if newest is None or since is None:
+        return CheckResult(
+            name, OK, f"Baileys {pinned} is the newest release on its line", scope=DEPLOYMENT,
+        )
+    days = int((_utcnow() - since).total_seconds() // 86400)
+    detail = (f"Baileys {pinned} is behind {newest.text}; "
+              f"a newer release has been out for {days} days")
+    if days > BAILEYS_TRAIL_WARN_DAYS:
+        return CheckResult(
+            name, WARN, detail,
+            remedy=(f"In a checkout, run `scripts/bump-baileys.sh {newest.text}`, review "
+                    "and merge the change, then run `istota-stack update`."),
+            scope=DEPLOYMENT,
+        )
+    return CheckResult(name, OK, detail, scope=DEPLOYMENT)
 
 
 def check_whatsapp_baileys_session(config: "Config", probe: bool) -> CheckResult:
@@ -11724,6 +11791,7 @@ CHECKS: tuple[tuple[str, Check], ...] = (
     ("whatsapp.media_staging", check_whatsapp_media_staging),
     ("whatsapp.gif_decoder", check_whatsapp_gif_decoder),
     ("whatsapp.baileys_bridge", check_whatsapp_baileys_bridge),
+    ("whatsapp.baileys_release", check_whatsapp_baileys_release),
     ("whatsapp.baileys_session", check_whatsapp_baileys_session),
     ("whatsapp.pairing_relay", check_whatsapp_pairing_relay),
     ("web.auth", check_web_auth),
@@ -11901,6 +11969,7 @@ CHECK_SCOPES: dict[str, str] = {
     # the other a paired credential on disk. A bare `docker run` has
     # neither.
     "whatsapp.baileys_bridge": DEPLOYMENT,
+    "whatsapp.baileys_release": DEPLOYMENT,
     "whatsapp.baileys_session": DEPLOYMENT,
     "whatsapp.pairing_relay": DEPLOYMENT,
     "web.auth": DEPLOYMENT,

@@ -452,6 +452,18 @@ class TestGroupBTheRuntime:
         ))
         assert_ok(result, "the share-map render bundle is missing or not the manifest's")
 
+    def test_the_baileys_pin_is_readable_where_doctor_looks(self, istota_image):
+        # whatsapp.baileys_release and the bridge's library_version arm read the
+        # pin through shipped_library_version; without the manifest both skip.
+        manifest = REPO / "docker" / "whatsapp-baileys" / "package.json"
+        pinned = json.loads(manifest.read_text())["dependencies"]["@whiskeysockets/baileys"]
+        result = sh(istota_image, (
+            "python -c \"from istota.transport.whatsapp.baileys_bridge import "
+            "shipped_library_version; print(shipped_library_version())\""
+        ))
+        assert_ok(result, "shipped_library_version() in the image")
+        assert result.stdout.strip() == pinned
+
     @pytest.mark.parametrize("module", sorted(EXTRA_WITNESSES))
     def test_the_module_imports(self, istota_image, module):
         # The Dockerfile runs `uv sync --frozen --no-dev --extra all`, so an

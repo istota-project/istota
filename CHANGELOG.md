@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`istota doctor` says when a newer Baileys release is out, and one script moves the pin.** `whatsapp.baileys_release` warns once a newer release on the pinned line has been on npm for more than 14 days. `scripts/bump-baileys.sh <version>` updates the sidecar's manifest and lockfile, runs its tests, and checks that the library loads in a freshly built sidecar image.
+
 ### Fixed
 
 - **WhatsApp connects again after WhatsApp stopped accepting the client version Istota reported.** Since 2026-12-01 every connection was refused, so no message went in or out, and Istota retried every few seconds. Istota now reads the current WhatsApp Web version before it connects, and backs off when a connection is refused. No re-pairing is needed.

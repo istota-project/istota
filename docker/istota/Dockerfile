@@ -217,6 +217,11 @@ COPY src/ src/
 COPY config/ config/
 RUN uv sync --frozen --no-dev --extra all
 
+# The sidecar's manifest alone, where `baileys_bridge.shipped_library_version`
+# looks, so doctor can compare the Baileys pin with the configured version and
+# with npm (#1010). The sidecar is its own image; nothing here runs it.
+COPY docker/whatsapp-baileys/package.json docker/whatsapp-baileys/package.json
+
 # Skill plugins live beside the image, never in it: istota-stack binds the VM's
 # plugins/ at /app/plugins, and this .pth puts the tree `istota-stack plugins
 # sync` builds there on every interpreter of the venv (`site` skips a path that

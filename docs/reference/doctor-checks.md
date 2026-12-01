@@ -110,6 +110,7 @@ These skip when the developer skill has no forge token configured.
 | `whatsapp.media_staging` | The inbound image staging directory is private and empty |
 | `whatsapp.gif_decoder` | A GIF sent over Baileys can be shown to the model |
 | `whatsapp.baileys_bridge` | The Baileys sidecar is connected and its session is alive |
+| `whatsapp.baileys_release` | Whether a newer Baileys on the pinned line has been on npm for more than 14 days. The remedy is `scripts/bump-baileys.sh` |
 | `whatsapp.baileys_session` | Every paired-session credential on the host is private |
 | `whatsapp.pairing_relay` | The pairing relay file is private, and whether a pairing is in progress |
 | `email.confirmation_answers` | A user whose alerts reach only email can answer a held task by mail |
