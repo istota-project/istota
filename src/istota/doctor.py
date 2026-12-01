@@ -10051,6 +10051,19 @@ def check_whatsapp_baileys_bridge(config: "Config", probe: bool) -> CheckResult:
             ),
             scope=DEPLOYMENT,
         )
+    if status.get("session_down"):
+        # Ahead of the `connected` and `ready` WARNs: only a FAIL reaches the
+        # hourly sweep's alert (#1008).
+        from .transport.whatsapp.baileys_runtime import SESSION_DOWN_REMEDY
+
+        minutes = _as_count(status.get("session_down_seconds")) // 60
+        return CheckResult(
+            name, FAIL,
+            f"the paired WhatsApp session has not been open for {minutes} "
+            f"minutes, so no message is going in or out; {counters}",
+            remedy=SESSION_DOWN_REMEDY,
+            scope=DEPLOYMENT,
+        )
     if not status.get("connected"):
         return CheckResult(
             name, WARN,

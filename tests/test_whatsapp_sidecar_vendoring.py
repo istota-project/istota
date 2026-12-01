@@ -804,6 +804,8 @@ class TestTheSidecarsPayloadsAreReadable:
                 {"reason", "permanent"},
                 {"reason", "permanent", "run_unrecorded"},
                 {"reason", "permanent", "replacements", "latched", "announce"},
+                {"reason", "permanent", "status", "down_ms"},
+                {"reason", "permanent", "down_ms"},
             ), keys
 
     def test_the_hello_frame_carries_the_version_field_the_bridge_reads(self):
@@ -1628,7 +1630,7 @@ class TestTheSidecarsControlFlow:
 
         assert "this.onReady();" in source
         assert "link.onReady = () => session.announceReady();" in source
-        assert "if (this.open) this.link.send(MSG_READY, {});" in source
+        assert "if (this.open) {\n      this.link.send(MSG_READY, {});" in source
 
     def test_the_open_flag_is_cleared_only_by_a_real_close(self):
         """`connection.update` is a **partial** — it fires with no
@@ -3168,14 +3170,15 @@ class TestAReplacedConnectionIsBounded:
         assert out == [None, None, 2]
 
     def test_another_close_is_unchanged(self, tmp_path):
-        """The control: an ordinary transient close still reconnects at once
-        and reports nothing."""
+        """The control: an ordinary transient close still reconnects at once,
+        and reports itself as `disconnected` rather than as a replacement
+        (#1008)."""
         out = self._go(tmp_path, (
             "const s = make(); close(s, 428);"
             + self._out("{sent, delays: timers.map((t) => t.ms)}")
         ))
 
-        assert out["sent"] == []
+        assert [f["reason"] for f in out["sent"]] == ["disconnected"]
         assert out["delays"] == [3000]
 
     def test_an_explicit_baseline_sees_a_change_before_the_first_poll(
@@ -4295,9 +4298,10 @@ class TestAClientVersionRefusalIsBounded:
         # Dropped, so a send in the wait is answered `not_connected`
         # definitely rather than settling `unknown` on a dead socket.
         assert out["sock"] is None
-        assert out["sent"][0] == {
-            "type": "fatal", "reason": "client_refused", "permanent": False,
-        }
+        assert out["sent"][0]["type"] == "fatal"
+        assert out["sent"][0]["reason"] == "client_refused"
+        assert out["sent"][0]["permanent"] is False
+        assert isinstance(out["sent"][0]["down_ms"], int)
 
     def test_an_open_starts_the_run_again(self, tmp_path):
         out = self._go(tmp_path, (
@@ -4309,14 +4313,136 @@ class TestAClientVersionRefusalIsBounded:
 
         assert out["delays"][-1] == out["base"]
 
-    def test_other_closes_keep_the_transient_pace(self, tmp_path):
+    def test_other_closes_start_at_the_transient_pace(self, tmp_path):
         out = self._go(tmp_path, (
-            "const s = make(); close(s, 428); close(s, 503);"
+            "const s = make(); close(s, 428);"
             "process.stdout.write(JSON.stringify({delays: timers.map((t) => t.ms),"
             " transient: m.TRANSIENT_RECONNECT_MS}));"
         ))
 
-        assert out["delays"] == [out["transient"], out["transient"]]
+        assert out["delays"] == [out["transient"]]
+
+
+class TestAClosedSessionIsReported:
+    """Every close the sidecar reconnects from is reported, and bounded (#1008).
+
+    A 428, 503 or 408 used to reconnect every three seconds with no frame at
+    all, so the daemon kept reading `ready` and a day of them raised nothing.
+    Each such close now sends a transient `disconnected` fatal carrying the
+    close code and how long the session has been down, a reconnected daemon
+    link hears the same, and the reconnect backs off from 3 s, doubling to
+    five minutes, reset by an open. The daemon's half is
+    `tests/test_whatsapp_baileys_session_down.py`.
+    """
+
+    _PRELUDE = TestAClientVersionRefusalIsBounded._PRELUDE
+    _go = TestAClientVersionRefusalIsBounded._go
+
+    def test_a_transient_close_is_reported_with_its_code_and_down_time(
+        self, tmp_path,
+    ):
+        out = self._go(tmp_path, (
+            "const s = make(); open(s);"
+            "const t0 = Date.now(); close(s, 428);"
+            "process.stdout.write(JSON.stringify({sent, t0,"
+            " reason: m.FATAL_DISCONNECTED}));"
+        ))
+
+        frames = [f for f in out["sent"] if f["type"] == "fatal"]
+        assert frames == [{
+            "type": "fatal", "reason": out["reason"], "permanent": False,
+            "status": 428, "down_ms": frames[0]["down_ms"],
+        }]
+        assert 0 <= frames[0]["down_ms"] < 5000
+
+    def test_repeated_closes_back_off_to_a_bound(self, tmp_path):
+        out = self._go(tmp_path, (
+            "const s = make();"
+            "for (let i = 0; i < 12; i++) close(s, 503);"
+            "process.stdout.write(JSON.stringify({delays: timers.map((t) => t.ms),"
+            " transient: m.TRANSIENT_RECONNECT_MS, max: m.TRANSIENT_RECONNECT_MAX_MS}));"
+        ))
+
+        delays = out["delays"]
+        assert delays[0] == out["transient"]
+        assert delays[1] == 2 * delays[0]
+        assert delays == sorted(delays)
+        assert delays[-1] == out["max"] == 300_000
+
+    def test_an_open_resets_the_pace_and_the_down_time(self, tmp_path):
+        out = self._go(tmp_path, (
+            "const s = make();"
+            "close(s, 503); close(s, 503); close(s, 503); open(s);"
+            "const before = s.downSince; close(s, 503);"
+            "process.stdout.write(JSON.stringify({delays: timers.map((t) => t.ms),"
+            " before, transient: m.TRANSIENT_RECONNECT_MS}));"
+        ))
+
+        assert out["before"] is None
+        assert out["delays"][-1] == out["transient"]
+
+    def test_the_down_time_runs_from_the_first_close_of_a_run(self, tmp_path):
+        out = self._go(tmp_path, (
+            "const s = make(); open(s); close(s, 503);"
+            "const first = s.downSince;"
+            "close(s, 405); close(s, 503);"
+            "process.stdout.write(JSON.stringify({first, last: s.downSince}));"
+        ))
+
+        assert out["first"] is not None
+        assert out["last"] == out["first"]
+
+    def test_the_down_time_ignores_a_wall_clock_step(self, tmp_path):
+        """A guest clock stepped forward after a sleep must not report the
+        sleep as down time; the daemon would alert at once."""
+        out = self._go(tmp_path, (
+            "const s = make(); let t = 1000; s.now = () => t;"
+            "open(s); close(s, 428);"
+            "const realNow = Date.now; Date.now = () => realNow() + 1_800_000;"
+            "t += 2000; close(s, 428);"
+            "process.stdout.write(JSON.stringify({sent}));"
+        ))
+
+        downs = [f["down_ms"] for f in out["sent"] if f["type"] == "fatal"]
+        assert downs == [0, 2000]
+
+    def test_a_reconnected_daemon_link_hears_a_run_in_progress(self, tmp_path):
+        """A scheduler restarted mid-outage would otherwise read nothing from
+        a sidecar whose session never opens again."""
+        out = self._go(tmp_path, (
+            "const s = make(); open(s); close(s, 503);"
+            "sent.length = 0; s.announceReady();"
+            "process.stdout.write(JSON.stringify({sent}));"
+        ))
+
+        assert [f["reason"] for f in out["sent"]] == ["disconnected"]
+        assert out["sent"][0]["permanent"] is False
+        assert isinstance(out["sent"][0]["down_ms"], int)
+
+    def test_a_sidecar_that_never_closed_announces_nothing(self, tmp_path):
+        out = self._go(tmp_path, (
+            "const s = make(); s.announceReady();"
+            "process.stdout.write(JSON.stringify({sent}));"
+        ))
+
+        assert out["sent"] == []
+
+    def test_a_close_while_stopping_reports_nothing(self, tmp_path):
+        out = self._go(tmp_path, (
+            "const s = make(); open(s); s.stopping = true; close(s, 503);"
+            "process.stdout.write(JSON.stringify({sent, timers: timers.length}));"
+        ))
+
+        assert [f for f in out["sent"] if f["type"] == "fatal"] == []
+        assert out["timers"] == 0
+
+    def test_the_reason_is_not_a_permanent_one(self):
+        from istota.transport.whatsapp.baileys_bridge import (
+            _PERMANENT_FATALS, FATAL_DISCONNECTED,
+        )
+
+        assert _js_string_const("FATAL_DISCONNECTED") == FATAL_DISCONNECTED
+        assert FATAL_DISCONNECTED not in _PERMANENT_FATALS
 
     def test_the_live_version_is_read_once_and_kept(self, tmp_path):
         out = self._go(tmp_path, (
