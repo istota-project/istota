@@ -1074,6 +1074,14 @@ CREATE TRIGGER IF NOT EXISTS user_profiles_gen_au AFTER UPDATE ON user_profiles
 BEGIN UPDATE profile_generation SET generation = generation + 1 WHERE id = 1; END;
 CREATE TRIGGER IF NOT EXISTS user_profiles_gen_ad AFTER DELETE ON user_profiles
 BEGIN UPDATE profile_generation SET generation = generation + 1 WHERE id = 1; END;
+-- `briefing_configs` moves the same counter: `UserConfig.briefings` is an
+-- overlay snapshot too, re-applied by the same refresh (#1088).
+CREATE TRIGGER IF NOT EXISTS briefing_configs_gen_ai AFTER INSERT ON briefing_configs
+BEGIN UPDATE profile_generation SET generation = generation + 1 WHERE id = 1; END;
+CREATE TRIGGER IF NOT EXISTS briefing_configs_gen_au AFTER UPDATE ON briefing_configs
+BEGIN UPDATE profile_generation SET generation = generation + 1 WHERE id = 1; END;
+CREATE TRIGGER IF NOT EXISTS briefing_configs_gen_ad AFTER DELETE ON briefing_configs
+BEGIN UPDATE profile_generation SET generation = generation + 1 WHERE id = 1; END;
 
 -- Which profile fields the deploy's provisioning asserts on every converge.
 -- A row here means "the next `user ensure --managed` will write this field", so

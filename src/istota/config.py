@@ -8008,13 +8008,15 @@ def refresh_user_profiles_if_changed(
     config: "Config", *, min_interval: float = 0.0,
     busy_timeout_ms: int | None = None,
 ) -> bool:
-    """Re-apply the ``user_profiles`` overlay when the table has changed.
+    """Re-apply the ``user_profiles`` and ``briefing_configs`` overlays when
+    either table has changed.
 
-    ``config.users`` is a snapshot taken at load, so a profile written after
-    that (the settings page, ``istota user ensure``) reached no running
-    process until it restarted. Triggers on ``user_profiles`` bump the single
-    ``profile_generation`` row; this reads it and re-applies the overlay only
-    when it moved. True when the overlay was re-applied.
+    ``config.users`` is a snapshot taken at load, so a profile or briefing
+    schedule written after that (the settings page, ``istota user ensure``,
+    the briefings skill) reached no running process until it restarted.
+    Triggers on both tables bump the single ``profile_generation`` row; this
+    reads it and re-applies both overlays only when it moved (#1088). True
+    when they were re-applied.
 
     ``min_interval`` (seconds, monotonic) skips the read when this config was
     checked more recently than that, for callers on a request path.
@@ -8046,7 +8048,15 @@ def refresh_user_profiles_if_changed(
             if generation == config._profile_generation:
                 return False
             rows = _up.list_profiles(Path(db_path), busy_timeout_ms=busy_timeout_ms)
+            from . import user_briefings as _ub  # avoid import cycles at module load
+
+            # Read before anything is applied, so a failed read changes nothing
+            # and leaves the generation unrecorded for the next call.
+            briefing_rows = _ub.list_briefings(
+                Path(db_path), busy_timeout_ms=busy_timeout_ms,
+            )
             _merge_profile_rows(config, rows)
+            _apply_user_briefings(config, rows=briefing_rows, add_users=False)
             config._user_registry_complete = True
             from .groups.system import refresh_all_users
             refresh_all_users(config, busy_timeout_ms=busy_timeout_ms)
@@ -8184,7 +8194,7 @@ def _migrate_obsolete_resources(config: "Config") -> None:
         uc.resources = [rc for rc in uc.resources if rc.type not in obsolete]
 
 
-def _apply_user_briefings(config: "Config", *, rows=None) -> None:
+def _apply_user_briefings(config: "Config", *, rows=None, add_users: bool = True) -> None:
     """Build ``config.users[*].briefings`` from ``briefing_configs`` rows.
 
     The table is the only source. Disabled rows are left out, so
@@ -8194,6 +8204,11 @@ def _apply_user_briefings(config: "Config", *, rows=None) -> None:
     retired ``[users.X.briefings]`` ride on the row of the same name: rows never
     carry blocks, and the module-DB seeder reads them from here once.
 
+    Runs at load, at daemon boot, and from `refresh_user_profiles_if_changed`
+    whenever a `briefing_configs` write moves `profile_generation` (#1088).
+    That live call passes ``add_users=False``: a row whose owner is not in
+    ``config.users`` does not make them a user, since the registry is the
+    profile overlay's (#1016) and inserting into the dict races its readers.
     Best-effort: a missing DB does not fail config loading.
     """
     try:
@@ -8219,6 +8234,8 @@ def _apply_user_briefings(config: "Config", *, rows=None) -> None:
     for user_id in [*config.users, *(u for u in by_user if u not in config.users)]:
         user_config = config.users.get(user_id)
         if user_config is None:
+            if not add_users:
+                continue
             user_config = UserConfig(display_name=user_id)
             config.users[user_id] = user_config
 
