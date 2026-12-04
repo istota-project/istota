@@ -72,6 +72,8 @@
     return value.toLocaleString(undefined, { maximumFractionDigits: 3 });
   }
 
+  const anyPartialGain = $derived((summary?.holdings ?? []).some((h) => h.gain_partial));
+
   const totalGain = $derived.by(() => {
     const withBasis = (summary?.holdings ?? []).filter((h) => h.gain != null);
     if (withBasis.length === 0) return null;
@@ -186,7 +188,8 @@
           align="center"
           valueColor={signedColor(signedDirection(totalGain))}
         >
-          {usd(totalGain)}
+          {usd(totalGain)}{#if anyPartialGain}<span class="partial-mark" aria-hidden="true">*</span
+            ><span class="visually-hidden">, partial</span>{/if}
         </StatTile>
         <StatTile label="Holdings" surface align="center">{summary.holdings.length}</StatTile>
         <StatTile label="Accounts" surface align="center">{summary.by_account.length}</StatTile>
@@ -253,11 +256,18 @@
                 value={holding.gain_pct == null ? null : holding.gain_pct * 100}
                 digits={1}
                 suffix="%"
-              />
+              />{#if holding.gain_partial}<span class="partial-mark" aria-hidden="true">*</span
+                ><span class="visually-hidden">, partial</span>{/if}
             </span>
           </div>
         {/each}
       </div>
+      {#if anyPartialGain}
+        <p class="caption partial-note">
+          * P&amp;L covers only the accounts that report a cost basis for that holding, and so does
+          Unrealized P&amp;L.
+        </p>
+      {/if}
     </div>
   {/if}
 </LoadState>
@@ -360,6 +370,21 @@
 
   .col-gainpct {
     width: 4.5rem;
+    position: relative;
+  }
+
+  .partial-mark {
+    color: var(--text-muted);
+  }
+
+  /* Out of flow, so a marked figure keeps its digits in line with the column. */
+  .col-gainpct .partial-mark {
+    position: absolute;
+    left: 100%;
+  }
+
+  .partial-note {
+    padding: var(--space-1) var(--space-3) 0;
   }
 
   @media (max-width: 768px) {

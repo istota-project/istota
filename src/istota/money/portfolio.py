@@ -709,14 +709,21 @@ def snapshot_summary(
             "quantity": None,
             "value": 0.0,
             "cost_basis": None,
+            "basis_value": None,
+            "partial": False,
             "accounts": set(),
         })
         if pos["value"] is not None:
             entry["value"] += pos["value"]
         if pos["quantity"] is not None and key != "CASH":
             entry["quantity"] = (entry["quantity"] or 0.0) + pos["quantity"]
-        if pos["cost_basis"] is not None:
+        # A gain is value less cost over the same rows, so only a row carrying
+        # both counts toward it; a row with one and not the other makes it partial.
+        if pos["value"] is not None and pos["cost_basis"] is not None:
+            entry["basis_value"] = (entry["basis_value"] or 0.0) + pos["value"]
             entry["cost_basis"] = (entry["cost_basis"] or 0.0) + pos["cost_basis"]
+        elif pos["value"] is not None or pos["cost_basis"] is not None:
+            entry["partial"] = True
         if not entry["description"] and pos["description"]:
             entry["description"] = pos["description"]
         entry["accounts"].add(pos["account_id"])
@@ -732,7 +739,7 @@ def snapshot_summary(
         gain = None
         gain_pct = None
         if entry["cost_basis"]:
-            gain = round(entry["value"] - entry["cost_basis"], 2)
+            gain = round(entry["basis_value"] - entry["cost_basis"], 2)
             gain_pct = round(gain / entry["cost_basis"], 4)
         holdings_list.append({
             "symbol": entry["symbol"],
@@ -740,8 +747,10 @@ def snapshot_summary(
             "quantity": entry["quantity"],
             "value": round(entry["value"], 2),
             "cost_basis": round(entry["cost_basis"], 2) if entry["cost_basis"] is not None else None,
+            "basis_value": round(entry["basis_value"], 2) if entry["basis_value"] is not None else None,
             "gain": gain,
             "gain_pct": gain_pct,
+            "gain_partial": gain is not None and entry["partial"],
             "asset_class": asset_class,
             "sub_class": sub_class,
             "geography": geography,

@@ -442,6 +442,54 @@ class TestSummaryAndExclusion:
         # sorted by value descending
         assert summary["holdings"][0]["symbol"] == "VTI"
 
+    def test_holdings_gain_complete_when_every_row_has_a_basis(self, conn):
+        result = self._seed(conn)
+        summary = portfolio.snapshot_summary(conn, result["snapshot_id"])
+        holdings = {h["symbol"]: h for h in summary["holdings"]}
+        assert holdings["VTI"]["gain_partial"] is False
+        assert holdings["VTI"]["basis_value"] == 8000.0
+        assert holdings["CASH"]["gain"] is None
+        assert holdings["CASH"]["gain_partial"] is False
+
+    def test_holding_gain_counts_only_rows_with_a_cost_basis(self, conn):
+        """ISSUE-1050: VTI in a brokerage (value 6,000, cost 5,000) and an HSA
+        reporting no cost basis (value 10,000). The gain is 1,000 (+20%) on
+        the part with a known cost, not 11,000 (+220%) across both."""
+        result = portfolio.insert_snapshot(
+            conn,
+            make_snapshot([
+                make_row(account_name="Taxable Brokerage", symbol="VTI",
+                         value=6000.0, cost_basis=5000.0),
+                make_row(account_name="Health Savings Account", symbol="VTI",
+                         value=10000.0, cost_basis=None),
+            ]),
+        )
+        summary = portfolio.snapshot_summary(conn, result["snapshot_id"])
+        vti = summary["holdings"][0]
+        assert vti["symbol"] == "VTI"
+        assert vti["value"] == 16000.0
+        assert vti["cost_basis"] == 5000.0
+        assert vti["gain"] == pytest.approx(1000.0)
+        assert vti["gain_pct"] == pytest.approx(0.2)
+        assert vti["basis_value"] == 6000.0
+        assert vti["gain_partial"] is True
+
+    def test_holding_with_no_basis_anywhere_has_no_gain(self, conn):
+        result = portfolio.insert_snapshot(
+            conn,
+            make_snapshot([
+                make_row(account_name="Health Savings Account", symbol="VTI",
+                         value=10000.0, cost_basis=None),
+            ]),
+        )
+        summary = portfolio.snapshot_summary(conn, result["snapshot_id"])
+        vti = summary["holdings"][0]
+        assert vti["cost_basis"] is None
+        assert vti["basis_value"] is None
+        assert vti["gain"] is None
+        assert vti["gain_pct"] is None
+        assert vti["gain_partial"] is False
+
     def test_excluded_account_filtered_everywhere(self, conn):
         result = self._seed(conn)
         accounts = {a.account_name: a for a in portfolio.list_accounts(conn)}
