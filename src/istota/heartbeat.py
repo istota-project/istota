@@ -108,7 +108,14 @@ def load_heartbeat_config(
     content = read_user_config_file(config, user_id, "HEARTBEAT.md")
     if content is None:
         return None
-    return parse_heartbeat_text(content, user_id)
+    # With a diagnostics list a wrong shape (`settings = "x"`, `checks = ["x"]`)
+    # reads as no config rather than raising out of the sweep (ISSUE-1103).
+    diagnostics: list[str] = []
+    parsed = parse_heartbeat_text(content, user_id, diagnostics=diagnostics)
+    for problem in ("invalid_toml", "invalid_shape"):
+        if problem in diagnostics:
+            logger.warning("HEARTBEAT.md for %s not loaded: %s", user_id, problem)
+    return parsed
 
 
 def heartbeat_document_errors(content: str, user_id: str = "") -> list[str]:
@@ -1116,127 +1123,157 @@ def check_heartbeats(conn, config: "Config") -> list[str]:
     """
     Check all heartbeats for all users.
 
-    Returns list of user IDs that were checked.
+    Returns list of user IDs that were checked. One user's file or check
+    failing in a way nothing below expects is logged and costs only that
+    user's remaining checks, never the rest of the sweep (ISSUE-1103).
     """
     checked_users = []
 
-    for user_id, user_config in config.users.items():
-        result = load_heartbeat_config(config, user_id)
-        if not result:
-            continue
-
-        settings, checks = result
-        checked_users.append(user_id)
-        # Live DB timezone (reusing conn) so quiet-hours track travel without
-        # a daemon restart (ISSUE-099).
-        user_tz = config.resolve_user_timezone(user_id, conn=conn)
-
-        for check in checks:
-            # Skip if per-check interval hasn't elapsed
-            if check.interval_minutes is not None:
-                state = db.get_heartbeat_state(conn, user_id, check.name)
-                if state and state.last_check_at:
-                    try:
-                        last_check = datetime.fromisoformat(state.last_check_at)
-                        elapsed = (datetime.now(ZoneInfo("UTC")).replace(tzinfo=None) - last_check).total_seconds()
-                        if elapsed < check.interval_minutes * 60:
-                            continue
-                    except (ValueError, TypeError):
-                        pass
-
-            # Run the check
-            check_result = run_check(check, config, user_id)
-
-            # Update state
-            db.update_heartbeat_state(
-                conn, user_id, check.name,
-                last_check_at=True,
-            )
-            # Commit each write as it is made, rather than once at the end of
-            # the sweep. `get_db` is in Python's legacy implicit-transaction
-            # mode, so this write opens the daemon's single SQLite write
-            # transaction and — with no commit before the loop's next
-            # iteration — held it across every remaining check, `_check_self`'s
-            # whole doctor registry among them: process spawns, a socket per
-            # configured service and an optional live model call. That was
-            # tolerable only while the sweep ran on the dispatch loop and
-            # nothing else could be writing; off the loop it becomes lock
-            # contention against the loop and the workers, who then wait out
-            # `get_db`'s busy timeout. It also has to be released before
-            # `send_heartbeat_alert` below, which opens its own connection to
-            # this database on the web and Talk legs — a second connection
-            # under a held write lock is the busy-timeout deadlock
-            # `notification_store` documents, and it would land on the delivery
-            # path of the alert this sweep exists to send.
-            #
-            # Nothing here needs sweep-wide atomicity: each row is one check's
-            # own state. The gain is also durability — the sweep runs on a
-            # daemon thread now, which a shutdown kills without joining, and an
-            # uncommitted `last_alert_at` for an alert already delivered means
-            # a duplicate page on the next start.
-            conn.commit()
-
-            if check_result.healthy:
-                db.update_heartbeat_state(
-                    conn, user_id, check.name,
-                    last_healthy_at=True,
-                    reset_errors=True,
-                    # Recovery forgets what the last alert was about, so the
-                    # same failure recurring next month is news again rather
-                    # than being suppressed for ever by a stale signature.
-                    clear_alert_signature=True,
-                )
-                conn.commit()
-            else:
-                # Check if we should alert
-                if should_alert(conn, user_id, check, check_result, settings, user_tz):
-                    # Distinguish "user hasn't configured this channel" from
-                    # "delivery failed". Bumping consecutive_errors for an
-                    # unconfigured channel turns a config gap into a fake
-                    # alert-pipeline outage; we log instead and move on.
-                    from istota.notifications.delivery import is_channel_configured
-
-                    alert_surface = effective_alert_surface(config, user_id, check)
-                    # HEARTBEAT.md is task-writable, so a room it names must be
-                    # one of the user's, as a CRON.md job's must (#979).
-                    room_refusal = _alert_room_refusal(
-                        conn, config, user_id, check, settings, alert_surface,
-                    )
-                    if room_refusal is not None:
-                        logger.warning(
-                            "heartbeat %r for user %s: %s — alert skipped",
-                            check.name, user_id, room_refusal,
-                        )
-                        continue
-                    if not is_channel_configured(
-                        config, user_id, alert_surface,
-                        conversation_token=settings.conversation_token,
-                    ):
-                        logger.warning(
-                            "heartbeat %r for user %s: channel %r not configured "
-                            "— alert skipped (configure via /istota/settings)",
-                            check.name, user_id, alert_surface,
-                        )
-                        continue
-
-                    sent = send_heartbeat_alert(config, user_id, check, check_result, settings)
-                    if sent:
-                        db.update_heartbeat_state(
-                            conn, user_id, check.name,
-                            last_alert_at=True,
-                            # Only a *delivered* alert records its signature.
-                            # Recording one for a send that reached nobody would
-                            # suppress every later page for the same condition —
-                            # `notification_store.last_delivered_at` draws the
-                            # same line for the same reason.
-                            last_alert_signature=check_result.alert_signature,
-                        )
-                    else:
-                        db.update_heartbeat_state(
-                            conn, user_id, check.name,
-                            last_error_at=True,
-                            increment_errors=True,
-                        )
-                    conn.commit()
+    for user_id in config.users:
+        try:
+            result = load_heartbeat_config(config, user_id)
+            if not result:
+                continue
+            checked_users.append(user_id)
+            settings, checks = result
+            _run_user_heartbeat_checks(conn, config, user_id, settings, checks)
+        except Exception:
+            # Each check commits its own state, so this drops only the write
+            # in flight for the check that raised.
+            conn.rollback()
+            logger.exception("Heartbeat checks for user %s failed; continuing with the next user", user_id)
 
     return checked_users
+
+
+def _run_user_heartbeat_checks(
+    conn, config: "Config", user_id: str,
+    settings: HeartbeatSettings, checks: list[HeartbeatCheck],
+) -> None:
+    # Live DB timezone (reusing conn) so quiet-hours track travel without
+    # a daemon restart (ISSUE-099).
+    user_tz = config.resolve_user_timezone(user_id, conn=conn)
+
+    for check in checks:
+        try:
+            _run_one_heartbeat_check(conn, config, user_id, check, settings, user_tz)
+        except Exception:
+            # A field of the wrong type inside one check (a list as its
+            # `name`) parses and then raises here; it costs only that check.
+            conn.rollback()
+            logger.exception(
+                "Heartbeat check %r for user %s failed; continuing with the next check",
+                check.name, user_id,
+            )
+
+
+def _run_one_heartbeat_check(
+    conn, config: "Config", user_id: str, check: HeartbeatCheck,
+    settings: HeartbeatSettings, user_tz: str,
+) -> None:
+    # Skip if per-check interval hasn't elapsed
+    if check.interval_minutes is not None:
+        state = db.get_heartbeat_state(conn, user_id, check.name)
+        if state and state.last_check_at:
+            try:
+                last_check = datetime.fromisoformat(state.last_check_at)
+                elapsed = (datetime.now(ZoneInfo("UTC")).replace(tzinfo=None) - last_check).total_seconds()
+                if elapsed < check.interval_minutes * 60:
+                    return
+            except (ValueError, TypeError):
+                pass
+
+    # Run the check
+    check_result = run_check(check, config, user_id)
+
+    # Update state
+    db.update_heartbeat_state(
+        conn, user_id, check.name,
+        last_check_at=True,
+    )
+    # Commit each write as it is made, rather than once at the end of
+    # the sweep. `get_db` is in Python's legacy implicit-transaction
+    # mode, so this write opens the daemon's single SQLite write
+    # transaction and — with no commit before the loop's next
+    # iteration — held it across every remaining check, `_check_self`'s
+    # whole doctor registry among them: process spawns, a socket per
+    # configured service and an optional live model call. That was
+    # tolerable only while the sweep ran on the dispatch loop and
+    # nothing else could be writing; off the loop it becomes lock
+    # contention against the loop and the workers, who then wait out
+    # `get_db`'s busy timeout. It also has to be released before
+    # `send_heartbeat_alert` below, which opens its own connection to
+    # this database on the web and Talk legs — a second connection
+    # under a held write lock is the busy-timeout deadlock
+    # `notification_store` documents, and it would land on the delivery
+    # path of the alert this sweep exists to send.
+    #
+    # Nothing here needs sweep-wide atomicity: each row is one check's
+    # own state. The gain is also durability — the sweep runs on a
+    # daemon thread now, which a shutdown kills without joining, and an
+    # uncommitted `last_alert_at` for an alert already delivered means
+    # a duplicate page on the next start.
+    conn.commit()
+
+    if check_result.healthy:
+        db.update_heartbeat_state(
+            conn, user_id, check.name,
+            last_healthy_at=True,
+            reset_errors=True,
+            # Recovery forgets what the last alert was about, so the
+            # same failure recurring next month is news again rather
+            # than being suppressed for ever by a stale signature.
+            clear_alert_signature=True,
+        )
+        conn.commit()
+    else:
+        # Check if we should alert
+        if should_alert(conn, user_id, check, check_result, settings, user_tz):
+            # Distinguish "user hasn't configured this channel" from
+            # "delivery failed". Bumping consecutive_errors for an
+            # unconfigured channel turns a config gap into a fake
+            # alert-pipeline outage; we log instead and move on.
+            from istota.notifications.delivery import is_channel_configured
+
+            alert_surface = effective_alert_surface(config, user_id, check)
+            # HEARTBEAT.md is task-writable, so a room it names must be
+            # one of the user's, as a CRON.md job's must (#979).
+            room_refusal = _alert_room_refusal(
+                conn, config, user_id, check, settings, alert_surface,
+            )
+            if room_refusal is not None:
+                logger.warning(
+                    "heartbeat %r for user %s: %s — alert skipped",
+                    check.name, user_id, room_refusal,
+                )
+                return
+            if not is_channel_configured(
+                config, user_id, alert_surface,
+                conversation_token=settings.conversation_token,
+            ):
+                logger.warning(
+                    "heartbeat %r for user %s: channel %r not configured "
+                    "— alert skipped (configure via /istota/settings)",
+                    check.name, user_id, alert_surface,
+                )
+                return
+
+            sent = send_heartbeat_alert(config, user_id, check, check_result, settings)
+            if sent:
+                db.update_heartbeat_state(
+                    conn, user_id, check.name,
+                    last_alert_at=True,
+                    # Only a *delivered* alert records its signature.
+                    # Recording one for a send that reached nobody would
+                    # suppress every later page for the same condition —
+                    # `notification_store.last_delivered_at` draws the
+                    # same line for the same reason.
+                    last_alert_signature=check_result.alert_signature,
+                )
+            else:
+                db.update_heartbeat_state(
+                    conn, user_id, check.name,
+                    last_error_at=True,
+                    increment_errors=True,
+                )
+            conn.commit()
