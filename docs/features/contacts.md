@@ -10,7 +10,7 @@ Istota uses the configured Nextcloud URL and bot account. Your Istota user ID mu
 
 ## Connect Google
 
-The operator enables the People API in the Google Cloud project used for [Google Workspace](google-workspace.md). In Settings → Google Workspace, select Contacts and connect or reconnect the account. Existing connections do not gain Contacts automatically.
+The operator enables the People API in the Google Cloud project used for [Google Workspace](google-workspace.md). In Settings → Connections, on the Google Workspace card, select Contacts and connect or reconnect the account. Existing connections do not gain Contacts automatically.
 
 The default scope ceiling includes these read-only scopes:
 
