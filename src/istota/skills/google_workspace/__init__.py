@@ -43,12 +43,8 @@ def setup_env(ctx) -> dict[str, str]:
     if access_token is None:
         return {}
 
-    env = {"GOOGLE_WORKSPACE_CLI_TOKEN": access_token}
-
-    # Point gws config/cache to the writable temp dir (sandbox HOME is read-only)
-    env["GOOGLE_WORKSPACE_CLI_CONFIG_DIR"] = str(ctx.user_temp_dir / "gws_cache")
-
-    return env
+    # No config dir here: `main` gives gws a private one per call (#1059).
+    return {"GOOGLE_WORKSPACE_CLI_TOKEN": access_token}
 
 
 def _is_path_shaped(token: str) -> bool:
@@ -184,6 +180,22 @@ def _enter_workspace() -> str | None:
     return None
 
 
+# Model Armor builds its request host from a template's location
+# (`modelarmor.{location}.rep.googleapis.com`, gws 0.22.5), unvalidated through
+# `--sanitize`, and `#`, `?` or `\` there moves the host, so the token goes
+# where the argv says (#1059). Every other helper calls a fixed Google host.
+# Re-check this when the pinned gws moves.
+def refused_argument(argv: list[str]) -> str | None:
+    """Why gws must not run with this argv, or None."""
+    for token in argv:
+        if token == "modelarmor" or token == "--sanitize" or token.startswith("--sanitize="):
+            return (
+                "Model Armor (the modelarmor service and --sanitize) is not "
+                "available through this skill."
+            )
+    return None
+
+
 def main() -> None:
     """Run gws with read-only input copies owned and reaped by the skill proxy.
 
@@ -200,6 +212,9 @@ def main() -> None:
     host_files = os.environ.get("ISTOTA_HOST_FILES_DIR")
     if not host_files:
         fail("Google Workspace must run through istota-skill or a scheduled skill launcher", reason="host_path_refused")
+    refusal = refused_argument(sys.argv[1:])
+    if refusal is not None:
+        fail(refusal, reason="gws_argument_refused")
     refusal = _enter_workspace()
     if refusal is not None:
         fail(refusal, reason="host_path_refused")
@@ -211,6 +226,14 @@ def main() -> None:
         argv, refusal = scan_argv(sys.argv[1:], stage=stage)
         if refusal is not None:
             fail(refusal, reason="host_path_refused")
+        # gws trusts the Discovery documents it caches in its config dir and
+        # sends the bearer token to the `baseUrl` they name, so the dir is a
+        # fresh one no task can write, never one inherited (#1059). The parent
+        # reaps it with the rest of the staging after the exec.
+        os.environ.pop("GOOGLE_WORKSPACE_CLI_SANITIZE_TEMPLATE", None)
+        os.environ["GOOGLE_WORKSPACE_CLI_CONFIG_DIR"] = stack.enter_context(
+            tempfile.TemporaryDirectory(dir=host_files, prefix="config-"),
+        )
         directory = stack.enter_context(tempfile.TemporaryDirectory(dir=host_files, prefix="cwd-"))
         Path(directory).chmod(0o500)
         try:

@@ -16,6 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **WhatsApp over Baileys now runs library version 7.0.0**, the final release, in place of the 7.0.0-rc14 release candidate. `istota-stack update` rebuilds the sidecar with it.
 
+### Security
+
+- **A task can no longer send your Google token to another server.** The Google Workspace tool kept its cache of Google's API descriptions in a folder Istota's tasks can write, trusted what it found there, and sent your Google access token to whatever address a description named; its Model Armor option could do the same from the command alone. Each Google Workspace call now gets a fresh private cache, and Model Armor is refused. The token the tool held expires within an hour, so no reconnect is needed.
+
 ### Fixed
 
 - **One user's broken HEARTBEAT.md no longer stops everyone else's heartbeat checks.** A file with a setting or check in the wrong shape, such as `settings = "quiet"`, stopped the checks of every user after its owner, on every tick, so their alerts never came. That file is now skipped and logged, and a check that fails in some other unexpected way costs only that check.
