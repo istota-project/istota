@@ -550,6 +550,20 @@ class TestInvoiceTotals:
         assert list_invoices(data_dir)[0].total == 1000
         assert list_invoices(data_dir)[0].entity == "co"
 
+    def test_a_new_number_stores_the_clients_config_key(self, data_dir):
+        """A legacy mixed-case entry gets the key generation would store."""
+        from istota.money import config_store
+        from istota.money.core.models import ClientConfig
+
+        self._seed_config(data_dir)
+        path = db_path_for(data_dir)
+        config = config_store.load_invoicing(path)
+        config.clients = {"acme": ClientConfig(key="acme", name="Acme Corp")}
+        config_store.save_invoicing(path, config)
+        uid = _insert(data_dir, date=date(2026, 3, 1), client="Acme", service="dev", qty=8)
+        assign_invoice_number_by_uids(data_dir, [uid], "INV-000001")
+        assert list_invoices(data_dir)[0].client == "acme"
+
     def test_create_invoice_stores_the_total_it_is_given(self, data_dir):
         add_work_entry(data_dir, "2026-03-01", "acme", "dev", qty=8)
         uid = load_work_entries(data_dir)[0].uid
