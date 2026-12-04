@@ -13,7 +13,9 @@ from datetime import date
 
 from istota.money import db, work
 from istota.money.core.invoice_matching import OpenInvoice
-from istota.money.core.invoicing import build_line_items, resolve_entity, resolve_bank_account
+from istota.money.core.invoicing import (
+    build_line_items, client_config_for, resolve_bank_account, resolve_entity,
+)
 
 
 def validate_payment_detection(company, ledgers, *, previous=None):
@@ -72,7 +74,7 @@ def open_invoice(config, number, entries, *, total, automatic=False, ledgers=(),
     if not items or len(items) != len(entries):
         return None
     entity = resolve_entity(
-        config, entry=entries[0], client_config=config.clients.get(entries[0].client),
+        config, entry=entries[0], client_config=client_config_for(config, entries[0].client),
     )
     ledger = entity.payment_detection_ledger
     if automatic:
