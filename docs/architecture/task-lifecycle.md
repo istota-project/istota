@@ -7,9 +7,14 @@ A task moves through several stages from creation to completion. This document t
 ```
 pending → locked → running → completed
                            → failed
-                           → pending_confirmation → completed (on confirm)
-                                                  → cancelled (on deny/timeout)
+                           → pending (retry, after a backoff)
+                           → cancelled (!stop, web cancel)
+                           → pending_confirmation → pending (on confirm; the task runs again)
+                                                  → cancelled (on deny, timeout, or a new
+                                                    message in the same conversation)
 ```
+
+A confirmed task goes back to `pending` with `confirmed_at` set (`db.confirm_task`) and is claimed and run again. `db.cancel_pending_confirmations` cancels a parked task when the user sends something else in the same conversation, unless the question was asked privately (`private_park`), and a confirmation left unanswered past its timeout is cancelled with the error "Confirmation request timed out".
 
 ## Creation
 
@@ -20,14 +25,18 @@ Tasks enter the queue from multiple sources:
 | Talk message | Talk poller (`transport/talk/inbound.py`) | `talk` |
 | Web chat | Web POST → `ingest_message` (`webui/app.py`) | `web` |
 | Email | Email poller (`transport/email/inbound.py`) | `email` |
+| SMS | Provider webhook (`transport/sms/webhook.py`) | `sms` |
+| WhatsApp | Cloud API webhook or Baileys bridge (`transport/whatsapp/`) | `whatsapp` |
 | TASKS.md file | File poller (`tasks_file_poller.py`) | `istota_file` |
 | CLI | `istota task` command (`cli.py`) | `cli` |
 | REPL | `istota repl` (inline, `run_task_inline`) | `repl` |
 | Scheduled job | `check_scheduled_jobs()` in scheduler | `scheduled` |
 | Briefing | `check_briefings()` in scheduler | `briefing` |
 | Subtask | Deferred JSON from a parent task | `subtask` |
+| Assignment wake | `assignments/wakes.py` | `assignment` |
+| Group briefing and agent shared block | `briefings/group_runs.py`, `briefings/group_delivery.py`, `briefings/shared_block_agent.py` | `group_briefing_research`, `group_briefing_generation`, `group_briefing_delivery`, `shared_block_research` |
 
-All sources call `db.create_task()`, which inserts a row with `status='pending'`.
+All sources call `db.create_task()`, which inserts a row with `status='pending'`. A REPL task is never claimed by a worker: `repl` is in `db.INLINE_ONLY_SOURCE_TYPES`, so only the REPL that created it runs it.
 
 ## Claiming and locking
 
@@ -36,9 +45,10 @@ All sources call `db.create_task()`, which inserts a row with `status='pending'`
 1. Fail tasks locked > 30 min that are too old to retry
 2. Release recent stale locks back to `pending`
 3. Fail stuck `running` tasks that are too old to retry
-4. Release recent stuck `running` tasks back to `pending`. "Stuck" is decided by worker liveness, not a flat runtime (ISSUE-112): a `running` task is reclaimable once its `last_heartbeat` has been silent longer than `worker_stuck_minutes` (default 10), or, if it never heartbeated, once `started_at` exceeds `task_timeout_minutes` + grace. The running worker pings `last_heartbeat` every `worker_heartbeat_seconds`, so a slow-but-alive worker (e.g. the in-process native brain) is never reclaimed
+4. Release recent stuck `running` tasks back to `pending`, counting the attempt. "Stuck" is decided by worker liveness, not a flat runtime (ISSUE-112): a `running` task is reclaimable once its `last_heartbeat` has been silent longer than `worker_stuck_minutes` (default 10), or, if it never heartbeated, once `started_at` exceeds `task_timeout_minutes` + grace. The running worker pings `last_heartbeat` every `worker_heartbeat_seconds` (default 60), so a slow-but-alive worker (e.g. the in-process native brain) is never reclaimed
+5. Fail stuck `running` tasks that have used up `max_attempts`
 
-Tasks are ordered by `priority DESC, created_at ASC`. Workers filter by `user_id` and `queue` type.
+"Too old" is `max_retry_age_minutes` (default 60) since the task was created. Tasks are ordered by `priority DESC, created_at ASC`, and a task whose `scheduled_for` (a retry backoff) is still in the future is skipped. Workers filter by `user_id` and `queue` type. A foreground claim also applies the per-channel gate: a pending foreground task is not claimable while another foreground task in the same conversation is `locked`, `running` or parked in `pending_confirmation` (unless that park is private).
 
 ## Execution
 
@@ -48,11 +58,11 @@ After claiming, the worker immediately updates status to `running` and closes th
 
 ### Skill tasks
 
-If the task names a `skill`, it runs via `_execute_skill_task()` — a direct subprocess invocation of that skill's CLI, with the same manifest-derived env the prompt path would have resolved. No skill selection, no prompt assembly, no model call.
+If the task names a `skill`, it runs via `_execute_skill_task()` — a direct host-side subprocess invocation of that skill's CLI (`python -m <skill module>`, through `sandbox.process_group.run_capture`), with the same manifest-derived env the prompt path would have resolved. No skill selection, no prompt assembly, no model call.
 
 ### Command tasks
 
-If the task has a `command` field (shell scheduled jobs), it runs via `_execute_command_task()` — through `_run_capture` (a `Popen` with `start_new_session=True`, so a timeout SIGKILLs the whole process group rather than blocking on an orphaned grandchild). It runs in the task sandbox with both proxies, through `sandbox.confined_command`, and its env is `build_task_runtime`'s, so credentials stay with the proxy. No skill selection, no Claude, no prompt assembly.
+If the task has a `command` field (shell scheduled jobs), it runs via `_execute_command_task()`, which is admin-only and hands the command to `sandbox.confined_command.run_confined_command`. That runs it in the task sandbox with both proxies, through `sandbox.process_group.run_capture` (a `Popen` with `start_new_session=True`, so a timeout SIGKILLs the whole process group rather than blocking on an orphaned grandchild), and its env is `build_task_runtime`'s, so credentials stay with the proxy. A failure to build the sandbox is a failed run, never a run outside it. No skill selection, no model, no prompt assembly.
 
 ### Prompt tasks
 
@@ -61,11 +71,11 @@ For all other tasks, `execute_task()` handles the full pipeline:
 1. **Skill selection** — single axis: `select_skills()` runs deterministic matching (`always_include` / `source_types` / `file_types` / sticky / companions, minus `exclude_skills`) to produce the **eager** set (full body in the prompt). Keyword and resource matching are no longer selectors, and there is no progressive-disclosure partition. Every other eligible skill (`eligible_skill_names`) becomes a one-line **menu** entry the model pulls in on demand
 2. **Persist selected skills** to DB via `save_task_selected_skills()`
 3. **Load skill docs** and resolve env vars
-4. **Context loading** (Talk message cache or email thread)
-5. **Memory loading** (USER.md, CHANNEL.md, dated memories, recalled memories)
+4. **Context loading** (the Talk message cache for a Talk task, the DB transcript for every other surface and as Talk's fallback)
+5. **Memory loading** (USER.md, knowledge facts, GROUP.md, CHANNEL.md, dated memories, recalled memories, playbooks)
 6. **Prompt assembly** (see [executor docs](executor.md) for section order)
-7. **Brain execution** — the executor picks the brain with `resolve_brain_kind(task.source_type, config.brain)`, so a deployment can route (say) briefings to a cheaper brain than Talk, builds a `BrainRequest`, and calls `brain.execute(req)`. If the primary brain is unavailable, the fallback brain reruns the same request. The default `ClaudeCodeBrain` spawns `claude -p - --output-format stream-json` and parses the stream. `NativeBrain` runs an in-process agent loop over HTTP against any OpenAI-compatible model. See [brain](brain.md).
-8. **Result composition** (still in executor) — `_compose_full_result(text, trace)` handles context-management boundaries and terse-result recovery; both brains produce the same `(result_text, execution_trace)` shape.
+7. **Brain execution** — the executor picks the brain with `resolve_brain_kind(task.source_type, config.brain, override=task.brain)`: the room's or job's pinned kind, then `[brain.source_type_overrides]`, so a deployment can route (say) briefings to a cheaper brain than Talk, then `[brain] kind`. It builds a `BrainRequest` and calls `brain.execute(req)`. If the primary brain is unavailable, the fallback brain reruns the same request, unless the kind was pinned. The default `ClaudeCodeBrain` spawns `claude -p - --output-format stream-json` and parses the stream. `NativeBrain` runs an in-process agent loop over HTTP against any OpenAI-compatible model. See [brain](brain.md).
+8. **Result composition** (still in executor, with the helpers in `session/result.py`) — `_compose_full_result(text, trace)` handles context-management boundaries and terse-result recovery; both brains produce the same `(result_text, execution_trace)` shape.
 
 The executor returns `(success, result_text, actions_taken_json, execution_trace_json)`.
 
@@ -115,7 +125,7 @@ Background work the daemon starts on its own, such as the sleep cycle, is not co
 
 After the DB transaction closes:
 
-1. **Deferred operations**: process JSON files from the sandbox temp dir — nine handlers (subtasks, transaction tracking, sent emails, KV ops, KG ops, health ops, Garmin import, user alerts, email output)
+1. **Deferred operations**: `_drain_deferred_ops` processes JSON files from the sandbox temp dir — a sweep for retired file types, then ten handlers (subtasks, sent emails, KV ops, KG ops, health ops, Garmin import, Istota calendar events, sender flags, user alerts, email output), each guarded so one that raises costs only its own files. A guest's turn and a briefing research task have their deferred files purged instead, and a correspondent's turn keeps only an allowlist of them
 2. **Briefing digest**: save for next-run deduplication
 3. **Talk progress finalize**: edit ack message with final summary
 4. **Log channel finalize**: edit/post completion message with skills and tool summary
