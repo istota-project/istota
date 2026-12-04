@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Garmin watch tracks now reach your location history every night without any setup.** Once Garmin is connected and the location module is on, Istota imports the last week of watch-recorded runs, hikes and walks each night, and stops when you disconnect Garmin. It is quiet unless something goes wrong. The host cron job the location docs used to recommend is no longer needed.
 - **A Monarch sync that logs a warning no longer reports itself as failed.** The money, feeds and briefings skills, and `istota money` and `istota briefings`, mixed a command's warnings into its JSON answer, so a successful sync came back as an "invalid JSON" error. Warnings now go to stderr and the answer comes through whole.
 - **WhatsApp connects again after WhatsApp stopped accepting the client version Istota reported.** Since 2026-12-01 every connection was refused, so no message went in or out, and Istota retried every few seconds. Istota now reads the current WhatsApp Web version before it connects, and backs off when a connection is refused. No re-pairing is needed.
 - **Admins are alerted when WhatsApp has not been connected for 15 minutes.** During the outage above nothing said WhatsApp was down, and `istota doctor` reported it healthy. A paired session that stays closed for any reason now raises one alert and fails doctor's `whatsapp.baileys_bridge` check, and repeated disconnects back off to one retry every five minutes.

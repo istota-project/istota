@@ -1917,6 +1917,12 @@ def _process_deferred_health_ops(
     return count
 
 
+def garmin_import_failure_text(exc: BaseException) -> str:
+    """The notice for a Garmin track import that raised, shared with the nightly job."""
+    detail = " ".join(str(exc).split())[:200]
+    return f"🗺️ Garmin track import failed: {type(exc).__name__}: {detail}"
+
+
 def _process_deferred_garmin_import(
     config: Config, task: db.Task, user_temp_dir: Path,
 ) -> int:
@@ -1986,11 +1992,8 @@ def _process_deferred_garmin_import(
         return 0
     except Exception as e:  # noqa: BLE001 — a bad import must not wedge the drain
         logger.warning("Deferred garmin import failed for task %d: %s", task.id, e)
-        detail = " ".join(str(e).split())[:200]
         send_notification(
-            config, task.user_id,
-            f"🗺️ Garmin track import failed: {type(e).__name__}: {detail}",
-            purpose="alert",
+            config, task.user_id, garmin_import_failure_text(e), purpose="alert",
         )
         deferred.unlink(path)
         return 0

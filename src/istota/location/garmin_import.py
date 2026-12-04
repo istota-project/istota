@@ -5,10 +5,11 @@ and inserts them into ``location_pings`` as ``source='garmin'`` pings,
 **only where the phone-based Overland tracker has no native coverage** —
 native always wins. See the spec ``garmin-track-import-to-location.md``.
 
-This module is the shared core: the standalone cron script
+This module is the shared core: the scheduler's nightly
+``_module.location.garmin_track_import`` job, the operator script
 (``scripts/import_garmin_tracks.py``) and the web "Import GPS tracks"
-button (``POST /api/garmin/import-tracks``) both call :func:`import_tracks`.
-It must run where ``location.db`` is writable (scheduler/web/cron), never
+button (``POST /api/garmin/import-tracks``) all call :func:`import_tracks`.
+It must run where ``location.db`` is writable (scheduler/web), never
 inside a task sandbox (read-only DB). Dry-run is read-only.
 
 The pure logic (``parse_ts`` / ``filter_shadowed`` / ``downsample`` /

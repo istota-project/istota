@@ -187,21 +187,22 @@ Overland (the phone tracker) is the normal source of pings, but activities recor
 
 It authenticates through the shared Garmin connection (Settings → Connections; the same credentials the health module uses), so connect Garmin once and both features work. The dedup is spatiotemporal: a Garmin point is dropped only when a native ping exists within both a time band (`--guard-band`, default 300 s) and a distance band (`--guard-radius`, default 150 m) of it — so a phone left at home never shadows a run happening elsewhere. **Declared points (`wifi_zone = 1`) are not counted as coverage at all**: those are a coordinate the phone asserts while it is on the home SSID, not a fix it took, so they record nothing to shadow with. Left in, they deleted real track: a run starting and ending at the door passes within `--guard-radius` of the parked phone twice, and a measured 22-minute run lost its first 151 m and its last 171 m that way (ISSUE-348). A phone that is genuinely stationary and taking real fixes is the same trap one step narrower and is deliberately not handled — those rows are at least measurements. Imported points are placeless breadcrumbs (`place_id` NULL) that show on the map and in history but don't create place visits. Re-running is idempotent (evict-then-reinsert per activity), and a late Overland upload for a gap-filled window evicts the now-covered imports on the next run.
 
-The importer core lives in `istota.location.garmin_import` (`import_tracks()`), shared by three access points:
+The importer core lives in `istota.location.garmin_import` (`import_tracks()`), shared by four access points:
 
+- **Nightly job** — once Garmin is connected and the location module is on, the scheduler seeds a `_module.location.garmin_track_import` job that imports the last 7 days every night at 03:40, in the daemon's own process. Points already imported are skipped. The job is quiet on success. If Garmin rejects the stored tokens, the connection is marked as needing a reconnect, a reconnect notice goes to the notification bell, and the job goes away until you reconnect. A rate limit waits for the next night. Any other failure sends one alert on the `alert` route once its retries are spent. Disconnecting Garmin, or turning the location module off, removes the job within ten minutes. Nothing outside the stack is needed.
 - **Web button** — "Import GPS tracks" on the Garmin card (Settings → Connections) calls `POST /istota/api/garmin/import-tracks` (gated on the location module), which runs the importer inline and reports how many points it added.
 - **Assistant / chat** — the `location import-garmin-tracks` skill subcommand. A task's call runs host-side through the skill proxy, but the master key that decrypts the Garmin tokens never enters a skill CLI's environment, so the call *delegates*: it writes a `task_<id>_garmin_import.json` deferred op and the scheduler runs the import in-process post-task, then notifies the user with the result. An import run by a scheduled job notifies only when it fails. An operator shell that has `ISTOTA_SECRET_KEY` runs it directly instead.
-- **CLI / cron** — `scripts/import_garmin_tracks.py`, a thin wrapper over the same module (below).
+- **Operator CLI** — `scripts/import_garmin_tracks.py`, a thin wrapper over the same module, for a dry run or a one-off backfill by hand (below).
 
 ```
 # Dry-run (read-only) — see what would import over the last 30 days
 scripts/import_garmin_tracks.py --user alice --days-back 30 --dry-run
 
-# Nightly rolling import
-scripts/import_garmin_tracks.py --user alice --days-back 7
+# A longer backfill than the nightly job's week
+scripts/import_garmin_tracks.py --user alice --days-back 90
 ```
 
-**Environment / cron.** The script decrypts the Garmin token blob, so it needs `ISTOTA_DB_PATH` (the framework istota.db — also used to resolve the per-user `location.db`, so the script is working-directory independent) and `ISTOTA_SECRET_KEY` in its environment, and must run in the real scheduler/cron environment where `location.db` is reachable (never inside a task sandbox, where the database directories are masked out). Because a CRON.md `command:` job runs in the task sandbox, which has neither the master key nor the databases, wire the nightly run as a **system cron entry or systemd timer that sources the service `EnvironmentFile`** and sets `ISTOTA_DB_PATH`, not as a CRON.md job. `--dry-run` is read-only and safe to run anywhere the env is available.
+**Environment.** The script decrypts the Garmin token blob, so it needs `ISTOTA_DB_PATH` (the framework istota.db, also used to resolve the per-user `location.db`) and `ISTOTA_SECRET_KEY` in its environment, and must run where `location.db` is reachable, never inside a task sandbox, where the database directories are masked out. On the stack that means inside the daemon container. `--dry-run` is read-only and safe to run anywhere the environment is available.
 
 ## Network access
 
