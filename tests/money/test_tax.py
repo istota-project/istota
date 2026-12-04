@@ -14,8 +14,10 @@ from istota.money.core.tax import (
     estimate_quarterly_tax,
     parse_tax_config,
     payment_quarter_from_date,
+    se_net_earnings,
     ANNUALIZATION_PERIOD_END_MONTH,
 )
+from istota.money.core.models import TaxConfig
 
 
 class TestComputeSeTax:
@@ -60,6 +62,52 @@ class TestComputeSeTax:
         se_tax, _ = compute_se_tax(100_000, year=2025)
         # Full SS applies: 92350 * 0.124 + 92350 * 0.029
         assert round(se_tax, 2) == 14129.55
+
+
+class TestSeTaxFloor:
+    """Net earnings from self-employment under $400 owe no SE tax.
+
+    26 U.S.C. §1402(b)(2); Schedule SE (2026) line 4c: "If less than $400,
+    stop; you don't owe self-employment tax." Net earnings are line 4a, net
+    profit × 92.35%, so the floor sits at about $433.14 of net profit.
+    """
+
+    def test_net_earnings_just_under_400_owe_nothing(self):
+        # 433 × 0.9235 = 399.88. The estimate charged 61.18.
+        assert compute_se_tax(433, year=2026) == (0.0, 0.0)
+
+    def test_net_profit_of_400_owes_nothing(self):
+        # 400 × 0.9235 = 369.40. The estimate charged 56.52.
+        assert compute_se_tax(400, year=2026) == (0.0, 0.0)
+
+    def test_net_earnings_of_400_or_more_owe_the_full_tax(self):
+        # 434 × 0.9235 = 400.799, over the floor, taxed on the whole amount:
+        # 400.799 × 15.3% = 61.32.
+        se_tax, half_se = compute_se_tax(434, year=2026)
+        assert round(se_tax, 2) == 61.32
+        assert round(half_se, 2) == 30.66
+
+    def test_net_earnings_of_exactly_400_are_taxed(self):
+        # The floor is strict: "less than $400". A fraction of 0.5 makes the
+        # earnings exactly 400.0 in floating point: 400 × 15.3% = 61.20.
+        config = TaxConfig(se_taxable_fraction=0.5)
+        assert se_net_earnings(800, config) == 400.0
+        se_tax, _ = compute_se_tax(800, config=config, year=2026)
+        assert round(se_tax, 2) == 61.20
+
+    def test_the_estimate_carries_no_se_income_into_additional_medicare(self):
+        # Below the floor there is no self-employment income at all
+        # (§1402(b)(2) excludes it from the term), so the 0.9% Additional
+        # Medicare Tax is on the wages alone: (300,000 - 250,000) × 0.9%.
+        r = estimate_quarterly_tax(
+            se_income_ytd=433, w2_income=300_000, w2_federal_withholding=0,
+            w2_state_withholding=0, federal_estimated_paid=0,
+            state_estimated_paid=0, filing_status="mfj", tax_year=2026,
+            current_quarter=4, income_months=12,
+        )
+        assert r.se_tax == 0
+        assert r.half_se_deduction == 0
+        assert round(r.additional_medicare_tax, 2) == 450.00
 
 
 class TestApplyBrackets:

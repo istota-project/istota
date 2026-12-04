@@ -41,6 +41,11 @@ SS_RATE = 0.124
 MEDICARE_RATE = 0.029
 SE_TAXABLE_FRACTION = 0.9235
 
+# Net earnings from self-employment under $400 are not self-employment income,
+# so they owe no SE tax (26 U.S.C. § 1402(b)(2); Schedule SE line 4c). Statutory
+# and never indexed.
+SE_MINIMUM_NET_EARNINGS = 400
+
 # Additional Medicare Tax (§ 3101(b)(2)). Statutory and explicitly NOT indexed —
 # the thresholds have been $250k/$200k since 2013.
 ADDITIONAL_MEDICARE_RATE = 0.009
@@ -190,6 +195,45 @@ def installment_schedule(state: str) -> tuple[float, float, float, float]:
     return meta.installment_schedule if meta else DEFAULT_INSTALLMENT_SCHEDULE
 
 
+def _payroll_rate(override: float | None, bundled: float | None, statutory: float) -> float:
+    # Override wins, then the resolved year's payroll block, then the statutory
+    # constant. `or` rather than `is not None` throughout: a zero rate is
+    # indistinguishable from "unset" everywhere else in this config, and a
+    # genuine 0% FICA rate is not a case worth modelling.
+    return (override or 0) or (bundled or 0) or statutory
+
+
+def se_taxable_fraction(config: TaxConfig | None = None, year: int = 2026) -> float:
+    """The share of net SE profit that counts as net earnings (Schedule SE line 4a)."""
+    fed = federal_rates(year)
+    payroll = fed.payroll if fed else None
+    return _payroll_rate(
+        config.se_taxable_fraction if config else None,
+        payroll.se_taxable_fraction if payroll else None,
+        SE_TAXABLE_FRACTION,
+    )
+
+
+def se_net_earnings(
+    se_net_income: float,
+    config: TaxConfig | None = None,
+    year: int = 2026,
+) -> float:
+    """Net earnings from self-employment, or zero under the $400 floor.
+
+    Schedule SE lines 2 to 4c: net profit times the taxable fraction, and
+    nothing at all when that is under $400 (§ 1402(b)(2)). Farm income, church
+    employee income and the optional methods are not modelled. This is the SE
+    income both SE tax and the Additional Medicare Tax are charged on.
+    """
+    if se_net_income <= 0:
+        return 0.0
+    earnings = se_net_income * se_taxable_fraction(config, year)
+    if earnings < SE_MINIMUM_NET_EARNINGS:
+        return 0.0
+    return earnings
+
+
 def compute_se_tax(
     se_net_income: float,
     config: TaxConfig | None = None,
@@ -198,33 +242,22 @@ def compute_se_tax(
     """Compute self-employment tax.
 
     Returns (se_tax, half_se_deduction).
-    SE tax = 92.35% of net SE income * (SS rate + Medicare rate).
-    SS portion is capped at the wage base.
+    SE tax = 92.35% of net SE income * (SS rate + Medicare rate), and nothing
+    when that is under $400. SS portion is capped at the wage base.
     """
-    if se_net_income <= 0:
+    taxable_se = se_net_earnings(se_net_income, config, year)
+    if taxable_se <= 0:
         return 0.0, 0.0
 
     fed = federal_rates(year)
     payroll = fed.payroll if fed else None
 
-    def _rate(override: float | None, bundled: float | None, statutory: float) -> float:
-        # Override wins, then the resolved year's payroll block, then the
-        # statutory constant. `or` rather than `is not None` throughout: a zero
-        # rate is indistinguishable from "unset" everywhere else in this config,
-        # and a genuine 0% FICA rate is not a case worth modelling.
-        return (override or 0) or (bundled or 0) or statutory
-
-    se_frac = _rate(
-        config.se_taxable_fraction if config else None,
-        payroll.se_taxable_fraction if payroll else None,
-        SE_TAXABLE_FRACTION,
-    )
-    ss_rate = _rate(
+    ss_rate = _payroll_rate(
         config.ss_rate if config else None,
         payroll.ss_rate if payroll else None,
         SS_RATE,
     )
-    med_rate = _rate(
+    med_rate = _payroll_rate(
         config.medicare_rate if config else None,
         payroll.medicare_rate if payroll else None,
         MEDICARE_RATE,
@@ -239,7 +272,6 @@ def compute_se_tax(
         or load_tax_rates().latest_ss_wage_base()
     )
 
-    taxable_se = se_net_income * se_frac
     ss_income = min(taxable_se, wage_base)
     ss_tax = ss_income * ss_rate
     medicare_tax = taxable_se * med_rate
@@ -472,10 +504,8 @@ def estimate_quarterly_tax(
     # Additional Medicare Tax: 0.9% on combined earned income above threshold.
     # Applies to total wages + SE earnings (after 92.35% factor).
     fed_rates = federal_rates(tax_year)
-    se_frac = (config.se_taxable_fraction if config and config.se_taxable_fraction
-               else (fed_rates.payroll.se_taxable_fraction
-                     if fed_rates and fed_rates.payroll else 0) or SE_TAXABLE_FRACTION)
-    se_taxable_for_medicare = se_annualized * se_frac
+    se_frac = se_taxable_fraction(config, tax_year)
+    se_taxable_for_medicare = se_net_earnings(se_annualized, config, tax_year)
     amt_threshold = (
         (fed_rates.additional_medicare_threshold(filing_status) if fed_rates else 0)
         or ADDITIONAL_MEDICARE_THRESHOLD.get(filing_status, 200_000)

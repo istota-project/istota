@@ -16366,9 +16366,18 @@ const handlers: MockHandler[] = [
       return tax;
     }
 
+    // Net earnings under $400 are not self-employment income (§ 1402(b)(2)).
+    const SE_MINIMUM_NET_EARNINGS = 400;
+
+    function seNetEarnings(seNetIncome: number, payroll: any): number {
+      if (seNetIncome <= 0) return 0;
+      const earnings = seNetIncome * payroll.se_taxable_fraction;
+      return earnings < SE_MINIMUM_NET_EARNINGS ? 0 : earnings;
+    }
+
     function computeSeTax(seNetIncome: number, payroll: any): { seTax: number; halfSe: number } {
-      if (seNetIncome <= 0) return { seTax: 0, halfSe: 0 };
-      const taxableSe = seNetIncome * payroll.se_taxable_fraction;
+      const taxableSe = seNetEarnings(seNetIncome, payroll);
+      if (taxableSe <= 0) return { seTax: 0, halfSe: 0 };
       const ssTax = Math.min(taxableSe, payroll.ss_wage_base) * payroll.ss_rate;
       const medicareTax = taxableSe * payroll.medicare_rate;
       const seTax = ssTax + medicareTax;
@@ -16491,7 +16500,7 @@ const handlers: MockHandler[] = [
       const { seTax, halfSe } = computeSeTax(seAnnualized, payroll);
       const federalAgi = seAnnualized + w2Annualized - halfSe;
 
-      const seTaxableForMedicare = seAnnualized * payroll.se_taxable_fraction;
+      const seTaxableForMedicare = seNetEarnings(seAnnualized, payroll);
       // `||` not `??`, matching Python's `or` (tax.py).
       const amtThreshold = fedStatus.additional_medicare_threshold || 200_000;
       const additionalMedicare =

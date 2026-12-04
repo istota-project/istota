@@ -426,6 +426,9 @@
                 SE tax is 15.3% (12.4% Social Security + 2.9% Medicare) on {fmtPct(
                   data.se_taxable_fraction,
                 )} of net SE income. The taxable base is {fmtDollar(seTaxableBase)}.
+                {#if seTaxableBase > 0 && seTaxableBase < 400}
+                  Under $400 of net earnings there is no SE tax.
+                {/if}
                 {#if data.ss_wage_base > 0 && seTaxableBase > data.ss_wage_base}
                   Social Security applies only up to the {data.tax_year} wage base ({fmtDollar(
                     data.ss_wage_base,
