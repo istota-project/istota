@@ -1595,6 +1595,148 @@ class TestSyncMonarchCorrectionDirection:
         assert balances["Expenses:Personal-Expense"] == pytest.approx(30.0)
 
 
+class TestSyncCorrectionsInTheLedger:
+    """ISSUE-1065: what the sync's own corrections are, read back.
+
+    A correction is dated the day it is written and carries the original
+    merchant and amount. As a dedup match it hid a real charge at that
+    merchant for that amount on that day. As the record of a move it was
+    invisible to the phantom check, which reads the charge's own date, so a
+    second category change was dropped.
+    """
+
+    def _config(self, include=None):
+        return MonarchConfig(
+            credentials=MonarchCredentials(session_id="s", csrftoken="c"),
+            sync=MonarchSyncSettings(default_account="Assets:Bank:Checking"),
+            accounts={},
+            categories={
+                "Groceries": "Expenses:Food:Groceries",
+                "Restaurants": "Expenses:Food:Restaurants",
+            },
+            tags=MonarchTagFilters(include=include or []),
+        )
+
+    def _ledger(self, tmp_path):
+        ledger = tmp_path / "main.beancount"
+        ledger.write_text(
+            "2024-01-01 open Assets:Bank:Checking\n"
+            "2024-01-01 open Expenses:Food:Groceries\n"
+            "2024-01-01 open Expenses:Food:Restaurants\n"
+            "2024-01-01 open Expenses:Personal-Expense\n"
+        )
+        return ledger
+
+    @pytest.fixture
+    def conn(self, tmp_path):
+        import sqlite3
+
+        from istota.money.db import init_db
+
+        db_path = tmp_path / "money.db"
+        init_db(db_path)
+        conn = sqlite3.connect(str(db_path))
+        conn.row_factory = sqlite3.Row
+        try:
+            yield conn
+        finally:
+            conn.close()
+
+    def _txn(self, txn_id, txn_date, category="Groceries", tags=()):
+        return {
+            "id": txn_id, "date": txn_date.isoformat(),
+            "merchant": {"name": "Corner Cafe"},
+            "category": {"name": category},
+            "account": {"displayName": "Checking"},
+            "amount": -12.50, "notes": "", "tags": [{"name": t} for t in tags],
+        }
+
+    def _sync(self, ledger, config, conn, txns):
+        result = sync_monarch(ledger, config, db_conn=conn, transactions=txns)
+        conn.commit()
+        assert result["status"] == "ok", result
+        return result
+
+    def test_after_a_category_change(self, tmp_path, conn):
+        from datetime import timedelta
+
+        today = date.today()
+        earlier = today - timedelta(days=14)
+        ledger, config = self._ledger(tmp_path), self._config()
+        self._sync(ledger, config, conn, [self._txn("m-1", earlier)])
+        changed = self._sync(
+            ledger, config, conn, [self._txn("m-1", earlier, "Restaurants")],
+        )
+        assert changed["category_changed_count"] == 1
+
+        result = self._sync(ledger, config, conn, [
+            self._txn("m-1", earlier, "Restaurants"),
+            self._txn("m-2", today, "Restaurants"),
+        ])
+
+        assert result["transaction_count"] == 1
+        assert result["content_skipped_count"] == 0
+        assert _ledger_balances(ledger)["Expenses:Food:Restaurants"] == pytest.approx(25.0)
+
+    def test_after_a_business_tag_removal(self, tmp_path, conn):
+        from datetime import timedelta
+
+        today = date.today()
+        earlier = today - timedelta(days=14)
+        ledger = self._ledger(tmp_path)
+        config = self._config(include=["business"])
+        self._sync(ledger, config, conn, [self._txn("m-1", earlier, tags=["business"])])
+        removed = self._sync(ledger, config, conn, [self._txn("m-1", earlier)])
+        assert removed["recategorized_count"] == 1
+
+        result = self._sync(ledger, config, conn, [
+            self._txn("m-1", earlier),
+            self._txn("m-2", today, tags=["business"]),
+        ])
+
+        assert result["transaction_count"] == 1
+        assert result["content_skipped_count"] == 0
+
+    def test_a_second_category_change_is_booked(self, tmp_path, conn):
+        from datetime import timedelta
+
+        earlier = date.today() - timedelta(days=14)
+        ledger, config = self._ledger(tmp_path), self._config()
+        self._sync(ledger, config, conn, [self._txn("m-1", earlier)])
+        self._sync(ledger, config, conn, [self._txn("m-1", earlier, "Restaurants")])
+
+        result = self._sync(ledger, config, conn, [self._txn("m-1", earlier)])
+
+        assert result.get("phantom_change_skipped_count", 0) == 0
+        assert result["category_changed_count"] == 1
+        balances = _ledger_balances(ledger)
+        assert balances["Expenses:Food:Groceries"] == pytest.approx(12.5)
+        assert balances["Expenses:Food:Restaurants"] == pytest.approx(0.0)
+
+    def test_a_csv_import_books_the_charge(self, tmp_path):
+        from istota.money.core.importers.base import NormalizedTransaction
+
+        today = date.today()
+        ledger = self._ledger(tmp_path)
+        with ledger.open("a") as f:
+            f.write("\n" + format_category_change_entry(
+                today, "Corner Cafe", "Expenses:Food:Groceries",
+                "Expenses:Food:Restaurants", -12.50,
+            ) + "\n")
+
+        result = import_transactions(
+            ledger_path=ledger,
+            transactions=[NormalizedTransaction(
+                date=today, amount=-12.50, payee="Corner Cafe",
+                category="Restaurants", account_name="Checking",
+            )],
+            source_name="monarch-csv", contra_account="Assets:Bank:Checking",
+        )
+
+        assert result["content_skipped_count"] == 0
+        assert result["transaction_count"] == 1
+
+
 class TestSyncMonarchNullAccountName:
     """A Monarch row whose account carries an explicit JSON null.
 
