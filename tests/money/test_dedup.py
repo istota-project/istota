@@ -120,3 +120,98 @@ class TestEscapedPayees:
         hashes = parse_ledger_transactions(ledger)
 
         assert compute_transaction_hash("2026-01-15", 85.50, "AC\\DC") in hashes
+
+
+class TestAmountComesFromThePostings:
+    """A number in the narration is not the amount (ISSUE-1033).
+
+    The header's remainder starts at the narration, and `"Order 12 ABC
+    widgets"` read as an account, 12 and a currency.
+    """
+
+    def _ledger(self, tmp_path):
+        ledger = tmp_path / "main.beancount"
+        ledger.write_text(
+            '2026-03-02 * "Amazon" "Order 12 ABC widgets"\n'
+            '  id: "abc-1"\n'
+            '  Expenses:Shopping  42.17 USD\n'
+            '  Assets:Bank:Checking\n'
+        )
+        return ledger
+
+    def test_the_posting_amount_is_hashed(self, tmp_path):
+        hashes = parse_ledger_transactions(self._ledger(tmp_path))
+
+        assert compute_transaction_hash("2026-03-02", 42.17, "Amazon") in hashes
+        assert compute_transaction_hash("2026-03-02", 12.00, "Amazon") not in hashes
+
+    def test_a_re_import_is_skipped_and_a_different_charge_books(self, tmp_path):
+        from datetime import date
+
+        from istota.money.core.importers import import_transactions
+        from istota.money.core.importers.base import NormalizedTransaction
+
+        ledger = tmp_path / "main.beancount"
+        ledger.write_text("")
+
+        def row(amount, notes):
+            return NormalizedTransaction(
+                date=date(2026, 3, 2), amount=amount, payee="Amazon",
+                category="Shopping", account_name="", notes=notes, tags=[],
+            )
+
+        first = import_transactions(
+            ledger_path=ledger, transactions=[row(-42.17, "Order 12 ABC widgets")],
+            source_name="csv", contra_account="Assets:Bank:Checking",
+        )
+        again = import_transactions(
+            ledger_path=ledger, transactions=[row(-42.17, "Order 12 ABC widgets")],
+            source_name="csv", contra_account="Assets:Bank:Checking",
+        )
+        other = import_transactions(
+            ledger_path=ledger, transactions=[row(-12.00, "Gift card")],
+            source_name="csv", contra_account="Assets:Bank:Checking",
+        )
+
+        assert first["transaction_count"] == 1
+        assert again["transaction_count"] == 0
+        assert other["transaction_count"] == 1
+
+    def test_metadata_and_comments_are_not_postings(self, tmp_path):
+        ledger = tmp_path / "main.beancount"
+        ledger.write_text(
+            '2026-03-02 * "Amazon" "Widgets"\n'
+            '  order: 12 ABC\n'
+            '  ; 15 ABC refunded later\n'
+            '  ! Expenses:Shopping  42.17 USD\n'
+            '  Assets:Bank:Checking\n'
+        )
+
+        hashes = parse_ledger_transactions(ledger)
+
+        assert hashes == {compute_transaction_hash("2026-03-02", 42.17, "Amazon")}
+
+    def test_a_narration_holding_a_newline_is_read_past(self, tmp_path):
+        from datetime import date
+
+        from istota.money.core.transactions import format_beancount_transaction
+
+        ledger = tmp_path / "main.beancount"
+        ledger.write_text("\n\n".join([
+            format_beancount_transaction(
+                date(2026, 3, 2), "Amazon", "Gift\nreturned later",
+                "Expenses:Shopping", "Assets:Bank:Checking", -42.17,
+                metadata={"id": "x"},
+            ),
+            format_beancount_transaction(
+                date(2026, 3, 3), "Amazon", "Gift\n  Expenses:Fake  99.00 USD",
+                "Expenses:Shopping", "Assets:Bank:Checking", -15.00,
+            ),
+        ]) + "\n")
+
+        hashes = parse_ledger_transactions(ledger)
+
+        assert hashes == {
+            compute_transaction_hash("2026-03-02", 42.17, "Amazon"),
+            compute_transaction_hash("2026-03-03", 15.00, "Amazon"),
+        }
