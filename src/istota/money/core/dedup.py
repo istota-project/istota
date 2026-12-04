@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from collections import Counter
 from pathlib import Path
 
 
@@ -93,35 +94,45 @@ def _first_posting_amount(content: str, header_end: int) -> float | None:
     return None
 
 
-def parse_ledger_transactions(ledger_path: Path) -> set[str]:
-    """Parse beancount ledger and return content hashes of existing transactions.
+def _content_hash_counts(content: str) -> Counter[str]:
+    """How many entries in one file's text carry each content hash."""
+    counts: Counter[str] = Counter()
+    for match in LEDGER_HEADER_RE.finditer(content):
+        amount = _first_posting_amount(content, match.end())
+        if amount is None:
+            continue
+        txn_date = match.group(1)
+        # A set, so an entry whose two spellings hash alike counts once.
+        counts.update({
+            compute_transaction_hash(txn_date, amount, spelling)
+            for spelling in payee_spellings(match.group(2))
+        })
+    return counts
 
-    Extracts (date, amount, payee) from each transaction for cross-source dedup.
-    Returns a set of SHA-256 hashes.
+
+def ledger_transaction_counts(ledger_path: Path) -> Counter[str]:
+    """How many ledger entries carry each (date, amount, payee) content hash.
+
+    The staging files in ``imports/`` are read too. They are audit copies of
+    what was appended, so a booked entry is usually in both places: each hash
+    counts the larger of the ledger's and the staging files' totals, not the
+    sum. A count rather than a set is what lets the Monarch sync tell a
+    second real charge from the same charge seen again (ISSUE-1034).
     """
     if not ledger_path.exists():
-        return set()
+        return Counter()
 
-    text = ledger_path.read_text(encoding="utf-8")
-    hashes: set[str] = set()
+    counts = _content_hash_counts(ledger_path.read_text(encoding="utf-8"))
 
-    # Also scan import staging files in the imports/ directory
+    staged: Counter[str] = Counter()
     imports_dir = ledger_path.parent / "imports"
-    texts = [text]
     if imports_dir.is_dir():
         for f in imports_dir.glob("*.beancount"):
-            texts.append(f.read_text(encoding="utf-8"))
+            staged.update(_content_hash_counts(f.read_text(encoding="utf-8")))
 
-    for content in texts:
-        for match in LEDGER_HEADER_RE.finditer(content):
-            txn_date = match.group(1)
-            payee = match.group(2)
+    return counts | staged
 
-            amount = _first_posting_amount(content, match.end())
-            if amount is None:
-                continue
 
-            for spelling in payee_spellings(payee):
-                hashes.add(compute_transaction_hash(txn_date, amount, spelling))
-
-    return hashes
+def parse_ledger_transactions(ledger_path: Path) -> set[str]:
+    """The content hashes of the ledger's entries and its staging files'."""
+    return set(ledger_transaction_counts(ledger_path))
