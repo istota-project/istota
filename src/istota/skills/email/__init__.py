@@ -92,7 +92,9 @@ _UNTRUSTED_NOTICE = (
 )
 
 try:
-    from imap_tools import AND, OR, H, MailBox, MailboxLoginError, MailBoxStartTls, MailMessageFlags
+    from imap_tools import (
+        AND, OR, H, MailBox, MailboxLoginError, MailBoxStartTls, MailMessage, MailMessageFlags,
+    )
     # The uid shape validator imap-tools applies inside `mailbox.delete`. The
     # raw `UID STORE`/`UID EXPUNGE` path bypasses that call, so it has to apply
     # the same check itself — see `_delete_uid_batch`.
@@ -104,6 +106,7 @@ except ImportError:
     MailBox = None
     MailBoxStartTls = None
     MailboxLoginError = None
+    MailMessage = object
     MailMessageFlags = None
     clean_uids = None
 
@@ -423,6 +426,115 @@ def _msg_to_envelope(msg, uidvalidity: int = 0) -> EmailEnvelope:
     )
 
 
+def _listed_envelope(msg, uidvalidity: int = 0) -> EmailEnvelope:
+    """`_msg_to_envelope`, or a bare envelope when that raises.
+
+    One message must not fail a listing: a bare envelope keeps it in the batch,
+    so the poll's per-message ladder reads it, retries it and files it, rather
+    than the whole listing failing on every run (ISSUE-1068).
+    """
+    try:
+        return _msg_to_envelope(msg, uidvalidity)
+    except Exception as e:  # noqa: BLE001 — see the docstring
+        logger.warning(
+            "email: envelope for uid=%s not readable, listing it bare: %s",
+            msg.uid, type(e).__name__,
+        )
+        return _bare_envelope(msg, uidvalidity)
+
+
+def _parse_message(fetch_item):
+    return MailMessage(fetch_item)
+
+
+class _UnparsedMessage(MailMessage):
+    """A fetched message that raised while it was parsed: its UID and nothing else."""
+
+    def __init__(self, fetch_item, error: Exception) -> None:
+        _raw, self._raw_uid_data, self._raw_flag_data = self._get_message_data_parts(fetch_item)
+        self.obj = None
+        self.error = error
+
+
+def _tolerant_message(fetch_item):
+    try:
+        return _parse_message(fetch_item)
+    except Exception as e:  # noqa: BLE001 — see `_fetch_each`
+        return _UnparsedMessage(fetch_item, e)
+
+
+def _fetch_each(mailbox, criteria, *, limit, reverse: bool, build, unparsed) -> list:
+    """``build(msg)`` for each message matching ``criteria``; one that fails costs only itself.
+
+    imap-tools parses each message inside its fetch generator, so a message
+    that raises while it is parsed used to end the whole fetch (ISSUE-1068).
+    The mailbox's message class is swapped for one that hands such a message
+    back as an `_UnparsedMessage`, and a raise from ``build`` is caught per
+    message; either gives ``unparsed(uid)`` in its place, or nothing when that
+    is None. The fetch itself is not wrapped, so a server or network failure
+    still raises as it did.
+    """
+    items = []
+    previous = mailbox.email_message_class
+    mailbox.email_message_class = _tolerant_message
+    try:
+        for msg in mailbox.fetch(criteria, limit=limit, reverse=reverse, mark_seen=False):
+            if isinstance(msg, _UnparsedMessage):
+                failure = msg.error
+            else:
+                try:
+                    items.append(build(msg))
+                    continue
+                except Exception as e:  # noqa: BLE001 — see the docstring
+                    failure = e
+            logger.warning(
+                "email: uid=%s could not be parsed: %s", msg.uid, type(failure).__name__,
+            )
+            item = unparsed(msg.uid)
+            if item is not None:
+                items.append(item)
+    finally:
+        mailbox.email_message_class = previous
+    return items
+
+
+def _fetch_listed(mailbox, criteria, *, limit, reverse: bool, uidvalidity: int = 0) -> list[EmailEnvelope]:
+    """Envelopes for ``criteria``. A UID that cannot be parsed is listed by id
+    alone, for the poll's per-message ladder to retry and file."""
+    return _fetch_each(
+        mailbox, criteria, limit=limit, reverse=reverse,
+        build=lambda msg: _listed_envelope(msg, uidvalidity),
+        unparsed=lambda uid: EmailEnvelope(
+            uidvalidity=uidvalidity, id=str(uid), subject="(no subject)",
+            sender="unknown", date="", is_read=False,
+        ),
+    )
+
+
+def _bare_envelope(msg, uidvalidity: int = 0) -> EmailEnvelope:
+    """The envelope with each field read on its own, a default for any that raises."""
+    def field(read, default):
+        try:
+            return read()
+        except Exception:  # noqa: BLE001 — the point is a value for every field
+            return default
+
+    return EmailEnvelope(
+        uidvalidity=uidvalidity,
+        id=msg.uid,
+        subject=field(lambda: msg.subject, "") or "(no subject)",
+        sender=field(lambda: msg.from_, "") or "unknown",
+        date=field(lambda: msg.date_str, ""),
+        is_read=field(lambda: "\\Seen" in msg.flags, False),
+        snippet="",
+        has_attachments=False,
+        to=field(lambda: tuple(msg.to), ()),
+        cc=field(lambda: tuple(msg.cc), ()),
+        references=field(lambda: _decoded_header_str(msg, "references"), None),
+        in_reply_to=field(lambda: _decoded_header_str(msg, "in-reply-to"), None),
+    )
+
+
 def list_emails(
     folder: str = "INBOX",
     limit: int = 20,
@@ -473,11 +585,10 @@ def list_emails(
             fetch_criteria = AND(uid=",".join(uids))
             limit = None
 
-        envelopes = []
-        for msg in mailbox.fetch(
-            fetch_criteria, limit=limit, reverse=not oldest_first, mark_seen=False,
-        ):
-            envelopes.append(_msg_to_envelope(msg, uidvalidity))
+        envelopes = _fetch_listed(
+            mailbox, fetch_criteria, limit=limit, reverse=not oldest_first,
+            uidvalidity=uidvalidity,
+        )
 
         if oldest_first:
             envelopes.sort(key=lambda e: _uid_sort_key(e.id))
@@ -604,10 +715,12 @@ def fetch_emails_full(
     fetch_criteria = criteria if criteria is not None else "ALL"
     with imap_session(config) as mailbox:
         _select(mailbox, folder, config)
-        return [
-            _msg_to_email(msg)
-            for msg in mailbox.fetch(fetch_criteria, limit=limit, reverse=True, mark_seen=False)
-        ]
+        # A message that cannot be parsed is left out rather than costing the
+        # caller (a briefing source, the thread walk) every other one.
+        return _fetch_each(
+            mailbox, fetch_criteria, limit=limit, reverse=True,
+            build=_msg_to_email, unparsed=lambda uid: None,
+        )
 
 
 def download_attachments(
@@ -1230,11 +1343,7 @@ def search_emails(
     with imap_session(config) as mailbox:
         _select(mailbox, folder, config)
 
-        envelopes = []
-        for msg in mailbox.fetch(criteria, limit=limit, reverse=True, mark_seen=False):
-            envelopes.append(_msg_to_envelope(msg))
-
-        return envelopes
+        return _fetch_listed(mailbox, criteria, limit=limit, reverse=True)
 
 
 def get_emails_from_senders(
