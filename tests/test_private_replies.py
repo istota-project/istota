@@ -658,7 +658,8 @@ class TestSend:
         assert request.to == ALICE_JID
         assert request.text == "re: Family\n\nBook it?"
         (ledger,) = _rows(config, "SELECT logical_key FROM sent_whatsapp")
-        assert ledger["logical_key"] == f"private-reply:{delivery.message_id}"
+        assert ledger["logical_key"] == (
+            f"private-reply:{delivery.message_id}:{delivery.delivery_reference}")
 
     def test_talk_is_posted_audited_and_stamped(self, config, talk):
         with db.get_db(config.db_path) as conn:
@@ -949,6 +950,46 @@ class TestWhatsAppQuoteLinking:
             task = db.get_task(conn, result.task_id)
         assert task.about_room_token is None
         assert task.reply_to_message_id is None
+
+    def _reused_note(self, config, sent, group):
+        """A second note written into the first one's rowid, after the user
+        deleted the first (the newest row) in web."""
+        first, first_provider_id = self._sent_note(config, sent, group)
+        with db.get_db(config.db_path) as conn:
+            db.delete_message(conn, first.message_id, "alice")
+        second = _deliver(config, group, kind="whisper", reference="room-whisper:r2",
+                          body="Dinner is at eight.")
+        assert second.message_id == first.message_id  # the rowid was reused
+        return first_provider_id, second
+
+    def test_a_note_in_a_reused_rowid_is_sent(self, config, sent):
+        """ISSUE-1091: the send was keyed by the rowid alone, the ledger had
+        settled that key for the deleted note, and the new one was reported
+        delivered without being sent."""
+        group, _mine = self._setup(config)
+        _first_provider_id, second = self._reused_note(config, sent, group)
+
+        delivered = asyncio.run(private_replies.send_private(
+            config, second, body="Dinner is at eight."))
+
+        assert delivered is True
+        assert [r.text for r in sent] == [
+            "re: Family\n\nFriday is free.", "re: Family\n\nDinner is at eight.",
+        ]
+
+    def test_a_quote_of_the_deleted_note_does_not_link_the_new_one(self, config, sent):
+        group, mine = self._setup(config)
+        first_provider_id, second = self._reused_note(config, sent, group)
+        asyncio.run(private_replies.send_private(config, second, body="Dinner is at eight."))
+
+        with db.get_db(config.db_path) as conn:
+            found = private_replies.quoted_private_reply(
+                conn, user_id="alice", quoted_id=first_provider_id, room_token=mine)
+            second_found = private_replies.quoted_private_reply(
+                conn, user_id="alice", quoted_id=f"BOT{len(sent)}", room_token=mine)
+
+        assert found is None
+        assert second_found == (second.message_id, "Dinner is at eight.")
 
     def test_another_users_ledger_row_is_not_resolved(self, config, sent):
         group, mine = self._setup(config)

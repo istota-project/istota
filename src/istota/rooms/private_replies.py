@@ -23,8 +23,8 @@ The delivery, each a plain function:
 - `send_private`, the send phase, after the caller's commit and with its own
   short connections: the Talk post (after the live audience check, stamping
   the Talk id onto the row so a Talk reply resolves to it), the WhatsApp send
-  (keyed `private-reply:<row id>`, which is how a quote is resolved back to
-  the row), and the bell row's delivery. There is no mail: a note about an
+  (keyed `private-reply:<row id>:<delivery reference>`, which is how a quote
+  is resolved back to the row), and the bell row's delivery. There is no mail: a note about an
   email thread reaches the member in a private room like any other. Never raises. Nothing crosses the network under a writer lock.
 
 Linking (`linked_about`, `quoted_private_reply`, `linked_room`,
@@ -334,13 +334,16 @@ def quoted_private_reply(conn, *, user_id: str, quoted_id: str | None,
                          room_token: str | None) -> tuple[int, str] | None:
     """``(messages.id, body)`` of the tagged row a WhatsApp quote names, or None.
 
-    `send_private` keys a WhatsApp send ``private-reply:<messages.id>``, so the
-    provider id the quote carries leads back to the row through `sent_whatsapp`
-    (the shape `relays._quoted_relay` uses for ``relay-question:``). The row is
-    then checked rather than trusted: ``messages.id`` has no AUTOINCREMENT, so
-    a rowid can be reused once the newest rows are gone. It must be in this
-    user's private WhatsApp room, carry ``about_room_token``, and have been
-    written by `deliver_private`. Anything else is an ordinary quote, ignored.
+    `send_private` keys a WhatsApp send ``private-reply:<messages.id>:<delivery
+    reference>``, so the provider id the quote carries leads back to the row
+    through `sent_whatsapp` (the shape `relays._quoted_relay` uses for
+    ``relay-question:``). The row is then checked rather than trusted:
+    ``messages.id`` has no AUTOINCREMENT, so a rowid can be reused once the
+    newest rows are gone, and the reference is what refuses a row that took
+    it (ISSUE-1091). A key sent before then carries no reference and is
+    checked by the rest alone. The row must be in this user's private WhatsApp
+    room, carry ``about_room_token``, and have been written by
+    `deliver_private`. Anything else is an ordinary quote, ignored.
 
     A linked turn's own answer is the other tagged row a member quotes (the
     answer to `room answer-privately`, say). It goes out under the task's
@@ -370,19 +373,22 @@ def quoted_private_reply(conn, *, user_id: str, quoted_id: str | None,
         if answer is None:
             return None
         return int(answer["id"]), reply_snapshot(answer["body"], None)
-    raw = key[len(WHATSAPP_KEY_PREFIX):]
-    if not raw.isdecimal():
+    raw_id, _, reference = key[len(WHATSAPP_KEY_PREFIX):].partition(":")
+    if not raw_id.isdecimal():
         return None
     message = conn.execute(
         "SELECT id, room_token, body, about_room_token, delivery_reference "
         "FROM messages WHERE id = ?",
-        (int(raw),),
+        (int(raw_id),),
     ).fetchone()
     if (
         message is None
         or message["room_token"] != room_token
         or not message["about_room_token"]
         or not (message["delivery_reference"] or "").startswith("private-")
+        # A key sent before ISSUE-1091 carries no reference; one that does
+        # must name this row, not one that has since taken its rowid.
+        or (reference and message["delivery_reference"] != reference)
     ):
         return None
     return int(message["id"]), reply_snapshot(message["body"], message["delivery_reference"])
@@ -774,10 +780,15 @@ async def _send_whatsapp(config, delivery: PrivateDelivery, text: str) -> bool:
 
     if not await asyncio.to_thread(current_destination, config, delivery.user_id):
         return False
+    # The reference as well as the rowid: `messages.id` has no AUTOINCREMENT,
+    # so a deleted newest row's id is handed to the next insert, and the
+    # ledger never forgets a key. Keyed by the rowid alone, the next note in
+    # that id found the old send settled and was reported delivered unsent
+    # (ISSUE-1091). The reference index is global, so the pair is one row's.
+    logical_key = f"{WHATSAPP_KEY_PREFIX}{delivery.message_id}:{delivery.delivery_reference}"
     try:
         record = await deliver_whatsapp(
-            config, logical_key=f"{WHATSAPP_KEY_PREFIX}{delivery.message_id}",
-            user_id=delivery.user_id, text=text,
+            config, logical_key=logical_key, user_id=delivery.user_id, text=text,
         )
     except Exception as exc:
         logger.warning("private %s: WhatsApp send failed (%s)",

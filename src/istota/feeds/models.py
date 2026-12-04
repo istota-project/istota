@@ -352,6 +352,10 @@ class FetchedItem:
     media_url: str | None = None
     media_type: str | None = None       # e.g. 'video/mp4', 'audio/mpeg'
     published_at: str | None = None     # ISO 8601 UTC
+    # The guid an RSS item with no id, guid or link was stored under before
+    # ISSUE-1087: its bare title. Read only to keep such a row rather than
+    # store the same item again under its content hash.
+    legacy_guid: str | None = None
 
 
 @dataclass
