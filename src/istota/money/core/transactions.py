@@ -1251,6 +1251,21 @@ def sync_monarch(
             _load_ledger_monarch_index(ledger_path) if active_synced else {}
         )
 
+        def respect_manual_edit(synced_txn) -> bool:
+            """Skip an entry carrying ``edited:``, reconciling the DB to the
+            account it posts to now rather than the one it was moved from."""
+            ledger_entry = ledger_monarch_index.get(synced_txn.monarch_transaction_id)
+            if not (ledger_entry and ledger_entry["edited"]):
+                return False
+            edited_respected.append(synced_txn.monarch_transaction_id)
+            actual = ledger_entry["posted_account"]
+            if actual and actual != synced_txn.posted_account:
+                category_change_updates.append({
+                    "monarch_transaction_id": synced_txn.monarch_transaction_id,
+                    "posted_account": actual,
+                })
+            return True
+
         if active_synced:
             for synced_txn in active_synced:
                 current_txn = all_txn_by_id.get(synced_txn.monarch_transaction_id)
@@ -1270,6 +1285,7 @@ def sync_monarch(
                         and synced_txn.posted_account
                         and synced_txn.merchant
                         and synced_txn.txn_date
+                        and not respect_manual_edit(synced_txn)
                     ):
                         recat_entry = format_recategorization_entry(
                             txn_date=date.today(),
@@ -1311,22 +1327,7 @@ def sync_monarch(
                         )
 
                     if new_posted_account != synced_txn.posted_account:
-                        # Respect manual edits: a ledger entry carrying an
-                        # ``edited:`` marker is hands-off. Don't fight the
-                        # user's category choice — skip the correction and
-                        # reconcile the DB to the entry's actual category so we
-                        # don't re-detect a "change" on every future sync.
-                        ledger_entry = ledger_monarch_index.get(
-                            synced_txn.monarch_transaction_id
-                        )
-                        if ledger_entry and ledger_entry["edited"]:
-                            edited_respected.append(synced_txn.monarch_transaction_id)
-                            actual = ledger_entry["posted_account"]
-                            if actual and actual != synced_txn.posted_account:
-                                category_change_updates.append({
-                                    "monarch_transaction_id": synced_txn.monarch_transaction_id,
-                                    "posted_account": actual,
-                                })
+                        if respect_manual_edit(synced_txn):
                             continue
 
                         # ISSUE-071: the DB tracking record may be stale if a
@@ -1469,6 +1470,10 @@ def sync_monarch(
         )
     if category_change_entries:
         messages.append(f"Updated {len(category_change_entries)} categories")
+    if edited_respected:
+        messages.append(
+            f"Left {len(edited_respected)} hand-edited transaction(s) as edited"
+        )
     if not entries and not recategorized_entries and not category_change_entries:
         messages.append("No changes")
     if pending_skipped_count:
