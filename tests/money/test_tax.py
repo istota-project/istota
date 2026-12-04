@@ -190,40 +190,40 @@ class TestApplyBrackets:
 class TestComputeFederalTax:
     def test_mfj_w2_only(self):
         # AGI = $150,000 (all W-2)
-        # 2025 MFJ standard deduction = 30,000
-        # Taxable = 120,000
+        # 2025 MFJ standard deduction = 31,500 (OBBBA; 2025 Form 1040 instructions)
+        # Taxable = 118,500
         # 0-23,850 @ 10% = 2,385
         # 23,850-96,950 @ 12% = 8,772
-        # 96,950-120,000 = 23,050 @ 22% = 5,071
-        # Total = 16,228
+        # 96,950-118,500 = 21,550 @ 22% = 4,741
+        # Total = 15,898
         taxable, std_ded, tax = compute_federal_tax(150_000, "mfj", 2025)
-        assert std_ded == 30_000
-        assert taxable == 120_000
-        assert round(tax, 2) == 16228.00
+        assert std_ded == 31_500
+        assert taxable == 118_500
+        assert round(tax, 2) == 15898.00
 
     def test_mfj_with_se_deduction_in_agi(self):
         # AGI = $193,000 (already reduced by $7,000 half-SE above the line)
-        # Taxable = 193000 - 30000 = 163,000
+        # Taxable = 193000 - 31500 = 161,500
         # 0-23,850 @ 10% = 2,385
         # 23,850-96,950 @ 12% = 8,772
-        # 96,950-163,000 = 66,050 @ 22% = 14,531
-        # Total = 25,688
+        # 96,950-161,500 = 64,550 @ 22% = 14,201
+        # Total = 25,358
         taxable, std_ded, tax = compute_federal_tax(193_000, "mfj", 2025)
-        assert taxable == 163_000
-        assert round(tax, 2) == 25688.00
+        assert taxable == 161_500
+        assert round(tax, 2) == 25358.00
 
     def test_with_qbi_deduction(self):
         # AGI = $150,000, QBI deduction = $10,000
-        # Taxable = 150000 - 30000 - 10000 = 110,000
+        # Taxable = 150000 - 31500 - 10000 = 108,500
         # 0-23,850 @ 10% = 2,385
         # 23,850-96,950 @ 12% = 8,772
-        # 96,950-110,000 = 13,050 @ 22% = 2,871
-        # Total = 14,028
+        # 96,950-108,500 = 11,550 @ 22% = 2,541
+        # Total = 13,698
         taxable, std_ded, tax = compute_federal_tax(
             150_000, "mfj", 2025, qbi_deduction=10_000,
         )
-        assert taxable == 110_000
-        assert round(tax, 2) == 14028.00
+        assert taxable == 108_500
+        assert round(tax, 2) == 13698.00
 
     def test_income_below_standard_deduction(self):
         taxable, std_ded, tax = compute_federal_tax(20_000, "mfj", 2025)
@@ -232,16 +232,16 @@ class TestComputeFederalTax:
 
     def test_single_filer(self):
         # AGI = $80,000, single
-        # 2025 single standard deduction = 15,000
-        # Taxable = 65,000
+        # 2025 single standard deduction = 15,750 (OBBBA)
+        # Taxable = 64,250
         # 0-11,925 @ 10% = 1,192.50
         # 11,925-48,475 @ 12% = 4,386
-        # 48,475-65,000 = 16,525 @ 22% = 3,635.50
-        # Total = 9,214
+        # 48,475-64,250 = 15,775 @ 22% = 3,470.50
+        # Total = 9,049
         taxable, std_ded, tax = compute_federal_tax(80_000, "single", 2025)
-        assert std_ded == 15_000
-        assert taxable == 65_000
-        assert round(tax, 2) == 9214.00
+        assert std_ded == 15_750
+        assert taxable == 64_250
+        assert round(tax, 2) == 9049.00
 
 
 class TestYearSpecificFederalRates:
@@ -255,7 +255,7 @@ class TestYearSpecificFederalRates:
     def test_2026_uses_its_own_standard_deduction(self):
         _, std_2025, _ = compute_federal_tax(300_000, "mfj", 2025)
         _, std_2026, _ = compute_federal_tax(300_000, "mfj", 2026)
-        assert std_2025 == 30_000
+        assert std_2025 == 31_500
         assert std_2026 == 32_200
 
     def test_2026_uses_its_own_brackets(self):
@@ -618,8 +618,8 @@ class TestEstimateQuarterlyTax:
             current_quarter=1,
         )
         # SE annualized = $40K, AGI = $40K - half_se
-        # Taxable before QBI = AGI - $30K std ded = ~$7K
-        # 20% of SE income = $8K, but 20% of taxable = ~$1.4K
+        # Taxable before QBI = AGI - $31.5K std ded = ~$5.7K
+        # 20% of SE income = $8K, but 20% of taxable = ~$1.1K
         # QBI should be capped at the lower amount
         taxable_before_qbi = max(0, result.federal_agi - result.federal_standard_deduction)
         assert result.qbi_deduction <= taxable_before_qbi * 0.20 + 0.01  # floating point

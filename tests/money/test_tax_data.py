@@ -150,15 +150,20 @@ class TestFederal2026:
 
 
 class TestFederal2025:
-    """Anchors from Rev. Proc. 2024-40 — the year that was already right."""
+    """Anchors from the 2025 Form 1040 instructions and Rev. Proc. 2024-40.
+
+    The standard deduction is OBBBA's (Pub. L. 119-21, §70102), which raised
+    Rev. Proc. 2024-40's $15,000 / $30,000 after the block was first
+    transcribed (ISSUE-1047). Brackets, QBI and the wage base are unchanged.
+    """
 
     @pytest.fixture
     def y2025(self):
         return tax_data.load_tax_rates().federal_year(2025)
 
     def test_standard_deduction(self, y2025):
-        assert y2025.standard_deduction("mfj") == 30_000
-        assert y2025.standard_deduction("single") == 15_000
+        assert y2025.standard_deduction("mfj") == 31_500
+        assert y2025.standard_deduction("single") == 15_750
 
     def test_top_bracket_thresholds(self, y2025):
         assert y2025.brackets("mfj")[-1] == (751_600, 0.37)
