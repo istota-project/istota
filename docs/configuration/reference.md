@@ -583,7 +583,7 @@ The credential is not configured here. It is read — never written, never refre
 | `enabled` | `true` | Enable channel memory extraction |
 | `cron` | `"0 3 * * *"` | Schedule (UTC) |
 | `lookback_hours` | `24` | How far back to gather channel data |
-| `memory_retention_days` | `0` | Prune dated channel files and `channel_memory` chunks older than N days. 0 = unlimited |
+| `memory_retention_days` | `0` | Prune dated channel files and the room's ephemeral `memory_chunks` rows (`channel_memory`, and the room's copy of each indexed turn) older than N days. Durable `CHANNEL.md` chunks are not touched. 0 = unlimited |
 | `extraction_model` | `"general"` | Role used for the nightly extraction call |
 
 ## `[memory_search]`

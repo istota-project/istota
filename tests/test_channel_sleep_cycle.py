@@ -372,7 +372,7 @@ class TestCleanupOldChannelMemoryFiles:
 
 
 class TestChannelSleepCycleChunkCleanup:
-    """Item 4: nightly channel sleep cycle prunes old channel_memory chunks."""
+    """Item 4: nightly channel sleep cycle prunes old ephemeral channel chunks."""
 
     @patch("istota.memory.search.cleanup_old_chunks")
     @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
@@ -392,12 +392,12 @@ class TestChannelSleepCycleChunkCleanup:
         assert mock_cleanup.called
         args = mock_cleanup.call_args.args
         kwargs = mock_cleanup.call_args.kwargs
-        # signature: cleanup_old_chunks(conn, channel_user_id, retention, source_types=...)
         assert args[1] == "channel:room123"
         assert args[2] == 90
-        # source_types restricted to channel_memory only
+        # The default ephemeral types: the room's copies of indexed turns age
+        # out with its dated files (ISSUE-1093).
         st = kwargs.get("source_types") or (args[3] if len(args) > 3 else None)
-        assert st == ("channel_memory",)
+        assert st is None
 
     @patch("istota.memory.search.cleanup_old_chunks")
     @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
@@ -648,3 +648,176 @@ class TestChannelMemoryWritesRefuseLinks:
 
         assert result is False
         assert list(outside.iterdir()) == []
+
+
+def _backdate(conn, user_id, source_type, source_id, days):
+    when = (datetime.now(ZoneInfo("UTC")) - timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
+    conn.execute(
+        "UPDATE memory_chunks SET created_at = ? "
+        "WHERE user_id = ? AND source_type = ? AND source_id = ?",
+        (when, user_id, source_type, source_id),
+    )
+    conn.commit()
+
+
+def _chunk_keys(conn, user_id):
+    return {
+        (r[0], r[1]) for r in conn.execute(
+            "SELECT source_type, source_id FROM memory_chunks WHERE user_id = ?",
+            (user_id,),
+        ).fetchall()
+    }
+
+
+class TestChannelRetentionCoversRoomTurnCopies:
+    """ISSUE-1093: the scheduler indexes each room turn under the user and under
+    `channel:<token>`. The user's copy aged out with `memory_retention_days`;
+    the room's copy never did, and kept matching search in that room."""
+
+    @patch("istota.memory.search.enable_vec_extension", return_value=False)
+    @patch("istota.memory.search.ensure_vec_table", return_value=False)
+    @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
+    def test_an_old_room_copy_of_a_turn_is_pruned(
+        self, mock_run, _vec_table, _vec_ext, mount_config, db_path
+    ):
+        from istota.memory.search import _insert_chunks, index_conversation, search
+
+        # Search off so the night does not re-index CHANNEL.md: the durable row
+        # below is here to prove retention leaves it alone, not the re-index.
+        mount_config.memory_search = MemorySearchConfig(enabled=False)
+        mount_config.channel_sleep_cycle.memory_retention_days = 30
+        mock_run.return_value = (True, "- mem (alice, 2026-04-08)\n")
+        room = "channel:room123"
+        with db.get_db(db_path) as conn:
+            index_conversation(conn, room, 9001, "my passport number is quokkafern 9", "Noted.")
+            index_conversation(conn, room, 9002, "the heronlark delivery is Tuesday", "Got it.")
+            _insert_chunks(
+                conn, room, "channel_memory_durable", "/m/Channels/room123/CHANNEL.md",
+                ["- spare key under the heronstone planter"],
+            )
+            _backdate(conn, room, "conversation", "9001", days=400)
+            _backdate(conn, room, "channel_memory_durable", "/m/Channels/room123/CHANNEL.md", days=400)
+
+            t = db.create_task(conn, prompt="x", user_id="alice", conversation_token="room123")
+            db.update_task_status(conn, t, "running")
+            db.update_task_status(conn, t, "completed", result="r")
+            assert process_channel_sleep_cycle(mount_config, conn, "room123") is True
+
+            left = _chunk_keys(conn, room)
+            found = search(conn, room, "quokkafern", vector=False)
+
+        assert ("conversation", "9001") not in left
+        assert found == []
+        assert ("conversation", "9002") in left
+        assert ("channel_memory_durable", "/m/Channels/room123/CHANNEL.md") in left
+
+
+    @patch("istota.memory.search.enable_vec_extension", return_value=False)
+    @patch("istota.memory.search.ensure_vec_table", return_value=False)
+    @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
+    def test_a_copy_under_the_rooms_alias_is_pruned(
+        self, mock_run, _vec_table, _vec_ext, mount_config, db_path
+    ):
+        """Recall reads every alias of a room, such as a phone room's pre-room
+        hash token, so retention has to reach them too."""
+        from istota.memory.search import index_conversation
+
+        mount_config.memory_search = MemorySearchConfig(enabled=False)
+        mount_config.channel_sleep_cycle.memory_retention_days = 30
+        mock_run.return_value = (True, "- mem (alice, 2026-04-08)\n")
+        with db.get_db(db_path) as conn:
+            db.register_room(conn, "rm_phone", "alice", origin="web")
+            conn.execute(
+                "INSERT INTO room_token_migration VALUES (?, ?, ?)",
+                ("hash-old", "rm_phone", "2026-01-01T00:00:00Z"),
+            )
+            index_conversation(conn, "channel:hash-old", 9101, "the locker code is fenwhistle", "Noted.")
+            _backdate(conn, "channel:hash-old", "conversation", "9101", days=400)
+
+            t = db.create_task(conn, prompt="x", user_id="alice", conversation_token="rm_phone")
+            db.update_task_status(conn, t, "running")
+            db.update_task_status(conn, t, "completed", result="r")
+            assert process_channel_sleep_cycle(mount_config, conn, "rm_phone") is True
+
+            assert _chunk_keys(conn, "channel:hash-old") == set()
+
+
+class TestReindexChannelDurableClearsAVanishedFile:
+    """ISSUE-1094: a deleted or emptied CHANNEL.md stayed in the index, since
+    the channel cycle's re-index returned early on a missing or blank file."""
+
+    @pytest.fixture(autouse=True)
+    def _no_vec(self):
+        with patch("istota.memory.search.ensure_vec_table", return_value=False), \
+             patch("istota.memory.search.enable_vec_extension", return_value=False):
+            yield
+
+    @staticmethod
+    def _channel_md(config, token="room123"):
+        d = config.workspace_path / "Channels" / token
+        d.mkdir(parents=True, exist_ok=True)
+        return d / "CHANNEL.md"
+
+    @staticmethod
+    def _durable(conn, token="room123"):
+        return conn.execute(
+            "SELECT content FROM memory_chunks "
+            "WHERE user_id = ? AND source_type = 'channel_memory_durable'",
+            (f"channel:{token}",),
+        ).fetchall()
+
+    def test_a_deleted_channel_md_leaves_the_index(self, mount_config, db_path):
+        from istota.memory.sleep_cycle import _reindex_channel_durable
+
+        md = self._channel_md(mount_config)
+        md.write_text("- spare key under the heronstone planter\n")
+        with db.get_db(db_path) as conn:
+            _reindex_channel_durable(mount_config, conn, "room123")
+            assert len(self._durable(conn)) == 1
+            md.unlink()
+            _reindex_channel_durable(mount_config, conn, "room123")
+            assert self._durable(conn) == []
+
+    def test_an_emptied_channel_md_leaves_the_index(self, mount_config, db_path):
+        from istota.memory.sleep_cycle import _reindex_channel_durable
+
+        md = self._channel_md(mount_config)
+        md.write_text("- spare key under the heronstone planter\n")
+        with db.get_db(db_path) as conn:
+            _reindex_channel_durable(mount_config, conn, "room123")
+            md.write_text("  \n")
+            _reindex_channel_durable(mount_config, conn, "room123")
+            assert self._durable(conn) == []
+
+    def test_another_rooms_rows_stay(self, mount_config, db_path):
+        from istota.memory.sleep_cycle import _reindex_channel_durable
+
+        mine = self._channel_md(mount_config, "room123")
+        theirs = self._channel_md(mount_config, "room456")
+        mine.write_text("- spare key under the heronstone planter\n")
+        theirs.write_text("- the gate code is lanternmoss\n")
+        with db.get_db(db_path) as conn:
+            _reindex_channel_durable(mount_config, conn, "room123")
+            _reindex_channel_durable(mount_config, conn, "room456")
+            mine.unlink()
+            _reindex_channel_durable(mount_config, conn, "room123")
+            assert self._durable(conn, "room123") == []
+            assert len(self._durable(conn, "room456")) == 1
+
+    def test_a_refused_read_keeps_the_rows(self, mount_config, db_path, tmp_path, caplog):
+        """A link is not an absence: the rows stay, and the refusal is logged."""
+        from istota.memory.sleep_cycle import _reindex_channel_durable
+
+        md = self._channel_md(mount_config)
+        md.write_text("- spare key under the heronstone planter\n")
+        elsewhere = tmp_path / "elsewhere.md"
+        elsewhere.write_text("- somebody else's notes\n")
+        with db.get_db(db_path) as conn:
+            _reindex_channel_durable(mount_config, conn, "room123")
+            md.unlink()
+            md.symlink_to(elsewhere)
+            with caplog.at_level("WARNING", logger="istota.memory_search"):
+                _reindex_channel_durable(mount_config, conn, "room123")
+            rows = self._durable(conn)
+        assert [r[0] for r in rows] == ["- spare key under the heronstone planter"]
+        assert any("room123" in r.getMessage() for r in caplog.records)
