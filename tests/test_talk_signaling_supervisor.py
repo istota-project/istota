@@ -1415,3 +1415,172 @@ class TestPayloadDirectIsDecidedByTheSupervisor:
 
         assert sup._pending == {}
         assert sup._force_fetch == set()
+
+
+def _comment(msg_id):
+    return {
+        "id": msg_id,
+        "actorId": "alice",
+        "actorType": "users",
+        "message": f"message {msg_id}",
+        "messageType": "comment",
+        "messageParameters": {},
+        "timestamp": 1700000000,
+    }
+
+
+class TestAFailedCatchUpLeavesTheRoomOwedAFetch:
+    """ISSUE-1066: a failed catch-up, then one relayed payload, skipped the gap.
+
+    `ingest_relayed_comments` keeps `id > cursor` and advances the cursor to the
+    highest it ingested; it cannot tell that the batch does not start right
+    after the cursor, because Talk ids are not dense. So a reconnect whose
+    catch-up fetch failed has to leave the room needing a fetch, or the next
+    payload moves the cursor past whatever was posted while the watcher was
+    down, and the reconciliation's `lastMessage.id` comparison then reads the
+    room as up to date.
+    """
+
+    async def _armed(self, config, client):
+        config.talk.signaling.payload_direct = True
+        with db.get_db(config.db_path) as conn:
+            db.set_talk_poll_state(conn, "grp", 100)
+        sup = _supervisor(config, client)
+        sup._live = {"grp"}
+        sup._watchable = {"grp"}
+        sup._context = {
+            "grp": poller.RoomContext(conv_type=2, display_name="team"),
+        }
+        return sup
+
+    @staticmethod
+    def _cursor_and_cached(config):
+        with db.get_db(config.db_path) as conn:
+            cursor = db.get_talk_poll_state(conn, "grp")
+            cached = {
+                row[0] for row in conn.execute(
+                    "SELECT message_id FROM talk_messages "
+                    "WHERE conversation_token = 'grp'"
+                )
+            }
+        return cursor, cached
+
+    @pytest.mark.asyncio
+    async def test_the_next_payload_does_not_strand_the_gap(self, config):
+        client = _client()
+        client.fetch_messages_since = AsyncMock(side_effect=[
+            RuntimeError("502"), [_comment(101), _comment(102)],
+        ])
+        sup = await self._armed(config, client)
+
+        await sup.catch_up("grp")
+        sup.mark_dirty("grp", watcher_token="grp", comments=[_comment(102)])
+        await sup._drain_once()
+
+        cursor, cached = self._cursor_and_cached(config)
+        assert 101 in cached, (cursor, cached)
+        assert cursor == 102
+        assert sup.stats()["fetches"] == 1
+        assert sup.stats().get("payload_ingests", 0) == 0
+
+    @pytest.mark.asyncio
+    async def test_a_gap_longer_than_fifty_is_read_whole(self, config):
+        """The forced fetch is what reads the gap, so it must not stop at
+        `poll_messages`' 50: the rest would sit above the cursor until the
+        next relayed payload stepped over it."""
+        gap = [_comment(i) for i in range(101, 181)]
+        client = _client()
+        client.fetch_messages_since = AsyncMock(side_effect=[
+            RuntimeError("502"), gap + [_comment(181)],
+        ])
+        client.poll_messages = AsyncMock(return_value=gap[:50])
+        sup = await self._armed(config, client)
+
+        await sup.catch_up("grp")
+        sup.mark_dirty("grp", watcher_token="grp", comments=[_comment(181)])
+        await sup._drain_once()
+        sup.mark_dirty("grp", watcher_token="grp", comments=[_comment(182)])
+        await sup._drain_once()
+
+        cursor, cached = self._cursor_and_cached(config)
+        assert set(range(101, 183)) <= cached, sorted(set(range(101, 183)) - cached)
+        assert cursor == 182
+
+    @pytest.mark.asyncio
+    async def test_a_failed_catch_up_does_not_wake_the_drain(self, config):
+        """Owed a fetch, not handed a hot retry against a server that just
+        failed: the bit waits for the next event or reconciliation, the way a
+        failed drain's does."""
+        client = _client()
+        client.fetch_messages_since = AsyncMock(side_effect=RuntimeError("502"))
+        sup = await self._armed(config, client)
+
+        await sup.catch_up("grp")
+
+        assert "grp" in sup._dirty
+        assert "grp" in sup._force_fetch
+        assert not sup._wake.is_set()
+        assert sup.stats()["catch_up_failures"] == 1
+
+    @pytest.mark.asyncio
+    async def test_a_room_marked_during_a_good_catch_up_wakes_the_drain(
+        self, config,
+    ):
+        """A reconciliation can mark the room while the catch-up holds its
+        flag. The drain skips the room and spends the wake doing it, so
+        without a fresh one the mark waits for an unrelated event or the next
+        reconciliation."""
+        client = _client()
+        sup = await self._armed(config, client)
+        calls = []
+
+        async def fetch_since(token, since_id, **_kw):
+            calls.append(since_id)
+            if len(calls) == 1:
+                sup.mark_dirty(token)
+                await sup._drain_once()
+                sup._wake.clear()
+                return [_comment(101)]
+            return [_comment(102)]
+
+        client.fetch_messages_since = AsyncMock(side_effect=fetch_since)
+
+        await sup.catch_up("grp")
+
+        assert sup._wake.is_set()
+        await sup._drain_once()
+        assert calls == [100, 101]
+        cursor, cached = self._cursor_and_cached(config)
+        assert cached == {101, 102}
+        assert cursor == 102
+
+    @pytest.mark.asyncio
+    async def test_the_next_reconciliation_retries_it(self, config):
+        """The room need not read as behind: nothing may have been posted
+        during the gap. It is still owed its fetch, and without a wake it
+        would wait for an event in some room and count as `stale_dirty`."""
+        config.talk.signaling.payload_direct = True
+        client = _client([
+            {"token": "grp", "type": 2, "displayName": "team",
+             "lastMessage": {"id": 100}},
+        ])
+        client.fetch_messages_since = AsyncMock(side_effect=[
+            RuntimeError("502"), [],
+        ])
+        sup = _supervisor(config, client)
+        with db.get_db(config.db_path) as conn:
+            db.set_talk_poll_state(conn, "grp", 100)
+        await sup.reconcile()
+        sup._dirty.clear()
+        sup._force_fetch.clear()
+
+        await sup.catch_up("grp")
+        sup._wake.clear()
+        await sup.reconcile()
+
+        assert sup._wake.is_set()
+        await sup._drain_once()
+        assert sup.stats()["fetches"] == 1
+        assert "grp" not in sup._dirty
+
+        await sup._stop_watcher("grp")

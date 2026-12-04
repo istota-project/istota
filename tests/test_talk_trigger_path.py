@@ -112,6 +112,7 @@ def _client(messages):
         "lastMessage": {"id": messages[-1]["id"]},
     }])
     client.poll_messages = AsyncMock(return_value=messages)
+    client.fetch_messages_since = AsyncMock(return_value=messages)
     client.get_participants = AsyncMock(return_value=_PARTICIPANTS)
     client.fetch_chat_history = AsyncMock(return_value=[])
     client.get_latest_message_id = AsyncMock(return_value=messages[-1]["id"])
@@ -201,7 +202,7 @@ class TestTheTriggerPathKeepsTheMentionGate:
         with db.get_db(config.db_path) as conn:
             db.set_talk_poll_state(conn, "group1", 50)
         client = _client([_msg()])
-        client.poll_messages = AsyncMock(return_value=[])
+        client.fetch_messages_since = AsyncMock(return_value=[])
 
         with patch(
             "istota.transport.talk.inbound.get_talk_client", return_value=client,
@@ -210,10 +211,33 @@ class TestTheTriggerPathKeepsTheMentionGate:
                 config, "group1", conv_type=2, display_name="team",
             )
 
-        assert client.poll_messages.await_args.kwargs["timeout"] == 0
-        assert client.poll_messages.await_args.kwargs[
-            "last_known_message_id"
-        ] == 50
+        # `fetch_messages_since` asks for `timeout=0` on every page; the
+        # keyword here is the per-page HTTP bound, not a server hold.
+        assert client.fetch_messages_since.await_args.kwargs["since_id"] == 50
+        assert client.fetch_messages_since.await_args.kwargs["timeout"] <= 10
+        assert client.poll_messages.await_count == 0
+
+    @pytest.mark.asyncio
+    async def test_the_drain_fetch_reads_past_fifty_messages(self, make_config):
+        """ISSUE-1066. `poll_messages` stops at 50, so a forced fetch over a
+        longer gap left the rest above the cursor for a relayed payload to step
+        over. The drain reads the paged `fetch_messages_since`."""
+        config = make_config()
+        with db.get_db(config.db_path) as conn:
+            db.set_talk_poll_state(conn, "group1", 100)
+        gap = [_msg(msg_id=i, message=f"gap {i}") for i in range(101, 181)]
+        client = _client(gap)
+        client.poll_messages = AsyncMock(return_value=gap[:50])
+
+        with patch(
+            "istota.transport.talk.inbound.get_talk_client", return_value=client,
+        ):
+            await poll_one_conversation(
+                config, "group1", conv_type=2, display_name="team",
+            )
+
+        with db.get_db(config.db_path) as conn:
+            assert db.get_talk_poll_state(conn, "group1") == 180
 
     @pytest.mark.asyncio
     async def test_a_failed_fetch_raises_rather_than_reading_as_empty(
@@ -228,7 +252,9 @@ class TestTheTriggerPathKeepsTheMentionGate:
         with db.get_db(config.db_path) as conn:
             db.set_talk_poll_state(conn, "group1", 50)
         client = _client([_msg()])
-        client.poll_messages = AsyncMock(side_effect=RuntimeError("read timeout"))
+        client.fetch_messages_since = AsyncMock(
+            side_effect=RuntimeError("read timeout"),
+        )
 
         with patch(
             "istota.transport.talk.inbound.get_talk_client", return_value=client,
