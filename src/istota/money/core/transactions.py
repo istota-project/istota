@@ -12,6 +12,7 @@ import os
 import re
 import stat
 from datetime import date, datetime
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable
 
@@ -1558,16 +1559,33 @@ def add_transaction(
     narration: str,
     debit: str,
     credit: str,
-    amount: float,
+    amount: float | str | Decimal,
     currency: str = "USD",
 ) -> dict:
-    """Add a transaction to the ledger, or leave the ledger as it was."""
-    if amount <= 0:
-        return {"status": "error", "error": "Amount must be positive"}
+    """Add a transaction to the ledger, or leave the ledger as it was.
+
+    The amount is rounded to cents once, half up, and the rounded figure is
+    both what is booked and what is reported (ISSUE-1035). Through ``str``,
+    so a float is read as the digits it prints as: ``2.675`` is 2.68, where
+    formatting the binary value gave 2.67.
+    """
+    try:
+        value = Decimal(str(amount))
+        # NaN quantizes to NaN and then raises on the comparison below.
+        if not value.is_finite():
+            raise InvalidOperation
+        booked = value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    except InvalidOperation:
+        return {"status": "error", "error": f"Invalid amount: {amount!r}"}
+    if booked <= 0:
+        return {
+            "status": "error",
+            "error": f"Amount must be positive: {amount!r} books as {booked}",
+        }
 
     txn = f'{txn_date} * {quote_string(payee)} {quote_string(narration)}\n'
     txn += f'  id: "{new_txn_id()}"\n'
-    txn += f'  {debit}  {amount:.2f} {currency}\n'
+    txn += f'  {debit}  {booked} {currency}\n'
     txn += f'  {credit}\n'
 
     # Appended to the main ledger, the file bean-check validates: a
@@ -1587,7 +1605,7 @@ def add_transaction(
         "status": "ok",
         "date": txn_date.isoformat(),
         "payee": payee,
-        "amount": amount,
+        "amount": float(booked),
         "currency": currency,
         "debit": debit,
         "credit": credit,

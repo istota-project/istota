@@ -942,6 +942,65 @@ class TestAddTransactionLeavesAValidLedger:
         assert [(e.payee, e.narration) for e in booked] == [(payee, "Thing\\")]
 
 
+class TestAddTransactionBooksWhatItReports:
+    """The amount is rounded to cents once, half up, and that is what is reported (ISSUE-1035)."""
+
+    def _ledger(self, tmp_path):
+        ledger = tmp_path / "main.beancount"
+        ledger.write_text(
+            'option "operating_currency" "USD"\n'
+            "2024-01-01 open Assets:Bank:Checking\n"
+            "2024-01-01 open Expenses:Food\n"
+        )
+        return ledger
+
+    @pytest.mark.parametrize("given,booked", [(2.675, "2.68"), (0.005, "0.01"), (10, "10.00")])
+    def test_the_booked_amount_is_reported(self, tmp_path, given, booked):
+        ledger = self._ledger(tmp_path)
+
+        result = add_transaction(
+            ledger, date(2024, 3, 1), "Store", "Thing",
+            "Expenses:Food", "Assets:Bank:Checking", given,
+        )
+
+        assert result["status"] == "ok", result
+        assert f"  Expenses:Food  {booked} USD\n" in ledger.read_text()
+        assert result["amount"] == float(booked)
+
+    @pytest.mark.parametrize("given,error", [
+        (0.004, "books as 0.00"),
+        (0, "books as 0.00"),
+        (-1.0, "books as -1.00"),
+        (float("nan"), "Invalid amount"),
+        (float("inf"), "Invalid amount"),
+        ("12.3.4", "Invalid amount"),
+    ])
+    def test_an_amount_that_books_as_nothing_is_refused(self, tmp_path, given, error):
+        ledger = self._ledger(tmp_path)
+        before = ledger.read_bytes()
+
+        result = add_transaction(
+            ledger, date(2024, 3, 1), "Store", "Thing",
+            "Expenses:Food", "Assets:Bank:Checking", given,
+        )
+
+        assert result["status"] == "error"
+        assert error in result["error"]
+        assert "validation_errors" not in result
+        assert ledger.read_bytes() == before
+
+    def test_a_typed_amount_is_read_as_typed(self, tmp_path):
+        ledger = self._ledger(tmp_path)
+
+        result = add_transaction(
+            ledger, date(2024, 3, 1), "Store", "Thing",
+            "Expenses:Food", "Assets:Bank:Checking", "2.67499999999999999",
+        )
+
+        assert result["status"] == "ok", result
+        assert "  Expenses:Food  2.67 USD\n" in ledger.read_text()
+
+
 class TestAddTransaction:
     def test_success(self, tmp_path):
         ledger_dir = tmp_path / "ledger"

@@ -809,6 +809,27 @@ class TestInvoicePaidRollsBackAFailedCheck:
         assert ledger.read_text() == before
 
 
+class TestAddTransactionCommand:
+    def test_reports_the_amount_it_booked(self, runner, tmp_path, single_ledger):
+        ledger, ledgers = single_ledger
+        ledger.write_text(
+            'option "operating_currency" "USD"\n'
+            "2024-01-01 open Assets:Bank:Checking\n"
+            "2024-01-01 open Expenses:Food\n"
+        )
+
+        result = _invoke(runner, [
+            "add-transaction", "-d", "2024-03-01", "-p", "Store", "-n", "Thing",
+            "--debit", "Expenses:Food", "--credit", "Assets:Bank:Checking",
+            "-a", "2.675",
+        ], tmp_path=tmp_path, ledgers=ledgers)
+
+        out = json.loads(result.output)
+        assert out["status"] == "ok", out
+        assert out["amount"] == 2.68
+        assert "  Expenses:Food  2.68 USD\n" in ledger.read_text()
+
+
 class TestInvoiceUnpaid:
     """The inverse of `invoice paid`, and the way back from a wrong auto-match.
 

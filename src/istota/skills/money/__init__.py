@@ -184,7 +184,7 @@ def cmd_add_transaction(args):
         "--narration", args.narration,
         "--debit", args.debit,
         "--credit", args.credit,
-        "--amount", str(args.amount),
+        "--amount", args.amount,
         "--currency", args.currency,
     ]
     if args.ledger:
@@ -962,7 +962,7 @@ def build_parser():
     p_add.add_argument("--narration", "-n", required=True, help="Description")
     p_add.add_argument("--debit", required=True, help="Debit account")
     p_add.add_argument("--credit", required=True, help="Credit account")
-    p_add.add_argument("--amount", "-a", required=True, type=float, help="Amount")
+    p_add.add_argument("--amount", "-a", required=True, help="Amount, rounded half up to cents")
     p_add.add_argument("--currency", default="USD", help="Currency")
     p_add.add_argument("--ledger", "-l", help="Ledger name")
 

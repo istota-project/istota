@@ -655,7 +655,7 @@ def backfill_ids(ctx, ledger):
 @click.option("--narration", "-n", required=True, help="Transaction description")
 @click.option("--debit", required=True, help="Debit account")
 @click.option("--credit", required=True, help="Credit account")
-@click.option("--amount", "-a", required=True, type=float, help="Transaction amount")
+@click.option("--amount", "-a", required=True, help="Transaction amount, rounded half up to cents")
 @click.option("--currency", default="USD", help="Currency")
 @click.option("--ledger", "-l", help="Ledger name")
 @pass_ctx
