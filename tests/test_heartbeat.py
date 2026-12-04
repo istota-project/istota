@@ -1247,6 +1247,101 @@ path = "/Users/alice/test.txt"
             assert t2 is not None
 
 
+_WATCH_BOB = """
+```toml
+[[checks]]
+name = "watch"
+type = "file-watch"
+path = "/Users/bob/test.txt"
+```
+"""
+
+
+class TestOneUserCostsOnlyThemselves:
+    """ISSUE-1103: a malformed HEARTBEAT.md raised out of the loop over every
+    user, so nobody after its owner was checked, every tick."""
+
+    def _mount(self, tmp_path, alice_text):
+        mount = tmp_path / "mount"
+        for user, text in (("alice", alice_text), ("bob", _WATCH_BOB)):
+            cfg = mount / "Users" / user / "istota" / "config"
+            cfg.mkdir(parents=True)
+            (cfg / "HEARTBEAT.md").write_text(text)
+            (mount / "Users" / user / "test.txt").write_text("x")
+        return mount
+
+    def _config(self, db_path, mount):
+        return Config(
+            db_path=db_path, workspace_path=mount,
+            users={"alice": UserConfig(timezone="UTC"), "bob": UserConfig(timezone="UTC")},
+        )
+
+    @pytest.mark.parametrize("bad", [
+        'settings = "oops"\n\n[[checks]]\nname = "w"\ntype = "file-watch"\npath = "/x"\n',
+        'checks = ["x"]\n',
+        'checks = "x"\n',
+    ])
+    @patch("istota.heartbeat.send_heartbeat_alert")
+    def test_a_malformed_file_is_skipped_and_the_sweep_continues(
+        self, _alert, db_path, tmp_path, caplog, bad,
+    ):
+        config = self._config(db_path, self._mount(tmp_path, f"```toml\n{bad}```\n"))
+
+        assert load_heartbeat_config(config, "alice") is None
+        with caplog.at_level("WARNING", logger="istota.heartbeat"):
+            with db.get_db(db_path) as conn:
+                checked = check_heartbeats(conn, config)
+                state = db.get_heartbeat_state(conn, "bob", "watch")
+
+        assert checked == ["bob"]
+        assert state is not None and state.last_check_at is not None
+        assert any("alice" in r.getMessage() and "invalid_shape" in r.getMessage()
+                   for r in caplog.records)
+
+    @patch("istota.heartbeat.send_heartbeat_alert")
+    def test_an_unexpected_error_for_one_user_is_logged_and_the_sweep_continues(
+        self, _alert, db_path, tmp_path, caplog,
+    ):
+        config = self._config(db_path, self._mount(tmp_path, _WATCH_BOB.replace("bob", "alice")))
+        real_resolve = Config.resolve_user_timezone
+
+        def resolve_failing_for_alice(self, user_id, **kwargs):
+            if user_id == "alice":
+                raise RuntimeError("boom")
+            return real_resolve(self, user_id, **kwargs)
+
+        with patch.object(Config, "resolve_user_timezone", resolve_failing_for_alice):
+            with caplog.at_level("ERROR", logger="istota.heartbeat"):
+                with db.get_db(db_path) as conn:
+                    checked = check_heartbeats(conn, config)
+                    state = db.get_heartbeat_state(conn, "bob", "watch")
+
+        assert checked == ["alice", "bob"]
+        assert state is not None and state.last_check_at is not None
+        assert any("alice" in r.getMessage() for r in caplog.records if r.levelname == "ERROR")
+
+    @patch("istota.heartbeat.send_heartbeat_alert")
+    def test_a_check_with_a_field_of_the_wrong_type_costs_only_that_check(
+        self, _alert, db_path, tmp_path,
+    ):
+        # Parses, then fails binding the list into the state row; the user's
+        # next check must still run.
+        alice = (
+            '```toml\n[[checks]]\nname = ["bad"]\ntype = "file-watch"\npath = "/Users/alice/test.txt"\n\n'
+            '[[checks]]\nname = "good"\ntype = "file-watch"\npath = "/Users/alice/test.txt"\n```\n'
+        )
+        config = self._config(db_path, self._mount(tmp_path, alice))
+
+        with db.get_db(db_path) as conn:
+            checked = check_heartbeats(conn, config)
+            good = db.get_heartbeat_state(conn, "alice", "good")
+            bob = db.get_heartbeat_state(conn, "bob", "watch")
+
+        assert checked == ["alice", "bob"]
+        assert good is not None and good.last_check_at is not None
+        assert bob is not None and bob.last_check_at is not None
+
+
 # ---------------------------------------------------------------------------
 # TestHeartbeatStateDB
 # ---------------------------------------------------------------------------

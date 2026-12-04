@@ -2021,3 +2021,132 @@ def test_vector_false_uses_bm25_without_embedding(tmp_path):
         vector.assert_called_once()
     finally:
         conn.close()
+
+
+class TestReindexAllClearsAVanishedDurableFile:
+    """ISSUE-1094: USER.md and CHANNEL.md are durable, outside
+    EPHEMERAL_SOURCE_TYPES, so only a re-index removes their rows. `reindex_all`
+    indexed them only when non-blank, so an emptied or deleted file stayed in
+    the index and kept answering search."""
+
+    @pytest.fixture(autouse=True)
+    def _no_vec(self):
+        with patch("istota.memory.search.ensure_vec_table", return_value=False), \
+             patch("istota.memory.search.enable_vec_extension", return_value=False):
+            yield
+
+    @staticmethod
+    def _config(tmp_path):
+        from istota.config import Config, UserConfig
+
+        return Config(
+            db_path=tmp_path / "istota.db",
+            temp_dir=tmp_path / "tmp",
+            workspace_path=tmp_path / "mount",
+            users={"alice": UserConfig()},
+        )
+
+    @staticmethod
+    def _user_md(config):
+        d = config.workspace_path / "Users" / "alice" / config.bot_dir_name / "config"
+        d.mkdir(parents=True, exist_ok=True)
+        return d / "USER.md"
+
+    @staticmethod
+    def _channel_md(config, token="room123"):
+        d = config.workspace_path / "Channels" / token
+        d.mkdir(parents=True, exist_ok=True)
+        return d / "CHANNEL.md"
+
+    @staticmethod
+    def _hits(conn, user_id, query, source_type):
+        return [
+            r.content for r in search(conn, user_id, query, vector=False)
+            if r.source_type == source_type
+        ]
+
+    def test_an_emptied_user_md_leaves_search(self, tmp_path):
+        conn = _init_db(tmp_path / "test.db")
+        config = self._config(tmp_path)
+        md = self._user_md(config)
+        md.write_text("- alarm code is zebraquartz 4471\n")
+        reindex_all(conn, config, "alice", lookback_days=1)
+        assert self._hits(conn, "alice", "zebraquartz", "user_memory")
+
+        md.write_text("")
+        reindex_all(conn, config, "alice", lookback_days=1)
+        assert self._hits(conn, "alice", "zebraquartz", "user_memory") == []
+        conn.close()
+
+    def test_a_deleted_user_md_leaves_search(self, tmp_path):
+        conn = _init_db(tmp_path / "test.db")
+        config = self._config(tmp_path)
+        md = self._user_md(config)
+        md.write_text("- alarm code is zebraquartz 4471\n")
+        reindex_all(conn, config, "alice", lookback_days=1)
+
+        md.unlink()
+        reindex_all(conn, config, "alice", lookback_days=1)
+        assert self._hits(conn, "alice", "zebraquartz", "user_memory") == []
+        conn.close()
+
+    def test_a_refused_user_md_keeps_its_rows(self, tmp_path, caplog):
+        """A link where USER.md was is a refused read, not an absence."""
+        conn = _init_db(tmp_path / "test.db")
+        config = self._config(tmp_path)
+        md = self._user_md(config)
+        md.write_text("- alarm code is zebraquartz 4471\n")
+        reindex_all(conn, config, "alice", lookback_days=1)
+
+        elsewhere = tmp_path / "elsewhere.md"
+        elsewhere.write_text("- unrelated\n")
+        md.unlink()
+        md.symlink_to(elsewhere)
+        with caplog.at_level("WARNING", logger="istota.memory_search"):
+            reindex_all(conn, config, "alice", lookback_days=1)
+        assert self._hits(conn, "alice", "zebraquartz", "user_memory")
+        assert any("USER.md" in r.getMessage() for r in caplog.records)
+        conn.close()
+
+    def test_a_deleted_channel_md_leaves_search(self, tmp_path):
+        conn = _init_db(tmp_path / "test.db")
+        config = self._config(tmp_path)
+        mine = self._channel_md(config, "room123")
+        theirs = self._channel_md(config, "room456")
+        mine.write_text("- spare key under the heronstone planter\n")
+        theirs.write_text("- the heronstone gate code is lanternmoss\n")
+        reindex_all(conn, config, "alice", lookback_days=1)
+        assert self._hits(conn, "channel:room123", "heronstone", "channel_memory_durable")
+
+        mine.unlink()
+        reindex_all(conn, config, "alice", lookback_days=1)
+        assert self._hits(conn, "channel:room123", "heronstone", "channel_memory_durable") == []
+        assert self._hits(conn, "channel:room456", "heronstone", "channel_memory_durable")
+        conn.close()
+
+    def test_an_emptied_channel_md_leaves_search(self, tmp_path):
+        conn = _init_db(tmp_path / "test.db")
+        config = self._config(tmp_path)
+        md = self._channel_md(config)
+        md.write_text("- spare key under the heronstone planter\n")
+        reindex_all(conn, config, "alice", lookback_days=1)
+
+        md.write_text("\n\n")
+        reindex_all(conn, config, "alice", lookback_days=1)
+        assert self._hits(conn, "channel:room123", "heronstone", "channel_memory_durable") == []
+        conn.close()
+
+    def test_a_fifo_channel_md_keeps_its_rows(self, tmp_path, caplog):
+        conn = _init_db(tmp_path / "test.db")
+        config = self._config(tmp_path)
+        md = self._channel_md(config)
+        md.write_text("- spare key under the heronstone planter\n")
+        reindex_all(conn, config, "alice", lookback_days=1)
+
+        md.unlink()
+        os.mkfifo(md)
+        with caplog.at_level("WARNING", logger="istota.memory_search"):
+            reindex_all(conn, config, "alice", lookback_days=1)
+        assert self._hits(conn, "channel:room123", "heronstone", "channel_memory_durable")
+        assert any("room123" in r.getMessage() for r in caplog.records)
+        conn.close()

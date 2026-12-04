@@ -4,11 +4,7 @@
 gate decides what each door may read and change. Nothing here imports FastAPI
 or a route module; `tests/test_briefings_group_service.py` holds that.
 """
-from datetime import datetime
 import json
-from zoneinfo import ZoneInfo
-
-from croniter import croniter
 
 from istota import db, modules
 from istota.briefings import group_store as store, source_grants
@@ -139,12 +135,15 @@ def group_editions(conn, config, actor, *, group_id=None, limit=20, offset=0):
 
 
 def definitions(conn, config, actor, group_id, name=None):
+    from istota.cron_loader import next_fire
+
     caps, definition = access(conn, config, actor, group_id, name, deleted_ok=True)
     definitions = [definition] if definition else store.list_definitions(conn, group_id)
     items = []
     for item in definitions:
         view = definition_view(config, item, caps)
-        view["next_run"] = (croniter(item["cron"], datetime.now(ZoneInfo(item["timezone"]))).get_next(datetime).isoformat()
+        # None for a stored cron with no next fire, rather than failing the list (ISSUE-1089).
+        view["next_run"] = (next_fire(item["cron"], item["timezone"])
                             if item["enabled"] and modules.module_available("briefings") else None)
         # Preview status is private; members see only retained published history.
         predicate = "definition_id=? AND mode='publish'" + ("" if caps["author_briefings"] else " AND state='published'")

@@ -343,6 +343,11 @@ def validate_briefing_schedule(
     cron = (payload.get("cron") or "").strip()
     if not cron:
         raise ValueError("cron is required")
+    # A stored cron is not re-judged, so a row saved before this check can still
+    # be switched off or re-routed (ISSUE-1089).
+    from istota.briefings.models import briefing_cron_runs
+    if (stored is None or cron != stored.cron) and not briefing_cron_runs(cron):
+        raise ValueError(f"cron {cron[:80]!r} is not a cron schedule")
 
     # Blank is meaningful: it means "derive the title from the name".
     title = (payload.get("title") or "").strip()

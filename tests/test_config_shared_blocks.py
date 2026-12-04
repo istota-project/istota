@@ -54,6 +54,29 @@ class TestParseSharedBlockSpecs:
         assert blocks[1].trusted is False
 
 
+class TestSharedBlockCron:
+    """ISSUE-1089: a non-agent entry's cron was checked for presence only, seeded
+    as written, and raised out of `check_shared_blocks` on every tick."""
+
+    @pytest.mark.parametrize("cron", ["0 6 * *", "every morning", "0 0 31 2 *"])
+    def test_an_entry_whose_cron_cannot_run_is_discarded_and_reported(self, cron):
+        with collect_problems() as problems:
+            blocks = _parse_shared_block_specs([
+                {"name": "aa-typo", "cron": cron},
+                {"name": "hl", "cron": "0 6 * * *"},
+            ])
+        assert [b.name for b in blocks] == ["hl"]
+        assert [(p["kind"], p["path"]) for p in problems] == [
+            ("discarded", ("briefings", "shared_blocks", "0")),
+        ]
+
+    def test_the_web_and_plan_validator_refuses_a_cron_that_never_fires(self):
+        from istota.briefings.models import validate_shared_block_payload
+
+        with pytest.raises(ValueError, match="cron"):
+            validate_shared_block_payload({"name": "x", "cron": "0 0 31 2 *"})
+
+
 class TestAgentRenderMode:
     PROMPT = "Read the front pages and write a linked digest."
 

@@ -398,6 +398,21 @@ class TestScheduleSet:
         assert (stored.cron, stored.conversation_token, stored.enabled) == (
             "30 6 * * 1-5", "alerts-alice", True)
 
+    @pytest.mark.parametrize("cron", ["every morning", "0 6 * *", "0 0 31 2 *"])
+    def test_a_cron_the_scheduler_cannot_run_is_refused(self, db_path, monkeypatch, capsys, cron):
+        # ISSUE-1089: stored, it stopped every user's briefings at the next restart.
+        _schedule_config(monkeypatch, db_path)
+
+        out, code = _run(capsys, [
+            "schedule", "set", "--name", "morning", "--cron", cron,
+            "--output", "talk", "--conversation-token", "alerts-alice",
+        ])
+
+        assert code == 1
+        assert out["reason"] == "invalid_definition"
+        assert "cron" in out["error"]
+        assert _stored(db_path) is None
+
     def test_a_new_name_needs_a_cron(self, db_path, monkeypatch, capsys):
         _schedule_config(monkeypatch, db_path)
 

@@ -91,6 +91,44 @@ class TestEnsureBriefing:
             )
 
 
+class TestEnsureBriefingCron:
+    """ISSUE-1089: the store took any non-empty cron, and the CLI writes through it
+    with no other check."""
+
+    @pytest.mark.parametrize("cron", ["every morning", "0 6 * *", "0 0 31 2 *"])
+    def test_a_cron_the_scheduler_cannot_run_is_refused(self, db_path, cron):
+        with pytest.raises(ValueError, match="cron"):
+            user_briefings.ensure_briefing(
+                db_path, user_id="alice", name="morning", cron=cron, output="email",
+            )
+        assert user_briefings.get_briefing(db_path, "alice", "morning") is None
+
+    def test_changing_to_a_bad_cron_is_refused(self, db_path):
+        user_briefings.ensure_briefing(
+            db_path, user_id="alice", name="morning", cron="0 7 * * *", output="email",
+        )
+        with pytest.raises(ValueError, match="cron"):
+            user_briefings.ensure_briefing(
+                db_path, user_id="alice", name="morning", cron="0 7 * *", output="email",
+            )
+        assert user_briefings.get_briefing(db_path, "alice", "morning").cron == "0 7 * * *"
+
+    def test_a_stored_bad_cron_can_still_be_switched_off(self, db_path):
+        from istota import db
+
+        with db.get_db(db_path) as conn:
+            conn.execute(
+                "INSERT INTO briefing_configs (user_id, name, cron_expression, "
+                "conversation_token, components, output) "
+                "VALUES ('alice', 'morning', '0 7 * *', '', '{}', 'email')"
+            )
+        row, state = user_briefings.ensure_briefing(
+            db_path, user_id="alice", name="morning", cron="0 7 * *", output="email",
+            enabled=False,
+        )
+        assert state == "updated" and row.enabled is False
+
+
 class TestAdminHold:
     def _row(self, db_path, name="morning", user_id="alice", enabled=True):
         b, _ = user_briefings.ensure_briefing(

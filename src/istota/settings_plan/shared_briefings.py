@@ -27,7 +27,7 @@ def snapshot_shared_blocks(conn):
         definitions = [_definition(row) for row in db.list_shared_block_configs(conn, strict=True)]
         parse_plan({"shared_briefing_blocks": definitions})
         for definition in definitions:
-            validate_shared_block_payload(definition)
+            validate_shared_block_payload(definition, stored_cron=definition["cron"])
             for source in definition["sources"]:
                 source.setdefault("config", {})
         return definitions
@@ -52,7 +52,7 @@ def _merge_shared(existing, declarations):
         merged = deepcopy(existing.get(name, _definition(BriefingSharedBlock(name=name, cron=""))))
         merged.update(deepcopy(declaration))
         try:
-            merged = validate_shared_block_payload(merged)
+            merged = validate_shared_block_payload(merged, stored_cron=existing.get(name, {}).get("cron"))
         except ValueError:
             raise ExecutionError("validation_error", ["shared_briefing_blocks", index]) from None
         if merged["name"] != name:

@@ -635,14 +635,37 @@ def index_file(
     dates to the bullets they were extracted from.
 
     ``file_path`` is recorded as its :func:`source_path`, whatever spelling the
-    caller passed. Two deletes follow rather than one: the first clears this
-    file's rows under that key, and the second — conditional, see the comment
-    on it — clears rows an older version wrote under the caller's own spelling.
+    caller passed, and the file's old rows go first through
+    :func:`delete_file_chunks`.
+    """
+    delete_file_chunks(conn, user_id, file_path, source_type)
+    file_path = source_path(file_path)
+
+    chunks = chunk_text(content)
+    meta = {"file_path": file_path}
+    return _insert_chunks(
+        conn, user_id, source_type, file_path, chunks, meta,
+        topic=topic, entities=entities, topic_per_chunk=topic_per_chunk,
+        valid_until_per_chunk=valid_until_per_chunk,
+    )
+
+
+def delete_file_chunks(
+    conn: sqlite3.Connection, user_id: str, file_path: str, source_type: str,
+) -> int:
+    """Delete every row `index_file` keeps for one file. Returns the count.
+
+    Also the whole of the work for a durable file that is gone or blank
+    (USER.md, CHANNEL.md): those types are outside EPHEMERAL_SOURCE_TYPES, so
+    nothing else ever removes their rows (ISSUE-1094).
+
+    Two deletes rather than one: the first clears the file's rows under its
+    :func:`source_path`, and the second — conditional, see the comment on it —
+    clears rows an older version wrote under the caller's own spelling.
     """
     given = str(file_path)
     file_path = source_path(file_path)
-    # Delete existing chunks for this source
-    _delete_source_chunks(conn, user_id, source_type, file_path)
+    deleted = _delete_source_chunks(conn, user_id, source_type, file_path)
     if given != file_path and os.path.isabs(given):
         # Any rows under the caller's own spelling — which on a deployment that
         # predates ISSUE-452 is where this file's rows are. Nothing writes that
@@ -661,15 +684,8 @@ def index_file(
         # Only for an absolute `given`, where `realpath` makes the two spellings
         # the same file as a fact about the filesystem. A relative one resolves
         # against the process cwd, so rows under it may name something else.
-        _delete_source_chunks(conn, user_id, source_type, given)
-
-    chunks = chunk_text(content)
-    meta = {"file_path": file_path}
-    return _insert_chunks(
-        conn, user_id, source_type, file_path, chunks, meta,
-        topic=topic, entities=entities, topic_per_chunk=topic_per_chunk,
-        valid_until_per_chunk=valid_until_per_chunk,
-    )
+        deleted += _delete_source_chunks(conn, user_id, source_type, given)
+    return deleted
 
 
 def reindex_skill_overlays(
@@ -879,6 +895,32 @@ def delete_namespace_chunks(conn: sqlite3.Connection, namespace: str) -> None:
     delete_chunk_ids(conn, [row[0] for row in rows])
 
 
+def reindex_durable_file(
+    conn: sqlite3.Connection,
+    user_id: str,
+    file_path: str,
+    source_type: str,
+    content: str | None,
+    refusal: str | None,
+) -> int:
+    """Re-index USER.md or CHANNEL.md from a hardened read's ``(text, refusal)``.
+
+    A missing or blank file clears its rows, since nothing ages a durable type
+    out (ISSUE-1094). A refused read — a link, a FIFO, a file too large — is
+    not an absence: the rows stay and the refusal is logged.
+    """
+    if refusal is not None:
+        logger.warning(
+            "memory reindex skipped %s for %s: read refused (%s), old rows kept",
+            file_path, user_id, refusal,
+        )
+        return 0
+    if not (content and content.strip()):
+        delete_file_chunks(conn, user_id, file_path, source_type)
+        return 0
+    return index_file(conn, user_id, file_path, content, source_type)
+
+
 def reindex_all(
     conn: sqlite3.Connection,
     config,
@@ -956,11 +998,10 @@ def reindex_all(
 
         # Index USER.md
         user_md = config.workspace_path / f"Users/{user_id}/{config.bot_dir_name}/config/USER.md"
-        content, _reason = read_user_config_text(config, user_id, "USER.md")
-        if content and content.strip():
-            n = index_file(conn, user_id, str(user_md), content, "user_memory")
-            if n > 0:
-                stats["chunks"] += n
+        content, reason = read_user_config_text(config, user_id, "USER.md")
+        stats["chunks"] += reindex_durable_file(
+            conn, user_id, str(user_md), "user_memory", content, reason,
+        )
 
         n_files, n_chunks = reindex_skill_overlays(conn, config, user_id)
         stats["skill_overlays"] = n_files
@@ -1002,19 +1043,14 @@ def reindex_all(
                 # Durable CHANNEL.md — durable like USER.md, refreshed on edit.
                 # The leaf `O_NOFOLLOW`: no task can rename the room's folder.
                 channel_md = token_dir / "CHANNEL.md"
-                content, _reason = read_regular_file(channel_md)
-                if content:
-                    if content.strip():
-                        n = index_file(
-                            conn,
-                            channel_user_id,
-                            str(channel_md),
-                            content,
-                            "channel_memory_durable",
-                        )
-                        if n > 0:
-                            stats["channel_durable"] += 1
-                            stats["chunks"] += n
+                content, reason = read_regular_file(channel_md)
+                n = reindex_durable_file(
+                    conn, channel_user_id, str(channel_md),
+                    "channel_memory_durable", content, reason,
+                )
+                if n > 0:
+                    stats["channel_durable"] += 1
+                    stats["chunks"] += n
 
     return stats
 

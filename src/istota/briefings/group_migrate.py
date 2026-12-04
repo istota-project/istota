@@ -113,7 +113,8 @@ def preserve_legacy_defaults(config):
                         entry.update(preserved=True, origin="optout")
                     else:
                         if row is None:
-                            row, _ = user_briefings.ensure_briefing(config.db_path, user_id=user, conn=conn, **_schedule(seed))
+                            row, _ = user_briefings.ensure_briefing(config.db_path, user_id=user, conn=conn,
+                                                                    check_cron=False, **_schedule(seed))
                         content_seed = seed if seed.blocks else row
                         path = config.module_db_path(user, "briefings")
                         bdb.init_db(path)

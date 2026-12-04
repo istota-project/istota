@@ -7,6 +7,8 @@ store their blocks there rather than on the config.
 import json
 from datetime import datetime, timezone
 
+import pytest
+
 from istota import db, scheduler
 from istota.config import BriefingSharedBlock, Config, UserConfig
 
@@ -170,6 +172,26 @@ class TestCheckSharedBlocks:
         with caplog.at_level("WARNING"):
             assert scheduler.check_shared_blocks(cfg, run_inline=True) == ["hl"]
         assert any("Not/A/Zone" in r.message for r in caplog.records)
+
+
+class TestOneBadCronCostsOnlyItsOwnBlock:
+    """ISSUE-1089: a stored cron the scheduler cannot evaluate raised out of the
+    loop, so no shared block generated, every tick."""
+
+    @pytest.mark.parametrize("bad", ["0 6 * *", "every morning", "0 0 31 2 *"])
+    def test_the_other_blocks_still_fire(self, tmp_path, monkeypatch, caplog, bad):
+        # Sorted ahead of the good one, so the bad row is evaluated first.
+        cfg = _config(tmp_path, [
+            BriefingSharedBlock(name="aa-typo", cron=bad, sources=[]),
+            BriefingSharedBlock(name="hl", cron="0 6 * * *", sources=[]),
+        ])
+        _at(monkeypatch, NOW_0605)
+        _stub_generation(monkeypatch, {"text": "news"})
+
+        with caplog.at_level("WARNING", logger="istota.scheduler"):
+            assert scheduler.check_shared_blocks(cfg, run_inline=True) == ["hl"]
+        [line] = [r.getMessage() for r in caplog.records if "cannot be evaluated" in r.getMessage()]
+        assert "aa-typo" in line
 
 
 class TestDefinitionsReadPerPass:

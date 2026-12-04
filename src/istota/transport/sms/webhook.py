@@ -171,7 +171,10 @@ def handle_provider_event(
             ),
             preferred_from_number=event.to_number,
         )
-    if not event.text.strip():
+    # Stripped once and used for every test below, as the WhatsApp webhook
+    # does: a keyboard or a paste can put whitespace before a `!` (ISSUE-1071).
+    text = event.text.strip()
+    if not text:
         _set_disposition(conn, event, "empty")
         return SmsEventResult("empty")
     token = db.resolve_room_token(conn, "sms", token) or token
@@ -204,7 +207,7 @@ def handle_provider_event(
         # existed only for Path C's "any surface" fallthrough.
         parked = _own_parked_confirmation(conn, user_id, token)
         if parked is not None:
-            turn = record_sms_turn(conn, config, user_id, event.text.strip(), record_only=True)
+            turn = record_sms_turn(conn, config, user_id, text, record_only=True)
             response = confirmations.apply_answer(
                 conn, parked, answer, config, by="sms",
             )
@@ -217,16 +220,16 @@ def handle_provider_event(
                 ),
                 preferred_from_number=event.to_number,
             )
-    if event.text.startswith("!"):
-        turn = record_sms_turn(conn, config, user_id, event.text.strip(), record_only=True)
+    if text.startswith("!"):
+        turn = record_sms_turn(conn, config, user_id, text, record_only=True)
         _set_disposition(conn, event, "command")
         return SmsEventResult(
-            "command", user_id=user_id, command_text=event.text, room_token=turn.room_token,
+            "command", user_id=user_id, command_text=text, room_token=turn.room_token,
             response_logical_key=f"command:{event.provider}:{event.provider_message_id}",
             preferred_from_number=event.to_number,
         )
     turn = record_sms_turn(
-        conn, config, user_id, event.text.strip(),
+        conn, config, user_id, text,
         external_id=f"{event.provider}:{event.provider_message_id}",
     )
     confirmations.cancel_for_conversation(conn, turn.room_token, user_id, by="sms")
