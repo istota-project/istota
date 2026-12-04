@@ -18,7 +18,7 @@ Complete reference for `config/config.toml`. See `config/config.example.toml` in
 | `skills_dir` | `"config/skills"` | Operator skill overrides directory |
 | `disabled_skills` | `[]` | Instance-wide skills to exclude |
 | `temp_dir` | `"/tmp/istota"` | Temporary directory for task execution |
-| `max_memory_chars` | `0` | Cap total memory in prompts (0 = unlimited). A deployment-wide budget applied after retrieval has picked what is most relevant, so lowering it drops the weakest matches rather than switching recall off. A per-user `[users.X] max_chars` of 0 means "share this budget" |
+| `max_memory_chars` | `0` | Cap total memory in prompts (0 = unlimited). A deployment-wide budget applied after retrieval has picked what is most relevant, so lowering it drops the weakest matches rather than switching recall off. A `[playbooks] max_chars` of 0 means "share this budget" |
 | `max_knowledge_facts` | `50` | Cap knowledge graph facts per prompt (0 = unlimited) |
 
 ## `[nextcloud]`
@@ -132,17 +132,17 @@ One provider-neutral SMS surface backed by Twilio or Telnyx. See the [SMS setup 
 
 | Setting | Default | Description |
 |---|---|---|
-| `api_key` | `""` | API secret used for outbound sends |
-| `public_key` | `""` | Ed25519 public signing key used for webhook validation |
-| `messaging_profile_id` | `""` | Messaging Profile checked on inbound events and used for sends |
+| `api_key` | `""` | API secret used for outbound sends. Stack secret file `istota_sms_telnyx_api_key` |
+| `public_key` | `""` | Ed25519 public signing key used for webhook validation. Stack secret file `istota_sms_telnyx_public_key` |
+| `messaging_profile_id` | `""` | Messaging Profile checked on inbound events and used for sends. Stack secret file `istota_sms_telnyx_messaging_profile_id` |
 
-When SMS is enabled, the common block and active provider block must be complete. A provider block with any value must also be complete when inactive. This lets its adapter authenticate late delivery callbacks after a switch without accepting new inbound tasks.
+When SMS is enabled, `[site] hostname` must be set and the common block and active provider block must be complete. A provider block with any value must also be complete when inactive. This lets its adapter authenticate late delivery callbacks after a switch without accepting new inbound tasks.
 
 ## `[whatsapp]`
 
 One WhatsApp business phone number, reached through one adapter. Inbound it takes text and photographs, outbound it sends text, and the one-to-one chat with each user has a private room, read-only in web chat, that records the conversation without ever causing a send. See the [WhatsApp setup guide](../features/whatsapp.md) for the Meta portal steps, the three operating modes, enrollment, and what the billing controls can and cannot see.
 
-Three settings are at this level; each adapter's own are its nested block.
+Five settings are at this level; each adapter's own are its nested block.
 
 | Setting | Default | Description |
 |---|---|---|
@@ -232,7 +232,7 @@ Whether the bot replies to a turn nobody addressed to it, in a room more than on
 |---|---|---|
 | `level` | `"INFO"` | Log level (INFO or DEBUG) |
 | `output` | `"console"` | Destination: console, file, or both |
-| `file` | `""` | Log file path |
+| `file` | `""` | Log file path. On the stack, a config with no `file` key logs to `/data/logs/istota.log` and an `output` of `console` becomes `both`; `file = ""` opts out |
 | `rotate` | `true` | Enable log rotation |
 | `max_size_mb` | `10` | Max log file size |
 | `backup_count` | `5` | Rotated files to keep |
@@ -309,7 +309,7 @@ One persisted, typed event stream per task (the `task_events` table) feeds Talk,
 
 | Setting | Default | Description |
 |---|---|---|
-| `task_timeout_minutes` | `30` | Claude Code execution timeout |
+| `task_timeout_minutes` | `30` | Task execution timeout, on every brain |
 | `confirmation_timeout_minutes` | `120` | Auto-cancel confirmations after |
 | `stale_pending_warn_minutes` | `30` | Warn for long-pending tasks |
 | `stale_pending_fail_hours` | `2` | Auto-fail ancient tasks |
@@ -396,7 +396,7 @@ These need a cgroup subtree delegated to the daemon, which the stack's root phas
 | `scheduled_job_max_unapproved` | `"public"` | The furthest reach a new scheduled job gets with no approval: `limited`, `public` or `full`. Past it the job runs limited and asks its owner. An unknown value falls back to `limited` — see [scheduling](../features/scheduling.md) |
 | `wallet_requests_per_task` | `3` | Purchase requests one task attempt may make — see [wallet](../features/wallet.md) |
 | `wallet_fills_per_purchase` | `3` | Checkout fills one approved purchase may use |
-| `wallet_authorization_minutes` | `30` | How long an approved purchase stays usable |
+| `wallet_authorization_minutes` | `30` | How long an approved purchase stays usable. Clamped to 5 through 240 |
 | `passthrough_env_vars` | `["LANG", "LC_ALL", "LC_CTYPE", "TZ"]` | Extra env vars for subprocess |
 | `sandbox_ro_paths` | `[]` | Extra RO bind-mounts in the sandbox, for co-located services. Keep entries narrow — a broad path sweeps in whatever lives under it. The DB directories are masked after this list either way |
 | `sandbox_cache_dir` | `""` | **The fallback** root for the package managers' caches, read only where the developer skill is not configured. With `[developer] enabled` and `repos_dir` set, each user's cache is *derived* at `{repos_dir}/{user_id}/.package-caches` and this key is not consulted at all — so setting it on a developer deployment names a path nothing uses while reading like the intended one. Where it is read, each user gets `{root}/{user_id}`, bound RW into their sandbox with `UV_CACHE_DIR`, `XDG_CACHE_HOME` and `npm_config_cache` pointed at it. Empty leaves those caches on bwrap's own root tmpfs — RAM the host cannot attribute, discarded at task exit, so every task downloads again. The derivation exists for the mount rather than for tidiness: uv populates a venv by hardlinking out of its cache and `link(2)` compares *mounts* rather than devices, so a cache outside the bound subtree returns `EXDEV` even on the same filesystem and every worktree pays for a full copy. On this fallback branch nothing binds an ancestor, so that copy is what a venv in the task workspace pays — the same cost as before ISSUE-305 addressed the RAM, not a new one. The root must already exist and be writable. Ignored with one warning when relative, missing, unwritable, under a database directory, or at or above a path the sandbox already mounts, since a bind above an earlier mount would cover it: so not `temp_dir`, `~/.cache`, `~/.local` or `repos_dir` itself |
@@ -448,6 +448,10 @@ An entry may end in `:effort`, the effort offered when that model is picked; it 
 
 An admin picks from the whole catalogue, and an alias is always selectable by anyone, because the operator wrote it. The list bounds who may *set* a selection, not what runs: a room an admin pinned to a model outside it keeps running that model for every member's turn. A room or job stores the alias or the `provider/id` reference it was given (a bare id or a chat pattern is stored as the reference it matched) and resolves it when each task is created, so an alias change reaches it. `istota doctor`'s `models.catalogue` check warns about a pattern that matches no model.
 
+## `[models] anthropic_listing_key_file`
+
+The path of the file holding the key used only to list Anthropic's models (`GET /v1/models`). Default `""`, which is the stack's secret file `/run/secrets/istota_anthropic_listing_key`. It is a path, never the key itself, and the file is read at each fetch. A missing or empty file turns Anthropic discovery off. `istota doctor`'s `models.catalogue` check fails when the file exists but is not a regular file with mode 0400 or 0600 owned by the daemon's user. See [the model-listing key](models.md#the-model-listing-key).
+
 ## `[models.aliases]`
 
 The operator-visible model alias registry — one table holding **both** the portable tiers and the provider shortcuts, overlaying the shipped defaults, which name families rather than model ids. Used by `!model <name> <prompt>` in Talk/web and by internal subsystems (`fast` for triage/classification, `general` for sleep cycle, `smart` is user-facing only).
@@ -495,15 +499,15 @@ Selects which model-invocation backend the executor uses. See [architecture/brai
 
 | Setting | Default | Description |
 |---|---|---|
-| `kind` | `"claude_code"` | Brain implementation. `"claude_code"` (default) wraps the headless `claude -p` CLI subprocess; `"native"` runs Istota's own in-process agent loop against any OpenAI-compatible model (configured under `[brain.native]`). The `"tmux_claude"` brain was removed: a config that still names it loads as `"claude_code"` with a warning, and a `[brain.tmux]` block is ignored. |
+| `kind` | `"claude_code"` | Brain implementation. `"claude_code"` (default) wraps the headless `claude -p` CLI subprocess; `"native"` runs Istota's own in-process agent loop against the provider `[brain.native] provider` names (configured under `[brain.native]` and `[providers.<id>]`). The `"tmux_claude"` brain was removed: a config that still names it loads as `"claude_code"` with a warning, and a `[brain.tmux]` block is ignored. |
 | `source_type_overrides` | `{}` | Per-`source_type` brain override (e.g. route `scheduled` to `native` while interactive tasks stay on `claude_code`). |
 | `room_selectable` | `[]` | Brain kinds a chat room may pin for itself, with `!brain` or the web room settings, **and** kinds a scheduled job may pin with `brain` in CRON.md. The name is narrower than the setting: one list bounds every pin written outside your own config, and both are admin-only on top of it. CRON.md is writable by the model through the `schedules` skill, so a non-admin's `brain` is dropped at sync with a warning and the job runs the configured brain. It is a gate rather than a preference: brain kind decides which process holds the agent loop, which tools it registers and which sandbox profile is built. Empty means none may, so the feature is inert until you name kinds. A name here that is not a brain kind is warned about at load and offered to nobody. Listing a kind also widens the `doctor` checks for it — `claude` on PATH, a native API key — whether or not anything has selected it. Neither a pinned room nor a pinned job fails over: it runs the brain it names or fails saying why. |
-| `custom_system_prompt` | `false` | Add `config/system-prompt.md` to every brain's system prompt: the `claude_code` brain uses it in place of Claude Code's default, the native brain appends it to its own. For `claude_code` that one file, and nothing else in the config directory, is bind-mounted read-only into the sandbox, since the CLI opens it there. Formerly a top-level key, which still loads with a warning |
+| `custom_system_prompt` | `false` | Add `config/system-prompt.md` to every brain's system prompt: the `claude_code` brain uses it in place of Claude Code's default, the native brain appends it to its own. No sandbox binds the file: the native brain reads it in the daemon, and the `claude` CLI that opens it runs outside the sandbox. Formerly a top-level key, which still loads with a warning |
 | `fallback` | `""` | Brain to rerun a request on when the primary is unavailable (a subscription usage limit, a missing binary), with that brain's own settings. A portable role tier (`fast`/`general`/`smart`) carries across the provider boundary; a provider-specific model pin drops to the fallback brain's own default, logged and noted in the reply. Single level only. `""` means no fallback for every brain kind. A value equal to the kind a task runs on is no fallback for that task, so naming `claude_code` here with a `source_type_overrides` entry routing to `native` gives the routed tasks failover and leaves the rest alone. After a persistent unavailability, later tasks skip the primary for `fallback_cooldown_seconds`; a successful primary probe ends that early |
 | `fallback_on_transient` | `true` | Also reroute a persistent `transient_api_error` |
 | `fallback_cooldown_seconds` | `900` | Skip an unavailable primary at most this long before retrying it; a usage limit against a Claude subscription instead ends at the quota's own reset (floor 60s). 0 disables |
 
-`[brain.native]` (used when `kind = "native"`, when it is the `fallback`, or when a `source_type_overrides` entry routes to it): `provider` (the id of a `[providers.<id>]` record; no default, so a native brain without one is unavailable), `providers` (the other providers a native room or job may run on, opt-in; default empty, meaning `provider` alone; an admin picks one per room or job, see [Models and providers](models.md#a-rooms-provider)), `model` (explicit id at that provider), `effort`, `model_overrides`, `context_window`, `max_turns`, `max_tokens`, `compaction_reserve_tokens`, `compaction_keep_recent_tokens`, `compaction_background`, `compaction_background_tokens`, `bash_spill_full_output`, `turn_budget_nudge`, `turn_budget_nudge_early_percent`, `turn_budget_nudge_remaining`, `tool_failure_nudge_after`, `soft_deadline_percent`, plus the nested `[brain.native.web_fetch]` SSRF-policy block. `base_url`, `api_key`, `extra_headers`, the wire settings and `model_catalog_*` are legacy, read for one release as native's provider's fields. The endpoint and its key are a provider's: `[providers.<id>]` takes `kind` (`anthropic`, `openrouter`, `openai_compat`), `base_url`, `api_key` (or `ISTOTA_PROVIDER_<ID>_API_KEY`), `extra_headers` (or `ISTOTA_PROVIDER_<ID>_EXTRA_HEADERS`, a JSON object that replaces the table), `prompt_caching`, `prompt_cache_key`, `prompt_cache_ttl`, `strict_tool_schemas`, `reasoning_replay`, a `[providers.<id>.compat]` table, `discover`, `discover_ttl_hours`, `models` and `default_model` (what a native room on that provider runs with no model of its own; native's default provider uses `[brain.native] model`). `anthropic` and `openrouter` are built in. `[models.overrides."<provider>/<id>"]` patches one model's catalogue fields. Full annotations in the [native brain runbook](native-brain.md).
+`[brain.native]` (used when `kind = "native"`, when it is the `fallback`, or when a `source_type_overrides` entry routes to it): `provider` (the id of a `[providers.<id>]` record; no default, so a native brain without one is unavailable), `providers` (the other providers a native room or job may run on, opt-in; default empty, meaning `provider` alone; an admin picks one per room or job, see [Models and providers](models.md#a-rooms-provider)), `model` (explicit id at that provider), `effort`, `context_window`, `max_turns`, `max_tokens`, `compaction_reserve_tokens`, `compaction_keep_recent_tokens`, `compaction_background`, `compaction_background_tokens`, `bash_spill_full_output`, `turn_budget_nudge`, `turn_budget_nudge_early_percent`, `turn_budget_nudge_remaining`, `tool_failure_nudge_after`, `soft_deadline_percent`, plus the nested `[brain.native.web_fetch]` SSRF-policy block. `base_url`, `api_key`, `extra_headers`, the wire settings and `model_catalog_*` are legacy, read for one release as native's provider's fields. The endpoint and its key are a provider's: `[providers.<id>]` takes `kind` (`anthropic`, `openrouter`, `openai_compat`), `base_url`, `api_key` (or `ISTOTA_PROVIDER_<ID>_API_KEY`), `extra_headers` (or `ISTOTA_PROVIDER_<ID>_EXTRA_HEADERS`, a JSON object that replaces the table), `prompt_caching`, `prompt_cache_key`, `prompt_cache_ttl`, `strict_tool_schemas`, `reasoning_replay`, a `[providers.<id>.compat]` table, `discover`, `discover_ttl_hours`, `models` and `default_model` (what a native room on that provider runs with no model of its own; native's default provider uses `[brain.native] model`). `anthropic` and `openrouter` are built in. `[models.overrides."<provider>/<id>"]` patches one model's catalogue fields; `[brain.native] model_overrides`, keyed by bare id, is its legacy spelling and is read under it for one release. Full annotations in the [native brain runbook](native-brain.md).
 
 `soft_deadline_percent` (default `90`) stops the loop at that share of `[scheduler] task_timeout_minutes`, on a stop that keeps the model's partial work. The hard clock discards that work and `max_turns` delivers it, and on a slow brain the clock is what arrives first; the remaining slack still covers a turn that hangs. `0` or `100` and above disables it.
 
@@ -633,7 +637,7 @@ Deprecated migration input, with the old personal `name`/`cron`/`output`/`blocks
 | `author_credit` | `""` | Name credited as author on commits the bot makes |
 | `forge_cli_extra_denied` | `[]` | Extra verbs the `gh` / `glab` wrapper refuses, written as typed (`"gh repo delete"`); no binary name applies to both |
 | `forge_cli_permit` | `[]` | Baseline deny entries to turn off — each one removes a guard. The baseline lives in code because it is a safety default rather than a preference. An entry that matches no baseline rule is warned about at startup, because a hatch that silently stopped matching reads like one still open |
-| `gh_bin_path` | `"/usr/local/bin/gh"` | Real `gh` the wrapper execs. `istota setup` writes the image's path, `/usr/local/lib/istota_forge/gh` (off PATH, so the wrapper stays the only `gh` a task can resolve), since the default matches no shipped install |
+| `gh_bin_path` | `"/usr/local/bin/gh"` | Real `gh` the wrapper execs. A path you set is used as written. Left at the default, the wrapper uses `/usr/local/bin/gh` if it exists, then the image's `/usr/local/lib/istota_forge/gh`, then `gh` on the daemon's PATH. `istota setup` writes the image's path, which is off PATH, so the wrapper stays the only `gh` a task can resolve |
 | `glab_bin_path` | `"/usr/local/bin/glab"` | Real `glab` the wrapper execs, rendered the same way |
 | `devbox_proxy_enabled` | `true` | Run the devbox credential proxy, which hands forge tokens to the users in `[devbox] forge_users` |
 | `devbox_proxy_socket_dir` | `"/var/run/istota"` | Where the per-user devbox proxy sockets live |
@@ -703,12 +707,13 @@ What it IS: a one-way push channel (bot → device) used by heartbeat alerts and
 
 ## Money
 
-Money is a **module** (on by default; opt out per user via `disabled_modules = ["money"]`). Per-user money settings live in the per-user money DB, not in `config.toml`; the one instance-level knob is:
+Money is a **module** (on by default; opt out per user via `disabled_modules = ["money"]`). Per-user money settings live in the per-user money DB, not in `config.toml`; the one instance-level setting is in `[money]`:
 
 | Setting | Default | Purpose |
 |---|---|---|
 | `autoclass_lookup` | `true` | Let the portfolio module look up ticker metadata from a third-party quote API when classifying a newly imported symbol. The request carries the symbol, which is private financial data, and runs in the unsandboxed web or daemon process, outside the CONNECT allowlist. Off falls back to offline description heuristics, which need no network |
- The bot auto-discovers `*.beancount` files at the top level of `{user_workspace}/ledgers/` — no per-resource path is required. Monarch credentials are a cookie pair in the encrypted `secrets` table — provision both keys (`session_id` and `csrftoken`) via the CLI or the web settings UI:
+
+The bot auto-discovers `*.beancount` files at the top level of `{user_workspace}/ledgers/` — no per-resource path is required. Monarch credentials are a cookie pair in the encrypted `secrets` table — provision both keys (`session_id` and `csrftoken`) via the CLI or the web settings UI:
 
 ```bash
 istota secret ensure --user alice --service monarch --key session_id --value …
@@ -722,7 +727,7 @@ istota secret ensure --user alice --service monarch --key csrftoken --value …
 | `enabled` | `false` | Enable Google Workspace skill |
 | `client_id` | `""` | Google OAuth client ID |
 | `client_secret` | `""` | Google OAuth client secret (or `ISTOTA_GOOGLE_WORKSPACE_CLIENT_SECRET` env var) |
-| `scopes` | Drive, Gmail, Calendar, Sheets, Docs | OAuth scopes to request |
+| `scopes` | Drive, Gmail, Calendar, Sheets, Docs, Contacts and other contacts, all read-only | OAuth scopes to request |
 
 See [Google Workspace](../features/google-workspace.md) for setup instructions.
 
@@ -774,7 +779,7 @@ Knobs for the in-app web chat surface (the "Chat" tab). The surface is always en
 | Setting | Default | Description |
 |---|---|---|
 | `max_prompt_chars` | `32000` | Max characters accepted per chat message |
-| `max_attachment_mb` | `25` | Max attachment size, in MB. Application default, and the binding limit on the stack, whose nginx allows 512M (see below) |
+| `max_attachment_mb` | `25` | Max attachment size, in MB. Application default, and the binding limit on the stack, whose nginx allows 512M by default (`NGINX_CLIENT_MAX_BODY_SIZE`) |
 | `attachment_extensions` | `pdf png jpg jpeg heic webp gif txt md csv wav mp3 m4a ogg webm weba docx xlsx` | Allowed attachment file extensions — images (including `heic`, what an iPhone photo is), documents, text, and the audio formats a voice message arrives in. A list naming `webm` also admits `weba`, the name a Chrome or Firefox voice recording is stored under |
 | `rate_limit_messages` | `30` | Messages allowed per user per window |
 | `rate_limit_window_seconds` | `300` | Rate-limit window (5 minutes) |
