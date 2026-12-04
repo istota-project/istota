@@ -885,12 +885,15 @@ def _parse_callback(callback_data: str) -> tuple[int, str] | None:
     parts = callback_data.split(":")
     if len(parts) != 3 or parts[0] != "confirm":
         return None
-    if not parts[1].isdecimal():
+    # `parse_task_id` bounds the digits to what SQLite can bind; `isdecimal`
+    # keeps out the `#` and whitespace it accepts from a typed command.
+    task_id = commands.parse_task_id(parts[1]) if parts[1].isdecimal() else None
+    if task_id is None:
         return None
     choice = parts[2].strip().lower()
     if choice not in ("yes", "no"):
         return None
-    return int(parts[1]), choice
+    return task_id, choice
 
 
 def _handle_inbound(

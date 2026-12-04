@@ -574,8 +574,10 @@ _REPLY_SUBJECT = re.compile(
 
 def task_id_from_reply_subject(subject: str | None) -> int | None:
     """The task a reply to a mailed request answers, or None if it is not one."""
+    from .commands import parse_task_id  # noqa: PLC0415 - commands imports this module
+
     match = _REPLY_SUBJECT.match(subject or "")
-    return int(match.group(1)) if match else None
+    return parse_task_id(match.group(1)) if match else None
 
 
 @dataclass(frozen=True)
