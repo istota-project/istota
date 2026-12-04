@@ -2343,38 +2343,14 @@ async def api_config_tax_put(
         return JSONResponse(
             {"status": "error", "error": f"unknown keys: {sorted(bad)}"}, 400,
         )
-    if "state" in body:
-        # "" is a real choice (no state tax), so it is validated as a value
-        # rather than skipped as falsy — but a typo'd code must not be stored,
-        # since nothing downstream would ever resolve it.
-        raw = (body["state"] or "")
-        if not isinstance(body["state"], (str, type(None))):
-            return JSONResponse(
-                {"status": "error", "error": "state must be a string"}, 400,
-            )
-        code = raw.strip().upper()
-        if code and load_tax_rates().jurisdiction(code) is None:
-            return JSONResponse(
-                {"status": "error", "error": f"unknown state: {code}"}, 400,
-            )
-        body = {**body, "state": code}
-    if "filing_status" in body and body["filing_status"] not in FILING_STATUSES:
-        return JSONResponse(
-            {"status": "error",
-             "error": f"unknown filing status: {body['filing_status']}"}, 400,
+    try:
+        state = config_store.validate_tax_scalars(
+            **{k: body[k] for k in ("filing_status", "tax_year", "state") if k in body},
         )
-    if "tax_year" in body:
-        # Range-checked because the staleness test builds `date(tax_year, 1, 1)`,
-        # which raises outside 1-9999 — and that raise lands in the estimate and
-        # the settings loader, not here where it could be reported.
-        year = body["tax_year"]
-        if (isinstance(year, bool) or not isinstance(year, int)
-                or not 1900 <= year <= 2200):
-            return JSONResponse(
-                {"status": "error",
-                 "error": f"tax_year must be a year between 1900 and 2200: {year!r}"},
-                400,
-            )
+    except ValueError as exc:
+        return JSONResponse({"status": "error", "error": str(exc)}, 400)
+    if state is not config_store.UNSET:
+        body = {**body, "state": state}
     for k, v in body.items():
         setattr(cfg, k, v)
     config_store.save_tax(user_ctx.db_path, cfg, replace_collections=False)

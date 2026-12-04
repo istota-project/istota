@@ -214,8 +214,17 @@ def _import_invoicing(db_path: Path, data: dict) -> dict:
     }
 
 
+class _TaxFileRefused(Exception):
+    """A legacy tax file holding a value the estimate cannot use."""
+
+
 def _import_tax(db_path: Path, data: dict) -> dict:
-    cfg = config_store.tax_config_from_toml_dict(data)
+    # Like the invoicing file, this one can be planted by a task, and a year
+    # outside the range breaks every later read (ISSUE-1055).
+    try:
+        cfg = config_store.checked_tax_config_from_toml(data)
+    except ValueError as exc:
+        raise _TaxFileRefused(str(exc)) from None
     # Legacy TOML import: these really are the user's own rates for
     # this config's own year and filing status.
     config_store.save_tax(db_path, cfg, replace_collections=True,
@@ -291,7 +300,8 @@ def _migrate_section(ctx: UserContext, section: str) -> dict | None:
 
         try:
             summary = _IMPORTERS[section](db_path, parsed)
-        except (config_store.InvalidAccountError, config_store.InvalidInvoiceOutputError) as exc:
+        except (config_store.InvalidAccountError, config_store.InvalidInvoiceOutputError,
+                _TaxFileRefused) as exc:
             # Content the importer refuses, same class as an unparseable file.
             # `ensure_initialised` runs on every money call, so raising here
             # would take the module down for that user until the file was fixed.
