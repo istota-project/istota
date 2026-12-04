@@ -29,6 +29,9 @@ dependencies = [
     # reached every install through caldav 2.x until caldav was pinned below 2
     # (ISSUE-944); since then nothing in a lean install provides it.
     "pyyaml>=6.0.0",
+    # Briefings is core and runs its Click tree in-process. 8.2 is the first
+    # release whose CliRunner keeps stderr apart from stdout (ISSUE-1006).
+    "click>=8.2",
 ]
 
 [project.optional-dependencies]
@@ -112,7 +115,7 @@ web = [
     "websockets>=14.0",
 ]
 money = [
-    "click>=8.0",
+    "click>=8.2",
     "beancount>=3.0.0",
     "beanquery>=0.1.0",
     "weasyprint>=62.0",
@@ -128,7 +131,7 @@ money = [
 feeds = [
     "feedparser>=6.0.0",
     "bleach>=6.0.0",
-    "click>=8.0",
+    "click>=8.2",
 ]
 garmin = [
     # Native DI OAuth + token persistence; replaced the broken SSO flow

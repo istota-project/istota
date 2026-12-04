@@ -178,10 +178,9 @@ def _pop_user(rest: list[str]) -> tuple[str | None, list[str]]:
 
 def _invoke_money_cli(istota_config, user_id: str, click_args: list[str]) -> int:
     """Forward to the money Click tree with a DB-resolved Context injected."""
-    from click.testing import CliRunner
-
     from istota.money import load_user_secrets
     from istota.money.cli import Context, cli
+    from istota.skills._cli import invoke_click
 
     user_ctx = _load_user_ctx(istota_config, user_id)  # exits(2) on UserNotFound
     obj = Context()
@@ -194,13 +193,9 @@ def _invoke_money_cli(istota_config, user_id: str, click_args: list[str]) -> int
     except Exception:  # secrets are optional; never block a read-only command
         obj.secrets = None
 
-    runner = CliRunner()
-    result = runner.invoke(
-        cli, ["-u", user_id, *click_args],
-        obj=obj, standalone_mode=False, catch_exceptions=True,
-    )
-    if result.output:
-        sys.stdout.write(result.output)
+    result = invoke_click(cli, ["-u", user_id, *click_args], obj)
+    if result.stdout:
+        sys.stdout.write(result.stdout)
     if result.exception is not None and not isinstance(result.exception, SystemExit):
         return _print_error(
             f"{type(result.exception).__name__}: {result.exception}"

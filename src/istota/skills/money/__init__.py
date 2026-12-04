@@ -19,7 +19,7 @@ import os
 import sys
 
 from istota.sandbox.host_paths import stage_resolved
-from istota.skills._cli import emit as _output, parse_and_resolve, run_skill_cli
+from istota.skills._cli import emit as _output, invoke_click, parse_and_resolve, run_skill_cli
 from istota.skills._hostpath import READ, WRITE, host_path
 
 
@@ -70,8 +70,6 @@ def _resolve_context():
 
 def _run(args: list[str]) -> dict:
     """Resolve the user's UserContext, invoke money.cli.cli, return parsed JSON."""
-    from click.testing import CliRunner
-
     from istota.money import load_user_secrets
     from istota.money.cli import Context, cli
 
@@ -92,21 +90,15 @@ def _run(args: list[str]) -> dict:
     obj.activate_user(user_id)
     obj.secrets = load_user_secrets(user_id, istota_cfg) or None
 
-    runner = CliRunner()
-    result = runner.invoke(
-        cli, ["-u", user_id, *args],
-        obj=obj,
-        standalone_mode=False,
-        catch_exceptions=True,
-    )
+    result = invoke_click(cli, ["-u", user_id, *args], obj)
 
     if result.exception is not None and not isinstance(result.exception, SystemExit):
         return {"status": "error", "error": f"{type(result.exception).__name__}: {result.exception}"}
     if result.exit_code not in (0, None):
-        raw = (result.output or f"exit {result.exit_code}").strip()
+        raw = (result.stdout or f"exit {result.exit_code}").strip()
         return {"status": "error", "error": _unwrap_inner_error(raw)}
 
-    output = (result.output or "").strip()
+    output = (result.stdout or "").strip()
     if not output:
         return {"status": "error", "error": "no output from money CLI"}
     try:

@@ -1440,6 +1440,7 @@ name = "istota"
 version = "0.53.0"
 source = { editable = "." }
 dependencies = [
+    { name = "click" },
     { name = "croniter" },
     { name = "cryptography" },
     { name = "h11" },
@@ -1646,8 +1647,9 @@ requires-dist = [
     { name = "beanquery", marker = "extra == 'money'", specifier = ">=0.1.0" },
     { name = "bleach", marker = "extra == 'feeds'", specifier = ">=6.0.0" },
     { name = "caldav", marker = "extra == 'calendar'", specifier = ">=1.3,<2" },
-    { name = "click", marker = "extra == 'feeds'", specifier = ">=8.0" },
-    { name = "click", marker = "extra == 'money'", specifier = ">=8.0" },
+    { name = "click", specifier = ">=8.2" },
+    { name = "click", marker = "extra == 'feeds'", specifier = ">=8.2" },
+    { name = "click", marker = "extra == 'money'", specifier = ">=8.2" },
     { name = "croniter", specifier = ">=2.0.0" },
     { name = "cryptography", specifier = ">=47" },
     { name = "fastapi", marker = "extra == 'location'", specifier = ">=0.100.0" },

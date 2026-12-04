@@ -125,6 +125,25 @@ def fail(message: str, **extra: Any) -> NoReturn:
     sys.exit(1)
 
 
+def invoke_click(cli: Any, argv: list[str], obj: Any) -> Any:
+    """Run a module's Click tree in-process and pass its stderr through.
+
+    Read the returned result's ``stdout``, never ``output``: since Click 8.2
+    ``output`` is stdout and stderr interleaved, and ``CliRunner`` swaps
+    ``sys.stderr`` for the call, so a warning logged during a command lands
+    ahead of its JSON envelope (ISSUE-1006). What the command wrote to stderr
+    is copied to this process's stderr so the caller still sees it.
+    """
+    from click.testing import CliRunner
+
+    result = CliRunner().invoke(
+        cli, argv, obj=obj, standalone_mode=False, catch_exceptions=True,
+    )
+    if result.stderr:
+        sys.stderr.write(result.stderr)
+    return result
+
+
 def parse_and_resolve(
     parser: argparse.ArgumentParser, argv: Any = None,
 ) -> argparse.Namespace:
