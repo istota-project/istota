@@ -542,7 +542,12 @@ def work_update(ctx, entry_id, entry_date, client, service, qty, amount, discoun
         return
 
     data_dir = _require_data_dir(ctx)
-    if update_work_entry(data_dir, entry_id, **fields):
+    try:
+        updated = update_work_entry(data_dir, entry_id, **fields)
+    except ValueError as exc:
+        _output({"status": "error", "error": str(exc)})
+        return
+    if updated:
         _output({"status": "ok", "message": f"Updated work entry #{entry_id}"})
     else:
         _output({"status": "error", "error": f"Entry #{entry_id} not found or already invoiced"})
