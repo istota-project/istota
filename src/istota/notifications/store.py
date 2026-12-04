@@ -105,6 +105,10 @@ class RaiseResult:
     scheduler sets it when an owed confirmation's SMS or WhatsApp send failed
     or came back unknown, since a ledger never resends an ambiguous send and a
     push on that surface would be one under a new key (#635).
+
+    `episode` is the row's `occurrences` as this call left it, fixed here so a
+    retried delivery of the same raise keeps its reference while a reopen gets
+    a new one (`delivery_reference`, #1097).
     """
 
     notification_id: int
@@ -115,6 +119,20 @@ class RaiseResult:
     purpose: str
     room_free: bool = False
     skip_surfaces: tuple[str, ...] = ()
+    episode: int = 1
+
+
+def delivery_reference(result: RaiseResult) -> str:
+    """The send's reference: per delivery episode, not per row (#1097).
+
+    A reopen keeps the row's id, and the SMS and WhatsApp ledgers return a
+    settled send for a reference they have seen, so `notification:<id>` alone
+    made every reopen a silent no-op stamped delivered. The first episode keeps
+    the bare form every send before this used.
+    """
+    if result.episode <= 1:
+        return f"notification:{result.notification_id}"
+    return f"notification:{result.notification_id}:{result.episode}"
 
 
 @dataclass(frozen=True)
@@ -294,7 +312,7 @@ def write_notification(
         now = db.iso_utc_now()
         existing = _read(
             conn,
-            "SELECT id, state FROM notifications "
+            "SELECT id, state, occurrences FROM notifications "
             "WHERE user_id = ? AND source = ? AND dedup_key = ?",
             (user_id, source, dedup_key),
         ).fetchone()
@@ -339,7 +357,7 @@ def write_notification(
                 )
                 existing = _read(
                     conn,
-                    "SELECT id, state FROM notifications "
+                    "SELECT id, state, occurrences FROM notifications "
                     "WHERE user_id = ? AND source = ? AND dedup_key = ?",
                     (user_id, source, dedup_key),
                 ).fetchone()
@@ -376,6 +394,7 @@ def write_notification(
             text=_delivery_text(title, body or ""),
             title=title,
             purpose=purpose,
+            episode=int(existing["occurrences"] or 0) + 1,
         )
     except Exception:
         logger.warning(
@@ -476,7 +495,7 @@ def deliver_pending(config: "Config", results: Iterable[RaiseResult | None]) -> 
                         result.text,
                         purpose=result.purpose,
                         title=result.title,
-                        reference_id=f"notification:{result.notification_id}",
+                        reference_id=delivery_reference(result),
                         only_surfaces=ROOM_FREE_SURFACES if result.room_free else None,
                         skip_surfaces=result.skip_surfaces,
                     )
@@ -575,6 +594,7 @@ def hand_to_daemon(
                 "purpose": result.purpose,
                 "room_free": bool(result.room_free),
                 "skip_surfaces": list(result.skip_surfaces),
+                "episode": result.episode,
             })
             db.shared_kv_set(
                 conn, HANDOFF_NAMESPACE,
@@ -651,8 +671,14 @@ def _take_handoffs(config: "Config") -> list[RaiseResult]:
                 purpose=purpose,
                 room_free=bool(flags.get("room_free")),
                 skip_surfaces=skip_surfaces,
+                episode=_episode(flags.get("episode")),
             ))
     return taken
+
+
+def _episode(value: object) -> int:
+    """A hand-off's episode; a request written before #1097 has none and is the first."""
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 1
 
 
 def deliver_handed_off(config: "Config") -> None:
