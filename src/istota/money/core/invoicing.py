@@ -12,6 +12,7 @@ import base64
 import errno
 import html
 import logging
+import math
 import os
 import re
 import secrets
@@ -19,6 +20,7 @@ import threading
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, timedelta
+from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path, PurePosixPath
 
 from istota.lib.file_lock import exclusive_lock
@@ -277,7 +279,24 @@ def resolve_currency(entity: CompanyConfig, config: InvoicingConfig) -> str:
 # =============================================================================
 
 
-def entry_line_item(entry: WorkEntry, svc: ServiceConfig) -> InvoiceLineItem:
+def line_cents(amount: float) -> float:
+    """A line amount rounded to cents, half up, as the invoice prints it.
+
+    Every line is rounded before it is summed, printed or split into income
+    lines, so the stored total is the sum of the printed lines (ISSUE-1028).
+    The product is first cut to six places, because ``2.01 * 62.5`` is
+    125.62499999999999 in binary and would otherwise round down. A value that
+    is not finite is returned as it is, for whatever check refuses it later.
+    """
+    if not math.isfinite(amount):
+        return amount
+    exact = Decimal(str(round(amount, 6)))
+    return float(exact.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+
+
+def entry_line_item(
+    entry: WorkEntry, svc: ServiceConfig, *, cents: bool = True,
+) -> InvoiceLineItem:
     """Resolve one work entry to a line item using its service's rate rules.
 
     The single home of the rate branch. The web work list shows the amount an
@@ -310,7 +329,16 @@ def entry_line_item(entry: WorkEntry, svc: ServiceConfig) -> InvoiceLineItem:
         quantity=qty,
         rate=rate,
         discount=entry.discount,
-        amount=subtotal - entry.discount,
+        amount=line_cents(subtotal - entry.discount) if cents else subtotal - entry.discount,
+    )
+
+
+def manual_line_item(entry: WorkEntry) -> InvoiceLineItem:
+    """The line a ``_manual`` entry (``invoice create --item``) bills as."""
+    return InvoiceLineItem(
+        display_name=entry.description or "Manual item", description="",
+        quantity=1, rate=entry.amount or 0, discount=0,
+        amount=line_cents(entry.amount or 0),
     )
 
 
@@ -337,18 +365,27 @@ def build_line_items(
 def invoice_total(
     entries: list[WorkEntry],
     services: dict[str, ServiceConfig],
+    *,
+    cents_per_line: bool = True,
 ) -> float:
     """What an invoice over ``entries`` bills, at the current rates.
 
     ``_manual`` entries (``invoice create --item``) bill their own amount; the
-    rest go through :func:`build_line_items`.
+    rest go through :func:`entry_line_item`. ``cents_per_line=False`` is the
+    rule invoices were issued under before ISSUE-1028, a sum of unrounded lines
+    rounded once, which the legacy work-log import keeps so an imported total
+    is the Amount Due its PDF printed.
     """
-    total = sum(
-        item.amount
-        for item in build_line_items([e for e in entries if e.service != "_manual"], services)
-    )
-    total += sum(e.amount or 0 for e in entries if e.service == "_manual")
-    return total
+    total = 0.0
+    for entry in entries:
+        if entry.service == "_manual":
+            amount = entry.amount or 0
+            total += line_cents(amount) if cents_per_line else amount
+            continue
+        svc = services.get(entry.service)
+        if svc is not None:
+            total += entry_line_item(entry, svc, cents=cents_per_line).amount
+    return round(total, 2)
 
 
 def group_entries_by_bundle(
@@ -457,7 +494,7 @@ def generate_invoice(
 ) -> Invoice:
     """Build an Invoice from work entries for a single group."""
     items = build_line_items(entries, services)
-    total = sum(item.amount for item in items)
+    total = round(sum(item.amount for item in items), 2)
     if isinstance(client_config.terms, int):
         due_date = invoice_date + timedelta(days=client_config.terms)
     else:
@@ -1182,7 +1219,7 @@ def invoice_income_lines(
             amount = entry_line_item(entry, svc).amount
         else:
             account = DEFAULT_INCOME_ACCOUNT
-            amount = (entry.amount or 0) if entry.service == "_manual" else 0
+            amount = line_cents(entry.amount or 0) if entry.service == "_manual" else 0
         raw[account] = raw.get(account, 0) + amount
     lines = {account: round(amount, 2) for account, amount in raw.items() if round(amount, 2)}
     target = round(total, 2)
@@ -1512,11 +1549,8 @@ def _issue_manual_invoice(
     )
     for e in inv_entries:
         if e.service == "_manual":
-            items.append(InvoiceLineItem(
-                display_name=e.description or "Manual item", description="",
-                quantity=1, rate=e.amount or 0, discount=0, amount=e.amount or 0,
-            ))
-    total = sum(i.amount for i in items)
+            items.append(manual_line_item(e))
+    total = round(sum(i.amount for i in items), 2)
     due_date = (
         invoice_date + timedelta(days=client_config.terms)
         if isinstance(client_config.terms, int) else None

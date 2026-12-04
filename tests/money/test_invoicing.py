@@ -2299,3 +2299,100 @@ class TestPdfRendererFetchesOnlyDataUrls:
         assert fetcher("data:image/png;base64,AAAA") == "fetched"
         assert rendered["delegated"] == ["data:image/png;base64,AAAA"]
         assert set(rendered["fetcher_kwargs"]["allowed_protocols"]) == {"data"}
+
+
+class TestLineAmountsAreCents:
+    """ISSUE-1028: lines were summed unrounded and each printed rounded on its
+    own, so the printed lines and the printed Amount Due disagreed."""
+
+    def _entries(self):
+        return [
+            WorkEntry(date=date(2026, 11, d), client="acme", service="dev", qty=0.33)
+            for d in (2, 3, 4)
+        ]
+
+    def _services(self):
+        return {"dev": ServiceConfig(key="dev", display_name="Development", rate=62.5,
+                                     income_account="Income:Dev")}
+
+    def test_printed_lines_add_up_to_the_amount_due(self):
+        client = ClientConfig(key="acme", name="Acme Corp", terms=30)
+        invoice = generate_invoice(self._entries(), "Services", client,
+                                   CompanyConfig(name="My Co"), self._services(),
+                                   1, date(2026, 12, 1))
+        assert [i.amount for i in invoice.items] == [20.63, 20.63, 20.63]
+        assert f"{invoice.total:.2f}" == "61.89"
+        html = generate_invoice_html(invoice)
+        assert html.count("$20.63") == 3
+        assert "$61.89" in html
+
+    def test_income_lines_and_the_stored_total_agree_with_the_lines(self):
+        from istota.money.core.invoicing import invoice_income_lines, invoice_total
+
+        total = invoice_total(self._entries(), self._services())
+        assert round(total, 2) == 61.89
+        assert invoice_income_lines(self._entries(), self._services(), total) == {
+            "Income:Dev": 61.89,
+        }
+
+    def test_a_manual_amount_is_cents_too(self):
+        from istota.money.core.invoicing import invoice_total
+
+        manual = WorkEntry(date=date(2026, 11, 2), client="acme", service="_manual",
+                           amount=10.005)
+        assert invoice_total([manual], {}) == 10.01
+
+    def test_a_period_run_stores_the_printed_total(self, tmp_path):
+        from istota.money.core.invoicing import generate_invoices_for_period
+        from istota.money.work import add_work_entry
+
+        config_file = tmp_path / "invoicing.toml"
+        config_file.write_text(
+            f'accounting_path = "{tmp_path}"\n'
+            'invoice_output = "invoices"\n'
+            'next_invoice_number = 1\n\n'
+            '[company]\nname = "My Co"\n\n'
+            '[clients.acme]\nname = "Acme Inc"\nterms = 30\n\n'
+            '[services.dev]\ndisplay_name = "Development"\nrate = 62.5\ntype = "hours"\n'
+            'income_account = "Income:Dev"\n'
+        )
+        for d in ("2026-11-02", "2026-11-03", "2026-11-04"):
+            add_work_entry(tmp_path, d, "acme", "dev", qty=0.33)
+        results = generate_invoices_for_period(
+            config=parse_invoicing_config(config_file), config_path=config_file,
+            accounting_path=tmp_path, data_dir=tmp_path, period="2026-11", dry_run=True,
+        )
+        assert [r["total"] for r in results] == [61.89]
+
+    @pytest.mark.parametrize("qty,rate,expected", [(2.01, 62.5, 125.63), (0.35, 87.5, 30.63)])
+    def test_float_noise_does_not_turn_a_half_cent_down(self, qty, rate, expected):
+        # 2.01 * 62.5 is 125.62499999999999 in binary.
+        from istota.money.core.invoicing import entry_line_item
+
+        svc = ServiceConfig(key="dev", display_name="Dev", rate=rate)
+        entry = WorkEntry(date=date(2026, 11, 2), client="acme", service="dev", qty=qty)
+        assert entry_line_item(entry, svc).amount == expected
+
+    def test_a_value_that_is_not_finite_passes_through(self):
+        import math
+
+        from istota.money.core.invoicing import line_cents
+
+        assert line_cents(float("inf")) == float("inf")
+        assert math.isnan(line_cents(float("nan")))
+
+    def test_the_legacy_import_keeps_the_total_its_pdf_printed(self, tmp_path):
+        from istota.money.work_migrate import plan_invoices
+
+        config = InvoicingConfig(
+            accounting_path="", invoice_output="invoices", next_invoice_number=1,
+            company=CompanyConfig(name="My Co"), clients={}, services=self._services(),
+        )
+        entries = [
+            WorkEntry(date=e.date, client="acme", service="dev", qty=0.33,
+                      invoice="INV-000001", invoice_date=date(2026, 12, 1), uid=f"u{i}")
+            for i, e in enumerate(self._entries())
+        ]
+        (record,) = plan_invoices(entries, config, tmp_path)
+        assert record.total == 61.88
+        assert sum(record.income_lines.values()) == pytest.approx(61.88)
