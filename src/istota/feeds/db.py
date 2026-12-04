@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator
 
 from istota.lib import sqlite_util
-from istota.feeds.image_dedupe import entry_seen_ts
+from istota.feeds.image_dedupe import entry_seen_ts, parse_seen_ts
 from istota.feeds.models import (
     DEFAULT_ENTRY_RETENTION_DAYS,
     DEFAULT_MAX_ENTRIES_PER_FEED,
@@ -40,7 +40,7 @@ from istota.lib.timestamps import iso_now
 logger = logging.getLogger(__name__)
 
 
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 
 
 _FTS_STATEMENTS = (
@@ -599,6 +599,78 @@ def _migrate_v10_to_v11(conn: sqlite3.Connection) -> None:
     )
 
 
+def normalize_published_at(published_at: str | None, fetched_at: str | None) -> str | None:
+    """``published_at`` as ISO 8601 UTC, or None when it cannot be trusted.
+
+    The reader orders by this column as text, so it may hold nothing but the
+    one format (ISSUE-1085). A value no parser reads is None, and so is one
+    later than ``fetched_at``: a feed's date in 2099 would head the reader
+    until 2099. A None is filled with the fetch time where a row is inserted.
+    """
+    ts = parse_seen_ts(published_at)
+    if ts is None:
+        return None
+    fetched_ts = parse_seen_ts(fetched_at)
+    if fetched_ts is not None and ts > fetched_ts:
+        return None
+    try:
+        return datetime.fromtimestamp(ts, tz=timezone.utc).isoformat()
+    except (ValueError, OverflowError, OSError):
+        # A date before year 1 in UTC parses to a timestamp that cannot be
+        # written back, and raising here would stop the poll and the migration.
+        return None
+
+
+def undated_published_at(fetched_at: str | None, position: int) -> str | None:
+    """The stand-in date for the entry at ``position`` in one poll's response.
+
+    The fetch time less one second per position, so a poll's undated entries
+    keep the feed's own order and each has a second of its own: the reader
+    pages by whole seconds, and a group sharing one could not be paged past
+    once it filled a page.
+    """
+    if not fetched_at:
+        return None
+    try:
+        fetched = datetime.fromisoformat(fetched_at)
+    except ValueError:
+        return fetched_at
+    return (fetched - timedelta(seconds=position)).isoformat()
+
+
+def _migrate_v11_to_v12(conn: sqlite3.Connection) -> None:
+    """Rewrite every ``published_at`` that is not ISO 8601 UTC (ISSUE-1085).
+
+    The RSS path stored a date it could not parse as the feed wrote it, and a
+    future date as given; both sorted wrong for as long as the row was kept.
+    Each row gets what the poller now stores: the parsed date in the one
+    format, else the stand-in a new row gets, spaced within the rows of one
+    fetch in insertion order. An undated row gets it too, so old and new
+    undated entries sort alike. "Future" is judged against this run's clock,
+    not the row's first fetch: a refresh may legitimately have moved the date
+    past that. The image index's ``seen_ts`` follows the date it was keyed on.
+    """
+    clock = iso_now()
+    rows = conn.execute(
+        "SELECT id, published_at, fetched_at FROM feed_entries ORDER BY id"
+    ).fetchall()
+    undated_in_fetch: dict[str | None, int] = {}
+    for row in rows:
+        value = normalize_published_at(row["published_at"], clock)
+        if value is None:
+            position = undated_in_fetch.get(row["fetched_at"], 0)
+            undated_in_fetch[row["fetched_at"]] = position + 1
+            value = undated_published_at(row["fetched_at"], position)
+        if value == row["published_at"]:
+            continue
+        conn.execute("UPDATE feed_entries SET published_at = ? WHERE id = ?", (value, row["id"]))
+        seen_ts = entry_seen_ts(value, row["fetched_at"])
+        if seen_ts is not None:
+            conn.execute(
+                "UPDATE entry_images SET seen_ts = ? WHERE entry_id = ?", (seen_ts, row["id"]),
+            )
+
+
 _MIGRATIONS: list[tuple[int, Callable[[sqlite3.Connection], None]]] = [
     (2, _migrate_v1_to_v2),
     (3, _migrate_v2_to_v3),
@@ -610,6 +682,7 @@ _MIGRATIONS: list[tuple[int, Callable[[sqlite3.Connection], None]]] = [
     (9, _migrate_v8_to_v9),
     (10, _migrate_v9_to_v10),
     (11, _migrate_v10_to_v11),
+    (12, _migrate_v11_to_v12),
 ]
 
 
@@ -849,6 +922,34 @@ def feeds_due_for_poll(
         params,
     ).fetchall()
     return [_row_to_feed(r) for r in rows]
+
+
+def defer_feeds_ahead_of(
+    conn: sqlite3.Connection, feed_ids: list[int], *, feed_id: int,
+) -> None:
+    """Move ``feed_ids`` to one second before ``feed_id``'s ``next_poll_at``.
+
+    For the feeds a run skipped because their host was unreachable (ISSUE-1086):
+    left due, they head the next run's list again, ahead of every healthy feed.
+    One second *ahead* of the feed that failed, so a different feed probes the
+    host next time: at its own time they tied with it, it won the tie on id,
+    and one feed that always times out on a live host held its siblings in its
+    backoff for good. Never earlier than they already are, and their error
+    state is not touched, since none of them was tried.
+    """
+    if not feed_ids:
+        return
+    row = conn.execute("SELECT next_poll_at FROM feeds WHERE id = ?", (feed_id,)).fetchone()
+    if row is None or not row["next_poll_at"]:
+        return
+    until = (datetime.fromisoformat(row["next_poll_at"]) - timedelta(seconds=1)).isoformat()
+    marks = ", ".join("?" for _ in feed_ids)
+    conn.execute(
+        f"UPDATE feeds SET next_poll_at = ? WHERE id IN ({marks}) "
+        "AND (next_poll_at IS NULL OR next_poll_at < ?)",
+        (until, *feed_ids, until),
+    )
+    conn.commit()
 
 
 def has_due_feeds(conn: sqlite3.Connection, now: datetime | None = None) -> bool:
@@ -1459,7 +1560,7 @@ def insert_entries(
     """
     inserted = 0
     refreshed = 0
-    for item in items:
+    for position, item in enumerate(items):
         image_json = json.dumps(item.image_urls) if item.image_urls else None
         # '' would compare as a timestamp older than every real one, so an
         # unstamped hand-built record must read as "never observed" instead.
@@ -1494,7 +1595,10 @@ def insert_entries(
                     item.file_url,
                     item.media_url,
                     item.media_type,
-                    item.published_at,
+                    # An undated entry sorts by arrival (ISSUE-1085). Only
+                    # here: a refresh keeps the stored value, or an undated
+                    # entry would rise to the top on every poll.
+                    item.published_at or undated_published_at(item.fetched_at, position),
                     item.fetched_at,
                     item.status,
                     seen_at,

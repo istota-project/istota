@@ -1718,8 +1718,89 @@ class TestUnreachableHosts:
         )
 
         assert fetched == ["arena:a", "https://up.example.org/feed.xml"]
-        assert self._untouched_and_due(path, "arena:b")
-        assert self._untouched_and_due(path, "arena:c")
+        # Not failed, and moved back to just ahead of the fetched one
+        # (ISSUE-1086): left due, they head the next run's list ahead of every
+        # healthy feed; ahead of it, so another feed probes the host next.
+        with feeds_db.connect(path) as conn:
+            fetched_one = feeds_db.get_feed_by_url(conn, "arena:a")
+            due = {f.url for f in feeds_db.feeds_due_for_poll(conn, now=self.NOW)}
+            for url in ("arena:b", "arena:c"):
+                sibling = feeds_db.get_feed_by_url(conn, url)
+                assert sibling.error_count == 0 and sibling.last_error is None
+                gap = (datetime.fromisoformat(fetched_one.next_poll_at)
+                       - datetime.fromisoformat(sibling.next_poll_at))
+                assert gap == timedelta(seconds=1)
+                assert url not in due
+
+    def test_two_dead_hosts_with_siblings_cost_a_healthy_feed_one_tick(
+        self, tmp_path,
+    ):
+        """ISSUE-1086: each dead host led the due list once per feed it
+        carried, so the healthy feed waited one tick per sibling."""
+        from istota.sandbox import guarded_http
+
+        dead = [f"https://a.example.org/{i}.xml" for i in range(4)] + [
+            f"https://b.example.org/{i}.xml" for i in range(4)
+        ]
+        healthy = "https://up.example.com/feed.xml"
+        path = self._db(tmp_path, dead + [healthy])
+        fetched_by_run: list[list[str]] = []
+
+        def http_get(url, *, headers):
+            fetched_by_run[-1].append(url)
+            if url in dead:
+                raise guarded_http.GuardRefused("timeout")
+            return _StubResponse(content=SAMPLE_RSS)
+
+        for tick in range(4):
+            fetched_by_run.append([])
+            with feeds_db.connect(path) as conn:
+                poll_due_feeds(
+                    conn, http_get=http_get,
+                    now=self.NOW + timedelta(minutes=5 * tick), sleep=lambda s: None,
+                )
+
+        first_reached = next(i for i, run in enumerate(fetched_by_run) if healthy in run)
+        assert first_reached == 1, [len(r) for r in fetched_by_run]
+
+    def test_one_feed_timing_out_on_a_live_host_does_not_hold_its_siblings(
+        self, tmp_path,
+    ):
+        """Review of ISSUE-1086: deferred to the failing feed's own time, the
+        siblings tied with it, it won the tie on id and failed again, and they
+        followed it into its backoff for good, never fetched."""
+        from istota.sandbox import guarded_http
+
+        slow = "https://same.example.org/slow.xml"
+        siblings = ["https://same.example.org/b.xml", "https://same.example.org/c.xml"]
+        path = self._db(tmp_path, [slow, *siblings])
+        fetched: list[str] = []
+
+        def http_get(url, *, headers):
+            fetched.append(url)
+            if url == slow:
+                raise guarded_http.GuardRefused("timeout")
+            return _StubResponse(content=SAMPLE_RSS)
+
+        for tick in range(48):  # four hours
+            with feeds_db.connect(path) as conn:
+                poll_due_feeds(
+                    conn, http_get=http_get,
+                    now=self.NOW + timedelta(minutes=5 * tick), sleep=lambda s: None,
+                )
+
+        for url in siblings:
+            assert url in fetched, fetched
+
+    def test_siblings_past_the_run_limit_are_deferred_too(self, tmp_path, monkeypatch):
+        urls = [f"https://a.example.org/{i}.xml" for i in range(4)]
+        path = self._db(tmp_path, urls)
+
+        self._poll(path, dead=set(urls), monkeypatch=monkeypatch, limit=1)
+
+        with feeds_db.connect(path) as conn:
+            due = {f.url for f in feeds_db.feeds_due_for_poll(conn, now=self.NOW)}
+        assert due == set()
 
     def test_an_answer_that_is_an_error_still_counts_as_reached(self, tmp_path):
         from istota.sandbox import guarded_http
