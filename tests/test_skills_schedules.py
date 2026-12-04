@@ -192,8 +192,11 @@ class TestAScheduleCroniterRefuses:
         from datetime import UTC, datetime, timedelta
 
         from istota import scheduler
+        from istota.config import UserConfig
         from istota.cron_loader import CronJob, sync_cron_jobs_to_db
 
+        # Only a configured user's jobs fire (#1016).
+        config.users = {"alice": UserConfig(), "bob": UserConfig()}
         long_ago = (datetime.now(UTC) - timedelta(minutes=5)).strftime("%Y-%m-%d %H:%M:%S")
         with db.get_db(config.db_path) as conn:
             sync_cron_jobs_to_db(conn, "alice", [CronJob(name="bad", cron="0 9 * * *", prompt="x")])

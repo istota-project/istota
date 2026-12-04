@@ -6,7 +6,7 @@ from unittest.mock import patch
 import pytest
 
 from istota import cron_loader, db, scheduler
-from istota.config import Config, EmailConfig, NextcloudConfig, TalkConfig
+from istota.config import Config, EmailConfig, NextcloudConfig, TalkConfig, UserConfig
 from istota.rooms import egress
 from istota.storage import get_user_cron_path
 
@@ -28,6 +28,7 @@ def config(db_path, tmp_path):
         email=EmailConfig(enabled=False),
         workspace_path=mount,
         temp_dir=tmp_path / "temp",
+        users={USER: UserConfig()},
     )
 
 

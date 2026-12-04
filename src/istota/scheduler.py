@@ -10531,9 +10531,17 @@ def check_scheduled_jobs(conn, app_config: Config) -> list[int]:
     logger.debug("Found %d enabled scheduled job(s)", len(jobs))
     has_work_checks = _job_has_work_checks()
 
-    # Group by user_id to look up timezone once per user
+    # Only a configured user's jobs (#1016). Skipped rather than deleted, with
+    # the slot left unspent: a missing user may be a registry that failed to
+    # load, not a removal, and `delete_profile` deletes a removed user's rows.
     jobs_by_user: dict[str, list[db.ScheduledJob]] = {}
     for job in jobs:
+        if job.user_id not in app_config.users:
+            logger.debug(
+                "Scheduled job '%s' skipped: user %s is not configured",
+                job.name, job.user_id,
+            )
+            continue
         jobs_by_user.setdefault(job.user_id, []).append(job)
 
     # One clock read per tick, so every job in it is judged at the same instant.
