@@ -9,6 +9,7 @@ Currently handles:
 """
 
 import logging
+import math
 import signal
 import sqlite3
 import threading
@@ -96,12 +97,6 @@ DECLARED_KEEPALIVE_SEC = 900.0
 # orders of magnitude more, and a *measured* fix never reaches this test at all
 # because the marker gates it first.
 DECLARED_SAME_POINT_EPS_DEG = 1e-6
-
-
-def _parse_ts(ts: str) -> datetime:
-    if ts.endswith("Z"):
-        ts = ts[:-1] + "+00:00"
-    return datetime.fromisoformat(ts)
 
 
 def is_redundant_declared_point(
@@ -708,10 +703,15 @@ async def receive_location(
     except Exception:
         return JSONResponse({"error": "invalid json"}, status_code=400)
 
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "invalid payload"}, status_code=400)
     locations = body.get("locations", [])
+    if not isinstance(locations, list):
+        return JSONResponse({"error": "invalid payload"}, status_code=400)
     if not locations:
         return JSONResponse({"result": "ok"})
 
+    skipped: list[str] = []
     try:
         with location.connect(db_path) as conn:
             # Refresh places from DB (picks up web UI changes without restart)
@@ -720,11 +720,23 @@ async def receive_location(
                 _places_cache[user_id] = places
 
             for feature in locations:
-                _process_feature(conn, feature, places)
+                problem = _process_feature(conn, feature, places)
+                if problem is not None:
+                    skipped.append(problem)
             conn.commit()
     except Exception:
         logger.exception("Error processing location batch for %s", user_id)
         return JSONResponse({"error": "processing error"}, status_code=500)
+
+    if skipped:
+        # A malformed point is answered with the batch's 2xx rather than an
+        # error, because the sender redelivers a refused batch unchanged and
+        # would stall its queue behind it. The reasons name fields, never
+        # values, so no coordinate reaches the log.
+        logger.warning(
+            "Skipped %d of %d location points for %s: %s",
+            len(skipped), len(locations), user_id, "; ".join(sorted(set(skipped))),
+        )
 
     if row_id is not None:
         _record_last_used(row_id, token_hash)
@@ -736,46 +748,142 @@ app.include_router(sms_router)
 app.include_router(whatsapp_router)
 
 
+_NUMERIC_PROPERTIES = (
+    "speed", "course", "horizontal_accuracy", "vertical_accuracy",
+    "altitude", "battery_level",
+)
+_TEXT_PROPERTIES = ("wifi", "client_id")
+
+
+def _finite_number(value) -> float | None:
+    """``value`` as a float, or None when it is not a finite real number.
+
+    A bool is refused although it is an int; an int too large for a float is
+    refused rather than handed to SQLite, which cannot bind it either.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        number = float(value)
+    except OverflowError:
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _has_offset(timestamp) -> bool:
+    """An ISO-8601 string carrying a UTC offset.
+
+    An offset-free time cannot be placed on the timeline, and the state
+    machine subtracts it from offset-aware ones. Epoch numbers are refused
+    too: the column is read as an ISO string everywhere, including SQLite's
+    ``julianday``, which would take a number for a Julian day.
+    """
+    if not isinstance(timestamp, str):
+        return False
+    try:
+        return datetime.fromisoformat(timestamp).tzinfo is not None
+    except ValueError:
+        return False
+
+
+def _read_feature(feature) -> tuple[dict | None, str | None]:
+    """The fields of one Overland feature, checked, or why it was refused.
+
+    Returns ``(fields, None)`` or ``(None, reason)``. The reason names the
+    field and never its value, since it is logged.
+    """
+    if not isinstance(feature, dict):
+        return None, "feature is not an object"
+    geom = feature.get("geometry")
+    if not isinstance(geom, dict):
+        return None, "geometry is not an object"
+    coords = geom.get("coordinates")
+    if not isinstance(coords, list) or len(coords) < 2:
+        return None, "coordinates missing"
+    lon = _finite_number(coords[0])
+    lat = _finite_number(coords[1])
+    if lon is None or lat is None or not -180 <= lon <= 180 or not -90 <= lat <= 90:
+        return None, "coordinates not a valid position"
+
+    props = feature.get("properties")
+    if props is None:
+        props = {}
+    if not isinstance(props, dict):
+        return None, "properties is not an object"
+
+    fields: dict = {"lat": lat, "lon": lon, "props": props}
+    if "timestamp" in props:
+        if not _has_offset(props["timestamp"]):
+            return None, "timestamp is not an ISO time with an offset"
+        fields["timestamp"] = props["timestamp"]
+    else:
+        fields["timestamp"] = iso_now()
+
+    for name in _NUMERIC_PROPERTIES:
+        value = props.get(name)
+        if value is None:
+            fields[name] = None
+            continue
+        number = _finite_number(value)
+        if number is None:
+            return None, f"{name} is not a number"
+        fields[name] = number
+
+    for name in _TEXT_PROPERTIES:
+        value = props.get(name)
+        if value is not None and not isinstance(value, str):
+            return None, f"{name} is not a string"
+
+    # Overland uses a "motion" array and/or an "activity" string; the first
+    # motion state wins.
+    motion = props.get("motion")
+    if motion and isinstance(motion, list):
+        if not isinstance(motion[0], str):
+            return None, "motion is not a list of strings"
+        fields["activity_type"] = motion[0]
+    else:
+        activity = props.get("activity")
+        if activity is not None and not isinstance(activity, str):
+            return None, "activity is not a string"
+        fields["activity_type"] = activity or None
+
+    return fields, None
+
+
 def _process_feature(
     conn: sqlite3.Connection,
-    feature: dict,
+    feature,
     places: list,
-) -> None:
+) -> str | None:
     """Process a single GeoJSON Feature from Overland.
+
+    Returns None once the point is handled (stored, or recognised as a
+    replay or a redundant declared point), or the reason it was refused
+    without being stored. A refusal never raises, so one bad point cannot
+    roll back the rest of its batch.
 
     ``conn`` is the per-user ``location.db`` connection, so no
     ``user_id`` parameter is needed — the file is the user scope.
     """
-    geom = feature.get("geometry", {})
-    coords = geom.get("coordinates", [])
-    if len(coords) < 2:
-        return
+    fields, problem = _read_feature(feature)
+    if problem is not None:
+        return problem
 
-    lon, lat = coords[0], coords[1]
-    props = feature.get("properties", {})
+    lat, lon = fields["lat"], fields["lon"]
+    props = fields["props"]
+    timestamp = fields["timestamp"]
+    activity_type = fields["activity_type"]
 
-    timestamp = props.get("timestamp", iso_now())
-
-    # Extract motion/activity — Overland uses "motion" array and/or "activity" string
-    motion = props.get("motion", [])
-    activity = props.get("activity", "")
-    if motion and isinstance(motion, list):
-        activity_type = motion[0]  # primary motion state
-    elif activity:
-        activity_type = activity
-    else:
-        activity_type = None
-
-    speed = props.get("speed")
+    speed = fields["speed"]
     if speed is not None and speed < 0:
         speed = None
 
-    course = props.get("course")
+    course = fields["course"]
     if course is not None and course < 0:
         course = None
 
-    accuracy = props.get("horizontal_accuracy")
-    vertical_accuracy = props.get("vertical_accuracy")
+    accuracy = fields["horizontal_accuracy"]
+    vertical_accuracy = fields["vertical_accuracy"]
 
     # A wifi-zone point is a coordinate the client *declares* while the device
     # is on the configured home SSID, not a fix it took — so it has no
@@ -792,9 +900,9 @@ def _process_feature(
         # Returning before the insert also skips the state machine, which is
         # correct: this point is not an arrival, and running it again would
         # only re-count a place the machine is already sitting on.
-        return
+        return None
 
-    altitude = props.get("altitude")
+    altitude = fields["altitude"]
     if wifi_zone:
         # Both halves go: the shell sends a vertical accuracy of 0 with the
         # declared point, and an accuracy of zero metres beside a NULL altitude
@@ -830,7 +938,7 @@ def _process_feature(
         vertical_accuracy=vertical_accuracy,
         speed=speed,
         course=course,
-        battery=props.get("battery_level"),
+        battery=fields["battery_level"],
         activity_type=activity_type,
         wifi=props.get("wifi"),
         wifi_zone=wifi_zone,
@@ -844,14 +952,15 @@ def _process_feature(
         # kept, because our acknowledgement never arrived. Returning here is
         # the point of the id: running the state machine again would count a
         # resent point as a second arrival and manufacture a visit.
-        return
+        return None
 
     if low_accuracy:
         # Don't let a jittery ping move the state machine. The ping keeps its
         # place_id=NULL for history and stats.
-        return
+        return None
 
     _update_state_machine(conn, ping_id, place_id, place, timestamp)
+    return None
 
 
 def _update_state_machine(
@@ -986,4 +1095,4 @@ def _update_state_machine(
 # Place resolution (lives in geo, shared with the day summary)
 # =============================================================================
 
-from istota.geo import resolve_place  # noqa: E402
+from istota.geo import _parse_ts, resolve_place  # noqa: E402
