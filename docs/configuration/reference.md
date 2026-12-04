@@ -873,7 +873,7 @@ Single-use links to a form on `[site] hostname`, which Istota sends to a user's 
 
 | Setting | Default | Description |
 |---|---|---|
-| `ttl_seconds` | `900` | Seconds a link works after it is sent. Values outside 60 to 3600 are moved to the nearer bound |
+| `ttl_seconds` | `900` | Seconds a link works after it is made. Values outside 60 to 3600 are moved to the nearer bound |
 
 ## `[push]`
 

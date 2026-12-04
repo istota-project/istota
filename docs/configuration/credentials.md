@@ -108,7 +108,7 @@ The operator first configures the instance's Google OAuth client ID and secret t
 
 Settings → Credentials lists named secrets that your tasks can use. The encrypted `secrets` table is the only live store. A credential imported from KeePass has source `local`, just like one added in Settings; `generated` means Istota created it, and `config` means it comes from deployment configuration. The page labels these Istota, Generated and Deployment.
 
-Add or edit a local credential in Settings. Names start with a lowercase letter and contain lowercase letters, digits and underscores. The `generated_` and `forge.` prefixes are reserved. A site binds the credential to a host; "Also used on", allowed authentication headers and "Tasks may read the secret" set its other binding rules. Values and OTP seeds are write-only on this form. Leave a value empty while editing to keep it. Delete removes the credential and its access together.
+Add or edit a local credential in Settings. Names start with a lowercase letter and contain lowercase letters, digits and underscores. The `generated_`, `forge.` and `ocm_share_` prefixes are reserved. A site binds the credential to a host; "Also used on", allowed authentication headers and "Tasks may read the secret" set its other binding rules. Values and OTP seeds are write-only on this form. Leave a value empty while editing to keep it. Delete removes the credential and its access together.
 
 The History action lists prior versions without their values. Restore and purge need a fresh confirmation (see below). Deleted credentials remain restorable until their saved versions expire. History keeps up to ten versions per field for 180 days by default; the Activity list records credential actions by name and actor, never by secret value.
 
@@ -159,7 +159,7 @@ Istota sends a link only in answer to your own message in a conversation. The re
 | Reason | Meaning |
 |---|---|
 | `not_owner_turn` | The task was not your own turn: a guest's message, mail somebody else wrote, or a task nobody asked for in a shared room |
-| `scheduled_turn` | The task was a scheduled job or briefing |
+| `scheduled_turn` | The task was, or was started by, a scheduled job, a briefing or a heartbeat check |
 | `incognito` | The conversation is an incognito room |
 | `vault_isolation` | The credential store is not accepting writes for you (see the multi-user rule under [Shared credentials](#shared-credentials)) |
 | `no_external_origin` | The deployment has no web address: `[site] hostname` is not set |
@@ -170,7 +170,7 @@ Istota sends a link only in answer to your own message in a conversation. The re
 | `too_many_links` | You already have five unused links |
 | `vault_write_limit` | The task has used up its credential writes |
 
-Istota's instructions mention secret links only on tasks where the command can work: your own turn in a conversation, not incognito, with a web address set and the credential store open to you.
+Istota's instructions mention secret links only on tasks where the command can work: your own turn in a conversation, not incognito, with the skill proxy on, a web address set and the credential store open to you.
 
 ### Phishing
 
@@ -187,7 +187,7 @@ The risk that remains is the one every emailed sign-in link carries. Whoever ope
 
 ### What the server does with the link
 
-The token is in the query string. On the stack, nginx keeps no access log for `/istota/secret` and the web process logs no access lines, and the log redactor removes query strings from any address that is logged. Log lines name the link's number and the credential's name, never the token, the value or the username. The pages are not cached, send no referrer, cannot be framed and ask search engines not to index them. Only a digest of each token is stored, and a link's record is deleted seven days after it expires.
+The token is in the query string. On the stack, nginx keeps no access log for `/istota/secret` and the web process logs no access lines, and `istota-stack logs` removes the query string from every web address it prints. Log lines name the link's number and the credential's name, never the token, the value or the username. The pages are not cached, send no referrer, cannot be framed and ask search engines not to index them. Only a digest of each token is stored, and a link's record is deleted seven days after it expires.
 
 If you reply to or quote the link's message, on the web, in Talk or on WhatsApp, Istota's next task reads the quote as "the secret link message" and never sees the link. When the link goes to a web room, the Istota iOS app's push alert says "A link you asked for is in the chat" rather than showing the message. A link sent to Talk or WhatsApp is an ordinary message in that app, and its notification preview can show the link on your lock screen. The link still works only once.
 
