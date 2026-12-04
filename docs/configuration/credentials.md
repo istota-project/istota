@@ -270,7 +270,7 @@ The credential set, per-skill scope, and lookup allowlist are all **derived from
 | `derive_proxy_only_set(skill_index)` | `ISTOTA_DB_PATH` and `ISTOTA_TASK_ATTEMPT`, plus manifest `proxy_only: true` vars (`HEALTH_DB_PATH`, `LOCATION_DB_PATH`). Not secrets — values that route to the proxy so the model never holds them |
 | `derive_authorized_skills(selected, skill_index, ctx, hook_env=None)` | selected skills ∪ skills whose sensitive `EnvSpec`s actually resolve under this task's context. `hook_env` matters: without it a credential produced by a `setup_env` hook — the live `google_workspace` case — can never authorize its own skill |
 | `derive_skill_credential_map(authorized, skill_index)` | per-skill credential map (proxy uses this to scope injection) |
-| `derive_lookup_allowlist(authorized, skill_index)` | vars the proxy will respond to over `istota-credential env`, minus `_PROXY_LOOKUP_BLOCKED`. A skill plugin's vars are never served by name; they reach the plugin's own CLI only |
+| `derive_lookup_allowlist(authorized, skill_index)` | vars the proxy will respond to over `istota-credential env`, minus `_PROXY_LOOKUP_BLOCKED`. A skill plugin's vars, and a sensitive value resolved from config without `by_name`, are never served by name; they reach the declaring CLI only |
 
 There is no longer a hand-maintained `_PROXY_CREDENTIAL_VARS` constant or `_CREDENTIAL_SKILL_MAP` in code. Adding a credential is a manifest edit; everything else falls out of `derive_*`.
 

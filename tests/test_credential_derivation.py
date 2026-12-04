@@ -328,8 +328,8 @@ class TestDeriveLookupAllowlistHelpers:
                 env_specs=[
                     EnvSpec(var="ISTOTA_SECRET_KEY", source="setup_env",
                             sensitive=True),
-                    EnvSpec(var="OTHER_TOKEN", source="config",
-                            config_path="x.t", sensitive=True),
+                    EnvSpec(var="OTHER_TOKEN", source="secret",
+                            service="svc", key="token", sensitive=True),
                 ],
             ),
         }
@@ -361,6 +361,57 @@ class TestDeriveLookupAllowlistHelpers:
             ),
         }
         assert derive_lookup_allowlist(["greedy"], idx) == set()
+
+
+class TestInstanceCredentialsAreInjectionOnly:
+    """ISSUE-1062: a sensitive value resolved from config is the instance's
+    (the bot's Nextcloud app password, the shared mailbox's passwords), so it
+    reaches the declaring skill's CLI by injection and is never served by name,
+    whatever the reveal policy."""
+
+    BOT_WIDE = {
+        "NC_PASS", "IMAP_PASSWORD", "SMTP_PASSWORD", "CALDAV_PASSWORD",
+        "CARDDAV_PASSWORD", "ISTOTA_NEXTCLOUD_APP_PASSWORD",
+    }
+
+    @staticmethod
+    def _index():
+        return load_skill_index(Path("config/skills"), Path("src/istota/skills"))
+
+    def test_the_bundled_bot_credentials_are_not_served_by_name(self):
+        index = self._index()
+        skills = ["files", "email", "calendar", "contacts", "nextcloud", "relay", "location"]
+        assert not derive_lookup_allowlist(skills, index) & self.BOT_WIDE
+
+    def test_they_are_still_injected_into_the_declaring_cli(self):
+        cmap = derive_skill_credential_map(["nextcloud", "email"], self._index())
+        assert "NC_PASS" in cmap["nextcloud"]
+        assert {"IMAP_PASSWORD", "SMTP_PASSWORD"} <= cmap["email"]
+
+    def test_the_forge_tokens_stay_by_name_for_the_git_helper(self):
+        # The developer skill's git credential helper runs in the sandbox and
+        # fetches these with `istota-credential env` when the broker is off.
+        allow = derive_lookup_allowlist(["developer"], self._index())
+        assert {"GITLAB_TOKEN", "GITHUB_TOKEN"} <= allow
+
+    def test_by_name_is_an_explicit_opt_in(self):
+        idx = {
+            "s": SkillMeta(name="s", description="", env_specs=[
+                EnvSpec(var="BOT_PASS", source="config", config_path="a.b", sensitive=True),
+                EnvSpec(var="FORGE", source="config", config_path="a.c", sensitive=True,
+                        by_name=True),
+                EnvSpec(var="MINE", source="secret", service="svc", key="k", sensitive=True),
+            ]),
+        }
+        assert derive_lookup_allowlist(["s"], idx) == {"FORGE", "MINE"}
+
+    def test_the_manifest_field_is_read(self):
+        index = self._index()
+        by_name = {s.var for s in index["developer"].env_specs if s.by_name}
+        assert by_name == {"GITLAB_TOKEN", "GITHUB_TOKEN"}
+
+    def test_files_declares_no_password_it_never_uses(self):
+        assert "NC_PASS" not in {s.var for s in self._index()["files"].env_specs}
 
 
 # ---------------------------------------------------------------------------

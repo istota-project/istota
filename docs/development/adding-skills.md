@@ -147,6 +147,7 @@ If your skill reads user files (notes, todos, reminders), read them by **workspa
 | Flag | Meaning |
 |---|---|
 | `sensitive: true` | Treat as a credential — strip from Claude's env, route through the proxy. Auto-enrolls the skill in `derive_credential_set` / `derive_skill_credential_map` |
+| `by_name: true` | For a `sensitive` value resolved `from: config`, also serve it by name over `istota-credential env`. A config value is the instance's, not the user's, so without this flag it reaches only the declaring skill's CLI, by injection. Only the developer skill's forge tokens set it, for the git credential helper that runs in the sandbox |
 | `proxy_only: true` | Withhold from Claude's env and hand to the proxy, *without* credential semantics: no auto-authorization, no manifest lookup, no per-skill scoping. For non-secret values the model still must not hold — today, paths to SQLite files (`HEALTH_DB_PATH`, `LOCATION_DB_PATH`). Mutually exclusive with `sensitive`; the credential split runs first, so a spec marked both routes as a credential |
 | `fallback_var: "FOO"` | Read `os.environ["FOO"]` if primary resolution fails. Honored on the value path only — auto-authorization disables fallbacks so an instance-wide `EnvironmentFile` value can't fan out to per-user auth |
 | `gate_has_discovered_calendars: true` | Only resolve when CalDAV discovery returned at least one calendar. A scheduled skill task runs discovery only for a skill that declares a spec with this flag |

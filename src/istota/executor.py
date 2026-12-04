@@ -4738,15 +4738,22 @@ def derive_lookup_allowlist(
     A skill plugin's variables are never served by name (spec:
     external-skill-packages), whether or not the broker would refuse the
     read: they reach the plugin's own CLI through the per-skill map alone.
+    Nor is a value resolved from config, which is the instance's rather than
+    the user's, unless its spec says ``by_name`` (ISSUE-1062): with reveal
+    enforcement off this was any user's route to the bot's Nextcloud and
+    mailbox passwords.
     """
     from .skills._types import is_plugin  # noqa: PLC0415
 
     allowed: set[str] = set()
-    credential_map = derive_skill_credential_map(authorized_skills, skill_index)
-    for skill, creds in credential_map.items():
-        if is_plugin(skill_index[skill]):
+    for skill in authorized_skills:
+        meta = skill_index.get(skill)
+        if not meta or is_plugin(meta):
             continue
-        allowed |= creds
+        allowed |= {
+            s.var for s in _usable_specs(meta)
+            if s.sensitive and s.var and (s.source != "config" or s.by_name)
+        }
     return {
         name for name in allowed - _PROXY_LOOKUP_BLOCKED
         if not is_model_credential_name(name)
