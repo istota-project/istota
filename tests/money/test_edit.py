@@ -468,6 +468,155 @@ class TestEditTransaction:
         assert result["status"] == "error"
         assert "not found" in result["error"].lower()
 
+    def test_account_without_old_account_refused(self, tmp_path):
+        # ISSUE-1007: this used to change no posting, stamp `edited:` and
+        # report ok with the new account, locking the entry out of sync.
+        from istota.money.core.edit import edit_transaction
+
+        ledger = _editable_ledger(tmp_path)
+        before = ledger.read_text()
+        result = edit_transaction(
+            ledger, "txn-coffee", new_account="Expenses:Food:Restaurants",
+        )
+        assert result["status"] == "error", result
+        assert "--old-account" in result["error"]
+        assert "not found" not in result["error"].lower()
+        assert ledger.read_text() == before
+
+    def test_position_without_old_account_refused(self, tmp_path):
+        from istota.money.core.edit import edit_transaction
+
+        ledger = _editable_ledger(tmp_path)
+        before = ledger.read_text()
+        result = edit_transaction(ledger, "txn-coffee", new_position="7.50 USD")
+        assert result["status"] == "error", result
+        assert "--old-account" in result["error"]
+        assert ledger.read_text() == before
+
+    def test_header_edit_needs_no_old_account(self, tmp_path):
+        from istota.money.core.edit import edit_transaction
+
+        ledger = _editable_ledger(tmp_path)
+        result = edit_transaction(ledger, "txn-coffee", new_narration="Latte")
+        assert result["status"] == "ok", result
+        assert '"Latte"' in _block_for_id(ledger, "txn-coffee")
+
+    def test_no_op_edit_writes_nothing(self, tmp_path):
+        # A no-op that stamped `edited:` would opt the entry out of every
+        # future Monarch sync for nothing.
+        from istota.money.core.edit import edit_transaction
+
+        ledger = _editable_ledger(tmp_path)
+        before = ledger.read_text()
+        result = edit_transaction(
+            ledger, "txn-coffee",
+            old_account="Expenses:Food:Coffee", old_position="5.00 USD",
+            new_account="Expenses:Food:Coffee", new_position="5.00 USD",
+            new_payee="Acme", new_narration="Coffee", new_date="2024-02-01",
+        )
+        assert result["status"] == "ok", result
+        assert result["changed"] is False
+        assert ledger.read_text() == before
+
+    def test_empty_payee_on_narration_only_entry_is_no_op(self, tmp_path):
+        # The web form sends payee "" for an entry it showed without one.
+        from istota.money.core.edit import edit_transaction
+
+        ledger = tmp_path / "main.beancount"
+        ledger.write_text(
+            "2024-01-01 open Assets:Bank:Checking\n"
+            "2024-01-01 open Expenses:Food:Coffee\n\n"
+            '2024-02-01 * "Coffee"\n'
+            '  id: "txn-np"\n'
+            "  Expenses:Food:Coffee   5.00 USD\n"
+            "  Assets:Bank:Checking\n"
+        )
+        before = ledger.read_text()
+        result = edit_transaction(
+            ledger, "txn-np",
+            old_account="Expenses:Food:Coffee", old_position="5.00 USD",
+            new_account="Expenses:Food:Coffee", new_position="5.00 USD",
+            new_payee="", new_narration="Coffee", new_date="2024-02-01",
+        )
+        assert result["status"] == "ok", result
+        assert result["changed"] is False
+        assert ledger.read_text() == before
+
+
+    def test_account_edit_on_blank_amount_leg(self, tmp_path):
+        # The web row carries the filled-in amount of a leg the ledger leaves
+        # blank; matching it against the ledger text used to find nothing.
+        from istota.money.core.edit import edit_transaction
+
+        ledger = _editable_ledger(tmp_path)
+        result = edit_transaction(
+            ledger, "txn-coffee",
+            old_account="Assets:Bank:Checking", old_position="-5.00 USD",
+            new_account="Expenses:Food:Restaurants", new_position="-5.00 USD",
+        )
+        assert result["status"] == "ok", result
+        block = _block_for_id(ledger, "txn-coffee")
+        assert "  Expenses:Food:Restaurants\n" in block + "\n"
+        assert "Assets:Bank:Checking" not in block
+
+    def test_untouched_save_keeps_backslash_in_narration(self, tmp_path):
+        from istota.money.core.edit import edit_transaction
+
+        ledger = tmp_path / "main.beancount"
+        ledger.write_text(
+            "2024-01-01 open Assets:Bank:Checking\n"
+            "2024-01-01 open Expenses:Food:Coffee\n\n"
+            '2024-02-01 * "Acme" "a\\\\b \\"q\\""\n'
+            '  id: "txn-bs"\n'
+            "  Expenses:Food:Coffee   5.00 USD\n"
+            "  Assets:Bank:Checking\n"
+        )
+        before = ledger.read_text()
+        result = edit_transaction(
+            ledger, "txn-bs", new_payee="Acme", new_narration='a\\b "q"',
+        )
+        assert result["status"] == "ok", result
+        assert result["changed"] is False
+        assert ledger.read_text() == before
+
+
+class TestEditHoldsLockAcrossRead:
+    def test_append_during_edit_is_not_lost(self, tmp_path, monkeypatch):
+        # The edit read the file outside the lock, so an append landing
+        # between its read and its write was overwritten by the stale text.
+        from istota.money.core import edit as edit_mod
+        from istota.money.core.transactions import append_to_ledger
+
+        ledger = _editable_ledger(tmp_path)
+        real_rewrite = edit_mod._rewrite_header
+        appended = threading.Event()
+        workers = []
+
+        # _rewrite_header runs after the edit has read the file's text.
+        def rewrite_then_race(*args, **kwargs):
+            out = real_rewrite(*args, **kwargs)
+            if not workers:
+                def worker():
+                    append_to_ledger(ledger, [
+                        '2024-03-01 * "Shop" "Racing append"\n'
+                        "  Expenses:Food:Coffee   1.00 USD\n"
+                        "  Assets:Bank:Checking"
+                    ])
+                    appended.set()
+                t = threading.Thread(target=worker)
+                workers.append(t)
+                t.start()
+                appended.wait(timeout=0.5)
+            return out
+
+        monkeypatch.setattr(edit_mod, "_rewrite_header", rewrite_then_race)
+        result = edit_mod.edit_transaction(ledger, "txn-coffee", new_narration="Latte")
+        workers[0].join(timeout=12)
+        assert result["status"] == "ok", result
+        text = ledger.read_text()
+        assert "Racing append" in text
+        assert '"Latte"' in text
+
 
 class TestWriterLockCoverage:
     """ISSUE-104: the contended writers (Monarch sync append, manual add)

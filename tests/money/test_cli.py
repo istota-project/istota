@@ -1897,6 +1897,30 @@ class TestEditTransactionCLI:
         assert output["status"] == "ok"
         assert "Expenses:Food:Restaurants" in ledger.read_text()
 
+    def test_account_without_old_account_exits_nonzero(self, runner, tmp_path):
+        # ISSUE-1007: reported ok and stamped `edited:` while changing nothing.
+        ledger = tmp_path / "ledgers" / "main.beancount"
+        ledger.parent.mkdir(parents=True)
+        ledger.write_text(
+            "2024-01-01 open Assets:Bank:Checking\n"
+            "2024-01-01 open Expenses:Food:Coffee\n"
+            "2024-01-01 open Expenses:Food:Restaurants\n\n"
+            '2024-02-01 * "Acme" "Coffee"\n'
+            '  id: "txn-1"\n'
+            "  Expenses:Food:Coffee   5.00 USD\n"
+            "  Assets:Bank:Checking\n"
+        )
+        before = ledger.read_text()
+        result = _invoke(runner, [
+            "edit-transaction", "--id", "txn-1",
+            "--account", "Expenses:Food:Restaurants",
+        ], tmp_path=tmp_path, ledgers=[{"name": "default", "path": ledger}])
+        assert result.exit_code == 1, result.output
+        output = json.loads(result.output)
+        assert output["status"] == "error"
+        assert "--old-account" in output["error"]
+        assert ledger.read_text() == before
+
     def test_edit_transaction_not_found_exits_nonzero(self, runner, tmp_path):
         ledger = tmp_path / "ledgers" / "main.beancount"
         ledger.parent.mkdir(parents=True)

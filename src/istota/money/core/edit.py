@@ -111,29 +111,31 @@ def backfill_ledger_ids(ledger_path: Path) -> dict:
     if not ledger_path.exists():
         return {"status": "error", "error": f"Ledger not found: {ledger_path}"}
 
-    entries, load_errors, _ = load_file(str(ledger_path))
-    if load_errors:
-        return {
-            "status": "error",
-            "error": "Ledger has validation errors; fix before backfilling ids",
-            "validation_errors": [str(e.message) for e in load_errors[:10]],
-        }
-
-    # filename -> list of header linenos needing an id
-    targets: dict[str, list[int]] = {}
-    for e in entries:
-        if not isinstance(e, Transaction) or e.meta.get("id"):
-            continue
-        fn = e.meta.get("filename")
-        ln = e.meta.get("lineno")
-        if fn is None or ln is None:
-            continue
-        targets.setdefault(fn, []).append(int(ln))
-
-    if not targets:
-        return {"status": "ok", "stamped": 0, "files": []}
-
+    # Held from the load on: the line numbers below go stale if another
+    # writer changes the file before the ids are inserted.
     with _ledger_lock(ledger_path):
+        entries, load_errors, _ = load_file(str(ledger_path))
+        if load_errors:
+            return {
+                "status": "error",
+                "error": "Ledger has validation errors; fix before backfilling ids",
+                "validation_errors": [str(e.message) for e in load_errors[:10]],
+            }
+
+        # filename -> list of header linenos needing an id
+        targets: dict[str, list[int]] = {}
+        for e in entries:
+            if not isinstance(e, Transaction) or e.meta.get("id"):
+                continue
+            fn = e.meta.get("filename")
+            ln = e.meta.get("lineno")
+            if fn is None or ln is None:
+                continue
+            targets.setdefault(fn, []).append(int(ln))
+
+        if not targets:
+            return {"status": "ok", "stamped": 0, "files": []}
+
         snapshots: dict[Path, str] = {}
         stamped = 0
         for fn, linenos in targets.items():
@@ -174,7 +176,7 @@ _QUOTED_RE = _re.compile(_QUOTED)
 
 
 def _quote(value: str) -> str:
-    return '"' + str(value).replace('"', '\\"') + '"'
+    return '"' + str(value).replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
 def _rewrite_header(
@@ -268,21 +270,50 @@ def edit_transaction(
     to pick the leg when an account repeats) are edited; every other line
     (other postings, ``id:``, comments, tags, links) is preserved. An
     ``edited: "<today>"`` metadata line is stamped so Monarch sync knows not
-    to overwrite the change.
+    to overwrite the change. Changing an account or amount without
+    ``old_account`` is refused. An edit that changes nothing writes nothing
+    and returns ``changed: False``.
 
-    Runs under the ledger lock; the file is backed up and written atomically,
-    then the root ledger is re-validated with ``bean-check``. If validation
-    fails (e.g. an amount edit unbalanced the entry), the file is restored
-    byte-for-byte and the validation errors are returned.
+    The whole read-modify-write runs under the ledger lock, so an append
+    landing between the read and the write cannot be overwritten. The file
+    is backed up and written atomically, then the root ledger is re-validated
+    with ``bean-check``. If validation fails (e.g. an amount edit unbalanced
+    the entry), the file is restored byte-for-byte and the validation errors
+    are returned.
     """
+    ledger_path = Path(ledger_path)
+    if not ledger_path.exists():
+        return {"status": "error", "error": f"Ledger not found: {ledger_path}"}
+    with _ledger_lock(ledger_path):
+        return _edit_transaction_locked(
+            ledger_path,
+            txn_id,
+            old_account=old_account,
+            old_position=old_position,
+            new_date=new_date,
+            new_payee=new_payee,
+            new_narration=new_narration,
+            new_account=new_account,
+            new_position=new_position,
+        )
+
+
+def _edit_transaction_locked(
+    ledger_path: Path,
+    txn_id: str,
+    *,
+    old_account: str | None,
+    old_position: str | None,
+    new_date: str | None,
+    new_payee: str | None,
+    new_narration: str | None,
+    new_account: str | None,
+    new_position: str | None,
+) -> dict:
     from datetime import date as _date
 
     from beancount.core.data import Transaction
     from beancount.loader import load_file
-
-    ledger_path = Path(ledger_path)
-    if not ledger_path.exists():
-        return {"status": "error", "error": f"Ledger not found: {ledger_path}"}
 
     entries, _load_errors, _ = load_file(str(ledger_path))
     matches = [
@@ -299,6 +330,23 @@ def edit_transaction(
             "error": f"Ambiguous id {txn_id!r}: {len(matches)} transactions share it",
         }
     target = matches[0]
+
+    # Without old_account no posting is selected, so the posting rewrite below
+    # would be skipped while the edit still reported the new account (ISSUE-1007).
+    if (new_account is not None or new_position is not None) and not old_account:
+        return {
+            "status": "error",
+            "error": (
+                "Changing a posting's account or amount needs --old-account "
+                "(old_account) naming the posting to edit, plus --old-position "
+                "when that account appears on more than one leg"
+            ),
+        }
+
+    # The web form sends "" for a payee it showed empty; on a narration-only
+    # header that would add an empty payee and make every save a change.
+    if target.payee is None and new_payee == "":
+        new_payee = None
 
     filename = target.meta.get("filename")
     lineno = target.meta.get("lineno")
@@ -347,16 +395,24 @@ def edit_transaction(
         or (new_position is not None and _norm_amount(new_position) != _norm_amount(old_position or ""))
     )
     if posting_changed:
-        matched = False
+        # An exact amount match wins. A leg the ledger leaves blank (beancount
+        # fills it in) is matched by account alone: callers such as the web
+        # form send its filled-in amount, which is never in the text.
+        exact_idx = None
+        blank_idx = None
         for idx in range(body_start, body_end):
             split = _split_posting(lines[idx])
-            if not split:
+            if not split or split[1] != old_account:
                 continue
-            indent, account, newline, amount = split
-            if account != old_account:
-                continue
-            if old_position and _norm_amount(amount) != _norm_amount(old_position):
-                continue
+            amount = split[3]
+            if not old_position or _norm_amount(amount) == _norm_amount(old_position):
+                exact_idx = idx
+                break
+            if not _norm_amount(amount) and blank_idx is None:
+                blank_idx = idx
+        target_idx = exact_idx if exact_idx is not None else blank_idx
+        if target_idx is not None:
+            indent, account, newline, amount = _split_posting(lines[target_idx])
             # Cost basis ({...}) and price annotations (@ / @@) live in the
             # amount token. The surgical rewrite re-emits new_position verbatim,
             # so an amount edit would silently drop the lot — and the entry can
@@ -378,13 +434,13 @@ def edit_transaction(
                 }
             final_account = new_account or account
             final_amount = new_position if new_position is not None else amount
+            if not _norm_amount(amount) and _norm_amount(final_amount) == _norm_amount(old_position or ""):
+                final_amount = amount  # keep a filled-in leg blank
             rebuilt = indent + final_account
             if final_amount:
                 rebuilt += "  " + _norm_amount(final_amount)
-            lines[idx] = rebuilt + newline
-            matched = True
-            break
-        if not matched:
+            lines[target_idx] = rebuilt + newline
+        else:
             return {
                 "status": "error",
                 "error": (
@@ -392,6 +448,18 @@ def edit_transaction(
                     f"on transaction {txn_id}"
                 ),
             }
+
+    # An edit that changes nothing must not stamp `edited:`: the stamp opts the
+    # entry out of every later Monarch sync.
+    if "".join(lines) == original:
+        return {
+            "status": "ok",
+            "id": txn_id,
+            "file": str(file_path),
+            "changed": False,
+            "old": old_summary,
+            "new": old_summary,
+        }
 
     # 3) Stamp / refresh edited metadata.
     today = _date.today().isoformat()
@@ -407,22 +475,22 @@ def edit_transaction(
 
     new_text = "".join(lines)
 
-    with _ledger_lock(ledger_path):
-        backup_ledger(file_path)
-        _atomic_write(file_path, new_text)
-        ok, errors = run_bean_check(ledger_path)
-        if not ok:
-            _atomic_write(file_path, original)
-            return {
-                "status": "error",
-                "error": "Edit produced an invalid ledger; rolled back",
-                "validation_errors": errors[:10],
-            }
+    backup_ledger(file_path)
+    _atomic_write(file_path, new_text)
+    ok, errors = run_bean_check(ledger_path)
+    if not ok:
+        _atomic_write(file_path, original)
+        return {
+            "status": "error",
+            "error": "Edit produced an invalid ledger; rolled back",
+            "validation_errors": errors[:10],
+        }
 
     return {
         "status": "ok",
         "id": txn_id,
         "file": str(file_path),
+        "changed": True,
         "old": old_summary,
         "new": {
             "date": new_date or old_summary["date"],
