@@ -48,6 +48,11 @@ class EnvSpec:
     # developer skill's forge tokens, which its git credential helper fetches
     # with `istota-credential env` inside the sandbox when the broker is off.
     by_name: bool = False
+    # Resolves only for an admin's task. For an operator credential the repos
+    # bind and the broker's forge bindings already keep to admins: the
+    # developer skill's forge tokens, which reached every user's task through
+    # this spec alone (ISSUE-1104).
+    admin_only: bool = False
     # Withhold this var from Claude's subprocess and hand it to the skill proxy
     # instead — same routing as ``sensitive``, but without the credential
     # semantics (no auto-authorization, no manifest lookup, no

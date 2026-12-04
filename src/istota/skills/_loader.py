@@ -68,6 +68,7 @@ def _parse_env_specs(data: list[dict]) -> list[EnvSpec]:
             key=entry.get("key", ""),
             sensitive=bool(entry.get("sensitive", False)),
             by_name=bool(entry.get("by_name", False)),
+            admin_only=bool(entry.get("admin_only", False)),
             proxy_only=bool(entry.get("proxy_only", False)),
             fallback_var=entry.get("fallback_var", ""),
             gate_has_discovered_calendars=bool(

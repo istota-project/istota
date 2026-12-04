@@ -70,6 +70,9 @@ def _resolve_env_spec(
     derive_authorized_skills passes True so an instance-wide
     EnvironmentFile fallback cannot trigger per-user auto-authorization.
     """
+    # Ahead of the fallback too, or an operator's environment would hand it on.
+    if spec.admin_only and not ctx.is_admin:
+        return None
     val = _resolve_env_spec_primary(spec, ctx)
     if val is not None:
         return val
