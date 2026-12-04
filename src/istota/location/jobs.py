@@ -30,9 +30,13 @@ GARMIN_TRACK_IMPORT_JOB = ModuleJob(
 )
 
 
-def jobs_for_user(framework_db_path: Path | None, user_id: str) -> list[dict]:
-    """The location module's jobs for ``user_id``: none without Garmin tokens."""
-    if not health_garmin.tokens_stored(framework_db_path, user_id):
+def jobs_for_user(framework_db_path: Path | None, user_id: str) -> list[dict] | None:
+    """The location module's jobs for ``user_id``: none without Garmin tokens,
+    and ``None`` when the token probe could not tell (ISSUE-1018)."""
+    stored = health_garmin.tokens_stored(framework_db_path, user_id)
+    if stored is None:
+        return None
+    if not stored:
         return []
     job = GARMIN_TRACK_IMPORT_JOB
     return [

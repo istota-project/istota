@@ -101,6 +101,9 @@ def main(argv: list[str] | None = None) -> int:
     except gm.GarminRateLimited:
         logger.error("Garmin rate-limited — aborting; retry later")
         return 3
+    except gm.GarminUnavailable as exc:
+        logger.error("Garmin could not be reached (%s) — retry later", exc)
+        return 4
     _print_report(result)
     return 0
 

@@ -180,3 +180,8 @@ async def api_garmin_import_tracks(
             {"status": "error", "error": "Garmin rate-limited — try again later"},
             status_code=429,
         )
+    except health_garmin.GarminUnavailable:
+        return JSONResponse(
+            {"status": "error", "error": "Garmin could not be reached — try again later"},
+            status_code=503,
+        )

@@ -48,6 +48,9 @@ class SyncResult:
     days_processed: int = 0
     errors: list[str] = field(default_factory=list)
     auth_error: bool = False
+    # The run never reached Garmin's data (rehydrate failed for a reason that
+    # is not dead tokens), so it counts as a failed run (ISSUE-1014).
+    unreachable: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -57,6 +60,7 @@ class SyncResult:
             "days_processed": self.days_processed,
             "errors": list(self.errors),
             "auth_error": self.auth_error,
+            "unreachable": self.unreachable,
         }
 
 
@@ -419,8 +423,10 @@ def sync_garmin(
             result.errors.append(str(exc))
             _note_token_expired(ctx, framework_db_path, config, "token_expired")
             return result
-        except gm.GarminNotInstalled as exc:
+        except (gm.GarminNotInstalled, gm.GarminUnavailable, gm.GarminRateLimited) as exc:
+            # Not a verdict on the tokens: keep them and let the next run try.
             result.errors.append(str(exc))
+            result.unreachable = True
             return result
 
     dates = _iter_dates(today=today, days_back=days_back)
