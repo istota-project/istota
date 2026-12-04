@@ -137,6 +137,8 @@ def test_prune_ignores_default_briefings(install):
 
 @pytest.mark.parametrize("declaration", [
     {"name": "new"}, {"name": "new", "cron": "bad", "output": "email"},
+    # Valid to croniter, never fires: raised from the scheduler's loop (ISSUE-1089).
+    {"name": "new", "cron": "0 0 31 2 *", "output": "email"},
     {"name": "new", "cron": "0 7 * * *", "output": "invalid"},
     {"name": "new", "cron": "0 7 * * *", "conversation_token": "other-room"},
 ])

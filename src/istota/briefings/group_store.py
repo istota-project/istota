@@ -132,8 +132,11 @@ def list_definitions(conn, group_id):
 def validate_definition_save(conn, config, group_id, payload, *, actor_id, expected_revision,
                              definition_id=None, is_admin=False):
     """Read-only save checks, shared with operator plan previews."""
+    old = get_definition(conn, definition_id) if definition_id is not None else None
     try:
-        value = validate_group_definition_payload(payload)
+        # A stored cron is read back with the shape check only, so an owner can
+        # still disable a definition saved before the fire check (ISSUE-1089).
+        value = validate_group_definition_payload(payload, stored_cron=old["cron"] if old else None)
     except (ValueError, TypeError, KeyError, OSError) as exc:
         raise GroupError(422, "invalid_definition", "Invalid briefing definition") from exc
     if type(expected_revision) is not int or expected_revision < 0:
@@ -141,7 +144,6 @@ def validate_definition_save(conn, config, group_id, payload, *, actor_id, expec
     _require_author(conn, config, group_id, actor_id, is_admin)
     if value["channel"] not in available_channels(config):
         raise GroupError(422, "channel_unavailable", "Delivery channel is unavailable")
-    old = get_definition(conn, definition_id) if definition_id is not None else None
     if definition_id is not None and (old is None or old["deleted_at"]):
         raise GroupError(404, "definition_not_found", "Briefing not found")
     if old and old["group_id"] != group_id:

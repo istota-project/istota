@@ -369,3 +369,19 @@ def test_stored_null_directive_snapshots_and_applies_unchanged(install):
         assert store.list_definitions(conn, "team")[0]["revision"] == 1
     _, operations = preview(install, [{"group_id": "team", "name": "daily", "title": "Renamed"}])
     assert [change["path"] for change in operations[0].changes] == [["title"]]
+
+
+def test_a_stored_definition_whose_cron_never_fires_still_snapshots_lists_and_saves(install):
+    # ISSUE-1089: refused at save, but a row stored before the check must not stop
+    # the snapshot, the owner's list or an edit that leaves the cron alone.
+    from istota.briefings import group_service
+
+    assert execute(install, [definition()]).exit_code == 2
+    with db.get_db(install[1].db_path) as conn:
+        conn.execute("UPDATE group_briefing_configs SET cron = '0 0 31 2 *', enabled = 1")
+    document, _ = snapshot.gather(install[0])
+    assert document["group_briefings"][0]["cron"] == "0 0 31 2 *"
+    with db.get_db(install[1].db_path) as conn:
+        [listed] = group_service.definitions(conn, install[1], "alice", "team")["items"]
+    assert listed["next_run"] is None
+    assert execute(install, [{"group_id": "team", "name": "daily", "title": "Renamed"}]).exit_code == 2

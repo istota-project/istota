@@ -139,6 +139,35 @@ class TestValidateBriefingSchedule:
             )
 
 
+class TestTheBriefingCron:
+    """ISSUE-1089: a cron the scheduler cannot evaluate was stored as given, and
+    raised out of `check_briefings` for every user after the next restart."""
+
+    @pytest.mark.parametrize("cron", ["every morning", "0 6 * *", "61 6 * * *", "0 0 31 2 *",
+                                      "0 0 1 1 * 0 2001"])
+    def test_a_cron_the_scheduler_cannot_run_is_refused(self, config, cron):
+        with pytest.raises(ValueError, match="cron") as raised:
+            validate_briefing_schedule(
+                config, _payload(cron=cron), user_id="alice", name_required=True,
+            )
+        assert not isinstance(raised.value, RouteRefused)
+
+    def test_an_unchanged_stored_cron_is_not_rejudged(self, config):
+        # A row stored before the check can still be switched off or re-routed.
+        with db.get_db(config.db_path) as conn:
+            conn.execute(
+                "INSERT INTO briefing_configs (user_id, name, cron_expression, "
+                "conversation_token, components, output) "
+                "VALUES ('alice', 'morning', '0 6 * *', 'alerts-alice', '{}', 'talk')"
+            )
+        stored = user_briefings.get_briefing(config.db_path, "alice", "morning")
+        cleaned = validate_briefing_schedule(
+            config, _payload(cron="0 6 * *", enabled=False), user_id="alice",
+            stored=stored, name_required=True,
+        )
+        assert cleaned["cron"] == "0 6 * *" and cleaned["enabled"] is False
+
+
 class TestTheFamily:
     def test_route_tokens_are_the_channels_plus_member_rooms(self, config):
         _talk_room(config, "conv-team", ["alice"])

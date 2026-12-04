@@ -75,6 +75,10 @@ _expunge_warned_hosts: set[str] = set()
 # the way to reach a thread older than that.
 _MINE_THREAD_MAX_IDS = 25
 
+# Attachment names a verb's answer lists; the sender chooses how many parts a
+# mail has, so past this they are counted instead (ISSUE-1069).
+_ATTACHMENT_NAMES_LISTED = 50
+
 # A message id is about to become IMAP protocol text inside a quoted string.
 # imap-tools escapes `"` and `\` but passes CR/LF and non-ASCII through, and
 # neither is legal in an RFC 3501 quoted string: the first would break out of the
@@ -729,6 +733,7 @@ def download_attachments(
     folder: str = "INBOX",
     config: EmailConfig | None = None,
     max_total_bytes: int | None = None,
+    max_count: int | None = None,
 ) -> list[Path]:
     """
     Download attachments for an email directly to target_dir.
@@ -752,6 +757,10 @@ def download_attachments(
             the peak memory are the sender's choice regardless of this value.
             Bounding those needs a BODYSTRUCTURE probe and a selective part
             fetch, which this client does not do.
+        max_count: Stop once this many attachments have been written. ``None``
+            means no cap. The byte budget costs an empty part nothing, so
+            without this one message can write thousands of files
+            (ISSUE-1069).
 
     Returns:
         The paths actually written, which is **not** one per declared
@@ -773,12 +782,18 @@ def download_attachments(
 
     downloaded = []
     written = 0
+    over_count = 0
     with imap_session(config) as mailbox:
         _select(mailbox, folder, config)
 
         for msg in mailbox.fetch(AND(uid=email_id), mark_seen=False):
             for att in msg.attachments:
                 if not isinstance(att.filename, str) or not att.filename:
+                    continue
+                # Before any path work, and logged once below: the sender
+                # chooses how many parts there are.
+                if max_count is not None and len(downloaded) >= max_count:
+                    over_count += 1
                     continue
                 file_path = _attachment_destination(dest_root, att.filename, email_id)
                 if file_path is None:
@@ -817,7 +832,33 @@ def download_attachments(
                 written += len(payload)
                 downloaded.append(file_path)
 
+    if over_count:
+        logger.warning(
+            "Skipped %d attachments on email %s past its cap of %d",
+            over_count, email_id, max_count,
+        )
     return downloaded
+
+
+def attachment_count_cap(value: int) -> int | None:
+    """`[scheduler] email_max_attachments` as `download_attachments` takes it.
+
+    0 or below is no cap, as for the byte caps beside it.
+    """
+    return value if value > 0 else None
+
+
+def attachments_not_saved(declared: list[str], saved: list[Path]) -> tuple[list[str], int]:
+    """The declared names that did not land, and how many parts did not.
+
+    Two readings because one cannot give both: names sharing a leaf (many
+    `scan.pdf`) all match the first saved copy, so the name diff misses every
+    part the count cap dropped after it (ISSUE-1069), while the count says how
+    many and not which.
+    """
+    landed = {p.name for p in saved}
+    names = [n for n in declared if attachment_leaf_name(n) not in landed]
+    return names, max(len(declared) - len(saved), len(names))
 
 
 def _attachment_destination(
@@ -2546,7 +2587,8 @@ def cmd_read(args):
             "message_id": email.message_id,
             "references": email.references,
             "in_reply_to": email.in_reply_to,
-            "attachments": email.attachment_manifest,
+            "attachments": email.attachment_manifest[:_ATTACHMENT_NAMES_LISTED],
+            "attachment_count": len(email.attachment_manifest),
             "body": _frame_untrusted(email.body_text or email.body),
             "body_html": _frame_untrusted(email.body_html) if email.body_html else "",
         },
@@ -2699,16 +2741,21 @@ def cmd_attachments(args):
         return err
 
     dest = Path(args.dest)
+    # The poll's cap: the sender chooses how many parts a mail has (ISSUE-1069).
+    from ...config import load_config
+    max_count = attachment_count_cap(
+        load_config(apply_db_overlays=False).scheduler.email_max_attachments,
+    )
     saved = download_attachments(
         args.id, target_dir=dest, folder=folder, config=account.config,
+        max_count=max_count,
     )
     # Matched on the leaf, since a kept name may carry a directory component
     # and the manifest carries the name as the sender spelled it.
-    landed = {p.name for p in saved}
-    skipped = [
-        name for name in (entry.get("filename") for entry in email.attachment_manifest)
-        if name and attachment_leaf_name(name) not in landed
-    ]
+    skipped, skipped_count = attachments_not_saved(
+        [n for n in (entry.get("filename") for entry in email.attachment_manifest) if n],
+        saved,
+    )
     return {
         "status": "ok",
         "account": account.slug,
@@ -2717,7 +2764,8 @@ def cmd_attachments(args):
         "count": len(saved),
         "saved": [str(p) for p in saved],
         "declared": len(email.attachment_manifest),
-        "skipped": skipped,
+        "skipped": skipped[:_ATTACHMENT_NAMES_LISTED],
+        "skipped_count": skipped_count,
     }
 
 

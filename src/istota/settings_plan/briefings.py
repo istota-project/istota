@@ -5,12 +5,11 @@ from copy import deepcopy
 from dataclasses import replace
 import sqlite3
 
-from croniter import croniter
-
 from istota import db, user_briefings
 from istota.briefings import _migrate, db as bdb
 from istota.briefings.models import (
-    BriefingBlock, BlockSource, parse_json_dict, presentation_for_options, validate_block_options,
+    BriefingBlock, BlockSource, briefing_cron_runs, parse_json_dict, presentation_for_options,
+    validate_block_options,
 )
 from istota.config import BriefingConfig, _apply_user_briefings
 from istota.config_editor.secrets import redact_document
@@ -44,9 +43,9 @@ def _schedule_digest(conn, user):
 def _validate_schedule(conn, config, user, definition, path, previous=None):
     """`previous` is the stored definition; a destination it already holds is
     checked as `stored` (see profiles.validate_destination)."""
-    if not croniter.is_valid(definition["cron"]):
-        raise ExecutionError("validation_error", [*path, "cron"])
     previous = previous or {}
+    if not briefing_cron_runs(definition["cron"], stored=previous.get("cron")):
+        raise ExecutionError("validation_error", [*path, "cron"])
     try:
         validate_destination(conn, config, user, definition["output"],
                              stored=definition["output"] == previous.get("output"))

@@ -3932,6 +3932,26 @@ async def _search_talk_api(
     return out
 
 
+def _talk_hit_visible(conn, user_id: str, here: str | None, token: str | None) -> bool:
+    """Whether a Talk search hit may be shown to `user_id`.
+
+    The Talk search runs as the bot, so it answers from every conversation the
+    bot is in, other users' private rooms included. A hit stays only in the
+    room the command was sent from or a room the user is a current member of.
+    """
+    from istota.rooms.scopes import is_current_member
+
+    if not token:
+        return False
+    if token == here:
+        return True
+    try:
+        return is_current_member(conn, token, user_id)
+    except Exception:  # noqa: BLE001 - fail toward hiding
+        logger.debug("membership read failed for a Talk search hit", exc_info=True)
+        return False
+
+
 @dataclass
 class SearchArgs:
     scope: str | None  # None=current room, "all", or a conversation token
@@ -4106,6 +4126,10 @@ async def cmd_search(ctx: CommandContext):
         token = result.get("conversation_token")
         if token:
             result["conversation_token"] = db.resolve_room_token(conn, "talk", token) or token
+    talk_results = [
+        r for r in talk_results
+        if _talk_hit_visible(conn, user_id, conversation_token, r.get("conversation_token"))
+    ]
     scope = parsed.scope
     if scope and scope != "all":
         scope = db.resolve_room_token(conn, ctx.surface, scope) or db._canonical_room_token(conn, scope)
