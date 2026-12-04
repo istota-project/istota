@@ -1245,6 +1245,75 @@ class TestLedgerHasPosting:
         synced = self._txn()
         assert _ledger_has_posting(ledger, synced, "Income:Consulting") is True
 
+    def test_a_payee_holding_an_escaped_quote_matches(self, tmp_path):
+        """ISSUE-1032: the header was read up to the first quote, so the
+        escaped one in `Joe's "Diner"` truncated the payee and nothing matched."""
+        ledger = tmp_path / "main.beancount"
+        ledger.write_text(
+            format_beancount_transaction(
+                date(2026, 5, 1), 'Joe\'s "Diner" \\ Bar', "Dinner",
+                "Income:Consulting", "Assets:Bank:Checking", 13.99,
+            ) + "\n"
+        )
+        synced = self._txn(merchant='Joe\'s "Diner" \\ Bar')
+        assert _ledger_has_posting(ledger, synced, "Income:Consulting") is True
+        assert _ledger_has_posting(ledger, synced, "Income:Sales") is False
+
+    def test_an_entry_written_before_backslashes_were_escaped_still_matches(self, tmp_path):
+        ledger = tmp_path / "main.beancount"
+        ledger.write_text(
+            '2026-05-01 * "AC\\DC" "Tickets"\n'
+            '  Assets:Bank:Checking          13.99 USD\n'
+            '  Income:Consulting            -13.99 USD\n'
+        )
+        synced = self._txn(merchant="AC\\DC")
+        assert _ledger_has_posting(ledger, synced, "Income:Consulting") is True
+
+
+class TestSyncMonarchCategoryChangeOnAQuotedMerchant:
+    """ISSUE-1032, through the reconciler: a recategorized merchant holding a
+    quote books a category-change entry instead of a phantom skip."""
+
+    def _config(self):
+        return MonarchConfig(
+            credentials=MonarchCredentials(session_id="s", csrftoken="c"),
+            sync=MonarchSyncSettings(default_account="Assets:Bank:Checking"),
+            accounts={}, categories={}, tags=MonarchTagFilters(),
+        )
+
+    def _txn(self, category):
+        return {
+            "id": "mon-q", "date": "2026-05-01",
+            "merchant": {"name": 'Joe\'s "Diner"'},
+            "category": {"name": category},
+            "account": {"displayName": "Checking"},
+            "amount": -24.00, "notes": "", "tags": [],
+        }
+
+    def test_the_change_is_booked(self, tmp_path):
+        import sqlite3
+
+        from istota.money.db import init_db as money_init_db
+
+        ledger = tmp_path / "main.beancount"
+        ledger.write_text("")
+        db_path = tmp_path / "money.db"
+        money_init_db(db_path)
+        conn = sqlite3.connect(str(db_path))
+        conn.row_factory = sqlite3.Row
+        try:
+            sync_monarch(ledger, self._config(), db_conn=conn,
+                         transactions=[self._txn("Groceries")])
+            conn.commit()
+            second = sync_monarch(ledger, self._config(), db_conn=conn,
+                                  transactions=[self._txn("Restaurants")])
+            conn.commit()
+        finally:
+            conn.close()
+        assert second.get("phantom_change_skipped_count", 0) == 0
+        assert second["category_changed_count"] == 1
+        assert "Recategorized in Monarch" in ledger.read_text()
+
 
 class TestSyncMonarchNullAccountName:
     """A Monarch row whose account carries an explicit JSON null.

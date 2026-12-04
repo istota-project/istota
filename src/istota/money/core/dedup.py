@@ -32,10 +32,31 @@ def compute_transaction_hash(
 
 _ESCAPE_RE = re.compile(r"\\(.)", re.DOTALL)
 
+# A beancount string literal, escaped quotes and backslashes included.
+QUOTED_STRING = r'"(?:[^"\\]|\\.)*"'
 
-def _unescape(raw: str) -> str:
+# A transaction header, `YYYY-MM-DD * "payee" "narration"`: the date, then
+# the first string's body still escaped. The one header reader for the ledger
+# scans here and in `transactions._ledger_has_posting` (ISSUE-1032).
+LEDGER_HEADER_RE = re.compile(
+    r'^(\d{4}-\d{2}-\d{2})\s+[*!]\s+"((?:[^"\\]|\\.)*)"',
+    re.MULTILINE,
+)
+
+
+def unescape_string(raw: str) -> str:
     """A beancount string literal's body as beancount reads it."""
     return _ESCAPE_RE.sub(lambda m: "\n" if m.group(1) == "n" else m.group(1), raw)
+
+
+def payee_spellings(raw: str) -> set[str]:
+    """The payees a header's escaped payee text can stand for.
+
+    The unescaped payee is what a writer was given; the raw text still
+    matches entries written before backslashes were escaped (ISSUE-1031),
+    when `AC\\DC` went into the file as it came.
+    """
+    return {unescape_string(raw), raw}
 
 
 def parse_ledger_transactions(ledger_path: Path) -> set[str]:
@@ -57,12 +78,6 @@ def parse_ledger_transactions(ledger_path: Path) -> set[str]:
         for f in imports_dir.glob("*.beancount"):
             texts.append(f.read_text(encoding="utf-8"))
 
-    # Match transaction header: YYYY-MM-DD * "payee" "narration"; the payee
-    # may hold escaped quotes and backslashes.
-    txn_pattern = re.compile(
-        r'^(\d{4}-\d{2}-\d{2})\s+[*!]\s+"((?:[^"\\]|\\.)*)"',
-        re.MULTILINE,
-    )
     # Match posting line with amount: e.g. "  Expenses:Food  50.00 USD"
     amount_pattern = re.compile(
         r'^\s+\S+\s+(-?[\d,]+\.?\d*)\s+[A-Z]{3}',
@@ -70,7 +85,7 @@ def parse_ledger_transactions(ledger_path: Path) -> set[str]:
     )
 
     for content in texts:
-        for match in txn_pattern.finditer(content):
+        for match in LEDGER_HEADER_RE.finditer(content):
             txn_date = match.group(1)
             payee = match.group(2)
 
@@ -82,10 +97,7 @@ def parse_ledger_transactions(ledger_path: Path) -> set[str]:
                 continue
 
             amount = abs(float(amount_match.group(1).replace(",", "")))
-            # The unescaped payee is what the importer compares; the raw text
-            # still matches entries written before backslashes were escaped
-            # (ISSUE-1031), when `AC\DC` went into the file as it came.
-            hashes.add(compute_transaction_hash(txn_date, amount, _unescape(payee)))
-            hashes.add(compute_transaction_hash(txn_date, amount, payee))
+            for spelling in payee_spellings(payee):
+                hashes.add(compute_transaction_hash(txn_date, amount, spelling))
 
     return hashes

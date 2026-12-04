@@ -20,7 +20,12 @@ from typing import TYPE_CHECKING, Callable
 
 from istota.lib.atomic_write import replace_at
 
-from .dedup import compute_transaction_hash, parse_ledger_transactions
+from .dedup import (
+    LEDGER_HEADER_RE,
+    compute_transaction_hash,
+    parse_ledger_transactions,
+    payee_spellings,
+)
 from .ids import new_txn_id
 from .models import (
     MonarchConfig,
@@ -962,13 +967,10 @@ def _ledger_has_posting(ledger_path: Path, synced_txn, expected_account: str) ->
     target_date = synced_txn.txn_date
     target_merchant = synced_txn.merchant.strip()
 
-    # Beancount transaction header: YYYY-MM-DD * "payee" "narration"
-    header_re = re.compile(r'^(\d{4}-\d{2}-\d{2})\s+[*!]\s+"([^"]*)"', re.MULTILINE)
-
-    for m in header_re.finditer(text):
+    for m in LEDGER_HEADER_RE.finditer(text):
         if m.group(1) != target_date:
             continue
-        if m.group(2).strip() != target_merchant:
+        if target_merchant not in {p.strip() for p in payee_spellings(m.group(2))}:
             continue
         # Posting block runs until the next blank line or next transaction.
         body = text[m.end():].split("\n\n", 1)[0]

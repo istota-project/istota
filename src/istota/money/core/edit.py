@@ -34,6 +34,7 @@ from istota.lib.file_lock import exclusive_lock
 
 from .ids import new_txn_id
 from .ledger import run_bean_check
+from .dedup import QUOTED_STRING
 from .transactions import backup_ledger, quote_string
 
 __all__ = [
@@ -221,9 +222,7 @@ def backfill_ledger_ids(ledger_path: Path) -> dict:
         }
 
 
-# Quoted-string token in a beancount header (handles escaped quotes).
-_QUOTED = r'"(?:[^"\\]|\\.)*"'
-_QUOTED_RE = _re.compile(_QUOTED)
+_QUOTED_RE = _re.compile(QUOTED_STRING)
 
 
 def _rewrite_header(
