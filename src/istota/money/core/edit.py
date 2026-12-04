@@ -16,7 +16,7 @@ Three pieces live here:
   scheduler's Monarch sync both mutate the ledger tree; without this they race.
 * :func:`check_or_restore` — the one validate-or-roll-back step every
   ledger writer that runs ``bean-check`` ends on: the edit, the id backfill,
-  and the checked append behind ``invoice paid``.
+  and the checked append behind ``add-transaction`` and ``invoice paid``.
 * :func:`backfill_ledger_ids` / :func:`edit_transaction` (later stages).
 """
 
@@ -33,7 +33,7 @@ from istota.lib.file_lock import exclusive_lock
 
 from .ids import new_txn_id
 from .ledger import run_bean_check
-from .transactions import backup_ledger
+from .transactions import backup_ledger, quote_string
 
 __all__ = [
     "LedgerLocked",
@@ -225,10 +225,6 @@ _QUOTED = r'"(?:[^"\\]|\\.)*"'
 _QUOTED_RE = _re.compile(_QUOTED)
 
 
-def _quote(value: str) -> str:
-    return '"' + str(value).replace("\\", "\\\\").replace('"', '\\"') + '"'
-
-
 def _rewrite_header(
     line: str,
     *,
@@ -256,17 +252,17 @@ def _rewrite_header(
     edits: list[tuple[int, int, str]] = []
     if has_payee and len(spans) >= 2:
         if new_payee is not None:
-            edits.append((*spans[0], _quote(new_payee)))
+            edits.append((*spans[0], quote_string(new_payee)))
         if new_narration is not None:
-            edits.append((*spans[1], _quote(new_narration)))
+            edits.append((*spans[1], quote_string(new_narration)))
     elif spans:
         # Narration-only header. The single string is the narration.
         if new_narration is not None:
-            edits.append((*spans[0], _quote(new_narration)))
+            edits.append((*spans[0], quote_string(new_narration)))
         if new_payee is not None:
             # Promote to a two-string header: insert the payee before narration.
             s, _e = spans[0]
-            edits.append((s, s, _quote(new_payee) + " "))
+            edits.append((s, s, quote_string(new_payee) + " "))
 
     for start, end, repl in sorted(edits, key=lambda x: x[0], reverse=True):
         body = body[:start] + repl + body[end:]

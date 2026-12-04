@@ -885,6 +885,63 @@ class TestAppendToLedgerChecked:
         assert not ledger.exists()
 
 
+class TestAddTransactionLeavesAValidLedger:
+    """A failed add changes nothing, and payees are quoted safely (ISSUE-1031)."""
+
+    def _ledger(self, tmp_path):
+        ledger = tmp_path / "main.beancount"
+        ledger.write_text(
+            'option "operating_currency" "USD"\n'
+            "2024-01-01 open Assets:Bank:Checking\n"
+            "2024-01-01 open Expenses:Food\n"
+            "2024-01-01 open Expenses:Fun\n"
+            "\n"
+            '2024-02-01 * "Cafe" "Lunch"\n'
+            '  id: "txn-lunch"\n'
+            "  Expenses:Food  12.00 USD\n"
+            "  Assets:Bank:Checking\n"
+        )
+        return ledger
+
+    def test_a_mistyped_account_is_not_left_behind(self, tmp_path):
+        from istota.money.core.edit import edit_transaction
+
+        ledger = self._ledger(tmp_path)
+        before = ledger.read_bytes()
+
+        result = add_transaction(
+            ledger, date(2024, 3, 1), "Store", "Thing",
+            "Expenses:Fod", "Assets:Bank:Checking", 10.00,
+        )
+
+        assert result["status"] == "error"
+        assert result["validation_errors"]
+        assert ledger.read_bytes() == before
+        edited = edit_transaction(
+            ledger, "txn-lunch",
+            old_account="Expenses:Food", old_position="12.00 USD",
+            new_account="Expenses:Fun",
+        )
+        assert edited["status"] == "ok", edited
+
+    @pytest.mark.parametrize("payee", ["Store\\", "AC\\DC", 'Say "hi"'])
+    def test_a_payee_is_booked_as_given(self, tmp_path, payee):
+        from beancount.loader import load_file
+
+        ledger = self._ledger(tmp_path)
+
+        result = add_transaction(
+            ledger, date(2024, 3, 1), payee, "Thing\\",
+            "Expenses:Food", "Assets:Bank:Checking", 10.00,
+        )
+
+        assert result["status"] == "ok", result
+        entries, errors, _ = load_file(str(ledger))
+        assert not errors
+        booked = [e for e in entries if getattr(e, "date", None) == date(2024, 3, 1)]
+        assert [(e.payee, e.narration) for e in booked] == [(payee, "Thing\\")]
+
+
 class TestAddTransaction:
     def test_success(self, tmp_path):
         ledger_dir = tmp_path / "ledger"
@@ -892,7 +949,7 @@ class TestAddTransaction:
         ledger_file = ledger_dir / "main.beancount"
         ledger_file.write_text("; main ledger\n")
 
-        with patch("istota.money.core.ledger.run_bean_check") as mock_check:
+        with patch("istota.money.core.edit.run_bean_check") as mock_check:
             mock_check.return_value = (True, [])
             result = add_transaction(
                 ledger_file, date(2026, 2, 4), "Test Store", "Test purchase",
@@ -929,7 +986,7 @@ class TestAddTransaction:
             assert "Groceries" in Path(path).read_text()
             return (True, [])
 
-        with patch("istota.money.core.ledger.run_bean_check", side_effect=fake_check):
+        with patch("istota.money.core.edit.run_bean_check", side_effect=fake_check):
             result = add_transaction(
                 ledger_file, date(2026, 2, 4), "Groceries", "Weekly shop",
                 "Expenses:Food:Groceries", "Assets:Bank:Checking", 25.00,
@@ -954,7 +1011,7 @@ class TestAddTransaction:
         ledger_file = ledger_dir / "main.beancount"
         ledger_file.write_text('include "transactions/*.beancount"\n')
 
-        with patch("istota.money.core.ledger.run_bean_check") as mock_check:
+        with patch("istota.money.core.edit.run_bean_check") as mock_check:
             mock_check.return_value = (False, ["Invalid account"])
             result = add_transaction(
                 ledger_file, date(2026, 2, 4), "Store", "Purchase",
@@ -963,6 +1020,7 @@ class TestAddTransaction:
 
         assert result["status"] == "error"
         assert "validation failed" in result["error"]
+        assert ledger_file.read_text() == 'include "transactions/*.beancount"\n'
 
 
 def _xattr_eio(monkeypatch):

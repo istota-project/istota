@@ -546,6 +546,16 @@ def parse_monarch_config(
 # =============================================================================
 
 
+def quote_string(value: str) -> str:
+    """``value`` as a beancount string literal: backslash, then quote, escaped.
+
+    Escaping only the quote let a payee ending in a backslash escape the
+    closing quote and break the file, and dropped the backslash from one in
+    the middle (ISSUE-1031).
+    """
+    return '"' + str(value).replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
 def format_beancount_transaction(
     txn_date: date,
     payee: str,
@@ -561,15 +571,11 @@ def format_beancount_transaction(
     ``metadata`` renders as indented ``key: "value"`` lines between the
     header and the postings (e.g. ``{"id": ...}`` / ``{"monarch-id": ...}``).
     """
-    payee = payee.replace('"', '\\"')
-    narration = narration.replace('"', '\\"')
-
-    lines = [f'{txn_date.isoformat()} * "{payee}" "{narration}"']
+    lines = [f'{txn_date.isoformat()} * {quote_string(payee)} {quote_string(narration)}']
 
     if metadata:
         for key, value in metadata.items():
-            escaped = str(value).replace('"', '\\"')
-            lines.append(f'  {key}: "{escaped}"')
+            lines.append(f'  {key}: {quote_string(value)}')
 
     if amount < 0:
         lines.append(f'  {posting_account}  {abs(amount):.2f} {currency}')
@@ -615,8 +621,7 @@ def format_recategorization_entry(
             metadata={"id": new_txn_id()},
         )
 
-    merchant = merchant.replace('"', '\\"')
-    lines = [f'{txn_date.isoformat()} * "{merchant}" "Recategorized: business tag removed in Monarch"']
+    lines = [f'{txn_date.isoformat()} * {quote_string(merchant)} "Recategorized: business tag removed in Monarch"']
     lines.append(f'  id: "{new_txn_id()}"')
     lines.append(f'  {recategorize_account}  {abs(amount):.2f} {currency}')
     lines.append(f'  {posted_account}  -{abs(amount):.2f} {currency}')
@@ -638,8 +643,7 @@ def format_category_change_entry(
     flip: `DR old / CR new` cancels the original income credit and re-credits
     the new income account.
     """
-    merchant = merchant.replace('"', '\\"')
-    lines = [f'{txn_date.isoformat()} * "{merchant}" "Recategorized in Monarch"']
+    lines = [f'{txn_date.isoformat()} * {quote_string(merchant)} "Recategorized in Monarch"']
     lines.append(f'  id: "{new_txn_id()}"')
     if old_account.startswith("Income:") or new_account.startswith("Income:"):
         lines.append(f'  {old_account}  {abs(amount):.2f} {currency}')
@@ -723,8 +727,9 @@ def backup_ledger(ledger_path: Path, max_backups: int = 10) -> Path | None:
 def _append_entries_unlocked(ledger_path: Path, entries: list[str]) -> None:
     """Backup + append entries to the main ledger. Caller must hold the lock.
 
-    Split out so a caller that already holds ``_ledger_lock`` (add_transaction,
-    which keeps the lock through a post-write bean-check) can append without
+    Split out so a caller that already holds ``_ledger_lock``
+    (``append_to_ledger_checked``, which keeps the lock through a post-write
+    bean-check) can append without
     re-acquiring it — the flock is not reentrant across separate open file
     descriptions, so a nested ``_ledger_lock`` would deadlock.
     """
@@ -1556,35 +1561,24 @@ def add_transaction(
     amount: float,
     currency: str = "USD",
 ) -> dict:
-    """Add a transaction to the ledger."""
+    """Add a transaction to the ledger, or leave the ledger as it was."""
     if amount <= 0:
         return {"status": "error", "error": "Amount must be positive"}
 
-    payee_escaped = payee.replace('"', '\\"')
-    narration_escaped = narration.replace('"', '\\"')
-
-    txn = f'{txn_date} * "{payee_escaped}" "{narration_escaped}"\n'
+    txn = f'{txn_date} * {quote_string(payee)} {quote_string(narration)}\n'
     txn += f'  id: "{new_txn_id()}"\n'
     txn += f'  {debit}  {amount:.2f} {currency}\n'
     txn += f'  {credit}\n'
 
-    from .edit import _ledger_lock
-    from .ledger import run_bean_check
-
-    # Append to the main ledger — the same file sync_monarch / import_csv write
-    # to and the same file bean-check validates. Writing to a transactions/
-    # subdir that no ledger include()s let bean-check pass vacuously while the
-    # entry stayed invisible to every query and balance (ISSUE-158).
-    # Held under the lock through the post-write bean-check so the validation
-    # sees a tree no concurrent writer is mutating (ISSUE-104). Uses the
-    # unlocked append helper because the flock is not reentrant.
-    with _ledger_lock(ledger_path):
-        _append_entries_unlocked(ledger_path, [txn])
-        success, errors = run_bean_check(ledger_path)
+    # Appended to the main ledger, the file bean-check validates: a
+    # transactions/ subdir no ledger include()s let the check pass vacuously
+    # (ISSUE-158). Rolled back on a failed check, so an invalid entry cannot
+    # stay behind and refuse every later edit (ISSUE-1031).
+    success, errors = append_to_ledger_checked(ledger_path, [txn])
     if not success:
         return {
             "status": "error",
-            "error": "Transaction added but ledger validation failed",
+            "error": "Ledger validation failed; transaction not added",
             "validation_errors": errors[:5],
             "file": str(ledger_path),
         }
