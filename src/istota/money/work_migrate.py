@@ -434,7 +434,8 @@ def plan_invoices(
         paid_date = first.paid_date
         pdf = find_invoice_pdf(output_dir, number) if output_dir is not None else None
         services = config.services if config else {}
-        total = round(invoice_total(group, services), 2)
+        # The rule these invoices were issued and printed under (ISSUE-1028).
+        total = invoice_total(group, services, cents_per_line=False)
         plans.append(InvoiceRecord(
             number=number,
             client=first.client,

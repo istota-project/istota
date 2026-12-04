@@ -589,7 +589,7 @@ async def api_invoice_details(
     invoice_number: str,
     user_ctx: UserContext = Depends(get_user_config),
 ):
-    from istota.money.core.invoicing import build_line_items
+    from istota.money.core.invoicing import build_line_items, manual_line_item
     from istota.money.work import get_invoice, load_work_entries
 
     data_dir = user_ctx.data_dir
@@ -618,15 +618,7 @@ async def api_invoice_details(
 
     for e in entries:
         if e.service == "_manual":
-            from istota.money.core.models import InvoiceLineItem
-            items.append(InvoiceLineItem(
-                display_name=e.description or "Manual item",
-                description="",
-                quantity=1,
-                rate=e.amount or 0,
-                discount=0,
-                amount=e.amount or 0,
-            ))
+            items.append(manual_line_item(e))
 
     return {
         "status": "ok",
