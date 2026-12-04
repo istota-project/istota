@@ -1178,6 +1178,59 @@ def test_tax_import_refuses_a_bad_pattern(patched_loader, tmp_path, extra, bad):
     assert config_store.list_tax_patterns(patched_loader.db_path)["se_income"] == []
 
 
+class TestTaxPriorYearAgi:
+    """`tax set` and the importer carry the prior-year AGI (#1044)."""
+
+    def test_set_and_clear(self, patched_loader):
+        rc, out, _ = _run([
+            "money", "tax", "set", "--user", "u1", "--prior-year-agi", "0",
+        ])
+        assert rc == 0 and "STATE: updated" in out
+        assert config_store.load_tax(patched_loader.db_path).prior_year_agi == 0
+        rc, out, _ = _run([
+            "money", "tax", "set", "--user", "u1", "--clear-prior-year-agi",
+        ])
+        assert rc == 0 and "STATE: updated" in out
+        assert config_store.load_tax(patched_loader.db_path).prior_year_agi is None
+
+    def test_set_and_clear_together_is_refused(self, patched_loader):
+        assert "not allowed with" in _argparse_refusal([
+            "money", "tax", "set", "--user", "u1",
+            "--prior-year-agi", "1", "--clear-prior-year-agi",
+        ])
+
+    @pytest.mark.parametrize("flag", ["--prior-year-agi", "--w2-income"])
+    @pytest.mark.parametrize("bad", ["inf", "nan"])
+    def test_a_non_finite_amount_is_refused(self, patched_loader, flag, bad):
+        rc, _, err = _run(["money", "tax", "set", "--user", "u1", flag, bad])
+        assert rc != 0
+        assert flag[2:].replace("-", "_") in err
+        assert config_store.load_tax(patched_loader.db_path).prior_year_agi is None
+
+    @pytest.mark.parametrize("extra", [[], ["--replace"]])
+    def test_import_carries_it(self, patched_loader, tmp_path, extra):
+        toml_path = tmp_path / "in.toml"
+        toml_path.write_text("[tax.safe_harbor]\nprior_year_agi = 210000\n")
+        rc, _, _ = _run([
+            "money", "config", "import", "--user", "u1",
+            "--file", str(toml_path), "--section", "tax", *extra,
+        ])
+        assert rc == 0
+        assert config_store.load_tax(patched_loader.db_path).prior_year_agi == 210_000
+
+    @pytest.mark.parametrize("extra", [[], ["--replace"]])
+    def test_import_refuses_a_non_finite_amount(self, patched_loader, tmp_path, extra):
+        toml_path = tmp_path / "in.toml"
+        toml_path.write_text("[tax.safe_harbor]\nprior_year_agi = inf\n")
+        rc, _, err = _run([
+            "money", "config", "import", "--user", "u1",
+            "--file", str(toml_path), "--section", "tax", *extra,
+        ])
+        assert rc != 0
+        assert "prior_year_agi" in err
+        assert config_store.load_tax(patched_loader.db_path).prior_year_agi is None
+
+
 # ISSUE-1055: the import path stored a filing status, state or year that the
 # web route and `tax set` refuse, and `tax set` itself took any year.
 @pytest.mark.parametrize("extra", [[], ["--replace"]])

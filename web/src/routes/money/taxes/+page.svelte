@@ -17,12 +17,14 @@
     StatTile,
     LoadState,
     Disclosure,
+    Select,
     Timestamp,
   } from '@minot/ui';
   import RateProvenanceLine from '$lib/components/money/RateProvenanceLine.svelte';
   import TaxDisclaimer from '$lib/components/money/TaxDisclaimer.svelte';
   import { formatDecimal } from '$lib/format';
   import { debounce } from '@minot/ui/ui/debounce';
+  import { latest } from '@minot/ui/ui/latest';
 
   let data = $state<TaxEstimateResponse | null>(null);
   let loading = $state(true);
@@ -37,10 +39,21 @@
   let stateEstimatedPaid = $state(0);
   let w2Months = $state(12);
 
+  const METHOD_OPTIONS = [
+    { value: 'annualized', label: 'Annualized income' },
+    { value: 'safe_harbor', label: "Safe harbor (last year's tax)" },
+  ];
+
   const scheduleRecalc = debounce(() => void recalc(), 400);
-  onDestroy(() => scheduleRecalc.cancel());
+  // The method picker recalculates at once while a debounced one may be out.
+  const recalcs = latest();
+  onDestroy(() => {
+    scheduleRecalc.cancel();
+    recalcs.dispose();
+  });
 
   async function loadInitial() {
+    recalcs.invalidate();
     loading = true;
     error = '';
     try {
@@ -79,6 +92,7 @@
 
   async function recalc() {
     if (!data) return;
+    const current = recalcs.next();
     error = '';
     try {
       const resp = await recalculateTaxEstimate(
@@ -93,8 +107,10 @@
         },
         { ledger: $selectedLedger || undefined },
       );
+      if (!current()) return;
       data = resp;
     } catch (e) {
+      if (!current()) return;
       if (e instanceof Error) error = e.message;
       else error = 'Recalculation failed';
     }
@@ -194,6 +210,13 @@
     return `${data.state} is not a state we recognise, so this estimate is federal only.`;
   });
 
+  // A safe harbor keyed on no prior-year AGI assumed 110%. Said here because
+  // it is the figure the user is about to pay.
+  let priorAgiMissing = $derived(
+    !!data && data.method === 'safe_harbor' && data.prior_year_agi === null,
+  );
+  let safeHarborPct = $derived(Math.round((data?.safe_harbor_multiplier ?? 1) * 100));
+
   let stateColumnLabel = $derived(data && data.state ? `State (${data.state})` : 'State');
 
   // Colorado and Iowa apply their rate to federal *taxable* income, so both
@@ -236,11 +259,19 @@
       {/if}
 
       {#if stateNotice}
-        <Alert appearance="inline" variant="info" class="state-notice">
+        <Alert appearance="inline" variant="info" class="page-notice">
           {stateNotice}
           {#if data.state_unavailable_reason === 'no_brackets'}
             <a href="{base}/money/settings/taxes">Add them</a>
           {/if}
+        </Alert>
+      {/if}
+
+      {#if priorAgiMissing}
+        <Alert appearance="inline" variant="warn" class="page-notice">
+          Last year's adjusted gross income is not entered, so the safe harbor uses 110% of last
+          year's tax. If it was $150,000 or less, 100% is enough.
+          <a href="{base}/money/settings/taxes">Enter it</a>
         </Alert>
       {/if}
 
@@ -249,6 +280,18 @@
         <section class="input-section">
           <h2 class="title-section">Inputs</h2>
           <Card as="div" padding="sm" class="input-card">
+            <Field label="Method">
+              <Select
+                fullWidth
+                value={method}
+                options={METHOD_OPTIONS}
+                onValueChange={(v: string) => {
+                  method = v;
+                  void recalc();
+                }}
+              />
+            </Field>
+
             <Field label="W-2 income YTD">
               <Input
                 type="number"
@@ -599,15 +642,28 @@
             </div>
             <Disclosure class="info-panel" summary="How the quarterly amount is determined">
               <p class="caption">
-                {#if method === 'annualized'}
+                {#if data.method !== 'safe_harbor'}
                   Net due = total annual liability - annualized withholding - estimated payments
                   already made. Federal installments are 25% each quarter.
                   {#if showState}{installmentDescription}{/if} As W-2 withholding and income data are
                   updated each quarter, the per-quarter amount self-corrects.
                 {:else}
-                  Safe harbor uses last year's total tax divided by 4 as each quarterly payment.
-                  Withholding is subtracted first. This avoids underpayment penalties regardless of
-                  current-year income changes.
+                  Safe harbor pays {safeHarborPct}% of last year's total tax over the year, in four
+                  equal installments, less annualized withholding. Net due also subtracts the
+                  estimated payments already made.
+                  {#if data.prior_year_agi === null}
+                    Last year's AGI is not entered, so 110% is assumed.
+                  {:else if safeHarborPct > 100}
+                    It is 110% because last year's AGI was over $150,000.
+                  {:else}
+                    It is 100% because last year's AGI was $150,000 or less.
+                  {/if}
+                  Paid on time, it avoids the federal underpayment penalty however this year's income
+                  turns out.
+                  {#if showState}
+                    The state figure applies the same rule to last year's state tax. A state's own
+                    safe-harbor rule can differ, and it is not modelled here.
+                  {/if}
                 {/if}
               </p>
               {#if data.se_income_annualized > 0}
@@ -761,7 +817,7 @@
     line-height: var(--leading-normal);
   }
 
-  .tax-content :global(.state-notice) {
+  .tax-content :global(.page-notice) {
     margin-bottom: var(--space-3);
   }
 
@@ -792,7 +848,7 @@
   /* In-app cross-references, so the interactive blue rather than the amber
      of a content link (web/AGENTS.md, Color). */
   .settings-link a,
-  .tax-content :global(.state-notice a) {
+  .tax-content :global(.page-notice a) {
     color: var(--accent-blue);
   }
 

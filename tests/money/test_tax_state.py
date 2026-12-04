@@ -630,15 +630,15 @@ class TestSafeHarborRespectsStateAvailability:
     """
 
     def _safe_harbor(self, state):
-        # Income chosen so AGI clears SAFE_HARBOR_AGI_THRESHOLD and the 110%
+        # Prior-year AGI over SAFE_HARBOR_AGI_THRESHOLD, so the 110%
         # multiplier is actually exercised.
         return estimate_quarterly_tax(
             se_income_ytd=250_000, w2_income=0, w2_federal_withholding=0,
             w2_state_withholding=0, federal_estimated_paid=0,
             state_estimated_paid=0, filing_status="mfj", tax_year=2026,
             method="safe_harbor", prior_year_federal_tax=40_000,
-            prior_year_state_tax=9_000, current_quarter=1, income_months=12,
-            state=state,
+            prior_year_state_tax=9_000, prior_year_agi=200_000,
+            current_quarter=1, income_months=12, state=state,
         )
 
     def test_no_income_tax_state_owes_nothing(self):

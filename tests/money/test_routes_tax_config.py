@@ -803,3 +803,82 @@ def test_a_failed_in_progress_query_leaves_the_estimate(ctx, client, monkeypatch
     body = client.get(f"{API}/tax/estimate?year=2026&quarter=4").json()
     assert body["se_income_ytd"] == 900
     assert body["se_income_in_progress"] is None
+
+
+class TestPriorYearAgiThroughTheRoutes:
+    """The prior-year AGI is set in settings and decides the safe harbor (#1044)."""
+
+    JSON_HEADERS = {"Content-Type": "application/json"}
+
+    def test_round_trips_and_clears(self, client):
+        assert client.get(f"{API}/config/tax").json()["tax"]["prior_year_agi"] is None
+        assert client.put(
+            f"{API}/config/tax", json={"prior_year_agi": 0},
+        ).status_code == 200
+        assert client.get(f"{API}/config/tax").json()["tax"]["prior_year_agi"] == 0
+        client.put(f"{API}/config/tax", json={"prior_year_agi": None})
+        assert client.get(f"{API}/config/tax").json()["tax"]["prior_year_agi"] is None
+
+    @pytest.mark.parametrize("key", ["prior_year_agi", "prior_year_federal_tax", "w2_income"])
+    @pytest.mark.parametrize("literal", ["Infinity", "NaN", '"100"', "true"])
+    def test_a_non_number_is_refused(self, ctx, client, key, literal):
+        config_store.save_tax(ctx.db_path, TaxConfig(tax_year=2026))
+        resp = client.put(
+            f"{API}/config/tax",
+            content='{"%s": %s}' % (key, literal),
+            headers=self.JSON_HEADERS,
+        )
+        assert resp.status_code == 400
+        assert key in resp.json()["error"]
+        assert client.get(f"{API}/tax/estimate").status_code == 200
+
+    def test_recalculate_refuses_a_non_number_it_would_save(self, ctx, client):
+        config_store.save_tax(ctx.db_path, TaxConfig(tax_year=2026))
+        resp = client.post(
+            f"{API}/tax/estimate",
+            content='{"w2_income": Infinity}',
+            headers=self.JSON_HEADERS,
+        )
+        assert resp.status_code == 400
+        assert client.get(f"{API}/tax/estimate").status_code == 200
+
+    def test_an_int_too_big_for_a_float_is_a_400(self, ctx, client):
+        resp = client.put(
+            f"{API}/config/tax",
+            content='{"prior_year_agi": 1%s}' % ("0" * 400),
+            headers=self.JSON_HEADERS,
+        )
+        assert resp.status_code == 400
+
+    def _estimate(self, ctx, client, prior_year_agi):
+        cfg = TaxConfig(
+            tax_year=2026, filing_status="single", w2_income=95_000,
+            prior_year_federal_tax=60_000, prior_year_agi=prior_year_agi,
+        )
+        config_store.save_tax(ctx.db_path, cfg)
+        return client.get(
+            f"{API}/tax/estimate?method=safe_harbor&quarter=4&year=2026",
+        ).json()
+
+    def test_the_estimate_keys_on_it(self, ctx, client):
+        body = self._estimate(ctx, client, 300_000)
+        assert body["safe_harbor_multiplier"] == 1.10
+        assert body["prior_year_agi"] == 300_000
+        assert body["federal_net_due"] == pytest.approx(66_000)
+
+    def test_unset_is_reported_so_the_page_can_say_so(self, ctx, client):
+        body = self._estimate(ctx, client, None)
+        assert body["prior_year_agi"] is None
+        assert body["safe_harbor_multiplier"] == 1.10
+
+    def test_recalculate_keys_on_it_too(self, ctx, client):
+        self._estimate(ctx, client, 100_000)
+        body = client.post(
+            f"{API}/tax/estimate",
+            json={"method": "safe_harbor", "quarter": 4, "year": 2026,
+                  "federal_estimated_paid": 45_000},
+        ).json()
+        assert body["safe_harbor_multiplier"] == 1.00
+        assert body["federal_quarterly_amount"] == pytest.approx(15_000)
+        # Net due is after the estimated payments, on this method too (#1045).
+        assert body["federal_net_due"] == pytest.approx(15_000)

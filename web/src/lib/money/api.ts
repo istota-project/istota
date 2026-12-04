@@ -854,6 +854,10 @@ export interface TaxEstimateResponse {
   se_ss_wages: number;
   /** Cumulative fraction of the state liability due by each quarter. */
   state_installment_schedule: number[];
+  /** The prior-year AGI the safe harbor keyed on; null when none is entered. */
+  prior_year_agi: number | null;
+  /** 1.1 or 1 of the prior year's tax on the safe harbor; null when annualized. */
+  safe_harbor_multiplier: number | null;
   /** Two-letter code, or '' for no state tax. */
   state: string;
   state_name: string;
@@ -1226,6 +1230,8 @@ export interface TaxSettings {
   enable_qbi_deduction: boolean;
   prior_year_federal_tax: number;
   prior_year_state_tax: number;
+  /** AGI on last year's return; null when not entered (110% is assumed). */
+  prior_year_agi: number | null;
 }
 
 export interface TaxJurisdiction {

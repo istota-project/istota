@@ -199,3 +199,46 @@ describe('SE tax explainer', () => {
     expect(text).not.toContain('Medicare rate');
   });
 });
+
+describe('safe harbor', () => {
+  function safeHarbor(overrides: Partial<TaxEstimateResponse>): TaxEstimateResponse {
+    return {
+      ...estimate(),
+      method: 'safe_harbor',
+      prior_year_agi: null,
+      safe_harbor_multiplier: 1.1,
+      ...overrides,
+    };
+  }
+
+  it('says when the prior-year AGI is missing and 110% was assumed', async () => {
+    vi.mocked(getTaxEstimate).mockResolvedValue(safeHarbor({}));
+    render(Page);
+    expect(await screen.findByText(/adjusted gross income is not entered/)).toBeTruthy();
+    await fireEvent.click(screen.getByText('How the quarterly amount is determined'));
+    expect(screen.getByText(/pays 110% of last year's total tax/)).toBeTruthy();
+    expect(screen.getByText(/110% is assumed/)).toBeTruthy();
+  });
+
+  it('names the reason for 100% and shows no notice', async () => {
+    vi.mocked(getTaxEstimate).mockResolvedValue(
+      safeHarbor({ prior_year_agi: 120_000, safe_harbor_multiplier: 1 }),
+    );
+    render(Page);
+    await fireEvent.click(await screen.findByText('How the quarterly amount is determined'));
+    expect(screen.getByText(/pays 100% of last year's total tax/)).toBeTruthy();
+    expect(screen.getByText(/AGI was \$150,000 or less/)).toBeTruthy();
+    expect(screen.queryByText(/adjusted gross income is not entered/)).toBeNull();
+  });
+
+  it('shows no notice on the annualized method', async () => {
+    vi.mocked(getTaxEstimate).mockResolvedValue({
+      ...estimate(),
+      prior_year_agi: null,
+      safe_harbor_multiplier: null,
+    });
+    render(Page);
+    await screen.findByText('How income is annualized');
+    expect(screen.queryByText(/adjusted gross income is not entered/)).toBeNull();
+  });
+});

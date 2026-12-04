@@ -55,8 +55,21 @@ ADDITIONAL_MEDICARE_THRESHOLD: dict[str, float] = {
     "single": 200_000,
 }
 
-# Safe harbor: AGI threshold above which 110% of prior year tax is required.
+# Safe harbor: 110% of the prior year's tax, not 100%, when the AGI on the
+# prior year's return exceeds this (26 U.S.C. § 6654(d)(1)(C)(i); Form 1040-ES
+# 2026, line 12b). The $75,000 figure for married filing separately is not
+# here because no such filing status is.
 SAFE_HARBOR_AGI_THRESHOLD = 150_000
+
+
+def safe_harbor_multiplier(prior_year_agi: float | None) -> float:
+    """1.10 or 1.00 of the prior year's tax, keyed on the prior year's AGI.
+
+    An unknown prior-year AGI takes 110%, which is enough either way.
+    """
+    if prior_year_agi is None or prior_year_agi > SAFE_HARBOR_AGI_THRESHOLD:
+        return 1.10
+    return 1.00
 
 # Federal estimated tax installment schedule: equal 25% quarters.
 FED_CUMULATIVE_PCT: dict[int, float] = {1: 0.25, 2: 0.50, 3: 0.75, 4: 1.00}
@@ -458,6 +471,7 @@ def estimate_quarterly_tax(
     method: str = "annualized",
     prior_year_federal_tax: float = 0,
     prior_year_state_tax: float = 0,
+    prior_year_agi: float | None = None,
     enable_qbi: bool = False,
     current_quarter: int = 1,
     w2_months: int = 12,
@@ -480,7 +494,8 @@ def estimate_quarterly_tax(
     (default 12). W-2 income/withholding is projected from income_months to
     w2_months, and never falls below the YTD amount already earned.
 
-    For safe_harbor method, uses prior_year tax / 4 as the quarterly target.
+    For safe_harbor method, uses prior_year tax / 4 as the quarterly target,
+    at 110% when prior_year_agi exceeds the threshold or is None (unknown).
     """
     months = income_months if income_months is not None else annualization_months(
         current_quarter, tax_year
@@ -587,23 +602,29 @@ def estimate_quarterly_tax(
     # state's amounts, so anywhere else got California's payment timing.
     state_cumulative = installment_schedule(state_code)
 
+    sh_mult: float | None = None
     if method == "safe_harbor":
-        # For AGI > $150K, safe harbor requires 110% of prior year tax
-        safe_harbor_mult = 1.10 if federal_agi > SAFE_HARBOR_AGI_THRESHOLD else 1.00
-        federal_target = prior_year_federal_tax * safe_harbor_mult
+        sh_mult = safe_harbor_multiplier(prior_year_agi)
+        federal_target = prior_year_federal_tax * sh_mult
         # A prior-year state figure cannot create a liability in a state that
         # has none. The annualized branch gets this for free by keying on the
         # computed tax; this branch keys on a stored number, so it has to ask.
         # The case is ordinary: move from a taxing state to Texas and the stale
         # prior-year figure is still sitting in the config.
+        # The state target borrows the federal rule and multiplier. Each state
+        # sets its own safe harbor, and none is modelled here.
         state_target = (
-            prior_year_state_tax * safe_harbor_mult if state_result.available else 0.0
+            prior_year_state_tax * sh_mult if state_result.available else 0.0
         )
-        federal_net_due = max(0, federal_target - fed_withholding_annual)
-        state_net_due = max(0, state_target - state_withholding_annual)
-        fed_cumulative_due = federal_net_due * FED_CUMULATIVE_PCT[current_quarter]
+        # Net due is what is left after estimated payments, as on the
+        # annualized branch; the installment works from the year's total.
+        fed_total_required = max(0, federal_target - fed_withholding_annual)
+        state_total_required = max(0, state_target - state_withholding_annual)
+        federal_net_due = max(0, fed_total_required - federal_estimated_paid)
+        state_net_due = max(0, state_total_required - state_estimated_paid)
+        fed_cumulative_due = fed_total_required * FED_CUMULATIVE_PCT[current_quarter]
         fed_quarterly = round(max(0, fed_cumulative_due - federal_estimated_paid), 2)
-        state_cumulative_due = state_net_due * state_cumulative[current_quarter - 1]
+        state_cumulative_due = state_total_required * state_cumulative[current_quarter - 1]
         state_quarterly = round(max(0, state_cumulative_due - state_estimated_paid), 2)
     else:
         federal_net_due = max(
@@ -662,6 +683,8 @@ def estimate_quarterly_tax(
         se_ss_wages=se_ss_wages,
         se_taxable_fraction=se_frac,
         state_installment_schedule=list(state_cumulative),
+        prior_year_agi=prior_year_agi,
+        safe_harbor_multiplier=sh_mult,
         state=state_code,
         state_name=state_result.name,
         state_starts_from=starts_from if state_code else "",
@@ -711,6 +734,7 @@ def parse_tax_config(config_path: Path) -> TaxConfig:
         se_expense_accounts=accounts.get("se_expenses", ["Expenses:Business"]),
         prior_year_federal_tax=safe_harbor.get("prior_year_federal_tax", 0),
         prior_year_state_tax=safe_harbor.get("prior_year_state_tax", 0),
+        prior_year_agi=safe_harbor.get("prior_year_agi"),
         federal_brackets=rates.get("federal_brackets"),
         state_brackets=rates.get("state_brackets"),
         federal_standard_deduction=rates.get("federal_standard_deduction"),

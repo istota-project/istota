@@ -445,7 +445,9 @@ _TAX_W2_KEYS = {"income", "federal_withholding", "state_withholding"}
 _TAX_ESTIMATED_KEYS = {"federal", "state"}
 _TAX_OPTIONS_KEYS = {"enable_qbi_deduction"}
 _TAX_ACCOUNTS_KEYS = {"se_income", "se_expenses"}
-_TAX_SAFE_HARBOR_KEYS = {"prior_year_federal_tax", "prior_year_state_tax"}
+_TAX_SAFE_HARBOR_KEYS = {
+    "prior_year_federal_tax", "prior_year_state_tax", "prior_year_agi",
+}
 _TAX_RATES_KEYS = {
     "ss_wage_base", "ss_rate", "medicare_rate", "se_taxable_fraction",
     "federal_standard_deduction", "state_standard_deduction",
@@ -810,6 +812,8 @@ def _merge_tax(db_path, data: dict):
         existing.prior_year_federal_tax = incoming.prior_year_federal_tax
     if "prior_year_state_tax" in safe:
         existing.prior_year_state_tax = incoming.prior_year_state_tax
+    if "prior_year_agi" in safe:
+        existing.prior_year_agi = incoming.prior_year_agi
 
     accounts = tax_data.get("accounts") or {}
     if "se_income" in accounts:
@@ -1187,6 +1191,15 @@ def _add_tax(sub) -> None:
                       action="store_false", default=None)
     setp.add_argument("--prior-year-federal-tax", type=float)
     setp.add_argument("--prior-year-state-tax", type=float)
+    agi = setp.add_mutually_exclusive_group()
+    agi.add_argument(
+        "--prior-year-agi", type=float,
+        help="AGI on last year's return; over $150,000 the safe harbor is 110%%",
+    )
+    agi.add_argument(
+        "--clear-prior-year-agi", action="store_true",
+        help="Forget the prior-year AGI (the safe harbor then assumes 110%%)",
+    )
 
     rates = s.add_parser("rates", help="Manage year-keyed rates")
     rs = rates.add_subparsers(dest="rates_action", required=True)
@@ -1333,7 +1346,16 @@ def _tax_set(args, istota_config) -> int:
         cfg.prior_year_federal_tax = args.prior_year_federal_tax
     if args.prior_year_state_tax is not None:
         cfg.prior_year_state_tax = args.prior_year_state_tax
+    if args.prior_year_agi is not None:
+        cfg.prior_year_agi = args.prior_year_agi
+    if args.clear_prior_year_agi:
+        cfg.prior_year_agi = None
     after = _tax_snapshot(cfg)
+    try:
+        # argparse's float takes "inf" and "nan".
+        config_store.validate_tax_amounts(after)
+    except ValueError as exc:
+        return _print_error(str(exc))
     if before == after:
         _print_state("noop", f"tax_year={cfg.tax_year}")
         return 0
@@ -1355,6 +1377,7 @@ def _tax_snapshot(cfg) -> dict:
         "enable_qbi_deduction": cfg.enable_qbi_deduction,
         "prior_year_federal_tax": cfg.prior_year_federal_tax,
         "prior_year_state_tax": cfg.prior_year_state_tax,
+        "prior_year_agi": cfg.prior_year_agi,
     }
 
 

@@ -121,6 +121,7 @@ se_expenses = ["Expenses:Business"]
 [tax.safe_harbor]
 prior_year_federal_tax = 25000
 prior_year_state_tax = 8000
+prior_year_agi = 210000
 
 [tax.rates]
 ss_wage_base = 176100
@@ -449,6 +450,7 @@ class TestTaxRoundTrip:
             "Income:ScheduleC", "Income:Side",
         ]
         assert loaded.prior_year_federal_tax == 25000
+        assert loaded.prior_year_agi == 210000
         assert loaded.federal_standard_deduction == 30000.0
         assert loaded.state == "CA"
         assert loaded.state_standard_deduction == 10726.0
@@ -696,6 +698,57 @@ class TestReplaceVsMerge:
 # =============================================================================
 # Regression tests from mulder/scully review
 # =============================================================================
+
+
+class TestPriorYearAgi:
+    """Unset is None, and 0 or a loss is a value (#1044)."""
+
+    def test_unset_loads_as_none(self, tmp_path):
+        db_path = tmp_path / "money.db"
+        cs.save_tax(db_path, cs.load_tax(db_path))
+        assert cs.load_tax(db_path).prior_year_agi is None
+        assert "safe_harbor" not in cs.tax_to_toml_dict(cs.load_tax(db_path))["tax"]
+
+    @pytest.mark.parametrize("agi", [0, -12_500, 75_000.5])
+    def test_zero_and_negative_are_stored(self, tmp_path, agi):
+        db_path = tmp_path / "money.db"
+        cfg = cs.load_tax(db_path)
+        cfg.prior_year_agi = agi
+        cs.save_tax(db_path, cfg)
+        assert cs.load_tax(db_path).prior_year_agi == agi
+        assert cs.tax_to_toml_dict(cfg)["tax"]["safe_harbor"] == {"prior_year_agi": agi}
+
+    def test_none_clears_it(self, tmp_path):
+        db_path = tmp_path / "money.db"
+        cfg = cs.load_tax(db_path)
+        cfg.prior_year_agi = 200_000
+        cs.save_tax(db_path, cfg)
+        cfg.prior_year_agi = None
+        cs.save_tax(db_path, cfg)
+        assert cs.load_tax(db_path).prior_year_agi is None
+
+
+class TestValidateTaxAmounts:
+    """A stored non-finite amount 500s the estimate on the way out."""
+
+    @pytest.mark.parametrize("key", [
+        "w2_income", "w2_federal_withholding", "w2_state_withholding",
+        "federal_estimated_paid", "state_estimated_paid",
+        "prior_year_federal_tax", "prior_year_state_tax", "prior_year_agi",
+    ])
+    @pytest.mark.parametrize("bad", [
+        float("inf"), float("nan"), "100", True, 10**400, 1.7e308,
+    ])
+    def test_refuses(self, key, bad):
+        with pytest.raises(ValueError, match=key):
+            cs.validate_tax_amounts({key: bad})
+
+    def test_accepts_numbers_and_none(self):
+        cs.validate_tax_amounts({
+            "w2_income": 1, "prior_year_federal_tax": 2.5,
+            "prior_year_agi": -10, "prior_year_state_tax": None,
+            "filing_status": "anything",  # not an amount: not this check's
+        })
 
 
 class TestHasDataExcludesScalarRoundTrip:

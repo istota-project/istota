@@ -502,7 +502,7 @@ class TestEstimateQuarterlyTax:
         )
 
     def test_safe_harbor_high_income_uses_110_pct(self):
-        # With AGI > $150K, safe harbor should use 110% of prior year tax
+        # Prior-year AGI > $150K: safe harbor uses 110% of prior year tax
         result = estimate_quarterly_tax(
             se_income_ytd=25_000,
             w2_income=30_000,
@@ -515,11 +515,12 @@ class TestEstimateQuarterlyTax:
             method="safe_harbor",
             prior_year_federal_tax=40_000,
             prior_year_state_tax=12_000,
+            prior_year_agi=200_000,
             current_quarter=1,
             state="CA",
         )
         assert result.method == "safe_harbor"
-        # AGI is well above $150K, so 110% multiplier applies
+        # Prior-year AGI is above $150K, so 110% multiplier applies
         # Federal: 40000 * 1.10 = 44000, minus annualized withholding 18000 = 26000
         # Q1 = 25% cumulative of 26000 = 6500
         assert result.federal_quarterly_amount == round(
@@ -532,7 +533,7 @@ class TestEstimateQuarterlyTax:
         )
 
     def test_safe_harbor_low_income_uses_100_pct(self):
-        # With AGI < $150K, safe harbor uses 100% of prior year tax
+        # Prior-year AGI <= $150K: safe harbor uses 100% of prior year tax
         result = estimate_quarterly_tax(
             se_income_ytd=5_000,   # annualized to $20K
             w2_income=30_000,      # annualized to $120K
@@ -545,9 +546,10 @@ class TestEstimateQuarterlyTax:
             method="safe_harbor",
             prior_year_federal_tax=20_000,
             prior_year_state_tax=6_000,
+            prior_year_agi=140_000,
             current_quarter=1,
         )
-        # AGI ~ $20K + $120K - half_se ~ $139K < $150K, so 100% multiplier
+        # Prior-year AGI $140K < $150K, so 100% multiplier
         # Federal: 20000 * 1.0 = 20000, minus annualized withholding 18000 = 2000
         # Quarterly = 2000/4 = 500
         assert result.federal_quarterly_amount == round(
@@ -975,6 +977,7 @@ class TestParseTaxConfig:
             '[tax.safe_harbor]\n'
             'prior_year_federal_tax = 35000\n'
             'prior_year_state_tax = 12000\n'
+            'prior_year_agi = 180000\n'
         )
         config = parse_tax_config(config_file)
         assert config.filing_status == "single"
@@ -989,6 +992,7 @@ class TestParseTaxConfig:
         assert config.se_expense_accounts == ["Expenses:Consulting"]
         assert config.prior_year_federal_tax == 35_000
         assert config.prior_year_state_tax == 12_000
+        assert config.prior_year_agi == 180_000
 
 
 class TestQbiPhaseoutBasis:
@@ -1082,3 +1086,120 @@ class TestQbiExcludesDeductibleHalfOfSeTax:
         r = self._estimate(433, 100_000, "mfj")
         assert r.half_se_deduction == 0
         assert round(r.qbi_deduction, 2) == 86.60
+
+
+class TestSafeHarborKeysOnPriorYearAgi:
+    """The 110% rule keys on the AGI of the preceding year's return (#1044).
+
+    26 U.S.C. § 6654(d)(1)(C)(i): 110% of the prior year's tax when "the
+    adjusted gross income shown on the return of the individual for the
+    preceding taxable year ... exceeds $150,000". Form 1040-ES (2026), line
+    12b, says the same of the 2025 return. The estimate keyed on this year's
+    projected AGI instead.
+    """
+
+    def _estimate(self, *, prior_agi, prior_tax, wages, **kw):
+        # Wages only, a full year in: this year's AGI is exactly `wages`.
+        return estimate_quarterly_tax(
+            se_income_ytd=0, w2_income=wages, w2_federal_withholding=0,
+            w2_state_withholding=0, federal_estimated_paid=0,
+            state_estimated_paid=0, filing_status="single", tax_year=2026,
+            method="safe_harbor", prior_year_federal_tax=prior_tax,
+            prior_year_agi=prior_agi, current_quarter=1, income_months=12,
+            **kw,
+        )
+
+    def test_income_fell_still_needs_110_pct(self):
+        # The issue's first scenario: 60,000 targeted where 66,000 is required.
+        r = self._estimate(prior_agi=300_000, prior_tax=60_000, wages=95_000)
+        assert r.federal_agi == 95_000
+        assert r.federal_net_due == pytest.approx(66_000)
+        assert r.federal_quarterly_amount == pytest.approx(16_500)
+        assert r.safe_harbor_multiplier == 1.10
+
+    def test_income_rose_still_allows_100_pct(self):
+        r = self._estimate(prior_agi=90_000, prior_tax=10_000, wages=200_000)
+        assert r.federal_net_due == pytest.approx(10_000)
+        assert r.safe_harbor_multiplier == 1.00
+
+    def test_exactly_the_threshold_is_not_over_it(self):
+        # "exceeds $150,000": 150,000 itself stays at 100%.
+        r = self._estimate(prior_agi=150_000, prior_tax=10_000, wages=50_000)
+        assert r.safe_harbor_multiplier == 1.00
+
+    def test_unset_prior_agi_takes_the_conservative_110_pct(self):
+        r = self._estimate(prior_agi=None, prior_tax=10_000, wages=50_000)
+        assert r.federal_net_due == pytest.approx(11_000)
+        assert r.safe_harbor_multiplier == 1.10
+        assert r.prior_year_agi is None
+
+    def test_a_zero_prior_agi_is_a_value_not_unset(self):
+        r = self._estimate(prior_agi=0, prior_tax=10_000, wages=50_000)
+        assert r.safe_harbor_multiplier == 1.00
+        assert r.prior_year_agi == 0
+
+    def test_the_state_target_uses_the_same_multiplier(self):
+        r = self._estimate(
+            prior_agi=300_000, prior_tax=60_000, wages=95_000,
+            prior_year_state_tax=5_000, state="CA",
+        )
+        assert r.state_net_due == pytest.approx(5_500)
+
+    def test_annualized_reports_no_multiplier(self):
+        r = estimate_quarterly_tax(
+            se_income_ytd=0, w2_income=95_000, w2_federal_withholding=0,
+            w2_state_withholding=0, federal_estimated_paid=0,
+            state_estimated_paid=0, filing_status="single", tax_year=2026,
+            prior_year_agi=300_000, current_quarter=1, income_months=12,
+        )
+        assert r.safe_harbor_multiplier is None
+
+
+class TestSafeHarborNetDueSubtractsEstimatedPayments:
+    """Net due is what is left after estimated payments, on both methods (#1045)."""
+
+    def _estimate(self, method):
+        return estimate_quarterly_tax(
+            se_income_ytd=0, w2_income=50_000, w2_federal_withholding=0,
+            w2_state_withholding=0, federal_estimated_paid=15_000,
+            state_estimated_paid=3_000, filing_status="single", tax_year=2026,
+            method=method, prior_year_federal_tax=20_000,
+            prior_year_state_tax=4_000, prior_year_agi=100_000,
+            current_quarter=4, income_months=12, state="CA",
+        )
+
+    def test_the_issue_scenario(self):
+        # Q4, prior-year tax 20,000 at 100%, 15,000 paid: 5,000 left, all of
+        # it due this quarter. Net due read 20,000.
+        r = self._estimate("safe_harbor")
+        assert r.federal_net_due == pytest.approx(5_000)
+        assert r.federal_quarterly_amount == pytest.approx(5_000)
+
+    def test_state_net_due_too(self):
+        r = self._estimate("safe_harbor")
+        assert r.state_net_due == pytest.approx(1_000)
+        assert r.state_quarterly_amount == pytest.approx(1_000)
+
+    def test_the_quarterly_figure_is_unchanged_mid_year(self):
+        # Q2: 50% of 20,000 is 10,000 cumulative; 6,000 paid leaves 4,000 this
+        # quarter, while 14,000 remains for the year.
+        r = estimate_quarterly_tax(
+            se_income_ytd=0, w2_income=50_000, w2_federal_withholding=0,
+            w2_state_withholding=0, federal_estimated_paid=6_000,
+            state_estimated_paid=0, filing_status="single", tax_year=2026,
+            method="safe_harbor", prior_year_federal_tax=20_000,
+            prior_year_agi=100_000, current_quarter=2, income_months=12,
+        )
+        assert r.federal_quarterly_amount == pytest.approx(4_000)
+        assert r.federal_net_due == pytest.approx(14_000)
+
+    def test_overpaid_floors_at_zero(self):
+        r = estimate_quarterly_tax(
+            se_income_ytd=0, w2_income=50_000, w2_federal_withholding=0,
+            w2_state_withholding=0, federal_estimated_paid=25_000,
+            state_estimated_paid=0, filing_status="single", tax_year=2026,
+            method="safe_harbor", prior_year_federal_tax=20_000,
+            prior_year_agi=100_000, current_quarter=4, income_months=12,
+        )
+        assert r.federal_net_due == 0
+        assert r.federal_quarterly_amount == 0

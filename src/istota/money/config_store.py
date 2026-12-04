@@ -1443,7 +1443,51 @@ _TAX_SCALAR_KEYS = (
     "options.enable_qbi_deduction",
     "safe_harbor.prior_year_federal_tax",
     "safe_harbor.prior_year_state_tax",
+    "safe_harbor.prior_year_agi",
 )
+
+# Scalars whose 0 is a value rather than "unset": stored unless None.
+_TAX_ZERO_IS_A_VALUE = frozenset({"safe_harbor.prior_year_agi"})
+
+# The money amounts on a TaxConfig, by field name (the name the web PUT and
+# the CLI use). None is allowed for each: it unsets the field.
+# The bound keeps the estimate's arithmetic (a 1.1 multiplier, sums) finite.
+_TAX_AMOUNT_LIMIT = 1e15
+TAX_AMOUNT_FIELDS = (
+    "w2_income",
+    "w2_federal_withholding",
+    "w2_state_withholding",
+    "federal_estimated_paid",
+    "state_estimated_paid",
+    "prior_year_federal_tax",
+    "prior_year_state_tax",
+    "prior_year_agi",
+)
+
+
+def validate_tax_amounts(values: dict[str, Any]) -> None:
+    """Refuse a tax amount that is not a finite number.
+
+    A non-finite float or a string stores fine and then breaks the estimate
+    on the way out: arithmetic on a string raises, and Starlette will not
+    render NaN or Infinity. Keys that are not amounts are ignored.
+    """
+    def usable(value: Any) -> bool:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return False
+        try:
+            return abs(float(value)) < _TAX_AMOUNT_LIMIT
+        except OverflowError:  # an int too large for a float
+            return False
+
+    for key in TAX_AMOUNT_FIELDS:
+        if key not in values:
+            continue
+        value = values[key]
+        if value is None:
+            continue
+        if not usable(value):
+            raise ValueError(f"{key} must be a number under 1e15: {value!r}")
 
 
 def tax_config_from_toml_dict(data: dict) -> TaxConfig:
@@ -1473,6 +1517,7 @@ def tax_config_from_toml_dict(data: dict) -> TaxConfig:
         se_expense_accounts=list(accounts.get("se_expenses", ["Expenses:Business"])),
         prior_year_federal_tax=safe_harbor.get("prior_year_federal_tax", 0),
         prior_year_state_tax=safe_harbor.get("prior_year_state_tax", 0),
+        prior_year_agi=safe_harbor.get("prior_year_agi"),
         federal_brackets=rates.get("federal_brackets"),
         state_brackets=rates.get("state_brackets"),
         federal_standard_deduction=rates.get("federal_standard_deduction"),
@@ -1489,9 +1534,10 @@ def checked_tax_config_from_toml(data: dict) -> TaxConfig:
 
     For `istota money config import` and the legacy-file migration, whose
     file can be planted by a task. Raises ``ValueError`` on a filing status,
-    year or state :func:`validate_tax_scalars` refuses, or a bad SE pattern,
-    before anything is hydrated; the stored state is the validator's
-    normalized code, not the parser's (ISSUE-1055).
+    year or state :func:`validate_tax_scalars` refuses, a bad SE pattern or an
+    amount :func:`validate_tax_amounts` refuses, before anything is stored;
+    the stored state is the validator's normalized code, not the parser's
+    (ISSUE-1055).
     """
     tax = data.get("tax", data) or {}
     if not isinstance(tax, dict):
@@ -1507,6 +1553,7 @@ def checked_tax_config_from_toml(data: dict) -> TaxConfig:
     ):
         if patterns:
             validate_tax_patterns(kind, patterns)
+    validate_tax_amounts(vars(cfg))
     return cfg
 
 
@@ -1552,6 +1599,8 @@ def tax_to_toml_dict(cfg: TaxConfig) -> dict:
         safe_harbor["prior_year_federal_tax"] = cfg.prior_year_federal_tax
     if cfg.prior_year_state_tax:
         safe_harbor["prior_year_state_tax"] = cfg.prior_year_state_tax
+    if cfg.prior_year_agi is not None:
+        safe_harbor["prior_year_agi"] = cfg.prior_year_agi
     if safe_harbor:
         tax["safe_harbor"] = safe_harbor
 
@@ -1641,6 +1690,7 @@ def load_tax(db_path: Path | str) -> TaxConfig:
         se_expense_accounts=list(se_expense),
         prior_year_federal_tax=scalars.get("safe_harbor.prior_year_federal_tax", 0),
         prior_year_state_tax=scalars.get("safe_harbor.prior_year_state_tax", 0),
+        prior_year_agi=scalars.get("safe_harbor.prior_year_agi"),
         federal_brackets=fed_brackets,
         state_brackets=state_brackets,
         federal_standard_deduction=fed_std_ded,
@@ -1680,7 +1730,9 @@ def save_tax(
     with _connect(db_path) as conn:
         for key in _TAX_SCALAR_KEYS:
             value = _tax_scalar(cfg, key)
-            if value is None or value == 0 or value is False:
+            if value is None or (
+                key not in _TAX_ZERO_IS_A_VALUE and (value == 0 or value is False)
+            ):
                 # Don't write zero/false defaults — keep the DB lean.
                 _kv_delete(conn, "tax_settings", key)
             else:
@@ -2034,6 +2086,8 @@ def _tax_scalar(cfg: TaxConfig, key: str) -> Any:
         return cfg.prior_year_federal_tax
     if key == "safe_harbor.prior_year_state_tax":
         return cfg.prior_year_state_tax
+    if key == "safe_harbor.prior_year_agi":
+        return cfg.prior_year_agi
     return None
 
 

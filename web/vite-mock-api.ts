@@ -16451,6 +16451,8 @@ const handlers: MockHandler[] = [
       enable_qbi_deduction: true,
       prior_year_federal_tax: 62_000,
       prior_year_state_tax: 18_000,
+      // Set to null to exercise the "prior-year AGI not entered" notice.
+      prior_year_agi: 240_000 as number | null,
       w2_income: 10_000 * MONTHS,
       w2_federal_withholding: 1_800 * MONTHS,
       w2_state_withholding: 600 * MONTHS,
@@ -16574,15 +16576,31 @@ const handlers: MockHandler[] = [
       let fedQuarterly: number;
       let stateQuarterly: number;
 
+      let safeHarborMult: number | null = null;
       if (opts.method === 'safe_harbor') {
-        const mult = federalAgi > SAFE_HARBOR_AGI_THRESHOLD ? 1.1 : 1.0;
-        federalNetDue = Math.max(0, config.prior_year_federal_tax * mult - fedWithholdingAnnual);
-        stateNetDue = Math.max(0, config.prior_year_state_tax * mult - stateWithholdingAnnual);
+        // Keyed on last year's AGI, unknown taking 110% (§ 6654(d)(1)(C)).
+        const priorAgi = config.prior_year_agi;
+        safeHarborMult = priorAgi === null || priorAgi > SAFE_HARBOR_AGI_THRESHOLD ? 1.1 : 1.0;
+        const fedTotalRequired = Math.max(
+          0,
+          config.prior_year_federal_tax * safeHarborMult - fedWithholdingAnnual,
+        );
+        const stateTotalRequired = stateAvailable
+          ? Math.max(0, config.prior_year_state_tax * safeHarborMult - stateWithholdingAnnual)
+          : 0;
+        federalNetDue = Math.max(0, fedTotalRequired - opts.federalEstimatedPaid);
+        stateNetDue = Math.max(0, stateTotalRequired - opts.stateEstimatedPaid);
         fedQuarterly = round2(
-          Math.max(0, federalNetDue * FED_CUMULATIVE_PCT[opts.quarter] - opts.federalEstimatedPaid),
+          Math.max(
+            0,
+            fedTotalRequired * FED_CUMULATIVE_PCT[opts.quarter] - opts.federalEstimatedPaid,
+          ),
         );
         stateQuarterly = round2(
-          Math.max(0, stateNetDue * stateCumulative[opts.quarter - 1] - opts.stateEstimatedPaid),
+          Math.max(
+            0,
+            stateTotalRequired * stateCumulative[opts.quarter - 1] - opts.stateEstimatedPaid,
+          ),
         );
       } else {
         federalNetDue = Math.max(
@@ -16649,6 +16667,8 @@ const handlers: MockHandler[] = [
         se_ss_wages: seSsWages,
         se_taxable_fraction: payroll.se_taxable_fraction,
         state_installment_schedule: stateCumulative,
+        prior_year_agi: config.prior_year_agi,
+        safe_harbor_multiplier: safeHarborMult,
         state: stateCode,
         state_name: jurisdiction?.name ?? '',
         state_starts_from: stateCode ? startsFrom : '',
@@ -16967,6 +16987,7 @@ const handlers: MockHandler[] = [
             enable_qbi_deduction: config.enable_qbi_deduction,
             prior_year_federal_tax: config.prior_year_federal_tax,
             prior_year_state_tax: config.prior_year_state_tax,
+            prior_year_agi: config.prior_year_agi,
           },
         };
       }
@@ -16984,6 +17005,7 @@ const handlers: MockHandler[] = [
           'enable_qbi_deduction',
           'prior_year_federal_tax',
           'prior_year_state_tax',
+          'prior_year_agi',
         ]);
         const bad = Object.keys(body ?? {}).filter((k) => !allowed.has(k));
         if (bad.length) {

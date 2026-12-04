@@ -37,6 +37,7 @@
     type AccountRow,
   } from '$lib/money/api';
   import { displayBalance } from '$lib/money/utils/accounts';
+  import { parseNumber } from '@minot/ui/ui/parse';
 
   let settings = $state<TaxSettings | null>(null);
   let resolved = $state<ResolvedRates | null>(null);
@@ -125,6 +126,12 @@
   let filingStatus = $derived(settingsPatch.filing_status ?? settings?.filing_status ?? 'mfj');
   let taxYear = $derived(settingsPatch.tax_year ?? settings?.tax_year ?? new Date().getFullYear());
   let stateCode = $derived(settingsPatch.state ?? settings?.state ?? '');
+
+  type PriorYearKey = 'prior_year_federal_tax' | 'prior_year_state_tax' | 'prior_year_agi';
+  function priorYearValue(key: PriorYearKey): number | null {
+    if (key in settingsPatch) return settingsPatch[key] ?? null;
+    return settings?.[key] ?? null;
+  }
 
   let selectedJurisdiction = $derived(jurisdictions.find((j) => j.code === stateCode) ?? null);
 
@@ -342,6 +349,58 @@
           editSettings({ state: v });
           reloadResolved();
         }}
+      />
+    </Field>
+  </Card>
+
+  <Card
+    title="Last year's return"
+    description="Used by the safe-harbor method, which bases this year's payments on last year's tax."
+  >
+    <Field label="Federal tax" hint="The total tax on last year's federal return.">
+      <Input
+        type="number"
+        prefix="$"
+        class="num"
+        value={priorYearValue('prior_year_federal_tax') ?? ''}
+        oninput={(e) =>
+          editSettings({
+            prior_year_federal_tax:
+              parseNumber((e.currentTarget as HTMLInputElement).value, 'float') ?? 0,
+          })}
+      />
+    </Field>
+    {#if stateCode}
+      <Field label="State tax">
+        <Input
+          type="number"
+          prefix="$"
+          class="num"
+          value={priorYearValue('prior_year_state_tax') ?? ''}
+          oninput={(e) =>
+            editSettings({
+              prior_year_state_tax:
+                parseNumber((e.currentTarget as HTMLInputElement).value, 'float') ?? 0,
+            })}
+        />
+      </Field>
+    {/if}
+    <Field
+      label="Adjusted gross income"
+      warning={priorYearValue('prior_year_agi') === null
+        ? 'Not entered, so the safe harbor assumes 110% of last year’s tax.'
+        : undefined}
+      hint="Over $150,000, the safe harbor is 110% of last year's tax rather than 100%."
+    >
+      <Input
+        type="number"
+        prefix="$"
+        class="num"
+        value={priorYearValue('prior_year_agi') ?? ''}
+        oninput={(e) =>
+          editSettings({
+            prior_year_agi: parseNumber((e.currentTarget as HTMLInputElement).value, 'float'),
+          })}
       />
     </Field>
   </Card>
