@@ -101,6 +101,18 @@ def bundled_skill_module(name: str) -> str:
     return f"istota.skills.{name}"
 
 
+def skill_argv(module: str, args: Iterable[str]) -> list[str]:
+    """The argv a host-side launcher runs a skill CLI with.
+
+    `-P` keeps the working directory off `sys.path`: the scheduler runs a
+    skill job in the temp root, whose entries are per-user directories each
+    user's sandbox writes, so a user named after a module could plant it
+    (#1063). The proxy and the direct client use it too, so no launcher
+    depends on its cwd.
+    """
+    return [sys.executable, "-P", "-m", module, *args]
+
+
 def resolve_unindexed_skill_module(name: str, bundled_dir: Path) -> str:
     """The package that runs skill ``name``, for a caller with no skill index.
 

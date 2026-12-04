@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **A task can no longer send your Google token to another server.** The Google Workspace tool kept its cache of Google's API descriptions in a folder Istota's tasks can write, trusted what it found there, and sent your Google access token to whatever address a description named; its Model Armor option could do the same from the command alone. Each Google Workspace call now gets a fresh private cache, and Model Armor is refused. The token the tool held expires within an hour, so no reconnect is needed.
 - **Text pulled into a room's search through a link is removed.** A task in a room could replace the room's `CHANNEL.md` with a link, and the nightly memory pass indexed whatever it pointed at, another user's files included. The pass now refuses the link, and the next pass in that room removes anything indexed through one before.
+- **A scheduled skill job no longer loads Python code from the shared temporary folder.** Skill jobs ran with that folder first on Python's search path, so a user whose name matched a Python module could plant code there for every user's skill jobs to run.
 
 ### Fixed
 
