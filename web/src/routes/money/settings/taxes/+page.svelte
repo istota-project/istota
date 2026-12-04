@@ -355,7 +355,7 @@
 
   <Card
     title="Last year's return"
-    description="Used by the safe-harbor method, which bases this year's payments on last year's tax."
+    description="On either method, last year's tax sets this year's required payment when it is less than 90% of this year's."
   >
     <Field label="Federal tax" hint="The total tax on last year's federal return.">
       <Input
@@ -388,9 +388,9 @@
     <Field
       label="Adjusted gross income"
       warning={priorYearValue('prior_year_agi') === null
-        ? 'Not entered, so the safe harbor assumes 110% of last year’s tax.'
+        ? 'Not entered, so the estimate assumes 110% of last year’s tax.'
         : undefined}
-      hint="Over $150,000, the safe harbor is 110% of last year's tax rather than 100%."
+      hint="Over $150,000, the prior-year side of the required payment is 110% of last year's tax rather than 100%."
     >
       <Input
         type="number"

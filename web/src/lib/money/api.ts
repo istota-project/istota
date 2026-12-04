@@ -800,6 +800,18 @@ export async function getLedgers(): Promise<string[]> {
   return resp.ledgers;
 }
 
+/**
+ * Form 1040-ES line 12c: the smaller of 90% of this year's tax (line 12a) and
+ * the prior-year tax times the multiplier (line 12b, null when not entered).
+ * `basis` names the side that applied.
+ */
+export interface RequiredAnnualPayment {
+  amount: number;
+  basis: 'current_year' | 'prior_year';
+  current_year: number;
+  prior_year: number | null;
+}
+
 export interface TaxEstimateResponse {
   status: string;
   tax_year: number;
@@ -854,10 +866,13 @@ export interface TaxEstimateResponse {
   se_ss_wages: number;
   /** Cumulative fraction of the state liability due by each quarter. */
   state_installment_schedule: number[];
-  /** The prior-year AGI the safe harbor keyed on; null when none is entered. */
+  /** The prior-year AGI the multiplier keyed on; null when none is entered. */
   prior_year_agi: number | null;
-  /** 1.1 or 1 of the prior year's tax on the safe harbor; null when annualized. */
+  /** 1.1 or 1 of the prior year's tax; null when no prior-year tax is entered. */
   safe_harbor_multiplier: number | null;
+  federal_required_annual_payment: RequiredAnnualPayment;
+  /** The state borrows the federal rule; a zero payment when there is no state. */
+  state_required_annual_payment: RequiredAnnualPayment;
   /** Two-letter code, or '' for no state tax. */
   state: string;
   state_name: string;
