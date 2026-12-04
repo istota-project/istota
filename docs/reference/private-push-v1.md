@@ -63,7 +63,7 @@ An encrypted alert's APNs body has exactly two top-level keys:
 }
 ```
 
-- `aps.alert.title` is the installation's bot name, with control characters removed, whitespace collapsed and cut to 80 characters. `aps.alert.body` is the fixed string `You have new activity.`. They are what iOS shows if the extension does not run or refuses the message.
+- `aps.alert.title` is the installation's bot name, with control and format characters removed, whitespace collapsed and cut to 80 characters. `aps.alert.body` is the fixed string `You have new activity.`. They are what iOS shows if the extension does not run or refuses the message.
 - `aps.badge` is present only when the header's `badge` is not null, and must then equal it.
 - There is no `thread-id` and no `istota` object. A receiver must refuse a body with any other top-level key: an unauthenticated routing object beside the envelope is never used.
 - `istota_private` has exactly `h`, `c` and `s`, each a base64url string.
@@ -155,7 +155,7 @@ A receiver that refuses a message shows the fixed outer alert and attaches no ta
 
 ## Other payloads under a private deployment
 
-- **Generic alert**, for a device without an encrypted enrollment, or one whose `sender_key_id` is not the current signing key: `{"aps": {"alert": {"title": <bot name>, "body": "You have new activity."}, "sound": "default", "badge": n}}`, with no `mutable-content`, no routing object and no `apns-collapse-id`.
+- **Generic alert**, for a device without an encrypted enrollment, or one whose `sender_key_id` is not the current signing key, and for every device while the installation cannot load its signing key: `{"aps": {"alert": {"title": <bot name>, "body": "You have new activity."}, "sound": "default", "badge": n}}`, with `badge` only when there is a count, no `mutable-content`, no routing object and no `apns-collapse-id`.
 - **Badge-only update**, unchanged from a plaintext deployment: priority 5, collapse ID `badge`, and only `aps.badge`.
 
 ## Test vectors
