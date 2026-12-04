@@ -190,7 +190,12 @@ def test_children_get_a_minimal_environment(mock_run, monkeypatch):
 
 def test_only_the_guard_loads_a_ledger():
     # Any other loader call would skip the guard.
-    pattern = re.compile(r"beancount\s*import\s+loader|beancount\.loader|beancount\.scripts|beanquery")
+    # Imports, not the words: a comment may name beanquery.
+    pattern = re.compile(
+        r"^\s*(?:from\s+beancount\s+import\s+loader\b"
+        r"|(?:from|import)\s+(?:beancount\.loader|beancount\.scripts|beanquery)\b)",
+        re.M,
+    )
     offenders = []
     for path in SRC.rglob("*.py"):
         if path.name == "bean_guard.py" or "_vendor" in path.parts:
