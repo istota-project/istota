@@ -912,3 +912,130 @@ class TestSyncRespectsEdits:
         assert result["category_changed_count"] == 1
         assert result.get("edited_respected_count", 0) == 0
         assert "Recategorized in Monarch" in ledger.read_text()
+
+
+class TestTagRemovalRespectsEdits:
+    """ISSUE-1038: removing the business tag leaves a hand-edited entry alone.
+
+    The tag-removal branch built its correction from the DB's posted_account,
+    which a hand edit does not update, so it credited the account the entry
+    had been moved away from. It now honours ``edited:`` the way the
+    category-change branch does.
+    """
+
+    def _config(self):
+        from istota.money.core.models import (
+            MonarchConfig, MonarchCredentials, MonarchSyncSettings,
+            MonarchTagFilters,
+        )
+        return MonarchConfig(
+            credentials=MonarchCredentials(session_id="s", csrftoken="c"),
+            sync=MonarchSyncSettings(default_account="Assets:Bank:Checking"),
+            accounts={}, categories={"Shopping": "Expenses:Shopping"},
+            tags=MonarchTagFilters(include=["business"]),
+        )
+
+    def _txn(self, tags):
+        return [{
+            "id": "m1", "date": "2024-02-01", "merchant": {"name": "Store"},
+            "category": {"name": "Shopping"}, "account": {"displayName": "Chase"},
+            "amount": -50.0, "notes": "", "tags": [{"name": t} for t in tags],
+        }]
+
+    @pytest.fixture
+    def synced(self, tmp_path):
+        import sqlite3
+
+        from istota.money.core.transactions import sync_monarch
+        from istota.money.db import init_db
+
+        ledger = tmp_path / "main.beancount"
+        ledger.write_text(
+            "2024-01-01 open Assets:Bank:Checking\n"
+            "2024-01-01 open Expenses:Shopping\n"
+            "2024-01-01 open Expenses:Travel\n"
+            "2024-01-01 open Expenses:Personal-Expense\n"
+        )
+        db_path = tmp_path / "money.db"
+        init_db(db_path)
+        conn = sqlite3.connect(str(db_path))
+        conn.row_factory = sqlite3.Row
+        try:
+            result = sync_monarch(
+                ledger, self._config(), db_conn=conn,
+                transactions=self._txn(["business"]),
+            )
+            conn.commit()
+            assert result["transaction_count"] == 1
+            yield ledger, conn
+        finally:
+            conn.close()
+
+    def _balances(self, ledger):
+        from beancount.core.data import Transaction
+
+        entries, errors, _ = load_ledger(ledger)
+        assert not errors, errors
+        balances: dict[str, float] = {}
+        for entry in entries:
+            if isinstance(entry, Transaction):
+                for p in entry.postings:
+                    balances[p.account] = balances.get(p.account, 0.0) + float(p.units.number)
+        return balances
+
+    def _ledger_id(self, ledger):
+        from beancount.core.data import Transaction
+
+        entries, _errors, _ = load_ledger(ledger)
+        return next(
+            e.meta["id"] for e in entries
+            if isinstance(e, Transaction) and e.meta.get("monarch-id") == "m1"
+        )
+
+    def _posted_account(self, conn):
+        return conn.execute(
+            "SELECT posted_account FROM monarch_synced_transactions "
+            "WHERE monarch_transaction_id = 'm1'"
+        ).fetchone()[0]
+
+    def test_edited_entry_not_recategorized(self, synced):
+        from istota.money.core.edit import edit_transaction
+        from istota.money.core.transactions import sync_monarch
+
+        ledger, conn = synced
+        edited = edit_transaction(
+            ledger, self._ledger_id(ledger),
+            old_account="Expenses:Shopping", new_account="Expenses:Travel",
+        )
+        assert edited["status"] == "ok", edited
+
+        result = sync_monarch(
+            ledger, self._config(), db_conn=conn, transactions=self._txn([]),
+        )
+        conn.commit()
+
+        assert result["recategorized_count"] == 0
+        assert result["edited_respected_count"] == 1
+        assert "Left 1 hand-edited transaction(s) as edited" in result["message"]
+        assert "business tag removed" not in ledger.read_text()
+        balances = self._balances(ledger)
+        assert balances["Expenses:Travel"] == pytest.approx(50.0)
+        assert balances.get("Expenses:Shopping", 0.0) == pytest.approx(0.0)
+        assert balances.get("Expenses:Personal-Expense", 0.0) == pytest.approx(0.0)
+        # The DB follows the hand edit, as the category-change branch does.
+        assert self._posted_account(conn) == "Expenses:Travel"
+
+    def test_unedited_entry_still_recategorized(self, synced):
+        from istota.money.core.transactions import sync_monarch
+
+        ledger, conn = synced
+        result = sync_monarch(
+            ledger, self._config(), db_conn=conn, transactions=self._txn([]),
+        )
+        conn.commit()
+
+        assert result["recategorized_count"] == 1
+        assert result["edited_respected_count"] == 0
+        balances = self._balances(ledger)
+        assert balances["Expenses:Shopping"] == pytest.approx(0.0)
+        assert balances["Expenses:Personal-Expense"] == pytest.approx(50.0)

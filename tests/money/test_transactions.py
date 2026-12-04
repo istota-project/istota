@@ -390,20 +390,43 @@ class TestBeancountFormatting:
         assert "Expenses:Personal-Expense  5.50 USD" in result
         assert "Expenses:Food:Coffee  -5.50 USD" in result
 
+    def test_recategorization_entry_expense_refund(self):
+        """ISSUE-1029: a refund (positive Monarch amount) was booked as a
+        credit to the expense account, so the swap runs the other way."""
+        result = format_recategorization_entry(
+            txn_date=date(2026, 2, 7), merchant="Market",
+            posted_account="Expenses:Food:Groceries",
+            contra_account="Assets:Bank:Checking",
+            amount=30.00,
+            recategorize_account="Expenses:Personal-Expense",
+        )
+        assert "Expenses:Personal-Expense  -30.00 USD" in result
+        assert "Expenses:Food:Groceries  30.00 USD" in result
+
     def test_category_change_entry_expense(self):
-        """Expense → expense category change: DR new / CR old."""
+        """Expense → expense category change on a charge: DR new / CR old."""
         result = format_category_change_entry(
             txn_date=date(2026, 2, 14), merchant="PayPal",
             old_account="Expenses:Office-Supplies",
-            new_account="Expenses:Entertainment:Recreation", amount=25.00,
+            new_account="Expenses:Entertainment:Recreation", amount=-25.00,
         )
         assert "Recategorized in Monarch" in result
         assert "Expenses:Entertainment:Recreation  25.00 USD" in result
         assert "Expenses:Office-Supplies  -25.00 USD" in result
 
+    def test_category_change_entry_expense_refund(self):
+        """ISSUE-1029: a refund moves back the way it was booked: DR old / CR new."""
+        result = format_category_change_entry(
+            txn_date=date(2026, 2, 14), merchant="Market",
+            old_account="Expenses:Food:Groceries",
+            new_account="Expenses:Food:Restaurants", amount=30.00,
+        )
+        assert "Expenses:Food:Groceries  30.00 USD" in result
+        assert "Expenses:Food:Restaurants  -30.00 USD" in result
+
     def test_category_change_entry_income(self):
-        """Income → income category change: signs flip — DR old / CR new — to
-        cancel the original credit and re-credit the new income account."""
+        """Income → income category change: DR old / CR new cancels the
+        original credit and re-credits the new income account."""
         result = format_category_change_entry(
             txn_date=date(2026, 4, 25), merchant="Client Co",
             old_account="Income:Sales",
@@ -412,6 +435,17 @@ class TestBeancountFormatting:
         assert "Recategorized in Monarch" in result
         assert "Income:Sales  500.00 USD" in result
         assert "Income:Consulting  -500.00 USD" in result
+
+    def test_category_change_entry_charge_to_income(self):
+        """A charge moved to an income category: the old code keyed the
+        direction on the ``Income:`` prefix and left the expense at double."""
+        result = format_category_change_entry(
+            txn_date=date(2026, 2, 14), merchant="Market",
+            old_account="Expenses:Food:Groceries",
+            new_account="Income:Sales", amount=-25.00,
+        )
+        assert "Expenses:Food:Groceries  -25.00 USD" in result
+        assert "Income:Sales  25.00 USD" in result
 
 
 class TestConfigParsing:
@@ -1436,6 +1470,129 @@ class TestSyncMonarchCategoryChangeOnAQuotedMerchant:
         assert second.get("phantom_change_skipped_count", 0) == 0
         assert second["category_changed_count"] == 1
         assert "Recategorized in Monarch" in ledger.read_text()
+
+
+def _ledger_balances(ledger: Path) -> dict[str, float]:
+    from beancount.core.data import Transaction
+
+    entries, errors, _ = load_ledger(ledger)
+    assert not errors, errors
+    balances: dict[str, float] = {}
+    for entry in entries:
+        if not isinstance(entry, Transaction):
+            continue
+        for posting in entry.postings:
+            balances[posting.account] = (
+                balances.get(posting.account, 0.0) + float(posting.units.number)
+            )
+    return balances
+
+
+class TestSyncMonarchCorrectionDirection:
+    """ISSUE-1029: a correcting entry reverses what the sync booked.
+
+    A charge (negative Monarch amount) was booked as a debit to the expense
+    account and a refund (positive) as a credit, so moving either to another
+    account has to run the way the original went. Both corrections used to
+    write the charge direction, which left a refund's old account at twice
+    the refund.
+    """
+
+    def _config(self, include=None):
+        return MonarchConfig(
+            credentials=MonarchCredentials(session_id="s", csrftoken="c"),
+            sync=MonarchSyncSettings(default_account="Assets:Bank:Checking"),
+            accounts={},
+            categories={
+                "Groceries": "Expenses:Food:Groceries",
+                "Restaurants": "Expenses:Food:Restaurants",
+            },
+            tags=MonarchTagFilters(include=include or []),
+        )
+
+    def _ledger(self, tmp_path):
+        ledger = tmp_path / "main.beancount"
+        ledger.write_text(
+            "2024-01-01 open Assets:Bank:Checking\n"
+            "2024-01-01 open Expenses:Food:Groceries\n"
+            "2024-01-01 open Expenses:Food:Restaurants\n"
+            "2024-01-01 open Expenses:Personal-Expense\n"
+        )
+        return ledger
+
+    @pytest.fixture
+    def conn(self, tmp_path):
+        import sqlite3
+
+        from istota.money.db import init_db
+
+        db_path = tmp_path / "money.db"
+        init_db(db_path)
+        conn = sqlite3.connect(str(db_path))
+        conn.row_factory = sqlite3.Row
+        try:
+            yield conn
+        finally:
+            conn.close()
+
+    def _txn(self, amount, category="Groceries", tags=()):
+        return {
+            "id": "m-1029", "date": "2026-07-13",
+            "merchant": {"name": "Market"},
+            "category": {"name": category},
+            "account": {"displayName": "Checking"},
+            "amount": amount, "notes": "", "tags": [{"name": t} for t in tags],
+        }
+
+    def _sync(self, ledger, config, conn, txn):
+        result = sync_monarch(ledger, config, db_conn=conn, transactions=[txn])
+        conn.commit()
+        assert result["status"] == "ok", result
+        return result
+
+    def test_refund_category_change(self, tmp_path, conn):
+        ledger, config = self._ledger(tmp_path), self._config()
+        self._sync(ledger, config, conn, self._txn(30.00))
+        assert _ledger_balances(ledger)["Expenses:Food:Groceries"] == pytest.approx(-30.0)
+
+        result = self._sync(ledger, config, conn, self._txn(30.00, category="Restaurants"))
+
+        assert result["category_changed_count"] == 1
+        balances = _ledger_balances(ledger)
+        assert balances["Expenses:Food:Groceries"] == pytest.approx(0.0)
+        assert balances["Expenses:Food:Restaurants"] == pytest.approx(-30.0)
+        assert balances["Assets:Bank:Checking"] == pytest.approx(30.0)
+
+    def test_charge_category_change(self, tmp_path, conn):
+        ledger, config = self._ledger(tmp_path), self._config()
+        self._sync(ledger, config, conn, self._txn(-30.00))
+        self._sync(ledger, config, conn, self._txn(-30.00, category="Restaurants"))
+
+        balances = _ledger_balances(ledger)
+        assert balances["Expenses:Food:Groceries"] == pytest.approx(0.0)
+        assert balances["Expenses:Food:Restaurants"] == pytest.approx(30.0)
+
+    def test_refund_business_tag_removed(self, tmp_path, conn):
+        ledger = self._ledger(tmp_path)
+        config = self._config(include=["business"])
+        self._sync(ledger, config, conn, self._txn(30.00, tags=["business"]))
+
+        result = self._sync(ledger, config, conn, self._txn(30.00))
+
+        assert result["recategorized_count"] == 1
+        balances = _ledger_balances(ledger)
+        assert balances["Expenses:Food:Groceries"] == pytest.approx(0.0)
+        assert balances["Expenses:Personal-Expense"] == pytest.approx(-30.0)
+
+    def test_charge_business_tag_removed(self, tmp_path, conn):
+        ledger = self._ledger(tmp_path)
+        config = self._config(include=["business"])
+        self._sync(ledger, config, conn, self._txn(-30.00, tags=["business"]))
+        self._sync(ledger, config, conn, self._txn(-30.00))
+
+        balances = _ledger_balances(ledger)
+        assert balances["Expenses:Food:Groceries"] == pytest.approx(0.0)
+        assert balances["Expenses:Personal-Expense"] == pytest.approx(30.0)
 
 
 class TestSyncMonarchNullAccountName:
