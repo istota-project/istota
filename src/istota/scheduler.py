@@ -850,10 +850,16 @@ def decide_retry(
         return RetryDecision(False, 0, "permanent")
     if is_sigpipe:
         return RetryDecision(False, 0, "sigpipe")
-    if task.attempt_count < task.max_attempts - 1:
+    if not is_last_attempt(task):
         # Exponential backoff: 1, 4, 16 minutes.
         return RetryDecision(True, 1 << (task.attempt_count * 2), "retry")
     return RetryDecision(False, 0, "attempts_exhausted")
+
+
+def is_last_attempt(task) -> bool:
+    """Whether this attempt is the last the budget allows; `decide_retry` gives
+    up on it, so a handler that alerts on its final failure asks here."""
+    return task.attempt_count >= task.max_attempts - 1
 
 
 def _strip_action_prefix(result: str) -> tuple[bool, str]:
@@ -2706,7 +2712,7 @@ def _run_garmin_track_import_inprocess(
         return True, json.dumps({"status": "rate_limited"})
     except Exception as exc:  # noqa: BLE001
         logger.exception("garmin track import (in-process) raised for user=%s", task.user_id)
-        if task.attempt_count >= task.max_attempts - 1:
+        if is_last_attempt(task):
             send_notification(
                 config, task.user_id, garmin_import_failure_text(exc), purpose="alert",
             )
