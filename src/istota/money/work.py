@@ -655,7 +655,7 @@ def _attach(
     count attached.
     """
     from istota.money.core.invoicing import (  # noqa: PLC0415
-        entry_entity_key, invoice_income_lines, invoice_total,
+        client_config_key, entry_entity_key, invoice_income_lines, invoice_total,
     )
 
     entries = {e.uid: e for e in read_entries(conn)}
@@ -679,8 +679,10 @@ def _attach(
             )
     if row is None:
         first = wanted[0]
+        # The client's config key, as generation stores it (ISSUE-1026).
+        client = (client_config_key(config, first.client) if config is not None else None) or first.client
         create_invoice(
-            conn, number=number, client=first.client,
+            conn, number=number, client=client,
             entity=entry_entity_key(config, first) if config is not None else first.entity,
             group_name="", issue_date=issue_date or date.today(), total=0.0,
             entry_uids=[e.uid for e in wanted], pdf_path="",
