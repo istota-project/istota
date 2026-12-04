@@ -1,6 +1,6 @@
 # Memory
 
-Istota's memory subsystem is a layered system covering durable per-user notes, per-channel notes, dated extractions, full-text + vector recall, and a structured knowledge graph. All layers cooperate inside a single SQLite database plus a few markdown files in the user's Nextcloud workspace. Personal memory is excluded from briefing prompts to prevent private context from leaking into newsletter-style output.
+Istota's memory subsystem is a layered system covering durable per-user notes, per-channel notes, dated extractions, full-text + vector recall, and a structured knowledge graph. All layers cooperate inside a single SQLite database plus a few markdown files in the user's workspace. Personal memory is excluded from briefing prompts to prevent private context from leaking into newsletter-style output.
 
 ## Where it lives
 
@@ -20,13 +20,13 @@ src/istota/memory/
 
 `memory/sleep_cycle.py` is the cron pipeline that drives the subsystem each night. In-repo callers import explicitly (`from istota.memory.search import ...`); the `__init__.py` re-exports exist for back-compat. The `search()` function is intentionally not re-exported because it would shadow the `search` submodule.
 
-## The five layers
+## The layers
 
 ### Layer 1 — User memory (USER.md)
 
 Persistent per-user memory at `/Users/{user_id}/{bot_dir}/config/USER.md`. Auto-loaded into every interactive prompt (skipped for briefings). It is the slow, deliberate, almost append-only tier.
 
-Runtime writes go through `istota-skill memory append|add-heading|remove|replace|remove-heading|show|headings` — never shell redirection. The skill takes a file lock and records an audit entry, which is what lets the nightly curator tell a deliberate edit from drift.
+Runtime writes go through `istota-skill memory append|add-heading|remove|replace|remove-heading|remove-subheading|show|headings` — never shell redirection. `append --subheading` writes under a `### ` subsection, and `remove` and `replace` reach bullets anywhere in a section, subsections included. The skill takes a file lock and records an audit entry, which is what lets the nightly curator tell a deliberate edit from drift.
 
 USER.md is also indexed into `memory_chunks` with `source_type = "user_memory"`. Unlike conversation chunks, these are durable — they refresh on file edit (and after curation) but are never pruned by age.
 
@@ -35,6 +35,8 @@ USER.md is also indexed into `memory_chunks` with `source_type = "user_memory"`.
 Per-conversation memory at `/Channels/{conversation_token}/CHANNEL.md`. Loaded into the prompt when `conversation_token` is set. Holds shared context for group conversations: decisions, agreements, project status. Written through the same `memory` skill and refreshed by the channel sleep cycle. In a room more than one person reads or has read, the file reaches the model inside untrusted-content markers, since everyone in the room can write it, and so do the room's notes when they come back through memory search; a private room's notes are loaded as they are.
 
 CHANNEL.md is indexed under `source_type = "channel_memory_durable"` — a separate type from the dated `channel_memory` files, so it survives retention pruning the way USER.md does.
+
+A member of a shared room can also keep private notes about it ("My notes"), at `/Users/{user_id}/{bot_dir}/config/rooms/{token}.md`, written with `istota-skill memory ... --room <room>`. They are read into that member's own turns in the room. Writing them from a turn in the shared room itself is refused, since the room would see the notes in the answer.
 
 ### Group memory (GROUP.md)
 
@@ -75,6 +77,8 @@ When `sqlite-vec` or `sentence-transformers` is missing, the search degrades to 
 
 **Auto-recall.** When `[memory_search] auto_recall = true`, the executor runs the same hybrid search described above using the task prompt as the query, before each interactive task (briefings excluded), and injects the top `auto_recall_limit` (default 5) results into the prompt as a "Recalled memories" section. Recency decay applies here too. There is no LLM call in the recall path. When a `conversation_token` is set, the channel namespace `channel:{token}` is included in the search.
 
+**Incognito rooms.** A web chat room created as incognito is outside memory both ways: a turn there loads only the room's own conversation and `CHANNEL.md` (no USER.md, dated or recalled memories, knowledge facts, playbooks or group memory), and nothing from it is indexed or read by either sleep cycle. See [web chat](web-chat.md).
+
 **Auto-indexing.** After every successful task the conversation is indexed under the user's namespace (and the channel namespace if applicable). A guest's turn is indexed nowhere, and mail somebody else wrote is indexed under its room's channel namespace alone. Text a correspondent's mail put under a user's namespace before that rule stays there; nothing purges it. Silent scheduled jobs (`heartbeat_silent = True`) skip indexing — high-volume retrieve-and-render crons have no recall value and would otherwise inflate `memory_chunks`. So do skill and command tasks, the feeds poll among them: they run a program rather than the model, and their result is that program's output. The sleep cycles leave them out for the same reason. `istota memory purge-program-output --apply` removes what earlier releases indexed from them: any whose task row still exists, and the feeds poll's output whatever its age. Older output from other jobs, whose rows task retention has deleted, stays, and so does anything the sleep cycle already distilled from it into dated memories or facts.
 
 **Metadata filtering.** Each chunk has optional `topic` (one of `work`, `tech`, `personal`, `finance`, `admin`, `learning`, `meta`) and `entities` (JSON array of lowercase names) populated during sleep-cycle extraction. The `search` CLI exposes:
@@ -92,7 +96,7 @@ Predicates are freeform — any short snake_case verb is accepted. Five classes 
 - **Single-valued**: `works_at`, `lives_in`, `has_role`, `has_status`. A new value with the same `(subject, predicate)` invalidates the existing fact (sets `valid_until`).
 - **Temporary**: `staying_in`, `visiting`. Coexist with permanent facts and never trigger supersession; intended for trips and short-term states (use `valid_from` / `valid_until` for the dates rather than baking them into the object string).
 - **Ephemeral**: `decided`, `interested_in`, `completed`, `acquired`, `disposed_of`, `traveled_to`. Excluded from always-on identity loading even when the subject is the user, so a one-off shopping decision only surfaces when the current task is about it.
-- **Auto-expiring**: stamped with a default `valid_until` 90 days out (`DEFAULT_EPHEMERAL_TTL_DAYS`) unless the caller sets one.
+- **Auto-expiring**: the ephemeral predicates except `decided`. Stamped with a default `valid_until` 90 days out (`DEFAULT_EPHEMERAL_TTL_DAYS`) unless the caller sets one.
 - **Multi-valued (everything else)**: `works_on`, `uses_tech`, `knows`, `prefers`, `allergic_to`, etc. Concurrent facts are allowed.
 
 Insertion goes through `add_fact()`, which dedupes via word-level Jaccard similarity (`FUZZY_DEDUP_THRESHOLD = 0.6`) over the *object* tokens, comparing only against facts with an identical predicate, to catch near-duplicates like "uses python" vs. "uses python 3". A token-subset fast path short-circuits the obvious cases. A unique index on `(user_id, subject, predicate, object)` (where `valid_until IS NULL`) prevents exact duplicates.
@@ -107,7 +111,7 @@ istota-skill memory_search facts --subject alice     # facts about a subject
 istota-skill memory_search facts --predicate works_at --as-of 2026-01-01
 istota-skill memory_search timeline alice            # entity timeline including expired
 istota-skill memory_search fact-history --entity alice  # audit trail of changes to a fact
-istota-skill memory_search add-fact …                # add interactively
+istota-skill memory_search add-fact alice works_at acme --from 2026-01-01
 istota-skill memory_search invalidate <id>           # mark fact as ended (valid_until=today)
 istota-skill memory_search delete-fact <id>          # permanent removal
 ```
@@ -127,8 +131,8 @@ Off by default. Enable with `[playbooks] enabled = true`.
 The user sleep cycle (`process_user_sleep_cycle()` in `memory/sleep_cycle.py`) runs nightly per user in their local timezone:
 
 1. **Load state.** `sleep_cycle_state` records the last processed task ID per user.
-2. **Gather day data.** Tasks completed since the last run, partitioned into INTERACTIVE (`talk`, `email`, `cli`) and AUTOMATED (`cron`, `briefing`, `subtask`). Interactive sources get 80% of a 50,000-char budget; tasks within a conversation are grouped; per-task allocation is proportional to content length with tail-biased truncation (40% head + 60% tail) so conclusions survive.
-3. **Build extraction prompt.** Includes the gathered data, the current USER.md (so Sonnet skips already-known facts), and a list of suggested predicates with usage hints. The prompt asks for three sections — `MEMORIES:` (bullets), `FACTS:` (JSON triples), `TOPICS:` (JSON map of `ref:N → category`).
+2. **Gather day data.** Tasks completed since the last run, partitioned into INTERACTIVE (`talk`, `email`, `cli`) and AUTOMATED (every other source type, such as `cron`, `briefing`, `subtask` and `assignment`). Only the user's own turns are gathered, and skill and command tasks are left out. Interactive sources get 80% of a 50,000-char budget; tasks within a conversation are grouped; per-task allocation is proportional to content length with tail-biased truncation (40% head + 60% tail) so conclusions survive.
+3. **Build extraction prompt.** Includes the gathered data, the current USER.md (so the model skips already-known facts), and a list of suggested predicates with usage hints. The prompt asks for three sections — `MEMORIES:` (bullets), `FACTS:` (JSON triples), `TOPICS:` (JSON map of `ref:N → category`).
 4. **Invoke** the configured brain (`make_brain(config.brain).execute`) text-only — no tools, no streaming, no sandbox; not via the task queue. The model defaults to the `extraction_model` role (`"general"`).
 5. **Parse the structured output.** A regex-based parser extracts the three sections; missing or malformed sections degrade gracefully (treat the whole response as memories, empty facts, empty topics). Personal attributes and relationships are routed to FACTS only — they're not duplicated as MEMORY bullets.
 6. **Write the dated memory file** to `memories/YYYY-MM-DD.md`. The sentinel `NO_NEW_MEMORIES` skips the write but still advances state. An existing file for that date is appended to, not replaced — a catch-up run and the next scheduled run can share a window date, and each holds only the tasks the other didn't.
@@ -142,17 +146,21 @@ The user sleep cycle (`process_user_sleep_cycle()` in `memory/sleep_cycle.py`) r
 
 The channel sleep cycle (`process_channel_sleep_cycle()`) is the same shape but keyed on `conversation_token`, runs in UTC, auto-discovers active channels from the last `lookback_hours`, attributes each task by `user_id`, focuses on shared context (decisions, agreements, action items), and indexes under `channel:{token}` with `source_type = "channel_memory"`.
 
+Both cycles call the primary brain directly rather than through the executor's fallback. When the primary brain is unavailable (a usage limit, a missing model), the whole pass is skipped, curation and playbook distillation included, and one operator alert is sent; the next run waits for the brain's cooldown.
+
 ## Op-based USER.md curation
 
 When `[sleep_cycle] curate_user_memory = true` (opt-in, off by default), the user sleep cycle ends with `curate_user_memory()`, an op-based diff rather than a full file rewrite. The flow:
 
-1. **Parse** the current USER.md into a `SectionedDoc` (preamble + level-2 sections; `### subheadings` and below stay as opaque content inside each section).
-2. **Build the curation prompt** with the current section structure, the last 3 days of dated memories (capped at 8000 chars), and the current knowledge-graph facts (so Sonnet doesn't duplicate them in USER.md).
+1. **Parse** the current USER.md into a `SectionedDoc` (preamble + level-2 sections; each section's top region and its `### subheadings`).
+2. **Build the curation prompt** with the current section structure, the last 3 days of dated memories (capped at 8000 chars), and the current knowledge-graph facts (so the model doesn't duplicate them in USER.md).
 3. **Invoke** the configured brain (`make_brain(config.brain).execute`) with the `curation_model` role (`"general"`) and strip any ` ```json ` fences from the output.
-4. **Parse** the response as `{"ops": [...]}`. The applier accepts three op shapes:
-   - `{"op": "append", "heading": "...", "line": "..."}` — add a bullet under an existing heading.
+4. **Parse** the response as `{"ops": [...]}`. The prompt offers five op shapes:
+   - `{"op": "append", "heading": "...", "line": "..."}` — add a bullet under an existing heading, at the end of its top region, or under one of its `### ` subsections with `"subheading": "..."`.
    - `{"op": "add_heading", "heading": "...", "lines": [...]}` — create a new heading with one or more bullets.
-   - `{"op": "remove", "heading": "...", "match": "..."}` — remove a bullet whose text contains `match` (case-insensitive substring).
+   - `{"op": "remove", "heading": "...", "match": "..."}` — remove the one bullet anywhere in the section whose text contains `match` (case-insensitive substring).
+   - `{"op": "replace", "heading": "...", "match": "...", "line": "..."}` — rewrite that one bullet in place.
+   - `{"op": "remove_heading", "heading": "..."}` — drop a whole `## ` section that is wholly stale.
 5. **Apply** ops via `apply_ops()`. Each op is independently validated — bad ops accumulate in `rejected` while good ones still apply, and the applier never raises on a malformed op.
 6. **Audit-log** the run to the `_memory_audit` KV namespace (one row per night that produced ops).
 7. **Skip the write** when every applied op was a no-op (e.g. all `noop_dup` from dedup, all `noop_no_match` from missing remove targets). The check is outcome-based, not text-based, so harmless formatting drift in USER.md (CRLF, trailing whitespace on headings, missing trailing newline) doesn't trigger a spurious nightly rewrite.
@@ -161,22 +169,9 @@ When `[sleep_cycle] curate_user_memory = true` (opt-in, off by default), the use
 
 ### How USER.md should be organized
 
-> **Important.** Curation only edits the **top region** of each `## section` — the lines that appear *before* the first `### subheading` in that section. Anything beneath a `### subheading` is opaque to the curator. This is the deliberate trade-off: deeper structure that a human organized stays untouched.
->
-> Practical consequence: if you put new bullets directly under `## Preferences` (no subheadings), curation can append, dedupe, and remove them. If you organize the section as `## Preferences` → `### Communication` → bullets, the bullets under `### Communication` are off-limits — even if newer dated memories obviously contradict them, the curator will leave them alone.
->
-> Recommended layout:
->
-> ```markdown
-> ## Preferences
-> - Prefers email summaries under 5 bullets        ← curator can edit
-> - Likes morning briefings at 7am                 ← curator can edit
->
-> ### Specifics                                    ← anything below here is off-limits
-> Detailed prose or hand-curated bullets that you don't want auto-edited.
-> ```
->
-> If you want curation to manage everything in a section, keep it flat. If you want to protect content from edits, drop a `### subheading` above it.
+The curator works on bullets. `append` lands in a section's top region (the lines before its first `### subheading`) unless the op names a subsection, and `remove` and `replace` reach a bullet anywhere in the section, subsections included. Paragraphs and the `### ` heading lines themselves are never matched or removed. A section that is wholly stale can be dropped whole with `remove_heading`.
+
+To keep a section exactly as you wrote it, pin it (below). A `### subheading` does not protect the bullets under it.
 
 ### Pinned sections
 
@@ -196,18 +191,17 @@ A pin covers one `## ` section and ends at the next `## ` line. Put everything t
 
 ### Op rules and rejection reasons
 
-Ops only operate on the **top region** of a section — the lines before the first `### subheading`. Subsections are treated as opaque structure that the curation pass cannot edit. This keeps human-curated subsections (deeper structure, longer prose) safe from automated edits.
-
 The applier validates strictly:
 
 - **Heading match** is case-sensitive exact against the parsed structure (the prompt asks the model to copy headings verbatim).
 - **Bullet** means a line starting with `-`, `*`, or `1.` (and similar). Paragraphs and `### subheadings` are not bullets and are never touched.
-- **`append` dedup**: identical bullet text in the section's top region (case-insensitive, after stripping the bullet marker) produces `noop_dup`. When the new bullet would land directly after a paragraph, a blank line is inserted to prevent the bullet visually fusing onto the paragraph; bullet → bullet adjacency is left as-is.
+- **`append` dedup**: identical bullet text in the target region (case-insensitive, after stripping the bullet marker) produces `noop_dup`. When the new bullet would land directly after a paragraph, a blank line is inserted to prevent the bullet visually fusing onto the paragraph; bullet → bullet adjacency is left as-is.
 - **`append` heading-shape rejection**: bullets whose body starts with a heading-shaped token (`# `, `## `, …, `###### `) are rejected with `line_starts_with_hash`. Plain `#` followed by non-space (hashtags, footnote markers, "issue #42") is allowed.
 - **`add_heading`**: rejects existing names, empty lines arrays, and headings that begin with `#`.
-- **`remove`**: zero matches → `noop_no_match` (quiet); multiple matches → `multiple_matches` rejection (the model must be more specific).
+- **`remove` and `replace`**: zero matches → `noop_no_match` (quiet); multiple matches → `multiple_matches` rejection (the model must be more specific). A `replace` whose new text already exists as a bullet in the section is `noop_dup`.
+- **`append` with a subheading** that does not exist in the section is rejected with `subheading_missing`.
 
-Reject reasons recorded in the audit log: `unknown_op`, `missing_field`, `heading_missing`, `heading_exists`, `empty_line`, `empty_lines`, `empty_heading`, `empty_match`, `line_starts_with_hash`, `heading_starts_with_hash`, `multiple_matches`, `pinned_section`, `pinned_heading`, `heading_contains_newline`, `line_contains_newline`.
+Reject reasons recorded in the audit log: `unknown_op`, `missing_field`, `heading_missing`, `heading_exists`, `empty_line`, `empty_lines`, `empty_heading`, `empty_match`, `line_starts_with_hash`, `heading_starts_with_hash`, `multiple_matches`, `subheading_missing`, `pinned_section`, `pinned_heading`, `heading_contains_newline`, `line_contains_newline`.
 
 Outcomes recorded for applied entries: `applied`, `noop_dup`, `noop_no_match`.
 
@@ -242,7 +236,7 @@ ORDER BY key;
 - Dated memory **files** under `memories/` (existing behavior; pruned by `cleanup_old_memory_files()` based on the date in the filename).
 - Ephemeral `memory_chunks` rows for the user's namespace, scoped to source types `conversation`, `memory_file`, and `channel_memory` (`cleanup_old_chunks()` in `memory/search.py`).
 
-Durable `user_memory` chunks (USER.md and any future durable channel-side type) are never pruned by age — they refresh on file edit. The channel sleep cycle runs the same chunk sweep scoped to `channel_memory` only, gated by `[channel_sleep_cycle] memory_retention_days`.
+Durable chunks (`user_memory`, `channel_memory_durable`, `skill_overlay`) are never pruned by age — they refresh on file edit. Playbook chunks follow `[playbooks] retention_days` instead. The channel sleep cycle runs the same chunk sweep scoped to `channel_memory` only, gated by `[channel_sleep_cycle] memory_retention_days`.
 
 `cleanup_old_chunks()` cascades deletes to `memory_chunks_vec` row-by-row (the vec table has no trigger; the FTS5 trigger handles `memory_chunks_fts` automatically). The cutoff is computed with `strftime('%Y-%m-%d %H:%M:%S')` to match SQLite's `datetime('now')` column default exactly — using Python's `isoformat()` would emit a `T` separator that lex-compares greater than the SQLite space form, deleting up to 24 hours of rows on the cutoff day.
 
@@ -253,7 +247,8 @@ Durable `user_memory` chunks (USER.md and any future durable channel-side type) 
 1. Recalled memories (removed first)
 2. Knowledge graph facts
 3. Dated memories
-4. User memory, group memory and channel memory are always preserved
+4. Learned playbooks
+5. User memory, group memory and channel memory are always preserved
 
 ## Prompt order
 
@@ -293,6 +288,7 @@ The executor injects memory in this order (briefings get none of it):
 | `cron` | `"0 3 * * *"` | Schedule (UTC) |
 | `lookback_hours` | `24` | How far back to gather channel data |
 | `memory_retention_days` | `0` | Prune dated channel files and `channel_memory` chunks older than N days |
+| `extraction_model` | `"general"` | Role used for the channel extraction call |
 
 ### `[memory_search]`
 
@@ -339,7 +335,7 @@ Memory tables in SQLite (`schema.sql`):
 The `memory_search` skill exposes everything via `istota-skill`:
 
 - `search QUERY [--topic ...] [--entity ...] [--since YYYY-MM-DD] [--limit N] [--source-type T]`
-- `index conversation TASK_ID` / `index file PATH` — `index file` only reads paths inside your workspace, the task's channel directory, or its scratch dir
-- `reindex` — rebuild from current files and conversation history
+- `index conversation TASK_ID` / `index file PATH [--source-type T]` — `index conversation` refuses a task whose turn was not yours, and `index file` only reads a file in your own workspace or your temp directory
+- `reindex [--lookback-days N]` — rebuild from current files and conversation history (default 90 days)
 - `stats` — counts and source-type breakdown
-- `facts [--subject ...] [--predicate ...] [--as-of ...]` / `timeline ENTITY` / `fact-history [--entity ...]` / `add-fact …` / `invalidate ID` / `delete-fact ID`
+- `facts [--subject ...] [--predicate ...] [--as-of ...]` / `timeline ENTITY` / `fact-history [--entity ...] [--since ...] [--limit N]` / `add-fact SUBJECT PREDICATE OBJECT [--from DATE]` / `invalidate ID [--ended DATE]` / `delete-fact ID`
