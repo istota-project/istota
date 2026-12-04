@@ -410,8 +410,15 @@ class TestInstanceCredentialsAreInjectionOnly:
         by_name = {s.var for s in index["developer"].env_specs if s.by_name}
         assert by_name == {"GITLAB_TOKEN", "GITHUB_TOKEN"}
 
-    def test_files_declares_no_password_it_never_uses(self):
-        assert "NC_PASS" not in {s.var for s in self._index()["files"].env_specs}
+    def test_files_keeps_the_spec_that_authorizes_it(self):
+        """`files` has no CLI, but its sensitive NC_PASS is what authorizes it
+        for a task that selected nothing (a CRON command job), which is how
+        that job's shell gets NC_URL and NC_USER. Dropping the spec in the
+        first #1062 change cost them; the source rule above already keeps the
+        value off the by-name route."""
+        index = self._index()
+        assert "NC_PASS" in derive_skill_credential_map(["files"], index)["files"]
+        assert "NC_PASS" not in derive_lookup_allowlist(["files"], index)
 
 
 # ---------------------------------------------------------------------------
