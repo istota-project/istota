@@ -623,6 +623,101 @@ class TestTaxPatterns:
         assert response.json()["se_income_ytd"] == 900
 
 
+def _mixed_currency_ledger(ctx, extra: str) -> Path:
+    ledger = ctx.data_dir / "main.beancount"
+    ledger.write_text('''2026-01-01 open Assets:Bank
+2026-01-01 open Income:ScheduleC
+2026-01-01 open Expenses:Business
+2026-02-01 * "Client"
+  Income:ScheduleC -12345.67 USD
+  Assets:Bank 12345.67 USD
+2026-02-15 * "Supplies"
+  Expenses:Business 500.00 USD
+  Assets:Bank -500.00 USD
+''' + extra)
+    return ledger
+
+
+SCHEDULE_C = TaxConfig(
+    tax_year=2026,
+    se_income_accounts=["Income:ScheduleC"],
+    se_expense_accounts=["Expenses:Business"],
+)
+
+EUR_CLIENT = '''2026-02-10 * "EU client"
+  Income:ScheduleC -1000.00 EUR
+  Assets:Bank 1000.00 EUR
+'''
+
+
+class TestSeIncomeCurrency:
+    """ISSUE-1041: each SE posting is counted in USD at the rate the ledger records for it."""
+
+    def test_eur_income_converts_at_the_price_on_its_date(self, ctx):
+        from istota.money.core.tax import query_se_income
+        ledger = _mixed_currency_ledger(ctx, '''2026-01-01 price EUR 1.10 USD
+2026-03-01 price EUR 1.20 USD
+''' + EUR_CLIENT)
+        assert query_se_income(ledger, SCHEDULE_C, 12) == pytest.approx(12345.67 + 1100 - 500)
+
+    def test_a_posting_price_wins_over_the_price_directives(self, ctx):
+        from istota.money.core.tax import query_se_income
+        ledger = _mixed_currency_ledger(ctx, '''2026-01-01 price EUR 1.20 USD
+2026-02-10 * "EU client"
+  Income:ScheduleC -1000.00 EUR @ 1.08 USD
+  Assets:Bank 1080.00 USD
+''')
+        assert query_se_income(ledger, SCHEDULE_C, 12) == pytest.approx(12345.67 + 1080 - 500)
+
+    @pytest.mark.parametrize("prices", ["", "2026-01-01 price EUR 1.10 USD\n"])
+    def test_a_usd_posting_priced_in_another_currency_counts_as_posted(self, ctx, prices):
+        from istota.money.core.tax import query_se_income
+        ledger = _mixed_currency_ledger(ctx, prices + '''2026-02-10 * "USD invoice booked at the home rate"
+  Income:ScheduleC -1080.00 USD @ 0.925925 EUR
+  Assets:Bank 1000.00 EUR
+''')
+        assert query_se_income(ledger, SCHEDULE_C, 12) == pytest.approx(12345.67 + 1080 - 500)
+
+    @pytest.mark.parametrize("extra,kind", [
+        (EUR_CLIENT, "income"),
+        ("2026-03-01 price EUR 1.20 USD\n" + EUR_CLIENT, "income"),  # priced only later
+        (EUR_CLIENT + '''2026-02-20 * "EU client refund"
+  Income:ScheduleC 1000.00 EUR
+  Assets:Bank -1000.00 EUR
+''', "income"),  # nets to zero in EUR, but not in USD at each date's rate
+        ('''2026-02-10 * "EU client priced in GBP"
+  Income:ScheduleC -1000.00 EUR @ 0.85 GBP
+  Assets:Bank 1000.00 EUR
+''', "income"),  # a price, but none that reaches USD
+        ('''2026-02-10 * "EU supplies"
+  Expenses:Business 200.00 EUR
+  Assets:Bank -200.00 EUR
+''', "expenses"),
+    ])
+    def test_a_posting_with_no_usd_rate_is_refused(self, ctx, extra, kind):
+        from istota.money.core.tax import UnconvertedCurrencyError, query_se_income
+        ledger = _mixed_currency_ledger(ctx, extra)
+        with pytest.raises(UnconvertedCurrencyError) as raised:
+            query_se_income(ledger, SCHEDULE_C, 12)
+        message = str(raised.value)
+        assert "EUR" in message and "USD" in message and kind in message
+
+    @pytest.mark.parametrize("method", ["get", "post"])
+    def test_the_estimate_shows_the_refusal_instead_of_a_zero(self, ctx, client, monkeypatch, method):
+        from datetime import date
+        from istota.money import routes
+        ledger = _mixed_currency_ledger(ctx, EUR_CLIENT)
+        monkeypatch.setattr(routes, "_resolve_user_ledger", lambda *_: ledger)
+        monkeypatch.setattr(routes, "_resolve_today", lambda *_: date(2026, 10, 30))
+        config_store.save_tax(ctx.db_path, SCHEDULE_C)
+        url = f"{API}/tax/estimate?year=2026&quarter=4"
+        response = client.get(url) if method == "get" else client.post(url, json={})
+        assert response.status_code == 422
+        body = response.json()
+        assert body["status"] == "error"
+        assert "EUR" in body["error"]
+
+
 @pytest.mark.parametrize("today,months,through", [
     ("2026-10-30", 9, "2026-09-30"),
     ("2027-01-15", 12, "2026-12-31"),
