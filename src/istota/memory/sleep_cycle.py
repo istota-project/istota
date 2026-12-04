@@ -282,6 +282,20 @@ def _run_sleep_cycle_brain(
     return True, (result.result_text or "").strip()
 
 
+def _failed_call_waits_for_next_run(config: Config) -> bool:
+    """Whether a failed extraction should be stamped as tonight's run.
+
+    True unless the availability breaker is open (ISSUE-181): a usage limit or
+    a missing binary opens it, and its cooldown then decides when the cycle
+    tries again, which is the point of the breaker. Any other failure — a
+    timeout, an error, an exception — is outside the breaker's cooldown set, so
+    without a stamp the next tick would pay for the same extraction again
+    (ISSUE-1078). The watermark is not moved either way.
+    """
+    available, _reason = primary_brain_unavailable(config.brain)
+    return available
+
+
 def _excerpt(text: str, budget: int) -> str:
     """Return head+tail excerpt of text within budget chars.
 
@@ -1096,6 +1110,8 @@ def process_user_sleep_cycle(
         conn=conn,
     )
     if not ok:
+        if _failed_call_waits_for_next_run(config):
+            db.record_sleep_cycle_run(conn, user_id)
         return False
 
     # Check for sentinel
@@ -1137,7 +1153,11 @@ def process_user_sleep_cycle(
 
     context_dir = _get_mount_path(config, get_user_memories_path(user_id))
     context_fd = _user_dir_for_write(config, user_id, context_dir)
+    # A refused write after a paid extraction is still tonight's run: with no
+    # stamp the user is due again on the next tick (ISSUE-1078). The watermark
+    # stays, so nothing here is marked read.
     if context_fd is None:
+        db.record_sleep_cycle_run(conn, user_id)
         return False
 
     memory_file = context_dir / f"{date_str}.md"
@@ -1153,6 +1173,7 @@ def process_user_sleep_cycle(
     finally:
         os.close(context_fd)
     if file_text is None:
+        db.record_sleep_cycle_run(conn, user_id)
         return False
     logger.info("Wrote dated memory file for %s: %s (%d chars)", user_id, memory_file.name, len(file_text))
 
@@ -2388,6 +2409,17 @@ def check_sleep_cycles(conn: "db.sqlite3.Connection", config: Config) -> list[st
                     processed.append(user_id)
             except Exception as e:
                 logger.error("Sleep cycle failed for %s: %s", user_id, e)
+                # The failure may have come after the brain call; without a
+                # stamp it would be paid for again on the next tick. One that
+                # came before it also waits for tomorrow, rather than logging
+                # the same error every minute.
+                try:
+                    db.record_sleep_cycle_run(conn, user_id)
+                except Exception as stamp_error:
+                    logger.error(
+                        "Sleep cycle could not record the failed run for %s: %s",
+                        user_id, stamp_error,
+                    )
 
     return processed
 
@@ -2561,6 +2593,8 @@ def process_channel_sleep_cycle(
         conn=conn,
     )
     if not ok:
+        if _failed_call_waits_for_next_run(config):
+            db.record_channel_sleep_cycle_run(conn, conversation_token)
         return False
 
     # Check for sentinel
@@ -2583,13 +2617,16 @@ def process_channel_sleep_cycle(
 
     # Any task in the room can plant a link in `Channels/<token>`, so the
     # directories are made by the helper that refuses one at every level.
+    # Each refusal below still stamps the run, as the user cycle does.
     if not ensure_channel_directories(config, conversation_token):
+        db.record_channel_sleep_cycle_run(conn, conversation_token)
         return False
     memories_dir = _get_mount_path(config, get_channel_memories_path(conversation_token))
     memories_fd = _open_dir_for_write(
         _get_mount_path(config, "Channels"), memories_dir, conversation_token,
     )
     if memories_fd is None:
+        db.record_channel_sleep_cycle_run(conn, conversation_token)
         return False
 
     memory_file = memories_dir / f"{date_str}.md"
@@ -2599,6 +2636,7 @@ def process_channel_sleep_cycle(
     finally:
         os.close(memories_fd)
     if file_text is None:
+        db.record_channel_sleep_cycle_run(conn, conversation_token)
         return False
     logger.info(
         "Wrote channel memory file for %s: %s (%d chars)",
@@ -2848,5 +2886,12 @@ def check_channel_sleep_cycles(
                 logger.error(
                     "Channel sleep cycle failed for %s: %s", token, e
                 )
+                try:
+                    db.record_channel_sleep_cycle_run(conn, token)
+                except Exception as stamp_error:
+                    logger.error(
+                        "Channel sleep cycle could not record the failed run "
+                        "for %s: %s", token, stamp_error,
+                    )
 
     return processed

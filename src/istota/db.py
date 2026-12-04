@@ -13597,6 +13597,23 @@ def set_sleep_cycle_last_run(
     )
 
 
+def record_sleep_cycle_run(conn: sqlite3.Connection, user_id: str) -> None:
+    """Stamp `last_run_at` and leave the task watermark where it is.
+
+    For a run that made its brain call but wrote nothing (ISSUE-1078): the
+    stamp is what makes the cycle wait for its next scheduled run, and the
+    watermark stays because nothing was read into memory.
+    """
+    conn.execute(
+        """
+        INSERT INTO sleep_cycle_state (user_id, last_run_at)
+        VALUES (?, datetime('now'))
+        ON CONFLICT (user_id) DO UPDATE SET last_run_at = datetime('now')
+        """,
+        (user_id,),
+    )
+
+
 # ============================================================================
 # Channel sleep cycle state functions
 # ============================================================================
@@ -13636,6 +13653,20 @@ def set_channel_sleep_cycle_last_run(
             last_processed_task_id = excluded.last_processed_task_id
         """,
         (conversation_token, last_task_id),
+    )
+
+
+def record_channel_sleep_cycle_run(
+    conn: sqlite3.Connection, conversation_token: str,
+) -> None:
+    """`record_sleep_cycle_run` for a room."""
+    conn.execute(
+        """
+        INSERT INTO channel_sleep_cycle_state (conversation_token, last_run_at)
+        VALUES (?, datetime('now'))
+        ON CONFLICT (conversation_token) DO UPDATE SET last_run_at = datetime('now')
+        """,
+        (conversation_token,),
     )
 
 

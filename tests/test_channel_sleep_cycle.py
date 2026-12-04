@@ -821,3 +821,143 @@ class TestReindexChannelDurableClearsAVanishedFile:
             rows = self._durable(conn)
         assert [r[0] for r in rows] == ["- spare key under the heronstone planter"]
         assert any("room123" in r.getMessage() for r in caplog.records)
+
+
+def _room_task(conn, prompt, token="room123", user_id="alice"):
+    t = db.create_task(conn, prompt=prompt, user_id=user_id, conversation_token=token)
+    db.update_task_status(conn, t, "running")
+    db.update_task_status(conn, t, "completed", result="Yes.")
+    return t
+
+
+class TestAChannelRunThatPaidForTheModelIsRecorded:
+    """ISSUE-1078, the channel half: a refused write or a failed brain call
+    records the run without moving the watermark, so the room waits for its
+    next scheduled run instead of re-extracting every tick."""
+
+    def _due_daily(self, mount_config, conn):
+        mount_config.channel_sleep_cycle.cron = "0 0 * * *"
+        conn.execute(
+            "INSERT INTO channel_sleep_cycle_state (conversation_token, last_run_at) "
+            "VALUES ('room123', datetime('now', '-2 days'))"
+        )
+        return db.get_channel_sleep_cycle_last_run(conn, "room123")[0]
+
+    @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
+    def test_a_refused_memories_dir_is_not_retried_every_tick(
+        self, mock_run, mount_config, db_path, tmp_path,
+    ):
+        mock_run.return_value = (True, "- Decided to use GraphQL (alice, 2026-02-07)\n")
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        room = mount_config.workspace_path / "Channels" / "room123"
+        room.mkdir(parents=True)
+        (room / "memories").symlink_to(outside, target_is_directory=True)
+
+        with db.get_db(db_path) as conn:
+            seeded = self._due_daily(mount_config, conn)
+            _room_task(conn, "Should we use GraphQL?")
+            for _ in range(3):
+                check_channel_sleep_cycles(conn, mount_config)
+            last_run, last_task = db.get_channel_sleep_cycle_last_run(conn, "room123")
+
+        assert mock_run.call_count == 1
+        assert last_run != seeded
+        assert last_task is None
+
+    @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
+    def test_a_refused_room_dir_is_not_retried_every_tick(
+        self, mock_run, mount_config, db_path, tmp_path,
+    ):
+        mock_run.return_value = (True, "- Decided to use GraphQL (alice, 2026-02-07)\n")
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        channels = mount_config.workspace_path / "Channels"
+        channels.mkdir()
+        (channels / "room123").symlink_to(outside, target_is_directory=True)
+
+        with db.get_db(db_path) as conn:
+            seeded = self._due_daily(mount_config, conn)
+            _room_task(conn, "Should we use GraphQL?")
+            for _ in range(3):
+                check_channel_sleep_cycles(conn, mount_config)
+            last_run, last_task = db.get_channel_sleep_cycle_last_run(conn, "room123")
+
+        assert mock_run.call_count == 1
+        assert last_run != seeded
+        assert last_task is None
+
+    @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
+    def test_a_refused_dated_file_is_not_retried_every_tick(
+        self, mock_run, mount_config, db_path, tmp_path,
+    ):
+        from istota.memory.sleep_cycle import _window_date_str
+
+        mock_run.return_value = (True, "- Decided to use GraphQL (alice, 2026-02-07)\n")
+        memories = mount_config.workspace_path / "Channels" / "room123" / "memories"
+        memories.mkdir(parents=True)
+        victim = tmp_path / "victim"
+        victim.write_text("keep")
+        (memories / (_window_date_str(24, ZoneInfo("UTC")) + ".md")).symlink_to(victim)
+
+        with db.get_db(db_path) as conn:
+            seeded = self._due_daily(mount_config, conn)
+            _room_task(conn, "Should we use GraphQL?")
+            for _ in range(3):
+                check_channel_sleep_cycles(conn, mount_config)
+            last_run, last_task = db.get_channel_sleep_cycle_last_run(conn, "room123")
+
+        assert mock_run.call_count == 1
+        assert victim.read_text() == "keep"
+        assert last_run != seeded
+        assert last_task is None
+
+    @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
+    def test_a_failed_brain_call_waits_for_the_next_run(
+        self, mock_run, mount_config, db_path,
+    ):
+        mock_run.return_value = (False, "")
+
+        with db.get_db(db_path) as conn:
+            seeded = self._due_daily(mount_config, conn)
+            _room_task(conn, "Should we use GraphQL?")
+            for _ in range(3):
+                check_channel_sleep_cycles(conn, mount_config)
+            last_run, last_task = db.get_channel_sleep_cycle_last_run(conn, "room123")
+
+        assert mock_run.call_count == 1
+        assert last_run != seeded
+        assert last_task is None
+
+    @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
+    def test_an_open_breaker_keeps_the_retry_its_own(
+        self, mock_run, mount_config, db_path,
+    ):
+        mock_run.return_value = (False, "")
+
+        with db.get_db(db_path) as conn:
+            _room_task(conn, "Should we use GraphQL?")
+            with patch(
+                "istota.memory.sleep_cycle.primary_brain_unavailable",
+                return_value=(False, "unavailable"),
+            ):
+                assert process_channel_sleep_cycle(mount_config, conn, "room123") is False
+            last_run, _ = db.get_channel_sleep_cycle_last_run(conn, "room123")
+
+        assert last_run is None
+
+    @patch("istota.memory.sleep_cycle.process_channel_sleep_cycle")
+    def test_an_exception_waits_for_the_next_run(
+        self, mock_process, mount_config, db_path,
+    ):
+        mock_process.side_effect = RuntimeError("boom")
+
+        with db.get_db(db_path) as conn:
+            seeded = self._due_daily(mount_config, conn)
+            _room_task(conn, "Should we use GraphQL?")
+            for _ in range(3):
+                check_channel_sleep_cycles(conn, mount_config)
+            last_run, _ = db.get_channel_sleep_cycle_last_run(conn, "room123")
+
+        assert mock_process.call_count == 1
+        assert last_run != seeded

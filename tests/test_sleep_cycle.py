@@ -2050,3 +2050,150 @@ class TestDatedMemoryWritesRefuseLinks:
 
         assert result is False
         assert list(outside.iterdir()) == []
+
+
+def _completed(conn, user_id, prompt, token=None):
+    t = db.create_task(conn, prompt=prompt, user_id=user_id, conversation_token=token)
+    db.update_task_status(conn, t, "running")
+    db.update_task_status(conn, t, "completed", result="Done.")
+    return t
+
+
+class TestARunThatPaidForTheModelIsRecorded:
+    """ISSUE-1078: once the brain call has been made, the run is recorded even
+    when nothing could be written, so `check_sleep_cycles` waits for the next
+    scheduled run instead of paying for the extraction again every tick. The
+    task watermark stays put, since nothing reached memory."""
+
+    def _due_daily(self, mount_config, conn):
+        # Midnight UTC, last run two days ago: due whenever the test runs, and
+        # a run recorded now is not due again until tomorrow.
+        mount_config.sleep_cycle.cron = "0 0 * * *"
+        mount_config.users = {"alice": UserConfig(timezone="UTC")}
+        conn.execute(
+            "INSERT INTO sleep_cycle_state (user_id, last_run_at) "
+            "VALUES ('alice', datetime('now', '-2 days'))"
+        )
+        return db.get_sleep_cycle_last_run(conn, "alice")[0]
+
+    @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
+    def test_a_refused_memories_dir_is_not_retried_every_tick(
+        self, mock_run, mount_config, db_path, tmp_path,
+    ):
+        mock_run.return_value = (True, "- Discussed project Alpha (2026-01-28)\n")
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        user = mount_config.workspace_path / "Users" / "alice"
+        user.mkdir(parents=True)
+        (user / "memories").symlink_to(outside, target_is_directory=True)
+
+        with db.get_db(db_path) as conn:
+            seeded = self._due_daily(mount_config, conn)
+            _completed(conn, "alice", "Tell me about project Alpha")
+            for _ in range(3):
+                check_sleep_cycles(conn, mount_config)
+            last_run, last_task = db.get_sleep_cycle_last_run(conn, "alice")
+
+        assert mock_run.call_count == 1
+        assert last_run != seeded
+        assert last_task is None
+
+    @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
+    def test_a_refused_dated_file_is_not_retried_every_tick(
+        self, mock_run, mount_config, db_path, tmp_path,
+    ):
+        mock_run.return_value = (True, "- Discussed project Alpha (2026-01-28)\n")
+        memories = mount_config.workspace_path / "Users" / "alice" / "memories"
+        memories.mkdir(parents=True)
+        victim = tmp_path / "victim"
+        victim.write_text("keep")
+        name = _window_date_str(24, ZoneInfo("UTC")) + ".md"
+        (memories / name).symlink_to(victim)
+
+        with db.get_db(db_path) as conn:
+            seeded = self._due_daily(mount_config, conn)
+            _completed(conn, "alice", "Tell me about project Alpha")
+            for _ in range(3):
+                check_sleep_cycles(conn, mount_config)
+            last_run, last_task = db.get_sleep_cycle_last_run(conn, "alice")
+
+        assert mock_run.call_count == 1
+        assert victim.read_text() == "keep"
+        assert last_run != seeded
+        assert last_task is None
+
+    @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
+    def test_a_failed_brain_call_waits_for_the_next_run(
+        self, mock_run, mount_config, db_path,
+    ):
+        """A timeout or an error is not in the breaker's cooldown set, so
+        nothing else would stop the next tick paying for it again."""
+        mock_run.return_value = (False, "")
+
+        with db.get_db(db_path) as conn:
+            seeded = self._due_daily(mount_config, conn)
+            _completed(conn, "alice", "Tell me about project Alpha")
+            for _ in range(3):
+                check_sleep_cycles(conn, mount_config)
+            last_run, last_task = db.get_sleep_cycle_last_run(conn, "alice")
+
+        assert mock_run.call_count == 1
+        assert last_run != seeded
+        assert last_task is None
+
+    @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
+    def test_an_open_breaker_keeps_the_retry_its_own(
+        self, mock_run, mount_config, db_path,
+    ):
+        """ISSUE-181: a usage limit opens the breaker, and its cooldown is what
+        decides when the cycle tries again, not tomorrow's schedule."""
+        mock_run.return_value = (False, "")
+
+        with db.get_db(db_path) as conn:
+            _completed(conn, "alice", "Tell me about project Alpha")
+            with patch(
+                "istota.memory.sleep_cycle.primary_brain_unavailable",
+                return_value=(False, "unavailable"),
+            ):
+                assert process_user_sleep_cycle(mount_config, conn, "alice") is False
+            last_run, _ = db.get_sleep_cycle_last_run(conn, "alice")
+
+        assert last_run is None
+
+    @pytest.mark.parametrize(
+        "stop_reason, stamped",
+        [("usage_limit", False), ("timeout", True), ("error", True)],
+    )
+    def test_the_real_breaker_decides_whether_a_failure_is_stamped(
+        self, mount_config, db_path, stop_reason, stamped,
+    ):
+        """Through the real breaker: a usage limit opens it and leaves the
+        retry to its cooldown; a timeout or error does not, so it is stamped."""
+        from istota.brain import BrainResult
+
+        with db.get_db(db_path) as conn:
+            _completed(conn, "alice", "Tell me about project Alpha")
+            with patch("istota.memory.sleep_cycle.make_brain") as mock_make_brain:
+                mock_make_brain.return_value.execute.return_value = BrainResult(
+                    success=False, result_text="", stop_reason=stop_reason,
+                )
+                assert process_user_sleep_cycle(mount_config, conn, "alice") is False
+            last_run, last_task = db.get_sleep_cycle_last_run(conn, "alice")
+
+        assert (last_run is not None) is stamped
+        assert last_task is None
+
+    @patch("istota.memory.sleep_cycle.process_user_sleep_cycle")
+    def test_an_exception_waits_for_the_next_run(
+        self, mock_process, mount_config, db_path,
+    ):
+        mock_process.side_effect = RuntimeError("boom")
+
+        with db.get_db(db_path) as conn:
+            seeded = self._due_daily(mount_config, conn)
+            for _ in range(3):
+                check_sleep_cycles(conn, mount_config)
+            last_run, _ = db.get_sleep_cycle_last_run(conn, "alice")
+
+        assert mock_process.call_count == 1
+        assert last_run != seeded
