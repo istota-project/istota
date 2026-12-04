@@ -80,11 +80,9 @@ Filters that apply before indexing:
 8. Indexes the dated file via `index_file(..., source_type="memory_file")` with a topic and an episode window per chunk: each bullet's `ref:N` marker maps to a topic from the TOPICS map and to its fact's `valid_until`, and a chunk takes those of its first ref. A chunk with no ref has a NULL topic and no window.
 9. Writes and indexes the learned playbooks (Part B) under `source_type="playbook"`.
 10. Advances the watermark to the last task the gather returned, not to whatever completed by now: a task that finishes during the brain call, or a lower id that finishes after a higher one, is read next time (ISSUE-1077). A refused write or a failed brain call stamps `last_run_at` and leaves the watermark (ISSUE-1078).
-11. Calls `cleanup_old_memory_files()` (file pruning by date in filename).
-12. Calls `cleanup_old_playbooks()` — age measured from last *use*, not creation, and passed the open connection so the pruned playbook's chunks go with it.
-13. Calls `cleanup_old_chunks()` (chunk pruning, see [Retention](#retention)).
-14. Prunes `knowledge_facts_audit` on its own retention knob, independent of `memory_retention_days`.
-15. If `curate_user_memory` is on, calls `curate_user_memory()`.
+11. If `curate_user_memory` is on, calls `curate_user_memory()`.
+
+Retention is not part of this function; see [Retention](#retention).
 
 The whole pass is skipped when the primary brain is degraded. It calls the brain directly and consults the shared availability breaker (`brain/_fallback.primary_brain_unavailable`), so a `usage_limit` or `not_found` state means no extraction that night rather than a run that burns the quota reporting failures. This is the dominant real-world failure mode.
 
@@ -122,7 +120,7 @@ Detailed semantics — op shapes, validation rules, reject reasons, audit format
 
 ## Retention
 
-`[sleep_cycle] memory_retention_days` is the unified knob. Each nightly user sleep cycle runs:
+`[sleep_cycle] memory_retention_days` is the unified knob. Retention runs once a day on its own scheduler gate, `memory-maintenance` (`scheduler.check_memory_maintenance`), whatever the night's extraction did, and behind neither `sleep_cycle.enabled` nor the brain breaker, since it makes no model call (ISSUE-1079). For each configured user, `sleep_cycle.maintain_user_memory` runs:
 
 1. `cleanup_old_memory_files(config, user_id, retention_days)` — deletes dated files in `memories/` whose date prefix is older than the cutoff.
 2. `cleanup_old_chunks(conn, user_id, retention_days)` — deletes `memory_chunks` rows where `source_type ∈ ("conversation", "memory_file", "channel_memory")` and `created_at` is older than the cutoff. Vec rows cascade row-by-row (the vec table has no trigger; the FTS5 trigger handles `memory_chunks_fts` automatically). Durable `user_memory` chunks are never pruned by age — they refresh on file edit and after curation re-indexes.
@@ -130,7 +128,7 @@ Detailed semantics — op shapes, validation rules, reject reasons, audit format
 3. `cleanup_old_playbooks(...)` — prunes playbooks on `[playbooks] retention_days` (90), measuring age from last *use* rather than creation, so a procedure that keeps proving useful survives. It takes the open connection, so the playbook's `memory_chunks` rows go with it.
 4. Knowledge-graph audit pruning — `knowledge_facts_audit` ages out on its own knob, independent of `memory_retention_days`.
 
-The channel sleep cycle does the same chunk sweep scoped to `channel_memory` only, gated by `[channel_sleep_cycle] memory_retention_days`.
+`sleep_cycle.run_channel_memory_maintenance` does the room half on `[channel_sleep_cycle] memory_retention_days`, through `maintain_channel_memory` per room: the dated files under `Channels/<token>/memories/`, and the ephemeral chunks under `channel:<ref>` for every alias of the room. It visits every room `channel_retention_tokens` names: each folder under `Channels/` (a link is not followed) and each `channel:` namespace with indexed rows, so an idle room and a room with turns but no memory folder are both reached.
 
 A subtle gotcha worth knowing: `cleanup_old_chunks()` formats its cutoff with `strftime('%Y-%m-%d %H:%M:%S')` so it matches SQLite's `datetime('now')` column default exactly. Python's `isoformat()` would emit a `T` separator that lex-compares greater than the SQLite space form for any same-date row, deleting up to 24 hours of rows on the cutoff day.
 

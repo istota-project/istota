@@ -428,6 +428,19 @@ def cleanup_old_chunks(
     return len(chunk_ids)
 
 
+def channel_chunk_tokens(conn: sqlite3.Connection) -> list[str]:
+    """The room tokens with rows under a `channel:<token>` namespace.
+
+    For the channel retention pass, which must reach a room that has indexed
+    turns but no memory folder (ISSUE-1079).
+    """
+    rows = conn.execute(
+        "SELECT DISTINCT substr(user_id, 9) FROM memory_chunks "
+        "WHERE user_id LIKE 'channel:%' AND length(user_id) > 8"
+    ).fetchall()
+    return [r[0] for r in rows]
+
+
 _PURGE_COMMIT_SOURCES = 1000
 
 

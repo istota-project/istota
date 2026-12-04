@@ -140,9 +140,7 @@ The user sleep cycle (`process_user_sleep_cycle()` in `memory/sleep_cycle.py`) r
 8. **Pick a dominant topic** from the TOPICS map (most common across refs) and pass it to `index_file()` so the dated chunks inherit a topic.
 9. **Index** the dated memory file under `source_type = "memory_file"`.
 10. **Advance** the watermark (`last_processed_completed_at`, `last_processed_task_id`) to the last task this run read. A task that finishes while the model is running, or a lower-numbered task that finishes after a later one, is read by the next run. A refused write or a failed model call records the run without advancing it, so the cycle waits for its next scheduled run.
-11. **Prune old dated files** via `cleanup_old_memory_files()`.
-12. **Prune old chunks** via `cleanup_old_chunks()` (see below).
-13. **Curate USER.md** if `curate_user_memory = true` (see below).
+11. **Curate USER.md** if `curate_user_memory = true` (see below).
 
 The channel sleep cycle (`process_channel_sleep_cycle()`) is the same shape but keyed on `conversation_token`, runs in UTC, auto-discovers active channels from the last two `lookback_hours`, attributes each task by `user_id`, focuses on shared context (decisions, agreements, action items), and indexes under `channel:{token}` with `source_type = "channel_memory"`.
 
@@ -236,7 +234,9 @@ ORDER BY key;
 - Dated memory **files** under `memories/` (existing behavior; pruned by `cleanup_old_memory_files()` based on the date in the filename).
 - Ephemeral `memory_chunks` rows for the user's namespace, scoped to source types `conversation`, `memory_file`, and `channel_memory` (`cleanup_old_chunks()` in `memory/search.py`).
 
-Durable chunks (`user_memory`, `channel_memory_durable`, `skill_overlay`) are never pruned by age — they refresh on file edit. Playbook chunks follow `[playbooks] retention_days` instead. The channel sleep cycle runs the same chunk sweep scoped to `channel_memory` only, gated by `[channel_sleep_cycle] memory_retention_days`.
+Durable chunks (`user_memory`, `channel_memory_durable`, `skill_overlay`) are never pruned by age — they refresh on file edit. Playbook chunks follow `[playbooks] retention_days` instead. Rooms get the same sweep on `[channel_sleep_cycle] memory_retention_days`: their dated files and their ephemeral chunks, under every alias of the room.
+
+Retention runs once a day on its own scheduler pass (`scheduler.check_memory_maintenance`), separate from the nightly extraction: for every configured user, and for every room with a folder under `Channels/` or indexed rows under `channel:<token>`. It runs whatever the extraction did, including on a night with no interactions, and it does not wait for the sleep cycle to be enabled or for the brain to be available, since it makes no model call. Before ISSUE-1079 it ran only at the end of a night that wrote a dated file, so a quiet user or an idle room was never pruned.
 
 `cleanup_old_chunks()` cascades deletes to `memory_chunks_vec` row-by-row (the vec table has no trigger; the FTS5 trigger handles `memory_chunks_fts` automatically). The cutoff is computed with `strftime('%Y-%m-%d %H:%M:%S')` to match SQLite's `datetime('now')` column default exactly — using Python's `isoformat()` would emit a `T` separator that lex-compares greater than the SQLite space form, deleting up to 24 hours of rows on the cutoff day.
 

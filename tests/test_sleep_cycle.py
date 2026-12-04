@@ -27,6 +27,7 @@ from istota.memory.sleep_cycle import (
     cleanup_old_memory_files,
     check_sleep_cycles,
     curate_user_memory,
+    maintain_user_memory,
     NO_NEW_MEMORIES,
     MAX_DAY_DATA_CHARS,
     SUGGESTED_PREDICATES,
@@ -742,22 +743,18 @@ class TestCleanupOldMemoryFiles:
 
 
 class TestSleepCycleChunkCleanup:
-    """Item 4: nightly user sleep cycle prunes old ephemeral memory_chunks."""
+    """Item 4: the daily retention pass prunes old ephemeral memory_chunks
+    (ISSUE-1079 moved it out of the extraction)."""
 
     @patch("istota.memory.search.cleanup_old_chunks")
-    @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
     def test_chunk_cleanup_called_when_retention_set(
-        self, mock_run, mock_cleanup, mount_config, db_path
+        self, mock_cleanup, mount_config, db_path
     ):
         mount_config.sleep_cycle.memory_retention_days = 90
-        mock_run.return_value = (True, "- mem\n")
         mock_cleanup.return_value = 0
 
         with db.get_db(db_path) as conn:
-            t = db.create_task(conn, prompt="x", user_id="alice")
-            db.update_task_status(conn, t, "running")
-            db.update_task_status(conn, t, "completed", result="r")
-            process_user_sleep_cycle(mount_config, conn, "alice")
+            maintain_user_memory(mount_config, conn, "alice")
 
         assert mock_cleanup.called
         # Args: (conn, user_id, retention_days)
@@ -766,18 +763,13 @@ class TestSleepCycleChunkCleanup:
         assert args[2] == 90
 
     @patch("istota.memory.search.cleanup_old_chunks")
-    @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
     def test_chunk_cleanup_skipped_when_retention_zero(
-        self, mock_run, mock_cleanup, mount_config, db_path
+        self, mock_cleanup, mount_config, db_path
     ):
         mount_config.sleep_cycle.memory_retention_days = 0
-        mock_run.return_value = (True, "- mem\n")
 
         with db.get_db(db_path) as conn:
-            t = db.create_task(conn, prompt="x", user_id="alice")
-            db.update_task_status(conn, t, "running")
-            db.update_task_status(conn, t, "completed", result="r")
-            process_user_sleep_cycle(mount_config, conn, "alice")
+            maintain_user_memory(mount_config, conn, "alice")
 
         mock_cleanup.assert_not_called()
 
@@ -786,22 +778,17 @@ class TestSleepCycleKGAuditCleanup:
     """KG audit pruning runs on its own knob, not memory_retention_days."""
 
     @patch("istota.memory.knowledge_graph.cleanup_old_audit_rows")
-    @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
     def test_audit_cleanup_runs_when_memory_retention_zero(
-        self, mock_run, mock_cleanup, mount_config, db_path
+        self, mock_cleanup, mount_config, db_path
     ):
         # Default deployments have memory_retention_days=0 (unlimited),
         # but the KG audit table must still be pruned.
         mount_config.sleep_cycle.memory_retention_days = 0
         mount_config.sleep_cycle.knowledge_graph_audit_retention_days = 365
-        mock_run.return_value = (True, "- mem\n")
         mock_cleanup.return_value = 0
 
         with db.get_db(db_path) as conn:
-            t = db.create_task(conn, prompt="x", user_id="alice")
-            db.update_task_status(conn, t, "running")
-            db.update_task_status(conn, t, "completed", result="r")
-            process_user_sleep_cycle(mount_config, conn, "alice")
+            maintain_user_memory(mount_config, conn, "alice")
 
         assert mock_cleanup.called
         args = mock_cleanup.call_args.args
@@ -809,19 +796,14 @@ class TestSleepCycleKGAuditCleanup:
         assert args[2] == 365
 
     @patch("istota.memory.knowledge_graph.cleanup_old_audit_rows")
-    @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
     def test_audit_cleanup_skipped_when_audit_retention_zero(
-        self, mock_run, mock_cleanup, mount_config, db_path
+        self, mock_cleanup, mount_config, db_path
     ):
         mount_config.sleep_cycle.memory_retention_days = 90
         mount_config.sleep_cycle.knowledge_graph_audit_retention_days = 0
-        mock_run.return_value = (True, "- mem\n")
 
         with db.get_db(db_path) as conn:
-            t = db.create_task(conn, prompt="x", user_id="alice")
-            db.update_task_status(conn, t, "running")
-            db.update_task_status(conn, t, "completed", result="r")
-            process_user_sleep_cycle(mount_config, conn, "alice")
+            maintain_user_memory(mount_config, conn, "alice")
 
         mock_cleanup.assert_not_called()
 

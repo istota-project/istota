@@ -36,6 +36,7 @@ from ..storage import (
     write_regular_file,
     dated_memory_names,
     open_walked_dir,
+    validate_conversation_token,
 )
 
 logger = logging.getLogger("istota.sleep_cycle")
@@ -1327,42 +1328,6 @@ def process_user_sleep_cycle(
 
     db.set_sleep_cycle_last_run(conn, user_id, read_to[1], read_to[0])
 
-    # Clean up old memory files
-    cleanup_old_memory_files(config, user_id, sleep_config.memory_retention_days)
-
-    # Clean up old playbooks (use-based age; 0 = keep forever). Pass conn so a
-    # pruned playbook's memory_chunks are deleted with its file (ISSUE-174).
-    if config.playbooks.enabled:
-        cleanup_old_playbooks(config, user_id, config.playbooks.retention_days, conn=conn)
-
-    # Clean up old ephemeral memory_chunks (conversation, memory_file,
-    # channel_memory). Reuses the same retention setting as the file cleanup
-    # so users have a single knob.
-    if sleep_config.memory_retention_days > 0:
-        try:
-            from .search import cleanup_old_chunks
-            n = cleanup_old_chunks(conn, user_id, sleep_config.memory_retention_days)
-            if n:
-                logger.info("Pruned %d ephemeral memory chunks for %s", n, user_id)
-        except Exception as e:
-            logger.debug("memory_chunks cleanup failed for %s: %s", user_id, e)
-
-    # Knowledge graph audit pruning runs on its own knob, independent of
-    # memory_retention_days. Audit rows are tiny but accumulate several
-    # per night per user; tying them to the (often-unset) memory knob
-    # would let the table grow unbounded by default.
-    if sleep_config.knowledge_graph_audit_retention_days > 0:
-        try:
-            from .knowledge_graph import cleanup_old_audit_rows, ensure_table
-            ensure_table(conn)
-            n = cleanup_old_audit_rows(
-                conn, user_id, sleep_config.knowledge_graph_audit_retention_days
-            )
-            if n:
-                logger.info("Pruned %d KG audit rows for %s", n, user_id)
-        except Exception as e:
-            logger.debug("KG audit cleanup failed for %s: %s", user_id, e)
-
     # Curate USER.md if enabled
     if sleep_config.curate_user_memory:
         try:
@@ -2473,6 +2438,73 @@ def check_sleep_cycles(conn: "db.sqlite3.Connection", config: Config) -> list[st
 
 
 # ============================================================================
+# Memory retention (ISSUE-1079)
+# ============================================================================
+#
+# Retention used to run at the end of a night that wrote a dated file, so a
+# quiet user, a NO_NEW_MEMORIES night or any failure pruned nothing, and a room
+# whose traffic stopped was never visited again. It makes no model call, so it
+# runs on a scheduler gate of its own (`scheduler.check_memory_maintenance`),
+# behind neither `sleep_cycle.enabled` nor the brain breaker, as the overlay
+# reindex does (ISSUE-343).
+
+
+def maintain_user_memory(
+    config: Config, conn: "db.sqlite3.Connection", user_id: str,
+) -> None:
+    """One user's memory retention, whatever the night's extraction did."""
+    sleep_config = config.sleep_cycle
+
+    cleanup_old_memory_files(config, user_id, sleep_config.memory_retention_days)
+
+    # Use-based age; 0 keeps forever. `conn` so a pruned playbook's
+    # memory_chunks go with its file (ISSUE-174).
+    if config.playbooks.enabled:
+        cleanup_old_playbooks(config, user_id, config.playbooks.retention_days, conn=conn)
+
+    # The ephemeral memory_chunks, on the same knob as the dated files so users
+    # have one.
+    if sleep_config.memory_retention_days > 0:
+        try:
+            from .search import cleanup_old_chunks
+            n = cleanup_old_chunks(conn, user_id, sleep_config.memory_retention_days)
+            if n:
+                logger.info("Pruned %d ephemeral memory chunks for %s", n, user_id)
+        except Exception as e:
+            logger.debug("memory_chunks cleanup failed for %s: %s", user_id, e)
+
+    # Its own knob: audit rows accumulate several a night per user, and tying
+    # them to the often-unset memory knob would leave the table unbounded.
+    if sleep_config.knowledge_graph_audit_retention_days > 0:
+        try:
+            from .knowledge_graph import cleanup_old_audit_rows, ensure_table
+            ensure_table(conn)
+            n = cleanup_old_audit_rows(
+                conn, user_id, sleep_config.knowledge_graph_audit_retention_days
+            )
+            if n:
+                logger.info("Pruned %d KG audit rows for %s", n, user_id)
+        except Exception as e:
+            logger.debug("KG audit cleanup failed for %s: %s", user_id, e)
+
+
+def run_user_memory_maintenance(
+    conn: "db.sqlite3.Connection", config: Config,
+) -> list[str]:
+    """Memory retention for every configured user. Returns the users passed."""
+    done: list[str] = []
+    for user_id in config.users:
+        try:
+            maintain_user_memory(config, conn, user_id)
+            done.append(user_id)
+        except Exception as e:
+            logger.error("Memory retention failed for %s: %s", user_id, e)
+        # One user's deletes are not held behind the next user's mount walk.
+        _release_write_lock(conn)
+    return done
+
+
+# ============================================================================
 # Channel sleep cycle (shared channel memory extraction)
 # ============================================================================
 
@@ -2745,35 +2777,6 @@ def process_channel_sleep_cycle(
 
     db.set_channel_sleep_cycle_last_run(conn, conversation_token, read_to[1], read_to[0])
 
-    # Clean up old memory files
-    cleanup_old_channel_memory_files(
-        config, conversation_token, csc.memory_retention_days
-    )
-
-    # Clean up old ephemeral memory_chunks for this channel: the dated files'
-    # rows and the room's copy of each indexed turn (ISSUE-1093), which the
-    # user's own retention never reaches. channel_memory_durable (CHANNEL.md)
-    # is outside the ephemeral types — it refreshes on edit, like USER.md.
-    # Every alias recall reads too, such as a phone room's pre-room hash token.
-    if csc.memory_retention_days > 0:
-        try:
-            from .search import cleanup_old_chunks
-            n = 0
-            for ref in db.room_ref_tokens(
-                conn, conversation_token, include_surface_refs=False,
-            ):
-                n += cleanup_old_chunks(
-                    conn, f"channel:{ref}", csc.memory_retention_days,
-                )
-            if n:
-                logger.info(
-                    "Pruned %d channel memory chunks for %s", n, conversation_token
-                )
-        except Exception as e:
-            logger.debug(
-                "channel memory_chunks cleanup failed for %s: %s", conversation_token, e
-            )
-
     return True
 
 
@@ -2943,3 +2946,91 @@ def check_channel_sleep_cycles(
                     )
 
     return processed
+
+
+def channel_retention_tokens(
+    config: Config, conn: "db.sqlite3.Connection",
+) -> list[str]:
+    """Every room the channel retention pass visits.
+
+    A folder under `Channels/` (a link is not followed, a name that is not a
+    token is skipped), and every `channel:` namespace with indexed rows: a
+    room whose nights all came back with nothing has turn copies and no
+    memories folder. Not only rooms with recent traffic, which is all the
+    extraction pass ever reached.
+    """
+    tokens: set[str] = set()
+    if config.has_workspace:
+        dir_fd, _absent = open_walked_dir(config.workspace_path, "Channels")
+        if dir_fd is not None:
+            try:
+                with os.scandir(dir_fd) as entries:
+                    for entry in entries:
+                        try:
+                            if not entry.is_dir(follow_symlinks=False):
+                                continue
+                            validate_conversation_token(entry.name)
+                        except (OSError, ValueError):
+                            continue
+                        tokens.add(entry.name)
+            finally:
+                os.close(dir_fd)
+    try:
+        from .search import channel_chunk_tokens
+        tokens.update(channel_chunk_tokens(conn))
+    except Exception as e:
+        logger.debug("channel memory_chunks listing failed: %s", e)
+    return sorted(tokens)
+
+
+def maintain_channel_memory(
+    config: Config, conn: "db.sqlite3.Connection", conversation_token: str,
+) -> None:
+    """One room's memory retention, whatever its extraction did."""
+    csc = config.channel_sleep_cycle
+
+    cleanup_old_channel_memory_files(
+        config, conversation_token, csc.memory_retention_days
+    )
+
+    # Clean up old ephemeral memory_chunks for this channel: the dated files'
+    # rows and the room's copy of each indexed turn (ISSUE-1093), which the
+    # user's own retention never reaches. channel_memory_durable (CHANNEL.md)
+    # is outside the ephemeral types — it refreshes on edit, like USER.md.
+    # Every alias recall reads too, such as a phone room's pre-room hash token.
+    if csc.memory_retention_days > 0:
+        try:
+            from .search import cleanup_old_chunks
+            n = 0
+            for ref in db.room_ref_tokens(
+                conn, conversation_token, include_surface_refs=False,
+            ):
+                n += cleanup_old_chunks(
+                    conn, f"channel:{ref}", csc.memory_retention_days,
+                )
+            if n:
+                logger.info(
+                    "Pruned %d channel memory chunks for %s", n, conversation_token
+                )
+        except Exception as e:
+            logger.debug(
+                "channel memory_chunks cleanup failed for %s: %s", conversation_token, e
+            )
+
+
+def run_channel_memory_maintenance(
+    conn: "db.sqlite3.Connection", config: Config,
+) -> list[str]:
+    """Memory retention for every room in `channel_retention_tokens`.
+
+    Returns the rooms passed. Runs daily from `scheduler.check_memory_maintenance`.
+    """
+    done: list[str] = []
+    for token in channel_retention_tokens(config, conn):
+        try:
+            maintain_channel_memory(config, conn, token)
+            done.append(token)
+        except Exception as e:
+            logger.error("Channel memory retention failed for %s: %s", token, e)
+        _release_write_lock(conn)
+    return done

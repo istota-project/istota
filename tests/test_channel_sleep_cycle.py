@@ -14,6 +14,7 @@ from istota.memory.sleep_cycle import (
     build_channel_memory_extraction_prompt,
     process_channel_sleep_cycle,
     cleanup_old_channel_memory_files,
+    maintain_channel_memory,
     check_channel_sleep_cycles,
     NO_NEW_MEMORIES,
     MAX_DAY_DATA_CHARS,
@@ -372,23 +373,17 @@ class TestCleanupOldChannelMemoryFiles:
 
 
 class TestChannelSleepCycleChunkCleanup:
-    """Item 4: nightly channel sleep cycle prunes old ephemeral channel chunks."""
+    """Item 4: the daily retention pass prunes old ephemeral channel chunks
+    (ISSUE-1079 moved it out of the extraction)."""
 
     @patch("istota.memory.search.cleanup_old_chunks")
-    @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
     def test_chunk_cleanup_called_when_retention_set(
-        self, mock_run, mock_cleanup, mount_config, db_path
+        self, mock_cleanup, mount_config, db_path
     ):
         mount_config.channel_sleep_cycle.memory_retention_days = 90
-        mock_run.return_value = (True, "- mem (alice, 2026-04-08)\n")
         mock_cleanup.return_value = 0
         with db.get_db(db_path) as conn:
-            t = db.create_task(
-                conn, prompt="x", user_id="alice", conversation_token="room123"
-            )
-            db.update_task_status(conn, t, "running")
-            db.update_task_status(conn, t, "completed", result="r")
-            process_channel_sleep_cycle(mount_config, conn, "room123")
+            maintain_channel_memory(mount_config, conn, "room123")
         assert mock_cleanup.called
         args = mock_cleanup.call_args.args
         kwargs = mock_cleanup.call_args.kwargs
@@ -400,19 +395,12 @@ class TestChannelSleepCycleChunkCleanup:
         assert st is None
 
     @patch("istota.memory.search.cleanup_old_chunks")
-    @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
     def test_chunk_cleanup_skipped_when_retention_zero(
-        self, mock_run, mock_cleanup, mount_config, db_path
+        self, mock_cleanup, mount_config, db_path
     ):
         mount_config.channel_sleep_cycle.memory_retention_days = 0
-        mock_run.return_value = (True, "- mem (alice, 2026-04-08)\n")
         with db.get_db(db_path) as conn:
-            t = db.create_task(
-                conn, prompt="x", user_id="alice", conversation_token="room123"
-            )
-            db.update_task_status(conn, t, "running")
-            db.update_task_status(conn, t, "completed", result="r")
-            process_channel_sleep_cycle(mount_config, conn, "room123")
+            maintain_channel_memory(mount_config, conn, "room123")
         mock_cleanup.assert_not_called()
 
 
@@ -702,6 +690,7 @@ class TestChannelRetentionCoversRoomTurnCopies:
             db.update_task_status(conn, t, "running")
             db.update_task_status(conn, t, "completed", result="r")
             assert process_channel_sleep_cycle(mount_config, conn, "room123") is True
+            maintain_channel_memory(mount_config, conn, "room123")
 
             left = _chunk_keys(conn, room)
             found = search(conn, room, "quokkafern", vector=False)
@@ -738,6 +727,7 @@ class TestChannelRetentionCoversRoomTurnCopies:
             db.update_task_status(conn, t, "running")
             db.update_task_status(conn, t, "completed", result="r")
             assert process_channel_sleep_cycle(mount_config, conn, "rm_phone") is True
+            maintain_channel_memory(mount_config, conn, "rm_phone")
 
             assert _chunk_keys(conn, "channel:hash-old") == set()
 
