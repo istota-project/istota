@@ -71,6 +71,96 @@ def safe_harbor_multiplier(prior_year_agi: float | None) -> float:
         return 1.10
     return 1.00
 
+
+# The current-year side of the required annual payment: 90% of this year's tax
+# (26 U.S.C. § 6654(d)(1)(B)(i); Form 1040-ES 2026, line 12a). It is also the
+# fourth applicable percentage of the annualized installment, § 6654(d)(2)(C)(ii).
+CURRENT_YEAR_SHARE = 0.90
+
+
+def required_annual_payment(
+    current_year_tax: float, prior_year_tax: float, multiplier: float,
+) -> dict:
+    """Form 1040-ES (2026) line 12c: the smaller of line 12a and line 12b.
+
+    ``prior_year_tax`` of 0 is "not entered", and line 12b is then skipped, as
+    the worksheet does when no return was filed for the prior year. A plain
+    dict so the estimate stays JSON-serializable. ``basis`` names the side
+    that applied: ``current_year`` (12a) or ``prior_year`` (12b).
+    """
+    current_year = max(0.0, current_year_tax) * CURRENT_YEAR_SHARE
+    prior_year = prior_year_tax * multiplier if prior_year_tax > 0 else None
+    if prior_year is not None and prior_year < current_year:
+        return {"amount": prior_year, "basis": "prior_year",
+                "current_year": current_year, "prior_year": prior_year}
+    return {"amount": current_year, "basis": "current_year",
+            "current_year": current_year, "prior_year": prior_year}
+
+
+def applicable_percentages(cumulative: tuple[float, ...] | list[float]) -> list[float]:
+    """Schedule AI line 20 for an installment schedule: 90% of each cumulative share.
+
+    For the federal 25/50/75/100 schedule that is the statute's 22.5, 45, 67.5
+    and 90 percent. A state's own schedule takes the same rule.
+    """
+    return [CURRENT_YEAR_SHARE * share for share in cumulative]
+
+
+def annualized_installments(
+    annualized: list[float], regular: list[float],
+) -> list[float]:
+    """Form 2210 (2025) Schedule AI lines 22-27: each column's required installment.
+
+    ``annualized`` is line 21 per column (the applicable percentage of the
+    annualized tax), ``regular`` line 24 (the column's share of the required
+    annual payment). A reduction taken in one column is recaptured in the next
+    through lines 25 and 26 (§ 6654(d)(2)(A)(ii)).
+    """
+    installments: list[float] = []
+    previous_26 = 0.0
+    previous_27 = 0.0
+    for column, (line_21, line_24) in enumerate(zip(annualized, regular)):
+        line_22 = sum(installments)
+        line_23 = max(0.0, line_21 - line_22)
+        line_25 = previous_26 - previous_27 if column else 0.0
+        line_26 = line_24 + line_25
+        line_27 = min(line_23, line_26)
+        installments.append(line_27)
+        previous_26, previous_27 = line_26, line_27
+    return installments
+
+
+def _cumulative_required(
+    method: str,
+    tax: float,
+    rap: float,
+    cumulative: tuple[float, ...] | list[float],
+    quarter: int,
+) -> float:
+    """The installments required through ``quarter``, before withholding.
+
+    Safe harbor: the regular installments of the required annual payment.
+    Annualized: Schedule AI. The estimate holds one period's income, so every
+    earlier column is given the current period's annualized tax. The
+    cumulative through a column is the larger of the earlier cumulatives and
+    the smaller of its line 21 and its cumulative regular installment, and the
+    current column's line 21 (90% of its share of the tax) is never below its
+    cumulative regular installment, since the payment is at most 90% of the
+    same tax. So the result is the regular installment whatever the earlier
+    columns held, and the two methods differ only in Net due. The schedule
+    still runs, so per-period income would change the answer where it should.
+    """
+    shares = list(cumulative[:quarter])
+    if method == "safe_harbor":
+        return rap * shares[-1]
+    regular = [
+        (share - (shares[i - 1] if i else 0.0)) * rap
+        for i, share in enumerate(shares)
+    ]
+    annualized = [pct * tax for pct in applicable_percentages(shares)]
+    return sum(annualized_installments(annualized, regular))
+
+
 # Federal estimated tax installment schedule: equal 25% quarters.
 FED_CUMULATIVE_PCT: dict[int, float] = {1: 0.25, 2: 0.50, 3: 0.75, 4: 1.00}
 
@@ -494,8 +584,11 @@ def estimate_quarterly_tax(
     (default 12). W-2 income/withholding is projected from income_months to
     w2_months, and never falls below the YTD amount already earned.
 
-    For safe_harbor method, uses prior_year tax / 4 as the quarterly target,
-    at 110% when prior_year_agi exceeds the threshold or is None (unknown).
+    Both methods work from the required annual payment: the smaller of 90% of
+    this year's projected tax and the prior-year tax, at 110% when
+    prior_year_agi exceeds the threshold or is None (unknown). Safe harbor pays
+    a quarter of it per due date; annualized pays the smaller of that and the
+    annualized installment, by Form 2210 Schedule AI.
     """
     months = income_months if income_months is not None else annualization_months(
         current_quarter, tax_year
@@ -602,31 +695,49 @@ def estimate_quarterly_tax(
     # state's amounts, so anywhere else got California's payment timing.
     state_cumulative = installment_schedule(state_code)
 
+    # The required annual payment, once, for both methods (#1073). The
+    # multiplier applies only where a prior-year figure is used. A prior-year
+    # state figure counts for nothing in a state that taxes no income: move
+    # from a taxing state to Texas and the stale figure is still in the config.
+    # The state borrows the federal rule and multiplier; each state sets its
+    # own, and none is modelled here.
+    state_prior_year_tax = prior_year_state_tax if state_result.available else 0.0
     sh_mult: float | None = None
-    if method == "safe_harbor":
+    if prior_year_federal_tax > 0 or state_prior_year_tax > 0:
         sh_mult = safe_harbor_multiplier(prior_year_agi)
-        federal_target = prior_year_federal_tax * sh_mult
-        # A prior-year state figure cannot create a liability in a state that
-        # has none. The annualized branch gets this for free by keying on the
-        # computed tax; this branch keys on a stored number, so it has to ask.
-        # The case is ordinary: move from a taxing state to Texas and the stale
-        # prior-year figure is still sitting in the config.
-        # The state target borrows the federal rule and multiplier. Each state
-        # sets its own safe harbor, and none is modelled here.
-        state_target = (
-            prior_year_state_tax * sh_mult if state_result.available else 0.0
+    fed_rap = required_annual_payment(
+        federal_total_liability, prior_year_federal_tax, sh_mult or 1.0,
+    )
+    state_rap = required_annual_payment(
+        state_tax, state_prior_year_tax, sh_mult or 1.0,
+    )
+
+    fed_schedule = [FED_CUMULATIVE_PCT[q] for q in (1, 2, 3, 4)]
+    fed_share = fed_schedule[current_quarter - 1]
+    state_share = state_cumulative[current_quarter - 1]
+    # Withholding counts as paid in equal parts on each due date (§ 6654(g)(1)),
+    # the state's along its own schedule.
+    fed_cumulative_due = max(0.0, _cumulative_required(
+        method, federal_total_liability, fed_rap["amount"], fed_schedule,
+        current_quarter,
+    ) - fed_withholding_annual * fed_share)
+    state_cumulative_due = max(0.0, _cumulative_required(
+        method, state_tax, state_rap["amount"], state_cumulative, current_quarter,
+    ) - state_withholding_annual * state_share)
+    fed_quarterly = round(max(0, fed_cumulative_due - federal_estimated_paid), 2)
+    state_quarterly = round(max(0, state_cumulative_due - state_estimated_paid), 2)
+
+    if method == "safe_harbor":
+        # What the safe harbor still asks for after withholding and the
+        # estimated payments already made (#1045).
+        federal_net_due = max(
+            0, fed_rap["amount"] - fed_withholding_annual - federal_estimated_paid,
         )
-        # Net due is what is left after estimated payments, as on the
-        # annualized branch; the installment works from the year's total.
-        fed_total_required = max(0, federal_target - fed_withholding_annual)
-        state_total_required = max(0, state_target - state_withholding_annual)
-        federal_net_due = max(0, fed_total_required - federal_estimated_paid)
-        state_net_due = max(0, state_total_required - state_estimated_paid)
-        fed_cumulative_due = fed_total_required * FED_CUMULATIVE_PCT[current_quarter]
-        fed_quarterly = round(max(0, fed_cumulative_due - federal_estimated_paid), 2)
-        state_cumulative_due = state_total_required * state_cumulative[current_quarter - 1]
-        state_quarterly = round(max(0, state_cumulative_due - state_estimated_paid), 2)
+        state_net_due = max(
+            0, state_rap["amount"] - state_withholding_annual - state_estimated_paid,
+        )
     else:
+        # The projected balance at filing.
         federal_net_due = max(
             0,
             federal_total_liability - fed_withholding_annual - federal_estimated_paid,
@@ -635,12 +746,6 @@ def estimate_quarterly_tax(
             0,
             state_tax - state_withholding_annual - state_estimated_paid,
         )
-        fed_total_required = max(0, federal_total_liability - fed_withholding_annual)
-        fed_cumulative_due = fed_total_required * FED_CUMULATIVE_PCT[current_quarter]
-        fed_quarterly = round(max(0, fed_cumulative_due - federal_estimated_paid), 2)
-        state_total_required = max(0, state_tax - state_withholding_annual)
-        state_cumulative_due = state_total_required * state_cumulative[current_quarter - 1]
-        state_quarterly = round(max(0, state_cumulative_due - state_estimated_paid), 2)
 
     return QuarterlyTaxEstimate(
         tax_year=tax_year,
@@ -685,6 +790,8 @@ def estimate_quarterly_tax(
         state_installment_schedule=list(state_cumulative),
         prior_year_agi=prior_year_agi,
         safe_harbor_multiplier=sh_mult,
+        federal_required_annual_payment=fed_rap,
+        state_required_annual_payment=state_rap,
         state=state_code,
         state_name=state_result.name,
         state_starts_from=starts_from if state_code else "",

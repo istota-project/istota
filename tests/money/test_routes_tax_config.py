@@ -851,8 +851,10 @@ class TestPriorYearAgiThroughTheRoutes:
         assert resp.status_code == 400
 
     def _estimate(self, ctx, client, prior_year_agi):
+        # Wages high enough that 90% of this year's tax is above the prior-year
+        # figure, so the prior-year side of the required annual payment holds.
         cfg = TaxConfig(
-            tax_year=2026, filing_status="single", w2_income=95_000,
+            tax_year=2026, filing_status="single", w2_income=400_000,
             prior_year_federal_tax=60_000, prior_year_agi=prior_year_agi,
         )
         config_store.save_tax(ctx.db_path, cfg)
@@ -865,6 +867,28 @@ class TestPriorYearAgiThroughTheRoutes:
         assert body["safe_harbor_multiplier"] == 1.10
         assert body["prior_year_agi"] == 300_000
         assert body["federal_net_due"] == pytest.approx(66_000)
+        rap = body["federal_required_annual_payment"]
+        assert rap["basis"] == "prior_year"
+        assert rap["amount"] == pytest.approx(66_000)
+
+    def test_the_estimate_names_the_current_year_side_when_smaller(self, ctx, client):
+        # #1073: with this year's tax far below last year's, the payment is
+        # 90% of this year's tax, and the response says so. The route
+        # annualizes the wages from the period's months, so they are kept small.
+        cfg = TaxConfig(
+            tax_year=2026, filing_status="single", w2_income=10_000,
+            prior_year_federal_tax=60_000, prior_year_agi=300_000,
+        )
+        config_store.save_tax(ctx.db_path, cfg)
+        body = client.get(
+            f"{API}/tax/estimate?method=safe_harbor&quarter=1&year=2026",
+        ).json()
+        rap = body["federal_required_annual_payment"]
+        assert rap["basis"] == "current_year"
+        assert rap["prior_year"] == pytest.approx(66_000)
+        assert rap["amount"] > 0
+        assert rap["amount"] == pytest.approx(0.90 * body["federal_total_liability"])
+        assert body["federal_quarterly_amount"] == pytest.approx(rap["amount"] / 4, abs=0.01)
 
     def test_unset_is_reported_so_the_page_can_say_so(self, ctx, client):
         body = self._estimate(ctx, client, None)
