@@ -6,6 +6,7 @@ from pathlib import Path
 from istota import db, storage
 from istota.lib.date_parse import iso_utc
 from istota.lib.text_match import fts5_match, like_predicate, make_snippet, terms_to_plain, text_matches
+from istota.memory.knowledge_graph import CURRENT_FACT_SQL
 from istota.memory.search import search
 from istota.search.core import Provider, ProviderResult, SearchHit, open_with_deadline
 from istota.search.links import file_link, route
@@ -116,7 +117,7 @@ def facts(ctx, terms, mode, limit, offset):
     predicate, params = like_predicate(["subject", "predicate", "object"], terms, mode)
     with open_with_deadline(lambda **options: db.get_db(ctx.config.db_path, **options), ctx.deadline) as conn:
         rows = conn.execute(
-            "SELECT * FROM knowledge_facts WHERE user_id=? AND (valid_until IS NULL OR valid_until>?) "
+            f"SELECT * FROM knowledge_facts WHERE user_id=? AND {CURRENT_FACT_SQL} "
             f"AND ({predicate}) ORDER BY valid_from DESC, id DESC LIMIT ? OFFSET ?",
             [ctx.user_id, date.today().isoformat(), *params, limit + 1, offset],
         ).fetchall()

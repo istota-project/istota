@@ -28,6 +28,7 @@ from istota.memory.knowledge_graph import (
     get_facts_as_of,
     get_fact_history,
     invalidate_fact,
+    invalidation_refusal,
     select_relevant_facts,
 )
 
@@ -1289,3 +1290,125 @@ class TestKnowledgeFactsAudit:
         conn.commit()
         n = cleanup_old_audit_rows(conn, "alice", retention_days=1)
         assert n == 1
+
+
+# The clock the validity rules read, held still. `add_fact` and
+# `invalidate_fact` both ask `date.today()`, so a test of "current" that let
+# the real clock in would change meaning as the calendar moved past its dates.
+FROZEN_TODAY = "2026-06-01"
+
+
+class _FrozenDate(date):
+    @classmethod
+    def today(cls):
+        return cls.fromisoformat(FROZEN_TODAY)
+
+
+@pytest.fixture
+def frozen_today(monkeypatch):
+    import istota.memory.knowledge_graph as kg
+    monkeypatch.setattr(kg, "date", _FrozenDate)
+    return FROZEN_TODAY
+
+
+class TestInvalidateAFactWithAFutureEnd:
+    """ISSUE-1080: a fact whose end is still ahead is current, so it can be ended.
+
+    Every reader calls such a fact current (`get_current_facts`, the search
+    provider, `get_fact_count`), and `invalidate_fact` used to answer "not
+    found or already invalidated" for it.
+    """
+
+    def test_a_current_fact_with_a_future_end_is_ended(self, conn, frozen_today):
+        fid = add_fact(conn, "alice", "alice", "has_status", "on leave",
+                       valid_from="2026-05-01", valid_until="2026-09-01")
+        assert [f.id for f in get_current_facts(conn, "alice")] == [fid]
+
+        assert invalidate_fact(conn, "alice", fid, ended="2026-06-01") is True
+        assert get_fact(conn, fid).valid_until == "2026-06-01"
+        assert get_current_facts(conn, "alice") == []
+        inv = next(r for r in get_fact_history(conn, "alice") if r.op == "invalidate")
+        assert '"valid_until": "2026-09-01"' in inv.before_json
+
+    def test_an_auto_expiring_fact_is_ended_on_today_by_default(self, conn, frozen_today):
+        fid = add_fact(conn, "alice", "alice", "interested_in", "sailing",
+                       valid_from="2026-05-20")
+        assert get_fact(conn, fid).valid_until == "2026-08-18"
+
+        assert invalidate_fact(conn, "alice", fid) is True
+        assert get_fact(conn, fid).valid_until == FROZEN_TODAY
+
+    def test_a_fact_that_has_ended_is_refused(self, conn, frozen_today):
+        fid = add_fact(conn, "alice", "alice", "has_status", "on leave",
+                       valid_from="2026-01-01", valid_until="2026-05-15")
+        assert invalidate_fact(conn, "alice", fid, ended="2026-05-01") is False
+        assert get_fact(conn, fid).valid_until == "2026-05-15"
+        assert "not found or no longer current" in invalidation_refusal(
+            conn, "alice", fid, "2026-05-01")
+
+    def test_an_end_after_the_facts_own_end_never_lengthens_it(self, conn, frozen_today):
+        fid = add_fact(conn, "alice", "alice", "has_status", "on leave",
+                       valid_from="2026-05-01", valid_until="2026-09-01")
+        assert invalidate_fact(conn, "alice", fid, ended="2026-10-01") is False
+        assert get_fact(conn, fid).valid_until == "2026-09-01"
+        assert "already ends on 2026-09-01" in invalidation_refusal(
+            conn, "alice", fid, "2026-10-01")
+
+    def test_an_end_before_the_start_is_refused(self, conn, frozen_today):
+        fid = add_fact(conn, "alice", "alice", "works_at", "acme",
+                       valid_from="2026-05-01")
+        assert invalidate_fact(conn, "alice", fid, ended="2026-04-01") is False
+        assert get_fact(conn, fid).valid_until is None
+        assert "starts on 2026-05-01" in invalidation_refusal(
+            conn, "alice", fid, "2026-04-01")
+
+    def test_an_end_that_is_not_an_iso_date_is_refused(self, conn, frozen_today):
+        # "yesterday" sorts after every ISO date, so stored as-is it would
+        # leave the fact current forever while the call reported success.
+        fid = add_fact(conn, "alice", "alice", "works_at", "acme")
+        for ended in ("yesterday", "6/1/2026", "2026-02-31"):
+            assert invalidate_fact(conn, "alice", fid, ended=ended) is False
+            assert "YYYY-MM-DD" in invalidation_refusal(conn, "alice", fid, ended)
+        assert get_fact(conn, fid).valid_until is None
+
+    def test_a_start_that_is_not_an_iso_date_does_not_block_the_end(self, conn, frozen_today):
+        # `valid_from` is stored as the extractor or the CLI gave it. Compared
+        # raw, "April 2026" sorts after every ISO date and a time-of-day start
+        # after its own day, and neither fact could be ended.
+        loose = add_fact(conn, "alice", "alice", "works_at", "acme",
+                         valid_from="April 2026")
+        timed = add_fact(conn, "alice", "alice", "lives_in", "lisbon",
+                         valid_from="2026-06-01T08:00")
+        assert invalidate_fact(conn, "alice", loose) is True
+        assert invalidate_fact(conn, "alice", timed) is True
+        assert get_fact(conn, timed).valid_until == FROZEN_TODAY
+
+    def test_a_fact_not_yet_started_is_refused_with_the_verb_that_withdraws_it(
+        self, conn, frozen_today,
+    ):
+        # Ending it on its start would leave it current until then, since
+        # "current" does not read valid_from.
+        fid = add_fact(conn, "alice", "alice", "works_at", "globex",
+                       valid_from="2026-07-01")
+        assert invalidate_fact(conn, "alice", fid) is False
+        assert get_fact(conn, fid).valid_until is None
+        assert "use delete-fact" in invalidation_refusal(conn, "alice", fid, None)
+
+    def test_the_write_rechecks_what_the_plan_checked(self, conn, frozen_today, monkeypatch):
+        # A supersession landing between the plan and the write must win.
+        import istota.memory.knowledge_graph as kg
+
+        fid = add_fact(conn, "alice", "alice", "works_at", "acme")
+        plan = kg._plan_invalidation(conn, "alice", fid, "2026-09-01")
+        conn.execute("UPDATE knowledge_facts SET valid_until = ? WHERE id = ?",
+                     (FROZEN_TODAY, fid))
+        monkeypatch.setattr(kg, "_plan_invalidation", lambda *a: plan)
+        assert invalidate_fact(conn, "alice", fid, ended="2026-09-01") is False
+        assert get_fact(conn, fid).valid_until == FROZEN_TODAY
+
+    def test_a_valid_call_has_no_refusal(self, conn, frozen_today):
+        fid = add_fact(conn, "alice", "alice", "works_at", "acme",
+                       valid_from="2026-05-01")
+        assert invalidation_refusal(conn, "alice", fid, "2026-05-01") is None
+        assert invalidation_refusal(conn, "alice", fid, None) is None
+        assert invalidation_refusal(conn, "bob", fid, None) is not None

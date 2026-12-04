@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+from datetime import date
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -816,9 +817,12 @@ class TestKgSkillDeferred:
 
     This is the only way a sandboxed agent can write a knowledge-graph
     fact at all — the framework DB is not bound into the sandbox, and
-    its directory is masked with an empty tmpfs. Every test here deletes
-    ISTOTA_DB_PATH, so any fall-through to the direct path would exit(1)
-    in `_get_conn` rather than quietly passing.
+    its directory is masked with an empty tmpfs. The CLI runs host-side
+    through the skill proxy, which does carry ISTOTA_DB_PATH, and
+    `invalidate` and `delete-fact` read it to refuse a fact they could not
+    change before queueing (ISSUE-1080). Tests that delete ISTOTA_DB_PATH
+    would exit(1) in `_get_conn` on a fall-through to the direct path; the
+    rest are held to the queue by the exact `deferred` answer.
 
     The op envelopes are asserted whole because `_process_deferred_kg_ops`
     in scheduler_deferred.py reads these exact keys; a rename on either
@@ -832,6 +836,20 @@ class TestKgSkillDeferred:
         monkeypatch.setenv("ISTOTA_DEFERRED_DIR", str(tmp_path))
         monkeypatch.setenv("ISTOTA_TASK_ID", "42")
         return tmp_path
+
+    @pytest.fixture
+    def alice_fact(self, sandbox_env, monkeypatch):
+        """One current fact of alice's, in a DB the proxied CLI can read."""
+        from istota.memory.knowledge_graph import add_fact, ensure_table
+
+        db_path = sandbox_env / "istota.db"
+        conn = _init_db(db_path)
+        ensure_table(conn)
+        fact_id = add_fact(conn, "alice", "bob", "lives_in", "lisbon")
+        conn.commit()
+        conn.close()
+        monkeypatch.setenv("ISTOTA_DB_PATH", str(db_path))
+        return fact_id
 
     def test_add_fact_deferred(self, sandbox_env):
         args = MagicMock()
@@ -853,28 +871,42 @@ class TestKgSkillDeferred:
             "source_type": "user_stated",
         }]
 
-    def test_invalidate_deferred(self, sandbox_env):
+    def test_invalidate_deferred(self, sandbox_env, alice_fact):
         args = MagicMock()
-        args.fact_id = 7
-        args.ended = "2026-04-08"
+        args.fact_id = alice_fact
+        args.ended = None
 
         result = cmd_invalidate_fact(args)
         assert result == {"status": "ok", "deferred": True}
 
         ops = json.loads((sandbox_env / "task_42_kg_ops.json").read_text())
-        assert ops == [{"op": "invalidate", "fact_id": 7, "ended": "2026-04-08"}]
+        assert ops == [{"op": "invalidate", "fact_id": alice_fact, "ended": None}]
 
-    def test_delete_fact_deferred(self, sandbox_env):
+    def test_delete_fact_deferred(self, sandbox_env, alice_fact):
         args = MagicMock()
-        args.fact_id = 7
+        args.fact_id = alice_fact
 
         result = cmd_delete_fact(args)
         assert result == {"status": "ok", "deferred": True}
 
         ops = json.loads((sandbox_env / "task_42_kg_ops.json").read_text())
-        assert ops == [{"op": "delete", "fact_id": 7}]
+        assert ops == [{"op": "delete", "fact_id": alice_fact}]
 
-    def test_ops_accumulate_in_one_file(self, sandbox_env):
+    def test_with_no_db_path_the_ops_queue_unchecked(self, sandbox_env):
+        """The `skill_proxy_enabled = false` shape: the CLI has the model's
+        env, which carries no ISTOTA_DB_PATH, so it cannot check and queues
+        as it always did. The replay still refuses what matches nothing."""
+        inv = MagicMock(fact_id=7, ended=None)
+        assert cmd_invalidate_fact(inv) == {"status": "ok", "deferred": True}
+        assert cmd_delete_fact(MagicMock(fact_id=7)) == {"status": "ok", "deferred": True}
+
+        ops = json.loads((sandbox_env / "task_42_kg_ops.json").read_text())
+        assert ops == [
+            {"op": "invalidate", "fact_id": 7, "ended": None},
+            {"op": "delete", "fact_id": 7},
+        ]
+
+    def test_ops_accumulate_in_one_file(self, sandbox_env, alice_fact):
         add_args = MagicMock()
         add_args.subject = "bob"
         add_args.predicate = "knows"
@@ -883,7 +915,7 @@ class TestKgSkillDeferred:
         cmd_add_fact(add_args)
 
         del_args = MagicMock()
-        del_args.fact_id = 7
+        del_args.fact_id = alice_fact
         cmd_delete_fact(del_args)
 
         ops = json.loads((sandbox_env / "task_42_kg_ops.json").read_text())
@@ -920,9 +952,11 @@ class TestKgSkillDeferred:
         runs the real seam for all three verbs: the CLI writes, the
         scheduler replays, and the effects have to land in the DB.
 
-        The env claims a different user than the task owns, because
-        `_process_deferred_kg_ops` takes identity from the task and never
-        from the file. Making both "alice" would leave that undefended.
+        The env claims a different user than the task owns for `add-fact`,
+        because `_process_deferred_kg_ops` takes identity from the task and
+        never from the file. Making both "alice" would leave that
+        undefended. `delete-fact` reads the fact before queueing it
+        (ISSUE-1080), so that call is made as the fact's owner.
         """
         from istota import db
         from istota.config import Config
@@ -944,8 +978,9 @@ class TestKgSkillDeferred:
         user_temp = tmp_path / "temp" / "alice"
         user_temp.mkdir(parents=True)
 
-        # The CLI half, exactly as a sandboxed agent reaches it.
-        monkeypatch.delenv("ISTOTA_DB_PATH", raising=False)
+        # The CLI half, exactly as a sandboxed agent reaches it: host-side,
+        # through the skill proxy, with the DB path in its env.
+        monkeypatch.setenv("ISTOTA_DB_PATH", str(db_path))
         monkeypatch.setenv("ISTOTA_USER_ID", "mallory")
         monkeypatch.setenv("ISTOTA_DEFERRED_DIR", str(user_temp))
         monkeypatch.setenv("ISTOTA_TASK_ID", str(task_id))
@@ -957,6 +992,7 @@ class TestKgSkillDeferred:
         add_args.valid_from = None
         assert cmd_add_fact(add_args) == {"status": "ok", "deferred": True}
 
+        monkeypatch.setenv("ISTOTA_USER_ID", "alice")
         del_args = MagicMock()
         del_args.fact_id = doomed_id
         assert cmd_delete_fact(del_args) == {"status": "ok", "deferred": True}
@@ -995,7 +1031,7 @@ class TestKgSkillDeferred:
         user_temp = tmp_path / "temp" / "alice"
         user_temp.mkdir(parents=True)
 
-        monkeypatch.delenv("ISTOTA_DB_PATH", raising=False)
+        monkeypatch.setenv("ISTOTA_DB_PATH", str(db_path))
         monkeypatch.setenv("ISTOTA_USER_ID", "alice")
         monkeypatch.setenv("ISTOTA_DEFERRED_DIR", str(user_temp))
         monkeypatch.setenv("ISTOTA_TASK_ID", str(task_id))
@@ -1171,3 +1207,133 @@ class TestMainKG:
 
         output = json.loads(capsys.readouterr().out)
         assert output["status"] == "ok"
+
+
+class _FrozenDate(date):
+    @classmethod
+    def today(cls):
+        return cls(2026, 6, 1)
+
+
+class TestInvalidateAFactWithAFutureEndThroughTheCli:
+    """ISSUE-1080: the fact `facts` lists is one `invalidate` can end.
+
+    A fact with an end still ahead is listed as current, and both paths used
+    to fail on it: the direct path with "not found or already invalidated",
+    the sandboxed path by answering ok/deferred and then matching nothing at
+    replay, which logged an INFO line the model never saw. The sandboxed CLI
+    now asks the DB the same question before it queues anything, so a
+    refusal reaches the model while it can still tell the user.
+    """
+
+    @pytest.fixture
+    def seeded(self, tmp_path, monkeypatch):
+        import istota.memory.knowledge_graph as kg
+        from istota import db
+        from istota.memory.knowledge_graph import add_fact, ensure_table
+
+        monkeypatch.setattr(kg, "date", _FrozenDate)
+        db_path = tmp_path / "test.db"
+        _init_db(db_path).close()
+        with db.get_db(db_path) as conn:
+            task_id = db.create_task(conn, prompt="test", user_id="alice")
+            ensure_table(conn)
+            interest = add_fact(conn, "alice", "alice", "interested_in", "sailing",
+                                valid_from="2026-05-20")
+            ended = add_fact(conn, "alice", "alice", "has_status", "on leave",
+                             valid_from="2026-01-01", valid_until="2026-05-15")
+            conn.commit()
+        user_temp = tmp_path / "temp" / "alice"
+        user_temp.mkdir(parents=True)
+        monkeypatch.setenv("ISTOTA_DB_PATH", str(db_path))
+        monkeypatch.setenv("ISTOTA_USER_ID", "alice")
+        return {"db_path": db_path, "task_id": task_id, "user_temp": user_temp,
+                "interest": interest, "ended": ended}
+
+    def _sandboxed(self, monkeypatch, seeded):
+        monkeypatch.setenv("ISTOTA_DEFERRED_DIR", str(seeded["user_temp"]))
+        monkeypatch.setenv("ISTOTA_TASK_ID", str(seeded["task_id"]))
+        return seeded["user_temp"] / f"task_{seeded['task_id']}_kg_ops.json"
+
+    def _args(self, fact_id, ended=None):
+        args = MagicMock()
+        args.fact_id = fact_id
+        args.ended = ended
+        return args
+
+    def test_direct_path_ends_a_fact_with_a_future_end(self, seeded, monkeypatch):
+        from istota import db
+        from istota.memory.knowledge_graph import get_fact
+
+        monkeypatch.delenv("ISTOTA_DEFERRED_DIR", raising=False)
+        assert cmd_invalidate_fact(self._args(seeded["interest"])) == {
+            "status": "ok", "fact_id": seeded["interest"]}
+        with db.get_db(seeded["db_path"]) as conn:
+            assert get_fact(conn, seeded["interest"]).valid_until == "2026-06-01"
+
+    def test_sandboxed_path_queues_it_and_the_replay_ends_it(self, seeded, monkeypatch):
+        from istota import db
+        from istota.config import Config
+        from istota.memory.knowledge_graph import get_current_facts, get_fact
+        from istota.scheduler_deferred import _process_deferred_kg_ops
+
+        ops_file = self._sandboxed(monkeypatch, seeded)
+        listed = cmd_facts(MagicMock(as_of=None, subject=None, predicate=None))
+        assert [f["id"] for f in listed["facts"]] == [seeded["interest"]]
+
+        assert cmd_invalidate_fact(self._args(seeded["interest"])) == {
+            "status": "ok", "deferred": True}
+        assert ops_file.exists()
+
+        with db.get_db(seeded["db_path"]) as conn:
+            task = db.get_task(conn, seeded["task_id"])
+        assert _process_deferred_kg_ops(
+            Config(db_path=seeded["db_path"]), task, seeded["user_temp"]) == 1
+        with db.get_db(seeded["db_path"]) as conn:
+            assert get_fact(conn, seeded["interest"]).valid_until == "2026-06-01"
+            assert get_current_facts(conn, "alice") == []
+
+    def test_sandboxed_path_refuses_an_ended_fact_before_queueing(self, seeded, monkeypatch):
+        ops_file = self._sandboxed(monkeypatch, seeded)
+        result = cmd_invalidate_fact(self._args(seeded["ended"]))
+        assert result["status"] == "error"
+        assert "no longer current" in result["error"]
+        assert not ops_file.exists()
+
+    def test_sandboxed_path_refuses_a_bad_end_date_before_queueing(self, seeded, monkeypatch):
+        ops_file = self._sandboxed(monkeypatch, seeded)
+        result = cmd_invalidate_fact(self._args(seeded["interest"], ended="yesterday"))
+        assert result["status"] == "error"
+        assert "YYYY-MM-DD" in result["error"]
+        assert not ops_file.exists()
+
+    def test_sandboxed_path_refuses_a_missing_or_foreign_fact(self, seeded, monkeypatch):
+        ops_file = self._sandboxed(monkeypatch, seeded)
+        assert cmd_invalidate_fact(self._args(9999))["status"] == "error"
+        assert cmd_delete_fact(MagicMock(fact_id=9999))["status"] == "error"
+        monkeypatch.setenv("ISTOTA_USER_ID", "bob")
+        assert cmd_invalidate_fact(self._args(seeded["interest"]))["status"] == "error"
+        assert cmd_delete_fact(MagicMock(fact_id=seeded["interest"]))["status"] == "error"
+        assert not ops_file.exists()
+
+    def test_a_replay_that_matches_nothing_warns(self, seeded, caplog):
+        """The fact can still change between the CLI's check and the replay
+        (the same fact ended twice in one task), and that is worth a WARNING."""
+        import logging
+
+        from istota import db
+        from istota.config import Config
+        from istota.scheduler_deferred import _process_deferred_kg_ops
+
+        ops_file = seeded["user_temp"] / f"task_{seeded['task_id']}_kg_ops.json"
+        ops_file.write_text(json.dumps([
+            {"op": "invalidate", "fact_id": seeded["interest"], "ended": None},
+            {"op": "invalidate", "fact_id": seeded["interest"], "ended": None},
+        ]))
+        with db.get_db(seeded["db_path"]) as conn:
+            task = db.get_task(conn, seeded["task_id"])
+        with caplog.at_level(logging.INFO, logger="istota.scheduler"):
+            assert _process_deferred_kg_ops(
+                Config(db_path=seeded["db_path"]), task, seeded["user_temp"]) == 1
+        unmatched = [r for r in caplog.records if "matched no current fact" in r.getMessage()]
+        assert [r.levelno for r in unmatched] == [logging.WARNING]

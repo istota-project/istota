@@ -36,6 +36,8 @@ import sqlite3
 from dataclasses import asdict, dataclass
 from datetime import date, datetime, timedelta, timezone
 
+from istota.lib.date_parse import parse_loose_date
+
 logger = logging.getLogger("istota.knowledge_graph")
 
 SINGLE_VALUED_PREDICATES = frozenset({
@@ -92,6 +94,12 @@ DEFAULT_EPHEMERAL_TTL_DAYS = 90
 # object pairs that straddle this value, and a tune that moved it past them
 # would leave those tests green while silently defanging them.
 FUZZY_DEDUP_THRESHOLD = 0.6
+
+# The one definition of a current fact: no end, or an end after the day bound
+# to its single `?`. The readers, the dedup checks and `invalidate_fact` use it,
+# so none can drift the way the counter (ISSUE-472) and `invalidate_fact`
+# (ISSUE-1080) did by asking `valid_until IS NULL` alone.
+CURRENT_FACT_SQL = "(valid_until IS NULL OR valid_until > ?)"
 
 
 @dataclass
@@ -317,7 +325,7 @@ def add_fact(
     existing = conn.execute(
         "SELECT id FROM knowledge_facts "
         "WHERE user_id = ? AND subject = ? AND predicate = ? AND object = ? "
-        "AND (valid_until IS NULL OR valid_until > ?)",
+        f"AND {CURRENT_FACT_SQL}",
         (user_id, subject, predicate, object_val, today),
     ).fetchone()
 
@@ -342,7 +350,7 @@ def add_fact(
     near_matches = conn.execute(
         "SELECT id, predicate, object FROM knowledge_facts "
         "WHERE user_id = ? AND subject = ? AND predicate = ? "
-        "AND (valid_until IS NULL OR valid_until > ?)",
+        f"AND {CURRENT_FACT_SQL}",
         (user_id, subject, predicate, today),
     ).fetchall()
     new_obj_tokens = set(object_val.split())
@@ -440,6 +448,72 @@ def add_fact(
     return new_id
 
 
+def invalidation_refusal(
+    conn: sqlite3.Connection,
+    user_id: str,
+    fact_id: int,
+    ended: str | None = None,
+) -> str | None:
+    """Why `invalidate_fact` would refuse to end this fact, or None if it would.
+
+    One rule for both halves of the sandboxed path: the CLI asks before it
+    queues the op, so the model hears a refusal while it can still act on
+    it, and the replay asks again through `invalidate_fact`, since the fact
+    can change in between (ISSUE-1080).
+
+    The fact must be current today, and the end may only shorten it: never
+    past its own end, never before its start.
+    """
+    return _plan_invalidation(conn, user_id, fact_id, ended)[1]
+
+
+def _start_day(valid_from: str | None) -> str | None:
+    """The ISO day a stored `valid_from` names, or None if it names none.
+
+    Nothing validates `valid_from` on the way in (the extractor's and the
+    CLI's text is stored as given), so `April 2026` must not read as a start
+    after every date, and `2026-12-05T08:00` starts on 2026-12-05.
+    """
+    if not valid_from:
+        return None
+    head = str(valid_from)[:10]
+    return head if parse_loose_date(head) == head else None
+
+
+def _plan_invalidation(
+    conn: sqlite3.Connection,
+    user_id: str,
+    fact_id: int,
+    ended: str | None,
+) -> tuple[str | None, str | None]:
+    """`(end to write, None)`, or `(None, why not)`.
+
+    A fact that has not started cannot be ended before it starts, and ending
+    it on its start would leave it current until then, since "current" does
+    not read `valid_from`; withdrawing one is `delete-fact`.
+    """
+    today = date.today().isoformat()
+    ended = ended or today
+    if parse_loose_date(ended) != ended:
+        return None, f"End date {ended!r} is not a YYYY-MM-DD date"
+    row = conn.execute(
+        "SELECT valid_from, valid_until FROM knowledge_facts "
+        f"WHERE id = ? AND user_id = ? AND {CURRENT_FACT_SQL}",
+        (fact_id, user_id, today),
+    ).fetchone()
+    if row is None:
+        return None, f"Fact {fact_id} not found or no longer current"
+    start, valid_until = _start_day(row[0]), row[1]
+    if valid_until is not None and valid_until <= ended:
+        return None, f"Fact {fact_id} already ends on {valid_until}, not after {ended}"
+    if start is not None and start > ended:
+        return None, (
+            f"Fact {fact_id} starts on {start}, after the end date {ended}; "
+            "to withdraw a fact that has not started, use delete-fact"
+        )
+    return ended, None
+
+
 def invalidate_fact(
     conn: sqlite3.Connection,
     user_id: str,
@@ -451,18 +525,23 @@ def invalidate_fact(
     """Mark one of `user_id`'s facts as no longer valid. Returns True if updated.
 
     Another user's fact answers False, the same as a missing one, so the
-    call cannot test whether an id is in use (ISSUE-875).
+    call cannot test whether an id is in use (ISSUE-875). Every other
+    refusal is the one `invalidation_refusal` names.
     """
-    ended = ended or date.today().isoformat()
+    ended, refusal = _plan_invalidation(conn, user_id, fact_id, ended)
+    if refusal is not None:
+        return False
     before_row = conn.execute(
-        "SELECT * FROM knowledge_facts "
-        "WHERE id = ? AND user_id = ? AND valid_until IS NULL",
+        "SELECT * FROM knowledge_facts WHERE id = ? AND user_id = ?",
         (fact_id, user_id),
     ).fetchone()
+    # The currency and shortening checks are repeated in the write so a
+    # supersession landing after the plan cannot be undone by it.
     cursor = conn.execute(
         "UPDATE knowledge_facts SET valid_until = ?, updated_at = datetime('now') "
-        "WHERE id = ? AND user_id = ? AND valid_until IS NULL",
-        (ended, fact_id, user_id),
+        f"WHERE id = ? AND user_id = ? AND {CURRENT_FACT_SQL} "
+        "AND (valid_until IS NULL OR valid_until > ?)",
+        (ended, fact_id, user_id, date.today().isoformat(), ended),
     )
     if cursor.rowcount > 0 and before_row is not None:
         before_fact = _row_to_fact(before_row)
@@ -491,16 +570,12 @@ def delete_fact(
 
     Scoped like `invalidate_fact`: another user's fact answers False.
     """
-    before_row = conn.execute(
-        "SELECT * FROM knowledge_facts WHERE id = ? AND user_id = ?",
-        (fact_id, user_id),
-    ).fetchone()
+    before_fact = get_user_fact(conn, user_id, fact_id)
     cursor = conn.execute(
         "DELETE FROM knowledge_facts WHERE id = ? AND user_id = ?",
         (fact_id, user_id),
     )
-    if cursor.rowcount > 0 and before_row is not None:
-        before_fact = _row_to_fact(before_row)
+    if cursor.rowcount > 0 and before_fact is not None:
         _write_audit_row(
             conn, user_id, fact_id, "delete",
             before_json=_fact_to_json(before_fact),
@@ -598,10 +673,7 @@ def get_current_facts(
 ) -> list[KnowledgeFact]:
     """Get all currently valid facts, optionally filtered."""
     today = date.today().isoformat()
-    sql = (
-        "SELECT * FROM knowledge_facts WHERE user_id = ? "
-        "AND (valid_until IS NULL OR valid_until > ?)"
-    )
+    sql = f"SELECT * FROM knowledge_facts WHERE user_id = ? AND {CURRENT_FACT_SQL}"
     params: list = [user_id, today]
 
     if subject:
@@ -657,6 +729,17 @@ def get_fact(conn: sqlite3.Connection, fact_id: int) -> KnowledgeFact | None:
     """Get a single fact by ID."""
     row = conn.execute(
         "SELECT * FROM knowledge_facts WHERE id = ?", (fact_id,)
+    ).fetchone()
+    return _row_to_fact(row) if row else None
+
+
+def get_user_fact(
+    conn: sqlite3.Connection, user_id: str, fact_id: int,
+) -> KnowledgeFact | None:
+    """One of `user_id`'s facts by ID, matched as `delete_fact` matches it."""
+    row = conn.execute(
+        "SELECT * FROM knowledge_facts WHERE id = ? AND user_id = ?",
+        (fact_id, user_id),
     ).fetchone()
     return _row_to_fact(row) if row else None
 
