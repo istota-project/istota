@@ -2,7 +2,7 @@
 
 `istota doctor` runs every check below against the loaded config and reports each as `ok`, `warn`, `fail` or `skip`, with a remedy on everything that is not `ok`. It exits 1 on any `fail`. The same checks run at daemon start-up (silent unless something is wrong), every hour from the scheduler (`[scheduler] doctor_check_interval`), from the `self-check` [heartbeat](../features/heartbeat.md), and in Admin > Health, which shows the runs the daemon records. An hourly run that moves a check into `fail` alerts each admin's alerts channel.
 
-Select checks by name prefix with `--only` (`istota doctor --only security.` or `--only nextcloud.rclone_rc`). `--scope image` runs only the checks a bare `docker run` of the image can answer (marked *image* below); `--scope deployment` runs the rest. Three checks are opt-in: `sandbox.masks` and `skills.plugin_imports` run with `--deep`, and `runtime.model_execution` runs only from the `self-check` heartbeat, where `execution_test` (on by default) asks for it, since it calls a model. `istota doctor` has no flag for it and skips it even when named with `--only`.
+Select checks by name prefix with `--only` (`istota doctor --only security.` or `--only nextcloud.rclone_rc`). `--scope image` runs only the checks a bare `docker run` of the image can answer (marked *image* below); `--scope deployment` runs the rest. Three checks are opt-in: `sandbox.masks` and `skills.plugin_imports` run with `--deep`, and `runtime.model_execution` runs with `--live` and from the `self-check` heartbeat, where `execution_test` (on by default) asks for it. It calls the configured model and is billed for it, so `istota doctor` without `--live` skips it even when named with `--only`. After changing a model, a key or a provider, `istota doctor --live --only runtime.model_execution` answers whether a task can run without waiting for the next heartbeat.
 
 A `skip` is not a pass. The forge checks skip when no forge token is configured, and most connection checks skip when their service is off, so a run with no `fail` says nothing about a feature whose checks skipped. Run inside a task, checks that need the daemon's environment skip rather than fail.
 
@@ -30,7 +30,7 @@ A `skip` is not a pass. The forge checks skip when no forge token is configured,
 | `runtime.task_control_dir` | The daemon-owned directory holding each task's prompt and attachments sits where no task can write above it |
 | `runtime.bare_metal_import` | Whether this install was imported from a bare-metal one; warns on every run for a rehearsal copy |
 | `runtime.subscription_usage` | The Claude Code plan's usage against its limits, with reset times |
-| `runtime.model_execution` | A real model call answers through the tool harness. Costs a call; runs only from the `self-check` heartbeat |
+| `runtime.model_execution` | A real model call answers through the tool harness. Costs a call; runs with `--live` and from the `self-check` heartbeat |
 
 ## Models
 

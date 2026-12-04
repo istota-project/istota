@@ -24,6 +24,7 @@ class _Args:
             "verbose": False,
             "json": False,
             "deep": False,
+            "live": False,
             "only": None,
             "scope": None,
         }
@@ -87,6 +88,18 @@ class TestArgumentPlumbing:
         calls, _ = patched
         cli.cmd_doctor(_Args(deep=True))
         assert calls["deep"] is True
+
+    def test_live_is_forwarded(self, patched, capsys):
+        """ISSUE-1013: `--live` is how an operator runs `LIVE_CHECKS` by hand."""
+        calls, _ = patched
+        cli.cmd_doctor(_Args(live=True))
+        assert calls["live"] is True
+        assert calls["probe"] is True
+
+    def test_no_live_flag_never_bills_a_model(self, patched, capsys):
+        calls, _ = patched
+        cli.cmd_doctor(_Args())
+        assert calls["live"] is False
 
     def test_the_cli_always_probes(self, patched, capsys):
         """`probe=False` exists for the config-load path. An operator running
@@ -209,6 +222,12 @@ class TestParser:
         assert args.command == "doctor"
         assert args.json is False
         assert args.deep is False
+        assert args.live is False
+
+    def test_live_flag_parses(self, monkeypatch):
+        args = self._parse(["doctor", "--live", "--only", "runtime.model_execution"], monkeypatch)
+        assert args.live is True
+        assert args.only == ["runtime.model_execution"]
 
     def test_only_accumulates(self, monkeypatch):
         args = self._parse(

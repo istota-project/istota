@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`istota doctor --live` runs the model check by hand.** `runtime.model_execution` makes a real, billed model call, so it used to run only from the `self-check` heartbeat. After changing a model, key or provider, `istota doctor --live --only runtime.model_execution` says straight away whether a task can run.
 - **`istota doctor` says when a newer Baileys release is out, and one script moves the pin.** `whatsapp.baileys_release` warns once a newer release on the pinned line has been on npm for more than 14 days. `scripts/bump-baileys.sh <version>` updates the sidecar's manifest and lockfile, runs its tests, and checks that the library loads in a freshly built sidecar image.
 
 ### Changed
