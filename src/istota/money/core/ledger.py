@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 from datetime import date, timedelta
+from decimal import Decimal
 from pathlib import Path
 
 from .models import PurchaseTransaction, SaleTransaction
@@ -270,71 +271,232 @@ def lots(ledger_path: Path, symbol: str) -> dict:
         return {"status": "error", "error": str(e)}
 
 
+# Float units: what is left of a purchase below this is nothing.
+_UNIT_EPSILON = 1e-9
+
+# Totals within this are one cost, for telling a split from a purchase.
+_COST_EPSILON = Decimal("0.01")
+
+
+def _lot_date(lot: tuple) -> date:
+    return date.fromisoformat(lot[3])
+
+
+class _LotBook:
+    """Where each lot's shares came from: purchase lots, oldest first.
+
+    A bought lot comes from itself. A lot made by a transfer, a merge or a
+    split comes from the lots it was made of, and a reduction takes from the
+    front, so a sale from a merged lot disposes of the oldest shares first.
+    """
+
+    def __init__(self) -> None:
+        self._origins: dict[tuple, list[list]] = {}
+
+    def add(self, lot: tuple, entries: list[tuple[tuple, Decimal]]) -> None:
+        held = self._origins.setdefault(lot, [])
+        held.extend([origin, units] for origin, units in entries if units > 0)
+        held.sort(key=lambda entry: _lot_date(entry[0]))
+
+    def take(self, lot: tuple, units: Decimal) -> list[tuple[tuple, Decimal]]:
+        taken = []
+        held = self._origins.get(lot, [])
+        while units > 0 and held:
+            origin, available = held[0]
+            used = min(units, available)
+            taken.append((origin, used))
+            units -= used
+            if used == available:
+                held.pop(0)
+            else:
+                held[0][1] = available - used
+        if units > 0:
+            taken.append((lot, units))
+        return taken
+
+
+def _split_entries(entries, units):
+    """``entries`` as the first ``units`` of them and the rest."""
+    head, tail = [], []
+    for origin, available in entries:
+        used = min(units, available)
+        if used > 0:
+            head.append((origin, used))
+        if available > used:
+            tail.append((origin, available - used))
+        units -= used
+    return head, tail
+
+
 def parse_transactions_for_wash_sales(
     ledger_path: Path, year: int
-) -> tuple[list[SaleTransaction], list[PurchaseTransaction], int]:
-    """Read lot reductions at a loss and lot augmentations for wash sale detection.
+) -> tuple[list[SaleTransaction], list[PurchaseTransaction], int, int]:
+    """Read loss sales and purchases, from the ledger's start, for wash sale detection.
 
-    Only postings held at cost count, so cash legs are neither sales nor
-    purchases. Proceeds come from the sale's price annotation; a reduction
-    with no price (a transfer, or a sale booked without ``@``) has no proceeds
-    to compare, and is counted in the third value rather than dropped unseen.
-    Sales are read for ``year`` alone; purchases for 30 days either side of
-    it, so a sale near the year's edge still meets its replacement purchase.
+    Only postings held at cost on an ``Assets:`` account count, so cash legs
+    are neither sales nor purchases. Proceeds come from the sale's price
+    annotation; a reduction with no price (a transfer, or a sale booked
+    without ``@``) has no proceeds to compare, and is counted in the third
+    value rather than dropped unseen.
+
+    Not every addition of shares is an acquisition (26 CFR 1.1091-1(f)):
+    shares moved between the user's own accounts (an unpriced reduction, or
+    one priced only for its value, and an addition of the same symbol at the
+    same cost in one transaction), a split (the same symbol in and out at the
+    same total cost) and an opening balance against ``Equity:`` are not
+    purchases; opening balances are counted in the fourth value, for the year.
+    A purchase is dated by its lot's date, so shares brought in with their
+    original cost date count when they were acquired. A reinvested dividend
+    is a purchase.
+
+    Every sale and purchase up to 30 days past the year is returned, so that
+    ``detect_wash_sales`` can match earlier sales first (1.1091-1(b), (e)).
     A query failure raises ``ValueError``.
     """
-    def held_at_cost(start: date, end: date) -> str:
-        return (
-            "cost_number IS NOT NULL"
-            f" AND date >= {start.isoformat()}"
-            f" AND date <= {end.isoformat()}"
-            " AND account ~ '^Assets:'"
-        )
-
+    end = date(year, 12, 31) + timedelta(days=30)
     # Numeric columns, not rendered amounts: beanquery 0.2 refuses to compare
     # an amount with a number, and a rendered amount has to be scraped back.
-    sales_query = (
-        "SELECT date, account, currency, number, cost_number, cost_currency,"
-        " number(price) AS price_number, currency(price) AS price_currency"
-        f" WHERE number < 0 AND {held_at_cost(date(year, 1, 1), date(year, 12, 31))}"
-        " ORDER BY date"
-    )
-    purchase_start = date(year, 1, 1) - timedelta(days=30)
-    purchase_end = date(year, 12, 31) + timedelta(days=30)
-    purchases_query = (
-        "SELECT date, account, currency, number, cost_number"
-        f" WHERE number > 0 AND {held_at_cost(purchase_start, purchase_end)}"
+    query = (
+        "SELECT id, date, account, currency, number, cost_number, cost_currency,"
+        " cost_date, number(price) AS price_number, currency(price) AS price_currency,"
+        " other_accounts"
+        " WHERE cost_number IS NOT NULL"
+        f" AND date <= {end.isoformat()}"
+        " AND account ~ '^Assets:'"
         " ORDER BY date"
     )
 
-    sales = []
+    transactions: dict[str, list[dict]] = {}
+    for row in run_bean_query(ledger_path, query):
+        transactions.setdefault(row["id"], []).append(row)
+
+    book = _LotBook()
+    sales: list[SaleTransaction] = []
+    purchases: list[PurchaseTransaction] = []
+    disposed: dict[tuple[date, str], set] = {}
     unpriced_reductions = 0
-    for row in run_bean_query(ledger_path, sales_query):
-        price = (row.get("price_number") or "").strip()
-        if not price or row.get("price_currency") != row.get("cost_currency"):
-            unpriced_reductions += 1
-            continue
-        units = abs(float(row["number"]))
-        proceeds = units * float(price)
-        cost_basis = units * float(row["cost_number"])
-        gain_loss = proceeds - cost_basis
-        if gain_loss < 0:
-            sales.append(SaleTransaction(
-                date=date.fromisoformat(row["date"]), account=row["account"],
-                symbol=row["currency"], units=units,
-                proceeds=proceeds, cost_basis=cost_basis, gain_loss=gain_loss,
+    acquisitions_not_purchases = 0
+
+    for postings in transactions.values():
+        day = date.fromisoformat(postings[0]["date"])
+        rows = [_posting(row) for row in postings]
+        additions = [r for r in rows if r["units"] > 0]
+        reductions = [r for r in rows if r["units"] < 0]
+
+        # Units added per (symbol, cost): what a reduction priced only for its
+        # value may pair with as a transfer.
+        added: dict[tuple, Decimal] = {}
+        for r in additions:
+            added[r["key"]] = added.get(r["key"], Decimal(0)) + r["units"]
+
+        # Origins of the shares moved out of each (symbol, cost) here.
+        moved: dict[tuple, list[tuple[tuple, Decimal]]] = {}
+        for r in reductions:
+            units = -r["units"]
+            taken = book.take(r["lot"], units)
+            priced = r["price"] is not None
+            paired = min(units, added.get(r["key"], Decimal(0))) if priced else units
+            if priced:
+                added[r["key"]] = added.get(r["key"], Decimal(0)) - paired
+            moved_part, sold_part = _split_entries(taken, paired)
+            moved.setdefault(r["key"], []).extend(moved_part)
+            if not priced and day.year == year:
+                unpriced_reductions += 1
+            if not sold_part:
+                continue
+            sold_units = units - paired
+            lots = frozenset(origin for origin, _ in sold_part) | {r["lot"]}
+            disposed.setdefault((day, r["symbol"]), set()).update(lots)
+            sale = _loss_sale(r, day, sold_units, lots)
+            if sale is not None:
+                sales.append(sale)
+
+        # Transfers: the same symbol at the same cost, moved out and in.
+        origins_by_addition: list[list[tuple[tuple, Decimal]]] = []
+        leftover: list[Decimal] = []
+        for r in additions:
+            pool = moved.get(r["key"], [])
+            transferred = min(r["units"], sum((u for _, u in pool), Decimal(0)))
+            entries, moved[r["key"]] = _split_entries(pool, transferred)
+            origins_by_addition.append(list(entries))
+            leftover.append(r["units"] - transferred)
+
+        # Splits: what is left of a symbol in and out at the same total cost.
+        for symbol in {r["symbol"] for r in additions}:
+            pool = [
+                (origin, units, key[1])
+                for key, entries in moved.items() if key[0] == symbol
+                for origin, units in entries
+            ]
+            pool_cost = sum((units * cost for _, units, cost in pool), Decimal(0))
+            indexes = [i for i, r in enumerate(additions) if r["symbol"] == symbol and leftover[i] > 0]
+            added_cost = sum((leftover[i] * additions[i]["cost"] for i in indexes), Decimal(0))
+            if not pool or not indexes or abs(pool_cost - added_cost) > _COST_EPSILON:
+                continue
+            # Each new lot comes from every old one, in proportion to cost.
+            for i in indexes:
+                origins_by_addition[i].extend(
+                    (origin, leftover[i] * units * cost / pool_cost)
+                    for origin, units, cost in pool
+                )
+                leftover[i] = Decimal(0)
+
+        for r, entries, bought in zip(additions, origins_by_addition, leftover):
+            book.add(r["lot"], entries + [(r["lot"], bought)])
+            if bought <= 0:
+                continue
+            opening = any(
+                account.strip().startswith("Equity:")
+                for account in (r["other_accounts"] or "").split(",")
+            )
+            if opening:
+                if day.year == year:
+                    acquisitions_not_purchases += 1
+                continue
+            # The lot's date is when the shares were acquired: a lot brought in
+            # with its original date counts then, not on the day it was entered.
+            purchases.append(PurchaseTransaction(
+                date=_lot_date(r["lot"]), account=r["account"], symbol=r["symbol"],
+                units=float(bought), cost=float(bought * r["cost"]), lot=r["lot"],
             ))
 
-    purchases = []
-    for row in run_bean_query(ledger_path, purchases_query):
-        units = float(row["number"])
-        purchases.append(PurchaseTransaction(
-            date=date.fromisoformat(row["date"]), account=row["account"],
-            symbol=row["currency"], units=units,
-            cost=units * float(row["cost_number"]),
-        ))
+    for sale in sales:
+        sale.excluded_lots = frozenset(disposed[(sale.date, sale.symbol)])
+    return sales, purchases, unpriced_reductions, acquisitions_not_purchases
 
-    return sales, purchases, unpriced_reductions
+
+def _posting(row: dict) -> dict:
+    """One at-cost posting, with its lot and a price only when it is a sale price."""
+    cost = Decimal(row["cost_number"].strip())
+    price = (row.get("price_number") or "").strip()
+    if not price or row.get("price_currency") != row.get("cost_currency"):
+        price = None
+    return {
+        "account": row["account"],
+        "symbol": row["currency"],
+        "units": Decimal(row["number"].strip()),
+        "cost": cost,
+        "price": Decimal(price) if price else None,
+        "key": (row["currency"], cost),
+        "lot": (row["account"], row["currency"], cost, row["cost_date"]),
+        "other_accounts": row.get("other_accounts"),
+    }
+
+
+def _loss_sale(
+    posting: dict, day: date, units: Decimal, lots: frozenset,
+) -> SaleTransaction | None:
+    """Sold units of a priced reduction as a ``SaleTransaction``, or None when no loss."""
+    proceeds = float(units * posting["price"])
+    cost_basis = float(units * posting["cost"])
+    gain_loss = proceeds - cost_basis
+    if gain_loss >= 0:
+        return None
+    return SaleTransaction(
+        date=day, account=posting["account"], symbol=posting["symbol"],
+        units=float(units), proceeds=proceeds, cost_basis=cost_basis,
+        gain_loss=gain_loss, acquired=min(_lot_date(lot) for lot in lots),
+    )
 
 
 def detect_wash_sales(
@@ -342,42 +504,70 @@ def detect_wash_sales(
     purchases: list[PurchaseTransaction],
     year: int,
 ) -> list[dict]:
-    """Detect wash sale violations.
+    """Detect wash sale violations, and how much of each loss they disallow.
 
-    A wash sale occurs when you sell a security at a loss and purchase
-    substantially identical securities within 30 days before or after the sale.
+    A loss is disallowed when substantially identical stock is acquired within
+    30 days before or after the day of the sale, that day included (26 U.S.C.
+    §1091(a)). Losses are taken in the order of disposition, same-day ones in
+    the order the sold shares were acquired (26 CFR 1.1091-1(b)). Each loss is
+    matched with the purchases in its window in the order they were made, one
+    bought share per sold share, and a bought share used for one loss is not
+    used for another (1.1091-1(c)-(e)). Only the loss on the matched shares is
+    disallowed. Shares the sale's own transaction disposes of are never the
+    replacement, nor are any shares of that symbol sold the same day (#1051).
+
+    Every sale given is matched, so an earlier sale can use up a purchase, but
+    only ``year``'s sales are reported. Substantially identical means the same
+    symbol here: options, warrants and short sales are not covered.
     """
+    remaining = [p.units for p in purchases]
+    in_purchase_order = sorted(range(len(purchases)), key=lambda i: purchases[i].date)
     violations = []
 
-    for sale in sales:
-        if sale.date.year != year:
+    for sale in sorted(sales, key=lambda s: (s.date, s.acquired or s.date)):
+        window_start = sale.date - timedelta(days=30)
+        window_end = sale.date + timedelta(days=30)
+        unmatched = sale.units
+        matched: list[tuple[PurchaseTransaction, float]] = []
+        for i in in_purchase_order:
+            if unmatched <= _UNIT_EPSILON:
+                break
+            purchase = purchases[i]
+            if purchase.symbol != sale.symbol:
+                continue
+            if not window_start <= purchase.date <= window_end:
+                continue
+            if purchase.lot is not None and purchase.lot in sale.excluded_lots:
+                continue
+            take = min(remaining[i], unmatched)
+            if take <= _UNIT_EPSILON:
+                continue
+            remaining[i] -= take
+            unmatched -= take
+            matched.append((purchase, take))
+
+        if not matched or sale.date.year != year:
             continue
-
-        wash_window_start = sale.date - timedelta(days=30)
-        wash_window_end = sale.date + timedelta(days=30)
-
-        matching_purchases = [
-            p for p in purchases
-            if p.symbol == sale.symbol
-            and wash_window_start <= p.date <= wash_window_end
-            and p.date != sale.date
-        ]
-
-        if matching_purchases:
-            violations.append({
-                "sale_date": sale.date.isoformat(),
-                "symbol": sale.symbol,
-                "units_sold": sale.units,
-                "loss_amount": round(sale.gain_loss, 2),
-                "triggering_purchases": [
-                    {
-                        "date": p.date.isoformat(),
-                        "units": p.units,
-                        "days_from_sale": (p.date - sale.date).days,
-                    }
-                    for p in matching_purchases
-                ],
-            })
+        units_disallowed = sale.units - max(unmatched, 0.0)
+        disallowed = sale.gain_loss * units_disallowed / sale.units
+        violations.append({
+            "sale_date": sale.date.isoformat(),
+            "symbol": sale.symbol,
+            "units_sold": sale.units,
+            "loss_amount": round(sale.gain_loss, 2),
+            "units_disallowed": round(units_disallowed, 8),
+            "disallowed_loss": round(disallowed, 2),
+            "deductible_loss": round(sale.gain_loss - disallowed, 2),
+            "triggering_purchases": [
+                {
+                    "date": purchase.date.isoformat(),
+                    "units": purchase.units,
+                    "units_matched": round(take, 8),
+                    "days_from_sale": (purchase.date - sale.date).days,
+                }
+                for purchase, take in matched
+            ],
+        })
 
     return violations
 
@@ -387,14 +577,17 @@ def wash_sales(ledger_path: Path, year: int | None = None) -> dict:
     year = year or date.today().year
 
     try:
-        sales, purchases, unpriced_reductions = parse_transactions_for_wash_sales(ledger_path, year)
+        sales, purchases, unpriced_reductions, acquisitions_not_purchases = (
+            parse_transactions_for_wash_sales(ledger_path, year)
+        )
         violations = detect_wash_sales(sales, purchases, year)
 
         return {
             "status": "ok",
             "year": year,
-            "sales_with_losses": len(sales),
+            "sales_with_losses": sum(1 for sale in sales if sale.date.year == year),
             "unpriced_reductions": unpriced_reductions,
+            "acquisitions_not_purchases": acquisitions_not_purchases,
             "violation_count": len(violations),
             "violations": violations,
         }

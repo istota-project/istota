@@ -72,7 +72,13 @@ class MonarchConfig:
 
 @dataclass
 class SaleTransaction:
-    """Represents a sale transaction for wash sale analysis."""
+    """Represents a sale transaction for wash sale analysis.
+
+    ``acquired`` is when the sold lot was first bought, which orders same-day
+    sales (26 CFR 1.1091-1(b)). ``excluded_lots`` are the purchase lots this
+    sale's own transaction disposes of, traced back through transfers: those
+    shares are sold, so they cannot be the replacement (#1051).
+    """
     date: date
     account: str
     symbol: str
@@ -80,16 +86,23 @@ class SaleTransaction:
     proceeds: float
     cost_basis: float
     gain_loss: float
+    acquired: date | None = None
+    excluded_lots: frozenset = field(default_factory=frozenset)
 
 
 @dataclass
 class PurchaseTransaction:
-    """Represents a purchase transaction for wash sale analysis."""
+    """Represents a purchase transaction for wash sale analysis.
+
+    ``lot`` is ``(account, symbol, cost per unit, lot date)``, the lot the
+    purchase created, compared against a sale's ``excluded_lots``.
+    """
     date: date
     account: str
     symbol: str
     units: float
     cost: float
+    lot: tuple | None = None
 
 
 # =============================================================================
