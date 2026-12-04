@@ -96,8 +96,11 @@ location /istota/auth/ {
 
 # Email login tokens are credentials; keep their query strings out of logs.
 # No starting page: its internal redirect would log the request line there.
+# The error log goes to `crit` in every location carrying a credential in its
+# URL, since an upstream failure logs the request line, query and all.
 location = /istota/auth/set-password {
     access_log off;
+    error_log stderr crit;
     client_max_body_size 32k;
     proxy_pass http://$upstream_web;
     proxy_http_version 1.1;
@@ -114,6 +117,7 @@ location = /istota/auth/set-password {
 # has none.
 location = /istota/secret {
     access_log off;
+    error_log stderr crit;
     client_max_body_size 128k;
     proxy_pass http://$upstream_web;
     proxy_http_version 1.1;
@@ -129,6 +133,7 @@ location = /istota/secret {
 # reason set-password has none.
 location ^~ /istota/calendar/ {
     access_log off;
+    error_log stderr crit;
     client_max_body_size 1k;
     proxy_pass http://$upstream_web;
     proxy_http_version 1.1;
@@ -255,6 +260,7 @@ location = /_istota_starting {
 # by nginx with an HTML page Meta would retry against.
 location = /webhooks/whatsapp {
     access_log off;
+    error_log stderr crit;
     proxy_pass http://$upstream_webhooks;
     proxy_http_version 1.1;
     proxy_set_header Host $http_host;
@@ -264,7 +270,22 @@ location = /webhooks/whatsapp {
     client_max_body_size 512k;
 }
 
-# Provider callbacks and location pings share one receiver.
+# Overland sends the device's ingest token as `?token=` on every ping, so the
+# access log for this path goes, as for /webhooks/whatsapp (ISSUE-1024). A
+# prefix, so a hand-typed trailing slash is covered too.
+location ^~ /webhooks/location {
+    access_log off;
+    error_log stderr crit;
+    proxy_pass http://$upstream_webhooks;
+    proxy_http_version 1.1;
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $forwarded_proto;
+    client_max_body_size 10m;
+}
+
+# Provider callbacks share one receiver.
 location /webhooks/ {
     proxy_pass http://$upstream_webhooks;
     proxy_http_version 1.1;

@@ -34,6 +34,7 @@ from istota.lib.file_lock import exclusive_lock
 
 from .ids import new_txn_id
 from .ledger import run_bean_check
+from .dedup import QUOTED_STRING
 from .transactions import backup_ledger, quote_string
 
 __all__ = [
@@ -156,7 +157,8 @@ def backfill_ledger_ids(ledger_path: Path) -> dict:
     envelope with ``validation_errors`` on a failed re-check.
     """
     from beancount.core.data import Transaction
-    from beancount.loader import load_file
+
+    from .bean_guard import load_ledger
 
     ledger_path = Path(ledger_path)
     if not ledger_path.exists():
@@ -165,7 +167,7 @@ def backfill_ledger_ids(ledger_path: Path) -> dict:
     # Held from the load on: the line numbers below go stale if another
     # writer changes the file before the ids are inserted.
     with _ledger_lock(ledger_path):
-        entries, load_errors, _ = load_file(str(ledger_path))
+        entries, load_errors, _ = load_ledger(ledger_path)
         if load_errors:
             return {
                 "status": "error",
@@ -221,9 +223,7 @@ def backfill_ledger_ids(ledger_path: Path) -> dict:
         }
 
 
-# Quoted-string token in a beancount header (handles escaped quotes).
-_QUOTED = r'"(?:[^"\\]|\\.)*"'
-_QUOTED_RE = _re.compile(_QUOTED)
+_QUOTED_RE = _re.compile(QUOTED_STRING)
 
 
 def _rewrite_header(
@@ -416,9 +416,10 @@ def _edit_transaction_locked(
     from datetime import date as _date
 
     from beancount.core.data import Transaction
-    from beancount.loader import load_file
 
-    entries, _load_errors, _ = load_file(str(ledger_path))
+    from .bean_guard import load_ledger
+
+    entries, _load_errors, _ = load_ledger(ledger_path)
     matches = [
         e for e in entries
         if isinstance(e, Transaction) and e.meta.get("id") == txn_id

@@ -430,6 +430,110 @@ class TestClientCaseInsensitiveMatching:
         assert results[0]["total"] == 1200.0
 
 
+class TestMixedCaseEntryClient:
+    """ISSUE-1026: an entry stored as `Acme` against `[clients.acme]` was
+    accepted by the grouping loop and dropped by the build loop's exact lookup,
+    so it was due forever and never invoiced."""
+
+    def _setup(self, tmp_path):
+        from istota.money.work import add_work_entry, write_transaction
+
+        config_file = tmp_path / "invoicing.toml"
+        config_file.write_text(
+            f'accounting_path = "{tmp_path}"\n'
+            'invoice_output = "invoices"\n'
+            'next_invoice_number = 1\n\n'
+            '[company]\nname = "My Co"\n\n'
+            '[clients.acme]\nname = "Acme Inc"\nterms = 30\n\n'
+            '[services.dev]\ndisplay_name = "Development"\nrate = 150\ntype = "hours"\n'
+            'income_account = "Income:Dev"\n'
+        )
+        add_work_entry(tmp_path, "2026-11-03", "acme", "dev", qty=2)
+        # The legacy TOML import kept the client's case; no other writer does.
+        with write_transaction(tmp_path) as conn:
+            conn.execute("UPDATE work_entries SET client = 'Acme'")
+        return parse_invoicing_config(config_file), config_file
+
+    def test_a_period_run_bills_it_under_the_config_key(self, tmp_path):
+        from istota.money.core.invoicing import generate_invoices_for_period
+
+        config, config_file = self._setup(tmp_path)
+        results = generate_invoices_for_period(
+            config=config, config_path=config_file,
+            accounting_path=tmp_path, data_dir=tmp_path,
+            period="2026-11", dry_run=True,
+        )
+        assert [(r["client_key"], r["total"]) for r in results] == [("acme", 300.0)]
+
+    def test_a_run_naming_the_entry_bills_it(self, tmp_path):
+        from istota.money.core.invoicing import generate_invoices_for_period
+        from istota.money.work import load_work_entries
+
+        config, config_file = self._setup(tmp_path)
+        (entry,) = load_work_entries(tmp_path)
+        results = generate_invoices_for_period(
+            config=config, config_path=config_file,
+            accounting_path=tmp_path, data_dir=tmp_path,
+            entry_uids=[entry.uid], dry_run=True,
+        )
+        assert [r["entry_uids"] for r in results] == [[entry.uid]]
+
+
+class TestClientKeyResolution:
+    """ISSUE-1026: one case-blind answer for every lookup of an entry's client."""
+
+    def _config(self, *keys):
+        personal = CompanyConfig(name="Personal", key="personal")
+        llc = CompanyConfig(name="LLC", key="llc", bank_account="Assets:LLC:Bank")
+        return InvoicingConfig(
+            accounting_path="", invoice_output="", next_invoice_number=1,
+            company=personal,
+            clients={k: ClientConfig(key=k, name=f"{k} Inc", entity="llc") for k in keys},
+            services={"dev": ServiceConfig(key="dev", display_name="Dev", rate=100)},
+            companies={"personal": personal, "llc": llc},
+            default_entity="personal",
+        )
+
+    def test_either_side_may_carry_the_capital(self):
+        from istota.money.core.invoicing import client_config_key
+
+        assert client_config_key(self._config("acme"), "Acme") == "acme"
+        # A legacy config imported `[clients.Acme]` as written.
+        assert client_config_key(self._config("Acme"), "acme") == "Acme"
+
+    def test_two_keys_differing_only_in_case_are_not_guessed(self):
+        from istota.money.core.invoicing import client_config_key
+
+        config = self._config("Acme", "acme")
+        assert client_config_key(config, "acme") == "acme"
+        assert client_config_key(config, "ACME") is None
+
+    def test_payment_matching_resolves_the_clients_entity(self):
+        from istota.money.invoice_review import open_invoice
+
+        entry = WorkEntry(date=date(2026, 11, 3), client="Acme", service="dev", qty=1,
+                          invoice="INV-000001", invoice_date=date(2026, 11, 30))
+        invoice = open_invoice(self._config("acme"), "INV-000001", [entry], total=100.0)
+        assert invoice.bank_account == "Assets:LLC:Bank"
+
+    def test_the_work_list_does_not_call_the_client_unknown(self):
+        from istota.money.routes import _work_row
+
+        entry = WorkEntry(date=date(2026, 11, 3), client="Acme", service="dev", qty=1,
+                          uid="a1")
+        row = _work_row(entry, self._config("acme"))
+        assert "unknown_client" not in row["warnings"]
+        assert row["client_name"] == "acme Inc"
+
+    def test_the_invoice_list_names_the_client(self):
+        from istota.money.core.invoicing import invoice_summary
+        from istota.money.core.models import InvoiceRecord
+
+        record = InvoiceRecord(number="INV-000001", client="Acme", entity="llc",
+                               issue_date=date(2026, 11, 30), total=100.0, status="open")
+        assert invoice_summary(record, self._config("acme"))["client"] == "acme Inc"
+
+
 class TestDryRunDoesNotMutate:
     """Dry-run must not stamp entries, create PDFs, or update config."""
 
@@ -2195,3 +2299,100 @@ class TestPdfRendererFetchesOnlyDataUrls:
         assert fetcher("data:image/png;base64,AAAA") == "fetched"
         assert rendered["delegated"] == ["data:image/png;base64,AAAA"]
         assert set(rendered["fetcher_kwargs"]["allowed_protocols"]) == {"data"}
+
+
+class TestLineAmountsAreCents:
+    """ISSUE-1028: lines were summed unrounded and each printed rounded on its
+    own, so the printed lines and the printed Amount Due disagreed."""
+
+    def _entries(self):
+        return [
+            WorkEntry(date=date(2026, 11, d), client="acme", service="dev", qty=0.33)
+            for d in (2, 3, 4)
+        ]
+
+    def _services(self):
+        return {"dev": ServiceConfig(key="dev", display_name="Development", rate=62.5,
+                                     income_account="Income:Dev")}
+
+    def test_printed_lines_add_up_to_the_amount_due(self):
+        client = ClientConfig(key="acme", name="Acme Corp", terms=30)
+        invoice = generate_invoice(self._entries(), "Services", client,
+                                   CompanyConfig(name="My Co"), self._services(),
+                                   1, date(2026, 12, 1))
+        assert [i.amount for i in invoice.items] == [20.63, 20.63, 20.63]
+        assert f"{invoice.total:.2f}" == "61.89"
+        html = generate_invoice_html(invoice)
+        assert html.count("$20.63") == 3
+        assert "$61.89" in html
+
+    def test_income_lines_and_the_stored_total_agree_with_the_lines(self):
+        from istota.money.core.invoicing import invoice_income_lines, invoice_total
+
+        total = invoice_total(self._entries(), self._services())
+        assert round(total, 2) == 61.89
+        assert invoice_income_lines(self._entries(), self._services(), total) == {
+            "Income:Dev": 61.89,
+        }
+
+    def test_a_manual_amount_is_cents_too(self):
+        from istota.money.core.invoicing import invoice_total
+
+        manual = WorkEntry(date=date(2026, 11, 2), client="acme", service="_manual",
+                           amount=10.005)
+        assert invoice_total([manual], {}) == 10.01
+
+    def test_a_period_run_stores_the_printed_total(self, tmp_path):
+        from istota.money.core.invoicing import generate_invoices_for_period
+        from istota.money.work import add_work_entry
+
+        config_file = tmp_path / "invoicing.toml"
+        config_file.write_text(
+            f'accounting_path = "{tmp_path}"\n'
+            'invoice_output = "invoices"\n'
+            'next_invoice_number = 1\n\n'
+            '[company]\nname = "My Co"\n\n'
+            '[clients.acme]\nname = "Acme Inc"\nterms = 30\n\n'
+            '[services.dev]\ndisplay_name = "Development"\nrate = 62.5\ntype = "hours"\n'
+            'income_account = "Income:Dev"\n'
+        )
+        for d in ("2026-11-02", "2026-11-03", "2026-11-04"):
+            add_work_entry(tmp_path, d, "acme", "dev", qty=0.33)
+        results = generate_invoices_for_period(
+            config=parse_invoicing_config(config_file), config_path=config_file,
+            accounting_path=tmp_path, data_dir=tmp_path, period="2026-11", dry_run=True,
+        )
+        assert [r["total"] for r in results] == [61.89]
+
+    @pytest.mark.parametrize("qty,rate,expected", [(2.01, 62.5, 125.63), (0.35, 87.5, 30.63)])
+    def test_float_noise_does_not_turn_a_half_cent_down(self, qty, rate, expected):
+        # 2.01 * 62.5 is 125.62499999999999 in binary.
+        from istota.money.core.invoicing import entry_line_item
+
+        svc = ServiceConfig(key="dev", display_name="Dev", rate=rate)
+        entry = WorkEntry(date=date(2026, 11, 2), client="acme", service="dev", qty=qty)
+        assert entry_line_item(entry, svc).amount == expected
+
+    def test_a_value_that_is_not_finite_passes_through(self):
+        import math
+
+        from istota.money.core.invoicing import line_cents
+
+        assert line_cents(float("inf")) == float("inf")
+        assert math.isnan(line_cents(float("nan")))
+
+    def test_the_legacy_import_keeps_the_total_its_pdf_printed(self, tmp_path):
+        from istota.money.work_migrate import plan_invoices
+
+        config = InvoicingConfig(
+            accounting_path="", invoice_output="invoices", next_invoice_number=1,
+            company=CompanyConfig(name="My Co"), clients={}, services=self._services(),
+        )
+        entries = [
+            WorkEntry(date=e.date, client="acme", service="dev", qty=0.33,
+                      invoice="INV-000001", invoice_date=date(2026, 12, 1), uid=f"u{i}")
+            for i, e in enumerate(self._entries())
+        ]
+        (record,) = plan_invoices(entries, config, tmp_path)
+        assert record.total == 61.88
+        assert sum(record.income_lines.values()) == pytest.approx(61.88)

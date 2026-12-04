@@ -1259,7 +1259,7 @@ def invoice_list(ctx, client, show_all, active):
 def invoice_paid(ctx, invoice_number, payment_date, bank, no_post, ledger):
     """Record payment for an invoice."""
     from istota.money.core.invoicing import (
-        create_income_posting, invoice_income_lines,
+        client_config_for, create_income_posting, invoice_income_lines,
         resolve_bank_account, resolve_currency, resolve_entity,
     )
     from istota.money.core.transactions import append_to_ledger_checked
@@ -1290,7 +1290,7 @@ def invoice_paid(ctx, invoice_number, payment_date, bank, no_post, ledger):
         return
 
     first_entry = entries[0]
-    client_config = config.clients.get(first_entry.client)
+    client_config = client_config_for(config, first_entry.client)
     if not client_config:
         _output({"status": "error", "error": f"Client '{first_entry.client}' not found in config"})
         return

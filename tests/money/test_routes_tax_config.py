@@ -64,6 +64,22 @@ class TestStateSetting:
     def test_defaults_to_empty(self, client):
         assert client.get(f"{API}/config/tax").json()["tax"]["state"] == ""
 
+    def test_null_state_clears_it(self, client):
+        client.put(f"{API}/config/tax", json={"state": "CA"})
+        assert client.put(f"{API}/config/tax", json={"state": None}).status_code == 200
+        assert client.get(f"{API}/config/tax").json()["tax"]["state"] == ""
+
+    @pytest.mark.parametrize("body", [
+        {"state": False}, {"state": 5},
+        {"filing_status": None}, {"filing_status": "MFJ"},
+        {"tax_year": None}, {"tax_year": True}, {"tax_year": 0},
+    ])
+    def test_a_value_the_estimate_cannot_use_is_refused(self, client, body):
+        # ISSUE-1055: one check shared with `tax set` and the config import.
+        resp = client.put(f"{API}/config/tax", json=body)
+        assert resp.status_code == 400
+        assert client.get(f"{API}/config/tax").json()["tax"]["state"] == ""
+
 
 class TestJurisdictionRegistry:
     def test_lists_all_jurisdictions(self, client):
@@ -174,7 +190,7 @@ class TestResolvedRates:
         body = client.get(
             f"{API}/config/tax/resolved?year=2025&filing_status=single"
         ).json()
-        assert body["federal"]["standard_deduction"]["value"] == 15_000
+        assert body["federal"]["standard_deduction"]["value"] == 15_750
         assert body["state"]["standard_deduction"]["value"] == 5_706
 
     def test_bad_filing_status_rejected(self, client):

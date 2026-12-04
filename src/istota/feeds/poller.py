@@ -86,6 +86,7 @@ from istota.feeds.sanitize import (
     remove_images,
     sanitize_html,
 )
+from istota.lib.url_redact import redact_web_addresses
 from istota.sandbox import guarded_http
 
 
@@ -191,7 +192,7 @@ def poll_feed(
         # ``error`` and the persist step leaves the error record alone.
         logger.info(
             "poll_feed rate_limited url=%s host=%s retry_after=%s",
-            feed.url, exc.host, exc.retry_after,
+            redact_web_addresses(feed.url), exc.host, exc.retry_after,
         )
         return FetchResult(
             feed_url=feed.url,
@@ -199,7 +200,7 @@ def poll_feed(
             retry_after_seconds=exc.retry_after,
         )
     except Exception as exc:  # noqa: BLE001 — captured into FetchResult
-        logger.warning("poll_feed failed url=%s err=%s", feed.url, exc)
+        logger.warning("poll_feed failed url=%s err=%s", redact_web_addresses(feed.url), exc)
         return FetchResult(
             feed_url=feed.url, error=str(exc),
             unreachable=isinstance(exc, _UNREACHABLE_ERRORS),

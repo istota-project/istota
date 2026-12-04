@@ -698,6 +698,37 @@ class TestInvoicePaid:
         assert output["invoices"][0]["status"] == "paid"
 
 
+class TestInvoicePaidWithAMixedCaseEntryClient:
+    @patch("istota.money.core.invoicing.generate_invoice_pdf")
+    def test_an_imported_acme_entry_can_be_paid(self, mock_pdf, runner, tmp_path):
+        """ISSUE-1026: the paid path looked the entry's client up exactly and
+        refused an invoice whose entries came from the legacy import as `Acme`."""
+        from istota.money.db import get_db
+
+        obj = _make_context(tmp_path)
+        _seed_invoicing(
+            obj.db_path,
+            'accounting_path = "."\n'
+            'invoice_output = "invoices"\n'
+            'next_invoice_number = 1\n\n'
+            '[company]\nname = "Test Co"\n\n'
+            '[clients.acme]\nname = "Acme Corp"\nterms = 30\n\n'
+            '[clients.acme.invoicing]\nledger_posting = false\n\n'
+            '[services.dev]\ndisplay_name = "Development"\nrate = 150.0\ntype = "hours"\n'
+            'income_account = "Income:Dev"\n',
+        )
+        _invoke(runner, ["invoice", "create", "acme", "-s", "dev", "-q", "8"],
+                tmp_path=tmp_path, obj=obj)
+        with get_db(obj.db_path) as conn:
+            conn.execute("UPDATE work_entries SET client = 'Acme'")
+            conn.commit()
+
+        result = _invoke(runner, ["invoice", "paid", "INV-000001", "-d", "2026-04-15"],
+                         tmp_path=tmp_path, obj=obj)
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.output)["status"] == "ok"
+
+
 class TestInvoicePaidPostsTheIssuedAmounts:
     """A payment books exactly what the invoice billed, split as it was issued."""
 

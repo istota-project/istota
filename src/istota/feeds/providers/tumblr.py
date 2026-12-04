@@ -25,6 +25,19 @@ TUMBLR_HOST = "api.tumblr.com"
 TUMBLR_API_BASE = f"https://{TUMBLR_HOST}/v2/blog"
 
 
+def _without_url(exc: requests.RequestException) -> requests.RequestException:
+    """The same exception type, so `poll_feed` still classifies it, with
+    fixed text: the API key rides in the query, and `requests` and urllib3
+    put the URL in the message."""
+    if isinstance(exc, requests.Timeout):
+        message = "Tumblr took too long to answer."
+    elif isinstance(exc, requests.ConnectionError):
+        message = "Could not connect to Tumblr."
+    else:
+        message = f"The request to Tumblr failed ({type(exc).__name__})."
+    return type(exc)(message)
+
+
 def fetch(identifier: str, *, api_key: str = "", limit: int = 50) -> list[FetchedItem]:
     """Fetch recent posts from a Tumblr blog.
 
@@ -52,7 +65,10 @@ def fetch(identifier: str, *, api_key: str = "", limit: int = 50) -> list[Fetche
     url = f"{TUMBLR_API_BASE}/{quote(blog, safe='')}/posts"
     params = {"api_key": key, "limit": limit, "npf": "true"}
 
-    resp = requests.get(url, params=params, timeout=30.0)
+    try:
+        resp = requests.get(url, params=params, timeout=30.0)
+    except requests.RequestException as exc:
+        raise _without_url(exc) from None
     # Same treatment as Are.na: a 429 carries the server's own answer in a
     # header that raise_for_status discards (ISSUE-347). Tumblr's limit is
     # per-key as well as per-IP, so it is the same failure by another route.
@@ -67,8 +83,15 @@ def fetch(identifier: str, *, api_key: str = "", limit: int = 50) -> list[Fetche
             retry_after_from_headers(getattr(resp, "headers", {}) or {}),
             host=TUMBLR_HOST,
         )
-    resp.raise_for_status()
-    data = resp.json()
+    # Not raise_for_status: its message is the full URL, key and all, and
+    # `poll_feed` logs and stores the text (ISSUE-1023). Same for the body.
+    status = getattr(resp, "status_code", 200)
+    if status >= 400:
+        raise requests.HTTPError(f"Tumblr answered HTTP {status}")
+    try:
+        data = resp.json()
+    except ValueError:
+        raise ValueError("tumblr payload is not JSON") from None
 
     # A payload that is not a post collection must not read as "no posts"
     # (ISSUE-388). The old `.get("response", {}).get("posts", [])` turned every

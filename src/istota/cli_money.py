@@ -767,14 +767,7 @@ def _merge_invoicing(db_path, data: dict):
 
 
 def _tax_config_for_import(data: dict):
-    cfg = config_store.tax_config_from_toml_dict(data)
-    for kind, patterns in (
-        ("se_income", cfg.se_income_accounts), ("se_expense", cfg.se_expense_accounts),
-    ):
-        if patterns:
-            config_store.validate_tax_patterns(kind, patterns)
-    config_store.validate_tax_amounts(vars(cfg))
-    return cfg
+    return config_store.checked_tax_config_from_toml(data)
 
 
 def _merge_tax(db_path, data: dict):
@@ -1322,22 +1315,21 @@ def _tax_set(args, istota_config) -> int:
     ctx = _load_user_ctx(istota_config, args.user)
     cfg = config_store.load_tax(ctx.db_path)
     before = _tax_snapshot(cfg)
+    try:
+        given = {"filing_status": args.filing_status, "tax_year": args.tax_year, "state": args.state}
+        state = config_store.validate_tax_scalars(
+            **{k: v for k, v in given.items() if v is not None},
+        )
+    except ValueError as exc:
+        return _print_error(str(exc))
     if args.filing_status is not None:
         cfg.filing_status = args.filing_status
     if args.tax_year is not None:
         cfg.tax_year = args.tax_year
-    if args.state is not None:
+    if state is not config_store.UNSET:
         # "" is a real choice (no state tax), so `is not None` rather than a
         # truthiness check — otherwise the state could never be cleared.
-        code = args.state.strip().upper()
-        if code:
-            from istota.money.core.tax_data import load_tax_rates
-            if load_tax_rates().jurisdiction(code) is None:
-                # Validated here as well as in the web PUT: a typo'd code
-                # stores fine and then resolves to nothing forever, and the
-                # settings page is the surface that has to cope with it.
-                return _print_error(f"unknown state: {code}")
-        cfg.state = code
+        cfg.state = state
     if args.w2_income is not None:
         cfg.w2_income = args.w2_income
     if args.w2_federal_withholding is not None:

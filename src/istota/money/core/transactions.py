@@ -20,7 +20,12 @@ from typing import TYPE_CHECKING, Callable
 
 from istota.lib.atomic_write import replace_at
 
-from .dedup import compute_transaction_hash, parse_ledger_transactions
+from .dedup import (
+    LEDGER_HEADER_RE,
+    compute_transaction_hash,
+    ledger_transaction_counts,
+    payee_spellings,
+)
 from .ids import new_txn_id
 from .models import (
     MonarchConfig,
@@ -606,9 +611,10 @@ def format_recategorization_entry(
     (legacy rows synced before contra_account was tracked) so the caller can
     fall back or surface a warning.
 
-    For expense postings, emits a category swap: the cash already left the
-    contra account, only the expense bucket changes from posted_account to
-    recategorize_account.
+    For expense postings, emits a category swap: the cash leg is untouched,
+    only the expense bucket changes from posted_account to
+    recategorize_account. ``amount`` is the signed Monarch amount, so a
+    refund moves back the way it was booked (ISSUE-1029).
     """
     if posted_account.startswith("Income:"):
         if not contra_account:
@@ -625,8 +631,7 @@ def format_recategorization_entry(
 
     lines = [f'{txn_date.isoformat()} * {quote_string(merchant)} "Recategorized: business tag removed in Monarch"']
     lines.append(f'  id: "{new_txn_id()}"')
-    lines.append(f'  {recategorize_account}  {abs(amount):.2f} {currency}')
-    lines.append(f'  {posted_account}  -{abs(amount):.2f} {currency}')
+    lines.extend(_move_legs(posted_account, recategorize_account, amount, currency))
     return "\n".join(lines)
 
 
@@ -640,20 +645,29 @@ def format_category_change_entry(
 ) -> str:
     """Format a ledger entry that moves a transaction from one category to another.
 
-    For expense categories the entry is `DR new / CR old` — the cash leg is
-    untouched, only the expense bucket changes. For income categories the signs
-    flip: `DR old / CR new` cancels the original income credit and re-credits
-    the new income account.
+    The cash leg is untouched; only the category account changes. ``amount``
+    is the signed Monarch amount, so a charge comes out as `DR new / CR old`
+    and a refund or an income credit as `DR old / CR new` (ISSUE-1029).
     """
     lines = [f'{txn_date.isoformat()} * {quote_string(merchant)} "Recategorized in Monarch"']
     lines.append(f'  id: "{new_txn_id()}"')
-    if old_account.startswith("Income:") or new_account.startswith("Income:"):
-        lines.append(f'  {old_account}  {abs(amount):.2f} {currency}')
-        lines.append(f'  {new_account}  -{abs(amount):.2f} {currency}')
-    else:
-        lines.append(f'  {new_account}  {abs(amount):.2f} {currency}')
-        lines.append(f'  {old_account}  -{abs(amount):.2f} {currency}')
+    lines.extend(_move_legs(old_account, new_account, amount, currency))
     return "\n".join(lines)
+
+
+def _move_legs(
+    old_account: str, new_account: str, amount: float, currency: str,
+) -> list[str]:
+    """Postings that move a synced amount from ``old_account`` to ``new_account``.
+
+    ``format_beancount_transaction`` books ``-amount`` to the category
+    account whatever the sign, so undoing it there is ``+amount`` and
+    rebooking it to the new account is ``-amount``.
+    """
+    return [
+        f'  {old_account}  {amount:.2f} {currency}',
+        f'  {new_account}  {-amount:.2f} {currency}',
+    ]
 
 
 # =============================================================================
@@ -962,13 +976,10 @@ def _ledger_has_posting(ledger_path: Path, synced_txn, expected_account: str) ->
     target_date = synced_txn.txn_date
     target_merchant = synced_txn.merchant.strip()
 
-    # Beancount transaction header: YYYY-MM-DD * "payee" "narration"
-    header_re = re.compile(r'^(\d{4}-\d{2}-\d{2})\s+[*!]\s+"([^"]*)"', re.MULTILINE)
-
-    for m in header_re.finditer(text):
+    for m in LEDGER_HEADER_RE.finditer(text):
         if m.group(1) != target_date:
             continue
-        if m.group(2).strip() != target_merchant:
+        if target_merchant not in {p.strip() for p in payee_spellings(m.group(2))}:
             continue
         # Posting block runs until the next blank line or next transaction.
         body = text[m.end():].split("\n\n", 1)[0]
@@ -996,9 +1007,10 @@ def _load_ledger_monarch_index(ledger_path: Path) -> dict[str, dict]:
         return {}
     try:
         from beancount.core.data import Transaction
-        from beancount.loader import load_file
 
-        entries, _errors, _ = load_file(str(ledger_path))
+        from .bean_guard import load_ledger
+
+        entries, _errors, _ = load_ledger(ledger_path)
     except Exception:
         return {}
 
@@ -1016,6 +1028,35 @@ def _load_ledger_monarch_index(ledger_path: Path) -> dict[str, dict]:
                 break
         index[mid] = {"edited": bool(e.meta.get("edited")), "posted_account": posted}
     return index
+
+
+def _unclaimed_ledger_matches(
+    db_conn, content_hash: str, ledger_count: int, profile: str, fetched_ids,
+) -> int:
+    """Ledger entries with this content that no other Monarch charge accounts for.
+
+    The content hash is for one transaction arriving from two sources. Two
+    real charges alike in date, amount and merchant have two Monarch ids, so
+    an entry tracked to another id Monarch still returns is not a match for
+    a new one; skipping on the hash alone lost the second charge whenever it
+    settled in a later sync than the first (ISSUE-1034). A tracked id that
+    Monarch no longer returns frees its entry, so a transaction Monarch has
+    re-created under a new id is not booked twice. A file import's tracked
+    hash stands for one entry even after the ledger copy was edited away.
+    """
+    if db_conn is None:
+        return ledger_count
+    from istota.money.db import (
+        is_csv_content_hash_imported,
+        monarch_synced_ids_by_content_hash,
+    )
+
+    tracked_ids = monarch_synced_ids_by_content_hash(db_conn, content_hash, profile)
+    still_charged = sum(1 for txn_id in tracked_ids if txn_id in fetched_ids)
+    unclaimed = max(ledger_count - still_charged, 0)
+    if is_csv_content_hash_imported(db_conn, content_hash):
+        unclaimed = max(unclaimed, 1)
+    return unclaimed
 
 
 def sync_monarch(
@@ -1110,42 +1151,43 @@ def sync_monarch(
     skipped_count = 0
     content_skipped_count = 0
 
-    ledger_hashes = parse_ledger_transactions(ledger_path)
+    ledger_counts = ledger_transaction_counts(ledger_path)
+    # Per content hash, the ledger matches still free to absorb a Monarch id
+    # this sync has not seen. Each skip spends one, so of two alike charges
+    # meeting one CSV-booked entry, one is skipped and the other books.
+    unclaimed: dict[str, int] = {}
 
     if db_conn is not None:
         from istota.money.db import (
-            is_content_hash_synced,
             is_monarch_transaction_synced,
             get_active_monarch_synced_transactions,
         )
 
-        for txn in filtered_transactions:
-            txn_id = txn.get("id", "")
-            if txn_id and is_monarch_transaction_synced(db_conn, txn_id, profile=profile):
-                skipped_count += 1
-                continue
+    for txn in filtered_transactions:
+        txn_id = txn.get("id", "")
+        if (
+            db_conn is not None and txn_id
+            and is_monarch_transaction_synced(db_conn, txn_id, profile=profile)
+        ):
+            skipped_count += 1
+            continue
 
-            merchant = txn.get("merchant", {}).get("name", "") or txn.get("name", "Unknown")
-            amount = float(txn.get("amount", 0))
-            txn_date_str = txn.get("date", "")[:10]
-            content_hash = compute_transaction_hash(txn_date_str, abs(amount), merchant)
+        merchant = txn.get("merchant", {}).get("name", "") or txn.get("name", "Unknown")
+        amount = float(txn.get("amount", 0))
+        txn_date_str = txn.get("date", "")[:10]
+        content_hash = compute_transaction_hash(txn_date_str, abs(amount), merchant)
 
-            if content_hash in ledger_hashes or is_content_hash_synced(db_conn, content_hash):
-                content_skipped_count += 1
-                continue
+        if content_hash not in unclaimed:
+            unclaimed[content_hash] = _unclaimed_ledger_matches(
+                db_conn, content_hash, ledger_counts[content_hash], profile,
+                all_txn_by_id,
+            )
+        if unclaimed[content_hash] > 0:
+            unclaimed[content_hash] -= 1
+            content_skipped_count += 1
+            continue
 
-            new_transactions.append(txn)
-    else:
-        for txn in filtered_transactions:
-            merchant = txn.get("merchant", {}).get("name", "") or txn.get("name", "Unknown")
-            amount = float(txn.get("amount", 0))
-            txn_date_str = txn.get("date", "")[:10]
-            content_hash = compute_transaction_hash(txn_date_str, abs(amount), merchant)
-
-            if content_hash in ledger_hashes:
-                content_skipped_count += 1
-            else:
-                new_transactions.append(txn)
+        new_transactions.append(txn)
 
     # Build beancount entries for new transactions
     entries = []
@@ -1242,6 +1284,21 @@ def sync_monarch(
             _load_ledger_monarch_index(ledger_path) if active_synced else {}
         )
 
+        def respect_manual_edit(synced_txn) -> bool:
+            """Skip an entry carrying ``edited:``, reconciling the DB to the
+            account it posts to now rather than the one it was moved from."""
+            ledger_entry = ledger_monarch_index.get(synced_txn.monarch_transaction_id)
+            if not (ledger_entry and ledger_entry["edited"]):
+                return False
+            edited_respected.append(synced_txn.monarch_transaction_id)
+            actual = ledger_entry["posted_account"]
+            if actual and actual != synced_txn.posted_account:
+                category_change_updates.append({
+                    "monarch_transaction_id": synced_txn.monarch_transaction_id,
+                    "posted_account": actual,
+                })
+            return True
+
         if active_synced:
             for synced_txn in active_synced:
                 current_txn = all_txn_by_id.get(synced_txn.monarch_transaction_id)
@@ -1261,6 +1318,7 @@ def sync_monarch(
                         and synced_txn.posted_account
                         and synced_txn.merchant
                         and synced_txn.txn_date
+                        and not respect_manual_edit(synced_txn)
                     ):
                         recat_entry = format_recategorization_entry(
                             txn_date=date.today(),
@@ -1302,22 +1360,7 @@ def sync_monarch(
                         )
 
                     if new_posted_account != synced_txn.posted_account:
-                        # Respect manual edits: a ledger entry carrying an
-                        # ``edited:`` marker is hands-off. Don't fight the
-                        # user's category choice — skip the correction and
-                        # reconcile the DB to the entry's actual category so we
-                        # don't re-detect a "change" on every future sync.
-                        ledger_entry = ledger_monarch_index.get(
-                            synced_txn.monarch_transaction_id
-                        )
-                        if ledger_entry and ledger_entry["edited"]:
-                            edited_respected.append(synced_txn.monarch_transaction_id)
-                            actual = ledger_entry["posted_account"]
-                            if actual and actual != synced_txn.posted_account:
-                                category_change_updates.append({
-                                    "monarch_transaction_id": synced_txn.monarch_transaction_id,
-                                    "posted_account": actual,
-                                })
+                        if respect_manual_edit(synced_txn):
                             continue
 
                         # ISSUE-071: the DB tracking record may be stale if a
@@ -1460,6 +1503,10 @@ def sync_monarch(
         )
     if category_change_entries:
         messages.append(f"Updated {len(category_change_entries)} categories")
+    if edited_respected:
+        messages.append(
+            f"Left {len(edited_respected)} hand-edited transaction(s) as edited"
+        )
     if not entries and not recategorized_entries and not category_change_entries:
         messages.append("No changes")
     if pending_skipped_count:

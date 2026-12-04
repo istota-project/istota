@@ -552,6 +552,34 @@ class TestMigrateRejectedContent:
             "Assets:Bank:Checking"
         )
 
+    @pytest.mark.parametrize("line", [
+        "tax_year = 0", 'filing_status = "MFJ"', 'state = "ZZ"',
+    ])
+    def test_a_tax_file_with_an_unusable_value_is_rejected(self, tmp_path, line):
+        # ISSUE-1055: the file sits in the workspace, which a task can write.
+        ctx = _make_ctx(tmp_path)
+        path = _write_workspace_config(tmp_path, "tax.toml", f"[tax]\n{line}\n")
+
+        _migrate.ensure_initialised(ctx)
+
+        assert config_store.get_meta(ctx.db_path, "tax_legacy_imported_at") is None
+        assert path.exists()
+        stored = config_store.load_tax(ctx.db_path)
+        assert stored.tax_year != 0 and stored.filing_status in config_store.FILING_STATUSES
+        assert stored.state != "ZZ"
+
+    def test_a_tax_file_with_a_non_finite_amount_is_rejected(self, tmp_path):
+        # Stored, an infinite amount breaks every estimate read (#1044).
+        ctx = _make_ctx(tmp_path)
+        _write_workspace_config(
+            tmp_path, "tax.toml", "[tax.safe_harbor]\nprior_year_agi = inf\n",
+        )
+
+        _migrate.ensure_initialised(ctx)
+
+        assert config_store.get_meta(ctx.db_path, "tax_legacy_imported_at") is None
+        assert config_store.load_tax(ctx.db_path).prior_year_agi is None
+
     def test_the_corrected_file_imports_on_the_next_run(self, tmp_path):
         ctx = _make_ctx(tmp_path)
         path = _write_workspace_config(
