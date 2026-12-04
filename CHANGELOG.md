@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Monarch sync now imports every transaction in the window, not only the first 500.** It asked Monarch for one page of 500 and never for the next, so a first sync or a long lookback left the rest out while reporting success, and each later run asked for the same first page. It now pages through to the count Monarch reports, and fails the sync if Monarch leaves that count out.
 - **A database hiccup no longer resets your Garmin jobs.** One failed check for your Garmin connection deleted the Garmin sync and track import jobs and recreated them ten minutes later, which undid a pause, turned a job you had switched off back on and pulled another 30 days from Garmin. The jobs are now left as they are until the check gets an answer.
 - **A Garmin outage or network error no longer disconnects Garmin.** Istota read any failure while it checked the stored Garmin login as a rejected login, wiped it and asked you to reconnect, MFA included. Now only a rejection from Garmin does that; an outage, a network error or a rate limit leaves the connection alone and the next sync tries again.
 - **Garmin watch tracks now reach your location history every night without any setup.** Once Garmin is connected and the location module is on, Istota imports the last week of watch-recorded runs, hikes and walks each night, and stops when you disconnect Garmin. It is quiet unless something goes wrong. The host cron job the location docs used to recommend is no longer needed.
