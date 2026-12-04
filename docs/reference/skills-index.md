@@ -1,6 +1,6 @@
 # Skills index
 
-All built-in skills shipped with Istota. Skills marked "always" are loaded for every task. Skills marked "doc-only" provide reference documentation without a CLI module.
+All built-in skills shipped with Istota. Skills marked "always" are loaded for every task. Skills marked "doc-only" provide reference documentation without a CLI module. Skills from installed [skill plugins](../plugins/overview.md) are not listed here; `!skills` shows them with their package.
 
 ## Always included
 
@@ -18,24 +18,24 @@ All built-in skills shipped with Istota. Skills marked "always" are loaded for e
 
 | Skill | Keywords | CLI |
 |---|---|---|
-| `email` | email, mail, send, inbox, reply, message | yes -- list, read, search, thread, attachments, from-senders, newsletters, send, reply, reply-all, mark, delete, output |
+| `email` | email, mail, send, inbox, reply, message | yes -- list, read, search, thread, attachments, from-senders, newsletters, signup-inbox, accounts, folders, send, reply, reply-all, mark, delete, output. `--account` reads and sends from a mail account the user connected. Auto-selected for the `email` and `signup` source types |
 | `nextcloud` | share, sharing, download link, nextcloud, permission, access, capabilities, quota | yes -- capabilities, user, group, share (incl. `share link`), files, talk, notify, activity. Gated on `requires_capability: [nextcloud]` |
 | `ntfy` | ntfy, push notification, notify me, notify my phone, mobile alert | yes -- send (one-way push to the user's ntfy device) |
 | `relay` | ask, relay, question for, ask someone, ask another user | yes -- ask (hold a question to another user; `--via room\|whatsapp\|sms`), status, list. See [relay questions](../features/relay.md) |
-| `room` | whisper, privately, only me, answer privately, private chat, post to the room | yes -- whisper (from a shared room into your principal's private chat), answer-privately (ask the member's question again in their private chat), post (from a private chat into a shared room; usually held for approval). See [private replies](../features/shared-rooms.md#private-replies) |
+| `room` | whisper, privately, only me, answer privately, private chat, post to the room, where is everyone, stop sharing | yes -- whisper (from a shared room into your principal's private chat), answer-privately (ask the member's question again in their private chat), post (from a private chat into a shared room; usually held for approval), location and locations (read the location shares in this room), location-stop (stop your own sharing). See [private replies](../features/shared-rooms.md#private-replies) |
 | `whatsapp` | — | yes -- send (a separate message to your own WhatsApp), status. Gated on `requires_capability: [whatsapp]` |
 
 ## Productivity
 
 | Skill | Keywords | CLI |
 |---|---|---|
-| `calendar` | calendar, event, meeting, schedule, appointment | yes -- calendars, list (alias `agenda`), create, update, delete. Reads CalDAV calendars, the ICS feeds the user shared (`feed:<id>`) and received invitations (`feed:invitations`); writes to Istota's own `istota` calendar are applied when the task finishes. See [sharing](../features/sharing.md) |
+| `calendar` | calendar, event, meeting, schedule, appointment | yes -- calendars, list (alias `agenda`), create, update, delete. Reads CalDAV calendars, the ICS feeds the user shared (`feed:<id>`) and received invitations (`feed:invitations`); writes to Istota's own `istota` calendar are applied when the task finishes. Auto-selected for briefings. See [sharing](../features/sharing.md) |
 | `contacts` | contact, contacts, address book, phone number, email address, carddav, vcard | yes -- books, search, show, create, update, delete. Searches Nextcloud address books shared with the bot and Google Contacts together. See [contacts](../features/contacts.md) |
 | `shares` | shared folder, federated share, ocm, folder share | yes -- list, ls, get, put, mkdir, move, delete. Reads and writes the folders users shared with Istota over Open Cloud Mesh, as `share:<id>`. See [sharing](../features/sharing.md) |
 | `todos` | todo, task, checklist, reminder, done, complete | doc-only |
 | `reminders` | remind, reminder, alert me, notify me | doc-only |
 | `rooms` | room, rooms, this room, which room, channel, post to | yes -- list (every room you are in, with the `target` descriptor that delivers into it) |
-| `schedules` | schedule, recurring, cron, daily, weekly | doc-only |
+| `schedules` | schedule, recurring, cron, daily, weekly | yes -- check (reads CRON.md the way the scheduler does and lists every problem) |
 | `tasks` | subtask, queue, background, later | yes -- status, recent, transcript (admin-only; read your own task state and finished transcripts, queue subtasks) |
 | `bookmarks` | bookmark, bookmarks, karakeep, saved, reading list, favourited, favorite | yes -- search, list, add, tags, etc. |
 | `assignment` | assignment, quest, errand, mission | yes -- create, set, item, frozen, activate, pause, resume, abandon, wake, topup, note, handoff, close, list, show, and the wake verbs next, report, attempt, complete. Admin-only. See [assignments](../features/assignments.md) |
@@ -47,9 +47,9 @@ All built-in skills shipped with Istota. Skills marked "always" are loaded for e
 | `briefing` | (auto-selected for briefing source type) | doc-only -- output formatting for a generated briefing |
 | `briefings` | briefing, block, digest, briefing source | yes -- list (every briefing name this user has, with block counts and the latest archived generation), kinds, options, blocks list/add/save/set/reorder/remove, sources list/add/set/reorder/remove, archive list/show/read/mark-read/delete |
 | `briefings_config` | briefing config, briefing schedule, shared block, group briefing | yes -- schedule list/set/remove, shared-block list/show/set/set-prompt/run/remove (admins), group list/show/save/set/run/runs/edition/audience/delivery/approvals/revoke-approval/delete (from the user's private chat only). See [briefings](../features/briefings.md) |
-| `markets` | market, stock, ticker, index, futures | yes -- quote, summary, finviz |
+| `markets` | market, stock, ticker, index, futures | yes -- quote, summary, finviz. Auto-selected for briefings |
 | `feeds` | feed, rss, subscribe, unsubscribe, opml | yes -- list, categories, entries, add, remove, refresh, poll, prune, run-scheduled, import-opml, export-opml |
-| `browse` | browse, website, scrape, screenshot, url | yes -- get, render, screenshot, extract, interact, links, close |
+| `browse` | browse, website, scrape, screenshot, url | yes -- get, render, screenshot, extract, interact, links, challenge, close, state, forget (the last two inspect and clear your persistent browser profile). Gated on `requires_capability: [browser]`. Auto-selected for the research tasks of group briefings and shared blocks |
 
 ## Media
 
@@ -112,7 +112,7 @@ Requires an OAuth connection, made in the [web dashboard](../features/google-wor
 
 | Skill | Keywords | CLI |
 |---|---|---|
-| `location` | location, gps, where, place, tracking | yes -- current (alias `last`), history, places, learn, update, delete, attendance, reverse-geocode, day-summary, discover, dismiss-cluster, list-dismissed, restore-dismissed, place-stats, import-garmin-tracks |
+| `location` | location, gps, where, place, track, share my location, stop sharing | yes -- current (alias `last`), sharing, share, unshare, history, places, learn, update, delete, attendance, reverse-geocode, day-summary, discover, dismiss-cluster, list-dismissed, restore-dismissed, place-stats, import-garmin-tracks. `share` shares an observation with a room or asks for timed access, `sharing` lists your shares and `unshare` stops them. See [location](../features/location.md) |
 
 ## Health
 
@@ -126,7 +126,7 @@ Requires the `health` module to be enabled (on by default).
 
 | Skill | Keywords | CLI |
 |---|---|---|
-| `devbox` | devbox, install package, pip install, compile, dig, nslookup, traceroute, network diagnostic | yes -- exec, exec-file, cp-in, cp-out, status, reset |
+| `devbox` | devbox, apt install, arbitrary binary, scratch container, sandbox escape hatch | yes -- exec, exec-file, cp-in, cp-out, status, reset. Gated on `requires_capability: [devbox]` |
 
 ## Specs
 
@@ -155,11 +155,13 @@ Codifies a spec-driven development workflow. Specs live in `{notes_folder}/Specs
 |---|---|---|
 | `untrusted_input` | (none — never selected directly) | doc-only |
 
-`untrusted_input` is a doc-only companion skill with no triggers. It loads via `companion_skills` declarations on every skill that reads content from outside the trust boundary (`email`, `browse`, `calendar`, `contacts`, `transcribe`, `whisper`, `feeds`, `bookmarks`, `briefings`, `nextcloud`, `tasks`, `rooms`, `room`, `relay`, `whatsapp`, `wordpress`, `developer`, `code_review`, `servarr`, `wallet`), so its inbound-content security rules ride along whenever a task processes content from outside the trust boundary. It pairs with `sensitive_actions` (outbound rules there, inbound-reading rules here).
+`untrusted_input` is a doc-only companion skill with no triggers. It loads via `companion_skills` declarations on every skill that reads content from outside the trust boundary (`email`, `browse`, `calendar`, `contacts`, `shares`, `transcribe`, `whisper`, `feeds`, `bookmarks`, `briefings`, `nextcloud`, `tasks`, `rooms`, `room`, `relay`, `whatsapp`, `wordpress`, `developer`, `code_review`, `servarr`, `wallet`), so its inbound-content security rules ride along whenever a task processes content from outside the trust boundary. It pairs with `sensitive_actions` (outbound rules there, inbound-reading rules here).
 
 ## Selection
 
-Skill loading is single-axis: a skill is either **eager** (full body in the prompt) or in the **menu** (a one-line "load on demand" entry the model pulls in full via `istota-skill skills show <name>`). A single deterministic pass produces the eager set from these selectors: `always_include`, `source_types` match, `file_types` match, sticky skills (carried from recent conversation turns), and `companion_skills` of the selected set. Everything else eligible goes in the menu, which is the full eligible catalogue minus the eager set.
+Skill loading is single-axis: a skill is either **eager** (full body in the prompt) or in the **menu** (a one-line "load on demand" entry the model pulls in full via `istota-skill skills show <name>`). A single deterministic pass produces the eager set from these selectors: `always_include`, `source_types` match, `file_types` match, sticky skills (carried from recent conversation turns), and `companion_skills` of the selected set; the `exclude_skills` of a selected skill then come out (`briefing` excludes `email`). Everything else eligible goes in the menu, which is the full eligible catalogue minus the eager set.
+
+The bundled `source_types`: `email` (email, signup), `calendar`, `markets` and `briefing` (briefing), `browse` (group briefing and shared block research), `assignment` (assignment). The bundled `file_types`: `transcribe` (images) and `whisper` (audio). A skill that is `admin_only` (`assignment`, `code_review`, `tasks`), whose `requires_capability` is not deployed (`browse`, `devbox`, `nextcloud`, `servarr`, `whatsapp`), whose `dependencies` are not installed, or which is disabled for the user is left out of both.
 
 Keyword (`triggers`) matching and the former `resource_types` matching are **no longer selectors**. `triggers` survives only as `!skills` documentation; the `resource_types` menu-membership gate was removed in the Resources sunset. The former "progressive disclosure" two-axis model and the LLM Pass-2 pre-router are both gone.
 
