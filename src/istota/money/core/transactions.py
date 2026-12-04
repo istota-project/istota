@@ -20,7 +20,12 @@ from typing import TYPE_CHECKING, Callable
 
 from istota.lib.atomic_write import replace_at
 
-from .dedup import compute_transaction_hash, parse_ledger_transactions
+from .dedup import (
+    LEDGER_HEADER_RE,
+    compute_transaction_hash,
+    ledger_transaction_counts,
+    payee_spellings,
+)
 from .ids import new_txn_id
 from .models import (
     MonarchConfig,
@@ -962,13 +967,10 @@ def _ledger_has_posting(ledger_path: Path, synced_txn, expected_account: str) ->
     target_date = synced_txn.txn_date
     target_merchant = synced_txn.merchant.strip()
 
-    # Beancount transaction header: YYYY-MM-DD * "payee" "narration"
-    header_re = re.compile(r'^(\d{4}-\d{2}-\d{2})\s+[*!]\s+"([^"]*)"', re.MULTILINE)
-
-    for m in header_re.finditer(text):
+    for m in LEDGER_HEADER_RE.finditer(text):
         if m.group(1) != target_date:
             continue
-        if m.group(2).strip() != target_merchant:
+        if target_merchant not in {p.strip() for p in payee_spellings(m.group(2))}:
             continue
         # Posting block runs until the next blank line or next transaction.
         body = text[m.end():].split("\n\n", 1)[0]
@@ -1017,6 +1019,35 @@ def _load_ledger_monarch_index(ledger_path: Path) -> dict[str, dict]:
                 break
         index[mid] = {"edited": bool(e.meta.get("edited")), "posted_account": posted}
     return index
+
+
+def _unclaimed_ledger_matches(
+    db_conn, content_hash: str, ledger_count: int, profile: str, fetched_ids,
+) -> int:
+    """Ledger entries with this content that no other Monarch charge accounts for.
+
+    The content hash is for one transaction arriving from two sources. Two
+    real charges alike in date, amount and merchant have two Monarch ids, so
+    an entry tracked to another id Monarch still returns is not a match for
+    a new one; skipping on the hash alone lost the second charge whenever it
+    settled in a later sync than the first (ISSUE-1034). A tracked id that
+    Monarch no longer returns frees its entry, so a transaction Monarch has
+    re-created under a new id is not booked twice. A file import's tracked
+    hash stands for one entry even after the ledger copy was edited away.
+    """
+    if db_conn is None:
+        return ledger_count
+    from istota.money.db import (
+        is_csv_content_hash_imported,
+        monarch_synced_ids_by_content_hash,
+    )
+
+    tracked_ids = monarch_synced_ids_by_content_hash(db_conn, content_hash, profile)
+    still_charged = sum(1 for txn_id in tracked_ids if txn_id in fetched_ids)
+    unclaimed = max(ledger_count - still_charged, 0)
+    if is_csv_content_hash_imported(db_conn, content_hash):
+        unclaimed = max(unclaimed, 1)
+    return unclaimed
 
 
 def sync_monarch(
@@ -1111,42 +1142,43 @@ def sync_monarch(
     skipped_count = 0
     content_skipped_count = 0
 
-    ledger_hashes = parse_ledger_transactions(ledger_path)
+    ledger_counts = ledger_transaction_counts(ledger_path)
+    # Per content hash, the ledger matches still free to absorb a Monarch id
+    # this sync has not seen. Each skip spends one, so of two alike charges
+    # meeting one CSV-booked entry, one is skipped and the other books.
+    unclaimed: dict[str, int] = {}
 
     if db_conn is not None:
         from istota.money.db import (
-            is_content_hash_synced,
             is_monarch_transaction_synced,
             get_active_monarch_synced_transactions,
         )
 
-        for txn in filtered_transactions:
-            txn_id = txn.get("id", "")
-            if txn_id and is_monarch_transaction_synced(db_conn, txn_id, profile=profile):
-                skipped_count += 1
-                continue
+    for txn in filtered_transactions:
+        txn_id = txn.get("id", "")
+        if (
+            db_conn is not None and txn_id
+            and is_monarch_transaction_synced(db_conn, txn_id, profile=profile)
+        ):
+            skipped_count += 1
+            continue
 
-            merchant = txn.get("merchant", {}).get("name", "") or txn.get("name", "Unknown")
-            amount = float(txn.get("amount", 0))
-            txn_date_str = txn.get("date", "")[:10]
-            content_hash = compute_transaction_hash(txn_date_str, abs(amount), merchant)
+        merchant = txn.get("merchant", {}).get("name", "") or txn.get("name", "Unknown")
+        amount = float(txn.get("amount", 0))
+        txn_date_str = txn.get("date", "")[:10]
+        content_hash = compute_transaction_hash(txn_date_str, abs(amount), merchant)
 
-            if content_hash in ledger_hashes or is_content_hash_synced(db_conn, content_hash):
-                content_skipped_count += 1
-                continue
+        if content_hash not in unclaimed:
+            unclaimed[content_hash] = _unclaimed_ledger_matches(
+                db_conn, content_hash, ledger_counts[content_hash], profile,
+                all_txn_by_id,
+            )
+        if unclaimed[content_hash] > 0:
+            unclaimed[content_hash] -= 1
+            content_skipped_count += 1
+            continue
 
-            new_transactions.append(txn)
-    else:
-        for txn in filtered_transactions:
-            merchant = txn.get("merchant", {}).get("name", "") or txn.get("name", "Unknown")
-            amount = float(txn.get("amount", 0))
-            txn_date_str = txn.get("date", "")[:10]
-            content_hash = compute_transaction_hash(txn_date_str, abs(amount), merchant)
-
-            if content_hash in ledger_hashes:
-                content_skipped_count += 1
-            else:
-                new_transactions.append(txn)
+        new_transactions.append(txn)
 
     # Build beancount entries for new transactions
     entries = []
