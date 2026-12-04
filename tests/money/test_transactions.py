@@ -44,6 +44,7 @@ from istota.money.core.transactions import (
     backup_ledger,
     append_to_ledger,
 )
+from istota.money.core.bean_guard import load_ledger
 from istota.money.db import MonarchSyncedTransaction
 
 
@@ -139,7 +140,6 @@ class TestCategoryMapping:
         assert map_monarch_category("~~~") == "Expenses:Uncategorized:Unknown"
 
     def test_unknown_category_accounts_parse(self, tmp_path):
-        from beancount import loader
 
         for category in ("Internet Services (Reimbursed)", "Fees & Charges", "e-bike / repair"):
             ledger = tmp_path / "t.beancount"
@@ -149,7 +149,7 @@ class TestCategoryMapping:
                 f"  {map_monarch_category(category)}  574.00 USD\n"
                 "  Liabilities:Visa-Fidelity\n"
             )
-            _, errors, _ = loader.load_file(str(ledger))
+            _, errors, _ = load_ledger(ledger)
             assert errors == [], f"{category}: {errors}"
 
     def test_csv_importer_map_slugs_unknown_category(self):
@@ -1167,9 +1167,8 @@ class TestSyncMonarchImportedPayments:
         }]
         ledger = self._ledger(tmp_path)
         result = sync_monarch(ledger, self._config(), transactions=txns)
-        from beancount import loader
         from beancount.core.data import Transaction
-        entries, _, _ = loader.load_file(str(ledger))
+        entries, _, _ = load_ledger(ledger)
         booked = next(entry for entry in entries if isinstance(entry, Transaction))
         assert [(p.account, float(p.units.number)) for p in booked.postings] == [
             ("Assets:Bank:Checking", 6400.0), ("Income:Consulting", -6400.0),
@@ -1263,7 +1262,6 @@ class TestAccountComponentUnicode:
             assert _is_account(account), f"{category!r} -> {account!r}"
 
     def test_unicode_slugs_load_in_beancount(self, tmp_path):
-        from beancount import loader
 
         from istota.money.core.transactions import map_monarch_category
 
@@ -1278,7 +1276,7 @@ class TestAccountComponentUnicode:
                 f"  {map_monarch_category(category)}  1.00 USD\n"
                 "  Liabilities:Visa-Fidelity\n"
             )
-            _, errors, _ = loader.load_file(str(ledger))
+            _, errors, _ = load_ledger(ledger)
             assert errors == [], f"{category}: {errors}"
 
 

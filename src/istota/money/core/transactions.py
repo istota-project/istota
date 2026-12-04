@@ -943,9 +943,10 @@ def _load_ledger_monarch_index(ledger_path: Path) -> dict[str, dict]:
         return {}
     try:
         from beancount.core.data import Transaction
-        from beancount.loader import load_file
 
-        entries, _errors, _ = load_file(str(ledger_path))
+        from .bean_guard import load_ledger
+
+        entries, _errors, _ = load_ledger(ledger_path)
     except Exception:
         return {}
 
