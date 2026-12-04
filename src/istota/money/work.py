@@ -649,8 +649,10 @@ def _attach(
     """Put uninvoiced entries on ``number``, creating the invoice if it is new.
 
     A hand assignment edits the invoice, so its total is recomputed over its
-    active lines at the current rates. A voided number is refused with a
-    ``ValueError``. Returns the count attached.
+    active lines at the current rates. A ``ValueError`` refuses a voided
+    number, a paid invoice (the entry would inherit a payment nobody made for
+    it), and an entry for a client other than the invoice's. Returns the
+    count attached.
     """
     from istota.money.core.invoicing import (  # noqa: PLC0415
         entry_entity_key, invoice_income_lines, invoice_total,
@@ -660,9 +662,21 @@ def _attach(
     wanted = [entries[u] for u in dict.fromkeys(uids) if u in entries and not entries[u].invoice]
     if not wanted:
         return 0
-    row = conn.execute("SELECT status FROM invoices WHERE number = ?", (number,)).fetchone()
+    row = conn.execute(
+        "SELECT status, client FROM invoices WHERE number = ?", (number,),
+    ).fetchone()
     if row is not None and row["status"] == "voided":
         raise ValueError(f"{number} was voided; a voided number is never reused")
+    if row is not None and row["status"] == "paid":
+        raise ValueError(f"{number} is paid; mark it unpaid before adding work to it")
+    # Case-blind: a legacy import can store either side in mixed case.
+    invoice_client = row["client"] if row is not None else wanted[0].client
+    for entry in wanted:
+        if entry.client.lower() != invoice_client.lower():
+            raise ValueError(
+                f"{number} is {invoice_client}'s invoice; "
+                f"work for {entry.client} cannot go on it"
+            )
     if row is None:
         first = wanted[0]
         create_invoice(

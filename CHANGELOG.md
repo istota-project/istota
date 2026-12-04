@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Work can no longer be put on a paid invoice or another client's invoice.** `money work update --invoice` added the entry to a paid invoice, raising its total and showing the work as paid on a date before it was done, and accepted an invoice belonging to a different client. Both are now refused with an error saying why; reopen a paid invoice with `invoice unpaid` first.
 - **A failed `invoice paid` no longer books the payment.** When bean-check failed after the payment was written, the posting stayed in the ledger while the invoice stayed outstanding, so running the command again after fixing the ledger booked the payment twice. A failed check now removes the posting, and a retry books it once.
 - **A transaction that fails validation is no longer left in your ledger.** `add-transaction` with a mistyped account reported an error but kept the entry, and every later transaction edit was refused until you found and removed it by hand. A rejected entry is now removed. A payee or description containing a backslash is also booked as typed, by hand or from a Monarch or CSV import, where one at the end used to break the ledger.
 - **`add-transaction` books the amount it reports.** An amount under half a cent was booked as 0.00 and reported as given, and 2.675 was booked as 2.67. Amounts are now rounded to the cent, half up, the rounded figure is the one reported, and one that rounds to zero is refused.

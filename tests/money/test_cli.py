@@ -211,6 +211,39 @@ class TestWorkCommands:
         output = json.loads(result.output)
         assert output["entries"][0]["qty"] == 10
 
+    @pytest.mark.parametrize("client, reason", [
+        ("acme", "INV-000001 is paid"),
+        ("beta", "INV-000001 is acme's"),
+    ])
+    def test_work_update_refuses_an_invoice_it_cannot_join(
+        self, runner, tmp_path, single_ledger, client, reason,
+    ):
+        """A paid invoice, or another client's, is an error envelope, not a traceback."""
+        from istota.money.work import assign_invoice_number, mark_paid
+
+        _, ledgers = single_ledger
+        obj = _make_context(tmp_path, ledgers=ledgers)
+        _invoke(runner, ["work", "add",
+            "-d", "2026-10-01", "-c", "acme", "-s", "dev", "-q", "8"],
+            tmp_path=tmp_path, obj=obj)
+        assign_invoice_number(tmp_path, [1], "INV-000001")
+        if client == "acme":
+            mark_paid(tmp_path, "INV-000001", "2026-11-01")
+        _invoke(runner, ["work", "add",
+            "-d", "2026-12-01", "-c", client, "-s", "dev", "-q", "4"],
+            tmp_path=tmp_path, obj=obj)
+
+        result = _invoke(runner, ["work", "update", "2", "--invoice", "INV-000001"],
+            tmp_path=tmp_path, obj=obj)
+        assert result.exit_code == 1
+        output = json.loads(result.output)
+        assert output["status"] == "error"
+        assert reason in output["error"]
+
+        result = _invoke(runner, ["work", "list", "--uninvoiced"],
+            tmp_path=tmp_path, obj=obj)
+        assert json.loads(result.output)["count"] == 1
+
     def test_work_list_uninvoiced(self, runner, tmp_path, single_ledger):
         _, ledgers = single_ledger
         obj = _make_context(tmp_path, ledgers=ledgers)
