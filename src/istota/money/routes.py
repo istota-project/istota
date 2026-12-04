@@ -1540,6 +1540,7 @@ async def api_tax_estimate(
 ):
     from istota.money.core.models import TaxConfig
     from istota.money.core.tax import (
+        UnconvertedCurrencyError,
         annualization_months,
         estimate_quarterly_tax,
         load_tax_inputs,
@@ -1574,6 +1575,8 @@ async def api_tax_estimate(
             se_income_in_progress = _se_income_in_progress(
                 ledger_path, config_for_query, months, today,
             )
+        except UnconvertedCurrencyError as e:
+            return JSONResponse({"status": "error", "error": str(e)}, status_code=422)
         except Exception:
             pass
 
@@ -1618,6 +1621,7 @@ async def api_tax_estimate_recalculate(
 ):
     from istota.money.core.models import TaxConfig
     from istota.money.core.tax import (
+        UnconvertedCurrencyError,
         annualization_months,
         estimate_quarterly_tax,
         payment_quarter_from_date,
@@ -1680,6 +1684,8 @@ async def api_tax_estimate_recalculate(
             se_income_in_progress = _se_income_in_progress(
                 ledger_path, config_for_query, months, today,
             )
+        except UnconvertedCurrencyError as e:
+            return JSONResponse({"status": "error", "error": str(e)}, status_code=422)
         except Exception:
             pass
 
