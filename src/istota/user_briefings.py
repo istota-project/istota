@@ -174,11 +174,15 @@ def ensure_briefing(
     components: dict[str, Any] | None = None,
     enabled: bool = True,
     conn: sqlite3.Connection | None = None,
+    check_cron: bool = True,
 ) -> tuple[UserBriefing, str]:
     """Idempotent upsert. Returns ``(briefing, state)``.
 
     ``state`` is one of ``"created"``, ``"updated"``, ``"noop"`` — same
     contract as ``istota user ensure`` / ``istota resource ensure``.
+
+    ``check_cron=False`` is for a migration freezing a schedule that was
+    already running; the scheduler skips a cron it cannot evaluate.
     """
     if not name:
         raise ValueError("briefing name cannot be empty")
@@ -198,6 +202,11 @@ def ensure_briefing(
     title = title or ""
 
     existing = get_briefing(db_path, user_id, name, conn=conn)
+    # Every writer reaches this, the CLI with no check of its own. A stored cron
+    # is not re-judged, so a row from before the check can still be disabled.
+    from .briefings.models import briefing_cron_runs
+    if check_cron and (existing is None or existing.cron != cron) and not briefing_cron_runs(cron):
+        raise ValueError(f"briefing cron {cron[:80]!r} is not a cron schedule")
     if existing is None:
         state = "created"
     else:

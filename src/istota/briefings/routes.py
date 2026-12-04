@@ -531,9 +531,9 @@ def list_shared_blocks(
     }
 
 
-def _validate_shared_block_payload(payload: dict) -> dict:
+def _validate_shared_block_payload(payload: dict, stored_cron: str | None = None) -> dict:
     try:
-        return validate_shared_block_payload(payload)
+        return validate_shared_block_payload(payload, stored_cron=stored_cron)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
 
@@ -548,9 +548,10 @@ def put_shared_block(
     """Create or update a shared-block definition (keyed on name). Admin-gated."""
     from istota import db as fdb
 
-    fields = _validate_shared_block_payload(payload)
     cfg = _app_config(request)
     with fdb.get_db(cfg.db_path) as conn:
+        stored = fdb.get_shared_block_config(conn, str(payload.get("name") or "").strip())
+        fields = _validate_shared_block_payload(payload, stored.cron if stored else None)
         row = fdb.upsert_shared_block_config(conn, **fields)
         tz_name = (cfg.briefings.shared_block_timezone or "").strip() or "UTC"
         status = _shared_block_status(conn, row.name, tz_name)

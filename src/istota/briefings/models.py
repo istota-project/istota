@@ -14,6 +14,7 @@ section. Mirrors :mod:`istota.feeds.models`.
 from __future__ import annotations
 
 from copy import deepcopy
+from datetime import datetime
 import json
 import logging
 import re
@@ -237,15 +238,38 @@ def parse_json_list(raw: Any) -> list:
 _SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 
 
-def validate_shared_block_payload(payload: dict) -> dict:
-    """Validate and normalize a shared-block definition without a web dependency."""
-    from croniter import croniter
+def briefing_cron_runs(cron: object, *, stored: str | None = None) -> bool:
+    """Whether the scheduler can compute a fire time for a briefing cron.
 
+    The save check for personal, group and shared-block crons. `croniter.is_valid`
+    alone passes a date that never comes (`0 0 31 2 *`, or a year field already
+    past), which then raises inside the scheduler's loop over every briefing
+    (ISSUE-1089). A cron equal to ``stored`` is a row being read back, which gets
+    only the old shape check so one such row cannot refuse a snapshot.
+    """
+    from croniter import CroniterError, croniter
+
+    if not isinstance(cron, str) or not croniter.is_valid(cron):
+        return False
+    if cron == stored:
+        return True
+    try:
+        croniter(cron, datetime.now()).get_next(datetime)
+    except CroniterError:
+        return False
+    return True
+
+
+def validate_shared_block_payload(payload: dict, *, stored_cron: str | None = None) -> dict:
+    """Validate and normalize a shared-block definition without a web dependency.
+
+    ``stored_cron`` is the row's cron when ``payload`` comes from the store.
+    """
     name = (payload.get("name") or "").strip()
     if not name or not _SLUG_RE.match(name):
         raise ValueError("name must be a slug: lowercase letters, digits, - and _")
     cron = (payload.get("cron") or "").strip()
-    if not cron or not croniter.is_valid(cron):
+    if not cron or not briefing_cron_runs(cron, stored=stored_cron):
         raise ValueError(f"invalid cron expression: {cron!r}")
     render_mode = payload.get("render_mode") or "synthesis"
     if render_mode not in SHARED_RENDER_MODES:
@@ -465,8 +489,8 @@ def normalize_group_generation(mode: str, raw: dict) -> dict:
     return json.loads(json.dumps(result, allow_nan=False))
 
 
-def validate_group_definition_payload(payload: dict) -> dict:
-    from croniter import croniter
+def validate_group_definition_payload(payload: dict, *, stored_cron: str | None = None) -> dict:
+    """``stored_cron`` is the row's cron when ``payload`` comes from the store."""
     from zoneinfo import ZoneInfo
 
     if not isinstance(payload, dict) or set(payload) - {
@@ -477,7 +501,7 @@ def validate_group_definition_payload(payload: dict) -> dict:
     if not _SLUG_RE.fullmatch(name):
         raise ValueError("name must be a slug")
     cron = _group_text(payload.get("cron"), "cron", required=True, limit=100)
-    if len(cron.split()) != 5 or not croniter.is_valid(cron):
+    if len(cron.split()) != 5 or not briefing_cron_runs(cron, stored=stored_cron):
         raise ValueError("invalid cron expression")
     zone = _group_text(payload.get("timezone"), "timezone", required=True, limit=100)
     ZoneInfo(zone)

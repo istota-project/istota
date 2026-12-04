@@ -53,6 +53,21 @@ def test_scheduler_generates_once_for_current_members_through_worker(env, clock,
     generic.assert_not_called()
 
 
+def test_a_stored_cron_that_never_fires_costs_only_its_own_definition(env, clock, brain, caplog):
+    # ISSUE-1089: `0 0 31 2 *` passes the save check's `croniter.is_valid` and
+    # raises from the scheduler's `get_prev`, which stopped every definition and
+    # the run and delivery advance behind them.
+    with db.get_db(env.db_path) as conn:
+        never = define(conn, env, name="aa-never", timezone="UTC", channel="in_app")
+        define(conn, env, timezone="UTC", channel="in_app")
+        conn.execute("UPDATE group_briefing_configs SET cron = '0 0 31 2 *' WHERE id = ?", (never["id"],))
+    with caplog.at_level("WARNING", logger="istota.scheduler"):
+        queued = scheduler.check_group_briefings(env)
+    assert len(queued) == 1
+    [line] = [r.getMessage() for r in caplog.records if "cannot be evaluated" in r.getMessage()]
+    assert str(never["id"]) in line
+
+
 @pytest.mark.parametrize("members", [2, 4])
 def test_research_is_saved_before_private_gather_and_reused_on_synthesis_retry(env, clock, brain, monkeypatch, members):
     from istota.briefings.group_runs import advance_runs

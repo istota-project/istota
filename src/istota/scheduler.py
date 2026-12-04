@@ -6202,22 +6202,27 @@ def check_briefings(db_path, app_config: Config) -> list[int]:
                 ):
                     continue
 
-                should_run = False
                 last_run_at = db.get_briefing_last_run(conn, user_id, briefing.name)
 
-                if last_run_at:
-                    last_run = datetime.fromisoformat(last_run_at)
-                    if last_run.tzinfo is None:
-                        last_run = last_run.replace(tzinfo=ZoneInfo("UTC"))
-                    base = last_run.astimezone(user_tz).replace(tzinfo=None)
-                    cron = croniter(briefing.cron, base)
-                    next_run = cron.get_next(datetime)
-                    should_run = now_naive >= next_run
-                else:
-                    today_start = now_naive.replace(hour=0, minute=0, second=0, microsecond=0)
-                    cron = croniter(briefing.cron, today_start)
-                    next_run = cron.get_next(datetime)
-                    should_run = now_naive >= next_run
+                # A row stored before the save check could hold a cron croniter
+                # refuses or one that never fires, and the raise stopped every
+                # user's briefings after it, every tick (ISSUE-1089).
+                try:
+                    if last_run_at:
+                        last_run = datetime.fromisoformat(last_run_at)
+                        if last_run.tzinfo is None:
+                            last_run = last_run.replace(tzinfo=ZoneInfo("UTC"))
+                        base = last_run.astimezone(user_tz).replace(tzinfo=None)
+                    else:
+                        base = now_naive.replace(hour=0, minute=0, second=0, microsecond=0)
+                    next_run = croniter(briefing.cron, base).get_next(datetime)
+                except Exception as e:  # noqa: BLE001 - one briefing must not cost the rest
+                    logger.warning(
+                        "Skipping briefing '%s' for %s: its schedule cannot be evaluated: %s",
+                        briefing.name, user_id, e,
+                    )
+                    continue
+                should_run = now_naive >= next_run
 
                 if should_run and _is_stale_fire(
                     f"briefing {user_id}/{briefing.name}",
@@ -6283,7 +6288,14 @@ def check_group_briefings(config: Config) -> list[int]:
             wall = local.replace(tzinfo=None)
             # Evaluate naive wall time like personal/shared cron scheduling.
             # The latest due occurrence avoids a backlog after downtime.
-            due_wall = croniter(definition["cron"], wall + timedelta(microseconds=1)).get_prev(datetime)
+            try:
+                due_wall = croniter(definition["cron"], wall + timedelta(microseconds=1)).get_prev(datetime)
+            except Exception as e:  # noqa: BLE001 - one definition must not cost the rest (ISSUE-1089)
+                logger.warning(
+                    "Skipping group briefing %s: its schedule cannot be evaluated: %s",
+                    definition["id"], e,
+                )
+                continue
             if _is_stale_fire(f"group briefing {definition['id']}", due_wall, wall,
                               config.scheduler.cron_max_staleness_minutes):
                 continue
@@ -6351,14 +6363,22 @@ def check_shared_blocks(config: Config, *, run_inline: bool = False) -> list[str
             if not getattr(block, "enabled", True) or not block.cron:
                 continue
             last_run_at = db.get_briefing_shared_block_last_run(conn, block.name)
-            if last_run_at:
-                last_run = datetime.fromisoformat(last_run_at)
-                if last_run.tzinfo is not None:
-                    last_run = last_run.astimezone(tz).replace(tzinfo=None)
-                base = last_run
-            else:
-                base = now_naive.replace(hour=0, minute=0, second=0, microsecond=0)
-            next_run = croniter(block.cron, base).get_next(datetime)
+            # One block's bad stored cron stopped every shared block (ISSUE-1089).
+            try:
+                if last_run_at:
+                    last_run = datetime.fromisoformat(last_run_at)
+                    if last_run.tzinfo is not None:
+                        last_run = last_run.astimezone(tz).replace(tzinfo=None)
+                    base = last_run
+                else:
+                    base = now_naive.replace(hour=0, minute=0, second=0, microsecond=0)
+                next_run = croniter(block.cron, base).get_next(datetime)
+            except Exception as e:  # noqa: BLE001 - one block must not cost the rest
+                logger.warning(
+                    "Skipping shared block '%s': its schedule cannot be evaluated: %s",
+                    block.name, e,
+                )
+                continue
             should_run = now_naive >= next_run
             if should_run and _is_stale_fire(
                 f"shared block {block.name}", next_run, now_naive,

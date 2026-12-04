@@ -243,3 +243,18 @@ def test_plan_switching_a_synthesis_block_to_agent_must_drop_its_sources(install
 def test_plan_schema_refuses_an_unknown_shared_render_mode(install):
     with pytest.raises(SchemaError):
         preview(install, {"shared_briefing_blocks": [{"name": "news", "render_mode": "weird"}]})
+
+
+def test_a_stored_block_whose_cron_never_fires_does_not_refuse_the_snapshot_or_its_own_fix(install):
+    # ISSUE-1089: the save check refuses it, but a row stored before the check is
+    # read back with the old shape check, so the plan that switches it off runs.
+    from istota.settings_plan.shared_briefings import snapshot_shared_blocks
+
+    shared(install, cron="0 0 31 2 *", sources=[{"kind": "browse"}])
+    with closing(connect_read_only(install[1])) as conn:
+        conn.row_factory = sqlite3.Row
+        assert [d["cron"] for d in snapshot_shared_blocks(conn)] == ["0 0 31 2 *"]
+    context, operations = preview(install, {"shared_briefing_blocks": [{"name": "news", "enabled": False}]})
+    assert engine.execute_plan(operations, context).exit_code == 2
+    with pytest.raises(engine.ExecutionError, match="validation_error"):
+        preview(install, {"shared_briefing_blocks": [{"name": "other", "cron": "0 0 31 2 *"}]})
