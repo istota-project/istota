@@ -17,6 +17,7 @@ from __future__ import annotations
 from calendar import monthrange
 from dataclasses import dataclass
 from datetime import date
+from decimal import Decimal
 from pathlib import Path
 
 from istota.money.core.models import QuarterlyTaxEstimate, TaxConfig
@@ -774,12 +775,12 @@ def save_tax_inputs(db_path: Path, inputs: dict) -> None:
 # =============================================================================
 
 
-def _parse_amount(value: str) -> float:
-    """Parse a beancount amount string like '1234.56 USD' to float."""
-    if not value or value.strip() == "":
-        return 0.0
-    parts = value.strip().split()
-    return float(parts[0])
+# A US return is in dollars whatever the ledger's operating_currency says.
+TAX_CURRENCY = "USD"
+
+
+class UnconvertedCurrencyError(ValueError):
+    """SE postings the ledger records no USD rate for, so the estimate cannot count them."""
 
 
 def payment_quarter_from_date(today: date, tax_year: int | None = None) -> int:
@@ -827,33 +828,68 @@ def query_se_income(
     5 includes Jan–May. Callers pass the annualization span
     (``annualization_months(...)``) so the queried income period matches the
     period the estimate annualizes from. ``from_month`` is the first month to
-    include. Returns net SE income as a positive number.
+    include. Returns net SE income as a positive number, in USD.
+
+    A USD posting counts as posted. Any other converts on its own date, at the
+    rate the ledger records for it: its cost or ``@`` price (its weight), else
+    the latest ``price`` directive at or before the posting date. A posting
+    with neither raises ``UnconvertedCurrencyError`` rather than being dropped
+    or guessed at.
     """
     from istota.money.core.ledger import _sanitize_bql_string, run_bean_query
 
     year = config.tax_year
     end_month = max(1, min(12, through_month))
+    in_usd = f"convert(weight, '{TAX_CURRENCY}', date)"
 
-    def total(patterns: list[str]) -> float:
+    def total(patterns: list[str], kind: str) -> Decimal:
         # A ledger with no patterns stored matches nothing; an empty
         # disjunction would be a BQL syntax error.
         if not patterns:
-            return 0.0
+            return Decimal(0)
         # Anchor with ^ to avoid matching e.g. Assets:SK-Income-Fidelity. The
         # group holds the anchor over an alternation in a pattern.
         matches = " OR ".join(
             f"account ~ '^(?:{_sanitize_bql_string(acct)})'" for acct in patterns
         )
+        # Grouped by the posting's own currency and by what convert() made of
+        # it. A USD posting counts as posted, even with a price in another
+        # currency. convert() hands back a posting it has no rate for in the
+        # currency it started from, and the group finds those even when they
+        # net to zero, which a sum over the span would hide. BQL has no CASE.
+        units = "units(position)"
         rows = run_bean_query(
             ledger_path,
-            f"SELECT sum(position) WHERE ({matches}) "
-            f"AND year = {year} AND month >= {int(from_month)} AND month <= {end_month}",
+            f"SELECT currency({units}) AS posted, currency({in_usd}) AS converted, "
+            f"sum(number({units})) AS posted_total, sum(number({in_usd})) AS converted_total "
+            f"WHERE ({matches}) "
+            f"AND year = {year} AND month >= {int(from_month)} AND month <= {end_month} "
+            f"GROUP BY posted, converted",
         )
-        if not rows:
-            return 0.0
-        return abs(_parse_amount(rows[0].get("sum(position)", "0")))
+        amount = Decimal(0)
+        unconverted = set()
+        for row in rows:
+            posted = row["posted"].strip()
+            converted = row["converted"].strip()
+            if posted == TAX_CURRENCY:
+                amount += Decimal(row["posted_total"].strip())
+            elif converted == TAX_CURRENCY:
+                amount += Decimal(row["converted_total"].strip())
+            elif converted == posted:
+                unconverted.add(posted)
+            else:
+                unconverted.add(f"{posted} priced in {converted}")
+        if unconverted:
+            names = ", ".join(sorted(unconverted))
+            raise UnconvertedCurrencyError(
+                f"SE {kind} has postings in {names} with no {TAX_CURRENCY} rate: "
+                f"no {TAX_CURRENCY} cost or @ price, and no price directive into "
+                f"{TAX_CURRENCY} on or before the posting date. Add one so the "
+                f"estimate can count them."
+            )
+        return abs(amount)
 
     # Income accounts are negative in beancount; total() takes the magnitude.
-    revenue = total(config.se_income_accounts)
-    expenses = total(config.se_expense_accounts)
-    return max(0, revenue - expenses)
+    revenue = total(config.se_income_accounts, "income")
+    expenses = total(config.se_expense_accounts, "expenses")
+    return float(max(Decimal(0), revenue - expenses))
