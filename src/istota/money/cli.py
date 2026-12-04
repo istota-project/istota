@@ -655,7 +655,7 @@ def backfill_ids(ctx, ledger):
 @click.option("--narration", "-n", required=True, help="Transaction description")
 @click.option("--debit", required=True, help="Debit account")
 @click.option("--credit", required=True, help="Credit account")
-@click.option("--amount", "-a", required=True, type=float, help="Transaction amount")
+@click.option("--amount", "-a", required=True, help="Transaction amount, rounded half up to cents")
 @click.option("--currency", default="USD", help="Currency")
 @click.option("--ledger", "-l", help="Ledger name")
 @pass_ctx
@@ -1257,9 +1257,10 @@ def invoice_paid(ctx, invoice_number, payment_date, bank, no_post, ledger):
         create_income_posting, invoice_income_lines,
         resolve_bank_account, resolve_currency, resolve_entity,
     )
-    from istota.money.core.transactions import append_to_ledger
-    from istota.money.core.ledger import run_bean_check
-    from istota.money.work import get_entries_for_invoice, get_invoice, mark_paid
+    from istota.money.core.transactions import append_to_ledger_checked
+    from istota.money.work import (
+        get_entries_for_invoice, get_invoice, mark_paid, mark_unpaid,
+    )
 
     try:
         parsed_date = datetime.strptime(payment_date, "%Y-%m-%d").date()
@@ -1308,6 +1309,7 @@ def invoice_paid(ctx, invoice_number, payment_date, bank, no_post, ledger):
     ledger_path = None
 
     should_post = not no_post and client_config.ledger_posting
+    posting = None
     if should_post:
         posting = create_income_posting(
             invoice_number=invoice_number, client_name=client_config.name,
@@ -1315,19 +1317,30 @@ def invoice_paid(ctx, invoice_number, payment_date, bank, no_post, ledger):
             bank_account=bank_account, currency=currency,
         )
         ledger_path = resolve_ledger(ledger, ctx.ledgers)
-        append_to_ledger(ledger_path, [posting])
 
-        success, errors = run_bean_check(ledger_path)
+    # Marked paid before anything is booked, and reopened when the booking
+    # fails: a posting left behind an open invoice let a retry book the payment
+    # twice (ISSUE-1025), and a second run that finds the invoice paid books
+    # nothing.
+    if not mark_paid(data_dir, invoice_number, parsed_date.isoformat()):
+        _output({"status": "error", "error": f"Invoice {invoice_number} is not open"})
+        return
+
+    if posting is not None:
+        try:
+            success, errors = append_to_ledger_checked(ledger_path, [posting])
+        except BaseException:
+            mark_unpaid(data_dir, invoice_number)
+            raise
         if not success:
+            mark_unpaid(data_dir, invoice_number)
             _output({
                 "status": "error",
-                "error": "Payment recorded but ledger validation failed",
+                "error": "Ledger validation failed; payment not recorded",
                 "validation_errors": errors[:5],
                 "file": str(ledger_path),
             })
             return
-
-    mark_paid(data_dir, invoice_number, parsed_date.isoformat())
 
     result = {
         "status": "ok",

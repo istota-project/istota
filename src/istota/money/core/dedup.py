@@ -30,6 +30,14 @@ def compute_transaction_hash(
     return hashlib.sha256(content.encode()).hexdigest()
 
 
+_ESCAPE_RE = re.compile(r"\\(.)", re.DOTALL)
+
+
+def _unescape(raw: str) -> str:
+    """A beancount string literal's body as beancount reads it."""
+    return _ESCAPE_RE.sub(lambda m: "\n" if m.group(1) == "n" else m.group(1), raw)
+
+
 def parse_ledger_transactions(ledger_path: Path) -> set[str]:
     """Parse beancount ledger and return content hashes of existing transactions.
 
@@ -49,9 +57,10 @@ def parse_ledger_transactions(ledger_path: Path) -> set[str]:
         for f in imports_dir.glob("*.beancount"):
             texts.append(f.read_text(encoding="utf-8"))
 
-    # Match transaction header: YYYY-MM-DD * "payee" "narration"
+    # Match transaction header: YYYY-MM-DD * "payee" "narration"; the payee
+    # may hold escaped quotes and backslashes.
     txn_pattern = re.compile(
-        r'^(\d{4}-\d{2}-\d{2})\s+[*!]\s+"([^"]*)"',
+        r'^(\d{4}-\d{2}-\d{2})\s+[*!]\s+"((?:[^"\\]|\\.)*)"',
         re.MULTILINE,
     )
     # Match posting line with amount: e.g. "  Expenses:Food  50.00 USD"
@@ -73,7 +82,10 @@ def parse_ledger_transactions(ledger_path: Path) -> set[str]:
                 continue
 
             amount = abs(float(amount_match.group(1).replace(",", "")))
-            content_hash = compute_transaction_hash(txn_date, amount, payee)
-            hashes.add(content_hash)
+            # The unescaped payee is what the importer compares; the raw text
+            # still matches entries written before backslashes were escaped
+            # (ISSUE-1031), when `AC\DC` went into the file as it came.
+            hashes.add(compute_transaction_hash(txn_date, amount, _unescape(payee)))
+            hashes.add(compute_transaction_hash(txn_date, amount, payee))
 
     return hashes

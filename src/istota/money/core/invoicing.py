@@ -24,6 +24,7 @@ from pathlib import Path, PurePosixPath
 from istota.lib.file_lock import exclusive_lock
 
 from .ids import new_txn_id
+from .transactions import quote_string
 from .models import (
     ClientConfig,
     CompanyConfig,
@@ -1119,10 +1120,8 @@ def create_income_posting(
 ) -> str:
     """Generate a beancount income entry for cash-basis accounting."""
     total = sum(income_lines.values())
-    client_name_escaped = client_name.replace('"', '\\"')
-    narration = f"Payment for {invoice_number}"
-
-    lines = [f'{payment_date.isoformat()} * "{client_name_escaped}" "{narration}"']
+    narration = quote_string(f"Payment for {invoice_number}")
+    lines = [f'{payment_date.isoformat()} * {quote_string(client_name)} {narration}']
     lines.append(f'  id: "{new_txn_id()}"')
     lines.append(f"  {bank_account}  {total:.2f} {currency}")
     for account, amount in sorted(income_lines.items()):
