@@ -665,6 +665,7 @@ class SchedulerConfig:
     email_max_body_chars: int = 32000  # the body is interpolated whole into the prompt, so one large message is its own amplification; truncated with a marker past this
     email_max_attachment_bytes: int = 26214400  # 25 MiB downloaded+uploaded per message
     email_max_attachment_bytes_per_poll: int = 104857600  # 100 MiB per poll tick, across every message in the batch
+    email_max_attachments: int = 20  # attachments saved per message; the byte caps cost an empty part nothing (ISSUE-1069). 0 = unlimited
     briefing_check_interval: int = 60  # seconds between briefing checks
     tasks_file_poll_interval: int = 30  # seconds between TASKS.md file polls (and briefing trigger files); 0 = off
     shared_file_check_interval: int = 120  # seconds between shared file organization checks; 0 = off
@@ -7970,6 +7971,10 @@ def _merge_profile_rows(config: "Config", rows: dict) -> None:
     this also runs on a live process (`refresh_user_profiles_if_changed`),
     and inserting a key while another thread iterates `config.users` raises
     `RuntimeError` in that thread.
+
+    ``rows`` is the whole table, so a user this process took from a row that
+    is now gone has been removed and leaves `config.users` the same way. A user
+    named in config.toml stays: the row only overlaid them (#1016).
     """
     from . import user_profiles as _up  # avoid import cycles at module load
 
@@ -7979,6 +7984,8 @@ def _merge_profile_rows(config: "Config", rows: dict) -> None:
     from .lib.user_ids import user_id_index
     # Validate the whole snapshot before changing any existing profile.
     user_id_index([*current, *rows])
+    removed = config._profile_user_ids - set(rows) - config._configured_user_ids
+    config._profile_user_ids.difference_update(removed)
     config._profile_user_ids.update(rows)
     added: dict[str, UserConfig] = {}
     for user_id, profile in rows.items():
@@ -7987,8 +7994,11 @@ def _merge_profile_rows(config: "Config", rows: dict) -> None:
             existing = UserConfig(display_name=profile.display_name or user_id)
             added[user_id] = existing
         _up.merge_into_user_config(profile, existing)
-    if added:
-        config.users = {**current, **added}
+    if added or removed:
+        config.users = {
+            **{uid: uc for uid, uc in current.items() if uid not in removed},
+            **added,
+        }
 
 
 _profile_refresh_lock = threading.Lock()
@@ -8011,8 +8021,8 @@ def refresh_user_profiles_if_changed(
     ``busy_timeout_ms`` bounds the lock wait, for the scheduler's main loop.
     Never raises: a failure is logged (WARNING once, then DEBUG until a
     success) and keeps the previous snapshot, and the generation is not
-    recorded, so the next call tries again. Deleted rows are not removed from
-    the snapshot.
+    recorded, so the next call tries again. A user whose row was deleted leaves
+    the snapshot (`_merge_profile_rows`).
     """
     now = time.monotonic()
     if min_interval > 0 and now - config._profile_checked_at < min_interval:

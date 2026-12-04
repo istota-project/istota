@@ -318,6 +318,40 @@ class TestReading:
         assert code == 0, out
         assert all(c[0].imap_host == "imap.work.example" for c in imap["calls"])
 
+    def _many_attachments(self, imap, n):
+        atts = []
+        for i in range(n):
+            att = MagicMock()
+            att.filename, att.payload, att.size, att.content_type = (
+                f"f{i}.bin", b"", 0, "application/octet-stream")
+            atts.append(att)
+        imap["mailbox"].fetch.return_value[0].attachments = atts
+
+    def test_the_attachments_verb_saves_at_most_the_configured_count(
+        self, store, channel, imap, capsys, tmp_path, monkeypatch,
+    ):
+        """ISSUE-1069: the sender chooses how many parts a mail has."""
+        store["config"].scheduler.email_max_attachments = 3
+        self._many_attachments(imap, 200)
+        dest = tmp_path / "work" / "attachments"
+        monkeypatch.setattr("istota.skills._cli.resolve_parsed", lambda parser, args: None)
+
+        code, out = run(capsys, "attachments", "7", "--dest", str(dest), "--account", "work")
+
+        assert code == 0, out
+        assert out["count"] == 3 and len(list(dest.iterdir())) == 3
+        assert out["declared"] == 200 and out["skipped_count"] == 197
+        assert len(out["skipped"]) == 50
+
+    def test_read_lists_a_bounded_attachment_manifest(self, store, channel, imap, capsys):
+        self._many_attachments(imap, 200)
+
+        code, out = run(capsys, "read", "7", "--account", "work")
+
+        assert code == 0, out
+        assert len(out["email"]["attachments"]) == 50
+        assert out["email"]["attachment_count"] == 200
+
 
 class TestScope:
     def test_an_explicit_scope_with_an_account_is_refused(self, store, channel, imap, capsys):

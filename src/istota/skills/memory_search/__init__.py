@@ -57,7 +57,15 @@ def _get_channel_user_ids() -> list[str] | None:
 
 
 def cmd_search(args) -> dict:
-    """Search memory chunks."""
+    """Search memory chunks.
+
+    The room's turns from before its front-stage cutoff are dropped, as
+    executor recall drops them (ISSUE-1092): the `channel:` namespace holds
+    every member's turns, and a member who joined later was not there for
+    the earlier ones. The room is `ISTOTA_CONVERSATION_TOKEN`, which the
+    proxy sets from the task.
+    """
+    from istota import db
     from istota.memory.search import search
 
     conn = _get_conn()
@@ -73,6 +81,9 @@ def cmd_search(args) -> dict:
     entities = [entities_arg] if entities_arg else None
     results = search(conn, user_id, args.query, limit=args.limit, source_types=source_types,
                      include_user_ids=include_user_ids, since=since, topics=topics, entities=entities)
+    results = db.drop_pre_cutoff_turns(
+        conn, os.environ.get("ISTOTA_CONVERSATION_TOKEN", ""), results,
+    )
     conn.close()
 
     return {

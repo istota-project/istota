@@ -2640,19 +2640,21 @@ def process_channel_sleep_cycle(
         config, conversation_token, csc.memory_retention_days
     )
 
-    # Clean up old ephemeral memory_chunks for this channel (channel_memory
-    # source_type only). channel_memory_durable (CHANNEL.md) is intentionally
-    # excluded — it refreshes on edit, like USER.md.
+    # Clean up old ephemeral memory_chunks for this channel: the dated files'
+    # rows and the room's copy of each indexed turn (ISSUE-1093), which the
+    # user's own retention never reaches. channel_memory_durable (CHANNEL.md)
+    # is outside the ephemeral types — it refreshes on edit, like USER.md.
+    # Every alias recall reads too, such as a phone room's pre-room hash token.
     if csc.memory_retention_days > 0:
         try:
             from .search import cleanup_old_chunks
-            channel_user_id = f"channel:{conversation_token}"
-            n = cleanup_old_chunks(
-                conn,
-                channel_user_id,
-                csc.memory_retention_days,
-                source_types=("channel_memory",),
-            )
+            n = 0
+            for ref in db.room_ref_tokens(
+                conn, conversation_token, include_surface_refs=False,
+            ):
+                n += cleanup_old_chunks(
+                    conn, f"channel:{ref}", csc.memory_retention_days,
+                )
             if n:
                 logger.info(
                     "Pruned %d channel memory chunks for %s", n, conversation_token
@@ -2674,8 +2676,10 @@ def _reindex_channel_durable(
 
     Like USER.md indexing — durable, refreshed on file edit (or here, on each
     channel sleep cycle). Excluded from EPHEMERAL_SOURCE_TYPES so retention
-    never deletes it. No-op if the file doesn't exist or memory search is
-    disabled.
+    never deletes it, which is why a missing or blank file clears its rows
+    here (ISSUE-1094). Read as `reindex_all` reads it, with the leaf
+    `O_NOFOLLOW`: a plain `read_text` indexed whatever a planted link named.
+    No-op if memory search is disabled.
     """
     if not (config.memory_search.enabled and config.memory_search.auto_index_memory_files):
         return
@@ -2685,22 +2689,16 @@ def _reindex_channel_durable(
         channel_md = _get_mount_path(config, get_channel_memory_path(conversation_token))
     except Exception:
         return
-    if not channel_md.is_file():
-        return
+    content, refusal = read_regular_file(channel_md)
     try:
-        content = channel_md.read_text()
-    except Exception:
-        return
-    if not content.strip():
-        return
-    try:
-        from .search import index_file as _index_file
-        _index_file(
+        from .search import reindex_durable_file
+        reindex_durable_file(
             conn,
             f"channel:{conversation_token}",
             str(channel_md),
-            content,
             "channel_memory_durable",
+            content,
+            refusal,
         )
     except Exception as e:
         logger.debug(

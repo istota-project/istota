@@ -405,7 +405,8 @@ class TestWashSalesThroughBeanQuery:
         ledger = self._ledger(tmp_path)
         assert wash_sales(ledger, 2025) == {
             "status": "ok", "year": 2025, "sales_with_losses": 1,
-            "unpriced_reductions": 1, "violation_count": 0, "violations": [],
+            "unpriced_reductions": 1, "acquisitions_not_purchases": 0,
+            "violation_count": 0, "violations": [],
         }
 
     def test_query_failure_is_an_error_not_an_empty_report(self, tmp_path):

@@ -55,8 +55,8 @@ def _cron_document(content, config, user):
     data = tomllib.loads(doc.block) if doc.block is not None else {}
     definitions = [_cron_definition(job) for job in doc.jobs]
     try:
-        # The parser intentionally tolerates unknown fields and duplicate
-        # names. A rewrite cannot retain either, so the plan refuses them.
+        # The parser intentionally tolerates unknown fields. A rewrite cannot
+        # retain them, so the plan refuses them.
         validate_user_plan(user, {"scheduled_jobs": data.get("jobs", [])})
         validate_user_plan(user, {"scheduled_jobs": definitions})
     except SchemaError:

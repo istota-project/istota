@@ -2389,6 +2389,30 @@ class TestCmdSearch:
         assert "In room1" in result
         assert "In room2" not in result
 
+    async def test_talk_hits_from_rooms_the_user_is_not_in_are_dropped(
+        self, make_config,
+    ):
+        """The Talk search runs as the bot, so it answers from every
+        conversation the bot is in, other users' private rooms included. Only
+        the current room and rooms the asker is a current member of stay."""
+        config = make_config()
+        with db.get_db(config.db_path) as conn:
+            mine = db.create_web_chat_room(conn, "alice", "Mine").token
+            bobs = db.create_web_chat_room(conn, "bob", "Bob's").token
+        talk = [
+            _talk_hit("here in room1"),
+            _talk_hit("in a room alice is in", mine),
+            _talk_hit("in bob's private room", bobs),
+            _talk_hit("in a conversation no room names", "unregistered"),
+        ]
+        for args in ("--all permit", f"--room {bobs} permit"):
+            result, _, _ = await _search(config, args, talk=talk)
+            assert "bob's private room" not in result, args
+            assert "no room names" not in result, args
+        result, _, _ = await _search(config, "--all permit", talk=talk)
+        assert "here in room1" in result
+        assert "in a room alice is in" in result
+
     async def test_max_results_capped(self, make_config):
         """Should cap results at 8."""
         many_results = [
