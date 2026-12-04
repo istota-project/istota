@@ -606,9 +606,10 @@ def format_recategorization_entry(
     (legacy rows synced before contra_account was tracked) so the caller can
     fall back or surface a warning.
 
-    For expense postings, emits a category swap: the cash already left the
-    contra account, only the expense bucket changes from posted_account to
-    recategorize_account.
+    For expense postings, emits a category swap: the cash leg is untouched,
+    only the expense bucket changes from posted_account to
+    recategorize_account. ``amount`` is the signed Monarch amount, so a
+    refund moves back the way it was booked (ISSUE-1029).
     """
     if posted_account.startswith("Income:"):
         if not contra_account:
@@ -625,8 +626,7 @@ def format_recategorization_entry(
 
     lines = [f'{txn_date.isoformat()} * {quote_string(merchant)} "Recategorized: business tag removed in Monarch"']
     lines.append(f'  id: "{new_txn_id()}"')
-    lines.append(f'  {recategorize_account}  {abs(amount):.2f} {currency}')
-    lines.append(f'  {posted_account}  -{abs(amount):.2f} {currency}')
+    lines.extend(_move_legs(posted_account, recategorize_account, amount, currency))
     return "\n".join(lines)
 
 
@@ -640,20 +640,29 @@ def format_category_change_entry(
 ) -> str:
     """Format a ledger entry that moves a transaction from one category to another.
 
-    For expense categories the entry is `DR new / CR old` — the cash leg is
-    untouched, only the expense bucket changes. For income categories the signs
-    flip: `DR old / CR new` cancels the original income credit and re-credits
-    the new income account.
+    The cash leg is untouched; only the category account changes. ``amount``
+    is the signed Monarch amount, so a charge comes out as `DR new / CR old`
+    and a refund or an income credit as `DR old / CR new` (ISSUE-1029).
     """
     lines = [f'{txn_date.isoformat()} * {quote_string(merchant)} "Recategorized in Monarch"']
     lines.append(f'  id: "{new_txn_id()}"')
-    if old_account.startswith("Income:") or new_account.startswith("Income:"):
-        lines.append(f'  {old_account}  {abs(amount):.2f} {currency}')
-        lines.append(f'  {new_account}  -{abs(amount):.2f} {currency}')
-    else:
-        lines.append(f'  {new_account}  {abs(amount):.2f} {currency}')
-        lines.append(f'  {old_account}  -{abs(amount):.2f} {currency}')
+    lines.extend(_move_legs(old_account, new_account, amount, currency))
     return "\n".join(lines)
+
+
+def _move_legs(
+    old_account: str, new_account: str, amount: float, currency: str,
+) -> list[str]:
+    """Postings that move a synced amount from ``old_account`` to ``new_account``.
+
+    ``format_beancount_transaction`` books ``-amount`` to the category
+    account whatever the sign, so undoing it there is ``+amount`` and
+    rebooking it to the new account is ``-amount``.
+    """
+    return [
+        f'  {old_account}  {amount:.2f} {currency}',
+        f'  {new_account}  {-amount:.2f} {currency}',
+    ]
 
 
 # =============================================================================
