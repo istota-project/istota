@@ -366,14 +366,13 @@ def _run_migration(args, config):
 
 def _invoke_module(config, user_id: str, module_argv: list[str]) -> int:
     """Resolve the user's BriefingsContext and run the module Click CLI."""
-    from click.testing import CliRunner
-
     from istota.briefings import (
         UserNotFoundError,
         ensure_initialised,
         resolve_for_user,
     )
     from istota.briefings.cli import cli
+    from istota.skills._cli import invoke_click
 
     try:
         ctx = resolve_for_user(user_id, config)
@@ -383,12 +382,9 @@ def _invoke_module(config, user_id: str, module_argv: list[str]) -> int:
     ensure_initialised(ctx, app_config=config)
     ctx.app_config = config
 
-    runner = CliRunner()
-    result = runner.invoke(
-        cli, module_argv, obj=ctx, standalone_mode=False, catch_exceptions=True,
-    )
-    if result.output:
-        print(result.output.strip())
+    result = invoke_click(cli, module_argv, ctx)
+    if result.stdout:
+        print(result.stdout.strip())
     if result.exception is not None and not isinstance(result.exception, SystemExit):
         print(f"Error: {result.exception}", file=sys.stderr)
         return 1

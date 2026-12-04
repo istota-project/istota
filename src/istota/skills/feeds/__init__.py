@@ -14,14 +14,12 @@ from pathlib import Path
 
 from istota.lib.egress_log import EGRESS_LIMITED_REASON, egress_limited, limited_refusal
 from istota.sandbox.host_paths import stage_resolved, write_resolved
-from istota.skills._cli import emit, fail, parse_and_resolve, run_skill_cli
+from istota.skills._cli import emit, fail, invoke_click, parse_and_resolve, run_skill_cli
 from istota.skills._hostpath import READ, WRITE, host_path
 
 
 def _run(args: list[str]) -> dict:
     """Resolve the user's FeedsContext, invoke feeds.cli.cli, return parsed JSON."""
-    from click.testing import CliRunner
-
     from istota.config import load_config
     from istota.feeds import UserNotFoundError, ensure_initialised, resolve_for_user
     from istota.feeds.cli import cli
@@ -38,13 +36,7 @@ def _run(args: list[str]) -> dict:
 
     ensure_initialised(feeds_ctx)
 
-    runner = CliRunner()
-    result = runner.invoke(
-        cli, ["-u", user_id, *args],
-        obj=feeds_ctx,
-        standalone_mode=False,
-        catch_exceptions=True,
-    )
+    result = invoke_click(cli, ["-u", user_id, *args], feeds_ctx)
 
     if result.exception is not None and not isinstance(result.exception, SystemExit):
         return {
@@ -54,10 +46,10 @@ def _run(args: list[str]) -> dict:
     if result.exit_code not in (0, None):
         return {
             "status": "error",
-            "error": (result.output or f"exit {result.exit_code}").strip(),
+            "error": (result.stdout or f"exit {result.exit_code}").strip(),
         }
 
-    output = (result.output or "").strip()
+    output = (result.stdout or "").strip()
     if not output:
         return {"status": "error", "error": "no output from feeds CLI"}
     try:

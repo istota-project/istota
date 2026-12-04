@@ -119,7 +119,8 @@ class TestRunInProcess:
         fake_result = MagicMock()
         fake_result.exception = None
         fake_result.exit_code = 0
-        fake_result.output = '{"status": "ok", "data": [1, 2]}\n'
+        fake_result.stdout = '{"status": "ok", "data": [1, 2]}\n'
+        fake_result.stderr = ""
 
         with patch.dict(os.environ, {"MONEY_USER": "alice"}, clear=True), \
              self._patch_resolver(), \
@@ -178,7 +179,8 @@ class TestRunInProcess:
         fake_result = MagicMock()
         fake_result.exception = None
         fake_result.exit_code = 2
-        fake_result.output = "boom\n"
+        fake_result.stdout = "boom\n"
+        fake_result.stderr = ""
 
         with patch.dict(os.environ, {"MONEY_USER": "alice"}, clear=True), \
              self._patch_resolver(), \
@@ -195,7 +197,8 @@ class TestRunInProcess:
         fake_result = MagicMock()
         fake_result.exception = RuntimeError("kaboom")
         fake_result.exit_code = 1
-        fake_result.output = ""
+        fake_result.stdout = ""
+        fake_result.stderr = ""
 
         with patch.dict(os.environ, {"MONEY_USER": "alice"}, clear=True), \
              self._patch_resolver(), \
@@ -212,7 +215,8 @@ class TestRunInProcess:
         fake_result = MagicMock()
         fake_result.exception = None
         fake_result.exit_code = 0
-        fake_result.output = "not json"
+        fake_result.stdout = "not json"
+        fake_result.stderr = ""
 
         with patch.dict(os.environ, {"MONEY_USER": "alice"}, clear=True), \
              self._patch_resolver(), \
@@ -230,7 +234,8 @@ class TestRunInProcess:
         fake_result = MagicMock()
         fake_result.exception = None
         fake_result.exit_code = 0
-        fake_result.output = '{"status": "ok"}'
+        fake_result.stdout = '{"status": "ok"}'
+        fake_result.stderr = ""
 
         secrets = {"monarch": {"session_id": "sid-abc", "csrftoken": "csrf-abc"}}
 
@@ -244,6 +249,79 @@ class TestRunInProcess:
         invoke_kwargs = MockRunner.return_value.invoke.call_args.kwargs
         passed_obj = invoke_kwargs["obj"]
         assert passed_obj.secrets == secrets
+
+
+class TestRunKeepsStderrOutOfTheEnvelope:
+    """ISSUE-1006: a line on stderr during a command is not part of its JSON.
+
+    Click 8.2's `Result.output` interleaves stdout and stderr, and `CliRunner`
+    swaps `sys.stderr` for the invocation, so the auto-match warning a sync
+    logs landed ahead of the envelope and the facade reported a successful
+    sync as invalid JSON. Real runner, real money CLI; only the user is stubbed.
+    """
+
+    WARNING = "auto-match: skipping entity Example: Payment detection ledger has errors"
+
+    def _run_list(self, tmp_path, ledgers):
+        import sys
+
+        from istota.money.cli import UserContext
+        from istota.skills.money import _run
+
+        user_ctx = UserContext(data_dir=tmp_path, ledgers=ledgers)
+
+        def warn_then_continue(ctx):
+            print(self.WARNING, file=sys.stderr)
+
+        with patch.dict(os.environ, {"MONEY_USER": "alice"}, clear=True), \
+             patch(
+                 "istota.skills.money._resolve_context",
+                 return_value=("alice", MagicMock(), user_ctx, None),
+             ), \
+             patch("istota.money.load_user_secrets", return_value=None), \
+             patch("istota.money.cli._require_active_user", side_effect=warn_then_continue):
+            return _run(["list"])
+
+    def test_success_envelope_survives_a_stderr_line(self, tmp_path, capsys):
+        ledger = {"name": "main", "path": tmp_path / "main.beancount"}
+        result = self._run_list(tmp_path, [ledger])
+
+        assert result["status"] == "ok", result
+        assert result["ledger_count"] == 1
+        assert self.WARNING in capsys.readouterr().err
+
+    def test_error_envelope_survives_a_stderr_line(self, tmp_path, capsys):
+        result = self._run_list(tmp_path, [])
+
+        assert result == {"status": "error", "error": "No ledgers configured"}
+        assert self.WARNING in capsys.readouterr().err
+
+    def test_operator_cli_keeps_stdout_to_the_json(self, tmp_path, capsys):
+        """`istota money list | jq` read the same interleaved stream."""
+        import json
+        import sys
+        from types import SimpleNamespace
+
+        from istota import cli_money
+        from istota.money.cli import UserContext
+
+        user_ctx = UserContext(
+            data_dir=tmp_path,
+            ledgers=[{"name": "main", "path": tmp_path / "main.beancount"}],
+        )
+
+        def warn_then_continue(ctx):
+            print(self.WARNING, file=sys.stderr)
+
+        with patch.object(cli_money, "_load_user_ctx", return_value=user_ctx), \
+             patch("istota.money.load_user_secrets", return_value=None), \
+             patch("istota.money.cli._require_active_user", side_effect=warn_then_continue):
+            code = cli_money._invoke_money_cli(SimpleNamespace(db_path=None), "alice", ["list"])
+
+        captured = capsys.readouterr()
+        assert code == 0
+        assert json.loads(captured.out)["ledger_count"] == 1
+        assert self.WARNING in captured.err
 
 
 class TestCommandDispatch:

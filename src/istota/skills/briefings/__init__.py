@@ -22,7 +22,7 @@ import json
 import os
 import sys
 
-from istota.skills._cli import emit, error_envelope
+from istota.skills._cli import emit, error_envelope, invoke_click
 from istota.skills._hostpath import HostPathRefused
 
 
@@ -43,8 +43,6 @@ def build_cli():
 
 
 def _run(args: list[str]) -> dict:
-    from click.testing import CliRunner
-
     from istota.briefings import UserNotFoundError, ensure_initialised, resolve_for_user
     from istota.config import load_config
 
@@ -66,10 +64,7 @@ def _run(args: list[str]) -> dict:
     ensure_initialised(ctx, app_config=istota_cfg)
     ctx.app_config = istota_cfg
 
-    runner = CliRunner()
-    result = runner.invoke(
-        cli, args, obj=ctx, standalone_mode=False, catch_exceptions=True,
-    )
+    result = invoke_click(cli, args, ctx)
 
     if isinstance(result.exception, HostPathRefused):
         # The facade's own refusal, in the shape every other skill CLI
@@ -86,17 +81,17 @@ def _run(args: list[str]) -> dict:
     if result.exit_code not in (0, None):
         # The CLI's own refusal (`briefings.cli._fail`) is already the envelope.
         try:
-            refused = json.loads(result.output or "")
+            refused = json.loads(result.stdout or "")
         except json.JSONDecodeError:
             refused = None
         if isinstance(refused, dict) and refused.get("status") == "error":
             return refused
         return {
             "status": "error",
-            "error": (result.output or f"exit {result.exit_code}").strip(),
+            "error": (result.stdout or f"exit {result.exit_code}").strip(),
         }
 
-    output = (result.output or "").strip()
+    output = (result.stdout or "").strip()
     if not output:
         return {"status": "error", "error": "no output from briefings CLI"}
     try:
