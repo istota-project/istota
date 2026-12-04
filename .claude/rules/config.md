@@ -169,7 +169,7 @@ Sweep (ISSUE-317): `sandbox_cache_sweep_enabled`, `sandbox_cache_max_gb` (10/use
 
 ## Rooms and speech gate
 
-`[speech_gate] mode` (`mention`): an unknown mode fails closed (rung `failed`); DMs and addressed turns are answered before it is read. `[rooms]` is retired (in `_RETIRED`): `shared_room_data_policy` went with the grants (ISSUE-576) and a config still setting it gets a warning. See transport.md "Multiplayer rooms".
+`[speech_gate] mode` (`classifier`): an unknown mode fails closed (rung `failed`); DMs and addressed turns are answered before it is read. `[rooms]` is retired (in `_RETIRED`): `shared_room_data_policy` went with the grants (ISSUE-576) and a config still setting it gets a warning. See transport.md "Multiplayer rooms".
 
 ## Brain
 
