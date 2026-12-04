@@ -604,6 +604,86 @@ class TestChannelMemoryWritesRefuseLinks:
     `Channels/<token>`, so the nightly writer must not follow one."""
 
     @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
+    def test_a_symlinked_channel_md_is_not_indexed(
+        self, mock_run, mount_config, db_path, tmp_path,
+    ):
+        """#1061: the durable reindex read CHANNEL.md by name, so a link a
+        task in the room planted put any file the daemon can read into the
+        room's search index."""
+        mount_config.memory_search = MemorySearchConfig(enabled=True, auto_index_memory_files=True)
+        mock_run.return_value = (True, "- Decided to use GraphQL (alice, 2026-02-07)\n")
+        secret = mount_config.workspace_path / "Users" / "bob" / "istota" / "config" / "USER.md"
+        secret.parent.mkdir(parents=True)
+        secret.write_text("bob's private notes\n")
+        room = mount_config.workspace_path / "Channels" / "room123"
+        room.mkdir(parents=True)
+        (room / "CHANNEL.md").symlink_to(secret)
+
+        with db.get_db(db_path) as conn:
+            t = db.create_task(
+                conn, prompt="Should we use GraphQL?", user_id="alice",
+                conversation_token="room123",
+            )
+            db.update_task_status(conn, t, "running")
+            db.update_task_status(conn, t, "completed", result="Yes.")
+            with patch("istota.memory.search.index_file", return_value=1) as mock_index:
+                process_channel_sleep_cycle(mount_config, conn, "room123")
+
+        indexed = [c[0][3] for c in mock_index.call_args_list]
+        assert not any("bob's private notes" in text for text in indexed)
+        assert "channel_memory_durable" not in [c[0][4] for c in mock_index.call_args_list]
+
+    @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
+    def test_text_indexed_through_a_link_before_the_fix_is_removed(
+        self, mock_run, mount_config, db_path, tmp_path,
+    ):
+        """#1061: chunks indexed through a planted link are keyed by the link's
+        target and outside retention, so refusing the next read is not enough:
+        the cycle drops every durable source but the file it read."""
+        from istota.memory.search import index_file
+
+        mount_config.memory_search = MemorySearchConfig(enabled=True, auto_index_memory_files=True)
+        mock_run.return_value = (True, "- Decided to use GraphQL (alice, 2026-02-07)\n")
+        secret = mount_config.workspace_path / "Users" / "bob" / "istota" / "config" / "USER.md"
+        secret.parent.mkdir(parents=True)
+        secret.write_text("bob's private notes\n")
+        room = mount_config.workspace_path / "Channels" / "room123"
+        room.mkdir(parents=True)
+        (room / "CHANNEL.md").symlink_to(secret)
+        durable = (
+            "SELECT source_id, content FROM memory_chunks WHERE user_id = 'channel:room123' "
+            "AND source_type = 'channel_memory_durable'"
+        )
+
+        with db.get_db(db_path) as conn:
+            # What the old reader left behind.
+            index_file(conn, "channel:room123", str(room / "CHANNEL.md"),
+                       "bob's private notes", "channel_memory_durable")
+            t = db.create_task(
+                conn, prompt="Should we use GraphQL?", user_id="alice",
+                conversation_token="room123",
+            )
+            db.update_task_status(conn, t, "running")
+            db.update_task_status(conn, t, "completed", result="Yes.")
+            process_channel_sleep_cycle(mount_config, conn, "room123")
+            after_refusal = conn.execute(durable).fetchall()
+
+            # A real CHANNEL.md replaces it; only that file's chunks remain.
+            (room / "CHANNEL.md").unlink()
+            (room / "CHANNEL.md").write_text("# Project status\n- using GraphQL\n")
+            t2 = db.create_task(
+                conn, prompt="And REST?", user_id="alice", conversation_token="room123",
+            )
+            db.update_task_status(conn, t2, "running")
+            db.update_task_status(conn, t2, "completed", result="No.")
+            process_channel_sleep_cycle(mount_config, conn, "room123")
+            after_real_file = conn.execute(durable).fetchall()
+
+        assert after_refusal == []
+        assert after_real_file and all("bob" not in r[1] for r in after_real_file)
+        assert {r[0] for r in after_real_file} == {str((room / "CHANNEL.md").resolve())}
+
+    @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
     def test_a_symlinked_memories_dir_gets_no_write(
         self, mock_run, mount_config, db_path, tmp_path,
     ):
