@@ -10,6 +10,8 @@ The **Feeds** tab is a masonry card grid with an image/text filter, sort by publ
 
 The sidebar scopes the view to everything, unread only, a single feed, or a whole category. The Unread and Starred views show their totals across the whole reader, and a feed with unread entries is set in bold with an unread mark beside its name. Per-entry starring is bound to `f`; bulk mark-as-read (`Shift-A`) honours whatever scope is active rather than clearing the whole account. Entries mark themselves read after 1.5 seconds in the viewport.
 
+The app's search dialog searches feed entries too, by title, author and article text, and a hit opens in the reader (see [search](search.md)).
+
 Feed, category, All, Unread and Starred selections are saved in the URL and browser history. Back and Forward restore earlier selections, and reloading or sharing the URL opens the same selection. Clicking the active feed or category returns to All and adds a history entry. Returning from settings keeps the selection; a feed or category that no longer exists falls back to All.
 
 Video embedded in a post plays inline with ordinary controls. Nothing autoplays — a grid of cards all starting at once is not what scrolling a reader asks for — and the image/text filter hides inline video along with pictures, since a filter that left clips playing would only mean "some of the media". Embeds resolve through a host allowlist (YouTube, youtube-nocookie, Vimeo) rather than passing a provider's own iframe HTML through the sanitizer.
@@ -28,14 +30,16 @@ Manage subscriptions, categories, and OPML import/export from the sprocket-icon 
 istota-skill feeds list                      # subscribed feeds
 istota-skill feeds categories                # categories
 istota-skill feeds entries                   # entries
-istota-skill feeds add URL                   # subscribe
-istota-skill feeds remove ID                 # unsubscribe
-istota-skill feeds refresh                   # mark feeds due for the next poll
+istota-skill feeds add --url URL [--category SLUG]   # subscribe
+istota-skill feeds remove --id ID            # unsubscribe (or --url URL)
+istota-skill feeds refresh [--id ID]         # mark feeds due for the next poll
 istota-skill feeds poll                      # poll everything due, now
 istota-skill feeds prune [--dry-run]         # apply the entry retention policy
 istota-skill feeds import-opml PATH
-istota-skill feeds export-opml
+istota-skill feeds export-opml [--output PATH]
 ```
+
+A scheduled job that runs with limited network access cannot use `add` or `import-opml`: both choose an address the daemon will fetch, so they are refused with `egress_limited` (see [egress](../architecture/egress.md)).
 
 `run-scheduled` is the scheduler's entry point, not something to run by hand. The scheduler looks every five minutes and queues it only when at least one feed is due. Unlike `poll`, it caps its burst at 50 feeds by default; the due list is oldest-first, so a larger backlog drains over consecutive ticks rather than being dropped. `--limit` overrides in both directions.
 
@@ -77,7 +81,7 @@ Are.na runs on the v3 API. Six block types have typed builders (`Text`, `Image`,
 
 ## Storage
 
-Per-user `feeds.db` at `Config.module_db_path(user_id, "feeds")`, with tables `feed_categories`, `feeds`, `feed_entries`, `entry_images`, and `schema_meta` (schema v8). Settings live as rows keyed under `feeds_settings.*` — `default_poll_interval_minutes`, `image_dedupe_window_days`, `entry_retention_days` and `max_entries_per_feed`.
+Per-user `feeds.db` at `Config.module_db_path(user_id, "feeds")`, with tables `feed_categories`, `feeds`, `feed_entries`, `entry_images`, `schema_meta`, and the full-text index `feed_entries_fts` (schema v10). Settings live as rows keyed under `feeds_settings.*` — `default_poll_interval_minutes`, `image_dedupe_window_days`, `entry_retention_days` and `max_entries_per_feed`.
 
 A poll **refreshes** an entry it already holds rather than discarding it, so a provider-side fix reaches entries already on file. User state (read status, starred, starred timestamp) is never overwritten, and a field is only replaced by a non-empty value, so a sparser re-fetch cannot blank a title you already have. The "N new" count still counts only genuinely new inserts.
 

@@ -28,21 +28,21 @@ TLS uses the system trust store. For a site with a locally signed certificate, p
 
 ## What each user sets
 
-One vault entry per install, in the user's credential vault (see [Credentials](../configuration/credentials.md)), under the `istota` group. Nothing else: there is no site file.
+One credential per install, added in Settings → Credentials or imported from the `istota/` group of a KeePass file (see [Credentials](../configuration/credentials.md)). Nothing else: there is no site file.
 
-The entry's name is `wordpress_` followed by the site's name, which is what `--site` takes: an entry `wordpress_blog` is `--site blog`. A user with one such entry never needs `--site`; with several, every call names one. Site names are lowercase letters, digits and underscores, starting with a letter.
+The credential's name is `wordpress_` followed by the site's name, which is what `--site` takes: an entry `wordpress_blog` is `--site blog`. A user with one such entry never needs `--site`; with several, every call names one. Site names are lowercase letters, digits and underscores, starting with a letter.
 
-| Vault field | Holds |
+| Field | Holds |
 |---|---|
-| URL | the site's HTTPS address, such as `https://blog.example.com`, with a path if WordPress lives in a subdirectory |
+| Site (URL in KeePass) | the site's HTTPS address, such as `https://blog.example.com`, with a path if WordPress lives in a subdirectory |
 | Username | the WordPress login |
 | Password | an application password, made in wp-admin under Users, Profile, Application Passwords |
 
-The URL field also binds the entry to its host. The skill sends the password only to a host the entry is bound to, so a site name or `--blog` the model chooses cannot send it anywhere else. On a subdomain multisite network, list each subsite host in the entry's `istota_hosts` attribute.
+The site field also binds the credential to its host. The skill sends the password only to a host the credential is bound to, so a site name or `--blog` the model chooses cannot send it anywhere else. On a subdomain multisite network, list each subsite host under "Also used on" (the `istota_hosts` custom field in KeePass).
 
-The site's entry counts once against the task's vault budget (`[security] vault_fetch_limit_per_task`), however many calls read it. The vault's own rules apply: it is withheld on a guest's turn and on a task nobody asked in a shared room, and with the credential broker on, a scheduled job needs its grant's scheduled use switched on.
+The site's credential counts once against the task's fetch budget (`[security] vault_fetch_limit_per_task`, default 10), however many calls read it. The credential rules apply: it is withheld on a guest's turn and on a task nobody asked in a shared room, and with the credential broker on, a scheduled job needs its grant's scheduled use switched on. The skill sends data off the deployment, so a scheduled job with limited network access also needs a `skill:wordpress` approval on its Network access card (see [egress](../architecture/egress.md)).
 
-`istota-skill wordpress sites` lists the `wordpress_*` entries by site name, without reading a password or making a request.
+`istota-skill wordpress sites` lists the `wordpress_*` credentials by site name, without reading a password or making a request.
 
 ## Asking before anything public
 
@@ -70,7 +70,7 @@ Drafts, pending posts and media uploads are not gated, and neither is a `fields 
 
 ## Multisite
 
-A network is one vault entry and one credential; a super admin's application password works on every site. `--blog SLUG` (subdirectory network) or `--blog HOST` (subdomain network) addresses one site. The skill checks that the site exists before acting on it, so a typo answers `unknown_blog` rather than acting on the main site.
+A network is one credential; a super admin's application password works on every site. `--blog SLUG` (subdirectory network) or `--blog HOST` (subdomain network) addresses one site. The skill checks that the site exists before acting on it, so a typo answers `unknown_blog` rather than acting on the main site.
 
 `plugins activate --network` asks core REST to network-activate a plugin. If the site refuses, including because it is not a network, the answer is `unsupported_on_multisite` and the plugin is not activated per site instead; network-activate it in the network admin.
 

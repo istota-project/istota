@@ -285,3 +285,29 @@ class TestThePerUserServiceInventory:
         assert all(services.values()), (
             "a service declares no label, so half the match above is dead for it"
         )
+
+
+class TestTheBundledSkillsTable:
+    """`docs/features/skills.md`'s "Bundled skills" table against the skill
+    directories, in both directions: a new skill nobody listed, or a row for
+    one that was removed."""
+
+    @staticmethod
+    def skill_dirs() -> set[str]:
+        root = ROOT / "src" / "istota" / "skills"
+        return {
+            p.name for p in root.iterdir()
+            if p.is_dir() and not p.name.startswith("_") and (p / "skill.md").exists()
+        }
+
+    @staticmethod
+    def table_rows() -> set[str]:
+        doc = (ROOT / "docs" / "features" / "skills.md").read_text()
+        section = doc.split("## Bundled skills", 1)[1].split("\n## ", 1)[0]
+        return set(re.findall(r"^\| `([a-z_]+)` \|", section, flags=re.MULTILINE))
+
+    def test_every_skill_directory_has_a_row_and_every_row_a_directory(self):
+        dirs, rows = self.skill_dirs(), self.table_rows()
+        assert len(dirs) >= 40, f"only {len(dirs)} skill directories found"
+        assert not dirs - rows, f"skills missing from the table: {sorted(dirs - rows)}"
+        assert not rows - dirs, f"rows naming no skill directory: {sorted(rows - dirs)}"

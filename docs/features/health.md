@@ -71,11 +71,16 @@ Garmin Connect OAuth tokens are not stored here — they live in the framework-l
 | `/health/labs/upload` | Drag-and-drop OCR review-and-confirm |
 | `/health/labs/marker?name=…` | Trend chart, related markers, clinical description, explainer card |
 | `/health/immunizations` | Registry table, coverage status, import controls |
+| `/health/immunizations/vaccine?name=…` | One vaccine's reference entry and schedule |
+| `/health/immunizations/import` | Bulk import from a pasted record or an uploaded document |
+| `/health/history` | Encounters and conditions |
+| `/health/history/import` | Import encounters from an uploaded document |
 | `/health/history/encounter?id=…` | Encounter detail — linked diagnoses, panels, and its documents |
 | `/health/history/diagnoses` | Conditions list; a paperclip badge opens that condition's documents |
 | `/health/immunizations/detail?id=…` | Per-record edit plus "Proof of immunization" |
 | `/health/medications` | Current prescriptions, OTC drugs and supplements, the stopped history, and an add form |
 | `/health/medications/detail?id=…` | Per-medication edit, its prescribing visit, and its documents |
+| `/health/documents` | Every stored document with the records it is attached to; the one place a document attached to nothing shows |
 | `/health/settings` | DOB/height/sex, display preferences (Garmin connect/sync lives on Settings → Connections) |
 
 ## Skill CLI
@@ -87,10 +92,11 @@ The `health` skill exposes `istota-skill health <subcommand>`. Key subcommands:
 - `trend`, `summary` — biomarker analysis
 - `upload`, `import-csv`, `export-csv` — bulk data operations
 - `settings`, `set` — profile and display preferences
-- `encounters`, `add-encounter`, `update-encounter`, `delete-encounter` — medical visits
+- `encounters`, `encounter`, `add-encounter`, `update-encounter`, `delete-encounter` — medical visits
+- `history-summary` — the new-doctor packet
 - `diagnoses`, `diagnosis`, `add-diagnosis`, `resolve-diagnosis`, `update-diagnosis`, `delete-diagnosis` — conditions
 - `link-encounter`, `unlink-encounter` — attach a condition to an appointment it was seen at, or detach it (both records are kept)
-- `immunizations`, `add-immunization`, `update-immunization`, `delete-immunization` — vaccine records
+- `immunizations`, `immunization`, `add-immunization`, `update-immunization`, `delete-immunization` — vaccine records
 - `medications`, `medication`, `add-medication`, `update-medication`, `stop-medication`, `delete-medication` — the medication regimen (`medications --status all --since D --until D` for what was current in a window)
 - `vaccine-refs`, `coverage`, `explain-immunization` — reference data and coverage
 - `import-immunizations` — bulk import from clipboard/paste

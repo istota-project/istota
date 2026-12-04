@@ -1,6 +1,6 @@
 # Google Workspace
 
-Access Google Drive, Gmail, Calendar, Sheets, Docs, and Chat through the [Google Workspace CLI](https://github.com/googleworkspace/cli) (`gws`). The bot uses `gws` commands via Bash with structured JSON output. [Contacts](contacts.md) uses the same Google connection through its own skill and the People API.
+Access Google Drive, Gmail, Calendar, Sheets, Docs, and Chat through the [Google Workspace CLI](https://github.com/googleworkspace/cli) (`gws`). The bot runs `gws` through the skill wrapper, `istota-skill google_workspace`, which returns structured JSON. [Contacts](contacts.md) uses the same Google connection through its own skill and the People API.
 
 The operator configures one OAuth client ID and secret for the instance. Each user then connects their own Google account and chooses which services Istota may access. Configuring the client does not grant access to any account or to an entire Workspace organization. Personal Google accounts can connect too, if the OAuth app's audience allows them.
 
@@ -134,7 +134,7 @@ Replacing the OAuth client ID requires users to reconnect: existing refresh toke
 
 ## Usage
 
-Once connected, the bot can use `gws` commands for any task that matches the skill triggers (e.g., "upload this to google drive", "create a spreadsheet", "check my google calendar").
+Once connected, the model loads the `google_workspace` skill from the on-demand menu when a request needs it (e.g., "upload this to google drive", "create a spreadsheet", "check my google calendar").
 
 The bot invokes `istota-skill google_workspace <args>` (the skill wrapper); the OAuth token is injected proxy-side rather than exposed to the model.
 
@@ -156,6 +156,7 @@ The bot invokes `istota-skill google_workspace <args>` (the skill wrapper); the 
 - The access token is routed through the credential proxy (`GOOGLE_WORKSPACE_CLI_TOKEN` is stripped from the subprocess env and injected server-side)
 - Network isolation allowlists specific Google API hosts (googleapis.com subdomains) when the user's Google credentials are present (authorized via the credential set, decoupled from prompt-time skill selection)
 - Users can only access their own Google account data
+- The skill sends data to Google, so a scheduled job with limited network access needs a `skill:google_workspace` approval on its Network access card before it can use it (see [egress](../architecture/egress.md))
 - Disconnect removes all stored tokens immediately
 - The per-user scope selection is clamped to the instance ceiling server-side, at connect time — a client asking for more than the operator offers gets the operator's level, not its own
 - The token is what Google enforces. The scope selection narrows what a user hands over; it is not a second authorization layer, and the network allowlist is not keyed on it
