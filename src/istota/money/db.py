@@ -627,6 +627,35 @@ def is_content_hash_synced(
     return cursor.fetchone() is not None
 
 
+def monarch_synced_ids_by_content_hash(
+    conn: sqlite3.Connection,
+    content_hash: str,
+    profile: str,
+) -> list[str]:
+    """The Monarch ids of ``profile``'s synced transactions carrying ``content_hash``.
+
+    Recategorized rows are included: their original entry is still in the ledger.
+    """
+    rows = conn.execute(
+        "SELECT monarch_transaction_id FROM monarch_synced_transactions "
+        "WHERE content_hash = ? AND profile = ?",
+        (content_hash, profile),
+    ).fetchall()
+    return [row[0] for row in rows]
+
+
+def is_csv_content_hash_imported(
+    conn: sqlite3.Connection,
+    content_hash: str,
+) -> bool:
+    """Whether a file import booked a transaction with ``content_hash``."""
+    row = conn.execute(
+        "SELECT 1 FROM csv_imported_transactions WHERE content_hash = ? LIMIT 1",
+        (content_hash,),
+    ).fetchone()
+    return row is not None
+
+
 # =============================================================================
 # CSV import tracking
 # =============================================================================
