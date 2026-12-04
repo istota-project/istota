@@ -7477,6 +7477,39 @@ def check_skill_overlay_reindex(config: Config) -> list:
     return touched
 
 
+# Daily: the retention knobs count in days, and a pass lists every user's and
+# room's `memories/` on the mount.
+MEMORY_MAINTENANCE_INTERVAL = 86400
+
+
+def check_memory_maintenance(config: Config) -> None:
+    """Memory retention for every user and every room, once a day (ISSUE-1079).
+
+    It ran at the end of a night that wrote a dated file, so a quiet user, a
+    NO_NEW_MEMORIES night or any failure pruned nothing, and a room whose
+    traffic stopped kept its files for good. It makes no model call, so it sits
+    here for the reason `check_skill_overlay_reindex` gives, behind neither
+    `sleep_cycle.enabled` nor the brain breaker. Each half on its own
+    connection, as `_run_sleep_cycles` does, so one failing still lets the
+    other run. Never raises.
+    """
+    from .memory.sleep_cycle import (
+        run_channel_memory_maintenance,
+        run_user_memory_maintenance,
+    )
+
+    try:
+        with db.get_db(config.db_path) as conn:
+            run_user_memory_maintenance(conn, config)
+    except Exception as e:  # noqa: BLE001 - never take the loop down
+        logger.error("Memory retention pass failed: %s", e)
+    try:
+        with db.get_db(config.db_path) as conn:
+            run_channel_memory_maintenance(conn, config)
+    except Exception as e:  # noqa: BLE001 - never take the loop down
+        logger.error("Channel memory retention pass failed: %s", e)
+
+
 def check_sandbox_cache_sweep(config: Config) -> list:
     """Bound the per-user package caches, wherever this deployment puts them.
 
@@ -11126,6 +11159,9 @@ def build_interval_gates(
     def _overlay_reindex(now: float) -> None:
         check_skill_overlay_reindex(config)
 
+    def _memory_maintenance(now: float) -> None:
+        check_memory_maintenance(config)
+
     def _db_backup_run(now: float) -> None:
         _run_db_backup(config)
 
@@ -11611,6 +11647,15 @@ def build_interval_gates(
                 and c.has_workspace
                 and c.scheduler.skill_overlay_reindex_interval
             ),
+            background=True,
+        ),
+        # ISSUE-1079. Retention, which used to run only after a night that
+        # wrote a dated file. Seeded to 0 like the overlay reindex: a deploy
+        # more often than daily would otherwise never reach the interval.
+        IntervalGate(
+            name="memory-maintenance",
+            run=_memory_maintenance,
+            fixed_interval=MEMORY_MAINTENANCE_INTERVAL,
             background=True,
         ),
         IntervalGate(

@@ -109,6 +109,9 @@ EXPECTED_BINDINGS: list[tuple[str, str | None]] = [
     ("phone-room-backfill", None),
     ("whatsapp-pairing", None),
     ("skill-overlay-reindex", "skill_overlay_reindex_interval"),
+    # Memory retention, out of the sleep cycle's write path (ISSUE-1079): a
+    # fixed daily look, beside the overlay reindex and for the same reason.
+    ("memory-maintenance", None),
     ("vault-retire", None),
     ("credential-backup", "credential_backup_interval"),
     ("credential-maintenance", None),
@@ -157,6 +160,7 @@ EXPECTED_BACKGROUND = {
     "sandbox-cache-sweep",
     "avatar-import",
     "skill-overlay-reindex",
+    "memory-maintenance",
     "vault-retire",
     "operator-persona",
     "db-backup",

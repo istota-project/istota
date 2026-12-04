@@ -130,8 +130,8 @@ Off by default. Enable with `[playbooks] enabled = true`.
 
 The user sleep cycle (`process_user_sleep_cycle()` in `memory/sleep_cycle.py`) runs nightly per user in their local timezone:
 
-1. **Load state.** `sleep_cycle_state` records the last processed task ID per user.
-2. **Gather day data.** Tasks completed since the last run, partitioned into INTERACTIVE (turns the user wrote: `talk`, `email`, `web`, `sms`, `whatsapp`, `repl`, `cli` and `istota_file`) and AUTOMATED (every other source type, such as `scheduled`, `briefing`, `subtask` and `assignment`). Only the user's own turns are gathered, and skill and command tasks are left out. Interactive sources get 80% of a 50,000-char budget; tasks within a conversation are grouped; per-task allocation is proportional to content length with tail-biased truncation (40% head + 60% tail) so conclusions survive.
+1. **Load state.** `sleep_cycle_state` records the last task the user's cycle read, by completion time and id.
+2. **Gather day data.** Tasks completed after the last one read, within `lookback_hours` on a first run and twice that afterwards, partitioned into INTERACTIVE (turns the user wrote: `talk`, `email`, `web`, `sms`, `whatsapp`, `repl`, `cli` and `istota_file`) and AUTOMATED (every other source type, such as `scheduled`, `briefing`, `subtask` and `assignment`). Only the user's own turns are gathered, and skill and command tasks are left out. Interactive sources get 80% of a 50,000-char budget; tasks within a conversation are grouped; per-task allocation is proportional to content length with tail-biased truncation (40% head + 60% tail) so conclusions survive.
 3. **Build extraction prompt.** Includes the gathered data, the current USER.md (so the model skips already-known facts), and a list of suggested predicates with usage hints. The prompt asks for three sections — `MEMORIES:` (bullets), `FACTS:` (JSON triples), `TOPICS:` (JSON map of `ref:N → category`).
 4. **Invoke** the configured brain (`make_brain(config.brain).execute`) text-only — no tools, no streaming, no sandbox; not via the task queue. The model defaults to the `extraction_model` role (`"general"`).
 5. **Parse the structured output.** A regex-based parser extracts the three sections; missing or malformed sections degrade gracefully (treat the whole response as memories, empty facts, empty topics). Personal attributes and relationships are routed to FACTS only — they're not duplicated as MEMORY bullets.
@@ -139,12 +139,10 @@ The user sleep cycle (`process_user_sleep_cycle()` in `memory/sleep_cycle.py`) r
 7. **Insert facts** into `knowledge_facts` via `add_fact()` (with fuzzy dedup).
 8. **Pick a dominant topic** from the TOPICS map (most common across refs) and pass it to `index_file()` so the dated chunks inherit a topic.
 9. **Index** the dated memory file under `source_type = "memory_file"`.
-10. **Advance** `sleep_cycle_state.last_processed_task_id`.
-11. **Prune old dated files** via `cleanup_old_memory_files()`.
-12. **Prune old chunks** via `cleanup_old_chunks()` (see below).
-13. **Curate USER.md** if `curate_user_memory = true` (see below).
+10. **Advance** the watermark (`last_processed_completed_at`, `last_processed_task_id`) to the last task this run read. A task that finishes while the model is running, or a lower-numbered task that finishes after a later one, is read by the next run. A refused write or a failed model call records the run without advancing it, so the cycle waits for its next scheduled run.
+11. **Curate USER.md** if `curate_user_memory = true` (see below).
 
-The channel sleep cycle (`process_channel_sleep_cycle()`) is the same shape but keyed on `conversation_token`, runs in UTC, auto-discovers active channels from the last `lookback_hours`, attributes each task by `user_id`, focuses on shared context (decisions, agreements, action items), and indexes under `channel:{token}` with `source_type = "channel_memory"`.
+The channel sleep cycle (`process_channel_sleep_cycle()`) is the same shape but keyed on `conversation_token`, runs in UTC, auto-discovers active channels from the last two `lookback_hours`, attributes each task by `user_id`, focuses on shared context (decisions, agreements, action items), and indexes under `channel:{token}` with `source_type = "channel_memory"`.
 
 Both cycles call the primary brain directly rather than through the executor's fallback. When the primary brain is unavailable (a usage limit, a missing model), the whole pass is skipped, curation and playbook distillation included, and one operator alert is sent; the next run waits for the brain's cooldown.
 
@@ -236,7 +234,9 @@ ORDER BY key;
 - Dated memory **files** under `memories/` (existing behavior; pruned by `cleanup_old_memory_files()` based on the date in the filename).
 - Ephemeral `memory_chunks` rows for the user's namespace, scoped to source types `conversation`, `memory_file`, and `channel_memory` (`cleanup_old_chunks()` in `memory/search.py`).
 
-Durable chunks (`user_memory`, `channel_memory_durable`, `skill_overlay`) are never pruned by age — they refresh on file edit. Playbook chunks follow `[playbooks] retention_days` instead. The channel sleep cycle runs the same chunk sweep scoped to `channel_memory` only, gated by `[channel_sleep_cycle] memory_retention_days`.
+Durable chunks (`user_memory`, `channel_memory_durable`, `skill_overlay`) are never pruned by age — they refresh on file edit. Playbook chunks follow `[playbooks] retention_days` instead. Rooms get the same sweep on `[channel_sleep_cycle] memory_retention_days`: their dated files and their ephemeral chunks, under every alias of the room.
+
+Retention runs once a day on its own scheduler pass (`scheduler.check_memory_maintenance`), separate from the nightly extraction: for every configured user, and for every room with a folder under `Channels/` or indexed rows under `channel:<token>`. It runs whatever the extraction did, including on a night with no interactions, and it does not wait for the sleep cycle to be enabled or for the brain to be available, since it makes no model call. Before ISSUE-1079 it ran only at the end of a night that wrote a dated file, so a quiet user or an idle room was never pruned.
 
 `cleanup_old_chunks()` cascades deletes to `memory_chunks_vec` row-by-row (the vec table has no trigger; the FTS5 trigger handles `memory_chunks_fts` automatically). The cutoff is computed with `strftime('%Y-%m-%d %H:%M:%S')` to match SQLite's `datetime('now')` column default exactly — using Python's `isoformat()` would emit a `T` separator that lex-compares greater than the SQLite space form, deleting up to 24 hours of rows on the cutoff day.
 
@@ -271,7 +271,7 @@ The executor injects memory in this order (briefings get none of it):
 |---|---|---|
 | `enabled` | `true` | Run nightly memory extraction |
 | `cron` | `"0 2 * * *"` | Schedule (user's timezone) |
-| `lookback_hours` | `24` | How far back to gather day data |
+| `lookback_hours` | `24` | How far back a first run gathers; later runs read every task after the last one read, up to twice this far back |
 | `memory_retention_days` | `0` | Prune dated files **and** ephemeral chunks (`conversation`, `memory_file`, `channel_memory`) older than N days. 0 = unlimited |
 | `auto_load_dated_days` | `3` | Days of dated memories injected into prompts; 0 disables |
 | `curate_user_memory` | `false` | Run op-based USER.md curation after extraction |
@@ -286,7 +286,7 @@ The executor injects memory in this order (briefings get none of it):
 |---|---|---|
 | `enabled` | `true` | Run channel memory extraction |
 | `cron` | `"0 3 * * *"` | Schedule (UTC) |
-| `lookback_hours` | `24` | How far back to gather channel data |
+| `lookback_hours` | `24` | As for the user cycle, per room |
 | `memory_retention_days` | `0` | Prune dated channel files and `channel_memory` chunks older than N days |
 | `extraction_model` | `"general"` | Role used for the channel extraction call |
 
@@ -322,7 +322,7 @@ Memory tables in SQLite (`schema.sql`):
 
 | Table | Purpose |
 |---|---|
-| `sleep_cycle_state` | Per-user nightly state (`last_run_at`, `last_processed_task_id`) |
+| `sleep_cycle_state` | Per-user nightly state (`last_run_at`, and the last task read: `last_processed_completed_at`, `last_processed_task_id`) |
 | `channel_sleep_cycle_state` | Same, keyed on `conversation_token` |
 | `memory_chunks` | Indexed text chunks (`source_type` ∈ `conversation`, `memory_file`, `user_memory`, `skill_overlay`, `channel_memory`, `channel_memory_durable`, `playbook`); `topic`, `entities`, `metadata_json` columns |
 | `memory_chunks_fts` | FTS5 virtual table, trigger-synced from `memory_chunks` |
