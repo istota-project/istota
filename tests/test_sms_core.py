@@ -288,6 +288,30 @@ class TestInboundDomainHandling:
             assert conn.execute("SELECT count(*) FROM messages WHERE body IN ('YES', '!help')").fetchone()[0] == 2
             assert conn.execute("SELECT count(*) FROM tasks").fetchone()[0] == 1
 
+    def test_a_command_with_leading_whitespace_is_still_a_command(self, tmp_path):
+        """ISSUE-1071: a keyboard or a paste can put whitespace before the `!`.
+        The test ran on the raw text, so the command went to the model."""
+        calls = []
+
+        def send(req):
+            calls.append(req.text)
+            return SmsSendResult(f"opaque-{len(calls)}", "accepted", 1)
+
+        config = _config(tmp_path)
+        providers = _providers(_adapter(send))
+
+        result = asyncio.run(_handle(
+            config, providers, _inbound(
+                provider_message_id="help", provider_event_id="event-help", text="\n !help",
+            )
+        ))
+
+        assert result.disposition == "command"
+        assert result.command_text == "!help"
+        assert "Available commands" in calls[0]
+        with db.get_db(config.db_path) as conn:
+            assert conn.execute("SELECT count(*) FROM tasks").fetchone()[0] == 0
+
     def test_inactive_provider_and_unknown_number_are_acknowledged_without_rows(
         self, tmp_path, caplog
     ):
