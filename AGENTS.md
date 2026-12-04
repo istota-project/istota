@@ -71,6 +71,8 @@ src/istota/
 │   ├── _cli_config_dir.py  # A fresh per-run `CLAUDE_CONFIG_DIR`: the O_EXCL writer, the onboarding seed, the credentials link, `make_cli_config_dir` → brain.md
 │   ├── _tool_harness.py  # The shared tool-server start (native and CLI) and the CLI tool harness: the launcher config, hello and gate files, the pid reader with its descent check, the watcher; `tool_harness`, `HarnessHandle`, `set_cli_root`, `release_calls` → brain.md
 │   └── _web_fetch_mcp.py # The harness's second MCP server, `istota_web`: the daemon-side WebFetch for the CLI, unwrapped, env cleared, its policy from a 0600 file → brain.md
+├── llm/                  # Provider abstraction under the native brain: OpenAI-compatible providers, the model catalogue and discovery → brain.md
+├── agent/                # The brain-agnostic agent loop between `llm/` and `session/`: loop, tool types, hooks, events → brain.md
 ├── memory/               # search.py, knowledge_graph.py, sleep_cycle.py, curation/
 ├── assignments/          # Goals Istota carries across days: store.py (row access), charter.py, validators.py, lifecycle.py (the one state writer), caller.py (user turn, wake or neither), budget.py (the ledger and ceilings), wakes.py (due wakes, the wake task, pickup, orphan reaping), scratchpad.py (snapshots, user edits, repair), prompt.py (the wake prompt), view.py (the board the CLI and the page share) → assignments.md
 ├── skills/               # Self-contained skills (skill.md + optional CLI)
@@ -85,7 +87,7 @@ src/istota/
 ├── config.py             # TOML loader + DB-overlay (user_profiles / user_resources / briefing_configs)
 ├── config_mapper.py      # Maps a parsed TOML document onto the `Config` dataclass tree → leaf-modules.md
 ├── apply.py              # `istota apply -f plan`: config.toml and the settings plan's other sections, exit 0/2/1 → config.md
-├── settings_plan/        # The application-settings plan behind `istota apply` and `istota snapshot`: schema, engine (ordering, preconditions, result), report, one adapter per store (profiles, resources, briefings, shared_briefings, files, secrets), paths, snapshot, and role_input (the management role's variables → plan and sidecar) → config.md
+├── settings_plan/        # The application-settings plan behind `istota apply` and `istota snapshot`: schema, engine (ordering, preconditions, result), report, one adapter per store (profiles, resources, briefings, group_briefings, shared_briefings, files, secrets), paths, snapshot, and role_input (the management role's variables → plan and sidecar) → config.md
 ├── config_editor/        # The web config editor's core: reference (example docs, credential files, setup paths), secrets (one secret-path predicate, sentinels), edits (a change set previewed: ops or raw, credentials, admins, the lockout checks, the redacted document diff `istota apply` prints too), schema (read-only and risky keys, table paths, editor kinds, `MODEL_FIELDS`), check (`istota apply --check` in a child process), models (the `model` / `model_unknown` problems that check reports), requests (the `config_change_requests` table, credentials sealed until the host takes a row), handoff (the files `istota config-request take` writes for the host applier), applier (whether the host applier is there, the trigger file, `managed.json` read fail-closed) → config.md, web-ui.md
 ├── context.py            # Hybrid conversation context selection
 ├── db.py                 # SQLite operations (framework tables)
@@ -125,9 +127,11 @@ src/istota/
 │   ├── lookup.py         # Finding a room a person named, among their own rooms → transport.md
 │   ├── surfaces.py       # What role each surface plays in the room model, in one table → leaf-modules.md
 │   └── provision.py      # Default Talk rooms (general/logs/alerts) for a user → leaf-modules.md
+├── groups/               # Human groups: policy, service (membership, roles, archive transactions), rooms (group-owned rooms), memory (the notebook), files (web file events), system (All users), routes → web-ui.md, transport.md
+├── repl/                 # The `istota repl` terminal session: each line a `repl` task run inline, events rendered to the terminal
 ├── prompts/              # Loaders for the system half's standing instructions
 │   └── persona.py        # The operator persona at `{root}/PERSONA.md`: shipped digests, the conffile sync, the last good copy → prompts.md
-├── sharing/              # Shared with Istota over open protocols: sources (the `shared_sources` store and its reach), ics (feeds and their poll), events (Istota's calendar and its feed token), itip (invitations and replies), ocm and ocm_routes (Open Cloud Mesh), feed_routes (the public calendar feed) → sharing.md
+├── sharing/              # Shared with Istota over open protocols: sources (the `shared_sources` store and its reach), ics (feeds and their poll), events (Istota's calendar and its feed token), itip (invitations and replies), ocm, ocm_routes and ocm_files (Open Cloud Mesh), feed_routes (the public calendar feed) → sharing.md
 ├── relay/                # Relay questions between users: relays, destinations, requests (the `whatsapp_skill_requests` table) → relay.md
 ├── sandbox/              # A task's runtime and its boundaries → sandbox.md
 │   ├── task_env.py       # `build_task_runtime`: one task's env, the credential split, the proxies, the bind list → sandbox.md
@@ -173,6 +177,7 @@ src/istota/
 │   ├── exec_protocol.py  # The exec transport's wire format → devbox.md
 │   └── exec_client.py    # The other end, copied into each task's shim directory → devbox.md
 ├── workspace/            # Places, task reach, safe listing/writes and personal pins → web-ui.md
+├── google/               # drive.py: the read-only Google Drive listing for the workspace page → web-ui.md
 ├── search/               # Federated web search: core, provider registry, framework sources and links → search.md
 ├── notifications/        # Delivery, the inbox behind the bell, and its sources → notifications.md
 │   ├── delivery.py       # Talk / Email / ntfy dispatcher, distinct from the inbox below
@@ -180,12 +185,13 @@ src/istota/
 │   ├── sources.py        # The resolver seam: rows, views, actions, the registry → notifications.md
 │   ├── resolvers/        # One module per source: id, dedup key, producer helpers, resolver → notifications.md
 │   └── ntfy_headers.py   # RFC 2047 encoding for ntfy header values (stdlib-only leaf, shared by transport + skill)
+├── push/                 # Native push: the device registry, APNs and relay delivery, the dispatcher, badge preferences → push.md
 ├── usage/                # Token usage: telemetry, the cost render rule, the plan's windows → leaf-modules.md
 │   ├── telemetry.py      # Normalized per-attempt token/cost telemetry → leaf-modules.md
 │   ├── render.py         # The cost render rule for token-usage surfaces → leaf-modules.md
 │   └── subscription.py   # The Claude Code plan's rate-limit windows: one fetch, one disk cache → leaf-modules.md
 ├── webui/                # The FastAPI web UI backend → web-ui.md
-│   ├── app.py            # Authenticated web UI (Nextcloud OAuth2 + admin dashboard)
+│   ├── app.py            # Authenticated web UI (email and Nextcloud OAuth2 sign-in, admin dashboard)
 │   ├── auth.py           # Native email identities, scrypt passwords, one-use links and session epochs
 │   ├── webhook_receiver.py  # FastAPI: Overland GPS, etc.
 │   ├── garmin_routes.py  # Module-agnostic Garmin auth router (/api/garmin/*), shared by Health + Location
@@ -220,12 +226,12 @@ src/istota/
 │   ├── sandbox_cache_sweeper.py  # Bounds the on-disk package caches the sandbox keeps per user → maintenance.md
 │   ├── log_redact.py     # The filter `istota-stack logs` puts every line through: secret-file values, then web addresses; fails closed, runs with the VM host's python3 → maintenance.md
 │   └── host_pressure.py  # Host memory instrumentation: PSI/meminfo/tmpfs, shmem attribution → maintenance.md
-├── nextcloud/            # OCS + WebDAV client: _http (ocs_request/dav_request/OcsError/path scoping), capabilities, shares, users, dav, notifications, talk_files (a local file copied into a Talk conversation's folder for a share), tree_watch (whether anything the pollers read changed, by ETag, and the mount told; #939 → scheduler.md), rclone_rc (the mount's rc, three calls only → deployment.md)
+├── nextcloud/            # OCS + WebDAV client: _http (ocs_request/dav_request/OcsError/path scoping), capabilities, shares, users, dav, notifications, avatars (a user's Nextcloud avatar, real or generated), talk_files (a local file copied into a Talk conversation's folder for a share), tree_watch (whether anything the pollers read changed, by ETag, and the mount told; #939 → scheduler.md), rclone_rc (the mount's rc, three calls only → deployment.md)
 │   ├── talk.py, ocs.py   # The Talk client and the OCS envelope leaf
 │   ├── user_metadata.py  # NC user metadata
 │   └── compat.py         # The None-returning variants four best-effort daemon paths depend on
-├── mail/                 # Email plumbing that is not a transport: support (get_email_config, thread helpers, cleanup), ownership, outbound_policy, drafts, sender_flags (the per-sender record of suspected injection attempts and the hold it causes), accounts (the mail accounts users connect: registry, passwords, `resolve_for_daemon`), connect (the one place an IMAP or SMTP connection is built: verified TLS, `imap_security`/`smtp_security`, resolve-check-connect for a typed host, `classify_error`), html_template (the document and inline styles of every HTML mail Istota composes itself: briefings and auth mail)
-├── browser/              # Admission to the single-threaded browser API, and browser profile identity
+├── mail/                 # Email plumbing that is not a transport: support (get_email_config, thread helpers, cleanup), ownership, outbound_policy, drafts, account_tests (a connected account's connection test, handed from the web process to the daemon), sender_flags (the per-sender record of suspected injection attempts and the hold it causes), accounts (the mail accounts users connect: registry, passwords, `resolve_for_daemon`), connect (the one place an IMAP or SMTP connection is built: verified TLS, `imap_security`/`smtp_security`, resolve-check-connect for a typed host, `classify_error`), html_template (the document and inline styles of every HTML mail Istota composes itself: briefings and auth mail)
+├── browser/              # Admission to the single-threaded browser API, browser profile identity, and how far the image's Chrome trails Google's stable release
 │   └── document_render.py  # A web render bundle (`web/src/render/`) sent to the browser's `/render-document`, an image back; the page never calls istota → leaf-modules.md
 ├── lib/                  # Dependency-free leaves; nothing here imports from `istota` → leaf-modules.md
 │   ├── sqlite_util.py    # One SQLite open, each caller's pragma set as parameters; no journal_mode, deliberately → leaf-modules.md
@@ -260,13 +266,15 @@ src/istota/
 ├── briefings/            # Personal/group briefings — source grants, generation, edition/delivery ledger, reader/settings routes (group operations in `group_service.py`, HTTP-free, so a skill CLI can call them) and migration → briefings.md
 ├── feeds/                # Native RSS/Atom/Tumblr/Are.na — poller, SQLite, routes, OPML, image_dedupe
 ├── health/               # Body stats, bloodwork, biomarker trends, encounters, immunizations, Garmin, OCR
+├── money/                # Accounting, invoices, work log, portfolio snapshots, the quarterly tax estimator → money.md
+├── wallet/               # Payment cards, purchase policy and authorization, card-fill claims → wallet.md
 └── location/             # Per-user location.db module (pings, places, visits, state, migration)
     └── logic.py          # Place stats / cluster discovery (shared web ⇄ skill)
 ```
 
 The root holds only what `tests/test_package_layout.py`'s `ROOT_ALLOWLIST` names. A new module goes in the package for its subsystem; adding one to the root is a deliberate one-line change to that list. Packages created for the layout keep an empty `__init__.py`, and `lib/` imports nothing from `istota`.
 
-Alongside `src/`: `host/` (the dedicated VM: `provision.sh`, `istota-stack`, the systemd units, the Lima template and cloud-init; `.claude/rules/deployment.md`), `config/` (config.toml, persona.md, emissaries.md, system-prompt.md, guidelines/ — read by the daemon, never bound into the sandbox; skill bodies live in `src/istota/skills/`), `ansible/` (the optional management role for an estate-managed VM: writes `host.env`, the secrets and an `istota apply` plan, then calls `provision.sh` and `istota-stack`; `tests/test_management_role.py` holds its names to the code), `docker/` (full-stack compose), `web/` (SvelteKit, adapter-static, base `/istota`), `docs/` (the documentation markdown, referenced by path from Ansible, compose, the rules files and source docstrings — the files stay here), `docs-site/` (the Docusaurus site that renders it; `.md` is CommonMark, and a new page is listed in its `sidebars.ts`), `tests/`, `testbed/` (the deployment tiers' staging environment; its own `pyproject.toml`, never imported by `src/istota/` — see `.claude/rules/testbed.md`), `schema.sql`.
+Alongside `src/`: `host/` (the dedicated VM: `provision.sh`, `istota-stack`, the systemd units, the Lima template and cloud-init; `.claude/rules/deployment.md`), `config/` (config.toml, persona.md, emissaries.md, worldview.md, system-prompt.md, guidelines/ — read by the daemon, never bound into the sandbox; skill bodies live in `src/istota/skills/`), `ansible/` (the optional management role for an estate-managed VM: writes `host.env`, the secrets and an `istota apply` plan, then calls `provision.sh` and `istota-stack`; `tests/test_management_role.py` holds its names to the code), `docker/` (full-stack compose), `web/` (SvelteKit, adapter-static, base `/istota`), `docs/` (the documentation markdown, referenced by path from Ansible, compose, the rules files and source docstrings — the files stay here), `docs-site/` (the Docusaurus site that renders it; `.md` is CommonMark, and a new page is listed in its `sidebars.ts`), `tests/`, `testbed/` (the deployment tiers' staging environment; its own `pyproject.toml`, never imported by `src/istota/` — see `.claude/rules/testbed.md`), `schema.sql`.
 
 ## Key Concepts
 
@@ -287,7 +295,7 @@ Alongside `src/`: `host/` (the dedicated VM: `provision.sh`, `istota-stack`, the
 
 ### Admin / Non-Admin Isolation
 
-Admin user IDs in the admins file, `ISTOTA_ADMINS_FILE` (`/data/config/admins` on the stack, `/etc/istota/admins` when unset; empty = all admin). Non-admins: scoped mount, no DB write, no subtasks, `admin_only` skills filtered.
+Admin user IDs in the admins file, `ISTOTA_ADMINS_FILE` (`/data/config/admins` on the stack, `/etc/istota/admins` when unset; empty = everyone on a single-user install, nobody otherwise, and the web admin dashboard fails closed). Non-admins: scoped mount, no DB write, no subtasks, `admin_only` skills filtered.
 
 ### Shared rooms
 
@@ -342,7 +350,7 @@ Indentation is **spaces, never tabs**, declared in `.editorconfig` at the repo r
 
 The web UI's design system is the `@minot/ui` package (its own repository, minot), pinned to an exact version in `web/package.json`; its design-language doc is `web/node_modules/@minot/ui/AGENTS.md`.
 
-Python is **linted but not formatted**. `ruff check` runs clean over the seven paths the command below names; the rule set is pinned in `[tool.ruff.lint]` to ruff's defaults (`E4`, `E7`, `E9`, `F`) with no formatting-adjacent rules. **Do not run `ruff format`**: it is not adopted, the hand formatting in the tree is the baseline, and a reformat would rewrite roughly 715 of 910 files and carry `git blame` with it. A deliberate unused import is marked `# noqa: F401` with the reason, not left to be pruned by the next `--fix` run.
+Python is **linted but not formatted**. `ruff check` runs clean over the seven paths the command below names; the rule set is pinned in `[tool.ruff.lint]` to ruff's defaults (`E4`, `E7`, `E9`, `F`) with no formatting-adjacent rules. **Do not run `ruff format`**: it is not adopted, the hand formatting in the tree is the baseline, and a reformat would rewrite roughly 1,850 of 2,100 files and carry `git blame` with it. A deliberate unused import is marked `# noqa: F401` with the reason, not left to be pruned by the next `--fix` run.
 
 ## Verification
 
