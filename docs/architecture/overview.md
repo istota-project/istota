@@ -10,6 +10,7 @@ flowchart TB
         talk["Nextcloud Talk"]
         web["Web chat"]
         email["Email (IMAP)"]
+        phone["WhatsApp · SMS"]
         repl["CLI / REPL"]
         file["TASKS.md"]
     end
@@ -17,6 +18,7 @@ flowchart TB
     subgraph automated["Automated triggers — scheduler-polled, no live user"]
         cron["CRON.md<br/>(scheduled jobs)"]
         brief["Briefings"]
+        wake["Assignment wakes"]
     end
 
     interactive --> ingest(["ingest_message /<br/>create_task"])
@@ -49,17 +51,17 @@ Tool calling, function dispatch, and the agent loop live in the brain, not the e
 
 Every interaction follows the same path:
 
-1. **Input** arrives from one of several channels (Talk message, web chat, email, TASKS.md edit, CLI/REPL command, cron trigger)
+1. **Input** arrives from one of several channels (Talk message, web chat, WhatsApp, SMS, email, TASKS.md edit, CLI/REPL command, cron trigger, briefing, assignment wake)
 2. A turn on a room surface is first **recorded** in the room's transcript. In a room more than one person reads, the speech gate then decides whether the bot answers, and only an answered turn goes on. See [rooms and multi-user chat](rooms.md)
 3. A **task** is created in the SQLite `tasks` table with status `pending`
 4. The **scheduler** dispatches a `UserWorker` thread for the task's user
 5. The worker **claims** the task (atomic `UPDATE...RETURNING`, setting status to `locked` then `running`)
-6. The **executor** assembles the prompt: persona + resources + memory + context + skills + guidelines + the actual request
-7. The executor resolves which brain to use for this task's source type (`resolve_brain_kind`), builds a `BrainRequest`, and calls `brain.execute(req)`, rerunning through the fallback brain if the primary is unavailable. The default `ClaudeCodeBrain` invokes `claude -p - --output-format stream-json` as a subprocess
+6. The **executor** assembles the prompt in two halves: standing instructions (identity, emissaries, persona, workspace, tools, rules, guidelines, skills) as the system half, and task material (memory + context + the actual request) as the user half
+7. The executor resolves which brain to use (`resolve_brain_kind`: the room's or job's pinned kind, then the source type's override, then `[brain] kind`), builds a `BrainRequest`, and calls `brain.execute(req)`, rerunning through the fallback brain if the primary is unavailable and the kind was not pinned. The default `ClaudeCodeBrain` invokes `claude -p - --output-format stream-json` as a subprocess
 8. The brain returns a `BrainResult`; the executor composes the final text (CM-aware), stores it in the DB, and delivers it to the originating channel
 9. Post-completion: conversation indexed for memory search, deferred DB operations processed, scheduled job counters reset
 
-Task lifecycle: `pending` -> `locked` -> `running` -> `completed` | `failed` | `pending_confirmation` -> `cancelled`
+Task lifecycle: `pending` -> `locked` -> `running` -> `completed` | `failed` | `pending_confirmation` | `cancelled`. A confirmed `pending_confirmation` task goes back to `pending` and runs again; a denied or expired one is `cancelled`. See [task lifecycle](task-lifecycle.md).
 
 ## From schedule to agent: the subtask handoff
 
@@ -122,9 +124,11 @@ Guardrails on this path: subtask creation is **admin-only**, prompt-only (never 
 |---|---|
 | `scheduler.py` | Main loop: daemon mode (long-running with WorkerPool) and single-pass mode |
 | `executor.py` | Builds prompts, constructs the per-task environment, orchestrates a `Brain`, composes results |
-| `brain/` | Pluggable model-invocation backend: `Brain` Protocol + `make_brain` factory, `BrainRequest`/`BrainResult` types, stream events, `ClaudeCodeBrain` (subprocess + stream-json + transient-API retry), and `NativeBrain` (Istota's in-process agent loop). The native loop's machinery lives in `llm/` (provider abstraction), `agent/` (the loop + tool dispatch), and `session/` (turn state + compaction). |
+| `brain/` | Pluggable model-invocation backend: `Brain` Protocol + `make_brain` factory, `BrainRequest`/`BrainResult` types, stream events, `ClaudeCodeBrain` (subprocess + stream-json + transient-API retry, its tools on the tool harness), and `NativeBrain` (Istota's in-process agent loop). The native loop's machinery lives in `llm/` (providers and the model catalogue), `agent/` (the generic loop), and `session/` (compaction, retry, results, and the tool implementations both brains run in the tool server). Rooms and CRON.md jobs may pin a kind listed in `[brain] room_selectable`. |
+| `sandbox/` | A task's runtime and its boundaries: `task_env.build_task_runtime` (the env, the credential split, the proxies), the bubblewrap mount plan, the tool server, the skill and network proxies |
 | `context.py` | Selects relevant conversation history using hybrid recent + LLM-triaged approach |
 | `rooms/` | The multi-user room model: speech gate, host and guest policy, what a task in a shared room may reach, private replies, the veto |
+| `assignments/` | Goals Istota carries across days: the charter, lifecycle, budget ledger, and the wakes that create `source_type="assignment"` tasks |
 | `skills/_loader.py` | Loads skill documentation selectively: `always_include`, source types, file types, sticky skills, companions. Keyword and resource matching are deliberately *not* selectors |
 
 ### Storage and state
@@ -175,7 +179,7 @@ See [Memory](../features/memory.md) for the layered design (USER.md, CHANNEL.md,
 |---|---|
 | `heartbeat.py` | Evaluates health checks from HEARTBEAT.md |
 | `shared_file_organizer.py` | Scans for files shared with the bot, auto-organizes by owner |
-| `nextcloud/compat.py` | Shared Nextcloud HTTP plumbing (OCS + WebDAV) |
+| `nextcloud/` | Nextcloud OCS + WebDAV client: `_http.py` holds the shared plumbing (`ocs_request`, `dav_request`, `OcsError`); `compat.py` keeps the `None`-returning variants four best-effort daemon paths depend on |
 | `nextcloud/user_metadata.py` | Enriches user configs from Nextcloud OCS API at startup |
 | `webui/app.py` | Authenticated web interface (FastAPI + Nextcloud OAuth2) |
 | `webui/webhook_receiver.py` | FastAPI webhook receiver (Overland GPS) |
@@ -188,14 +192,17 @@ The headless browser runs in its own container (`docker/browser/`), the stack's 
 
 | Module | Purpose |
 |---|---|
-| `browse_api.py` | Flask API endpoints: get, screenshot, extract, interact, close, health |
-| `render.py` | Page rendering helpers behind the extract/screenshot endpoints |
+| `browse_api.py` | Flask API endpoints: `/browse`, `/screenshot`, `/extract`, `/render`, `/render-document`, `/interact`, `/evaluate`, `/challenge`, `/sessions/<id>` (get, delete), `/instances`, `/state`, `/health` |
+| `render.py` | Deterministic rendered-DOM to markdown conversion, keeping links and their position |
+| `pool.py` | Browser instances and the lifetimes of their Chrome, Xvfb and VNC processes |
+| `egress_proxy.py` | Chrome's only way out of the container: a forward proxy that applies the SSRF rule to every resolved address |
+| `document_render.py` | `/render-document`: a self-contained HTML document the daemon sends, rendered to a PNG |
 | `chrome.py` | Chrome process lifecycle and CDP connection management |
 | `browsing.py` | Human simulation: Gaussian mouse movements, Bezier curves, scrolling patterns, captcha detection |
 | `xdotool.py` | X11 input helpers for CDP-free browser interaction |
 | `stealth-extension/` | Chrome extension (manifest v3): overrides navigator properties, WebGL fingerprints, handles cookie consent |
 
-Anti-detection strategy: Chrome launches with the stealth extension natively. Patchright connects via CDP only for content extraction, then disconnects. Navigation uses xdotool keyboard input rather than CDP commands. Human simulation adds 5-10s delays between page actions with realistic mouse movement patterns.
+Anti-detection strategy: Chrome launches with the stealth extension natively. Patchright connects lazily over CDP for content extraction. Navigation uses xdotool keystrokes into the omnibox rather than CDP commands, so no debugger is in the navigation path, and clicks go through X11 rather than CDP input events. Human simulation moves the mouse along Bezier curves with Gaussian-jittered pauses and scrolls before content is read.
 
 ## Deployment
 
@@ -222,7 +229,7 @@ Istota has one deployment: the istota stack on a Debian 13 machine dedicated to 
 
 **Graceful degradation, except for the sandbox.** Memory search falls back to BM25-only without sqlite-vec, and indexing failures never affect core processing. The sandbox is the exception: on Linux a daemon whose bubblewrap sandbox cannot be built refuses to start rather than run tasks unconfined. Only a development checkout on macOS (`istota serve`) runs without it.
 
-**Security by environment, not tool restriction.** Rather than limiting the model's tools, credentials are stripped from the execution environment and optionally routed through a credential proxy.
+**Security by environment, not tool restriction.** Rather than limiting the model's tools, credentials are stripped from the execution environment and routed through the skill proxy (on by default, and required wherever the sandbox is), and every tool runs in the sandboxed tool server.
 
 **Worker-per-user for fairness.** Each user gets their own serial worker thread per queue type (foreground/background). One user's slow task never blocks another.
 

@@ -12,7 +12,6 @@ src/istota/memory/
     ├── types.py          # SectionedDoc / Section
     ├── parser.py         # parse / serialize markdown sections
     ├── ops.py            # apply_ops with validation
-    ├── overlay.py        # per-skill overlay docs: flat, one synthetic Section
     ├── prompt.py         # curation prompt + JSON-fence stripper
     ├── audit.py          # audit trail + USER.md fingerprints, in the KV store
     ├── file_lock.py      # per-file flock for runtime memory writes
@@ -27,15 +26,18 @@ The executor is the only consumer of memory data at task time. During prompt ass
 
 1. **User memory** (USER.md) — `read_user_memory_v2(config, user_id)` from `storage.py`. Auto-loaded into every interactive prompt, skipped for briefings.
 2. **Knowledge graph facts** — `select_relevant_facts()` returns identity facts (subject == user_id) plus any fact whose subject or object appears in the prompt. User-subject facts whose predicate is *ephemeral* (`decided`, `interested_in`, `completed`, `acquired`, `disposed_of`, `traveled_to`) are **not** auto-loaded as always-on identity — they pass through the same prompt-relevance gate as third-party facts, so a one-off shopping decision only surfaces when the current task is about it (ISSUE-109 lever 2). Capped by `max_knowledge_facts`. Skipped for briefings.
-3. **Channel memory** (CHANNEL.md) — `read_channel_memory(config, conversation_token)` when a token is set.
-4. **Dated memories** — `read_dated_memories()` reads the last `auto_load_dated_days` files from `memories/YYYY-MM-DD.md`. Skipped for briefings.
-5. **Recalled memories** — `_recall_memories()` runs a hybrid search using the task prompt as the query, keyed on the user's namespace plus `channel:{token}` when applicable. Off by default (`auto_recall = false`). Two ISSUE-109 scope levers shape the results: **recency decay** down-weights each hit by age with a half-life of `recency_half_life_days` (default 180; 0 disables) so dense old clusters don't outrank current context on sheer mass, and **episode windows** suppress any chunk whose `valid_until` has passed so time-boxed memories age out cleanly.
+3. **Group memory** (GROUP.md) — `read_group_memory(config, group_id)` for each group the task resolves to, under a heading per group and fenced, since several members write it. Skipped for briefings and for a task with public web reach.
+4. **Channel memory** (CHANNEL.md) — `read_channel_memory(config, conversation_token)` when a token is set.
+5. **Dated memories** — `read_dated_memories()` reads the last `auto_load_dated_days` files from `memories/YYYY-MM-DD.md`. Skipped for briefings.
+6. **Recalled memories** — `_recall_memories()` runs a hybrid search using the task's effective prompt (typed request plus any transcript and OCR text) as the query, keyed on the user's namespace plus `channel:{token}` and the room's older tokens when applicable. In a room whose notes may have several authors, `CHANNEL.md`'s own chunks are not recalled (the file is already in the prompt) and dated channel notes are fenced. Off by default (`auto_recall = false`). Two ISSUE-109 scope levers shape the results: **recency decay** down-weights each hit by age with a half-life of `recency_half_life_days` (default 180; 0 disables) so dense old clusters don't outrank current context on sheer mass, and **episode windows** suppress any chunk whose `valid_until` has passed so time-boxed memories age out cleanly.
 
-6. **Learned playbooks** — `_recall_playbooks()` queries only `source_type="playbook"` chunks and emits a `## Learned Playbooks` section. Gated on `playbooks.enabled` (off by default) and skipped for automated / `skip_memory` tasks.
+7. **Learned playbooks** — `_recall_playbooks()` queries only `source_type="playbook"` chunks and emits a `## Learned Playbooks` section. Gated on `playbooks.enabled` (off by default) and skipped for automated / `skip_memory` tasks.
+
+A shared room leaves the sender's ambient memory out (ISSUE-576): in a room more than one human reads, and in a group-owned room at any headcount, USER.md, knowledge facts, dated memories, recall and playbooks are not loaded, though the `memory` skill still answers when asked. A task whose `memory` scope is withheld skips the same set. A guest's turn loses USER.md as well; a correspondent's turn (mail somebody else wrote) keeps USER.md and the per-skill overlays, since they are fixed text the host wrote, and loses the rest (`Reach.standing_memory_loads` in `rooms/scopes.py`). See `.claude/rules/transport.md`.
 
 Per-skill overlays are not in this list. They are user-written durable text like USER.md, but they ride inside the skills reference rather than in a memory section: `load_skills` appends `config/skills/<skill-name>.md` to that skill's body, so an overlay reaches the prompt only when its skill is selected. They are indexed as `skill_overlay` for explicit search and, like `user_memory`, are left out of `_recall_memories`' source list — a document already delivered whole on the path that needs it has nothing to gain from being recalled in fragments.
 
-If the resulting memory section exceeds `max_memory_chars`, `_apply_memory_cap()` truncates in this order: recalled → knowledge facts → dated → playbooks. Playbooks are truncated last (most protected — an actionable procedure outranks recalled snippets and dated context). User and channel memory are always preserved.
+If the resulting memory section exceeds `max_memory_chars`, `_apply_memory_cap()` truncates in this order: recalled → knowledge facts → dated → playbooks. Playbooks are truncated last (most protected — an actionable procedure outranks recalled snippets and dated context). User, group and channel memory count toward the cap but are always preserved.
 
 The read path is pure I/O and FTS5 lookups — there is no LLM call in the executor's memory layer.
 
@@ -53,10 +55,12 @@ process_one_task → execute_task → success
                 index_conversation under channel:{token} as well
 ```
 
-Two filters apply before indexing:
+Filters that apply before indexing:
 
 - `[memory_search] enabled` and `auto_index_conversations` must both be true.
 - Silent scheduled jobs (`task.heartbeat_silent = True`) are skipped — high-volume retrieve-and-render crons have no recall value and were inflating `memory_chunks`.
+- Incognito tasks, skill and command tasks (a program's output, not a model's answer), results with no final answer, and source types that deliver nowhere (an assignment wake) are skipped.
+- The user's own namespace takes only the user's own turns (`rooms.scopes.turn_author`). A guest's or a correspondent's turn is never indexed there; the `channel:{token}` namespace takes every turn except a guest's.
 
 `index_conversation()` chunks the text, content-hash dedupes, inserts into `memory_chunks` (FTS5 syncs via trigger), and embeds + writes `memory_chunks_vec` rows when `sqlite-vec` and `sentence-transformers` are both available. Indexing failures are caught and logged but never affect task completion.
 
@@ -67,13 +71,13 @@ Two filters apply before indexing:
 `process_user_sleep_cycle()`:
 
 1. Reads `sleep_cycle_state` (last task id processed for this user).
-2. `gather_day_data()` partitions completed tasks since the last run into INTERACTIVE (`talk`, `email`, `cli`) and AUTOMATED (`cron`, `briefing`, `subtask`) sections. Interactive tasks get 80% of a 50,000-char budget; each task gets an equal share of the section budget (`interactive_budget // len(interactive)`, min-floored) with tail-biased truncation (40% head + 60% tail).
+2. `gather_day_data()` takes the completed tasks since the last run, within `lookback_hours`, and drops any task in front of more than one human (`is_group_chat`; the channel sleep cycle is that room's one writer) and any mail somebody else wrote. It partitions the rest into INTERACTIVE (turns the user wrote: `talk`, `email`, `web`, `sms`, `whatsapp`, `repl`, `cli`, `istota_file`) and AUTOMATED (every other source type, such as `scheduled`, `briefing`, `subtask`, `assignment`) sections. Interactive tasks get 80% of a 50,000-char budget; each task gets an equal share of the section budget (`interactive_budget // len(interactive)`, min-floored) with tail-biased truncation (40% head + 60% tail).
 3. `build_memory_extraction_prompt()` includes the day data, the current USER.md (so Sonnet skips already-known facts), and a list of suggested predicates with usage hints.
-4. Runs a privileged text-only model call through the **configured brain** (`make_brain(config.brain).execute(BrainRequest(...))`) — no streaming, no sandbox, no task queue. The sleep cycle is privileged orchestration: it goes through the brain abstraction (so a `native` deployment extracts with its own provider) but skips the isolation pipeline user-initiated tasks run through. Per-feature model overrides come from `[sleep_cycle]` (`extraction_model`, `curation_model`).
+4. Runs a privileged text-only model call through the **configured brain** (`make_brain(config.brain).execute(BrainRequest(...))`) — no streaming, no sandbox, no task queue. The sleep cycle is privileged orchestration: it goes through the brain abstraction (so a `native` deployment extracts with its own provider) but skips the isolation pipeline user-initiated tasks run through. Per-feature model overrides come from `[sleep_cycle]` (`extraction_model`, `curation_model`). The call's tokens are recorded in `task_usage` with `origin = "sleep_cycle"` and no task id.
 5. `_parse_structured_extraction()` extracts `MEMORIES:` (bullets), `FACTS:` (JSON triples), `TOPICS:` (JSON map), and `PLAYBOOKS:` (distilled procedures). Missing or malformed sections degrade gracefully.
-6. Writes `memories/YYYY-MM-DD.md` with the bullets only.
-7. Inserts each fact via `add_fact()` (fuzzy-deduped, single-valued predicates auto-supersede).
-8. Picks the dominant topic from the TOPICS map and indexes the dated file with that topic via `index_file(..., source_type="memory_file", topic=...)`.
+6. Writes the bullets only to `memories/YYYY-MM-DD.md`, appending when the day's file already exists. The date is the lookback window's day in the user's timezone, not the clock's: the run fires at 02:00, so the clock would name a day the window barely reaches (ISSUE-470).
+7. Inserts each fact via `add_fact()` (fuzzy-deduped, single-valued predicates auto-supersede), and records each episodic fact's close date against the task it came from.
+8. Indexes the dated file via `index_file(..., source_type="memory_file")` with a topic and an episode window per chunk: each bullet's `ref:N` marker maps to a topic from the TOPICS map and to its fact's `valid_until`, and a chunk takes those of its first ref. A chunk with no ref has a NULL topic and no window.
 9. Writes and indexes the learned playbooks (Part B) under `source_type="playbook"`.
 10. Advances `sleep_cycle_state.last_processed_task_id`.
 11. Calls `cleanup_old_memory_files()` (file pruning by date in filename).
@@ -94,12 +98,14 @@ When `curate_user_memory = true`, the user sleep cycle ends with op-based curati
 curate_user_memory(config, user_id, conn)
   ├── read_user_memory_v2()              # current USER.md
   ├── read_dated_memories(max_days=3)    # last 3 days, capped at 8000 chars
-  ├── _load_kg_facts_text()              # current knowledge graph
-  ├── _load_skill_overlay_inventory()    # skill overlay names + line counts, no bodies
   ├── parse_sectioned_doc()              # SectionedDoc
+  ├── _load_kg_facts_text()              # current knowledge graph
+  ├── find_temporal_bullets()            # Phase-A lint, log only: unseen dated bullets
+  ├── _load_skill_overlay_inventory()    # skill overlay names + line counts, no bodies
   ├── build_op_curation_prompt()         # prompt builder
   ├── make_brain(config.brain).execute() # configured brain (text-only, no sandbox)
   ├── strip_json_fences() + json.loads() # {"ops": [...]}
+  ├── memory_md_lock()                   # the same per-file lock runtime writes take
   ├── apply_ops()                        # (new_doc, applied, rejected)
   ├── (skip-write check on outcomes)
   ├── serialize_sectioned_doc() + write
@@ -136,9 +142,12 @@ Files written to the user's Nextcloud workspace:
 /Users/{user_id}/{bot_dir}/config/USER.md           # durable, hand- or curation-edited
 /Users/{user_id}/memories/YYYY-MM-DD.md              # dated memory files
 /Users/{user_id}/{bot_dir}/playbooks/                 # distilled procedures (source_type="playbook")
+/Users/{user_id}/{bot_dir}/config/skills/<name>.md   # per-skill overlays, user-written
 
 /Channels/{conversation_token}/CHANNEL.md            # durable, hand-edited
 /Channels/{conversation_token}/memories/YYYY-MM-DD.md
+
+/Groups/{group_id}/GROUP.md                          # durable, written by the group's members
 ```
 
 SQLite tables (`schema.sql`):
@@ -162,7 +171,7 @@ SQLite tables (`schema.sql`):
 | `user_memory` | `index_file()` for USER.md (after curation or `reindex_all`) | Durable — never pruned by age |
 | `channel_memory` | `index_file()` for dated channel memory files | Ephemeral — pruned by retention |
 | `channel_memory_durable` | `index_file()` for CHANNEL.md itself | Durable — never pruned by age |
-| `skill_overlay` | `index_file()` for a per-skill overlay (`config/skills/<name>.md`), written by the memory CLI or by `reindex_all` | Durable — never pruned by age. Only a file that actually binds is indexed, and a reindex reaps the rows of one that has gone |
+| `skill_overlay` | `reindex_skill_overlays()` for a per-skill overlay (`config/skills/<name>.md`), run by the scheduler's `skill-overlay-reindex` gate (every 6h) and by `reindex_all`; overlays have no CLI write path | Durable — never pruned by age. Only a file that actually binds is indexed, and a reindex reaps the rows of one that has gone |
 | `playbook` | Sleep-cycle playbook distillation | Pruned by `playbooks.retention_days`, aged from last use |
 
 ## Knowledge graph integration
@@ -185,7 +194,7 @@ The graph stores temporal validity in dedicated columns rather than baking dates
 
 - **`sqlite-vec` missing**: `enable_vec_extension()` returns False; search degrades to BM25-only. Indexing skips the vec write but still inserts `memory_chunks` and `memory_chunks_fts`.
 - **`sentence-transformers` missing**: `_get_model()` returns None; same degradation as above.
-- **Sleep cycle brain unavailable or timeout**: extraction is skipped for that user/channel that night; state advances anyway when the data is empty so we don't reprocess silently.
+- **Sleep cycle brain unavailable or timeout**: extraction is skipped for that user or channel and its state is not advanced, so a later poll tries the same window again. A `usage_limit` or `not_found` failure opens the availability breaker, which holds every further attempt off until its cooldown. (State does advance when the window has no data, or when the output is the no-new-memories sentinel or has no bullets.)
 - **Curation JSON parse failure**: logged with the raw output truncated; nothing is written, no audit entry. The next night re-attempts.
 - **Indexing exception**: caught and logged; never affects task completion.
 - **Mount unavailable**: sleep cycle skips file writes (mount is required for memory file reads/writes).
@@ -197,20 +206,20 @@ The `memory_search` skill exposes the index and the knowledge graph:
 ```
 istota-skill memory_search search QUERY [--topic ...] [--entity ...] [--since YYYY-MM-DD] [--limit N] [--source-type T]
 istota-skill memory_search index conversation TASK_ID
-istota-skill memory_search index file PATH
-istota-skill memory_search reindex
+istota-skill memory_search index file PATH [--source-type T]
+istota-skill memory_search reindex [--lookback-days N]
 istota-skill memory_search stats
 istota-skill memory_search facts [--subject ...] [--predicate ...] [--as-of YYYY-MM-DD]
 istota-skill memory_search timeline ENTITY
 istota-skill memory_search fact-history [--entity ...] [--since ...] [--limit N]
-istota-skill memory_search add-fact …
-istota-skill memory_search invalidate ID
+istota-skill memory_search add-fact SUBJECT PREDICATE OBJECT [--from YYYY-MM-DD]
+istota-skill memory_search invalidate ID [--ended YYYY-MM-DD]
 istota-skill memory_search delete-fact ID
 ```
 
 `index file` is scoped: it will only read paths inside your own workspace, the channel directory the task is running in, and the task's scratch directory. Anything indexed can be read back out through `search`, so an unscoped read would have been a way to reach files a task is not meant to see.
 
-Runtime memory *writes* go through a separate skill — `istota-skill memory append|add-heading|remove|replace|remove-heading|remove-subheading|show|headings` — which takes a file lock and writes an audit record. Never append to `USER.md` with shell redirection. `--channel TOKEN` retargets a write to that room's `CHANNEL.md`. Per-skill overlays are not written here: they are user-authored files, read through `istota-skill skills overlay <name>` and inventoried by `istota-skill skills overlays`.
+Runtime memory *writes* go through a separate skill — `istota-skill memory append|add-heading|remove|replace|remove-heading|remove-subheading|show|headings` — which takes a file lock and writes an audit record. Never append to `USER.md` with shell redirection. `--channel TOKEN` retargets a write to that room's `CHANNEL.md`, `--group ID` to that group's `GROUP.md`, and `--room` (only from the user's private chat) to the user's own notes about a shared room. Per-skill overlays are not written here: they are user-authored files, read through `istota-skill skills overlay <name>` and inventoried by `istota-skill skills overlays`.
 
 ## Related pages
 

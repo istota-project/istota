@@ -6,7 +6,7 @@ The scheduler is the central coordinator. It runs a main loop that checks every 
 
 **Daemon mode** (`run_daemon`): Long-running process with a `WorkerPool`. Acquires a file lock on `/tmp/istota-scheduler-daemon.lock` to prevent duplicate instances. Handles SIGTERM/SIGINT for graceful shutdown. It also starts the persistent `AsyncRuntime` (see below) explicitly and stops it on shutdown.
 
-**Single-pass mode** (`run_scheduler`): Runs all checks once, processes tasks until none remain or a `max_tasks` limit is hit, then exits. Used for testing and one-off runs. It shares `process_one_task` (which uses `run_coro`), so it lazily starts the same persistent runtime, then calls `reset_async_runtime()` before returning for a clean shutdown.
+**Single-pass mode** (`run_scheduler`): Runs the checks marked `one_shot` in the gate table once each (`_run_interval_gates_once`, synchronously and in table order), processes tasks until none remain or a `max_tasks` limit is hit, then exits. Used for testing and one-off runs. It shares `process_one_task` (which uses `run_coro`), so it lazily starts the same persistent runtime, then calls `reset_async_runtime()` before returning for a clean shutdown.
 
 ## Persistent asyncio runtime
 
@@ -22,47 +22,74 @@ All Nextcloud Talk I/O runs on **one** long-lived asyncio loop on a dedicated da
 
 ```python
 recover_orphaned_tasks_on_startup()  # once, under the flock, before any worker spawns
+gates = build_interval_gates(config, ...)   # every periodic check, in run order
+clocks = seed_interval_clocks(gates, config)
 
 while not shutdown_requested:
     watchdog.tick()
-    pool.dispatch()             # FIRST — spawn workers for users with pending tasks
-    check_briefings()           # every briefing_check_interval (60s)
-    check_shared_blocks()       # every briefing_check_interval
-    check_briefing_triggers()   # every tasks_file_poll_interval (30s; NC-app trigger files)
-    tree_watch.run_pass()       # every tree_watch_interval (30s); Nextcloud mount only
-    _sync_all_module_jobs()     # every 600s; the _module.* rows (money, feeds, health)
-    check_scheduled_jobs()      # every briefing_check_interval; syncs a changed CRON.md first
-    _run_sleep_cycles()         # off-thread; polled every briefing_check_interval
-    check_travel_timezone()     # off-thread; every TRAVEL_TZ_CHECK_INTERVAL
-    poll_emails()               # off-thread; every email_poll_interval (60s)
-    discover_and_organize_shared_files()  # every shared_file_check_interval (120s)
-    poll_all_tasks_files()      # every tasks_file_poll_interval (30s)
-    run_cleanup_checks()        # every briefing_check_interval
-    write_status()              # checked every 60s; PUTs on change, else every 300s
-    check_db_health()           # off-thread; every db_health_check_interval (24h)
-    check_doctor()              # off-thread; every doctor_check_interval (1h)
-    check_worktree_reap()       # off-thread; every worktree_reap_interval (6h)
-    check_sandbox_cache_sweep() # off-thread; every sandbox_cache_sweep_interval (6h)
-    check_skill_overlay_reindex()  # off-thread; every skill_overlay_reindex_interval (6h)
-    _run_db_backup()            # off-thread; every db_backup_interval (24h)
-    _maybe_alert_backup_stale() # every tick
-    _emit_scheduler_stats()     # every scheduler_stats_interval (60s; 0 disables)
-    _emit_host_pressure_breadcrumb()  # every host_pressure_breadcrumb_interval_seconds (300s)
-    _check_host_pressure()      # every host_pressure_sample_interval_seconds (30s); feeds the admission gate
-    check_heartbeats()          # every heartbeat_check_interval (60s) — last gated check
-    sleep(poll_interval)        # 2s, sub-ticking pool.dispatch() every dispatch_interval
+    refresh_user_profiles_if_changed()  # one row read; picks up profile writes from other processes
+    pool.dispatch()                     # FIRST — spawn workers for users with pending tasks
+    _tick_interval_gates(gates, clocks, ...)  # run each gate that is due, in table order
+    _dispatch_sleep()                   # rest of poll_interval (5s), re-dispatching every dispatch_interval
 ```
 
 `pool.dispatch()` runs first, before the clock is even read — pending-task latency is the thing the loop is optimizing for, and every interval check below it is a potential delay.
+
+Each periodic check is one `IntervalGate` row in `build_interval_gates` (`scheduler.py`): its name, its interval (a `config.scheduler` field or a fixed number of seconds), an `enabled` condition, how its clock is seeded, whether it runs on a background thread, and whether `run_scheduler` runs it too. The list order is the run order, and parts of it matter: shared files are organized before TASKS.md is polled, and the backup staleness alert runs straight after the backup gate. A gate with an interval of 0 runs every tick unless its `enabled` condition tests the interval too, which is how most of the config-driven gates make 0 mean off (see [poller intervals](#poller-intervals)).
+
+| Gate | Interval | Thread |
+|---|---|---|
+| `briefings` (personal and group) | `briefing_check_interval` (60s) | loop |
+| `shared-blocks` | `briefing_check_interval` | loop; generation on worker threads |
+| `shared-block-request`, `health-extract-request`, `mail-account-test-request`, `notification-handoff` | 1s | loop; each hands real work to a thread |
+| `briefing-triggers` (NC-app trigger files) | `tasks_file_poll_interval` (30s) | loop |
+| `tree-watch` | `tree_watch_interval` (30s); Nextcloud mount only | loop |
+| `module-job-sync` (the `_module.*` rows) | 600s | loop |
+| `scheduled-jobs` (syncs a changed CRON.md first) | `briefing_check_interval` | loop |
+| `assignments` (reap orphaned wakes, then create due ones) | `briefing_check_interval` | background |
+| `sleep-cycles` | `briefing_check_interval` | background |
+| `travel-timezone` | 900s; `[location] enabled` | background |
+| `email-poll` | `email_poll_interval` (60s) | background |
+| `sharing-ics-poll` | 60s | background |
+| `sharing-ocm-expire` | 3600s | loop |
+| `shared-files` | `shared_file_check_interval` (120s); mount only | loop |
+| `tasks-file-poll` | `tasks_file_poll_interval` (30s) | loop |
+| `cleanup` | `briefing_check_interval` | loop |
+| `status-write` (PUTs on change, else every 300s) | 60s | loop |
+| `db-health` | `db_health_check_interval` (24h) | background |
+| `doctor` | `doctor_check_interval` (1h) | background |
+| `doctor-request` (a run the admin Health pane asked for) | 1s | loop |
+| `browser-instances` | 15s; `[browser] enabled` | background |
+| `model-catalogue` | 900s | background |
+| `worktree-reap` | `worktree_reap_interval` (6h) | background |
+| `sandbox-cache-sweep` | `sandbox_cache_sweep_interval` (6h) | background |
+| `avatar-import` | `avatar_import_interval` (6h) | background |
+| `whatsapp-requests` | every tick | background |
+| `room-notices` | 30s | background |
+| `phone-room-backfill` | 60s | background |
+| `whatsapp-pairing` | every tick; only when the Baileys bridge is wanted | loop |
+| `skill-overlay-reindex` | `skill_overlay_reindex_interval` (6h) | background |
+| `vault-retire` | 3600s; only while a legacy vault import is pending | background |
+| `credential-backup` | `credential_backup_interval` (24h) | background |
+| `credential-maintenance` (history, audit, step-up, secret-link and config-request pruning) | 86400s | background |
+| `operator-persona` | 300s | background |
+| `db-backup` | `db_backup_interval` (24h) | background |
+| `backup-stale-alert` | every tick | loop |
+| `scheduler-stats` | `scheduler_stats_interval` (60s) | loop |
+| `host-pressure-breadcrumb` | `host_pressure_breadcrumb_interval_seconds` (300s) | loop |
+| `host-pressure-sample` (feeds the admission gate) | `host_pressure_sample_interval_seconds` (30s) | loop |
+| `heartbeats` | `heartbeat_check_interval` (60s) | background |
+| `push-dispatch` | `[push] dispatch_interval_seconds` (5s) | background |
 
 Talk polling runs in a separate daemon thread, started at scheduler launch.
 
 ### Off-thread periodic checks
 
-Nine checks can outlast a tick, and each is on the list for a reason of its own:
+Every gate marked background in the table above runs off the loop thread. The ones that were moved there because they can outlast a tick, each for a reason of its own:
 
 | Check | Why it can run long |
 |---|---|
+| `assignments` | a wake's finish reads and writes the scratchpad and validated files on the mount, and both halves send bell notices |
 | `db-health` | walks every per-user DB |
 | `db-backup` | walks every per-user DB, writing to the rclone FUSE mount, where latency is unbounded |
 | `sleep-cycles` | synchronous per-user LLM calls |
@@ -72,8 +99,10 @@ Nine checks can outlast a tick, and each is on the list for a reason of its own:
 | `worktree-reap` | fetches each bare clone and walks each candidate checkout, so a slow forge or a cold cache would starve dispatch |
 | `sandbox-cache-sweep` | walks every cache tree and shells to `uv` and `npm`, either of which can take minutes on a cold cache |
 | `skill-overlay-reindex` | embeds every binding overlay, so a cold `sentence-transformers` load would starve dispatch |
+| `sharing-ics-poll`, `model-catalogue` | network I/O to hosts outside the deployment |
+| `heartbeats` | the `self-check` type runs the whole doctor registry; the sweep commits per check so it holds no long write transaction |
 
-Run inline they blocked `pool.dispatch()` for their whole duration. `_spawn_background_check(name, fn, inflight, *, overlap_expected=False)` puts each on a short-lived `bgcheck-<name>` daemon thread, skipping the tick when the previous run under the same name is still alive, so a wedged sweep cannot stack one thread per tick. `overlap_expected=True` (sleep cycles, travel timezone, email poll) demotes that skip log to DEBUG, because for those three a pass outliving the poll interval is the normal case rather than a symptom — an email batch draining a backlog legitimately runs past the interval. Exceptions are contained and logged. The interval clocks advance at spawn time (fixed cadence; the in-flight guard prevents overlap), while the *staleness* alert reads the persisted last-run clock, which only advances on a durable OK run.
+Run inline they blocked `pool.dispatch()` for their whole duration. `_spawn_background_check(name, fn, inflight, *, overlap_expected=False)` puts each on a short-lived `bgcheck-<name>` daemon thread, skipping the tick when the previous run under the same name is still alive, so a wedged sweep cannot stack one thread per tick. `overlap_expected=True` (sleep cycles, travel timezone, email poll, ICS poll, browser instances, heartbeats, push dispatch) demotes that skip log to DEBUG, because for these a pass outliving the poll interval is the normal case rather than a symptom — an email batch draining a backlog legitimately runs past the interval. Exceptions are contained and logged. The interval clocks advance at spawn time (fixed cadence; the in-flight guard prevents overlap), while the *staleness* alert reads the persisted last-run clock, which only advances on a durable OK run.
 
 `doctor` re-runs the runtime self-check rather than trusting the one at boot, because the drift it catches happens *after* boot: a mount drops, a credential expires, a binary goes missing under a config the daemon already loaded, so a boot-only check is blind to it.
 
@@ -105,7 +134,7 @@ A shut gate logs `dispatch_admission_closed` once on the first closed tick and t
 
 `sandbox/cgroup.py` puts each task's subprocesses in `<unit cgroup>/task-<id>/` with `memory.max`, `pids.max` and `cpu.max` set from `task_memory_max_mb` (2048), `task_pids_max` (512) and `task_cpu_max_percent` (200, a percentage of one core). A tree that overruns is OOM-killed inside its own group: one failed task instead of a host-wide event. `MemoryHigh=` on the unit bounds the daemon as a whole and does nothing about this case, and bwrap gives a task filesystem and network isolation with no resource isolation at all.
 
-The directory is a **sibling** of the daemon's own leaf, not a child of it. cgroup v2 forbids a non-root cgroup from both holding processes and enabling controllers for its children, so a `task-<id>/` made inside the daemon's cgroup would be created successfully and then contain no `memory.max` — containment that never engages and never reports. `Delegate=memory pids cpu` plus `DelegateSubgroup=supervisor` on the scheduler unit is what makes the sibling shape available; `resolve_root()` walks up from `/proc/self/cgroup` to the `.service` / `.scope` component to find it.
+The directory is a **sibling** of the daemon's own leaf, not a child of it. cgroup v2 forbids a non-root cgroup from both holding processes and enabling controllers for its children, so a `task-<id>/` made inside the daemon's cgroup would be created successfully and then contain no `memory.max` — containment that never engages and never reports. `Delegate=memory pids cpu` plus `DelegateSubgroup=supervisor` on the scheduler unit is what makes the sibling shape available; `resolve_root()` walks up from `/proc/self/cgroup` to the `.service` / `.scope` component to find it. In the Docker stack the container runs with `cgroup: private`, and its root phase (`docker/istota/root-phase.sh`) delegates the container's own cgroup, moves itself and so the daemon into a `supervisor` leaf, and names the delegation root in `ISTOTA_TASK_CGROUP_ROOT`. `task_cgroup_enabled = false` turns the per-task groups off.
 
 There is no separate capability probe. On a real cgroup2fs the interface files are kernel-made and a writer cannot create them, so a `memory.max` write that succeeds *is* the proof the controller is delegated here; a failure removes the directory again rather than leaving an empty cgroup that reads as containment in `systemd-cgls`.
 
@@ -119,15 +148,15 @@ The heartbeat-based stuck-task reclaim *infers* a dead worker and takes up to `w
 
 `WorkerPool` manages concurrent `UserWorker` threads with three-tier concurrency control:
 
-**Instance-level caps**: `max_foreground_workers` (default 5) and `max_background_workers` (default 3) limit total concurrent workers by queue type. Dispatch is two-phase: foreground first, then background.
+**Instance-level caps**: `max_foreground_workers` (default 5) and `max_background_workers` (default 3) limit total concurrent workers by queue type. Dispatch is three-phase: foreground first, then background, then the assignment lane, which has its own caps (`[assignments] max_workers`, default 2, and `user_max_workers`, default 1) so an assignment wake never takes a foreground or background slot.
 
 **Per-user limits**: `user_max_foreground_workers` (default 2) and `user_max_background_workers` (default 1) cap how many workers a single user can have. Individual users can override these in their config.
 
 **Long-task reclassification**: A *running* foreground task whose `started_at` is older than `long_task_threshold_minutes` (default 10) stops counting against its user's interactive cap and counts against a separate long allowance instead. The task itself is untouched — it keeps running on the same worker. This is what stops a forty-minute job from blocking a short question sent to the same queue. Per user the allowance is additive (`user_max_long_workers`, default 1, so the ceiling becomes 3 threads); instance-wide it is partitioned (`max_long_workers`, default 2, inside the unchanged `max_foreground_workers` ceiling). Both bound *discounts*, not long tasks: a task becomes long while already running, so long tasks beyond the allowance keep counting as ordinary occupancy. The freed slot is a loan — once the long task ends, a user over their interactive cap has the surplus worker asked to finish its current task and exit. Note this does not override the per-channel gate below: a follow-up in the *same* conversation as the long task is still held there, so what the allowance unblocks is a question in a different room.
 
-**Per-channel gate**: Before creating a task, the Talk poller checks if an active foreground task exists for the conversation. If so, it queues the message but sends "Still working on a previous request" as an immediate response.
+**Per-channel gate**: Before creating a task, the Talk poller checks if an active foreground task exists for the conversation. If so, it queues the message but sends "Still working on a previous request" as an immediate response. `claim_task` enforces the same rule (`_CLAIM_CHANNEL_GATE_SQL`): a foreground task is not claimed while another foreground task in its conversation is `locked`, `running` or `pending_confirmation`.
 
-Workers are keyed by `(user_id, queue_type, slot)`. Each `UserWorker` is a thread that processes tasks serially, exiting after `worker_idle_timeout` (10s) of no tasks. Thread safety: fresh DB connections per call, new `asyncio.run()` event loop per worker, `threading.Lock` on the workers dict.
+Workers are keyed by `(user_id, queue_type, slot)`. Each `UserWorker` is a thread that processes tasks serially, re-checking for work every `worker_idle_poll_interval` (0.5s) and exiting after `worker_idle_timeout` (10s) of cumulative idle time. Thread safety: fresh DB connections per call, `threading.Lock` on the workers dict. Talk I/O goes through the persistent asyncio runtime above rather than a loop per worker.
 
 ## Task claiming
 
@@ -180,7 +209,7 @@ Auto-seeded `_module.*` rows are synced by the `module-job-sync` gate every ten 
 
 ## Retry logic
 
-Failed tasks retry with exponential backoff: 1 min, 4 min, 16 min (up to `max_attempts`, default 3). Transient API errors (5xx, 429) get 3 fast retries with 5s delay before counting against task attempts.
+Failed tasks retry with exponential backoff: 1 min, 4 min, 16 min (up to `max_attempts`, default 3). `decide_retry` skips the ladder for a cancellation, a policy refusal, an out-of-memory kill, a permanent API error (a bad model id, an expired key, an oversized prompt fails the same way every time) and a command task killed by SIGPIPE, since re-running the whole command string would repeat whatever it already did. Transient API errors (5xx, 429) are retried inside the brain, up to 3 attempts, before they count against task attempts: 5s apart (or the server's `Retry-After`) on `claude_code`, with exponential backoff capped at 120s on `native`.
 
 **Shutdown collateral is not a failure.** A restart (a `docker compose restart`, or under systemd's default `KillMode=control-group` a `systemctl restart`) SIGTERMs the whole process tree, killing an in-flight task's model subprocess while the daemon shuts down gracefully — so the surviving worker recorded the corpse as a failure, permanently so on a final attempt. When `_shutdown_requested` is set *and* the failure text carries a signal-termination marker, the task goes back to `pending` via `db.release_task_for_restart` with **no attempt charged and no backoff**, and its deferred-op files are purged; `fail_ancient_pending_tasks` remains the bound. The client sees a "Scheduler restarting…" progress notice rather than a terminal frame. A unit with `KillMode=mixed` converts the same event into the startup orphan-recovery path instead; this branch covers every shape.
 
@@ -213,6 +242,9 @@ With the bubblewrap sandbox, no database is reachable inside the subprocess at a
 | `task_{id}_health_ops.json` | `_process_deferred_health_ops` | Health module inserts/updates replayed against the per-user `health.db` |
 | `task_{id}_email_output.json` | `_deliver_deferred_email_output` | Structured email reply (preferred over the legacy stdout-JSON parser) |
 | `task_{id}_garmin_import.json` | `_process_deferred_garmin_import` | Garmin Connect sync requested from inside the sandbox |
+| `task_{id}_istota_events.json` | `_process_deferred_istota_events` | Upserts and cancellations on Istota's own calendar, written by the calendar skill. The user comes from the task, a UID another user owns is refused, at most `[sharing] events_per_task` entries apply, and nothing applies when the task's `calendar` scope is withheld |
+
+`_KNOWN_DEFERRED_SUFFIXES` is the list of recognized suffixes. `tracked_transactions` is still on it but retired (`_RETIRED_DEFERRED_SUFFIXES`, ISSUE-427): such a file is logged and discarded, never replayed. KV, knowledge-graph and user-alert files from an incognito room's task are deleted unapplied.
 
 `_load_deferred_json(user_temp_dir, task_id, suffix, expected_type=...)` is the shared envelope helper: builds the path, exists-checks, parses JSON, validates the top-level shape (`list` or `dict`), and warns + unlinks on a malformed file. Each handler then runs its own business logic and unlinks at the call site so per-handler invariants (admin gate, depth gate, KG per-op commit) read cleanly.
 
@@ -226,21 +258,27 @@ Identity fields (`user_id`, `conversation_token`) always come from the task, not
 
 Runs every `briefing_check_interval`:
 
+- Expire wallet purchases and recovery-code fills whose approval window has passed
 - Cancel stale confirmations after 120 min, notify user
 - Recover stuck `locked`/`running` tasks (mirrors the `claim_task` recovery, for rows no claim happens to touch)
 - Log warnings for tasks pending longer than 30 min
 - Auto-fail tasks pending longer than `stale_pending_fail_hours` (2)
-- Delete completed tasks older than `task_retention_days` (7)
+- Delete completed tasks older than `task_retention_days` (7), location map cards no answer carries, and group briefing runs past `[briefings] archive_retention_days`
 - Prune `task_usage` / `task_usage_models` rows older than `usage_retention_days` (180) — far above the task window on purpose, so spend history survives task cleanup
 - Prune `processed_emails` rows older than `processed_email_retention_days` (90, floored at `email_retention_days + 1`), excluding rows the stored transcript still references
+- Blank signup-mail bodies past `[email] signup_body_retention_days`, and prune email sender flags past `email_sender_flag_window_days` (90)
 - Prune the `message_deletions` ledger (fixed 30 days) — it exists only to tell a reconnecting client what vanished while it was away
+- Prune speech-gate decisions past `[speech_gate] decision_retention_days`
 - Close open fire-and-forget [notification](../features/notifications.md) rows older than 14 days, then delete closed rows past 30 days. Two sweeps, each in its own transaction for the same reason the usage prune is split out: `get_db` commits once on exit, so a shared block would hold the write lock from the first row the age sweep closes right through the retention delete. The retention delete is chunked at 500, because the first run after a long accumulation would otherwise take the whole backlog in one statement while every reader waits out its busy timeout. Object-backed rows are never swept at any age — their close condition is the object, not the clock — and neither is a row whose source failed to register in *this* process, since one broken import in the scheduler would otherwise close every open row of a source that is live in the web process
 - Delete processed emails from IMAP older than `email_retention_days` (7), via one server-side `BEFORE` search
-- Trim the Talk message cache
-- Delete old temp files
+- Trim the Talk message cache to `talk_cache_max_per_conversation` (200) per conversation
+- Delete temp files older than `temp_file_retention_days` (7)
+- On a local workspace with Nextcloud, remove Talk attachment folders past `[talk] attachment_retention_days`
+- Sweep native-brain session transcripts by age and total size (`[brain.native.session_log]` `retention_days` and `max_total_gb`)
 - Delete location pings older than `location_ping_retention_days` (365) from each per-user `location.db`
 - Reconcile visits from pings (batch cleanup of visit state-machine drift)
 - Delete old Claude session logs
+- Notify users about held outbound drafts left unanswered for 24 hours
 
 ## Poller intervals
 
@@ -248,7 +286,7 @@ On the Nextcloud mount, the CRON.md sync, the shared-file organizer and the TASK
 
 | Poller | Default interval | Config key |
 |---|---|---|
-| Task queue | 2s | `poll_interval` |
+| Task queue | 5s | `poll_interval` |
 | Pending-task dispatch sub-tick | 0.5s | `dispatch_interval` |
 | Talk conversations | 10s | `talk_poll_interval` |
 | Email (IMAP) | 60s | `email_poll_interval` |
@@ -262,11 +300,13 @@ On the Nextcloud mount, the CRON.md sync, the shared-file organizer and the TASK
 | Developer worktree reap | 21600s (6h) | `worktree_reap_interval` |
 | Sandbox package-cache sweep | 21600s (6h) | `sandbox_cache_sweep_interval` |
 | Per-skill overlay search reindex | 21600s (6h) | `skill_overlay_reindex_interval` |
+| Nextcloud avatar import | 21600s (6h) | `avatar_import_interval` |
 | DB backup snapshot | 86400s (24h) | `db_backup_interval` |
+| Credential backup export | 86400s (24h) | `credential_backup_interval` |
 | Scheduler process-health line | 60s | `scheduler_stats_interval` |
 | Host memory breadcrumb | 300s | `host_pressure_breadcrumb_interval_seconds` |
 | Host memory gate/snapshot sample | 30s | `host_pressure_sample_interval_seconds` |
 
-A 0 disables the check in every row below the dispatch sub-tick. The worktree reap additionally needs `developer.enabled`, `developer.repos_dir` and `developer.worktree_reap_enabled`; the cache sweep needs `security.sandbox_cache_sweep_enabled` and a cache root that resolves under the layout in force; the overlay reindex needs `memory_search.enabled`, `memory_search.auto_index_memory_files` and a mount; the backup needs `db_backup_enabled`.
+A 0 disables the TASKS.md poll (and with it the briefing trigger files), the shared-file organizer, the tree watch, heartbeats, the doctor sweep, the worktree reap, the cache sweep, the overlay reindex, the avatar import, the DB backup, the stats line and both host-pressure gates. The email poll, the `briefing_check_interval` gates, the SQLite health sweep and the credential backup have no such test, so a 0 there runs the check on every tick. The worktree reap additionally needs `developer.enabled`, `developer.repos_dir` and `developer.worktree_reap_enabled`; the cache sweep needs `security.sandbox_cache_sweep_enabled` and a cache root that resolves under the layout in force; the overlay reindex needs `memory_search.enabled`, `memory_search.auto_index_memory_files` and a workspace; the avatar import needs `web.enabled`, Nextcloud and `web.avatar_import_from_nextcloud`; the backup needs `db_backup_enabled`. Gates with a fixed interval have no config key and are listed in the [gate table](#main-loop).
 
 `dispatch_interval` decouples cold pending-task pickup latency from the interval-gated checks: the main loop runs `pool.dispatch()` on this sub-tick cadence without re-running the per-subsystem checks (0 or ≥ `poll_interval` = legacy one-dispatch-per-tick). `cron_max_staleness_minutes` (default 60) is the insertion-time staleness gate for `check_scheduled_jobs` / `check_briefings` — after a long outage it skips the catch-up insert and resumes from the next future fire, suppressing thundering-herd catch-up.

@@ -22,12 +22,15 @@ Apply exits 0 unchanged, 2 changed or would change, and 1 refused or failed. `--
 ### Task execution
 
 ```bash
+istota task "prompt" -u USER                 # Queue a task for the daemon
 istota task "prompt" -u USER -x              # Execute a task
-istota task "prompt" -u USER -x --dry-run    # Show prompt without running
+istota task "prompt" -u USER --dry-run       # Show prompt without running
 istota task "prompt" -u USER -t ROOM -x      # With conversation context
 istota task "prompt" -u USER -x --source-type talk   # Fake a source type
 istota task "prompt" -u USER -x --no-context         # Skip conversation context
 ```
+
+Without `-x` the task is only created, and a running daemon picks it up. With no prompt argument it reads the prompt from stdin. `-u` defaults to `testuser`. The source type is `cli`, or `talk` when `-t` is given. `--dry-run` assembles and prints the prompt and creates no task row.
 
 ### Task management
 
@@ -76,11 +79,11 @@ A cost column shows the group's real charged cost and nothing else. A group whos
 ```bash
 istota user list                             # List configured users
 istota user lookup --email ADDR               # Find user by email
-istota user init USER                        # Initialize user workspace
+istota user init USER [--init-memory]        # Initialize user workspace; --init-memory also writes USER.md
 istota user status USER                      # User status and resources
 istota user show --name USER_ID              # Dump the stored profile row as JSON
 istota user remove --name USER_ID            # Delete a user_profiles row, with the user's avatars, WhatsApp binding, device tokens, quick note keys, secret links and their queued deliveries, location ingest tokens, Istota calendar events and feed token, shared sources, egress grants and refusals, and managed-field record
-istota user ensure --name USER_ID [--display-name NAME] [--tz TZ] [--email ADDR ...] [--sms-number E164 | --clear-sms-number] [--whatsapp-number E164 | --clear-whatsapp | --reset-whatsapp-identity] [--whatsapp-bsuid BSUID] [--max-foreground-workers N] [--max-background-workers N] [--log-channel TOKEN] [--alerts-channel TOKEN] [--default-destination DESCRIPTOR] [--route PURPOSE=DESCRIPTOR ...] [--disabled-skill NAME ...] [--disabled-module NAME ...] [--trusted-sender PATTERN ...] [--quiet-sender PATTERN ...] [--outbound-approval off|untrusted|all|""] [--external-turn-display full|collapsed|hidden] [--briefing-email-html | --no-briefing-email-html] [--timezone-follow-location | --no-timezone-follow-location]
+istota user ensure --name USER_ID [--managed | --seed] [--display-name NAME] [--tz TZ] [--email ADDR ...] [--sms-number E164 | --clear-sms-number] [--whatsapp-number E164 | --clear-whatsapp | --reset-whatsapp-identity] [--whatsapp-bsuid BSUID] [--max-foreground-workers N] [--max-background-workers N] [--log-channel TOKEN] [--alerts-channel TOKEN] [--default-destination DESCRIPTOR] [--default-room TOKEN] [--route PURPOSE=DESCRIPTOR ...] [--disabled-skill NAME ...] [--disabled-module NAME ...] [--correspondent-scope NAME ... | --clear-correspondent-scopes] [--trusted-sender PATTERN ...] [--quiet-sender PATTERN ...] [--outbound-approval off|untrusted|all|""] [--external-turn-display full|collapsed|hidden] [--briefing-email-html | --no-briefing-email-html] [--timezone-follow-location | --no-timezone-follow-location]
 ```
 
 `istota user ensure` has no `-u`/`--user` flag — the user id comes from `--name` (required). `--tz` and `--timezone` are aliases. `--email` takes a bare address and is repeatable (each pass replaces the stored list). Worker caps are `--max-foreground-workers` / `--max-background-workers`.
@@ -129,16 +132,7 @@ istota resource add    -u USER -t folder -p PATH         # one-shot add (fails i
 istota resource list   -u USER                          # List resources
 ```
 
-Only `folder` is declarable (an out-of-workspace sandbox mount) after the
-Resources sunset. The retired types (`calendar`, `notes_folder`,
-`email_folder`, `feeds`, `money`, `monarch`, `moneyman`, `karakeep`,
-`overland`, `ledger`, `invoicing`) are auto-cleaned at scheduler startup —
-feeds/money/location are modules, karakeep/monarch/overland/tumblr are
-connected services in the encrypted `secrets` table, and calendars are
-CalDAV-discovered. `todo_file`/`reminders_file` are **not** auto-cleaned:
-they survive as deprecated explicit-path overrides read by the legacy
-briefing fetcher (todo/reminders/notes otherwise take an explicit
-briefing-source `path`, with no convention-default filename).
+Only `folder` is declarable (an out-of-workspace sandbox mount) after the Resources sunset. The retired types (`calendar`, `notes_folder`, `email_folder`, `feeds`, `money`, `monarch`, `moneyman`, `karakeep`, `overland`) are auto-cleaned at scheduler startup — feeds/money/location are modules, karakeep/monarch/overland/tumblr are connected services in the encrypted `secrets` table, and calendars are CalDAV-discovered. `todo_file`/`reminders_file` rows are **not** auto-cleaned, but nothing reads them any more: remove them by hand. Todo, reminders and notes briefing sources take an explicit `path`, with no convention-default filename.
 
 ### Briefings
 
@@ -153,7 +147,7 @@ For personal briefings, schedule and delivery are framework-owned (`briefing_con
 istota briefings list -u USER
 
 # Schedule + delivery
-istota briefings schedule ensure -u USER --name NAME --cron CRON [--title TITLE] [--conversation-token TOKEN] [--output talk|email|ntfy|both] [--disabled]
+istota briefings schedule ensure -u USER --name NAME --cron CRON [--title TITLE] [--conversation-token TOKEN] [--output DESTINATION] [--disabled]
 istota briefings schedule list   -u USER
 istota briefings schedule delete -u USER --name NAME
 
@@ -185,7 +179,7 @@ istota briefings archive mark-read -u USER (--all | --briefing NAME)
 istota briefings archive delete -u USER --id ARCHIVE_ID --confirmed
 ```
 
-`--merge-options` and `--merge-config` merge a JSON patch over what is stored, keeping the other keys, and a `null` value deletes a key; `--options` and `--config` replace the whole value. `blocks add --sources` creates the block and its sources in one call, and writes nothing if any source is refused. `archive delete` without `--confirmed` only says what it would remove. `--source-json` is repeatable. `ensure` / `list` / `delete` are positional actions. There are no `-n`/`-c` short flags — use `--name` and `--cron` (`-c` is the global `--config`).
+`--output` is `talk` (the default), `email`, `ntfy`, a comma list, or a `surface:channel` descriptor; an output that includes `talk` needs `--conversation-token`. `--merge-options` and `--merge-config` merge a JSON patch over what is stored, keeping the other keys, and a `null` value deletes a key; `--options` and `--config` replace the whole value. `blocks add --sources` creates the block and its sources in one call, and writes nothing if any source is refused. `archive delete` without `--confirmed` only says what it would remove. `--source-json` is repeatable. `ensure` / `list` / `delete` are positional actions. There are no `-n`/`-c` short flags — use `--name` and `--cron` (`-c` is the global `--config`).
 
 `istota briefing` (singular) still works as a deprecated shim for `istota briefings schedule` and prints a deprecation notice. Its `--component` / `--components-json` flags are gone — the boolean-component content model is retired, and content is authored as blocks (CLI above, a settings plan's `[[users.X.briefings.blocks]]`, or the web block editor).
 
@@ -215,19 +209,21 @@ Export requires a terminal and prints a generated password once. Import prompts 
 
 ### Ensure-CLI state contract
 
-All four `* ensure` subcommands (`user`, `resource`, `briefing`, `secret`) share a uniform contract: each computes `created` / `updated` / `noop` honestly by comparing the requested fields against the existing row, writes only when state would change, and prints a final `STATE: created|updated|noop` line. A config manager can use it for change reporting (Ansible: `changed_when: "'STATE: noop' not in stdout"`).
+The four `* ensure` subcommands (`user`, `resource`, `briefings schedule`, `secret`), and `mail-account ensure`, share a uniform contract: each computes `created` / `updated` / `noop` honestly by comparing the requested fields against the existing row, writes only when state would change, and prints a final `STATE: created|updated|noop` line. A config manager can use it for change reporting (Ansible: `changed_when: "'STATE: noop' not in stdout"`).
 
-Subsystem helpers that own the contract: `db.upsert_user_resource`, `credentials.store.upsert_secret`, `user_profiles.update_profile_with_status`, and `db.upsert_briefing_config` (via the existing briefing helper). Each returns `(thing, state)` (or just the state string) so the CLI is a thin printer.
+Subsystem helpers that own the contract: `db.upsert_user_resource`, `credentials.store.upsert_secret`, `user_profiles.update_profile_with_status`, and `user_briefings.ensure_briefing`. Each returns `(thing, state)` (or just the state string) so the CLI is a thin printer.
 
 `user ensure` writes one table those helpers do not cover: the WhatsApp binding is its own row, so the command compares it before and after and escalates a `noop` to `updated` when it moved. A WhatsApp-only change has to report `updated`, or a play keyed on `STATE:` suppresses the restarts and both processes carry on with a user set snapshotted before the enrollment.
 
 ### Email
 
 ```bash
-istota email list                            # List recent emails
+istota email list [-n N]                     # List recent emails in the poll folder (default 20)
 istota email poll                            # Poll for new emails
-istota email test                            # Test email configuration
+istota email test --to ADDR --subject TEXT --body TEXT   # Send a test email from the bot's address
 ```
+
+`list` and `poll` exit 1 when `[email]` is not enabled. `test` requires all three flags.
 
 ### Connected mail accounts
 
@@ -272,14 +268,14 @@ The native brain's transcripts, one JSONL file per task attempt under `{db_path.
 
 ```bash
 istota calendar discover                     # Discover CalDAV calendars
-istota calendar test                         # Test calendar access
+istota calendar test URL [--test-write]      # Read today's events; --test-write also creates and deletes a test event
 ```
 
 ### TASKS.md
 
 ```bash
 istota tasks-file poll [-u USER]             # Poll TASKS.md files
-istota tasks-file status [-u USER]           # Show file task status
+istota tasks-file status [-u USER] [-n N]    # Show file task status (default limit 20)
 ```
 
 ### Key-value store
@@ -351,10 +347,10 @@ Without `-t`, it walks every Talk-origin room. Use it after binding existing Tal
 ### Devboxes
 
 ```bash
-istota devbox compose-file > compose.devbox.yml   # One devbox service per [devbox] users entry
+istota devbox compose-file [--state-dir PATH] > compose.devbox.yml   # One devbox service per [devbox] users entry
 ```
 
-Prints the stack's second compose file: a `devbox-<user>` service per user and the `daemon` service's mounts of each user's exec and credential socket volumes. It creates each user's repos directory first, and exits 1 naming the key when a socket directory or `repos_dir` is outside `/data`. See [Devboxes](../deployment/running-the-stack.md#devboxes).
+Prints the stack's second compose file: a `devbox-<user>` service per user and the `daemon` service's mounts of each user's exec and credential socket volumes. It creates each user's repos directory first, and exits 1 naming the key when a socket directory or `repos_dir` is outside `/data`. `--state-dir` names the host directory bound at `/data`; with it each user's repos mount is a bind below that directory, and without it a `subpath` of the state volume. `istota-stack` passes it. See [Devboxes](../deployment/running-the-stack.md#devboxes).
 
 ### Workspace
 
@@ -452,9 +448,9 @@ istota money sync-monarch -u USER             # sync from Monarch Money (auto-ma
 istota money debug-monarch -u USER            # health-check Monarch credentials
 istota money run-scheduled -u USER            # periodic sync + invoice scheduler
 istota money users                            # users visible to the money CLI
-istota money invoice -u USER <generate|list|paid|unpaid|create|void> ...
-istota money work -u USER <list|add|update|remove|migrate|backfill-ids> ...
-istota money portfolio -u USER <import|snapshots|summary|history|diff|accounts|classify> ...
+istota money invoice -u USER <generate|list|paid|unpaid|create|void|record-void|matches|review> ...
+istota money work -u USER <list|add|update|remove|export|migrate|backfill-ids> ...
+istota money portfolio -u USER <import|snapshots|summary|history|diff|symbol|delete-snapshot|accounts|classifications|classify|autoclass|unclassify> ...
 istota money lots -u USER                     # tax lots (experimental: money_tax)
 istota money wash-sales -u USER               # wash sales (experimental: money_wash_sales)
 ```
@@ -466,28 +462,22 @@ Config-management subcommands manage the per-user money DB config:
 ```bash
 istota money config  <show|import|export|diff> ...
 istota money client  <add|update|remove|list> ...
-istota money company <add|update|remove|list> ...
+istota money company <add|update|ensure|remove|list> ...
 istota money service <add|update|remove|list> ...
-istota money tax     <set|rates|schedule|pattern> ...
+istota money tax     <set|rates|schedule|pattern> ...   # rates and schedule: set|remove|list; pattern: add|remove|list
 istota money monarch <profile|account-map|category-map|tag-filter> ...
 istota money rules   <list|add|update|remove|test> ...
 ```
 
-`tax set` takes `--state CA` (or `--state ""` for no state tax) alongside the
-filing status and year.
+`tax set` takes `--state CA` (or `--state ""` for no state tax) alongside `--filing-status` and `--tax-year`.
 
-`tax rates` carries the payroll scalars, which really are year-keyed and the
-same for every filing status:
+`tax rates` carries the payroll scalars, which really are year-keyed and the same for every filing status:
 
 ```bash
 istota money tax rates set -u USER --year 2026 --ss-wage-base 184500
 ```
 
-Brackets and standard deductions moved to `tax schedule`, keyed on the three
-dimensions they actually have. The old `--ca-brackets-json` /
-`--ca-standard-deduction` flags on `tax rates` are gone; they were
-filing-status-agnostic, so an override entered while filing jointly silently
-continued to apply after switching to single.
+Brackets and standard deductions moved to `tax schedule`, keyed on the three dimensions they actually have. The old `--ca-brackets-json` / `--ca-standard-deduction` flags on `tax rates` are gone; they were filing-status-agnostic, so an override entered while filing jointly silently continued to apply after switching to single.
 
 ```bash
 istota money tax schedule set -u USER --year 2026 --jurisdiction NY \
@@ -497,22 +487,11 @@ istota money tax schedule remove -u USER --year 2026 --jurisdiction NY --filing-
 istota money tax schedule list -u USER
 ```
 
-`remove` reverts both fields to the bundled figures. An omitted flag on `set`
-leaves that field alone; `--brackets-json null` reverts just the brackets.
+`remove` reverts both fields to the bundled figures. An omitted flag on `set` leaves that field alone; `--brackets-json null` reverts just the brackets.
 
-`istota money tax set --state` is validated against the jurisdiction registry —
-a typo'd code would otherwise store fine and resolve to nothing forever.
+`istota money tax set --state` is validated against the jurisdiction registry — a typo'd code would otherwise store fine and resolve to nothing forever.
 
-`rules` is the operator surface over the transaction rules every importer
-resolves against — the table the three `monarch` map groups are dict views of.
-`--ledger` and `--source` are required on `add` and `test`: both columns default
-to `''` and the engine reads `''` as "any", so an omitted ledger would be a rule
-silently applying everywhere. `remove` takes an id from `list`, and is the only
-delete path — the agent-side `transaction-rules` verbs have none. `test`
-resolves a transaction given on the command line and prints what the rules would
-do with it without importing anything; it refuses outright where the one-time
-migration from the legacy maps has not completed. Hard errors exit 2, matching
-every other verb in this CLI. See [Money](../features/money.md#transaction-rules).
+`rules` is the operator surface over the transaction rules every importer resolves against — the table the three `monarch` map groups are dict views of. `--ledger` and `--source` are required on `add` and `test`: both columns default to `''` and the engine reads `''` as "any", so an omitted ledger would be a rule silently applying everywhere. `remove` takes an id from `list`, and is the only delete path — the agent-side `transaction-rules` verbs have none. `test` resolves a transaction given on the command line and prints what the rules would do with it without importing anything; it refuses outright where the one-time migration from the legacy maps has not completed. Hard errors exit 2, matching every other verb in this CLI. See [Money](../features/money.md#transaction-rules).
 
 ### Interactive REPL
 
@@ -530,10 +509,11 @@ istota setup --vm-dir DIR [--hostname HOST] [--ingress local|proxied|direct] \
     [--yes] [--force] ...                       # The stack's wizard, run by `istota-stack setup`
 istota setup --web [--force] --vm-dir DIR [--local]   # The same questions in a browser, run by `istota-stack setup --web`
 istota setup --snapshot DIR | --restore DIR --vm-dir DIR   # A browser re-run's rollback copy, taken and put back by `istota-stack`
+istota setup --desktop-app --vm-dir DIR      # Make an existing local install the Mac app's, run by `istota-stack setup --desktop-app`
 istota serve [--host HOST] [--port N] [--env-file PATH]   # Scheduler loop + web server in one process
 ```
 
-On the stack, `istota-stack setup` runs `istota setup --vm-dir` inside the image; it writes `config.toml`, the admins file, the master key and, in the `--vm-dir`, the stack's `.env`, `host.env` and `secrets/`. `istota setup --help` lists every flag. In the image, `--workspace mount|local` says where the workspace lives when `--nextcloud-url` is given (default `mount`, the rclone mount); `--storage host-folder` is the local VM's shared folder and is kept on a re-run without the flag. A `--force` re-run starts from what the stack's files say: every question defaults to the current answer, a credential prompt says Enter keeps the current one, and `--yes` with no flags writes the same files again. It backs up `config.toml` to `config.toml.bak.<time>` first, keeping the newest ten, and refuses a config it could not write back (a `[brain] kind` other than `claude_code` or `native`, a compose profile setup does not know). `--web` serves the setup page instead of asking in the terminal, over HTTPS on a one-use code, or plain HTTP on port 8080 inside the container with `--local`. It refuses when a config already exists, unless `--force` is given, which makes it the re-run page, filled in from the current files; then it refuses when there is no config, when the config does not parse, or when the user is not one id both in the admins file and with a `[users.<id>]` block. `--snapshot DIR` copies `config.toml`, `managed.json` and the secret files aside, and `--restore DIR` puts them back and removes the copy; `istota-stack setup --web --force` runs both. Outside the image (which sets `ISTOTA_SETUP_SHAPE=container`) and without `--vm-dir`, it refuses and writes nothing: the standalone install it used to set up was removed, and a Mac takes the [local install](../getting-started/local-install.md).
+On the stack, `istota-stack setup` runs `istota setup --vm-dir` inside the image; it writes `config.toml`, the admins file, the master key and, in the `--vm-dir`, the stack's `.env`, `host.env` and `secrets/`. `istota setup --help` lists every flag. In the image, `--workspace mount|local` says where the workspace lives when `--nextcloud-url` is given (default `mount`, the rclone mount); `--storage host-folder` is the local VM's shared folder and is kept on a re-run without the flag. A `--force` re-run starts from what the stack's files say: every question defaults to the current answer, a credential prompt says Enter keeps the current one, and `--yes` with no flags writes the same files again. It backs up `config.toml` to `config.toml.bak.<time>` first, keeping the newest ten, and refuses a config it could not write back (a `[brain] kind` other than `claude_code` or `native`, a compose profile setup does not know). `--web` serves the setup page instead of asking in the terminal, over HTTPS on a one-use code, or plain HTTP on port 8080 inside the container with `--local`. It refuses when a config already exists, unless `--force` is given, which makes it the re-run page, filled in from the current files; then it refuses when there is no config, when the config does not parse, or when the user is not one id both in the admins file and with a `[users.<id>]` block. `--snapshot DIR` copies `config.toml`, `managed.json` and the secret files aside, and `--restore DIR` puts them back and removes the copy; `istota-stack setup --web --force` runs both. `--desktop-app` changes an install that already exists and takes no `--web` or `--force`: it refuses unless `host.env` says `INGRESS=local` and a `config.toml` exists, then sets `ISTOTA_DESKTOP_APP` in `host.env`, the local session-cookie setting in `.env`, and adds `local_code` to `[web] auth`. Outside the image (which sets `ISTOTA_SETUP_SHAPE=container`) and without `--vm-dir`, it refuses and writes nothing: the standalone install it used to set up was removed, and a Mac takes the [local install](../getting-started/local-install.md).
 
 `istota serve` runs the scheduler loop and web server in one process (default bind `127.0.0.1`, port from `[web]`). It is the development loop on a Mac checkout; see [development setup](../development/setup.md). There is no `istota update`: the stack is updated with `istota-stack update`.
 
@@ -621,17 +601,19 @@ istota migrate role-vars --host-env FILE [--stack-env FILE] -o FILE|-   # the de
 ## istota-scheduler
 
 ```bash
-istota-scheduler                             # Start daemon
+istota-scheduler                             # One pass: poll and process pending tasks, then exit
 istota-scheduler -c PATH                     # Explicit config file
 istota-scheduler -d                          # Run as daemon (continuous loop)
 istota-scheduler -v                          # Verbose logging
-istota-scheduler --max-tasks N               # Limit tasks per run
-istota-scheduler --dry-run                   # Walk the loop without executing
+istota-scheduler --max-tasks N               # Limit tasks in a single pass
+istota-scheduler --dry-run                   # A single pass without executing tasks
 ```
+
+`--max-tasks` and `--dry-run` apply to the single pass only; with `-d`, `--dry-run` is ignored with a warning. The daemon exits 1 when another daemon already runs or the sandbox cannot be built.
 
 ## istota-skill
 
-The skill proxy client. Connects to the Unix socket proxy when available, falls back to direct execution.
+The skill proxy client. When `ISTOTA_SKILL_PROXY_SOCK` is set it sends the call to the skill proxy's Unix socket, and the skill runs host-side. Otherwise it runs the skill module directly, which is for unsandboxed callers (a CRON.md `command:` job, a heartbeat `shell-command`, an operator shell); inside the sandbox that path is refused, since the databases are not there.
 
 ```bash
 istota-skill calendar list --date 2025-01-26
@@ -639,7 +621,7 @@ istota-skill email send --to user@example.com --subject "Hello"
 istota-skill markets quote AAPL
 ```
 
-Used by Claude Code inside the sandbox to invoke skill CLIs with credentials injected server-side.
+Tasks on every brain use it inside the sandbox to invoke skill CLIs with credentials injected server-side.
 
 `calendar list` (alias `agenda`) takes one window: `--date today|tomorrow|YYYY-MM-DD` (the default is today), `--week` (seven days from today), or `--start DATE [--end DATE]`. `--start` and `--end` take the same values as `--date`; `--end` is inclusive, and `--start` alone is that one day. A range is limited to 400 days, and longer is refused as `range_too_long` rather than cut short. Pass `--tz` with any of them so day boundaries fall in the user's timezone. Recurring feed events are expanded up to 2,000 occurrences per request, on a range too; past that the answer says `"truncated": true`.
 
@@ -661,6 +643,7 @@ istota-stack latest-tag                      # the name `update --unsigned lates
 istota-stack browser-grant-addresses         # print what the browser's [private_hosts] grants resolve to, for the firewall
 istota-stack rollback                        # back to the previous tag, if its image can run the database
 istota-stack setup [istota setup flags]      # the terminal wizard (first install, or --force to change it)
+istota-stack setup --desktop-app             # make a local install moved into the Mac app the app's
 istota-stack setup --web [--local]           # the first setup in a browser: an address and a one-use code
 istota-stack setup --web --force [--local]   # change a configured stack in a browser; the stack stops meanwhile
 istota-stack setup-code                      # print the address and code of a setup --web in progress
@@ -673,13 +656,14 @@ istota-stack plugins status                  # each wheel in plugins/src/, synce
 istota-stack put-files [--dry-run]           # write secrets/ and config/admins from JSON on stdin, as uid 10001
 istota-stack push-key create|import [--force]   # the private push signing key, new or from stdin; prints its key ID
 istota-stack up | down                       # start or stop the stack (istota-stack.service)
+istota-stack hold [on|off]                   # whether the containers are held off the network, or put the hold on or lift it
 istota-stack exec CMD...                     # run a command in the daemon container as uid 10001
 istota-stack compose ARGS...                 # docker compose with this stack's files and settings
 istota-stack host-env KEY | KEY=VALUE...     # print one host.env value, or set some
 istota-stack localize-workspace [--copy-only] [--resume] [--dry-run] [--no-note] [--accept-skipped]
                                              # move a mounted workspace onto local storage, offline
 istota-stack import-bare-metal DIR [args]    # import a bare-metal export, stack down
-istota-stack restore [--date YYYY-MM-DD] [--force]   # key on stdin; config and databases from the workspace's backups
+istota-stack restore [--date YYYY-MM-DD] [--force] [--hold]   # key on stdin; config and databases from the workspace's backups
 istota-stack import-standalone DIR --hostname HOST [--dry-run]   # a standalone install the Mac staged, istota.env on stdin
 istota-stack retire-bare-metal --namespace NS [--dry-run]       # remove what the old Ansible role installed
 istota-stack reclaim [--apply NAME...]   # list what the stack left on this disk, or remove the named items
@@ -690,7 +674,9 @@ istota-stack help
 
 `update` refuses a branch, a bare commit, a lightweight or unsigned tag, and a signature the release key in `allowed_signers` does not accept; `--unsigned` drops only the signature checks. `--bundle` takes the one tag from a git bundle (the Mac app's release) instead of fetching from origin, never over a tag the checkout already has, and is refused with `--unsigned`. `--images DIR` loads `images-TAG.tar` from DIR in place of a build, after checking `images-TAG.json`: its signature in the `istota-images` namespace against `allowed_signers`, the tag and the archive's SHA-256 it names, and the ID of every image the load reports. A refused archive changes nothing, and images a refused load replaced are put back. It is also refused with `--unsigned`. Once the stack is up on those images it runs `local-layers`, which builds what no release may carry: Claude Code as `istota:TAG-cc`, which `.env`'s `ISTOTA_IMAGE` then makes daemon and web run, and Google Chrome as `istota-browser:TAG`, the browser Dockerfile's `chrome` stage on the archive's `istota-browser-base:TAG`. `host.env`'s `ISTOTA_LOCAL_LAYERS` picks which; a Claude Code layer that is no longer wanted is removed, and a layer that fails leaves the stack on the release's own image and is tried again on the next run. A Chrome layer built for an older stable release than Google's current one is built again; when Google cannot be asked, the existing layer is kept. No update changes `allowed_signers`: `trust-signer` is the only way the release key changes, and it writes `RELEASE_SIGNING_KEY` in `host.env` with it. A failed build leaves the previous tag running. `rollback` asks the previous image whether it can run the database first. Both reprovision the host when the release changed what `provision.sh` installs.
 
-Every verb that writes (`update`, `rollback`, `setup`, `apply`, `put-files`, `import-bare-metal`, `restore`, `import-standalone`, `retire-bare-metal`, `localize-workspace`, `up`, `down`, `host-env KEY=VALUE`, `trust-signer`, `push-key`, `local-layers`, `plugins sync`, `reclaim --apply`) takes one lock; `local-layers --status`, `plugins status` and `reclaim` with no arguments take none. A second one waits up to ten minutes, then names the verb holding it. `setup --web` never waits, and `config-apply` exits quietly when another verb holds the lock. `setup-cancel` takes no lock, since the setup it ends holds it. `browser-grant-addresses` and `logs` take none either.
+Every verb that writes (`update`, `rollback`, `setup`, `apply`, `put-files`, `import-bare-metal`, `restore`, `import-standalone`, `retire-bare-metal`, `localize-workspace`, `up`, `down`, `host-env KEY=VALUE`, `hold on|off`, `trust-signer`, `push-key`, `local-layers`, `plugins sync`, `reclaim --apply`) takes one lock; `local-layers --status`, `plugins status`, `hold` and `reclaim` with no arguments take none. A second one waits up to ten minutes, then names the verb holding it. `setup --web` never waits, and `config-apply` exits quietly when another verb holds the lock. `setup-cancel` takes no lock, since the setup it ends holds it. `browser-grant-addresses` and `logs` take none either.
+
+`hold on` keeps the stack's containers off every network outside their own, across reboots, until `hold off`; `hold` with no argument says whether it is on. Either change restarts a running stack onto it. `restore --hold` puts the hold on before it restores, so a restored stack cannot poll mail or send messages until you lift it. See [Recovering a lost installation](../deployment/running-the-stack.md#recovering-a-lost-installation).
 
 `logs` redacts every line before printing it: each value the stack holds in a secret file, and the userinfo, query and fragment of every web address. See [container logs](../deployment/running-the-stack.md#container-logs).
 
@@ -708,25 +694,32 @@ The [local install](../getting-started/local-install.md) puts a Mac-side `istota
 
 ```bash
 istota-stack create [--workspace DIR] [--port N] [--cpus N] [--memory GIB] [--disk GIB] \
-    ([--tag TAG] [--signing-key KEY] | --repo DIR [--tag TAG]) [--adopt] [--terminal-setup | --no-setup]
+    ([--tag TAG] [--signing-key KEY] | --repo DIR [--tag TAG] | --appliance DIR [--signing-key KEY]) [--adopt] \
+    [--terminal-setup | --no-setup | --web-setup-in-app]
 istota-stack start | stop | status | shell
+istota-stack set-port N                     # move the web UI to port N (1024 to 65535) on this Mac
+istota-stack size                           # this Mac's resources, create's defaults and bounds, the recorded size
+istota-stack set-size [--cpus N] [--memory GIB] [--disk GIB]   # change a made VM's size; a disk only grows
 istota-stack open [--files]                 # the web UI; --files the workspace in Finder
 istota-stack autostart on|off               # limactl autostart enable|disable
 istota-stack allow-host-port N | deny-host-port N
 istota-stack setup [--web] [--force] [setup's options]   # the VM's setup; --web opens the page once it answers
 istota-stack update [TAG]                   # the VM's update, then the Mac scripts from its checkout
+istota-stack update --appliance DIR         # a VM made with --appliance: the release in DIR
 istota-stack destroy [--force] [--purge]    # refuses without the master key in the Keychain;
                                             # --purge also deletes the folder, the key and the saved settings
-istota-stack restore [--date YYYY-MM-DD] [--force] [create's options]
+istota-stack restore [--date YYYY-MM-DD] [--force] [--no-start] [create's options]
 istota-stack import-standalone [--from DIR] [--config FILE] [--dry-run] [create's options]
 istota ...                                  # the istota CLI in the daemon container, as uid 10001
 ```
 
-A release `create` with no `--tag` installs the newest `vX.Y.Z` tag in the repository (read with `git ls-remote`), and with no `--signing-key` verifies it against the project's release key. A re-run takes the tag and key the first run recorded. `create` sets the stack up in the browser: it runs the VM's `setup --web --local` and opens the page once the setup server answers. `--terminal-setup` runs the terminal wizard instead, and `--no-setup` stops before either.
+A release `create` with no `--tag` installs the newest `vX.Y.Z` tag in the repository (read with `git ls-remote`), and with no `--signing-key` verifies it against the project's release key. A re-run takes the tag and key the first run recorded. `create` sets the stack up in the browser: it runs the VM's `setup --web --local` and opens the page once the setup server answers. `--terminal-setup` runs the terminal wizard instead, `--no-setup` stops before either, and `--web-setup-in-app` prints the page's address as `ISTOTA_SETUP_URL=<url>` and opens nothing. `--appliance DIR` makes the VM from an unpacked release directory (the Mac app's): the VM boots that release's disk and installs it from the releases directory, mounted read-only, with no network; `update --appliance DIR` later installs a newer release from the same releases directory. A new VM's size defaults from this Mac's CPUs, memory and free disk. `set-port` and `set-size` restart a running VM and are safe to run again after a failure.
+
+`restore --no-start` leaves the restored stack stopped, off at the VM's next boot, and held off the network until `istota-stack hold off`.
 
 `setup` writes the VM's `LOCAL_FORWARD_PORT` first when it differs from the port this Mac forwards, then runs the VM's `setup`. With `--web` it runs `setup --web --local` with the other arguments (`--force` to change a configured stack), prints the address, and on a terminal opens the page once it answers `locked`, giving up after 120 seconds. Ctrl-C ends it through the VM's `setup-cancel`. It returns the VM's exit status.
 
-Every other verb is passed to the VM's `istota-stack` as root, with its arguments and exit status unchanged; `apply <plan>` and `import-bare-metal <dir>` take a path on the Mac. Exit codes: a forwarded verb's own, else 64 for a usage error, 69 when `limactl` is missing or older than 2.0, 78 for a refused folder, port, machine or Keychain item.
+Every other verb is passed to the VM's `istota-stack` as root, with its arguments and exit status unchanged; `apply <plan>` (with its `--secrets-file`) and `import-bare-metal <dir>` take a path on the Mac. Exit codes: a forwarded verb's own, else 64 for a usage error, 65 for an appliance release whose signed manifest does not match, 69 when `limactl` is missing or older than 2.0, 78 for a refused folder, port, machine or Keychain item.
 
 The Mac CLI also drives five [VM verbs](#istota-stack-on-the-vm) itself: `host-env` (`create` sets `STORAGE=host-folder`, `INGRESS=local`, the loopback block and `LOCAL_FORWARD_PORT`; `setup`, `restore` and `import-standalone` rewrite `LOCAL_FORWARD_PORT` when it differs), `stage [--daemon] PATH` and `unstage PATH` (a root-only, or uid 10001's, directory under `/srv/app/istota/staging/` for a file from the Mac), `restore` and `import-standalone`. The Mac's `restore` deletes the VM, makes a new one with `create --no-setup` and runs the VM's `restore`; its `import-standalone` makes the VM with `create --no-setup` when there is none, stages `~/.istota` into it and runs the VM's `import-standalone`, leaving `~/.istota` as it is.
 

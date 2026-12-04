@@ -973,8 +973,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_kf_unique_current
 
 -- Audit trail for knowledge_facts mutations. Captures inserts,
 -- supersessions, fuzzy-dedup skips, invalidations, and deletes so users can
--- inspect why a fact arrived or disappeared. Pruned on the unified retention
--- sweep at 4x the user memory retention window.
+-- inspect why a fact arrived or disappeared. Pruned by the sleep cycle after
+-- [sleep_cycle] knowledge_graph_audit_retention_days (365 by default).
 CREATE TABLE IF NOT EXISTS knowledge_facts_audit (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id TEXT NOT NULL,

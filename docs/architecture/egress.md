@@ -88,6 +88,8 @@ The answer is on the occurrence. `_create_scheduled_job_task` writes `tasks.egre
 
 A heartbeat `shell-command` has no task row and no subject. It reaches operator hosts only.
 
+A skill plugin is always `external`. A plugin whose manifest says `egress: local` does not load, and doctor's `skills.plugins` names it, so a limited task gets a plugin only with a `skill:` grant.
+
 ## Refusals and the bell
 
 Each seam appends `{"channel", "entry"}` to `egress-refused.jsonl` in the task's control directory, and the executor reads it when the task ends. A refused task is told where it can be answered, by `lib/egress_log.refusal_advice`: the page of its subject's kind, or that nothing can be approved for a task with no subject. A refused hostname can carry data, so it stays in the framework database, only its owner reads it, no log line names it, and it is never pushed. The channel decides what a line may become, so `https://open/` cannot read as a request for full access.
@@ -105,7 +107,7 @@ A public job is the research posture applied to one job, approved or allowed by 
 - Its deferred files are purged except `subtasks`, because the directory is writable by a model reading strangers' pages.
 - A subtask of a public job is public too, and so is a `!retry` copy.
 - The posture is on the task row. `tasks.egress_posture` is written once by the daemon before the model runs, as `public` or `private`, and the drain and descendants read that rather than the job row, which a `once` job has lost by then and an edit can change in flight. An occurrence nobody decided whose job has gone drops its deferred files, and its descendants withhold every scope. A job re-run is a new occurrence and decides from the job as it stands.
-- It needs the sandbox, the network proxy, the skill proxy and the browser. A missing one fails the job with the same reason research gives, so a job's last error can read `briefing_research_network_proxy_unavailable`.
+- It needs the sandbox, the network proxy, the skill proxy and the browser. A missing one fails the job with the same reason research gives, so a job's last error can read `briefing_research_network_unavailable`.
 
 ## Deliberate open paths
 
