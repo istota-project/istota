@@ -242,3 +242,44 @@ class TestThePlan:
             config, _job_task(None, f"talk:{room.canonical}"), None,
         )
         assert plan == []
+
+
+def test_a_notice_naming_a_web_only_room_lands_in_that_room(config, fake_talk):  # noqa: F811
+    """#1098: the web leaf `minted_room_talk_leaf` answers is delivered, not posted to Talk."""
+    import asyncio
+    from unittest.mock import patch
+
+    from istota.notifications.delivery import send_notification
+
+    with db.get_db(config.db_path) as conn:
+        token = db.register_room(conn, None, USER, origin="web", name="web").token
+
+    with patch("istota.async_runtime.run_coro", side_effect=asyncio.run):
+        sent = send_notification(config, USER, "disk is full", surface=f"talk:{token}")
+
+    with db.get_db(config.db_path) as conn:
+        rows = conn.execute(
+            "SELECT body FROM messages WHERE room_token = ? AND role = 'system'", (token,),
+        ).fetchall()
+    assert [c for c in fake_talk.calls if c.method == "send_message"] == []
+    assert [r["body"] for r in rows] == ["disk is full"]
+    assert sent is True
+
+
+def test_both_legs_of_a_web_only_room_write_one_row(config, fake_talk):  # noqa: F811
+    import asyncio
+    from unittest.mock import patch
+
+    from istota.notifications.delivery import send_notification
+
+    with db.get_db(config.db_path) as conn:
+        token = db.register_room(conn, None, USER, origin="web", name="web").token
+
+    with patch("istota.async_runtime.run_coro", side_effect=asyncio.run):
+        assert send_notification(config, USER, "once", surface=f"talk:{token},web:{token}")
+
+    with db.get_db(config.db_path) as conn:
+        bodies = [r["body"] for r in conn.execute(
+            "SELECT body FROM messages WHERE room_token = ? AND role = 'system'", (token,),
+        )]
+    assert bodies == ["once"]
