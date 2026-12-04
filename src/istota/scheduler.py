@@ -9724,6 +9724,9 @@ def _sync_cron_files(conn, app_config: Config) -> None:
                 # a refused write itself.
                 migrate_db_jobs_to_file(conn, app_config, user_id)
         except Exception as e:
+            # Nothing of a failed sync is kept: the caller's `get_db` commits on
+            # exit and would land the half written so far (#1019).
+            conn.rollback()
             logger.error("Error syncing CRON.md for %s: %s", user_id, e)
             continue
         if not retry:
@@ -9742,25 +9745,19 @@ def _sync_all_module_jobs(conn, app_config: Config) -> None:
     cadence rather than every tick (#932). Each module is guarded on its own
     so one broken module does not stop the others.
     """
-    try:
-        _sync_money_module_jobs(conn, app_config)
-    except Exception as e:
-        logger.error("Error syncing money module jobs: %s", e)
-
-    try:
-        _sync_feeds_module_jobs(conn, app_config)
-    except Exception as e:
-        logger.error("Error syncing feeds module jobs: %s", e)
-
-    try:
-        _sync_health_module_jobs(conn, app_config)
-    except Exception as e:
-        logger.error("Error syncing health module jobs: %s", e)
-
-    try:
-        _sync_location_module_jobs(conn, app_config)
-    except Exception as e:
-        logger.error("Error syncing location module jobs: %s", e)
+    for label, sync in (
+        ("money", _sync_money_module_jobs),
+        ("feeds", _sync_feeds_module_jobs),
+        ("health", _sync_health_module_jobs),
+        ("location", _sync_location_module_jobs),
+    ):
+        try:
+            sync(conn, app_config)
+        except Exception as e:
+            # The gate's `get_db` commits on exit, which would land the user's
+            # half-written rows (#1019). Earlier users are already committed.
+            conn.rollback()
+            logger.error("Error syncing %s module jobs: %s", label, e)
 
 
 def _sync_module_jobs(
@@ -9799,6 +9796,7 @@ def _sync_module_jobs(
             ).fetchall()
             for stale_row in stale_rows:
                 db.delete_scheduled_job(conn, stale_row["id"])
+            conn.commit()
             continue
 
         try:
@@ -10003,8 +10001,8 @@ def _sync_module_jobs(
                     "Removed obsolete module job '%s' for user %s",
                     name, user_id,
                 )
-
-    conn.commit()
+        # Per user, so a later user's failure rolls back only its own rows.
+        conn.commit()
 
 
 def _sync_money_module_jobs(conn, app_config: Config) -> None:

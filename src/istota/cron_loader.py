@@ -937,6 +937,7 @@ def _parse_jobs(
         errors = []
     jobs = []
     refused: set[str] = set()
+    seen_names: set[str] = set()
     raw_jobs = data.get("jobs", [])
     if not isinstance(raw_jobs, list):
         logger.warning(
@@ -1132,6 +1133,20 @@ def _parse_jobs(
                 f"Job '{name}': command jobs are admin-only; use a prompt, or "
                 "a plain `istota-skill <skill> ...` command"
             )
+        # A row is keyed on its name, so a second accepted entry would fail
+        # the sync or overwrite the first (#1019). Checked here, at acceptance,
+        # so a broken first copy does not take a fixed second copy with it.
+        if name in seen_names:
+            logger.warning(
+                "Skipping job '%s' in CRON.md for %s: an earlier job has that name",
+                name, user_id,
+            )
+            errors.append(
+                f"Job '{name}': another job above already has this name; "
+                "only the first one runs"
+            )
+            continue
+        seen_names.add(name)
         jobs.append(job)
 
     return jobs, len(raw_jobs) - len(jobs) - len(refused), frozenset(refused)
