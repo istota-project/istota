@@ -924,6 +924,34 @@ def feeds_due_for_poll(
     return [_row_to_feed(r) for r in rows]
 
 
+def defer_feeds_ahead_of(
+    conn: sqlite3.Connection, feed_ids: list[int], *, feed_id: int,
+) -> None:
+    """Move ``feed_ids`` to one second before ``feed_id``'s ``next_poll_at``.
+
+    For the feeds a run skipped because their host was unreachable (ISSUE-1086):
+    left due, they head the next run's list again, ahead of every healthy feed.
+    One second *ahead* of the feed that failed, so a different feed probes the
+    host next time: at its own time they tied with it, it won the tie on id,
+    and one feed that always times out on a live host held its siblings in its
+    backoff for good. Never earlier than they already are, and their error
+    state is not touched, since none of them was tried.
+    """
+    if not feed_ids:
+        return
+    row = conn.execute("SELECT next_poll_at FROM feeds WHERE id = ?", (feed_id,)).fetchone()
+    if row is None or not row["next_poll_at"]:
+        return
+    until = (datetime.fromisoformat(row["next_poll_at"]) - timedelta(seconds=1)).isoformat()
+    marks = ", ".join("?" for _ in feed_ids)
+    conn.execute(
+        f"UPDATE feeds SET next_poll_at = ? WHERE id IN ({marks}) "
+        "AND (next_poll_at IS NULL OR next_poll_at < ?)",
+        (until, *feed_ids, until),
+    )
+    conn.commit()
+
+
 def has_due_feeds(conn: sqlite3.Connection, now: datetime | None = None) -> bool:
     """Whether :func:`feeds_due_for_poll` would return anything.
 

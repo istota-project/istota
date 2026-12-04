@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Feeds on a site that is down no longer hold up the rest.** When two sites with several feeds each stopped answering, the reader tried one more of their feeds on every check before reaching any working feed, so working feeds were late by one check for every feed those sites carried. A down site's other feeds now wait with the one that found it down.
 - **A feed entry with an odd date no longer sits at the top of the reader.** An entry whose date the reader could not read, such as one written in German, or one dated years ahead by mistake, sorted above everything else until it was deleted. Such an entry now takes the time it arrived, and entries already stored are corrected on upgrade.
 - **Location points stamped with an offset like `-0700` are used.** That form, which Overland's documentation shows, was stored as sent, but the database could not read it as a time, so such points never counted as your current location or as the anchor for nearby places. New points are stored with the offset as `-07:00`. Points already stored keep their old form.
 - **A text starting with a space still runs as a command.** An SMS such as ` !stop 12`, where the phone keyboard or a paste put a space or line break before the `!`, went to the assistant as an ordinary message, so the command never ran. It now runs as a command, as it already did on WhatsApp.
