@@ -1176,3 +1176,55 @@ def test_tax_import_refuses_a_bad_pattern(patched_loader, tmp_path, extra, bad):
     assert rc != 0
     assert "se_income" in err
     assert config_store.list_tax_patterns(patched_loader.db_path)["se_income"] == []
+
+
+# ISSUE-1055: the import path stored a filing status, state or year that the
+# web route and `tax set` refuse, and `tax set` itself took any year.
+@pytest.mark.parametrize("extra", [[], ["--replace"]])
+@pytest.mark.parametrize("line,word", [
+    ('filing_status = "MFJ"', "filing status"),
+    ('filing_status = "married"', "filing status"),
+    ('state = "ZZ"', "state"),
+    ("tax_year = 0", "tax_year"),
+    ('tax_year = "2026"', "tax_year"),
+])
+def test_tax_import_refuses_a_bad_scalar(patched_loader, tmp_path, extra, line, word):
+    db_path = patched_loader.db_path
+    config_store.save_tax(db_path, TaxConfig(tax_year=2026, filing_status="single", state=""))
+    toml_path = tmp_path / "in.toml"
+    toml_path.write_text(f"[tax]\n{line}\n")
+
+    rc, _, err = _run([
+        "money", "config", "import", "--user", "u1",
+        "--file", str(toml_path), "--section", "tax", *extra,
+    ])
+
+    assert rc != 0
+    assert word in err
+    stored = config_store.load_tax(db_path)
+    assert (stored.filing_status, stored.tax_year, stored.state) == ("single", 2026, "")
+
+
+def test_tax_import_takes_a_good_status_and_normalizes_the_state(patched_loader, tmp_path):
+    toml_path = tmp_path / "in.toml"
+    toml_path.write_text('[tax]\nfiling_status = "single"\nstate = " ca "\ntax_year = 2025\n')
+
+    rc, _, err = _run([
+        "money", "config", "import", "--user", "u1",
+        "--file", str(toml_path), "--section", "tax",
+    ])
+
+    assert rc == 0, err
+    stored = config_store.load_tax(patched_loader.db_path)
+    assert (stored.filing_status, stored.tax_year, stored.state) == ("single", 2025, "CA")
+
+
+def test_tax_set_refuses_a_year_out_of_range(patched_loader):
+    db_path = patched_loader.db_path
+    config_store.save_tax(db_path, TaxConfig(tax_year=2026))
+
+    rc, _, err = _run(["money", "tax", "set", "--user", "u1", "--tax-year", "0"])
+
+    assert rc != 0
+    assert "tax_year" in err
+    assert config_store.load_tax(db_path).tax_year == 2026
