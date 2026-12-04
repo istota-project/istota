@@ -952,6 +952,28 @@ def defer_feeds_ahead_of(
     conn.commit()
 
 
+def stored_content_text(
+    conn: sqlite3.Connection, feed_id: int, guids: list[str],
+) -> dict[str, str | None]:
+    """``content_text`` of each of ``guids`` stored for ``feed_id``; absent guids are left out."""
+    if not guids:
+        return {}
+    marks = ", ".join("?" for _ in guids)
+    rows = conn.execute(
+        f"SELECT guid, content_text FROM feed_entries WHERE feed_id = ? AND guid IN ({marks})",
+        (feed_id, *guids),
+    ).fetchall()
+    return {row["guid"]: row["content_text"] for row in rows}
+
+
+def rekey_entry(conn: sqlite3.Connection, feed_id: int, old_guid: str, new_guid: str) -> None:
+    """Store a feed's entry under ``new_guid``; the caller checks it is free."""
+    conn.execute(
+        "UPDATE feed_entries SET guid = ? WHERE feed_id = ? AND guid = ?",
+        (new_guid, feed_id, old_guid),
+    )
+
+
 def has_due_feeds(conn: sqlite3.Connection, now: datetime | None = None) -> bool:
     """Whether :func:`feeds_due_for_poll` would return anything.
 
