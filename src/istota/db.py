@@ -2066,7 +2066,8 @@ def claim_task(
     conn.execute(
         f"""
         UPDATE tasks
-        SET status = 'failed', error = 'Task too old to retry (stuck running)'
+        SET status = 'failed', error = 'Task too old to retry (stuck running)',
+            worker_pid = NULL
         WHERE status = 'running'
         AND {_STUCK_RUNNING_PREDICATE}
         AND created_at < datetime('now', ? || ' minutes')
@@ -2083,7 +2084,7 @@ def claim_task(
         f"""
         UPDATE tasks
         SET status = 'pending', started_at = NULL, locked_at = NULL, locked_by = NULL,
-            last_heartbeat = NULL, attempt_count = attempt_count + 1
+            last_heartbeat = NULL, worker_pid = NULL, attempt_count = attempt_count + 1
         WHERE status = 'running'
         AND {_STUCK_RUNNING_PREDICATE}
         AND created_at >= datetime('now', ? || ' minutes')
@@ -2097,7 +2098,8 @@ def claim_task(
     conn.execute(
         f"""
         UPDATE tasks
-        SET status = 'failed', error = 'Task stuck in running state - worker may have crashed'
+        SET status = 'failed', error = 'Task stuck in running state - worker may have crashed',
+            worker_pid = NULL
         WHERE status = 'running'
         AND {_STUCK_RUNNING_PREDICATE}
         AND attempt_count >= max_attempts
@@ -2419,8 +2421,10 @@ def update_task_status(
 ) -> None:
     """Update task status and optionally result/error."""
     if status == "running":
+        # A new attempt has spawned nothing yet, so any pid on the row is an
+        # earlier attempt's, which `!stop` would signal (ISSUE-1017).
         conn.execute(
-            "UPDATE tasks SET status = ?, started_at = datetime('now'), updated_at = datetime('now') WHERE id = ?",
+            "UPDATE tasks SET status = ?, started_at = datetime('now'), worker_pid = NULL, updated_at = datetime('now') WHERE id = ?",
             (status, task_id),
         )
     elif status == "completed":
@@ -2576,7 +2580,7 @@ def set_task_confirmation(
             confirmation_prompt = ?,
             actions_taken = COALESCE(?, actions_taken),
             execution_trace = COALESCE(?, execution_trace),
-            private_park = 0,
+            private_park = 0, worker_pid = NULL,
             updated_at = datetime('now')
         WHERE id = ?
         """,
@@ -11864,6 +11868,7 @@ def fail_stuck_locked_running_tasks(
         f"""
         UPDATE tasks
         SET status = 'failed', error = 'Task too old to retry (stuck running)',
+            worker_pid = NULL,
             completed_at = datetime('now'), updated_at = datetime('now')
         WHERE status = 'running'
         AND {_STUCK_RUNNING_PREDICATE}
@@ -11884,7 +11889,7 @@ def fail_stuck_locked_running_tasks(
         f"""
         UPDATE tasks
         SET status = 'pending', started_at = NULL, locked_at = NULL, locked_by = NULL,
-            last_heartbeat = NULL, attempt_count = attempt_count + 1
+            last_heartbeat = NULL, worker_pid = NULL, attempt_count = attempt_count + 1
         WHERE status = 'running'
         AND {_STUCK_RUNNING_PREDICATE}
         AND created_at >= datetime('now', ? || ' minutes')
@@ -11900,6 +11905,7 @@ def fail_stuck_locked_running_tasks(
         UPDATE tasks
         SET status = 'failed',
             error = 'Task stuck in running state - worker may have crashed',
+            worker_pid = NULL,
             completed_at = datetime('now'), updated_at = datetime('now')
         WHERE status = 'running'
         AND {_STUCK_RUNNING_PREDICATE}
@@ -11953,7 +11959,7 @@ def recover_orphaned_tasks(
         """
         UPDATE tasks
         SET status = 'cancelled', error = 'Cancelled by user',
-            updated_at = datetime('now')
+            worker_pid = NULL, updated_at = datetime('now')
         WHERE status IN ('running', 'locked') AND cancel_requested = 1
         RETURNING id, user_id, conversation_token, source_type
         """
@@ -11967,7 +11973,7 @@ def recover_orphaned_tasks(
         UPDATE tasks
         SET status = 'failed', completed_at = datetime('now'),
             error = 'Worker died mid-task (scheduler restart); not retried',
-            updated_at = datetime('now')
+            worker_pid = NULL, updated_at = datetime('now')
         WHERE status IN ('running', 'locked')
         AND (
             attempt_count >= max_attempts

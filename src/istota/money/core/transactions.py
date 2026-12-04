@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import errno
 import json
+import logging
 import os
 import re
 import stat
@@ -689,6 +690,22 @@ def write_import_file(ledger_path: Path, name: str, text: str) -> Path:
     return ledger_path.parent / "imports" / name
 
 
+def write_audit_copy(ledger_path: Path, name: str, text: str, result: dict, key: str) -> None:
+    """The audit copy of entries already booked, written after the append.
+
+    Best effort: the rows are in the ledger and tracked by now, so a failed
+    copy is reported on ``result`` rather than raised, which would skip the
+    run's invoice matching and every later profile (ISSUE-1030).
+    """
+    try:
+        result[key] = str(write_import_file(ledger_path, name, text))
+    except OSError as exc:
+        logging.getLogger(__name__).warning(
+            "money: audit copy %s not written: %s", name, type(exc).__name__,
+        )
+        result.setdefault("staging_errors", []).append(name)
+
+
 def backup_ledger(ledger_path: Path, max_backups: int = 10) -> Path | None:
     """Create a timestamped backup of the ledger file before modification.
 
@@ -760,10 +777,17 @@ def append_to_ledger(ledger_path: Path, entries: list[str]) -> None:
     """
     if not entries:
         return
-    from .edit import _ledger_lock
+    from .edit import _ledger_lock, restore_snapshots
 
     with _ledger_lock(ledger_path):
-        _append_entries_unlocked(ledger_path, entries)
+        # An append that fails partway would leave some entries booked and
+        # none tracked, or a truncated entry; put the file back instead.
+        snapshots = {ledger_path: _read_ledger_bytes(ledger_path)}
+        try:
+            _append_entries_unlocked(ledger_path, entries)
+        except BaseException:
+            restore_snapshots(snapshots)
+            raise
 
 
 def append_to_ledger_checked(
@@ -1363,48 +1387,8 @@ def sync_monarch(
             result["sample_category_changes"] = category_change_entries[:3]
         return result
 
-    # Write new transactions to staging file
-    if entries:
-        header = f"; Synced from Monarch Money API on {datetime.now().isoformat()}\n"
-        header += f"; Lookback days: {config.sync.lookback_days}\n"
-        header += f"; Transaction count: {len(entries)}\n"
-        if skipped_count > 0:
-            header += f"; Skipped (already synced): {skipped_count}\n"
-        if content_skipped_count > 0:
-            header += f"; Skipped (already in ledger): {content_skipped_count}\n"
-        header += "; Auto-appended to main ledger. Staging file kept for audit trail.\n\n"
-        staging_file = write_import_file(
-            ledger_path, f"monarch_sync_{timestamp}.beancount",
-            header + "\n\n".join(entries) + "\n",
-        )
-        result["staging_file"] = str(staging_file)
-
-    # Write recategorizations to separate staging file
-    if recategorized_entries:
-        header = f"; Recategorizations from Monarch Money on {datetime.now().isoformat()}\n"
-        header += "; These transactions had their business tag removed in Monarch\n"
-        header += f"; Recategorization count: {len(recategorized_entries)}\n"
-        header += f"; Target account: {config.sync.recategorize_account}\n"
-        header += "; Auto-appended to main ledger. Staging file kept for audit trail.\n\n"
-        recat_file = write_import_file(
-            ledger_path, f"monarch_recategorize_{timestamp}.beancount",
-            header + "\n\n".join(recategorized_entries) + "\n",
-        )
-        result["recategorize_file"] = str(recat_file)
-
-    # Write category changes to separate staging file
-    if category_change_entries:
-        header = f"; Category changes from Monarch Money on {datetime.now().isoformat()}\n"
-        header += "; These transactions were recategorized in Monarch\n"
-        header += f"; Category change count: {len(category_change_entries)}\n"
-        header += "; Auto-appended to main ledger. Staging file kept for audit trail.\n\n"
-        cat_change_file = write_import_file(
-            ledger_path, f"monarch_category_change_{timestamp}.beancount",
-            header + "\n\n".join(category_change_entries) + "\n",
-        )
-        result["category_change_file"] = str(cat_change_file)
-
-    # Append to main ledger
+    # Staging files go after the append, for the reason import_transactions
+    # gives: dedup reads them as ledger (ISSUE-1030).
     append_to_ledger(ledger_path, entries + recategorized_entries + category_change_entries)
 
     # Track in DB
@@ -1424,6 +1408,44 @@ def sync_monarch(
                 update["monarch_transaction_id"],
                 update["posted_account"],
             )
+
+    # Write new transactions to staging file
+    if entries:
+        header = f"; Synced from Monarch Money API on {datetime.now().isoformat()}\n"
+        header += f"; Lookback days: {config.sync.lookback_days}\n"
+        header += f"; Transaction count: {len(entries)}\n"
+        if skipped_count > 0:
+            header += f"; Skipped (already synced): {skipped_count}\n"
+        if content_skipped_count > 0:
+            header += f"; Skipped (already in ledger): {content_skipped_count}\n"
+        header += "; Auto-appended to main ledger. Staging file kept for audit trail.\n\n"
+        write_audit_copy(
+            ledger_path, f"monarch_sync_{timestamp}.beancount",
+            header + "\n\n".join(entries) + "\n", result, "staging_file",
+        )
+
+    # Write recategorizations to separate staging file
+    if recategorized_entries:
+        header = f"; Recategorizations from Monarch Money on {datetime.now().isoformat()}\n"
+        header += "; These transactions had their business tag removed in Monarch\n"
+        header += f"; Recategorization count: {len(recategorized_entries)}\n"
+        header += f"; Target account: {config.sync.recategorize_account}\n"
+        header += "; Auto-appended to main ledger. Staging file kept for audit trail.\n\n"
+        write_audit_copy(
+            ledger_path, f"monarch_recategorize_{timestamp}.beancount",
+            header + "\n\n".join(recategorized_entries) + "\n", result, "recategorize_file",
+        )
+
+    # Write category changes to separate staging file
+    if category_change_entries:
+        header = f"; Category changes from Monarch Money on {datetime.now().isoformat()}\n"
+        header += "; These transactions were recategorized in Monarch\n"
+        header += f"; Category change count: {len(category_change_entries)}\n"
+        header += "; Auto-appended to main ledger. Staging file kept for audit trail.\n\n"
+        write_audit_copy(
+            ledger_path, f"monarch_category_change_{timestamp}.beancount",
+            header + "\n\n".join(category_change_entries) + "\n", result, "category_change_file",
+        )
 
     # Build message
     messages = []

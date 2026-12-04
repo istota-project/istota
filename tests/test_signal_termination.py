@@ -195,6 +195,90 @@ class TestWorkerPidLifecycle:
         assert task.attempt_count == before
 
 
+class TestStuckRunningReaperClearsWorkerPid:
+    """ISSUE-1017: the six stuck-`running` exits in `claim_task` and
+    `fail_stuck_locked_running_tasks` left the dead attempt's pid on the row,
+    and a re-claimed row carried it into `running`, where a `!stop` signals it."""
+
+    @pytest.fixture
+    def conn(self, tmp_path):
+        db_path = tmp_path / "istota.db"
+        db.init_db(db_path)
+        with db.get_db(db_path) as c:
+            yield c
+
+    def _stuck(self, conn, arm: str) -> int:
+        task_id = db.create_task(conn, prompt="p", user_id="u", source_type="cli")
+        created = "datetime('now', '-3 hours')" if arm == "too_old" else "datetime('now')"
+        attempts = "max_attempts" if arm == "exhausted" else "0"
+        conn.execute(
+            "UPDATE tasks SET status = 'running', worker_pid = 424242, "
+            f"created_at = {created}, attempt_count = {attempts}, "
+            "started_at = datetime('now', '-20 minutes'), "
+            "last_heartbeat = datetime('now', '-10 minutes') WHERE id = ?",
+            (task_id,),
+        )
+        conn.commit()
+        return task_id
+
+    def _reap(self, conn, via: str) -> None:
+        kwargs = dict(max_retry_age_minutes=60, stuck_running_minutes=45,
+                      heartbeat_stuck_minutes=5)
+        if via == "claim":
+            db.claim_task(conn, "w2", **kwargs)
+        else:
+            db.fail_stuck_locked_running_tasks(conn, **kwargs)
+
+    @pytest.mark.parametrize("via,released", [("claim", "locked"), ("reaper", "pending")])
+    @pytest.mark.parametrize("arm,error", [
+        ("too_old", "Task too old to retry (stuck running)"),
+        ("release", None),
+        ("exhausted", "Task stuck in running state - worker may have crashed"),
+    ])
+    def test_every_stuck_exit_clears_the_pid(self, conn, via, released, arm, error):
+        task_id = self._stuck(conn, arm)
+        self._reap(conn, via)
+        row = conn.execute(
+            "SELECT status, error, worker_pid FROM tasks WHERE id = ?", (task_id,)
+        ).fetchone()
+        # Pin which arm fired, so a predicate change cannot route the row
+        # through another arm and leave this one untested.
+        if error is None:
+            assert row["status"] == released
+        else:
+            assert (row["status"], row["error"]) == ("failed", error)
+        assert row["worker_pid"] is None
+
+    def test_parking_for_confirmation_clears_the_pid(self, conn):
+        task_id = db.create_task(conn, prompt="p", user_id="u")
+        db.update_task_status(conn, task_id, "running")
+        db.update_task_pid(conn, task_id, 424242)
+        db.set_task_confirmation(conn, task_id, "Go ahead?")
+        assert conn.execute(
+            "SELECT worker_pid FROM tasks WHERE id = ?", (task_id,)
+        ).fetchone()[0] is None
+
+    @pytest.mark.parametrize("cancel,attempts", [(1, "0"), (0, "max_attempts")])
+    def test_orphan_recovery_terminal_arms_clear_the_pid(self, conn, cancel, attempts):
+        task_id = db.create_task(conn, prompt="p", user_id="u", source_type="cli")
+        conn.execute(
+            "UPDATE tasks SET status = 'running', worker_pid = 424242, "
+            f"cancel_requested = ?, attempt_count = {attempts} WHERE id = ?",
+            (cancel, task_id),
+        )
+        (recovered,) = db.recover_orphaned_tasks(conn)
+        assert recovered["action"] == ("cancelled" if cancel else "failed")
+        assert conn.execute(
+            "SELECT worker_pid FROM tasks WHERE id = ?", (task_id,)
+        ).fetchone()[0] is None
+
+    def test_entering_running_drops_a_pid_left_by_any_route(self, conn):
+        task_id = db.create_task(conn, prompt="p", user_id="u")
+        conn.execute("UPDATE tasks SET worker_pid = 424242 WHERE id = ?", (task_id,))
+        db.update_task_status(conn, task_id, "running")
+        assert db.get_running_worker_pid(conn, task_id)[0] is None
+
+
 class TestShutdownReleasesSignalKilledTasks:
     """A task whose subprocess died from the daemon's own shutdown signal is
     infrastructure collateral, not a task failure — it goes back on the queue."""
