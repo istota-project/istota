@@ -3,10 +3,9 @@
 from __future__ import annotations
 
 import csv
-import re
 import subprocess
 import sys
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 from pathlib import Path
 
 from .models import PurchaseTransaction, SaleTransaction
@@ -251,77 +250,69 @@ def lots(ledger_path: Path, symbol: str) -> dict:
 
 def parse_transactions_for_wash_sales(
     ledger_path: Path, year: int
-) -> tuple[list[SaleTransaction], list[PurchaseTransaction]]:
-    """Parse ledger for sales with losses and purchases for wash sale detection."""
-    start_date = date(year, 1, 1) - timedelta(days=30)
-    end_date = date(year, 12, 31) + timedelta(days=30)
+) -> tuple[list[SaleTransaction], list[PurchaseTransaction], int]:
+    """Read lot reductions at a loss and lot augmentations for wash sale detection.
 
-    sales_query = f"""
-        SELECT date, account, currency, units(position), cost(position), value(position)
-        WHERE units(position) < 0
-        AND date >= {start_date.isoformat()}
-        AND date <= {end_date.isoformat()}
-        AND account ~ '^Assets:'
-        ORDER BY date
+    Only postings held at cost count, so cash legs are neither sales nor
+    purchases. Proceeds come from the sale's price annotation; a reduction
+    with no price (a transfer, or a sale booked without ``@``) has no proceeds
+    to compare, and is counted in the third value rather than dropped unseen.
+    Sales are read for ``year`` alone; purchases for 30 days either side of
+    it, so a sale near the year's edge still meets its replacement purchase.
+    A query failure raises ``ValueError``.
     """
+    def held_at_cost(start: date, end: date) -> str:
+        return (
+            "cost_number IS NOT NULL"
+            f" AND date >= {start.isoformat()}"
+            f" AND date <= {end.isoformat()}"
+            " AND account ~ '^Assets:'"
+        )
 
-    purchases_query = f"""
-        SELECT date, account, currency, units(position), cost(position)
-        WHERE units(position) > 0
-        AND date >= {start_date.isoformat()}
-        AND date <= {end_date.isoformat()}
-        AND account ~ '^Assets:'
-        ORDER BY date
-    """
+    # Numeric columns, not rendered amounts: beanquery 0.2 refuses to compare
+    # an amount with a number, and a rendered amount has to be scraped back.
+    sales_query = (
+        "SELECT date, account, currency, number, cost_number, cost_currency,"
+        " number(price) AS price_number, currency(price) AS price_currency"
+        f" WHERE number < 0 AND {held_at_cost(date(year, 1, 1), date(year, 12, 31))}"
+        " ORDER BY date"
+    )
+    purchase_start = date(year, 1, 1) - timedelta(days=30)
+    purchase_end = date(year, 12, 31) + timedelta(days=30)
+    purchases_query = (
+        "SELECT date, account, currency, number, cost_number"
+        f" WHERE number > 0 AND {held_at_cost(purchase_start, purchase_end)}"
+        " ORDER BY date"
+    )
 
     sales = []
-    try:
-        sale_rows = run_bean_query(ledger_path, sales_query)
-        for row in sale_rows:
-            try:
-                txn_date = datetime.strptime(row.get("date", ""), "%Y-%m-%d").date()
-                units_str = row.get("units(position)", "0")
-                units = abs(float(re.sub(r"[^\d.-]", "", units_str.split()[0])))
-                cost_str = row.get("cost(position)", "0")
-                cost_match = re.search(r"([\d.]+)", cost_str)
-                cost_basis = float(cost_match.group(1)) if cost_match else 0.0
-                value_str = row.get("value(position)", "0")
-                value_match = re.search(r"([\d.]+)", value_str)
-                proceeds = float(value_match.group(1)) if value_match else 0.0
-                gain_loss = proceeds - cost_basis
-
-                if gain_loss < 0:
-                    sales.append(SaleTransaction(
-                        date=txn_date, account=row.get("account", ""),
-                        symbol=row.get("currency", ""), units=units,
-                        proceeds=proceeds, cost_basis=cost_basis, gain_loss=gain_loss,
-                    ))
-            except (ValueError, TypeError):
-                continue
-    except ValueError:
-        pass
+    unpriced_reductions = 0
+    for row in run_bean_query(ledger_path, sales_query):
+        price = (row.get("price_number") or "").strip()
+        if not price or row.get("price_currency") != row.get("cost_currency"):
+            unpriced_reductions += 1
+            continue
+        units = abs(float(row["number"]))
+        proceeds = units * float(price)
+        cost_basis = units * float(row["cost_number"])
+        gain_loss = proceeds - cost_basis
+        if gain_loss < 0:
+            sales.append(SaleTransaction(
+                date=date.fromisoformat(row["date"]), account=row["account"],
+                symbol=row["currency"], units=units,
+                proceeds=proceeds, cost_basis=cost_basis, gain_loss=gain_loss,
+            ))
 
     purchases = []
-    try:
-        purchase_rows = run_bean_query(ledger_path, purchases_query)
-        for row in purchase_rows:
-            try:
-                txn_date = datetime.strptime(row.get("date", ""), "%Y-%m-%d").date()
-                units_str = row.get("units(position)", "0")
-                units = float(re.sub(r"[^\d.-]", "", units_str.split()[0]))
-                cost_str = row.get("cost(position)", "0")
-                cost_match = re.search(r"([\d.]+)", cost_str)
-                cost = float(cost_match.group(1)) if cost_match else 0.0
-                purchases.append(PurchaseTransaction(
-                    date=txn_date, account=row.get("account", ""),
-                    symbol=row.get("currency", ""), units=units, cost=cost,
-                ))
-            except (ValueError, TypeError):
-                continue
-    except ValueError:
-        pass
+    for row in run_bean_query(ledger_path, purchases_query):
+        units = float(row["number"])
+        purchases.append(PurchaseTransaction(
+            date=date.fromisoformat(row["date"]), account=row["account"],
+            symbol=row["currency"], units=units,
+            cost=units * float(row["cost_number"]),
+        ))
 
-    return sales, purchases
+    return sales, purchases, unpriced_reductions
 
 
 def detect_wash_sales(
@@ -374,13 +365,14 @@ def wash_sales(ledger_path: Path, year: int | None = None) -> dict:
     year = year or date.today().year
 
     try:
-        sales, purchases = parse_transactions_for_wash_sales(ledger_path, year)
+        sales, purchases, unpriced_reductions = parse_transactions_for_wash_sales(ledger_path, year)
         violations = detect_wash_sales(sales, purchases, year)
 
         return {
             "status": "ok",
             "year": year,
             "sales_with_losses": len(sales),
+            "unpriced_reductions": unpriced_reductions,
             "violation_count": len(violations),
             "violations": violations,
         }

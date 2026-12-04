@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The experimental wash-sale check finds wash sales again.** Its ledger query stopped working on the current beanquery, and the error was hidden, so every year reported no sales and no violations. A failed query is now reported as an error, a sale's loss is worked out from its sale price, and the answer counts any lot reduction booked without a price, which it cannot check.
 - **A database hiccup no longer resets your Garmin jobs.** One failed check for your Garmin connection deleted the Garmin sync and track import jobs and recreated them ten minutes later, which undid a pause, turned a job you had switched off back on and pulled another 30 days from Garmin. The jobs are now left as they are until the check gets an answer.
 - **A Garmin outage or network error no longer disconnects Garmin.** Istota read any failure while it checked the stored Garmin login as a rejected login, wiped it and asked you to reconnect, MFA included. Now only a rejection from Garmin does that; an outage, a network error or a rate limit leaves the connection alone and the next sync tries again.
 - **Removing a user removes their credentials.** `istota user remove` left the user's Istota sign-in, Google and Nextcloud connections, connected mail accounts, stored secrets, vault, wallet cards and push devices behind, so an account created again under the same id was connected to the previous person's accounts and could be signed into with their password. They now go with the profile.
