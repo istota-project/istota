@@ -29,7 +29,8 @@ class TestBeanCheck:
         success, errors = run_bean_check(Path("/test/ledger.beancount"))
         assert success is True
         assert errors == []
-        assert "bean-check" in mock_run.call_args[0][0][0]
+        argv = mock_run.call_args[0][0]
+        assert argv[2].endswith("bean_guard.py") and argv[3] == "check"
 
     @patch("istota.money.core.ledger.subprocess.run")
     def test_errors(self, mock_run):

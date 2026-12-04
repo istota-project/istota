@@ -40,7 +40,7 @@ from istota.lib.timestamps import iso_now
 logger = logging.getLogger(__name__)
 
 
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 
 
 _FTS_STATEMENTS = (
@@ -584,6 +584,21 @@ def _migrate_v9_to_v10(conn: sqlite3.Connection) -> None:
     logger.info("feeds_db_entities_decoded entries_updated=%s", updated)
 
 
+def _migrate_v10_to_v11(conn: sqlite3.Connection) -> None:
+    """Blank a Tumblr feed's ``last_error`` that holds its API key (ISSUE-1023).
+
+    The provider let ``raise_for_status`` text through, which is the request
+    URL with ``api_key=`` in the query. A feed still polled overwrites it, but
+    one that is paused or removed from rotation would keep it for good, and
+    ``feeds list`` hands the column to the model. The error count is kept, so
+    backoff is unchanged; the next failure writes the new, keyless text.
+    """
+    conn.execute(
+        "UPDATE feeds SET last_error = 'Tumblr request failed.' "
+        "WHERE source_type = 'tumblr' AND instr(last_error, 'api_key=') > 0"
+    )
+
+
 _MIGRATIONS: list[tuple[int, Callable[[sqlite3.Connection], None]]] = [
     (2, _migrate_v1_to_v2),
     (3, _migrate_v2_to_v3),
@@ -594,6 +609,7 @@ _MIGRATIONS: list[tuple[int, Callable[[sqlite3.Connection], None]]] = [
     (8, _migrate_v7_to_v8),
     (9, _migrate_v8_to_v9),
     (10, _migrate_v9_to_v10),
+    (11, _migrate_v10_to_v11),
 ]
 
 

@@ -1105,7 +1105,132 @@ class TestOutdatedClientRecovery:
             await MonarchClient.login_with_credentials(email="a@b", password="")
 
 
+class _PagingClient:
+    """A Monarch client that honours ``offset`` / ``limit`` like the real API.
+
+    ``max_page`` caps a page below the requested limit, as a server-side page
+    ceiling would; ``total_count`` overrides what the response reports.
+    """
+
+    def __init__(self, count, *, max_page=None, total_count="real"):
+        self.rows = [{"id": f"t-{i}", "amount": -1.0} for i in range(count)]
+        self.max_page = max_page
+        self.total_count = total_count
+        self.calls: list[tuple[int, int]] = []
+
+    async def get_transactions(self, *, start_date, end_date, limit=100, offset=0):
+        self.calls.append((offset, limit))
+        size = limit if self.max_page is None else min(limit, self.max_page)
+        block = {"results": self.rows[offset:offset + size]}
+        if self.total_count == "real":
+            block["totalCount"] = len(self.rows)
+        elif self.total_count is not None:
+            block["totalCount"] = self.total_count
+        return {"allTransactions": block}
+
+
+def _use_client(monkeypatch, client):
+    monkeypatch.setattr(monarch_api, "_build_client", lambda _config: client)
+
+
 class TestFetchMonarchTransactions:
+    @pytest.mark.asyncio
+    async def test_fetches_every_page_up_to_total_count(self, monkeypatch):
+        """ISSUE-1039: 700 transactions in the window, all of them come back."""
+        client = _PagingClient(700)
+        _use_client(monkeypatch, client)
+        config = _config_with(session_id="s", csrftoken="c")
+
+        result = await monarch_api.fetch_monarch_transactions(config, lookback_days=30)
+
+        assert [t["id"] for t in result] == [f"t-{i}" for i in range(700)]
+        assert [offset for offset, _limit in client.calls] == [0, 500]
+
+    @pytest.mark.asyncio
+    async def test_keeps_paging_when_the_server_caps_the_page(self, monkeypatch):
+        """A page shorter than asked for is not the end while totalCount says
+        there is more: a server-side page ceiling would otherwise truncate."""
+        client = _PagingClient(250, max_page=100)
+        _use_client(monkeypatch, client)
+        config = _config_with(session_id="s", csrftoken="c")
+
+        result = await monarch_api.fetch_monarch_transactions(config, lookback_days=30)
+
+        assert len(result) == 250
+        assert [offset for offset, _limit in client.calls] == [0, 100, 200]
+
+    @pytest.mark.asyncio
+    async def test_missing_total_count_is_an_error(self, monkeypatch):
+        _use_client(monkeypatch, _PagingClient(10, total_count=None))
+        config = _config_with(session_id="s", csrftoken="c")
+
+        with pytest.raises(MonarchAPIError, match="totalCount"):
+            await monarch_api.fetch_monarch_transactions(config, lookback_days=30)
+
+    @pytest.mark.asyncio
+    async def test_a_server_ignoring_offset_is_refused_not_looped(
+        self, monkeypatch,
+    ):
+        class _IgnoresOffset(_PagingClient):
+            async def get_transactions(self, *, start_date, end_date, limit=100, offset=0):
+                return await super().get_transactions(
+                    start_date=start_date, end_date=end_date, limit=limit,
+                )
+
+        client = _IgnoresOffset(700)
+        _use_client(monkeypatch, client)
+        config = _config_with(session_id="s", csrftoken="c")
+
+        with pytest.raises(MonarchAPIError, match="not advancing"):
+            await monarch_api.fetch_monarch_transactions(config, lookback_days=30)
+        assert len(client.calls) == 2
+
+    @pytest.mark.asyncio
+    async def test_a_row_arriving_between_pages_is_not_duplicated(
+        self, monkeypatch, caplog,
+    ):
+        class _Arrives(_PagingClient):
+            async def get_transactions(self, **kwargs):
+                if len(self.calls) == 1:
+                    self.rows.insert(0, {"id": "new", "amount": -1.0})
+                return await super().get_transactions(**kwargs)
+
+        client = _Arrives(700)
+        _use_client(monkeypatch, client)
+        config = _config_with(session_id="s", csrftoken="c")
+
+        result = await monarch_api.fetch_monarch_transactions(config, lookback_days=30)
+
+        ids = [t["id"] for t in result]
+        assert len(ids) == len(set(ids))
+        assert set(ids) == {f"t-{i}" for i in range(700)}
+        assert [offset for offset, _limit in client.calls] == [0, 500]
+        assert "monarch_fetch_overlap fetched=700 total=701" in caplog.text
+
+    @pytest.mark.asyncio
+    async def test_an_empty_page_short_of_total_count_is_an_error(
+        self, monkeypatch,
+    ):
+        client = _PagingClient(500, total_count=700)
+        _use_client(monkeypatch, client)
+        config = _config_with(session_id="s", csrftoken="c")
+
+        with pytest.raises(MonarchAPIError, match="offset 500"):
+            await monarch_api.fetch_monarch_transactions(config, lookback_days=30)
+
+    @pytest.mark.asyncio
+    async def test_missing_total_count_through_the_vendored_client(
+        self, monkeypatch,
+    ):
+        """The same refusal through the real GraphQL client and HTTP seam."""
+        _install_fake_session(monkeypatch, body=json.dumps({
+            "data": {"allTransactions": {"results": [{"id": "t-1"}]}},
+        }))
+        config = _config_with(session_id="s", csrftoken="c")
+
+        with pytest.raises(MonarchAPIError, match="totalCount"):
+            await monarch_api.fetch_monarch_transactions(config, lookback_days=30)
+
     @pytest.mark.asyncio
     async def test_missing_cookies_raises_actionable_error(self):
         """The error message must point operators at the cookie-paste workflow."""
@@ -1122,6 +1247,7 @@ class TestFetchMonarchTransactions:
     async def test_returns_results_array(self, monkeypatch):
         _install_fake_session(monkeypatch, body=json.dumps({
             "data": {"allTransactions": {
+                "totalCount": 1,
                 "results": [{"id": "t-1", "amount": 1.0}],
             }},
         }))
@@ -1130,12 +1256,37 @@ class TestFetchMonarchTransactions:
         result = await monarch_api.fetch_monarch_transactions(config, lookback_days=7)
         assert result == [{"id": "t-1", "amount": 1.0}]
 
+    @pytest.mark.asyncio
+    async def test_pages_through_the_vendored_client(self, monkeypatch):
+        """Two pages over the real GraphQL client: the second request carries
+        the offset the first page ended at."""
+        first = [{"id": f"t-{i}"} for i in range(500)]
+        second = [{"id": f"t-{i}"} for i in range(500, 520)]
+        _install_fake_session(monkeypatch, post_responses=[
+            (200, json.dumps({"data": {"allTransactions": {
+                "totalCount": 520, "results": first,
+            }}})),
+            (200, json.dumps({"data": {"allTransactions": {
+                "totalCount": 520, "results": second,
+            }}})),
+        ])
+        config = _config_with(session_id="s", csrftoken="c")
+
+        result = await monarch_api.fetch_monarch_transactions(config, lookback_days=7)
+
+        assert len(result) == 520
+        offsets = [
+            json.loads(call["data"])["variables"]["offset"]
+            for call in _FakeSession.post_calls
+        ]
+        assert offsets == [0, 500]
+
 
 class TestFetchTransactionsByIds:
     @pytest.mark.asyncio
     async def test_filters_to_requested_ids(self, monkeypatch):
         _install_fake_session(monkeypatch, body=json.dumps({
-            "data": {"allTransactions": {"results": [
+            "data": {"allTransactions": {"totalCount": 3, "results": [
                 {"id": "a"}, {"id": "b"}, {"id": "c"},
             ]}},
         }))
@@ -1143,6 +1294,26 @@ class TestFetchTransactionsByIds:
 
         out = await monarch_api.fetch_transactions_by_ids(config, ["a", "c", "z"])
         assert set(out.keys()) == {"a", "c"}
+
+    @pytest.mark.asyncio
+    async def test_finds_ids_past_the_first_page(self, monkeypatch):
+        """ISSUE-1039: an id beyond the first page is still found."""
+        client = _PagingClient(2600)
+        _use_client(monkeypatch, client)
+        config = _config_with(session_id="s", csrftoken="c")
+
+        out = await monarch_api.fetch_transactions_by_ids(config, ["t-0", "t-2599"])
+
+        assert set(out.keys()) == {"t-0", "t-2599"}
+        assert len(client.calls) > 1
+
+    @pytest.mark.asyncio
+    async def test_missing_total_count_is_an_error(self, monkeypatch):
+        _use_client(monkeypatch, _PagingClient(10, total_count=None))
+        config = _config_with(session_id="s", csrftoken="c")
+
+        with pytest.raises(MonarchAPIError, match="totalCount"):
+            await monarch_api.fetch_transactions_by_ids(config, ["t-0"])
 
 
 class TestDebugMonarchCommand:

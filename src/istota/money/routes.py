@@ -589,7 +589,7 @@ async def api_invoice_details(
     invoice_number: str,
     user_ctx: UserContext = Depends(get_user_config),
 ):
-    from istota.money.core.invoicing import build_line_items
+    from istota.money.core.invoicing import build_line_items, manual_line_item
     from istota.money.work import get_invoice, load_work_entries
 
     data_dir = user_ctx.data_dir
@@ -618,15 +618,7 @@ async def api_invoice_details(
 
     for e in entries:
         if e.service == "_manual":
-            from istota.money.core.models import InvoiceLineItem
-            items.append(InvoiceLineItem(
-                display_name=e.description or "Manual item",
-                description="",
-                quantity=1,
-                rate=e.amount or 0,
-                discount=0,
-                amount=e.amount or 0,
-            ))
+            items.append(manual_line_item(e))
 
     return {
         "status": "ok",
@@ -1135,7 +1127,7 @@ def _work_row(entry, config, listed: set[str] | frozenset[str] = frozenset()) ->
     retroactively reprices historical rows. The UI marks those as computed at
     the current rate rather than presenting them as the billed figure.
     """
-    from istota.money.core.invoicing import entry_line_item
+    from istota.money.core.invoicing import client_config_for, entry_line_item
     from istota.money.work import entry_etag
 
     warnings: list[str] = []
@@ -1143,7 +1135,7 @@ def _work_row(entry, config, listed: set[str] | frozenset[str] = frozenset()) ->
         warnings.append("no_uid")
 
     svc = config.services.get(entry.service) if config else None
-    client_config = config.clients.get(entry.client) if config else None
+    client_config = client_config_for(config, entry.client) if config else None
     if config is not None:
         if svc is None:
             warnings.append("unknown_service")
@@ -2343,38 +2335,14 @@ async def api_config_tax_put(
         return JSONResponse(
             {"status": "error", "error": f"unknown keys: {sorted(bad)}"}, 400,
         )
-    if "state" in body:
-        # "" is a real choice (no state tax), so it is validated as a value
-        # rather than skipped as falsy — but a typo'd code must not be stored,
-        # since nothing downstream would ever resolve it.
-        raw = (body["state"] or "")
-        if not isinstance(body["state"], (str, type(None))):
-            return JSONResponse(
-                {"status": "error", "error": "state must be a string"}, 400,
-            )
-        code = raw.strip().upper()
-        if code and load_tax_rates().jurisdiction(code) is None:
-            return JSONResponse(
-                {"status": "error", "error": f"unknown state: {code}"}, 400,
-            )
-        body = {**body, "state": code}
-    if "filing_status" in body and body["filing_status"] not in FILING_STATUSES:
-        return JSONResponse(
-            {"status": "error",
-             "error": f"unknown filing status: {body['filing_status']}"}, 400,
+    try:
+        state = config_store.validate_tax_scalars(
+            **{k: body[k] for k in ("filing_status", "tax_year", "state") if k in body},
         )
-    if "tax_year" in body:
-        # Range-checked because the staleness test builds `date(tax_year, 1, 1)`,
-        # which raises outside 1-9999 — and that raise lands in the estimate and
-        # the settings loader, not here where it could be reported.
-        year = body["tax_year"]
-        if (isinstance(year, bool) or not isinstance(year, int)
-                or not 1900 <= year <= 2200):
-            return JSONResponse(
-                {"status": "error",
-                 "error": f"tax_year must be a year between 1900 and 2200: {year!r}"},
-                400,
-            )
+    except ValueError as exc:
+        return JSONResponse({"status": "error", "error": str(exc)}, 400)
+    if state is not config_store.UNSET:
+        body = {**body, "state": state}
     for k, v in body.items():
         setattr(cfg, k, v)
     config_store.save_tax(user_ctx.db_path, cfg, replace_collections=False)

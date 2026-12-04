@@ -847,6 +847,11 @@ export interface TaxEstimateResponse {
    */
   ss_wage_base: number;
   se_taxable_fraction: number;
+  /**
+   * W-2 wages taken off the wage base before SE income meets it (Schedule SE
+   * line 8a): the W-2 figure on a single return, 0 on a joint one.
+   */
+  se_ss_wages: number;
   /** Cumulative fraction of the state liability due by each quarter. */
   state_installment_schedule: number[];
   /** Two-letter code, or '' for no state tax. */

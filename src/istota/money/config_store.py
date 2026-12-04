@@ -1484,6 +1484,32 @@ def tax_config_from_toml_dict(data: dict) -> TaxConfig:
     )
 
 
+def checked_tax_config_from_toml(data: dict) -> TaxConfig:
+    """:func:`tax_config_from_toml_dict` for a file somebody else wrote, refused if unusable.
+
+    For `istota money config import` and the legacy-file migration, whose
+    file can be planted by a task. Raises ``ValueError`` on a filing status,
+    year or state :func:`validate_tax_scalars` refuses, or a bad SE pattern,
+    before anything is hydrated; the stored state is the validator's
+    normalized code, not the parser's (ISSUE-1055).
+    """
+    tax = data.get("tax", data) or {}
+    if not isinstance(tax, dict):
+        raise ValueError("the tax section must be a table")
+    state = validate_tax_scalars(
+        **{k: tax[k] for k in ("filing_status", "tax_year", "state") if k in tax},
+    )
+    cfg = tax_config_from_toml_dict(data)
+    if state is not UNSET:
+        cfg.state = state
+    for kind, patterns in (
+        ("se_income", cfg.se_income_accounts), ("se_expense", cfg.se_expense_accounts),
+    ):
+        if patterns:
+            validate_tax_patterns(kind, patterns)
+    return cfg
+
+
 def tax_to_toml_dict(cfg: TaxConfig) -> dict:
     """Render :class:`TaxConfig` back to a TOML-shaped dict (with ``[tax]``)."""
     tax: dict[str, Any] = {
@@ -1724,6 +1750,46 @@ def _validate_filing_status(filing_status: str) -> str:
             f"(expected one of {', '.join(FILING_STATUSES)})"
         )
     return filing_status
+
+
+TAX_YEAR_MIN, TAX_YEAR_MAX = 1900, 2200
+
+
+def validate_tax_scalars(
+    *, filing_status: Any = UNSET, tax_year: Any = UNSET, state: Any = UNSET,
+) -> str | _Unset:
+    """Refuse a filing status, year or state the estimate cannot use (ISSUE-1055).
+
+    The one check for the web PUT, `istota money tax set` and the config
+    import. Each would otherwise store a value that breaks on the way out: an
+    unknown status finds no brackets, a year outside the range fails
+    ``date(tax_year, 1, 1)`` in the staleness test, and a typo'd state resolves
+    to nothing. ``UNSET`` skips a field; ``None`` is a value, refused for the
+    status and the year. Returns ``state`` normalized, ``""`` (or ``None``)
+    meaning no state tax, or ``UNSET`` when it was skipped.
+    """
+    if filing_status is not UNSET:
+        _validate_filing_status(filing_status)
+    if tax_year is not UNSET and (
+        isinstance(tax_year, bool) or not isinstance(tax_year, int)
+        or not TAX_YEAR_MIN <= tax_year <= TAX_YEAR_MAX
+    ):
+        raise ValueError(
+            f"tax_year must be a year between {TAX_YEAR_MIN} and {TAX_YEAR_MAX}: {tax_year!r}"
+        )
+    if state is UNSET:
+        return UNSET
+    if state is None:
+        state = ""
+    if not isinstance(state, str):
+        raise ValueError("state must be a string")
+    code = state.strip().upper()
+    if code:
+        from istota.money.core.tax_data import load_tax_rates
+
+        if load_tax_rates().jurisdiction(code) is None:
+            raise ValueError(f"unknown state: {code}")
+    return code
 
 
 def _fetch_schedule(

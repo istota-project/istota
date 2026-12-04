@@ -14,6 +14,7 @@ from istota.money.core.edit import (
     backfill_ledger_ids,
     new_txn_id,
 )
+from istota.money.core.bean_guard import load_ledger
 from istota.money.core.transactions import format_beancount_transaction
 
 
@@ -47,9 +48,8 @@ def _write_ledger(tmp_path: Path) -> Path:
 
 def _txn_ids(ledger_path: Path) -> dict:
     from beancount.core.data import Transaction
-    from beancount.loader import load_file
 
-    entries, _errors, _ = load_file(str(ledger_path))
+    entries, _errors, _ = load_ledger(ledger_path)
     out = {}
     for e in entries:
         if isinstance(e, Transaction):

@@ -16366,10 +16366,24 @@ const handlers: MockHandler[] = [
       return tax;
     }
 
-    function computeSeTax(seNetIncome: number, payroll: any): { seTax: number; halfSe: number } {
-      if (seNetIncome <= 0) return { seTax: 0, halfSe: 0 };
-      const taxableSe = seNetIncome * payroll.se_taxable_fraction;
-      const ssTax = Math.min(taxableSe, payroll.ss_wage_base) * payroll.ss_rate;
+    // Net earnings under $400 are not self-employment income (§ 1402(b)(2)).
+    const SE_MINIMUM_NET_EARNINGS = 400;
+
+    function seNetEarnings(seNetIncome: number, payroll: any): number {
+      if (seNetIncome <= 0) return 0;
+      const earnings = seNetIncome * payroll.se_taxable_fraction;
+      return earnings < SE_MINIMUM_NET_EARNINGS ? 0 : earnings;
+    }
+
+    function computeSeTax(
+      seNetIncome: number,
+      payroll: any,
+      w2SsWages: number,
+    ): { seTax: number; halfSe: number } {
+      const taxableSe = seNetEarnings(seNetIncome, payroll);
+      if (taxableSe <= 0) return { seTax: 0, halfSe: 0 };
+      const ssBase = Math.max(0, payroll.ss_wage_base - Math.max(0, w2SsWages));
+      const ssTax = Math.min(taxableSe, ssBase) * payroll.ss_rate;
       const medicareTax = taxableSe * payroll.medicare_rate;
       const seTax = ssTax + medicareTax;
       return { seTax, halfSe: seTax / 2 };
@@ -16488,10 +16502,12 @@ const handlers: MockHandler[] = [
         opts.w2Months,
       );
 
-      const { seTax, halfSe } = computeSeTax(seAnnualized, payroll);
+      // A joint return's W-2 wages are taken to be the spouse's; see tax.py.
+      const seSsWages = filingStatus === 'mfj' ? 0 : w2Annualized;
+      const { seTax, halfSe } = computeSeTax(seAnnualized, payroll, seSsWages);
       const federalAgi = seAnnualized + w2Annualized - halfSe;
 
-      const seTaxableForMedicare = seAnnualized * payroll.se_taxable_fraction;
+      const seTaxableForMedicare = seNetEarnings(seAnnualized, payroll);
       // `||` not `??`, matching Python's `or` (tax.py).
       const amtThreshold = fedStatus.additional_medicare_threshold || 200_000;
       const additionalMedicare =
@@ -16502,7 +16518,8 @@ const handlers: MockHandler[] = [
 
       let qbiDeduction = 0;
       if (config.enable_qbi_deduction && seAnnualized > 0) {
-        qbiDeduction = seAnnualized * 0.2;
+        // QBI is net profit less the deductible half of SE tax; see tax.py.
+        qbiDeduction = Math.max(0, seAnnualized - halfSe) * 0.2;
         // `||` not `??`, matching Python's `or`: a 0 placeholder in the data
         // must fall through to the default, not be taken as a real range.
         const threshold = fedStatus.qbi_threshold || 0;
@@ -16629,6 +16646,7 @@ const handlers: MockHandler[] = [
         state_quarterly_amount: stateQuarterly,
         quarters_remaining: Math.max(1, 5 - opts.quarter),
         ss_wage_base: payroll.ss_wage_base,
+        se_ss_wages: seSsWages,
         se_taxable_fraction: payroll.se_taxable_fraction,
         state_installment_schedule: stateCumulative,
         state: stateCode,

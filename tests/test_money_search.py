@@ -151,7 +151,7 @@ def test_query_timeout_kills_and_reaps_subprocess(tmp_path, monkeypatch):
         spawned.append(process)
         return process
     monkeypatch.setattr(queries.subprocess, "Popen", track)
-    monkeypatch.setattr(queries, "_bean_cmd", lambda _: sys.executable)
+    monkeypatch.setattr(queries, "_bean_argv", lambda _: [sys.executable])
     start = time.monotonic()
     with pytest.raises(TimeoutError):
         queries.run_bean_query(Path("-c"), "import time; time.sleep(30)", timeout=0.5)

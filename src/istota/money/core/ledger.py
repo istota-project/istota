@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import os
 import subprocess
 import sys
 from datetime import date, timedelta
@@ -11,12 +12,22 @@ from pathlib import Path
 from .models import PurchaseTransaction, SaleTransaction
 
 
-def _bean_cmd(name: str) -> str:
-    """Resolve a beancount CLI tool, preferring the current venv's bin directory."""
-    venv_bin = Path(sys.executable).parent / name
-    if venv_bin.exists():
-        return str(venv_bin)
-    return name
+_BEAN_GUARD = Path(__file__).with_name("bean_guard.py")
+# The child reads a ledger a task can write; it inherits none of the caller's
+# secrets, and -I keeps the ledger's folder and PYTHON* variables off its path.
+_CHILD_ENV_KEYS = ("PATH", "LANG", "LC_ALL", "TZ")
+
+
+def _bean_argv(tool: str) -> list[str]:
+    """bean-check or bean-query, run through the ledger guard (ISSUE-1022)."""
+    return [sys.executable, "-I", str(_BEAN_GUARD), tool]
+
+
+def _bean_env() -> dict[str, str]:
+    env = {k: os.environ[k] for k in _CHILD_ENV_KEYS if k in os.environ}
+    env.setdefault("LANG", "C.UTF-8")
+    env["BEANCOUNT_DISABLE_LOAD_CACHE"] = "1"
+    return env
 
 
 def run_bean_check(ledger_path: Path) -> tuple[bool, list[str]]:
@@ -27,8 +38,9 @@ def run_bean_check(ledger_path: Path) -> tuple[bool, list[str]]:
     """
     try:
         result = subprocess.run(
-            [_bean_cmd("bean-check"), str(ledger_path)],
+            [*_bean_argv("check"), str(ledger_path)],
             capture_output=True,
+            env=_bean_env(),
             text=True,
             # stderr echoes the offending ledger line, so it carries whatever
             # the payee holds; `replace` keeps a diagnostic from raising.
@@ -51,8 +63,9 @@ def run_bean_query(ledger_path: Path, query: str, *, timeout: float | None = Non
     """Run bean-query and return results as list of dicts."""
     try:
         result = subprocess.run(
-            [_bean_cmd("bean-query"), str(ledger_path), query, "-f", "csv"],
+            [*_bean_argv("query"), str(ledger_path), query, "-f", "csv"],
             capture_output=True,
+            env=_bean_env(),
             text=True,
             encoding="utf-8",
             timeout=120 if timeout is None else timeout,
@@ -106,9 +119,10 @@ def list_open_accounts(ledger_path: Path, *, strict: bool = False) -> list[str]:
     ``SELECT account, sum(position) GROUP BY account`` returns no rows.
     """
     from beancount.core.data import Open
-    from beancount.loader import load_file
 
-    entries, errors, _options = load_file(str(ledger_path))
+    from .bean_guard import load_ledger
+
+    entries, errors, _options = load_ledger(ledger_path)
     if strict and errors:
         raise ValueError("Payment detection ledger has errors; fix the ledger before selecting an account")
     return sorted({e.account for e in entries if isinstance(e, Open)})
