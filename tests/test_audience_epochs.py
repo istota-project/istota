@@ -31,6 +31,7 @@ from .support.rooms import plain_talk_room
 ALICE = {"actorType": "users", "actorId": "alice", "displayName": "Alice"}
 BOB = {"actorType": "users", "actorId": "bob", "displayName": "Bob"}
 MAX = {"actorType": "guests", "actorId": "max", "displayName": "Max"}
+CAROL = {"actorType": "users", "actorId": "carol", "displayName": "Carol"}
 BOT = {"actorType": "users", "actorId": "bot"}
 
 
@@ -84,6 +85,30 @@ def _front_stage_task(conn, token, user="alice", prompt="what did we decide?",
     ident = db.create_task(conn, user_id=user, source_type="talk", prompt=prompt,
                            conversation_token=token, **kw)
     return db.get_task(conn, ident)
+
+
+def _index_channel_turns(conn, token, turns):
+    from istota.memory.search import index_conversation
+    with patch("istota.memory.search.ensure_vec_table", return_value=False):
+        for ident, prompt in turns:
+            index_conversation(conn, f"channel:{token}", ident, prompt, "Noted.")
+
+
+def _cli_search(monkeypatch, config, user, token, task_id, query):
+    """`istota-skill memory_search search` as the proxy runs it for a task:
+    identity and room from the proxy's environment, never from argv."""
+    from istota.skills.memory_search import main
+    from tests.support.skill_cli import run_skill_main
+    monkeypatch.setenv("ISTOTA_DB_PATH", str(config.db_path))
+    monkeypatch.setenv("ISTOTA_USER_ID", user)
+    monkeypatch.setenv("ISTOTA_CONVERSATION_TOKEN", token)
+    monkeypatch.setenv("ISTOTA_TASK_ID", str(task_id))
+    with patch("istota.memory.search._search_vec", return_value=[]):
+        run = run_skill_main(main, ["search", query])
+    assert run.exit_code == 0, run.stdout
+    envelope = run.envelope
+    assert envelope["status"] == "ok", envelope
+    return [r["content"] for r in envelope["results"]]
 
 
 def _db_context(config, conn, task):
@@ -456,6 +481,75 @@ class TestTheFrontStageReaders:
                 )
         assert "renewal is due" in (recalled or "")
         assert "is filed" not in (recalled or "")
+
+    def test_the_memory_search_cli_drops_the_room_turns_before_the_join(
+        self, tmp_path, monkeypatch,
+    ):
+        """ISSUE-1092: the skill CLI searches the same `channel:` namespace
+        recall does, so it takes the same cutoff. Carol, an istota user, joins
+        a Talk group after a turn she was not there for."""
+        config = _config(tmp_path)
+        config.users["carol"] = UserConfig(display_name="Carol")
+        with db.get_db(config.db_path) as conn:
+            token = _talk_group(conn, config)
+            before = _turn(conn, token, "alice", "the cottonwood permit is filed",
+                           "Noted.")
+            _sync_talk_roster(conn, config, token, [ALICE, BOB, CAROL, BOT])
+            after = _turn(conn, token, "bob", "cottonwood permit renewal is due",
+                          "Noted.")
+            asking = _front_stage_task(conn, token, user="carol",
+                                       prompt="what about the permit?")
+            _index_channel_turns(conn, token, (
+                (before, "the cottonwood permit is filed"),
+                (after, "cottonwood permit renewal is due"),
+            ))
+        contents = _cli_search(monkeypatch, config, "carol", token, asking.id,
+                               "cottonwood permit")
+        assert any("renewal is due" in c for c in contents)
+        assert not any("is filed" in c for c in contents)
+
+    def test_the_memory_search_cli_hides_every_turn_when_the_cutoff_is_unreadable(
+        self, tmp_path, monkeypatch,
+    ):
+        """Which turns are safe cannot be known, so none is shown; the room's
+        notes are not turns and stay."""
+        from istota.memory.search import _insert_chunks
+        config = _config(tmp_path)
+        with db.get_db(config.db_path) as conn:
+            token = _talk_group(conn, config)
+            turn = _turn(conn, token, "alice", "the cottonwood permit is filed",
+                         "Noted.")
+            asking = _front_stage_task(conn, token, prompt="what about the permit?")
+            _index_channel_turns(conn, token, ((turn, "the cottonwood permit is filed"),))
+            with patch("istota.memory.search.ensure_vec_table", return_value=False):
+                _insert_chunks(conn, f"channel:{token}", "channel_memory", "notes.md",
+                               ["cottonwood permit notes from the room"], None)
+        with patch("istota.db.front_stage_cutoff", side_effect=sqlite3.OperationalError):
+            contents = _cli_search(monkeypatch, config, "alice", token, asking.id,
+                                   "cottonwood permit")
+        assert contents == ["cottonwood permit notes from the room"]
+
+    def test_the_memory_search_cli_reads_a_private_room_whole(
+        self, tmp_path, monkeypatch,
+    ):
+        """The control: a room nobody joined has no cutoff, so every indexed
+        turn comes back."""
+        config = _config(tmp_path)
+        with db.get_db(config.db_path) as conn:
+            token = db.create_web_chat_room(conn, "alice", "Mine").token
+            first = _turn(conn, token, "alice", "the cottonwood permit is filed",
+                          "Noted.", source="web")
+            second = _turn(conn, token, "alice", "cottonwood permit renewal is due",
+                           "Noted.", source="web")
+            asking = _front_stage_task(conn, token, prompt="what about the permit?")
+            _index_channel_turns(conn, token, (
+                (first, "the cottonwood permit is filed"),
+                (second, "cottonwood permit renewal is due"),
+            ))
+        contents = _cli_search(monkeypatch, config, "alice", token, asking.id,
+                               "cottonwood permit")
+        assert any("renewal is due" in c for c in contents)
+        assert any("is filed" in c for c in contents)
 
     def test_the_classifier_window_starts_at_the_join(self, config):
         with db.get_db(config.db_path) as conn:

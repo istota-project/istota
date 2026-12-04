@@ -6697,37 +6697,17 @@ def _recall_memories(
 
 
 def _drop_pre_cutoff_turns(config: Config, conn, task: db.Task, results: list) -> list:
-    """Recall's share of the front-stage rule: an indexed conversation chunk
-    whose task is this room's, from before its cutoff, is the transcript by
-    another road — the `channel:` namespace serves it to every task here."""
+    """Recall's share of the front-stage rule, `db.drop_pre_cutoff_turns`."""
     if not results or not task.conversation_token:
         return results
-    candidates = [
-        int(r.source_id) for r in results
-        if r.source_type == "conversation" and str(r.source_id).isdigit()
-    ]
-    if not candidates:
-        return results
-
-    def _hidden(c) -> set[int]:
-        cutoff = db.front_stage_cutoff(c, task.conversation_token)
-        if not cutoff.task_id:
-            return set()
-        return db.pre_cutoff_room_task_ids(c, task.conversation_token, cutoff, candidates)
-
     try:
         with db.get_db_if_present(config.db_path, conn) as c:
-            hidden = _hidden(c) if c is not None else set()
+            if c is None:
+                return results
+            return db.drop_pre_cutoff_turns(c, task.conversation_token, results)
     except Exception:
-        # The cutoff cannot be read, so which chunks are safe cannot be
-        # known: recall nothing of the conversation index rather than guess.
         logger.debug("Front-stage cutoff read failed for recall", exc_info=True)
         return [r for r in results if r.source_type != "conversation"]
-    return [
-        r for r in results
-        if not (r.source_type == "conversation" and str(r.source_id).isdigit()
-                and int(r.source_id) in hidden)
-    ]
 
 
 def _recall_playbooks(
