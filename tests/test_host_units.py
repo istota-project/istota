@@ -2760,3 +2760,98 @@ class TestTheProvisionDigest:
         text = PROVISION.read_text()
         removal = text.index('rm -f "${STACK}/.provisioned"')
         assert text.index('digest="$(inputs_digest)"') < removal < text.index("apt-get update")
+
+
+# An interpreter word: python, python3, python3.N, by path or not, or the
+# scripts' own "$PYTHON" variable.
+_PYTHON_WORD = re.compile(
+    r"""(?:^|[\s;|&(`])(?P<word>(?:\S*/)?(?:python3?(?:\.\d+)?|"?\$\{?PYTHON\}?"?))(?=\s|$)"""
+)
+
+
+def _shipped_host_files() -> list[Path]:
+    """Every text file `host/` ships, scripts and the cloud-init and Lima
+    provisioning YAML alike: the spike experiments are not installed."""
+    files = []
+    for path in sorted(HOST.rglob("*")):
+        if not path.is_file() or "spike" in path.relative_to(HOST).parts:
+            continue
+        try:
+            path.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            continue
+        files.append(path)
+    return files
+
+
+# Words after which the next word is the command a line runs.
+_LAUNCHERS = {"exec", "env", "sudo", "nice", "time", "then", "do", "else", "as_service_user"}
+
+
+def _in_command_position(before: str) -> bool:
+    before = before.rstrip()
+    if not before or before.endswith((";", "|", "&", "(", "`", "$(")):
+        return True
+    last = before.split()[-1]
+    # `${drop[@]+"${drop[@]}"} python3 ...` runs python3 behind a prefix.
+    return last in _LAUNCHERS or last.endswith("}")
+
+
+def _unisolated_calls(line: str) -> list[str]:
+    """Each interpreter call on ``line`` whose leading options carry neither
+    -I nor -P, the two that keep the current directory off ``sys.path``. Only
+    a word in command position is a call, not ``[ -x "$PYTHON" ]``,
+    ``--python /app/.venv/bin/python`` or a ``${PYTHON}`` in a message."""
+    if line.lstrip().startswith("#") or "apt_install" in line or "apt-get" in line:
+        return []
+    bare = []
+    for match in _PYTHON_WORD.finditer(line):
+        if not _in_command_position(line[:match.start("word")]):
+            continue
+        isolated = False
+        for token in line[match.end():].split():
+            if not token.startswith("-") or token == "-":
+                break
+            if not token.startswith("--") and ("I" in token[1:] or "P" in token[1:]):
+                isolated = True
+                break
+        if not isolated:
+            bare.append(match.group("word"))
+    return bare
+
+
+@pytest.mark.parametrize("line,bare", [
+    ("python3 - <<'PY'", True),
+    ("python3 <<'PY'", True),
+    ('as_service_user "$PYTHON" - a <<\'PY\'', True),
+    ("x=$(python3.12 -c 'pass')", True),
+    ("python3 \\", True),
+    ("python3 -I - a <<'PY'", False),
+    ("python3 -IB -c x", False),
+    ("python3 -B -I -c x", False),
+    ("/app/.venv/bin/python -P -m x", False),
+    ('[ -x "$PYTHON" ] || die', False),
+    ("uv pip install --python /app/.venv/bin/python x", False),
+    ('die "no istota venv at ${PYTHON}"', False),
+    ('${drop[@]+"${drop[@]}"} python3 -c x', True),
+    ("x=$(curl -s u | python3 -c 'pass')", True),
+    ("apt_install ca-certificates python3 iptables", False),
+    ("# python3 - in a comment", False),
+])
+def test_the_isolation_guard_reads_each_form(line, bare):
+    assert bool(_unisolated_calls(line)) is bare
+
+
+def test_every_python_call_in_a_host_file_is_isolated():
+    """ISSUE-1064: these run as root (or the service user, outside any
+    sandbox), and without -I python puts the operator's current directory
+    first on sys.path, so a `json.py` a task planted in its workspace folder
+    runs there."""
+    files = _shipped_host_files()
+    assert {HOST / "istota-stack", HOST / "provision.sh", HOST / "cloud-init.yaml"} <= set(files)
+    found = []
+    for path in files:
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            if _unisolated_calls(line):
+                found.append(f"{path.relative_to(REPO)}:{number}: {line.strip()[:80]}")
+    assert found == []

@@ -185,7 +185,7 @@ release_mount() {
 
 snapshot_databases() {
     log "snapshotting the databases"
-    as_service_user "$PYTHON" - "$CONFIG" "${scratch}/db" <<'PY'
+    as_service_user "$PYTHON" -I - "$CONFIG" "${scratch}/db" <<'PY'
 import sys
 from pathlib import Path
 

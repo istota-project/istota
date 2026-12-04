@@ -418,7 +418,7 @@ fi
 # The userland proxy off, so nginx sees the client's real address: with it on,
 # some connections arrive from the bridge gateway, and the proxied listener's
 # allow list then refuses the upstream or admits everything.
-daemon_json_changed="$(python3 - <<'PY'
+daemon_json_changed="$(python3 -I - <<'PY'
 import json, os
 path = "/etc/docker/daemon.json"
 try:
