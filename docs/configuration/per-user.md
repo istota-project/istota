@@ -3,7 +3,7 @@
 Per-user data lives in three DB tables and (optionally) the user's Nextcloud workspace:
 
 1. **DB tables** (authoritative)
-   - `user_profiles` — display_name, timezone, channels, worker overrides, email lists, SMS phone binding, trusted senders, quiet senders, disabled_skills, **disabled_modules**, **delivery routing** (`default_destination` + a purpose-keyed `routing` table), `default_briefings`, `briefing_email_html`, `timezone_follow_location`, `outbound_approval`, `external_turn_display`, `show_nav_unread_badges`, `chat_read_on_view`
+   - `user_profiles` — display_name, timezone, channels, worker overrides, email lists, SMS phone binding, trusted senders, quiet senders, disabled_skills, **disabled_modules**, **delivery routing** (`default_destination` + a purpose-keyed `routing` table, and `default_room`), `default_briefings`, `briefing_email_html`, `timezone_follow_location`, `outbound_approval`, `correspondent_scopes`, `external_turn_display`, `relay_delivery`, `calendar_delivery`, `google_scopes`, `quick_notes_folder`, `show_nav_unread_badges`, `chat_read_on_view`, and the push settings (`push_chat_alerts`, `push_preview`, `push_inbox_categories`)
    - `user_resources` — folder mounts (`folder`) and internal `shared_file` organizer state. Only `folder` is declarable after the Resources sunset; the other path-shaped types were retired (calendars are CalDAV-discovered, todo/reminders/notes are workspace-convention files).
    - `briefing_configs` — briefing schedules. `enabled=0` mutes a briefing without deletion.
    - `secrets` — Fernet-encrypted credentials (Karakeep, Monarch, Tumblr, Overland ingest token, ntfy, etc.). See [credentials](credentials.md) for the full per-user inventory.
@@ -17,7 +17,7 @@ The DB rows are populated four ways:
 - **CLI** (what a config manager such as the [Ansible management role](../deployment/ansible.md) runs): `istota user|resource|briefing|secret ensure …` — each idempotent and prints `STATE: created|updated|noop` for `changed_when` semantics.
 - **Web UI**: `/istota/settings` (Account, Preferences, Delivery, Credentials and Connections sections) and the per-feature settings under `/istota/{feeds,money,location}/settings`.
 - **Auto-seed**: on first OAuth login the profile row is created from the Nextcloud display_name and any `[users.X]` block. Subsequent logins do not overwrite values the user has edited.
-- **TOML migration**: on scheduler startup, `import_from_user_configs` (one each for profiles / resources / briefings) seeds DB rows from any remaining `[users.X]` block whose natural key isn't already present.
+- **TOML migration**: on scheduler startup, `import_from_user_configs` (one each for secrets, profiles and briefings) seeds DB rows from any remaining `[users.X]` block whose natural key isn't already present. `[[users.X.resources]]` entries are not imported; they are merged with the `user_resources` rows at config load, and a row with the same type and path wins.
 
 ## Per-user TOML settings
 
@@ -48,6 +48,9 @@ alerts_channel = "room789"
 # (docs/features/email.md, "What someone else's mail can reach").
 # Supports fnmatch patterns.
 trusted_email_senders = ["*@company.com", "boss@other.com"]
+
+# Mail from these senders is filed silently, with no task. fnmatch patterns.
+quiet_email_senders = ["newsletter@example.com"]
 
 # This user's outbound email approval policy: off | untrusted | all.
 # Omit (or "") to follow [email] outbound_approval_floor, which is a minimum —
@@ -124,7 +127,7 @@ in place as deprecated overrides (removed by hand when the user migrates).
 type = "folder"
 path = "/shared/Projects"
 name = "Projects"
-permissions = "write"
+permissions = "readwrite"
 ```
 
 `folder` is the only declarable resource type (plus the internal `shared_file` organizer state). `permissions` is `read` (default) or `readwrite` — no other value grants writes.
@@ -176,7 +179,7 @@ Each user has a default delivery surface (`default_destination`, defaults to `ta
 Provision via the CLI:
 
 ```bash
-istota user ensure -u alice \
+istota user ensure --name alice \
   --default-destination email \
   --route alert=ntfy \
   --route log=web:<room-token>
@@ -273,6 +276,6 @@ Non-admin restrictions:
 
 - Scoped mount path (`/Users/{user_id}` only)
 - No subtask creation
-- `admin_only` skills filtered out (e.g., tasks, schedules)
+- `admin_only` skills filtered out (today `tasks`, `code_review` and `assignment`)
 
 Database access is **not** one of the differences. No task of either kind can open a database file — they are masked out of the sandbox for everyone — and every skill CLI that reads one runs host-side scoped by `ISTOTA_USER_ID`, so an admin and a non-admin both get exactly their own rows. `ISTOTA_DB_PATH` used to be exported for admins only, which was not a boundary (the path is derivable) but did break `tasks status`, `memory_search` and `kv` reads for non-admins; it now goes to the skill proxy for every user.

@@ -37,7 +37,7 @@ The installer refuses to run as root, on anything but an Apple silicon Mac, or w
 | Flag | Default | What it sets |
 |---|---|---|
 | `--workspace DIR` | `~/Istota` | the workspace folder ([rules below](#where-the-folder-may-be)) |
-| `--port N` | `8080` | the Mac port the web UI is on, 1024 or higher; `istota-stack set-port N` [changes it later](#changing-the-web-port) |
+| `--port N` | `8080` | the Mac port the web UI is on, 1024 or higher and not 6080 or 9223, which the browser uses in the VM; `istota-stack set-port N` [changes it later](#changing-the-web-port) |
 | `--cpus N` | half the Mac's, 2 to 8 | the VM's CPUs, at most the Mac's |
 | `--memory N` | a quarter of the Mac's, 4 to 16 | the VM's memory in whole GiB, leaving macOS at least 2 |
 | `--disk N` | a quarter of the free disk, 40 to 100 | the most the VM's disk grows to, in whole GiB from 10 |
@@ -82,7 +82,7 @@ A setup re-run writes the whole `config.toml` from its answers, so a setting it 
 
 ## The workspace folder
 
-The folder has the layout every install has: `Users/<id>/` (with `istota/`, `inbox/`, `memories/` and `shared/` under it), `Channels/`, `Groups/` and `Backups/`. Your own files are in `~/Istota/Users/<your id>/`, and `istota-stack open --files` shows that folder in Finder. A file you save there is visible inside the VM within a fraction of a second, and the same holds the other way.
+The folder has the layout every install has: `Users/<id>/` (with `istota/`, `inbox/`, `memories/` and `shared/` under it), `Channels/`, `Groups/` and `Backups/`. Your own files are in `~/Istota/Users/<your id>/`, and `istota-stack open --files` shows that folder in Finder (`Users/` when there is more than one user). A file you save there is visible inside the VM within a fraction of a second, and the same holds the other way.
 
 Some things stay on the VM's disk and never go into the folder: the framework and module databases, the master key (`/data/.secret_key`), `config/`, `secrets/`, the session transcripts and the Docker volumes. SQLite does not run on the shared folder.
 
@@ -237,7 +237,7 @@ A refused import writes nothing: a refusal on the Mac (a running `istota serve`,
 The local VM's boundary protects your Mac from the VM, not the VM from your Mac. Read [The local VM](../deployment/security.md#the-local-vm) in the security page before you rely on it. In short:
 
 - Anything running as you on the Mac can already run commands as root in the VM (`limactl shell istota sudo ...`), so a Mac process that edits the folder gains nothing it did not have.
-- The folder is the only Mac path the VM mounts. A link in it that points elsewhere on the Mac leads to nothing in the VM.
+- The folder is the only Mac path the VM can write; a developer checkout or a release directory is mounted read-only. A link in it that points elsewhere on the Mac leads to nothing in the VM.
 - Inside the VM every process can write anywhere in the folder, whatever its uid. Tasks are kept to their own `Users/<id>/` by the sandbox, as on a server.
 - Files the VM writes reach the Mac without the quarantine flag, so macOS does not check a program the bot downloaded before you open it.
 

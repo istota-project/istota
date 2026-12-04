@@ -223,7 +223,7 @@ It refuses rather than guessing when it cannot tell whose clones are whose, and 
 
 There are three: `browser` (web browsing), `whatsapp-baileys` (WhatsApp through a paired session) and `signaling` (Talk over a WebSocket).
 
-They are turned on by `COMPOSE_PROFILES` in `/srv/app/istota/.env`, a comma-separated list that `istota-stack setup` writes from your answers. Empty means the core stack only. To change it, edit the line:
+They are turned on by `COMPOSE_PROFILES` in `/srv/app/istota/.env`, a comma-separated list that `istota-stack setup` writes from your answers. Empty means the core stack only. Setup also writes `location` there when location tracking is on; it starts nothing, since the web service serves the location webhook, and is kept so an older `.env` still validates. To change it, edit the line:
 
 ```bash
 COMPOSE_PROFILES=browser,signaling
@@ -374,7 +374,7 @@ sudo istota-stack host-env SITE_DIR=/srv/app/istota/site
 sudo istota-stack up
 ```
 
-nginx then serves `index.html` at `/` and any other file by its path. A missing file is 404, and so is anything whose path has a part starting with a dot (`.git/`, for one). `/istota/`, `/webhooks/` and the signaling path still go to the app. Removing the key and running `istota-stack up` again puts the redirect back.
+nginx then serves `index.html` at `/` and any other file by its path. A missing file is 404, and so is anything whose path has a part starting with a dot (`.git/`, for one). `/istota/`, `/webhooks/`, the signaling path and the Open Cloud Mesh paths (`/.well-known/ocm`, `/ocm-provider` and `/ocm/`) still go to the app. Removing the key and running `istota-stack up` again puts the redirect back.
 
 The directory is mounted read-only into the `nginx` container and into no other. That is the point of the option: the agent cannot write to anything the stack publishes, so the site changes only when you change it (instance site hosting, which let the agent write to a public directory, was removed for that reason). `istota-stack` therefore refuses a `SITE_DIR` that is inside the workspace mount, the state directory, `config/`, `secrets/`, `requests/`, the checkout, the setup directories, Docker's data directory or rclone's cache, or that holds any of them, such as `/srv/app/istota` itself. A refused or missing directory prints a warning and the stack starts with the redirect.
 
@@ -415,6 +415,7 @@ Istota's `/data` is `/srv/app/istota/data` on the VM, a directory owned by uid 1
 | Volume | Purpose |
 |---|---|
 | `browser_profile` | Persistent Chrome profiles per user, including their logins; also the console TLS certificate and parked legacy profile |
+| `browser-console` | The browser displays' VNC sockets, mounted in `browser` and `web` only, for the admin browser console |
 
 In full Nextcloud integration and on the local VM the workspace is not in `/data`: it is the VM's rclone mount or the Mac folder, bound at `/mnt/shared`.
 
@@ -452,7 +453,7 @@ tar -czf /root/istota-data.tar.gz -C /srv/app/istota/data .
 istota-stack up
 ```
 
-Unless a secrets file supplies it, the archive holds `/data/.secret_key` beside the databases it decrypts, so keep it somewhere at least as private as the VM (see `docs/deployment/security.md`). To keep the database snapshots off the VM's disk without archiving the directory, set `db_backup_dir` to a directory on another disk mounted into the stack.
+Unless a secrets file supplies it, the archive holds `/data/.secret_key` beside the databases it decrypts, so keep it somewhere at least as private as the VM (see [Back up the secret key separately](security.md#back-up-the-secret-key-separately)). To keep the database snapshots off the VM's disk without archiving the directory, set `db_backup_dir` to a directory on another disk mounted into the stack.
 
 ## Recovering a lost installation
 
@@ -599,7 +600,7 @@ A watchdog timer that `provision.sh` installs (`istota-browser-watchdog.timer`, 
 
 ## Credentials
 
-Each is a file under `/srv/app/istota/secrets/`, named for the variable the daemon reads it from, lowercased: `claude_code_oauth_token`, `istota_provider_anthropic_api_key` (the Claude Code CLI's API key under `[brain.claude_code] auth = "api_key"`; `anthropic_api_key` is still read for one release), `istota_nextcloud_app_password`, `istota_web_oauth2_client_secret`, `istota_web_session_secret_key`, `istota_email_imap_password`, `istota_caldav_password`, `istota_developer_gitlab_token`, `istota_developer_github_token`, `istota_email_smtp_password`, `istota_sms_telnyx_api_key`, `istota_sms_telnyx_public_key`, `istota_sms_telnyx_messaging_profile_id`, `istota_google_workspace_client_secret`, and one API key per arr app for the servarr skill (`istota_servarr_sonarr_api_key`, `istota_servarr_radarr_api_key`, `istota_servarr_lidarr_api_key`, `istota_servarr_prowlarr_api_key`), the three Twilio credentials (`istota_sms_twilio_auth_token`, `istota_sms_twilio_api_key_sid`, `istota_sms_twilio_api_key_secret`), the three WhatsApp Cloud API ones (`istota_whatsapp_access_token`, `istota_whatsapp_app_secret`, `istota_whatsapp_verify_token`), the built-in model providers' keys and extra headers (`istota_provider_anthropic_api_key`, `istota_provider_anthropic_extra_headers`, `istota_provider_openrouter_api_key`, `istota_provider_openrouter_extra_headers`, the headers as one JSON object), and for one release the native brain's old key and headers (`istota_brain_native_api_key`, `istota_brain_native_extra_headers`), still read as native's provider's. An empty file is a credential the install does not use; the SMTP password falls back to the IMAP one. Every installation credential has a file here; `tests/test_installation_credentials.py` fails when a new one is added without one.
+Each is a file under `/srv/app/istota/secrets/`, named for the variable the daemon reads it from, lowercased: `claude_code_oauth_token`, `istota_provider_anthropic_api_key` (the Claude Code CLI's API key under `[brain.claude_code] auth = "api_key"`; `anthropic_api_key` is still read for one release), `istota_nextcloud_app_password`, `istota_web_oauth2_client_secret`, `istota_web_session_secret_key`, `istota_email_imap_password`, `istota_caldav_password`, `istota_developer_gitlab_token`, `istota_developer_github_token`, `istota_email_smtp_password`, `istota_sms_telnyx_api_key`, `istota_sms_telnyx_public_key`, `istota_sms_telnyx_messaging_profile_id`, `istota_google_workspace_client_secret`, and one API key per arr app for the servarr skill (`istota_servarr_sonarr_api_key`, `istota_servarr_radarr_api_key`, `istota_servarr_lidarr_api_key`, `istota_servarr_prowlarr_api_key`), the three Twilio credentials (`istota_sms_twilio_auth_token`, `istota_sms_twilio_api_key_sid`, `istota_sms_twilio_api_key_secret`), the three WhatsApp Cloud API ones (`istota_whatsapp_access_token`, `istota_whatsapp_app_secret`, `istota_whatsapp_verify_token`), the built-in model providers' keys and extra headers (`istota_provider_anthropic_api_key`, `istota_provider_anthropic_extra_headers`, `istota_provider_openrouter_api_key`, `istota_provider_openrouter_extra_headers`, the headers as one JSON object), and for one release the native brain's old key and headers (`istota_brain_native_api_key`, `istota_brain_native_extra_headers`), still read as native's provider's. An empty file is a credential the install does not use; the SMTP password falls back to the IMAP one. Two more files are mounted on the daemon alone: `istota_browser_api_token` (see [Browser profiles](#browser-profiles)), and `istota_anthropic_listing_key`, a key used only to list Anthropic's models, which is read as a file and never exported to any environment ([The model-listing key](../configuration/models.md#the-model-listing-key)). Every installation credential has a file here; `tests/test_installation_credentials.py` fails when a new one is added without one.
 
 The stack has no settings of its own for Nextcloud: there is no bundled one to configure.
 

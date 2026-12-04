@@ -15,11 +15,15 @@ The web UI at `/istota/settings` lets each user edit their own profile and add p
 
 The first-run setup, in the browser or the terminal, collects a long-lived Claude Code OAuth token (the Claude subscription choice, which writes it to `/srv/app/istota/secrets/claude_code_oauth_token`), and the daemon writes Claude Code's credentials file from it at every start. Generate the token with `claude setup-token`. If you supplied it during install, Claude auth is already done — skip this section.
 
-Only if you skipped the token at install time (and aren't using an API key under `[brain.claude_code] auth = "api_key"` or a native-brain provider key), authenticate manually:
+Only if you skipped the token at install time (and aren't using an API key under `[brain.claude_code] auth = "api_key"` or a native-brain provider key), run `claude setup-token` on any machine with Claude Code, then write the token as the stack's credential file and restart:
 
 ```bash
-istota-stack exec claude login
+istota-stack put-files < token.json    # {"secrets": {"claude_code_oauth_token": "<token>"}}
+rm token.json
+istota-stack down && istota-stack up
 ```
+
+An interactive `claude login` inside the container does not work: the daemon takes the credential only from the token, and removes any other Claude Code credentials file at start.
 
 ## Open the web app
 
@@ -42,6 +46,8 @@ systemctl status istota-stack
 istota-stack down && istota-stack up
 istota-stack compose logs -f daemon
 ```
+
+On the local VM, `istota-stack status` on the Mac takes the place of `systemctl status istota-stack`.
 
 ## User workspace
 

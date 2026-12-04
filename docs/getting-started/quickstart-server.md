@@ -1,13 +1,13 @@
 # Quickstart
 
-Istota has one deployment: the istota stack on a Debian 13 machine of its own, with every task in a bubblewrap sandbox. A VM, a VPS or a bare-metal box all work, as long as it runs nothing else. `install.sh` installs it, `host/provision.sh` sets the machine up, and one command, `istota-stack`, manages it afterwards. Inside, the stack is a set of containers run by Docker Compose (`docker/`). Images are built on the machine from a signed release tag; nothing is pulled from a registry.
+Istota has one deployment: the istota stack on a Debian 13 machine of its own, with every task in a bubblewrap sandbox. A VM, a VPS or a bare-metal box all work, as long as it runs nothing else. `install.sh` installs it, `host/provision.sh` sets the machine up, and one command, `istota-stack`, manages it afterwards. Inside, the stack is a set of containers run by Docker Compose (`docker/`). Istota's own images are built on the machine from a signed release tag, not pulled from a registry. Only third-party images are pulled: the base images and nginx, pinned by digest, and the optional Talk signaling server.
 
 The machine has to be dedicated to this install. The stack grants its container what bubblewrap needs to build a namespace, which is only acceptable when nothing else shares the host. [Running tasks sandboxed](../deployment/running-the-stack.md#running-tasks-sandboxed) explains why. For the same reason the stack does not run directly on a workstation, Docker Desktop included. On a Mac, it runs in a Lima VM ([below](#on-a-mac)).
 
 ## Requirements
 
 - A fresh Debian 13 machine and root on it
-- A model backend: a Claude Code OAuth token, or any OpenAI-compatible endpoint through the [native brain](../configuration/native-brain.md)
+- A model backend: a Claude Code OAuth token, an Anthropic or OpenRouter API key, or any OpenAI-compatible endpoint through the [native brain](../configuration/native-brain.md)
 - Optional: an existing Nextcloud, with a user and app password for the bot, for full Nextcloud integration with Talk. Without one the workspace is a local directory.
 
 ## Install
@@ -48,7 +48,7 @@ awk '{print $3, $4}' /srv/app/istota/allowed_signers | ssh-keygen -lf -
 
 The browser setup the installer starts asks the common questions in a few short screens. See [First-run setup](../deployment/running-the-stack.md#first-run-setup). The terminal wizard, which `--terminal-setup` runs and `istota-stack setup` runs on a machine that is already provisioned and built, asks every question, operator settings included.
 
-`istota-stack setup` runs `istota setup` inside the image. It asks for the first admin's user id, the public hostname and how the stack is reached (`local`, `proxied` behind your own reverse proxy, or `direct` with its own TLS certificate), whether to connect to a Nextcloud (its URL, the bot's user and app password, an OAuth2 client for web login), the model backend and its credential, email, GPS location, the modules, the developer skill, and the optional containers.
+`istota-stack setup` runs `istota setup` inside the image. It asks for the bot's name, the first admin (user id, display name, time zone and email), the public hostname and how the stack is reached (`local`, `proxied` behind your own reverse proxy, or `direct` with its own TLS certificate), whether to connect to a Nextcloud (its URL, the bot's user and app password, whether the workspace is on the Nextcloud mount or on the machine, Talk, an OAuth2 client for web login), the model backend and its credential, email, a CalDAV server when there is no Nextcloud, GPS location, the modules, the developer skill, and the optional containers.
 
 It writes `config.toml` and the admins file under `/srv/app/istota/config/`, one file per credential under `/srv/app/istota/secrets/` (0400, owned by uid 10001), the stack's `.env` and `host.env`. After that `config.toml` is yours: nothing regenerates it. [Running the stack](../deployment/running-the-stack.md) covers the settings, the [storage modes](../deployment/running-the-stack.md#storage) and [ingress and TLS](../deployment/running-the-stack.md#ingress-and-tls).
 

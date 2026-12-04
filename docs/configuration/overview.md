@@ -87,8 +87,8 @@ password = ""    # or via the encrypted secrets store
 
 | Property | Derived from |
 |---|---|
-| `bot_dir_name` | `bot_name` sanitized for filesystem (ASCII lowercase, spaces to underscores) |
+| `bot_dir_name` | `bot_name` sanitized for filesystem (ASCII lowercase, spaces to underscores, characters other than letters, digits, `_` and `-` stripped; `istota` if nothing is left) |
 | `caldav_url` | `[caldav] url` if set, else `nextcloud.url + /remote.php/dav` |
 | `caldav_username` | `[caldav] username` if set, else `nextcloud.username` |
 | `caldav_password` | `[caldav] password` if set, else `nextcloud.app_password` |
-| `has_workspace` | `True` if `workspace_path` is set |
+| `has_workspace` | `True` if `workspace_path` is set (it falls back to `workspace_mount_path` when unset) |
