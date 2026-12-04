@@ -535,6 +535,8 @@ istota doctor --json                         # Machine-readable; statuses are lo
 istota doctor --only PREFIX                  # Only checks whose name starts with PREFIX (repeatable)
 istota doctor --scope image|deployment       # Only facts about the image, or about the install
 istota doctor --deep                         # Include checks that start a sandbox namespace
+istota doctor --live                         # Include checks that call the model (billed)
+istota doctor --live --only runtime.model_execution   # Only the model call, after changing a model or key
 ```
 
 Each result is `ok`, `warn`, `fail` or `skip`, with a remedy on everything that is not `ok`. It exits 1 on any failure and 0 otherwise. Every check is listed in [Doctor checks](doctor-checks.md).

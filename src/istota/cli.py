@@ -178,6 +178,10 @@ def cmd_doctor(args):
     on a host wants the binaries actually executed, unlike the config-load path
     that the ``probe`` flag exists for.
 
+    ``--live`` adds :data:`doctor.LIVE_CHECKS`, which call the model and bill
+    for it, so an operator who changed a model, key or provider need not wait
+    for the ``self-check`` heartbeat to learn whether a task can run.
+
     Returns 1 if any check failed, so a script can branch on it. Warnings and
     skips are not failures — a skill that is not wired is not a broken install.
     """
@@ -202,6 +206,7 @@ def cmd_doctor(args):
         only=tuple(args.only or ()),
         scope=scope,
         deep=bool(args.deep),
+        live=bool(args.live),
         probe=True,
     )
     # The renderers redact configured credential values out of `detail` and
@@ -5673,6 +5678,11 @@ def main():
         "--deep",
         action="store_true",
         help="Include checks that spawn a sandbox namespace (slower)",
+    )
+    doctor_parser.add_argument(
+        "--live",
+        action="store_true",
+        help="Include checks that call the configured model (billed)",
     )
     doctor_parser.add_argument(
         "--only",
