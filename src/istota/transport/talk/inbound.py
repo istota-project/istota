@@ -49,6 +49,10 @@ _TXN_AWAIT_FLOOR_SECONDS = 0.005
 _participant_cache: dict[str, tuple[list[dict], float]] = {}
 _PARTICIPANT_CACHE_TTL = 300  # 5 minutes
 
+# Per page of the signaling drain's fetch: what `poll_messages(timeout=0)`
+# allowed the one request it used to make.
+_DRAIN_FETCH_TIMEOUT_SECONDS = 10
+
 # Conversation list cache: avoids calling list_conversations() every poll cycle.
 # Rooms change rarely; refreshing every 60s is sufficient.
 _conversation_cache: tuple[list[dict], float] | None = None
@@ -1212,7 +1216,7 @@ async def poll_one_conversation(
     traffic it exists for — and would reintroduce a held request per burst,
     against "no held request remains anywhere in the steady state".
 
-    And ``client.poll_messages`` directly rather than through
+    And a client read directly rather than through
     ``_poll_single_conversation``, which catches every exception and returns
     ``(token, [])``. That is right for the poll path, where the cycle carries
     on and the room is re-polled ten seconds later. Here it is the failure the
@@ -1221,6 +1225,14 @@ async def poll_one_conversation(
     dirty bit and strand the room until the next reconciliation — with nothing
     anywhere saying so, because the socket is fine. The fetch raises, the drain
     preserves the dirty bit, and the failure is counted.
+
+    **Paged from a stored cursor with ``fetch_messages_since``, not one
+    ``poll_messages`` call** (ISSUE-1066). ``poll_messages`` stops at 50, and
+    under ``payload_direct`` the forced fetch after a failed catch-up or a
+    failed drain is what reads a gap: a truncated read leaves the rest above
+    the cursor, the next relayed payload moves the cursor past it, and the
+    reconciliation then reads the room as caught up. Every page asks the
+    server for ``timeout=0``. A NULL cursor keeps the history read above.
     """
     if client is None:
         client = get_talk_client(config)
@@ -1228,11 +1240,15 @@ async def poll_one_conversation(
     async with talk_db(config.db_path) as conn:
         cursor = db.get_talk_poll_state(conn, conversation_token)
 
-    messages = await client.poll_messages(
-        conversation_token,
-        last_known_message_id=cursor if cursor is not None else 0,
-        timeout=0,
-    )
+    if cursor is None:
+        messages = await client.poll_messages(
+            conversation_token, last_known_message_id=0, timeout=0,
+        )
+    else:
+        messages = await client.fetch_messages_since(
+            conversation_token, since_id=cursor,
+            timeout=_DRAIN_FETCH_TIMEOUT_SECONDS,
+        )
     if not messages:
         return []
 

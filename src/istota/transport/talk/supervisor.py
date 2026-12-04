@@ -764,11 +764,21 @@ class SignalingSupervisor:
                 token, type(e).__name__, e,
             )
             self.count("catch_up_failures")
-            # The room is now behind its cursor, so the next reconciliation
-            # fetches it. Marking it dirty here would retry immediately.
+            # Owed a fetch before any relayed payload may move the cursor
+            # (ISSUE-1066): a payload ingest keeps `id > cursor`, so it would
+            # step over the gap and the reconciliation would read the room as
+            # caught up. Not woken, so no hot retry; the next event or
+            # reconciliation drains it, as after a failed drain.
+            self._dirty.setdefault(token, time.monotonic())
+            self._force_fetch.add(token)
             return
         finally:
             self._inflight.discard(token)
+        # A reconciliation can mark the room while the flag is held (its own
+        # watcher is not consuming yet); the drain skipped it and spent the
+        # wake doing so.
+        if token in self._dirty:
+            self._wake.set()
         if created:
             logger.info(
                 "Talk signaling catch-up queued %d task(s) in %s",
@@ -995,6 +1005,10 @@ class SignalingSupervisor:
         await self._restart_never_connected()
         for token in behind:
             self.mark_dirty(token)
+        # A room left dirty by a failed drain or catch-up is retried at this
+        # cadence even when the listing does not show it behind.
+        if self._dirty:
+            self._wake.set()
         self._start_missing()
 
     async def _stop_departed(self) -> None:
