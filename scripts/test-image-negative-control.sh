@@ -1381,7 +1381,7 @@ else
 fi
 echo "[control] and every assertion in the devbox file that could pass"
 echo "[control] vacuously has one that reaches it."
-echo "[control] The five without one all fail closed; the header says which."
+echo "[control] The six without one all fail closed; the header says which."
 
 # The run-contract half runs the lean smoke stack, which builds natively; an
 # amd64 run of this script leaves it to the native one. So does row 12's.
