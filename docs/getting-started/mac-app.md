@@ -26,9 +26,9 @@ The app is signed with the maintainer's Developer ID and notarized by Apple. mac
 
 The app first checks the chip, the macOS version and the free disk space, and names anything missing. With a requirement missing, it offers only Connect to a Remote Istota. Otherwise the Welcome screen offers:
 
-- **Set Up Istota on This Mac.** Choose the folder Istota keeps its files in (`~/Istota` by default) and the port its window opens on (8080, or the next free port). Resources, closed by default, holds the VM's CPUs, memory and disk; the app picks a size from what the Mac can spare. A progress screen shows each step: unpacking the disk, booting, provisioning, loading the images. Cancel stops it, and Resume picks it up again, also at the next launch.
+- **Set Up Istota on This Mac.** Choose the folder Istota keeps its files in (`~/Istota` by default) and the port its window opens on (8080, or the next free port). Resources, closed by default, holds the VM's CPUs, memory and disk; the app picks a size from what the Mac can spare. A progress screen shows each step: unpacking the disk, booting, provisioning, loading the images. Cancel… asks, then stops it, and Resume picks it up again, also at the next launch.
 - **Move Your Command-Line Istota into the App.** Offered in place of the first choice when the [command-line local install](local-install.md) is on this Mac. See [Moving a command-line install](#moving-a-command-line-install).
-- **Import Your Standalone Istota.** Offered beside Set Up a New Istota when an older standalone install (`~/.istota`) is on this Mac. Its conversations, settings and files come into the new VM, and `~/.istota` is left as it is.
+- **Import Your Standalone Istota.** Offered beside the first choice, which is then called Set Up a New Istota, when an older standalone install (`~/.istota`) is on this Mac. Its conversations, settings and files come into the new VM, and `~/.istota` is left as it is.
 - **Connect to a Remote Istota.** Opens an Istota running on a server in the app's window. Nothing is set up on the Mac.
 
 The folder has the same rules as the command-line install's: not an iCloud or cloud-storage folder, and not under Documents, Desktop or Downloads ([where the folder may be](local-install.md#where-the-folder-may-be)).
@@ -39,11 +39,11 @@ In the background the app then installs Claude Code and Google Chrome inside the
 
 ## Day to day
 
-The status window opens when you start the app (not when macOS opens it at login) and says what Istota is doing. Closing it, or any other window, leaves Istota running, and the app lives in the menu bar. The menu-bar menu opens Istota and its folder in Finder, starts, stops and restarts it, and holds Settings, Check for Updates and Show Logs. Quit Istota stops the stack and the VM, after asking when tasks are running.
+The status window opens when you start the app (not when macOS opens it at login) and says what Istota is doing. Closing it, or any other window, leaves Istota running, and the app lives in the menu bar. The menu-bar menu opens Istota and its folder in Finder, starts, stops and restarts it, and holds Settings, Check for Updates, Show Logs, Sign Out Everywhere and Open at Login. Quit Istota stops the stack and the VM, after asking when tasks are running.
 
-On this Mac the app signs you in with a one-use code from the VM, so there is no password to type. Email sign-in in the web UI stays on, for a phone or another browser. Settings shows the folder and changes the port and the VM's size. It also holds remote profiles, the command-line tools, the background installs, which local model servers Istota may reach, restoring from a backup and removing the VM.
+On this Mac the app signs you in with a one-use code from the VM, so there is no password to type. Email sign-in in the web UI stays on, for a phone or another browser. After you sign out, the window opens at the login page and the app asks for no code until you choose Sign In on This Mac in the menu. Settings shows the folder and changes the port and the VM's size. It also holds remote profiles, the command-line tools, the background installs, which local model servers Istota may reach, restoring from a backup and removing the VM.
 
-Only one Istota runs on a Mac at a time. If the command-line install, or anything else, holds the app's port, the app says so and starts nothing.
+Only one Istota runs on a Mac at a time. A second copy of the app says Istota is already open and quits. If the command-line install, or anything else, holds the app's port, the app says so and starts nothing.
 
 ### Updates
 
@@ -53,7 +53,7 @@ An update is installed only when its signature verifies against the update key b
 
 ### Command-line tools
 
-Settings, under Command-Line Tools, installs `istota-stack` and `istota` for Terminal, into `/usr/local/bin` (after an administrator prompt) or `~/.local/bin`. They work on the app's VM, so `istota-stack status`, `istota-stack exec`, `istota user list` and the rest of the [local install](local-install.md#day-to-day) and [server](../deployment/running-the-stack.md) documentation apply.
+Settings, under Command-Line Tools, installs `istota-stack` and `istota` for Terminal, into `/usr/local/bin` (after an administrator prompt, unless your account can already write that folder) or `~/.local/bin`. They work on the app's VM, so `istota-stack status`, `istota-stack exec`, `istota user list` and the rest of the [local install](local-install.md#day-to-day) and [server](../deployment/running-the-stack.md) documentation apply.
 
 ## Backups and recovery
 
@@ -65,7 +65,7 @@ The app keeps its VM apart from the command-line install's, under `~/Library/App
 
 When the command-line install is running, the app first has it back up its databases, so the move carries them as they are at that moment. If that backup fails, or a database comes out empty, the app refuses the move and leaves the old install running. A stopped install is not started for this: the move restores its newest backup, and the form says when that backup was written. Backups are daily by default, so conversations, tasks and other database changes made after it are not carried over. Files in the folder always are. If you used the command-line install since its last backup, start it before moving it.
 
-The app refuses the move, and leaves the command-line install running, when that install runs a newer Istota release than the one the app carries. Update the app first.
+The app refuses the move, and leaves the command-line install running, when that install runs a newer Istota release than the one the app carries, or its backups are at a database schema that release cannot open. Update the app first.
 
 The old VM is left stopped, not deleted. If you turned on `istota-stack autostart`, run `istota-stack autostart off` so it does not start at your next login and hold the port. Once Istota works in the app, delete the old VM with the command-line install's own `istota-stack destroy`. `--purge` is safe there too: it sees that the app uses the same folder and the same Keychain key, and keeps both. Then remove that install's commands from `~/.local/bin`, since the app's command-line tools never replace a file they did not write.
 
