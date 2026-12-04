@@ -590,6 +590,84 @@ class TestInvoiceTotals:
         assert get_entries_for_invoice(data_dir, "INV-000001")[0].uid == first
 
 
+class TestHandAssignmentRefusals:
+    """A hand assignment puts work only on an open invoice of the entry's own client."""
+
+    def _paid_acme_invoice(self, data_dir):
+        add_work_entry(data_dir, "2026-10-01", "acme", "dev", qty=8)
+        assign_invoice_number(data_dir, [1], "INV-000001")
+        mark_paid(data_dir, "INV-000001", "2026-11-01")
+        return list_invoices(data_dir)[0].total
+
+    def _set_invoice_client(self, data_dir, client):
+        with write_transaction(data_dir) as conn:
+            conn.execute("UPDATE invoices SET client = ? WHERE number = 'INV-000001'", (client,))
+
+    def test_update_refuses_a_paid_invoice(self, data_dir):
+        total = self._paid_acme_invoice(data_dir)
+        add_work_entry(data_dir, "2026-12-01", "acme", "dev", qty=4)
+        with pytest.raises(ValueError, match="INV-000001 is paid"):
+            update_work_entry(data_dir, 2, invoice="INV-000001", description="late")
+        (record,) = list_invoices(data_dir)
+        assert (record.status, record.total) == ("paid", total)
+        late = load_work_entries(data_dir)[1]
+        assert (late.invoice, late.paid_date, late.description) == ("", None, "")
+
+    def test_assignment_refuses_a_paid_invoice(self, data_dir):
+        self._paid_acme_invoice(data_dir)
+        add_work_entry(data_dir, "2026-12-01", "acme", "dev", qty=4, uid="late")
+        with pytest.raises(ValueError, match="paid"):
+            assign_invoice_number_by_uids(data_dir, ["late"], "INV-000001")
+        assert get_uninvoiced_entries(data_dir)[0].uid == "late"
+
+    def test_add_refuses_a_paid_invoice_and_keeps_no_entry(self, data_dir):
+        self._paid_acme_invoice(data_dir)
+        with pytest.raises(ValueError, match="paid"):
+            add_work_entry(data_dir, "2026-12-01", "acme", "dev", qty=4, invoice="INV-000001")
+        assert len(load_work_entries(data_dir)) == 1
+
+    def test_update_refuses_another_clients_invoice(self, data_dir):
+        add_work_entry(data_dir, "2026-10-01", "acme", "dev", qty=8)
+        assign_invoice_number(data_dir, [1], "INV-000001")
+        add_work_entry(data_dir, "2026-12-01", "beta", "dev", qty=4)
+        with pytest.raises(ValueError, match="INV-000001 is acme's.*beta"):
+            update_work_entry(data_dir, 2, invoice="INV-000001")
+        assert len(get_entries_for_invoice(data_dir, "INV-000001")) == 1
+        assert load_work_entries(data_dir)[1].invoice == ""
+
+    def test_a_client_change_in_the_same_update_is_what_is_compared(self, data_dir):
+        add_work_entry(data_dir, "2026-10-01", "acme", "dev", qty=8)
+        assign_invoice_number(data_dir, [1], "INV-000001")
+        add_work_entry(data_dir, "2026-12-01", "acme", "dev", qty=4)
+        with pytest.raises(ValueError, match="beta"):
+            update_work_entry(data_dir, 2, client="beta", invoice="INV-000001")
+        assert load_work_entries(data_dir)[1].client == "acme"
+
+    def test_a_new_number_refuses_entries_for_two_clients(self, data_dir):
+        add_work_entry(data_dir, "2026-10-01", "acme", "dev", qty=8)
+        add_work_entry(data_dir, "2026-10-02", "beta", "dev", qty=4)
+        with pytest.raises(ValueError, match="beta"):
+            assign_invoice_number(data_dir, [1, 2], "INV-000001")
+        assert list_invoices(data_dir) == []
+        assert len(get_uninvoiced_entries(data_dir)) == 2
+
+    def test_client_case_does_not_count_as_another_client(self, data_dir):
+        """A legacy import can store an invoice's client in mixed case."""
+        add_work_entry(data_dir, "2026-10-01", "acme", "dev", qty=8)
+        assign_invoice_number(data_dir, [1], "INV-000001")
+        self._set_invoice_client(data_dir, "Acme")
+        add_work_entry(data_dir, "2026-10-02", "acme", "dev", qty=4)
+        assert update_work_entry(data_dir, 2, invoice="INV-000001")
+        assert len(get_entries_for_invoice(data_dir, "INV-000001")) == 2
+
+    def test_an_open_invoice_of_the_same_client_still_takes_work(self, data_dir):
+        self._paid_acme_invoice(data_dir)
+        mark_unpaid(data_dir, "INV-000001")
+        add_work_entry(data_dir, "2026-12-01", "acme", "dev", qty=4)
+        assert update_work_entry(data_dir, 2, invoice="INV-000001")
+        assert len(get_entries_for_invoice(data_dir, "INV-000001")) == 2
+
+
 class TestCallerTransactions:
     """A caller holding a transaction on money.db passes its connection."""
 

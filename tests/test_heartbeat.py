@@ -2040,3 +2040,90 @@ def test_parse_heartbeat_retains_settings_without_checks_when_requested():
     text = '```toml\n[settings]\ndefault_cooldown_minutes = 120\n```\n'
     assert parse_heartbeat_text(text) is None
     assert parse_heartbeat_text(text, include_empty=True) == (HeartbeatSettings(default_cooldown_minutes=120), [])
+
+
+class TestTaskDeadline:
+    """ISSUE-1020: a task is due through the end of its date in the user's own
+    zone, not overdue from midnight by the server's clock."""
+
+    def _run(self, monkeypatch, tmp_path, *, tasks, utc_now, tz="UTC", warn=24):
+        from istota import heartbeat, storage
+
+        class FixedDatetime(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                if tz is None:
+                    return utc_now.replace(tzinfo=None)
+                return utc_now.astimezone(tz)
+
+        cfg = Config(db_path=tmp_path / "absent.db", temp_dir=tmp_path / "t",
+                     workspace_path=tmp_path / "ws",
+                     users={"alice": UserConfig(timezone=tz)})
+        monkeypatch.setattr(type(cfg), "has_workspace", property(lambda self: True))
+        monkeypatch.setattr(storage, "read_user_config_file", lambda c, u, n: tasks)
+        monkeypatch.setattr(heartbeat, "datetime", FixedDatetime)
+        check = HeartbeatCheck(name="d", type="task-deadline",
+                               config={"warn_hours_before": warn})
+        return heartbeat._check_task_deadline(check, cfg, "alice")
+
+    def test_due_today_is_due_soon_not_overdue(self, monkeypatch, tmp_path):
+        r = self._run(monkeypatch, tmp_path,
+                      tasks="- [ ] File the report @due(2026-12-04)\n",
+                      utc_now=datetime(2026, 12, 4, 10, 0, tzinfo=timezone.utc))
+        assert not r.healthy
+        assert r.message.startswith("Tasks due soon: File the report")
+        assert r.details["overdue"] == []
+
+    def test_due_yesterday_is_overdue(self, monkeypatch, tmp_path):
+        r = self._run(monkeypatch, tmp_path,
+                      tasks="- [ ] File the report @due(2026-12-03)\n",
+                      utc_now=datetime(2026, 12, 4, 0, 30, tzinfo=timezone.utc))
+        assert r.message.startswith("Overdue tasks: File the report")
+
+    def test_the_due_date_is_read_in_the_users_zone(self, monkeypatch, tmp_path):
+        # 03:00 UTC on the 4th is still the evening of the 3rd in Los Angeles.
+        r = self._run(monkeypatch, tmp_path,
+                      tasks="- [ ] File the report @due(2026-12-03)\n",
+                      utc_now=datetime(2026, 12, 4, 3, 0, tzinfo=timezone.utc),
+                      tz="America/Los_Angeles")
+        assert r.details["overdue"] == []
+        assert r.message.startswith("Tasks due soon")
+
+    def test_message_names_the_task_not_the_marker(self, monkeypatch, tmp_path):
+        r = self._run(monkeypatch, tmp_path,
+                      tasks="- [ ] File the report @due(2026-12-01)\n"
+                            "- [ ] Renew the passport (due: 2026-12-02)\n",
+                      utc_now=datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc))
+        assert "@due" not in r.message and "due:" not in r.message
+        assert "File the report (due 2026-12-01)" in r.message
+        assert "Renew the passport (due 2026-12-02)" in r.message
+
+    def test_far_off_deadline_is_healthy(self, monkeypatch, tmp_path):
+        r = self._run(monkeypatch, tmp_path,
+                      tasks="- [ ] File the report @due(2026-12-20)\n",
+                      utc_now=datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc))
+        assert r.healthy
+
+    def test_due_tomorrow_still_warns_a_day_ahead(self, monkeypatch, tmp_path):
+        r = self._run(monkeypatch, tmp_path,
+                      tasks="- [ ] File the report @due(2026-12-05)\n",
+                      utc_now=datetime(2026, 12, 4, 10, 0, tzinfo=timezone.utc))
+        assert r.message.startswith("Tasks due soon: File the report (due 2026-12-05, in 38h)")
+
+    def test_hours_left_are_real_hours_across_a_dst_change(self, monkeypatch, tmp_path):
+        # 23:30 on 31 October in New York; the clocks go back on 1 November.
+        r = self._run(monkeypatch, tmp_path,
+                      tasks="- [ ] File the report @due(2026-11-01)\n",
+                      utc_now=datetime(2026, 11, 1, 3, 30, tzinfo=timezone.utc),
+                      tz="America/New_York", warn=1)
+        assert r.details["upcoming"][0]["hours"] == 25.5
+
+    def test_marker_forms_are_taken_out_whole(self, monkeypatch, tmp_path):
+        r = self._run(monkeypatch, tmp_path,
+                      tasks="- [ ] Fix the door @due(2026-12-01 17:00)\n"
+                            "- [ ] Renew [due: 2026-12-02]\n"
+                            "- [ ] Chase the overdue: 2026-12-03 invoice\n",
+                      utc_now=datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc))
+        assert "Fix the door (due 2026-12-01)" in r.message
+        assert "Renew (due 2026-12-02)" in r.message
+        assert [t["deadline"] for t in r.details["overdue"]] == ["2026-12-01", "2026-12-02"]

@@ -211,6 +211,39 @@ class TestWorkCommands:
         output = json.loads(result.output)
         assert output["entries"][0]["qty"] == 10
 
+    @pytest.mark.parametrize("client, reason", [
+        ("acme", "INV-000001 is paid"),
+        ("beta", "INV-000001 is acme's"),
+    ])
+    def test_work_update_refuses_an_invoice_it_cannot_join(
+        self, runner, tmp_path, single_ledger, client, reason,
+    ):
+        """A paid invoice, or another client's, is an error envelope, not a traceback."""
+        from istota.money.work import assign_invoice_number, mark_paid
+
+        _, ledgers = single_ledger
+        obj = _make_context(tmp_path, ledgers=ledgers)
+        _invoke(runner, ["work", "add",
+            "-d", "2026-10-01", "-c", "acme", "-s", "dev", "-q", "8"],
+            tmp_path=tmp_path, obj=obj)
+        assign_invoice_number(tmp_path, [1], "INV-000001")
+        if client == "acme":
+            mark_paid(tmp_path, "INV-000001", "2026-11-01")
+        _invoke(runner, ["work", "add",
+            "-d", "2026-12-01", "-c", client, "-s", "dev", "-q", "4"],
+            tmp_path=tmp_path, obj=obj)
+
+        result = _invoke(runner, ["work", "update", "2", "--invoice", "INV-000001"],
+            tmp_path=tmp_path, obj=obj)
+        assert result.exit_code == 1
+        output = json.loads(result.output)
+        assert output["status"] == "error"
+        assert reason in output["error"]
+
+        result = _invoke(runner, ["work", "list", "--uninvoiced"],
+            tmp_path=tmp_path, obj=obj)
+        assert json.loads(result.output)["count"] == 1
+
     def test_work_list_uninvoiced(self, runner, tmp_path, single_ledger):
         _, ledgers = single_ledger
         obj = _make_context(tmp_path, ledgers=ledgers)
@@ -362,6 +395,29 @@ class TestReportCommand:
         result = _invoke(runner, ["report", "income-statement"],
             tmp_path=tmp_path, ledgers=ledgers)
         assert result.exit_code == 0
+
+    def test_balance_sheet_year_through_bean_query(self, runner, tmp_path, single_ledger):
+        # ISSUE-1040: the year reached the query only for the income statement.
+        ledger, ledgers = single_ledger
+        ledger.write_text(
+            'option "operating_currency" "USD"\n'
+            "2020-01-01 open Assets:Bank USD\n"
+            "2020-01-01 open Income:Salary USD\n"
+            '2023-03-01 * "Pay"\n'
+            "  Assets:Bank      100.00 USD\n"
+            "  Income:Salary   -100.00 USD\n"
+            '2025-06-01 * "Pay"\n'
+            "  Assets:Bank      900.00 USD\n"
+            "  Income:Salary   -900.00 USD\n"
+        )
+        result = _invoke(runner, ["report", "balance-sheet", "--year", "2023"],
+            tmp_path=tmp_path, ledgers=ledgers)
+        assert result.exit_code == 0, result.output
+        output = json.loads(result.output)
+        assert output["year"] == 2023
+        assert [(r["account"], r["sum(position)"].strip()) for r in output["results"]] == [
+            ("Assets:Bank", "100.00 USD"),
+        ]
 
 
 class TestWashSalesCommand:
@@ -715,6 +771,119 @@ class TestInvoicePaidPostsTheIssuedAmounts:
         assert "Assets:Bank:Checking  600.00 USD" in text
         assert "Income:Dev  -300.00 USD" in text
         assert "Income:Services  -300.00 USD" in text
+
+
+class TestInvoicePaidRollsBackAFailedCheck:
+    """A payment whose ledger fails bean-check is not booked (ISSUE-1025)."""
+
+    @patch("istota.money.core.invoicing.generate_invoice_pdf")
+    def test_a_retry_after_fixing_the_ledger_books_one_payment(
+        self, mock_pdf, runner, tmp_path, invoicing_ctx,
+    ):
+        ledger = invoicing_ctx.ledgers[0]["path"]
+        before = (
+            'option "operating_currency" "USD"\n'
+            "2024-01-01 open Assets:Bank:Checking\n"
+        )
+        ledger.write_text(before)
+        _invoke(runner, ["invoice", "create", "acme", "-s", "dev", "-q", "8"],
+            tmp_path=tmp_path, obj=invoicing_ctx)
+
+        first = json.loads(_invoke(runner, [
+            "invoice", "paid", "INV-000001", "-d", "2026-12-01",
+        ], tmp_path=tmp_path, obj=invoicing_ctx).output)
+
+        assert first["status"] == "error"
+        assert first["validation_errors"]
+        assert ledger.read_text() == before
+        listed = json.loads(_invoke(runner, ["invoice", "list", "--all"],
+            tmp_path=tmp_path, obj=invoicing_ctx).output)
+        assert listed["invoices"][0]["status"] == "outstanding"
+
+        ledger.write_text(before + "2024-01-01 open Income:Dev\n")
+        second = json.loads(_invoke(runner, [
+            "invoice", "paid", "INV-000001", "-d", "2026-12-01",
+        ], tmp_path=tmp_path, obj=invoicing_ctx).output)
+
+        assert second["status"] == "ok", second
+        assert ledger.read_text().count('"Payment for INV-000001"') == 1
+
+    def _valid_ledger(self, invoicing_ctx):
+        ledger = invoicing_ctx.ledgers[0]["path"]
+        ledger.write_text(
+            'option "operating_currency" "USD"\n'
+            "2024-01-01 open Assets:Bank:Checking\n"
+            "2024-01-01 open Income:Dev\n"
+        )
+        return ledger
+
+    @patch("istota.money.core.invoicing.generate_invoice_pdf")
+    def test_a_failed_mark_paid_books_nothing(
+        self, mock_pdf, runner, tmp_path, invoicing_ctx,
+    ):
+        import sqlite3
+
+        from istota.money import work
+
+        ledger = self._valid_ledger(invoicing_ctx)
+        before = ledger.read_text()
+        _invoke(runner, ["invoice", "create", "acme", "-s", "dev", "-q", "8"],
+            tmp_path=tmp_path, obj=invoicing_ctx)
+
+        with patch.object(
+            work, "mark_paid", side_effect=sqlite3.OperationalError("database is locked"),
+        ):
+            failed = _invoke(runner, [
+                "invoice", "paid", "INV-000001", "-d", "2026-12-01",
+            ], tmp_path=tmp_path, obj=invoicing_ctx)
+        assert failed.exit_code != 0
+        assert ledger.read_text() == before
+
+        retry = json.loads(_invoke(runner, [
+            "invoice", "paid", "INV-000001", "-d", "2026-12-01",
+        ], tmp_path=tmp_path, obj=invoicing_ctx).output)
+        assert retry["status"] == "ok", retry
+        assert ledger.read_text().count('"Payment for INV-000001"') == 1
+
+    @patch("istota.money.core.invoicing.generate_invoice_pdf")
+    def test_an_invoice_settled_elsewhere_meanwhile_books_nothing(
+        self, mock_pdf, runner, tmp_path, invoicing_ctx,
+    ):
+        from istota.money import work
+
+        ledger = self._valid_ledger(invoicing_ctx)
+        before = ledger.read_text()
+        _invoke(runner, ["invoice", "create", "acme", "-s", "dev", "-q", "8"],
+            tmp_path=tmp_path, obj=invoicing_ctx)
+
+        with patch.object(work, "mark_paid", return_value=0):
+            out = json.loads(_invoke(runner, [
+                "invoice", "paid", "INV-000001", "-d", "2026-12-01",
+            ], tmp_path=tmp_path, obj=invoicing_ctx).output)
+
+        assert out["status"] == "error"
+        assert ledger.read_text() == before
+
+
+class TestAddTransactionCommand:
+    def test_reports_the_amount_it_booked(self, runner, tmp_path, single_ledger):
+        ledger, ledgers = single_ledger
+        ledger.write_text(
+            'option "operating_currency" "USD"\n'
+            "2024-01-01 open Assets:Bank:Checking\n"
+            "2024-01-01 open Expenses:Food\n"
+        )
+
+        result = _invoke(runner, [
+            "add-transaction", "-d", "2024-03-01", "-p", "Store", "-n", "Thing",
+            "--debit", "Expenses:Food", "--credit", "Assets:Bank:Checking",
+            "-a", "2.675",
+        ], tmp_path=tmp_path, ledgers=ledgers)
+
+        out = json.loads(result.output)
+        assert out["status"] == "ok", out
+        assert out["amount"] == 2.68
+        assert "  Expenses:Food  2.68 USD\n" in ledger.read_text()
 
 
 class TestInvoiceUnpaid:

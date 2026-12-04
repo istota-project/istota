@@ -71,9 +71,9 @@ Find overlapping calendar events.
 
 ### task-deadline
 Check for overdue tasks from TASKS.md.
-- `warn_hours_before`: Hours before deadline to warn (default: 24)
+- `warn_hours_before`: Hours before the start of the due date to warn (default: 24)
 
-Tasks should use deadline markers: `@due(2024-01-15)` or `(due: 2024-01-15)`
+Tasks should use deadline markers: `@due(2024-01-15)` or `(due: 2024-01-15)`. Dates are read in the user's timezone, and a task is overdue from the midnight after its date.
 
 ### self-check
 System health diagnostics: the `istota doctor` registry minus a short skip list, plus an optional live model execution test.

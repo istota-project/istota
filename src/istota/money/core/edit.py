@@ -14,24 +14,31 @@ Three pieces live here:
   shared :func:`istota.lib.file_lock.exclusive_lock` that
   :func:`istota.money.work._work_lock` also uses. The web editor and the
   scheduler's Monarch sync both mutate the ledger tree; without this they race.
+* :func:`check_or_restore` — the one validate-or-roll-back step every
+  ledger writer that runs ``bean-check`` ends on: the edit, the id backfill,
+  and the checked append behind ``add-transaction`` and ``invoice paid``.
 * :func:`backfill_ledger_ids` / :func:`edit_transaction` (later stages).
 """
 
 from __future__ import annotations
 
+import os
 import re as _re
+import stat
 from contextlib import contextmanager
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
-from istota.lib.atomic_write import write_text_atomic
+from istota.lib.atomic_write import write_bytes_atomic, write_text_atomic
 from istota.lib.file_lock import exclusive_lock
 
 from .ids import new_txn_id
 from .ledger import run_bean_check
-from .transactions import backup_ledger
+from .transactions import backup_ledger, quote_string
 
 __all__ = [
     "LedgerLocked",
+    "check_or_restore",
     "new_txn_id",
     "backfill_ledger_ids",
     "edit_transaction",
@@ -85,6 +92,50 @@ def _atomic_write(path: Path, text: str) -> None:
     write_text_atomic(path, text)
 
 
+def restore_snapshots(snapshots: dict[Path, bytes | None]) -> None:
+    """Put each file back to the bytes it held, atomically; ``None`` removes it.
+
+    Atomic because a half-written FUSE flush during a rollback would truncate a
+    known-bad file with no backup-of-the-backup. A regular file keeps the mode
+    it has now, the one the writer left it with; anything else at the name
+    (a link swapped in by a task) gets 0644 rather than the link's 0777.
+    """
+    for path, original in snapshots.items():
+        if original is None:
+            path.unlink(missing_ok=True)
+            continue
+        mode = 0o644
+        try:
+            st = os.stat(path, follow_symlinks=False)
+        except FileNotFoundError:
+            pass
+        else:
+            if stat.S_ISREG(st.st_mode):
+                mode = stat.S_IMODE(st.st_mode)
+        write_bytes_atomic(path, original, mode=mode)
+
+
+def check_or_restore(
+    ledger_path: Path, snapshots: dict[Path, bytes | None],
+) -> tuple[bool, list[str]]:
+    """``bean-check`` the root ledger, restoring ``snapshots`` unless it passes.
+
+    The caller holds :func:`_ledger_lock` and took ``snapshots`` (each touched
+    file's bytes, ``None`` for one it created) before writing. A failed check
+    and a check that could not run (a missing binary, a timeout) both restore,
+    so a write is either validated or gone: a writer that left its change in
+    place on failure let a retry book a payment twice (ISSUE-1025).
+    """
+    try:
+        ok, errors = run_bean_check(ledger_path)
+    except BaseException:
+        restore_snapshots(snapshots)
+        raise
+    if not ok:
+        restore_snapshots(snapshots)
+    return ok, errors
+
+
 def backfill_ledger_ids(ledger_path: Path) -> dict:
     """Stamp an ``id:`` metadata line on every transaction that lacks one.
 
@@ -99,7 +150,7 @@ def backfill_ledger_ids(ledger_path: Path) -> dict:
     Safety: the whole pass runs under the ledger lock; each touched file is
     backed up and written atomically; the root ledger is re-validated with
     ``bean-check`` afterward and, on failure, every touched file is restored
-    byte-for-byte from an in-memory snapshot.
+    byte-for-byte from an in-memory snapshot (:func:`check_or_restore`).
 
     Returns ``{"status": "ok", "stamped": N, "files": [...]}`` or an error
     envelope with ``validation_errors`` on a failed re-check.
@@ -136,27 +187,27 @@ def backfill_ledger_ids(ledger_path: Path) -> dict:
         if not targets:
             return {"status": "ok", "stamped": 0, "files": []}
 
-        snapshots: dict[Path, str] = {}
+        snapshots: dict[Path, bytes | None] = {}
         stamped = 0
-        for fn, linenos in targets.items():
-            p = Path(fn)
-            original = p.read_text(encoding="utf-8")
-            snapshots[p] = original
-            backup_ledger(p)  # audit trail
+        try:
+            for fn, linenos in targets.items():
+                p = Path(fn)
+                snapshots[p] = p.read_bytes()
+                original = p.read_text(encoding="utf-8")
+                backup_ledger(p)  # audit trail
 
-            lines = original.splitlines(keepends=True)
-            # Descending so earlier insertions don't shift later linenos.
-            for ln in sorted(linenos, reverse=True):
-                lines.insert(ln, f'  id: "{new_txn_id()}"\n')
-                stamped += 1
-            _atomic_write(p, "".join(lines))
+                lines = original.splitlines(keepends=True)
+                # Descending so earlier insertions don't shift later linenos.
+                for ln in sorted(linenos, reverse=True):
+                    lines.insert(ln, f'  id: "{new_txn_id()}"\n')
+                    stamped += 1
+                _atomic_write(p, "".join(lines))
+        except BaseException:
+            restore_snapshots(snapshots)
+            raise
 
-        ok, errors = run_bean_check(ledger_path)
+        ok, errors = check_or_restore(ledger_path, snapshots)
         if not ok:
-            # Restore atomically — a half-written FUSE flush during rollback
-            # would truncate a known-bad file with no backup-of-the-backup.
-            for p, original in snapshots.items():
-                _atomic_write(p, original)
             return {
                 "status": "error",
                 "error": "Backfill produced an invalid ledger; rolled back",
@@ -173,10 +224,6 @@ def backfill_ledger_ids(ledger_path: Path) -> dict:
 # Quoted-string token in a beancount header (handles escaped quotes).
 _QUOTED = r'"(?:[^"\\]|\\.)*"'
 _QUOTED_RE = _re.compile(_QUOTED)
-
-
-def _quote(value: str) -> str:
-    return '"' + str(value).replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
 def _rewrite_header(
@@ -206,17 +253,17 @@ def _rewrite_header(
     edits: list[tuple[int, int, str]] = []
     if has_payee and len(spans) >= 2:
         if new_payee is not None:
-            edits.append((*spans[0], _quote(new_payee)))
+            edits.append((*spans[0], quote_string(new_payee)))
         if new_narration is not None:
-            edits.append((*spans[1], _quote(new_narration)))
+            edits.append((*spans[1], quote_string(new_narration)))
     elif spans:
         # Narration-only header. The single string is the narration.
         if new_narration is not None:
-            edits.append((*spans[0], _quote(new_narration)))
+            edits.append((*spans[0], quote_string(new_narration)))
         if new_payee is not None:
             # Promote to a two-string header: insert the payee before narration.
             s, _e = spans[0]
-            edits.append((s, s, _quote(new_payee) + " "))
+            edits.append((s, s, quote_string(new_payee) + " "))
 
     for start, end, repl in sorted(edits, key=lambda x: x[0], reverse=True):
         body = body[:start] + repl + body[end:]
@@ -249,6 +296,62 @@ def _split_posting(line: str) -> tuple[str, str, str, str] | None:
 
 def _norm_amount(s: str) -> str:
     return " ".join((s or "").split())
+
+
+_UNITS_RE = _re.compile(r"([-+]?(?:[\d,]*\.\d+|[\d,]+\.?))\s+([A-Z][A-Z0-9'._-]*)")
+
+
+def _split_comment(amount: str) -> tuple[str, str]:
+    """A posting's amount text, and the rest from the gap before its `; comment` on."""
+    idx = amount.find(";")
+    if idx == -1:
+        return amount.strip(), ""
+    head = amount[:idx]
+    gap = head[len(head.rstrip()):] or " "
+    return head.strip(), gap + amount[idx:].rstrip()
+
+
+def _units(text: str) -> tuple[Decimal, str] | None:
+    """A posting's units as `(number, currency)`, its cost and price set aside.
+
+    None for a blank leg, an arithmetic expression or anything else that is not
+    a plain number and currency.
+    """
+    body = _split_comment(text or "")[0]
+    for mark in ("{", "@"):
+        body = body.split(mark, 1)[0]
+    match = _UNITS_RE.fullmatch(body.strip())
+    if match is None:
+        return None
+    try:
+        return Decimal(match.group(1).replace(",", "")), match.group(2)
+    except InvalidOperation:
+        return None
+
+
+def _same_amount(ledger_text: str, shown: str) -> bool:
+    """Whether a posting's ledger amount is the one ``shown`` (ISSUE-1036).
+
+    ``shown`` is what a caller sent, often bean-query's rendering as the web
+    form has it: ` 10.00 USD` for the ledger's `10 USD`, `10.00 USD ; note`,
+    `10.00 EUR @ 1.10 USD`, or ` 10.56 USD` for `10.555 USD` rounded to the
+    display precision. Units are compared as numbers, and the ledger's number is
+    rounded to the shown precision only when it carries more places. Anything
+    that is not a plain amount on both sides falls back to comparing the text
+    before any comment.
+    """
+    ledger, given = _units(ledger_text), _units(shown)
+    if ledger is None or given is None:
+        return (_norm_amount(_split_comment(ledger_text or "")[0])
+                == _norm_amount(_split_comment(shown or "")[0]))
+    if ledger[1] != given[1]:
+        return False
+    if ledger[0] == given[0]:
+        return True
+    places = given[0].as_tuple().exponent
+    if not isinstance(places, int) or ledger[0].as_tuple().exponent >= places:
+        return False
+    return ledger[0].quantize(Decimal(1).scaleb(places)) == given[0]
 
 
 def edit_transaction(
@@ -356,6 +459,7 @@ def _edit_transaction_locked(
     file_path = Path(filename)
     # UTF-8 both ways — see `_atomic_write`; beancount files are UTF-8 and
     # an implicit reader would decode them with the locale's encoding.
+    snapshot = file_path.read_bytes()
     original = file_path.read_text(encoding="utf-8")
     lines = original.splitlines(keepends=True)
     header_idx = int(lineno) - 1
@@ -392,7 +496,7 @@ def _edit_transaction_locked(
     # 2) Posting (account / amount).
     posting_changed = old_account is not None and (
         (new_account is not None and new_account != old_account)
-        or (new_position is not None and _norm_amount(new_position) != _norm_amount(old_position or ""))
+        or (new_position is not None and not _same_amount(old_position or "", new_position))
     )
     if posting_changed:
         # An exact amount match wins. A leg the ledger leaves blank (beancount
@@ -405,10 +509,10 @@ def _edit_transaction_locked(
             if not split or split[1] != old_account:
                 continue
             amount = split[3]
-            if not old_position or _norm_amount(amount) == _norm_amount(old_position):
+            if not old_position or _same_amount(amount, old_position):
                 exact_idx = idx
                 break
-            if not _norm_amount(amount) and blank_idx is None:
+            if not _split_comment(amount)[0] and blank_idx is None:
                 blank_idx = idx
         target_idx = exact_idx if exact_idx is not None else blank_idx
         if target_idx is not None:
@@ -421,9 +525,10 @@ def _edit_transaction_locked(
             # are fine.) See ISSUE-107.
             amount_changing = (
                 new_position is not None
-                and _norm_amount(new_position) != _norm_amount(amount)
+                and not _same_amount(amount, new_position)
             )
-            if amount_changing and ("{" in amount or "@" in amount):
+            amount_body = _split_comment(amount)[0]
+            if amount_changing and ("{" in amount_body or "@" in amount_body):
                 return {
                     "status": "error",
                     "error": (
@@ -433,12 +538,18 @@ def _edit_transaction_locked(
                     ),
                 }
             final_account = new_account or account
-            final_amount = new_position if new_position is not None else amount
-            if not _norm_amount(amount) and _norm_amount(final_amount) == _norm_amount(old_position or ""):
-                final_amount = amount  # keep a filled-in leg blank
+            body, comment = _split_comment(amount)
+            if not amount_changing or (
+                not body and _same_amount(old_position or "", new_position or "")
+            ):
+                # Same number, or a filled-in blank leg: keep the ledger's own
+                # spelling and comment rather than the form's rendering.
+                final_amount = amount.strip()
+            else:
+                final_amount = _norm_amount(new_position) + comment
             rebuilt = indent + final_account
             if final_amount:
-                rebuilt += "  " + _norm_amount(final_amount)
+                rebuilt += "  " + final_amount
             lines[target_idx] = rebuilt + newline
         else:
             return {
@@ -477,9 +588,8 @@ def _edit_transaction_locked(
 
     backup_ledger(file_path)
     _atomic_write(file_path, new_text)
-    ok, errors = run_bean_check(ledger_path)
+    ok, errors = check_or_restore(ledger_path, {file_path: snapshot})
     if not ok:
-        _atomic_write(file_path, original)
         return {
             "status": "error",
             "error": "Edit produced an invalid ledger; rolled back",

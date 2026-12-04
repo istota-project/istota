@@ -20,7 +20,7 @@ from istota.money.core.transactions import (
     lookup_mapping,
     uncategorized_account,
     append_to_ledger,
-    write_import_file,
+    write_audit_copy,
 )
 
 from .base import NormalizedTransaction
@@ -135,9 +135,9 @@ def import_transactions(
     1. Content-based dedup against ledger and DB
     2. Resolve the two posting accounts, and the skip decision
     3. Format beancount entries
-    4. Write staging file
-    5. Append to ledger
-    6. Track hashes in DB
+    4. Append to ledger
+    5. Track hashes in DB
+    6. Write the staging file, an audit copy of what was booked
 
     ``rules`` is compiled transaction rules in evaluation order, or ``None``.
     ``None`` leaves the ``category_map`` path exactly as it was, which is what
@@ -247,7 +247,16 @@ def import_transactions(
             result["rule_skipped_count"] = rule_skipped_count
         return result
 
-    # Write staging file
+    # The staging file is written only after the append: dedup reads
+    # `imports/` as part of the ledger, so one left by a failed append made
+    # every retry skip rows nothing had booked (ISSUE-1030).
+    append_to_ledger(ledger_path, entries)
+
+    # Track imported hashes in DB
+    if content_hashes and db_conn is not None:
+        from istota.money.db import track_csv_transactions_batch
+        track_csv_transactions_batch(db_conn, content_hashes, source_file)
+
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
 
     header = f"; Imported via {source_name} on {datetime.now().isoformat()}\n"
@@ -258,25 +267,16 @@ def import_transactions(
         header += f"; Skipped (already in ledger): {content_skipped_count}\n"
     header += "; Auto-appended to main ledger. Staging file kept for audit trail.\n\n"
 
-    staging_file = write_import_file(
-        ledger_path, f"{source_name}_import_{timestamp}.beancount",
-        header + "\n\n".join(entries) + "\n",
-    )
-
-    append_to_ledger(ledger_path, entries)
-
-    # Track imported hashes in DB
-    if content_hashes and db_conn is not None:
-        from istota.money.db import track_csv_transactions_batch
-        track_csv_transactions_batch(db_conn, content_hashes, source_file)
-
     result = {
         "status": "ok",
         "transaction_count": len(entries),
         "content_skipped_count": content_skipped_count,
-        "staging_file": str(staging_file),
         "message": f"Imported {len(entries)} transactions to ledger",
     }
+    write_audit_copy(
+        ledger_path, f"{source_name}_import_{timestamp}.beancount",
+        header + "\n\n".join(entries) + "\n", result, "staging_file",
+    )
     if rules is not None:
         # Absent rather than zero on the map path, so a caller can tell "no
         # engine ran" from "the engine ran and skipped nothing".

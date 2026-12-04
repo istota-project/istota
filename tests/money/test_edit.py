@@ -7,6 +7,7 @@ import time
 from datetime import date
 from pathlib import Path
 
+import pytest
 
 from istota.money.core.edit import (
     _ledger_lock,
@@ -673,24 +674,30 @@ class TestWriterLockCoverage:
 
 
 class TestRollbackIsAtomic:
-    """ISSUE-105: the rollback restore must go through _atomic_write, not a
-    bare write_text that can truncate on a FUSE flush."""
+    """ISSUE-105: the rollback restore must be an atomic replace, not a bare
+    write_text that can truncate on a FUSE flush. The restore is
+    ``check_or_restore``'s, shared by every checked writer (ISSUE-1025)."""
+
+    def _spy_restores(self, monkeypatch):
+        import istota.money.core.edit as edit_mod
+
+        calls: list[Path] = []
+        real = edit_mod.write_bytes_atomic
+
+        def spy(path, data, **kw):
+            calls.append(Path(path))
+            real(path, data, **kw)
+
+        monkeypatch.setattr(edit_mod, "write_bytes_atomic", spy)
+        monkeypatch.setattr(edit_mod, "run_bean_check", lambda p: (False, ["boom"]))
+        return calls
 
     def test_edit_rollback_uses_atomic_write(self, tmp_path, monkeypatch):
         import istota.money.core.edit as edit_mod
 
         ledger = _editable_ledger(tmp_path)
-        before = ledger.read_text()
-
-        calls: list[Path] = []
-        real_atomic = edit_mod._atomic_write
-
-        def spy(path, text):
-            calls.append(Path(path))
-            real_atomic(path, text)
-
-        monkeypatch.setattr(edit_mod, "_atomic_write", spy)
-        monkeypatch.setattr(edit_mod, "run_bean_check", lambda p: (False, ["boom"]))
+        before = ledger.read_bytes()
+        calls = self._spy_restores(monkeypatch)
 
         result = edit_mod.edit_transaction(
             ledger, "txn-coffee",
@@ -698,38 +705,46 @@ class TestRollbackIsAtomic:
             new_account="Expenses:Food:Restaurants",
         )
         assert result["status"] == "error"
-        # Both the edit write and the rollback restore go through _atomic_write.
-        assert calls.count(ledger) >= 2
-        assert ledger.read_text() == before
+        assert calls == [ledger]
+        assert ledger.read_bytes() == before
 
     def test_backfill_rollback_uses_atomic_write(self, tmp_path, monkeypatch):
         import istota.money.core.edit as edit_mod
 
         ledger = _write_ledger(tmp_path)
-        snapshots = {p: p.read_text() for p in tmp_path.rglob("*.beancount")}
-
-        calls: list[Path] = []
-        real_atomic = edit_mod._atomic_write
-
-        def spy(path, text):
-            calls.append(Path(path))
-            real_atomic(path, text)
-
-        monkeypatch.setattr(edit_mod, "_atomic_write", spy)
-        monkeypatch.setattr(edit_mod, "run_bean_check", lambda p: (False, ["boom"]))
+        snapshots = {p: p.read_bytes() for p in tmp_path.rglob("*.beancount")}
+        calls = self._spy_restores(monkeypatch)
 
         result = edit_mod.backfill_ledger_ids(ledger)
         assert result["status"] == "error"
-        # Every touched file restored via _atomic_write (not write_text).
         for p, original in snapshots.items():
-            assert p.read_text() == original
-        # Each touched file is written twice through _atomic_write: once for
-        # the forward stamp, once for the rollback restore. A bare write_text
-        # restore would show only the single forward call.
+            assert p.read_bytes() == original
         stamped_files = {p for p in snapshots if "transactions" in str(p)}
         assert stamped_files, "fixture should have a stamped subdir file"
         for p in stamped_files:
-            assert calls.count(p) >= 2, f"{p} not restored via _atomic_write"
+            assert p in calls, f"{p} not restored via write_bytes_atomic"
+
+    def test_backfill_failing_partway_restores_the_files_it_stamped(
+        self, tmp_path, monkeypatch,
+    ):
+        import istota.money.core.edit as edit_mod
+
+        ledger = _write_ledger(tmp_path)
+        snapshots = {p: p.read_bytes() for p in tmp_path.rglob("*.beancount")}
+        backups = []
+
+        def backup_then_fail(path):
+            backups.append(path)
+            if len(backups) == 2:
+                raise OSError(5, "Input/output error")
+
+        monkeypatch.setattr(edit_mod, "backup_ledger", backup_then_fail)
+
+        with pytest.raises(OSError):
+            edit_mod.backfill_ledger_ids(ledger)
+        assert len(backups) == 2
+        for p, original in snapshots.items():
+            assert p.read_bytes() == original
 
 
 class TestIdUniquenessGuard:
