@@ -298,6 +298,18 @@ class TestTheRequestSubject:
             delivery.send_confirmation_prompt(config, HOST, "body", task_id=7)
         assert send.call_args.args[2] == "Confirm task #7"
 
+    def test_a_reply_subject_reads_back_the_task(self):
+        assert confirmations.task_id_from_reply_subject("Re: AW: Confirm task #7") == 7
+
+    @pytest.mark.parametrize(
+        "number",
+        ["9" * 20, "9" * 5000, "١٢"],
+        ids=["twenty-digits", "five-thousand-digits", "arabic-indic"],
+    )
+    def test_a_subject_naming_no_task_it_could_have_sent_is_not_an_answer(self, number):
+        """The sender writes the subject: 5000 digits raised out of `int()`."""
+        assert confirmations.task_id_from_reply_subject(f"Re: Confirm task #{number}") is None
+
 
 class TestTheRequestMessageId:
     def test_the_mailed_request_records_its_message_id(self, config, db_path):
