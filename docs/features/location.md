@@ -179,6 +179,10 @@ A client that keeps points in a queue and deletes them only once the server ackn
 
 This matters beyond a duplicate row: every ping at your current place increments the open visit's `ping_count`, so a re-sent batch would otherwise inflate a visit that never grew.
 
+### Malformed points
+
+A point the receiver cannot store is skipped, and the rest of its batch is stored and acknowledged. Refusing the batch would not help: the client resends it unchanged and its queue stalls behind it. A point is skipped when its coordinates are not two numbers in range, its `timestamp` is not an ISO-8601 time with a UTC offset (`Z` or `+02:00`), a numeric property (`speed`, `course`, `horizontal_accuracy`, `vertical_accuracy`, `altitude`, `battery_level`) is not a finite number, or `wifi`, `client_id`, the first `motion` entry or (with no `motion`) `activity` is not a string. A point with no `timestamp` at all still takes the time it arrived. Each skip is logged as a warning naming the field, never its value. A request body that is not a JSON object, or whose `locations` is not a list, is a 400.
+
 The two Nominatim caches (`geocode_cache`, `reverse_geocode_cache`) remain in the framework `istota.db` for cross-user dedup. Skill subcommands and web routes that need reverse geocoding open a second connection via `location.db.with_geocode_conn(framework_db_path)`.
 
 ## Garmin track import

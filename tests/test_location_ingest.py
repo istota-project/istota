@@ -332,3 +332,237 @@ class TestReceiverClientId:
         assert after_replay == opened_count, "the replay was counted as a visit ping"
         assert after_real == opened_count + 1, "a genuine point stopped counting"
         assert stored == 2
+
+
+# ---------------------------------------------------------------------------
+# Malformed points (ISSUE-1067)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def ingest_client(tmp_path, monkeypatch):
+    """The real route with one user's token mapped, and no config reload."""
+    from fastapi.testclient import TestClient
+
+    from istota.location.ingest_tokens import hash_token
+    from istota.location.models import LocationContext
+    from istota.webui import webhook_receiver as wr
+
+    path = _init_db(tmp_path)
+    monkeypatch.setattr(wr, "_config", None)
+    monkeypatch.setattr(wr, "_token_map", {hash_token("tok"): ("alice", None)})
+    monkeypatch.setattr(
+        wr, "_user_contexts",
+        {"alice": LocationContext(user_id="alice", workspace=tmp_path, db_path=path)},
+    )
+    monkeypatch.setattr(wr, "_places_cache", {})
+    monkeypatch.setattr(wr, "_maybe_reload_for_signal", lambda: None)
+    return TestClient(wr.app), path
+
+
+def _post(client, payload):
+    import json
+
+    # Serialised by hand so a NaN reaches the server as the bare literal
+    # json.loads accepts, which is how a client would send one.
+    return client.post(
+        "/webhooks/location?token=tok",
+        content=json.dumps(payload),
+        headers={"content-type": "application/json"},
+    )
+
+
+def _stored(path):
+    with location_db.connect(path) as conn:
+        return conn.execute(
+            "SELECT timestamp FROM location_pings ORDER BY id"
+        ).fetchall()
+
+
+@_needs_fastapi
+class TestMalformedPoints:
+    def test_one_bad_point_does_not_lose_the_good_ones(self, ingest_client):
+        """The device keeps a batch until it gets a 2xx, so a 500 here
+        means the same batch comes back and fails the same way forever."""
+        client, path = ingest_client
+        good = [
+            _feature(-118.0, 34.0, timestamp=f"2026-07-30T10:0{i}:00Z")
+            for i in range(3)
+        ]
+        bad = _feature(-118.0, 34.0, timestamp="2026-07-30T10:05:00Z", speed="0.5")
+
+        resp = _post(client, {"locations": good + [bad]})
+
+        assert resp.status_code == 200
+        assert [r[0] for r in _stored(path)] == [
+            "2026-07-30T10:00:00Z", "2026-07-30T10:01:00Z", "2026-07-30T10:02:00Z",
+        ]
+
+    def test_an_offset_free_timestamp_does_not_poison_later_batches(
+        self, ingest_client,
+    ):
+        client, path = ingest_client
+        with location_db.connect(path) as conn:
+            location_db.add_place(conn, "Home", 34.0, -118.0, radius_meters=100)
+            conn.commit()
+        home = [
+            _feature(-118.0, 34.0, timestamp=f"2026-07-30T10:0{i}:00Z")
+            for i in range(2)
+        ]
+        assert _post(client, {"locations": home}).status_code == 200
+
+        naive = _feature(-117.0, 34.0, timestamp="2026-07-30T10:05:00")
+        assert _post(client, {"locations": [naive]}).status_code == 200
+
+        later = _feature(-117.0, 34.0, timestamp="2026-07-30T10:10:00Z")
+        assert _post(client, {"locations": [later]}).status_code == 200
+
+        stamps = [r[0] for r in _stored(path)]
+        assert "2026-07-30T10:05:00" not in stamps, "the offset-free point was stored"
+        assert stamps[-1] == "2026-07-30T10:10:00Z"
+        with location_db.connect(path) as conn:
+            state = location_db.get_location_state(conn)
+        assert state.exit_started_at == "2026-07-30T10:10:00Z"
+
+    def test_an_offset_free_exit_time_stored_before_the_fix_is_read(
+        self, ingest_client,
+    ):
+        """A deployment that accepted one before the fix holds it in
+        ``location_state``; the first good away-ping must not trip on it."""
+        client, path = ingest_client
+        with location_db.connect(path) as conn:
+            location_db.add_place(conn, "Home", 34.0, -118.0, radius_meters=100)
+            conn.commit()
+        home = [
+            _feature(-118.0, 34.0, timestamp=f"2026-07-30T10:0{i}:00Z")
+            for i in range(2)
+        ]
+        assert _post(client, {"locations": home}).status_code == 200
+        with location_db.connect(path) as conn:
+            conn.execute(
+                "UPDATE location_state SET exit_started_at = ? WHERE id = 1",
+                ("2026-07-30T10:05:00",),
+            )
+            conn.commit()
+
+        # 40 minutes away, read as UTC like every other reader of the table.
+        later = _feature(-117.0, 34.0, timestamp="2026-07-30T10:45:00Z")
+        assert _post(client, {"locations": [later]}).status_code == 200
+
+        with location_db.connect(path) as conn:
+            visit = conn.execute("SELECT exited_at FROM visits").fetchone()
+        assert visit[0] == "2026-07-30T10:05:00"
+
+    @pytest.mark.parametrize(
+        "mangle",
+        [
+            pytest.param(lambda f: f.update(geometry=None), id="geometry-null"),
+            pytest.param(lambda f: f.update(geometry=[1, 2]), id="geometry-list"),
+            pytest.param(
+                lambda f: f["geometry"].update(coordinates=["-118", "34"]),
+                id="coordinates-strings",
+            ),
+            pytest.param(
+                lambda f: f["geometry"].update(coordinates=[-118.0, 95.0]),
+                id="latitude-out-of-range",
+            ),
+            pytest.param(
+                lambda f: f["geometry"].update(coordinates=[float("nan"), 34.0]),
+                id="longitude-nan",
+            ),
+            pytest.param(
+                lambda f: f["geometry"].update(coordinates=[True, 34.0]),
+                id="coordinate-bool",
+            ),
+            pytest.param(lambda f: f["geometry"].update(coordinates=[1]), id="one-coordinate"),
+            pytest.param(lambda f: f.update(properties=[1]), id="properties-list"),
+            pytest.param(lambda f: f["properties"].update(timestamp=None), id="timestamp-null"),
+            pytest.param(lambda f: f["properties"].update(timestamp=1785400000), id="timestamp-epoch"),
+            pytest.param(lambda f: f["properties"].update(timestamp="yesterday"), id="timestamp-garbage"),
+            pytest.param(
+                lambda f: f["properties"].update(timestamp="2026-07-30T10:05:00"),
+                id="timestamp-no-offset",
+            ),
+            pytest.param(lambda f: f["properties"].update(course="90"), id="course-string"),
+            pytest.param(
+                lambda f: f["properties"].update(horizontal_accuracy={}),
+                id="accuracy-object",
+            ),
+            pytest.param(lambda f: f["properties"].update(altitude=10 ** 400), id="altitude-huge"),
+            pytest.param(lambda f: f["properties"].update(battery_level="full"), id="battery-string"),
+            pytest.param(lambda f: f["properties"].update(wifi={"ssid": "x"}), id="wifi-object"),
+            pytest.param(lambda f: f["properties"].update(client_id=["a"]), id="client-id-list"),
+            pytest.param(lambda f: f["properties"].update(motion=[{}]), id="motion-object"),
+            pytest.param(
+                lambda f: f["properties"].update(motion=[], activity=7),
+                id="activity-number",
+            ),
+        ],
+    )
+    def test_a_malformed_point_is_skipped_and_the_rest_kept(
+        self, ingest_client, mangle,
+    ):
+        client, path = ingest_client
+        bad = _feature(-118.0, 34.0, timestamp="2026-07-30T10:05:00Z")
+        mangle(bad)
+        good = _feature(-118.0, 34.0, timestamp="2026-07-30T10:06:00Z")
+
+        resp = _post(client, {"locations": [bad, good]})
+
+        assert resp.status_code == 200
+        assert [r[0] for r in _stored(path)] == ["2026-07-30T10:06:00Z"]
+
+    def test_an_activity_the_motion_list_overrides_is_not_checked(
+        self, ingest_client,
+    ):
+        """The first motion state wins, so a stray ``activity`` is never read
+        and is no reason to drop the point."""
+        client, path = ingest_client
+        point = _feature(
+            -118.0, 34.0, timestamp="2026-07-30T10:06:00Z",
+            motion=["walking"], activity=7,
+        )
+        assert _post(client, {"locations": [point]}).status_code == 200
+        with location_db.connect(path) as conn:
+            rows = conn.execute("SELECT activity_type FROM location_pings").fetchall()
+        assert [r[0] for r in rows] == ["walking"]
+
+    def test_a_feature_that_is_not_an_object_is_skipped(self, ingest_client):
+        client, path = ingest_client
+        good = _feature(-118.0, 34.0, timestamp="2026-07-30T10:06:00Z")
+        resp = _post(client, {"locations": ["x", None, 3, good]})
+        assert resp.status_code == 200
+        assert len(_stored(path)) == 1
+
+    def test_a_skip_is_logged_without_the_coordinates(self, ingest_client, caplog):
+        client, _ = ingest_client
+        bad = _feature(-118.123456, 34.654321, timestamp="2026-07-30T10:05:00")
+        good = _feature(-118.0, 34.0, timestamp="2026-07-30T10:06:00Z")
+        with caplog.at_level("WARNING", logger="istota.webui.webhook_receiver"):
+            assert _post(client, {"locations": [bad, good]}).status_code == 200
+        text = caplog.text
+        assert "1 of 2" in text
+        assert "timestamp" in text
+        assert "34.654321" not in text and "118.123456" not in text
+
+    @pytest.mark.parametrize(
+        "body",
+        [[1, 2], "locations", 3, None, {"locations": {"a": 1}}, {"locations": "x"}],
+        ids=["list", "string", "number", "null", "locations-object", "locations-string"],
+    )
+    def test_a_body_of_the_wrong_shape_is_a_400(self, ingest_client, body):
+        client, path = ingest_client
+        resp = _post(client, body)
+        assert resp.status_code == 400
+        assert _stored(path) == []
+
+    def test_a_point_with_no_timestamp_still_takes_the_arrival_time(
+        self, ingest_client,
+    ):
+        """Unchanged behaviour: a missing timestamp is not a malformed one."""
+        client, path = ingest_client
+        feature = _feature(-118.0, 34.0)
+        del feature["properties"]["timestamp"]
+        assert _post(client, {"locations": [feature]}).status_code == 200
+        stamps = [r[0] for r in _stored(path)]
+        assert len(stamps) == 1 and stamps[0].endswith("+00:00")
