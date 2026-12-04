@@ -14,14 +14,10 @@ never touches them.
 from __future__ import annotations
 
 import json
-import logging
 from dataclasses import dataclass
 
 from istota.health import garmin as health_garmin
 from istota.health.models import HealthContext
-
-
-logger = logging.getLogger(__name__)
 
 
 MODULE_PREFIX = "_module.health."
@@ -52,19 +48,9 @@ def jobs_for_user(health_ctx: HealthContext | None, user_id: str) -> list[dict]:
     framework's encrypted ``secrets`` table) so the scheduler's
     idempotent sync pass cleans up any stale row.
     """
-    if health_ctx is None or health_ctx.framework_db_path is None:
+    if health_ctx is None:
         return []
-    try:
-        tokens = health_garmin.load_tokens(health_ctx.framework_db_path, user_id)
-    except Exception as exc:  # noqa: BLE001
-        # L7: log instead of silently swallowing. A SQLite lock,
-        # corrupted DB, or missing ISTOTA_SECRET_KEY all degrade to "no
-        # Garmin sync for this user this tick" — operators need a signal.
-        logger.warning(
-            "health jobs_for_user probe failed for user=%s: %s", user_id, exc,
-        )
-        return []
-    if not tokens:
+    if not health_garmin.tokens_stored(health_ctx.framework_db_path, user_id):
         return []
     return [
         {

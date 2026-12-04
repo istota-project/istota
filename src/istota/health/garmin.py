@@ -602,14 +602,20 @@ def store_tokens(
     _close_reconnect_notification(db_path, user_id)
 
 
-def load_tokens(db_path: Path, user_id: str) -> dict[str, Any] | None:
+def load_tokens(
+    db_path: Path, user_id: str, *, touch: bool = True,
+) -> dict[str, Any] | None:
     """Decrypt and return the raw SDK token state, or None if absent.
 
     Returns the inner ``sdk`` blob ready to hand to ``adapter.load_tokens``.
-    Display-only keys are not mixed in.
+    Display-only keys are not mixed in. ``touch=False`` is for a probe: it
+    skips the ``last_accessed_at`` write, which inside the module sync's open
+    transaction waits out its busy timeout for every user.
     """
     db_path = _validate_db_path(db_path)
-    raw = secrets_store.get_secret(db_path, user_id, SECRET_SERVICE, SECRET_KEY_BLOB)
+    raw = secrets_store.get_secret(
+        db_path, user_id, SECRET_SERVICE, SECRET_KEY_BLOB, touch=touch,
+    )
     if not raw:
         return None
     try:
@@ -620,6 +626,55 @@ def load_tokens(db_path: Path, user_id: str) -> dict[str, Any] | None:
         return None
     sdk = wrapper.get("sdk")
     return sdk if isinstance(sdk, dict) else None
+
+
+def tokens_stored(db_path: Path | None, user_id: str) -> bool:
+    """Whether ``user_id`` has Garmin tokens, for the module jobs that run only then.
+
+    Health's sync and location's track import are seeded on this. A probe that
+    fails (a locked DB, no master key) answers False with a WARNING, so the
+    scheduler's sync drops the job for that pass rather than seeding one that
+    fails every run.
+    """
+    if db_path is None:
+        return False
+    try:
+        return bool(load_tokens(db_path, user_id, touch=False))
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("garmin token probe failed for user=%s: %s", user_id, exc)
+        return False
+
+
+def note_token_expired(
+    db_path: Path, user_id: str, config: Any | None, reason: str,
+) -> None:
+    """Mark the token dead **and** put a row in the user's notification inbox.
+
+    Both halves at one call site because forgetting the second is the bug this
+    exists to fix: `mark_token_error` wipes the OAuth blob so the settings card
+    stops saying "Connected", and until now that was the entire user-facing
+    signal. Worse, the module jobs that use the tokens (health's sync,
+    location's track import) are seeded only while tokens are stored, so the
+    scheduler's next sync deletes them and the failure stops recurring. There
+    is no second chance to tell the user.
+
+    `config` decides only whether the row is *delivered*, never whether it is
+    written. Absent, the caller is the skill CLI, a short-lived host-side
+    process the skill proxy spawns, where `send_notification`'s Talk and ntfy
+    fan-out does not belong; the row is still written there. Same split the
+    email skill CLI takes for a held outbound draft.
+    """
+    from istota.notifications.resolvers import connected_service
+
+    mark_token_error(db_path, user_id, reason)
+    if config is None:
+        connected_service.write_for_service(
+            db_path, user_id, SECRET_SERVICE, reason=reason,
+        )
+        return
+    connected_service.raise_for_service(
+        config, user_id, SECRET_SERVICE, reason=reason,
+    )
 
 
 @contextmanager

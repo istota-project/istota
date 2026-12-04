@@ -2648,6 +2648,68 @@ def _run_garmin_sync_inprocess(
     return (not res.auth_error), result_text
 
 
+def _run_garmin_track_import_inprocess(
+    task: db.Task, config: Config, skill_args: list[str],
+) -> tuple[bool, str]:
+    """Run the location module's nightly ``import-garmin-tracks`` in the daemon.
+
+    In-process for the health sync's reason: the import decrypts the Garmin
+    tokens, and a skill subprocess has no master key (ISSUE-1012). Quiet on
+    success. Dead tokens raise the reconnect row and are marked dead, which
+    ends the job at the next module sync. A rate limit is not a failure, since
+    a retry minutes later meets the same limit; the next night tries again.
+    Any other failure sends one alert, on the task's last attempt. With no
+    tokens stored (a retry after the first attempt marked them dead) there is
+    nothing to do, and the next module sync removes the job.
+    """
+    from istota.health import garmin as gm
+    from istota.location.garmin_import import ImportOptions, import_tracks
+    from istota.notifications.delivery import send_notification
+    from istota.scheduler_deferred import garmin_import_failure_text
+
+    days_back = 7
+    tail = skill_args[1:]
+    dry_run = "--dry-run" in tail
+    for i, arg in enumerate(tail):
+        if arg == "--days-back" and i + 1 < len(tail):
+            try:
+                days_back = max(1, min(365, int(tail[i + 1])))
+            except (TypeError, ValueError):
+                pass
+            break
+
+    if config.db_path is None:
+        return False, "garmin track import: framework db_path unavailable"
+    if not config.is_module_enabled(task.user_id, "location"):
+        return True, json.dumps({"status": "skipped", "reason": "location_disabled"})
+    if not gm.tokens_stored(Path(config.db_path), task.user_id):
+        return True, json.dumps({"status": "skipped", "reason": "not_connected"})
+
+    try:
+        result = import_tracks(
+            task.user_id, framework_db_path=Path(config.db_path), config=config,
+            options=ImportOptions(days_back=days_back, dry_run=dry_run),
+        )
+    except gm.GarminAuthError as exc:
+        logger.warning(
+            "garmin track import: tokens rejected for user=%s: %s", task.user_id, exc,
+        )
+        gm.note_token_expired(Path(config.db_path), task.user_id, config, "token_expired")
+        return False, json.dumps({"status": "error", "error": "token_expired"})
+    except gm.GarminRateLimited:
+        logger.warning("garmin track import rate-limited for user=%s", task.user_id)
+        return True, json.dumps({"status": "rate_limited"})
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("garmin track import (in-process) raised for user=%s", task.user_id)
+        if task.attempt_count >= task.max_attempts - 1:
+            send_notification(
+                config, task.user_id, garmin_import_failure_text(exc), purpose="alert",
+            )
+        return False, f"garmin track import: {type(exc).__name__}: {exc}"
+
+    return True, json.dumps({"status": "ok", **result.to_dict()})
+
+
 def _skill_error_envelope(stdout: str | None) -> str | None:
     """The error a skill CLI reported in its stdout envelope, or None.
 
@@ -2752,6 +2814,8 @@ def _execute_skill_task(
     # the in-process call the web ``/garmin/sync`` endpoint already makes.
     if skill_name == "health" and skill_args[:1] == ["garmin-sync"]:
         return _run_garmin_sync_inprocess(task, config, skill_args)
+    if skill_name == "location" and skill_args[:1] == ["import-garmin-tracks"]:
+        return _run_garmin_track_import_inprocess(task, config, skill_args)
 
     timeout = config.scheduler.task_timeout_minutes * 60
     user_temp_dir = get_user_temp_dir(config, task.user_id)
@@ -9580,7 +9644,7 @@ MODULE_JOB_SYNC_INTERVAL = 600  # 10 minutes
 
 
 def _sync_all_module_jobs(conn, app_config: Config) -> None:
-    """Sync every module's ``_module.*`` jobs (money, feeds, health).
+    """Sync every module's ``_module.*`` jobs (money, feeds, health, location).
 
     Not part of the CRON.md sync: these rows are not user-editable, and their
     inputs (module enablement, Garmin tokens, money's config files) have no
@@ -9602,6 +9666,11 @@ def _sync_all_module_jobs(conn, app_config: Config) -> None:
         _sync_health_module_jobs(conn, app_config)
     except Exception as e:
         logger.error("Error syncing health module jobs: %s", e)
+
+    try:
+        _sync_location_module_jobs(conn, app_config)
+    except Exception as e:
+        logger.error("Error syncing location module jobs: %s", e)
 
 
 def _sync_module_jobs(
@@ -9971,6 +10040,26 @@ def _sync_health_module_jobs(conn, app_config: Config) -> None:
         jobs_for_user=jobs_for_user,
         user_not_found_exc=UserNotFoundError,
         on_first_seed=_queue_initial_backfill,
+    )
+
+
+def _sync_location_module_jobs(conn, app_config: Config) -> None:
+    """Seed/refresh ``_module.location.*`` jobs: the nightly Garmin track
+    import, for users with the location module on and Garmin tokens stored
+    (ISSUE-1012). Disconnecting Garmin removes it at the next sync."""
+    try:
+        from istota.location import UserNotFoundError, resolve_for_user
+        from istota.location.jobs import MODULE_PREFIX, jobs_for_user
+    except ImportError:
+        return
+
+    _sync_module_jobs(
+        conn, app_config,
+        module_name="location",
+        module_prefix=MODULE_PREFIX,
+        resolve_for_user=resolve_for_user,
+        jobs_for_user=lambda _ctx, user_id: jobs_for_user(app_config.db_path, user_id),
+        user_not_found_exc=UserNotFoundError,
     )
 
 
@@ -10385,7 +10474,7 @@ def _job_has_work(app_config: Config, job: "db.ScheduledJob", checks) -> bool:
         return True
 
 
-_SYNCED_JOB_MODULES = ("money", "feeds", "health")
+_SYNCED_JOB_MODULES = ("money", "feeds", "health", "location")
 
 
 def _module_job_switched_off(conn, app_config: Config, job: "db.ScheduledJob") -> bool:

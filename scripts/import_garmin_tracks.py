@@ -2,10 +2,11 @@
 """CLI wrapper for the Garmin GPS track importer.
 
 The importer logic lives in ``istota.location.garmin_import`` (shared with
-the web "Import GPS tracks" button and the location skill). This is the
-cron / operator-shell entry point.
+the web "Import GPS tracks" button, the location skill and the scheduler's
+nightly ``_module.location.garmin_track_import`` job). This is the
+operator-shell entry point, for a dry run or a one-off backfill.
 
-Runs where ``location.db`` is writable (scheduler/cron env), never inside a
+Runs where ``location.db`` is writable (the daemon's environment), never inside a
 task sandbox (read-only DB). ``--dry-run`` is read-only. Needs
 ``ISTOTA_DB_PATH`` (framework DB; also resolves the per-user location.db, so
 the script is working-directory independent) and ``ISTOTA_SECRET_KEY``

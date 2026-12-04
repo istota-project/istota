@@ -364,34 +364,8 @@ def _note_token_expired(
     config: Any | None,
     reason: str,
 ) -> None:
-    """Mark the token dead **and** put a row in the user's notification inbox.
-
-    Both halves at one call site because forgetting the second is the bug this
-    exists to fix: `mark_token_error` wipes the OAuth blob so the settings card
-    stops saying "Connected", and until now that was the entire user-facing
-    signal — nothing was pushed anywhere. Worse, `health/jobs.py` renders this
-    sync job only for a user who has stored tokens, so the scheduler's next sync
-    pass deletes the job row and the failure stops recurring. There is no second
-    chance to tell them.
-
-    `config` decides only whether the row is *delivered*, never whether it is
-    written. Absent, the caller is the skill CLI — a short-lived host-side
-    process the skill proxy spawns, where `send_notification`'s Talk and ntfy
-    fan-out does not belong; the row is still written there, because the whole
-    point of this source is that there is no second chance to notice. Same split
-    the email skill CLI takes for a held outbound draft.
-    """
-    from istota.notifications.resolvers import connected_service
-
-    gm.mark_token_error(framework_db_path, ctx.user_id, reason)
-    if config is None:
-        connected_service.write_for_service(
-            framework_db_path, ctx.user_id, gm.SECRET_SERVICE, reason=reason,
-        )
-        return
-    connected_service.raise_for_service(
-        config, ctx.user_id, gm.SECRET_SERVICE, reason=reason,
-    )
+    """:func:`istota.health.garmin.note_token_expired` for this context's user."""
+    gm.note_token_expired(framework_db_path, ctx.user_id, config, reason)
 
 
 def sync_garmin(
