@@ -137,6 +137,38 @@
       : 0,
   );
 
+  // Schedule SE lines 7 to 10: the filer's own W-2 wages use up the Social
+  // Security wage base first. The backend decides whose wages they are
+  // (`se_ss_wages` is 0 on a joint return); this only says which applied.
+  let socialSecurityNote = $derived.by(() => {
+    // No SE tax (no SE income, or under the $400 floor): nothing to explain.
+    if (!data || data.ss_wage_base <= 0 || data.se_tax <= 0) return '';
+    const base = data.ss_wage_base;
+    const own = data.se_ss_wages ?? 0;
+    const left = Math.max(0, base - own);
+    const parts: string[] = [];
+    if (own > 0) {
+      parts.push(
+        `Your W-2 wages (${fmtDollar(own)}), taken to be your Social Security wages (W-2 box 3), count against the ${data.tax_year} Social Security wage base (${fmtDollar(base)}) first, leaving ${fmtDollar(left)} for SE income.`,
+      );
+    }
+    if (seTaxableBase > 0 && left === 0) {
+      parts.push('SE income pays only the 2.9% Medicare rate.');
+    } else if (seTaxableBase > left) {
+      parts.push(
+        own > 0
+          ? 'SE income above that pays only the 2.9% Medicare rate.'
+          : `Social Security applies only up to the ${data.tax_year} wage base (${fmtDollar(base)}); income above that pays only the 2.9% Medicare rate.`,
+      );
+    }
+    if (data.filing_status === 'mfj' && data.w2_income_annualized > 0) {
+      parts.push(
+        "On a joint return the W-2 wages are taken to be your spouse's, so they leave the Social Security base for SE income whole. If some of them are yours, this can overstate SE tax.",
+      );
+    }
+    return parts.join(' ');
+  });
+
   let totalGrossIncome = $derived(data ? data.se_income_annualized + data.w2_income_annualized : 0);
   let effectiveTaxRate = $derived(
     data && totalGrossIncome > 0
@@ -426,14 +458,12 @@
                 SE tax is 15.3% (12.4% Social Security + 2.9% Medicare) on {fmtPct(
                   data.se_taxable_fraction,
                 )} of net SE income. The taxable base is {fmtDollar(seTaxableBase)}.
-                {#if data.ss_wage_base > 0 && seTaxableBase > data.ss_wage_base}
-                  Social Security applies only up to the {data.tax_year} wage base ({fmtDollar(
-                    data.ss_wage_base,
-                  )}); income above that pays only the 2.9% Medicare rate.
+                {#if seTaxableBase > 0 && seTaxableBase < 400}
+                  Under $400 of net earnings there is no SE tax.
                 {/if}
-                SE tax is computed on the SE person's income alone; the spouse's W-2 wages do not affect
-                the SS cap. Half of SE tax ({fmtDollar(data.half_se_deduction)}) is an
-                above-the-line deduction that reduces AGI.
+                {socialSecurityNote}
+                Half of SE tax ({fmtDollar(data.half_se_deduction)}) is an above-the-line deduction
+                that reduces AGI.
                 {#if data.additional_medicare_tax > 0}
                   An additional 0.9% Medicare tax applies to combined earned income (W-2 + SE) above
                   the filing-status threshold.
@@ -511,8 +541,9 @@
                   data.federal_standard_deduction,
                 )})
                 {#if data.qbi_deduction > 0}
-                  - QBI deduction ({fmtDollar(data.qbi_deduction)}, which is 20% of qualified
-                  business income under Section 199A)
+                  - QBI deduction ({fmtDollar(data.qbi_deduction)}, which is at most 20% of
+                  qualified business income under Section 199A: net SE income less the half SE
+                  deduction)
                 {/if}. Federal income tax is computed using the progressive {data.tax_year}
                 {data.filing_status.toUpperCase()} brackets. Federal total liability includes both income
                 tax and SE tax.

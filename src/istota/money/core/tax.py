@@ -41,6 +41,11 @@ SS_RATE = 0.124
 MEDICARE_RATE = 0.029
 SE_TAXABLE_FRACTION = 0.9235
 
+# Net earnings from self-employment under $400 are not self-employment income,
+# so they owe no SE tax (26 U.S.C. § 1402(b)(2); Schedule SE line 4c). Statutory
+# and never indexed.
+SE_MINIMUM_NET_EARNINGS = 400
+
 # Additional Medicare Tax (§ 3101(b)(2)). Statutory and explicitly NOT indexed —
 # the thresholds have been $250k/$200k since 2013.
 ADDITIONAL_MEDICARE_RATE = 0.009
@@ -190,57 +195,92 @@ def installment_schedule(state: str) -> tuple[float, float, float, float]:
     return meta.installment_schedule if meta else DEFAULT_INSTALLMENT_SCHEDULE
 
 
+def _payroll_rate(override: float | None, bundled: float | None, statutory: float) -> float:
+    # Override wins, then the resolved year's payroll block, then the statutory
+    # constant. `or` rather than `is not None` throughout: a zero rate is
+    # indistinguishable from "unset" everywhere else in this config, and a
+    # genuine 0% FICA rate is not a case worth modelling.
+    return (override or 0) or (bundled or 0) or statutory
+
+
+def se_taxable_fraction(config: TaxConfig | None = None, year: int = 2026) -> float:
+    """The share of net SE profit that counts as net earnings (Schedule SE line 4a)."""
+    fed = federal_rates(year)
+    payroll = fed.payroll if fed else None
+    return _payroll_rate(
+        config.se_taxable_fraction if config else None,
+        payroll.se_taxable_fraction if payroll else None,
+        SE_TAXABLE_FRACTION,
+    )
+
+
+def ss_wage_base(config: TaxConfig | None = None, year: int = 2026) -> float:
+    """The Social Security wage base in force (Schedule SE line 7)."""
+    fed = federal_rates(year)
+    payroll = fed.payroll if fed else None
+    return (
+        (config.ss_wage_base if config else None)
+        or (payroll.ss_wage_base if payroll else None)
+        # Third tier, matching the rates. Without it a year block missing its
+        # payroll data yields 0, and the whole Social Security portion drops —
+        # a five-figure understatement reported as a normal result.
+        or load_tax_rates().latest_ss_wage_base()
+    )
+
+
+def se_net_earnings(
+    se_net_income: float,
+    config: TaxConfig | None = None,
+    year: int = 2026,
+) -> float:
+    """Net earnings from self-employment, or zero under the $400 floor.
+
+    Schedule SE lines 2 to 4c: net profit times the taxable fraction, and
+    nothing at all when that is under $400 (§ 1402(b)(2)). Farm income, church
+    employee income and the optional methods are not modelled. This is the SE
+    income both SE tax and the Additional Medicare Tax are charged on.
+    """
+    if se_net_income <= 0:
+        return 0.0
+    earnings = se_net_income * se_taxable_fraction(config, year)
+    if earnings < SE_MINIMUM_NET_EARNINGS:
+        return 0.0
+    return earnings
+
+
 def compute_se_tax(
     se_net_income: float,
     config: TaxConfig | None = None,
     year: int = 2026,
+    w2_ss_wages: float = 0.0,
 ) -> tuple[float, float]:
     """Compute self-employment tax.
 
     Returns (se_tax, half_se_deduction).
-    SE tax = 92.35% of net SE income * (SS rate + Medicare rate).
-    SS portion is capped at the wage base.
+    SE tax = 92.35% of net SE income * (SS rate + Medicare rate), and nothing
+    when that is under $400. The SS portion is capped at the wage base less
+    ``w2_ss_wages``, the SE person's own Social Security wages (Schedule SE
+    lines 7 to 10).
     """
-    if se_net_income <= 0:
+    taxable_se = se_net_earnings(se_net_income, config, year)
+    if taxable_se <= 0:
         return 0.0, 0.0
 
     fed = federal_rates(year)
     payroll = fed.payroll if fed else None
 
-    def _rate(override: float | None, bundled: float | None, statutory: float) -> float:
-        # Override wins, then the resolved year's payroll block, then the
-        # statutory constant. `or` rather than `is not None` throughout: a zero
-        # rate is indistinguishable from "unset" everywhere else in this config,
-        # and a genuine 0% FICA rate is not a case worth modelling.
-        return (override or 0) or (bundled or 0) or statutory
-
-    se_frac = _rate(
-        config.se_taxable_fraction if config else None,
-        payroll.se_taxable_fraction if payroll else None,
-        SE_TAXABLE_FRACTION,
-    )
-    ss_rate = _rate(
+    ss_rate = _payroll_rate(
         config.ss_rate if config else None,
         payroll.ss_rate if payroll else None,
         SS_RATE,
     )
-    med_rate = _rate(
+    med_rate = _payroll_rate(
         config.medicare_rate if config else None,
         payroll.medicare_rate if payroll else None,
         MEDICARE_RATE,
     )
-    wage_base = (
-        (config.ss_wage_base if config else None)
-        or (payroll.ss_wage_base if payroll else None)
-        # Third tier, matching the rates above. Without it a year block missing
-        # its payroll data yields 0, and `min(taxable_se, 0)` drops the whole
-        # Social Security portion — a five-figure understatement reported as a
-        # normal result.
-        or load_tax_rates().latest_ss_wage_base()
-    )
-
-    taxable_se = se_net_income * se_frac
-    ss_income = min(taxable_se, wage_base)
+    ss_base = max(0.0, ss_wage_base(config, year) - max(0.0, w2_ss_wages))
+    ss_income = min(taxable_se, ss_base)
     ss_tax = ss_income * ss_rate
     medicare_tax = taxable_se * med_rate
 
@@ -454,17 +494,13 @@ def estimate_quarterly_tax(
     fed_withholding_annual = _project_full_year(w2_federal_withholding, months, w2_months)
     state_withholding_annual = _project_full_year(w2_state_withholding, months, w2_months)
 
-    # SE tax on annualized SE income.
-    # W-2 wages are NOT passed here: SE tax SS cap is per-person, and the W-2
-    # income is the spouse's, not the SE person's. The SE person's own W-2
-    # wages (if any) would need a separate input.
-    se_tax, half_se = compute_se_tax(se_annualized, config=config, year=tax_year)
-    _fed_payroll = (federal_rates(tax_year) or None)
-    resolved_wage_base = (
-        (config.ss_wage_base if config and config.ss_wage_base else 0)
-        or (_fed_payroll.payroll.ss_wage_base
-            if _fed_payroll and _fed_payroll.payroll else 0)
+    # Schedule SE line 8a: the filer's own SS wages, with the W-2 figure standing
+    # in for box 3. A joint return's one figure is taken to be the spouse's.
+    se_ss_wages = 0.0 if filing_status == "mfj" else w2_annualized
+    se_tax, half_se = compute_se_tax(
+        se_annualized, config=config, year=tax_year, w2_ss_wages=se_ss_wages,
     )
+    resolved_wage_base = ss_wage_base(config, tax_year)
 
     # AGI: gross income minus above-the-line deductions (half SE is above-the-line)
     federal_agi = se_annualized + w2_annualized - half_se
@@ -472,10 +508,8 @@ def estimate_quarterly_tax(
     # Additional Medicare Tax: 0.9% on combined earned income above threshold.
     # Applies to total wages + SE earnings (after 92.35% factor).
     fed_rates = federal_rates(tax_year)
-    se_frac = (config.se_taxable_fraction if config and config.se_taxable_fraction
-               else (fed_rates.payroll.se_taxable_fraction
-                     if fed_rates and fed_rates.payroll else 0) or SE_TAXABLE_FRACTION)
-    se_taxable_for_medicare = se_annualized * se_frac
+    se_frac = se_taxable_fraction(config, tax_year)
+    se_taxable_for_medicare = se_net_earnings(se_annualized, config, tax_year)
     amt_threshold = (
         (fed_rates.additional_medicare_threshold(filing_status) if fed_rates else 0)
         or ADDITIONAL_MEDICARE_THRESHOLD.get(filing_status, 200_000)
@@ -493,7 +527,10 @@ def estimate_quarterly_tax(
     )
     qbi_deduction = 0.0
     if enable_qbi and se_annualized > 0:
-        qbi_deduction = se_annualized * 0.20
+        # QBI is net profit less the deductible half of SE tax, before the
+        # phase-in and the cap (26 CFR § 1.199A-3(b)(1)(vi)).
+        qualified_business_income = max(0.0, se_annualized - half_se)
+        qbi_deduction = qualified_business_income * 0.20
         # Phase-out above income thresholds. For sole props with no W-2
         # employees, QBI deduction reaches $0 above the phase-out range.
         # The phase-out range is year-keyed, not a per-status constant: OBBBA
@@ -621,6 +658,7 @@ def estimate_quarterly_tax(
         state_quarterly_amount=state_quarterly,
         quarters_remaining=quarters_remaining,
         ss_wage_base=resolved_wage_base,
+        se_ss_wages=se_ss_wages,
         se_taxable_fraction=se_frac,
         state_installment_schedule=list(state_cumulative),
         state=state_code,

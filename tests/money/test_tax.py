@@ -14,8 +14,10 @@ from istota.money.core.tax import (
     estimate_quarterly_tax,
     parse_tax_config,
     payment_quarter_from_date,
+    se_net_earnings,
     ANNUALIZATION_PERIOD_END_MONTH,
 )
+from istota.money.core.models import TaxConfig
 
 
 class TestComputeSeTax:
@@ -60,6 +62,98 @@ class TestComputeSeTax:
         se_tax, _ = compute_se_tax(100_000, year=2025)
         # Full SS applies: 92350 * 0.124 + 92350 * 0.029
         assert round(se_tax, 2) == 14129.55
+
+
+class TestSeTaxFloor:
+    """Net earnings from self-employment under $400 owe no SE tax.
+
+    26 U.S.C. §1402(b)(2); Schedule SE (2026) line 4c: "If less than $400,
+    stop; you don't owe self-employment tax." Net earnings are line 4a, net
+    profit × 92.35%, so the floor sits at about $433.14 of net profit.
+    """
+
+    def test_net_earnings_just_under_400_owe_nothing(self):
+        # 433 × 0.9235 = 399.88. The estimate charged 61.18.
+        assert compute_se_tax(433, year=2026) == (0.0, 0.0)
+
+    def test_net_profit_of_400_owes_nothing(self):
+        # 400 × 0.9235 = 369.40. The estimate charged 56.52.
+        assert compute_se_tax(400, year=2026) == (0.0, 0.0)
+
+    def test_net_earnings_of_400_or_more_owe_the_full_tax(self):
+        # 434 × 0.9235 = 400.799, over the floor, taxed on the whole amount:
+        # 400.799 × 15.3% = 61.32.
+        se_tax, half_se = compute_se_tax(434, year=2026)
+        assert round(se_tax, 2) == 61.32
+        assert round(half_se, 2) == 30.66
+
+    def test_net_earnings_of_exactly_400_are_taxed(self):
+        # The floor is strict: "less than $400". A fraction of 0.5 makes the
+        # earnings exactly 400.0 in floating point: 400 × 15.3% = 61.20.
+        config = TaxConfig(se_taxable_fraction=0.5)
+        assert se_net_earnings(800, config) == 400.0
+        se_tax, _ = compute_se_tax(800, config=config, year=2026)
+        assert round(se_tax, 2) == 61.20
+
+    def test_the_estimate_carries_no_se_income_into_additional_medicare(self):
+        # Below the floor there is no self-employment income at all
+        # (§1402(b)(2) excludes it from the term), so the 0.9% Additional
+        # Medicare Tax is on the wages alone: (300,000 - 250,000) × 0.9%.
+        r = estimate_quarterly_tax(
+            se_income_ytd=433, w2_income=300_000, w2_federal_withholding=0,
+            w2_state_withholding=0, federal_estimated_paid=0,
+            state_estimated_paid=0, filing_status="mfj", tax_year=2026,
+            current_quarter=4, income_months=12,
+        )
+        assert r.se_tax == 0
+        assert r.half_se_deduction == 0
+        assert round(r.additional_medicare_tax, 2) == 450.00
+
+
+class TestOwnWagesReduceSocialSecurityBase:
+    """A filer's own W-2 wages use up the Social Security wage base first.
+
+    Schedule SE (2026) lines 7 to 10: line 9 is the wage base ($184,500) less
+    the filer's Social Security wages, floored at zero, and the 12.4% applies
+    to the smaller of line 6 and line 9. 26 U.S.C. §1402(b)(1) says the same.
+    On a single return the W-2 wages can only be the filer's own; on a joint
+    return the estimate treats them as the spouse's.
+    """
+
+    def _estimate(self, w2, status):
+        return estimate_quarterly_tax(
+            se_income_ytd=100_000, w2_income=w2, w2_federal_withholding=0,
+            w2_state_withholding=0, federal_estimated_paid=0,
+            state_estimated_paid=0, filing_status=status, tax_year=2026,
+            current_quarter=4, income_months=12,
+        )
+
+    def test_single_wages_at_the_wage_base_leave_medicare_only(self):
+        # Line 9 = 184,500 - 184,500 = 0, so SE tax is line 11 alone:
+        # 92,350 × 2.9% = 2,678.15. The estimate charged 14,129.55.
+        r = self._estimate(184_500, "single")
+        assert round(r.se_tax, 2) == 2678.15
+        assert r.half_se_deduction == r.se_tax / 2
+        assert r.se_ss_wages == 184_500
+
+    def test_single_wages_below_the_base_cap_the_social_security_part(self):
+        # Line 9 = 184,500 - 150,000 = 34,500, smaller than line 6 (92,350).
+        # Line 10 = 34,500 × 12.4% = 4,278.00; line 11 = 2,678.15.
+        r = self._estimate(150_000, "single")
+        assert round(r.se_tax, 2) == 6956.15
+
+    def test_joint_return_treats_the_wages_as_the_spouses(self):
+        # Unchanged: the W-2 figure is not subtracted, so the full 15.3%.
+        r = self._estimate(184_500, "mfj")
+        assert round(r.se_tax, 2) == 14129.55
+        assert r.se_ss_wages == 0
+
+    def test_compute_se_tax_takes_the_wages(self):
+        se_tax, _ = compute_se_tax(100_000, year=2026, w2_ss_wages=150_000)
+        assert round(se_tax, 2) == 6956.15
+        # Wages over the base floor line 9 at zero rather than going negative.
+        se_tax, _ = compute_se_tax(100_000, year=2026, w2_ss_wages=300_000)
+        assert round(se_tax, 2) == 2678.15
 
 
 class TestApplyBrackets:
@@ -922,7 +1016,11 @@ class TestQbiPhaseoutBasis:
         taxable_before_qbi = r.federal_agi - r.federal_standard_deduction
         assert r.federal_agi > 403_500        # over on the wrong basis
         assert taxable_before_qbi < 403_500   # under on the right one
-        assert round(r.qbi_deduction, 2) == round(60_000 * 0.20, 2)
+        # QBI is net profit less the deductible half of SE tax (#1043):
+        # half SE = 55,410 × 15.3% / 2 = 4,238.865, and
+        # 20% × (60,000 - 4,238.865) = 11,152.227.
+        assert round(r.half_se_deduction, 3) == 4238.865
+        assert round(r.qbi_deduction, 2) == 11152.23
 
     def test_the_phase_out_still_reaches_zero_above_the_range(self):
         r = self._estimate(se=60_000, w2=700_000)
@@ -932,7 +1030,7 @@ class TestQbiPhaseoutBasis:
         r = self._estimate(se=60_000, w2=450_000)
         taxable_before_qbi = r.federal_agi - r.federal_standard_deduction
         assert 403_500 < taxable_before_qbi < 403_500 + 150_000
-        expected = 60_000 * 0.20 * (
+        expected = (60_000 - r.half_se_deduction) * 0.20 * (
             1 - (taxable_before_qbi - 403_500) / 150_000
         )
         assert round(r.qbi_deduction, 2) == round(expected, 2)
@@ -941,3 +1039,46 @@ class TestQbiPhaseoutBasis:
         r = self._estimate(se=60_000, w2=0)
         # Capped at 20% of taxable income, which binds at this income.
         assert r.qbi_deduction > 0
+
+
+class TestQbiExcludesDeductibleHalfOfSeTax:
+    """QBI is net profit less the deductible half of SE tax.
+
+    26 CFR § 1.199A-3(b)(1)(vi): "the deductible portion of the tax on
+    self-employment income under section 164(f)" is a deduction attributable
+    to the trade or business for QBI, and the Form 8995 instructions list the
+    "deductible part of self-employment tax" among the items QBI takes into
+    account. The reduction comes before the phase-in and the taxable-income cap.
+    """
+
+    def _estimate(self, se, w2, status):
+        return estimate_quarterly_tax(
+            se_income_ytd=se, w2_income=w2, w2_federal_withholding=0,
+            w2_state_withholding=0, federal_estimated_paid=0,
+            state_estimated_paid=0, filing_status=status, tax_year=2026,
+            enable_qbi=True, current_quarter=4, income_months=12,
+        )
+
+    def test_joint_return(self):
+        # Half SE = 14,129.55 / 2 = 7,064.775 (the W-2 is the spouse's).
+        # QBI = 20% × (100,000 - 7,064.775) = 18,587.045. The estimate used
+        # 20,000.00. Taxable income before QBI (180,735.225) is far under the
+        # 403,500 threshold, and 20% of it (36,147.05) does not bind.
+        r = self._estimate(100_000, 120_000, "mfj")
+        assert abs(r.qbi_deduction - 18_587.045) < 0.005
+
+    def test_single_return_uses_the_wage_reduced_half_se(self):
+        # W-2 100,000 leaves 84,500 of the wage base (#1042): SE tax is
+        # 84,500 × 12.4% + 92,350 × 2.9% = 13,156.15, half 6,578.075.
+        # QBI = 20% × (100,000 - 6,578.075) = 18,684.385. Taxable income
+        # before QBI is 177,321.925, under the 201,750 single threshold.
+        r = self._estimate(100_000, 100_000, "single")
+        assert abs(r.half_se_deduction - 6_578.075) < 0.005
+        assert abs(r.qbi_deduction - 18_684.385) < 0.005
+
+    def test_under_the_se_floor_the_whole_profit_qualifies(self):
+        # 433 × 0.9235 = 399.88 owes no SE tax (#1046), so there is no half
+        # to take off: QBI = 20% × 433 = 86.60.
+        r = self._estimate(433, 100_000, "mfj")
+        assert r.half_se_deduction == 0
+        assert round(r.qbi_deduction, 2) == 86.60
