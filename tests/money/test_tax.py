@@ -110,6 +110,52 @@ class TestSeTaxFloor:
         assert round(r.additional_medicare_tax, 2) == 450.00
 
 
+class TestOwnWagesReduceSocialSecurityBase:
+    """A filer's own W-2 wages use up the Social Security wage base first.
+
+    Schedule SE (2026) lines 7 to 10: line 9 is the wage base ($184,500) less
+    the filer's Social Security wages, floored at zero, and the 12.4% applies
+    to the smaller of line 6 and line 9. 26 U.S.C. §1402(b)(1) says the same.
+    On a single return the W-2 wages can only be the filer's own; on a joint
+    return the estimate treats them as the spouse's.
+    """
+
+    def _estimate(self, w2, status):
+        return estimate_quarterly_tax(
+            se_income_ytd=100_000, w2_income=w2, w2_federal_withholding=0,
+            w2_state_withholding=0, federal_estimated_paid=0,
+            state_estimated_paid=0, filing_status=status, tax_year=2026,
+            current_quarter=4, income_months=12,
+        )
+
+    def test_single_wages_at_the_wage_base_leave_medicare_only(self):
+        # Line 9 = 184,500 - 184,500 = 0, so SE tax is line 11 alone:
+        # 92,350 × 2.9% = 2,678.15. The estimate charged 14,129.55.
+        r = self._estimate(184_500, "single")
+        assert round(r.se_tax, 2) == 2678.15
+        assert r.half_se_deduction == r.se_tax / 2
+        assert r.se_ss_wages == 184_500
+
+    def test_single_wages_below_the_base_cap_the_social_security_part(self):
+        # Line 9 = 184,500 - 150,000 = 34,500, smaller than line 6 (92,350).
+        # Line 10 = 34,500 × 12.4% = 4,278.00; line 11 = 2,678.15.
+        r = self._estimate(150_000, "single")
+        assert round(r.se_tax, 2) == 6956.15
+
+    def test_joint_return_treats_the_wages_as_the_spouses(self):
+        # Unchanged: the W-2 figure is not subtracted, so the full 15.3%.
+        r = self._estimate(184_500, "mfj")
+        assert round(r.se_tax, 2) == 14129.55
+        assert r.se_ss_wages == 0
+
+    def test_compute_se_tax_takes_the_wages(self):
+        se_tax, _ = compute_se_tax(100_000, year=2026, w2_ss_wages=150_000)
+        assert round(se_tax, 2) == 6956.15
+        # Wages over the base floor line 9 at zero rather than going negative.
+        se_tax, _ = compute_se_tax(100_000, year=2026, w2_ss_wages=300_000)
+        assert round(se_tax, 2) == 2678.15
+
+
 class TestApplyBrackets:
     def test_zero_income(self):
         brackets = [(0, 0.10), (10000, 0.20)]

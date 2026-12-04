@@ -214,6 +214,20 @@ def se_taxable_fraction(config: TaxConfig | None = None, year: int = 2026) -> fl
     )
 
 
+def ss_wage_base(config: TaxConfig | None = None, year: int = 2026) -> float:
+    """The Social Security wage base in force (Schedule SE line 7)."""
+    fed = federal_rates(year)
+    payroll = fed.payroll if fed else None
+    return (
+        (config.ss_wage_base if config else None)
+        or (payroll.ss_wage_base if payroll else None)
+        # Third tier, matching the rates. Without it a year block missing its
+        # payroll data yields 0, and the whole Social Security portion drops —
+        # a five-figure understatement reported as a normal result.
+        or load_tax_rates().latest_ss_wage_base()
+    )
+
+
 def se_net_earnings(
     se_net_income: float,
     config: TaxConfig | None = None,
@@ -238,12 +252,15 @@ def compute_se_tax(
     se_net_income: float,
     config: TaxConfig | None = None,
     year: int = 2026,
+    w2_ss_wages: float = 0.0,
 ) -> tuple[float, float]:
     """Compute self-employment tax.
 
     Returns (se_tax, half_se_deduction).
     SE tax = 92.35% of net SE income * (SS rate + Medicare rate), and nothing
-    when that is under $400. SS portion is capped at the wage base.
+    when that is under $400. The SS portion is capped at the wage base less
+    ``w2_ss_wages``, the SE person's own Social Security wages (Schedule SE
+    lines 7 to 10).
     """
     taxable_se = se_net_earnings(se_net_income, config, year)
     if taxable_se <= 0:
@@ -262,17 +279,8 @@ def compute_se_tax(
         payroll.medicare_rate if payroll else None,
         MEDICARE_RATE,
     )
-    wage_base = (
-        (config.ss_wage_base if config else None)
-        or (payroll.ss_wage_base if payroll else None)
-        # Third tier, matching the rates above. Without it a year block missing
-        # its payroll data yields 0, and `min(taxable_se, 0)` drops the whole
-        # Social Security portion — a five-figure understatement reported as a
-        # normal result.
-        or load_tax_rates().latest_ss_wage_base()
-    )
-
-    ss_income = min(taxable_se, wage_base)
+    ss_base = max(0.0, ss_wage_base(config, year) - max(0.0, w2_ss_wages))
+    ss_income = min(taxable_se, ss_base)
     ss_tax = ss_income * ss_rate
     medicare_tax = taxable_se * med_rate
 
@@ -486,17 +494,13 @@ def estimate_quarterly_tax(
     fed_withholding_annual = _project_full_year(w2_federal_withholding, months, w2_months)
     state_withholding_annual = _project_full_year(w2_state_withholding, months, w2_months)
 
-    # SE tax on annualized SE income.
-    # W-2 wages are NOT passed here: SE tax SS cap is per-person, and the W-2
-    # income is the spouse's, not the SE person's. The SE person's own W-2
-    # wages (if any) would need a separate input.
-    se_tax, half_se = compute_se_tax(se_annualized, config=config, year=tax_year)
-    _fed_payroll = (federal_rates(tax_year) or None)
-    resolved_wage_base = (
-        (config.ss_wage_base if config and config.ss_wage_base else 0)
-        or (_fed_payroll.payroll.ss_wage_base
-            if _fed_payroll and _fed_payroll.payroll else 0)
+    # Schedule SE line 8a: the filer's own SS wages, with the W-2 figure standing
+    # in for box 3. A joint return's one figure is taken to be the spouse's.
+    se_ss_wages = 0.0 if filing_status == "mfj" else w2_annualized
+    se_tax, half_se = compute_se_tax(
+        se_annualized, config=config, year=tax_year, w2_ss_wages=se_ss_wages,
     )
+    resolved_wage_base = ss_wage_base(config, tax_year)
 
     # AGI: gross income minus above-the-line deductions (half SE is above-the-line)
     federal_agi = se_annualized + w2_annualized - half_se
@@ -651,6 +655,7 @@ def estimate_quarterly_tax(
         state_quarterly_amount=state_quarterly,
         quarters_remaining=quarters_remaining,
         ss_wage_base=resolved_wage_base,
+        se_ss_wages=se_ss_wages,
         se_taxable_fraction=se_frac,
         state_installment_schedule=list(state_cumulative),
         state=state_code,

@@ -16375,10 +16375,15 @@ const handlers: MockHandler[] = [
       return earnings < SE_MINIMUM_NET_EARNINGS ? 0 : earnings;
     }
 
-    function computeSeTax(seNetIncome: number, payroll: any): { seTax: number; halfSe: number } {
+    function computeSeTax(
+      seNetIncome: number,
+      payroll: any,
+      w2SsWages: number,
+    ): { seTax: number; halfSe: number } {
       const taxableSe = seNetEarnings(seNetIncome, payroll);
       if (taxableSe <= 0) return { seTax: 0, halfSe: 0 };
-      const ssTax = Math.min(taxableSe, payroll.ss_wage_base) * payroll.ss_rate;
+      const ssBase = Math.max(0, payroll.ss_wage_base - Math.max(0, w2SsWages));
+      const ssTax = Math.min(taxableSe, ssBase) * payroll.ss_rate;
       const medicareTax = taxableSe * payroll.medicare_rate;
       const seTax = ssTax + medicareTax;
       return { seTax, halfSe: seTax / 2 };
@@ -16497,7 +16502,9 @@ const handlers: MockHandler[] = [
         opts.w2Months,
       );
 
-      const { seTax, halfSe } = computeSeTax(seAnnualized, payroll);
+      // A joint return's W-2 wages are taken to be the spouse's; see tax.py.
+      const seSsWages = filingStatus === 'mfj' ? 0 : w2Annualized;
+      const { seTax, halfSe } = computeSeTax(seAnnualized, payroll, seSsWages);
       const federalAgi = seAnnualized + w2Annualized - halfSe;
 
       const seTaxableForMedicare = seNetEarnings(seAnnualized, payroll);
@@ -16638,6 +16645,7 @@ const handlers: MockHandler[] = [
         state_quarterly_amount: stateQuarterly,
         quarters_remaining: Math.max(1, 5 - opts.quarter),
         ss_wage_base: payroll.ss_wage_base,
+        se_ss_wages: seSsWages,
         se_taxable_fraction: payroll.se_taxable_fraction,
         state_installment_schedule: stateCumulative,
         state: stateCode,

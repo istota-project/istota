@@ -357,6 +357,10 @@ class QuarterlyTaxEstimate:
     # "$176,100" inline, which went stale the moment the wage base moved.
     ss_wage_base: float = 0.0
     se_taxable_fraction: float = 0.0
+    # The W-2 wages taken off the wage base before SE income meets it
+    # (Schedule SE line 8a): the W-2 figure on a single return, 0 on a joint
+    # one, where the estimate treats the wages as the spouse's.
+    se_ss_wages: float = 0.0
     # Cumulative fraction of the state liability due by each quarter, so the
     # explainer can describe the schedule in force rather than California's.
     state_installment_schedule: list = field(default_factory=list)
