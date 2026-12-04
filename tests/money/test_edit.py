@@ -973,9 +973,8 @@ class TestTagRemovalRespectsEdits:
 
     def _balances(self, ledger):
         from beancount.core.data import Transaction
-        from beancount.loader import load_file
 
-        entries, errors, _ = load_file(str(ledger))
+        entries, errors, _ = load_ledger(ledger)
         assert not errors, errors
         balances: dict[str, float] = {}
         for entry in entries:
@@ -986,9 +985,8 @@ class TestTagRemovalRespectsEdits:
 
     def _ledger_id(self, ledger):
         from beancount.core.data import Transaction
-        from beancount.loader import load_file
 
-        entries, _errors, _ = load_file(str(ledger))
+        entries, _errors, _ = load_ledger(ledger)
         return next(
             e.meta["id"] for e in entries
             if isinstance(e, Transaction) and e.meta.get("monarch-id") == "m1"

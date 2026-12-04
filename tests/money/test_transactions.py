@@ -1280,9 +1280,8 @@ class TestLedgerHasPosting:
 
 def _ledger_balances(ledger: Path) -> dict[str, float]:
     from beancount.core.data import Transaction
-    from beancount.loader import load_file
 
-    entries, errors, _ = load_file(str(ledger))
+    entries, errors, _ = load_ledger(ledger)
     assert not errors, errors
     balances: dict[str, float] = {}
     for entry in entries:
