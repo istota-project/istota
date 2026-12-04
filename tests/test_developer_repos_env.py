@@ -259,6 +259,11 @@ class TestManifestOutranksSetupEnv:
 
 
 def test_cli_immediate_execution_admits_grants_without_lock(tmp_path, monkeypatch):
+    # Patching `istota.executor.subprocess.run` patches the shared module, and
+    # `cmd_task` imports the scheduler lazily: as a worker's first import it
+    # reaches croniter, then `platform`, whose own subprocess call got the
+    # mock's str output and raised (ISSUE-1072). Imported here, before the patch.
+    import istota.scheduler  # noqa: F401
     from istota import cli
     from tests.test_cli_task_dry_run import _Args
     config = _base_config(tmp_path)
