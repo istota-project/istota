@@ -611,9 +611,10 @@ def format_recategorization_entry(
     (legacy rows synced before contra_account was tracked) so the caller can
     fall back or surface a warning.
 
-    For expense postings, emits a category swap: the cash already left the
-    contra account, only the expense bucket changes from posted_account to
-    recategorize_account.
+    For expense postings, emits a category swap: the cash leg is untouched,
+    only the expense bucket changes from posted_account to
+    recategorize_account. ``amount`` is the signed Monarch amount, so a
+    refund moves back the way it was booked (ISSUE-1029).
     """
     if posted_account.startswith("Income:"):
         if not contra_account:
@@ -630,8 +631,7 @@ def format_recategorization_entry(
 
     lines = [f'{txn_date.isoformat()} * {quote_string(merchant)} "Recategorized: business tag removed in Monarch"']
     lines.append(f'  id: "{new_txn_id()}"')
-    lines.append(f'  {recategorize_account}  {abs(amount):.2f} {currency}')
-    lines.append(f'  {posted_account}  -{abs(amount):.2f} {currency}')
+    lines.extend(_move_legs(posted_account, recategorize_account, amount, currency))
     return "\n".join(lines)
 
 
@@ -645,20 +645,29 @@ def format_category_change_entry(
 ) -> str:
     """Format a ledger entry that moves a transaction from one category to another.
 
-    For expense categories the entry is `DR new / CR old` — the cash leg is
-    untouched, only the expense bucket changes. For income categories the signs
-    flip: `DR old / CR new` cancels the original income credit and re-credits
-    the new income account.
+    The cash leg is untouched; only the category account changes. ``amount``
+    is the signed Monarch amount, so a charge comes out as `DR new / CR old`
+    and a refund or an income credit as `DR old / CR new` (ISSUE-1029).
     """
     lines = [f'{txn_date.isoformat()} * {quote_string(merchant)} "Recategorized in Monarch"']
     lines.append(f'  id: "{new_txn_id()}"')
-    if old_account.startswith("Income:") or new_account.startswith("Income:"):
-        lines.append(f'  {old_account}  {abs(amount):.2f} {currency}')
-        lines.append(f'  {new_account}  -{abs(amount):.2f} {currency}')
-    else:
-        lines.append(f'  {new_account}  {abs(amount):.2f} {currency}')
-        lines.append(f'  {old_account}  -{abs(amount):.2f} {currency}')
+    lines.extend(_move_legs(old_account, new_account, amount, currency))
     return "\n".join(lines)
+
+
+def _move_legs(
+    old_account: str, new_account: str, amount: float, currency: str,
+) -> list[str]:
+    """Postings that move a synced amount from ``old_account`` to ``new_account``.
+
+    ``format_beancount_transaction`` books ``-amount`` to the category
+    account whatever the sign, so undoing it there is ``+amount`` and
+    rebooking it to the new account is ``-amount``.
+    """
+    return [
+        f'  {old_account}  {amount:.2f} {currency}',
+        f'  {new_account}  {-amount:.2f} {currency}',
+    ]
 
 
 # =============================================================================
@@ -1275,6 +1284,21 @@ def sync_monarch(
             _load_ledger_monarch_index(ledger_path) if active_synced else {}
         )
 
+        def respect_manual_edit(synced_txn) -> bool:
+            """Skip an entry carrying ``edited:``, reconciling the DB to the
+            account it posts to now rather than the one it was moved from."""
+            ledger_entry = ledger_monarch_index.get(synced_txn.monarch_transaction_id)
+            if not (ledger_entry and ledger_entry["edited"]):
+                return False
+            edited_respected.append(synced_txn.monarch_transaction_id)
+            actual = ledger_entry["posted_account"]
+            if actual and actual != synced_txn.posted_account:
+                category_change_updates.append({
+                    "monarch_transaction_id": synced_txn.monarch_transaction_id,
+                    "posted_account": actual,
+                })
+            return True
+
         if active_synced:
             for synced_txn in active_synced:
                 current_txn = all_txn_by_id.get(synced_txn.monarch_transaction_id)
@@ -1294,6 +1318,7 @@ def sync_monarch(
                         and synced_txn.posted_account
                         and synced_txn.merchant
                         and synced_txn.txn_date
+                        and not respect_manual_edit(synced_txn)
                     ):
                         recat_entry = format_recategorization_entry(
                             txn_date=date.today(),
@@ -1335,22 +1360,7 @@ def sync_monarch(
                         )
 
                     if new_posted_account != synced_txn.posted_account:
-                        # Respect manual edits: a ledger entry carrying an
-                        # ``edited:`` marker is hands-off. Don't fight the
-                        # user's category choice — skip the correction and
-                        # reconcile the DB to the entry's actual category so we
-                        # don't re-detect a "change" on every future sync.
-                        ledger_entry = ledger_monarch_index.get(
-                            synced_txn.monarch_transaction_id
-                        )
-                        if ledger_entry and ledger_entry["edited"]:
-                            edited_respected.append(synced_txn.monarch_transaction_id)
-                            actual = ledger_entry["posted_account"]
-                            if actual and actual != synced_txn.posted_account:
-                                category_change_updates.append({
-                                    "monarch_transaction_id": synced_txn.monarch_transaction_id,
-                                    "posted_account": actual,
-                                })
+                        if respect_manual_edit(synced_txn):
                             continue
 
                         # ISSUE-071: the DB tracking record may be stale if a
@@ -1493,6 +1503,10 @@ def sync_monarch(
         )
     if category_change_entries:
         messages.append(f"Updated {len(category_change_entries)} categories")
+    if edited_respected:
+        messages.append(
+            f"Left {len(edited_respected)} hand-edited transaction(s) as edited"
+        )
     if not entries and not recategorized_entries and not category_change_entries:
         messages.append("No changes")
     if pending_skipped_count:
