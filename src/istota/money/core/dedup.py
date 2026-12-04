@@ -66,7 +66,34 @@ def payee_spellings(raw: str) -> set[str]:
 _POSTING_AMOUNT_RE = re.compile(
     r'[ \t]+(?:[!*][ \t]+)?[^\s;:]+(?::[^\s:]+)+[ \t]+(-?[\d,]+\.?\d*)[ \t]+[A-Z]{3}'
 )
-_NARRATION_RE = re.compile(r'[ \t]+' + QUOTED_STRING)
+# The header's second string, its body still escaped.
+_NARRATION_RE = re.compile(r'[ \t]+"((?:[^"\\]|\\.)*)"')
+
+# The narrations of the correction entries the Monarch sync writes itself,
+# for `format_category_change_entry` and `format_recategorization_entry`.
+CATEGORY_CHANGE_NARRATION = "Recategorized in Monarch"
+BUSINESS_TAG_REMOVED_NARRATION = "Recategorized: business tag removed in Monarch"
+BUSINESS_INCOME_REVERSAL_NARRATION = "Reversal: business tag removed in Monarch"
+SYNC_CORRECTION_NARRATIONS = frozenset({
+    CATEGORY_CHANGE_NARRATION,
+    BUSINESS_TAG_REMOVED_NARRATION,
+    BUSINESS_INCOME_REVERSAL_NARRATION,
+})
+
+
+def is_sync_correction(content: str, header_end: int) -> bool:
+    """Whether the `LEDGER_HEADER_RE` match ending at ``header_end`` heads a sync correction.
+
+    A correction is dated the day it was written and carries the original
+    merchant and amount, so as a match it hides a real charge alike in all
+    three, and read by the charge's date it is missed as the record of a
+    move (ISSUE-1065). The narration is all that marks one, in ledgers
+    written before and after.
+    """
+    narration = _NARRATION_RE.match(content, header_end)
+    if narration is None:
+        return False
+    return unescape_string(narration.group(1)) in SYNC_CORRECTION_NARRATIONS
 
 
 def _first_posting_amount(content: str, header_end: int) -> float | None:
@@ -95,9 +122,15 @@ def _first_posting_amount(content: str, header_end: int) -> float | None:
 
 
 def _content_hash_counts(content: str) -> Counter[str]:
-    """How many entries in one file's text carry each content hash."""
+    """How many entries in one file's text carry each content hash.
+
+    The sync's own correction entries are left out: they move a booked
+    amount between accounts and are never a transaction from a bank.
+    """
     counts: Counter[str] = Counter()
     for match in LEDGER_HEADER_RE.finditer(content):
+        if is_sync_correction(content, match.end()):
+            continue
         amount = _first_posting_amount(content, match.end())
         if amount is None:
             continue

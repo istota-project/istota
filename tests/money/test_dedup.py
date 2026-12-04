@@ -1,5 +1,8 @@
 """Tests for money.core.dedup module."""
 
+from datetime import date
+
+import pytest
 
 from istota.money.core.dedup import compute_transaction_hash, parse_ledger_transactions
 
@@ -261,3 +264,95 @@ class TestLedgerTransactionCounts:
         (imports / "csv_import_1.beancount").write_text(self.ENTRY)
 
         assert ledger_transaction_counts(ledger)[self._hash()] == 1
+
+
+class TestSyncCorrectionsAreNotMatches:
+    """ISSUE-1065: the Monarch sync's own correction entries are not charges.
+
+    A correction carries the original merchant and amount under the day the
+    sync wrote it, so counting it hid a real charge alike in all three.
+    """
+
+    @staticmethod
+    def _entry(narration):
+        return (
+            f'2026-12-04 * "Corner Cafe" "{narration}"\n'
+            '  id: "abc"\n'
+            '  Expenses:Food:Groceries  -12.50 USD\n'
+            '  Expenses:Food:Restaurants  12.50 USD\n'
+        )
+
+    def _hash(self):
+        return compute_transaction_hash("2026-12-04", 12.50, "Corner Cafe")
+
+    @pytest.mark.parametrize("narration", [
+        "Recategorized in Monarch",
+        "Recategorized: business tag removed in Monarch",
+        "Reversal: business tag removed in Monarch",
+    ])
+    def test_a_correction_is_not_counted(self, tmp_path, narration):
+        from istota.money.core.dedup import ledger_transaction_counts
+
+        ledger = tmp_path / "main.beancount"
+        ledger.write_text(self._entry(narration))
+
+        assert ledger_transaction_counts(ledger)[self._hash()] == 0
+        assert parse_ledger_transactions(ledger) == set()
+
+    def test_an_escaped_spelling_of_a_correction_is_not_counted(self, tmp_path):
+        ledger = tmp_path / "main.beancount"
+        ledger.write_text(self._entry("Recategorized in \\Monarch"))
+
+        assert parse_ledger_transactions(ledger) == set()
+
+    def test_a_correction_in_a_staging_file_is_not_counted(self, tmp_path):
+        ledger = tmp_path / "main.beancount"
+        ledger.write_text("")
+        imports = tmp_path / "imports"
+        imports.mkdir()
+        (imports / "monarch_sync_1.beancount").write_text(
+            self._entry("Recategorized in Monarch")
+        )
+
+        assert parse_ledger_transactions(ledger) == set()
+
+    def test_the_real_charge_beside_a_correction_still_counts(self, tmp_path):
+        from istota.money.core.dedup import ledger_transaction_counts
+
+        ledger = tmp_path / "main.beancount"
+        ledger.write_text(
+            self._entry("Recategorized in Monarch") + "\n" + self._entry("Lunch")
+        )
+
+        assert ledger_transaction_counts(ledger)[self._hash()] == 1
+
+    def test_a_narration_that_only_starts_like_a_correction_counts(self, tmp_path):
+        ledger = tmp_path / "main.beancount"
+        ledger.write_text(self._entry("Recategorized in Monarch, then refunded"))
+
+        assert parse_ledger_transactions(ledger) == {self._hash()}
+
+    def test_the_formatters_write_the_narrations_dedup_skips(self):
+        from istota.money.core.dedup import SYNC_CORRECTION_NARRATIONS
+        from istota.money.core.transactions import (
+            format_category_change_entry,
+            format_recategorization_entry,
+        )
+
+        written = [
+            format_category_change_entry(
+                date(2026, 12, 4), "Corner Cafe", "Expenses:A", "Expenses:B", -12.5,
+            ),
+            format_recategorization_entry(
+                date(2026, 12, 4), "Corner Cafe", "Expenses:A", None, -12.5,
+            ),
+            format_recategorization_entry(
+                date(2026, 12, 4), "Corner Cafe", "Income:Consulting",
+                "Assets:Bank", 12.5,
+            ),
+        ]
+        narrations = {
+            entry.split("\n", 1)[0].rsplit(' "', 1)[1].rstrip('"')
+            for entry in written
+        }
+        assert narrations == set(SYNC_CORRECTION_NARRATIONS)
