@@ -410,8 +410,15 @@ class TestInstanceCredentialsAreInjectionOnly:
         by_name = {s.var for s in index["developer"].env_specs if s.by_name}
         assert by_name == {"GITLAB_TOKEN", "GITHUB_TOKEN"}
 
-    def test_files_declares_no_password_it_never_uses(self):
-        assert "NC_PASS" not in {s.var for s in self._index()["files"].env_specs}
+    def test_files_keeps_the_spec_that_authorizes_it(self):
+        """`files` has no CLI, but its sensitive NC_PASS is what authorizes it
+        for a task that selected nothing (a CRON command job), which is how
+        that job's shell gets NC_URL and NC_USER. Dropping the spec in the
+        first #1062 change cost them; the source rule above already keeps the
+        value off the by-name route."""
+        index = self._index()
+        assert "NC_PASS" in derive_skill_credential_map(["files"], index)["files"]
+        assert "NC_PASS" not in derive_lookup_allowlist(["files"], index)
 
 
 # ---------------------------------------------------------------------------
@@ -514,3 +521,48 @@ class TestBuildSkillEnvConflict:
         # skips first: resolves's value still wins on second pass.
         env2 = build_skill_env(["skips", "resolves"], idx, ctx)
         assert env2["X"] == "value"
+
+
+class TestTheForgeTokensAreAdminOnly:
+    """ISSUE-1104: the operator's forge tokens reached every user's task; the
+    repos bind and the broker's forge bindings were admin-only, the manifest
+    specs were not."""
+
+    @staticmethod
+    def _developer():
+        return load_skill_index(Path("config/skills"), Path("src/istota/skills"))["developer"]
+
+    @staticmethod
+    def _ctx(is_admin):
+        from dataclasses import replace
+
+        ctx = _ctx(**{
+            "developer.enabled": True, "developer.repos_dir": "/srv/repos",
+            "developer.gitlab_token": "glpat-fixture", "developer.github_token": "ghp-fixture",
+        })
+        return replace(ctx, is_admin=is_admin)
+
+    def test_the_manifest_marks_both_tokens(self):
+        admin_only = {s.var for s in self._developer().env_specs if s.admin_only}
+        assert admin_only == {"GITLAB_TOKEN", "GITHUB_TOKEN"}
+
+    def test_a_non_admin_is_not_authorized_by_them(self):
+        index = {"developer": self._developer()}
+        assert derive_authorized_skills([], index, self._ctx(False)) == []
+        assert derive_authorized_skills([], index, self._ctx(True)) == ["developer"]
+
+    def test_a_non_admin_who_selected_the_skill_gets_no_value(self):
+        index = {"developer": self._developer()}
+        env = build_skill_env(["developer"], index, self._ctx(False))
+        assert "GITLAB_TOKEN" not in env and "GITHUB_TOKEN" not in env
+        admin_env = build_skill_env(["developer"], index, self._ctx(True))
+        assert admin_env["GITLAB_TOKEN"] == "glpat-fixture"
+
+    def test_an_environment_fallback_does_not_reach_a_non_admin(self, monkeypatch):
+        from istota.skills._env import _resolve_env_spec
+
+        monkeypatch.setenv("FORGE_FALLBACK", "from-the-environment")
+        spec = EnvSpec(var="T", source="config", config_path="developer.absent",
+                       sensitive=True, admin_only=True, fallback_var="FORGE_FALLBACK")
+        assert _resolve_env_spec(spec, self._ctx(False)) is None
+        assert _resolve_env_spec(spec, self._ctx(True)) == "from-the-environment"

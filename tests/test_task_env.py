@@ -1469,3 +1469,23 @@ class TestTheUsersTimezone:
         runtime = task_env.build_task_runtime(config, **runtime_inputs)
         assert "ISTOTA_USER_TZ" not in runtime.env
         assert "ISTOTA_USER_TZ" not in runtime.proxy_ctx.base_env
+
+
+@pytest.mark.parametrize("is_admin", [False, True])
+def test_the_forge_token_reaches_only_an_admins_proxy(tmp_path, runtime_inputs, is_admin):
+    """ISSUE-1104, through the real seam: with the broker off a token in the
+    proxy's credential env is one any task of that user can fetch by name."""
+    from istota.skills._loader import load_skill_index
+
+    config = _config(tmp_path)
+    config.security.network.enabled = False
+    config.developer.enabled = True
+    config.developer.repos_dir = str(tmp_path / "repos")
+    config.developer.gitlab_token = "fixture-forge-password"
+    index = load_skill_index(Path("config/skills"), Path("src/istota/skills"))
+    runtime_inputs["skill_index"] = {"developer": index["developer"]}
+    runtime_inputs["selected_skills"] = ["developer"]
+    runtime_inputs["is_admin"] = is_admin
+    runtime = task_env.build_task_runtime(config, **runtime_inputs)
+    assert "GITLAB_TOKEN" not in runtime.env
+    assert ("GITLAB_TOKEN" in runtime.proxy_ctx.credential_env) is is_admin
