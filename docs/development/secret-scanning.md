@@ -52,8 +52,8 @@ ways and no single variable covers all of them:
 
 | Marker | Set for |
 |---|---|
-| `ISTOTA_SANDBOXED` | every task the model runs |
-| `DEVELOPER_REPOS_DIR` | a task additionally authorized for the developer skill |
+| `ISTOTA_SANDBOXED` | every task the model runs where the sandbox is in effect (the skill proxy on and bubblewrap working) |
+| `DEVELOPER_REPOS_DIR` | an admin's task on a deployment with the developer feature and `repos_dir` configured, which is every task with a checkout to commit from |
 | `PRECOMMIT_SCANS_REQUIRED=1` | cron `command` jobs and heartbeat shell commands, via `sandbox.confined_command` — on an unsandboxed shape they carry neither of the above |
 
 `PRECOMMIT_SCANS_REQUIRED` is also the manual override, in both directions:

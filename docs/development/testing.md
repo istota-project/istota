@@ -14,7 +14,7 @@ A bare `uv sync` is never right. It installs the base dependencies only, and eve
 uv sync --extra test
 ```
 
-That is what `scripts/setup.sh` and `docker/test/Dockerfile` install. It is defined once in `pyproject.toml` because there is no way to subtract an extra from `all`, and a nine-item list repeated across a setup script, a Dockerfile and two documents is a list that drifts.
+That is what `scripts/setup.sh` and `docker/test/Dockerfile` install. It is defined once in `pyproject.toml` because there is no way to subtract an extra from `all`, and a fifteen-item list repeated across a setup script, a Dockerfile and two documents is a list that drifts.
 
 The difference is `memory-search` (torch, sentence-transformers) and `whisper` (faster-whisper, av, onnxruntime). Every heavy import in `src/` sits inside a function rather than at module scope, deliberately — `memory/search.py` imports `sentence_transformers` and `sqlite_vec` in the functions that use them, and the whisper skill goes further and imports `faster_whisper` in a subprocess — so nothing needs either extra to collect. The one test that needs one at run time carries the `ml` marker.
 
@@ -30,8 +30,12 @@ Two rules keep this from decaying, both enforced by `tests/test_lean_install.py`
 ```bash
 scripts/qtest uv run pytest                                  # the default suite
 uv run pytest tests/test_doctor.py                           # one file, no semaphore needed
-uv run pytest tests/ --cov=istota --cov-report=term-missing  # coverage
+uv run --with pytest-cov pytest tests/ --cov=istota --cov-report=term-missing  # coverage
 ```
+
+pytest-cov is in no extra and not in the `dev` group, so the coverage run adds it for that one command with `--with`.
+
+A change closes on the test files that cover it plus `ruff`, not on the full suite; the full suite runs only when someone asks for it. The Verification section of `AGENTS.md` is the rule.
 
 `addopts` in `pyproject.toml` pins `-n auto`, so the suite runs under pytest-xdist by default. New tests must be order-independent. `-v` is only readable with `-n0`, since xdist interleaves worker output. For a local edit loop use `scripts/qt`, below — **not** a bare `--testmon`, which this repo's `addopts` silently disables.
 
@@ -43,7 +47,7 @@ scripts/qt --full              # the whole suite, refreshing testmon's data
 scripts/qt tests/test_db.py    # scoped, still incrementally
 ```
 
-The full suite takes about two minutes on a developer machine (read the figures below as the shape rather than as thresholds), and it is **throughput-bound across every core** — roughly 740s of CPU over 110s of wall at that measurement, with no long pole (the slowest single test is 5s). Measured consequences: xdist's `worksteal`, `loadfile` and `loadscope` are all *slower* than the default `load`; gating the twenty slowest infrastructure files removes 1,179 tests and 4% of the wall time; and making individual tests cheaper backfires if it trades CPU for I/O. There is no version of "make the suite faster" that pays. The only lever is running fewer tests.
+The full suite took about two minutes on a developer machine when the figures below were measured; at about thirty thousand tests it is now closer to eight (read the figures as the shape rather than as thresholds). It is **throughput-bound across every core** — roughly 740s of CPU over 110s of wall at that measurement, with no long pole (the slowest single test is 5s). Measured consequences: xdist's `worksteal`, `loadfile` and `loadscope` are all *slower* than the default `load`; gating the twenty slowest infrastructure files removes 1,179 tests and 4% of the wall time; and making individual tests cheaper backfires if it trades CPU for I/O. There is no version of "make the suite faster" that pays. The only lever is running fewer tests.
 
 `scripts/qt` is that lever. pytest-testmon records which tests executed which source lines, so an ordinary Python change reruns a handful of tests in under a second, and a change that affects nothing exits immediately.
 
@@ -71,7 +75,7 @@ Four properties are worth knowing. The first three are traps if you invoke testm
 
 **A test that reads source instead of running it needs help to be seen.** A drift guard asserting against `inspect.getsource(...)` — the shape that proves a deleted copy has not regrown — executes none of the lines it reads, so testmon records no dependency on them. Measured: changing `location_db.connect` selected 26 of `tests/test_location_module.py`'s 39 tests and left out the one test in the file whose whole subject is that function. About a dozen guards of this shape arrived with the duplicate code consolidation, and `qt` could not see any of them (ISSUE-459). They read through `tests/support/drift.py`'s `source_of` now, which records the line range it read against the running test; `drift.install()`, called from `tests/conftest.py`, merges those ranges into the coverage testmon is about to fingerprint, so the guard depends on the block it read — plus the module's own structure block, as any other dependency does. The same change selects 27 tests now. `tests/test_drift_selection.py` measures both directions in a throwaway project, and fails on a raw `inspect.getsource` anywhere under `tests/`. A guard that reads a file's *text* off disk instead — the `rglob("*.py")` sweeps over `src/` — is still invisible and is not covered by this.
 
-`.testmondata` is gitignored and local to one checkout, so **each worktree pays for its own**: the first `scripts/qt` in a fresh one finds no data and runs a full traced suite (~132s, against 110s untraced) to build it. That is once per worktree, not once per change, and it is the same run you would have done before the first commit anyway — but it means `qt` is not free the first time you reach for it in a new tree. Delete the file to force a rebuild; every `--full` run refreshes it in passing.
+`.testmondata` is gitignored and local to one checkout, so **each worktree pays for its own**: the first `scripts/qt` in a fresh one finds no data and runs a full traced suite to build it (~132s against 110s untraced when measured, and proportionally longer now). That is once per worktree, not once per change, and it is the same run you would have done before the first commit anyway — but it means `qt` is not free the first time you reach for it in a new tree. Delete the file to force a rebuild; every `--full` run refreshes it in passing.
 
 Two habits keep it useful. For what a change closes on, follow the Verification section of `AGENTS.md`. And reach for `--par` (or `--full`) when the change is to something central: `db.py` selects ~4,500 tests, which is most of the suite, and serially that is slower than just running everything.
 
@@ -93,7 +97,7 @@ Nine marker sets are deselected by default (also via `addopts`), each with a dif
 | `vm` | `limactl` (Lima 2.x) on an Apple silicon Mac, the network, and tens of minutes on a first run; controls in `scripts/test-vm-negative-control.sh` | `scripts/test-vm.sh` |
 | `ml` | the `memory-search` or `whisper` extra | `uv sync --all-extras && uv run pytest -m ml` |
 
-**The `live` marker has two test files.** `tests/live/test_claude_code_append_system_prompt.py` checks that the CLI obeys an instruction carried only by the appended system-prompt file, and fails the run when that file is missing. **The other is the only thing that can say Claude Code turns a `Read` into sight.** `tests/live/test_claude_code_read_image.py` builds a two-colour PNG with no text, prepares it through the shipped `prepare_image_attachments`, renders the shipped directive with `build_image_prompt`, runs the argv `ClaudeCodeBrain._build_command` produces, and reads the raw `--output-format stream-json` lines for a `Read` call on that path whose tool result carries an image block. Raw lines rather than `brain._events.parse_stream_line`, deliberately: that parser returns `None` for the user frame a tool result arrives in, so a test written against it could only fall back to asserting on the path string istota itself wrote — which a model that opened nothing satisfies. It does not grade the answer's prose; whether the model names the colours is a question about the model. The JSON scanning lives in `tests/live/stream_json.py` and is tested for free in the default suite by `tests/test_live_witness_scan.py`, negative case included, since only the model call needs a credential.
+**The `live` marker has five test files.** `tests/live/test_claude_code_append_system_prompt.py` checks that the CLI obeys an instruction carried only by the appended system-prompt file, and fails the run when that file is missing. `tests/live/test_speech_gate_windows.py` runs the speech gate's classifier against fixed room windows and asserts only the verdicts that matter per disposition; a failure there is a reason to read the window and the prompt, not proof of a regression. `tests/live/cli_eval/` and `tests/live/native_eval/` are the tool evals for the `claude_code` and native brains: each case's result is a row in a JSON report rather than a test verdict, the run is bounded by `ISTOTA_EVAL_BUDGET_USD`, and each module's docstring lists its settings (`ISTOTA_EVAL_ENV_FILE` supplies the key without exporting it). **The fifth, `tests/live/test_claude_code_read_image.py`, is the only thing that can say Claude Code turns a `Read` into sight.** `tests/live/test_claude_code_read_image.py` builds a two-colour PNG with no text, prepares it through the shipped `prepare_image_attachments`, renders the shipped directive with `build_image_prompt`, runs the argv `ClaudeCodeBrain._build_command` produces, and reads the raw `--output-format stream-json` lines for a `Read` call on that path whose tool result carries an image block. Raw lines rather than `brain._events.parse_stream_line`, deliberately: that parser returns `None` for the user frame a tool result arrives in, so a test written against it could only fall back to asserting on the path string istota itself wrote — which a model that opened nothing satisfies. It does not grade the answer's prose; whether the model names the colours is a question about the model. The JSON scanning lives in `tests/live/stream_json.py` and is tested for free in the default suite by `tests/test_live_witness_scan.py`, negative case included, since only the model call needs a credential.
 
 It **skips** rather than fails with no credential, following the `developer.*` checks in `doctor.py`: a witness that hard-fails on every machine without a key is worse than no witness. The probe is `usage.subscription.resolve_token` over the ambient environment, captured at module import because the credential names are on the conftest scrub list. On macOS that probe usually comes back empty even where the CLI is credentialled — the token sits in the login keychain under a per-application ACL — so `ISTOTA_LIVE_TIER=1` asserts that this host can run the tier and turns every skip into a failure, the same split `ISTOTA_LINUX_TIER` draws.
 
@@ -107,7 +111,7 @@ A tenth marker, `requires_dac`, is not deselected: it skips itself when the proc
 
 `image`, `smoke`, `full`, `testbed` and `vm` must run with `-n0`. Their fixtures are session-scoped and build one tagged image; N xdist workers would each race to build it, and on the two compose tiers would also bring up their own stacks under one project prefix. `testbed` is on the list for the same reason at a smaller scale — its mail container and two mailboxes are session-scoped, and `vm` because its whole session drives one VM. All five conftests fail the session with that reason rather than letting it happen.
 
-**One shape, with and without a Nextcloud.** `smoke` and `full` are the same fixtures over the same compose file: the shipped `docker/docker-compose.yml` plus `testbed/compose/testbed.yml`, booted through the shipped entrypoint from a `config.toml` the testbed writes. The *lean* shape stops there: istota, web and nginx with local storage, seconds to boot, right for a subsystem whose external is an HTTP endpoint. The *full* shape adds `testbed/compose/nextcloud.yml`, a Nextcloud fixture provisioned by `testbed/compose/provision-nc.sh`, and runs istota in full Nextcloud integration against it. Full detail on both, and on everything below, is in `.claude/rules/testbed.md`.
+**One shape, with and without a Nextcloud.** `smoke` and `full` are the same fixtures over the same compose file: the shipped `docker/docker-compose.yml` plus `testbed/compose/testbed.yml`, booted through the shipped entrypoint from a `config.toml` the testbed writes. The *lean* shape stops there: the daemon with local storage, plus web and nginx only on a profile that asks for them (`group-memory`, `browser`), seconds to boot, right for a subsystem whose external is an HTTP endpoint. The *full* shape adds `testbed/compose/nextcloud.yml`, a Nextcloud fixture provisioned by `testbed/compose/provision-nc.sh`, and runs istota in full Nextcloud integration against it. Full detail on both, and on everything below, is in `.claude/rules/testbed.md`.
 
 **The full tier needs the network, and it is worth knowing which way that fails.** `provision-nc.sh` runs `app:enable spreed`, `calendar` and `files_external`; only the last is bundled in `nextcloud:30-apache`, and the other two are fetched from the app store at first install. Every `occ` call in that script is `|| true`, so an install with no network writes its provisioning flag and reports success having enabled nothing. `tests/full/test_provisioning.py` asserts outcomes by name for exactly that reason.
 
@@ -131,7 +135,7 @@ On a Linux host the container is not merely slower, it tests *less*. Inside it b
 
 **`auto` never picks native on a host running the deployment.** Unsandboxed and correct is not the same as safe: the native tier spawns real bwrap namespaces and claims every core through `-n auto`, on the machine the daemon is running on. The driver probes rather than trusting whoever typed the command, and refuses with **exit 75**, naming both ways on: `ISTOTA_LINUX_TIER_MODE=container` to build and run the image there instead, or `ISTOTA_LINUX_TIER_MODE=native` to mean it. Neither is reachable by forgetting, which is the point.
 
-Three arms, because no one of them sees every install shape and the dangerous answer is the false negative. **The units cannot be named in advance**: the old bare-metal role named its units `<namespace>-scheduler.service` and the same for `-web`, `-webhooks`, `-devbox-proxy@`, `-docker-proxy@` and `-devbox-iptables`, with the namespace an inventory variable. A host still running such an install is exactly the host this guard exists for, so the probe enumerates active units under both the system and the user manager and matches on those suffixes, rather than asking `is-active istota-scheduler.service` by name. **The config is not at one known path either**, so what it checks is the two absolute-or-HOME-relative paths from `config.py`'s search order: `/etc/istota/config.toml` and `~/.config/istota/config.toml`, the latter being what `istota setup` writes for the single-user shape that has no unit at all. The third arm is `docker ps`, for the stack, whose config is on the VM's config directory and whose daemon runs in a container. `ISTOTA_LINUX_TIER_DEPLOYMENT_CONFIG` adds a fourth path and can only make the guard stricter; it never replaces the list, because a variable that switched a safety guard off would be one `export` away from the thing being guarded against.
+Three arms, because no one of them sees every install shape and the dangerous answer is the false negative. **The units cannot be named in advance**: the old bare-metal role named its units `<namespace>-scheduler.service` and the same for `-web`, `-webhooks`, `-devbox-proxy@`, `-docker-proxy@` and `-devbox-iptables`, with the namespace an inventory variable. A host still running such an install is exactly the host this guard exists for, so the probe enumerates active units under both the system and the user manager and matches on those suffixes, rather than asking `is-active istota-scheduler.service` by name. **The config is not at one known path either**, so what it checks is the two absolute-or-HOME-relative paths from `config.py`'s search order: `/etc/istota/config.toml` and `~/.config/istota/config.toml` (under `$XDG_CONFIG_HOME` when that is set), the latter being where the removed standalone install kept its config, with no unit at all. The third arm is `docker ps`, for the stack, whose config is on the VM's config directory and whose daemon runs in a container. `ISTOTA_LINUX_TIER_DEPLOYMENT_CONFIG` adds a fourth path and can only make the guard stricter; it never replaces the list, because a variable that switched a safety guard off would be one `export` away from the thing being guarded against.
 
 **`testbed` is the odd one and is worth one paragraph.** It builds no istota image and brings up no stack: it runs a small mail server in a container and calls `poll_emails` and the email skill directly against it, over a local SQLite database. So it is not an artifact tier — it is the only place in the tree that opens a socket to a real IMAP or SMTP server, which is what inbound email routing, thread matching and the untrusted-sender gate have repeatedly needed and never had. It is deselected because it needs Docker, and it needs `-n0` because the mail container and its two mailboxes are session-scoped.
 
@@ -156,7 +160,7 @@ When to run each:
 | `scripts/test-linux.sh` | you touched the sandbox, the network proxy, the skill proxy, per-task cgroups, or anything else whose behaviour differs on Linux | minutes; the whole suite, in a container on macOS and on the host itself on Linux |
 | `-m image` | you touched either Dockerfile, the entrypoint or `istota setup`, or anything about where a binary lives; and before a release | under a minute against a warm layer cache; builds both images natively |
 | `-m image --platform amd64` | on an amd64 host, when you need the deployment architecture itself; not on a Mac, where it takes over an hour under emulation and the sandbox tests fail because bwrap cannot start | a plain `-m image` before a release covers the same assertions natively, including the devbox image's |
-| `-m smoke` | you touched the developer skill's forge chain, the sandbox, the entrypoint, the compose stack, ntfy, feeds, or outbound email | about three minutes against a warm layer cache: one stack per profile rather than per test, so most of it is the six boots |
+| `-m smoke` | you touched the developer skill's forge chain, the sandbox, the entrypoint, the compose stack, ntfy, feeds, or outbound email | a few minutes against a warm layer cache: one stack per profile rather than per test, so most of it is one boot for each profile the run touches |
 | `-m full` | you touched `entrypoint.sh`, `provision-nc.sh`, `docker-compose.yml`, Talk, Nextcloud storage or shares, or anything about first-boot provisioning; and before a release | minutes, most of it one cold boot of six containers — 50 to 84 seconds to both healthchecks on warm base images, then the scenarios |
 | `-m testbed` | you touched inbound email — routing, threading, the confirmation gate, the DMARC canary — or anything in `skills/email/` | about half a minute, one small container |
 | `scripts/test-vm.sh` | you touched `host/`, `ansible/`, the compose run contract, ingress, the rclone mount or the devbox egress rules | tens of minutes on a first run, then minutes; one Lima VM kept between sessions |
@@ -165,9 +169,11 @@ When to run each:
 
 The costs above were measured on one arm64 developer machine with warm caches; they are the shape of each tier rather than a threshold.
 
+A run removes the images it built when it ends (`testbed/images.py` records each build, `tests/conftest.py` removes them), and drops build cache unused for 48 hours. An image named by `ISTOTA_IMAGE_TAG` was not built by the run and stays. Set `ISTOTA_KEEP_TEST_IMAGES=1` to keep what a run built, for example to reach for an image by hand afterwards.
+
 Three of these carry a negative control, and the controls are not a formality — on a tier that asserts against an artifact, reading the test tells you almost nothing about whether it can fail. `scripts/test-image-negative-control.sh` covers both halves of the image tier and requires each to go red against a deliberately broken image.
 
-The istota half is one control: the image with `/usr/local/lib/istota_forge` removed. The devbox half needs **ten**, because that file asserts several separable things and no single broken image reaches all twenty-seven of its assertions:
+The istota half is one control: the image with `/usr/local/lib/istota_forge` removed. The devbox half needs **eleven**, because that file asserts several separable things and no single broken image reaches all of its assertions:
 
 | Control | Turns red | Why it is separate |
 |---|---|---|
@@ -180,9 +186,12 @@ The istota half is one control: the image with `/usr/local/lib/istota_forge` rem
 | `Dockerfile.devbox-stale-exec-protocol` | the exec protocol's byte-identity assertion | the second file `scripts/sync-devbox-lib.sh` syncs. Same argument as `devbox-stale-wrapper`: present, importable, different bytes |
 | `Dockerfile.devbox-no-exec-server` | `test_the_exec_server_is_installed_and_executable`, and both transport-startup assertions | the supervisor is intact and loops on exit 127, so nothing ever binds. It also turns the `/home/dev` repair test red, for the wrong reason — that test probes the wire — which is why it is not named there |
 | `Dockerfile.devbox-no-home-repair` | `test_the_supervisor_repairs_a_home_directory_with_the_wrong_owner` | the transport comes up normally and only the repair call is removed, so the assertion reaches its own comparison. The `sed` verifies its own edit took, because a control that quietly changed nothing reports a green tier as proof |
+| `Dockerfile.devbox-restart-respawns` | `test_a_restart_request_stops_the_supervisor` | the supervisor's half of `devbox reset`: the server still answers and exits with the restart status, and only the supervisor's reading of that status is broken, so it respawns the server instead of stopping the container |
 | `Dockerfile.devbox-workspace-present` | `test_the_image_has_no_workspace_directory` | an absence assertion is the archetype of a test that can never fail: `test ! -e` against a path nothing creates passes on any image at all |
 
 Six assertions in that file have no control, deliberately, and each fails closed rather than passing vacuously: `test -x` against a named absolute path, `python3 -c 'import …'` against a named directory, a `Cmd` compared to an exact list, `command -v uv` compared to the directory the home volume mounts over, the graceful-stop assertion (a log line only a graceful shutdown writes, plus an unlinked socket), and the unconfigured hold (a process still alive and a message naming two literal variables).
+
+The script takes a mode to run one half or one witness instead of everything: `devbox`, `run-contract`, `secrets`, `rendered-config`, `web-setup`, `document-render`, `group-rooms`, `cli-harness`, `cli-witness`, `browser-console`, `browser-uid` and `plugins`. Its header says what each one breaks; the ones with more to say are below.
 
 **Each control names the exact parametrized node ids it must turn red**, and the script requires those to appear in pytest's own `FAILED` summary. Checking only the exit status is not enough, and that is not hypothetical: the first cut did that, and one control passed on a `UnicodeDecodeError` raised inside `subprocess` before its assertion ever ran — red for the right image, for the wrong reason, which is indistinguishable from a working assertion and is exactly what a control exists to tell apart. The underlying harness bug is fixed too (`errors="replace"` in `tests/image/conftest.py`).
 
@@ -212,7 +221,7 @@ The same file covers the three direct callers on the harness, health OCR, the co
 
 A third control, `docker/test/Dockerfile.daemon-sandbox-no-wrap`, makes `build_daemon_sandbox`'s wrap return its command unchanged. OCR's and the reviewer's roots refuse the same either way, so what sees it is `test_the_running_tool_server_is_in_a_namespace`: the fake reads `/proc/<pid>/ns/{mnt,net}` for each tool server process from outside, leaving out bwrap's first process, which stays in the CLI's mount namespace. The control requires that test red for OCR and the reviewer on its mount comparison, and their refusal tests and all of the doctor's tests green. No control reaches the same test's network comparison, since an unwrapped server is in the CLI's network namespace too. It runs the direct callers' class alone, because the namespace class calls the same wrap directly and goes red by construction. Docker Desktop has no AppArmor, so reading those links under the shipped profile was checked by hand on the test VM, in enforce mode; no vm-tier test holds it.
 
-`host/istota-stack` has its controls in `scripts/test-stack-negative-control.sh`. Each breaks one property in a copy of the script and hands the copy to the default suite's `tests/test_istota_stack.py` through `ISTOTA_STACK_SCRIPT`, so most of them need neither Docker nor a VM. With no argument it runs the two release-integrity controls, `skip-verify` and `user-keyring`. `setup-web` runs five controls for `istota-stack setup --web`, and each must turn exactly its named node ids red, with every other test in the setup classes green:
+`host/istota-stack` has its controls in `scripts/test-stack-negative-control.sh`. Each breaks one property in a copy of the script and hands the copy to the default suite's `tests/test_istota_stack.py` through `ISTOTA_STACK_SCRIPT`, so most of them need neither Docker nor a VM. With no argument it runs the two release-integrity controls, `skip-verify` and `user-keyring`. `bundle-skip-verify` and `images-skip-signature` break the checks on `update --bundle` and `update --images`, the Mac app's offline update path. `setup-web` runs five controls for `istota-stack setup --web`, and each must turn exactly its named node ids red, with every other test in the setup classes green:
 
 | Control | Breaks | Turns red |
 |---|---|---|
@@ -222,12 +231,14 @@ A third control, `docker/test/Dockerfile.daemon-sandbox-no-wrap`, makes `build_d
 | `setup-no-restore` | starts the stack after an abandoned `--force` re-run without putting the snapshot back | `TestSetupWebRerun`'s no-marker, signal and failed-restore tests, and `TestSetupCancel::test_a_cancel_during_a_re_run_puts_the_previous_setup_back` |
 | `setup-server-in-foreground` | runs the setup server in the foreground, so a signal waits for the server to exit | the two signal tests, in `TestSetupWebRerun` and `TestSetupWebFirstRunSignal` |
 
-`mac-purge` runs two controls for the Mac script's `destroy --purge` the same way, handing a broken copy of `host/mac/istota-stack` to `tests/test_mac_istota_stack.py` through `ISTOTA_MAC_STACK_SCRIPT`, each required to turn exactly its named `TestDestroyPurge` tests red:
+`mac-purge` runs nine controls for the Mac script's `destroy --purge` the same way, handing a broken copy of `host/mac/istota-stack` to `tests/test_mac_istota_stack.py` through `ISTOTA_MAC_STACK_SCRIPT`, each required to turn exactly its named `TestDestroyPurge` tests red. Each also runs alone by its own name. The first two:
 
 | Control | Breaks | Turns red |
 |---|---|---|
 | `mac-purge-unmarked` | deletes the recorded folder without checking for `.istota-workspace` | `test_a_folder_without_the_marker_is_kept`, `test_a_kept_folder_keeps_the_key_its_backups_need` |
 | `mac-purge-default-folder` | takes the folder from `workspace_or_default`, so an instance with no state of its own deletes `~/Istota` | `test_an_instance_with_no_recorded_folder_deletes_no_folder` |
+
+The other seven (`mac-purge-app-state`, `-cli-state`, `-cli-lima`, `-legacy-state`, `-own-lima-folder`, `-own-lima-key`, `-lima-key`) cover the other places an install can record the same folder or Keychain item: the Mac app's state directory, the command-line install's state seen from the app, another Lima instance's `lima.yaml`, and the old state location. The two `own-lima` controls break the opposite way, counting the VM being purged as another owner of its own folder or key, so that a real purge deletes nothing.
 
 `no-drop` and `rollback` run against the image tier and need Docker.
 
@@ -248,17 +259,22 @@ The rule is not real-versus-stubbed. It is what the subsystem needs in order to 
 | Talk, storage, shares, notifications | full | The client negotiates capabilities. A stub that answers that wrongly is worse than no test |
 | Provisioning and first boot | full | The thing under test *is* `entrypoint.sh` and `provision-nc.sh` |
 
-Ten profiles carry that split. A profile is a named shape plus the services it runs plus any extra config, declared per test as `@pytest.mark.profile("forge")` and defaulting to `base`; `StackPool` keys by name and boots each one once per session.
+Fifteen profiles carry that split, all listed in `testbed/profiles.py`'s `ALL`. A profile is a named shape plus the services it runs plus any extra config, declared per test as `@pytest.mark.profile("forge")` and defaulting to `base`; `StackPool` keys by name and boots each one once per session.
 
 | Profile | Shape | Services |
 |---|---|---|
 | `base` | lean | model |
-| `forge` | lean | model, gitlab |
+| `group-memory` | lean | model, with web and nginx started |
+| `forge` | lean | model, gitlab, with the network sandbox off (the forge stub speaks plain HTTP) |
 | `no-forge` | lean | model, gitlab, on an image with the forge binaries removed |
+| `network` | lean | model, gitlab, tls, with the network sandbox on: the run contract's network witness |
 | `notify` | lean | model, ntfy |
 | `feeds` | lean | model, feeds |
 | `mail` | lean | model, mail |
 | `signaling` | lean | model, signaling |
+| `browser` | lean | model, signaling, plus the shipped `browser` service, web and nginx |
+| `public-job` | lean | model, with `browser.enabled` set and no browser container |
+| `plugins` | lean | model, with the plugins overlay and a plugin tree built before boot |
 | `email` | lean | model, mail, ntfy, with `confirm_sender_match = "verify"` |
 | `email-hold-all` | lean | model, mail, ntfy, as `email` with the outbound approval floor at `all` |
 | `full` | full | model, nextcloud, mail, signaling, ntfy |
@@ -267,14 +283,18 @@ Fine-grained on the lean shape, exactly one on the full shape. Many profiles is 
 
 ### What the full shape concedes
 
-`testbed/compose/testbed.yml` is a harness concession file, not a deployment recipe. It is the complete list of ways the stack the `full` tier boots differs from the stack an operator boots, each entry carrying its reason inline. Read it before adding to it, and add there rather than assembling a fragment in Python, so a sixth concession gets reviewed:
+`testbed/compose/testbed.yml` is a harness concession file, not a deployment recipe. It is the complete list of ways a stack either tier boots differs from the stack an operator boots, each entry carrying its reason inline. Read it before adding to it, and add there rather than assembling a fragment in Python, so a new concession gets reviewed:
 
+- One image tag per checkout on every service built from the istota Dockerfile, built on the session's first boot and run as a tag after, which is also how a negative control's prebuilt image is run.
 - `extra_hosts: host.docker.internal:host-gateway`, so a host-side stub is reachable by one name on Docker Desktop and Docker Engine alike.
-- The three credential-shaped brain variables as fixed literals rather than interpolations, on `istota` and on `web`. The process environment outranks an `--env-file`, so a developer's exported `ANTHROPIC_API_KEY` would otherwise reach a test container that POSTs to a listener on their own machine.
-- Longer timings on the `tasks` healthcheck the shipped `daemon` service carries, since the full shape waits up to 600 seconds on Nextcloud provisioning.
+- The config directory the testbed wrote, bound read-only at `/data/config`, where `istota setup` would have written it.
+- `/mnt/shared` replaced by an empty volume, because the shipped bind's `rslave` is refused on Docker Desktop for a macOS path. The full shape's `nextcloud.yml` replaces it again with the fixture's shared volume.
+- The shipped `tasks` healthcheck, polled faster, since a test waits on it at every boot.
+- `ISTOTA_WEB_INSECURE_COOKIES=1` on `web`: the tiers sign in with httpx over plain http, and its cookie jar sends a `Secure` cookie back over https only.
+- The browser's fixed `container_name` reset, so two stacks on one machine can each run one.
 - Both networks on small subnets from `172.16.0.0/16`, picked per stack, because a default Docker daemon's address pools run out at about fifteen stacks.
 
-The generated passwords, the module switches derived from the profile's service list, and the ephemeral `NC_PORT` with its matching `ISTOTA_WEB_CALLBACK_URL` are in the env-file the pool writes, because a file in the repository cannot hold a value invented at boot.
+Per-session values are in the env-file the pool writes, because a file in the repository cannot hold a value invented at boot: the image tag, the config and secrets directories, the published ports, the two subnets, and on the full shape the generated passwords, the OAuth2 pair and the reserved `NC_PORT` with its matching `ISTOTA_WEB_CALLBACK_URL`. Which modules a full profile runs is written into the config the testbed generates.
 
 **The sandbox grant is the shipped file's.** The `daemon` service in `docker/docker-compose.yml` carries the run contract: the shipped seccomp and AppArmor profiles, `systempaths=unconfined`, `no-new-privileges`, `cap_drop: ALL` with six root-phase capabilities, a read-only root and a private cgroup namespace. The container's root phase delegates its own cgroup and drops to uid 10001 before the daemon starts. No test overlay may touch those lines; `tests/test_container_security_profiles.py` holds that. `tests/smoke/test_run_contract.py` witnesses the contract in a running stack, and `scripts/test-image-negative-control.sh run-contract` proves each witness can fail.
 
@@ -320,7 +340,7 @@ The checklist for adding one: register the factory in `REGISTRY`, give it a bran
 
 Keep the dependency footprint to the standard library. `testbed/` depends on `cryptography` and nothing else on purpose, because a resolver conflict would push the two rigs outside this repo back to copying the package rather than installing it.
 
-Call recording is deliberately not on the protocol. It is on `HttpStub`, the shared `ThreadingHTTPServer` base, because it does not generalize — a mail server speaks IMAP and Nextcloud is asserted through its own API. A `calls` list on the protocol would mean something different for two of six members.
+Call recording is deliberately not on the protocol. It is on `HttpStub`, the shared `ThreadingHTTPServer` base, because it does not generalize — a mail server speaks IMAP and Nextcloud is asserted through its own API. A `calls` list on the protocol would mean something different for the real servers among the services.
 
 Four rules bind anything added. The first three are enforced in the default suite rather than left as convention — `tests/test_testbed_services.py` loads every service's and every profile's config fragment and fails on an unknown key, `HttpStub.start` raises, and `Probe.rows_above` refuses. The fourth is a judgement call and is the one to argue about before writing the stub, not after:
 
@@ -409,7 +429,7 @@ If you add a golden case, note that the synthetic catalogue carries a `rooms` sk
 
 `scripts/test-upgrade.sh` boots the current image over an older release's `config.toml` and database. An update keeps the operator's `config.toml` as it is, so new code can run against a config written months earlier; every other tier writes a fresh config, and a fresh config is current by definition.
 
-The anchor is the tag in `scripts/upgrade-floor`, roughly a month back. That file is the statement of how far back an upgrade is supported. Bump it deliberately, and never to make a red run green without reading why it went red. There used to be a second, near anchor (the merge-base with the default branch, the `code` shape) for the span the bare-metal auto-update cron crossed; it went with that cron.
+The anchor is the tag in `scripts/upgrade-floor` (v0.35.0 at the time of writing). That file is the statement of how far back an upgrade is supported, and it moves only when someone bumps it, so it can be months behind the current release. Bump it deliberately, and never to make a red run green without reading why it went red. There used to be a second, near anchor (the merge-base with the default branch, the `code` shape) for the span the bare-metal auto-update cron crossed; it went with that cron.
 
 ```bash
 scripts/test-upgrade.sh                                 # from the floor
@@ -419,6 +439,12 @@ scripts/test-upgrade.sh --from v0.38.0 --shape volume   # reproduce a specific r
 
 The assertion is not "reproduces ISSUE-263". `resolve_real_bin`'s fallback to the image's own binary directory is what makes such an upgrade clean, so that criterion is unreachable against current code — the fix working, not a gap in the test. What is asserted is that no check fails, and that `developer.forge_config_drift` reports `WARN` naming both the stale configured path and the resolved one. That warning is the signal ISSUE-263 never had.
 
+### Group briefing upgrade witness
+
+`scripts/qtest scripts/test-upgrade.sh --from-floor --shape volume` includes `TestGroupBriefingsUpgrade`. It seeds the floor release's actual schema with personal schedules, a legacy opt-out, a publishing job and timestamped shared content. Separate image processes initialize and import, publish with partial SMTP outcomes, restart, retry failed delivery, acknowledge uncertain delivery and roll back the producer retirement. The witness asserts that the old schema lacks the group tables and columns, new exclusions default empty, CRON respects retirement, import preserves edits, and retries preserve the edition and send identities without model calls. SMTP is replaced at its provider boundary; no live mail, model or Chrome service is exercised.
+
+Use a current image built from the tested commit. The image fixture's tag includes HEAD and the Dockerfile, but does not hash uncommitted source edits. Build after committing a fix, or rebuild before supplying `ISTOTA_IMAGE_TAG`. The scoped negative control builds `docker/test/Dockerfile.no-forge` with `--build-arg BASE=<tested-image>` and runs the same driver with `ISTOTA_IMAGE_TAG=<control-image>` and `-- -k test_no_check_fails`. It must fail specifically on `developer.forge_binaries`, rather than on a fixture or startup error.
+
 ## The frontend suite
 
 `web/` is checked independently of Python — a change touching only one half need
@@ -427,9 +453,11 @@ only run that half:
 ```bash
 npm --prefix web run lint:design   # design-language lint (raw colours, tokens)
 npm --prefix web run check         # svelte-check
-npm --prefix web run test          # vitest run
+npm --prefix web run test -- --run src/routes/<area>/   # vitest, scoped to the touched route
 npm --prefix web run format:check  # prettier
 ```
+
+The scoped vitest run is what a frontend change closes on. The whole vitest run is `scripts/qtest npm --prefix web run test`, and like the full Python suite it runs only when someone asks for it.
 
 Needs `npm ci` in `web/` first. There is no wrapper script over the two halves —
 `.claude/verify.sh` was tried and removed, because scoping and runner fallback
@@ -537,10 +565,3 @@ For new features:
 5. Run tests and iterate until all pass
 6. Run `ruff check --output-format concise src tests testbed docker/browser docker/devbox docker/istota scripts`, plus the `web/` checks above if the change touched the frontend
 7. Commit
-
-
-### Group briefing upgrade witness
-
-`rtk test scripts/qtest scripts/test-upgrade.sh --from-floor --shape volume` includes `TestGroupBriefingsUpgrade`. It seeds the floor release’s actual schema with personal schedules, a legacy opt-out, a publishing job and timestamped shared content. Separate image processes initialize/import, publish with partial SMTP outcomes, restart, retry failed delivery, acknowledge uncertain delivery and roll back the producer retirement. The witness asserts that the old schema lacks the group tables/columns, new exclusions default empty, CRON respects retirement, import preserves edits, and retries preserve the edition and send identities without model calls. SMTP is replaced at its provider boundary; no live mail, model or Chrome service is exercised.
-
-Use a current image built from the tested production commit. The image fixture’s tag includes HEAD and the Dockerfile, but does not hash uncommitted source edits. Build after committing a production fix, or explicitly rebuild before supplying `ISTOTA_IMAGE_TAG`. The scoped artifact negative control builds `docker/test/Dockerfile.no-forge` with `--build-arg BASE=<tested-image>` and runs the same driver with `ISTOTA_IMAGE_TAG=<control-image>` and `-- -k test_no_check_fails`. It must fail specifically on `developer.forge_binaries`, rather than a fixture or startup error.

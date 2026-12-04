@@ -82,7 +82,7 @@ istota secret ensure -u alice --service plugin_example --key token --value-stdin
 
 **From an `istota apply` plan**, with the value in the plan's sidecar file ([Declarative settings](../configuration/declarative-settings.md)).
 
-**From the web UI**, by each user for themselves. Settings, Plugins lists the plugins the user can use, each with its package and version, and shows one card per `plugin_*` service. An `admin_only` plugin and its card show to admins only. With no plugin installed the page says so. The manifest has no display text, so a card is titled by the service name and each field by its key. A field whose variable is marked `"sensitive": true` is write-only: the stored value is never sent back to the browser. A field without it shows its stored value, like a server URL.
+**From the web UI**, by each user for themselves. Settings, Plugins lists the plugins the user can use, each with its distribution and version (the package name when the plugin has no distribution metadata), and shows one card per `plugin_*` service. An `admin_only` plugin and its card show to admins only. With no plugin installed the page says so. The manifest has no display text, so a card is titled by the service name and each field by its key. A field whose variable is marked `"sensitive": true` is write-only: the stored value is never sent back to the browser. A field without it shows its stored value, like a server URL.
 
 ## Checking what loaded
 

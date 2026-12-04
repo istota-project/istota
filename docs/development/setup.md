@@ -34,9 +34,11 @@ uv sync --extra location         # fastapi + uvicorn + geopy
 uv sync --extra web              # fastapi + uvicorn + authlib
 ```
 
+The other extras are `contacts`, `money`, `garmin`, `signaling`, `sms`, `whatsapp`, `vault` and `push`; `pyproject.toml` says what each one installs.
+
 There is no `docs` extra: the documentation site is Docusaurus, and its toolchain is npm. See [Documentation](#documentation) below.
 
-Skills with missing dependencies are automatically excluded from prompt selection. Use `!skills` in Talk to check availability.
+Skills with missing dependencies are automatically excluded from prompt selection. Use `!skills` in chat to check availability.
 
 ## Enable the pre-commit scan
 
@@ -79,7 +81,7 @@ export ISTOTA_MAC_BIN_DIR="$(mktemp -d)"   # keeps an installed istota-stack fro
 host/mac/istota-stack create --repo "$PWD" --workspace ~/IstotaTry --port 8181
 ```
 
-`create` copies the VM's `istota-stack`, `istota` and Lima template over an install it finds in `~/.local/bin`, even when run from a checkout; the empty `ISTOTA_MAC_BIN_DIR` keeps it away from an install you already run. `--repo` installs from the checkout rather than a signed release ([developing on a checkout](../getting-started/local-install.md#developing-on-a-checkout)). The first `create` builds the images and takes several minutes, then opens the setup page in the browser; `--terminal-setup` asks the questions in the terminal instead. Give the VM a `--port` no other install holds (8181 above; `create` refuses a held one). The setup page and the web UI both use that port. Each VM takes 4 GiB of memory unless you pass `--memory`.
+`create` copies the VM's `istota-stack`, `istota` and Lima template over an install it finds in `~/.local/bin`, even when run from a checkout; the empty `ISTOTA_MAC_BIN_DIR` keeps it away from an install you already run. `--repo` installs from the checkout rather than a signed release ([developing on a checkout](../getting-started/local-install.md#developing-on-a-checkout)). The first `create` builds the images and takes several minutes, then opens the setup page in the browser; `--terminal-setup` asks the questions in the terminal instead. Give the VM a `--port` no other install holds (8181 above; `create` refuses a held one). The setup page and the web UI both use that port. Without `--cpus`, `--memory` or `--disk`, `create` asks in a terminal and otherwise sizes a new VM from this Mac (half its CPUs, a quarter of its memory and a quarter of the free disk, each within fixed bounds); `set-size` changes a made VM.
 
 To try the re-run, `host/mac/istota-stack setup --web --force` opens the page again over the configured stack, and Ctrl-C in the middle should put the previous setup back and start the stack. That signal crossing `limactl shell` is the one part no test reaches.
 
@@ -108,8 +110,8 @@ uv run istota task "Hello" -u alice -x
 # Dry run (shows assembled prompt without calling Claude)
 uv run istota task "Hello" -u alice -x --dry-run
 
-# Process pending tasks (single pass)
-uv run istota run --once
+# Process every pending task, then exit (--once stops after one task)
+uv run istota run
 
 # Start the scheduler daemon
 uv run istota-scheduler
@@ -171,7 +173,7 @@ These are not Python packages -- they're system-level tools used at runtime:
 
 | Tool | Purpose | Required |
 |---|---|---|
-| `claude` CLI | Claude Code execution engine | yes |
+| `claude` CLI | Claude Code execution engine | for the `claude_code` brain, the default; not for `[brain] kind = "native"` |
 | `rclone` | Nextcloud file access, when testing against a Nextcloud | optional |
 | `bwrap` (bubblewrap) | Filesystem sandbox (Linux only; the image has it) | optional on a dev host |
 | `tesseract` | OCR engine: the `transcribe` skill, and the automatic pass over every image attachment | optional |
@@ -181,7 +183,7 @@ These are not Python packages -- they're system-level tools used at runtime:
 
 ## Dependencies
 
-Core (always installed): `httpx`, `requests`, `croniter`, `tomli`, `cryptography`, `Pillow`, `pillow-heif`. Pillow and its HEIC plugin are core rather than an extra because every image attachment is decoded, rotated, resized and re-encoded before the model sees it (`istota/image_attachments.py`); `cryptography` backs the encrypted secrets store.
+Core (always installed): `httpx`, `h11`, `requests`, `croniter`, `tomli`, `tomli-w`, `cryptography`, `Pillow`, `pillow-heif`, `segno` and `pyyaml`. Pillow and its HEIC plugin are core rather than an extra because every image attachment is decoded, rotated, resized and re-encoded before the model sees it (`istota/image_attachments.py`); `cryptography` backs the encrypted secrets store; `h11` is what the credential broker parses HTTP/1.1 with; `segno` draws the QR code for `istota whatsapp pair`; `pyyaml` reads the old Ansible role's variables for `istota migrate role-vars`.
 
 Automatic OCR is the part that degrades. Without the `transcribe` extra or the `tesseract` binary, every image attachment still reaches the model through the vision path — the prompt's OCR section says `OCR unavailable` per image instead of carrying text, and nothing fails. With Pillow missing, which a core dependency makes unlikely, images are left as ordinary attachment paths and each one is named to the model as unavailable rather than passed over in silence.
 

@@ -15,14 +15,14 @@ src/istota/skills/my_skill/
 
 ## 2. Write skill.md with frontmatter
 
-All metadata lives in the YAML frontmatter block. The markdown body is the documentation loaded into Claude's prompt.
+All metadata lives in the YAML frontmatter block. The markdown body is the documentation the model reads: in the prompt when a rule puts the skill in the eager set, otherwise through `istota-skill skills show <name>` when it picks the skill from the menu.
 
 ```yaml
 ---
-name: my_skill
 triggers: [my_keyword, another_keyword]
 description: One-line description shown in the menu catalogue and `!skills`
 cli: true
+egress: external
 dependencies: [some-package]
 env: [{"var":"MY_API_KEY","from":"secret","service":"my_service","key":"api_key","sensitive":true}]
 ---
@@ -32,7 +32,7 @@ env: [{"var":"MY_API_KEY","from":"secret","service":"my_service","key":"api_key"
 Instructions for Claude on how to use this skill...
 ```
 
-Use `{BOT_NAME}`, `{BOT_DIR}`, and `{user_id}` placeholders -- they're substituted at load time.
+Use `{BOT_NAME}`, `{BOT_DIR}`, `{user_id}`, `{workspace}` (the user's `/Users/<id>`), `{storage}` (the storage label, so a body need not say "Nextcloud") and `{scripts_dir}` placeholders; they are substituted at load time.
 
 ### Frontmatter fields
 
@@ -48,14 +48,17 @@ Use `{BOT_NAME}`, `{BOT_DIR}`, and `{user_id}` placeholders -- they're substitut
 | `companion_skills` | list | Pull in these skills when this one is selected |
 | `exclude_skills` | list | Remove these skills when this one is selected |
 | `dependencies` | list | Python packages required (skip skill if missing) |
-| `requires_capability` | list | Gate the skill on a runtime capability (`browser`, `devbox`) being configured |
+| `requires_capability` | list | Gate the skill on a runtime capability being configured: `browser`, `devbox`, `whatsapp`, `nextcloud` or `servarr` |
 | `experimental` | bool | Hide unless the operator enables the `skill_<name>` feature flag |
 | `exclude_memory` | bool | Skip memory loading for tasks using this skill |
 | `exclude_persona` | bool | Skip persona loading |
 | `env` | JSON array | Declarative env var specs (see env var sources below) |
 | `shared_room` | string | `private` (default) or `safe`. See below |
+| `egress` | string | `local` or `external` (default). See below |
 
-Boolean fields default to `false`. List fields default to `[]`. Only include fields that differ from defaults.
+Boolean fields default to `false`. List fields default to `[]`. Only include fields that differ from defaults, except `egress`, which every bundled skill states (`tests/test_egress_grants.py` holds that).
+
+`egress` says whether the skill's program reaches the network itself. A scheduled job limited to approved hosts loses every `external` skill until its owner approves `skill:<name>` on Settings, Scheduled jobs; a `local` skill stays available to it. Mark a skill `local` only when nothing it runs sends bytes off the machine. Any value other than `local` reads as `external`. See [scheduling](../features/scheduling.md).
 
 `shared_room` decides whether a task that withholds everything can still use the skill. A guest's turn in a [shared room](../features/shared-rooms.md), and a task nobody asked in a shared room, withhold every `private` skill. Mark a skill `safe` only if it reads nothing belonging to the user it runs as: no workspace, no credential, no personal data. Today that is `room`, `untrusted_input` and `sensitive_actions`. Any value other than exactly `safe` reads as `private`. See [rooms and multi-user chat](../architecture/rooms.md#what-a-task-may-reach).
 
@@ -63,35 +66,38 @@ There is no `name` field. The directory name *is* the skill's identity — `_loa
 
 ## 3. (Optional) Create a CLI module
 
-Skills can expose Python CLIs invoked by Claude via `python -m istota.skills.my_skill`:
+A skill with `cli: true` has a program the model runs as `istota-skill my_skill <verb>`. The skill proxy runs it host-side, outside the task's sandbox, as `python -m istota.skills.my_skill`:
 
 ```python
 # __init__.py
-import argparse, json, sys
+import argparse
+
+from istota.skills._cli import parse_and_resolve, run_skill_cli
+from istota.skills._hostpath import host_path
+
 
 def build_parser():
-    parser = argparse.ArgumentParser(description="My skill")
-    sub = parser.add_subparsers(dest="command")
+    parser = argparse.ArgumentParser(prog="istota-skill my_skill")
+    sub = parser.add_subparsers(dest="command", required=True)
     cmd = sub.add_parser("my-command")
     cmd.add_argument("--flag")
+    host_path(cmd, "--file", mode="read", help="An absolute path in the workspace")
     return parser
 
+
 def cmd_my_command(args):
-    result = {"status": "ok"}
-    print(json.dumps(result))
+    return {"status": "ok", "flag": args.flag, "file": args.file}
 
-def main():
-    parser = build_parser()
-    args = parser.parse_args()
-    if args.command == "my-command":
-        cmd_my_command(args)
-    else:
-        parser.print_help()
-        sys.exit(1)
 
-if __name__ == "__main__":
-    main()
+COMMANDS = {"my-command": cmd_my_command}
+
+
+def main(argv=None):
+    args = parse_and_resolve(build_parser(), argv)
+    run_skill_cli(COMMANDS, args)
 ```
+
+`run_skill_cli` runs the handler `args.command` names, prints what it returns as JSON, and exits 1 on an error envelope (`{"status": "error", ...}`) or an exception; `tests/test_skill_cli_facade.py` requires new skills to dispatch through it. `parse_and_resolve` parses, then checks every argument stamped with `host_path` against the task's own places and refuses anything outside them with `reason: host_path_refused`. The program runs with the daemon's view of the filesystem, so every path-shaped argument needs a stamp: `tests/test_skill_host_paths_coverage.py` builds every bundled parser and fails on one without. The modes are `read`, `write`, `egress` (bytes that leave: uploaded, mailed, sent) and `remote` (a path on another machine); [Writing a plugin](../plugins/writing.md#path-arguments) has the table.
 
 ```python
 # __main__.py
@@ -116,18 +122,15 @@ env:
   - {"var":"MY_API_HOST","from":"config","config_path":"my_section.api_host","when":"my_section.enabled"}
 ```
 
-For complex setups that need to compute values, write helper scripts, or bind-mount files into the sandbox (see `developer` for a worked example), export `setup_env(ctx) -> dict[str, str]` in the skill's `__init__.py` and use `from: "setup_env"` for the corresponding `var`. The hook fires for the full index regardless of selection, so the skill's helper scripts work even when the skill itself isn't keyword-matched.
+For complex setups that need to compute values, write helper scripts, or bind-mount files into the sandbox (see `developer` for a worked example), export `setup_env(ctx) -> dict[str, str]` in the skill's `__init__.py` and use `from: "setup_env"` for the corresponding `var`. The hook fires for the full index regardless of selection, so the skill's helper scripts work even when the skill is only in the menu rather than in the eager set. For a skill the task withholds the hook still runs, but what it returns is dropped.
 
 ## 5. (Optional) Read workspace files
 
-If your skill reads user files (notes, todos, reminders), read them by
-**workspace convention** under the user's bot dir
-(`{BOT_DIR}/notes/`) via the `files` skill's
-mount-aware `read_text`. There is no longer a declarable resource type for
-these — the `todo_file` / `reminders_file` / `notes_folder` types were
-retired by the Resources sunset. Out-of-workspace folder mounts are the
-only remaining declarable resource (`folder`), provisioned by an operator
-via `istota resource ensure`.
+If your skill reads user files (notes, todos, reminders), read them by **workspace convention** under the user's bot dir (`{BOT_DIR}/notes/`) via the `files` skill's mount-aware `read_text`. There is no longer a declarable resource type for these: the `todo_file` / `reminders_file` / `notes_folder` types were retired by the Resources sunset. Out-of-workspace folder mounts are the only remaining declarable resource (`folder`), provisioned by an operator via `istota resource ensure`.
+
+## 6. Note a change the model should know about
+
+`src/istota/skills/CHANGELOG.md` is shown to the model once per user, on that user's next chat task (Talk, email, web or the REPL) after the bundled skills change. When a new skill or a change to one alters what the model should do, add a dated line saying what it does differently now.
 
 ## Env var sources
 
