@@ -1159,7 +1159,8 @@ db_backup_interval = 86400          # seconds between snapshots (daily)
 #                                   # a role alias, resolved through [models.aliases]
 # lookback_hours = 24               # how far back to look for interactions
 # memory_retention_days = 0           # 0 = unlimited; >0 nightly deletes dated channel memory files
-#                                     # and channel_memory chunks older than N days
+#                                     # and the room's channel_memory and conversation chunks older
+#                                     # than N days
 
 # ============================================================================
 # Developer Skill (Git + GitLab/GitHub Workflows)

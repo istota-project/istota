@@ -27,9 +27,10 @@ runs in order with the stack's writers stopped:
   memory reindex for every user on the new tree, then `forget_root` deletes the
   chunk rows still keyed under the old root. `index_file` keys a row on the
   file's resolved path and replaces only the rows under the path it is given,
-  and `reindex_all` drops no row for a file it did not find (skill overlays
-  apart), so without the delete every file indexed under the mount would be
-  served twice by search, once from a path that no longer exists.
+  and `reindex_all` drops no row for a file it did not find (skill overlays,
+  USER.md and CHANNEL.md apart, and those only under the new path), so
+  without the delete every file indexed under the mount would be served twice
+  by search, once from a path that no longer exists.
 
 Exit codes for the copy: 0 copied, 1 refused before anything was written,
 2 copied with entries skipped (the report names them), 3 an I/O error mid-copy
