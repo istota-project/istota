@@ -96,7 +96,7 @@ See Telnyx's [inbound messaging guide](https://developers.telnyx.com/docs/messag
 
 ## Deployment
 
-Put the `[sms]` block and its provider block in `config.toml` and restart the stack. On a server the three Telnyx credentials can instead be files under `/srv/app/istota/secrets/` (`istota_sms_telnyx_api_key`, `istota_sms_telnyx_public_key`, `istota_sms_telnyx_messaging_profile_id`), which keeps them out of the config file. The web service serves `/webhooks/sms/twilio` and `/webhooks/sms/telnyx` when SMS is on, or when a complete inactive provider block remains for callbacks; no compose profile is needed. Nginx is the public endpoint.
+Put the `[sms]` block and its provider block in `config.toml` and restart the stack. On a server the provider credentials can instead be files under `/srv/app/istota/secrets/`, which keeps them out of the config file: `istota_sms_telnyx_api_key`, `istota_sms_telnyx_public_key` and `istota_sms_telnyx_messaging_profile_id` for Telnyx, and `istota_sms_twilio_auth_token`, `istota_sms_twilio_api_key_sid` and `istota_sms_twilio_api_key_secret` for Twilio. The Twilio Account SID and Messaging Service SID stay in `[sms.twilio]`. The web service serves `/webhooks/sms/twilio` and `/webhooks/sms/telnyx` when SMS is on, or when a complete inactive provider block remains for callbacks; no compose profile is needed. Nginx is the public endpoint.
 
 ## Switching providers
 

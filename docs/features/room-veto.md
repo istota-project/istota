@@ -10,12 +10,13 @@ Send the bot's name as a command, on its own line:
 !istota off
 ```
 
-The command word is the deployment's `bot_name`, lowercased, without spaces, so a bot named "Ada" is switched off with `!ada off`. Case does not matter and a trailing full stop or exclamation mark is fine; anything more is an ordinary message. On email, put it as the first line of your reply. On WhatsApp, removing the bot's number from the group also switches it off.
+The command word is the deployment's `bot_name`, lowercased, without spaces, so a bot named "Ada" is switched off with `!ada off`. A name with spaces also works typed with them. Case does not matter and a trailing full stop or exclamation mark is fine; anything more is an ordinary message. On email, put it as the first line of your reply. On WhatsApp, removing the bot's number from the group also switches it off.
 
 While the room is off:
 
 - nothing anyone writes there is recorded, and nothing is answered;
 - tasks waiting to run in the room are cancelled, and a task already running has its answer dropped;
+- any [location sharing](location.md#sharing-with-a-room) in the room ends, and switching the bot back on does not restore it;
 - every other command in the room is ignored, and a post into the room is refused, including one a member asked for from their [private chat](shared-rooms.md#private-replies) and has already approved;
 - on the web the room shows that it is switched off and who switched it off, and sending is refused.
 
