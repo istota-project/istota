@@ -41,6 +41,13 @@ class EnvSpec:
     # / derive_skill_credential_map (Phase 3) to compute the proxy auth map
     # from manifests.
     sensitive: bool = False
+    # A sensitive value resolved from config is the instance's, not the
+    # user's (the bot's Nextcloud app password, the shared mailbox's
+    # passwords), so it reaches the declaring skill's CLI by injection only and
+    # is never served by name (ISSUE-1062). ``by_name`` opts one back in: the
+    # developer skill's forge tokens, which its git credential helper fetches
+    # with `istota-credential env` inside the sandbox when the broker is off.
+    by_name: bool = False
     # Withhold this var from Claude's subprocess and hand it to the skill proxy
     # instead — same routing as ``sensitive``, but without the credential
     # semantics (no auto-authorization, no manifest lookup, no

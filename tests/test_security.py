@@ -815,21 +815,17 @@ class TestDeriveLookupAllowlist:
     """Lookup allowlist is the union of per-skill credentials, minus the
     instance-wide block list."""
 
-    def test_email_skills_get_email_credentials(self):
+    def test_the_shared_mailbox_passwords_are_injection_only(self):
+        """ISSUE-1062: instance-wide config values reach the email CLI by
+        injection and are never served by name."""
         idx = _bundled_skill_index()
-        assert derive_lookup_allowlist(["email"], idx) == {
-            "SMTP_PASSWORD", "IMAP_PASSWORD",
-        }
+        assert derive_lookup_allowlist(["email"], idx) == set()
 
     def test_multiple_skills_union(self):
         idx = _bundled_skill_index()
         assert derive_lookup_allowlist(
             ["email", "developer", "calendar"], idx,
-        ) == {
-            "SMTP_PASSWORD", "IMAP_PASSWORD",
-            "GITLAB_TOKEN", "GITHUB_TOKEN",
-            "CALDAV_PASSWORD",
-        }
+        ) == {"GITLAB_TOKEN", "GITHUB_TOKEN"}
 
     def test_skills_with_no_credentials(self):
         idx = _bundled_skill_index()
