@@ -705,7 +705,7 @@ resolve_unsigned_tag() {
 needs_claude_code() {
     local path="${1:-${CONFIG_DIR}/config.toml}"
     [ -f "$path" ] || { echo 0; return; }
-    python3 - "$path" <<'PY'
+    python3 -I - "$path" <<'PY'
 import json, sys, tomllib
 with open(sys.argv[1], "rb") as f:
     if sys.argv[1].endswith(".json"):
@@ -731,7 +731,7 @@ PY
 browser_private_hosts() {
     local path="${CONFIG_DIR}/config.toml"
     [ -f "$path" ] || return 0
-    python3 - "$path" <<'PY' 2>/dev/null || true
+    python3 -I - "$path" <<'PY' 2>/dev/null || true
 import os, re, stat, sys, tomllib
 PATTERN = r"^([A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*\.?|[0-9A-Fa-f.]*:[0-9A-Fa-f.]*:[0-9A-Fa-f:.]*)$"
 # Root reading a file uid 10001 writes: no link followed, and no FIFO to hang on.
@@ -797,7 +797,7 @@ cmd_browser_grant_addresses() {
     local names
     names="$(browser_private_hosts)"
     [ -n "$names" ] || return 0
-    python3 - "$names" "$(env_get "$HOST_ENV" HOST_GATEWAY_ADDR)" <<'PY'
+    python3 -I - "$names" "$(env_get "$HOST_ENV" HOST_GATEWAY_ADDR)" <<'PY'
 import ipaddress, subprocess, sys
 # The ranges host/istota-devbox-egress.sh drops for the browser, held equal by a test.
 DROPPED = "169.254.0.0/16 168.63.129.16/32 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10"
@@ -1167,7 +1167,7 @@ render_devbox_compose() {
         log "istota devbox compose-file failed"
         return 1
     fi
-    if [ -n "$(python3 -c 'import json,sys; t=open(sys.argv[1]).read(); j=t[t.find("{"):] if "{" in t else "{}"; print("x" if json.loads(j).get("services") else "")' "$tmp")" ]; then
+    if [ -n "$(python3 -I -c 'import json,sys; t=open(sys.argv[1]).read(); j=t[t.find("{"):] if "{" in t else "{}"; print("x" if json.loads(j).get("services") else "")' "$tmp")" ]; then
         install -m 0644 "$tmp" "$DEVBOX_COMPOSE"
     else
         rm -f "$DEVBOX_COMPOSE"
@@ -1916,7 +1916,7 @@ ensure_secret_files() {
 # staging is uid 10001's, and root following a link planted there would copy
 # whatever root can read into .env.
 install_staged() {
-    python3 - "$1" "$2" "${3:-0644}" <<'PY'
+    python3 -I - "$1" "$2" "${3:-0644}" <<'PY'
 import os, stat, sys
 src, dst, mode = sys.argv[1], sys.argv[2], int(sys.argv[3], 8)
 try:
@@ -3808,7 +3808,7 @@ reclaim_size() {
 # The volume names the compose files declare, every profile's included.
 reclaim_compose_volumes() {
     COMPOSE_PROFILES='*' compose config --format json 2>/dev/null \
-        | python3 -c 'import json, sys
+        | python3 -I -c 'import json, sys
 for volume in json.load(sys.stdin).get("volumes", {}).values():
     print(volume.get("name", ""))'
 }
