@@ -1135,7 +1135,7 @@ def _work_row(entry, config, listed: set[str] | frozenset[str] = frozenset()) ->
     retroactively reprices historical rows. The UI marks those as computed at
     the current rate rather than presenting them as the billed figure.
     """
-    from istota.money.core.invoicing import entry_line_item
+    from istota.money.core.invoicing import client_config_for, entry_line_item
     from istota.money.work import entry_etag
 
     warnings: list[str] = []
@@ -1143,7 +1143,7 @@ def _work_row(entry, config, listed: set[str] | frozenset[str] = frozenset()) ->
         warnings.append("no_uid")
 
     svc = config.services.get(entry.service) if config else None
-    client_config = config.clients.get(entry.client) if config else None
+    client_config = client_config_for(config, entry.client) if config else None
     if config is not None:
         if svc is None:
             warnings.append("unknown_service")

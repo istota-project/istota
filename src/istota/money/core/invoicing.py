@@ -221,11 +221,40 @@ def resolve_entity(
     return config.companies.get(entity_key, config.company)
 
 
+def client_config_key(config: InvoicingConfig, client: str) -> str | None:
+    """The `[clients.*]` key a work entry's client bills under, or None.
+
+    Case-blind, because neither side is reliably lowercase: every current
+    writer lowercases an entry's client and a new key must be lowercase, but
+    the legacy TOML import kept the case of both entries and keys. One answer
+    for every lookup: two spellings of this let an `Acme` entry be grouped and
+    then dropped (ISSUE-1026). An exact match wins; two keys that differ only
+    in case leave any other spelling unresolved rather than guessing.
+    """
+    if client in config.clients:
+        return client
+    folded = client.lower()
+    matches = [key for key in config.clients if key.lower() == folded]
+    if len(matches) == 1:
+        return matches[0]
+    if matches:
+        logger.warning(
+            "invoice_client_ambiguous client=%r keys=%s", client, sorted(matches),
+        )
+    return None
+
+
+def client_config_for(config: InvoicingConfig, client: str) -> ClientConfig | None:
+    """The client config a work entry's client resolves to, through :func:`client_config_key`."""
+    key = client_config_key(config, client)
+    return config.clients[key] if key is not None else None
+
+
 def entry_entity_key(config: InvoicingConfig, entry: WorkEntry) -> str:
     """The entity key an entry bills under: entry, then client, then default."""
     if entry.entity:
         return entry.entity
-    cc = config.clients.get(entry.client) or config.clients.get(entry.client.lower())
+    cc = client_config_for(config, entry.client)
     if cc and cc.entity:
         return cc.entity
     return config.default_entity
@@ -544,13 +573,13 @@ def _generate_invoices(
     # Group entries by (client, entity_key)
     grouped: dict[tuple[str, str], list[WorkEntry]] = {}
     for entry in entries:
-        client_config = config.clients.get(entry.client) or config.clients.get(entry.client.lower())
-        if not client_config:
+        client_key = client_config_key(config, entry.client)
+        if client_key is None:
             continue
         ek = _entity_key(entry)
         if entity_filter and ek != entity_filter:
             continue
-        grouped.setdefault((entry.client, ek), []).append(entry)
+        grouped.setdefault((client_key, ek), []).append(entry)
 
     if not grouped:
         return []
@@ -569,10 +598,7 @@ def _generate_invoices(
     results = []
 
     for (client_key, entity_key), client_entity_entries in sorted(grouped.items()):
-        client_config = config.clients.get(client_key)
-        if not client_config:
-            continue
-
+        client_config = config.clients[client_key]
         entity = config.companies.get(entity_key, config.company)
 
         logo_path = _resolve_logo(accounting_path, entity.logo, user_root)
@@ -1554,7 +1580,7 @@ def invoice_summary(record, config: InvoicingConfig | None) -> dict:
     never recomputed from the entries. An open invoice shows as
     ``outstanding``.
     """
-    client_config = config.clients.get(record.client) if config is not None else None
+    client_config = client_config_for(config, record.client) if config is not None else None
     row = {
         "invoice_number": record.number,
         "client": client_config.name if client_config else record.client,
