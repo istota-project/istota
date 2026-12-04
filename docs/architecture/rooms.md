@@ -52,6 +52,8 @@ Because recording does not depend on answering, the transcript holds turns nobod
 
 On Talk this means every human turn is recorded, guests and non-Istota users included; only the bot's own posts are skipped. An unaddressed turn in a group conversation only records, and its side effects (a `!model` prefix, a command, a relay or confirmation answer) apply only when the turn is addressed to the bot or the room has one human in it.
 
+**Late turns are answered together** (#1009, `rooms/catch_up.py`). A turn sent more than `[whatsapp] catch_up_after_seconds` (600, `0` turns it off) before it reached the daemon, as after an outage, is recorded as usual, and its task becomes the room's catch-up task, held for `HOLD_SECONDS` (30). The next turn's task folds the held one into itself (`catch_up.gather`): one prompt with a line per message saying how long ago it was sent, the attachments carried over, and the held task deleted, so the burst gets one reply. An on-time turn joins a held catch-up and releases it. A turn joins only a held task with the same task user, guest participant and linked room, since a turn runs with its sender's reach. A late `!confirm` or one of its aliases is refused as stale rather than applied; any other late command runs as itself. WhatsApp, one-to-one and groups, is the only caller today.
+
 ## The speech gate
 
 `rooms/speech_gate.should_speak` is a ladder; the first rung that matches decides.
@@ -183,6 +185,8 @@ What a shared room has for one member (a confirmation, a whisper, a held guest p
 
 **The verbs.** `room whisper` queues at once, since it reaches only the principal, and resolves the destination at claim time. `room answer-privately` records the principal's own message again as their turn in their private room, under that room's own model defaults, and refuses `no_private_room` when there is none. `room post` runs from a private room into the linked room or a `--room` named through `rooms.lookup.resolve_room`, held for approval of the exact text through the request table and approval machinery relay questions use (`whatsapp_skill_requests`, see `.claude/rules/relay.md`); it skips approval only when the text is the member's own words and posting was the task's first call, and a switched-off room refuses it.
 
+**Secret links.** A secret link a task asks for (`istota-credential request-link`) goes to the asker by `enqueue_secret_link`: to the room it was asked in when that is the user's own private room on Talk, web or a one-to-one WhatsApp chat, else to `private_room_for`'s answer. It never falls back to the bell, which would copy the live link into the notification store, so with no private room it refuses `no_private_room`. A reply to or quote of a secret-link row reaches the next prompt as fixed text (`SECRET_LINK_SNAPSHOT`), never the link.
+
 **Confirmations.** A bare answer in a private room, after nothing parked in that room itself, resolves the user's one task whose private question is in that room; with more than one it asks for `!confirm <id> yes|no`. A bare yes in a shared room resolves nothing.
 
 **My notes.** A member's private notes about a shared room are `{bot_dir}/config/rooms/<canonical token>.md` in their workspace, inside the memory refusals with no new entry (`storage.room_notes_path`, `read_room_notes`, which falls back to the room's live aliases, `write_room_notes`). `private_replies.my_notes_room` loads them into the user half on the member's own speaking turn in the room (Talk, web, WhatsApp, or email when the stored turn is theirs), and on a guest turn for the host unless `guest_reply` is `direct`. They are edited from the web pane, `memory --room` from a private room, and read with `!room notes`, which is refused in every shared room. Deleting a room deletes every member's notes for it.
@@ -251,6 +255,7 @@ Column-level detail is in [database](database.md) and `schema.sql`.
 | `rooms/scopes.py` | What a task withholds, ambient memory, a task's groups |
 | `rooms/private_replies.py` | The private-room resolver, private delivery and the bell fallback, linking, whispers, private answers, guest proposals, held posts, My notes loading |
 | `rooms/lookup.py` | Resolving a room a person named |
+| `rooms/catch_up.py` | Folding an outage's late turns into one held catch-up task per room, and refusing a late answer |
 | `rooms/veto.py` | The veto, notices and the announcement |
 | `executor.py` | The room card, fencing, ambient memory in prompt assembly |
 | `transport/routing.py` | Refusing shared rooms as delivery destinations |
