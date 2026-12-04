@@ -363,6 +363,29 @@ class TestReportCommand:
             tmp_path=tmp_path, ledgers=ledgers)
         assert result.exit_code == 0
 
+    def test_balance_sheet_year_through_bean_query(self, runner, tmp_path, single_ledger):
+        # ISSUE-1040: the year reached the query only for the income statement.
+        ledger, ledgers = single_ledger
+        ledger.write_text(
+            'option "operating_currency" "USD"\n'
+            "2020-01-01 open Assets:Bank USD\n"
+            "2020-01-01 open Income:Salary USD\n"
+            '2023-03-01 * "Pay"\n'
+            "  Assets:Bank      100.00 USD\n"
+            "  Income:Salary   -100.00 USD\n"
+            '2025-06-01 * "Pay"\n'
+            "  Assets:Bank      900.00 USD\n"
+            "  Income:Salary   -900.00 USD\n"
+        )
+        result = _invoke(runner, ["report", "balance-sheet", "--year", "2023"],
+            tmp_path=tmp_path, ledgers=ledgers)
+        assert result.exit_code == 0, result.output
+        output = json.loads(result.output)
+        assert output["year"] == 2023
+        assert [(r["account"], r["sum(position)"].strip()) for r in output["results"]] == [
+            ("Assets:Bank", "100.00 USD"),
+        ]
+
 
 class TestWashSalesCommand:
     @patch("istota.money.core.ledger.run_bean_query")

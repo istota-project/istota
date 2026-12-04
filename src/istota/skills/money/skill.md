@@ -31,7 +31,7 @@ istota-skill money balances [--ledger NAME] [--account PATTERN]
 # Run a BQL query
 istota-skill money query "SELECT date, narration, account, position WHERE account ~ 'Expenses:Food' ORDER BY date DESC LIMIT 10" [--ledger NAME]
 
-# Generate financial reports
+# Generate financial reports (a balance sheet with --year is the balance at the end of that year)
 istota-skill money report income-statement [--year YYYY] [--ledger NAME]
 istota-skill money report balance-sheet [--year YYYY] [--ledger NAME]
 
