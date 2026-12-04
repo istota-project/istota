@@ -503,9 +503,13 @@ def poll_due_feeds(
     tests — a pacing test that really slept would be the slowest thing in the
     suite and would prove less than asserting on the gaps requested.
 
-    Three more things end a run early, each leaving the feeds it did not try
-    due and their error state untouched (#971). A feed whose host was
-    unreachable earlier in the run is skipped. A run in which
+    Three more things end a run early, and the feeds a run did not try keep
+    their error state (#971). A feed whose host was unreachable earlier in the
+    run is skipped, and moved back to just ahead of the feed that found the
+    host down, or each dead host would head the next run's list once per feed
+    it carries (ISSUE-1086). A host that answered earlier in the run moves
+    nothing. The two stops below leave the feeds they did not reach due. A run
+    in which
     ``UNREACHABLE_HOSTS_BEFORE_STOP`` hosts were unreachable and none answered
     stops, since that is a run with no network. And no fetch starts once the
     run is ``max_run_seconds`` old; ``0`` disables that bound.
@@ -526,14 +530,14 @@ def poll_due_feeds(
     now = now.astimezone(timezone.utc)
     sleep = sleep or time.sleep
     rng = rng or random.Random()
-    feeds = feeds_db.feeds_due_for_poll(conn, now=now)
-    if limit is not None:
-        feeds = feeds[:limit]
+    due = feeds_db.feeds_due_for_poll(conn, now=now)
+    feeds = due[:limit] if limit is not None else due
 
     started = time.monotonic()
     last_request_at: dict[str, float] = {}
     paced_seconds = 0.0
     unreachable_hosts: set[str] = set()
+    answered_hosts: set[str] = set()
     answered = False
 
     out: list[tuple[FeedRecord, FetchResult, int]] = []
@@ -597,9 +601,20 @@ def poll_due_feeds(
         out.append((feed, result, new_count))
         if result.error is None or result.host_answered:
             answered = True
+            answered_hosts.add(host)
         if not result.unreachable:
             continue
         unreachable_hosts.add(host)
+        # A host that answered earlier in this run is up and one feed on it
+        # is broken; its siblings keep their own schedules.
+        if host not in answered_hosts:
+            tried = {f.id for f, _, _ in out}
+            feeds_db.defer_feeds_ahead_of(
+                conn,
+                [f.id for f in due
+                 if f.id not in tried and poll_host(f.url, f.source_type or "") == host],
+                feed_id=feed.id,
+            )
         if not answered and len(unreachable_hosts) >= UNREACHABLE_HOSTS_BEFORE_STOP:
             logger.warning(
                 "poll_due_feeds stopped: %d host(s) unreachable and none answered; "
@@ -730,7 +745,9 @@ def _persist_poll(
                 file_url=safe_http_url(item.file_url),
                 media_url=safe_http_url(item.media_url),
                 media_type=item.media_type if safe_http_url(item.media_url) else None,
-                published_at=item.published_at,
+                published_at=feeds_db.normalize_published_at(
+                    item.published_at, fetched_iso,
+                ),
                 fetched_at=fetched_iso,
                 status="unread",
             )

@@ -4,6 +4,7 @@
     ApiError,
     getTaxEstimate,
     recalculateTaxEstimate,
+    type RequiredAnnualPayment,
     type TaxEstimateResponse,
   } from '$lib/money/api';
   import { selectedLedger } from '$lib/money/stores/ledger';
@@ -41,7 +42,7 @@
 
   const METHOD_OPTIONS = [
     { value: 'annualized', label: 'Annualized income' },
-    { value: 'safe_harbor', label: "Safe harbor (last year's tax)" },
+    { value: 'safe_harbor', label: 'Safe harbor (required annual payment)' },
   ];
 
   const scheduleRecalc = debounce(() => void recalc(), 400);
@@ -210,12 +211,30 @@
     return `${data.state} is not a state we recognise, so this estimate is federal only.`;
   });
 
-  // A safe harbor keyed on no prior-year AGI assumed 110%. Said here because
-  // it is the figure the user is about to pay.
+  // Last year's side of the required annual payment, keyed on no prior-year
+  // AGI, assumed 110%. Said here because it can set the figure the user is
+  // about to pay, on either method.
   let priorAgiMissing = $derived(
-    !!data && data.method === 'safe_harbor' && data.prior_year_agi === null,
+    !!data && data.safe_harbor_multiplier !== null && data.prior_year_agi === null,
   );
   let safeHarborPct = $derived(Math.round((data?.safe_harbor_multiplier ?? 1) * 100));
+
+  let showPriorYearRow = $derived(
+    !!data &&
+      (data.federal_required_annual_payment.prior_year !== null ||
+        (showState && data.state_required_annual_payment.prior_year !== null)),
+  );
+
+  // Which side of Form 1040-ES line 12c applied, in words.
+  function paymentSideNote(name: string, rap: RequiredAnnualPayment): string {
+    if (rap.prior_year === null) {
+      return `${name}: no prior-year tax is entered, so it is 90% of this year's tax.`;
+    }
+    if (rap.basis === 'prior_year') {
+      return `${name}: ${safeHarborPct}% of last year's tax (${fmtDollar(rap.prior_year)}) applies, since it is less than 90% of this year's (${fmtDollar(rap.current_year)}).`;
+    }
+    return `${name}: 90% of this year's tax (${fmtDollar(rap.current_year)}) applies, since it is not more than ${safeHarborPct}% of last year's (${fmtDollar(rap.prior_year)}).`;
+  }
 
   let stateColumnLabel = $derived(data && data.state ? `State (${data.state})` : 'State');
 
@@ -245,6 +264,14 @@
   });
 </script>
 
+{#snippet priorYearCell(rap: RequiredAnnualPayment)}
+  {#if rap.prior_year === null}
+    <span class="breakdown-val num dim">not entered</span>
+  {:else}
+    <span class="breakdown-val num">{fmtDollar(rap.prior_year)}</span>
+  {/if}
+{/snippet}
+
 <div class="tax-content">
   <!-- A failed recalculation keeps the estimate, with its message above it. -->
   <LoadState {loading} error={data ? null : error} empty={!data}>
@@ -269,8 +296,8 @@
 
       {#if priorAgiMissing}
         <Alert appearance="inline" variant="warn" class="page-notice">
-          Last year's adjusted gross income is not entered, so the safe harbor uses 110% of last
-          year's tax. If it was $150,000 or less, 100% is enough.
+          Last year's adjusted gross income is not entered, so the required annual payment counts
+          110% of last year's tax. If it was $150,000 or less, 100% is enough.
           <a href="{base}/money/settings/taxes">Enter it</a>
         </Alert>
       {/if}
@@ -612,6 +639,60 @@
               </p>
             </Disclosure>
 
+            <div class="record-group micro-label">Required annual payment</div>
+            <div class="record-row record-row--tree">
+              <span class="breakdown-label">90% of this year's tax</span>
+              <span class="breakdown-val num"
+                >{fmtDollar(data.federal_required_annual_payment.current_year)}</span
+              >
+              {#if showState}<span class="breakdown-val num"
+                  >{fmtDollar(data.state_required_annual_payment.current_year)}</span
+                >{/if}
+            </div>
+            {#if showPriorYearRow}
+              <div class="record-row record-row--tree">
+                <span class="breakdown-label">{safeHarborPct}% of last year's tax</span>
+                {@render priorYearCell(data.federal_required_annual_payment)}
+                {#if showState}{@render priorYearCell(data.state_required_annual_payment)}{/if}
+              </div>
+            {/if}
+            <div class="record-row record-row--tree highlight">
+              <span class="breakdown-label"
+                >Required annual payment <span class="caption">the smaller</span></span
+              >
+              <span class="breakdown-val num"
+                >{fmtDollar(data.federal_required_annual_payment.amount)}</span
+              >
+              {#if showState}<span class="breakdown-val num"
+                  >{fmtDollar(data.state_required_annual_payment.amount)}</span
+                >{/if}
+            </div>
+            <Disclosure class="info-panel" summary="How the required annual payment is chosen">
+              <p class="caption">
+                The required annual payment is what withholding and estimated tax have to reach to
+                avoid the federal underpayment penalty: the smaller of 90% of this year's projected
+                tax and {safeHarborPct}% of last year's tax (Form 1040-ES, line 12c). With no
+                prior-year tax entered, it is 90% of this year's tax alone.
+                {#if data.safe_harbor_multiplier !== null}
+                  {#if data.prior_year_agi === null}
+                    Last year's AGI is not entered, so 110% is assumed.
+                  {:else if safeHarborPct > 100}
+                    It is 110% because last year's AGI was over $150,000.
+                  {:else}
+                    It is 100% because last year's AGI was $150,000 or less.
+                  {/if}
+                {/if}
+              </p>
+              <p class="caption">
+                {paymentSideNote('Federal', data.federal_required_annual_payment)}
+                {#if showState}
+                  {paymentSideNote(data.state_name || 'State', data.state_required_annual_payment)}
+                  The state figure applies the federal rule to the state's tax. A state's own rule can
+                  differ, and it is not modelled here.
+                {/if}
+              </p>
+            </Disclosure>
+
             <div class="record-group micro-label">Credits and payments</div>
             <div class="record-row record-row--tree">
               <span class="breakdown-label">Withholding (annualized)</span>
@@ -643,26 +724,32 @@
             <Disclosure class="info-panel" summary="How the quarterly amount is determined">
               <p class="caption">
                 {#if data.method !== 'safe_harbor'}
-                  Net due = total annual liability - annualized withholding - estimated payments
-                  already made. Federal installments are 25% each quarter.
-                  {#if showState}{installmentDescription}{/if} As W-2 withholding and income data are
-                  updated each quarter, the per-quarter amount self-corrects.
+                  Each installment is worked through this quarter as the smaller of two amounts
+                  (Form 2210, Schedule AI): the annualized installment, 22.5%, 45%, 67.5% or 90% of
+                  the annualized tax, and the regular installment, 25% a quarter of the required
+                  annual payment. Withholding counts as paid in equal parts on each due date, and
+                  estimated payments already made are subtracted.
+                  {#if showState}{installmentDescription}{/if} This estimate projects the year from the
+                  income to date, so the annualized tax and this year's side of the required annual payment
+                  are the same projection, and the annualized installment never comes out below the regular
+                  one. This method therefore asks the same quarterly amount as safe harbor and differs
+                  only in Net due. If you expect less income for the rest of the year, the required annual
+                  payment, and with it this installment, can be lower than shown. Net due is the projected
+                  balance at filing: total liability less annualized withholding and the estimated payments
+                  already made.
                 {:else}
-                  Safe harbor pays {safeHarborPct}% of last year's total tax over the year, in four
-                  equal installments, less annualized withholding. Net due also subtracts the
-                  estimated payments already made.
-                  {#if data.prior_year_agi === null}
-                    Last year's AGI is not entered, so 110% is assumed.
-                  {:else if safeHarborPct > 100}
-                    It is 110% because last year's AGI was over $150,000.
+                  Safe harbor pays the required annual payment in four equal installments, less
+                  annualized withholding. Net due also subtracts the estimated payments already
+                  made.
+                  {#if showState}{installmentDescription}{/if}
+                  {#if data.federal_required_annual_payment.basis === 'prior_year'}
+                    Paid on time, last year's figure avoids the federal underpayment penalty however
+                    this year's income turns out.
                   {:else}
-                    It is 100% because last year's AGI was $150,000 or less.
-                  {/if}
-                  Paid on time, it avoids the federal underpayment penalty however this year's income
-                  turns out.
-                  {#if showState}
-                    The state figure applies the same rule to last year's state tax. A state's own
-                    safe-harbor rule can differ, and it is not modelled here.
+                    90% of this year's projected tax avoids the federal underpayment penalty only
+                    while the projection holds: if this year's tax turns out higher, so does the
+                    required payment{#if data.federal_required_annual_payment.prior_year !== null},
+                      up to last year's figure{/if}.
                   {/if}
                 {/if}
               </p>

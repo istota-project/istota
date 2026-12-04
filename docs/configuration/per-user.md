@@ -61,7 +61,7 @@ outbound_approval = "all"
 
 # What mail somebody else wrote may reach beyond email, skills, transcribe,
 # whisper and markets: skill names, plus `web` for the native web tools.
-# Refuses files, memory, recall and memory_search. Seed-only, as above: for an
+# Refuses files, memory, recall, memory_search and developer. Seed-only, as above: for an
 # existing user, `istota user ensure --correspondent-scope` or the admin user
 # editor.
 correspondent_scopes = ["calendar"]

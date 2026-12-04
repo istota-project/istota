@@ -137,4 +137,4 @@ def test_v11_migration_clears_a_stored_tumblr_key(tmp_path):
     assert rows[ids["leaked"]]["error_count"] == 3
     assert rows[ids["tumblr_other"]]["last_error"] == "tumblr payload has no `response` object"
     assert rows[ids["rss"]]["last_error"] == "The feed took too long to answer."
-    assert version == str(feeds_db.SCHEMA_VERSION) == "11"
+    assert version == str(feeds_db.SCHEMA_VERSION)

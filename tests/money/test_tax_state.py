@@ -171,12 +171,17 @@ class TestInstallmentSchedule:
         )
         q1 = _estimate(state="NY", config=cfg, current_quarter=1)
         assert q1.state_total_liability > 0
-        # Federal quarters, not California's 30%.
-        assert q1.state_quarterly_amount == round(q1.state_total_liability * 0.25, 2)
+        # Federal quarters, not California's 30%: the annualized method's 90%
+        # of a 25% share.
+        assert q1.state_quarterly_amount == round(
+            q1.state_total_liability * 0.90 * 0.25, 2
+        )
 
     def test_california_still_uses_thirty_percent_in_q1(self):
         q1 = _estimate(state="CA", current_quarter=1)
-        assert q1.state_quarterly_amount == round(q1.state_total_liability * 0.30, 2)
+        assert q1.state_quarterly_amount == round(
+            q1.state_total_liability * 0.90 * 0.30, 2
+        )
 
 
 class TestEstimateStateFields:

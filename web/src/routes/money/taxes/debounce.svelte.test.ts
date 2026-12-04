@@ -79,7 +79,15 @@ function estimate(): TaxEstimateResponse {
       verified_on: '',
     },
     state_rates: null,
+    prior_year_agi: null,
+    safe_harbor_multiplier: null,
+    federal_required_annual_payment: noPriorYear(),
+    state_required_annual_payment: noPriorYear(),
   } as unknown as TaxEstimateResponse;
+}
+
+function noPriorYear() {
+  return { amount: 0, basis: 'current_year', current_year: 0, prior_year: null } as const;
 }
 
 afterEach(() => {
@@ -212,33 +220,76 @@ describe('safe harbor', () => {
   }
 
   it('says when the prior-year AGI is missing and 110% was assumed', async () => {
-    vi.mocked(getTaxEstimate).mockResolvedValue(safeHarbor({}));
-    render(Page);
-    expect(await screen.findByText(/adjusted gross income is not entered/)).toBeTruthy();
-    await fireEvent.click(screen.getByText('How the quarterly amount is determined'));
-    expect(screen.getByText(/pays 110% of last year's total tax/)).toBeTruthy();
-    expect(screen.getByText(/110% is assumed/)).toBeTruthy();
-  });
-
-  it('names the reason for 100% and shows no notice', async () => {
+    // #1073's first scenario: 90% of a 20,000 tax against 110% of 40,000.
     vi.mocked(getTaxEstimate).mockResolvedValue(
-      safeHarbor({ prior_year_agi: 120_000, safe_harbor_multiplier: 1 }),
+      safeHarbor({
+        federal_required_annual_payment: {
+          amount: 18_000,
+          basis: 'current_year',
+          current_year: 18_000,
+          prior_year: 44_000,
+        },
+      }),
     );
     render(Page);
-    await fireEvent.click(await screen.findByText('How the quarterly amount is determined'));
-    expect(screen.getByText(/pays 100% of last year's total tax/)).toBeTruthy();
-    expect(screen.getByText(/AGI was \$150,000 or less/)).toBeTruthy();
-    expect(screen.queryByText(/adjusted gross income is not entered/)).toBeNull();
+    expect(await screen.findByText(/adjusted gross income is not entered/)).toBeTruthy();
+    expect(screen.getByText("110% of last year's tax")).toBeTruthy();
+    await fireEvent.click(screen.getByText('How the required annual payment is chosen'));
+    expect(screen.getByText(/110% is assumed/)).toBeTruthy();
+    expect(
+      screen.getByText(
+        /Federal: 90% of this year's tax \(\$18,000\.00\) applies, since it is not more than 110% of last year's \(\$44,000\.00\)/,
+      ),
+    ).toBeTruthy();
+    await fireEvent.click(screen.getByText('How the quarterly amount is determined'));
+    expect(screen.getByText(/only while the projection holds/)).toBeTruthy();
   });
 
-  it('shows no notice on the annualized method', async () => {
+  it('names the prior-year side when it is smaller, and the reason for 100%', async () => {
+    vi.mocked(getTaxEstimate).mockResolvedValue(
+      safeHarbor({
+        prior_year_agi: 120_000,
+        safe_harbor_multiplier: 1,
+        federal_required_annual_payment: {
+          amount: 15_000,
+          basis: 'prior_year',
+          current_year: 18_000,
+          prior_year: 15_000,
+        },
+      }),
+    );
+    render(Page);
+    await fireEvent.click(await screen.findByText('How the required annual payment is chosen'));
+    expect(
+      screen.getByText(
+        /Federal: 100% of last year's tax \(\$15,000\.00\) applies, since it is less/,
+      ),
+    ).toBeTruthy();
+    expect(screen.getByText(/AGI was \$150,000 or less/)).toBeTruthy();
+    expect(screen.queryByText(/adjusted gross income is not entered/)).toBeNull();
+    await fireEvent.click(screen.getByText('How the quarterly amount is determined'));
+    expect(screen.getByText(/however this year's income turns out/)).toBeTruthy();
+  });
+
+  it('shows the notice on the annualized method too, which takes the same payment', async () => {
     vi.mocked(getTaxEstimate).mockResolvedValue({
       ...estimate(),
       prior_year_agi: null,
-      safe_harbor_multiplier: null,
+      safe_harbor_multiplier: 1.1,
     });
+    render(Page);
+    expect(await screen.findByText(/adjusted gross income is not entered/)).toBeTruthy();
+  });
+
+  it('shows no notice and no prior-year row with no prior-year tax entered', async () => {
+    vi.mocked(getTaxEstimate).mockResolvedValue(estimate());
     render(Page);
     await screen.findByText('How income is annualized');
     expect(screen.queryByText(/adjusted gross income is not entered/)).toBeNull();
+    expect(screen.queryByText(/of last year's tax$/)).toBeNull();
+    await fireEvent.click(screen.getByText('How the required annual payment is chosen'));
+    expect(screen.getByText(/no prior-year tax is entered, so it is 90%/)).toBeTruthy();
+    await fireEvent.click(screen.getByText('How the quarterly amount is determined'));
+    expect(screen.getByText(/asks the same quarterly amount as safe harbor/)).toBeTruthy();
   });
 });
