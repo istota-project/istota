@@ -48,6 +48,14 @@ _TXN_AWAIT_FLOOR_SECONDS = 0.005
 # Participant cache: token -> (participants list, timestamp)
 _participant_cache: dict[str, tuple[list[dict], float]] = {}
 _PARTICIPANT_CACHE_TTL = 300  # 5 minutes
+# A roster this young was fetched in the pass syncing it, so it cannot predate
+# a join that pass saw.
+_ROSTER_CURRENT_SECONDS = 10.0
+
+
+def _roster_just_fetched(conversation_token: str) -> bool:
+    cached = _participant_cache.get(conversation_token)
+    return cached is not None and time.monotonic() - cached[1] < _ROSTER_CURRENT_SECONDS
 
 # Per page of the signaling drain's fetch: what `poll_messages(timeout=0)`
 # allowed the one request it used to make.
@@ -1541,9 +1549,42 @@ def _message_author(msg: dict, config: Config) -> ParticipantRef:
     )
 
 
+def _drop_departed_talk_members(
+    conn, room_token: str, present: list[str], present_users: set[str],
+) -> None:
+    """Take out of the room anyone the Talk roster had and no longer has (#1058).
+
+    A user with Talk history here who is on this roster by no ref and as no
+    user loses membership and handle, as a member who leaves a WhatsApp group
+    does, whether they left now, before this was fixed, or after hiding the
+    room. A web member never on the roster has no Talk row and stays, and a
+    group-owned room's membership follows its group.
+    """
+    if db.is_group_owned_room(db.get_room(conn, room_token)):
+        return
+    refs_by_user: dict[str, set[str]] = {}
+    for row in conn.execute(
+        "SELECT user_id, surface_ref FROM room_participants WHERE room_token = ? "
+        "AND surface = 'talk' AND user_id IS NOT NULL",
+        (room_token,),
+    ):
+        refs_by_user.setdefault(row["user_id"], set()).add(row["surface_ref"])
+    still_here = set(present)
+    for user_id, refs in refs_by_user.items():
+        if user_id in present_users or refs & still_here:
+            continue
+        held = conn.execute(
+            "SELECT 1 FROM room_members WHERE room_token = ? AND user_id = ? "
+            "UNION ALL SELECT 1 FROM web_chat_rooms WHERE user_id = ? AND token = ? LIMIT 1",
+            (room_token, user_id, user_id, room_token),
+        ).fetchone()
+        if held:
+            db.drop_web_room_member(conn, room_token, user_id)
+
+
 def _sync_talk_roster(
     conn, config: Config, conversation_token: str, roster: list[dict],
-    *, baseline: bool = False,
+    *, baseline: bool = False, current: bool = False,
 ) -> None:
     """Record a group room's live roster as its Talk participants.
 
@@ -1556,7 +1597,9 @@ def _sync_talk_roster(
 
     Anybody new on a roster starts an audience epoch (D3). Talk has no history
     acknowledgment of its own — people are added in Talk's UI, not through
-    istota — so a Talk join always splits. `baseline` records the roster as
+    istota — so a Talk join always splits. `current` says the roster was just
+    fetched rather than served from the participant cache: only then does
+    anyone it lacks leave the room, since a cached one can predate a join. `baseline` records the roster as
     the room's founders instead, which is what registering a Talk room on
     first sight passes. A room that already existed when epochs shipped has
     its first roster taken as its baseline too (`audience_baseline_pending`):
@@ -1570,6 +1613,7 @@ def _sync_talk_roster(
         return
     baseline = baseline or db.audience_baseline_pending(conn, room_token, "talk")
     present: list[str] = []
+    present_users: set[str] = set()
     for entry in roster:
         actor_id = entry.get("actorId") or ""
         if not actor_id or actor_id.casefold() == config.talk.bot_username.casefold():
@@ -1586,9 +1630,13 @@ def _sync_talk_roster(
             acknowledged=baseline,
         )
         present.append(ref.surface_ref)
+        if ref.user_id:
+            present_users.add(ref.user_id)
     db.sync_room_roster(
         conn, room_token=room_token, surface="talk", present=present,
     )
+    if current:
+        _drop_departed_talk_members(conn, room_token, present, present_users)
     if baseline:
         db.mark_audience_baseline(conn, room_token, "talk")
 
@@ -1839,7 +1887,10 @@ async def _process_poll_results(
                 )
                 if participants and conversation_token not in synced_rosters:
                     synced_rosters.add(conversation_token)
-                    _sync_talk_roster(conn, config, conversation_token, participants)
+                    _sync_talk_roster(
+                        conn, config, conversation_token, participants,
+                        current=_roster_just_fetched(conversation_token),
+                    )
                 is_multi_user = _is_multi_user(participants)
                 addressed = is_addressed(msg, config.talk.bot_username)
                 # An unmentioned turn in a group room is recorded and nothing

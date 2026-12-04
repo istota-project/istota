@@ -1441,6 +1441,7 @@ CREATE TABLE IF NOT EXISTS credential_task_grants (
     # Reads the `scheduled_jobs` columns added above. Its own transaction.
     _migrate_egress_seed_open(conn)
     _migrate_egress_retire_subjects(conn)
+    _migrate_departed_room_members(conn)
     # And then the inbox's one-shot seed, which needs that table to exist. It
     # takes a transaction of its own, so it commits whatever the migrations
     # above left open first (ISSUE-261); nothing after it depends on the
@@ -9023,6 +9024,77 @@ def _migrate_default_room(conn: sqlite3.Connection) -> None:
     conn.execute(
         "INSERT OR IGNORE INTO _migration_state (name) VALUES ('default_room_v1')"
     )
+
+
+def _migrate_departed_room_members(conn: sqlite3.Connection) -> None:
+    """Take out of WhatsApp group rooms the people who left before #1058.
+
+    The roster used the per-user hide for a member who left, so their web
+    handle survived (and a member who had hidden the room first kept handle and
+    dismissal). A WhatsApp roster comes from the group itself, so a user whose
+    every `whatsapp` participant row in a room has left has left the group:
+    their membership and handle go (`drop_web_room_member`). Talk is not
+    handled here: its participant rows can show a stale departure, so its
+    roster sync decides against a freshly fetched roster instead
+    (`_drop_departed_talk_members`), which also catches the earlier cases.
+
+    Then any handle left with no roster entry (`_on_room_roster`, not the
+    access check, which also refuses an archived group or a disabled identity)
+    and no dismissal: a hide always writes a dismissal, and every other way
+    out deletes the handle. Once, under `departed_room_members_v1`.
+    """
+    try:
+        if conn.execute(
+            "SELECT 1 FROM _migration_state WHERE name = 'departed_room_members_v1'"
+        ).fetchone():
+            return
+    except sqlite3.OperationalError:
+        return
+
+    try:
+        departed = conn.execute(
+            "SELECT DISTINCT p.room_token, p.user_id FROM room_participants p "
+            "JOIN room_bindings b ON b.room_token = p.room_token AND b.surface = 'whatsapp' "
+            "WHERE p.surface = 'whatsapp' AND p.user_id IS NOT NULL "
+            "AND NOT EXISTS (SELECT 1 FROM room_participants q WHERE q.room_token = p.room_token "
+            "  AND q.surface = 'whatsapp' AND q.user_id = p.user_id AND q.left_at IS NULL)"
+        ).fetchall()
+        for row in departed:
+            if get_room(conn, row["room_token"]) is None:
+                continue
+            if _whatsapp_former_host(conn, row["room_token"], row["user_id"]):
+                continue
+            drop_web_room_member(conn, row["room_token"], row["user_id"])
+
+        for handle in conn.execute("SELECT id, user_id, token FROM web_chat_rooms").fetchall():
+            token = _canonical_room_token(conn, handle["token"], cross_surface=False)
+            if get_room(conn, token) is None:
+                continue
+            if _on_room_roster(conn, token, handle["user_id"]):
+                continue
+            if is_room_dismissed(conn, token, handle["user_id"]):
+                continue
+            conn.execute("DELETE FROM web_chat_rooms WHERE id = ?", (handle["id"],))
+    except sqlite3.OperationalError as e:
+        missing = str(e).lower()
+        if "no such table" not in missing or not any(
+            table in missing
+            for table in ("room_members", "room_participants", "room_bindings", "web_chat_rooms")
+        ):
+            logger.warning("departed room member cleanup failed, will retry: %s", e)
+            return
+        # Fresh install: nobody has left anything yet.
+
+    conn.execute(
+        "INSERT OR IGNORE INTO _migration_state (name) VALUES ('departed_room_members_v1')"
+    )
+
+
+def _whatsapp_former_host(conn: sqlite3.Connection, room_token: str, user_id: str) -> bool:
+    """A D14 room keeps its host's membership: the host left, the room archived."""
+    room = get_room(conn, room_token)
+    return bool(room is not None and room.archived and _on_room_roster(conn, room_token, user_id)
+                and room.user_id == user_id)
 
 
 def _migrate_scheduled_transcript_cleanup(conn: sqlite3.Connection) -> None:
