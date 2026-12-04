@@ -12380,7 +12380,8 @@ def run_daemon(
         # clock seeded a hundred lines above and its own try/except — is one
         # table in `build_interval_gates` and one runner. Ordering is part of
         # the table: shared files before the TASKS.md poll, the backup
-        # staleness alert straight after the snapshot gate, heartbeats last.
+        # staleness alert straight after the snapshot gate, heartbeats then
+        # push dispatch last.
         _tick_interval_gates(
             interval_gates, gate_clocks, config, now, background_checks
         )
