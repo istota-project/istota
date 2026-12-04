@@ -524,6 +524,29 @@ def is_current_member(conn: sqlite3.Connection, room_token: str, user_id: str) -
     return present[0] == 0 or present[1] > 0
 
 
+def talk_conversation_readable(
+    conn: sqlite3.Connection, user_id: str, talk_token: str, *, here: str | None = None,
+) -> bool:
+    """Whether a task of ``user_id`` may read the Talk conversation ``talk_token``.
+
+    Talk is read with the bot's credentials, which reach every conversation the
+    bot is in, other users' private ones included. A task reads only the room it
+    was asked in (``here``) and rooms its user is a current member of. One rule
+    for `!search`'s Talk hits (#1092) and the nextcloud skill's read verbs
+    (#1106). A Talk token is mapped to its room first, since a promoted room's
+    Talk token is not its room token. Raises what the reads raise; a caller
+    fails toward hiding.
+    """
+    if not talk_token:
+        return False
+    if here and talk_token == here:
+        return True
+    room = db.resolve_room_token(conn, "talk", talk_token) or talk_token
+    if here and room == here:
+        return True
+    return is_current_member(conn, room, user_id)
+
+
 def turn_author(
     conn: sqlite3.Connection | None,
     task: "db.Task",

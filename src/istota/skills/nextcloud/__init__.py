@@ -728,6 +728,50 @@ def _audience_refusal(token: str, *, own_room: bool) -> dict | None:
     return None
 
 
+def _readable_conversations(tokens) -> set[str] | None:
+    """The Talk conversations among ``tokens`` the calling task may read (#1106).
+
+    The reads below run with the bot's credentials, which reach every
+    conversation the bot is in. A task reads only the room it was asked in and
+    rooms its user is a current member of (`rooms.scopes.talk_conversation_readable`,
+    the rule `!search` applies). None outside a task (an operator's shell): there
+    is no other user's reach to protect. A registry that cannot be read answers
+    nothing readable but the task's own room.
+    """
+    if not os.environ.get("ISTOTA_TASK_ID", "").strip():
+        return None
+    caller = _caller()
+    wanted = [t for t in tokens if t]
+    readable = {t for t in wanted if _is_own_room(t)}
+    db_path = os.environ.get("ISTOTA_DB_PATH", "")
+    if not caller or not db_path:
+        return readable
+    try:
+        from istota.rooms.scopes import talk_conversation_readable
+
+        with closing(connect_read_only(db_path)) as conn:
+            import sqlite3
+
+            conn.row_factory = sqlite3.Row  # the db helpers read rows by name
+            for token in wanted:
+                if token not in readable and talk_conversation_readable(conn, caller, token):
+                    readable.add(token)
+    except Exception:
+        return {t for t in wanted if _is_own_room(t)}
+    return readable
+
+
+def _read_refusal(token: str) -> dict | None:
+    """Refuse a read of a conversation the calling task may not read."""
+    readable = _readable_conversations([token])
+    if readable is None or token in readable:
+        return None
+    return error_envelope(
+        "that conversation is not one of yours, so this task cannot read it",
+        reason="not_your_conversation", token=token,
+    )
+
+
 def _room_summary(room: dict) -> dict:
     return {
         "token": room.get("token", ""),
@@ -742,6 +786,9 @@ def _room_summary(room: dict) -> dict:
 
 def cmd_talk_rooms(args):
     rooms = _talk_run(lambda c: c.list_conversations())
+    readable = _readable_conversations([r.get("token", "") for r in rooms])
+    if readable is not None:
+        rooms = [r for r in rooms if r.get("token", "") in readable]
     return {
         "untrusted": True,
         "notice": _UNTRUSTED_NOTICE,
@@ -751,6 +798,8 @@ def cmd_talk_rooms(args):
 
 
 def cmd_talk_room(args):
+    if (refusal := _read_refusal(args.token)) is not None:
+        return refusal
     room = _talk_run(lambda c: c.get_conversation_info(args.token))
     return {"untrusted": True, "notice": _UNTRUSTED_NOTICE, "room": _room_summary(room)}
 
@@ -915,6 +964,8 @@ def cmd_talk_invite(args):
 
 
 def cmd_talk_participants(args):
+    if (refusal := _read_refusal(args.token)) is not None:
+        return refusal
     people = _talk_run(lambda c: c.get_participants(args.token))
     return {
         "untrusted": True,
@@ -934,6 +985,8 @@ def cmd_talk_participants(args):
 
 
 def cmd_talk_read(args):
+    if (refusal := _read_refusal(args.token)) is not None:
+        return refusal
     messages = _talk_run(lambda c: c.fetch_chat_history(args.token, limit=args.limit))
     if args.since is not None:
         messages = [m for m in messages if int(m.get("id", 0) or 0) > args.since]
@@ -1051,6 +1104,8 @@ def _share_local_file(config: Config, token: str, path: str):
 
 
 def cmd_talk_mentions(args):
+    if (refusal := _read_refusal(args.token)) is not None:
+        return refusal
     people = _talk_run(lambda c: c.search_mentions(args.token, args.search))
     return {
         "untrusted": True,
@@ -1061,10 +1116,24 @@ def cmd_talk_mentions(args):
 
 
 def cmd_talk_search(args):
+    if args.token and (refusal := _read_refusal(args.token)) is not None:
+        return refusal
+    # From a task a search across conversations is filtered after the fetch,
+    # so ask for more than the limit and cut back to it.
+    filtering = not args.token and os.environ.get("ISTOTA_TASK_ID", "").strip()
+    fetch_limit = args.limit * 5 if filtering else args.limit
     data = _talk_run(
-        lambda c: c.search_messages(args.query, conversation_token=args.token, limit=args.limit)
+        lambda c: c.search_messages(args.query, conversation_token=args.token, limit=fetch_limit)
     )
     entries = data.get("entries", []) if isinstance(data, dict) else []
+    readable = _readable_conversations(
+        [(e.get("attributes") or {}).get("conversation", "") for e in entries]
+    )
+    if readable is not None:
+        entries = [
+            e for e in entries
+            if (e.get("attributes") or {}).get("conversation", "") in readable
+        ][:args.limit]
     return {
         "untrusted": True,
         "notice": _UNTRUSTED_NOTICE,

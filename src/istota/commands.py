@@ -3939,14 +3939,10 @@ def _talk_hit_visible(conn, user_id: str, here: str | None, token: str | None) -
     bot is in, other users' private rooms included. A hit stays only in the
     room the command was sent from or a room the user is a current member of.
     """
-    from istota.rooms.scopes import is_current_member
+    from istota.rooms.scopes import talk_conversation_readable
 
-    if not token:
-        return False
-    if token == here:
-        return True
     try:
-        return is_current_member(conn, token, user_id)
+        return talk_conversation_readable(conn, user_id, token or "", here=here)
     except Exception:  # noqa: BLE001 - fail toward hiding
         logger.debug("membership read failed for a Talk search hit", exc_info=True)
         return False

@@ -291,7 +291,11 @@ conversation — that is a share, so it grants everyone in the room access.
 From a task, the writes are refused (`reason: shared_room`) in a conversation
 anyone besides the user reads, other than a post into the room the task was
 asked in; from the user's private chat with you, `istota-skill room post` is
-the held route there.
+the held route there. The reads (`talk read`, `room`, `participants`,
+`mentions`, a `search --token`) are refused (`reason: not_your_conversation`)
+for a conversation that is not the one the task was asked in and not one of the
+user's own rooms, and `talk rooms` and a `search` without `--token` leave such
+conversations out.
 
 `talk delete` removes a conversation for everyone and refuses without
 `--confirmed`.
