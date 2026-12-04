@@ -572,6 +572,38 @@ class TestTheSignedPostRoute:
         with db.get_db(config.db_path) as conn:
             assert db.get_whatsapp_binding(conn, "alice").bsuid == ""
 
+    def test_an_oversized_callback_id_is_answered_not_redelivered_forever(
+        self, tmp_path, monkeypatch,
+    ):
+        """ISSUE-1070: a button id SQLite cannot bind must not 503 the batch.
+
+        `confirm:<20 digits>:yes` passed the decimal check, converted in Python
+        and raised `OverflowError` from sqlite3 in `get_task`. The batch rolled
+        back and answered 503, Meta redelivered it, and it failed the same way
+        each time, taking the text message beside it down too.
+        """
+        config = _config(tmp_path)
+        _bind(config, bootstrap_phone_number=USER_NUMBER)
+        client = _receiver(config, monkeypatch)
+        raw = _body(_payload(_value(
+            contacts=[_contact()],
+            messages=[
+                _text_message(message_id="wamid.ok", text="hello"),
+                _button_message(message_id="wamid.bad",
+                                payload=f"confirm:{'9' * 20}:yes"),
+            ],
+        )))
+
+        statuses = [
+            client.post(
+                "/webhooks/whatsapp", content=raw, headers=_post_headers(raw),
+            ).status_code
+            for _ in range(3)
+        ]
+
+        assert statuses == [200, 200, 200]
+        assert _counts(config, "processed_whatsapp", "tasks") == [2, 1]
+
     def test_the_route_never_logs_the_body_the_number_or_the_bsuid(
         self, tmp_path, monkeypatch, caplog,
     ):
@@ -1849,6 +1881,38 @@ class TestInboundDispositions:
         assert _dispositions(results) == ["callback_unmatched"]
         with db.get_db(config.db_path) as conn:
             assert db.get_task(conn, theirs).status == "pending_confirmation"
+
+    @pytest.mark.parametrize(
+        "task_id",
+        [
+            "9" * 20,                    # converts, then overflows SQLite's INTEGER
+            str(2**63),                  # one past the largest INTEGER
+            "9" * 5000,                  # past int()'s digit limit: ValueError
+            "\u0661\u0662",              # Arabic-Indic digits: int() folds to 12
+        ],
+        ids=["twenty-digits", "two-to-the-63", "five-thousand-digits", "arabic-indic"],
+    )
+    def test_a_callback_id_that_is_not_a_task_id_is_unmatched(self, tmp_path, task_id):
+        config = _config(tmp_path)
+        _bind(config, bootstrap_phone_number=USER_NUMBER, bsuid=USER_BSUID)
+        token = whatsapp_conversation_token("alice")
+        with db.get_db(config.db_path) as conn:
+            for _ in range(12):
+                held = db.create_task(
+                    conn, prompt="delete it", user_id="alice", source_type="whatsapp",
+                    conversation_token=token, output_target="whatsapp",
+                )
+            assert held == 12
+            db.set_task_confirmation(conn, held, "May I delete it?")
+
+        results = _handle(config, _payload(_value(
+            contacts=[_contact()],
+            messages=[_button_message(payload=f"confirm:{task_id}:yes")],
+        )))
+
+        assert _dispositions(results) == ["callback_unmatched"]
+        with db.get_db(config.db_path) as conn:
+            assert db.get_task(conn, 12).status == "pending_confirmation"
 
     def test_a_bare_yes_answers_only_this_conversations_question(self, tmp_path):
         config = _config(tmp_path)
