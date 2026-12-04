@@ -496,7 +496,7 @@ class TestByteCaps:
         seen_budgets = []
 
         def _download(email_id, target_dir=None, folder=None, config=None,
-                      max_total_bytes=None):
+                      max_total_bytes=None, max_count=None):
             seen_budgets.append(max_total_bytes)
             target_dir.mkdir(parents=True, exist_ok=True)
             path = target_dir / f"{email_id}.bin"

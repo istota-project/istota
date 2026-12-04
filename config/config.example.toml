@@ -732,6 +732,9 @@ email_max_body_chars = 32000
 # would cross the budget is skipped whole. 0 = unlimited.
 email_max_attachment_bytes = 26214400
 email_max_attachment_bytes_per_poll = 104857600
+# Attachments saved per message. The byte caps cost an empty part nothing, so
+# this bounds how many files one mail can put in the inbox. 0 = unlimited.
+email_max_attachments = 20
 # Seconds between checking for briefings to run
 briefing_check_interval = 60
 # Seconds between polling TASKS.md files for new tasks
