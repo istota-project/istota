@@ -1035,8 +1035,11 @@ def delete_profile(db_path: Path, user_id: str) -> bool:
     (with their bell rows), device tokens, quick note keys, secret links and
     their queued deliveries, location ingest tokens (with the legacy
     `overland` secret), the Istota calendar's events and feed token, the shared
-    sources with their secrets and credentials, and the managed-field record,
-    and the account leaves the system groups. The location receiver is signalled to
+    sources with their secrets and credentials, every other credential the user
+    holds (`credentials.user_removal`: the sign-in identity, the Google and
+    Nextcloud OAuth tokens, mail accounts, the `secrets` rows with the vault,
+    wallet cards and push devices), and the managed-field record, and the
+    account leaves the system groups. The location receiver is signalled to
     rebuild its token map.
 
     The avatar delete rides this function's own connection, inside the same
@@ -1100,6 +1103,9 @@ def delete_profile(db_path: Path, user_id: str) -> bool:
         secrets_store.delete_secret(
             db_path, user_id, "overland", "ingest_token", connection=conn,
         )
+        from istota.credentials.user_removal import delete_user_credentials  # noqa: PLC0415
+
+        delete_user_credentials(conn, user_id)
         # A re-created user starts unlocked: the next `--managed` converge
         # records what it asserts again.
         set_managed_fields(conn, user_id, ())

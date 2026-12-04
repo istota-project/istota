@@ -415,6 +415,20 @@ def delete_session_devices(conn: sqlite3.Connection, user_id: str, session_id: s
     _remove_files(credentials_dir, unqueued)
 
 
+def delete_user_devices(conn: sqlite3.Connection, user_id: str, *,
+                        credentials_dir: Path | None = None) -> None:
+    """Every registration of a removed user, their relay routes queued in the same savepoint; errors propagate."""
+    with _savepoint(conn, "delete_user_push_devices"):
+        removed = conn.execute(
+            "DELETE FROM push_devices WHERE user_id = ?"
+            " RETURNING relay_route_id, relay_credential_ref, relay_url",
+            (user_id,),
+        ).fetchall()
+        unqueued = _queue_removed_routes(conn, removed)
+        conn.execute("DELETE FROM push_state WHERE user_id = ?", (user_id,))
+    _remove_files(credentials_dir, unqueued)
+
+
 def registration_authorized(config, device: dict) -> bool:
     """Recheck enrollment authority before every send; legacy rows fail closed."""
     from istota.webui.auth import credential_still_valid
