@@ -403,14 +403,24 @@ def delete_identity(db_path: Path, user_id: str, *, protected_admins: set[str] |
         conn.execute("BEGIN IMMEDIATE")
         if protected_admins is not None:
             _protect_last_admin(conn, _require_identity(conn, user_id), protected_admins)
-        _invalidate_tokens(conn, user_id)
-        identity = _get_identity(conn, user_id)
-        if identity is None:
-            return False
-        epoch = max(identity.credential_epoch, _retired_epoch(conn, user_id)) + 1
-        conn.execute("""INSERT INTO web_auth_retired_epochs (user_id, credential_epoch) VALUES (?, ?)
-            ON CONFLICT(user_id) DO UPDATE SET credential_epoch = excluded.credential_epoch""", (user_id, epoch))
-        return conn.execute("DELETE FROM web_auth_identities WHERE user_id = ?", (user_id,)).rowcount > 0
+        return delete_identity_in(conn, user_id)
+
+
+def delete_identity_in(conn: sqlite3.Connection, user_id: str) -> bool:
+    """`delete_identity` on the caller's connection, inside its transaction.
+
+    The epoch is retired one past the identity's, so a session cookie minted
+    for this login fails validation even if an identity is created again under
+    the same id.
+    """
+    _invalidate_tokens(conn, user_id)
+    identity = _get_identity(conn, user_id)
+    if identity is None:
+        return False
+    epoch = max(identity.credential_epoch, _retired_epoch(conn, user_id)) + 1
+    conn.execute("""INSERT INTO web_auth_retired_epochs (user_id, credential_epoch) VALUES (?, ?)
+        ON CONFLICT(user_id) DO UPDATE SET credential_epoch = excluded.credential_epoch""", (user_id, epoch))
+    return conn.execute("DELETE FROM web_auth_identities WHERE user_id = ?", (user_id,)).rowcount > 0
 
 
 def touch_login(db_path: Path, user_id: str) -> None:

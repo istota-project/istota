@@ -2326,7 +2326,7 @@ def cmd_user_remove(args):
     if user_profiles.delete_profile(db_path, args.name):
         print(f"Removed profile row for {args.name!r}.")
     else:
-        print(f"No profile row for {args.name!r} (nothing to remove).")
+        print(f"No profile row for {args.name!r}; removed anything else left under that id.")
 
 
 #: `created_by` / `added_by` / `ended_by` for a write made through this CLI.
@@ -6123,9 +6123,8 @@ def main():
     user_show_parser = user_subparsers.add_parser("show", help="Show stored profile row as JSON")
     user_show_parser.add_argument("--name", required=True, help="User ID")
 
-    # user remove  (Phase 6: delete a user_profiles row, plus that user's avatar rows)
     user_remove_parser = user_subparsers.add_parser(
-        "remove", help="Remove a user's profile row and avatars"
+        "remove", help="Remove a user's profile row, credentials and the rows keyed on them"
     )
     user_remove_parser.add_argument("--name", required=True, help="User ID")
 

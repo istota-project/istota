@@ -208,7 +208,9 @@ def test_invalid_tokens_do_not_authenticate_or_change_password(db_path, identity
     elif invalid == "email":
         auth.upsert_identity(db_path, "alice", "new@example.com")
     elif invalid == "orphan":
-        user_profiles.delete_profile(db_path, "alice")
+        # The profile row alone: `delete_profile` takes the identity too (ISSUE-1015).
+        with db.get_db(db_path) as conn:
+            conn.execute("DELETE FROM user_profiles WHERE user_id = 'alice'")
     else:
         auth.delete_identity(db_path, "alice")
         auth.upsert_identity(db_path, "alice", identity.email)
