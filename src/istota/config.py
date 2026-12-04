@@ -665,6 +665,7 @@ class SchedulerConfig:
     email_max_body_chars: int = 32000  # the body is interpolated whole into the prompt, so one large message is its own amplification; truncated with a marker past this
     email_max_attachment_bytes: int = 26214400  # 25 MiB downloaded+uploaded per message
     email_max_attachment_bytes_per_poll: int = 104857600  # 100 MiB per poll tick, across every message in the batch
+    email_max_attachments: int = 20  # attachments saved per message; the byte caps cost an empty part nothing (ISSUE-1069). 0 = unlimited
     briefing_check_interval: int = 60  # seconds between briefing checks
     tasks_file_poll_interval: int = 30  # seconds between TASKS.md file polls (and briefing trigger files); 0 = off
     shared_file_check_interval: int = 120  # seconds between shared file organization checks; 0 = off

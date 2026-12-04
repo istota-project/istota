@@ -261,6 +261,7 @@ Whether the bot replies to a turn nobody addressed to it, in a room more than on
 | `email_max_body_chars` | `32000` | The body is interpolated whole into the prompt, so a single large message is its own amplification. Truncated with a marker past this; the full mail stays in the mailbox |
 | `email_max_attachment_bytes` | `26214400` | Attachment bytes **written to disk and uploaded** per message (25 MiB). Not a bound on the IMAP transfer — the client fetches and decodes the whole message before any part can be inspected. Whole attachments only: one that would cross the budget is skipped rather than truncated, and the prompt names it. 0 = unlimited |
 | `email_max_attachment_bytes_per_poll` | `104857600` | The same budget across one whole poll tick (100 MiB). A per-message cap alone bounds one message and not a batch of fifty. 0 = unlimited |
+| `email_max_attachments` | `20` | Attachments saved per message. The byte caps cost an empty attachment nothing, so without this one mail could put thousands of files in the inbox. The rest stay in the mailbox and the prompt says how many. 0 = unlimited |
 | `briefing_check_interval` | `60` | Seconds between briefing/job/cleanup checks |
 | `tasks_file_poll_interval` | `30` | Seconds between TASKS.md polls; `0` turns them off. With full Nextcloud integration a poll reads the mount only after `tree_watch_interval` saw a change, or hourly |
 | `shared_file_check_interval` | `120` | Seconds between shared file checks; `0` turns them off. Gated by the tree watch the same way |

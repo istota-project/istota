@@ -43,7 +43,8 @@ from istota.notifications.store import RaiseResult, deliver_pending, mark_delive
 from istota.mail.outbound_policy import effective_policy
 from istota.sharing import itip as sharing_itip
 from ...skills.email import (
-    attachment_leaf_name, download_attachments, list_emails, read_email,
+    attachment_count_cap, attachments_not_saved, download_attachments,
+    list_emails, read_email,
 )
 from ...storage import ensure_user_directories_v2, upload_file_to_inbox_v2
 from .._types import IncomingMessage
@@ -94,6 +95,9 @@ _HEADER_FROM_PROPERTY = re.compile(r"header\.from\s*=\s*([^\s;]*)", re.IGNORECAS
 # In the unscoped case the header is sender-supplied, and `[^\s;]+` has no length
 # bound of its own.
 _ECHOED_VALUE_MAX = 100
+
+# Attachment names not retrieved that the prompt lists one by one; the rest are counted.
+_SKIPPED_NAMES_LISTED = 20
 
 # The results RFC 7489 §11.2 registers. An unregistered token is bucketed to
 # "other" rather than carried through: it reaches the alert-dedup key, and in the
@@ -2478,6 +2482,7 @@ def poll_emails(config: Config) -> list[int]:
                             folder=config.email.poll_folder,
                             config=email_config,
                             max_total_bytes=message_attachment_cap,
+                            max_count=attachment_count_cap(sched.email_max_attachments),
                         )
                     if attachment_budget is not None:
                         for local_path in local_attachment_paths:
@@ -2497,11 +2502,9 @@ def poll_emails(config: Config) -> list[int]:
                     # reason a truncated body carries a marker: "see the attached
                     # invoice" with no invoice and no note reads as a message
                     # that never had one.
-                    downloaded_names = {p.name for p in local_attachment_paths}
-                    skipped_attachments = [
-                        name for name in declared_attachments
-                        if attachment_leaf_name(name) not in downloaded_names
-                    ]
+                    skipped_attachments, skipped_count = attachments_not_saved(
+                        declared_attachments, local_attachment_paths,
+                    )
 
                     # Upload attachments to user's Nextcloud inbox
                     attachment_paths = []
@@ -2548,7 +2551,8 @@ def poll_emails(config: Config) -> list[int]:
                         attachments_text = "\nAttachments (saved to your inbox):\n" + "\n".join(
                             f"  - {flatten_prompt_header(p)}" for p in attachment_paths
                         )
-                    if skipped_attachments:
+                    if skipped_count:
+                        listed = skipped_attachments[:_SKIPPED_NAMES_LISTED]
                         attachments_text += (
                             # Not only the budget since ISSUE-447: a name that
                             # would climb out of the destination, one carrying
@@ -2556,13 +2560,21 @@ def poll_emails(config: Config) -> list[int]:
                             # whose open fails are all skipped here too, and
                             # naming a single cause would be telling the model
                             # something false about a message it is acting on.
-                            "\nAttachments not retrieved (over the size budget, "
-                            "or the name was refused; still in the mailbox):\n"
+                            "\nAttachments not retrieved (over the size or count "
+                            "budget, or the name was refused; still in the mailbox):\n"
                             + "\n".join(
-                                f"  - {flatten_prompt_header(n)}"
-                                for n in skipped_attachments
+                                f"  - {flatten_prompt_header(n)}" for n in listed
                             )
                         )
+                        # The sender chooses how many parts a mail has, so the
+                        # names are listed only up to a bound, and parts sharing
+                        # a name are only counted (ISSUE-1069).
+                        unlisted = skipped_count - len(listed)
+                        if unlisted > 0 and listed:
+                            attachments_text += f"\n  - and {unlisted} more"
+                        elif unlisted > 0:
+                            attachments_text += f"  - {unlisted} attachments"
+
 
                     # Every value interpolated into the wrapper below is flattened
                     # to a single line first (ISSUE-274). The wrapper is a
