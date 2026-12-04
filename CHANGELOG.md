@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Tax estimates for 2025 use the standard deduction the 2025 Form 1040 uses.** The bundled 2025 figures predated the One Big Beautiful Bill Act, which raised them to $15,750 single and $31,500 married filing jointly, so a 2025 estimate deducted $750 or $1,500 too little and overstated federal tax.
 - **Monarch sync now imports every transaction in the window, not only the first 500.** It asked Monarch for one page of 500 and never for the next, so a first sync or a long lookback left the rest out while reporting success, and each later run asked for the same first page. It now pages through to the count Monarch reports, and fails the sync if Monarch leaves that count out.
 - **Importing a tax config refuses a filing status, state or tax year the estimate cannot use.** `istota money config import` stored a status such as `"MFJ"`, an unknown state code or an impossible year without checking, after which the estimate found no brackets and showed no federal tax. `istota money tax set` also took any year. Both now refuse what the settings page refuses.
 - **Work can no longer be put on a paid invoice or another client's invoice.** `money work update --invoice` added the entry to a paid invoice, raising its total and showing the work as paid on a date before it was done, and accepted an invoice belonging to a different client. Both are now refused with an error saying why; reopen a paid invoice with `invoice unpaid` first.

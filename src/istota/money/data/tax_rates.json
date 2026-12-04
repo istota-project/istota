@@ -290,13 +290,13 @@
   ],
   "federal": {
     "2025": {
-      "source": "IRS Rev. Proc. 2024-40",
-      "source_url": "https://www.irs.gov/pub/irs-drop/rp-24-40.pdf",
-      "verified_on": "2026-08-01",
-      "notes": "Brackets, standard deduction and QBI transcribed from Rev. Proc. 2024-40 sections .01, .15 and .27. Social Security wage base from SSA.",
+      "source": "IRS 2025 Form 1040 instructions; Rev. Proc. 2024-40",
+      "source_url": "https://www.irs.gov/pub/irs-pdf/i1040gi.pdf",
+      "verified_on": "2026-12-04",
+      "notes": "Brackets and QBI transcribed from Rev. Proc. 2024-40 sections .01 and .27 (https://www.irs.gov/pub/irs-drop/rp-24-40.pdf), checked against the 2025 Form 1040 instructions (tax computation worksheet) and the 2025 Form 8995 instructions. The standard deduction is not Rev. Proc. 2024-40's $15,000 / $30,000: OBBBA (Pub. L. 119-21, section 70102) raised it for 2025 to $15,750 single / $31,500 joint, as the 2025 Form 1040 instructions state under '2025 Changes'. Social Security wage base from SSA.",
       "filing_status": {
         "mfj": {
-          "standard_deduction": 30000,
+          "standard_deduction": 31500,
           "brackets": [
             [
               0,
@@ -332,7 +332,7 @@
           "additional_medicare_threshold": 250000
         },
         "single": {
-          "standard_deduction": 15000,
+          "standard_deduction": 15750,
           "brackets": [
             [
               0,
