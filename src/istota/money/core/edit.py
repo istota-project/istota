@@ -26,6 +26,7 @@ import os
 import re as _re
 import stat
 from contextlib import contextmanager
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 from istota.lib.atomic_write import write_bytes_atomic, write_text_atomic
@@ -297,6 +298,62 @@ def _norm_amount(s: str) -> str:
     return " ".join((s or "").split())
 
 
+_UNITS_RE = _re.compile(r"([-+]?(?:[\d,]*\.\d+|[\d,]+\.?))\s+([A-Z][A-Z0-9'._-]*)")
+
+
+def _split_comment(amount: str) -> tuple[str, str]:
+    """A posting's amount text, and the rest from the gap before its `; comment` on."""
+    idx = amount.find(";")
+    if idx == -1:
+        return amount.strip(), ""
+    head = amount[:idx]
+    gap = head[len(head.rstrip()):] or " "
+    return head.strip(), gap + amount[idx:].rstrip()
+
+
+def _units(text: str) -> tuple[Decimal, str] | None:
+    """A posting's units as `(number, currency)`, its cost and price set aside.
+
+    None for a blank leg, an arithmetic expression or anything else that is not
+    a plain number and currency.
+    """
+    body = _split_comment(text or "")[0]
+    for mark in ("{", "@"):
+        body = body.split(mark, 1)[0]
+    match = _UNITS_RE.fullmatch(body.strip())
+    if match is None:
+        return None
+    try:
+        return Decimal(match.group(1).replace(",", "")), match.group(2)
+    except InvalidOperation:
+        return None
+
+
+def _same_amount(ledger_text: str, shown: str) -> bool:
+    """Whether a posting's ledger amount is the one ``shown`` (ISSUE-1036).
+
+    ``shown`` is what a caller sent, often bean-query's rendering as the web
+    form has it: ` 10.00 USD` for the ledger's `10 USD`, `10.00 USD ; note`,
+    `10.00 EUR @ 1.10 USD`, or ` 10.56 USD` for `10.555 USD` rounded to the
+    display precision. Units are compared as numbers, and the ledger's number is
+    rounded to the shown precision only when it carries more places. Anything
+    that is not a plain amount on both sides falls back to comparing the text
+    before any comment.
+    """
+    ledger, given = _units(ledger_text), _units(shown)
+    if ledger is None or given is None:
+        return (_norm_amount(_split_comment(ledger_text or "")[0])
+                == _norm_amount(_split_comment(shown or "")[0]))
+    if ledger[1] != given[1]:
+        return False
+    if ledger[0] == given[0]:
+        return True
+    places = given[0].as_tuple().exponent
+    if not isinstance(places, int) or ledger[0].as_tuple().exponent >= places:
+        return False
+    return ledger[0].quantize(Decimal(1).scaleb(places)) == given[0]
+
+
 def edit_transaction(
     ledger_path: Path,
     txn_id: str,
@@ -439,7 +496,7 @@ def _edit_transaction_locked(
     # 2) Posting (account / amount).
     posting_changed = old_account is not None and (
         (new_account is not None and new_account != old_account)
-        or (new_position is not None and _norm_amount(new_position) != _norm_amount(old_position or ""))
+        or (new_position is not None and not _same_amount(old_position or "", new_position))
     )
     if posting_changed:
         # An exact amount match wins. A leg the ledger leaves blank (beancount
@@ -452,10 +509,10 @@ def _edit_transaction_locked(
             if not split or split[1] != old_account:
                 continue
             amount = split[3]
-            if not old_position or _norm_amount(amount) == _norm_amount(old_position):
+            if not old_position or _same_amount(amount, old_position):
                 exact_idx = idx
                 break
-            if not _norm_amount(amount) and blank_idx is None:
+            if not _split_comment(amount)[0] and blank_idx is None:
                 blank_idx = idx
         target_idx = exact_idx if exact_idx is not None else blank_idx
         if target_idx is not None:
@@ -468,9 +525,10 @@ def _edit_transaction_locked(
             # are fine.) See ISSUE-107.
             amount_changing = (
                 new_position is not None
-                and _norm_amount(new_position) != _norm_amount(amount)
+                and not _same_amount(amount, new_position)
             )
-            if amount_changing and ("{" in amount or "@" in amount):
+            amount_body = _split_comment(amount)[0]
+            if amount_changing and ("{" in amount_body or "@" in amount_body):
                 return {
                     "status": "error",
                     "error": (
@@ -480,12 +538,18 @@ def _edit_transaction_locked(
                     ),
                 }
             final_account = new_account or account
-            final_amount = new_position if new_position is not None else amount
-            if not _norm_amount(amount) and _norm_amount(final_amount) == _norm_amount(old_position or ""):
-                final_amount = amount  # keep a filled-in leg blank
+            body, comment = _split_comment(amount)
+            if not amount_changing or (
+                not body and _same_amount(old_position or "", new_position or "")
+            ):
+                # Same number, or a filled-in blank leg: keep the ledger's own
+                # spelling and comment rather than the form's rendering.
+                final_amount = amount.strip()
+            else:
+                final_amount = _norm_amount(new_position) + comment
             rebuilt = indent + final_account
             if final_amount:
-                rebuilt += "  " + _norm_amount(final_amount)
+                rebuilt += "  " + final_amount
             lines[target_idx] = rebuilt + newline
         else:
             return {
