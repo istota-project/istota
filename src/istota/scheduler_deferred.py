@@ -304,7 +304,7 @@ def _process_deferred_subtasks(
     # actually takes the default, and only for the first such child.
     inherited_model, dropped_model = _inherited_model(task, config)
     drop_reported = False
-    count = 0
+    created: list[str] = []
     with db.get_db(config.db_path) as conn:
         # Depth gate: refuse to extend a chain that's already at or past the cap.
         # parent_depth >= max_depth means a new child would land at depth+1 > max.
@@ -320,7 +320,7 @@ def _process_deferred_subtasks(
                 return 0
 
         for entry in data:
-            if count >= max_subtasks:
+            if len(created) >= max_subtasks:
                 logger.warning(
                     "Task %d hit deferred subtask limit (%d), ignoring remaining entries",
                     task.id, max_subtasks,
@@ -338,6 +338,12 @@ def _process_deferred_subtasks(
                 )
                 continue
             prompt = entry.get("prompt", "")
+            if not isinstance(prompt, str):
+                logger.warning(
+                    "Task %d deferred subtask 'prompt' is not text (%r), skipping",
+                    task.id, type(prompt).__name__,
+                )
+                continue
             if not prompt:
                 keys = sorted(entry.keys())
                 hint = ""
@@ -422,16 +428,16 @@ def _process_deferred_subtasks(
                     else None
                 ),
             )
-            count += 1
+            created.append(prompt)
 
-    if count:
+    if created:
         logger.info(
             "Created %d deferred subtasks for task %d (prompts: %s)",
-            count, task.id,
-            ", ".join(repr(e.get("prompt", "")[:80]) for e in data[:count]),
+            len(created), task.id,
+            ", ".join(repr(p[:80]) for p in created),
         )
     deferred.unlink(path)
-    return count
+    return len(created)
 
 
 def _process_deferred_istota_events(

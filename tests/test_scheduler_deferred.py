@@ -1319,3 +1319,46 @@ class TestThePurgesKeepList:
         lines = [r.getMessage() for r in caplog.records if "kv_ops" in r.getMessage()]
         assert len(lines) == 1
         assert "task 7" in lines[0]
+
+
+class TestSubtaskSummaryAfterSkippedEntries:
+    """ISSUE-1021: the summary log read `data[:count]`, the file's first
+    `count` entries, skipped ones included."""
+
+    def test_a_skipped_non_object_does_not_raise_after_the_commit(
+        self, config, db_path,
+    ):
+        with db.get_db(db_path) as conn:
+            task = _parent(conn)
+        user_temp = _write_subtask_file(
+            config, task, ["not an object", {"prompt": "real work"}],
+        )
+        path = user_temp / f"task_{task.id}_subtasks.json"
+
+        assert _process_deferred_subtasks(config, task, user_temp) == 1
+        assert _subtask(db_path).prompt == "real work"
+        assert not path.exists()
+
+    def test_the_log_names_the_prompts_that_were_created(
+        self, config, db_path, caplog,
+    ):
+        with db.get_db(db_path) as conn:
+            task = _parent(conn)
+        user_temp = _write_subtask_file(
+            config, task, [{"prompt": ""}, {"prompt": "real work"}],
+        )
+        with caplog.at_level(logging.INFO, logger="istota.scheduler"):
+            assert _process_deferred_subtasks(config, task, user_temp) == 1
+        summary = [r.getMessage() for r in caplog.records if "Created" in r.getMessage()]
+        assert summary == [
+            f"Created 1 deferred subtasks for task {task.id} (prompts: 'real work')"
+        ]
+
+    def test_a_prompt_that_is_not_text_is_skipped(self, config, db_path):
+        with db.get_db(db_path) as conn:
+            task = _parent(conn)
+        user_temp = _write_subtask_file(
+            config, task, [{"prompt": 123}, {"prompt": ["a"]}, {"prompt": "real work"}],
+        )
+        assert _process_deferred_subtasks(config, task, user_temp) == 1
+        assert _subtask(db_path).prompt == "real work"
