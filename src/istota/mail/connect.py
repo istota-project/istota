@@ -30,6 +30,7 @@ under ``src/istota``.
 
 from __future__ import annotations
 
+import email.utils
 import imaplib
 import smtplib
 import socket
@@ -47,6 +48,62 @@ except ImportError:
     MailboxLoginError = None
     MailboxStarttlsError = None
     check_command_status = None
+
+
+def _decode_value(value, encoding=None) -> str:
+    """imap-tools' `utils.decode_value`, also surviving a codec that cannot decode.
+
+    The library catches only LookupError, but a charset Python knows and cannot
+    decode with (`undefined`, `idna`) raises UnicodeError, out of every header,
+    body and filename accessor. One such mail failed the poll's whole listing
+    on every run (ISSUE-1068). Falls back as the library does for an unknown
+    charset.
+    """
+    if isinstance(encoding, str):
+        encoding = encoding.lower()
+    if isinstance(value, bytes):
+        try:
+            return value.decode(encoding or "utf-8", "ignore")
+        except (LookupError, UnicodeError):
+            return value.decode("utf-8", "ignore")
+    return value
+
+
+def _collapse_rfc2231_value(value, errors="replace", fallback_charset="us-ascii"):
+    """`email.utils.collapse_rfc2231_value`, also surviving a charset that cannot decode.
+
+    The same gap one level down: an RFC 2231 parameter (`boundary*=`,
+    `filename*=`, `name*=`) naming `undefined` or `idna` raises UnicodeError,
+    which the stdlib does not catch. Building the message raised for a boundary,
+    before any per-message handling could see it, and every body and attachment
+    read raised for a filename. Falls back as the stdlib does for an unknown
+    charset.
+    """
+    try:
+        return _STDLIB_COLLAPSE_RFC2231(value, errors, fallback_charset)
+    except UnicodeError:
+        if isinstance(value, tuple) and len(value) == 3:
+            return email.utils.unquote(value[2])
+        raise
+
+
+_STDLIB_COLLAPSE_RFC2231 = email.utils.collapse_rfc2231_value
+
+
+def _install_tolerant_decoding() -> None:
+    # `email.message` and imap-tools' `utils` look these up on their module at
+    # call time; `imap_tools.message` imported `decode_value` by name.
+    email.utils.collapse_rfc2231_value = _collapse_rfc2231_value
+    if MailBox is None:
+        return
+    import imap_tools.message
+    import imap_tools.utils
+
+    imap_tools.utils.decode_value = _decode_value
+    imap_tools.message.decode_value = _decode_value
+
+
+_install_tolerant_decoding()
 
 SECURITY_MODES = ("tls", "starttls")
 DEFAULT_IMAP_TIMEOUT = 30
