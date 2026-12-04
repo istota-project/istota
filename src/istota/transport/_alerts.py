@@ -116,6 +116,7 @@ def push_off_surface(
     """
     from istota import db
     from istota.notifications import delivery as notifications
+    from istota.notifications.store import delivery_reference
     from istota.notifications.store import mark_delivered
 
     if raised is None or not raised.deliver or not raised.user_id:
@@ -135,7 +136,7 @@ def push_off_surface(
         sent = notifications.send_notification(
             config, raised.user_id, raised.text, surface=descriptor,
             title=raised.title,
-            reference_id=f"{reference_prefix}:{raised.notification_id}",
+            reference_id=delivery_reference(raised, reference_prefix),
         )
     except Exception:
         logger.warning("%s.alert.not_delivered", exclude_surface, exc_info=True)

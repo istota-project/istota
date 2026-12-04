@@ -89,3 +89,37 @@ def test_the_episode_survives_the_hand_off_to_the_daemon(tmp_path):
     taken = store._take_handoffs(config)
     assert [store.delivery_reference(r) for r in taken] == [store.delivery_reference(reopened)]
     assert store.delivery_reference(reopened) != store.delivery_reference(first)
+
+
+def test_an_alert_pushed_off_its_surface_is_sent_again_when_it_reopens(tmp_path, monkeypatch):
+    # `push_off_surface` keyed its send `<prefix>:<id>`, so the Baileys
+    # session-down alert reached an SMS route once and never again (#1097).
+    from istota.transport._alerts import push_off_surface
+
+    calls = []
+    config = _config(tmp_path)
+    config.users["alice"].routing = {"alert": "sms"}
+    providers = _providers(_adapter(
+        lambda req: calls.append(req.text) or SmsSendResult(f"m{len(calls)}", "accepted", 1)
+    ))
+    monkeypatch.setattr(
+        "istota.transport.sms.providers.registry.make_provider_registry",
+        lambda _config: providers,
+    )
+
+    def outage():
+        with db.get_db(config.db_path) as conn:
+            raised = store.write_notification(
+                conn, "alice", source="task_alert", dedup_key="whatsapp-session-down",
+                title="WhatsApp is disconnected", body="Re-pair it.",
+            )
+        assert push_off_surface(
+            config, raised, exclude_surface="whatsapp",
+            reference_prefix="istota:whatsapp:baileys",
+        )
+        return raised
+
+    first = outage()
+    _resolve(config, first.notification_id)
+    outage()
+    assert len(calls) == 2, calls

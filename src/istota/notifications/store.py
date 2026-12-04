@@ -122,17 +122,19 @@ class RaiseResult:
     episode: int = 1
 
 
-def delivery_reference(result: RaiseResult) -> str:
+def delivery_reference(result: RaiseResult, prefix: str = "notification") -> str:
     """The send's reference: per delivery episode, not per row (#1097).
 
     A reopen keeps the row's id, and the SMS and WhatsApp ledgers return a
-    settled send for a reference they have seen, so `notification:<id>` alone
-    made every reopen a silent no-op stamped delivered. The first episode keeps
-    the bare form every send before this used.
+    settled send for a reference they have seen, so `<prefix>:<id>` alone made
+    every reopen a silent no-op stamped delivered. The first episode keeps the
+    bare form every send before this used. Every send keyed on a notification
+    row builds its reference here: `deliver_pending` (`notification`), the
+    scheduler's parked question (`confirmation`) and `push_off_surface`.
     """
     if result.episode <= 1:
-        return f"notification:{result.notification_id}"
-    return f"notification:{result.notification_id}:{result.episode}"
+        return f"{prefix}:{result.notification_id}"
+    return f"{prefix}:{result.notification_id}:{result.episode}"
 
 
 @dataclass(frozen=True)
