@@ -785,3 +785,5 @@ class TestPriorYearAgiThroughTheRoutes:
         ).json()
         assert body["safe_harbor_multiplier"] == 1.00
         assert body["federal_quarterly_amount"] == pytest.approx(15_000)
+        # Net due is after the estimated payments, on this method too (#1045).
+        assert body["federal_net_due"] == pytest.approx(15_000)

@@ -1154,3 +1154,52 @@ class TestSafeHarborKeysOnPriorYearAgi:
         )
         assert r.safe_harbor_multiplier is None
 
+
+class TestSafeHarborNetDueSubtractsEstimatedPayments:
+    """Net due is what is left after estimated payments, on both methods (#1045)."""
+
+    def _estimate(self, method):
+        return estimate_quarterly_tax(
+            se_income_ytd=0, w2_income=50_000, w2_federal_withholding=0,
+            w2_state_withholding=0, federal_estimated_paid=15_000,
+            state_estimated_paid=3_000, filing_status="single", tax_year=2026,
+            method=method, prior_year_federal_tax=20_000,
+            prior_year_state_tax=4_000, prior_year_agi=100_000,
+            current_quarter=4, income_months=12, state="CA",
+        )
+
+    def test_the_issue_scenario(self):
+        # Q4, prior-year tax 20,000 at 100%, 15,000 paid: 5,000 left, all of
+        # it due this quarter. Net due read 20,000.
+        r = self._estimate("safe_harbor")
+        assert r.federal_net_due == pytest.approx(5_000)
+        assert r.federal_quarterly_amount == pytest.approx(5_000)
+
+    def test_state_net_due_too(self):
+        r = self._estimate("safe_harbor")
+        assert r.state_net_due == pytest.approx(1_000)
+        assert r.state_quarterly_amount == pytest.approx(1_000)
+
+    def test_the_quarterly_figure_is_unchanged_mid_year(self):
+        # Q2: 50% of 20,000 is 10,000 cumulative; 6,000 paid leaves 4,000 this
+        # quarter, while 14,000 remains for the year.
+        r = estimate_quarterly_tax(
+            se_income_ytd=0, w2_income=50_000, w2_federal_withholding=0,
+            w2_state_withholding=0, federal_estimated_paid=6_000,
+            state_estimated_paid=0, filing_status="single", tax_year=2026,
+            method="safe_harbor", prior_year_federal_tax=20_000,
+            prior_year_agi=100_000, current_quarter=2, income_months=12,
+        )
+        assert r.federal_quarterly_amount == pytest.approx(4_000)
+        assert r.federal_net_due == pytest.approx(14_000)
+
+    def test_overpaid_floors_at_zero(self):
+        r = estimate_quarterly_tax(
+            se_income_ytd=0, w2_income=50_000, w2_federal_withholding=0,
+            w2_state_withholding=0, federal_estimated_paid=25_000,
+            state_estimated_paid=0, filing_status="single", tax_year=2026,
+            method="safe_harbor", prior_year_federal_tax=20_000,
+            prior_year_agi=100_000, current_quarter=4, income_months=12,
+        )
+        assert r.federal_net_due == 0
+        assert r.federal_quarterly_amount == 0

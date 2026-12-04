@@ -649,7 +649,8 @@
                   updated each quarter, the per-quarter amount self-corrects.
                 {:else}
                   Safe harbor pays {safeHarborPct}% of last year's total tax over the year, in four
-                  equal installments, less annualized withholding.
+                  equal installments, less annualized withholding. Net due also subtracts the
+                  estimated payments already made.
                   {#if data.prior_year_agi === null}
                     Last year's AGI is not entered, so 110% is assumed.
                   {:else if safeHarborPct > 100}

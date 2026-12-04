@@ -16588,8 +16588,8 @@ const handlers: MockHandler[] = [
         const stateTotalRequired = stateAvailable
           ? Math.max(0, config.prior_year_state_tax * safeHarborMult - stateWithholdingAnnual)
           : 0;
-        federalNetDue = fedTotalRequired;
-        stateNetDue = stateTotalRequired;
+        federalNetDue = Math.max(0, fedTotalRequired - opts.federalEstimatedPaid);
+        stateNetDue = Math.max(0, stateTotalRequired - opts.stateEstimatedPaid);
         fedQuarterly = round2(
           Math.max(
             0,

@@ -615,11 +615,15 @@ def estimate_quarterly_tax(
         state_target = (
             prior_year_state_tax * sh_mult if state_result.available else 0.0
         )
-        federal_net_due = max(0, federal_target - fed_withholding_annual)
-        state_net_due = max(0, state_target - state_withholding_annual)
-        fed_cumulative_due = federal_net_due * FED_CUMULATIVE_PCT[current_quarter]
+        # Net due is what is left after estimated payments, as on the
+        # annualized branch; the installment works from the year's total.
+        fed_total_required = max(0, federal_target - fed_withholding_annual)
+        state_total_required = max(0, state_target - state_withholding_annual)
+        federal_net_due = max(0, fed_total_required - federal_estimated_paid)
+        state_net_due = max(0, state_total_required - state_estimated_paid)
+        fed_cumulative_due = fed_total_required * FED_CUMULATIVE_PCT[current_quarter]
         fed_quarterly = round(max(0, fed_cumulative_due - federal_estimated_paid), 2)
-        state_cumulative_due = state_net_due * state_cumulative[current_quarter - 1]
+        state_cumulative_due = state_total_required * state_cumulative[current_quarter - 1]
         state_quarterly = round(max(0, state_cumulative_due - state_estimated_paid), 2)
     else:
         federal_net_due = max(
