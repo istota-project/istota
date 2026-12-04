@@ -30,6 +30,7 @@ from istota.config import (
     UserConfig,
     WebConfig,
     load_config,
+    refresh_user_profiles_if_changed,
 )
 
 
@@ -3618,7 +3619,13 @@ class TestProfileEndpoints:
             assert me.json()["show_nav_unread_badges"] is enabled
             profile = await client.get("/istota/api/settings/profile", cookies=cookies)
             assert profile.json()["profile"]["show_nav_unread_badges"] is enabled
-        assert cfg.users["alice"].show_nav_unread_badges is False
+            # The save reaches the running process's config on its next
+            # refresh. Unthrottled here: the request path refreshes at most once
+            # a second, so which of the two saves it saw depended on load
+            # (ISSUE-1105), and the old final read of the cache passed on a
+            # quiet machine only because no refresh had run at all.
+            refresh_user_profiles_if_changed(cfg)
+            assert cfg.users["alice"].show_nav_unread_badges is enabled
 
     @pytest.mark.parametrize("invalid", [1, "true", "invalid", None, [], {}])
     async def test_nav_badge_preference_rejects_invalid_boolean(self, tmp_path, client, app, invalid):
