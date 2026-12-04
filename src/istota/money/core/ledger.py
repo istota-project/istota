@@ -203,9 +203,17 @@ def report(ledger_path: Path, report_type: str, year: int | None = None) -> dict
             ORDER BY year, month, account
         """
     elif report_type == "balance-sheet":
-        bql = """
+        # A balance sheet for a year is the balance at its end.
+        date_filter = ""
+        if year:
+            try:
+                year_end = date(year + 1, 1, 1)
+            except (ValueError, OverflowError):
+                return {"status": "error", "error": f"Year out of range: {year}"}
+            date_filter = f"\n            AND date < {year_end.isoformat()}"
+        bql = f"""
             SELECT account, sum(position)
-            WHERE account ~ '^(Assets|Liabilities|Equity):'
+            WHERE account ~ '^(Assets|Liabilities|Equity):'{date_filter}
             GROUP BY account
             ORDER BY account
         """

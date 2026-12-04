@@ -183,6 +183,73 @@ class TestReport:
         assert result["status"] == "error"
 
 
+_BALANCE_SHEET_LEDGER = """
+option "operating_currency" "USD"
+
+2020-01-01 open Assets:Bank USD
+2020-01-01 open Liabilities:Card USD
+2020-01-01 open Equity:Opening USD
+2020-01-01 open Income:Salary USD
+2020-01-01 open Expenses:Food USD
+
+2023-03-01 * "Pay"
+  Assets:Bank      100.00 USD
+  Income:Salary   -100.00 USD
+
+2023-12-31 * "Dinner on the last day of the year"
+  Expenses:Food     40.00 USD
+  Liabilities:Card -40.00 USD
+
+2024-01-01 * "Dinner on the first day of the next year"
+  Expenses:Food     15.00 USD
+  Liabilities:Card -15.00 USD
+
+2025-06-01 * "Pay"
+  Assets:Bank      900.00 USD
+  Income:Salary   -900.00 USD
+"""
+
+
+def _balance_sheet_ledger(tmp_path):
+    ledger = tmp_path / "main.beancount"
+    ledger.write_text(_BALANCE_SHEET_LEDGER)
+    ok, errors = run_bean_check(ledger)
+    assert ok, errors
+    return ledger
+
+
+def _amounts(result):
+    return {row["account"]: row["sum(position)"].strip() for row in result["results"]}
+
+
+class TestBalanceSheetThroughBeanQuery:
+    """A balance sheet for a year is the balance at its end (ISSUE-1040)."""
+
+    def test_year_reports_the_balance_at_the_end_of_that_year(self, tmp_path):
+        result = report(_balance_sheet_ledger(tmp_path), "balance-sheet", 2023)
+        assert result["status"] == "ok", result
+        assert result["year"] == 2023
+        assert _amounts(result) == {
+            "Assets:Bank": "100.00 USD",
+            "Liabilities:Card": "-40.00 USD",
+        }
+
+    def test_no_year_reports_the_balance_today(self, tmp_path):
+        result = report(_balance_sheet_ledger(tmp_path), "balance-sheet")
+        assert result["status"] == "ok", result
+        assert result["year"] is None
+        assert _amounts(result) == {
+            "Assets:Bank": "1000.00 USD",
+            "Liabilities:Card": "-55.00 USD",
+        }
+
+    @pytest.mark.parametrize("year", [9999, 2**31])
+    def test_year_out_of_range_is_an_error(self, tmp_path, year):
+        result = report(_balance_sheet_ledger(tmp_path), "balance-sheet", year)
+        assert result["status"] == "error"
+        assert str(year) in result["error"]
+
+
 class TestLots:
     @patch("istota.money.core.ledger.run_bean_query")
     def test_success(self, mock_query):
