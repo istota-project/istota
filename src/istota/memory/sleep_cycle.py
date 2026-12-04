@@ -571,15 +571,83 @@ def _format_task_section(
     return parts
 
 
+def _window_start(lookback_hours: int, *, ran_before: bool) -> str:
+    """Where a run's window starts, in `completed_at`'s text form.
+
+    The watermark is what keeps a run from reading a task twice (ISSUE-1077);
+    the window only bounds how old an unread task may be. A first run reads
+    `lookback_hours`. A run after an earlier one reads twice that, so a task
+    the previous run could not read still reaches this one: one that finished
+    during its brain call, a night that wrote nothing (ISSUE-1078), a run that
+    fired later than the one before. Built with `strftime`, never
+    `isoformat`: the two are compared as text, and an ISO `T` sorts above
+    every time on its own day, which hid a whole day of tasks from the window.
+    """
+    hours = lookback_hours * (2 if ran_before else 1)
+    return db.sql_datetime_from_epoch(time.time() - hours * 3600)
+
+
+def _last_read(
+    tasks: list, mark: tuple[str | None, int | None],
+) -> tuple[str | None, int | None]:
+    """The watermark after reading ``tasks``: the latest by ``(completed_at, id)``.
+
+    Taken from what the query returned, not from a fresh look after the brain
+    call, which counted a task that finished during the call as read
+    (ISSUE-1077). It covers the tasks the gather then filters out too, so they
+    are not read again every night. ``mark`` stands when nothing was read.
+    """
+    last = mark if mark[0] is not None else None
+    for task in tasks:
+        if not task.completed_at:
+            continue
+        key = (task.completed_at, task.id)
+        if last is None or key > last:
+            last = key
+    return last if last is not None else mark
+
+
+def _user_day_tasks(
+    conn: "db.sqlite3.Connection",
+    user_id: str,
+    lookback_hours: int,
+    mark: tuple[str | None, int | None],
+    *,
+    ran_before: bool,
+) -> list:
+    """The user's completed tasks after ``mark``, inside the window."""
+    return db.get_completed_tasks_since(
+        conn, user_id, _window_start(lookback_hours, ran_before=ran_before),
+        after_task_id=mark[1], after_completed_at=mark[0],
+    )
+
+
 def gather_day_data(
     config: Config,
     conn: "db.sqlite3.Connection",
     user_id: str,
     lookback_hours: int,
     after_task_id: int | None,
+    *,
+    after_completed_at: str | None = None,
+    ran_before: bool = False,
+) -> str:
+    """The day's interaction data for memory extraction, after the watermark."""
+    tasks = _user_day_tasks(
+        conn, user_id, lookback_hours, (after_completed_at, after_task_id),
+        ran_before=ran_before,
+    )
+    return format_day_data(config, conn, user_id, tasks)
+
+
+def format_day_data(
+    config: Config,
+    conn: "db.sqlite3.Connection",
+    user_id: str,
+    tasks: list,
 ) -> str:
     """
-    Gather the day's interaction data for memory extraction.
+    Format the day's tasks for memory extraction.
 
     Separates interactive conversations from automated/scheduled output
     with clear section headers so the extraction LLM can distinguish
@@ -589,11 +657,6 @@ def gather_day_data(
     to preserve conclusions and decisions. Interactive tasks get 80% of
     the budget when automated tasks are also present.
     """
-    since = datetime.now(tz=ZoneInfo("UTC")) - timedelta(hours=lookback_hours)
-    # DB stores naive UTC timestamps, so strip tzinfo for comparison
-    since_str = since.replace(tzinfo=None).isoformat()
-
-    tasks = db.get_completed_tasks_since(conn, user_id, since_str, after_task_id)
     # A task in front of more than one human is extracted into nobody's
     # personal memory (multiplayer: shared room -> CHANNEL.md only). Its turns
     # name the other people in the room, and the principal repeating a
@@ -1060,17 +1123,20 @@ def process_user_sleep_cycle(
     except Exception as e:
         logger.debug("curation sidecar migration failed for %s: %s", user_id, e)
 
-    # Get last run state
-    last_run_at, last_task_id = db.get_sleep_cycle_last_run(conn, user_id)
-
-    # Gather day data
-    day_data = gather_day_data(
-        config, conn, user_id, sleep_config.lookback_hours, last_task_id
+    last_run_at, _ = db.get_sleep_cycle_last_run(conn, user_id)
+    mark = db.get_sleep_cycle_cursor(conn, user_id)
+    last_task_id = mark[1]
+    tasks = _user_day_tasks(
+        conn, user_id, sleep_config.lookback_hours, mark,
+        ran_before=last_run_at is not None,
     )
+    # What this run will have read if it gets as far as moving the watermark.
+    read_to = _last_read(tasks, mark)
+    day_data = format_day_data(config, conn, user_id, tasks)
 
     if not day_data.strip():
         logger.info("Sleep cycle for %s: no new interactions, skipping", user_id)
-        db.set_sleep_cycle_last_run(conn, user_id, last_task_id)
+        db.set_sleep_cycle_last_run(conn, user_id, read_to[1], read_to[0])
         return False
 
     # Load existing memory to avoid duplication
@@ -1118,7 +1184,7 @@ def process_user_sleep_cycle(
     if output == NO_NEW_MEMORIES:
         logger.info("Sleep cycle for %s: no new memories to save", user_id)
         # Still update state so we don't reprocess these tasks
-        _update_state(config, conn, user_id, last_task_id)
+        db.set_sleep_cycle_last_run(conn, user_id, read_to[1], read_to[0])
         return False
 
     # Parse structured output (memories + facts + topics + playbooks)
@@ -1128,7 +1194,7 @@ def process_user_sleep_cycle(
 
     if not memories_text or memories_text == NO_NEW_MEMORIES:
         logger.info("Sleep cycle for %s: no memories after parsing", user_id)
-        _update_state(config, conn, user_id, last_task_id)
+        db.set_sleep_cycle_last_run(conn, user_id, read_to[1], read_to[0])
         return False
 
     # Sanity check: real memory output is a list of `- ...` bullets. When the
@@ -1142,13 +1208,13 @@ def process_user_sleep_cycle(
             "(treating as malformed). First 200 chars: %r",
             user_id, memories_text[:200],
         )
-        _update_state(config, conn, user_id, last_task_id)
+        db.set_sleep_cycle_last_run(conn, user_id, read_to[1], read_to[0])
         return False
 
     # Write dated memory file (only the human-readable memories)
     if not config.has_workspace:
         logger.warning("Sleep cycle requires mount mode, skipping file write for %s", user_id)
-        _update_state(config, conn, user_id, last_task_id)
+        db.set_sleep_cycle_last_run(conn, user_id, read_to[1], read_to[0])
         return False
 
     context_dir = _get_mount_path(config, get_user_memories_path(user_id))
@@ -1259,8 +1325,7 @@ def process_user_sleep_cycle(
         except Exception as e:
             logger.warning("Playbook processing failed for %s: %s", user_id, e)
 
-    # Update state
-    _update_state(config, conn, user_id, last_task_id)
+    db.set_sleep_cycle_last_run(conn, user_id, read_to[1], read_to[0])
 
     # Clean up old memory files
     cleanup_old_memory_files(config, user_id, sleep_config.memory_retention_days)
@@ -1909,23 +1974,6 @@ def _curate_user_memory_at(
     return True
 
 
-def _update_state(
-    config: Config,
-    conn: "db.sqlite3.Connection",
-    user_id: str,
-    previous_last_task_id: int | None,
-) -> None:
-    """Update sleep cycle state with the latest completed task ID."""
-    # Find the latest completed task ID for this user
-    since = (datetime.now(tz=ZoneInfo("UTC")) - timedelta(hours=48)).replace(tzinfo=None).isoformat()
-    tasks = db.get_completed_tasks_since(conn, user_id, since, previous_last_task_id)
-    if tasks:
-        latest_id = tasks[-1].id
-    else:
-        latest_id = previous_last_task_id
-    db.set_sleep_cycle_last_run(conn, user_id, latest_id)
-
-
 def cleanup_old_memory_files(
     config: Config,
     user_id: str,
@@ -2429,26 +2477,50 @@ def check_sleep_cycles(conn: "db.sqlite3.Connection", config: Config) -> list[st
 # ============================================================================
 
 
+def _channel_day_tasks(
+    conn: "db.sqlite3.Connection",
+    conversation_token: str,
+    lookback_hours: int,
+    mark: tuple[str | None, int | None],
+    *,
+    ran_before: bool,
+) -> list:
+    """The room's completed tasks after ``mark``, inside the window."""
+    return db.get_completed_channel_tasks_since(
+        conn, conversation_token,
+        _window_start(lookback_hours, ran_before=ran_before),
+        after_task_id=mark[1], after_completed_at=mark[0],
+    )
+
+
 def gather_channel_data(
     config: Config,
     conn: "db.sqlite3.Connection",
     conversation_token: str,
     lookback_hours: int,
     after_task_id: int | None,
+    *,
+    after_completed_at: str | None = None,
+    ran_before: bool = False,
+) -> str:
+    """The room's interaction data for memory extraction, after the watermark."""
+    tasks = _channel_day_tasks(
+        conn, conversation_token, lookback_hours,
+        (after_completed_at, after_task_id), ran_before=ran_before,
+    )
+    return format_channel_data(config, conn, tasks)
+
+
+def format_channel_data(
+    config: Config,
+    conn: "db.sqlite3.Connection",
+    tasks: list,
 ) -> str:
     """
-    Gather channel interaction data for memory extraction.
+    Format a room's tasks for memory extraction.
 
-    Like gather_day_data but filters by conversation_token and includes
-    user_id attribution per task.
+    Like format_day_data, with the user_id of each task named.
     """
-    since = datetime.now(tz=ZoneInfo("UTC")) - timedelta(hours=lookback_hours)
-    since_str = since.replace(tzinfo=None).isoformat()
-
-    tasks = db.get_completed_channel_tasks_since(
-        conn, conversation_token, since_str, after_task_id
-    )
-
     if not tasks:
         return ""
 
@@ -2552,22 +2624,23 @@ def process_channel_sleep_cycle(
     """
     csc = config.channel_sleep_cycle
 
-    # Get last run state
-    last_run_at, last_task_id = db.get_channel_sleep_cycle_last_run(
-        conn, conversation_token
+    last_run_at, _ = db.get_channel_sleep_cycle_last_run(conn, conversation_token)
+    mark = db.get_channel_sleep_cycle_cursor(conn, conversation_token)
+    tasks = _channel_day_tasks(
+        conn, conversation_token, csc.lookback_hours, mark,
+        ran_before=last_run_at is not None,
     )
-
-    # Gather channel data
-    day_data = gather_channel_data(
-        config, conn, conversation_token, csc.lookback_hours, last_task_id
-    )
+    read_to = _last_read(tasks, mark)
+    day_data = format_channel_data(config, conn, tasks)
 
     if not day_data.strip():
         logger.info(
             "Channel sleep cycle for %s: no new interactions, skipping",
             conversation_token,
         )
-        db.set_channel_sleep_cycle_last_run(conn, conversation_token, last_task_id)
+        db.set_channel_sleep_cycle_last_run(
+            conn, conversation_token, read_to[1], read_to[0],
+        )
         return False
 
     # Load existing channel memory to avoid duplication
@@ -2603,7 +2676,7 @@ def process_channel_sleep_cycle(
             "Channel sleep cycle for %s: no new memories to save",
             conversation_token,
         )
-        _update_channel_state(config, conn, conversation_token, last_task_id)
+        db.set_channel_sleep_cycle_last_run(conn, conversation_token, read_to[1], read_to[0])
         return False
 
     # Write dated memory file
@@ -2612,7 +2685,7 @@ def process_channel_sleep_cycle(
             "Channel sleep cycle requires mount mode, skipping file write for %s",
             conversation_token,
         )
-        _update_channel_state(config, conn, conversation_token, last_task_id)
+        db.set_channel_sleep_cycle_last_run(conn, conversation_token, read_to[1], read_to[0])
         return False
 
     # Any task in the room can plant a link in `Channels/<token>`, so the
@@ -2670,8 +2743,7 @@ def process_channel_sleep_cycle(
     # covers the case where humans edit CHANNEL.md directly via Nextcloud.
     _reindex_channel_durable(config, conn, conversation_token)
 
-    # Update state
-    _update_channel_state(config, conn, conversation_token, last_task_id)
+    db.set_channel_sleep_cycle_last_run(conn, conversation_token, read_to[1], read_to[0])
 
     # Clean up old memory files
     cleanup_old_channel_memory_files(
@@ -2744,28 +2816,6 @@ def _reindex_channel_durable(
         )
 
 
-def _update_channel_state(
-    config: Config,
-    conn: "db.sqlite3.Connection",
-    conversation_token: str,
-    previous_last_task_id: int | None,
-) -> None:
-    """Update channel sleep cycle state with the latest completed task ID."""
-    since = (
-        (datetime.now(tz=ZoneInfo("UTC")) - timedelta(hours=48))
-        .replace(tzinfo=None)
-        .isoformat()
-    )
-    tasks = db.get_completed_channel_tasks_since(
-        conn, conversation_token, since, previous_last_task_id
-    )
-    if tasks:
-        latest_id = tasks[-1].id
-    else:
-        latest_id = previous_last_task_id
-    db.set_channel_sleep_cycle_last_run(conn, conversation_token, latest_id)
-
-
 def cleanup_old_channel_memory_files(
     config: Config,
     conversation_token: str,
@@ -2833,12 +2883,10 @@ def check_channel_sleep_cycles(
     csc = config.channel_sleep_cycle
     processed = []
 
-    # Auto-discover active channels from recent completed tasks
-    since = (
-        (datetime.now(tz=ZoneInfo("UTC")) - timedelta(hours=csc.lookback_hours))
-        .replace(tzinfo=None)
-        .isoformat()
-    )
+    # Auto-discover active channels from recent completed tasks, over the
+    # widest window a room's own run may read, so a room whose only unread
+    # task is past a single lookback is still found.
+    since = _window_start(csc.lookback_hours, ran_before=True)
     active_tokens = db.get_active_channel_tokens(conn, since)
 
     if not active_tokens:

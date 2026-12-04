@@ -2197,3 +2197,122 @@ class TestARunThatPaidForTheModelIsRecorded:
 
         assert mock_process.call_count == 1
         assert last_run != seeded
+
+
+def _set_completed_at(conn, task_id, when: datetime):
+    conn.execute(
+        "UPDATE tasks SET completed_at = ? WHERE id = ?",
+        (when.astimezone(ZoneInfo("UTC")).strftime("%Y-%m-%d %H:%M:%S"), task_id),
+    )
+
+
+class TestTheWatermarkIsWhatWasRead:
+    """ISSUE-1077: the watermark records the tasks the extraction read, by
+    completion time, so a task that finished during the brain call or a
+    lower-id task that finished after a higher one reaches a later run."""
+
+    @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
+    def test_a_task_finishing_during_the_brain_call_reaches_the_next_run(
+        self, mock_run, mount_config, db_path,
+    ):
+        with db.get_db(db_path) as conn:
+            _completed(conn, "alice", "EARLY question")
+
+            def first_night(config, prompt, **kwargs):
+                _completed(conn, "alice", "LATE question")
+                return True, NO_NEW_MEMORIES
+
+            mock_run.side_effect = first_night
+            process_user_sleep_cycle(mount_config, conn, "alice")
+            first_prompt = mock_run.call_args.args[1]
+
+            mock_run.side_effect = None
+            mock_run.return_value = (True, NO_NEW_MEMORIES)
+            process_user_sleep_cycle(mount_config, conn, "alice")
+            second_prompt = mock_run.call_args.args[1]
+
+        assert "LATE question" not in first_prompt
+        assert "LATE question" in second_prompt
+        assert "EARLY question" not in second_prompt
+
+    @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
+    def test_a_lower_id_task_completing_later_reaches_the_next_run(
+        self, mock_run, mount_config, db_path,
+    ):
+        """A task parked for confirmation overnight completes after a later
+        one was already read."""
+        mock_run.return_value = (True, NO_NEW_MEMORIES)
+        now = datetime.now(ZoneInfo("UTC"))
+        with db.get_db(db_path) as conn:
+            slow = db.create_task(conn, prompt="SLOW question", user_id="alice")
+            fast = _completed(conn, "alice", "FAST question")
+            _set_completed_at(conn, fast, now - timedelta(minutes=10))
+            process_user_sleep_cycle(mount_config, conn, "alice")
+
+            db.update_task_status(conn, slow, "running")
+            db.update_task_status(conn, slow, "completed", result="Approved.")
+            process_user_sleep_cycle(mount_config, conn, "alice")
+            second_prompt = mock_run.call_args.args[1]
+
+        assert "SLOW question" in second_prompt
+        assert "FAST question" not in second_prompt
+
+    def test_a_task_from_the_first_day_of_the_window_is_read(
+        self, mount_config, db_path,
+    ):
+        """The window's start was built as ISO text ('T' separator) and compared
+        with SQLite's 'YYYY-MM-DD HH:MM:SS', so every task completed on the
+        window's first UTC day sorted below it and was never read."""
+        with db.get_db(db_path) as conn:
+            t = _completed(conn, "alice", "FIRST DAY question")
+            _set_completed_at(
+                conn, t, datetime.now(ZoneInfo("UTC")) - timedelta(hours=24) + timedelta(seconds=30),
+            )
+            data = gather_day_data(mount_config, conn, "alice", 24, None)
+
+        assert "FIRST DAY question" in data
+
+    @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
+    def test_a_night_that_wrote_nothing_is_read_again_the_next_night(
+        self, mock_run, mount_config, db_path, tmp_path,
+    ):
+        """ISSUE-1078 left the watermark alone on a refused write; the next
+        night's window has to reach back far enough to read those tasks."""
+        mock_run.return_value = (True, "- A memory (2026-01-28)\n")
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        user = mount_config.workspace_path / "Users" / "alice"
+        user.mkdir(parents=True)
+        (user / "memories").symlink_to(outside, target_is_directory=True)
+        with db.get_db(db_path) as conn:
+            first = _completed(conn, "alice", "OLD question")
+            process_user_sleep_cycle(mount_config, conn, "alice")
+            second = _completed(conn, "alice", "NEW question")
+            _set_completed_at(conn, second, datetime.now(ZoneInfo("UTC")) - timedelta(hours=1))
+            # The refused night, a day ago.
+            _set_completed_at(conn, first, datetime.now(ZoneInfo("UTC")) - timedelta(hours=30))
+            (user / "memories").unlink()
+            process_user_sleep_cycle(mount_config, conn, "alice")
+            second_prompt = mock_run.call_args.args[1]
+
+        assert "OLD question" in second_prompt
+        assert "NEW question" in second_prompt
+
+    @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
+    def test_a_watermark_from_before_the_cursor_still_holds(
+        self, mock_run, mount_config, db_path,
+    ):
+        """A row written by an older release carries only a task id."""
+        mock_run.return_value = (True, NO_NEW_MEMORIES)
+        with db.get_db(db_path) as conn:
+            old = _completed(conn, "alice", "OLD question")
+            db.set_sleep_cycle_last_run(conn, "alice", old)
+            new = _completed(conn, "alice", "NEW question")
+            process_user_sleep_cycle(mount_config, conn, "alice")
+            prompt = mock_run.call_args.args[1]
+            completed_at, task_id = db.get_sleep_cycle_cursor(conn, "alice")
+
+        assert "NEW question" in prompt
+        assert "OLD question" not in prompt
+        assert task_id == new
+        assert completed_at is not None

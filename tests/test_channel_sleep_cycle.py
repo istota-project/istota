@@ -961,3 +961,101 @@ class TestAChannelRunThatPaidForTheModelIsRecorded:
 
         assert mock_process.call_count == 1
         assert last_run != seeded
+
+
+def _set_completed_at(conn, task_id, when):
+    conn.execute(
+        "UPDATE tasks SET completed_at = ? WHERE id = ?",
+        (when.astimezone(ZoneInfo("UTC")).strftime("%Y-%m-%d %H:%M:%S"), task_id),
+    )
+
+
+class TestTheChannelWatermarkIsWhatWasRead:
+    """ISSUE-1077, the channel half."""
+
+    @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
+    def test_a_task_finishing_during_the_brain_call_reaches_the_next_run(
+        self, mock_run, mount_config, db_path,
+    ):
+        with db.get_db(db_path) as conn:
+            _room_task(conn, "EARLY question")
+
+            def first_night(config, prompt, **kwargs):
+                _room_task(conn, "LATE question")
+                return True, NO_NEW_MEMORIES
+
+            mock_run.side_effect = first_night
+            process_channel_sleep_cycle(mount_config, conn, "room123")
+            first_prompt = mock_run.call_args.args[1]
+
+            mock_run.side_effect = None
+            mock_run.return_value = (True, NO_NEW_MEMORIES)
+            process_channel_sleep_cycle(mount_config, conn, "room123")
+            second_prompt = mock_run.call_args.args[1]
+
+        assert "LATE question" not in first_prompt
+        assert "LATE question" in second_prompt
+        assert "EARLY question" not in second_prompt
+
+    @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
+    def test_a_lower_id_task_completing_later_reaches_the_next_run(
+        self, mock_run, mount_config, db_path,
+    ):
+        mock_run.return_value = (True, NO_NEW_MEMORIES)
+        now = datetime.now(ZoneInfo("UTC"))
+        with db.get_db(db_path) as conn:
+            slow = db.create_task(
+                conn, prompt="SLOW question", user_id="alice", conversation_token="room123",
+            )
+            fast = _room_task(conn, "FAST question")
+            _set_completed_at(conn, fast, now - timedelta(minutes=10))
+            process_channel_sleep_cycle(mount_config, conn, "room123")
+
+            db.update_task_status(conn, slow, "running")
+            db.update_task_status(conn, slow, "completed", result="Approved.")
+            process_channel_sleep_cycle(mount_config, conn, "room123")
+            second_prompt = mock_run.call_args.args[1]
+
+        assert "SLOW question" in second_prompt
+        assert "FAST question" not in second_prompt
+
+    def test_a_room_active_only_on_the_window_s_first_day_is_found(
+        self, mount_config, db_path,
+    ):
+        """Discovery compared an ISO 'T' bound with SQLite's ' ' form, so a
+        room whose traffic was all on the window's first UTC day was missed."""
+        mount_config.channel_sleep_cycle.cron = "0 0 * * *"
+        with db.get_db(db_path) as conn:
+            conn.execute(
+                "INSERT INTO channel_sleep_cycle_state (conversation_token, last_run_at) "
+                "VALUES ('room123', datetime('now', '-2 days'))"
+            )
+            t = _room_task(conn, "FIRST DAY question")
+            _set_completed_at(
+                conn, t,
+                datetime.now(ZoneInfo("UTC")) - timedelta(hours=24) + timedelta(seconds=30),
+            )
+            with patch(
+                "istota.memory.sleep_cycle.process_channel_sleep_cycle", return_value=False,
+            ) as mock_process:
+                check_channel_sleep_cycles(conn, mount_config)
+
+        assert [c.args[2] for c in mock_process.call_args_list] == ["room123"]
+
+    @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
+    def test_a_watermark_from_before_the_cursor_still_holds(
+        self, mock_run, mount_config, db_path,
+    ):
+        mock_run.return_value = (True, NO_NEW_MEMORIES)
+        with db.get_db(db_path) as conn:
+            old = _room_task(conn, "OLD question")
+            db.set_channel_sleep_cycle_last_run(conn, "room123", old)
+            new = _room_task(conn, "NEW question")
+            process_channel_sleep_cycle(mount_config, conn, "room123")
+            prompt = mock_run.call_args.args[1]
+            completed_at, task_id = db.get_channel_sleep_cycle_cursor(conn, "room123")
+
+        assert "NEW question" in prompt
+        assert "OLD question" not in prompt
+        assert task_id == new
+        assert completed_at is not None

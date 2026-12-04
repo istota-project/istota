@@ -2841,3 +2841,36 @@ class TestInitDbAgainstALegacyMonarchTable:
             ).fetchone()
         assert row["monarch_transaction_id"] == "txn-legacy"
         assert row["recategorized_at"] is None
+
+
+class TestSleepCycleCursorMigration:
+    """ISSUE-1077: both sleep-cycle state tables gain the completion time of
+    the last task read. An older row keeps its id watermark and reads NULL."""
+
+    def test_an_older_database_gains_the_column_and_keeps_its_rows(self, tmp_path):
+        path = tmp_path / "legacy.db"
+        conn = sqlite3.connect(path)
+        conn.executescript(
+            """
+            CREATE TABLE sleep_cycle_state (
+                user_id TEXT PRIMARY KEY, last_run_at TEXT, last_processed_task_id INTEGER
+            );
+            CREATE TABLE channel_sleep_cycle_state (
+                conversation_token TEXT PRIMARY KEY, last_run_at TEXT,
+                last_processed_task_id INTEGER
+            );
+            INSERT INTO sleep_cycle_state VALUES ('alice', '2026-01-01 02:00:00', 41);
+            INSERT INTO channel_sleep_cycle_state VALUES ('room1', '2026-01-01 03:00:00', 42);
+            """
+        )
+        conn.commit()
+        conn.close()
+
+        db.init_db(path)
+
+        with db.get_db(path) as conn:
+            assert db.get_sleep_cycle_last_run(conn, "alice") == ("2026-01-01 02:00:00", 41)
+            assert db.get_sleep_cycle_cursor(conn, "alice") == (None, 41)
+            assert db.get_channel_sleep_cycle_cursor(conn, "room1") == (None, 42)
+            db.set_sleep_cycle_last_run(conn, "alice", 43, "2026-01-02 01:00:00")
+            assert db.get_sleep_cycle_cursor(conn, "alice") == ("2026-01-02 01:00:00", 43)

@@ -70,8 +70,8 @@ Filters that apply before indexing:
 
 `process_user_sleep_cycle()`:
 
-1. Reads `sleep_cycle_state` (last task id processed for this user).
-2. `gather_day_data()` takes the completed tasks since the last run, within `lookback_hours`, and drops any task in front of more than one human (`is_group_chat`; the channel sleep cycle is that room's one writer) and any mail somebody else wrote. It partitions the rest into INTERACTIVE (turns the user wrote: `talk`, `email`, `web`, `sms`, `whatsapp`, `repl`, `cli`, `istota_file`) and AUTOMATED (every other source type, such as `scheduled`, `briefing`, `subtask`, `assignment`) sections. Interactive tasks get 80% of a 50,000-char budget; each task gets an equal share of the section budget (`interactive_budget // len(interactive)`, min-floored) with tail-biased truncation (40% head + 60% tail).
+1. Reads `sleep_cycle_state`: the last task this user's cycle read, as `(last_processed_completed_at, last_processed_task_id)`.
+2. `gather_day_data()` takes the completed tasks after that watermark by `(completed_at, id)`, within `lookback_hours` on a first run and twice that afterwards, and drops any task in front of more than one human (`is_group_chat`; the channel sleep cycle is that room's one writer) and any mail somebody else wrote. It partitions the rest into INTERACTIVE (turns the user wrote: `talk`, `email`, `web`, `sms`, `whatsapp`, `repl`, `cli`, `istota_file`) and AUTOMATED (every other source type, such as `scheduled`, `briefing`, `subtask`, `assignment`) sections. Interactive tasks get 80% of a 50,000-char budget; each task gets an equal share of the section budget (`interactive_budget // len(interactive)`, min-floored) with tail-biased truncation (40% head + 60% tail).
 3. `build_memory_extraction_prompt()` includes the day data, the current USER.md (so Sonnet skips already-known facts), and a list of suggested predicates with usage hints.
 4. Runs a privileged text-only model call through the **configured brain** (`make_brain(config.brain).execute(BrainRequest(...))`) — no streaming, no sandbox, no task queue. The sleep cycle is privileged orchestration: it goes through the brain abstraction (so a `native` deployment extracts with its own provider) but skips the isolation pipeline user-initiated tasks run through. Per-feature model overrides come from `[sleep_cycle]` (`extraction_model`, `curation_model`). The call's tokens are recorded in `task_usage` with `origin = "sleep_cycle"` and no task id.
 5. `_parse_structured_extraction()` extracts `MEMORIES:` (bullets), `FACTS:` (JSON triples), `TOPICS:` (JSON map), and `PLAYBOOKS:` (distilled procedures). Missing or malformed sections degrade gracefully.
@@ -79,7 +79,7 @@ Filters that apply before indexing:
 7. Inserts each fact via `add_fact()` (fuzzy-deduped, single-valued predicates auto-supersede), and records each episodic fact's close date against the task it came from.
 8. Indexes the dated file via `index_file(..., source_type="memory_file")` with a topic and an episode window per chunk: each bullet's `ref:N` marker maps to a topic from the TOPICS map and to its fact's `valid_until`, and a chunk takes those of its first ref. A chunk with no ref has a NULL topic and no window.
 9. Writes and indexes the learned playbooks (Part B) under `source_type="playbook"`.
-10. Advances `sleep_cycle_state.last_processed_task_id`.
+10. Advances the watermark to the last task the gather returned, not to whatever completed by now: a task that finishes during the brain call, or a lower id that finishes after a higher one, is read next time (ISSUE-1077). A refused write or a failed brain call stamps `last_run_at` and leaves the watermark (ISSUE-1078).
 11. Calls `cleanup_old_memory_files()` (file pruning by date in filename).
 12. Calls `cleanup_old_playbooks()` — age measured from last *use*, not creation, and passed the open connection so the pruned playbook's chunks go with it.
 13. Calls `cleanup_old_chunks()` (chunk pruning, see [Retention](#retention)).
@@ -154,7 +154,7 @@ SQLite tables (`schema.sql`):
 
 | Table | Role |
 |---|---|
-| `sleep_cycle_state` | Per-user `last_run_at`, `last_processed_task_id` |
+| `sleep_cycle_state` | Per-user `last_run_at`, `last_processed_task_id`, `last_processed_completed_at` |
 | `channel_sleep_cycle_state` | Same, keyed on `conversation_token` |
 | `memory_chunks` | Indexed text chunks; columns include `source_type`, `topic`, `entities`, `metadata_json`, `content_hash`, `created_at`, and `valid_from` / `valid_until` episode-window bounds (ISSUE-109) |
 | `memory_chunks_fts` | FTS5 virtual table, trigger-synced from `memory_chunks` |
