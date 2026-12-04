@@ -160,7 +160,9 @@ def test_revocation_remove_preserve_profile(config, identity, invoke):
 
 def test_list_marks_orphan_and_profile_without_identity(config, identity, invoke):
     user_profiles.ensure_profile(config.db_path, "bob")
-    user_profiles.delete_profile(config.db_path, "alice")
+    # The profile row alone: `delete_profile` takes the identity too (ISSUE-1015).
+    with db.get_db(config.db_path) as conn:
+        conn.execute("DELETE FROM user_profiles WHERE user_id = 'alice'")
     code, out, err = invoke("list")
     assert (code, err) == (0, "")
     assert "orphaned" in out and "alice@example.com" in out

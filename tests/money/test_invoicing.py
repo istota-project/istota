@@ -291,6 +291,17 @@ class TestIncomePosting:
         assert "Income:Consulting  -1500.00 USD" in result
         assert "Income:Dev  -875.00 USD" in result
 
+    def test_a_client_name_ending_in_a_backslash_is_quoted(self):
+        result = create_income_posting(
+            invoice_number="INV-000042",
+            client_name='Acme "R&D" Corp\\',
+            income_lines={"Income:Dev": 100},
+            payment_date=date(2026, 2, 15),
+        )
+        assert result.startswith(
+            '2026-02-15 * "Acme \\"R&D\\" Corp\\\\" "Payment for INV-000042"\n'
+        )
+
     def test_income_lines_by_service_account(self):
         from istota.money.core.invoicing import invoice_income_lines
 
