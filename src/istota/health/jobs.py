@@ -41,16 +41,21 @@ GARMIN_SYNC_JOB = ModuleJob(
 )
 
 
-def jobs_for_user(health_ctx: HealthContext | None, user_id: str) -> list[dict]:
+def jobs_for_user(health_ctx: HealthContext | None, user_id: str) -> list[dict] | None:
     """Render module job definitions for a user.
 
     Returns an empty list when the user has no Garmin tokens (per the
     framework's encrypted ``secrets`` table) so the scheduler's
-    idempotent sync pass cleans up any stale row.
+    idempotent sync pass cleans up any stale row, and ``None`` when the
+    token probe could not tell, so that pass leaves the rows alone
+    (ISSUE-1018).
     """
     if health_ctx is None:
         return []
-    if not health_garmin.tokens_stored(health_ctx.framework_db_path, user_id):
+    stored = health_garmin.tokens_stored(health_ctx.framework_db_path, user_id)
+    if stored is None:
+        return None
+    if not stored:
         return []
     return [
         {

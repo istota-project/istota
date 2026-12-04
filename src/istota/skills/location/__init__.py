@@ -865,6 +865,8 @@ def cmd_import_garmin_tracks(args):
             )
         except gm.GarminRateLimited:
             _fail("Garmin rate-limited — try again later.")
+        except gm.GarminUnavailable:
+            _fail("Garmin could not be reached — try again later.")
         print(json.dumps({"status": "ok", **result.to_dict()}))
         return
 

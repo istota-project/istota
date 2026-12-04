@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import threading
 import time
 from contextlib import contextmanager
@@ -67,7 +68,8 @@ PENDING_MAX_ENTRIES = 64
 
 class GarminAuthError(Exception):
     """Raised for any user-correctable auth failure (bad creds, MFA wrong,
-    pending-auth expired, token refresh failed)."""
+    pending-auth expired, stored tokens Garmin rejected). The daemon's
+    callers wipe the stored tokens on it, so raise it only on evidence."""
 
 
 class GarminNotInstalled(RuntimeError):
@@ -82,6 +84,12 @@ class GarminRateLimited(Exception):
     def __init__(self, retry_after: int | None = None) -> None:
         super().__init__(f"Garmin rate-limited (retry_after={retry_after})")
         self.retry_after = retry_after
+
+
+class GarminUnavailable(Exception):
+    """Garmin could not be reached, or answered with something other than a
+    rejection (a network error, a 5xx, a 403 from its anti-bot layer). The
+    stored tokens were not shown to be bad, so they are kept (ISSUE-1014)."""
 
 
 # ---------------------------------------------------------------------------
@@ -281,16 +289,41 @@ class _RealGarminAdapter:
                 "re-created via /garmin/connect",
             )
         client = self._sdk.Garmin()
+        inner = getattr(client, "client", None)
+        refreshed = False
+        if inner is not None and all(
+            hasattr(inner, name)
+            for name in ("loads", "dumps", "_token_expires_soon", "_refresh_di_token")
+        ):
+            # The SDK's own login refreshes an expiring token and swallows the
+            # refresh's error, then reads a 401 from the stale token as dead
+            # tokens. Refreshing here first keeps that error to classify
+            # (ISSUE-1014).
+            try:
+                inner.loads(tokenstore)
+            except Exception as exc:  # noqa: BLE001
+                raise GarminAuthError(
+                    f"stored Garmin tokens could not be read: {exc}",
+                ) from exc
+            if getattr(inner, "di_refresh_token", None) and inner._token_expires_soon():
+                try:
+                    inner._refresh_di_token()
+                except Exception as exc:  # noqa: BLE001
+                    raise _rehydrate_failure(exc) from exc
+                refreshed = True
+                tokenstore = inner.dumps()
         try:
-            # Passing the tokenstore string forwards to the SDK's
-            # rehydrate path. Anything > 512 chars is treated as the
-            # blob itself; shorter values are interpreted as a path on
-            # disk, so the length floor matters.
+            # Anything > 512 chars is treated as the blob itself; shorter
+            # values are interpreted as a path on disk, so the length floor
+            # matters.
             client.login(tokenstore=tokenstore)
         except Exception as exc:  # noqa: BLE001
-            raise GarminAuthError(
-                f"Garmin token rehydrate failed: {exc}",
-            ) from exc
+            failure = _rehydrate_failure(exc)
+            if refreshed and not isinstance(failure, GarminAuthError):
+                # The refresh rotated the tokens; losing them leaves a stale
+                # refresh token stored. acquire_client saves these.
+                failure.rotated_tokens = {"tokenstore": tokenstore}
+            raise failure from exc
         self._client = client
 
     def get_user_profile(self) -> dict[str, Any] | None:
@@ -414,6 +447,63 @@ class _RealGarminAdapter:
         # Two attempts exhausted on transient — log and give up.
         logger.warning("garmin %s failed after retry: %s", method, last_exc)
         return None
+
+
+def _exception_chain(exc: BaseException) -> list[BaseException]:
+    """``exc`` and its causes, outermost first, cycles and depth bounded."""
+    chain: list[BaseException] = []
+    seen: set[int] = set()
+    cur: BaseException | None = exc
+    while cur is not None and id(cur) not in seen and len(chain) < 10:
+        seen.add(id(cur))
+        chain.append(cur)
+        cur = cur.__cause__ or cur.__context__
+    return chain
+
+
+def _http_status(exc: BaseException) -> int | None:
+    """The HTTP status an SDK or ``requests`` error carries, from its response
+    or from the status line the SDK writes (``API Error 401 - ...``,
+    ``DI token refresh failed: 400 ...``). Never from body text."""
+    status = getattr(getattr(exc, "response", None), "status_code", None)
+    if isinstance(status, int):
+        return status
+    m = re.match(r"(?:API Error|DI token refresh failed:) (\d{3})\b", str(exc))
+    return int(m.group(1)) if m else None
+
+
+def _rehydrate_failure(exc: BaseException) -> Exception:
+    """What a failed token refresh or ``Garmin().login(tokenstore=...)`` means.
+
+    The SDK re-raises a failed profile or settings fetch as
+    ``GarminConnectAuthenticationError`` chained to the cause, so the class
+    says nothing and the chain's statuses decide. Dead tokens need evidence:
+    a 401, or a 400 from the token endpoint (``invalid_grant``). A 429 is a
+    rate limit. Anything else (a network error, a 5xx, an anti-bot 403) is
+    Garmin out of reach, and the tokens are kept, since wiping them costs the
+    user a reconnect with MFA (ISSUE-1014). The refresh runs before ``login``
+    (``_RealGarminAdapter.load_tokens``), so a 401 here is never the stale
+    token a swallowed refresh left behind.
+    """
+    chain = _exception_chain(exc)
+    statuses = [_http_status(link) for link in chain]
+    if 429 in statuses or any(
+        "toomanyrequests" in type(link).__name__.lower() for link in chain
+    ):
+        return GarminRateLimited(_looks_like_rate_limited(exc)[1])
+    for link, status in zip(chain, statuses):
+        token_endpoint = str(link).startswith("DI token refresh failed:")
+        if status == 401 or (token_endpoint and status == 400):
+            return GarminAuthError(f"Garmin rejected the stored tokens: {exc}")
+    root = chain[-1]
+    if str(root).startswith("Username and password are required"):
+        # `login` read no tokens from the blob and fell through to a password
+        # login it has no password for: the stored blob is unusable.
+        return GarminAuthError(f"stored Garmin tokens could not be read: {exc}")
+    return GarminUnavailable(
+        f"Garmin could not be reached to check the stored tokens: "
+        f"{type(root).__name__}: {root}"
+    )
 
 
 def _looks_like_auth_error(exc: BaseException) -> bool:
@@ -628,13 +718,15 @@ def load_tokens(
     return sdk if isinstance(sdk, dict) else None
 
 
-def tokens_stored(db_path: Path | None, user_id: str) -> bool:
+def tokens_stored(db_path: Path | None, user_id: str) -> bool | None:
     """Whether ``user_id`` has Garmin tokens, for the module jobs that run only then.
 
-    Health's sync and location's track import are seeded on this. A probe that
-    fails (a locked DB, no master key) answers False with a WARNING, so the
-    scheduler's sync drops the job for that pass rather than seeding one that
-    fails every run.
+    Health's sync and location's track import are seeded on this. ``None``
+    means the probe could not tell (a locked DB, no master key), logged at
+    WARNING. It is not "disconnected": the module sync leaves the user's rows
+    as they are for that pass rather than deleting them, which would lose a
+    suspension or a user's disable and queue a new backfill on the re-seed
+    (ISSUE-1018).
     """
     if db_path is None:
         return False
@@ -642,7 +734,7 @@ def tokens_stored(db_path: Path | None, user_id: str) -> bool:
         return bool(load_tokens(db_path, user_id, touch=False))
     except Exception as exc:  # noqa: BLE001
         logger.warning("garmin token probe failed for user=%s: %s", user_id, exc)
-        return False
+        return None
 
 
 def note_token_expired(
@@ -727,7 +819,14 @@ def acquire_client(
             "no Garmin tokens — connect via Settings → Connections",
         )
     adapter = _build_adapter()
-    adapter.load_tokens(tokens)  # rehydrate; may rotate the blob in memory
+    try:
+        adapter.load_tokens(tokens)  # rehydrate; may rotate the blob in memory
+    except (GarminUnavailable, GarminRateLimited) as exc:
+        rotated = getattr(exc, "rotated_tokens", None)
+        if persist_rotation and rotated:
+            with _garmin_token_lock(user_id):
+                store_tokens(db_path, user_id, rotated)
+        raise
     if persist_rotation:
         try:
             rotated = adapter.serialize_tokens()

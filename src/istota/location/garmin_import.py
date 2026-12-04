@@ -664,7 +664,7 @@ def import_tracks(
     ``config`` is the loaded :class:`istota.config.Config`; when ``None`` it
     is loaded and its ``db_path`` pinned to ``framework_db_path`` (the CLI
     path). The web endpoint passes the app-state config. Raises
-    ``GarminAuthError`` / ``GarminRateLimited`` from the health.garmin layer
+    ``GarminAuthError`` / ``GarminRateLimited`` / ``GarminUnavailable`` from the health.garmin layer
     for the caller to map to a response.
     """
     from istota.health import garmin as gm

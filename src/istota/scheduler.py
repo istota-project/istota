@@ -2641,11 +2641,16 @@ def _run_garmin_sync_inprocess(
         return False, f"garmin sync: {exc}"
 
     payload = res.to_dict()
-    payload["status"] = "error" if res.auth_error else "ok"
+    ok = not (res.auth_error or res.unreachable)
+    payload["status"] = "ok" if ok else "error"
     if res.auth_error:
         payload["error"] = "token_expired"
+    elif res.unreachable:
+        # A failed run, so an outage that never clears reaches the job's
+        # failure count and its suspension notice rather than passing as ok.
+        payload["error"] = "garmin_unreachable"
     result_text = json.dumps(payload)
-    return (not res.auth_error), result_text
+    return ok, result_text
 
 
 def _run_garmin_track_import_inprocess(
@@ -2682,7 +2687,7 @@ def _run_garmin_track_import_inprocess(
         return False, "garmin track import: framework db_path unavailable"
     if not config.is_module_enabled(task.user_id, "location"):
         return True, json.dumps({"status": "skipped", "reason": "location_disabled"})
-    if not gm.tokens_stored(Path(config.db_path), task.user_id):
+    if gm.tokens_stored(Path(config.db_path), task.user_id) is False:
         return True, json.dumps({"status": "skipped", "reason": "not_connected"})
 
     try:
@@ -9720,6 +9725,16 @@ def _sync_module_jobs(
             continue
 
         wanted = jobs_for_user(module_ctx, user_id)
+        if wanted is None:
+            # The module could not tell what this user's jobs should be (a
+            # Garmin token probe that failed). Deleting them now would lose a
+            # suspension or a user's disable and re-seed them as new next pass,
+            # backfill included (ISSUE-1018), so leave them for this pass.
+            logger.info(
+                "Leaving %s module jobs for user %s as they are this pass",
+                module_name, user_id,
+            )
+            continue
         wanted_by_name = {j["name"]: j for j in wanted}
 
         # Rescue suspended module rows. A module job has no `!cron enable`
