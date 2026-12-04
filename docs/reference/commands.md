@@ -30,7 +30,7 @@ Commands prefixed with `!` are intercepted before task creation and handled sync
 | `!cron enable NAME` | Re-enable a disabled job |
 | `!cron disable NAME` | Disable a job |
 | `!export [markdown\|text]` | Export conversation history to a file |
-| `!skills` | List available skills (grouped: available, unavailable, disabled) |
+| `!skills` | List available skills (grouped: available, unavailable, disabled); a skill from a plugin is tagged with its distribution |
 | `!skills NAME` | Show details for a specific skill |
 | `!more #TASK_ID` | Show execution trace for a completed task |
 | `!search QUERY` | Search conversation history via memory index + Talk API |
@@ -43,7 +43,7 @@ Commands prefixed with `!` are intercepted before task creation and handled sync
 | `!drafts discard ID` | Bin one held draft |
 | `!confirm [#ID] [no\|trust]` | Answer a task parked in `pending_confirmation` — approve it, discard it with `no`, or approve and trust the sender with `trust` (hidden aliases: `!yes`, `!y`, `!approve`, `!no`, `!n`, `!decline`, `!reject`) |
 | `!relay reply RELAY_ID TEXT` | Answer a [relay question](../features/relay.md) with exactly TEXT, from the room, WhatsApp or SMS conversation it reached you in |
-| `!relay list` / `!relay show RELAY_ID` | List your relays, or show one with its approval and any retained answer (private conversations only) |
+| `!relay list` / `!relay show RELAY_ID` | List your relays, or show one with its approval and any retained answer |
 | `!relay cancel RELAY_ID` | Cancel a relay question you asked that has not been answered |
 | `!relay block USER_ID` / `!relay unblock USER_ID` | Stop or allow again relay questions from that user; blocking closes their unanswered ones |
 | `!relay blocked` | List who you have blocked |
@@ -107,6 +107,8 @@ That block appears when a reading is available, not when `brain.kind` is `claude
 
 `!stop`, `!steer`, `!retry` and `!confirm` act only on your own tasks.
 
+A command whose reply is about you rather than the room is refused in a shared room, and in an incognito room, with "Use your private chat with me to see …": `!confirm`, `!status`, `!usage`, `!memory user`, `!memory facts`, the `!cron` list, `!search`, the `!trust` list, `!drafts`, `!flagged` and `!unflag`. `!memory channel`, `!cron enable` and `!cron disable` still work there. `!more`, `!retry` and `!resume` reach a task from another room, or one from before someone in a shared room joined, only from your private chat. Every `!relay` command needs a verified private conversation.
+
 ## Room brain
 
 `!brain` on its own reports which brain the room's turns run under and how that was decided — the room's own setting, the rule for this surface, the instance default, and what happens if the brain is unavailable. Anyone in the room can read it.
@@ -141,12 +143,12 @@ Mail that looked like a prompt injection attempt is recorded per address, and an
 
 ## Drafts
 
-`!drafts` is the composer-surface half of the [outbound approval gate](../features/email.md#the-outbound-approval-gate) — mail to a recipient you have not authorized is held as an editable draft rather than sent. `!drafts` lists what is waiting with ids and recipients (Bcc by count, not by address, since the reply may land in a shared room), `!drafts send <id>` releases one and `!drafts discard <id>` bins it. With exactly one draft pending the id may be omitted; with several it is required.
+`!drafts` is the composer-surface half of the [outbound approval gate](../features/email.md#the-outbound-approval-gate) — mail to a recipient you have not authorized is held as an editable draft rather than sent. `!drafts` lists what is waiting with ids and recipients (Bcc by count, not by address, since even a private room's transcript can be forwarded or exported), `!drafts send <id>` releases one and `!drafts discard <id>` bins it. With exactly one draft pending the id may be omitted; with several it is required.
 
 The command lists `pending` rows only. A draft left marked `sending` — the process died between claiming it and recording the send — is terminal and appears on the web surface alone, shown with no action offered because nobody can tell from the outside whether the mail went out. Web chat shows the same drafts as cards; see [answering a held draft](../features/email.md#answering-a-held-draft).
 
 ## Search
 
-`!search` queries the memory search index and Talk API for matching messages. Returns results with timestamps and conversation context.
+`!search` queries the memory search index for matching messages, and on Talk the Talk search API as well. Returns results with timestamps and conversation context.
 
 Flags: `--since YYYY-MM-DD`, `--week`, `--memories` (memory files only), `--all` (search every room, not just this one), `--room <token>` (scope to one room; a leading `#` is stripped). Anything else is treated as query text.
