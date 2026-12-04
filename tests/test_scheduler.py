@@ -2093,6 +2093,61 @@ class TestCheckBriefings:
         assert len(result) == 1
 
 
+class TestOneBadCronCostsOnlyItsOwnBriefing:
+    """ISSUE-1089: a cron the scheduler cannot evaluate raised out of the loop
+    over every user, so nobody's briefing fired, every tick."""
+
+    def _config(self, db_path, alice_cron):
+        def user(cron):
+            return UserConfig(timezone="UTC", briefings=[
+                BriefingConfig(name="morning", cron=cron, conversation_token="room1"),
+            ])
+        return Config(
+            db_path=db_path, users={"alice": user(alice_cron), "bob": user("0 6 * * *")},
+            scheduler=SchedulerConfig(cron_max_staleness_minutes=0),
+        )
+
+    # `0 0 31 2 *` passes `croniter.is_valid` and raises from `get_next`.
+    @pytest.mark.parametrize("bad", ["every morning", "0 6 * *", "61 6 * * *", "0 0 31 2 *"])
+    @pytest.mark.parametrize("ran_before", [False, True])
+    @patch("istota.scheduler._now")
+    def test_the_next_users_briefing_still_fires(self, mock_now, db_path, bad, ran_before, caplog):
+        mock_now.return_value = datetime(2026, 6, 15, 6, 5, tzinfo=ZoneInfo("UTC"))
+        config = self._config(db_path, bad)
+        _briefing_rows(db_path, config)
+        if ran_before:
+            with db.get_db(db_path) as conn:
+                for user_id in ("alice", "bob"):
+                    conn.execute(
+                        "INSERT INTO briefing_state (user_id, briefing_name, last_run_at) "
+                        "VALUES (?, 'morning', '2026-06-14T06:00:00+00:00')", (user_id,),
+                    )
+
+        with caplog.at_level(logging.WARNING, logger="istota.scheduler"):
+            result = check_briefings(db_path, config)
+
+        assert len(result) == 1
+        with db.get_db(db_path) as conn:
+            assert db.get_task(conn, result[0]).user_id == "bob"
+        [line] = [r.getMessage() for r in caplog.records if "cannot be evaluated" in r.getMessage()]
+        assert "'morning'" in line and "alice" in line
+
+    @patch("istota.scheduler._now")
+    def test_the_gate_still_reaches_group_briefings(self, mock_now, db_path, monkeypatch):
+        mock_now.return_value = datetime(2026, 6, 15, 6, 5, tzinfo=ZoneInfo("UTC"))
+        config = self._config(db_path, "0 0 31 2 *")
+        _briefing_rows(db_path, config)
+        from istota.scheduler import build_interval_gates
+
+        group = MagicMock(return_value=[])
+        monkeypatch.setattr("istota.scheduler.check_group_briefings", group)
+        [gate] = [g for g in build_interval_gates(config) if g.name == "briefings"]
+
+        gate.run(0.0)
+
+        group.assert_called_once_with(config)
+
+
 class TestCheckBriefingsAdminHold:
     def _config_and_row(self, db_path):
         from istota import user_briefings

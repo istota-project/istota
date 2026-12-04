@@ -387,7 +387,7 @@ def cmd_set_prompt(args):
                 "directive": directive, "render_mode": row.render_mode,
                 "enabled": row.enabled, "trusted": row.trusted,
                 "sources": row.sources,
-            })
+            }, stored_cron=row.cron)
         except ValueError as exc:
             return error_envelope(
                 f"the block would not be valid with this prompt: {exc}",
@@ -481,7 +481,9 @@ def cmd_set(args):
             "sources": pick(sources, "sources", []),
         }
         try:
-            fields = validate_shared_block_payload(payload)
+            fields = validate_shared_block_payload(
+                payload, stored_cron=row.cron if row is not None else None,
+            )
         except ValueError as exc:
             return error_envelope(str(exc), reason="invalid_definition")
         updated = db.upsert_shared_block_config(conn, **fields)

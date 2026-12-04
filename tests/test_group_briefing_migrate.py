@@ -47,6 +47,16 @@ def test_upgrade_materializes_once_and_fresh_accounts_never_seed(tmp_path, monke
     assert user_briefings.get_briefing(config.db_path, "alice", "daily").cron == "0 7 * * *"
 
 
+def test_a_legacy_default_with_a_cron_the_save_check_refuses_is_still_preserved(tmp_path, monkeypatch):
+    # The migration freezes what was running; the scheduler skips the bad cron
+    # (ISSUE-1089). Refusing it here failed every config load until fixed.
+    path, document = legacy(tmp_path, monkeypatch)
+    document["default_briefings"][0]["cron"] = "0 7 * *"
+    path.write_text(toml_write.dumps(document))
+    config = load_config(path)
+    assert {row.cron for row in user_briefings.list_briefings(config.db_path)} == {"0 7 * *"}
+
+
 def test_fresh_install_retains_only_migration_input(tmp_path, monkeypatch):
     path, _ = legacy(tmp_path, monkeypatch, fresh=True)
     config = load_config(path)

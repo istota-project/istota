@@ -40,7 +40,7 @@ Long checks run on `bgcheck-<name>` daemon threads so they never block dispatch 
 - `_spawn_background_check(name, fn, inflight, *, overlap_expected=False)` skips a tick while the previous run lives; exceptions log `background_check_failed`. `overlap_expected` demotes the skip log to DEBUG.
 - `_run_db_backup` = backup + `_alert_backup_problems`. `_run_email_poll` and `_run_sleep_cycles` (`check_sleep_cycles` then `check_channel_sleep_cycles`, one thread, each half try/excepted on its own connection) are also the synchronous `run_scheduler` bodies.
 - Clocks advance at spawn; the staleness alert reads the persisted clock. Threads die with the process (dated snapshots; a killed sleep cycle re-runs).
-- `check_heartbeats` commits per check, else its first write held the lock across the sweep and `send_heartbeat_alert`'s own connection.
+- `check_heartbeats` commits per check, else its first write held the lock across the sweep and `send_heartbeat_alert`'s own connection. Each user, and each check within it, runs inside its own try: an exception is logged with the user id, the in-flight write rolled back, and the sweep moves on (a field of the wrong type inside one check parses and then fails at the state write, so the per-check guard is not redundant), and `load_heartbeat_config` parses with a diagnostics list so a wrong-shaped HEARTBEAT.md is `invalid_shape` and no config rather than an `AttributeError` (ISSUE-1103).
 - `_run_sleep_cycle_brain` commits any pending transaction before each brain call, so no write lock is held across a model call.
 
 ## Persistent asyncio runtime (`async_runtime.py`)

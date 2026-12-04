@@ -24,7 +24,8 @@ def snapshot_group_briefings(conn):
         for row in conn.execute("SELECT id FROM group_briefing_configs WHERE deleted_at IS NULL ORDER BY group_id, name"):
             definition = store.get_definition(conn, row["id"])
             payload = {key: definition[key] for key in GROUP_BRIEFING_FIELDS if key != "group_id"}
-            result.append({"group_id": definition["group_id"], **validate_group_definition_payload(payload)})
+            result.append({"group_id": definition["group_id"],
+                           **validate_group_definition_payload(payload, stored_cron=payload["cron"])})
     except (ValueError, TypeError, KeyError):
         raise ExecutionError("group_briefing_store_invalid", ["group_briefings"]) from None
     return result
@@ -43,7 +44,7 @@ def _as_saved_today(old):
     """
     stored = {key: deepcopy(old[key]) for key in GROUP_BRIEFING_FIELDS if key != "group_id"}
     try:
-        return {**old, **validate_group_definition_payload(stored)}
+        return {**old, **validate_group_definition_payload(stored, stored_cron=stored["cron"])}
     except (ValueError, TypeError, KeyError, OSError):
         return old
 
@@ -61,7 +62,7 @@ def prepare_definition(conn, config, declaration, *, actor, expected_revision=No
     payload = {key: deepcopy(old[key]) for key in GROUP_BRIEFING_FIELDS if key != "group_id"} if old else {}
     payload.update({key: deepcopy(value) for key, value in declaration.items() if key != "group_id"})
     try:
-        payload = validate_group_definition_payload(payload)
+        payload = validate_group_definition_payload(payload, stored_cron=old["cron"] if old else None)
     except (ValueError, TypeError, KeyError, OSError):
         raise GroupError(422, "invalid_definition", "Invalid briefing definition") from None
     if allow_unchanged and old:

@@ -3631,6 +3631,17 @@ def _parse_shared_block_specs(entries: "list | None") -> list[BriefingSharedBloc
                 name or "?",
             )
             continue
+        from istota.briefings.models import briefing_cron_runs
+
+        # Seeded as written, a cron the scheduler cannot evaluate stopped every
+        # shared block on every tick (ISSUE-1089).
+        if not briefing_cron_runs(cron):
+            report_problem(
+                "discarded", path,
+                "[[briefings.shared_blocks]] entry %r: cron is not a cron schedule; ignoring",
+                name,
+            )
+            continue
         if b.get("render_mode") == "agent":
             from istota.briefings.models import validate_shared_block_payload
 

@@ -660,3 +660,12 @@ def test_delete_refuses_a_definition_under_an_unfinished_migration(env, state):
             store.delete_definition(conn, definition["id"], actor_id="admin")
         assert (exc.value.status_code, exc.value.code) == (409, "migration_pending")
         assert store.get_definition(conn, definition["id"]) == definition
+
+
+@pytest.mark.parametrize("cron", ["0 7 * *", "0 7 * * * 30", "0 0 31 2 *"])
+def test_a_definition_cron_the_scheduler_cannot_run_is_refused(cron):
+    # `0 0 31 2 *` passed `croniter.is_valid` and raised from the scheduler (ISSUE-1089).
+    from istota.briefings.models import validate_group_definition_payload
+
+    with pytest.raises(ValueError, match="invalid cron expression"):
+        validate_group_definition_payload(payload(cron=cron))
