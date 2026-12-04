@@ -21,8 +21,12 @@ from typing import TYPE_CHECKING, Callable
 from istota.lib.atomic_write import replace_at
 
 from .dedup import (
+    BUSINESS_INCOME_REVERSAL_NARRATION,
+    BUSINESS_TAG_REMOVED_NARRATION,
+    CATEGORY_CHANGE_NARRATION,
     LEDGER_HEADER_RE,
     compute_transaction_hash,
+    is_sync_correction,
     ledger_transaction_counts,
     payee_spellings,
 )
@@ -622,14 +626,14 @@ def format_recategorization_entry(
         return format_beancount_transaction(
             txn_date=txn_date,
             payee=merchant,
-            narration="Reversal: business tag removed in Monarch",
+            narration=BUSINESS_INCOME_REVERSAL_NARRATION,
             posting_account=posted_account,
             contra_account=contra_account,
             amount=-amount,
             metadata={"id": new_txn_id()},
         )
 
-    lines = [f'{txn_date.isoformat()} * {quote_string(merchant)} "Recategorized: business tag removed in Monarch"']
+    lines = [f'{txn_date.isoformat()} * {quote_string(merchant)} {quote_string(BUSINESS_TAG_REMOVED_NARRATION)}']
     lines.append(f'  id: "{new_txn_id()}"')
     lines.extend(_move_legs(posted_account, recategorize_account, amount, currency))
     return "\n".join(lines)
@@ -649,7 +653,7 @@ def format_category_change_entry(
     is the signed Monarch amount, so a charge comes out as `DR new / CR old`
     and a refund or an income credit as `DR old / CR new` (ISSUE-1029).
     """
-    lines = [f'{txn_date.isoformat()} * {quote_string(merchant)} "Recategorized in Monarch"']
+    lines = [f'{txn_date.isoformat()} * {quote_string(merchant)} {quote_string(CATEGORY_CHANGE_NARRATION)}']
     lines.append(f'  id: "{new_txn_id()}"')
     lines.extend(_move_legs(old_account, new_account, amount, currency))
     return "\n".join(lines)
@@ -951,7 +955,8 @@ def _ledger_has_posting(ledger_path: Path, synced_txn, expected_account: str) ->
     the next sync would generate a phantom category-change entry that
     "corrects" something already correct, double-counting the change.
 
-    Match is by (date, payee). When multiple transactions share the same
+    Match is by (date, payee), and by payee alone for the sync's own
+    corrections, which carry the date they were written. When multiple transactions share the same
     date and payee, we return True if any of them still posts to the
     expected account — preferring a false positive (emit the change) over
     a false negative (silently swallow a legitimate change).
@@ -977,7 +982,9 @@ def _ledger_has_posting(ledger_path: Path, synced_txn, expected_account: str) ->
     target_merchant = synced_txn.merchant.strip()
 
     for m in LEDGER_HEADER_RE.finditer(text):
-        if m.group(1) != target_date:
+        # A correction is dated the day the sync wrote it, and is where a
+        # moved transaction's current account is booked (ISSUE-1065).
+        if m.group(1) != target_date and not is_sync_correction(text, m.end()):
             continue
         if target_merchant not in {p.strip() for p in payee_spellings(m.group(2))}:
             continue
