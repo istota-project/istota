@@ -237,7 +237,7 @@ A refused import writes nothing: a refusal on the Mac (a running `istota serve`,
 The local VM's boundary protects your Mac from the VM, not the VM from your Mac. Read [The local VM](../deployment/security.md#the-local-vm) in the security page before you rely on it. In short:
 
 - Anything running as you on the Mac can already run commands as root in the VM (`limactl shell istota sudo ...`), so a Mac process that edits the folder gains nothing it did not have.
-- The folder is the only Mac path the VM mounts. A link in it that points elsewhere on the Mac leads to nothing in the VM.
+- The folder is the only Mac path the VM can write; a developer checkout or a release directory is mounted read-only. A link in it that points elsewhere on the Mac leads to nothing in the VM.
 - Inside the VM every process can write anywhere in the folder, whatever its uid. Tasks are kept to their own `Users/<id>/` by the sandbox, as on a server.
 - Files the VM writes reach the Mac without the quarantine flag, so macOS does not check a program the bot downloaded before you open it.
 

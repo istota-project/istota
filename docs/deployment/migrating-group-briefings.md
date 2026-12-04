@@ -2,7 +2,7 @@
 
 Upgrading installs the schema and preserves effective legacy defaults. It does not activate imported group briefings or retire publishing scripts automatically. Production cutover is a separate operator action: supply the current prompts, script intent, consumer inventory and per-user dispositions, review the report, and then run the commands below. The development tests do not certify a production cutover.
 
-Run commands with the installation’s configuration, for example `istota -c /data/config/config.toml briefings ...`. Back up the framework database and personal Briefings databases before cutover. Run `istota init` during the normal upgrade before starting the scheduler. Initialization reads configuration without DB overlays, applies migrations, then captures legacy state; ordinary configuration loads refuse an old database that still needs initialization.
+Run commands with the installation’s configuration, for example `istota -c /data/config/config.toml briefings ...`. On the stack, the VM's `istota` command runs the CLI in the daemon container, which already reads that file, so `istota briefings ...` is enough. Back up the framework database and personal Briefings databases before cutover. Run `istota init` during the normal upgrade before starting the scheduler; on the stack the daemon container's entrypoint runs it at every start, so `istota-stack update` covers it. Initialization reads configuration without DB overlays, applies migrations, then captures legacy state; ordinary configuration loads refuse an old database that still needs initialization.
 
 ## Former default briefings
 

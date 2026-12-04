@@ -16,6 +16,8 @@ If you run without the sandbox, you accept that:
 - Claude has access to the full filesystem visible to the istota service account, not just the per-user subtree.
 - The credential proxy and network proxy still run, but their effectiveness drops without the sandbox boundary (Claude can read arbitrary files, including ones holding the credentials the proxy exists to hide).
 
+With more than one configured user and no working sandbox, the credential vault is refused: import, export, a task's stored credentials and proxy writes are withheld until the sandbox works, or until you set `[security] allow_unsandboxed_multi_user_vaults = true` and restart. With that opt-in, `istota doctor` still warns, since every task runs as one uid.
+
 ## Release signing
 
 Every release is a git tag signed with the project's SSH release key. The public key is in the repository at `host/release-signing-key.pub`:
@@ -24,7 +26,7 @@ Every release is a git tag signed with the project's SSH release key. The public
 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIM8wnX7YSjgMETMV8EOf/hQ6J5HpZsw9WfY/r0Glfq4z istota-releases
 ```
 
-Its fingerprint is `SHA256:msQ02X7UFfotEHfGWtElonM/WEQxCXCMBdLhBAjsX88`. The installer, `host/cloud-init.yaml` and the Mac's `istota-stack create` use this key unless you give another with `--signing-key`. The first install writes it to `/srv/app/istota/host.env`, and `provision.sh` writes it to `/srv/app/istota/allowed_signers`. From then on that file decides which tags the machine accepts. `install.sh --server` run later with a different key is refused rather than swapped in; to change the key, edit `RELEASE_SIGNING_KEY` in `host.env` and run `provision.sh`.
+Its fingerprint is `SHA256:msQ02X7UFfotEHfGWtElonM/WEQxCXCMBdLhBAjsX88`. The installer, `host/cloud-init.yaml` and the Mac's `istota-stack create` use this key unless you give another with `--signing-key`. The first install writes it to `/srv/app/istota/host.env`, and `provision.sh` writes it to `/srv/app/istota/allowed_signers`. From then on that file decides which tags the machine accepts. `install.sh --server` run later with a different key is refused rather than swapped in. No update writes `allowed_signers`. To change the key, run `istota-stack trust-signer '<one line of an SSH public key>'`, which prints the new key's fingerprint (and the one it replaces) and writes both `host.env` and `allowed_signers`. Editing `RELEASE_SIGNING_KEY` in `host.env` and running `provision.sh` does the same without the fingerprint check.
 
 `install.sh` and `istota-stack update` check the tag with `git verify-tag` against `allowed_signers` alone, with git's global and system configuration not read and OpenPGP and X.509 verification switched off. They refuse a branch, a lightweight tag, an unsigned tag, a tag signed by another key and a tag ref pointing at another release's tag object, before anything from the checkout runs. With no tag named, both pick the newest `vX.Y.Z` tag and check it the same way; when it fails, they stop and never fall back to an older tag. `istota-stack update --unsigned` is the only way past the check, and only for the run that asks for it.
 
@@ -36,7 +38,7 @@ awk '{print $3, $4}' /srv/app/istota/allowed_signers | ssh-keygen -lf -
 
 ## Clean environment
 
-Every task starts from a minimal environment built by `build_clean_env()`: only PATH, HOME, PYTHONUNBUFFERED, and configured passthrough vars (`LANG`, `LC_ALL`, `LC_CTYPE`, `TZ`). Task-specific variables (Nextcloud credentials, CalDAV, email, etc.) are added per-task. No task env carries the `claude` CLI's credential; see [The model's tools and the CLI's credential](#the-models-tools-and-the-clis-credential).
+Every task starts from a minimal environment built by `build_clean_env()`: only PATH, HOME, PYTHONUNBUFFERED, USER and LOGNAME, a few values that are not secrets (the CLI's auth mode, the admins file and config file paths, and `SHELLOPTS=pipefail`), and configured passthrough vars (`LANG`, `LC_ALL`, `LC_CTYPE`, `TZ`). A passthrough entry naming a shell-startup variable such as `BASH_ENV`, or a model credential, is ignored with a warning. Task-specific variables (Nextcloud credentials, CalDAV, email, etc.) are added per-task. No task env carries the `claude` CLI's credential; see [The model's tools and the CLI's credential](#the-models-tools-and-the-clis-credential).
 
 Heartbeat and cron shell commands run in the task sandbox with the same environment split as a task, since the bot can edit both files.
 
@@ -53,7 +55,7 @@ When `sandbox_enabled = true` (default), each task's tools run inside a `bwrap` 
 - Their temp directory (read-write)
 - Extra resource paths
 
-**Hidden from everyone, admin included**: every SQLite database the daemon owns. The framework DB directory and the per-user module-DB root (`module_data_dir`, holding each user's `health.db` / `money.db` / `location.db` / `feeds.db`) are covered by an empty tmpfs, applied as the last mount operations so no earlier bind shows through. Local DB backups and the browser profile live under the same directory and go with them.
+**Hidden from everyone, admin included**: every SQLite database the daemon owns. The framework DB directory and the per-user module-DB root (`module_data_dir`, holding each user's `health.db` / `money.db` / `location.db` / `feeds.db`) are covered by an empty tmpfs, applied as the last mount operations so no earlier bind shows through. Local DB backups and the browser profile live under the same directory and go with them. In full Nextcloud integration the rclone mount's control socket, which can write and delete anywhere on the bot's Nextcloud, is bound into the daemon container alone at `/run/istota-rclone`, and that directory is masked the same way.
 
 Each mask is then remounted read-only (`--remount-ro`, where bwrap supports it — 0.2+). A writable mask makes the dead end lie: `sqlite3 {db_dir}/istota.db "select …"` creates the file on the tmpfs and answers `no such table`, which reads as a missing schema rather than as "this file is not in the namespace", and leaves a zero-byte `istota.db` behind for the rest of the task. Read-only, the same command fails at open. Nothing a task writes under a database directory can survive to be mistaken for a database.
 
@@ -123,16 +125,20 @@ When `skill_proxy_enabled = true` (default), secret env vars are stripped from C
 
 The set of stripped variables is **manifest-derived**: `derive_credential_set(skill_index)` collects every env var declared with `sensitive: true` across all loaded skill manifests. Today's set:
 
-- `CALDAV_PASSWORD`, `NC_PASS`, `ISTOTA_NEXTCLOUD_APP_PASSWORD`, `SMTP_PASSWORD`, `IMAP_PASSWORD`
+- `CALDAV_PASSWORD`, `CARDDAV_PASSWORD`, `NC_PASS`, `ISTOTA_NEXTCLOUD_APP_PASSWORD`, `SMTP_PASSWORD`, `IMAP_PASSWORD`
 - `KARAKEEP_API_KEY`
-- `GITLAB_TOKEN`, `GITHUB_TOKEN`, `MONARCH_SESSION_ID`, `MONARCH_CSRFTOKEN`, `GOOGLE_WORKSPACE_CLI_TOKEN`
+- `GITLAB_TOKEN`, `GITHUB_TOKEN`, `MONARCH_SESSION_ID`, `MONARCH_CSRFTOKEN`, `GOOGLE_WORKSPACE_CLI_TOKEN`, `GOOGLE_CONTACTS_TOKEN`, `GOOGLE_CONTACTS_SCOPES`
 - `NTFY_TOKEN`, `NTFY_PASSWORD`, `TUMBLR_API_KEY`
 
-`ISTOTA_SECRET_KEY` (the master Fernet key) is **not** in the manifest-derived set. It is the proxy's hard-reject lookup var (`_PROXY_LOOKUP_BLOCKED`) and never enters any subprocess env.
+A skill plugin's sensitive variables join the set the same way.
+
+`ISTOTA_SECRET_KEY` (the master Fernet key) is **not** in the manifest-derived set. It is on the proxy's hard-reject lookup list (`_PROXY_LOOKUP_BLOCKED`) and never enters any subprocess env: a skill that needs the secrets store, such as the Garmin sync, runs in the daemon instead.
 
 Adding a sensitive credential to a skill's `env:` block is the only step needed to route it through the proxy; there is no longer a hand-maintained `_PROXY_CREDENTIAL_VARS` list to keep in sync.
 
-Skill CLI commands run through the proxy (`sandbox/skill_proxy.py`) in the executor thread. The proxy injects credentials server-side, scoped per skill: `derive_skill_credential_map(authorized, skill_index)` returns the per-skill credential map, so a CLI invocation only ever sees credentials its own manifest declared. The `istota-skill` client connects to the socket or falls back to direct execution when the proxy is disabled.
+Skill CLI commands run through the proxy (`sandbox/skill_proxy.py`) in the executor thread. The proxy injects credentials server-side, scoped per skill: `derive_skill_credential_map(authorized, skill_index)` returns the per-skill credential map, so a CLI invocation only ever sees credentials its own manifest declared. The `istota-skill` client connects to the socket. When the proxy is disabled it runs the skill directly, but only outside the sandbox: inside it the databases are masked, so it refuses rather than run a skill that would reach nothing.
+
+A skill CLI runs host-side with the daemon's view of the filesystem, so any argument that names a host path is checked before the skill runs (`sandbox/host_paths.py`): a read must fall under the task's own workspace, its room's channel directory, its deferred directory or its staged attachments, and a write or an upload under a narrower set. The mount as a whole is never a root. The validated name is then opened through a walk that follows no link. A refusal answers `reason: host_path_refused`.
 
 Proxied skills run in the task's cgroup, so `task_memory_max_mb`, `task_pids_max` and `task_cpu_max_percent` now cover them along with the task's own tools; a task that relies on a heavy skill may need a higher memory limit. Each proxy also limits its own work in the daemon: request size and arrival time, open connections, concurrent skills and skill output. When a task ends, its proxies close their connections and kill any skill still running. The settings are in the [configuration reference](../configuration/reference.md).
 
@@ -156,7 +162,7 @@ Doc-only skills (no CLI module) are eligible too: the `developer` skill consumes
 
 Auto-authorization uses `_resolve_env_spec(spec, ctx, fallbacks_disabled=True)` so an instance-wide `EnvironmentFile` fallback for an operator-set value cannot fan out and auto-authorize every user — preserving the per-user privacy posture.
 
-`derive_lookup_allowlist(authorized, skill_index)` is the union the proxy will respond to over `istota-credential env`, with `_PROXY_LOOKUP_BLOCKED = {"ISTOTA_SECRET_KEY"}` subtracted as a defense-in-depth hard reject. The master Fernet key flows into specific module-skill subprocess envs (so they can decrypt per-user secrets in-process) but is never returned over the lookup channel — `istota-credential env ISTOTA_SECRET_KEY` from inside Claude is rejected.
+`derive_lookup_allowlist(authorized, skill_index)` is the union the proxy will respond to over `istota-credential env`, with `_PROXY_LOOKUP_BLOCKED` subtracted as a defense-in-depth hard reject: `ISTOTA_SECRET_KEY`, the model credentials and outbound proxy settings injected into the one skill CLI that calls a model, and the daemon credentials injected into one skill each (the servarr API keys, the browser API token). A skill plugin's variables are never served by name either. The master Fernet key is in no subprocess env to begin with; the block is there so `istota-credential env ISTOTA_SECRET_KEY` is rejected even if a `setup_env` hook put it in the credential env by mistake.
 
 Threat model for manifest credentials: a compromised Claude can only request values that already exist for this user (resources are user-scoped, instance config is operator-controlled). The vault's separate create path is described above.
 
@@ -169,7 +175,7 @@ proxy_rejected task_id=42 type=skill skill=evil_skill reason=unknown_skill
 proxy_rejected task_id=42 type=credential name=NC_PASS reason=not_authorized
 ```
 
-Reason codes: `unknown_skill` (skill name not in the CLI whitelist), `not_authorized_credential` (credential not in this task's allowed set), `credential_not_present` (credential genuinely missing from env).
+Reason codes: `unknown_skill` (skill name not in the CLI whitelist), `egress_not_approved` (a skill that sends data out, withheld from an unattended task its owner has not approved it for; see [Network isolation](#network-isolation)), `not_authorized_credential` (credential not in this task's allowed set), `credential_not_present` (credential genuinely missing from env), and `peer_not_in_task` (above).
 
 Rejection responses include the structured `reason` field and, for unknown skills, an `authorized_skills` list — surfaced to the model via the client's stderr so it can adapt rather than retry blindly.
 
@@ -177,10 +183,11 @@ Use these logs together with the selection logs (`pass1_selection`, `disclosure:
 
 ## Admin-gated job types
 
-Two scheduled-job types can run arbitrary shell, so they're gated to admin users:
+Two scheduled-job types can run arbitrary shell and a third fetches from the daemon's own network, so all three are gated to admin users:
 
 - **`command:` rows in CRON.md** — `cron_loader.sync_cron_jobs_to_db` drops command-type rows for non-admin authors at sync time and orphan-deletes any DB row left over from a prior admin sync. `_execute_command_task` refuses non-admin tasks at runtime as defense in depth. Auto-seeded `_module.*` rows are scheduler-inserted, not user-authored, so they're unaffected.
 - **`type: shell-command` heartbeat checks** — `heartbeat.run_check` refuses these for non-admin users.
+- **`type: url-health` heartbeat checks** — `heartbeat.run_check` refuses these for non-admin users too, since the request goes out from the daemon, outside the sandbox's allowlist. An admin's check fetches nothing, not even a public host, unless `[private_hosts]` grants the host to `heartbeat`, and every redirect needs a grant too.
 
 CRON.md `command:` rows of the shape `istota-skill <name> [args]` (no shell metacharacters) auto-promote to skill-tasks at sync time and dispatch through `_execute_skill_task` instead, which is not admin-gated — operators can give non-admin users access to specific skills without granting full shell.
 
@@ -232,10 +239,14 @@ Nothing in the sandbox talks to Anthropic: the `claude` CLI runs outside it, and
 
 Additional hosts added automatically:
 
-- Git remote hosts from `[developer]` config when the developer skill is selected
+- Git remote hosts from `[developer]` config when the developer skill is authorized (see below), and `api.github.com:443` when `github_url` is on github.com
+- The `[nextcloud] url` host when the nextcloud skill is authorized
+- Google's API hosts (`www.googleapis.com`, `oauth2.googleapis.com` and the per-service ones) when the google_workspace skill is authorized
 - `results-receiver.actions.githubusercontent.com:443` on github.com, where `gh run view --log-failed` fetches job logs. Measured through a logging CONNECT proxy rather than assumed: it is one stable hostname across independent uncached runs, so an exact entry covers it and the proxy needs no wildcard support
 - `registry.npmjs.org:443`, `index.crates.io:443` and `static.crates.io:443` when the developer skill is *authorized*, so an install inside a worktree can resolve its dependencies. Authorized is wider than selected: `derive_authorized_skills` also admits a skill whose credentials resolve, and `developer` qualifies as soon as either forge token is configured — so on such a deployment these hosts are on the allowlist for every one of that user's tasks, not only the coding ones. That is the gate the git remote hosts above already ride, deliberately; the registries were added to it rather than to a new one. Measured the same way: a full `npm ci` of this repo's frontend made 15 CONNECTs, all to the one npm host, and `cargo fetch` used the sparse index plus the download host. `crates.io:443` is the publish and search API, was never contacted by a build, and is not allowlisted. There is no `allow_npm` flag — the registries arrive with the developer skill, which is already opt-in through `developer.enabled` and skill authorization
 - Operator extras via `extra_hosts`
+
+**An unattended task gets less.** A scheduled job or an assignment's wake runs limited unless its owner approved more; a job that asks for `public` access gets it unapproved under the default `[security] scheduled_job_max_unapproved = "public"`, holding nothing private. A `TASKS.md` line is always limited, with nothing to grant. A limited task's allowlist is replaced by `extra_hosts`, the Nextcloud host and the hosts its owner granted it, so the registries and the forges return only if granted, and a skill that sends data out is withheld unless granted. A refusal is recorded so the owner can approve it on the job's or assignment's page. [Where a task may send bytes](../architecture/egress.md) has the full rule.
 
 **The allowlist is checked against the address, not only the name.** The proxy resolves an allowed host once and connects to the address it checked, so a DNS answer that changes between the check and the connect cannot redirect the connection. A built-in host (PyPI, the package registries, GitHub's API and log host, Google's APIs) is refused if any address is private, loopback, link-local or otherwise non-public, since its DNS is somebody else's. A host you configured may be on your own network: an `extra_hosts` entry, or the host of `developer.gitlab_url`, `developer.github_url` or `nextcloud.url`. Listing it is the permission, and nothing else needs setting. The same rule covers the credential broker's upstream connections.
 
@@ -269,7 +280,7 @@ The [local install](../getting-started/local-install.md) runs the stack in a Lim
 
 **It protects the Mac from the VM, not the VM from the Mac.** Any process running as the Mac user can run `limactl shell istota sudo ...`, which is root in the VM. Such a process can read the database, the config and the secrets files, or write a `CRON.md` into the workspace folder, and the folder gives it nothing it did not already have. Treat a compromise of the Mac account as a compromise of the install.
 
-**From the VM, the folder is the only Mac path.** The Lima template mounts the workspace folder, writable, and in developer mode a checkout, read-only; it is built on Lima's bare Debian image, which does not pull in Lima's default mount of the whole home folder. A symbolic link in the folder is resolved by the VM's kernel in the VM's own filesystem, so a link to `/Users/<you>/.ssh` or to `../outside` leads to nothing, and a link to `/etc/hostname` reads the VM's own file. A compromised daemon or container can write into the folder and nowhere else on the Mac.
+**From the VM, the folder is the only writable Mac path.** The Lima template mounts the workspace folder, writable, in developer mode a checkout, read-only, and for a VM made from a release directory (the Mac app's) that directory, read-only; it is built on Lima's bare Debian image, which does not pull in Lima's default mount of the whole home folder. A symbolic link in the folder is resolved by the VM's kernel in the VM's own filesystem, so a link to `/Users/<you>/.ssh` or to `../outside` leads to nothing, and a link to `/etc/hostname` reads the VM's own file. A compromised daemon or container can write into the folder and nowhere else on the Mac.
 
 **Inside the VM, every uid owns the folder.** Apple's virtiofs server reports every entry as owned by whichever process in the VM asks, and the VM's kernel enforces mode bits against that answer. So any process in the VM can read and write any file in the folder, whatever mode the Mac gave it, and a `chown` from the VM changes nothing on the Mac: every file the VM writes is owned by the Mac user there. Separation inside the folder comes from the sandbox alone. A task's namespace binds only its own `Users/<id>/` subtree, as on a server; outside a task there is none, which on a server is also true of the daemon's view of its workspace.
 
@@ -305,6 +316,7 @@ With no database reachable from inside the sandbox at all, skills write JSON req
 - `task_{id}_email_output.json` -- deferred email sends (SMTP delivery after task completion)
 - `task_{id}_health_ops.json` -- health module writes (stats, bloodwork, encounters)
 - `task_{id}_garmin_import.json` -- Garmin Connect sync requests
+- `task_{id}_istota_events.json` -- events added to or cancelled on Istota's own calendar; the user comes from the task, an event UID another user owns is refused, and `[sharing] events_per_task` caps the entries
 
 One recovery artifact is written *by* the scheduler rather than read by it: `task_{id}_health_op_failures.json`, left behind when a health op fails mid-batch so an operator can recover the lost rows. It is recognized but never purged on retry.
 
