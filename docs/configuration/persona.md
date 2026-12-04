@@ -65,7 +65,7 @@ The persona defines:
 
 Placeholders `{BOT_NAME}` and `{BOT_DIR}` are substituted at load time. Keep them in the file rather than writing the name out, so a `bot_name` change needs no edit.
 
-Skipped for briefings and when `skip_persona` is set.
+Skipped, with emissaries and the worldview, when a selected skill sets `exclude_persona: true` in its metadata, as the `briefing` skill does.
 
 ## Guidelines
 
@@ -75,8 +75,11 @@ Channel-specific formatting rules in `config/guidelines/`:
 - **`email.md`**: Plain text or HTML, email etiquette, ALL CAPS section headers
 - **`briefing.md`**: Concise, scannable, time-sensitive info prioritized
 - **`web.md`**: Web chat formatting, including how a file is handed to the user
+- **`sms.md`**: Plain text, one self-contained reply
+- **`whatsapp.md`**: WhatsApp's own emphasis markers, the length limit, and how a picture is sent
+- **`assignment.md`**: How one wake of an assignment works and ends
 
-Loaded by `source_type` — the loader reads `{source_type}.md` generically, so adding a file is all it takes to cover a new surface. Applied after the request section in the prompt. Guidelines substitute a third placeholder beyond the two above, `{user_id}`, which `web.md` needs for its file-handover link.
+Loaded by `source_type` — the loader reads `{source_type}.md` generically, so adding a file is all it takes to cover a new surface. Applied after the request section in the prompt. Guidelines substitute a third placeholder beyond the two above, `{user_id}`, which `web.md` and `whatsapp.md` need for their file links.
 
 ## Custom system prompt
 
@@ -84,10 +87,10 @@ When `[brain] custom_system_prompt = true`, `config/system-prompt.md` replaces C
 
 Disabled by default. Toggle via config.
 
-Unlike the files above, this one is passed to Claude Code as a *path* and read by the CLI itself, from inside the sandbox — so it is bind-mounted read-only where it sits. Nothing else in the config directory is: emissaries, persona and the guidelines are read by the daemon and become prompt text, and `config.toml` is deliberately left outside. Keep `system-prompt.md` where `skills_dir`'s parent puts it, and out of the database directory (which the sandbox blanks out last of all).
+Unlike the files above, this one is passed to the `claude` CLI as a *path* (`--system-prompt-file`) and read by the CLI itself, which runs outside the sandbox; the native brain reads it in the daemon. Like everything else in the config directory, it is not bound into the sandbox. Keep `system-prompt.md` where `skills_dir`'s parent puts it.
 
 ## Technical vs user-facing identity
 
 - **Technical identifiers** (package, env vars, DB tables, CLI): always `istota`
 - **User-facing identity** (Nextcloud folders, chat persona, email signatures): configurable via `bot_name` config field (default: "Istota")
-- `bot_dir_name` sanitizes `bot_name` for filesystem use (ASCII lowercase, spaces to underscores, non-alphanumeric stripped)
+- `bot_dir_name` sanitizes `bot_name` for filesystem use (ASCII lowercase, spaces to underscores, characters other than letters, digits, `_` and `-` stripped)

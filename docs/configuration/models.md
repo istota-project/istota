@@ -68,7 +68,7 @@ A room or job pinned to a provider the list no longer holds runs on native's def
 
 ### A user's own key
 
-A user may hold their own key for a deployment provider: `istota secret ensure -u <user> -s provider_keys -k <provider id>`. In that user's tasks, a request to that provider carries their key instead of the deployment's: native's default provider, or the listed provider the task runs on. Requests to other providers still carry the deployment's keys, and so do internal calls made for the operator (the speech gate, conversation triage, the sleep cycle, briefings). Under `auth = "api_key"`, a user's `anthropic` key also reaches the `claude` CLI in their own tasks. A user cannot add an endpoint, only a key for one the deployment has. `istota init` moved the old per-user native keys (`native_brain`/`api_key`) to `provider_keys/<native's provider>` once.
+A user may hold their own key for a deployment provider: `istota secret ensure -u <user> --service provider_keys --key <provider id> --value-stdin`. In that user's tasks, a request to that provider carries their key instead of the deployment's: native's default provider, or the listed provider the task runs on. Requests to other providers still carry the deployment's keys, and so do internal calls made for the operator (the speech gate, conversation triage, the sleep cycle, briefings). Under `auth = "api_key"`, a user's `anthropic` key also reaches the `claude` CLI in their own tasks. A user cannot add an endpoint, only a key for one the deployment has. `istota init` moved the old per-user native keys (`native_brain`/`api_key`) to `provider_keys/<native's provider>` once.
 
 ## How the claude CLI authenticates
 
@@ -150,7 +150,7 @@ An admin may pick any model in the catalogue. Anyone else may pick from the enab
 enabled = ["anthropic/*", "openrouter/z-ai/glm-5*", "openrouter/moonshotai/kimi-k2*"]
 ```
 
-The entries are case-insensitive globs over references; an entry may carry `:effort`, which is the effort offered with that model and does not narrow the match. Unset, the set is `anthropic/*` plus native's own model, which is what a deployment ran before. A deprecated model is matched only by an entry naming it exactly. Aliases are always selectable, by everyone, because the operator wrote them. Doctor warns about an entry that matches nothing.
+The entries are case-insensitive globs over references; an entry may carry `:effort`, which is the effort offered with that model and does not narrow the match. Unset, the set is `anthropic/*` plus native's own model, which is what a deployment ran before. `enabled = []` leaves non-admins the aliases alone. A deprecated model is matched only by an entry naming it exactly. Aliases are always selectable, by everyone, because the operator wrote them. Doctor warns about an entry that matches nothing.
 
 The bound is on who may set a selection, not on what runs: a room an admin set to a model outside the enabled set keeps running it for every member, and a member sees it as set by an admin. `!model`, `!room model`, the web room settings and CRON.md all apply it. A refused room change answers with a reason and, for an ambiguous choice, the candidates; a non-admin's refused CRON.md model is dropped at sync and the job runs on the brain's default. `!models` lists the viewer's set by provider, and an admin also gets `!models all <provider>`.
 
