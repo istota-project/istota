@@ -8,7 +8,7 @@ import re
 import stat
 import subprocess
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
@@ -652,6 +652,21 @@ def _check_calendar_conflicts(check: HeartbeatCheck, config: "Config", user_id: 
         return CheckResult(healthy=False, message=f"Calendar check error: {e}")
 
 
+# One spelling of the two deadline markers for the line match and for taking
+# the marker out of the alert text, so the two cannot disagree.
+_DUE_DATE = r"(\d{4}-\d{2}-\d{2})"
+_DEADLINE_LINE = re.compile(
+    rf"^- \[ \].*?(?:@due\(|\bdue:\s*){_DUE_DATE}",
+    re.MULTILINE | re.IGNORECASE,
+)
+_DUE_MARKER = re.compile(
+    r"\s*(?:@due\(\d{4}-\d{2}-\d{2}[^)\n]*\)?"
+    r"|[(\[]\s*due:\s*\d{4}-\d{2}-\d{2}\s*[)\]]"
+    r"|\bdue:\s*\d{4}-\d{2}-\d{2})",
+    re.IGNORECASE,
+)
+
+
 def _check_task_deadline(check: HeartbeatCheck, config: "Config", user_id: str) -> CheckResult:
     """
     Check for overdue tasks from TASKS.md.
@@ -677,39 +692,43 @@ def _check_task_deadline(check: HeartbeatCheck, config: "Config", user_id: str) 
     if not content:
         return CheckResult(healthy=True, message="No TASKS.md file")
 
-    # Parse tasks with deadlines
-    # Look for patterns like: - [ ] Task @due(2024-01-15) or - [ ] Task (due: 2024-01-15)
-    deadline_pattern = re.compile(
-        r"^- \[ \].*?(?:@due\(|due:\s*)(\d{4}-\d{2}-\d{2})",
-        re.MULTILINE | re.IGNORECASE,
-    )
+    # A task is due through the end of its date in the user's own zone: it
+    # warns from `warn_hours_before` ahead of the date's start and turns
+    # overdue at the next local midnight (ISSUE-1020). Lazy: quick_notes pulls
+    # in the memory and web modules a bare heartbeat import does not need.
+    from .workspace.quick_notes import user_zone
 
-    now = datetime.now()
+    zone = user_zone(config, user_id)
+    now = datetime.now(zone)
     overdue = []
     upcoming = []
 
-    for match in deadline_pattern.finditer(content):
+    for match in _DEADLINE_LINE.finditer(content):
         try:
-            deadline = datetime.strptime(match.group(1), "%Y-%m-%d")
-            # Extract task text (first line)
-            line_start = content.rfind("\n", 0, match.start()) + 1
-            line_end = content.find("\n", match.start())
-            if line_end == -1:
-                line_end = len(content)
-            task_text = content[line_start:line_end].strip()
-            # Clean up the task text
-            task_text = re.sub(r"^- \[ \]\s*", "", task_text)[:60]
-
-            hours_until = (deadline - now).total_seconds() / 3600
-            if hours_until < 0:
-                overdue.append({"task": task_text, "deadline": match.group(1)})
-            elif hours_until <= warn_hours_before:
-                upcoming.append({"task": task_text, "deadline": match.group(1), "hours": hours_until})
+            due_date = datetime.strptime(match.group(1), "%Y-%m-%d").date()
         except ValueError:
             continue
+        line_end = content.find("\n", match.start())
+        if line_end == -1:
+            line_end = len(content)
+        task_text = content[match.start():line_end].strip()
+        task_text = re.sub(r"^- \[ \]\s*", "", task_text)
+        task_text = _DUE_MARKER.sub("", task_text).strip()[:60]
+
+        # Through UTC: two aware datetimes sharing one ZoneInfo subtract as
+        # wall clock, an hour out across a DST change.
+        now_utc = now.astimezone(timezone.utc)
+        due_start = datetime.combine(due_date, datetime.min.time(), zone)
+        due_end = datetime.combine(due_date + timedelta(days=1), datetime.min.time(), zone)
+        hours_left = (due_end.astimezone(timezone.utc) - now_utc).total_seconds() / 3600
+        hours_to_start = (due_start.astimezone(timezone.utc) - now_utc).total_seconds() / 3600
+        if hours_left <= 0:
+            overdue.append({"task": task_text, "deadline": match.group(1)})
+        elif hours_to_start <= warn_hours_before:
+            upcoming.append({"task": task_text, "deadline": match.group(1), "hours": hours_left})
 
     if overdue:
-        desc = ", ".join(t["task"][:30] for t in overdue[:3])
+        desc = ", ".join(f"{t['task']} (due {t['deadline']})" for t in overdue[:3])
         return CheckResult(
             healthy=False,
             message=f"Overdue tasks: {desc}",
@@ -717,7 +736,7 @@ def _check_task_deadline(check: HeartbeatCheck, config: "Config", user_id: str) 
         )
 
     if upcoming:
-        desc = ", ".join(f"{t['task'][:30]} (in {t['hours']:.0f}h)" for t in upcoming[:3])
+        desc = ", ".join(f"{t['task']} (due {t['deadline']}, in {t['hours']:.0f}h)" for t in upcoming[:3])
         return CheckResult(
             healthy=False,
             message=f"Tasks due soon: {desc}",
