@@ -730,7 +730,9 @@ def _persist_poll(
                 file_url=safe_http_url(item.file_url),
                 media_url=safe_http_url(item.media_url),
                 media_type=item.media_type if safe_http_url(item.media_url) else None,
-                published_at=item.published_at,
+                published_at=feeds_db.normalize_published_at(
+                    item.published_at, fetched_iso,
+                ),
                 fetched_at=fetched_iso,
                 status="unread",
             )
