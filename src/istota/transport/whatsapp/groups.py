@@ -392,6 +392,10 @@ def apply_roster(conn, config: "Config", roster: WhatsAppGroupRoster) -> "WhatsA
         db.mark_audience_baseline(conn, room.token, SURFACE)
     departed = _departed(before, people)
     if host in departed:
+        # Anyone who left with the host leaves the room; the host keeps the
+        # archived room's transcript.
+        for user_id in departed - {host}:
+            db.drop_web_room_member(conn, room.token, user_id)
         # D14: the host left the group, so the bot leaves it too. The room
         # keeps its transcript, loses its host and is archived; the leave
         # itself is a frame the bridge writes after this commits.
@@ -405,8 +409,10 @@ def apply_roster(conn, config: "Config", roster: WhatsAppGroupRoster) -> "WhatsA
     for user_id in departed:
         # Membership came from the group, so it goes with the group: a member
         # who left keeps neither the room's transcript as context in their
-        # private chat nor a way to post into it from there.
-        db.remove_room_member(conn, room.token, user_id)
+        # private chat nor a way to post into it from there. Handle and all:
+        # `remove_room_member` alone is the per-user hide, which keeps the
+        # handle the web routes answer through (#1058).
+        db.drop_web_room_member(conn, room.token, user_id)
     return WhatsAppEventResult("roster_synced")
 
 
