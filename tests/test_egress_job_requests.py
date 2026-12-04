@@ -7,7 +7,7 @@ import pytest
 
 from istota import db, scheduler
 from istota.commands import retry_task
-from istota.config import Config, SecurityConfig, load_config
+from istota.config import Config, SecurityConfig, UserConfig, load_config
 from istota.cron_loader import (
     CronJob,
     cron_document_errors,
@@ -42,7 +42,7 @@ def conn(path):
 
 @pytest.fixture
 def config(path, tmp_path):
-    return Config(db_path=path, temp_dir=tmp_path / "temp")
+    return Config(db_path=path, temp_dir=tmp_path / "temp", users={USER: UserConfig()})
 
 
 def _job(**fields) -> CronJob:
@@ -277,7 +277,7 @@ class TestAOnceJobWaits:
 
 def _config_at(path, tmp_path, ceiling):
     return Config(
-        db_path=path, temp_dir=tmp_path / "temp",
+        db_path=path, temp_dir=tmp_path / "temp", users={USER: UserConfig()},
         security=SecurityConfig(scheduled_job_max_unapproved=ceiling),
     )
 

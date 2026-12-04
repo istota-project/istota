@@ -47,7 +47,9 @@ def _destination(config, recipient):
     user = recipient["user_id"]
     channel = recipient["channel"]
     if channel == "email":
-        addresses = config.users[user].email_addresses
+        # A removed member leaves `config.users` at the next profile refresh.
+        user_config = config.users.get(user)
+        addresses = user_config.email_addresses if user_config else []
         if not addresses:
             raise GroupError(409, "missing_email", "No email destination")
         return {"to": addresses[0]}

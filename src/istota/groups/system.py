@@ -42,7 +42,7 @@ def sync_account_membership(conn, user_id: str, *, enabled: bool = True) -> None
 
 def eligible_user_ids(conn, config) -> set[str]:
     profiles = {row["user_id"] for row in conn.execute("SELECT user_id FROM user_profiles")}
-    # The general profile overlay keeps deleted entries until restart.
+    # A deleted profile leaves `config.users` only at the next refresh.
     stale = config._profile_user_ids - profiles - (config._configured_user_ids or set())
     users = (set(config.users) - stale) | profiles
     disabled = {row["user_id"] for row in conn.execute("SELECT user_id FROM web_auth_identities WHERE disabled = 1")}

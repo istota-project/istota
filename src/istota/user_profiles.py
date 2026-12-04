@@ -1038,8 +1038,9 @@ def delete_profile(db_path: Path, user_id: str) -> bool:
     sources with their secrets and credentials, every other credential the user
     holds (`credentials.user_removal`: the sign-in identity, the Google and
     Nextcloud OAuth tokens, mail accounts, the `secrets` rows with the vault,
-    wallet cards and push devices), and the managed-field record, and the
-    account leaves the system groups. The location receiver is signalled to
+    wallet cards and push devices), the managed-field record, the scheduled
+    jobs, the briefing schedules and the resources, and the account leaves the
+    system groups. The location receiver is signalled to
     rebuild its token map.
 
     The avatar delete rides this function's own connection, inside the same
@@ -1109,6 +1110,17 @@ def delete_profile(db_path: Path, user_id: str) -> bool:
         # A re-created user starts unlocked: the next `--managed` converge
         # records what it asserts again.
         set_managed_fields(conn, user_id, ())
+        # Left behind, a removed user's jobs kept firing (#1016).
+        from istota import db  # noqa: PLC0415
+
+        for job in conn.execute(
+            "SELECT id FROM scheduled_jobs WHERE user_id = ?", (user_id,),
+        ).fetchall():
+            db.delete_scheduled_job(conn, job[0])
+        # Each of these overlays adds a user for any row of theirs at load, so
+        # one left behind brings the removed user back at the next restart.
+        conn.execute("DELETE FROM briefing_configs WHERE user_id = ?", (user_id,))
+        conn.execute("DELETE FROM user_resources WHERE user_id = ?", (user_id,))
         cur = conn.execute(
             "DELETE FROM user_profiles WHERE user_id = ?", (user_id,),
         )
