@@ -58,7 +58,7 @@ PLUGIN_SECRET_KEY_RE = re.compile(r"[a-z0-9_]+")
 #: `rooms.scopes.SYNTHETIC_SCOPES`, `sandbox.user_scope.ROOM_NOTES_WITHHELD`,
 #: `user_profiles.CORRESPONDENT_REFUSED_SCOPES`, and `web`.
 RESERVED_SKILL_NAMES = frozenset({
-    "files", "memory", "recall", "memory_search", "room_notes", "web",
+    "files", "memory", "recall", "memory_search", "developer", "room_notes", "web",
 })
 
 

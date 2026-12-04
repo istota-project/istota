@@ -58,10 +58,10 @@ class PageEntry:
 def parse_seen_ts(value: str | None) -> int | None:
     """Parse a stored timestamp to epoch seconds, or ``None``.
 
-    Entry timestamps are normally ISO 8601 UTC written by the poller, but the
-    RSS path falls back to whatever string the feed shipped, so an RFC 822 date
-    (``Thu, 16 Jul 2026 10:00:00 +0000``) shows up in the wild. A naive value is
-    read as UTC. Anything unrecognised is ``None`` rather than a guess.
+    Entry timestamps are ISO 8601 UTC since ISSUE-1085, but this is also the
+    parser that normalises a feed's own date on the way in, so an RFC 822 date
+    (``Thu, 16 Jul 2026 10:00:00 +0000``) is read too. A naive value is read as
+    UTC. Anything unrecognised is ``None`` rather than a guess.
     """
     if not value:
         return None
