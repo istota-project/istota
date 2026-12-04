@@ -5944,6 +5944,41 @@ def pre_cutoff_room_task_ids(
     return ids - elsewhere
 
 
+def drop_pre_cutoff_turns(conn: sqlite3.Connection, token: str | None, results: list) -> list:
+    """Memory-search hits a reader in room `token` may see: an indexed
+    conversation chunk whose task is this room's, from before its front-stage
+    cutoff, is the transcript by another road — the `channel:` namespace
+    serves it to every task here. Executor recall and the `memory_search` CLI
+    both read through this.
+
+    `results` are `memory.search` results (`source_type`, `source_id`). When
+    the cutoff cannot be read, which chunks are safe cannot be known, so every
+    conversation hit goes rather than a guess.
+    """
+    if not results or not token:
+        return results
+    candidates = [
+        int(r.source_id) for r in results
+        if r.source_type == "conversation" and str(r.source_id).isdigit()
+    ]
+    if not candidates:
+        return results
+    try:
+        cutoff = front_stage_cutoff(conn, token)
+        hidden = (
+            pre_cutoff_room_task_ids(conn, token, cutoff, candidates)
+            if cutoff.task_id else set()
+        )
+    except Exception:  # noqa: BLE001 - fail toward hiding
+        logger.debug("Front-stage cutoff read failed for memory search", exc_info=True)
+        return [r for r in results if r.source_type != "conversation"]
+    return [
+        r for r in results
+        if not (r.source_type == "conversation" and str(r.source_id).isdigit()
+                and int(r.source_id) in hidden)
+    ]
+
+
 def list_member_rooms(
     conn: sqlite3.Connection, user_id: str, include_archived: bool = False,
     include_dismissed: bool = False,
