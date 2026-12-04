@@ -65,7 +65,7 @@ def delete_user_credentials(conn: sqlite3.Connection, user_id: str) -> None:
     if not conn.in_transaction:
         raise ValueError("delete_user_credentials requires the caller's write transaction")
 
-    auth.delete_identity_in(conn, user_id)
+    auth.retire_sessions_in(conn, user_id)
     for account in accounts.list_accounts(conn, user_id):
         accounts.delete_account(conn, user_id, account.id, by=BY)
     for card in cards.list_cards(conn, user_id):

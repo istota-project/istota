@@ -116,7 +116,7 @@ See [notifications and the inbox](../features/notifications.md).
 | Table | Purpose |
 |---|---|
 | `web_auth_identities` | Native web login identities: email, scrypt `password_hash`, `credential_epoch` (bumped to revoke sessions), `disabled`. Separate from inbound email routing addresses |
-| `web_auth_retired_epochs` | Epochs of deleted email identities, so their sessions stay revoked |
+| `web_auth_retired_epochs` | Epochs of deleted email identities and removed users, so their sessions stay revoked |
 | `web_auth_tokens` | One-use enrol, reset and login links, stored as digests |
 | `web_auth_sign_ins` | Pending email sign-ins (ISSUE-574): a code and a client secret, both stored as digests |
 | `web_auth_attempts` | Sign-in attempts by kind and key, for throttling |

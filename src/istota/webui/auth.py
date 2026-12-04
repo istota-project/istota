@@ -417,10 +417,25 @@ def delete_identity_in(conn: sqlite3.Connection, user_id: str) -> bool:
     identity = _get_identity(conn, user_id)
     if identity is None:
         return False
-    epoch = max(identity.credential_epoch, _retired_epoch(conn, user_id)) + 1
+    _retire_epoch(conn, user_id, identity.credential_epoch)
+    return conn.execute("DELETE FROM web_auth_identities WHERE user_id = ?", (user_id,)).rowcount > 0
+
+
+def retire_sessions_in(conn: sqlite3.Connection, user_id: str) -> None:
+    """End every web session `user_id` holds, on the caller's transaction.
+
+    For removing a user: deletes their identity when they have one, and
+    otherwise retires an epoch anyway, since a Nextcloud-only user's session
+    carries an epoch with no identity row behind it (#1057).
+    """
+    if not delete_identity_in(conn, user_id):
+        _retire_epoch(conn, user_id, 0)
+
+
+def _retire_epoch(conn: sqlite3.Connection, user_id: str, current: int) -> None:
+    epoch = max(current, _retired_epoch(conn, user_id)) + 1
     conn.execute("""INSERT INTO web_auth_retired_epochs (user_id, credential_epoch) VALUES (?, ?)
         ON CONFLICT(user_id) DO UPDATE SET credential_epoch = excluded.credential_epoch""", (user_id, epoch))
-    return conn.execute("DELETE FROM web_auth_identities WHERE user_id = ?", (user_id,)).rowcount > 0
 
 
 def touch_login(db_path: Path, user_id: str) -> None:
