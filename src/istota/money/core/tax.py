@@ -527,7 +527,10 @@ def estimate_quarterly_tax(
     )
     qbi_deduction = 0.0
     if enable_qbi and se_annualized > 0:
-        qbi_deduction = se_annualized * 0.20
+        # QBI is net profit less the deductible half of SE tax, before the
+        # phase-in and the cap (26 CFR § 1.199A-3(b)(1)(vi)).
+        qualified_business_income = max(0.0, se_annualized - half_se)
+        qbi_deduction = qualified_business_income * 0.20
         # Phase-out above income thresholds. For sole props with no W-2
         # employees, QBI deduction reaches $0 above the phase-out range.
         # The phase-out range is year-keyed, not a per-status constant: OBBBA

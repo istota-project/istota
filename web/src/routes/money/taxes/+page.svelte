@@ -541,8 +541,9 @@
                   data.federal_standard_deduction,
                 )})
                 {#if data.qbi_deduction > 0}
-                  - QBI deduction ({fmtDollar(data.qbi_deduction)}, which is 20% of qualified
-                  business income under Section 199A)
+                  - QBI deduction ({fmtDollar(data.qbi_deduction)}, which is at most 20% of
+                  qualified business income under Section 199A: net SE income less the half SE
+                  deduction)
                 {/if}. Federal income tax is computed using the progressive {data.tax_year}
                 {data.filing_status.toUpperCase()} brackets. Federal total liability includes both income
                 tax and SE tax.

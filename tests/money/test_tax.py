@@ -1016,7 +1016,11 @@ class TestQbiPhaseoutBasis:
         taxable_before_qbi = r.federal_agi - r.federal_standard_deduction
         assert r.federal_agi > 403_500        # over on the wrong basis
         assert taxable_before_qbi < 403_500   # under on the right one
-        assert round(r.qbi_deduction, 2) == round(60_000 * 0.20, 2)
+        # QBI is net profit less the deductible half of SE tax (#1043):
+        # half SE = 55,410 × 15.3% / 2 = 4,238.865, and
+        # 20% × (60,000 - 4,238.865) = 11,152.227.
+        assert round(r.half_se_deduction, 3) == 4238.865
+        assert round(r.qbi_deduction, 2) == 11152.23
 
     def test_the_phase_out_still_reaches_zero_above_the_range(self):
         r = self._estimate(se=60_000, w2=700_000)
@@ -1026,7 +1030,7 @@ class TestQbiPhaseoutBasis:
         r = self._estimate(se=60_000, w2=450_000)
         taxable_before_qbi = r.federal_agi - r.federal_standard_deduction
         assert 403_500 < taxable_before_qbi < 403_500 + 150_000
-        expected = 60_000 * 0.20 * (
+        expected = (60_000 - r.half_se_deduction) * 0.20 * (
             1 - (taxable_before_qbi - 403_500) / 150_000
         )
         assert round(r.qbi_deduction, 2) == round(expected, 2)
@@ -1035,3 +1039,46 @@ class TestQbiPhaseoutBasis:
         r = self._estimate(se=60_000, w2=0)
         # Capped at 20% of taxable income, which binds at this income.
         assert r.qbi_deduction > 0
+
+
+class TestQbiExcludesDeductibleHalfOfSeTax:
+    """QBI is net profit less the deductible half of SE tax.
+
+    26 CFR § 1.199A-3(b)(1)(vi): "the deductible portion of the tax on
+    self-employment income under section 164(f)" is a deduction attributable
+    to the trade or business for QBI, and the Form 8995 instructions list the
+    "deductible part of self-employment tax" among the items QBI takes into
+    account. The reduction comes before the phase-in and the taxable-income cap.
+    """
+
+    def _estimate(self, se, w2, status):
+        return estimate_quarterly_tax(
+            se_income_ytd=se, w2_income=w2, w2_federal_withholding=0,
+            w2_state_withholding=0, federal_estimated_paid=0,
+            state_estimated_paid=0, filing_status=status, tax_year=2026,
+            enable_qbi=True, current_quarter=4, income_months=12,
+        )
+
+    def test_joint_return(self):
+        # Half SE = 14,129.55 / 2 = 7,064.775 (the W-2 is the spouse's).
+        # QBI = 20% × (100,000 - 7,064.775) = 18,587.045. The estimate used
+        # 20,000.00. Taxable income before QBI (180,735.225) is far under the
+        # 403,500 threshold, and 20% of it (36,147.05) does not bind.
+        r = self._estimate(100_000, 120_000, "mfj")
+        assert abs(r.qbi_deduction - 18_587.045) < 0.005
+
+    def test_single_return_uses_the_wage_reduced_half_se(self):
+        # W-2 100,000 leaves 84,500 of the wage base (#1042): SE tax is
+        # 84,500 × 12.4% + 92,350 × 2.9% = 13,156.15, half 6,578.075.
+        # QBI = 20% × (100,000 - 6,578.075) = 18,684.385. Taxable income
+        # before QBI is 177,321.925, under the 201,750 single threshold.
+        r = self._estimate(100_000, 100_000, "single")
+        assert abs(r.half_se_deduction - 6_578.075) < 0.005
+        assert abs(r.qbi_deduction - 18_684.385) < 0.005
+
+    def test_under_the_se_floor_the_whole_profit_qualifies(self):
+        # 433 × 0.9235 = 399.88 owes no SE tax (#1046), so there is no half
+        # to take off: QBI = 20% × 433 = 86.60.
+        r = self._estimate(433, 100_000, "mfj")
+        assert r.half_se_deduction == 0
+        assert round(r.qbi_deduction, 2) == 86.60

@@ -16518,7 +16518,8 @@ const handlers: MockHandler[] = [
 
       let qbiDeduction = 0;
       if (config.enable_qbi_deduction && seAnnualized > 0) {
-        qbiDeduction = seAnnualized * 0.2;
+        // QBI is net profit less the deductible half of SE tax; see tax.py.
+        qbiDeduction = Math.max(0, seAnnualized - halfSe) * 0.2;
         // `||` not `??`, matching Python's `or`: a 0 placeholder in the data
         // must fall through to the default, not be taken as a real range.
         const threshold = fedStatus.qbi_threshold || 0;
