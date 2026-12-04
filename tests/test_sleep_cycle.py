@@ -235,6 +235,45 @@ class TestGatherDayData:
         briefing_pos = result.index("Morning briefing")
         assert interactive_pos < weather_pos < automated_pos < briefing_pos
 
+    @pytest.mark.parametrize(
+        "source_type", ["web", "sms", "whatsapp", "repl", "istota_file"],
+    )
+    def test_every_surface_a_person_types_at_is_interactive(
+        self, mount_config, db_path, source_type,
+    ):
+        """ISSUE-1011: web chat, SMS, WhatsApp and REPL turns were filed under
+        AUTOMATED with 20% of the budget and the bot-output framing."""
+        with db.get_db(db_path) as conn:
+            t1 = db.create_task(
+                conn, prompt="I moved to Lisbon last week", user_id="alice",
+                source_type=source_type,
+            )
+            db.update_task_status(conn, t1, "running")
+            db.update_task_status(conn, t1, "completed", result="Noted.")
+
+            t2 = db.create_task(
+                conn, prompt="Morning briefing", user_id="alice", source_type="briefing",
+            )
+            db.update_task_status(conn, t2, "running")
+            db.update_task_status(conn, t2, "completed", result="Here's your briefing.")
+
+            result = gather_day_data(mount_config, conn, "alice", 24, None)
+
+        automated_pos = result.index("AUTOMATED/SCHEDULED OUTPUT")
+        assert result.index("I moved to Lisbon") < automated_pos
+
+    def test_the_set_covers_every_live_surface(self):
+        """The executor's set names every surface with a live user behind the
+        turn; this one asks a wider question (did the user write it), so it
+        must hold all of those and the web admin's "a person doing something"
+        set is the same answer."""
+        from istota import executor
+        from istota.memory import sleep_cycle
+        from istota.webui import app as web_app
+
+        assert set(executor._INTERACTIVE_SOURCE_TYPES) <= sleep_cycle.INTERACTIVE_SOURCE_TYPES
+        assert sleep_cycle.INTERACTIVE_SOURCE_TYPES == web_app._INTERACTIVE_SOURCES
+
     def test_automated_tasks_get_reduced_budget(self, mount_config, db_path):
         """Automated section should be shorter than interactive when both exist."""
         with db.get_db(db_path) as conn:

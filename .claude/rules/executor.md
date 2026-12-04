@@ -46,7 +46,7 @@ Returns `(success, result_text, actions_taken_json, execution_trace_json)`. The 
 
 `_SKILLS_CHANGELOG_SOURCE_TYPES` (`talk`, `email`, `repl`, `web`) is spelled out so a new surface must decide. The changelog is spent where first shown, so an SMS segment or a 1,024-char WhatsApp body would burn it unreadably. Both sites read one local: show-without-spend repeats it, spend-without-show burns it.
 
-Other copies: `transport.routing._INTERACTIVE_SOURCE_TYPES` must stay a subset (held by a test); `webui.app._INTERACTIVE_SOURCES` is wider (adds `cli`, `istota_file`); `commands.py` has a narrower one for `!status` / `!stop`.
+Other copies: `transport.routing._INTERACTIVE_SOURCE_TYPES` must stay a subset (held by a test); `webui.app._INTERACTIVE_SOURCES` is wider (adds `cli`, `istota_file`), and `memory.sleep_cycle.INTERACTIVE_SOURCE_TYPES` must equal it (held by a test, ISSUE-1011); `commands.py` has a narrower one for `!status` / `!stop`.
 
 ## `build_prompt()`
 

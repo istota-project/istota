@@ -1629,11 +1629,11 @@ db_backup_interval = 86400          # seconds between snapshots (daily)
                                   # typically the operator's own zone so the morning/evening
                                   # regeneration windows line up with their day
 
-# Location / GPS. `enabled` starts the webhook receiver that Overland (and the
+# Location / GPS. `enabled` turns on the webhook routes that Overland (and the
 # Garmin ingest) post pings to; without it the Location tab has nothing to
-# show, so this is off by default. The receiver is a separate process —
-# `istota-webhooks` under systemd, the `location` compose profile on Docker —
-# and it needs the public hostname under [site] to build the ingest URL.
+# show, so this is off by default. The web process serves those routes at
+# /webhooks/location (there is no separate receiver process), and they need
+# the public hostname under [site] to build the ingest URL.
 #
 # The reconcile settings below re-derive closed visits from the raw pings on a
 # schedule, which is what turns a noisy GPS trace into places and visits. The
