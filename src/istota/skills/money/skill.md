@@ -434,7 +434,7 @@ SELECT account, units(sum(position)), cost(sum(position)) WHERE account ~ '^Asse
 
 ## Wash sale rules
 
-A wash sale occurs when you sell a security at a loss and buy substantially identical securities within 30 days before or after. The `wash-sales` command scans for violations. Disallowed losses must be added to the cost basis of the replacement shares.
+A wash sale occurs when you sell a security at a loss and buy substantially identical securities within 30 days before or after. The `wash-sales` command scans for violations. It reads a sale's proceeds from its `@` price, before any fee posted on another leg, so a lot reduction booked with no price (a transfer between accounts, or a sale written without `@`) is not checked; `unpriced_reductions` counts those. Disallowed losses must be added to the cost basis of the replacement shares.
 
 ## Environment variables
 

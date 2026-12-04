@@ -17,6 +17,7 @@ from istota.money.core.ledger import (
     report,
     lots,
     detect_wash_sales,
+    wash_sales,
 )
 from istota.money.core.models import PurchaseTransaction, SaleTransaction
 
@@ -258,3 +259,92 @@ class TestWashSales:
         )]
         violations = detect_wash_sales(sales, purchases, 2025)
         assert len(violations) == 0
+
+
+_WASH_SALE_LEDGER = """\
+option "operating_currency" "USD"
+2024-01-01 open Assets:Brokerage:Cash USD
+2024-01-01 open Assets:Brokerage:Stock
+2024-01-01 open Assets:Other:Stock
+2024-01-01 open Income:CapitalGains USD
+
+2024-01-10 * "Buy ACME"
+  Assets:Brokerage:Stock   10 ACME {100.00 USD}
+  Assets:Brokerage:Cash  -1000.00 USD
+
+2024-01-10 * "Buy WIDG"
+  Assets:Brokerage:Stock   5 WIDG {2,000.00 USD}
+  Assets:Brokerage:Cash  -10000.00 USD
+
+2024-03-01 * "Sell ACME at a loss"
+  Assets:Brokerage:Stock  -10 ACME {100.00 USD} @ 70.00 USD
+  Assets:Brokerage:Cash    700.00 USD
+  Income:CapitalGains      300.00 USD
+
+2024-03-11 * "Buy ACME back"
+  Assets:Brokerage:Stock   10 ACME {72.00 USD}
+  Assets:Brokerage:Cash   -720.00 USD
+
+2024-04-01 * "Sell WIDG at a gain"
+  Assets:Brokerage:Stock  -2 WIDG {2,000.00 USD} @ 2,500.00 USD
+  Assets:Brokerage:Cash    5000.00 USD
+  Income:CapitalGains     -1000.00 USD
+
+2024-04-05 * "Move WIDG to another account"
+  Assets:Brokerage:Stock  -3 WIDG {2,000.00 USD}
+  Assets:Other:Stock       3 WIDG {2,000.00 USD}
+
+2025-01-15 * "Sell ACME at a loss, early the next year"
+  Assets:Brokerage:Stock  -10 ACME {72.00 USD} @ 60.00 USD
+  Assets:Brokerage:Cash    600.00 USD
+  Income:CapitalGains      120.00 USD
+
+2025-01-20 * "Move WIDG back"
+  Assets:Other:Stock      -3 WIDG {2,000.00 USD}
+  Assets:Brokerage:Stock   3 WIDG {2,000.00 USD}
+"""
+
+
+class TestWashSalesThroughBeanQuery:
+    """The report end to end, through the pinned bean-query (ISSUE-1037)."""
+
+    def _ledger(self, tmp_path):
+        ledger = tmp_path / "main.beancount"
+        ledger.write_text(_WASH_SALE_LEDGER)
+        ok, errors = run_bean_check(ledger)
+        assert ok, errors
+        return ledger
+
+    def test_reports_a_real_wash_sale(self, tmp_path):
+        result = wash_sales(self._ledger(tmp_path), 2024)
+        assert result["status"] == "ok", result
+        assert result["sales_with_losses"] == 1
+        assert result["violation_count"] == 1
+        violation = result["violations"][0]
+        assert violation["symbol"] == "ACME"
+        assert violation["sale_date"] == "2024-03-01"
+        assert violation["units_sold"] == 10
+        assert violation["loss_amount"] == -300.0
+        assert [p["days_from_sale"] for p in violation["triggering_purchases"]] == [10]
+
+    def test_counts_a_reduction_with_no_price(self, tmp_path):
+        result = wash_sales(self._ledger(tmp_path), 2024)
+        assert result["unpriced_reductions"] == 1
+
+    def test_counts_only_the_requested_year(self, tmp_path):
+        # The 2025 sale's replacement shares were bought 2024-03-11, outside
+        # its window; neither 2025 row may leak into 2024's counts.
+        ledger = self._ledger(tmp_path)
+        assert wash_sales(ledger, 2025) == {
+            "status": "ok", "year": 2025, "sales_with_losses": 1,
+            "unpriced_reductions": 1, "violation_count": 0, "violations": [],
+        }
+
+    def test_query_failure_is_an_error_not_an_empty_report(self, tmp_path):
+        with patch(
+            "istota.money.core.ledger.run_bean_query",
+            side_effect=ValueError('operator "less(amount, int)" not supported'),
+        ):
+            result = wash_sales(self._ledger(tmp_path), 2024)
+        assert result["status"] == "error"
+        assert "not supported" in result["error"]
