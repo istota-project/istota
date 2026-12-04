@@ -266,6 +266,9 @@ class TaxConfig:
     # Safe harbor: prior year total tax
     prior_year_federal_tax: float = 0
     prior_year_state_tax: float = 0
+    # AGI on the prior year's return, which decides 100% or 110% of the tax
+    # above. None is unknown, not zero: a real AGI can be 0 or negative.
+    prior_year_agi: float | None = None
     # Rate overrides for the configured (tax_year, state, filing_status).
     # None means "use the bundled data"; these are user corrections, not the
     # shipped values. Resolution order per field is override, then bundled,
@@ -364,3 +367,7 @@ class QuarterlyTaxEstimate:
     # Cumulative fraction of the state liability due by each quarter, so the
     # explainer can describe the schedule in force rather than California's.
     state_installment_schedule: list = field(default_factory=list)
+    # The prior-year AGI the safe harbor was keyed on (None: not entered, so
+    # 110% was assumed) and the multiplier used, None on the annualized method.
+    prior_year_agi: float | None = None
+    safe_harbor_multiplier: float | None = None

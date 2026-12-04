@@ -1601,6 +1601,7 @@ async def api_tax_estimate(
         method=use_method,
         prior_year_federal_tax=config.prior_year_federal_tax,
         prior_year_state_tax=config.prior_year_state_tax,
+        prior_year_agi=config.prior_year_agi,
         enable_qbi=config.enable_qbi_deduction,
         current_quarter=current_quarter,
         w2_months=saved.get("w2_months", 12),
@@ -1639,7 +1640,15 @@ async def api_tax_estimate_recalculate(
     if config is None:
         return JSONResponse({"error": "no tax config"}, status_code=404)
 
+    from istota.money import config_store
+
     body = await request.json()
+    try:
+        # These are saved as inputs, and a saved input outranks the config on
+        # every later GET, so a bad one would break the page for good.
+        config_store.validate_tax_amounts(body)
+    except ValueError as exc:
+        return JSONResponse({"status": "error", "error": str(exc)}, 400)
     tax_year = body.get("year", config.tax_year)
     method = body.get("method", "annualized")
     today = _resolve_today(request, user["username"])
@@ -1694,6 +1703,7 @@ async def api_tax_estimate_recalculate(
         method=method,
         prior_year_federal_tax=config.prior_year_federal_tax,
         prior_year_state_tax=config.prior_year_state_tax,
+        prior_year_agi=config.prior_year_agi,
         enable_qbi=config.enable_qbi_deduction,
         current_quarter=current_quarter,
         w2_months=w2_months,
@@ -2319,6 +2329,7 @@ async def api_config_tax(user_ctx: UserContext = Depends(get_user_config)):
             "enable_qbi_deduction": cfg.enable_qbi_deduction,
             "prior_year_federal_tax": cfg.prior_year_federal_tax,
             "prior_year_state_tax": cfg.prior_year_state_tax,
+            "prior_year_agi": cfg.prior_year_agi,
         },
     }
 
@@ -2330,13 +2341,17 @@ async def api_config_tax_put(
 ):
     from istota.money import config_store
     body = await request.json()
+    try:
+        config_store.validate_tax_amounts(body)
+    except ValueError as exc:
+        return JSONResponse({"status": "error", "error": str(exc)}, 400)
     cfg = config_store.load_tax(user_ctx.db_path)
     allowed = {
         "filing_status", "tax_year", "state",
         "w2_income", "w2_federal_withholding", "w2_state_withholding",
         "federal_estimated_paid", "state_estimated_paid",
         "enable_qbi_deduction",
-        "prior_year_federal_tax", "prior_year_state_tax",
+        "prior_year_federal_tax", "prior_year_state_tax", "prior_year_agi",
     }
     bad = set(body) - allowed
     if bad:
