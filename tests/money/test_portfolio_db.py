@@ -774,6 +774,124 @@ class TestCashIsNotAWordInAName:
             conn.close()
 
 
+def _dump_money_db(path: Path) -> dict[str, list[tuple]]:
+    """Every row of every table in a money.db, by table, in rowid order."""
+    conn = sqlite3.connect(str(path))
+    try:
+        tables = [r[0] for r in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table' "
+            "AND name NOT LIKE 'sqlite_%' ORDER BY name"
+        )]
+        return {
+            t: conn.execute(f'SELECT * FROM "{t}" ORDER BY rowid').fetchall()
+            for t in tables
+        }
+    finally:
+        conn.close()
+
+
+class TestTheCashRepairOnAStoredMoneyDb:
+    """ISSUE-1048's one-time repair, through the open every money.db gets
+    (`money.db.init_db`), on a file seeded the way the old importer left it.
+    The upgrade tier does not populate a per-user money.db, so this is the
+    witness that the repair moves one class of row and nothing else."""
+
+    SENTINEL = "portfolio_cash_rows_rechecked_at"
+
+    def _seed_pre_fix_db(self, path: Path) -> int:
+        from istota.money import db as money_db
+
+        money_db.init_db(path)
+        conn = sqlite3.connect(str(path))
+        try:
+            # As a database written before the fix: no sentinel yet.
+            conn.execute("DELETE FROM schema_meta WHERE key = ?", (self.SENTINEL,))
+            stored = portfolio.insert_snapshot(conn, make_snapshot([
+                make_row(symbol="COWZ", description="PACER US CASH COWS 100 ETF",
+                         row_type="cash", quantity=100.0, value=5500.0,
+                         cost_basis=5000.0),
+                make_row(symbol="FDRXX", description="FIDELITY GOVERNMENT CASH RESERVES",
+                         row_type="cash", quantity=None, value=800.0, cost_basis=None),
+                make_row(symbol="", description="BROKERAGE CASH", row_type="cash",
+                         quantity=None, value=200.0, cost_basis=None),
+                make_row(symbol="VTI", description="VANGUARD TOTAL STK",
+                         row_type="position", security_type="Margin"),
+            ]))
+            conn.commit()
+        finally:
+            conn.close()
+        return stored["snapshot_id"]
+
+    def _row_types(self, path: Path) -> dict[str, str]:
+        conn = sqlite3.connect(str(path))
+        try:
+            return dict(conn.execute(
+                "SELECT description, row_type FROM portfolio_positions"
+            ).fetchall())
+        finally:
+            conn.close()
+
+    def test_only_the_named_holding_moves(self, tmp_path):
+        from istota.money import db as money_db
+
+        path = tmp_path / "money.db"
+        self._seed_pre_fix_db(path)
+        before = _dump_money_db(path)
+
+        money_db.init_db(path)
+
+        assert self._row_types(path) == {
+            "PACER US CASH COWS 100 ETF": "position",
+            "FIDELITY GOVERNMENT CASH RESERVES": "cash",
+            "BROKERAGE CASH": "cash",
+            "VANGUARD TOTAL STK": "position",
+        }
+        after = _dump_money_db(path)
+        assert set(after) == set(before)
+        changed_tables = {t for t in before if t != "schema_meta" and after[t] != before[t]}
+        assert changed_tables == {"portfolio_positions"}
+        # Exactly one cell differs in the positions table: COWZ's row_type.
+        diffs = [
+            (b, a) for b, a in zip(before["portfolio_positions"], after["portfolio_positions"])
+            if b != a
+        ]
+        assert len(diffs) == 1
+        old, new = diffs[0]
+        assert [i for i, (x, y) in enumerate(zip(old, new)) if x != y] == [
+            next(i for i, v in enumerate(old) if v == "cash")
+        ]
+        # The only schema_meta change is the sentinel being written.
+        added = set(after["schema_meta"]) - set(before["schema_meta"])
+        assert [row[0] for row in added] == [self.SENTINEL]
+
+    def test_a_second_open_changes_nothing(self, tmp_path):
+        from istota.money import db as money_db
+
+        path = tmp_path / "money.db"
+        self._seed_pre_fix_db(path)
+        money_db.init_db(path)
+        once = _dump_money_db(path)
+
+        # A row stored wrongly after the repair ran stays as it is: the
+        # sentinel, not the rows, decides whether the repair runs.
+        conn = sqlite3.connect(str(path))
+        try:
+            conn.execute(
+                "UPDATE portfolio_positions SET row_type = 'cash' "
+                "WHERE description = 'VANGUARD TOTAL STK'"
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        planted = _dump_money_db(path)
+
+        money_db.init_db(path)
+
+        assert _dump_money_db(path) == planted
+        assert planted != once
+        assert self._row_types(path)["VANGUARD TOTAL STK"] == "cash"
+
+
 class TestOptionsAreNotAWordInAName:
     """ISSUE-1049: "CALL" or "PUT" anywhere in a description made the row an
     option, so SUPER MICRO COMPUTER was a put and never reached autoclass."""
