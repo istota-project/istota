@@ -10,12 +10,13 @@ Currently handles:
 
 import logging
 import math
+import re
 import signal
 import sqlite3
 import threading
 import time
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, BackgroundTasks, FastAPI, Query, Request
 from fastapi.responses import JSONResponse, Response
@@ -770,20 +771,42 @@ def _finite_number(value) -> float | None:
     return number if math.isfinite(number) else None
 
 
-def _has_offset(timestamp) -> bool:
-    """An ISO-8601 string carrying a UTC offset.
+# The ISO forms SQLite's date functions read. Python accepts more (`-0700`,
+# `+02`, basic format, week dates, offsets past 14:59), and for those
+# `julianday` is NULL.
+_SQLITE_TIMESTAMP = re.compile(
+    r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-](0\d|1[0-4]):[0-5]\d)"
+)
+_SQLITE_MAX_OFFSET = timedelta(hours=14, minutes=59)
+
+
+def _storable_timestamp(timestamp) -> str | None:
+    """The timestamp to store for an ISO-8601 string with a UTC offset, or None.
 
     An offset-free time cannot be placed on the timeline, and the state
     machine subtracts it from offset-aware ones. Epoch numbers are refused
-    too: the column is read as an ISO string everywhere, including SQLite's
-    ``julianday``, which would take a number for a Julian day.
+    too: SQLite's ``julianday`` would take a number for a Julian day. A form
+    SQLite reads is stored as sent; any other is rewritten as the same
+    instant in one it does (ISSUE-1076), keeping the sender's offset unless
+    SQLite cannot carry it (seconds, or past 14:59). A time whose UTC instant
+    falls outside years 1 to 9999 is refused, since no form can hold it.
     """
     if not isinstance(timestamp, str):
-        return False
+        return None
     try:
-        return datetime.fromisoformat(timestamp).tzinfo is not None
-    except ValueError:
-        return False
+        parsed = datetime.fromisoformat(timestamp)
+        offset = parsed.utcoffset()
+        if offset is None:
+            return None
+        instant = parsed.astimezone(timezone.utc)
+    except (ValueError, OverflowError):
+        return None
+    if _SQLITE_TIMESTAMP.fullmatch(timestamp):
+        return timestamp
+    whole_minutes = not (offset.seconds % 60 or offset.microseconds)
+    if whole_minutes and abs(offset) <= _SQLITE_MAX_OFFSET:
+        return parsed.isoformat()
+    return instant.isoformat()
 
 
 def _read_feature(feature) -> tuple[dict | None, str | None]:
@@ -813,9 +836,10 @@ def _read_feature(feature) -> tuple[dict | None, str | None]:
 
     fields: dict = {"lat": lat, "lon": lon, "props": props}
     if "timestamp" in props:
-        if not _has_offset(props["timestamp"]):
+        stored = _storable_timestamp(props["timestamp"])
+        if stored is None:
             return None, "timestamp is not an ISO time with an offset"
-        fields["timestamp"] = props["timestamp"]
+        fields["timestamp"] = stored
     else:
         fields["timestamp"] = iso_now()
 

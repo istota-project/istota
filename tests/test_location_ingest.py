@@ -556,6 +556,82 @@ class TestMalformedPoints:
         assert resp.status_code == 400
         assert _stored(path) == []
 
+    @pytest.mark.parametrize(
+        "sent, stored, instant",
+        [
+            # Overland's documented form: no colon in the offset.
+            ("2026-07-30T03:00:00-0700", "2026-07-30T03:00:00-07:00", "2026-07-30T10:00:00"),
+            ("2026-07-30T03:00:00.250-0700", "2026-07-30T03:00:00.250000-07:00",
+             "2026-07-30T10:00:00.250"),
+            ("2026-07-30T12:00:00+02", "2026-07-30T12:00:00+02:00", "2026-07-30T10:00:00"),
+            ("20260730T120000+0200", "2026-07-30T12:00:00+02:00", "2026-07-30T10:00:00"),
+            ("2026-W31-4T12:00:00+02:00", "2026-07-30T12:00:00+02:00", "2026-07-30T10:00:00"),
+            # SQLite reads no offset with seconds, or past 14:59, so these go to UTC.
+            ("2026-07-30T12:00:30+02:00:30", "2026-07-30T10:00:00+00:00", "2026-07-30T10:00:00"),
+            ("2026-07-31T01:00:00+15:00", "2026-07-30T10:00:00+00:00", "2026-07-30T10:00:00"),
+            ("2026-07-29T11:00:00-23:00", "2026-07-30T10:00:00+00:00", "2026-07-30T10:00:00"),
+            ("2026-07-30T13:39:00+02:99", "2026-07-30T13:39:00+03:39", "2026-07-30T10:00:00"),
+        ],
+    )
+    def test_an_offset_sqlite_cannot_read_is_stored_in_a_form_it_can(
+        self, ingest_client, sent, stored, instant,
+    ):
+        client, path = ingest_client
+        assert _post(client, {"locations": [_feature(-118.0, 34.0, timestamp=sent)]}).status_code == 200
+        with location_db.connect(path) as conn:
+            row = conn.execute(
+                "SELECT timestamp, julianday(timestamp) = julianday(?) FROM location_pings",
+                (instant,),
+            ).fetchone()
+        assert row[0] == stored
+        assert row[1] == 1
+
+    @pytest.mark.parametrize(
+        "sent",
+        [
+            "2026-07-30T10:00:00Z",
+            "2026-07-30T03:00:00-07:00",
+            "2026-07-30T12:00:00.123456789+02:00",
+            "2026-07-30 12:00:00+02:00",
+            "2026-07-30T12:00+02:00",
+        ],
+    )
+    def test_a_timestamp_sqlite_reads_is_stored_as_sent(self, ingest_client, sent):
+        client, path = ingest_client
+        assert _post(client, {"locations": [_feature(-118.0, 34.0, timestamp=sent)]}).status_code == 200
+        assert [r[0] for r in _stored(path)] == [sent]
+
+    @pytest.mark.parametrize(
+        "sent",
+        [
+            "0001-01-01T00:00:00+00:00:30",
+            "9999-12-31T23:59:59-00:00:30",
+            # Matches SQLite's form, but its UTC instant is past year 9999.
+            "9999-12-31T23:30:00-01:00",
+        ],
+    )
+    def test_a_time_with_no_utc_instant_is_skipped_not_a_500(self, ingest_client, sent):
+        client, path = ingest_client
+        good = _feature(-118.0, 34.0, timestamp="2026-07-30T09:00:00Z")
+        bad = _feature(-118.0, 34.0, timestamp=sent)
+        assert _post(client, {"locations": [good, bad]}).status_code == 200
+        assert [r[0] for r in _stored(path)] == ["2026-07-30T09:00:00Z"]
+
+    def test_a_colonless_offset_fix_is_the_places_anchor(self, ingest_client):
+        """The reader that skipped these rows: it orders by julianday, which
+        was NULL for an offset like -0700."""
+        from datetime import datetime, timezone
+
+        from istota.location.logic import places_anchor
+
+        client, path = ingest_client
+        older = _feature(-118.0, 34.0, timestamp="2026-07-30T09:00:00Z")
+        newer = _feature(-117.5, 34.5, timestamp="2026-07-30T03:30:00-0700")
+        assert _post(client, {"locations": [older, newer]}).status_code == 200
+        with location_db.connect(path) as conn:
+            anchor = places_anchor(conn, now=datetime(2026, 7, 30, 12, tzinfo=timezone.utc))
+        assert (anchor["lat"], anchor["lon"]) == (34.5, -117.5)
+
     def test_a_point_with_no_timestamp_still_takes_the_arrival_time(
         self, ingest_client,
     ):
