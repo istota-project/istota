@@ -14,16 +14,21 @@ Three pieces live here:
   shared :func:`istota.lib.file_lock.exclusive_lock` that
   :func:`istota.money.work._work_lock` also uses. The web editor and the
   scheduler's Monarch sync both mutate the ledger tree; without this they race.
+* :func:`check_or_restore` — the one validate-or-roll-back step every
+  ledger writer that runs ``bean-check`` ends on: the edit, the id backfill,
+  and the checked append behind ``invoice paid``.
 * :func:`backfill_ledger_ids` / :func:`edit_transaction` (later stages).
 """
 
 from __future__ import annotations
 
+import os
 import re as _re
+import stat
 from contextlib import contextmanager
 from pathlib import Path
 
-from istota.lib.atomic_write import write_text_atomic
+from istota.lib.atomic_write import write_bytes_atomic, write_text_atomic
 from istota.lib.file_lock import exclusive_lock
 
 from .ids import new_txn_id
@@ -32,6 +37,7 @@ from .transactions import backup_ledger
 
 __all__ = [
     "LedgerLocked",
+    "check_or_restore",
     "new_txn_id",
     "backfill_ledger_ids",
     "edit_transaction",
@@ -85,6 +91,50 @@ def _atomic_write(path: Path, text: str) -> None:
     write_text_atomic(path, text)
 
 
+def restore_snapshots(snapshots: dict[Path, bytes | None]) -> None:
+    """Put each file back to the bytes it held, atomically; ``None`` removes it.
+
+    Atomic because a half-written FUSE flush during a rollback would truncate a
+    known-bad file with no backup-of-the-backup. A regular file keeps the mode
+    it has now, the one the writer left it with; anything else at the name
+    (a link swapped in by a task) gets 0644 rather than the link's 0777.
+    """
+    for path, original in snapshots.items():
+        if original is None:
+            path.unlink(missing_ok=True)
+            continue
+        mode = 0o644
+        try:
+            st = os.stat(path, follow_symlinks=False)
+        except FileNotFoundError:
+            pass
+        else:
+            if stat.S_ISREG(st.st_mode):
+                mode = stat.S_IMODE(st.st_mode)
+        write_bytes_atomic(path, original, mode=mode)
+
+
+def check_or_restore(
+    ledger_path: Path, snapshots: dict[Path, bytes | None],
+) -> tuple[bool, list[str]]:
+    """``bean-check`` the root ledger, restoring ``snapshots`` unless it passes.
+
+    The caller holds :func:`_ledger_lock` and took ``snapshots`` (each touched
+    file's bytes, ``None`` for one it created) before writing. A failed check
+    and a check that could not run (a missing binary, a timeout) both restore,
+    so a write is either validated or gone: a writer that left its change in
+    place on failure let a retry book a payment twice (ISSUE-1025).
+    """
+    try:
+        ok, errors = run_bean_check(ledger_path)
+    except BaseException:
+        restore_snapshots(snapshots)
+        raise
+    if not ok:
+        restore_snapshots(snapshots)
+    return ok, errors
+
+
 def backfill_ledger_ids(ledger_path: Path) -> dict:
     """Stamp an ``id:`` metadata line on every transaction that lacks one.
 
@@ -99,7 +149,7 @@ def backfill_ledger_ids(ledger_path: Path) -> dict:
     Safety: the whole pass runs under the ledger lock; each touched file is
     backed up and written atomically; the root ledger is re-validated with
     ``bean-check`` afterward and, on failure, every touched file is restored
-    byte-for-byte from an in-memory snapshot.
+    byte-for-byte from an in-memory snapshot (:func:`check_or_restore`).
 
     Returns ``{"status": "ok", "stamped": N, "files": [...]}`` or an error
     envelope with ``validation_errors`` on a failed re-check.
@@ -136,27 +186,27 @@ def backfill_ledger_ids(ledger_path: Path) -> dict:
         if not targets:
             return {"status": "ok", "stamped": 0, "files": []}
 
-        snapshots: dict[Path, str] = {}
+        snapshots: dict[Path, bytes | None] = {}
         stamped = 0
-        for fn, linenos in targets.items():
-            p = Path(fn)
-            original = p.read_text(encoding="utf-8")
-            snapshots[p] = original
-            backup_ledger(p)  # audit trail
+        try:
+            for fn, linenos in targets.items():
+                p = Path(fn)
+                snapshots[p] = p.read_bytes()
+                original = p.read_text(encoding="utf-8")
+                backup_ledger(p)  # audit trail
 
-            lines = original.splitlines(keepends=True)
-            # Descending so earlier insertions don't shift later linenos.
-            for ln in sorted(linenos, reverse=True):
-                lines.insert(ln, f'  id: "{new_txn_id()}"\n')
-                stamped += 1
-            _atomic_write(p, "".join(lines))
+                lines = original.splitlines(keepends=True)
+                # Descending so earlier insertions don't shift later linenos.
+                for ln in sorted(linenos, reverse=True):
+                    lines.insert(ln, f'  id: "{new_txn_id()}"\n')
+                    stamped += 1
+                _atomic_write(p, "".join(lines))
+        except BaseException:
+            restore_snapshots(snapshots)
+            raise
 
-        ok, errors = run_bean_check(ledger_path)
+        ok, errors = check_or_restore(ledger_path, snapshots)
         if not ok:
-            # Restore atomically — a half-written FUSE flush during rollback
-            # would truncate a known-bad file with no backup-of-the-backup.
-            for p, original in snapshots.items():
-                _atomic_write(p, original)
             return {
                 "status": "error",
                 "error": "Backfill produced an invalid ledger; rolled back",
@@ -356,6 +406,7 @@ def _edit_transaction_locked(
     file_path = Path(filename)
     # UTF-8 both ways — see `_atomic_write`; beancount files are UTF-8 and
     # an implicit reader would decode them with the locale's encoding.
+    snapshot = file_path.read_bytes()
     original = file_path.read_text(encoding="utf-8")
     lines = original.splitlines(keepends=True)
     header_idx = int(lineno) - 1
@@ -477,9 +528,8 @@ def _edit_transaction_locked(
 
     backup_ledger(file_path)
     _atomic_write(file_path, new_text)
-    ok, errors = run_bean_check(ledger_path)
+    ok, errors = check_or_restore(ledger_path, {file_path: snapshot})
     if not ok:
-        _atomic_write(file_path, original)
         return {
             "status": "error",
             "error": "Edit produced an invalid ledger; rolled back",

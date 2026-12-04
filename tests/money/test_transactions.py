@@ -842,6 +842,49 @@ class TestImportCSV:
         assert result["status"] == "error"
 
 
+class TestAppendToLedgerChecked:
+    """A checked append is validated or gone (ISSUE-1025)."""
+
+    def test_a_failed_check_restores_the_bytes(self, tmp_path):
+        from istota.money.core.transactions import append_to_ledger_checked
+
+        ledger = tmp_path / "main.beancount"
+        before = b"; crlf kept\r\n2024-01-01 open Assets:Bank\r\n"
+        ledger.write_bytes(before)
+        os.chmod(ledger, 0o600)
+
+        with patch("istota.money.core.edit.run_bean_check", return_value=(False, ["bad"])):
+            ok, errors = append_to_ledger_checked(ledger, ["2024-02-01 * \"X\"\n  Assets:Bank  1 USD"])
+
+        assert (ok, errors) == (False, ["bad"])
+        assert ledger.read_bytes() == before
+        assert os.stat(ledger).st_mode & 0o777 == 0o600
+
+    def test_a_check_that_cannot_run_restores_and_raises(self, tmp_path):
+        from istota.money.core.transactions import append_to_ledger_checked
+
+        ledger = tmp_path / "main.beancount"
+        ledger.write_text("; main\n")
+
+        with patch(
+            "istota.money.core.edit.run_bean_check",
+            side_effect=ValueError("bean-check timed out"),
+        ), pytest.raises(ValueError):
+            append_to_ledger_checked(ledger, ["2024-02-01 * \"X\"\n  Assets:Bank  1 USD"])
+
+        assert ledger.read_text() == "; main\n"
+
+    def test_a_ledger_the_append_created_is_removed(self, tmp_path):
+        from istota.money.core.transactions import append_to_ledger_checked
+
+        ledger = tmp_path / "main.beancount"
+        with patch("istota.money.core.edit.run_bean_check", return_value=(False, ["bad"])):
+            ok, _ = append_to_ledger_checked(ledger, ["2024-02-01 * \"X\"\n  Assets:Bank  1 USD"])
+
+        assert ok is False
+        assert not ledger.exists()
+
+
 class TestAddTransaction:
     def test_success(self, tmp_path):
         ledger_dir = tmp_path / "ledger"

@@ -760,6 +760,29 @@ def append_to_ledger(ledger_path: Path, entries: list[str]) -> None:
         _append_entries_unlocked(ledger_path, entries)
 
 
+def append_to_ledger_checked(
+    ledger_path: Path, entries: list[str],
+) -> tuple[bool, list[str]]:
+    """Append ``entries`` and ``bean-check`` the ledger, or leave it as it was.
+
+    One lock across the snapshot, the append and the check, so the check sees
+    no other writer's change and the restore cannot undo one. On a failed or
+    unrunnable check the file is put back byte for byte by
+    :func:`edit.check_or_restore`, the step the edit and the id backfill use.
+    Returns ``(ok, errors)``.
+    """
+    from .edit import _ledger_lock, check_or_restore, restore_snapshots
+
+    with _ledger_lock(ledger_path):
+        snapshots = {ledger_path: _read_ledger_bytes(ledger_path)}
+        try:
+            _append_entries_unlocked(ledger_path, entries)
+        except BaseException:
+            restore_snapshots(snapshots)
+            raise
+        return check_or_restore(ledger_path, snapshots)
+
+
 # =============================================================================
 # CSV import — delegates to core.importers
 # =============================================================================

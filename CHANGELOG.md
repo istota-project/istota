@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A failed `invoice paid` no longer books the payment.** When bean-check failed after the payment was written, the posting stayed in the ledger while the invoice stayed outstanding, so running the command again after fixing the ledger booked the payment twice. A failed check now removes the posting, and a retry books it once.
 - **A database hiccup no longer resets your Garmin jobs.** One failed check for your Garmin connection deleted the Garmin sync and track import jobs and recreated them ten minutes later, which undid a pause, turned a job you had switched off back on and pulled another 30 days from Garmin. The jobs are now left as they are until the check gets an answer.
 - **A Garmin outage or network error no longer disconnects Garmin.** Istota read any failure while it checked the stored Garmin login as a rejected login, wiped it and asked you to reconnect, MFA included. Now only a rejection from Garmin does that; an outage, a network error or a rate limit leaves the connection alone and the next sync tries again.
 - **Garmin watch tracks now reach your location history every night without any setup.** Once Garmin is connected and the location module is on, Istota imports the last week of watch-recorded runs, hikes and walks each night, and stops when you disconnect Garmin. It is quiet unless something goes wrong. The host cron job the location docs used to recommend is no longer needed.
