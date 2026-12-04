@@ -46,9 +46,15 @@ MAX_DAY_DATA_CHARS = 50000
 # Minimum per-task budget to avoid tiny fragments
 _MIN_TASK_BUDGET = 500
 
-# Source type classification for extraction quality
-INTERACTIVE_SOURCE_TYPES = frozenset({"talk", "email", "cli"})
-AUTOMATED_SOURCE_TYPES = frozenset({"cron", "briefing", "subtask", "assignment"})
+# Source types where the user wrote the turn, which get the interactive budget
+# and framing; everything else is bot output. Equal to `webui.app`'s
+# `_INTERACTIVE_SOURCES` ("a person doing something") and a superset of the
+# executor's set, both held by a test: web, sms, whatsapp and repl were once
+# missing here and the user's own chat was extracted as automated (ISSUE-1011).
+INTERACTIVE_SOURCE_TYPES = frozenset(
+    {"talk", "email", "cli", "web", "repl", "sms", "whatsapp", "istota_file"}
+)
+AUTOMATED_SOURCE_TYPES = frozenset({"scheduled", "briefing", "subtask", "assignment"})
 
 # Suggested predicates with usage hints, shown in the extraction prompt.
 # Not enforced — freeform predicates are accepted and treated as multi-valued
