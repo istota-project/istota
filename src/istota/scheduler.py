@@ -6795,43 +6795,128 @@ def cleanup_old_temp_files(config: Config, retention_days: int) -> int:
         logger.warning("code_review_run_dir_sweep_failed error=%s", e)
 
     cutoff = time.time() - (retention_days * 24 * 60 * 60)
-    deleted = 0
+    try:
+        root_fd = os.open(config.temp_dir, os.O_RDONLY | os.O_DIRECTORY)
+    except OSError as e:
+        logger.warning("temp_sweep_skipped path=%s error=%s", config.temp_dir, e)
+        return 0
+    return _sweep_temp_tree(root_fd, cutoff, str(config.temp_dir))
 
-    def _cleanup_dir(directory: Path) -> int:
-        count = 0
-        for path in directory.iterdir():
+
+_TEMP_SWEEP_DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+# A task can nest directories as deep as it likes; nothing istota writes goes
+# past a few levels. The cap bounds the descriptors held open at once.
+_TEMP_SWEEP_MAX_DEPTH = 64
+
+
+@dataclass
+class _SweepFrame:
+    fd: int
+    names: list[str]
+    where: str
+    # The parent's descriptor and this directory's name and inode in it, for
+    # the rmdir once its contents are swept. None for the root.
+    parent_fd: int | None = None
+    name: str = ""
+    inode: tuple[int, int] = (0, 0)
+
+
+def _sweep_temp_tree(root_fd: int, cutoff: float, root: str) -> int:
+    """Delete old files and links under the directory open at ``root_fd``,
+    and close it.
+
+    Every task can write its own part of this tree and the sweep runs as the
+    daemon, so nothing is reached by a path (ISSUE-1060): each child is
+    stat'd, unlinked and opened relative to its parent's descriptor, a
+    directory is opened ``O_NOFOLLOW`` and must be the inode that was stat'd,
+    and the walk goes on in the directory it opened whatever its name points
+    at afterwards. A link is unlinked as a link and never followed
+    (ISSUE-587). Old regular files and links go; other kinds stay.
+
+    Iterative, with a depth cap, so a tree a task nested a thousand levels
+    deep costs only itself rather than a ``RecursionError`` that stops the
+    sweep for every user listed after it.
+    """
+    count = 0
+    stack = [_SweepFrame(root_fd, _temp_sweep_names(root_fd, root), root)]
+    try:
+        while stack:
+            frame = stack[-1]
+            if not frame.names:
+                stack.pop()
+                _finish_temp_sweep_frame(frame, cutoff)
+                continue
+            name = frame.names.pop()
+            where = f"{frame.where}/{name}"
             try:
-                st = path.lstat()
-                # A task can plant a link in its own temp dir, and this runs
-                # as the daemon: unlink a stale link itself, never follow it
-                # (ISSUE-587).
-                if stat.S_ISLNK(st.st_mode):
+                st = os.stat(name, dir_fd=frame.fd, follow_symlinks=False)
+                if stat.S_ISLNK(st.st_mode) or stat.S_ISREG(st.st_mode):
                     if st.st_mtime < cutoff:
-                        path.unlink()
+                        os.unlink(name, dir_fd=frame.fd)
                         count += 1
-                elif stat.S_ISREG(st.st_mode) and st.st_mtime < cutoff:
-                    path.unlink()
-                    count += 1
                 elif stat.S_ISDIR(st.st_mode):
-                    # Recurse into user subdirectories
-                    count += _cleanup_dir(path)
-                    # Remove empty directories, but only once the directory
-                    # itself has gone untouched past the retention window.
-                    # execute_task creates an empty per-user temp dir and writes
-                    # its prompt file a few seconds later; without this age gate
-                    # a concurrent cleanup tick would rmdir that still-empty dir
-                    # mid-task and break the write (the temp-dir race).
-                    try:
-                        if path.stat().st_mtime < cutoff:
-                            path.rmdir()  # only succeeds if empty
-                    except OSError:
-                        pass
-            except Exception as e:
-                logger.debug(f"Could not process temp path {path}: {e}")
-        return count
+                    if len(stack) > _TEMP_SWEEP_MAX_DEPTH:
+                        logger.debug("temp_sweep_too_deep path=%r", where)
+                        continue
+                    child = _open_temp_sweep_child(frame.fd, name, st, where)
+                    if child is not None:
+                        stack.append(_SweepFrame(
+                            child, _temp_sweep_names(child, where), where,
+                            parent_fd=frame.fd, name=name,
+                            inode=(st.st_dev, st.st_ino),
+                        ))
+            except OSError as e:
+                logger.debug("temp_sweep_entry_skipped path=%r error=%s", where, e)
+    finally:
+        for frame in reversed(stack):
+            os.close(frame.fd)
+    return count
 
-    deleted = _cleanup_dir(config.temp_dir)
-    return deleted
+
+def _temp_sweep_names(fd: int, where: str) -> list[str]:
+    try:
+        with os.scandir(fd) as entries:
+            return [entry.name for entry in entries]
+    except OSError as e:
+        logger.debug("temp_sweep_unlistable path=%r error=%s", where, e)
+        return []
+
+
+def _open_temp_sweep_child(
+    parent_fd: int, name: str, seen: os.stat_result, where: str,
+) -> int | None:
+    try:
+        child = os.open(name, _TEMP_SWEEP_DIR_FLAGS, dir_fd=parent_fd)
+    except OSError as e:
+        # ELOOP or ENOTDIR: the name was swapped for a link after the stat.
+        logger.debug("temp_sweep_refused path=%r error=%s", where, e)
+        return None
+    opened = os.fstat(child)
+    if (opened.st_dev, opened.st_ino) != (seen.st_dev, seen.st_ino):
+        os.close(child)
+        logger.warning("temp_sweep_refused_replaced_dir path=%r", where)
+        return None
+    return child
+
+
+def _finish_temp_sweep_frame(frame: _SweepFrame, cutoff: float) -> None:
+    """Close a swept directory, removing it first if it is empty and old.
+
+    Never sooner than the window: execute_task makes an empty per-user dir and
+    writes its prompt a few seconds later, and an rmdir in between broke the
+    write (the temp-dir race). The name is re-checked against the inode that
+    was swept, so a swapped name is left alone.
+    """
+    try:
+        if frame.parent_fd is None or os.fstat(frame.fd).st_mtime >= cutoff:
+            return
+        current = os.stat(frame.name, dir_fd=frame.parent_fd, follow_symlinks=False)
+        if (current.st_dev, current.st_ino) == frame.inode:
+            os.rmdir(frame.name, dir_fd=frame.parent_fd)
+    except OSError:
+        pass
+    finally:
+        os.close(frame.fd)
 
 
 def check_db_health(config: Config) -> list[CheckReport]:

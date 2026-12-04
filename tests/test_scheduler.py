@@ -2,9 +2,11 @@
 
 import asyncio
 import json
+import logging
 import os
 import sqlite3
 import subprocess
+import sys
 import threading
 import time
 from datetime import datetime, timedelta
@@ -510,6 +512,118 @@ class TestCleanupOldTempFiles:
         cleanup_old_temp_files(config, retention_days=7)
 
         assert not old_dir.exists()
+
+    def _swap_rig(self, tmp_path, monkeypatch):
+        """`alice/a` holds twenty old files; another tree holds twenty old
+        files of the same names. The first unlink inside `a` swaps `a` for a
+        link to that tree, as a task's background job could."""
+        config = self._config(tmp_path)
+        a = config.temp_dir / "alice" / "a"
+        a.mkdir(parents=True)
+        victim = tmp_path / "victim"
+        victim.mkdir()
+        names = [f"n{i:02d}" for i in range(20)]
+        for name in names:
+            for where in (a, victim):
+                (where / name).write_text(where.name)
+                self._age(where / name, 30)
+        monkeypatch.setattr(
+            "istota.skills.code_review.snapshot.sweep_stale_run_dirs", lambda _t: 0,
+        )
+        return config, a, victim, names
+
+    def test_a_directory_swapped_mid_walk_is_not_followed(self, tmp_path, monkeypatch):
+        """ISSUE-1060: the walk reached each child as `directory/name`, so a
+        directory replaced by a link after it was listed was walked through
+        the link, and old files at the far end were deleted."""
+        config, a, victim, names = self._swap_rig(tmp_path, monkeypatch)
+        real_unlink = os.unlink
+        swapped = []
+
+        def racing_unlink(path, *args, **kwargs):
+            real_unlink(path, *args, **kwargs)
+            if not swapped:
+                swapped.append(True)
+                a.rename(a.parent / "a_old")
+                a.symlink_to(victim)
+
+        monkeypatch.setattr(os, "unlink", racing_unlink)
+        cleanup_old_temp_files(config, retention_days=7)
+
+        assert swapped
+        assert sorted(p.name for p in victim.iterdir()) == names
+        # The walk carried on in the directory it had opened.
+        assert list((a.parent / "a_old").iterdir()) == []
+
+    def _swap_at_open(self, monkeypatch, a, replacement):
+        real_open = os.open
+        swapped = []
+
+        def racing_open(path, flags, *args, **kwargs):
+            if path == "a" and not swapped:
+                swapped.append(True)
+                a.rename(a.parent / "a_old")
+                replacement()
+            return real_open(path, flags, *args, **kwargs)
+
+        monkeypatch.setattr(os, "open", racing_open)
+        return swapped
+
+    def test_a_link_swapped_in_before_the_open_is_refused_by_the_open(
+        self, tmp_path, monkeypatch, caplog,
+    ):
+        config, a, victim, names = self._swap_rig(tmp_path, monkeypatch)
+        swapped = self._swap_at_open(monkeypatch, a, lambda: a.symlink_to(victim))
+
+        with caplog.at_level(logging.DEBUG, logger="istota.scheduler"):
+            cleanup_old_temp_files(config, retention_days=7)
+
+        assert swapped
+        assert sorted(p.name for p in victim.iterdir()) == names
+        # O_NOFOLLOW refused it; the inode check never had to.
+        assert "temp_sweep_refused_replaced_dir" not in caplog.text
+
+    def test_a_directory_swapped_in_before_the_open_is_refused_by_its_inode(
+        self, tmp_path, monkeypatch,
+    ):
+        # A real directory, so O_NOFOLLOW has nothing to refuse.
+        config, a, victim, names = self._swap_rig(tmp_path, monkeypatch)
+        swapped = self._swap_at_open(monkeypatch, a, lambda: victim.rename(a))
+
+        cleanup_old_temp_files(config, retention_days=7)
+
+        assert swapped
+        assert sorted(p.name for p in a.iterdir()) == names
+
+    def test_a_tree_nested_past_the_recursion_limit_costs_only_itself(self, tmp_path):
+        """Review of ISSUE-1060: a recursive walk raised RecursionError on a
+        tree a task nested deep enough, and stopped the sweep for every user
+        listed after it."""
+        config = self._config(tmp_path)
+        temp = config.temp_dir
+        stale = []
+        for user in ("aaron", "zoe"):
+            (temp / user).mkdir(parents=True)
+            stale.append(temp / user / "old.txt")
+            stale[-1].write_text("x")
+            self._age(stale[-1], 30)
+        # Built by descriptor: the path is past PATH_MAX.
+        depth = sys.getrecursionlimit() + 100
+        (temp / "mallory").mkdir()
+        fds = [os.open(temp / "mallory", os.O_RDONLY | os.O_DIRECTORY)]
+        try:
+            for _ in range(depth):
+                os.mkdir("d", dir_fd=fds[-1])
+                fds.append(os.open("d", os.O_RDONLY | os.O_DIRECTORY, dir_fd=fds[-1]))
+            deleted = cleanup_old_temp_files(config, retention_days=7)
+        finally:
+            for parent, child in zip(reversed(fds[:-1]), reversed(fds[1:])):
+                os.close(child)
+                os.rmdir("d", dir_fd=parent)
+            os.close(fds[0])
+
+        assert deleted == 2
+        assert not any(path.exists() for path in stale)
 
 
 # ---------------------------------------------------------------------------
