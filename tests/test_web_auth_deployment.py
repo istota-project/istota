@@ -19,6 +19,8 @@ REPO = Path(__file__).resolve().parent.parent
 # Email sign-in is a typed code (ISSUE-574), so set-password and a secret link
 # are the routes that carry a credential in their query string.
 TOKEN_PATHS = ("/istota/auth/set-password", "/istota/secret")
+# An upstream failure writes the request line to the error log (ISSUE-1024).
+QUIET_ERROR_LOG = "error_log stderr crit;"
 NGINX = ("docker/nginx/istota.conf.template",)
 LAUNCHERS = ("docker/docker-compose.yml",)
 
@@ -59,6 +61,7 @@ def assert_nginx_suppression(text):
         assert match, f"missing exact token location: {path}"
         block = match.group(1)
         assert "access_log off;" in block, f"token access logging enabled: {path}"
+        assert QUIET_ERROR_LOG in block, f"token error logging enabled: {path}"
         assert "proxy_pass http://" in block
         for header in ("Host $http_host", "X-Real-IP $remote_addr", "X-Forwarded-For $proxy_add_x_forwarded_for"):
             assert f"proxy_set_header {header};" in block
@@ -94,6 +97,7 @@ def assert_prefix_suppression(text):
         assert match, f"missing token prefix location: {prefix}"
         block = match.group(1)
         assert "access_log off;" in block, f"token access logging enabled: {prefix}"
+        assert QUIET_ERROR_LOG in block, f"token error logging enabled: {prefix}"
         assert "proxy_pass http://$upstream_web;" in block
         assert "error_page" not in block, f"an internal redirect would log the token: {prefix}"
 
@@ -122,6 +126,43 @@ def nginx_location_for(text, path):
         return exact[path]
     best = max((p for p in prefixes if path.startswith(p)), key=len, default=None)
     return prefixes.get(best)
+
+
+# Overland's location ingest token rides in the query on every ping; a
+# trailing slash must not fall back to the logged /webhooks/ prefix.
+LOCATION_INGEST = ("/webhooks/location", "/webhooks/location/")
+
+
+def assert_location_ingest_suppression(text):
+    for path in LOCATION_INGEST:
+        block = nginx_location_for(text, path)
+        assert block is not None, f"no location for {path}"
+        assert "access_log off;" in block, f"token access logging enabled: {path}"
+        assert QUIET_ERROR_LOG in block, f"token error logging enabled: {path}"
+        assert "proxy_pass http://$upstream_webhooks;" in block
+
+
+@pytest.mark.parametrize("path", NGINX)
+def test_nginx_location_ingest_logs_suppressed(path):
+    text = nginx_render(path)
+    assert_location_ingest_suppression(text)
+    # The rest of /webhooks/ keeps its access log.
+    assert "access_log off;" not in nginx_location_for(text, "/webhooks/twilio")
+    for line in ("access_log off;", QUIET_ERROR_LOG):
+        start = text.index("location ^~ /webhooks/location {")
+        end = text.index("}", start)
+        broken = text[:start] + text[start:end].replace(line, "") + text[end:]
+        with pytest.raises(AssertionError, match="logging enabled"):
+            assert_location_ingest_suppression(broken)
+
+
+def test_the_direct_http_redirect_logs_no_request_line():
+    """The port-80 server in `direct` redirects every path, credential paths
+    included, so a hand-typed http:// link would log its token."""
+    text = (REPO / "docker/nginx/direct-http.conf").read_text()
+    redirect = re.search(r"location / \{([^}]*)\}", text)
+    assert redirect and "return 301" in redirect.group(1)
+    assert "access_log off;" in redirect.group(1)
 
 
 def nginx_size(value):

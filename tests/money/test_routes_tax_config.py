@@ -64,6 +64,22 @@ class TestStateSetting:
     def test_defaults_to_empty(self, client):
         assert client.get(f"{API}/config/tax").json()["tax"]["state"] == ""
 
+    def test_null_state_clears_it(self, client):
+        client.put(f"{API}/config/tax", json={"state": "CA"})
+        assert client.put(f"{API}/config/tax", json={"state": None}).status_code == 200
+        assert client.get(f"{API}/config/tax").json()["tax"]["state"] == ""
+
+    @pytest.mark.parametrize("body", [
+        {"state": False}, {"state": 5},
+        {"filing_status": None}, {"filing_status": "MFJ"},
+        {"tax_year": None}, {"tax_year": True}, {"tax_year": 0},
+    ])
+    def test_a_value_the_estimate_cannot_use_is_refused(self, client, body):
+        # ISSUE-1055: one check shared with `tax set` and the config import.
+        resp = client.put(f"{API}/config/tax", json=body)
+        assert resp.status_code == 400
+        assert client.get(f"{API}/config/tax").json()["tax"]["state"] == ""
+
 
 class TestJurisdictionRegistry:
     def test_lists_all_jurisdictions(self, client):

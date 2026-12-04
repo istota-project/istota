@@ -249,6 +249,7 @@ class TestTheDockerNginx:
         block = _nginx_location(DOCKER_NGINX.read_text(), "/webhooks/whatsapp")
 
         assert re.search(r"^\s*access_log\s+off;", block, re.M)
+        assert re.search(r"^\s*error_log\s+stderr\s+crit;", block, re.M)
 
     def test_the_shared_webhook_prefix_still_serves_everything_else(self):
         nginx = DOCKER_NGINX.read_text()

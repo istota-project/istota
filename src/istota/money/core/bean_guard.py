@@ -1,0 +1,227 @@
+"""Load a beancount ledger without running code the ledger names (ISSUE-1022).
+
+Every reader of a ledger runs host-side, outside the sandbox, while a task can
+write the ledger's folder. beancount would run code from there, or read past
+it, in five ways, and this module shuts each where beancount acts on it:
+
+- ``option "insert_pythonpath"`` puts the ledger's folder on ``sys.path`` and
+  ``plugin "<name>"`` imports ``<name>``. ``aggregate_options_map`` is wrapped
+  so the folder never reaches ``sys.path``, and the ledger is refused.
+- a plugin is one of beancount's own, by exact name. Three of them ``eval()``
+  their config string, so theirs must be a Python literal.
+- the pickle cache, ``.<ledger>.picklecache`` beside the ledger, is unpickled
+  on every load: the loader is pointed at its uncached function.
+- every file the parser opens (the ledger, each ``include``) is opened through
+  ``sandbox.confined`` from the top-level ledger's folder: no link, no FIFO,
+  nothing outside the folder, capped in size. A refused file's text is never
+  parsed, so no error quotes it. ``.gpg`` and ``.asc`` are read as plain text.
+- ``option "documents"`` walks folders by name after any check could run, so
+  it is refused.
+
+A refused ledger loads as no entries and one error. Run as a script it is
+``bean-check`` or ``bean-query`` with the guard in place:
+``python -I bean_guard.py check|query LEDGER ...``. A query must be one
+statement of the query language, not a shell command (``.output`` writes a
+file). The script imports only the stdlib-only ``istota.sandbox.confined``.
+"""
+
+from __future__ import annotations
+
+import ast
+import io
+import os
+import sys
+import threading
+import types
+from pathlib import Path
+
+from beancount import loader
+from beancount.core import data
+from beancount.parser import parser
+
+from istota.sandbox import confined
+
+# beancount.plugins, less the three test helpers; `auto` imports two of these.
+ALLOWED_PLUGINS = frozenset({
+    "beancount.plugins.auto",
+    "beancount.plugins.auto_accounts",
+    "beancount.plugins.check_average_cost",
+    "beancount.plugins.check_closing",
+    "beancount.plugins.check_commodity",
+    "beancount.plugins.check_drained",
+    "beancount.plugins.close_tree",
+    "beancount.plugins.coherent_cost",
+    "beancount.plugins.commodity_attr",
+    "beancount.plugins.currency_accounts",
+    "beancount.plugins.implicit_prices",
+    "beancount.plugins.leafonly",
+    "beancount.plugins.noduplicates",
+    "beancount.plugins.nounused",
+    "beancount.plugins.onecommodity",
+    "beancount.plugins.pedantic",
+    "beancount.plugins.sellgains",
+    "beancount.plugins.unique_prices",
+})
+# These pass their config string to eval().
+_EVAL_CONFIG_PLUGINS = frozenset({
+    "beancount.plugins.check_average_cost",
+    "beancount.plugins.check_commodity",
+    "beancount.plugins.commodity_attr",
+})
+QUERY_STATEMENTS = frozenset({"select", "balances", "journal", "print"})
+MAX_FILE_BYTES = 64 * 1024 * 1024
+
+_original_parse_file = parser.parse_file
+_original_aggregate = loader.aggregate_options_map
+_original_run_transformations = loader.run_transformations
+_NO_DECRYPTION = types.SimpleNamespace(is_encrypted_file=lambda _name: False)
+
+# One load at a time per thread: the web process loads on a thread pool.
+_load = threading.local()
+
+
+def _refuse(reason: str) -> None:
+    refusals = getattr(_load, "refusals", None)
+    if refusals is not None:
+        refusals.append(reason)
+
+
+def _read_confined(filename: str) -> bytes | None:
+    root = getattr(_load, "root", None)
+    if root is None:
+        _refuse("the ledger was loaded outside the guard")
+        return None
+    parts = confined.parts_below(filename, root)
+    fd = confined.open_regular(root, parts) if parts else None
+    if fd is None:
+        _refuse(f'the ledger reads "{filename}", which is not a plain file inside its folder')
+        return None
+    with os.fdopen(fd, "rb") as handle:
+        content = handle.read(MAX_FILE_BYTES + 1)
+    if len(content) > MAX_FILE_BYTES:
+        _refuse(f'"{filename}" is larger than {MAX_FILE_BYTES // (1024 * 1024)} MiB')
+        return None
+    return content
+
+
+def _confined_parse_file(file, report_filename=None, report_firstline=1, encoding=None, debug=False, **kw):
+    if isinstance(file, io.IOBase):
+        # parse_string, and the bytes this function read below.
+        return _original_parse_file(file, report_filename, report_firstline, encoding, debug, **kw)
+    filename = os.fspath(file)
+    content = _read_confined(filename)
+    if content is None:
+        content = b""
+    return _original_parse_file(
+        io.BytesIO(content), filename, report_firstline, encoding, debug, **kw,
+    )
+
+
+def _aggregate_without_pythonpath(options_map, other_options_map):
+    aggregated = _original_aggregate(options_map, other_options_map)
+    if aggregated.get("pythonpath"):
+        _refuse('the ledger sets option "insert_pythonpath", which is not allowed')
+    aggregated["pythonpath"] = []
+    return aggregated
+
+
+def plugin_refusal(name: str, config: object) -> str | None:
+    if name not in ALLOWED_PLUGINS:
+        return f'the ledger loads plugin "{name}"; only beancount\'s own plugins are allowed'
+    if name in _EVAL_CONFIG_PLUGINS and config is not None:
+        try:
+            ast.literal_eval(config)
+        except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
+            return f'the config of plugin "{name}" must be a Python literal'
+    return None
+
+
+def _guarded_run_transformations(entries, parse_errors, options_map, log_timings):
+    for name, config in options_map.get("plugin", []):
+        reason = plugin_refusal(name, config)
+        if reason:
+            _refuse(reason)
+    if options_map.get("documents"):
+        _refuse('the ledger sets option "documents", which is not allowed')
+    refusals = getattr(_load, "refusals", None)
+    if refusals is None or refusals:
+        reason = refusals[0] if refusals else "the ledger was loaded outside the guard"
+        # Drops the parse errors too: they can quote what was read.
+        meta = data.new_metadata(options_map.get("filename") or "<load>", 0)
+        return [], [loader.LoadError(meta, reason)]
+    return _original_run_transformations(entries, parse_errors, options_map, log_timings)
+
+
+def install() -> None:
+    """Put the guard into beancount for this process. Idempotent.
+
+    ``_load_file`` is set directly rather than through ``initialize``, whose
+    uncached form deletes the cache name and fails when that is a directory.
+    """
+    loader._load_file = loader._uncached_load_file
+    loader.encryption = _NO_DECRYPTION
+    loader.aggregate_options_map = _aggregate_without_pythonpath
+    loader.run_transformations = _guarded_run_transformations
+    parser.parse_file = _confined_parse_file
+
+
+def _begin(path) -> None:
+    _load.root = Path(os.path.dirname(os.path.abspath(os.fspath(path))))
+    _load.refusals = []
+
+
+def _end() -> list[str]:
+    refusals = getattr(_load, "refusals", None) or []
+    _load.root = None
+    _load.refusals = None
+    return refusals
+
+
+def load_ledger(path) -> tuple[list, list, dict]:
+    """``beancount.loader.load_file`` with the guard in place."""
+    install()
+    _begin(path)
+    try:
+        return loader.load_file(os.path.abspath(os.fspath(path)))
+    finally:
+        _end()
+
+
+def query_refusal(query: str) -> str | None:
+    words = query.replace("(", " ").split()
+    if not words or words[0].lower() not in QUERY_STATEMENTS:
+        return "only SELECT, BALANCES, JOURNAL and PRINT statements are allowed"
+    return None
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) < 2 or argv[0] not in ("check", "query"):
+        print("usage: bean_guard.py check|query LEDGER ...", file=sys.stderr)
+        return 2
+    tool, args = argv[0], argv[1:]
+    args[0] = os.path.abspath(args[0])
+    if tool == "check":
+        from beancount.scripts.check import main as command
+    else:
+        if len(args) < 2 or (reason := query_refusal(args[1])):
+            print(reason or "no query given", file=sys.stderr)
+            return 2
+        from beanquery.shell import main as command
+    install()
+    _begin(args[0])
+    try:
+        command.main(args=args, prog_name=f"bean-{tool}", standalone_mode=False)
+    except SystemExit as exc:
+        code = exc.code if isinstance(exc.code, int) else 1
+    else:
+        code = 0
+    refusals = _end()
+    if refusals:
+        # bean-query reports load errors and still exits 0.
+        print(refusals[0], file=sys.stderr)
+        return 2
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
