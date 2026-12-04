@@ -6,7 +6,7 @@ The `money` module is on by default. Opt out per user with `disabled_modules = [
 
 ## Ledgers
 
-Istota auto-discovers `*.beancount` files at the top level of `{workspace}/ledgers/`. There is no per-resource path to declare.
+Istota auto-discovers `*.beancount` files at the top level of `money/ledgers/` in the user's bot directory (`/Users/{user_id}/{bot_dir}/money/ledgers/`). There is no per-resource path to declare. The money database itself (`money.db`) is on the server's local disk with the other per-user module databases, not in that folder.
 
 ```bash
 istota-skill money list                      # available ledgers

@@ -99,7 +99,7 @@ The default poll interval is **30 minutes**, not five. The shortest window the e
 
 **The credential is read, never written and never refreshed.** It comes from `CLAUDE_CODE_OAUTH_TOKEN`, then `~/.claude/.credentials.json`, then the macOS keychain. Three independent reasons not to touch it: the token a server installs carries a sentinel expiry in a different type from the one the keychain holds, so arithmetic on it raises on exactly the deployment shape this has to work on; it carries no refresh token; and a daemon rewriting that file would race the `claude` subprocesses it spawns for the same file. An expired token is reported, not repaired.
 
-"No credential here" is deliberately **not** written to the shared failure record. That is a fact about the calling process's environment and home, not about the deployment — the units read the token from a systemd `EnvironmentFile` and an operator's shell usually does not, so a read-only `istota doctor` run would otherwise tell the dashboard for a full TTL that there is no credential while the daemon was happily using one.
+"No credential here" is deliberately **not** written to the shared failure record. That is a fact about the calling process's environment and home, not about the deployment — the daemon gets the token from the stack's `claude_code_oauth_token` secret and an operator's shell usually does not, so a read-only `istota doctor` run would otherwise tell the dashboard for a full TTL that there is no credential while the daemon was happily using one.
 
 ### What it will not show you
 

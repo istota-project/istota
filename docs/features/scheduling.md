@@ -59,7 +59,7 @@ There is no `type` field. The loader infers the kind from which of `prompt`, `pr
 
 A multiline `prompt` becomes one of these the first time anything rewrites the file — `!cron enable` / `!cron disable`, the removal of a `once` job, or a schedule migration (ISSUE-330). The text is written to `{bot_dir}/scripts/prompts/<job-name>.txt` and the job is left pointing at it. This is not tidiness: the rewriter used to re-serialize a multiline prompt as a TOML block, where a single stray backslash made *every* job in the file fail to load. A `prompt_file` you set yourself is never touched, and an existing file is only reused when its contents already match.
 
-**Command jobs**: Run shell commands in a subprocess (via `_run_capture`, which kills the whole process group on timeout). No brain invocation. Output captured and optionally posted to Talk.
+**Command jobs**: Run a shell command in the task sandbox described above, with no brain invocation. The output is captured and delivered like any other result. A run that exits 0 but prints a JSON object with `"status": "error"` counts as a failure. Command jobs are admin-only: a non-admin's `command` job is dropped by the sync. The exception is a plain `istota-skill <skill> [args...]` call with no shell syntax, which is stored as a skill call and may be written by anyone.
 
 All job types go through the same task queue with retry logic, `!stop` support, failure tracking, and auto-disable.
 
@@ -72,16 +72,17 @@ All job types go through the same task queue with retry logic, `!stop` support, 
 | `timezone` | no | `"UTC"` or a zone name such as `"America/New_York"`. Left out, or `"user"`, the job follows your own timezone. See "Which clock a job follows" below |
 | `prompt` | for prompt jobs | The prompt to send to Claude |
 | `prompt_file` | for prompt_file jobs | Path to prompt file, `/Users/<owner>/...` |
-| `command` | for command jobs | Shell command to execute |
+| `command` | for command jobs | Shell command to execute. Admin-only, except a plain `istota-skill <skill> [args...]` call |
 | `room` | no | The room the job runs in, as its canonical token. A room made in web chat has a `web-…` token, not a Talk one — see "Delivering into a room" below |
-| `target` | no | `talk`, `email`, `ntfy`, `both`, `all`, or a `surface:channel` / comma-list descriptor. See "Delivering into a room" below |
+| `target` | no | `talk`, `email`, `ntfy`, `sms`, `whatsapp`, `both` (talk and email), `all` (talk, email and ntfy), or a `surface:channel` / comma-list descriptor. `sms` and `whatsapp` deliver to your own phone room; a job cannot post into a WhatsApp group. See "Delivering into a room" below |
 | `enabled` | no | `false` parks a job without deleting it (default `true`) |
 | `once` | no | Auto-delete after successful execution. If you edit the prompt, command or skill while a run is in flight, or turn `once` off, the job stays. An entry that no longer loads stays in the file for you to fix |
 | `silent_unless_action` | no | Suppress output unless response has `ACTION:` prefix |
 | `skip_log_channel` | no | Suppress log channel output for frequent jobs |
-| `model` | no | Model override for this job (e.g. `"general"` for the active brain's current general model) |
+| `model` | no | Model override for this job (e.g. `"general"` for the active brain's current general model). For a non-admin, a model outside `[models] enabled` stays in the file and is not used |
 | `effort` | no | Effort override: `low`, `medium`, `high`, `xhigh`, or `max` |
 | `brain` | no | Brain kind this job runs on: `claude_code` or `native`. Admin-only, and bounded by `[brain] room_selectable`. See below |
+| `provider` | no | Which of the native brain's providers a native job runs on. Admin-only. See below |
 | `reach` | no | `limited` (the default if left out), `public` or `full`. Says what the job runs as, and asks you for what your operator's setting does not cover. See "Network access" below |
 | `egress` | no | The hosts and skills the job needs, such as `["news.example.com", "skill:browse"]`. Asks you ahead of the first run and grants nothing. See "Network access" below |
 | `publish_shared_kv` | no | On success, publish the result text to the shared KV store as `"<namespace>/<key>"` (a bare key means the `briefing_shared_blocks` namespace) |
@@ -208,7 +209,7 @@ While limited, a job cannot add a feed or a bookmark, change a briefing's source
 
 ## Failure handling
 
-Jobs auto-disable after 5 consecutive failures (`scheduled_job_max_consecutive_failures`). Failures reset on success.
+Jobs auto-disable after 5 consecutive failures (`[scheduler] scheduled_job_max_consecutive_failures`; `0` never disables). Failures reset on success. A suspension raises a notice in the inbox.
 
 A job stopped that way is *suspended*, which is a different thing from the `enabled = false` you write in CRON.md. Suspension is recorded in `scheduled_jobs.auto_disabled_at`, a column the file cannot express and the sync never writes; `enabled` stays whatever the file says, because the user never asked for the job to stop. A job runs only when it is enabled and not suspended. `!cron` and the admin dashboard render the two apart — `DISABLED` for the first, `SUSPENDED` for the second.
 
@@ -217,7 +218,7 @@ Until this split the sync wrote `enabled` back from CRON.md on every tick, rough
 Three things lift a suspension:
 
 - a successful run;
-- `!cron enable <name>` in Talk, which lifts the suspension, clears the failure count and writes `enabled = true` back into CRON.md;
+- `!cron enable <name>` in chat, which lifts the suspension, clears the failure count and writes `enabled = true` back into CRON.md;
 - an edit in CRON.md to what the job dispatches — `cron`, `prompt`, `command`, `skill` or `skill_args`. Fixing the thing that was failing is how most people will expect to restart a job, so it counts. Changing `target`, `room`, `model`, `effort`, `brain` or a flag does not.
 
 `brain` is outside that set for the same reason `model` and `effort` are: the set is what the job dispatches, and a rule a reader can hold is worth more than covering one more plausible repair. A job suspended because its pinned brain was down is restarted by `!cron enable` after the brain comes back, not by editing the field.
@@ -251,7 +252,7 @@ Some rows have fewer actions:
 - A `command` job you are not allowed to run is dropped by the sync, so it stays in the file and never gets a row. The page shows why and links to CRON.md, which is where to fix it.
 - A module's own job appears only when it was refused something, and can only be opened.
 
-In Talk, use `!cron` to list, enable, or disable scheduled jobs:
+In chat, use `!cron` to list, enable, or disable scheduled jobs:
 
 ```
 !cron              # List all jobs with status, and the zone of a job that has its own

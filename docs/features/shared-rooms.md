@@ -194,6 +194,8 @@ It picks the private chat on the shared room's own surface first: your own Whats
 
 Each message is recorded in that chat's transcript and tagged with the shared room it is about. On Talk and WhatsApp it starts with "re: <room>". On web it carries a "re: <room>" chip that opens the room, or reads "a room you left" once you have left it.
 
+A [secret link](../configuration/credentials.md#secret-links) you ask for in a shared room follows the same choice of private chat, but never falls back to the bell: with no private chat, no link is sent.
+
 ### What to say
 
 - **For a private answer**, ask in the shared room and add "answer me privately", or ask something personal the room should not read, such as your health, your money or what the bot knows about you. The bot asks your question again in your private chat, exactly as you wrote it, answers there with your personal memory available, and tells the room only that it answered you privately. The answer runs with your private chat's own model settings, not the shared room's.

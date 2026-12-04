@@ -12,7 +12,7 @@ Source kinds (`kind = …`):
 |---|---|
 | `rss` | A Feeds subscription or category (needs the Feeds module) |
 | `email` | Shared-pool newsletters, windowed and owner-filtered |
-| `my_email` | Your own mail from one connected account: your bot plus-address, or Gmail through your Google connection. Personal briefings only |
+| `my_email` | Your own mail from one account: your bot plus-address, Gmail through your Google connection, or a mail account you connected in Settings. Personal briefings only |
 | `browse` | A bundled preset frontpage or an arbitrary URL (needs the browser) |
 | `markets` | Futures / indices via yfinance |
 | `calendar` | Today's / tomorrow's events |
@@ -39,7 +39,7 @@ Open Briefings → Settings and choose a briefing. Its schedule, destinations an
 
 Add block opens a searchable preset list for feeds, websites, newsletters, your own email, calendar, markets, tasks, notes, reminders, shared content or a custom block. Presets use the existing sources. Feed presets need Feeds enabled with a subscription or category; shared content needs an available shared block. Choose the source's feed, website, file or shared-block name before saving.
 
-The My email preset reads one account per block, chosen from the accounts you have: your bot address (`bot+<you>@…`) is always listed, and Gmail is listed when Google Workspace is set up and becomes selectable once you allow Gmail access in Settings. Its default instructions ask for the five most pressing action items from the past 24 hours. From your bot address it reads only mail that is yours by the same rule the email skill uses: sent to your plus-address, sent from one of your own addresses, or a reply in one of your threads. From Gmail it reads your inbox. It reads at most 50 messages, treats them as untrusted text, and is refused in group briefings and shared blocks.
+The My email preset reads one account per block, chosen from the accounts you have: your bot address (`bot+<you>@…`) is always listed, Gmail is listed when Google Workspace is set up and becomes selectable once you allow Gmail access in Settings, and each mail account you connected is listed too. Its default instructions ask for the five most pressing action items from the past 24 hours. From your bot address it reads only mail that is yours by the same rule the email skill uses: sent to your plus-address, sent from one of your own addresses, or a reply in one of your threads. From Gmail it reads your inbox. From a connected account it reads that account's default folder, read-only; if the account is later removed or disabled, the block shows the account as unavailable instead of failing. It reads at most 50 messages, treats them as untrusted text, and is refused in group briefings and shared blocks.
 
 The block editor keeps a local draft of the title, source list and width. Automatic uses one column, Wide uses two where space allows, and Full width spans the reader pane. All widths become one column on a narrow pane. Advanced contains the directive, generation mode, story count and tone. Save block writes the block and all its sources together. Cancel discards the draft after confirmation when it has changes; a failed save keeps it open. The app bar's Save continues to control the separate HTML email preference.
 
@@ -154,7 +154,7 @@ A shared block is defined at the instance level, as `[[briefings.shared_blocks]]
 ```toml
 [[briefings.shared_blocks]]
 name = "world-headlines"          # → shared_kv key in namespace "briefing_shared_blocks"
-cron = "0 6 * * *"                # generated before the 07:00 briefing window; UTC (global)
+cron = "0 6 * * *"                # in [briefings] shared_block_timezone (default UTC), one global clock
 title = "🌍 World headlines"
 directive = "Synthesize the frontpages into ~8 top world stories."
 render_mode = "synthesis"
@@ -168,7 +168,8 @@ enabled = true
   config = { preset = "reuters" }
 ```
 
-- Generation runs off the dispatch thread (sleep-cycle-style: one non-streaming, no-sandbox model call) under the reserved `__system__` identity, so it needs **no admin configured** and never blocks task processing.
+- Each entry is copied into the `shared_block_configs` table when the daemon starts, if no block of that name is stored yet. After that the stored block is what runs: change it in Briefings → Settings → Shared blocks, with `istota briefings shared list|ensure|remove|run`, or from chat, and the change takes effect at the next cron slot without a restart. Editing the config entry for a name that is already stored changes nothing, and a block deleted while its entry is still in the config comes back at the next start.
+- Generation runs off the dispatch thread (sleep-cycle-style: one non-streaming, no-sandbox model call) under the reserved `__system__` identity, so it needs **no admin configured** and never blocks task processing. A `structured` block makes no model call at all: its gathered text is stored as it is.
 - Only **user-agnostic** source kinds are allowed: `browse`, `markets`, and `email` (the shared/unowned pool). `rss` (needs a real feeds user), the personal built-ins (`calendar`/`todos`/`reminders`/`notes`), and `shared_block` (no chaining) are dropped with a warning.
 - If every source fails/empties (a transient AP/Reuters outage), the write is **skipped** and the prior value kept (last-known-good) rather than blanking the section.
 - Omit or set `enabled = false` to disable one; an explicit empty list (`[briefings] shared_blocks = []`) opts out entirely.
@@ -286,6 +287,8 @@ The **writer** chooses whether the fetch or the synthesis is shared, via the sto
 ## Reading briefings (web)
 
 The briefings tab lists personal and group editions with target labels and filters. Personal archive results can be deleted from their kebab menu; group editions stay in group history. Personal briefings have an archive sidebar and a settings page behind the cog for editing blocks, sources, schedule and delivery. Source paths use a searching file picker with an advisory existence check — advisory rather than blocking, because the path resolver is fail-soft, so a not-yet-created file must not trap the editor. Admins additionally get a "Shared blocks" card for the module-owned blocks.
+
+An edition is marked read once its body has been shown in the reader; opening the archive list, or delivery by email or chat, does not mark it. The mark-as-read control in the reader's header marks every edition read, or every edition of the selected briefing, after a confirmation. Unread editions count toward the navigation badge.
 
 Selecting an archived briefing or changing the briefing-name filter adds a browser history entry. Back and Forward restore the selection, and reloading or sharing the URL opens the same briefing and filter. Returning from settings keeps the selection. If a briefing or filter is no longer available, the reader falls back to the first available briefing or All and updates the current URL without adding an entry.
 

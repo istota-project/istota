@@ -1851,9 +1851,9 @@ There is no `config/WORKFLOW.md`. A development workflow is written in
 `CHANNEL.md`. This file is the vocabulary — what you can set, not what you
 should set.
 
-The developer skill ships a default for each decision below and yields to
-whatever you write. Say nothing about a decision and its default applies, so a
-workflow of three lines is a perfectly good one.
+The developer skill prescribes none of the decisions below. Say nothing about
+a decision and it is left to each request, so a workflow of three lines is a
+perfectly good one.
 
 ## Where to write it
 
@@ -1871,8 +1871,8 @@ workflow of three lines is a perfectly good one.
 - Where `USER.md` and a room's `CHANNEL.md` disagree, `CHANNEL.md` wins for a
   task from that room. It is the more specific statement, and the room is the
   project.
-- The overlay says it outranks the `developer` skill's own defaults, and claims
-  nothing about the other two files. So do not write the same decision into an
+- The overlay says it takes precedence over the `developer` skill's own text,
+  and claims nothing about the other two files. So do not write the same decision into an
   overlay and into `USER.md` expecting a defined winner — there isn't one.
   Write each decision in one place.
 
@@ -1884,9 +1884,8 @@ somewhere you name.
 it is.
 - **When a test gets written** — before the implementation, alongside it, or by \
 a rule of your own.
-- **When tests run, and which** — the scope of the pass. The default is the \
-tests covering the change plus lint and typecheck over the whole repository; \
-ask here for a whole suite if you want one.
+- **When tests run, and which** — the scope of the pass: the tests covering \
+the change, the whole suite, lint and typecheck, or none unless asked.
 - **Commit granularity** — coherent steps, one commit per task, or your own rule.
 - **Whether a review runs** — at which tiers, and whether at all.
 - **An MR or PR rather than a merge** — how work lands. Usually a property of \
@@ -1911,7 +1910,7 @@ rather than followed.
 - Land as a merge request; never merge to the default branch yourself.
 ```
 
-Every decision that block does not mention keeps its default.
+Every decision that block does not mention is left to the request.
 """
 
 

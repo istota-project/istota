@@ -17,7 +17,7 @@ wallet_authorization_minutes = 30
 
 The three security settings have the defaults shown. The authorization window is clamped to 5–240 minutes. A browser container with `card_fill` support is required; update the browser image with the daemon. Run `istota doctor --only security.wallet` on the deployment host to check readiness.
 
-Multi-user deployments need effective sandboxing or the explicit `allow_unsandboxed_multi_user_vaults` opt-in. Without either, Wallet writes, requests and fills are refused. The opt-in accepts same-uid exposure: an unsandboxed task can access another user's card data. The doctor check warns about that exposure even when the opt-in allows Wallet to run.
+Multi-user deployments need effective sandboxing or the explicit `[security] allow_unsandboxed_multi_user_vaults = true` opt-in. Without either, Wallet writes, requests and fills are refused. The opt-in accepts same-uid exposure: an unsandboxed task can access another user's card data. The doctor check warns about that exposure even when the opt-in allows Wallet to run.
 
 ## Cards
 
@@ -59,7 +59,7 @@ An authorized purchase fills through `browse interact --purchase ID --fill-card 
 
 Card number and CVC fields are painted over in the screenshots a task takes; the page itself is not changed, and the real values remain in the DOM so the form can submit. The card number and CVC are removed from returned browse text before it is clipped; the CVC only where it stands as a number on its own. The expiry and cardholder name are left in, since your tasks can already read them. These controls reduce accidental disclosure through normal browse results. They do not make a merchant page trustworthy: page scripts can read submitted card values, change the page or draw values elsewhere. A card already saved at a merchant, or a checkout reached without a Wallet fill, is outside the Wallet authorization mechanism.
 
-A successful submit should be followed by the task's `wallet complete` report, with an order reference when available. An uncertain result needs inspection, not another submit: a timeout can happen after the merchant accepted the order. `wallet fail` records a reported failure; neither that report nor cancelling a purchase refunds or reverses a merchant charge.
+A task uses the `wallet` skill: `cards` lists card metadata, `request` asks for a purchase, and `status`, `complete`, `fail` and `cancel` take a purchase id. A successful submit should be followed by the task's `wallet complete` report, with an order reference when available. An uncertain result needs inspection, not another submit: a timeout can happen after the merchant accepted the order. `wallet fail` records a reported failure; neither that report nor cancelling a purchase refunds or reverses a merchant charge.
 
 ## Purchase history and diagnostics
 

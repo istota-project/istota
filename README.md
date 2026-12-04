@@ -136,7 +136,7 @@ See [native brain configuration](docs/configuration/native-brain.md) and the [`[
 
 Each user has separate files, credentials, personal memory, module data, and task queues. User identity follows a request through intake, sandbox setup, skill calls, and delivery.
 
-Shared rooms and groups make collaboration explicit. In shared chat rooms, personal memory is withheld from the prompt. A member's turn runs with that member's full reach; a guest's turn runs as the host and reaches nothing of the host's. Sharing a room is therefore a deliberate audience choice. Email thread rooms differ: admitted mail runs as the host, with memory loaded.
+Shared rooms and groups make collaboration explicit. In shared chat rooms, personal memory is withheld from the prompt. A member's turn runs with that member's full reach; a guest's turn runs as the host and reaches nothing of the host's. Sharing a room is therefore a deliberate audience choice. Email thread rooms differ: a correspondent's admitted mail runs as the host with the host's `USER.md` and a short list of tools, and no memory recall.
 
 See [shared rooms](docs/features/shared-rooms.md) and [groups](docs/features/groups.md).
 

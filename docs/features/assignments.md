@@ -144,6 +144,8 @@ Errors are `{"status": "error", "error": "<code>", "message": "..."}`:
 | `confirmation_pending` | An approval for this assignment, or for this turn, is already waiting |
 | `task_unavailable` | The calling task is not running |
 
+In an incognito room every verb is refused before anything else, with an envelope whose `reason` is `incognito_room`, since an assignment is part of your personal record.
+
 An approval that cannot start the assignment closes with one of `charter_changed` (the charter changed since it was shown), `bad_state`, `deadline_passed`, `too_many_active`, `not_found` or `assignment_unavailable`, and the waiting task is cancelled.
 
 ## Configuration

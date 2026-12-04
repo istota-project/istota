@@ -12,8 +12,8 @@ Heartbeat needs a configured on-disk workspace. The config file lives there, so 
 | `shell-command` | Runs a command and evaluates a condition (**admin-only**) |
 | `url-health` | Checks HTTP status codes (**admin-only**, granted hosts only) |
 | `calendar-conflicts` | Detects overlapping calendar events |
-| `task-deadline` | Finds overdue items in TASKS.md |
-| `self-check` | System diagnostics: Claude binary, bwrap, DB connectivity, task failure rate, and a live sandboxed execution test |
+| `task-deadline` | Finds open items in TASKS.md (`@due(YYYY-MM-DD)` or `due: YYYY-MM-DD`) that are overdue or due within `warn_hours_before` (default 24) |
+| `self-check` | Runs the `istota doctor` check registry and reports its verdict, including a live model execution test |
 
 `shell-command` checks run in the same sandbox as a task's Bash call, because HEARTBEAT.md is a file the bot can edit. A check sees your own workspace and reaches the network through the task allowlist, so `df -h /` reads near zero whatever the host's disk holds (name a path in your workspace), and a probe of an internal service needs `url-health` or an `extra_hosts` entry. A check that needs the host belongs in a system timer. A skill call through `istota-skill` works and writes directly, except one the CLI refuses without a task row, such as `kv set --shared`. A non-admin's check returns unhealthy with "shell-command checks are admin-only" rather than running. `url-health` is admin-only too: the request goes out from the daemon's own network, outside the sandbox's allowlist, so for anyone but an admin it would probe internal addresses. The response body is never read, and `timeout` is held between 1 and 60 seconds.
 
@@ -21,7 +21,9 @@ A `url-health` check runs from the daemon's network, outside the sandbox, so it 
 
 `shell-command` runs under `bash -o pipefail -c`, so a probe ending in a pipe reports the first stage that failed rather than the last command. Two things follow. A non-final stage that exits non-zero to *report* something — `grep` with no match, `diff` — now makes the check unhealthy; append `|| true` where that is not what you mean. And a probe ending in `head` or `grep -q` reports status 141, which is the pipe being closed early rather than a failure; the alert message says so. Note also that these run under bash rather than `/bin/sh`, so `echo` no longer expands backslash escapes — if a check compares output against a `condition`, confirm it still matches.
 
-The `self-check` execution test actually spawns a sandboxed `claude` and asks it to echo a known string, which is the only step that proves the whole path works end to end. It is on by default; set `execution_test = false` on the check to skip it.
+The `self-check` execution test runs the `claude` CLI the way a task does and asks it to echo a known string through a Bash call in the sandboxed tool server, which is the only step that proves the whole path works end to end. It is on by default and costs a model call each time; set `execution_test = false` on the check to skip it. It is skipped when the brain is `native`, which runs no CLI. A few costly registry checks never run from the heartbeat (`runtime.framework_db`, `runtime.subscription_usage`, `developer.container`, `security.devbox_netfilter`).
+
+A `self-check` alert names the failing checks for an admin; any other user gets only the count. It alerts when the set of failing checks changes, and stays quiet while the same set keeps failing, for up to 24 hours, after which the normal cooldown applies again.
 
 ## Per-check controls
 
@@ -55,4 +57,4 @@ For an immediate health check, independent of the heartbeat schedule, run `istot
 
 ## Configuration
 
-Heartbeat checks are defined in HEARTBEAT.md as markdown with embedded TOML, similar to CRON.md. The scheduler evaluates checks every `heartbeat_check_interval` (default 60s).
+Heartbeat checks are defined in HEARTBEAT.md as markdown with embedded TOML, similar to CRON.md. The scheduler evaluates checks every `[scheduler] heartbeat_check_interval` seconds (default 60; `0` turns heartbeat off).

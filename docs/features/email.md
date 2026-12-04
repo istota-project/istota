@@ -4,12 +4,16 @@ Istota polls an IMAP inbox for incoming messages and sends replies via SMTP.
 
 ## Receiving email
 
-The email poller checks the configured IMAP folder (default: `INBOX`) at regular intervals. Routing precedence for incoming mail:
+The email poller checks the configured IMAP folder (default: `INBOX`) at regular intervals. Before routing, mail to a signup address is filed (below), and a mail that answers a held request ([by email](#answering-a-held-mail-by-email)) or a calendar's reply to one of Istota's own invitations is handled and starts no task. Routing precedence for the rest:
 
-1. **Recipient plus-address**: `bot+user_id@domain` routes directly to the specified user
-2. **Signup address**: `bot+user_id+slug@domain` files mail only while that credential's tag is open. The address is looked up as a whole tag, so user IDs containing `+` work.
+1. **Thread room**: a mail whose `References` or `In-Reply-To` names a message in an existing [email thread room](#email-thread-rooms) belongs to that room's host, whatever its recipient line says
+2. **Recipient plus-address**: `bot+user_id@domain` routes directly to the specified user
 3. **Sender match**: sender email matched against user `email_addresses` config
 4. **Thread match**: `References` or `In-Reply-To` matched against the `sent_emails` table, for a reply on a thread the bot sent before rooms were created at the send. The reply creates the thread's [room](#email-thread-rooms).
+
+Mail that matches none of these is discarded.
+
+A **signup address**, `bot+user_id+slug@domain`, files mail only while that credential's tag is open. The address is looked up as a whole tag, so user IDs containing `+` work.
 
 When Istota creates a credential, its username defaults to a signup address if the bot mailbox is configured. The MTA must deliver addresses with two plus tags to that mailbox. A message to an open signup address is stored separately and marked `routing_method="signup"`; it is never used as a task prompt or sent through the sender confirmation gate. Read it with `istota-skill email signup-inbox --slug SLUG`. The returned content is untrusted, and ordinary mailbox reads exclude signup addresses. A message addressed to both an exact user and an unknown, pending, or closed signup tail is discarded. The first message within `[email] signup_task_window_minutes` (30 by default) creates one follow-up task with an Istota-authored prompt; setting it to 0 only files mail. The task's full result stays in the task log; Istota sends a fixed completion or failure notice that contains neither the email body nor the model's reply. Any later message, including one within the window after a task was minted, is filed and raises a notification for the user to inspect. Deleting the credential from the vault closes the tag. Filed bodies are cleared after `[email] signup_body_retention_days` (14 by default); the message rows remain.
 
@@ -24,7 +28,7 @@ Emails from untrusted senders require explicit user confirmation before processi
 - Replies on an email thread whose `From:` is not one of the thread's people, or, on a thread sent before rooms were created at the send, not one of the addresses the bot wrote to
 - Mail from an address with enough [injection flags](#flagged-senders), even when a pattern in the trust list matches it or the sender is one of the thread's people
 
-When an email is gated, a confirmation prompt is posted to the user's alerts channel (Talk) asking them to approve, discard, or — for an external sender — trust them so later mail passes. Trusted senders bypass the gate, apart from a flagged sender matched only by a pattern.
+When an email is gated, a confirmation prompt goes out on the user's `alert` route (their alerts channel on Talk unless [delivery routing](../configuration/per-user.md#delivery-routing) sends alerts elsewhere) and waits in the notification bell, asking them to approve, discard, or — for an external sender — trust them so later mail passes. It can be answered from the bell, with `!confirm <task-id>` on any surface, or [by email](#answering-a-held-mail-by-email). Trusted senders bypass the gate, apart from a flagged sender matched only by a pattern.
 
 A reply from the contact the bot wrote to is not gated: that address is the one the bot chose to correspond with, so the reply carries the same evidence the send did. Someone *else* replying on that thread is, and it takes one approval per thread: a plain `yes` processes the mail and adds its sender to the thread's people, so their later mail on that thread is not gated again, while mail from them on any other thread still is. `yes trust` lets their mail through everywhere. The `Message-ID` alone is no longer enough, because it is not a secret: it travels to everyone Cc'd, everyone the thread is forwarded to, and into any public archive the thread reaches, and it never expires.
 
@@ -34,7 +38,7 @@ A reply from the contact the bot wrote to is not gated: that address is the one 
 
 - **`"off"` (default)** — "something upstream already authenticated the `From:`." Normally that means the receiving mail infrastructure enforces DMARC, so a forged message claiming your address is rejected at SMTP time and never reaches the folder the poller reads. Nothing asks you anything; mail you send the bot is processed immediately.
 - **`"verify"`** — "ask the mail server." A message whose own stamp carries a verified, aligned `dmarc=pass` is processed immediately; anything else is held. Requires `authserv_id`, and the bot refuses to start without it.
-- **`"gate"`** — "nothing upstream authenticates it, so ask me." Every message arriving with a user's own address on it is held until they approve it from Talk, a channel the sender cannot reach.
+- **`"gate"`** — "nothing upstream authenticates it, so ask me." Every message arriving with a user's own address on it is held until they approve it from their alert route or the notification bell, which the sender cannot reach.
 
 The legacy booleans still load: `false` is `"off"` and `true` is `"gate"`, so an existing config keeps its exact behaviour with no edit.
 
@@ -110,7 +114,7 @@ It applies to whichever route the mail takes, not only to sender-match routing. 
 
 Two escape hatches keep it usable. An address listed in the user's `trusted_email_senders` is exempt outright, and `!trust <address>` adds one at runtime. Both are deliberate grants rather than the header trusting itself — but an address trusted either way is then trusted for anyone who can spoof it, so a deployment that turns the flag on for the spoofing protection should not immediately trust its way back out of it. For that reason the confirmation prompt for a self-claim offers only `yes` and `no`; the `yes trust` shortcut is offered only for genuinely external senders, where trusting them costs nothing this gate protects.
 
-Two limits to know. An unanswered confirmation is auto-cancelled after `scheduler.confirmation_timeout_minutes`, so leaving the flag on with no watched Talk channel drops inbound mail rather than queuing it (an undeliverable prompt is logged as a warning). And attachments are downloaded to the user's `inbox/` before the gate runs, so declining a message holds its *processing* — the attached files have already landed and are not removed.
+Two limits to know. An unanswered confirmation is auto-cancelled after `scheduler.confirmation_timeout_minutes`, so leaving the flag on with nobody watching the alerts drops inbound mail rather than queuing it (an undeliverable prompt is logged as a warning). And attachments are downloaded to the user's `inbox/` before the gate runs, so declining a message holds its *processing* — the attached files have already landed and are not removed.
 
 ### Answering a held mail by email
 
@@ -165,7 +169,7 @@ Two limits depend on the deployment. On a shape with no sandbox, such as `istota
 
 ### Suspicious email alerts
 
-During task execution, if the agent detects suspicious content in an email (social engineering, prompt injection, exfiltration attempts), it writes an alert to a deferred JSON file. After task completion, the scheduler posts these alerts to the user's alerts channel in Talk.
+During task execution, if the agent detects suspicious content in an email (social engineering, prompt injection, exfiltration attempts), it writes an alert to a deferred JSON file. After task completion, the scheduler sends these alerts on the user's `alert` route and records each in the notification bell.
 
 ### Flagged senders
 
@@ -202,9 +206,9 @@ You get one prompt per sender per window, counted apart from prompts about the s
 
 ## Sending email
 
-Outbound emails use SMTP. The `SMTP_FROM` address is plus-addressed as `bot+user_id@domain` so replies route back to the correct user.
+Outbound emails use SMTP. The `[email] bot_email` address is plus-addressed as `bot+user_id@domain` so replies route back to the correct user.
 
-Email output uses a deferred file pattern: Claude writes a JSON file to the temp dir, and the scheduler sends the email after task completion.
+Email output uses a deferred file pattern: the task writes a JSON file to its temp dir, and the scheduler sends the email after task completion.
 
 ### The outbound approval gate
 
@@ -230,7 +234,7 @@ An invalid floor fails the config load rather than falling back. There is no saf
 
 ### Answering a held draft
 
-From web chat, the draft appears as a card under the turn that wrote it, showing the recipients, the subject, the whole drafted body, and anything else that task did — a calendar event it created, say, so declining does not quietly leave one behind. Send, edit the wording, or discard. A draft from a job with no conversation of its own appears in a list above the transcript, so nothing is reachable only from a room you never open.
+From web chat, the draft appears as a card under the turn that wrote it, showing the recipients, the subject, the whole drafted body, and anything else that task did — a calendar event it created, say, so declining does not quietly leave one behind. Send, edit the wording, or discard. A draft on an email thread sits under its note in your private chat. Every draft is also in the notification bell, with Send and Discard, so a draft from a job with no conversation of its own is not reachable only from a room you never open.
 
 From Talk or any other surface with a composer:
 

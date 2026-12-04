@@ -34,11 +34,11 @@ Per-user verbose logging of every tool action, with a `[task_id #channel]` prefi
 
 ## Message handling
 
-- Messages split at 4000 chars
-- File attachments downloaded to `/Users/{user_id}/inbox/`
+- Messages split only past 30,000 characters (Talk's own limit is 32,000), so a long answer posts as one message
+- File attachments are read from the bot's Nextcloud `Talk/` folder. When the workspace is the Nextcloud mount the file is used where it is. On a local workspace it is fetched over WebDAV into the room's folder, `Channels/<token>/media/<message id>/`; files over `[talk] attachment_max_mb` (50) are skipped, and a message's folder is removed `[talk] attachment_retention_days` (30, `0` keeps them) after its newest file arrived
 - Audio attachments pre-transcribed before skill selection (so the transcript is available to selection and the model)
 - Confirmation flow: a confirmation request in the answer's final paragraph, or ending the paragraph above a draft or list it introduces, prompts the user for a yes/no reply
-- Alerts channel (`alerts_channel` per-user config): dedicated Talk room for confirmations, email gate prompts, and security alerts. Falls back to briefing token, then auto-detected 1:1 DM with the bot
+- Alerts channel (`alerts_channel` per-user config): dedicated Talk room for confirmations, email gate prompts, and security alerts. A Talk route set for the `alert` purpose comes first; without `alerts_channel` the bot uses the Talk room of your configured default room, then a briefing's Talk room, then the auto-detected 1:1 DM with the bot
 - `!trust`/`!untrust` commands for runtime management of trusted email senders
 - Multi-line tool output is collapsed to the first line in progress updates
 - The ack message id is carried on the task so the `TalkEventSubscriber` edits the same message as work progresses
@@ -51,6 +51,8 @@ Per-user verbose logging of every tool action, with a `[task_id #channel]` prefi
 |---|---|---|
 | `enabled` | `true` | `[talk]` |
 | `bot_username` | `"istota"` | `[talk]` |
+| `attachment_max_mb` | 50 | `[talk]` |
+| `attachment_retention_days` | 30 | `[talk]` |
 | `talk_poll_interval` | 10s | `[scheduler]` |
 | `talk_poll_timeout` | 30s | `[scheduler]` |
 | `talk_poll_wait` | 2.0s | `[scheduler]` |

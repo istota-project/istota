@@ -1,13 +1,13 @@
 # Web chat
 
-An always-on, in-app chat surface in the web UI. It is a full-page console at `/chat` — the first nav tab, before Feeds — with Discord/Slack-style rooms in a sidebar. It complements Nextcloud Talk rather than replacing it: an in-app companion for talking to the bot without leaving the dashboard.
+An always-on, in-app chat surface in the web UI. It is a full-page console at `/chat`, the first nav tab, with Discord/Slack-style rooms in a sidebar. It complements Nextcloud Talk rather than replacing it: an in-app companion for talking to the bot without leaving the dashboard.
 
 ## Rooms
 
-Each room is a persistent conversation backed by its own per-surface channel token, stored in the `web_chat_rooms` table. A room gets its own `CHANNEL.md` and its own channel sleep-cycle handling, exactly like a Talk channel.
+Each room is a persistent conversation backed by its own channel token, recorded in the `rooms` table with its members in `room_members`. A room gets its own `CHANNEL.md` and its own channel sleep-cycle handling, exactly like a Talk channel.
 
 - **Create / select** — rooms live in the sidebar; selecting one loads its history.
-- **Per-room settings** — a kebab (⋮) on each room opens a settings modal that renames the room (the token stays the same), copies its token (to paste into a `web:<token>` output route), sets the room's colour, sets its model/effort default and (for an admin, where the operator allows it) pins its brain, promotes a web-origin room to a real Nextcloud Talk conversation and binds the two, and hard-deletes the room behind a GitHub-style type-the-name confirm. A room with a task still running can't be deleted until it finishes.
+- **Per-room settings** — a kebab (⋮) on each room opens a settings modal that renames the room (the token stays the same), copies its token (to paste into a `web:<token>` output route), sets the room's colour, chooses its notification mode, sets its model/effort default and (for an admin, where the operator allows it) pins its brain, and on the native brain its provider, promotes a web-origin room to a real Nextcloud Talk conversation and binds the two, and hard-deletes the room behind a GitHub-style type-the-name confirm. A room with a task still running can't be deleted until it finishes.
 - **Room colour** — a choice from a fixed palette of eight, tuned separately for the light and dark themes, that tints the room's row in the sidebar. It is per-user and web-only: two members of a shared Talk room can tint it differently, and there is no `!room color` command, since Talk has nowhere to show one.
 - **Deep links and browser history** — selecting a room or the All, Unread or Starred view updates the address bar and adds a browser history entry. Back returns to the previous selection, including after a search result opens another room; Forward opens the result again. Reload restores the URL selection. `/chat/?room=<token>&task=<id>` opens a room at a turn, and `/chat/?view=unread` opens a view. An unknown room silently falls back to an available room. Opening chat without a selection uses the saved room or view, without adding a history entry.
 - **Reading in All, Unread and Starred** — a message you have looked at in one of these views counts as read, and its room's unread count goes down. A room is never marked read past a message you have not seen, and the Unread view opens at its oldest message so you can read down through it. Unread messages carry a small dot until then. Turn this off in Settings → Preferences; then only opening a room marks it read. The details are in [the web interface page](web-interface.md).
@@ -15,7 +15,7 @@ Each room is a persistent conversation backed by its own per-surface channel tok
 
 - **Email rooms** — an [email thread room](email.md#what-the-thread-room-shows) and your [private email room](email.md#your-private-email-room) show each message as a mail card, and neither has a composer: the server refuses a message, a `!command` or a reply sent into one. Ask about a thread from your private chat instead, where its notes arrive. Thread rooms are not in the main room list: they sit in a collapsed "Email threads" group below it, their unread messages are left out of the Unread total, and their messages stay out of the All, Unread and Starred views. "Show in room list", in a thread's settings or its menu, moves one thread into your main list, for you only.
 
-Deleting a room is a hard, token-scoped cascade across `task_events`, `tasks`, `web_chat_messages`, and `channel_sleep_cycle_state`, plus a best-effort removal of the `Channels/<token>/` workspace folder. (Channel `memory_chunks` are a documented residual.)
+Deleting a room is a hard, token-scoped cascade across the room's tasks and their `task_events`, its messages and stars, its membership, read-state, policy and binding rows, and `channel_sleep_cycle_state`, plus a best-effort removal of the `Channels/<token>/` workspace folder. (Channel `memory_chunks` are a documented residual.)
 
 ## Incognito rooms
 
@@ -49,7 +49,7 @@ The live view streams:
 
 - **Tool use** — a single activity chip showing the active tool while it runs and a "✓ N tool calls" summary when done; expand it for the full list.
 - **Real reasoning** — the model's thinking surfaces as its own activity-chip segment.
-- **Answer text** — streamed token-by-token (both the native brain and, as of the latest release, the Claude Code brain via `--include-partial-messages`). Short lead-in narration ("Let me check…") is held back by the narration gate (`scheduler.stream_text_gate_chars`) so it can't leak into the answer area.
+- **Answer text** — streamed token-by-token, by the native brain and by the Claude Code brain (through `--include-partial-messages`). Short lead-in narration ("Let me check…") is held back by the narration gate (`scheduler.stream_text_gate_chars`) so it can't leak into the answer area.
 
 If the SSE stream falls back to polling, the client recovers without flashing an error; a terminally-failed task surfaces a terminal frame instead of hanging on "Working…".
 
@@ -89,10 +89,12 @@ Hovering a message (or tapping it, on a touch screen) reveals a row of actions u
 
 - **Copy** puts the whole message on the clipboard as its original markdown — headings, lists and fenced code come across ready to paste, and the activity chips and tool traces are left out. It is unavailable while a reply is still being written, since half an answer is not an answer.
 - **Star** marks the message so it shows up in the Starred view, which shows how many messages are starred across your rooms. Unlike copy it works mid-reply, because it marks the message rather than its text. A starred message keeps its star visible without hovering.
-- **Reply** answers one specific message rather than the room in general — see below. It is absent in the aggregate views (All / Unread), which have no composer for a staged reply to go to.
+- **Reply** answers one specific message rather than the room in general — see below. It is absent in the aggregate views (All, Unread and Starred), which have no composer for a staged reply to go to, and in the read-only phone and email rooms.
 - **Delete** asks first, then removes the message for good — from the room, from the aggregate views, and from the conversation the bot remembers. In a room that is also open in Nextcloud Talk the confirmation says so, and the message is removed there too where the server allows it. A turn that is still running can't be deleted until it finishes.
 
 Deletion is not private to you: rooms are shared, so a message you delete is gone for everyone in the room. Anyone with an open tab sees it disappear straight away.
+
+A turn that failed or was cancelled shows **Retry** under it, which runs the request again as a new turn, as `!retry` does. When the turn had already run tools, **Continue** sits beside it and picks up from the steps it took. Both wait while another turn in the room is running, and the turn then reads "Retried as #N".
 
 ## Replying to a message
 

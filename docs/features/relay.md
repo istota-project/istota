@@ -34,7 +34,7 @@ A question has one destination, chosen when it is asked and fixed from then on:
 
 A room question appears in the recipient's web chat and, when the room is bound to Talk, in Talk as well. The room has to be one only the recipient belongs to. Istota never creates a room to deliver a question.
 
-Recipients set their preference in Settings, Preferences, under "Questions from other users": the asker's choice, their default room, WhatsApp or SMS. A choice that is not set up for their account is shown greyed out.
+Recipients set their preference in Settings, Delivery, under "Questions from other users": the asker's choice, their default room, WhatsApp or SMS. A choice that is not set up for their account is marked "(not set up)" and cannot be picked.
 
 If the recipient changes their default room or their setting between your approval and the send, the question is not redirected. It fails, and you can ask again.
 
