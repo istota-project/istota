@@ -675,8 +675,8 @@ def add_transaction(ctx, txn_date, payee, narration, debit, credit, amount, curr
 
 @cli.command("edit-transaction")
 @click.option("--id", "txn_id", required=True, help="Stable transaction id")
-@click.option("--old-account", help="Account of the posting to edit (disambiguator)")
-@click.option("--old-position", help="Amount of the posting to edit (disambiguator)")
+@click.option("--old-account", help="Account of the posting to edit; required with --account or --position")
+@click.option("--old-position", help="Amount of the posting to edit, when its account is on several legs")
 @click.option("--date", "-d", "new_date", help="New date (YYYY-MM-DD)")
 @click.option("--payee", "-p", "new_payee", help="New payee")
 @click.option("--narration", "-n", "new_narration", help="New narration")

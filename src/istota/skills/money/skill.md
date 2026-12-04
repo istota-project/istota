@@ -45,9 +45,11 @@ istota-skill money wash-sales [--year YYYY] [--ledger NAME]
 istota-skill money add-transaction --date 2026-02-01 --payee "Whole Foods" --narration "Groceries" --debit Expenses:Food --credit Assets:Bank:Checking --amount 85.50 [--currency USD] [--ledger NAME]
 
 # Edit a transaction by its stable id (recategorize, fix payee/narration/date/amount).
-# Locate the id from the transaction list; --old-account/--old-position pick the leg to edit.
+# Locate the id from the transaction list. --account and --position change one posting and
+# require --old-account naming it (add --old-position when that account is on several legs);
+# without it the edit is refused. Payee, narration and date edits need neither.
 # Re-validated with bean-check; rolls back if the edit unbalances the entry.
-istota-skill money edit-transaction --id <id> [--account Expenses:Food:Restaurants] [--old-account Expenses:Food --old-position "85.50 USD"] [--payee NAME] [--narration TEXT] [--date YYYY-MM-DD] [--position "-12.50 USD"] [--ledger NAME]
+istota-skill money edit-transaction --id <id> [--old-account Expenses:Food [--old-position "85.50 USD"] [--account Expenses:Food:Restaurants] [--position "-12.50 USD"]] [--payee NAME] [--narration TEXT] [--date YYYY-MM-DD] [--ledger NAME]
 
 # Backfill stable ids onto legacy transactions (one-time, idempotent; runs automatically)
 istota-skill money backfill-ids [--ledger NAME]

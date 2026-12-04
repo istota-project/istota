@@ -98,3 +98,14 @@ class TestTransactionUpdate:
         assert body.get("validation_errors")
         # Ledger restored.
         assert client._ledger.read_text() == before
+
+    def test_account_without_old_account_is_422(self, client):
+        # ISSUE-1007: this used to answer 200 and stamp `edited:` while
+        # changing no posting.
+        before = client._ledger.read_text()
+        resp = client.post("/api/money/transactions/update", json={
+            "id": "txn-coffee", "new_account": "Expenses:Food:Restaurants",
+        })
+        assert resp.status_code == 422, resp.text
+        assert "old-account" in resp.json()["error"]
+        assert client._ledger.read_text() == before
