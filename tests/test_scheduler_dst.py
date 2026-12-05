@@ -19,7 +19,7 @@ from istota.config import (
     SchedulerConfig,
     UserConfig,
 )
-from istota.cron_loader import day_start, next_fire_after, slot_instants
+from istota.cron_loader import day_start, last_fire_at_or_before, next_fire_after, slot_instants
 from istota.scheduler import check_briefings, check_scheduled_jobs
 
 from .support.briefing_rows import briefing_row
@@ -283,3 +283,91 @@ def test_a_stale_slot_is_measured_in_real_minutes():
     due = slot_instants(datetime(2026, 3, 8, 2, 0), NY)[0]
     assert not scheduler._is_stale_fire("x", due, _utc(2026, 3, 8, 7, 0, 30), 60)
     assert scheduler._is_stale_fire("x", due, due + timedelta(minutes=61), 60)
+
+
+class TestLastFireAtOrBefore:
+    def test_an_ordinary_slot_is_the_latest_one_behind(self):
+        assert last_fire_at_or_before("0 7 * * *", _utc(2026, 7, 1, 15, 0), NY) == _utc(2026, 7, 1, 11, 0)
+
+    def test_a_slot_at_the_instant_counts(self):
+        assert last_fire_at_or_before("0 7 * * *", _utc(2026, 7, 1, 11, 0), NY) == _utc(2026, 7, 1, 11, 0)
+
+    def test_hourly_in_the_second_pass_is_its_own_instant(self):
+        assert last_fire_at_or_before("0 * * * *", _utc(2026, 11, 1, 6, 0, 30), NY) == _utc(2026, 11, 1, 6, 0)
+
+    def test_a_gap_slot_is_the_jump(self):
+        assert last_fire_at_or_before("0 2 * * *", _utc(2026, 3, 8, 7, 0, 30), NY) == _utc(2026, 3, 8, 7, 0)
+
+    def test_a_sparse_cron_reaches_back_past_the_slack(self):
+        assert last_fire_at_or_before("0 9 1 * *", _utc(2026, 7, 20, 0, 0), NY) == _utc(2026, 7, 1, 13, 0)
+
+
+class TestGroupBriefings:
+    """#1115: group briefings take the same rule, with the occurrence as the run's key."""
+
+    @pytest.fixture
+    def group_env(self, tmp_path, monkeypatch):
+        from istota.briefings import group_runs, group_delivery
+
+        config = Config(
+            db_path=tmp_path / "app.db",
+            users={"alice": UserConfig(), "bob": UserConfig()},
+            scheduler=SchedulerConfig(cron_max_staleness_minutes=60),
+        )
+        db.init_db(config.db_path)
+        with db.get_db(config.db_path) as conn:
+            db.create_group(conn, "team", kind="group", display_name="Team", created_by="alice")
+            db.add_group_member(conn, "team", "alice", role="owner", added_by="alice")
+            db.add_group_member(conn, "team", "bob", added_by="alice")
+        monkeypatch.setattr(group_runs, "advance_runs", lambda conn, config, now: [])
+        monkeypatch.setattr(group_delivery, "queue_deliveries", lambda conn, config, now: [])
+        monkeypatch.setattr(scheduler, "_group_stale_reported", {})
+        return config
+
+    def _define(self, config, cron):
+        from tests.test_group_briefing_store import define
+        with db.get_db(config.db_path) as conn:
+            return define(conn, config, cron=cron, timezone="America/New_York", channel="in_app")
+
+    def _tick(self, monkeypatch, config, instant):
+        from istota.briefings import group_store
+        original = group_store._timestamp
+        monkeypatch.setattr(group_store, "_timestamp", lambda value=None: original(value or instant))
+        monkeypatch.setattr(scheduler, "_now", lambda tz=None: instant.astimezone(tz))
+        scheduler.check_group_briefings(config)
+
+    def _due(self, config):
+        with db.get_db(config.db_path) as conn:
+            return [r[0] for r in conn.execute("SELECT due_at FROM group_briefing_runs ORDER BY due_at")]
+
+    def test_hourly_runs_in_both_passes_of_the_repeated_hour(self, group_env, monkeypatch):
+        self._define(group_env, "0 * * * *")
+        self._tick(monkeypatch, group_env, _utc(2026, 11, 1, 5, 0, 30))  # 01:00 EDT
+        self._tick(monkeypatch, group_env, _utc(2026, 11, 1, 6, 0, 30))  # 01:00 EST
+        assert self._due(group_env) == ["2026-11-01T05:00:00.000000Z", "2026-11-01T06:00:00.000000Z"]
+
+    def test_a_two_am_daily_briefing_runs_at_the_jump(self, group_env, monkeypatch):
+        self._define(group_env, "0 2 * * *")
+        self._tick(monkeypatch, group_env, _utc(2026, 3, 8, 7, 0, 30))  # 03:00:30 EDT
+        assert self._due(group_env) == ["2026-03-08T07:00:00.000000Z"]
+
+    def test_hourly_runs_once_across_the_gap(self, group_env, monkeypatch):
+        self._define(group_env, "0 * * * *")
+        self._tick(monkeypatch, group_env, _utc(2026, 3, 8, 7, 0, 30))
+        self._tick(monkeypatch, group_env, _utc(2026, 3, 8, 7, 30))
+        assert self._due(group_env) == ["2026-03-08T07:00:00.000000Z"]
+
+    def test_a_run_occurrence_is_not_reported_stale_on_later_ticks(self, group_env, monkeypatch, caplog):
+        self._define(group_env, "0 7 * * *")
+        self._tick(monkeypatch, group_env, _utc(2026, 7, 1, 11, 0, 30))
+        with caplog.at_level(logging.WARNING, "istota.scheduler"):
+            self._tick(monkeypatch, group_env, _utc(2026, 7, 1, 13, 0))
+        assert _stale_warnings(caplog) == []
+
+    def test_a_missed_occurrence_is_reported_once(self, group_env, monkeypatch, caplog):
+        self._define(group_env, "0 7 * * *")
+        with caplog.at_level(logging.WARNING, "istota.scheduler"):
+            self._tick(monkeypatch, group_env, _utc(2026, 7, 1, 13, 0))
+            self._tick(monkeypatch, group_env, _utc(2026, 7, 1, 13, 1))
+        assert len(_stale_warnings(caplog)) == 1
+        assert self._due(group_env) == []

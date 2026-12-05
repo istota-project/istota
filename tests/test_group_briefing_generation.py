@@ -19,6 +19,7 @@ def clock(monkeypatch):
     original = store._timestamp
     monkeypatch.setattr(store, "_timestamp", lambda value=None: original(value or NOW))
     monkeypatch.setattr(scheduler, "_now", lambda tz: NOW.astimezone(tz))
+    monkeypatch.setattr(scheduler, "_group_stale_reported", {})
 
 
 @pytest.fixture
@@ -378,16 +379,21 @@ def test_generation_usage_is_attributed_to_existing_task(env, clock, brain):
         assert usage["origin"] == "task" and usage["source_type"] == "group_briefing_generation"
 
 
-def test_scheduler_skips_stale_and_nonexistent_wall_times(env, clock, monkeypatch):
+def test_scheduler_runs_a_gap_time_at_the_jump_and_skips_a_stale_one(env, clock, monkeypatch):
     from datetime import datetime, timezone
     with db.get_db(env.db_path) as conn:
         define(conn, env, timezone="America/Los_Angeles", cron="30 2 * * *")
-    # 03:00 PDT on spring-forward day: 02:30 never occurred.
+    # 03:00 PDT on spring-forward day: 02:30 never occurs, so it comes due at the jump (#1115).
     now = datetime(2026, 3, 8, 10, tzinfo=timezone.utc)
     monkeypatch.setattr(scheduler, "_now", lambda tz: now.astimezone(tz))
-    assert scheduler.check_group_briefings(env) == []
+    assert len(scheduler.check_group_briefings(env)) == 1
+    with db.get_db(env.db_path) as conn:
+        assert [r[0] for r in conn.execute("SELECT due_at FROM group_briefing_runs")] == ["2026-03-08T10:00:00.000000Z"]
+    # The next day's 02:30 PDT was 09:30 UTC, ten and a half hours behind.
     now = datetime(2026, 3, 9, 20, tzinfo=timezone.utc)
-    assert scheduler.check_group_briefings(env) == []
+    scheduler.check_group_briefings(env)
+    with db.get_db(env.db_path) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM group_briefing_runs").fetchone()[0] == 1
 
 
 def test_repeated_fall_back_hour_has_one_scheduled_occurrence(env, clock, monkeypatch):
