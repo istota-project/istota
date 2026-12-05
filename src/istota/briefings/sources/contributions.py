@@ -71,7 +71,7 @@ def verify_resource_ownership(config, kind, resource):
 
 
 def _read_calendar(config, resource, definition, now):
-    from istota.skills.calendar import CalendarNotFound, get_events, resolve_owned_calendar
+    from istota.skills.calendar import CalendarNotFound, event_tzinfo, get_events, resolve_owned_calendar
     zone = ZoneInfo(definition["timezone"])
     day = now.astimezone(zone).replace(hour=0, minute=0, second=0, microsecond=0)
     start = day - timedelta(days=resource["lookback_days"])
@@ -89,13 +89,9 @@ def _read_calendar(config, resource, definition, now):
     for event in events:
         if event.classification != "PUBLIC" and not resource["include_private"]:
             continue
-        try:
-            event_zone = ZoneInfo(event.timezone) if event.timezone else zone
-        except (ValueError, KeyError):
-            try:
-                event_zone = datetime.fromisoformat("2000-01-01T00:00:00" + event.timezone.removeprefix("UTC")).tzinfo
-            except (ValueError, TypeError):
-                return {"status": "unavailable", "error_code": "calendar_time_unavailable"}
+        event_zone = event_tzinfo(event, zone)
+        if event_zone is None:
+            return {"status": "unavailable", "error_code": "calendar_time_unavailable"}
         event_start = event.start.replace(tzinfo=event_zone) if event.start.tzinfo is None else event.start
         event_end = event.end.replace(tzinfo=event_zone) if event.end.tzinfo is None else event.end
         if event_start >= end or event_end < start or (event_end == start and event_start < start):

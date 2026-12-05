@@ -569,7 +569,9 @@ def _fetch_calendar_events(
             get_today_events,
             get_tomorrow_events,
             format_event_for_display,
+            in_zone,
         )
+        from zoneinfo import ZoneInfo
 
         # ISSUE-101: close DAVClient so its pooled connections are released.
         with get_caldav_client(
@@ -582,12 +584,17 @@ def _fetch_calendar_events(
             day_label = "Today" if is_morning else "Tomorrow"
             fetch_fn = get_today_events if is_morning else get_tomorrow_events
 
+            # Shown and sorted as the user's clock reads them (ISSUE-1101).
+            try:
+                user_zone = ZoneInfo(user_timezone or "UTC")
+            except (ValueError, KeyError):
+                user_zone = ZoneInfo("UTC")
             all_events = []
             for cal_name, cal_url, _writable in calendars:
                 try:
                     events = fetch_fn(client, cal_url, tz=user_timezone)
                     for event in events:
-                        all_events.append((cal_name, event))
+                        all_events.append((cal_name, in_zone(event, user_zone)))
                 except Exception as e:
                     logger.warning("Failed to fetch events from calendar %s: %s", cal_name, e)
 

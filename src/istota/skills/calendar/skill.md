@@ -161,7 +161,8 @@ The `istota.skills.calendar` module also provides functions for programmatic acc
 | `create_event(client, calendar_url, ...)` | Create new event | `str` (event UID) |
 | `update_event(client, calendar_url, uid, ...)` | Update existing event | `bool` |
 | `delete_event(client, calendar_url, uid)` | Delete event by UID | `bool` |
-| `format_event_for_display(event)` | Format event for human display | `str` |
+| `in_zone(event, zone)` | The event with its times as wall times in `zone` (a `ZoneInfo`) | `CalendarEvent` |
+| `format_event_for_display(event)` | Format event for human display; pass it through `in_zone` first | `str` |
 | `format_day_schedule(events, date_label)` | Format day's events | `str` |
 
 ### CalendarEvent Dataclass
@@ -171,13 +172,15 @@ The `istota.skills.calendar` module also provides functions for programmatic acc
 class CalendarEvent:
     uid: str           # Unique identifier
     summary: str       # Event title
-    start: datetime    # Start time; midnight when an all-day event is read
-    end: datetime      # End time; exclusive midnight for an all-day event
+    start: datetime    # Wall time in `timezone`, not the user's; midnight for an all-day event
+    end: datetime      # Wall time in `timezone`; exclusive midnight for an all-day event
     location: str | None
     description: str | None
     all_day: bool
-    timezone: str | None  # Original TZID, None = floating
+    timezone: str | None  # Zone `start` and `end` are in: a TZID or `UTC+HH:MM`; None = floating
 ```
+
+`start` and `end` are the times as the calendar stored them, in `timezone`. An invitation from another server is often stored in UTC or the organizer's zone, so convert with `in_zone` before showing or comparing a time.
 
 ### Permissions
 
@@ -190,7 +193,8 @@ When attempting to modify a read-only calendar, `update_event()` and `create_eve
 ### Python Example
 
 ```python
-from istota.skills.calendar import get_caldav_client, get_today_events
+from zoneinfo import ZoneInfo
+from istota.skills.calendar import get_caldav_client, get_today_events, in_zone
 import os
 
 client = get_caldav_client(
@@ -199,8 +203,10 @@ client = get_caldav_client(
     password=os.environ["CALDAV_PASSWORD"],
 )
 
-# Get today's events (always pass user's timezone)
+# `tz` picks which day "today" is; in_zone puts each time on the user's clock.
+tz = "America/Los_Angeles"
 calendar_url = "https://nextcloud.example.com/remote.php/dav/calendars/alice/personal/"
-for event in get_today_events(client, calendar_url, tz="America/Los_Angeles"):
+for event in get_today_events(client, calendar_url, tz=tz):
+    event = in_zone(event, ZoneInfo(tz))
     print(f"{event.start.strftime('%H:%M')} - {event.summary}")
 ```

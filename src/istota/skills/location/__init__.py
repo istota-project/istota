@@ -553,6 +553,7 @@ def cmd_attendance(args):
     from istota.geo import haversine
     from istota.skills.calendar import (
         CalendarEvent,
+        event_tzinfo,
         get_caldav_client,
         get_events,
         owned_calendars,
@@ -680,12 +681,11 @@ def cmd_attendance(args):
         entry["event_lon"] = round(event_lon, 6)
         entry["radius_meters"] = radius
 
-        ev_start = ev.start
-        ev_end = ev.end
-        if ev_start.tzinfo is None:
-            ev_start = ev_start.replace(tzinfo=tz)
-        if ev_end.tzinfo is None:
-            ev_end = ev_end.replace(tzinfo=tz)
+        # The stored wall time is in the event's own zone, not the user's
+        # (ISSUE-1101); floating means the user's.
+        ev_zone = event_tzinfo(ev, tz) or tz
+        ev_start = ev.start if ev.start.tzinfo else ev.start.replace(tzinfo=ev_zone)
+        ev_end = ev.end if ev.end.tzinfo else ev.end.replace(tzinfo=ev_zone)
 
         window_start = (ev_start - timedelta(minutes=30)).astimezone(timezone.utc)
         window_end = (ev_end + timedelta(minutes=30)).astimezone(timezone.utc)

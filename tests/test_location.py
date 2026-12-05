@@ -1328,6 +1328,20 @@ class TestCmdAttendance:
         assert ev["resolution_source"] == "place"
         assert ev["nearby_ping_count"] == 2
 
+    def test_a_utc_stored_event_is_checked_at_its_real_time(self, tmp_path):
+        """ISSUE-1101: the stored wall time was read in the user's zone, so a
+        10:00 Pacific appointment stored as 18:00 UTC looked for pings at
+        18:00 Pacific."""
+        from istota.skills.calendar import CalendarEvent
+
+        events = [CalendarEvent(
+            uid="dentist1", summary="Dentist", location="dentist office",
+            start=datetime(2026, 3, 1, 18, 0), end=datetime(2026, 3, 1, 19, 0), timezone="UTC",
+        )]
+        pings = [{"timestamp": "2026-03-01T18:15:00Z", "lat": 34.0501, "lon": -118.4001}]
+        result = self._run_attendance(tmp_path, events=events, pings=pings, places=[_DENTIST])
+        assert result["events"][0]["attended"] is True
+
     def test_no_pings_no_attendance(self, tmp_path):
         events = [_make_calendar_event(summary="Dentist", location="dentist office")]
         result = self._run_attendance(tmp_path, events=events, pings=[], places=[_DENTIST])
