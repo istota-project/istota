@@ -1461,6 +1461,12 @@ class TestSupersedeAValueWithAFutureEnd:
         assert get_fact(conn, old).valid_until == FROZEN_TODAY
         assert [f.id for f in get_current_facts(conn, "alice")] == [new]
 
+    def test_a_new_value_with_an_end_still_ahead_supersedes(self, conn, frozen_today):
+        old = add_fact(conn, "alice", "alice", "has_status", "at the office")
+        add_fact(conn, "alice", "alice", "has_status", "on parental leave",
+                 valid_from="2026-05-15", valid_until="2026-09-01")
+        assert get_fact(conn, old).valid_until == "2026-05-15"
+
     def test_a_start_that_is_not_a_date_supersedes_from_today(self, conn, frozen_today):
         old = add_fact(conn, "alice", "alice", "has_status", "on leave",
                        valid_from="2026-01-01", valid_until="2027-06-01")
@@ -1468,3 +1474,71 @@ class TestSupersedeAValueWithAFutureEnd:
                        valid_from="April 2026")
         assert get_fact(conn, old).valid_until == FROZEN_TODAY
         assert [f.id for f in get_current_facts(conn, "alice")] == [new]
+
+
+class TestAHistoricalFactLeavesTheCurrentValueAlone:
+    """ISSUE-1082: a fact that has already ended is history, and supersession
+    never writes an interval that ends before it starts."""
+
+    def test_an_ended_fact_does_not_supersede(self, conn, frozen_today):
+        acme = add_fact(conn, "alice", "alice", "works_at", "acme",
+                        valid_from="2024-03-01")
+        initech = add_fact(conn, "alice", "alice", "works_at", "initech",
+                           valid_from="2018-01-01", valid_until="2020-06-30")
+
+        assert initech is not None
+        assert get_fact(conn, acme).valid_until is None
+        assert [f.object for f in get_current_facts(conn, "alice")] == ["acme"]
+        assert [f.object for f in get_facts_as_of(conn, "alice", "2025-01-01")] == ["acme"]
+        assert [f.object for f in get_facts_as_of(conn, "alice", "2019-01-01")] == ["initech"]
+        assert [r.op for r in get_fact_history(conn, "alice")] == ["insert", "insert"]
+
+    def test_a_fact_ending_today_has_ended(self, conn, frozen_today):
+        acme = add_fact(conn, "alice", "alice", "works_at", "acme")
+        add_fact(conn, "alice", "alice", "works_at", "initech",
+                 valid_from="2026-01-01", valid_until=FROZEN_TODAY)
+        assert get_fact(conn, acme).valid_until is None
+
+    def test_a_value_starting_after_the_new_start_is_not_closed_before_it(
+        self, conn, frozen_today,
+    ):
+        acme = add_fact(conn, "alice", "alice", "works_at", "acme",
+                        valid_from="2024-03-01")
+        add_fact(conn, "alice", "alice", "works_at", "globex",
+                 valid_from="2023-01-01")
+        assert get_fact(conn, acme).valid_until is None
+        assert "supersede" not in [r.op for r in get_fact_history(conn, "alice")]
+
+    def test_a_value_with_the_same_start_is_replaced(self, conn, frozen_today):
+        # A same-day correction: the old value gets an empty interval, which
+        # ends on its start rather than before it.
+        acme = add_fact(conn, "alice", "alice", "works_at", "acme",
+                        valid_from="2026-05-01")
+        globex = add_fact(conn, "alice", "alice", "works_at", "globex",
+                          valid_from="2026-05-01")
+        assert get_fact(conn, acme).valid_until == "2026-05-01"
+        assert [f.id for f in get_current_facts(conn, "alice")] == [globex]
+
+    def test_a_value_whose_start_is_not_a_date_is_still_replaced(self, conn, frozen_today):
+        acme = add_fact(conn, "alice", "alice", "works_at", "acme",
+                        valid_from="spring 2024")
+        add_fact(conn, "alice", "alice", "works_at", "globex",
+                 valid_from="2026-05-01")
+        assert get_fact(conn, acme).valid_until == "2026-05-01"
+
+    def test_an_auto_expiring_fact_with_a_timed_start_anchors_on_that_day(
+        self, conn, frozen_today,
+    ):
+        # Anchored on today, the default end fell before the start and the
+        # backwards-interval check dropped a valid fact.
+        fid = add_fact(conn, "alice", "alice", "traveled_to", "lisbon",
+                       valid_from="2026-09-01T09:00")
+        assert fid is not None
+        assert get_fact(conn, fid).valid_until == "2026-11-30"
+
+    def test_a_fact_that_ends_before_it_starts_is_not_stored(self, conn, frozen_today):
+        acme = add_fact(conn, "alice", "alice", "works_at", "acme")
+        assert add_fact(conn, "alice", "alice", "works_at", "initech",
+                        valid_from="2020-06-30", valid_until="2018-01-01") is None
+        assert get_fact(conn, acme).valid_until is None
+        assert [f.object for f in get_entity_timeline(conn, "alice", "alice")] == ["acme"]

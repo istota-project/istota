@@ -291,12 +291,14 @@ def add_fact(
 ) -> int | None:
     """Add a fact with dedup and supersession logic.
 
-    Returns the new fact's ID, or None if it was a duplicate.
+    Returns the new fact's ID, or None if it was a duplicate or ends before
+    it starts.
 
     Dedup rules:
     - Same (user_id, subject, predicate, object) with overlapping validity → skip
-    - For single-valued predicates: a different object still current at the
-      new fact's start → supersede (end the old at that start, insert new)
+    - For single-valued predicates, when the new fact is itself current: a
+      different object still current at the new fact's start, and starting
+      no later than it → supersede (end the old at that start, insert new)
     - Temporary facts never trigger supersession of permanent facts
     """
     subject = _normalize(subject)
@@ -312,13 +314,20 @@ def add_fact(
     # valid_until — from the extractor or the runtime skill — always wins.
     # Anchor the window on valid_from (the event date) when present so a fact
     # about a long-past event is born already-historical.
+    # The anchor is the day `_iso_day` reads, the one the interval checks below
+    # use, so a start with a time of day is not anchored on today instead.
     if valid_until is None and not temporary and predicate in AUTO_EXPIRE_PREDICATES:
-        anchor = valid_from or date.today().isoformat()
-        try:
-            anchor_date = date.fromisoformat(anchor)
-        except ValueError:
-            anchor_date = date.today()
+        anchor = _iso_day(valid_from) or date.today().isoformat()
+        anchor_date = date.fromisoformat(anchor)
         valid_until = (anchor_date + timedelta(days=DEFAULT_EPHEMERAL_TTL_DAYS)).isoformat()
+
+    start_day, end_day = _iso_day(valid_from), _iso_day(valid_until)
+    if start_day and end_day and end_day < start_day:
+        logger.warning(
+            "Skipping a knowledge fact that ends before it starts (%s, %s)",
+            start_day, end_day,
+        )
+        return None
 
     # Check for exact duplicate (same subject+predicate+object, still current)
     today = date.today().isoformat()
@@ -392,25 +401,37 @@ def add_fact(
             )
             return None
 
-    # Supersession for single-valued predicates (only permanent facts supersede)
-    if predicate in SINGLE_VALUED_PREDICATES and not temporary:
-        new_start = _start_day(valid_from) or date.today().isoformat()
+    # Supersession for single-valued predicates: only a permanent fact that
+    # is itself current replaces anything. One that has already ended is
+    # history and leaves the current value alone (ISSUE-1082).
+    if (
+        predicate in SINGLE_VALUED_PREDICATES
+        and not temporary
+        and _open_on(valid_until, today)
+    ):
+        new_start = _iso_day(valid_from) or today
         # A different value still current at the new start is replaced,
         # whether or not it carried an end of its own (ISSUE-1081). The same
         # value is never cut short by itself: an ended row of it is history.
-        superseded_rows = conn.execute(
+        candidates = conn.execute(
             "SELECT * FROM knowledge_facts "
             "WHERE user_id = ? AND subject = ? AND predicate = ? AND object != ? "
             f"AND {CURRENT_FACT_SQL} AND temporary = 0",
             (user_id, subject, predicate, object_val, new_start),
         ).fetchall()
-        conn.execute(
-            "UPDATE knowledge_facts SET valid_until = ?, updated_at = datetime('now') "
-            "WHERE user_id = ? AND subject = ? AND predicate = ? AND object != ? "
-            f"AND {CURRENT_FACT_SQL} AND temporary = 0",
-            (new_start, user_id, subject, predicate, object_val, new_start),
-        )
-        for prev_row in superseded_rows:
+        for prev_row in candidates:
+            # Closing a value at the new start must not end it before its own
+            # start (ISSUE-1082). Equal starts are a correction and close
+            # empty; an unreadable start counts as earlier.
+            if (_iso_day(prev_row["valid_from"]) or "") > new_start:
+                continue
+            cursor = conn.execute(
+                "UPDATE knowledge_facts SET valid_until = ?, updated_at = datetime('now') "
+                f"WHERE id = ? AND {CURRENT_FACT_SQL}",
+                (new_start, prev_row["id"], new_start),
+            )
+            if cursor.rowcount == 0:
+                continue
             prev_fact = _row_to_fact(prev_row)
             after_fact_row = conn.execute(
                 "SELECT * FROM knowledge_facts WHERE id = ?", (prev_fact.id,)
@@ -469,17 +490,22 @@ def invalidation_refusal(
     return _plan_invalidation(conn, user_id, fact_id, ended)[1]
 
 
-def _start_day(valid_from: str | None) -> str | None:
-    """The ISO day a stored `valid_from` names, or None if it names none.
+def _iso_day(value: str | None) -> str | None:
+    """The ISO day a stored `valid_from` or `valid_until` names, or None.
 
-    Nothing validates `valid_from` on the way in (the extractor's and the
-    CLI's text is stored as given), so `April 2026` must not read as a start
-    after every date, and `2026-12-05T08:00` starts on 2026-12-05.
+    Nothing validates either on the way in (the extractor's and the CLI's
+    text is stored as given), so `April 2026` must not read as a day after
+    every date, and `2026-12-05T08:00` is 2026-12-05.
     """
-    if not valid_from:
+    if not value:
         return None
-    head = str(valid_from)[:10]
+    head = str(value)[:10]
     return head if parse_loose_date(head) == head else None
+
+
+def _open_on(valid_until: str | None, day: str) -> bool:
+    """`CURRENT_FACT_SQL` for a fact not yet in the table."""
+    return valid_until is None or valid_until > day
 
 
 def _plan_invalidation(
@@ -505,7 +531,7 @@ def _plan_invalidation(
     ).fetchone()
     if row is None:
         return None, f"Fact {fact_id} not found or no longer current"
-    start, valid_until = _start_day(row[0]), row[1]
+    start, valid_until = _iso_day(row[0]), row[1]
     if valid_until is not None and valid_until <= ended:
         return None, f"Fact {fact_id} already ends on {valid_until}, not after {ended}"
     if start is not None and start > ended:
