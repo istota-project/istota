@@ -428,7 +428,9 @@ class TestReindexMovedWorkspace:
         assert ("alice", f"{real}/Users/alice/memories/2026-01-01.md") in sources
         assert ("alice", f"{real}/Users/alice/{BOT_DIR}/playbooks/deploy.md") in sources
         assert ("channel:room1", f"{real}/Channels/room1/CHANNEL.md") in sources
-        assert stats["removed"] == 3
+        # The CHANNEL.md row goes in the reindex itself, which keeps only the
+        # file it read for a room (#1061); the forget pass takes the other two.
+        assert stats["removed"] == 2
 
     def test_an_old_root_holding_the_workspace_is_refused(self, moved):
         config, conn, local = moved

@@ -2776,6 +2776,7 @@ def _execute_skill_task(
         EnvContext, build_skill_env, dispatch_setup_env_hooks, needs_discovered_calendars,
     )
     from .skills._loader import load_skill_index, resolve_skill_module
+    from .lib.skill_module import skill_argv
 
     skill_name = task.skill or ""
     try:
@@ -2936,7 +2937,7 @@ def _execute_skill_task(
 
         env[WITHHELD_SCOPES_VAR] = ",".join(sorted(reach.withheld))
 
-    cmd = [sys.executable, "-m", resolve_skill_module(skill_name, skill_index)] + skill_args
+    cmd = skill_argv(resolve_skill_module(skill_name, skill_index), skill_args)
     from istota.sandbox.host_paths import skill_file_env
 
     try:

@@ -162,7 +162,7 @@ class TestTheProxy:
         monkeypatch.setattr(skill_proxy, "run_capture", fake_run)
         with SkillProxy(sock_path, {}, {"PATH": "/usr/bin"}, allowed_skills=frozenset({"kv"})):
             _request(sock_path, {"skill": "kv", "args": ["namespaces"]})
-        assert seen and seen[0][1:4] == ["-m", "istota.skills.kv", "namespaces"]
+        assert seen and seen[0][1:5] == ["-P", "-m", "istota.skills.kv", "namespaces"]
 
 
 class TestNoCredentialChannelForAPlugin:
@@ -219,7 +219,7 @@ class TestNoCredentialChannelForAPlugin:
             _request(sock_path, {"skill": "example", "args": ["ping"]})
             _request(sock_path, {"skill": "kv", "args": ["namespaces"]})
         (plugin_cmd, plugin_call), (_, bundled_call) = calls
-        assert plugin_cmd[1:3] == ["-m", "example_plugin"]
+        assert plugin_cmd[1:4] == ["-P", "-m", "example_plugin"]
         assert plugin_call["pass_fds"] == ()
         assert "ISTOTA_CRED_FD" not in plugin_call["env"]
         assert plugin_call["env"]["PLUGIN_EXAMPLE_TOKEN"] == "plugin-placeholder"
@@ -317,7 +317,28 @@ class TestTheSkillTask:
                 patch("istota.scheduler.discover_calendars_for_task", return_value=[]):
             success, result = _execute_skill_task(task, config)
         assert success is True, result
-        assert captured["cmd"] == [sys.executable, "-m", plugin.package, "ping"]
+        assert captured["cmd"] == [sys.executable, "-P", "-m", plugin.package, "ping"]
+
+
+class TestTheSkillTaskImportsNothingFromTheTempRoot:
+    def test_a_module_in_the_temp_root_is_never_imported(self, db_path, tmp_path):
+        """#1063: the child ran `python -m` with the temp root as its cwd, so
+        `sys.path[0]` was a directory whose entries are per-user dirs each
+        user's sandbox can write: a user named after a module could plant it."""
+        from istota.scheduler import _execute_skill_task
+
+        config = TestTheSkillTask()._config(db_path, tmp_path)
+        canary = tmp_path / "imported-from-temp-root"
+        planted = config.temp_dir / "json"
+        planted.mkdir(parents=True)
+        (planted / "__init__.py").write_text(f"open({str(canary)!r}, 'w').write('ran')\n")
+        task = db.Task(
+            id=1, status="running", source_type="talk", user_id="alice", prompt="",
+            skill="kv", skill_args='["namespaces"]',
+        )
+        with patch("istota.scheduler.discover_calendars_for_task", return_value=[]):
+            _execute_skill_task(task, config)
+        assert not canary.exists()
 
 
 def _ctx(tmp_path):

@@ -209,12 +209,12 @@ def _run_direct(skill: str, args: list[str]) -> None:
         sys.exit(1)
     from pathlib import Path
 
-    from istota.lib.skill_module import resolve_unindexed_skill_module
+    from istota.lib.skill_module import resolve_unindexed_skill_module, skill_argv
 
     # Names the bundled directory without importing the package: this client
     # must not run `istota.skills`' star imports.
     module = resolve_unindexed_skill_module(skill, Path(__file__).parent / "skills")
-    cmd = [sys.executable, "-m", module] + args
+    cmd = skill_argv(module, args)
     from istota.sandbox.host_paths import skill_file_env
 
     try:
