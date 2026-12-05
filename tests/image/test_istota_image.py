@@ -475,6 +475,19 @@ class TestGroupBTheRuntime:
             f"import {module} (the [{extra}] extra)",
         )
 
+    def test_the_vector_extension_loads(self, istota_image):
+        # ISSUE-1096: `import sqlite_vec` above passed on arm64 while the
+        # library inside it was 32-bit, so memory search ran BM25 only. Ask the
+        # loader memory search itself uses, on a fresh connection.
+        result = sh(istota_image, (
+            "python -c \"import sqlite3, sys; "
+            "from istota.memory.search import enable_vec_extension; "
+            "conn = sqlite3.connect(':memory:'); ok = enable_vec_extension(conn); "
+            "print(conn.execute('select vec_version()').fetchone()[0] if ok else 'not loaded'); "
+            "sys.exit(0 if ok else 1)\""
+        ))
+        assert_ok(result, "enable_vec_extension() in the image")
+
     @pytest.mark.parametrize("script", [ENTRYPOINT, ROOT_PHASE, ISTOTA_SECRETS])
     def test_the_shell_script_parses(self, istota_image, script):
         # `bash -n`, not `sh -n`: both files are #!/bin/bash, /bin/sh in this

@@ -567,14 +567,14 @@ The credential is not configured here. It is read — never written, never refre
 |---|---|---|
 | `enabled` | `true` | Enable nightly memory extraction |
 | `cron` | `"0 2 * * *"` | Schedule (user's timezone) |
-| `lookback_hours` | `24` | How far back to gather day data |
-| `memory_retention_days` | `0` | Prune dated memory files **and** ephemeral `memory_chunks` rows (`conversation`, `memory_file`, `channel_memory`) older than N days. Durable `user_memory` chunks are not touched. 0 = unlimited |
+| `lookback_hours` | `24` | How far back a first run gathers; later runs read every task after the last one read, up to twice this far back |
+| `memory_retention_days` | `0` | Prune dated memory files **and** ephemeral `memory_chunks` rows (`conversation`, `memory_file`, `channel_memory`) older than N days. Durable `user_memory` chunks are not touched. Runs once a day, whether or not the sleep cycle is enabled. 0 = unlimited |
 | `auto_load_dated_days` | `3` | Days of dated memories injected into prompts; 0 disables |
 | `extraction_model` | `"general"` | Role used for the nightly extraction call |
 | `curation_model` | `"general"` | Role used for the USER.md curation call |
 | `curate_user_memory` | `false` | Run op-based USER.md curation after extraction |
 | `curation_log_summary` | `true` | Post a one-line summary to the user's `log_channel` after applied curation ops |
-| `knowledge_graph_audit_retention_days` | `365` | Prune `knowledge_facts_audit` rows older than N days. Independent of `memory_retention_days`. 0 = unlimited |
+| `knowledge_graph_audit_retention_days` | `365` | Prune `knowledge_facts_audit` rows older than N days. Independent of `memory_retention_days`. Runs once a day, whether or not the sleep cycle is enabled. 0 = unlimited |
 
 ## `[channel_sleep_cycle]`
 
@@ -582,8 +582,8 @@ The credential is not configured here. It is read — never written, never refre
 |---|---|---|
 | `enabled` | `true` | Enable channel memory extraction |
 | `cron` | `"0 3 * * *"` | Schedule (UTC) |
-| `lookback_hours` | `24` | How far back to gather channel data |
-| `memory_retention_days` | `0` | Prune dated channel files and the room's ephemeral `memory_chunks` rows (`channel_memory`, and the room's copy of each indexed turn) older than N days. Durable `CHANNEL.md` chunks are not touched. 0 = unlimited |
+| `lookback_hours` | `24` | As for the user cycle, per room |
+| `memory_retention_days` | `0` | Prune dated channel files and the room's ephemeral `memory_chunks` rows (`channel_memory`, and the room's copy of each indexed turn) older than N days. Durable `CHANNEL.md` chunks are not touched. Runs once a day over every room with a memory folder or indexed rows, active or not. 0 = unlimited |
 | `extraction_model` | `"general"` | Role used for the nightly extraction call |
 
 ## `[memory_search]`

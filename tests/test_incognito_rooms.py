@@ -155,6 +155,25 @@ class TestNothingOut:
             assert plain in active
             assert secret not in active
 
+    def test_the_daily_pass_does_not_index_its_notes(self, config):
+        """ISSUE-1095 moved the CHANNEL.md re-index into the daily pass, which
+        visits every room folder, the incognito one included."""
+        from istota.scheduler import check_memory_maintenance
+
+        secret, plain = _rooms(config)
+        config.memory_search = MemorySearchConfig(enabled=True, auto_index_memory_files=True)
+        for token, text in ((secret, CHANNEL_CANARY), (plain, "ordinarypangolin")):
+            room = config.workspace_path / "Channels" / token
+            room.mkdir(parents=True, exist_ok=True)
+            (room / "CHANNEL.md").write_text(f"- {text}\n")
+        with patch("istota.memory.search.ensure_vec_table", return_value=False), \
+                patch("istota.memory.search.enable_vec_extension", return_value=False):
+            check_memory_maintenance(config)
+        with db.get_db(config.db_path) as conn:
+            content = "\n".join(r[0] for r in conn.execute("SELECT content FROM memory_chunks"))
+        assert "ordinarypangolin" in content
+        assert CHANNEL_CANARY not in content
+
     def _namespaces(self, config, token) -> set[str]:
         config.memory_search = MemorySearchConfig(enabled=True, auto_index_conversations=True)
         with db.get_db(config.db_path) as conn:

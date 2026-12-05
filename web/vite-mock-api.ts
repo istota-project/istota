@@ -15910,8 +15910,8 @@ const handlers: MockHandler[] = [
           quantity: null,
           value: 0,
           cost_basis: null,
-          gain: null,
-          gain_pct: null,
+          basis_value: null,
+          partial: false,
           ...(key === 'CASH'
             ? { asset_class: 'Cash & Equivalents', sub_class: 'Cash', geography: 'US' }
             : classify(p)),
@@ -15919,18 +15919,25 @@ const handlers: MockHandler[] = [
         };
         h.value += p.value;
         if (p.quantity != null && key !== 'CASH') h.quantity = (h.quantity ?? 0) + p.quantity;
-        if (p.cost_basis != null) h.cost_basis = (h.cost_basis ?? 0) + p.cost_basis;
+        if (p.cost_basis != null) {
+          h.cost_basis = (h.cost_basis ?? 0) + p.cost_basis;
+          h.basis_value = (h.basis_value ?? 0) + p.value;
+        } else {
+          h.partial = true;
+        }
         h.accounts.add(p.account);
         holdings.set(key, h);
       }
       const holdingsList = [...holdings.values()]
-        .map((h) => ({
+        .map(({ partial, ...h }) => ({
           ...h,
           accounts: h.accounts.size,
-          gain: h.cost_basis ? Math.round((h.value - h.cost_basis) * 100) / 100 : null,
+          basis_value: h.basis_value == null ? null : Math.round(h.basis_value * 100) / 100,
+          gain: h.cost_basis ? Math.round((h.basis_value - h.cost_basis) * 100) / 100 : null,
           gain_pct: h.cost_basis
-            ? Math.round(((h.value - h.cost_basis) / h.cost_basis) * 10000) / 10000
+            ? Math.round(((h.basis_value - h.cost_basis) / h.cost_basis) * 10000) / 10000
             : null,
+          gain_partial: Boolean(h.cost_basis) && partial,
         }))
         .sort((a, b) => b.value - a.value);
       const byAccount = groupSums(rows, (p) => p.account).map((g) => {

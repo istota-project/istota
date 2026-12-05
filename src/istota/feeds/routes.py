@@ -153,13 +153,22 @@ async def api_feeds(
     feed_id: int = Query(default=0),
     starred: int = Query(default=-1),
     before: int = Query(default=0, ge=0),
+    after_value: str = Query(default="", max_length=64),
+    after_id: int = Query(default=0, ge=0, le=2**63 - 1),
 ):
     """List feeds and entries.
 
     ``starred`` is ``-1`` (default, no filter), ``1`` (only starred), or ``0``
     (only unstarred). Independent of ``status`` so a starred unread entry
     appears in both views.
+
+    ``after_value`` and ``after_id`` page from the last row shown, by its
+    exact sort value and id, and come as a pair (ISSUE-1108).
     """
+    if bool(after_value) != bool(after_id):
+        return JSONResponse(
+            {"error": "after_value and after_id go together"}, status_code=400,
+        )
     starred_filter: bool | None
     if starred == 1:
         starred_filter = True
@@ -183,6 +192,8 @@ async def api_feeds(
                 before_published_ts=before or None,
                 order=order,
                 direction=direction,
+                after_value=after_value or None,
+                after_id=after_id or None,
             )
             total = feeds_db.count_entries(
                 conn,

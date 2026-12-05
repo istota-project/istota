@@ -478,7 +478,10 @@ CREATE TABLE IF NOT EXISTS egress_refused (
 CREATE TABLE IF NOT EXISTS sleep_cycle_state (
     user_id TEXT PRIMARY KEY,
     last_run_at TEXT,
-    last_processed_task_id INTEGER
+    last_processed_task_id INTEGER,
+    -- With the id, the last task read, by completion order (ISSUE-1077).
+    -- NULL on a row from before it: that row's id watermark still applies.
+    last_processed_completed_at TEXT
 );
 
 -- Heartbeat monitoring state (tracks check execution and alerting)
@@ -561,7 +564,8 @@ CREATE INDEX IF NOT EXISTS idx_csv_imported_user ON csv_imported_transactions(us
 CREATE TABLE IF NOT EXISTS channel_sleep_cycle_state (
     conversation_token TEXT PRIMARY KEY,
     last_run_at TEXT,
-    last_processed_task_id INTEGER
+    last_processed_task_id INTEGER,
+    last_processed_completed_at TEXT  -- as in sleep_cycle_state
 );
 
 -- Memory search chunks (hybrid BM25 + vector search)

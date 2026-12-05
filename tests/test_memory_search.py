@@ -1,6 +1,7 @@
 """Tests for the memory search core module."""
 
 import json
+import logging
 import os
 import sqlite3
 import sys
@@ -179,6 +180,137 @@ class TestEmbedding:
         result = embed_batch(["hello", "world"])
         assert result is not None
         assert len(result) == 2
+
+
+class TestVecExtensionLoad:
+    """ISSUE-1096.
+
+    sqlite-vec 0.1.6's linux aarch64 wheel ships a 32-bit `vec0.so`, so on every
+    arm64 image the load failed, was logged at DEBUG and cached, and memory
+    search ran BM25 only with nothing saying so. The real wheel is not installed
+    in the test extra, so a stand-in module is injected.
+    """
+
+    ELF_ERROR = "/venv/sqlite_vec/vec0.so: wrong ELF class: ELFCLASS32"
+
+    @pytest.fixture(autouse=True)
+    def _reset_cache(self, monkeypatch):
+        from istota.memory import search as search_mod
+
+        monkeypatch.setattr(search_mod, "_vec_available", None)
+        monkeypatch.setattr(search_mod, "_vec_failure", None, raising=False)
+        return search_mod
+
+    def _fake_sqlite_vec(self, load):
+        import types
+
+        module = types.ModuleType("sqlite_vec")
+        module.load = load
+        return module
+
+    def _broken(self):
+        def load(conn):
+            raise sqlite3.OperationalError(self.ELF_ERROR)
+
+        return self._fake_sqlite_vec(load)
+
+    def test_a_failed_load_warns_once_per_process(self, _reset_cache, caplog):
+        search_mod = _reset_cache
+        caplog.set_level(logging.DEBUG, logger="istota.memory_search")
+
+        with patch.dict(sys.modules, {"sqlite_vec": self._broken()}):
+            first = search_mod.enable_vec_extension(sqlite3.connect(":memory:"))
+            second = search_mod.enable_vec_extension(sqlite3.connect(":memory:"))
+
+        assert first is False and second is False
+        warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+        assert len(warnings) == 1, [r.getMessage() for r in warnings]
+        assert "ELFCLASS32" in warnings[0].getMessage()
+        assert "BM25" in warnings[0].getMessage()
+
+    def test_concurrent_first_callers_warn_once(self, _reset_cache, caplog):
+        search_mod = _reset_cache
+        caplog.set_level(logging.DEBUG, logger="istota.memory_search")
+        start = threading.Barrier(8)
+
+        def load(conn):
+            raise sqlite3.OperationalError(self.ELF_ERROR)
+
+        def worker():
+            start.wait(timeout=10)
+            search_mod.enable_vec_extension(sqlite3.connect(":memory:", check_same_thread=False))
+
+        with patch.dict(sys.modules, {"sqlite_vec": self._fake_sqlite_vec(load)}):
+            threads = [threading.Thread(target=worker) for _ in range(8)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(timeout=30)
+
+        warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+        assert len(warnings) == 1, [r.getMessage() for r in warnings]
+
+    def test_not_installed_is_not_a_warning(self, _reset_cache, caplog):
+        search_mod = _reset_cache
+        caplog.set_level(logging.DEBUG, logger="istota.memory_search")
+
+        with patch.dict(sys.modules, {"sqlite_vec": None}):
+            assert search_mod.enable_vec_extension(sqlite3.connect(":memory:")) is False
+
+        assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+        assert search_mod.vector_search_status()[0] == "not_installed"
+
+    def test_loading_is_allowed_for_the_load_and_refused_after(self, _reset_cache):
+        """Python's sqlite3 refuses `load_extension` on a connection until it is
+        enabled there. Debian's library happens to allow the C call by default and
+        macOS's does not, so the load has to enable it itself, and turn it off
+        again so no SQL can load a library afterwards."""
+        search_mod = _reset_cache
+        seen = []
+
+        def load(conn):
+            try:
+                conn.execute("SELECT load_extension('/nonexistent/vec0')")
+            except sqlite3.OperationalError as exc:
+                seen.append(str(exc))
+
+        conn = sqlite3.connect(":memory:")
+        with patch.dict(sys.modules, {"sqlite_vec": self._fake_sqlite_vec(load)}):
+            assert search_mod.enable_vec_extension(conn) is True
+
+        assert seen and "not authorized" not in seen[0], seen
+        with pytest.raises(sqlite3.OperationalError, match="not authorized"):
+            conn.execute("SELECT load_extension('/nonexistent/vec0')")
+
+    def test_status_names_a_failed_load_and_its_reason(self, _reset_cache):
+        search_mod = _reset_cache
+        with patch.dict(sys.modules, {"sqlite_vec": self._broken()}):
+            state, detail = search_mod.vector_search_status()
+
+        assert state == "failed"
+        assert "ELFCLASS32" in detail
+
+    def test_status_says_loaded_with_the_version(self, _reset_cache, monkeypatch):
+        search_mod = _reset_cache
+        monkeypatch.setattr(search_mod, "_embeddings_installed", lambda: True)
+
+        def load(conn):
+            conn.create_function("vec_version", 0, lambda: "v0.1.9")
+
+        with patch.dict(sys.modules, {"sqlite_vec": self._fake_sqlite_vec(load)}):
+            assert search_mod.vector_search_status() == ("loaded", "v0.1.9")
+
+    def test_status_without_sentence_transformers(self, _reset_cache, monkeypatch):
+        search_mod = _reset_cache
+        monkeypatch.setattr(search_mod, "_embeddings_installed", lambda: False)
+
+        def load(conn):
+            conn.create_function("vec_version", 0, lambda: "v0.1.9")
+
+        with patch.dict(sys.modules, {"sqlite_vec": self._fake_sqlite_vec(load)}):
+            state, _ = search_mod.vector_search_status()
+
+        assert state == "no_embeddings"
 
 
 class TestModelLoadIsSerialized:
@@ -389,6 +521,44 @@ class TestSearchForgiveness:
             strict = search(conn, "alice", "falcon heron")
         assert len(strict) == 1
         assert "heron" in strict[0].content
+        conn.close()
+
+
+class TestVectorBackfill:
+    """ISSUE-1096 review: chunks indexed while sqlite-vec could not load have
+    no vec row, and the vec write followed only a fresh `memory_chunks` insert,
+    so reindexing them after the fix left them BM25-only for good."""
+
+    def _vec_table(self, conn):
+        # A plain table stands in for the vec0 one: the test extra has no
+        # sqlite-vec, and the insert and the lookup are ordinary SQL.
+        conn.execute("CREATE TABLE memory_chunks_vec (chunk_id INTEGER PRIMARY KEY, embedding BLOB)")
+
+    def _insert(self, conn, chunks, *, vec):
+        with patch("istota.memory.search.ensure_vec_table", return_value=vec), \
+             patch("istota.memory.search.embed_batch",
+                   side_effect=lambda texts: [[0.5] * 384 for _ in texts]):
+            return _insert_chunks(conn, "alice", "conversation", "1", chunks, None)
+
+    def test_a_reindex_fills_in_the_missing_vector(self, tmp_path):
+        conn = _init_db(tmp_path / "test.db")
+        self._vec_table(conn)
+        assert self._insert(conn, ["the heron came back"], vec=False) == 1
+        assert conn.execute("SELECT COUNT(*) FROM memory_chunks_vec").fetchone()[0] == 0
+
+        assert self._insert(conn, ["the heron came back"], vec=True) == 0
+
+        chunk_id = conn.execute("SELECT id FROM memory_chunks").fetchone()[0]
+        rows = conn.execute("SELECT chunk_id FROM memory_chunks_vec").fetchall()
+        assert [r[0] for r in rows] == [chunk_id]
+        conn.close()
+
+    def test_a_second_reindex_adds_nothing(self, tmp_path):
+        conn = _init_db(tmp_path / "test.db")
+        self._vec_table(conn)
+        self._insert(conn, ["the heron came back"], vec=True)
+        self._insert(conn, ["the heron came back"], vec=True)
+        assert conn.execute("SELECT COUNT(*) FROM memory_chunks_vec").fetchone()[0] == 1
         conn.close()
 
 

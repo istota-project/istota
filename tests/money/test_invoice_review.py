@@ -9,6 +9,7 @@ from click.testing import CliRunner
 
 from tests.money.test_cli import (
     TestSyncMonarchInvoiceMatching as SyncFixtures, _invoke, _seed_monarch, _set_entry,
+    _set_invoice,
 )
 from istota.money import db, work
 
@@ -284,7 +285,9 @@ def test_two_ledgers_keep_equal_invoice_payments_separate(scenario, second_enabl
         payment_detection_ledger="missing" if invalid else "oThEr",
     )
     config_store.save_invoicing(ctx.db_path, config)
+    # INV-000002 as if issued under "other": the stored entity decides (ISSUE-1056).
     _set_entry(ctx.data_dir, 1, entity="other")
+    _set_invoice(ctx.data_dir, "INV-000002", entity="other")
     _seed_monarch(ctx.db_path, SyncFixtures._MONARCH_TOML +
                   '\n[monarch.profiles.default.tags]\ninclude = ["default"]\n'
                   '[monarch.profiles.feed]\nledger = "OTHER"\n'
@@ -370,3 +373,43 @@ def test_matching_uses_the_stored_total_after_a_rate_change(scenario):
     assert [c["total"] for c in row["candidate_details"]] == [1200.0, 1200.0]
     call("invoice", "review", "settle", row["ledger_txn_id"], "--invoice", "INV-000001")
     assert work.get_entries_for_invoice(ctx.data_dir, "INV-000001")[0].paid_date is not None
+
+
+@pytest.mark.parametrize("migrated", [False, True])
+def test_auto_match_looks_in_the_issued_entitys_ledger(scenario, migrated):
+    """ISSUE-1056: a client moved to another entity after issue does not move
+    where its old invoice's payment is detected. A migrated row with no stored
+    entity still resolves from today's config, as before."""
+    from dataclasses import replace
+
+    from istota.money import config_store
+
+    ctx, call, sync = scenario
+    call("invoice", "void", "INV-000002")
+    config = config_store.load_invoicing(ctx.db_path)
+    issued_under = work.get_invoice(ctx.data_dir, "INV-000001").entity
+    assert issued_under == config.company.key
+    config.companies["eu"] = replace(
+        config.company, key="eu", name="EU Co", payment_detection_enabled=False,
+    )
+    config.clients["acme"].entity = "eu"
+    config_store.save_invoicing(ctx.db_path, config)
+    if migrated:
+        with db.get_db(work.db_path_for(ctx.data_dir)) as conn:
+            conn.execute("UPDATE invoices SET entity = '' WHERE number = 'INV-000001'")
+
+    sync()
+
+    paid = work.get_entries_for_invoice(ctx.data_dir, "INV-000001")[0].paid_date
+    assert (paid is None) == migrated
+
+
+def test_an_invoice_whose_entity_is_gone_is_not_matched(scenario, caplog):
+    """Its payment is not detected in whichever entity is the fallback."""
+    ctx, call, sync = scenario
+    call("invoice", "void", "INV-000002")
+    with db.get_db(work.db_path_for(ctx.data_dir)) as conn:
+        conn.execute("UPDATE invoices SET entity = 'gone' WHERE number = 'INV-000001'")
+    sync()
+    assert work.get_entries_for_invoice(ctx.data_dir, "INV-000001")[0].paid_date is None
+    assert "issued under entity 'gone'" in caplog.text

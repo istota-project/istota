@@ -1166,8 +1166,11 @@ def _deferred_alert_title(alert_type: str, task_id: int) -> str:
 
 
 def _log_unmatched_kg_op(op: str, task: db.Task) -> None:
-    # Missing, already ended, or another user's fact: one answer for all three.
-    logger.info(
+    # Missing, no longer current, or another user's fact: one answer for all
+    # three. The CLI refuses each of those before it queues an op
+    # (ISSUE-1080), so reaching here means the fact changed after the model
+    # was told the op would apply, and the model has already answered.
+    logger.warning(
         "Deferred KG %s for task %d matched no current fact of user %s",
         op, task.id, task.user_id,
     )

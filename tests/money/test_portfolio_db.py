@@ -10,8 +10,13 @@ import pytest
 
 from istota.lib import sqlite_util
 from istota.money import portfolio
-from istota.money.core.importers import IMPORT_SOURCES, detect_source
-from istota.money.core.importers.positions_base import ParsedSnapshot, PositionRow
+from istota.money.portfolio_autoclass import auto_classify_snapshot
+from istota.money.core.importers import IMPORT_SOURCES, detect_source, parse_positions_file
+from istota.money.core.importers.positions_base import (
+    ParsedSnapshot,
+    PositionRow,
+    is_cash_row,
+)
 
 from ..support.sqlite_race import RacingConnection
 
@@ -437,6 +442,54 @@ class TestSummaryAndExclusion:
         # sorted by value descending
         assert summary["holdings"][0]["symbol"] == "VTI"
 
+    def test_holdings_gain_complete_when_every_row_has_a_basis(self, conn):
+        result = self._seed(conn)
+        summary = portfolio.snapshot_summary(conn, result["snapshot_id"])
+        holdings = {h["symbol"]: h for h in summary["holdings"]}
+        assert holdings["VTI"]["gain_partial"] is False
+        assert holdings["VTI"]["basis_value"] == 8000.0
+        assert holdings["CASH"]["gain"] is None
+        assert holdings["CASH"]["gain_partial"] is False
+
+    def test_holding_gain_counts_only_rows_with_a_cost_basis(self, conn):
+        """ISSUE-1050: VTI in a brokerage (value 6,000, cost 5,000) and an HSA
+        reporting no cost basis (value 10,000). The gain is 1,000 (+20%) on
+        the part with a known cost, not 11,000 (+220%) across both."""
+        result = portfolio.insert_snapshot(
+            conn,
+            make_snapshot([
+                make_row(account_name="Taxable Brokerage", symbol="VTI",
+                         value=6000.0, cost_basis=5000.0),
+                make_row(account_name="Health Savings Account", symbol="VTI",
+                         value=10000.0, cost_basis=None),
+            ]),
+        )
+        summary = portfolio.snapshot_summary(conn, result["snapshot_id"])
+        vti = summary["holdings"][0]
+        assert vti["symbol"] == "VTI"
+        assert vti["value"] == 16000.0
+        assert vti["cost_basis"] == 5000.0
+        assert vti["gain"] == pytest.approx(1000.0)
+        assert vti["gain_pct"] == pytest.approx(0.2)
+        assert vti["basis_value"] == 6000.0
+        assert vti["gain_partial"] is True
+
+    def test_holding_with_no_basis_anywhere_has_no_gain(self, conn):
+        result = portfolio.insert_snapshot(
+            conn,
+            make_snapshot([
+                make_row(account_name="Health Savings Account", symbol="VTI",
+                         value=10000.0, cost_basis=None),
+            ]),
+        )
+        summary = portfolio.snapshot_summary(conn, result["snapshot_id"])
+        vti = summary["holdings"][0]
+        assert vti["cost_basis"] is None
+        assert vti["basis_value"] is None
+        assert vti["gain"] is None
+        assert vti["gain_pct"] is None
+        assert vti["gain_partial"] is False
+
     def test_excluded_account_filtered_everywhere(self, conn):
         result = self._seed(conn)
         accounts = {a.account_name: a for a in portfolio.list_accounts(conn)}
@@ -629,3 +682,263 @@ class TestFixtureRoundTrip:
         accounts = {a.account_name: a for a in portfolio.list_accounts(conn)}
         assert accounts["Taxable Brokerage"].group == "Alice"
         assert accounts["Joint Brokerage"].group == "Bob"
+
+
+def _fidelity_csv(tmp_path, *rows: str) -> Path:
+    header = (FIXTURES / "fidelity_positions_2026.csv").read_text().splitlines()[0]
+    path = tmp_path / "positions.csv"
+    path.write_text("\n".join([
+        header, *rows, "", '"Date exported Aug-01-2026 2:04 p.m ET"',
+    ]) + "\n")
+    return path
+
+
+class TestCashIsNotAWordInAName:
+    """ISSUE-1048: "cash" anywhere in a description made the row cash, so an
+    ETF named for it was folded into the CASH holding and never classified."""
+
+    @pytest.mark.parametrize("symbol, description", [
+        ("COWZ", "PACER US CASH COWS 100 ETF"),
+        ("CSH", "CASH AMERICA INTL INC"),
+        ("ZZZC", "CASHFLOW KINGS ETF"),
+        ("ZZZD", "PETTY CASH"),
+    ])
+    def test_a_name_holding_the_word_is_not_cash(self, symbol, description):
+        assert is_cash_row(symbol, description) is False
+
+    @pytest.mark.parametrize("symbol, description", [
+        ("SPAXX**", "HELD IN MONEY MARKET"),
+        ("FDRXX", "GOVT MONEY MARKET"),
+        ("ZZZM", "INSTITUTIONAL MONEY MARKETS FUND"),
+        ("FDRXX", "FIDELITY GOVERNMENT CASH RESERVES"),
+        ("ZZZR", "FIDELITY CASH RESERVE"),
+        ("", "FDIC-INSURED DEPOSIT SWEEP"),
+        ("", "CASH"),
+        ("", "Held in cash"),
+        ("", "HELD IN FCASH"),
+        ("", "HELD IN CASH (MARGIN)"),
+        ("", "BROKERAGE CASH"),
+        ("", "CASH SWEEP"),
+    ])
+    def test_cash_descriptions_stay_cash(self, symbol, description):
+        assert is_cash_row(symbol, description) is True
+
+    def test_fidelity_import_keeps_the_fund_as_a_holding(self, conn, tmp_path):
+        path = _fidelity_csv(
+            tmp_path,
+            "X1,Taxable Brokerage,SPAXX**,HELD IN MONEY MARKET,,,,$1000.00,,,,,15.38%,,,Cash,",
+            "X1,Taxable Brokerage,COWZ,PACER US CASH COWS 100 ETF,100,$55.00,--,"
+            "$5500.00,--,--,+$500.00,+10.00%,84.62%,$5000.00,$50.00,Margin,",
+        )
+        (parsed,) = parse_positions_file(path)
+        result = portfolio.insert_snapshot(conn, parsed)
+        assert result["unclassified_symbols"] == ["COWZ"]
+
+        summary = portfolio.snapshot_summary(conn, result["snapshot_id"])
+        holdings = {h["symbol"]: h for h in summary["holdings"]}
+        assert holdings["COWZ"]["value"] == 5500.0
+        assert holdings["COWZ"]["quantity"] == 100.0
+        assert holdings["COWZ"]["cost_basis"] == 5000.0
+        assert holdings["CASH"]["value"] == 1000.0
+        assert holdings["CASH"]["cost_basis"] is None
+
+    def test_rows_stored_as_cash_before_the_fix_are_repaired(self, tmp_path):
+        conn = sqlite3.connect(str(tmp_path / "money.db"))
+        conn.executescript(portfolio.PORTFOLIO_SCHEMA)
+        stored = portfolio.insert_snapshot(conn, make_snapshot([
+            make_row(symbol="SPAXX**", description="HELD IN MONEY MARKET",
+                     row_type="cash", quantity=None, value=1000.0, cost_basis=None),
+            make_row(symbol="COWZ", description="PACER US CASH COWS 100 ETF",
+                     row_type="cash", quantity=100.0, value=5500.0, cost_basis=5000.0),
+            make_row(symbol="", description="BROKERAGE CASH", row_type="cash",
+                     quantity=None, value=200.0, cost_basis=None),
+            make_row(symbol="", description="Pending Activity", row_type="pending",
+                     quantity=None, value=-40.0, cost_basis=None),
+        ]))
+        try:
+            portfolio.ensure_schema(conn)
+            types = dict(conn.execute(
+                "SELECT description, row_type FROM portfolio_positions"
+            ).fetchall())
+            assert types == {
+                "HELD IN MONEY MARKET": "cash",
+                "PACER US CASH COWS 100 ETF": "position",
+                "BROKERAGE CASH": "cash",
+                "Pending Activity": "pending",
+            }
+            summary = portfolio.snapshot_summary(conn, stored["snapshot_id"])
+            holdings = {h["symbol"]: h for h in summary["holdings"]}
+            assert holdings["COWZ"]["quantity"] == 100.0
+            assert holdings["CASH"]["value"] == 1160.0
+        finally:
+            conn.close()
+
+
+def _dump_money_db(path: Path) -> dict[str, list[tuple]]:
+    """Every row of every table in a money.db, by table, in rowid order."""
+    conn = sqlite3.connect(str(path))
+    try:
+        tables = [r[0] for r in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table' "
+            "AND name NOT LIKE 'sqlite_%' ORDER BY name"
+        )]
+        return {
+            t: conn.execute(f'SELECT * FROM "{t}" ORDER BY rowid').fetchall()
+            for t in tables
+        }
+    finally:
+        conn.close()
+
+
+class TestTheCashRepairOnAStoredMoneyDb:
+    """ISSUE-1048's one-time repair, through the open every money.db gets
+    (`money.db.init_db`), on a file seeded the way the old importer left it.
+    The upgrade tier does not populate a per-user money.db, so this is the
+    witness that the repair moves one class of row and nothing else."""
+
+    SENTINEL = "portfolio_cash_rows_rechecked_at"
+
+    def _seed_pre_fix_db(self, path: Path) -> int:
+        from istota.money import db as money_db
+
+        money_db.init_db(path)
+        conn = sqlite3.connect(str(path))
+        try:
+            # As a database written before the fix: no sentinel yet.
+            conn.execute("DELETE FROM schema_meta WHERE key = ?", (self.SENTINEL,))
+            stored = portfolio.insert_snapshot(conn, make_snapshot([
+                make_row(symbol="COWZ", description="PACER US CASH COWS 100 ETF",
+                         row_type="cash", quantity=100.0, value=5500.0,
+                         cost_basis=5000.0),
+                make_row(symbol="FDRXX", description="FIDELITY GOVERNMENT CASH RESERVES",
+                         row_type="cash", quantity=None, value=800.0, cost_basis=None),
+                make_row(symbol="", description="BROKERAGE CASH", row_type="cash",
+                         quantity=None, value=200.0, cost_basis=None),
+                make_row(symbol="VTI", description="VANGUARD TOTAL STK",
+                         row_type="position", security_type="Margin"),
+            ]))
+            conn.commit()
+        finally:
+            conn.close()
+        return stored["snapshot_id"]
+
+    def _row_types(self, path: Path) -> dict[str, str]:
+        conn = sqlite3.connect(str(path))
+        try:
+            return dict(conn.execute(
+                "SELECT description, row_type FROM portfolio_positions"
+            ).fetchall())
+        finally:
+            conn.close()
+
+    def test_only_the_named_holding_moves(self, tmp_path):
+        from istota.money import db as money_db
+
+        path = tmp_path / "money.db"
+        self._seed_pre_fix_db(path)
+        before = _dump_money_db(path)
+
+        money_db.init_db(path)
+
+        assert self._row_types(path) == {
+            "PACER US CASH COWS 100 ETF": "position",
+            "FIDELITY GOVERNMENT CASH RESERVES": "cash",
+            "BROKERAGE CASH": "cash",
+            "VANGUARD TOTAL STK": "position",
+        }
+        after = _dump_money_db(path)
+        assert set(after) == set(before)
+        changed_tables = {t for t in before if t != "schema_meta" and after[t] != before[t]}
+        assert changed_tables == {"portfolio_positions"}
+        # Exactly one cell differs in the positions table: COWZ's row_type.
+        diffs = [
+            (b, a) for b, a in zip(before["portfolio_positions"], after["portfolio_positions"])
+            if b != a
+        ]
+        assert len(diffs) == 1
+        old, new = diffs[0]
+        assert [i for i, (x, y) in enumerate(zip(old, new)) if x != y] == [
+            next(i for i, v in enumerate(old) if v == "cash")
+        ]
+        # The only schema_meta change is the sentinel being written.
+        added = set(after["schema_meta"]) - set(before["schema_meta"])
+        assert [row[0] for row in added] == [self.SENTINEL]
+
+    def test_a_second_open_changes_nothing(self, tmp_path):
+        from istota.money import db as money_db
+
+        path = tmp_path / "money.db"
+        self._seed_pre_fix_db(path)
+        money_db.init_db(path)
+        once = _dump_money_db(path)
+
+        # A row stored wrongly after the repair ran stays as it is: the
+        # sentinel, not the rows, decides whether the repair runs.
+        conn = sqlite3.connect(str(path))
+        try:
+            conn.execute(
+                "UPDATE portfolio_positions SET row_type = 'cash' "
+                "WHERE description = 'VANGUARD TOTAL STK'"
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        planted = _dump_money_db(path)
+
+        money_db.init_db(path)
+
+        assert _dump_money_db(path) == planted
+        assert planted != once
+        assert self._row_types(path)["VANGUARD TOTAL STK"] == "cash"
+
+
+class TestOptionsAreNotAWordInAName:
+    """ISSUE-1049: "CALL" or "PUT" anywhere in a description made the row an
+    option, so SUPER MICRO COMPUTER was a put and never reached autoclass."""
+
+    @pytest.mark.parametrize("symbol, description", [
+        ("SMCI", "SUPER MICRO COMPUTER INC"),
+        ("MODG", "TOPGOLF CALLAWAY BRANDS CORP"),
+        ("QYLD", "GLOBAL X NASDAQ 100 COVERED CALL ETF"),
+        ("PUTW", "WISDOMTREE PUTWRITE STRATEGY FUND"),
+    ])
+    def test_a_name_holding_the_word_is_unclassified(self, conn, symbol, description):
+        assert portfolio.resolve_classification(
+            conn, symbol, description, "", "position"
+        ) == ("Unclassified", "Unclassified", "Unclassified")
+
+    @pytest.mark.parametrize("description, security_type, sub_class", [
+        ("MU 18JUL25 120 C", "", "Call Options"),
+        ("MU 18JUL25 120 P", "", "Put Options"),
+        ("MU 18JUL25 120.5 P", "", "Put Options"),
+        ("PUT (MU) MICRON TECHNOLOGY JUL 18 25 $120", "", "Put Options"),
+        ("CALL (MU) MICRON TECHNOLOGY JUL 18 25 $120", "Margin", "Call Options"),
+        ("MU 18JUL25 120 P", "Option", "Put Options"),
+    ])
+    def test_option_shapes_stay_options(self, conn, description, security_type, sub_class):
+        cls = portfolio.resolve_classification(conn, "MU", description, security_type, "position")
+        assert cls[:2] == ("Options", sub_class)
+
+    def test_fidelity_import_reports_them_unclassified(self, conn, tmp_path):
+        path = _fidelity_csv(
+            tmp_path,
+            "X1,Taxable Brokerage,SMCI,SUPER MICRO COMPUTER INC,10,$40.00,--,"
+            "$400.00,--,--,--,--,50.00%,$300.00,$30.00,Margin,",
+            "X1,Taxable Brokerage,MODG,TOPGOLF CALLAWAY BRANDS CORP,40,$10.00,--,"
+            "$400.00,--,--,--,--,50.00%,$500.00,$12.50,Margin,",
+        )
+        (parsed,) = parse_positions_file(path)
+        result = portfolio.insert_snapshot(conn, parsed)
+        assert result["unclassified_symbols"] == ["MODG", "SMCI"]
+
+        summary = portfolio.snapshot_summary(conn, result["snapshot_id"])
+        assert {g["key"] for g in summary["by_asset_class"]} == {"Unclassified"}
+
+        calls = []
+
+        def fetch(symbol):
+            calls.append(symbol)
+            return None
+
+        auto_classify_snapshot(conn, parsed, fetch=fetch)
+        assert sorted(calls) == ["MODG", "SMCI"]

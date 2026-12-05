@@ -82,6 +82,25 @@ class TestEntityReferences:
         assert not scan.allowed
         assert scan.references["default_for_clients"] == 1
 
+    def test_an_open_invoice_issued_under_it_blocks(self, ctx):
+        """ISSUE-1056: an open invoice is paid to the entity it was issued under."""
+        from istota.money.work import assign_invoice_number, mark_paid
+
+        config_store.upsert_company(ctx.db_path, "oldco", name="Old")
+        config_store.upsert_company(ctx.db_path, "newco", name="New")
+        config_store.upsert_client(ctx.db_path, "acme", name="Acme", entity="oldco")
+        add_work_entry(ctx.data_dir, "2026-03-01", "acme", "dev", qty=1)
+        assign_invoice_number(ctx.data_dir, [1], "INV-000001")
+        config_store.upsert_client(ctx.db_path, "acme", name="Acme", entity="newco")
+
+        scan = config_refs.entity_references(ctx.db_path, ctx.data_dir, "oldco")
+        assert not scan.allowed
+        assert scan.references["open_invoices"] == 1
+        assert "1 open invoice" in scan.blocked_reason
+
+        mark_paid(ctx.data_dir, "INV-000001", "2026-04-01")
+        assert config_refs.entity_references(ctx.db_path, ctx.data_dir, "oldco").allowed
+
     def test_spare_entity_is_deletable(self, ctx):
         config_store.upsert_company(ctx.db_path, "main", name="Main")
         config_store.upsert_company(ctx.db_path, "spare", name="Spare")

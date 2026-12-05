@@ -316,6 +316,111 @@ class TestShowHeadings:
         assert "Notes" in out["available_headings"]
 
 
+class TestHeadingNamesIgnoreSurroundingSpace:
+    """ISSUE-1083: a heading name is compared stripped, so a stray space can
+    neither create a second section of the same name nor miss an existing one."""
+
+    PREFS = "# User Memory\n\n## Preferences\n\n- likes tea\n"
+
+    @pytest.mark.parametrize("spelling", ["Preferences ", " Preferences", "  Preferences  "])
+    def test_add_heading_with_a_spaced_name_is_the_existing_heading(
+        self, tmp_path, monkeypatch, capsys, spelling,
+    ):
+        user_md = _setup_user(tmp_path, monkeypatch)
+        user_md.write_text(self.PREFS)
+        with pytest.raises(SystemExit):
+            memory_main(["add-heading", "--heading", spelling, "--line", "likes coffee"])
+        out = json.loads(capsys.readouterr().out)
+        assert out["error"] == "heading_exists"
+        assert user_md.read_text() == self.PREFS
+        memory_main(["headings"])
+        assert json.loads(capsys.readouterr().out)["headings"] == ["Preferences"]
+
+    def test_ops_with_a_spaced_name_reach_the_section(self, tmp_path, monkeypatch, capsys):
+        user_md = _setup_user(tmp_path, monkeypatch)
+        user_md.write_text(self.PREFS)
+        memory_main(["append", "--heading", "Preferences ", "--line", "likes coffee"])
+        assert json.loads(capsys.readouterr().out)["outcome"] == "applied"
+        memory_main(["remove", "--heading", " Preferences", "--match", "tea"])
+        assert json.loads(capsys.readouterr().out)["outcome"] == "applied"
+        body = user_md.read_text()
+        assert body.count("## Preferences") == 1
+        assert "likes coffee" in body and "likes tea" not in body
+
+    def test_a_hand_edited_heading_with_a_leading_space_resolves(
+        self, tmp_path, monkeypatch, capsys,
+    ):
+        user_md = _setup_user(tmp_path, monkeypatch)
+        user_md.write_text("##  Preferences\n\n- likes tea\n")
+        memory_main(["append", "--heading", "Preferences", "--line", "likes coffee"])
+        assert json.loads(capsys.readouterr().out)["outcome"] == "applied"
+        with pytest.raises(SystemExit):
+            memory_main(["add-heading", "--heading", "Preferences", "--line", "x"])
+        assert json.loads(capsys.readouterr().out)["error"] == "heading_exists"
+
+
+class TestTwoSectionsWithOneName:
+    """A file that already holds two `## ` sections of one name (written before
+    ISSUE-1083, or by hand) is addressed as one section: the name reaches every
+    bullet under it, and `remove-heading` drops every section that carries it."""
+
+    DUP = (
+        "## Preferences\n\n- likes tea\n\n"
+        "## Notes\n\n- a note\n\n"
+        "## Preferences \n\n- likes coffee\n"
+    )
+
+    def test_remove_reaches_a_bullet_in_the_second_section(
+        self, tmp_path, monkeypatch, capsys,
+    ):
+        user_md = _setup_user(tmp_path, monkeypatch)
+        user_md.write_text(self.DUP)
+        memory_main(["remove", "--heading", "Preferences", "--match", "likes coffee"])
+        assert json.loads(capsys.readouterr().out)["outcome"] == "applied"
+        body = user_md.read_text()
+        assert "likes coffee" not in body
+        assert "likes tea" in body
+
+    def test_replace_reaches_a_bullet_in_the_second_section(
+        self, tmp_path, monkeypatch, capsys,
+    ):
+        user_md = _setup_user(tmp_path, monkeypatch)
+        user_md.write_text(self.DUP)
+        memory_main([
+            "replace", "--heading", "Preferences",
+            "--match", "coffee", "--line", "likes espresso",
+        ])
+        assert json.loads(capsys.readouterr().out)["outcome"] == "applied"
+        body = user_md.read_text()
+        assert "likes espresso" in body and "likes coffee" not in body
+
+    def test_a_match_in_both_sections_is_ambiguous(self, tmp_path, monkeypatch, capsys):
+        user_md = _setup_user(tmp_path, monkeypatch)
+        user_md.write_text(self.DUP)
+        with pytest.raises(SystemExit):
+            memory_main(["remove", "--heading", "Preferences", "--match", "likes"])
+        assert json.loads(capsys.readouterr().out)["error"] == "multiple_matches"
+        assert user_md.read_text() == self.DUP
+
+    def test_remove_heading_drops_every_section_of_that_name(
+        self, tmp_path, monkeypatch, capsys,
+    ):
+        user_md = _setup_user(tmp_path, monkeypatch)
+        user_md.write_text(self.DUP)
+        memory_main(["remove-heading", "--heading", "Preferences"])
+        assert json.loads(capsys.readouterr().out)["outcome"] == "applied"
+        memory_main(["headings"])
+        assert json.loads(capsys.readouterr().out)["headings"] == ["Notes"]
+
+    def test_show_prints_every_section_of_that_name(self, tmp_path, monkeypatch, capsys):
+        user_md = _setup_user(tmp_path, monkeypatch)
+        user_md.write_text(self.DUP)
+        memory_main(["show", "--heading", "Preferences"])
+        out = capsys.readouterr().out
+        assert "likes tea" in out and "likes coffee" in out
+        assert "a note" not in out
+
+
 class TestLockAnchorPlacement:
     def test_anchor_goes_under_deferred_dir_not_tmp(
         self, tmp_path, monkeypatch, capsys

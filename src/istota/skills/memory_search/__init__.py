@@ -385,6 +385,18 @@ def _defer_kg_op(entry: dict) -> bool:
     return True
 
 
+def _defer_unchecked(entry: dict) -> bool:
+    """Queue `entry` with no check, when this CLI has no DB to check against.
+
+    That is the `skill_proxy_enabled = false` shape, where the CLI runs with
+    the model's env and `ISTOTA_DB_PATH` is not in it. The replay still
+    refuses an op that matches nothing, at WARNING.
+    """
+    if os.environ.get("ISTOTA_DB_PATH"):
+        return False
+    return _defer_kg_op(entry)
+
+
 def cmd_add_fact(args) -> dict:
     """Manually add a fact. Deferred under sandbox; direct write otherwise."""
     entry = {
@@ -418,45 +430,73 @@ def cmd_add_fact(args) -> dict:
 
 
 def cmd_invalidate_fact(args) -> dict:
-    """Invalidate a fact. Deferred under sandbox; direct write otherwise."""
+    """Invalidate a fact. Deferred under sandbox; direct write otherwise.
+
+    Both paths ask `invalidation_refusal` first. Under the sandbox the write
+    waits for the replay, after the model has answered, so a refusal found
+    only there reached nobody (ISSUE-1080); this CLI runs host-side and can
+    read the DB, so it refuses before it queues.
+    """
+    from istota.memory.knowledge_graph import (
+        ensure_table, invalidate_fact, invalidation_refusal,
+    )
+
     entry = {
         "op": "invalidate",
         "fact_id": args.fact_id,
         "ended": args.ended,
     }
-    if _defer_kg_op(entry):
+    if _defer_unchecked(entry):
         return {"status": "ok", "deferred": True}
-
-    from istota.memory.knowledge_graph import ensure_table, invalidate_fact
 
     conn = _get_conn()
     user_id = _get_user_id()
-    ensure_table(conn)
+    try:
+        ensure_table(conn)
+        refusal = invalidation_refusal(conn, user_id, args.fact_id, args.ended)
+        if refusal is not None:
+            return {"status": "error", "error": refusal}
 
-    result = invalidate_fact(
-        conn, user_id, args.fact_id, ended=args.ended,
-        source_task_id=calling_task_id(),
-    )
-    conn.commit()
-    conn.close()
+        if _defer_kg_op(entry):
+            return {"status": "ok", "deferred": True}
+
+        result = invalidate_fact(
+            conn, user_id, args.fact_id, ended=args.ended,
+            source_task_id=calling_task_id(),
+        )
+        conn.commit()
+    finally:
+        conn.close()
 
     if not result:
-        return {"status": "error", "error": f"Fact {args.fact_id} not found or already invalidated"}
+        return {"status": "error", "error": f"Fact {args.fact_id} not found or no longer current"}
 
     return {"status": "ok", "fact_id": args.fact_id}
 
 
 def cmd_delete_fact(args) -> dict:
-    """Hard delete a fact. Deferred under sandbox; direct write otherwise."""
-    entry = {"op": "delete", "fact_id": args.fact_id}
-    if _defer_kg_op(entry):
-        return {"status": "ok", "deferred": True}
+    """Hard delete a fact. Deferred under sandbox; direct write otherwise.
 
-    from istota.memory.knowledge_graph import ensure_table, delete_fact
+    Checked before queueing, as `cmd_invalidate_fact` is.
+    """
+    from istota.memory.knowledge_graph import (
+        delete_fact, ensure_table, get_user_fact,
+    )
+
+    entry = {"op": "delete", "fact_id": args.fact_id}
+    if _defer_unchecked(entry):
+        return {"status": "ok", "deferred": True}
 
     conn = _get_conn()
     user_id = _get_user_id()
     ensure_table(conn)
+    if get_user_fact(conn, user_id, args.fact_id) is None:
+        conn.close()
+        return {"status": "error", "error": f"Fact {args.fact_id} not found"}
+
+    if _defer_kg_op(entry):
+        conn.close()
+        return {"status": "ok", "deferred": True}
 
     result = delete_fact(conn, user_id, args.fact_id, source_task_id=calling_task_id())
     conn.commit()

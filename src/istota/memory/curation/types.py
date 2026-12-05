@@ -45,10 +45,22 @@ class SectionedDoc:
     sections: list[Section] = field(default_factory=list)
 
     def find(self, heading: str) -> Section | None:
-        for s in self.sections:
-            if s.heading == heading:
-                return s
-        return None
+        """The first section named `heading`, compared stripped (ISSUE-1083)."""
+        found = self.find_all(heading)
+        return found[0] if found else None
+
+    def find_all(self, heading: str) -> list[Section]:
+        """Every section named `heading`, in document order.
+
+        Names compare stripped, so `"Preferences "` and a hand-typed
+        `##  Preferences` are the one name. More than one section can still
+        carry it in a file written before that, or by hand; the ops address
+        them together.
+        """
+        if not isinstance(heading, str):
+            return []  # a malformed op answers heading_missing, never raises
+        name = heading.strip()
+        return [s for s in self.sections if s.heading.strip() == name]
 
     def has(self, heading: str) -> bool:
         return self.find(heading) is not None

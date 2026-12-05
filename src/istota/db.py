@@ -112,6 +112,8 @@ class Task:
     attempt_count: int = 0
     max_attempts: int = 3
     created_at: str | None = None
+    # The sleep cycles' watermark orders by it (ISSUE-1077).
+    completed_at: str | None = None
     scheduled_for: str | None = None
     output_target: str | None = None
     talk_message_id: int | None = None
@@ -614,6 +616,12 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
     # "no signature recorded", so an upgraded database is simply a deployment
     # whose next alert establishes one.
     _add_columns(conn, "heartbeat_state", {"last_alert_signature": "TEXT"})
+
+    # ISSUE-1077: the sleep cycles' watermark is the last task read by
+    # completion order, (completed_at, id). NULL on an older row, which keeps
+    # its id-only watermark until its next run that reads something.
+    _add_columns(conn, "sleep_cycle_state", {"last_processed_completed_at": "TEXT"})
+    _add_columns(conn, "channel_sleep_cycle_state", {"last_processed_completed_at": "TEXT"})
 
     # Processed emails migrations
     _add_columns(conn, "processed_emails", {"routing_method": "TEXT"})
@@ -1869,7 +1877,7 @@ _TASK_COLUMNS = (
     "id, status, source_type, user_id, prompt, command, "
     "conversation_token, parent_task_id, is_group_chat, attachments, "
     "result, actions_taken, execution_trace, error, confirmation_prompt, "
-    "priority, attempt_count, max_attempts, created_at, scheduled_for, "
+    "priority, attempt_count, max_attempts, created_at, completed_at, scheduled_for, "
     "output_target, talk_message_id, talk_response_id, reply_to_talk_id, "
     "reply_to_content, reply_to_message_id, "
     "guest_participant_id, audience, about_room_token, host_absent, declinable, heartbeat_silent, skip_log_channel, scheduled_job_id, "
@@ -1908,6 +1916,7 @@ def _row_to_task(row: sqlite3.Row) -> Task:
         attempt_count=row["attempt_count"],
         max_attempts=row["max_attempts"],
         created_at=row["created_at"],
+        completed_at=row["completed_at"],
         scheduled_for=row["scheduled_for"],
         output_target=row["output_target"],
         talk_message_id=row["talk_message_id"],
@@ -2187,8 +2196,8 @@ def get_task(conn: sqlite3.Connection, task_id: int) -> Task | None:
 
 # Lifecycle columns for the narrow, user-scoped task read surface behind
 # `istota-skill tasks` (ISSUE-237). Deliberately NOT `_TASK_COLUMNS`: that list
-# exists to rebuild a full `Task` and omits `started_at` / `completed_at`, which
-# are the two fields a caller waiting on an out-of-band job actually needs. It
+# exists to rebuild a full `Task` and omits `started_at`, one of the two fields
+# a caller waiting on an out-of-band job actually needs. It
 # also carries `prompt`, `attachments` and the whole reply/delivery block, none
 # of which belong in an answer handed back to a sandboxed agent.
 #
@@ -2253,8 +2262,8 @@ def get_task_state_for_user(
     ``None`` both when the task does not exist and when it belongs to someone
     else, so the surface is not an existence oracle for task ids.
 
-    Returns a plain dict rather than a ``Task`` because the two most useful
-    fields here (``started_at`` / ``completed_at``) are not on the dataclass.
+    Returns a plain dict rather than a ``Task`` because one of the two most
+    useful fields here, ``started_at``, is not on the dataclass.
     ``viewer_task_id`` is the calling task, for `_incognito_read_filter`.
     """
     clause, clause_params = _incognito_read_filter(conn, viewer_task_id)
@@ -13595,21 +13604,59 @@ def get_sleep_cycle_last_run(
     return row["last_run_at"], row["last_processed_task_id"]
 
 
+def get_sleep_cycle_cursor(
+    conn: sqlite3.Connection, user_id: str,
+) -> tuple[str | None, int | None]:
+    """The last task the user's sleep cycle read: ``(completed_at, task_id)``.
+
+    ``completed_at`` is None on a row an older release wrote, whose id alone
+    is the watermark until the next run that reads something (ISSUE-1077).
+    """
+    row = conn.execute(
+        "SELECT last_processed_completed_at, last_processed_task_id "
+        "FROM sleep_cycle_state WHERE user_id = ?",
+        (user_id,),
+    ).fetchone()
+    if not row:
+        return None, None
+    return row["last_processed_completed_at"], row["last_processed_task_id"]
+
+
 def set_sleep_cycle_last_run(
     conn: sqlite3.Connection,
     user_id: str,
     last_task_id: int | None,
+    last_completed_at: str | None = None,
 ) -> None:
-    """Update the sleep cycle state for a user."""
+    """Stamp the run and move the watermark to the last task it read."""
     conn.execute(
         """
-        INSERT INTO sleep_cycle_state (user_id, last_run_at, last_processed_task_id)
-        VALUES (?, datetime('now'), ?)
+        INSERT INTO sleep_cycle_state
+            (user_id, last_run_at, last_processed_task_id, last_processed_completed_at)
+        VALUES (?, datetime('now'), ?, ?)
         ON CONFLICT (user_id) DO UPDATE SET
             last_run_at = datetime('now'),
-            last_processed_task_id = excluded.last_processed_task_id
+            last_processed_task_id = excluded.last_processed_task_id,
+            last_processed_completed_at = excluded.last_processed_completed_at
         """,
-        (user_id, last_task_id),
+        (user_id, last_task_id, last_completed_at),
+    )
+
+
+def record_sleep_cycle_run(conn: sqlite3.Connection, user_id: str) -> None:
+    """Stamp `last_run_at` and leave the task watermark where it is.
+
+    For a run that made its brain call but wrote nothing (ISSUE-1078): the
+    stamp is what makes the cycle wait for its next scheduled run, and the
+    watermark stays because nothing was read into memory.
+    """
+    conn.execute(
+        """
+        INSERT INTO sleep_cycle_state (user_id, last_run_at)
+        VALUES (?, datetime('now'))
+        ON CONFLICT (user_id) DO UPDATE SET last_run_at = datetime('now')
+        """,
+        (user_id,),
     )
 
 
@@ -13637,21 +13684,74 @@ def get_channel_sleep_cycle_last_run(
     return row["last_run_at"], row["last_processed_task_id"]
 
 
+def get_channel_sleep_cycle_cursor(
+    conn: sqlite3.Connection, conversation_token: str,
+) -> tuple[str | None, int | None]:
+    """`get_sleep_cycle_cursor` for a room."""
+    row = conn.execute(
+        "SELECT last_processed_completed_at, last_processed_task_id "
+        "FROM channel_sleep_cycle_state WHERE conversation_token = ?",
+        (conversation_token,),
+    ).fetchone()
+    if not row:
+        return None, None
+    return row["last_processed_completed_at"], row["last_processed_task_id"]
+
+
 def set_channel_sleep_cycle_last_run(
     conn: sqlite3.Connection,
     conversation_token: str,
     last_task_id: int | None,
+    last_completed_at: str | None = None,
 ) -> None:
-    """Update the channel sleep cycle state."""
+    """`set_sleep_cycle_last_run` for a room."""
     conn.execute(
         """
-        INSERT INTO channel_sleep_cycle_state (conversation_token, last_run_at, last_processed_task_id)
-        VALUES (?, datetime('now'), ?)
+        INSERT INTO channel_sleep_cycle_state
+            (conversation_token, last_run_at, last_processed_task_id,
+             last_processed_completed_at)
+        VALUES (?, datetime('now'), ?, ?)
         ON CONFLICT (conversation_token) DO UPDATE SET
             last_run_at = datetime('now'),
-            last_processed_task_id = excluded.last_processed_task_id
+            last_processed_task_id = excluded.last_processed_task_id,
+            last_processed_completed_at = excluded.last_processed_completed_at
         """,
-        (conversation_token, last_task_id),
+        (conversation_token, last_task_id, last_completed_at),
+    )
+
+
+def _after_sleep_cursor(
+    after_task_id: int | None, after_completed_at: str | None,
+) -> tuple[str, list]:
+    """The SQL that keeps tasks after a sleep cycle's watermark, and its params.
+
+    With a completion time it is the ``(completed_at, id)`` order (ISSUE-1077):
+    ids are assigned at creation, so a lower id that completes later — a task
+    parked for confirmation, a long one, a retry — is still after the mark. A
+    row from before the column has only the id, and keeps the id rule until its
+    next run that reads something.
+    """
+    if after_completed_at is not None:
+        return (
+            " AND (completed_at > ? OR (completed_at = ? AND id > ?))",
+            [after_completed_at, after_completed_at, after_task_id or 0],
+        )
+    if after_task_id is not None:
+        return " AND id > ?", [after_task_id]
+    return "", []
+
+
+def record_channel_sleep_cycle_run(
+    conn: sqlite3.Connection, conversation_token: str,
+) -> None:
+    """`record_sleep_cycle_run` for a room."""
+    conn.execute(
+        """
+        INSERT INTO channel_sleep_cycle_state (conversation_token, last_run_at)
+        VALUES (?, datetime('now'))
+        ON CONFLICT (conversation_token) DO UPDATE SET last_run_at = datetime('now')
+        """,
+        (conversation_token,),
     )
 
 
@@ -13660,9 +13760,15 @@ def get_completed_channel_tasks_since(
     conversation_token: str,
     since_datetime: str,
     after_task_id: int | None = None,
+    after_completed_at: str | None = None,
 ) -> list[Task]:
     """
     Fetch completed tasks for a conversation token since a given datetime.
+
+    ``since_datetime`` is compared as text with ``completed_at``, so it must be
+    in the same ``YYYY-MM-DD HH:MM:SS`` form (an ISO ``T`` sorts above every
+    time on its own day). ``after_task_id`` / ``after_completed_at`` are the
+    sleep cycle's watermark (`_after_sleep_cursor`).
 
     Returns list of Task objects ordered by id ascending.
 
@@ -13699,11 +13805,12 @@ def get_completed_channel_tasks_since(
     params: list = [*refs, since_datetime]
 
     floor = front_stage_cutoff(conn, conversation_token).task_id
-    if after_task_id is not None:
-        floor = max(floor, after_task_id)
-    if after_task_id is not None or floor:
+    if floor:
         query += " AND id > ?"
         params.append(floor)
+    after_sql, after_params = _after_sleep_cursor(after_task_id, after_completed_at)
+    query += after_sql
+    params.extend(after_params)
 
     query += " ORDER BY id ASC"
 
@@ -13753,6 +13860,7 @@ def get_completed_tasks_since(
     user_id: str,
     since_datetime: str,
     after_task_id: int | None = None,
+    after_completed_at: str | None = None,
 ) -> list[Task]:
     """
     Fetch completed tasks for a user since a given datetime.
@@ -13764,8 +13872,11 @@ def get_completed_tasks_since(
     result is a program's output rather than anything the user said or was told.
 
     Args:
-        since_datetime: ISO format datetime string (UTC)
-        after_task_id: Only return tasks with id > this value (to avoid reprocessing)
+        since_datetime: UTC, in `completed_at`'s ``YYYY-MM-DD HH:MM:SS`` form;
+            it is compared as text, and an ISO ``T`` sorts above every time on
+            its own day.
+        after_task_id, after_completed_at: the sleep cycle's watermark
+            (`_after_sleep_cursor`).
 
     Returns list of Task objects ordered by id ascending.
     """
@@ -13782,9 +13893,9 @@ def get_completed_tasks_since(
     """
     params: list = [user_id, since_datetime]
 
-    if after_task_id is not None:
-        query += " AND id > ?"
-        params.append(after_task_id)
+    after_sql, after_params = _after_sleep_cursor(after_task_id, after_completed_at)
+    query += after_sql
+    params.extend(after_params)
 
     query += " ORDER BY id ASC"
 

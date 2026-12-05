@@ -918,7 +918,7 @@ def _match_invoices_unguarded(ctx, result: dict, tolerance: float, *, deliver_re
     from istota.money.core.invoice_matching import (
         Payment, match_payments_to_invoices, summarize_matches,
     )
-    from istota.money.work import mark_paid
+    from istota.money.work import list_invoices, mark_paid
 
     log = logging.getLogger("istota.money.cli")
 
@@ -988,6 +988,11 @@ def _match_invoices_unguarded(ctx, result: dict, tolerance: float, *, deliver_re
         raise ValueError("No money database configured for invoice matching")
     db.init_db(ctx.db_path)
     original = {invoice.number: invoice for invoice in open_invoices}
+    # An invoice row's entity is written once, at issue, and never changes.
+    issued_under = {
+        record.number: record.entity
+        for record in list_invoices(ctx.data_dir, include_voided=False)
+    }
     for owner, row, match in zip(owner_of_payment, imported_rows, matches):
         if match.status == "no_match":
             continue
@@ -1009,7 +1014,7 @@ def _match_invoices_unguarded(ctx, result: dict, tolerance: float, *, deliver_re
                         ctx.data_dir, number, match.payment.date,
                         validate=lambda entries: open_invoice(
                             config, number, entries, total=original[number].total,
-                            automatic=True, ledgers=ctx.ledgers,
+                            entity=issued_under.get(number, ""), automatic=True, ledgers=ctx.ledgers,
                             detection_cache=detection_cache,
                         ) == original[number],
                         conn=conn,
@@ -1260,7 +1265,7 @@ def invoice_paid(ctx, invoice_number, payment_date, bank, no_post, ledger):
     """Record payment for an invoice."""
     from istota.money.core.invoicing import (
         client_config_for, create_income_posting, invoice_income_lines,
-        resolve_bank_account, resolve_currency, resolve_entity,
+        resolve_bank_account, resolve_currency, resolve_invoice_entity,
     )
     from istota.money.core.transactions import append_to_ledger_checked
     from istota.money.work import (
@@ -1295,14 +1300,20 @@ def invoice_paid(ctx, invoice_number, payment_date, bank, no_post, ledger):
         _output({"status": "error", "error": f"Client '{first_entry.client}' not found in config"})
         return
 
-    entity = resolve_entity(config, entry=first_entry, client_config=client_config)
+    # A payment books what the invoice billed, to the entity it was issued
+    # under, never a recomputation from today's config. A row from before the
+    # split was stored is split now, still summing to its stored total.
+    record = get_invoice(data_dir, invoice_number)
+    issued_under = record.entity if record is not None else ""
+    entity = resolve_invoice_entity(config, issued_under, entries)
+    if entity is None:
+        _output({"status": "error", "error": (
+            f"{invoice_number} was issued under entity '{issued_under}', which is no "
+            "longer configured; add it back to record this payment"
+        )})
+        return
     bank_account = bank or resolve_bank_account(entity, config)
     currency = resolve_currency(entity, config)
-
-    # A payment books what the invoice billed, split as it was at issue, never
-    # a recomputation at today's rates. A row from before the split was stored
-    # is split now, still summing to its stored total.
-    record = get_invoice(data_dir, invoice_number)
     income_lines = dict(record.income_lines) if record is not None else {}
     if not income_lines and record is not None:
         income_lines = invoice_income_lines(entries, config.services, record.total)

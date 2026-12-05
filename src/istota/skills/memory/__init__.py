@@ -897,17 +897,17 @@ def cmd_show(args) -> int:
     text = _read_target(target)
     if args.heading:
         doc = parse_sectioned_doc(text)
-        section = doc.find(args.heading)
-        if section is None:
+        sections = doc.find_all(args.heading)
+        if not sections:
             return _err(
                 "heading_missing",
                 available_headings=[s.heading for s in doc.sections],
             )
-        # Return only the section block (heading + body) using the parser
-        # by re-serializing a doc that contains just this section. Keeps
-        # output round-trippable.
+        # Return only the section blocks (heading + body) using the parser
+        # by re-serializing a doc that contains just these. Every section of
+        # the name, since the write verbs address them together (ISSUE-1083).
         from istota.memory.curation.types import SectionedDoc
-        sub = SectionedDoc(preamble=[], sections=[section])
+        sub = SectionedDoc(preamble=[], sections=sections)
         text = serialize_sectioned_doc(sub)
     if target.kind == _GROUP:
         # Several members write GROUP.md, so it reaches the model fenced, as

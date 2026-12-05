@@ -151,14 +151,24 @@ def cmd_categories(ctx: FeedsContext) -> None:
 @click.option("--limit", type=int, default=25, show_default=True)
 @click.option("--offset", type=int, default=0, show_default=True)
 @click.option("--before", type=int, help="Only entries with published_at < this Unix ts")
+@click.option("--after-value", help="Page from this entry: its published_at, or fetched_at for --order created_at")
+@click.option("--after-id", type=int, help="Page from this entry: its id (with --after-value)")
 @click.option("--order", type=click.Choice(["published_at", "created_at", "id"]), default="published_at", show_default=True)
 @click.option("--direction", type=click.Choice(["asc", "desc"]), default="desc", show_default=True)
 @pass_ctx
 def cmd_entries(
     ctx: FeedsContext, status, feed_id, category_id, category, limit, offset,
-    before, order, direction,
+    before, after_value, after_id, order, direction,
 ) -> None:
-    """List entries with the same filter knobs as the HTTP API."""
+    """List entries with the same filter knobs as the HTTP API.
+
+    ``--after-value`` and ``--after-id`` page from the last entry shown. Paging
+    by ``--before``, a whole second, stops at a run of more than ``--limit``
+    entries sharing one second, which one poll stamps on everything it
+    stores (ISSUE-1108).
+    """
+    if (after_value is None) != (after_id is None):
+        raise click.UsageError("--after-value and --after-id go together")
     feeds_db.init_db(ctx.db_path)
     with feeds_db.connect(ctx.db_path) as conn:
         if category and category_id is None:
@@ -175,6 +185,8 @@ def cmd_entries(
             before_published_ts=before,
             order=order,
             direction=direction,
+            after_value=after_value,
+            after_id=after_id,
         )
         total = feeds_db.count_entries(
             conn, status=status, feed_id=feed_id, category_id=category_id,
