@@ -1673,6 +1673,14 @@ class TestShippedWebGuidelines:
         assert "/api/chat/files?path=" in text
         assert "public share link" in text
 
+    def test_says_a_group_folder_link_opens_for_every_member(self):
+        # A task told only its own workspace was reachable answered a request
+        # to link a group file by offering to share the group's folder in
+        # Nextcloud, though `/chat/files` serves `/Groups/<id>/` to members.
+        text = _shipped_guideline("web.md")
+        assert "/Groups/<group id>/" in text
+        assert "Only your own workspace is reachable" not in text
+
     def test_teaches_the_inline_image_form_and_its_limits(self):
         # The prompt goldens cannot witness this: `test_prompt_golden.py`
         # writes its own one-line guideline stubs into a tmp config dir, so a

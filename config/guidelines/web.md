@@ -23,8 +23,9 @@ So whenever a task produces a file the user will want — an export, a report, a
 ```
 
 - Percent-encode the `path` value. `/` is `%2F` and a space is `%20`, so `Q3 report.csv` becomes `Q3%20report.csv`.
-- The path is the workspace path, the same one you wrote to. Only your own workspace is reachable.
-- This link is served inside the user's own logged-in session and only reaches files in their own workspace. It creates no share and exposes nothing publicly, so you do not need to ask permission to offer one — it hands the user something they already own.
+- The path is the workspace path, the same one you wrote to. It can be in the user's own workspace (`/Users/{user_id}/…`) or in the folder of a group they belong to (`/Groups/<group id>/…`).
+- The link is served in each reader's own logged-in session, checked against what that reader can open. A file in a group's folder opens for every current member of that group, so in a group room that is the link to post when the members should all open the file. A file in `/Users/{user_id}/` opens only for that user, and is a broken link for anyone else in the room.
+- The link creates no share and exposes nothing publicly, so you do not need to ask permission to offer one. It hands readers files they can already open. Do not share a group's folder in Nextcloud to make a link work: the link already works for the group's members.
 - Link to the file *and* say what you made in the text. The link alone is not an answer.
 
 Do **not** create a Nextcloud public share link to solve this. That mints a URL anyone holding it can open, which is the wrong tool for showing someone their own file. Share links are for giving a file to somebody else — see the `nextcloud` skill, and confirm with the user first.
