@@ -9,7 +9,7 @@ import re
 import shlex
 import unicodedata
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -1916,6 +1916,79 @@ def sync_cron_jobs_to_db(
     return refused_subjects
 
 
+def slot_instants(wall: datetime, zone: ZoneInfo) -> list[datetime]:
+    """The UTC instants a naive wall-clock time in `zone` names, earliest first.
+
+    One for an ordinary time, two for a time in a fall-back's repeated hour, and
+    for a time in a spring-forward gap, which never happens, the instant the clock
+    jumped past it.
+    """
+    first = wall.replace(tzinfo=zone, fold=0)
+    second = wall.replace(tzinfo=zone, fold=1)
+    if first.utcoffset() == second.utcoffset():
+        return [first.astimezone(timezone.utc)]
+    if _wall_exists(wall, zone):
+        return sorted([first.astimezone(timezone.utc), second.astimezone(timezone.utc)])
+    after_gap = wall.replace(second=0, microsecond=0)
+    while not _wall_exists(after_gap, zone):
+        after_gap += timedelta(minutes=1)
+    return [after_gap.replace(tzinfo=zone).astimezone(timezone.utc)]
+
+
+def _wall_exists(wall: datetime, zone: ZoneInfo) -> bool:
+    there = wall.replace(tzinfo=zone).astimezone(timezone.utc).astimezone(zone)
+    return there.replace(tzinfo=None) == wall
+
+
+def day_start(now: datetime, zone: ZoneInfo) -> datetime:
+    """The base for a cron that has never run: local midnight of `now`'s day as a
+    UTC instant, so a 00:00 slot is tomorrow's. Where midnight falls in a
+    spring-forward gap it is just before the jump, so a slot in the gap still runs.
+    """
+    midnight = now.astimezone(zone).replace(
+        hour=0, minute=0, second=0, microsecond=0, tzinfo=None,
+    )
+    start = slot_instants(midnight, zone)[0]
+    if not _wall_exists(midnight, zone):
+        start -= timedelta(microseconds=1)
+    return start
+
+
+def next_fire_after(cron: str, after: datetime, zone: ZoneInfo) -> datetime:
+    """The first instant, in UTC, after the aware instant `after` at which `cron`
+    comes due in `zone`.
+
+    croniter walks naive wall-clock times, because given aware ones it double-fires
+    across a DST change (ISSUE-14); `slot_instants` then places each slot in real
+    time. A slot in a spring-forward gap comes due at the jump. In a fall-back's
+    repeated hour a cron that runs every hour runs in both passes, as cron does,
+    and any other runs in the first pass only.
+    """
+    local = after.astimezone(zone)
+    wall = local.replace(tzinfo=None)
+    every_hour = croniter(cron).expanded[1] == ["*"]
+    start = wall
+    if every_hour:
+        # In the first pass of a repeated hour, slots behind `wall` come round again.
+        repeat = local.utcoffset() - local.replace(fold=1).utcoffset()
+        if repeat > timedelta(0):
+            start = wall - repeat
+    # Wall order is not real order inside a repeated hour, so take the earliest
+    # instant among those slots and the first slot past `wall`.
+    earliest = None
+    slots = croniter(cron, start)
+    while True:
+        slot = slots.get_next(datetime)
+        instants = slot_instants(slot, zone)
+        if not every_hour:
+            instants = instants[:1]
+        for instant in instants:
+            if instant > after and (earliest is None or instant < earliest):
+                earliest = instant
+        if slot > wall and earliest is not None:
+            return earliest
+
+
 def next_fire(cron: str, timezone_name: str) -> str | None:
     """The next time a cron comes round, as ISO 8601 with its offset, or None if it does
     not parse. A zone that will not load reads as UTC, as the scheduler's loops do."""
@@ -1923,13 +1996,11 @@ def next_fire(cron: str, timezone_name: str) -> str | None:
         zone = ZoneInfo(timezone_name)
     except Exception:  # noqa: BLE001
         zone = ZoneInfo("UTC")
-    # Naive wall-clock time, as the scheduler evaluates a cron.
-    now = datetime.now(zone).replace(tzinfo=None)
     try:
-        fire = croniter(cron, now).get_next(datetime)
+        fire = next_fire_after(cron, datetime.now(timezone.utc), zone)
     except Exception:  # noqa: BLE001
         return None
-    return fire.replace(tzinfo=zone).isoformat()
+    return fire.astimezone(zone).isoformat()
 
 
 def _sync_job_approvals(

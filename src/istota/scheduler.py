@@ -233,19 +233,23 @@ def _now(tz=None):
 def _is_stale_fire(
     name: str,
     next_run: datetime,
-    now_naive: datetime,
+    now: datetime,
     threshold_minutes: int,
 ) -> bool:
-    """Return True if `next_run` is more than `threshold_minutes` behind `now_naive`.
+    """Return True if `next_run` is more than `threshold_minutes` behind `now`.
 
     Suppresses thundering-herd catch-up after a long daemon outage. Callers
     bump `last_run_at` to "now" when this returns True so croniter resumes
     cleanly from the next future fire-time instead of looping on the same
     stale next_run. 0 disables the gate (legacy unconditional catch-up).
+
+    Jobs, briefings and shared blocks pass UTC instants: wall-clock times read
+    an hour wrong across a DST change (#1090), and aware times sharing one zone
+    subtract as wall clock. `check_group_briefings` still passes wall-clock times.
     """
     if threshold_minutes <= 0:
         return False
-    staleness_min = (now_naive - next_run).total_seconds() / 60
+    staleness_min = (now - next_run).total_seconds() / 60
     if staleness_min <= threshold_minutes:
         return False
     logger.warning(
@@ -6159,6 +6163,8 @@ def check_briefings(db_path, app_config: Config) -> list[int]:
     Returns:
         List of created task IDs
     """
+    from .cron_loader import day_start, next_fire_after
+
     # Phase 1: Short DB read — check which briefings are due
     due_briefings: list[tuple[str, str, "BriefingConfig"]] = []
 
@@ -6179,11 +6185,7 @@ def check_briefings(db_path, app_config: Config) -> list[int]:
                 user_tz = ZoneInfo("UTC")
                 user_tz_str = "UTC"
 
-            now = _now(user_tz)
-            # Use naive wall-clock times for croniter to avoid DST bugs.
-            # croniter miscomputes next fire time when a tz-aware datetime
-            # crosses a DST boundary (e.g. PST→PDT), causing double-fires.
-            now_naive = now.replace(tzinfo=None)
+            now_utc = _now(user_tz).astimezone(timezone.utc)
 
             for briefing in briefings:
                 if not briefing.cron:
@@ -6218,21 +6220,20 @@ def check_briefings(db_path, app_config: Config) -> list[int]:
                         last_run = datetime.fromisoformat(last_run_at)
                         if last_run.tzinfo is None:
                             last_run = last_run.replace(tzinfo=ZoneInfo("UTC"))
-                        base = last_run.astimezone(user_tz).replace(tzinfo=None)
                     else:
-                        base = now_naive.replace(hour=0, minute=0, second=0, microsecond=0)
-                    next_run = croniter(briefing.cron, base).get_next(datetime)
+                        last_run = day_start(now_utc, user_tz)
+                    next_run = next_fire_after(briefing.cron, last_run, user_tz)
                 except Exception as e:  # noqa: BLE001 - one briefing must not cost the rest
                     logger.warning(
                         "Skipping briefing '%s' for %s: its schedule cannot be evaluated: %s",
                         briefing.name, user_id, e,
                     )
                     continue
-                should_run = now_naive >= next_run
+                should_run = now_utc >= next_run
 
                 if should_run and _is_stale_fire(
                     f"briefing {user_id}/{briefing.name}",
-                    next_run, now_naive,
+                    next_run, now_utc,
                     app_config.scheduler.cron_max_staleness_minutes,
                 ):
                     db.set_briefing_last_run(conn, user_id, briefing.name)
@@ -6347,6 +6348,7 @@ def check_shared_blocks(config: Config, *, run_inline: bool = False) -> list[str
     """
     from istota.briefings import shared_block_agent
     from istota.config import shared_block_from_row
+    from istota.cron_loader import day_start, next_fire_after, slot_instants
 
     try:
         shared_block_agent.capture(config)
@@ -6361,7 +6363,11 @@ def check_shared_blocks(config: Config, *, run_inline: bool = False) -> list[str
             "shared_block_timezone %r invalid; falling back to UTC", tz_str,
         )
         tz = ZoneInfo("UTC")
-    now_naive = _now(tz).replace(tzinfo=None)
+    now_local = _now(tz).astimezone(tz)
+    now_utc = now_local.astimezone(timezone.utc)
+    # Wall-clock time in `tz` with its offset: a bare wall time in a fall-back's
+    # repeated hour would not say which pass it was stamped in.
+    stamp = now_local.isoformat()
     due = []
     with db.get_db(config.db_path) as conn:
         blocks = [shared_block_from_row(r) for r in db.list_shared_block_configs(conn)]
@@ -6373,35 +6379,31 @@ def check_shared_blocks(config: Config, *, run_inline: bool = False) -> list[str
             try:
                 if last_run_at:
                     last_run = datetime.fromisoformat(last_run_at)
-                    if last_run.tzinfo is not None:
-                        last_run = last_run.astimezone(tz).replace(tzinfo=None)
-                    base = last_run
+                    if last_run.tzinfo is None:
+                        # Stamped before #1100: wall-clock time in `tz`.
+                        last_run = slot_instants(last_run, tz)[0]
                 else:
-                    base = now_naive.replace(hour=0, minute=0, second=0, microsecond=0)
-                next_run = croniter(block.cron, base).get_next(datetime)
+                    last_run = day_start(now_utc, tz)
+                next_run = next_fire_after(block.cron, last_run, tz)
             except Exception as e:  # noqa: BLE001 - one block must not cost the rest
                 logger.warning(
                     "Skipping shared block '%s': its schedule cannot be evaluated: %s",
                     block.name, e,
                 )
                 continue
-            should_run = now_naive >= next_run
+            should_run = now_utc >= next_run
             if should_run and _is_stale_fire(
-                f"shared block {block.name}", next_run, now_naive,
+                f"shared block {block.name}", next_run, now_utc,
                 config.scheduler.cron_max_staleness_minutes,
             ):
-                db.set_briefing_shared_block_last_run(
-                    conn, block.name, now_naive.isoformat(),
-                )
+                db.set_briefing_shared_block_last_run(conn, block.name, stamp)
                 continue
             if should_run:
                 due.append(block)
         # Stamp last_run up front (mirrors check_briefings' phase-2 stamp) so a
         # slow/failed generation doesn't re-fire on the next tick.
         for block in due:
-            db.set_briefing_shared_block_last_run(
-                conn, block.name, now_naive.isoformat(),
-            )
+            db.set_briefing_shared_block_last_run(conn, block.name, stamp)
 
     for block in due:
         if run_inline:
@@ -10660,7 +10662,7 @@ def check_scheduled_jobs(conn, app_config: Config) -> list[int]:
     Returns:
         List of created task IDs.
     """
-    from .cron_loader import job_timezone_name
+    from .cron_loader import day_start, job_timezone_name, next_fire_after
     from .rooms import egress as rooms_egress
 
     created_tasks = []
@@ -10722,43 +10724,32 @@ def check_scheduled_jobs(conn, app_config: Config) -> list[int]:
                     continue
                 zone = ZoneInfo("UTC")
 
-            # Use naive wall-clock times for croniter to avoid DST bugs.
-            # croniter miscomputes next fire time when a tz-aware datetime
-            # crosses a DST boundary (e.g. PST→PDT), causing double-fires.
-            # The staleness check reads the same zone as `next_run`.
-            now_naive = now_utc.astimezone(zone).replace(tzinfo=None)
-
-            if job.last_run_at:
-                last_run = datetime.fromisoformat(job.last_run_at)
-                if last_run.tzinfo is None:
-                    # DB stores UTC via datetime('now')
-                    last_run = last_run.replace(tzinfo=ZoneInfo("UTC"))
-                base = last_run.astimezone(zone).replace(tzinfo=None)
-                cron = croniter(job.cron_expression, base)
-                next_run = cron.get_next(datetime)
-                should_run = now_naive >= next_run
-                logger.debug(
-                    "Job '%s': last_run=%s next_run=%s now=%s should_run=%s",
-                    job.name, last_run, next_run, now_naive, should_run,
-                )
-            else:
-                # Use created_at as base so jobs don't fire immediately
-                # when the cron time has already passed today
-                if job.created_at:
-                    base = datetime.fromisoformat(job.created_at)
+            # `next_fire_after` walks the cron in the job's zone and answers in
+            # UTC, so the due check and the staleness check count real time.
+            # A never-run job counts from created_at, so it does not fire at
+            # once when today's slot has already passed. A cron that is valid
+            # but never fires (`0 0 31 2 *`) raises, and must cost only its job.
+            try:
+                base_text = job.last_run_at or job.created_at
+                if base_text:
+                    base = datetime.fromisoformat(base_text)
                     if base.tzinfo is None:
                         # DB stores UTC via datetime('now')
                         base = base.replace(tzinfo=ZoneInfo("UTC"))
-                    base = base.astimezone(zone).replace(tzinfo=None)
                 else:
-                    base = now_naive.replace(hour=0, minute=0, second=0, microsecond=0)
-                cron = croniter(job.cron_expression, base)
-                next_run = cron.get_next(datetime)
-                should_run = now_naive >= next_run
-                logger.debug(
-                    "Job '%s' (never run): base=%s next_run=%s now=%s should_run=%s",
-                    job.name, base, next_run, now_naive, should_run,
+                    base = day_start(now_utc, zone)
+                next_run = next_fire_after(job.cron_expression, base, zone)
+            except Exception as e:  # noqa: BLE001 - one job must not cost the rest
+                logger.warning(
+                    "Skipping scheduled job '%s' for %s: its schedule cannot be evaluated: %s",
+                    job.name, user_id, e,
                 )
+                continue
+            should_run = now_utc >= next_run
+            logger.debug(
+                "Job '%s': base=%s next_run=%s now=%s should_run=%s",
+                job.name, base, next_run, now_utc, should_run,
+            )
 
             # Ahead of the staleness check, and exempt from it: an approval can take
             # days, and a fire skipped as stale would spend this job's only slot.
@@ -10777,7 +10768,7 @@ def check_scheduled_jobs(conn, app_config: Config) -> list[int]:
             never_ran = job.once and not job.last_run_at
             if should_run and not asks_first and not never_ran and _is_stale_fire(
                 f"job {job.user_id}/{job.name}",
-                next_run, now_naive,
+                next_run, now_utc,
                 app_config.scheduler.cron_max_staleness_minutes,
             ):
                 db.set_scheduled_job_last_run(conn, job.id)

@@ -1,0 +1,285 @@
+"""Scheduled jobs, briefings and shared blocks across a DST change (#1090, #1100).
+
+America/New_York, 2026: on 8 March 02:00 EST jumps to 03:00 EDT at 07:00 UTC; on
+1 November 02:00 EDT falls back to 01:00 EST at 06:00 UTC, so 01:00-01:59 happens
+twice. `cron_max_staleness_minutes` stays at 60 so the staleness gate runs.
+"""
+
+import logging
+from datetime import datetime, timedelta, timezone
+from unittest.mock import patch
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from istota import db, scheduler
+from istota.config import (
+    BriefingConfig,
+    Config,
+    SchedulerConfig,
+    UserConfig,
+)
+from istota.cron_loader import day_start, next_fire_after, slot_instants
+from istota.scheduler import check_briefings, check_scheduled_jobs
+
+from .support.briefing_rows import briefing_row
+
+NY = ZoneInfo("America/New_York")
+
+
+def _utc(*args) -> datetime:
+    return datetime(*args, tzinfo=timezone.utc)
+
+
+def _clock(mock_now, instant: datetime) -> None:
+    mock_now.side_effect = lambda tz=None: instant.astimezone(tz)
+
+
+def _stale_warnings(caplog) -> list[str]:
+    return [r.getMessage() for r in caplog.records if "Skipping stale fire" in r.getMessage()]
+
+
+class TestSlotInstants:
+    def test_an_ordinary_time_is_one_instant(self):
+        assert slot_instants(datetime(2026, 7, 1, 9, 0), NY) == [_utc(2026, 7, 1, 13, 0)]
+
+    @pytest.mark.parametrize("minute", [0, 30, 59])
+    def test_a_time_in_the_spring_forward_gap_is_the_instant_of_the_jump(self, minute):
+        assert slot_instants(datetime(2026, 3, 8, 2, minute), NY) == [_utc(2026, 3, 8, 7, 0)]
+
+    def test_a_time_in_the_repeated_hour_is_two_instants_earliest_first(self):
+        assert slot_instants(datetime(2026, 11, 1, 1, 30), NY) == [
+            _utc(2026, 11, 1, 5, 30), _utc(2026, 11, 1, 6, 30),
+        ]
+
+
+class TestNextFireAfter:
+    def test_aware_croniter_double_fire_stays_fixed(self):
+        # ISSUE-14's case: 22:00 PST on 7 March, next 22:00 PDT on the 8th.
+        la = ZoneInfo("America/Los_Angeles")
+        assert next_fire_after("0 22 * * *", _utc(2026, 3, 8, 6, 0), la) == _utc(2026, 3, 9, 5, 0)
+
+    def test_every_hour_runs_through_the_repeated_hour(self):
+        after = _utc(2026, 11, 1, 5, 55)  # 01:55 EDT
+        assert next_fire_after("*/5 * * * *", after, NY) == _utc(2026, 11, 1, 6, 0)  # 01:00 EST
+
+    def test_in_the_first_pass_the_next_slot_is_still_the_nearest(self):
+        # 01:00 EST is earlier on the wall than 01:55 EDT and an hour later in real time.
+        after = _utc(2026, 11, 1, 5, 50)  # 01:50 EDT
+        assert next_fire_after("*/5 * * * *", after, NY) == _utc(2026, 11, 1, 5, 55)
+
+    def test_a_fixed_hour_runs_once_in_the_repeated_hour(self):
+        after = _utc(2026, 11, 1, 5, 30)  # 01:30 EDT, the job's first pass
+        assert next_fire_after("30 1 * * *", after, NY) == _utc(2026, 11, 2, 6, 30)
+
+    def test_the_second_pass_moves_on_from_its_own_slot(self):
+        after = _utc(2026, 11, 1, 6, 0)  # 01:00 EST
+        assert next_fire_after("*/5 * * * *", after, NY) == _utc(2026, 11, 1, 6, 5)
+
+
+class TestDayStart:
+    def test_a_midnight_slot_belongs_to_tomorrow(self):
+        start = day_start(_utc(2026, 7, 1, 15, 0), NY)
+        assert next_fire_after("0 0 * * *", start, NY) == _utc(2026, 7, 2, 4, 0)
+
+    def test_where_midnight_is_in_the_gap_a_slot_in_the_gap_still_runs(self):
+        # America/Santiago, 2026-09-06: 00:00 jumps to 01:00 (04:00 UTC).
+        santiago = ZoneInfo("America/Santiago")
+        start = day_start(_utc(2026, 9, 6, 4, 0, 30), santiago)
+        assert next_fire_after("30 0 * * *", start, santiago) == _utc(2026, 9, 6, 4, 0)
+
+
+def _job_config(db_path) -> Config:
+    return Config(
+        db_path=db_path,
+        users={"alice": UserConfig(timezone="America/New_York")},
+        scheduler=SchedulerConfig(cron_max_staleness_minutes=60),
+    )
+
+
+def _seed_job(db_path, cron, last_run, name="job"):
+    with db.get_db(db_path) as conn:
+        db.register_room(conn, "room1", "alice", origin="talk")
+        conn.execute(
+            """INSERT INTO scheduled_jobs
+               (user_id, name, cron_expression, prompt, conversation_token, enabled,
+                last_run_at, created_at, timezone)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            ("alice", name, cron, "Run", "room1", 1, last_run, last_run, "America/New_York"),
+        )
+
+
+@patch("istota.scheduler._sync_cron_files")
+@patch("istota.scheduler._now")
+def test_a_cron_that_never_fires_costs_only_its_own_job(mock_now, _sync, db_path, caplog):
+    # `0 0 31 2 *` passes croniter.is_valid and has no next date.
+    _seed_job(db_path, "0 0 31 2 *", "2026-07-01 12:00:00", name="a-never")
+    _seed_job(db_path, "* * * * *", "2026-07-01 12:00:00", name="b-every-minute")
+    with caplog.at_level(logging.WARNING, "istota.scheduler"):
+        created = _jobs_at(db_path, mock_now, _utc(2026, 7, 1, 12, 1, 30))
+    assert len(created) == 1
+    assert any("a-never" in r.getMessage() for r in caplog.records)
+
+
+def _jobs_at(db_path, mock_now, instant) -> list[int]:
+    _clock(mock_now, instant)
+    with db.get_db(db_path) as conn:
+        return check_scheduled_jobs(conn, _job_config(db_path))
+
+
+@patch("istota.scheduler._sync_cron_files")
+@patch("istota.scheduler._now")
+class TestScheduledJobsSpringForward:
+    def test_hourly_job_fires_in_the_first_minute_after_the_jump(self, mock_now, _sync, db_path, caplog):
+        _seed_job(db_path, "0 * * * *", "2026-03-08 06:00:00")  # 01:00 EST
+        with caplog.at_level(logging.WARNING, "istota.scheduler"):
+            assert len(_jobs_at(db_path, mock_now, _utc(2026, 3, 8, 7, 0, 30))) == 1
+        assert _stale_warnings(caplog) == []
+
+    def test_two_am_daily_job_runs_once_right_after_the_jump(self, mock_now, _sync, db_path, caplog):
+        _seed_job(db_path, "0 2 * * *", "2026-03-07 07:00:00")  # 02:00 EST on the 7th
+        with caplog.at_level(logging.WARNING, "istota.scheduler"):
+            assert len(_jobs_at(db_path, mock_now, _utc(2026, 3, 8, 7, 0, 30))) == 1
+        assert _stale_warnings(caplog) == []
+
+    def test_a_slot_inside_the_gap_runs_at_the_jump(self, mock_now, _sync, db_path):
+        _seed_job(db_path, "30 2 * * *", "2026-03-07 07:30:00")
+        assert len(_jobs_at(db_path, mock_now, _utc(2026, 3, 8, 7, 0, 30))) == 1
+
+    def test_the_gap_does_not_run_twice(self, mock_now, _sync, db_path):
+        # Stamped by the run at the jump (03:00 EDT); 02:30 shares that instant.
+        _seed_job(db_path, "*/30 * * * *", "2026-03-08 07:00:00")
+        assert _jobs_at(db_path, mock_now, _utc(2026, 3, 8, 7, 20)) == []
+        assert len(_jobs_at(db_path, mock_now, _utc(2026, 3, 8, 7, 30, 30))) == 1
+
+
+@patch("istota.scheduler._sync_cron_files")
+@patch("istota.scheduler._now")
+class TestScheduledJobsFallBack:
+    def test_five_minute_job_keeps_firing_through_fall_back(self, mock_now, _sync, db_path):
+        _seed_job(db_path, "*/5 * * * *", "2026-11-01 05:55:00")  # 01:55 EDT
+        assert len(_jobs_at(db_path, mock_now, _utc(2026, 11, 1, 6, 0, 30))) == 1
+
+    def test_in_the_second_pass_the_next_slot_is_five_real_minutes_on(self, mock_now, _sync, db_path):
+        _seed_job(db_path, "*/5 * * * *", "2026-11-01 06:00:00")  # 01:00 EST
+        assert _jobs_at(db_path, mock_now, _utc(2026, 11, 1, 6, 3)) == []
+        assert len(_jobs_at(db_path, mock_now, _utc(2026, 11, 1, 6, 5, 30))) == 1
+
+    def test_hourly_job_runs_in_both_passes(self, mock_now, _sync, db_path):
+        _seed_job(db_path, "0 * * * *", "2026-11-01 05:00:00")  # 01:00 EDT
+        assert len(_jobs_at(db_path, mock_now, _utc(2026, 11, 1, 6, 0, 30))) == 1
+
+    def test_hourly_job_does_not_refire_inside_the_second_pass(self, mock_now, _sync, db_path):
+        _seed_job(db_path, "0 * * * *", "2026-11-01 06:00:00")  # 01:00 EST
+        assert _jobs_at(db_path, mock_now, _utc(2026, 11, 1, 6, 30)) == []
+
+    def test_daily_job_in_the_repeated_hour_runs_at_its_first_pass(self, mock_now, _sync, db_path):
+        _seed_job(db_path, "30 1 * * *", "2026-10-31 05:30:00")
+        assert len(_jobs_at(db_path, mock_now, _utc(2026, 11, 1, 5, 30, 30))) == 1
+
+    def test_daily_job_in_the_repeated_hour_does_not_run_again(self, mock_now, _sync, db_path):
+        _seed_job(db_path, "30 1 * * *", "2026-11-01 05:30:00")  # ran 01:30 EDT
+        assert _jobs_at(db_path, mock_now, _utc(2026, 11, 1, 6, 30, 30)) == []
+
+
+def _briefing_config(db_path, cron) -> Config:
+    briefing = BriefingConfig(name="b", cron=cron, conversation_token="room1", components={})
+    config = Config(
+        db_path=db_path,
+        users={"alice": UserConfig(timezone="America/New_York", briefings=[briefing])},
+        scheduler=SchedulerConfig(cron_max_staleness_minutes=60),
+    )
+    with db.get_db(db_path) as conn:
+        briefing_row(conn, "alice", "b", cron=cron)
+    return config
+
+
+def _briefings_at(db_path, config, mock_now, instant, last_run) -> list[int]:
+    _clock(mock_now, instant)
+    with db.get_db(db_path) as conn:
+        conn.execute(
+            "INSERT INTO briefing_state (user_id, briefing_name, last_run_at) VALUES (?, ?, ?)",
+            ("alice", "b", last_run),
+        )
+    return check_briefings(db_path, config)
+
+
+@patch("istota.scheduler._now")
+class TestBriefings:
+    def test_two_am_briefing_runs_on_the_spring_forward_day(self, mock_now, db_path, caplog):
+        config = _briefing_config(db_path, "0 2 * * *")
+        with caplog.at_level(logging.WARNING, "istota.scheduler"):
+            created = _briefings_at(
+                db_path, config, mock_now, _utc(2026, 3, 8, 7, 0, 30), "2026-03-07 07:00:00",
+            )
+        assert len(created) == 1
+        assert _stale_warnings(caplog) == []
+
+    def test_hourly_briefing_fires_in_the_first_minute_after_the_jump(self, mock_now, db_path):
+        config = _briefing_config(db_path, "0 * * * *")
+        created = _briefings_at(
+            db_path, config, mock_now, _utc(2026, 3, 8, 7, 0, 30), "2026-03-08 06:00:00",
+        )
+        assert len(created) == 1
+
+    def test_hourly_briefing_runs_in_both_passes_of_fall_back(self, mock_now, db_path):
+        config = _briefing_config(db_path, "0 * * * *")
+        created = _briefings_at(
+            db_path, config, mock_now, _utc(2026, 11, 1, 6, 0, 30), "2026-11-01 05:00:00",
+        )
+        assert len(created) == 1
+
+
+def _block_config(tmp_path, cron) -> Config:
+    cfg = Config(
+        db_path=tmp_path / "istota.db",
+        workspace_path=tmp_path / "mount",
+        users={"alice": UserConfig(timezone="UTC")},
+        scheduler=SchedulerConfig(cron_max_staleness_minutes=60),
+    )
+    cfg.briefings.shared_block_timezone = "America/New_York"
+    db.init_db(cfg.db_path)
+    with db.get_db(cfg.db_path) as conn:
+        db.upsert_shared_block_config(
+            conn, name="hl", cron=cron, title="", directive="",
+            render_mode="synthesis", enabled=True, trusted=False, sources=[],
+        )
+    return cfg
+
+
+def _blocks_at(monkeypatch, cfg, instant) -> list[str]:
+    monkeypatch.setattr(scheduler, "_now", lambda tz=None: instant.astimezone(tz))
+    return scheduler.check_shared_blocks(cfg, run_inline=True)
+
+
+class TestSharedBlocks:
+    @pytest.fixture(autouse=True)
+    def _no_generation(self, monkeypatch):
+        monkeypatch.setattr(
+            "istota.briefings.shared_blocks.run_shared_block",
+            lambda b, config, now=None: {"text": "news"},
+        )
+
+    def test_two_am_block_runs_on_the_spring_forward_day(self, tmp_path, monkeypatch):
+        cfg = _block_config(tmp_path, "0 2 * * *")
+        with db.get_db(cfg.db_path) as conn:
+            # A stamp from before this change: naive wall-clock time in the block's zone.
+            db.set_briefing_shared_block_last_run(conn, "hl", "2026-03-07T02:00:00")
+        assert _blocks_at(monkeypatch, cfg, _utc(2026, 3, 8, 7, 0, 30)) == ["hl"]
+
+    def test_five_minute_block_runs_through_fall_back_without_refiring(self, tmp_path, monkeypatch):
+        cfg = _block_config(tmp_path, "*/5 * * * *")
+        with db.get_db(cfg.db_path) as conn:
+            db.set_briefing_shared_block_last_run(conn, "hl", "2026-11-01T01:50:00")
+        assert _blocks_at(monkeypatch, cfg, _utc(2026, 11, 1, 5, 55, 10)) == ["hl"]
+        assert _blocks_at(monkeypatch, cfg, _utc(2026, 11, 1, 6, 0, 10)) == ["hl"]
+        # The stamp just written is 01:00 EST; read as 01:00 EDT it would refire every tick.
+        assert _blocks_at(monkeypatch, cfg, _utc(2026, 11, 1, 6, 2)) == []
+        assert _blocks_at(monkeypatch, cfg, _utc(2026, 11, 1, 6, 5, 10)) == ["hl"]
+
+
+def test_a_stale_slot_is_measured_in_real_minutes():
+    # 02:00 on the spring-forward day is the 07:00 UTC jump: 30 seconds late, not 60.5 minutes.
+    due = slot_instants(datetime(2026, 3, 8, 2, 0), NY)[0]
+    assert not scheduler._is_stale_fire("x", due, _utc(2026, 3, 8, 7, 0, 30), 60)
+    assert scheduler._is_stale_fire("x", due, due + timedelta(minutes=61), 60)

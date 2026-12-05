@@ -13,8 +13,9 @@ from istota.briefings.sources.kv import SHARED_BLOCK_NAMESPACE
 
 
 def _shared_last_run_utc(value: str | None, tz_name: str) -> str | None:
-    """The scheduler's naive last-run stamp, which is wall-clock time in the
-    shared-block timezone, as ISO UTC: the clock ``run_answered.at`` is on."""
+    """The scheduler's last-run stamp, wall-clock time in the shared-block
+    timezone with its offset (a bare stamp from before #1100 reads as that
+    timezone's), as ISO UTC: the clock ``run_answered.at`` is on."""
     if not value:
         return None
     try:
