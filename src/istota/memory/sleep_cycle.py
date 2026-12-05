@@ -6,7 +6,7 @@ import os
 import stat
 import re
 import time
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -162,6 +162,36 @@ def _windows_per_chunk(
         else:
             out.append(None)
     return out
+
+
+def _episode_window(conn, user_id: str, fact: dict, fact_id: int | None) -> str | None:
+    """The end date an extracted fact gives its chunk, or None (ISSUE-1112).
+
+    Read from the stored fact: the row just inserted, or on a duplicate the
+    current row with the same subject, predicate and object. Only an end after
+    today is a window. A fact that has already ended records history and sets
+    none, so a repeated one is not matched to a current row of a later period;
+    neither does an open-ended match. A near-duplicate that `add_fact` matched
+    on a different object is not looked up, the conservative default.
+    """
+    from .knowledge_graph import get_current_facts, get_fact
+
+    today = date.today().isoformat()
+    if fact_id is not None:
+        stored = get_fact(conn, fact_id)
+        rows = [stored] if stored else []
+    else:
+        own_end = fact.get("valid_until")
+        if own_end and not own_end > today:
+            return None
+        rows = get_current_facts(
+            conn, user_id, subject=fact["subject"],
+            predicate=fact["predicate"], object_val=fact["object"],
+        )
+    if not rows or any(not row.valid_until for row in rows):
+        return None
+    window = max(row.valid_until for row in rows)
+    return window if window > today else None
 
 
 # Sleep-cycle Claude calls run unsandboxed, with no tools, no streaming,
@@ -1247,12 +1277,16 @@ def process_user_sleep_cycle(
     # Insert extracted facts into knowledge graph (non-critical). While we're
     # here, record each episodic fact's effective close date keyed by its
     # source task ref, so the dated-memory chunks it came from can self-suppress
-    # once the episode is over (ISSUE-109 #2). The effective valid_until is read
-    # back from the stored row so lever-1 auto-stamping is reflected too.
+    # once the episode is over (ISSUE-109 #2). The window is read from the
+    # stored fact, so lever-1 auto-stamping and a fact the graph already held
+    # both count (ISSUE-1112).
     episodic_windows: dict[str, str] = {}
+    # A ref with any fact that sets no window is not wholly episodic, so its
+    # chunk keeps standing whatever its other facts say.
+    standing_refs: set[str] = set()
     if extracted_facts:
         try:
-            from .knowledge_graph import ensure_table, add_fact, get_fact
+            from .knowledge_graph import ensure_table, add_fact
             ensure_table(conn)
             inserted = 0
             for fact in extracted_facts:
@@ -1268,15 +1302,21 @@ def process_user_sleep_cycle(
                 )
                 if fact_id is not None:
                     inserted += 1
-                    ref = fact.get("source_ref")
-                    stored = get_fact(conn, fact_id)
-                    if ref and stored and stored.valid_until:
-                        key = f"ref:{ref}"
-                        prev = episodic_windows.get(key)
-                        # Keep the latest close date per ref so a task's
-                        # longest-lived episode governs its chunk.
-                        if prev is None or stored.valid_until > prev:
-                            episodic_windows[key] = stored.valid_until
+                ref = fact.get("source_ref")
+                if not ref:
+                    continue
+                key = f"ref:{ref}"
+                window = _episode_window(conn, user_id, fact, fact_id)
+                if window is None:
+                    standing_refs.add(key)
+                    continue
+                prev = episodic_windows.get(key)
+                # Keep the latest close date per ref so a task's
+                # longest-lived episode governs its chunk.
+                if prev is None or window > prev:
+                    episodic_windows[key] = window
+            for key in standing_refs:
+                episodic_windows.pop(key, None)
             if inserted:
                 logger.info("Inserted %d knowledge facts for %s", inserted, user_id)
         except Exception as e:
@@ -2351,6 +2391,10 @@ def _prune_playbooks(
     return deleted
 
 
+def _now() -> datetime:
+    return datetime.now(ZoneInfo("UTC"))
+
+
 def check_sleep_cycles(conn: "db.sqlite3.Connection", config: Config) -> list[str]:
     """
     Evaluate sleep cycle cron for all users, process when due.
@@ -2374,6 +2418,8 @@ def check_sleep_cycles(conn: "db.sqlite3.Connection", config: Config) -> list[st
         )
         return []
 
+    from ..cron_loader import day_start, next_fire_after
+
     sleep_config = config.sleep_cycle
     processed = []
 
@@ -2385,24 +2431,17 @@ def check_sleep_cycles(conn: "db.sqlite3.Connection", config: Config) -> list[st
         except Exception:
             user_tz = ZoneInfo("UTC")
 
-        now = datetime.now(user_tz)
+        now = _now()
 
-        should_run = False
+        # Wall-clock walk, UTC answer: an aware base misfires across DST (ISSUE-1114).
         last_run_at, _ = db.get_sleep_cycle_last_run(conn, user_id)
-
         if last_run_at:
-            last_run = datetime.fromisoformat(last_run_at)
-            if last_run.tzinfo is None:
-                last_run = last_run.replace(tzinfo=ZoneInfo("UTC"))
-            cron = croniter(sleep_config.cron, last_run.astimezone(user_tz))
-            next_run = cron.get_next(datetime)
-            should_run = now >= next_run
+            base = datetime.fromisoformat(last_run_at)
+            if base.tzinfo is None:
+                base = base.replace(tzinfo=ZoneInfo("UTC"))
         else:
-            # Never run — check if we're past first scheduled time today
-            today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
-            cron = croniter(sleep_config.cron, today_start)
-            next_run = cron.get_next(datetime)
-            should_run = now >= next_run
+            base = day_start(now, user_tz)
+        should_run = now >= next_fire_after(sleep_config.cron, base, user_tz)
 
         if should_run:
             # ISSUE-181: a prior user's failure may have opened the breaker
