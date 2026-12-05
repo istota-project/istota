@@ -2770,11 +2770,6 @@ def process_channel_sleep_cycle(
                 e,
             )
 
-    # Re-index CHANNEL.md as durable channel memory. Done unconditionally each
-    # channel sleep cycle (the file is small, embedding is fast) which also
-    # covers the case where humans edit CHANNEL.md directly via Nextcloud.
-    _reindex_channel_durable(config, conn, conversation_token)
-
     db.set_channel_sleep_cycle_last_run(conn, conversation_token, read_to[1], read_to[0])
 
     return True
@@ -2787,8 +2782,9 @@ def _reindex_channel_durable(
 ) -> None:
     """Re-index CHANNEL.md under source_type=channel_memory_durable.
 
-    Like USER.md indexing — durable, refreshed on file edit (or here, on each
-    channel sleep cycle). Excluded from EPHEMERAL_SOURCE_TYPES so retention
+    Like USER.md indexing — durable, refreshed by the daily
+    `maintain_channel_memory` pass, which reaches a quiet room and picks up a
+    hand edit (ISSUE-1095). Excluded from EPHEMERAL_SOURCE_TYPES so retention
     never deletes it, which is why a missing or blank file clears its rows
     here (ISSUE-1094). Read as `reindex_all` reads it, with the leaf
     `O_NOFOLLOW`: a plain `read_text` indexed whatever a planted link named.
@@ -2799,6 +2795,10 @@ def _reindex_channel_durable(
     if not config.has_workspace:
         return
     try:
+        # An incognito room is outside memory, as in `reindex_all`; the daily
+        # pass visits every room folder, so the check is here, not upstream.
+        if db.room_is_incognito(conn, conversation_token):
+            return
         channel_md = _get_mount_path(config, get_channel_memory_path(conversation_token))
     except Exception:
         return
@@ -2814,7 +2814,7 @@ def _reindex_channel_durable(
             refusal,
         )
     except Exception as e:
-        logger.debug(
+        logger.warning(
             "CHANNEL.md durable indexing failed for %s: %s", conversation_token, e
         )
 
@@ -2986,8 +2986,11 @@ def channel_retention_tokens(
 def maintain_channel_memory(
     config: Config, conn: "db.sqlite3.Connection", conversation_token: str,
 ) -> None:
-    """One room's memory retention, whatever its extraction did."""
+    """One room's memory retention, whatever its extraction did, and the
+    re-index of its CHANNEL.md, which no extraction reaches in a quiet room."""
     csc = config.channel_sleep_cycle
+
+    _reindex_channel_durable(config, conn, conversation_token)
 
     cleanup_old_channel_memory_files(
         config, conversation_token, csc.memory_retention_days
