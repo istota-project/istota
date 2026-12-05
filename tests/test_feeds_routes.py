@@ -323,6 +323,25 @@ class TestGetFeeds:
         assert "Post One" not in titles
         assert "RSS One" not in titles
 
+    def test_after_cursor_pages_from_the_last_row_shown(self, ctx, client):
+        """ISSUE-1108: the exact sort value and id, not a whole second."""
+        _seed(ctx)
+        first = client.get("/istota/api/feeds?limit=1").json()["entries"][0]
+        rest = client.get(
+            "/istota/api/feeds",
+            params={"after_value": first["published_at"], "after_id": first["id"]},
+        ).json()["entries"]
+        everything = client.get("/istota/api/feeds").json()["entries"]
+        assert [e["id"] for e in rest] == [e["id"] for e in everything[1:]]
+
+    def test_after_cursor_comes_as_a_pair(self, ctx, client):
+        _seed(ctx)
+        assert client.get("/istota/api/feeds?after_id=3").status_code == 400
+        assert client.get("/istota/api/feeds?after_value=2026-01-01").status_code == 400
+        # Past SQLite's integer range: refused, not a 500 out of the bind.
+        too_big = client.get("/istota/api/feeds", params={"after_value": "x", "after_id": 2**64})
+        assert too_big.status_code == 422
+
 
 # ---------------------------------------------------------------------------
 # PUT /feeds/entries/{id} + batch — writes hit SQLite
