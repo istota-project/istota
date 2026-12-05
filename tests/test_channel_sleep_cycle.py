@@ -251,8 +251,9 @@ class TestProcessChannelSleepCycle:
                 assert call_args[0][4] == "channel_memory"
 
     @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
-    def test_indexes_durable_channel_md(self, mock_run, mount_config, db_path):
-        """CHANNEL.md is re-indexed under channel_memory_durable each cycle."""
+    def test_leaves_durable_channel_md_to_the_daily_pass(self, mock_run, mount_config, db_path):
+        """CHANNEL.md is re-indexed by `maintain_channel_memory` (ISSUE-1095),
+        not by the extraction, which a quiet room never reaches."""
         mount_config.memory_search = MemorySearchConfig(
             enabled=True,
             auto_index_memory_files=True,
@@ -276,12 +277,8 @@ class TestProcessChannelSleepCycle:
                 process_channel_sleep_cycle(mount_config, conn, "room123")
 
             source_types = [c[0][4] for c in mock_index.call_args_list]
-            assert "channel_memory_durable" in source_types
-            # Verify the call used channel: prefix as user_id
-            durable_call = next(
-                c for c in mock_index.call_args_list if c[0][4] == "channel_memory_durable"
-            )
-            assert durable_call[0][1] == "channel:room123"
+            assert "channel_memory" in source_types
+            assert "channel_memory_durable" not in source_types
 
     @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
     def test_handles_timeout(self, mock_run, mount_config, db_path):

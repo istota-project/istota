@@ -209,6 +209,62 @@ class TestChannelRetention:
             assert _chunk_count(conn, "channel:room123") == 1
 
 
+class TestChannelMdIsReindexedDaily:
+    """ISSUE-1095: CHANNEL.md was re-indexed only at the end of a room's
+    extraction, which a quiet room never reaches, so a removed line kept
+    matching search and recall."""
+
+    @pytest.fixture
+    def search_config(self, config, no_vec):
+        config.memory_search = MemorySearchConfig(enabled=True, auto_index_memory_files=True)
+        config.sleep_cycle.enabled = False
+        config.channel_sleep_cycle.enabled = False
+        return config
+
+    @staticmethod
+    def _durable(conn, token):
+        return [r[0] for r in conn.execute(
+            "SELECT content FROM memory_chunks "
+            "WHERE user_id = ? AND source_type = 'channel_memory_durable'",
+            (f"channel:{token}",),
+        )]
+
+    def test_an_edit_in_a_quiet_room_reaches_the_index(self, search_config):
+        from istota.memory.sleep_cycle import _reindex_channel_durable
+
+        room = search_config.workspace_path / "Channels" / "room123"
+        room.mkdir(parents=True)
+        md = room / "CHANNEL.md"
+        md.write_text("- the wifi password is lanternmoss\n- bins go out tuesday\n")
+        with db.get_db(search_config.db_path) as conn:
+            _reindex_channel_durable(search_config, conn, "room123")
+        md.write_text("- bins go out tuesday\n")
+
+        check_memory_maintenance(search_config)
+
+        with db.get_db(search_config.db_path) as conn:
+            durable = self._durable(conn, "room123")
+        assert durable and not any("lanternmoss" in text for text in durable)
+
+    def test_a_deleted_channel_md_in_a_room_with_no_folder_leaves_the_index(
+        self, search_config,
+    ):
+        from istota.memory.sleep_cycle import _reindex_channel_durable
+
+        room = search_config.workspace_path / "Channels" / "room456"
+        room.mkdir(parents=True)
+        (room / "CHANNEL.md").write_text("- spare key under the heronstone planter\n")
+        with db.get_db(search_config.db_path) as conn:
+            _reindex_channel_durable(search_config, conn, "room456")
+        (room / "CHANNEL.md").unlink()
+        room.rmdir()
+
+        check_memory_maintenance(search_config)
+
+        with db.get_db(search_config.db_path) as conn:
+            assert self._durable(conn, "room456") == []
+
+
 class TestRetentionLeftTheExtractionPath:
     @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
     def test_a_writing_night_prunes_nothing_itself(self, mock_run, config, db_path):

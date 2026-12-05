@@ -206,7 +206,11 @@
     }
   }
 
-  type PageOpts = { offset?: number; before?: number; feedId?: number };
+  type PageOpts = {
+    offset?: number;
+    after?: { value: string; id: number };
+    feedId?: number;
+  };
 
   async function loadPage(opts: PageOpts) {
     const params: Record<string, string> = {
@@ -218,8 +222,9 @@
     if ($selectedCategoryId) params.category_id = String($selectedCategoryId);
     if ($showUnseen) params.status = 'unread';
     if ($showStarred) params.starred = '1';
-    if (opts.before != null) {
-      params.before = String(opts.before);
+    if (opts.after) {
+      params.after_value = opts.after.value;
+      params.after_id = String(opts.after.id);
       params.offset = '0';
     } else {
       params.offset = String(opts.offset ?? 0);
@@ -254,19 +259,18 @@
     try {
       // Under the unread filter, offset is unstable: cards get marked read
       // mid-scroll, shrinking the server's unread pool and shifting offsets.
-      // Use a `before` cursor on the active sort column instead.
+      // Page from the last card shown, by its exact sort value and id: a
+      // whole-second cursor could not get past 50 entries sharing a second,
+      // which one poll stamps on everything it stores (ISSUE-1108).
       let opts: PageOpts;
       if ($showUnseen && entries.length > 0) {
-        const oldest = entries[entries.length - 1];
-        const cursorIso = $sortBy === 'added' ? oldest.created_at : oldest.published_at;
-        const oldestTs = cursorIso ? Math.floor(new Date(cursorIso).getTime() / 1000) : 0;
-        if (!oldestTs) {
+        const last = entries[entries.length - 1];
+        const value = $sortBy === 'added' ? last.created_at : last.published_at;
+        if (!value) {
           hasMore = false;
           return;
         }
-        // +1 to include entries at exactly oldestTs (`before` is strictly
-        // less-than); dedup drops any already-loaded overlap.
-        opts = { before: oldestTs + 1, feedId: $selectedFeedId };
+        opts = { after: { value, id: last.id }, feedId: $selectedFeedId };
       } else {
         opts = { offset: entries.length, feedId: $selectedFeedId };
       }
