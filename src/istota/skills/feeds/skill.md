@@ -18,7 +18,7 @@ Run `istota-skill feeds --help` for the live list. Output is JSON.
 ```bash
 istota-skill feeds list                                  # List subscriptions
 istota-skill feeds categories                            # List categories
-istota-skill feeds entries [--status unread|read|removed] [--feed-id N] [--category SLUG] [--limit N] [--offset N] [--before UNIX_TS]
+istota-skill feeds entries [--status unread|read|removed] [--feed-id N] [--category SLUG] [--limit N] [--offset N] [--after-value V --after-id N]
 istota-skill feeds add --url URL [--title T] [--category SLUG] [--poll-interval-minutes N]
 istota-skill feeds remove --url URL                      # or --id N
 istota-skill feeds refresh [--id N]                      # Clear next_poll_at to mark feeds due now
