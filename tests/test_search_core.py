@@ -128,23 +128,51 @@ async def test_one_term_and_strict_hits_never_relax(monkeypatch):
 
 
 async def test_concurrent_requests_share_provider_bound(monkeypatch):
+    """Three searches over ten providers share one bound of eight calls.
+
+    Each call holds until eight are running together, so reaching the bound
+    depends on nothing but the bound: the old version slept 20 ms and asserted
+    the peak was eight, which a loaded machine missed (ISSUE-1110). A bound per
+    request would let the peak reach 24, and a smaller one would never let
+    eight run, so the peak is held to exactly eight. The thread pool is the
+    test's own, so the host's CPU count cannot be the limit instead.
+    """
     import asyncio
     import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    bound = 8
     lock = threading.Lock()
+    at_bound = threading.Event()
     active = 0
     maximum = 0
+
     def run(*args):
         nonlocal active, maximum
         with lock:
             active += 1
             maximum = max(active, maximum)
-        time.sleep(0.02)
-        with lock:
-            active -= 1
+            if active >= bound:
+                at_bound.set()
+        try:
+            at_bound.wait(timeout=5)
+            # Lingering can only help a broken bound show itself (more calls
+            # pile in); it cannot fail a correct one.
+            time.sleep(0.05)
+        finally:
+            with lock:
+                active -= 1
         return ProviderResult([hit()], False)
+
     monkeypatch.setattr("istota.search.registry.providers", lambda: [provider(str(i), run) for i in range(10)])
-    await asyncio.gather(*(run_search(Mock(), "alice", "falcon") for _ in range(3)))
-    assert maximum == 8
+    pool = ThreadPoolExecutor(max_workers=32)
+    asyncio.get_running_loop().set_default_executor(pool)
+    try:
+        await asyncio.gather(*(run_search(Mock(), "alice", "falcon") for _ in range(3)))
+    finally:
+        pool.shutdown(wait=False)
+    assert at_bound.is_set()
+    assert maximum == bound
 
 
 def test_shared_helpers_keep_web_aliases():
