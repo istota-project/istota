@@ -1004,6 +1004,52 @@ def reindex_durable_file(
     return index_file(conn, user_id, file_path, content, source_type)
 
 
+def prune_other_sources(
+    conn: sqlite3.Connection,
+    user_id: str,
+    source_type: str,
+    keep_source_id: str | None,
+) -> int:
+    """Delete one user's chunks of a single-file source type, except one source.
+
+    ``None`` keeps nothing. For a type with one file per namespace (a room's
+    CHANNEL.md), so rows under another key cannot outlive the file.
+    """
+    rows = conn.execute(
+        "SELECT id FROM memory_chunks WHERE user_id = ? AND source_type = ? "
+        "AND (? IS NULL OR source_id != ?)",
+        (user_id, source_type, keep_source_id, keep_source_id),
+    ).fetchall()
+    if not rows:
+        return 0
+    chunk_ids = [r[0] for r in rows]
+    delete_chunk_ids(conn, chunk_ids)
+    conn.commit()
+    return len(chunk_ids)
+
+
+def reindex_channel_memory(conn: sqlite3.Connection, user_id: str, channel_md: Path) -> int:
+    """Re-index a room's CHANNEL.md under ``user_id`` (``channel:<token>``).
+
+    A room has one durable file, and a task in the room can put a link at its
+    name. `source_path` keys a link by its target, so rows indexed through a
+    link before reads refused one sit under that target's path, outside
+    retention and outside `delete_file_chunks`' keys, and stay searchable from
+    the room (#1061). So every durable row not under the room's own key goes
+    first. That key resolves the room's folder and not the leaf, so a link at
+    the name cannot choose it; the room's own rows survive a refused read, as
+    `reindex_durable_file` intends. Then `reindex_durable_file` as for USER.md.
+    """
+    from istota.storage import read_regular_file  # noqa: PLC0415 - import cycle
+
+    content, refusal = read_regular_file(channel_md)
+    own_key = os.path.join(os.path.realpath(channel_md.parent), channel_md.name)
+    prune_other_sources(conn, user_id, "channel_memory_durable", own_key)
+    return reindex_durable_file(
+        conn, user_id, str(channel_md), "channel_memory_durable", content, refusal,
+    )
+
+
 def reindex_all(
     conn: sqlite3.Connection,
     config,
@@ -1125,12 +1171,7 @@ def reindex_all(
                         os.close(dir_fd)
                 # Durable CHANNEL.md — durable like USER.md, refreshed on edit.
                 # The leaf `O_NOFOLLOW`: no task can rename the room's folder.
-                channel_md = token_dir / "CHANNEL.md"
-                content, reason = read_regular_file(channel_md)
-                n = reindex_durable_file(
-                    conn, channel_user_id, str(channel_md),
-                    "channel_memory_durable", content, reason,
-                )
+                n = reindex_channel_memory(conn, channel_user_id, token_dir / "CHANNEL.md")
                 if n > 0:
                     stats["channel_durable"] += 1
                     stats["chunks"] += n

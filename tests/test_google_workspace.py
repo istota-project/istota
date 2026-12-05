@@ -488,7 +488,8 @@ class TestSetupEnv:
             db.upsert_google_token(conn, "alice", "valid-token", "refresh", future)
         result = setup_env(ctx)
         assert result["GOOGLE_WORKSPACE_CLI_TOKEN"] == "valid-token"
-        assert "GOOGLE_WORKSPACE_CLI_CONFIG_DIR" in result
+        # gws's config dir is the CLI's own, per call, never the model's (#1059).
+        assert "GOOGLE_WORKSPACE_CLI_CONFIG_DIR" not in result
 
     def test_refreshes_expired_token(self, tmp_path, secret_key):
         from istota.skills.google_workspace import setup_env
@@ -508,7 +509,7 @@ class TestSetupEnv:
             result = setup_env(ctx)
 
         assert result["GOOGLE_WORKSPACE_CLI_TOKEN"] == "new-token"
-        assert "GOOGLE_WORKSPACE_CLI_CONFIG_DIR" in result
+        assert "GOOGLE_WORKSPACE_CLI_CONFIG_DIR" not in result
         mock_post.assert_called_once()
         call_kwargs = mock_post.call_args
         assert call_kwargs[1]["data"]["grant_type"] == "refresh_token"

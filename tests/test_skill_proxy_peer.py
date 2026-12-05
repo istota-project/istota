@@ -210,7 +210,7 @@ class TestTheProxysOwnSkillSubprocess:
             f'"{sock_path}" \'{json.dumps(REQUESTS["credential"])}\'\n'
         )
         fake_python.chmod(0o755)
-        monkeypatch.setattr("istota.sandbox.skill_proxy.sys.executable", str(fake_python))
+        monkeypatch.setattr(sys, "executable", str(fake_python))
 
         with _victim(sock_path, ()) as proxy:
             outer = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)

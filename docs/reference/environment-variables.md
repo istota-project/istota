@@ -128,7 +128,7 @@ Some module env vars are resolved at runtime by Python hooks rather than static 
 | Variable | Source |
 |---|---|
 | `GOOGLE_WORKSPACE_CLI_TOKEN` | OAuth access token from DB (injected via `setup_env()` hook, auto-refreshed) |
-| `GOOGLE_WORKSPACE_CLI_CONFIG_DIR` | `{user_temp_dir}/gws_cache`, the `gws` binary's config and cache directory, from the same hook |
+| `GOOGLE_WORKSPACE_CLI_CONFIG_DIR` | A fresh private directory per call, set by the skill's CLI just before it runs `gws`, and never a directory a task can write: `gws` trusts the API descriptions it caches there and sends the user's token to the address they name |
 
 ## Developer
 

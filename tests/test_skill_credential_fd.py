@@ -31,7 +31,7 @@ def skill_program(tmp_path, monkeypatch):
         launcher = tmp_path / "python-skill"
         launcher.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{program}" "$@"\n')
         launcher.chmod(0o700)
-        monkeypatch.setattr("istota.sandbox.skill_proxy.sys.executable", str(launcher))
+        monkeypatch.setattr(sys, "executable", str(launcher))
     return install
 
 
