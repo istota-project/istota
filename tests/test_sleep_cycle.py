@@ -1679,6 +1679,40 @@ class TestEpisodeWindowFromStoredFact:
             assert self._recalled(conn, "lisbon", now=after) == []
 
     @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
+    def test_a_near_duplicate_takes_the_matched_fact_window(
+        self, mock_run, mount_config, db_path,
+    ):
+        from istota.memory.knowledge_graph import add_fact, ensure_table
+        ends = (datetime.now().date() + timedelta(days=60)).isoformat()
+        with db.get_db(db_path) as conn:
+            ensure_table(conn)
+            add_fact(
+                conn, "alice", "alice", "interested_in", "lisbon trip",
+                valid_until=ends,
+            )
+            # add_fact declines "lisbon" as a near-duplicate of "lisbon trip".
+            rows = self._run(mock_run, mount_config, conn, "lisbon", {
+                "subject": "alice", "predicate": "interested_in", "object": "lisbon",
+            })
+            assert [r[0] for r in rows] == [ends]
+            after = (datetime.now().date() + timedelta(days=61)).isoformat()
+            assert self._recalled(conn, "lisbon", now=after) == []
+
+    @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
+    def test_a_near_duplicate_of_an_open_fact_keeps_the_chunk(
+        self, mock_run, mount_config, db_path,
+    ):
+        from istota.memory.knowledge_graph import add_fact, ensure_table
+        with db.get_db(db_path) as conn:
+            ensure_table(conn)
+            add_fact(conn, "alice", "alice", "works_at", "acme corp")
+            rows = self._run(mock_run, mount_config, conn, "acme", {
+                "subject": "alice", "predicate": "works_at", "object": "acme",
+                "valid_until": (datetime.now().date() + timedelta(days=30)).isoformat(),
+            })
+            assert [r[0] for r in rows] == [None]
+
+    @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
     def test_a_repeated_ended_fact_sets_no_window(self, mock_run, mount_config, db_path):
         from istota.memory.knowledge_graph import add_fact, ensure_table
         with db.get_db(db_path) as conn:

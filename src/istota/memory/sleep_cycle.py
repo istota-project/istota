@@ -168,30 +168,25 @@ def _episode_window(conn, user_id: str, fact: dict, fact_id: int | None) -> str 
     """The end date an extracted fact gives its chunk, or None (ISSUE-1112).
 
     Read from the stored fact: the row just inserted, or on a duplicate the
-    current row with the same subject, predicate and object. Only an end after
-    today is a window. A fact that has already ended records history and sets
-    none, so a repeated one is not matched to a current row of a later period;
-    neither does an open-ended match. A near-duplicate that `add_fact` matched
-    on a different object is not looked up, the conservative default.
+    row `add_fact` declined it for, exact or near (`find_duplicate`). Only an
+    end after today is a window. A fact that has already ended records history
+    and sets none, so a repeated one is not matched to a current row of a
+    later period; neither does an open-ended match.
     """
-    from .knowledge_graph import get_current_facts, get_fact
+    from .knowledge_graph import find_duplicate, get_fact
 
-    today = date.today().isoformat()
     if fact_id is not None:
         stored = get_fact(conn, fact_id)
-        rows = [stored] if stored else []
+        end = stored.valid_until if stored else None
     else:
-        own_end = fact.get("valid_until")
-        if own_end and not own_end > today:
-            return None
-        rows = get_current_facts(
-            conn, user_id, subject=fact["subject"],
-            predicate=fact["predicate"], object_val=fact["object"],
+        match = find_duplicate(
+            conn, user_id, fact["subject"], fact["predicate"], fact["object"],
+            valid_from=fact.get("valid_from"), valid_until=fact.get("valid_until"),
         )
-    if not rows or any(not row.valid_until for row in rows):
-        return None
-    window = max(row.valid_until for row in rows)
-    return window if window > today else None
+        if match is None or match.candidate_ended:
+            return None
+        end = match.fact.valid_until
+    return end if end and end > date.today().isoformat() else None
 
 
 # Sleep-cycle Claude calls run unsandboxed, with no tools, no streaming,

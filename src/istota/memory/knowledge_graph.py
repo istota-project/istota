@@ -276,6 +276,148 @@ def _write_audit_row(
         logger.debug("audit insert failed: %s", e)
 
 
+FUZZY_MATCH_TYPES = frozenset({"token_subset", "jaccard"})
+
+
+@dataclass
+class DuplicateMatch:
+    """The stored fact `add_fact` declines a new one for, and how it matched.
+
+    `match_type` is `exact` (a current row with the same object), `history`
+    (the identical ended row) or one of `FUZZY_MATCH_TYPES`. `candidate_ended`
+    says the declined fact had itself already ended.
+    """
+    fact: KnowledgeFact
+    match_type: str
+    candidate_ended: bool
+
+
+def _lifetime(
+    predicate: str, valid_from: str | None, valid_until: str | None, temporary: bool,
+) -> tuple[str | None, bool]:
+    """A new fact's effective `(valid_until, temporary)`, from its normalized predicate."""
+    if predicate in TEMPORARY_PREDICATES:
+        temporary = True
+    # ISSUE-109 lever 1: point-in-time ephemeral facts age out automatically.
+    # Default an expiry only when the caller gave none and the fact isn't
+    # temporary (temporary facts have their own lifecycle). An explicit
+    # valid_until — from the extractor or the runtime skill — always wins.
+    # Anchor the window on valid_from (the event date) when present so a fact
+    # about a long-past event is born already-historical.
+    # The anchor is the day `_iso_day` reads, the one the interval checks
+    # use, so a start with a time of day is not anchored on today instead.
+    if valid_until is None and not temporary and predicate in AUTO_EXPIRE_PREDICATES:
+        anchor = _iso_day(valid_from) or date.today().isoformat()
+        anchor_date = date.fromisoformat(anchor)
+        valid_until = (anchor_date + timedelta(days=DEFAULT_EPHEMERAL_TTL_DAYS)).isoformat()
+    return valid_until, temporary
+
+
+def _ends_before_start(valid_from: str | None, valid_until: str | None) -> bool:
+    start_day, end_day = _iso_day(valid_from), _iso_day(valid_until)
+    return bool(start_day and end_day and end_day < start_day)
+
+
+def _near_duplicate_kind(object_val: str, existing: str) -> str | None:
+    """Which fuzzy rule makes two objects of one predicate the same fact, if any.
+
+    Callers compare objects only, after a predicate-equality gate. Comparing
+    across predicates conflates opposing statements about the same object
+    (`acquired arc desk lamp` vs `disposed_of arc desk lamp`).
+
+    1. Token subset: one object's tokens are a subset of the other's. Catches
+       "python" ⊂ "python 3" and "acme" ⊂ "acme corp"; rejects substring-only
+       collisions like "tech_1" inside "tech_10".
+    2. Word-level Jaccard ≥ FUZZY_DEDUP_THRESHOLD, audited by `add_fact` as
+       `fuzzy_dedup_skip` so dedup quality is observable and tunable.
+    """
+    if object_val and existing:
+        new_tokens = set(object_val.split())
+        existing_tokens = set(existing.split())
+        if new_tokens and existing_tokens and (
+            new_tokens <= existing_tokens or existing_tokens <= new_tokens
+        ):
+            return "token_subset"
+    if _fact_similarity(object_val, existing) >= FUZZY_DEDUP_THRESHOLD:
+        return "jaccard"
+    return None
+
+
+def _find_duplicate(
+    conn: sqlite3.Connection,
+    user_id: str,
+    subject: str,
+    predicate: str,
+    object_val: str,
+    valid_from: str | None,
+    valid_until: str | None,
+    today: str,
+) -> DuplicateMatch | None:
+    """`add_fact`'s dedup rule, over normalized text and the effective end."""
+    is_history = not _open_on(valid_until, today)
+    current_rows = conn.execute(
+        "SELECT * FROM knowledge_facts "
+        "WHERE user_id = ? AND subject = ? AND predicate = ? "
+        f"AND {CURRENT_FACT_SQL}",
+        (user_id, subject, predicate, today),
+    ).fetchall()
+    if is_history:
+        # A current row that began after this fact ended covers another period.
+        end_day = _iso_day(valid_until) or valid_until
+        current_rows = [
+            r for r in current_rows if (_iso_day(r["valid_from"]) or "") <= end_day
+        ]
+
+    # Of several current rows with the same object, the longest-lived is the match.
+    exact = [r for r in current_rows if r["object"] == object_val]
+    if exact:
+        row = max(exact, key=lambda r: (r["valid_until"] is None, r["valid_until"] or ""))
+        return DuplicateMatch(_row_to_fact(row), "exact", is_history)
+    if is_history:
+        # Not a unique index: that would be a schema change (ISSUE-1084).
+        row = conn.execute(
+            "SELECT * FROM knowledge_facts "
+            "WHERE user_id = ? AND subject = ? AND predicate = ? AND object = ? "
+            "AND valid_from IS ? AND valid_until = ?",
+            (user_id, subject, predicate, object_val, valid_from, valid_until),
+        ).fetchone()
+        if row is not None:
+            return DuplicateMatch(_row_to_fact(row), "history", True)
+
+    for row in current_rows:
+        kind = _near_duplicate_kind(object_val, row["object"])
+        if kind is not None:
+            return DuplicateMatch(_row_to_fact(row), kind, is_history)
+    return None
+
+
+def find_duplicate(
+    conn: sqlite3.Connection,
+    user_id: str,
+    subject: str,
+    predicate: str,
+    object_val: str,
+    valid_from: str | None = None,
+    valid_until: str | None = None,
+    temporary: bool = False,
+) -> DuplicateMatch | None:
+    """The stored fact `add_fact` would decline these arguments for. Read-only.
+
+    None when `add_fact` would insert them, or declines them for ending
+    before they start.
+    """
+    subject = _normalize(subject)
+    predicate = _normalize(predicate)
+    object_val = _normalize(object_val)
+    valid_until, _ = _lifetime(predicate, valid_from, valid_until, temporary)
+    if _ends_before_start(valid_from, valid_until):
+        return None
+    return _find_duplicate(
+        conn, user_id, subject, predicate, object_val, valid_from, valid_until,
+        date.today().isoformat(),
+    )
+
+
 def add_fact(
     conn: sqlite3.Connection,
     user_id: str,
@@ -308,93 +450,31 @@ def add_fact(
     subject = _normalize(subject)
     predicate = _normalize(predicate)
     object_val = _normalize(object_val)
+    valid_until, temporary = _lifetime(predicate, valid_from, valid_until, temporary)
 
-    if predicate in TEMPORARY_PREDICATES:
-        temporary = True
-
-    # ISSUE-109 lever 1: point-in-time ephemeral facts age out automatically.
-    # Default an expiry only when the caller gave none and the fact isn't
-    # temporary (temporary facts have their own lifecycle). An explicit
-    # valid_until — from the extractor or the runtime skill — always wins.
-    # Anchor the window on valid_from (the event date) when present so a fact
-    # about a long-past event is born already-historical.
-    # The anchor is the day `_iso_day` reads, the one the interval checks below
-    # use, so a start with a time of day is not anchored on today instead.
-    if valid_until is None and not temporary and predicate in AUTO_EXPIRE_PREDICATES:
-        anchor = _iso_day(valid_from) or date.today().isoformat()
-        anchor_date = date.fromisoformat(anchor)
-        valid_until = (anchor_date + timedelta(days=DEFAULT_EPHEMERAL_TTL_DAYS)).isoformat()
-
-    start_day, end_day = _iso_day(valid_from), _iso_day(valid_until)
-    if start_day and end_day and end_day < start_day:
+    if _ends_before_start(valid_from, valid_until):
         logger.warning(
             "Skipping a knowledge fact that ends before it starts (%s, %s)",
-            start_day, end_day,
+            _iso_day(valid_from), _iso_day(valid_until),
         )
         return None
 
     today = date.today().isoformat()
     is_history = not _open_on(valid_until, today)
-    current_rows = conn.execute(
-        "SELECT id, predicate, object, valid_from FROM knowledge_facts "
-        "WHERE user_id = ? AND subject = ? AND predicate = ? "
-        f"AND {CURRENT_FACT_SQL}",
-        (user_id, subject, predicate, today),
-    ).fetchall()
-    if is_history:
-        # A current row that began after this fact ended covers another period.
-        end_day = _iso_day(valid_until) or valid_until
-        current_rows = [r for r in current_rows if (_iso_day(r[3]) or "") <= end_day]
-
-    # Exact duplicate: same subject+predicate+object, still current.
-    if any(row[2] == object_val for row in current_rows):
-        return None
-    # Not a unique index: that would be a schema change (ISSUE-1084).
-    if is_history and conn.execute(
-        "SELECT 1 FROM knowledge_facts "
-        "WHERE user_id = ? AND subject = ? AND predicate = ? AND object = ? "
-        "AND valid_from IS ? AND valid_until = ?",
-        (user_id, subject, predicate, object_val, valid_from, valid_until),
-    ).fetchone():
-        return None
-
-    # Fuzzy dedup: catch near-duplicate facts for the same subject, but
-    # ONLY when the new and existing facts share a predicate. Predicates
-    # carry meaning; comparing across predicates conflates opposing
-    # statements about the same object (e.g. `acquired arc desk lamp` vs
-    # `disposed_of arc desk lamp`) and silently drops the second.
-    #
-    # Two-stage check, both scoped to identical predicates and operating
-    # on object tokens only:
-    #   1. Token-subset fast-path — one object's tokens are a subset of
-    #      the other's. Catches "python" ⊂ "python 3" and "acme" ⊂
-    #      "acme corp"; rejects substring-only collisions like "tech_1"
-    #      inside "tech_10" (different tokens, neither a subset).
-    #   2. Word-level Jaccard on objects ≥ FUZZY_DEDUP_THRESHOLD (paired
-    #      with audit logging via op="fuzzy_dedup_skip" so dedup quality
-    #      is observable and tunable, not silent).
-    near_matches = current_rows
-    new_obj_tokens = set(object_val.split())
-    for row in near_matches:
-        # Predicates are guaranteed equal by the WHERE clause above.
-        is_token_subset = False
-        if object_val and row[2]:
-            existing_obj_tokens = set(row[2].split())
-            if new_obj_tokens and existing_obj_tokens:
-                is_token_subset = (
-                    new_obj_tokens <= existing_obj_tokens
-                    or existing_obj_tokens <= new_obj_tokens
-                )
-        if is_token_subset or _fact_similarity(object_val, row[2]) >= FUZZY_DEDUP_THRESHOLD:
-            new_sig = f"{predicate} {object_val}".strip()
-            existing_sig = f"{row[1]} {row[2]}".strip()
+    match = _find_duplicate(
+        conn, user_id, subject, predicate, object_val, valid_from, valid_until, today,
+    )
+    if match is not None:
+        if match.match_type in FUZZY_MATCH_TYPES:
+            matched = match.fact
             logger.debug(
-                "Skipping near-duplicate fact: '%s' ≈ '%s'", new_sig, existing_sig
+                "Skipping near-duplicate fact: '%s %s' ≈ '%s %s'",
+                predicate, object_val, matched.predicate, matched.object,
             )
             # Surface the skip so users can inspect dedup quality. `fact_id`
             # is the existing match the candidate collided with.
             _write_audit_row(
-                conn, user_id, row[0], "fuzzy_dedup_skip",
+                conn, user_id, matched.id, "fuzzy_dedup_skip",
                 before_json=None,
                 after_json=_audit_dict_json({
                     "subject": subject,
@@ -403,15 +483,15 @@ def add_fact(
                     "valid_from": valid_from,
                     "valid_until": valid_until,
                     "temporary": int(temporary),
-                    "matched_predicate": row[1],
-                    "matched_object": row[2],
-                    "matched_fact_id": row[0],
-                    "match_type": "token_subset" if is_token_subset else "jaccard",
+                    "matched_predicate": matched.predicate,
+                    "matched_object": matched.object,
+                    "matched_fact_id": matched.id,
+                    "match_type": match.match_type,
                 }),
                 source_task_id=source_task_id,
                 source_type=source_type,
             )
-            return None
+        return None
 
     # Supersession for single-valued predicates: only a permanent fact that
     # is itself current replaces anything. One that has already ended is
@@ -706,7 +786,6 @@ def get_current_facts(
     user_id: str,
     subject: str | None = None,
     predicate: str | None = None,
-    object_val: str | None = None,
 ) -> list[KnowledgeFact]:
     """Get all currently valid facts, optionally filtered."""
     today = date.today().isoformat()
@@ -719,10 +798,6 @@ def get_current_facts(
     if predicate:
         sql += " AND predicate = ?"
         params.append(_normalize(predicate))
-    if object_val is not None:
-        sql += " AND object = ?"
-        params.append(_normalize(object_val))
-
     sql += " ORDER BY subject, predicate, created_at"
     return [_row_to_fact(row) for row in conn.execute(sql, params)]
 

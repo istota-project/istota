@@ -20,6 +20,7 @@ from istota.memory.knowledge_graph import (
     cleanup_old_audit_rows,
     delete_fact,
     ensure_table,
+    find_duplicate,
     format_facts_for_prompt,
     get_current_facts,
     get_entity_timeline,
@@ -1002,6 +1003,94 @@ class TestFuzzyDedup:
         id2 = add_fact(conn, "user1", "bob", "is_allergic_to", "sesame seeds")
         assert id1 is not None
         assert id2 is not None
+
+
+class TestFindDuplicate:
+    """`find_duplicate` names the row `add_fact` declines a fact for, read-only."""
+
+    def _future(self, days):
+        return (date.today() + timedelta(days=days)).isoformat()
+
+    def test_exact_current_match(self, conn):
+        fid = add_fact(conn, "alice", "alice", "visiting", "lisbon",
+                       valid_until=self._future(30))
+        match = find_duplicate(conn, "alice", "Alice", "visiting", "Lisbon")
+        assert match.fact.id == fid
+        assert match.match_type == "exact"
+        assert match.candidate_ended is False
+
+    def test_near_duplicate_of_a_different_object(self, conn):
+        fid = add_fact(conn, "alice", "alice", "interested_in", "lisbon trip",
+                       valid_until=self._future(30))
+        match = find_duplicate(conn, "alice", "alice", "interested_in", "lisbon")
+        assert match.fact.id == fid
+        assert match.fact.object == "lisbon trip"
+        assert match.match_type == "token_subset"
+
+    def test_jaccard_match(self, conn):
+        # 3 shared of 5 tokens, neither a subset of the other.
+        fid = add_fact(conn, "alice", "bob", "uses_tech", "python java go rust")
+        match = find_duplicate(conn, "alice", "bob", "uses_tech", "python java go ruby")
+        assert match.fact.id == fid
+        assert match.match_type == "jaccard"
+
+    def test_identical_ended_row_is_a_history_match(self, conn):
+        fid = add_fact(conn, "alice", "alice", "worked_at", "initech",
+                       valid_until="2020-06-30")
+        match = find_duplicate(conn, "alice", "alice", "worked_at", "initech",
+                               valid_until="2020-06-30")
+        assert match.fact.id == fid
+        assert match.match_type == "history"
+        assert match.candidate_ended is True
+
+    def test_the_longest_lived_exact_row_is_the_match(self, conn):
+        dated = add_fact(conn, "alice", "alice", "visiting", "lisbon",
+                         valid_from="2026-01-01", valid_until=self._future(30))
+        conn.execute(
+            "INSERT INTO knowledge_facts (user_id, subject, predicate, object) "
+            "VALUES ('alice', 'alice', 'visiting', 'lisbon')"
+        )
+        match = find_duplicate(conn, "alice", "alice", "visiting", "lisbon")
+        assert match.fact.id != dated
+        assert match.fact.valid_until is None
+
+    def test_writes_nothing(self, conn):
+        add_fact(conn, "alice", "bob", "uses_tech", "python java")
+        before = conn.execute(
+            "SELECT (SELECT COUNT(*) FROM knowledge_facts), "
+            "(SELECT COUNT(*) FROM knowledge_facts_audit)"
+        ).fetchone()
+        assert find_duplicate(conn, "alice", "bob", "uses_tech", "python java rust")
+        after = conn.execute(
+            "SELECT (SELECT COUNT(*) FROM knowledge_facts), "
+            "(SELECT COUNT(*) FROM knowledge_facts_audit)"
+        ).fetchone()
+        assert tuple(before) == tuple(after)
+
+    @pytest.mark.parametrize("candidate", [
+        ("alice", "visiting", "lisbon", None, None),
+        ("alice", "visiting", "lisbon old town", None, None),
+        ("alice", "visiting", "porto", None, None),
+        ("alice", "worked_at", "initech", None, "2020-06-30"),
+        ("alice", "worked_at", "initech", "2019-01-01", "2020-06-30"),
+        ("alice", "worked_at", "initrode", None, "2020-06-30"),
+        ("alice", "interested_in", "porto trip", "2020-01-01", None),
+        ("alice", "visiting", "lisbon", "2026-03-01", "2026-02-01"),
+    ])
+    def test_agrees_with_add_fact(self, conn, candidate):
+        add_fact(conn, "alice", "alice", "visiting", "lisbon old town",
+                 valid_until=self._future(30))
+        add_fact(conn, "alice", "alice", "worked_at", "initech",
+                 valid_until="2020-06-30")
+        add_fact(conn, "alice", "alice", "interested_in", "porto trip",
+                 valid_from="2020-01-01")
+        subject, predicate, obj, start, end = candidate
+        match = find_duplicate(conn, "alice", subject, predicate, obj,
+                               valid_from=start, valid_until=end)
+        inserted = add_fact(conn, "alice", subject, predicate, obj,
+                            valid_from=start, valid_until=end)
+        ends_before_start = bool(start and end and end < start)
+        assert (match is not None) == (inserted is None and not ends_before_start)
 
 
 class TestTokenize:
