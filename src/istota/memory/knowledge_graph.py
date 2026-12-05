@@ -295,7 +295,11 @@ def add_fact(
     it starts.
 
     Dedup rules:
-    - Same (user_id, subject, predicate, object) with overlapping validity → skip
+    - Same (user_id, subject, predicate, object), or a near-duplicate
+      object, still current → skip. For a fact that has already ended, only
+      a current row that began by the time it ended counts.
+    - A fact that has already ended: the identical row, with the same
+      valid_from and valid_until → skip
     - For single-valued predicates, when the new fact is itself current: a
       different object still current at the new fact's start, and starting
       no later than it → supersede (end the old at that start, insert new)
@@ -329,17 +333,30 @@ def add_fact(
         )
         return None
 
-    # Check for exact duplicate (same subject+predicate+object, still current)
     today = date.today().isoformat()
-    existing = conn.execute(
-        "SELECT id FROM knowledge_facts "
-        "WHERE user_id = ? AND subject = ? AND predicate = ? AND object = ? "
+    is_history = not _open_on(valid_until, today)
+    current_rows = conn.execute(
+        "SELECT id, predicate, object, valid_from FROM knowledge_facts "
+        "WHERE user_id = ? AND subject = ? AND predicate = ? "
         f"AND {CURRENT_FACT_SQL}",
-        (user_id, subject, predicate, object_val, today),
-    ).fetchone()
+        (user_id, subject, predicate, today),
+    ).fetchall()
+    if is_history:
+        # A current row that began after this fact ended covers another period.
+        end_day = _iso_day(valid_until) or valid_until
+        current_rows = [r for r in current_rows if (_iso_day(r[3]) or "") <= end_day]
 
-    if existing:
-        return None  # Duplicate
+    # Exact duplicate: same subject+predicate+object, still current.
+    if any(row[2] == object_val for row in current_rows):
+        return None
+    # Not a unique index: that would be a schema change (ISSUE-1084).
+    if is_history and conn.execute(
+        "SELECT 1 FROM knowledge_facts "
+        "WHERE user_id = ? AND subject = ? AND predicate = ? AND object = ? "
+        "AND valid_from IS ? AND valid_until = ?",
+        (user_id, subject, predicate, object_val, valid_from, valid_until),
+    ).fetchone():
+        return None
 
     # Fuzzy dedup: catch near-duplicate facts for the same subject, but
     # ONLY when the new and existing facts share a predicate. Predicates
@@ -356,12 +373,7 @@ def add_fact(
     #   2. Word-level Jaccard on objects ≥ FUZZY_DEDUP_THRESHOLD (paired
     #      with audit logging via op="fuzzy_dedup_skip" so dedup quality
     #      is observable and tunable, not silent).
-    near_matches = conn.execute(
-        "SELECT id, predicate, object FROM knowledge_facts "
-        "WHERE user_id = ? AND subject = ? AND predicate = ? "
-        f"AND {CURRENT_FACT_SQL}",
-        (user_id, subject, predicate, today),
-    ).fetchall()
+    near_matches = current_rows
     new_obj_tokens = set(object_val.split())
     for row in near_matches:
         # Predicates are guaranteed equal by the WHERE clause above.
@@ -404,11 +416,7 @@ def add_fact(
     # Supersession for single-valued predicates: only a permanent fact that
     # is itself current replaces anything. One that has already ended is
     # history and leaves the current value alone (ISSUE-1082).
-    if (
-        predicate in SINGLE_VALUED_PREDICATES
-        and not temporary
-        and _open_on(valid_until, today)
-    ):
+    if predicate in SINGLE_VALUED_PREDICATES and not temporary and not is_history:
         new_start = _iso_day(valid_from) or today
         # A different value still current at the new start is replaced,
         # whether or not it carried an end of its own (ISSUE-1081). The same

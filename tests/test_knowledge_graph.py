@@ -1542,3 +1542,59 @@ class TestAHistoricalFactLeavesTheCurrentValueAlone:
                         valid_from="2020-06-30", valid_until="2018-01-01") is None
         assert get_fact(conn, acme).valid_until is None
         assert [f.object for f in get_entity_timeline(conn, "alice", "alice")] == ["acme"]
+
+
+class TestAnEndedFactIsDedupedAsHistory:
+    """ISSUE-1084: a fact that arrives already ended is a duplicate of an
+    identical ended row, and is compared with ended rows rather than with
+    the current ones."""
+
+    def test_the_same_ended_fact_is_stored_once(self, conn, frozen_today):
+        ids = [
+            add_fact(conn, "alice", "alice", "traveled_to", "lisbon",
+                     valid_from="2025-05-01", valid_until="2025-05-10")
+            for _ in range(3)
+        ]
+        assert ids[0] is not None
+        assert ids[1:] == [None, None]
+        assert get_fact_count(conn, "alice")["total"] == 1
+
+    def test_an_auto_expired_fact_with_an_old_start_is_stored_once(self, conn, frozen_today):
+        first = add_fact(conn, "alice", "alice", "traveled_to", "lisbon",
+                         valid_from="2025-05-01")
+        assert get_fact(conn, first).valid_until == "2025-07-30"
+        assert add_fact(conn, "alice", "alice", "traveled_to", "lisbon",
+                        valid_from="2025-05-01") is None
+
+    def test_an_ended_fact_with_no_start_is_stored_once(self, conn, frozen_today):
+        assert add_fact(conn, "alice", "alice", "has_role", "treasurer",
+                        valid_until="2025-01-01") is not None
+        assert add_fact(conn, "alice", "alice", "has_role", "treasurer",
+                        valid_until="2025-01-01") is None
+
+    def test_a_different_interval_is_another_fact(self, conn, frozen_today):
+        add_fact(conn, "alice", "alice", "traveled_to", "lisbon",
+                 valid_from="2025-05-01", valid_until="2025-05-10")
+        assert add_fact(conn, "alice", "alice", "traveled_to", "lisbon",
+                        valid_from="2026-02-01", valid_until="2026-02-07") is not None
+
+    def test_an_ended_fact_is_not_a_duplicate_of_the_current_one(self, conn, frozen_today):
+        add_fact(conn, "alice", "alice", "works_at", "acme corp",
+                 valid_from="2024-03-01")
+        exact = add_fact(conn, "alice", "alice", "works_at", "acme corp",
+                         valid_from="2015-01-01", valid_until="2017-06-30")
+        near = add_fact(conn, "alice", "alice", "works_at", "acme",
+                        valid_from="2015-01-01", valid_until="2017-06-30")
+        assert exact is not None
+        assert near is not None
+        assert [f.object for f in get_current_facts(conn, "alice")] == ["acme corp"]
+
+    def test_an_ended_fact_inside_a_current_ones_period_is_a_duplicate(
+        self, conn, frozen_today,
+    ):
+        add_fact(conn, "alice", "alice", "interested_in", "rust")
+        assert add_fact(conn, "alice", "alice", "interested_in", "rust",
+                        valid_from="2026-02-01") is None
+        assert add_fact(conn, "alice", "alice", "interested_in", "rust lang",
+                        valid_from="2026-02-01") is None
+        assert get_fact_count(conn, "alice")["total"] == 1
