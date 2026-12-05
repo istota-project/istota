@@ -169,6 +169,8 @@ When `[sleep_cycle] curate_user_memory = true` (opt-in, off by default), the use
 
 The curator works on bullets. `append` lands in a section's top region (the lines before its first `### subheading`) unless the op names a subsection, and `remove` and `replace` reach a bullet anywhere in the section, subsections included. Paragraphs and the `### ` heading lines themselves are never matched or removed. A section that is wholly stale can be dropped whole with `remove_heading`.
 
+An op names a section by its `## ` heading with surrounding spaces ignored, so `"Preferences "` is the existing `## Preferences` and `add_heading` refuses it as `heading_exists`. A file that already has two `## ` sections with the same name, from a hand edit or an older release, is treated as one section: `remove` and `replace` reach a bullet in either, `append` lands in the first, `show` prints both and `remove_heading` drops both. Nothing merges them; join them by hand if you want one section.
+
 To keep a section exactly as you wrote it, pin it (below). A `### subheading` does not protect the bullets under it.
 
 ### Pinned sections

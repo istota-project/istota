@@ -110,7 +110,8 @@ def build_op_curation_prompt(
     parts.append(
         "## How ops are applied\n"
         "\n"
-        "- Headings are matched **case-sensitive exact** against the structure shown above.\n"
+        "- Headings are matched **case-sensitive exact** (surrounding spaces ignored) against the\n"
+        "  structure shown above.\n"
         "  Copy the heading text verbatim.\n"
         '- "Bullet" means a line starting with `-`, `*`, or `1.` (etc). Paragraphs and `### subheading`\n'
         "  lines themselves are NOT bullets and are NEVER matched or removed by these ops.\n"
@@ -122,6 +123,8 @@ def build_op_curation_prompt(
         "- `append` deduplicates: identical bullet text in the target region produces no change.\n"
         "- `replace` preserves the matched bullet's indentation; an identical rewrite is a no-op.\n"
         "- `remove_heading` deletes the entire section — use it only for sections that are wholly stale.\n"
+        "  Where two `## ` sections share a name, an op on that name covers both: `remove_heading`\n"
+        "  deletes both, and `remove` / `replace` match bullets in either.\n"
         "- `add_heading` rejects existing names; use `append` to add a bullet under an existing heading."
     )
 
