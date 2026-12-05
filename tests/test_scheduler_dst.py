@@ -283,3 +283,98 @@ def test_a_stale_slot_is_measured_in_real_minutes():
     due = slot_instants(datetime(2026, 3, 8, 2, 0), NY)[0]
     assert not scheduler._is_stale_fire("x", due, _utc(2026, 3, 8, 7, 0, 30), 60)
     assert scheduler._is_stale_fire("x", due, due + timedelta(minutes=61), 60)
+
+
+# The user sleep cycle (#1114), America/Los_Angeles: on 8 March 2026 02:00 PST
+# jumps to 03:00 PDT at 10:00 UTC; on 1 November 02:00 PDT falls back to 01:00
+# PST at 09:00 UTC.
+LA = ZoneInfo("America/Los_Angeles")
+
+
+def _sleep_runs(db_path, cron, start, end, last_run=None):
+    """Tick the sleep cycle every five minutes from `start` to `end` and return
+    the local wall times it ran at, stamping each run as the cycle does."""
+    from istota.config import SleepCycleConfig
+    from istota.memory import sleep_cycle
+
+    cfg = Config(
+        db_path=db_path,
+        users={"alice": UserConfig(timezone="America/Los_Angeles")},
+        sleep_cycle=SleepCycleConfig(enabled=True, cron=cron),
+    )
+    clock = {"now": start}
+    runs = []
+
+    def _stamp(conn, instant):
+        conn.execute(
+            "INSERT INTO sleep_cycle_state (user_id, last_run_at) VALUES ('alice', ?) "
+            "ON CONFLICT (user_id) DO UPDATE SET last_run_at = excluded.last_run_at",
+            (instant.strftime("%Y-%m-%d %H:%M:%S"),),
+        )
+
+    def _process(config, conn, user_id):
+        _stamp(conn, clock["now"])
+        runs.append(clock["now"].astimezone(LA).strftime("%m-%d %H:%M %Z"))
+        return True
+
+    with db.get_db(db_path) as conn:
+        if last_run is not None:
+            _stamp(conn, last_run)
+        with patch.object(sleep_cycle, "_now", lambda: clock["now"]), \
+                patch.object(sleep_cycle, "process_user_sleep_cycle", _process):
+            while clock["now"] <= end:
+                sleep_cycle.check_sleep_cycles(conn, cfg)
+                clock["now"] += timedelta(minutes=5)
+    return runs
+
+
+class TestUserSleepCycle:
+    def test_a_slot_in_the_shifted_hour_runs_once_after_spring_forward(self, db_path):
+        runs = _sleep_runs(
+            db_path, "30 1 * * *", _utc(2026, 3, 7, 9, 0), _utc(2026, 3, 10, 12, 0),
+            last_run=_utc(2026, 3, 6, 9, 30),
+        )
+        assert runs == [
+            "03-07 01:30 PST", "03-08 01:30 PST", "03-09 01:30 PDT", "03-10 01:30 PDT",
+        ]
+
+    def test_the_default_slot_runs_at_the_jump_on_the_spring_forward_day(self, db_path):
+        runs = _sleep_runs(
+            db_path, "0 2 * * *", _utc(2026, 3, 7, 9, 0), _utc(2026, 3, 10, 12, 0),
+            last_run=_utc(2026, 3, 6, 10, 0),
+        )
+        assert runs == [
+            "03-07 02:00 PST", "03-08 03:00 PDT", "03-09 02:00 PDT", "03-10 02:00 PDT",
+        ]
+
+    def test_a_slot_in_the_repeated_hour_runs_once_on_time_through_fall_back(self, db_path):
+        runs = _sleep_runs(
+            db_path, "30 1 * * *", _utc(2026, 10, 31, 8, 0), _utc(2026, 11, 3, 12, 0),
+            last_run=_utc(2026, 10, 30, 8, 30),
+        )
+        assert runs == [
+            "10-31 01:30 PDT", "11-01 01:30 PDT", "11-02 01:30 PST", "11-03 01:30 PST",
+        ]
+
+    def test_the_default_slot_runs_on_time_through_fall_back(self, db_path):
+        runs = _sleep_runs(
+            db_path, "0 2 * * *", _utc(2026, 10, 31, 8, 0), _utc(2026, 11, 3, 12, 0),
+            last_run=_utc(2026, 10, 30, 9, 0),
+        )
+        assert runs == [
+            "10-31 02:00 PDT", "11-01 02:00 PST", "11-02 02:00 PST", "11-03 02:00 PST",
+        ]
+
+    def test_a_user_who_never_ran_starts_on_the_fall_back_day(self, db_path):
+        # 00:00 PDT on 1 November, nothing recorded for alice yet.
+        runs = _sleep_runs(
+            db_path, "0 2 * * *", _utc(2026, 11, 1, 7, 0), _utc(2026, 11, 2, 12, 0),
+        )
+        assert runs == ["11-01 02:00 PST", "11-02 02:00 PST"]
+
+    def test_a_user_who_never_ran_starts_on_the_spring_forward_day(self, db_path):
+        # 00:00 PST on 8 March; 02:00 does not exist that day and runs at the jump.
+        runs = _sleep_runs(
+            db_path, "0 2 * * *", _utc(2026, 3, 8, 8, 0), _utc(2026, 3, 9, 12, 0),
+        )
+        assert runs == ["03-08 03:00 PDT", "03-09 02:00 PDT"]

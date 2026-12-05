@@ -2391,6 +2391,10 @@ def _prune_playbooks(
     return deleted
 
 
+def _now() -> datetime:
+    return datetime.now(ZoneInfo("UTC"))
+
+
 def check_sleep_cycles(conn: "db.sqlite3.Connection", config: Config) -> list[str]:
     """
     Evaluate sleep cycle cron for all users, process when due.
@@ -2414,6 +2418,8 @@ def check_sleep_cycles(conn: "db.sqlite3.Connection", config: Config) -> list[st
         )
         return []
 
+    from ..cron_loader import day_start, next_fire_after
+
     sleep_config = config.sleep_cycle
     processed = []
 
@@ -2425,24 +2431,17 @@ def check_sleep_cycles(conn: "db.sqlite3.Connection", config: Config) -> list[st
         except Exception:
             user_tz = ZoneInfo("UTC")
 
-        now = datetime.now(user_tz)
+        now = _now()
 
-        should_run = False
+        # Wall-clock walk, UTC answer: an aware base misfires across DST (ISSUE-1114).
         last_run_at, _ = db.get_sleep_cycle_last_run(conn, user_id)
-
         if last_run_at:
-            last_run = datetime.fromisoformat(last_run_at)
-            if last_run.tzinfo is None:
-                last_run = last_run.replace(tzinfo=ZoneInfo("UTC"))
-            cron = croniter(sleep_config.cron, last_run.astimezone(user_tz))
-            next_run = cron.get_next(datetime)
-            should_run = now >= next_run
+            base = datetime.fromisoformat(last_run_at)
+            if base.tzinfo is None:
+                base = base.replace(tzinfo=ZoneInfo("UTC"))
         else:
-            # Never run — check if we're past first scheduled time today
-            today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
-            cron = croniter(sleep_config.cron, today_start)
-            next_run = cron.get_next(datetime)
-            should_run = now >= next_run
+            base = day_start(now, user_tz)
+        should_run = now >= next_fire_after(sleep_config.cron, base, user_tz)
 
         if should_run:
             # ISSUE-181: a prior user's failure may have opened the breaker
