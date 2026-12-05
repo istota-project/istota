@@ -7930,3 +7930,68 @@ class TestLinkedResourceBinds:
     def test_skips_with_no_sandbox_and_when_not_probing(self, monkeypatch):
         assert self._check(monkeypatch, sandboxed=False).status == SKIP
         assert self._check(monkeypatch, probe=False).status == SKIP
+
+
+class TestMemoryVectorSearch:
+    """ISSUE-1096: on arm64 the pinned sqlite-vec failed to load and memory
+    search ran BM25 only, with nothing anywhere saying so."""
+
+    def _run(self, config, monkeypatch, status):
+        from istota.memory import search as search_mod
+
+        monkeypatch.setattr(search_mod, "vector_search_status", lambda: status)
+        return run_checks(config, only=("memory.vector_search",))[0]
+
+    def test_a_load_failure_warns_with_the_reason(self, make_config, monkeypatch):
+        r = self._run(make_config(), monkeypatch, ("failed", "vec0.so: wrong ELF class: ELFCLASS32"))
+        assert r.status == WARN
+        assert "ELFCLASS32" in r.detail and "BM25 only" in r.detail
+        assert r.remedy
+        assert r.scope == IMAGE
+
+    def test_loaded_is_ok_naming_the_version(self, make_config, monkeypatch):
+        r = self._run(make_config(), monkeypatch, ("loaded", "v0.1.9"))
+        assert r.status == OK
+        assert "v0.1.9" in r.detail
+
+    @pytest.mark.parametrize("state", ["not_installed", "no_embeddings"])
+    def test_an_install_without_the_extra_skips_and_says_bm25(self, make_config, monkeypatch, state):
+        r = self._run(make_config(), monkeypatch, (state, "x is not installed"))
+        assert r.status == SKIP
+        assert "BM25 only" in r.detail
+
+    def test_skips_with_memory_search_off(self, make_config, monkeypatch):
+        from istota.config import MemorySearchConfig
+
+        def boom():
+            raise AssertionError("must not load anything with memory search off")
+
+        from istota.memory import search as search_mod
+
+        monkeypatch.setattr(search_mod, "vector_search_status", boom)
+        r = run_checks(
+            make_config(memory_search=MemorySearchConfig(enabled=False)),
+            only=("memory.vector_search",),
+        )[0]
+        assert r.status == SKIP
+
+    def test_through_the_real_loader_a_broken_wheel_warns(self, make_config, monkeypatch):
+        """The seam: the check asks the same loader memory search uses."""
+        import sqlite3
+        import types
+
+        from istota.memory import search as search_mod
+
+        monkeypatch.setattr(search_mod, "_vec_available", None)
+        monkeypatch.setattr(search_mod, "_vec_failure", None, raising=False)
+        broken = types.ModuleType("sqlite_vec")
+
+        def load(conn):
+            raise sqlite3.OperationalError("vec0.so: wrong ELF class: ELFCLASS32")
+
+        broken.load = load
+        monkeypatch.setitem(sys.modules, "sqlite_vec", broken)
+
+        r = run_checks(make_config(), only=("memory.vector_search",))[0]
+        assert r.status == WARN
+        assert "ELFCLASS32" in r.detail

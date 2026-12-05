@@ -58,7 +58,7 @@ transcribe = [
     "pytesseract>=0.3.10",
 ]
 memory-search = [
-    "sqlite-vec>=0.1.6",
+    "sqlite-vec>=0.1.7",
     "sentence-transformers>=3.0.0",
     "torch>=2.0.0",
 ]
