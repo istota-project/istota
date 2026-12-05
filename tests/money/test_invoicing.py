@@ -513,8 +513,14 @@ class TestClientKeyResolution:
 
         entry = WorkEntry(date=date(2026, 11, 3), client="Acme", service="dev", qty=1,
                           invoice="INV-000001", invoice_date=date(2026, 11, 30))
-        invoice = open_invoice(self._config("acme"), "INV-000001", [entry], total=100.0)
+        # A row stored with no entity resolves through the entry's client.
+        invoice = open_invoice(self._config("acme"), "INV-000001", [entry], total=100.0,
+                               entity="")
         assert invoice.bank_account == "Assets:LLC:Bank"
+        # A stored entity wins over the client's (ISSUE-1056).
+        invoice = open_invoice(self._config("acme"), "INV-000001", [entry], total=100.0,
+                               entity="personal")
+        assert invoice.bank_account != "Assets:LLC:Bank"
 
     def test_the_work_list_does_not_call_the_client_unknown(self):
         from istota.money.routes import _work_row

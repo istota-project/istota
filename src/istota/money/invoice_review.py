@@ -14,7 +14,7 @@ from datetime import date
 from istota.money import db, work
 from istota.money.core.invoice_matching import OpenInvoice
 from istota.money.core.invoicing import (
-    build_line_items, client_config_for, resolve_bank_account, resolve_entity,
+    build_line_items, resolve_bank_account, resolve_invoice_entity,
 )
 
 
@@ -62,20 +62,28 @@ def validate_payment_detection(company, ledgers, *, previous=None):
     return _ledger_scope_name(ledger, ledgers)
 
 
-def open_invoice(config, number, entries, *, total, automatic=False, ledgers=(), detection_cache=None):
+def open_invoice(config, number, entries, *, total, entity, automatic=False, ledgers=(),
+                 detection_cache=None):
     """Build a matchable invoice from a live work snapshot.
 
-    ``total`` is the invoice's stored total, what it billed when issued; the
-    entries only decide whether it is still open and eligible.
+    ``total`` and ``entity`` are the invoice's stored total and entity, what it
+    billed and who it was issued by; the entries only decide whether it is
+    still open and eligible. An empty stored entity resolves from the first
+    entry (ISSUE-1056).
     """
     if not entries or any(e.paid_date is not None for e in entries):
         return None
     items = build_line_items(entries, config.services)
     if not items or len(items) != len(entries):
         return None
-    entity = resolve_entity(
-        config, entry=entries[0], client_config=client_config_for(config, entries[0].client),
-    )
+    issued_under = entity
+    entity = resolve_invoice_entity(config, issued_under, entries)
+    if entity is None:
+        logging.getLogger(__name__).warning(
+            "invoice %s was issued under entity %r, which is no longer configured; "
+            "not matchable", number, issued_under,
+        )
+        return None
     ledger = entity.payment_detection_ledger
     if automatic:
         if not entity.payment_detection_enabled:
@@ -110,7 +118,7 @@ def open_invoices(config, data_dir, *, automatic=False, ledgers=(), detection_ca
     for record in work.list_invoices(data_dir, include_voided=False):
         invoice = open_invoice(
             config, record.number, work.get_entries_for_invoice(data_dir, record.number),
-            total=record.total, automatic=automatic, ledgers=ledgers,
+            total=record.total, entity=record.entity, automatic=automatic, ledgers=ledgers,
             detection_cache=detection_cache,
         )
         if invoice is not None:
@@ -147,11 +155,12 @@ def settle_payment_review(db_path, data_dir, config, ledger_txn_id, invoice_numb
         if record is None:
             raise ValueError("Invoice is no longer wholly unpaid and eligible; review remains open")
         stored_total = record.total
+        stored_entity = record.entity
 
         if not row["invoice_number"]:
             live = open_invoice(config, invoice_number,
                                 work.get_entries_for_invoice(data_dir, invoice_number, conn=conn),
-                                total=stored_total)
+                                total=stored_total, entity=stored_entity)
             if live is None or not row["account"] or live.bank_account != row["account"]:
                 raise ValueError("Invoice is no longer wholly unpaid and eligible; review remains open")
             if not db.claim_review(conn, ledger_txn_id, invoice_number):
@@ -172,11 +181,12 @@ def settle_payment_review(db_path, data_dir, config, ledger_txn_id, invoice_numb
             if entries and all(e.paid_date == paid_date for e in entries):
                 live = open_invoice(config, invoice_number,
                                     [replace(e, paid_date=None) for e in entries],
-                                    total=stored_total)
+                                    total=stored_total, entity=stored_entity)
                 if live is not None and row["account"] and live.bank_account == row["account"]:
                     already_paid = len(entries)
                 return False
-            live = open_invoice(config, invoice_number, entries, total=stored_total)
+            live = open_invoice(config, invoice_number, entries, total=stored_total,
+                                entity=stored_entity)
             return live is not None and bool(row["account"]) and live.bank_account == row["account"]
 
         count = work.mark_paid(
