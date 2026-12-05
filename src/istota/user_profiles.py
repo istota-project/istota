@@ -1033,8 +1033,8 @@ def refused_managed_fields(
 def delete_profile(db_path: Path, user_id: str) -> bool:
     """Remove a profile row and the user's rows keyed on it. True if a profile row went.
 
-    With it go the avatars, the WhatsApp binding, egress grants and refusals
-    (with their bell rows), device tokens, quick note keys, secret links and
+    With it go the avatars, the WhatsApp binding, egress grants and refusals,
+    every bell row the user holds, device tokens, quick note keys, secret links and
     their queued deliveries, location ingest tokens (with the legacy
     `overland` secret), the Istota calendar's events and feed token, the shared
     sources with their secrets and credentials, every other credential the user
@@ -1070,10 +1070,10 @@ def delete_profile(db_path: Path, user_id: str) -> bool:
         )
         conn.execute("DELETE FROM egress_grants WHERE user_id = ?", (user_id,))
         conn.execute("DELETE FROM egress_refused WHERE user_id = ?", (user_id,))
-        conn.execute(
-            "DELETE FROM notifications WHERE user_id = ? AND source = 'egress_refused'",
-            (user_id,),
-        )
+        # Every bell row, open or closed: an undelivered answer or a private
+        # note would otherwise greet a new account under the same id (#1099).
+        # Rows other users hold about this one (an admin notice) are theirs.
+        conn.execute("DELETE FROM notifications WHERE user_id = ?", (user_id,))
         # A device token authenticates as its user with no session, so one
         # left behind would still create notes for a removed account. The
         # quick note idempotency keys name that user's files.

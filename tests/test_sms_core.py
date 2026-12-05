@@ -98,6 +98,13 @@ async def _handle(config, providers, event):
     return result
 
 
+
+def _fallback_key(task_id, question):
+    """The park's key when no bell row could be written: per task and question (#1097)."""
+    import hashlib
+
+    return f"confirmation-task:{task_id}:{hashlib.sha256(question.encode()).hexdigest()[:16]}"
+
 class TestSmsRendering:
     def test_sanitizes_markdown_and_counts_gsm_extension_septets(self):
         rendered = render_sms("# Result\n\n**Use** `x` | y\n```\ncode\n```\n^{}", 2)
@@ -1028,7 +1035,9 @@ class TestSchedulerSmsDelivery:
             assert db.get_task(conn, task_id).status == "pending_confirmation"
             assert conn.execute(
                 "SELECT logical_key FROM sent_sms"
-            ).fetchone()["logical_key"] == f"confirmation-task:{task_id}"
+            ).fetchone()["logical_key"] == _fallback_key(
+                task_id, "I need your confirmation before deleting the file.",
+            )
 
         # The user says yes, and the answer has to arrive.
         with db.get_db(config.db_path) as conn:
@@ -1047,7 +1056,10 @@ class TestSchedulerSmsDelivery:
                     "SELECT logical_key FROM sent_sms ORDER BY id"
                 )
             ]
-        assert keys == [f"confirmation-task:{task_id}", f"task-result:{task_id}"]
+        assert keys == [
+            _fallback_key(task_id, "I need your confirmation before deleting the file."),
+            f"task-result:{task_id}",
+        ]
 
     def test_a_fallback_key_cannot_swallow_another_tasks_prompt(
         self, tmp_path, monkeypatch
@@ -1119,10 +1131,57 @@ class TestSchedulerSmsDelivery:
         # are equal, so assert that rather than assuming it.
         assert notification_id == first
         assert keys == [
-            f"confirmation-task:{first}", f"confirmation:{notification_id}",
+            _fallback_key(first, "I need your confirmation before deleting the file."),
+            f"confirmation:{notification_id}",
         ]
         assert len(calls) == 2
 
+
+    def test_a_task_that_parks_twice_is_texted_twice(self, tmp_path, monkeypatch):
+        # Approving the first question closes the `task:<id>` row and the second
+        # park reopens it, keeping its id; the key was `confirmation:<id>` and
+        # the ledger returned the first send, so the second question went
+        # nowhere (#1097).
+        from istota import confirmations
+        from istota.scheduler import process_one_task
+
+        calls = []
+
+        def send(req):
+            calls.append(req.text)
+            return SmsSendResult(f"opaque-{len(calls)}", "accepted", 1)
+
+        config = _config(tmp_path)
+        providers = _providers(_adapter(send))
+        monkeypatch.setattr(
+            "istota.transport.sms.providers.registry.make_provider_registry",
+            lambda _config: providers,
+        )
+        answers = iter([
+            (True, "I need your confirmation before deleting the file.", None, None),
+            (True, "I need your confirmation before deleting the backup too.", None, None),
+        ])
+        monkeypatch.setattr(
+            "istota.scheduler.execute_task", lambda *_args, **_kwargs: next(answers),
+        )
+        with db.get_db(config.db_path) as conn:
+            task_id = db.create_task(
+                conn, prompt="delete", user_id="alice", source_type="sms",
+                conversation_token=sms_conversation_token("alice"), output_target="sms",
+            )
+        assert process_one_task(config) == (task_id, True)
+        with db.get_db(config.db_path) as conn:
+            confirmations.apply_answer(
+                conn, db.get_task(conn, task_id),
+                confirmations.Answer(approve=True, trust_sender=False),
+            )
+            conn.commit()
+        assert process_one_task(config) == (task_id, True)
+
+        assert len(calls) == 2, calls
+        assert "backup too" in calls[1]
+        with db.get_db(config.db_path) as conn:
+            assert db.get_task(conn, task_id).status == "pending_confirmation"
 
 class TestTheDeliveryPathStaysOffTheRuntimeLoop:
     def test_deliver_sms_opens_no_database_connection_on_the_calling_loop(

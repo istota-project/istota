@@ -838,6 +838,16 @@ def _dispatch(
             # HEARTBEAT.md is hand-written and can name a room's token (ISSUE-909).
             if db.is_canonical_room_token(token):
                 leaf = minted_room_talk_leaf(config, user_id, token)
+                if leaf.surface == "web":
+                    # The user's own room with no Talk binding: its row is the
+                    # delivery, as `_resolve_one` does it (#1098).
+                    room = _canonical_room_token(config, leaf.channel)
+                    if room in web_rooms:
+                        continue
+                    web_rooms.add(room)
+                    if _send_web(config, user_id, body, leaf.channel, title=title):
+                        sent = True
+                    continue
                 if leaf.surface == "talk":
                     token = leaf.channel
             msg_id = run_coro(_send_talk(config, user_id, message, token))

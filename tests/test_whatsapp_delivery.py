@@ -133,6 +133,13 @@ def _bind(config, user_id="alice", *, window: timedelta | None = timedelta(),
     return binding
 
 
+
+def _fallback_key(task_id, question="I need your confirmation before deleting the file."):
+    """The park's key when no bell row could be written: per task and question (#1097)."""
+    import hashlib
+
+    return f"confirmation-task:{task_id}:{hashlib.sha256(question.encode()).hexdigest()[:16]}"
+
 class _FakeClient:
     """The one coarse fake, at the PyWa adapter boundary and nowhere else."""
 
@@ -2737,7 +2744,7 @@ class TestSchedulerDelivery:
 
         assert process_one_task(config) == (task_id, True)
         assert [row["logical_key"] for row in _rows(config)] == [
-            f"confirmation-task:{task_id}"
+            _fallback_key(task_id)
         ]
 
         # The user taps Yes, and the answer has to arrive.
@@ -2755,7 +2762,7 @@ class TestSchedulerDelivery:
 
         assert client.requests[-1].text == "Deleted the file."
         assert [row["logical_key"] for row in _rows(config)] == [
-            f"confirmation-task:{task_id}", f"task-result:{task_id}",
+            _fallback_key(task_id), f"task-result:{task_id}",
         ]
 
     def test_a_blocked_confirmation_still_reaches_the_user_off_whatsapp(

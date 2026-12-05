@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 import fcntl
+import hashlib
 import json
 import logging
 import os
@@ -159,6 +160,7 @@ from istota.notifications.resolvers import task_alert as task_alert_source
 from istota.notifications.store import (
     RaiseResult,
     deliver_pending,
+    delivery_reference,
     mark_delivered,
     sweep_expired_alerts,
     sweep_retention,
@@ -4443,8 +4445,13 @@ def _process_one_task(
                 # `_own_origin_sms` staying the predicate that sets the body;
                 # an id with no body is never read. `.claude/rules/sms.md`
                 # holds the namespace rule and what is still open.
-                post_sms_reference_id = f"confirmation-task:{task_id}"
-                post_whatsapp_reference_id = f"confirmation-task:{task_id}"
+                # The question's digest, so a second park of one task is a
+                # second key when no bell row could be written (#1097).
+                _question_key = hashlib.sha256(
+                    (result or "").encode("utf-8"),
+                ).hexdigest()[:16]
+                post_sms_reference_id = f"confirmation-task:{task_id}:{_question_key}"
+                post_whatsapp_reference_id = f"confirmation-task:{task_id}:{_question_key}"
 
                 if _own_origin_sms:
                     post_sms_message = (
@@ -4526,8 +4533,8 @@ def _process_one_task(
                     in_room=not bell_only,
                 )
                 if held_notification is not None:
-                    notification_reference_id = (
-                        f"confirmation:{held_notification.notification_id}"
+                    notification_reference_id = delivery_reference(
+                        held_notification, "confirmation",
                     )
                     post_sms_reference_id = notification_reference_id
                     if not shared_room_notice:
