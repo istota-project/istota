@@ -132,6 +132,20 @@
     return (n * 100).toFixed(1) + '%';
   }
 
+  // A statutory threshold in whole dollars, as the forms print it ($150,000);
+  // a computed amount keeps its cents through fmtDollar.
+  function fmtWholeDollar(n: number): string {
+    return '$' + n.toLocaleString(undefined, { maximumFractionDigits: 0 });
+  }
+
+  // A share as the forms print it: 90%, 110%, 17.5%.
+  function fmtShare(n: number): string {
+    return `${Number((n * 100).toFixed(1))}%`;
+  }
+
+  let statusLabel = $derived(data ? data.filing_status_label || data.filing_status : '');
+  let agiThreshold = $derived(data ? fmtWholeDollar(data.safe_harbor_agi_threshold) : '');
+
   // Gated on availability as well as on the backend zeroing it: a total that
   // silently exceeds the sum of its visible parts is the worst thing this page
   // could show.
@@ -219,22 +233,97 @@
   );
   let safeHarborPct = $derived(Math.round((data?.safe_harbor_multiplier ?? 1) * 100));
 
+  // The state's own rule as applied (#1075); null with no state column.
+  let stateRule = $derived(showState ? (data?.state_safe_harbor ?? null) : null);
+  let stateName = $derived(data ? data.state_name || data.state || 'State' : 'State');
+
   let showPriorYearRow = $derived(
     !!data &&
       (data.federal_required_annual_payment.prior_year !== null ||
-        (showState && data.state_required_annual_payment.prior_year !== null)),
+        (showState &&
+          (data.state_required_annual_payment.prior_year !== null ||
+            data.state_required_annual_payment.prior_year_excluded))),
   );
 
-  // Which side of Form 1040-ES line 12c applied, in words.
-  function paymentSideNote(name: string, rap: RequiredAnnualPayment): string {
-    if (rap.prior_year === null) {
-      return `${name}: no prior-year tax is entered, so it is 90% of this year's tax.`;
+  // Which side of Form 1040-ES line 12c applied, in words, at the
+  // jurisdiction's own shares.
+  function paymentSideNote(name: string, rap: RequiredAnnualPayment, hasPriorOption: boolean) {
+    const current = fmtShare(rap.current_share);
+    if (rap.prior_year === null || rap.prior_share === null) {
+      if (rap.prior_year_excluded) {
+        return `${name}: last year's tax cannot be used, so it is ${current} of this year's tax.`;
+      }
+      if (!hasPriorOption) {
+        return `${name}: it is ${current} of this year's tax, since there is no prior-year option.`;
+      }
+      return `${name}: no prior-year tax is entered, so it is ${current} of this year's tax.`;
     }
+    const prior = fmtShare(rap.prior_share);
     if (rap.basis === 'prior_year') {
-      return `${name}: ${safeHarborPct}% of last year's tax (${fmtDollar(rap.prior_year)}) applies, since it is less than 90% of this year's (${fmtDollar(rap.current_year)}).`;
+      return `${name}: ${prior} of last year's tax (${fmtDollar(rap.prior_year)}) applies, since it is less than ${current} of this year's (${fmtDollar(rap.current_year)}).`;
     }
-    return `${name}: 90% of this year's tax (${fmtDollar(rap.current_year)}) applies, since it is not more than ${safeHarborPct}% of last year's (${fmtDollar(rap.prior_year)}).`;
+    return `${name}: ${current} of this year's tax (${fmtDollar(rap.current_year)}) applies, since it is not more than ${prior} of last year's (${fmtDollar(rap.prior_year)}).`;
   }
+
+  // What the state's rule is, in place of the old "the federal rule is
+  // applied" sentence. Unbundled, it says that is what happened.
+  let stateRuleText = $derived.by(() => {
+    if (!data || !stateRule) return '';
+    const rule = stateRule;
+    const name = stateName;
+    if (!rule.bundled) {
+      const notice = `${name}'s own rule is not bundled, so the federal rule is applied to its tax.`;
+      return rule.omitted_reason ? `${notice} ${rule.omitted_reason}` : notice;
+    }
+    const parts: string[] = [];
+    let summary = `${name}'s own rule is ${fmtShare(rule.current_year_share)} of this year's tax`;
+    if (rule.has_prior_year_option && rule.prior_year_share !== null) {
+      summary += ` or ${fmtShare(rule.prior_year_share)} of last year's`;
+      if (rule.higher_share !== null && rule.higher_when_agi_over !== null) {
+        const basis = rule.agi_basis === 'state' ? name : 'federal';
+        summary += `, ${fmtShare(rule.higher_share)} when last year's ${basis} AGI was over ${fmtWholeDollar(rule.higher_when_agi_over)}`;
+      }
+      parts.push(`${summary}.`);
+    } else {
+      parts.push(`${summary}.`, `${name} has no prior-year option.`);
+    }
+    const excludedAt = rule.excluded_when_current_agi_at_least;
+    if (excludedAt !== null) {
+      // Measured on the projected state starting income, the only current-year
+      // state AGI the estimate has.
+      const over = data.state_agi >= excludedAt;
+      parts.push(
+        `Last year's tax cannot be used once this year's ${name} AGI is ${fmtWholeDollar(excludedAt)} or more. This estimate takes it to be the ${name} starting income, projected at ${fmtDollar(data.state_agi)}, so last year's tax ${over ? 'cannot' : 'can'} be used.`,
+      );
+    }
+    if (rule.agi_basis === 'state' && rule.agi_source === 'federal') {
+      parts.push(`Last year's ${name} AGI is not entered, so federal AGI is used for it.`);
+    }
+    return parts.join(' ');
+  });
+
+  // The state-side twin of priorAgiMissing: no AGI on the rule's basis, so
+  // the higher share was taken.
+  let stateAgiNotice = $derived.by(() => {
+    const rule = stateRule;
+    if (!rule || !rule.agi_assumed || rule.higher_share === null) return '';
+    const basis = rule.agi_basis === 'state' ? `${stateName} ` : '';
+    let text = `Last year's ${basis}adjusted gross income is not entered, so ${stateName}'s required annual payment counts ${fmtShare(rule.higher_share)} of last year's state tax.`;
+    if (rule.higher_when_agi_over !== null && rule.prior_year_share !== null) {
+      text += ` If it was ${fmtWholeDollar(rule.higher_when_agi_over)} or less, ${fmtShare(rule.prior_year_share)} is enough.`;
+    }
+    return text;
+  });
+
+  // Schedule AI line 20 for the state, where its share is not the federal 90%.
+  let stateApplicablePercentages = $derived.by(() => {
+    if (!data || !showState) return '';
+    const share = data.state_required_annual_payment.current_share;
+    const schedule = data.state_installment_schedule;
+    if (Math.abs(share - 0.9) < 1e-9 || schedule.length !== 4) return '';
+    const pcts = schedule.map((cumulative) => fmtShare(share * cumulative));
+    return `For ${stateName}, whose current-year share is ${fmtShare(share)}, they are ${pcts.slice(0, 3).join(', ')} or ${pcts[3]} of the annualized tax.`;
+  });
 
   let stateColumnLabel = $derived(data && data.state ? `State (${data.state})` : 'State');
 
@@ -264,11 +353,22 @@
   });
 </script>
 
-{#snippet priorYearCell(rap: RequiredAnnualPayment)}
-  {#if rap.prior_year === null}
-    <span class="breakdown-val num dim">not entered</span>
+{#snippet shareCell(amount: number, share: number | null)}
+  <span class="breakdown-val num"
+    >{fmtDollar(amount)}{#if share !== null}<span class="share caption">{fmtShare(share)}</span
+      >{/if}</span
+  >
+{/snippet}
+
+{#snippet priorYearCell(rap: RequiredAnnualPayment, hasPriorOption: boolean)}
+  {#if rap.prior_year !== null}
+    {@render shareCell(rap.prior_year, rap.prior_share)}
+  {:else if rap.prior_year_excluded}
+    <span class="breakdown-val num dim">Not available</span>
+  {:else if !hasPriorOption}
+    <span class="breakdown-val num"></span>
   {:else}
-    <span class="breakdown-val num">{fmtDollar(rap.prior_year)}</span>
+    <span class="breakdown-val num dim">not entered</span>
   {/if}
 {/snippet}
 
@@ -297,7 +397,14 @@
       {#if priorAgiMissing}
         <Alert appearance="inline" variant="warn" class="page-notice">
           Last year's adjusted gross income is not entered, so the required annual payment counts
-          110% of last year's tax. If it was $150,000 or less, 100% is enough.
+          110% of last year's tax. If it was {agiThreshold} or less, 100% is enough.
+          <a href="{base}/money/settings/taxes">Enter it</a>
+        </Alert>
+      {/if}
+
+      {#if stateAgiNotice}
+        <Alert appearance="inline" variant="warn" class="page-notice">
+          {stateAgiNotice}
           <a href="{base}/money/settings/taxes">Enter it</a>
         </Alert>
       {/if}
@@ -384,7 +491,7 @@
 
           <div class="input-meta caption">
             <span>Q{data.quarter} {data.tax_year}</span>
-            <span>{data.filing_status.toUpperCase()}</span>
+            <span>{statusLabel}</span>
             <span
               >{data.quarters_remaining} quarter{data.quarters_remaining !== 1 ? 's' : ''} remaining</span
             >
@@ -614,9 +721,9 @@
                   - QBI deduction ({fmtDollar(data.qbi_deduction)}, which is at most 20% of
                   qualified business income under Section 199A: net SE income less the half SE
                   deduction)
-                {/if}. Federal income tax is computed using the progressive {data.tax_year}
-                {data.filing_status.toUpperCase()} brackets. Federal total liability includes both income
-                tax and SE tax.
+                {/if}. Federal income tax is computed using the progressive {data.tax_year} brackets for
+                {statusLabel.toLowerCase()}. Federal total liability includes both income tax and SE
+                tax.
                 {#if showState}
                   {#if stateStartsFromTaxable}
                     {data.state_name} applies its rate to federal taxable income, so the federal standard
@@ -641,19 +748,24 @@
 
             <div class="record-group micro-label">Required annual payment</div>
             <div class="record-row record-row--tree">
-              <span class="breakdown-label">90% of this year's tax</span>
-              <span class="breakdown-val num"
-                >{fmtDollar(data.federal_required_annual_payment.current_year)}</span
-              >
-              {#if showState}<span class="breakdown-val num"
-                  >{fmtDollar(data.state_required_annual_payment.current_year)}</span
-                >{/if}
+              <span class="breakdown-label">This year's tax</span>
+              {@render shareCell(
+                data.federal_required_annual_payment.current_year,
+                data.federal_required_annual_payment.current_share,
+              )}
+              {#if showState}{@render shareCell(
+                  data.state_required_annual_payment.current_year,
+                  data.state_required_annual_payment.current_share,
+                )}{/if}
             </div>
             {#if showPriorYearRow}
               <div class="record-row record-row--tree">
-                <span class="breakdown-label">{safeHarborPct}% of last year's tax</span>
-                {@render priorYearCell(data.federal_required_annual_payment)}
-                {#if showState}{@render priorYearCell(data.state_required_annual_payment)}{/if}
+                <span class="breakdown-label">Last year's tax</span>
+                {@render priorYearCell(data.federal_required_annual_payment, true)}
+                {#if showState}{@render priorYearCell(
+                    data.state_required_annual_payment,
+                    stateRule?.has_prior_year_option ?? true,
+                  )}{/if}
               </div>
             {/if}
             <div class="record-row record-row--tree highlight">
@@ -677,18 +789,21 @@
                   {#if data.prior_year_agi === null}
                     Last year's AGI is not entered, so 110% is assumed.
                   {:else if safeHarborPct > 100}
-                    It is 110% because last year's AGI was over $150,000.
+                    It is 110% because last year's AGI was over {agiThreshold}.
                   {:else}
-                    It is 100% because last year's AGI was $150,000 or less.
+                    It is 100% because last year's AGI was {agiThreshold} or less.
                   {/if}
                 {/if}
               </p>
               <p class="caption">
-                {paymentSideNote('Federal', data.federal_required_annual_payment)}
+                {paymentSideNote('Federal', data.federal_required_annual_payment, true)}
                 {#if showState}
-                  {paymentSideNote(data.state_name || 'State', data.state_required_annual_payment)}
-                  The state figure applies the federal rule to the state's tax. A state's own rule can
-                  differ, and it is not modelled here.
+                  {paymentSideNote(
+                    stateName,
+                    data.state_required_annual_payment,
+                    stateRule?.has_prior_year_option ?? true,
+                  )}
+                  {stateRuleText}
                 {/if}
               </p>
             </Disclosure>
@@ -729,14 +844,14 @@
                   the annualized tax, and the regular installment, 25% a quarter of the required
                   annual payment. Withholding counts as paid in equal parts on each due date, and
                   estimated payments already made are subtracted.
-                  {#if showState}{installmentDescription}{/if} This estimate projects the year from the
-                  income to date, so the annualized tax and this year's side of the required annual payment
-                  are the same projection, and the annualized installment never comes out below the regular
-                  one. This method therefore asks the same quarterly amount as safe harbor and differs
-                  only in Net due. If you expect less income for the rest of the year, the required annual
-                  payment, and with it this installment, can be lower than shown. Net due is the projected
-                  balance at filing: total liability less annualized withholding and the estimated payments
-                  already made.
+                  {#if showState}{installmentDescription} {stateApplicablePercentages}{/if} This estimate
+                  projects the year from the income to date, so the annualized tax and this year's side
+                  of the required annual payment are the same projection, and the annualized installment
+                  never comes out below the regular one. This method therefore asks the same quarterly
+                  amount as safe harbor and differs only in Net due. If you expect less income for the
+                  rest of the year, the required annual payment, and with it this installment, can be
+                  lower than shown. Net due is the projected balance at filing: total liability less annualized
+                  withholding and the estimated payments already made.
                 {:else}
                   Safe harbor pays the required annual payment in four equal installments, less
                   annualized withholding. Net due also subtracts the estimated payments already
@@ -777,6 +892,12 @@
                   taxYear={data.tax_year}
                   available={data.state_available}
                 />
+              </div>
+            {/if}
+            {#if stateRule?.provenance}
+              <div class="prov-block">
+                <span class="prov-label">{stateName} safe-harbor rule</span>
+                <RateProvenanceLine provenance={stateRule.provenance} taxYear={data.tax_year} />
               </div>
             {/if}
             <p class="settings-link">
@@ -886,6 +1007,12 @@
 
   .breakdown-val.dim {
     color: var(--text-dim);
+  }
+
+  /* The share a required-payment figure was taken at, under the figure. */
+  .breakdown-val .share {
+    display: block;
+    font-weight: var(--weight-regular);
   }
 
   .breakdown-val.combined {

@@ -25,5 +25,5 @@ export const TAX_DISCLAIMER_GAPS: readonly string[] = [
   'The 2025 federal deductions for tips, overtime and seniors, and the charitable deduction for non-itemizers.',
   'State conformity beyond a single starting-point setting — benefit recapture, state-specific credits and deductions are not modeled.',
   'Itemized deductions: the estimate always assumes you take the standard deduction.',
-  'Filing statuses other than married-filing-jointly and single.',
+  'Whether you qualify as head of household, and the separate-return rules that change the tax itself: itemizing when your spouse does, the credits a separate return cannot claim, the treatment of Social Security benefits and community-property income.',
 ];
