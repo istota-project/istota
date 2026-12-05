@@ -846,6 +846,61 @@ def test_a_failed_in_progress_query_leaves_the_estimate(ctx, client, monkeypatch
     assert body["se_income_in_progress"] is None
 
 
+class TestPriorYearStateAgiThroughTheRoutes:
+    """The prior-year state AGI follows the federal one's path through the routes."""
+
+    JSON_HEADERS = {"Content-Type": "application/json"}
+
+    def _get(self, client):
+        return client.get(f"{API}/config/tax").json()["tax"]["prior_year_state_agi"]
+
+    def test_round_trips_and_clears(self, client):
+        assert self._get(client) is None
+        assert client.put(
+            f"{API}/config/tax", json={"prior_year_state_agi": 0},
+        ).status_code == 200
+        assert self._get(client) == 0
+        assert client.put(
+            f"{API}/config/tax", json={"prior_year_state_agi": None},
+        ).status_code == 200
+        assert self._get(client) is None
+
+    def test_a_negative_is_accepted(self, client):
+        assert client.put(
+            f"{API}/config/tax", json={"prior_year_state_agi": -8_000},
+        ).status_code == 200
+        assert self._get(client) == -8_000
+
+    def test_clearing_it_leaves_the_federal_agi(self, client):
+        client.put(f"{API}/config/tax", json={
+            "prior_year_agi": 210_000, "prior_year_state_agi": 205_000,
+        })
+        client.put(f"{API}/config/tax", json={"prior_year_state_agi": None})
+        tax = client.get(f"{API}/config/tax").json()["tax"]
+        assert tax["prior_year_state_agi"] is None
+        assert tax["prior_year_agi"] == 210_000
+
+    @pytest.mark.parametrize("literal", ["Infinity", "NaN", '"100"', "true"])
+    def test_a_non_number_is_refused(self, ctx, client, literal):
+        config_store.save_tax(ctx.db_path, TaxConfig(tax_year=2026))
+        resp = client.put(
+            f"{API}/config/tax",
+            content='{"prior_year_state_agi": %s}' % literal,
+            headers=self.JSON_HEADERS,
+        )
+        assert resp.status_code == 400
+        assert "prior_year_state_agi" in resp.json()["error"]
+        assert self._get(client) is None
+
+    def test_the_estimate_runs_with_it_set(self, ctx, client):
+        config_store.save_tax(ctx.db_path, TaxConfig(
+            tax_year=2026, state="CA", w2_income=100_000,
+            prior_year_state_tax=5_000, prior_year_state_agi=160_000,
+        ))
+        resp = client.get(f"{API}/tax/estimate?method=safe_harbor&quarter=1&year=2026")
+        assert resp.status_code == 200
+
+
 class TestPriorYearAgiThroughTheRoutes:
     """The prior-year AGI is set in settings and decides the safe harbor (#1044)."""
 

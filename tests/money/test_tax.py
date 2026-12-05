@@ -995,6 +995,7 @@ class TestParseTaxConfig:
             'prior_year_federal_tax = 35000\n'
             'prior_year_state_tax = 12000\n'
             'prior_year_agi = 180000\n'
+            'prior_year_state_agi = -4000\n'
         )
         config = parse_tax_config(config_file)
         assert config.filing_status == "single"
@@ -1010,6 +1011,7 @@ class TestParseTaxConfig:
         assert config.prior_year_federal_tax == 35_000
         assert config.prior_year_state_tax == 12_000
         assert config.prior_year_agi == 180_000
+        assert config.prior_year_state_agi == -4_000
 
 
 class TestQbiPhaseoutBasis:

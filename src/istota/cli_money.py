@@ -447,6 +447,7 @@ _TAX_OPTIONS_KEYS = {"enable_qbi_deduction"}
 _TAX_ACCOUNTS_KEYS = {"se_income", "se_expenses"}
 _TAX_SAFE_HARBOR_KEYS = {
     "prior_year_federal_tax", "prior_year_state_tax", "prior_year_agi",
+    "prior_year_state_agi",
 }
 _TAX_RATES_KEYS = {
     "ss_wage_base", "ss_rate", "medicare_rate", "se_taxable_fraction",
@@ -814,6 +815,8 @@ def _merge_tax(db_path, data: dict):
         existing.prior_year_state_tax = incoming.prior_year_state_tax
     if "prior_year_agi" in safe:
         existing.prior_year_agi = incoming.prior_year_agi
+    if "prior_year_state_agi" in safe:
+        existing.prior_year_state_agi = incoming.prior_year_state_agi
 
     accounts = tax_data.get("accounts") or {}
     if "se_income" in accounts:
@@ -1203,6 +1206,18 @@ def _add_tax(sub) -> None:
         "--clear-prior-year-agi", action="store_true",
         help="Forget the prior-year AGI (the safe harbor then assumes 110%%)",
     )
+    state_agi = setp.add_mutually_exclusive_group()
+    state_agi.add_argument(
+        "--prior-year-state-agi", type=float,
+        help=(
+            "State AGI on last year's state return, for a state whose safe "
+            "harbor is measured on it (California); unset, federal AGI is used"
+        ),
+    )
+    state_agi.add_argument(
+        "--clear-prior-year-state-agi", action="store_true",
+        help="Forget the prior-year state AGI (federal AGI then stands in)",
+    )
 
     rates = s.add_parser("rates", help="Manage year-keyed rates")
     rs = rates.add_subparsers(dest="rates_action", required=True)
@@ -1357,6 +1372,10 @@ def _tax_set(args, istota_config) -> int:
         cfg.prior_year_agi = args.prior_year_agi
     if args.clear_prior_year_agi:
         cfg.prior_year_agi = None
+    if args.prior_year_state_agi is not None:
+        cfg.prior_year_state_agi = args.prior_year_state_agi
+    if args.clear_prior_year_state_agi:
+        cfg.prior_year_state_agi = None
     after = _tax_snapshot(cfg)
     try:
         # argparse's float takes "inf" and "nan".
@@ -1385,6 +1404,7 @@ def _tax_snapshot(cfg) -> dict:
         "prior_year_federal_tax": cfg.prior_year_federal_tax,
         "prior_year_state_tax": cfg.prior_year_state_tax,
         "prior_year_agi": cfg.prior_year_agi,
+        "prior_year_state_agi": cfg.prior_year_state_agi,
     }
 
 

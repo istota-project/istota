@@ -282,6 +282,10 @@ class TaxConfig:
     # AGI on the prior year's return, which decides 100% or 110% of the tax
     # above. None is unknown, not zero: a real AGI can be 0 or negative.
     prior_year_agi: float | None = None
+    # The prior year's state AGI, for a state whose own rule measures its
+    # higher prior-year share on state AGI (California). None, as above, is
+    # unknown; the federal AGI then stands in.
+    prior_year_state_agi: float | None = None
     # Rate overrides for the configured (tax_year, state, filing_status).
     # None means "use the bundled data"; these are user corrections, not the
     # shipped values. Resolution order per field is override, then bundled,

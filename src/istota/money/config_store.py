@@ -1452,10 +1452,14 @@ _TAX_SCALAR_KEYS = (
     "safe_harbor.prior_year_federal_tax",
     "safe_harbor.prior_year_state_tax",
     "safe_harbor.prior_year_agi",
+    "safe_harbor.prior_year_state_agi",
 )
 
 # Scalars whose 0 is a value rather than "unset": stored unless None.
-_TAX_ZERO_IS_A_VALUE = frozenset({"safe_harbor.prior_year_agi"})
+_TAX_ZERO_IS_A_VALUE = frozenset({
+    "safe_harbor.prior_year_agi",
+    "safe_harbor.prior_year_state_agi",
+})
 
 # The money amounts on a TaxConfig, by field name (the name the web PUT and
 # the CLI use). None is allowed for each: it unsets the field.
@@ -1470,6 +1474,7 @@ TAX_AMOUNT_FIELDS = (
     "prior_year_federal_tax",
     "prior_year_state_tax",
     "prior_year_agi",
+    "prior_year_state_agi",
 )
 
 
@@ -1526,6 +1531,7 @@ def tax_config_from_toml_dict(data: dict) -> TaxConfig:
         prior_year_federal_tax=safe_harbor.get("prior_year_federal_tax", 0),
         prior_year_state_tax=safe_harbor.get("prior_year_state_tax", 0),
         prior_year_agi=safe_harbor.get("prior_year_agi"),
+        prior_year_state_agi=safe_harbor.get("prior_year_state_agi"),
         federal_brackets=rates.get("federal_brackets"),
         state_brackets=rates.get("state_brackets"),
         federal_standard_deduction=rates.get("federal_standard_deduction"),
@@ -1609,6 +1615,8 @@ def tax_to_toml_dict(cfg: TaxConfig) -> dict:
         safe_harbor["prior_year_state_tax"] = cfg.prior_year_state_tax
     if cfg.prior_year_agi is not None:
         safe_harbor["prior_year_agi"] = cfg.prior_year_agi
+    if cfg.prior_year_state_agi is not None:
+        safe_harbor["prior_year_state_agi"] = cfg.prior_year_state_agi
     if safe_harbor:
         tax["safe_harbor"] = safe_harbor
 
@@ -1699,6 +1707,7 @@ def load_tax(db_path: Path | str) -> TaxConfig:
         prior_year_federal_tax=scalars.get("safe_harbor.prior_year_federal_tax", 0),
         prior_year_state_tax=scalars.get("safe_harbor.prior_year_state_tax", 0),
         prior_year_agi=scalars.get("safe_harbor.prior_year_agi"),
+        prior_year_state_agi=scalars.get("safe_harbor.prior_year_state_agi"),
         federal_brackets=fed_brackets,
         state_brackets=state_brackets,
         federal_standard_deduction=fed_std_ded,
@@ -2096,6 +2105,8 @@ def _tax_scalar(cfg: TaxConfig, key: str) -> Any:
         return cfg.prior_year_state_tax
     if key == "safe_harbor.prior_year_agi":
         return cfg.prior_year_agi
+    if key == "safe_harbor.prior_year_state_agi":
+        return cfg.prior_year_state_agi
     return None
 
 

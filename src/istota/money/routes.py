@@ -1597,6 +1597,7 @@ async def api_tax_estimate(
         prior_year_federal_tax=config.prior_year_federal_tax,
         prior_year_state_tax=config.prior_year_state_tax,
         prior_year_agi=config.prior_year_agi,
+        prior_year_state_agi=config.prior_year_state_agi,
         enable_qbi=config.enable_qbi_deduction,
         current_quarter=current_quarter,
         w2_months=saved.get("w2_months", 12),
@@ -1702,6 +1703,7 @@ async def api_tax_estimate_recalculate(
         prior_year_federal_tax=config.prior_year_federal_tax,
         prior_year_state_tax=config.prior_year_state_tax,
         prior_year_agi=config.prior_year_agi,
+        prior_year_state_agi=config.prior_year_state_agi,
         enable_qbi=config.enable_qbi_deduction,
         current_quarter=current_quarter,
         w2_months=w2_months,
@@ -2328,6 +2330,7 @@ async def api_config_tax(user_ctx: UserContext = Depends(get_user_config)):
             "prior_year_federal_tax": cfg.prior_year_federal_tax,
             "prior_year_state_tax": cfg.prior_year_state_tax,
             "prior_year_agi": cfg.prior_year_agi,
+            "prior_year_state_agi": cfg.prior_year_state_agi,
         },
     }
 
@@ -2350,6 +2353,7 @@ async def api_config_tax_put(
         "federal_estimated_paid", "state_estimated_paid",
         "enable_qbi_deduction",
         "prior_year_federal_tax", "prior_year_state_tax", "prior_year_agi",
+        "prior_year_state_agi",
     }
     bad = set(body) - allowed
     if bad:
