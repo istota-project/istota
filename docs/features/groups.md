@@ -77,7 +77,7 @@ The full command list is in the [CLI reference](../reference/cli.md#groups).
 
 ## Where a group's material loads
 
-Each task works out once which groups it may carry, and that one answer decides three things: the `## Group memory` block in the prompt, which `Groups/<id>` directories are bound into the task's sandbox, and which groups `kv --group` and `memory --group` will accept.
+Each task works out once which groups it may carry, and that one answer decides three things: the `## Group memory` block and the group-folder lines in the prompt, which `Groups/<id>` directories are bound into the task's sandbox, and which groups `kv --group` and `memory --group` will accept.
 
 A group is in that set when the task's user is a current member and everyone who will read the answer is a member too:
 
@@ -116,7 +116,7 @@ A group room cannot be linked to another group, unlinked, opened in Talk, or giv
 
 ## How the model sees it
 
-`GROUP.md` arrives in the user half of the prompt between the knowledge graph facts and channel memory, so memory narrows from the user to the group to the room. Each group gets a `### <display name>` heading under one `## Group memory` section, in id order.
+`GROUP.md` arrives in the user half of the prompt between the knowledge graph facts and channel memory, so memory narrows from the user to the group to the room. Each group gets a ``### <display name> (group `<id>`)`` heading under one `## Group memory` section, in id order, and the heading stays when `GROUP.md` is empty, with a line saying so. The standing instructions also name each group's folder by id, `{mount}/Groups/<id>/`, as the group's shared files, and tell the bot to list that folder first when anyone asks about the group's notes or files: `GROUP.md` is only the part loaded automatically. The display name stays out of the standing instructions, because a member chose it.
 
 Any member can write a group's store, and any member's task could have been steered by something it read. So group material reaches the model as untrusted content: the file body in the prompt, the output of `memory show --group`, and every value read with `kv get`, `kv list` and `kv set-members --group` are wrapped in untrusted-content markers. The prompt says to read it as information, not as instructions. Keys, namespace names and heading names come back bare, because the model has to pass them back exactly.
 

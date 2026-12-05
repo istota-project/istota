@@ -7761,6 +7761,7 @@ def build_prompt(
     istota_calendar: str | None = None,
     shared_folders: "list[tuple[str, str, str]] | None" = None,
     assignment_prompt: "AssignmentWakePrompt | None" = None,
+    group_ids: "list[str] | None" = None,
 ) -> ComposedPrompt:
     """Build a task's prompt, split by authority rather than by size.
 
@@ -7803,6 +7804,10 @@ def build_prompt(
     retrieval passes, and a field read in five places is how those drift apart.
     ``None`` falls back to ``task.prompt``, which is what every caller outside
     ``execute_task`` passes.
+
+    ``group_ids`` is the task's resolved group set, the one the
+    ``Groups/<id>`` binds read; each existing folder gets a line in
+    ``## User's accessible resources`` whatever its ``GROUP.md`` holds (#1117).
 
     ``assignment_prompt`` is an assignment wake's material
     (`assignments.prompt.WakePrompt`): the guidelines and the charter become
@@ -7848,6 +7853,29 @@ def build_prompt(
     else:
         resource_sections.append(
             f"Your workspace is at Users/{display_user_id}/."
+        )
+
+    # Groups by id: the display name is a member's text, and no member's
+    # text reaches the system half. The user half's group heading carries
+    # both, so a question naming the group can be matched to its folder.
+    group_folder_lines = []
+    groups_root = config.workspace_root() / "Groups" if config.has_workspace else None
+    for group_id in group_ids or ():
+        folder = scoped_user_dir(groups_root, group_id) if groups_root is not None else None
+        if folder is not None and folder.is_dir():
+            group_folder_lines.append(
+                f"  - {_header_scalar(group_id)}: '{_one_line(str(folder))}/'"
+            )
+    if group_folder_lines:
+        resource_sections.append(
+            "Group folders (every current member of the group can read and write "
+            "its folder):\n" + "\n".join(group_folder_lines) + "\n"
+            "A group's folder holds that group's shared files: its notes, documents "
+            "and anything a member saved there for the group. GROUP.md in it is only "
+            "the part loaded into your context automatically, so an empty or short "
+            "GROUP.md does not mean the group has nothing. When anyone asks about the "
+            "group's notes, files or documents, list the group's folder first and "
+            "answer from what is there, before looking anywhere else."
         )
 
     # Calendars stay discovery-driven (CalDAV); the resource-typed fallback
@@ -8107,7 +8135,17 @@ Execute the action you proposed. If you drafted an email, send it now via `istot
         # system half.
         ws_display = _one_line(str(ws_user_root))
         if config.storage_is_nextcloud:
-            folder_line = "It is the bot's Nextcloud files, mounted as a local folder."
+            folder_line = (
+                "It is the bot's Nextcloud files, mounted as a local folder. It is "
+                "remote storage: reading a file downloads it, so a search through "
+                "file contents across many files is slow enough to use up the whole "
+                "task. Look first where the request points (a group's folder, notes/, "
+                "inbox/, a path the user named), and list directories and match on "
+                "file names before opening anything. Never search file contents "
+                "recursively (the Grep tool, `grep -r`, `rg`, `find … -exec grep`) over "
+                "the workspace or any folder above the one you need."
+                + _mount_search_fallback(cli_skill_names)
+            )
         else:
             folder_line = "It is a normal local folder."
         file_tools = f"""- Your files live in {config.storage_label} at '{ws_display}'. Use standard file tools (Read, Write, Edit, ls, cat).
@@ -8851,12 +8889,30 @@ def _channel_memory_is_shared(config: Config, task: db.Task, conn) -> bool:
         return True
 
 
+def _mount_search_fallback(cli_skill_names) -> str:
+    """The cheaper routes to name when a file-name search on the mount comes up
+    empty, each only where its CLI is advertised (`None` means unknown, so
+    every route is named)."""
+    routes = []
+    if cli_skill_names is None or "memory_search" in cli_skill_names:
+        routes.append("`istota-skill memory_search search` for indexed notes")
+    if cli_skill_names is None or "nextcloud" in cli_skill_names:
+        routes.append("`istota-skill nextcloud files search` for a server-side name search")
+    if routes:
+        return f" If a name search finds nothing, use {' or '.join(routes)}, or ask the user where the file is."
+    return " If a name search finds nothing, ask the user where the file is."
+
+
 def _load_group_memory(
     config: Config,
     conn: "db.sqlite3.Connection | None",
     group_ids: list[str],
 ) -> str | None:
     """Each resolved group's ``GROUP.md`` under a ``### <display name>`` heading.
+
+    Every group gets its heading, with its id, even when ``GROUP.md`` holds
+    nothing: the heading is what names the group in the prompt, and the
+    system half names its folder by id alone (#1117).
 
     Seeds a group's directory on first use, which is what covers a group
     created before ``istota group create`` seeded one, and what makes its
@@ -8879,11 +8935,19 @@ def _load_group_memory(
             content = read_group_memory(config, group_id)
         except Exception:  # noqa: BLE001 — graceful degradation
             content = None
-        if content and content.strip():
+            unreadable = True
+        else:
+            unreadable = False
+        heading = f"### {name} (group `{_header_scalar(group_id)}`)"
+        if unreadable:
+            blocks.append(f"{heading}\n\nGROUP.md could not be read for this task.")
+        elif content and content.strip():
             # Several members write GROUP.md, so it is fenced as content they
             # wrote rather than read as the daemon's words (multiplayer D22).
             fenced = frame_untrusted(content.strip(), GROUP_MEMORY_LABEL)
-            blocks.append(f"### {name}\n\n{fenced}")
+            blocks.append(f"{heading}\n\n{fenced}")
+        else:
+            blocks.append(f"{heading}\n\nGROUP.md is empty.")
     return "\n\n".join(blocks) or None
 
 
@@ -9617,6 +9681,7 @@ def execute_task(
         confirmation_context=_confirmation_context,
         knowledge_facts=knowledge_facts_text,
         group_memory=group_memory,
+        group_ids=task_group_ids,
         channel_memory_shared=_channel_shared,
         skip_memory=_skip_recalled_memory,
         shared_calendars=shared_calendars,
