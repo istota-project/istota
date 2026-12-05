@@ -312,6 +312,11 @@ def get_run(conn, run_id):
     return result
 
 
+def has_scheduled_run(conn, definition_id, due_at) -> bool:
+    return conn.execute("SELECT 1 FROM group_briefing_runs WHERE definition_id = ? AND occurrence_key = ?",
+                        (definition_id, "scheduled:" + _timestamp(due_at))).fetchone() is not None
+
+
 def enqueue_run(conn, config, definition_id, *, actor_id=None, is_admin=False,
                 request_id=None, due_at=None, mode="publish", now=None):
     at = _timestamp(now)

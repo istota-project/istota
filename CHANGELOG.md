@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Group briefings follow the same daylight saving rule as personal ones.** An hourly group briefing lost its second run in the hour that repeats when clocks go back, and one due in the skipped hour, such as 02:00, did not run that day. Both now run as a personal briefing does, and an occurrence missed during downtime is logged once rather than every minute until the next one.
 - **A dated memory about something that already ended stays searchable, and one about a known episode ages out with it.** The nightly memory pass hid a memory from recall the night it was written when its only fact had ended in the past, such as an old job, and gave no end date at all to a memory whose fact the bot already knew, such as a trip it had already noted. The end date now comes from the fact as stored, and only a date still ahead counts.
 - **The nightly memory pass runs once a night across a daylight saving change.** On the night after the spring change, a pass set inside the shifted hour ran twice, paying for the same extraction twice, and around the autumn change it ran an hour late. It now follows the same schedule rules as scheduled jobs.
 - **A mail held for your approval leaves nothing behind until you approve it.** Its attachments used to be saved to your inbox as soon as it arrived, and stayed there even if you declined it. They now stay in the mailbox and are saved only when you approve the mail.

@@ -1989,6 +1989,24 @@ def next_fire_after(cron: str, after: datetime, zone: ZoneInfo) -> datetime:
             return earliest
 
 
+def last_fire_at_or_before(cron: str, at: datetime, zone: ZoneInfo) -> datetime | None:
+    """The latest instant, in UTC, at or before the aware instant `at` at which
+    `cron` came due in `zone`, by `next_fire_after`'s rule.
+
+    The walk starts from a wall slot at least two hours behind `at`'s wall clock,
+    which is behind `at` in real time across any ordinary DST change, and goes
+    forward from there, so it visits each fire in between in real order.
+    """
+    wall = at.astimezone(zone).replace(tzinfo=None)
+    earlier = croniter(cron, wall - timedelta(hours=2)).get_prev(datetime)
+    fire = next_fire_after(cron, slot_instants(earlier, zone)[0] - timedelta(microseconds=1), zone)
+    latest = None
+    while fire <= at:
+        latest = fire
+        fire = next_fire_after(cron, fire, zone)
+    return latest
+
+
 def next_fire(cron: str, timezone_name: str) -> str | None:
     """The next time a cron comes round, as ISO 8601 with its offset, or None if it does
     not parse. A zone that will not load reads as UTC, as the scheduler's loops do."""

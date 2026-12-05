@@ -245,9 +245,8 @@ def _is_stale_fire(
     cleanly from the next future fire-time instead of looping on the same
     stale next_run. 0 disables the gate (legacy unconditional catch-up).
 
-    Jobs, briefings and shared blocks pass UTC instants: wall-clock times read
-    an hour wrong across a DST change (#1090), and aware times sharing one zone
-    subtract as wall clock. `check_group_briefings` still passes wall-clock times.
+    Every caller passes UTC instants: wall-clock times read an hour wrong across
+    a DST change (#1090), and aware times sharing one zone subtract as wall clock.
     """
     if threshold_minutes <= 0:
         return False
@@ -6324,39 +6323,46 @@ def check_briefings(db_path, app_config: Config) -> list[int]:
     return created_tasks
 
 
+_group_stale_reported: dict[int, datetime] = {}
+
+
 def check_group_briefings(config: Config) -> list[int]:
-    """Admit one recent wall-clock occurrence and advance ordinary phase tasks."""
+    """Admit the latest due occurrence of each definition and advance ordinary phase tasks.
+
+    Due-ness is `cron_loader.next_fire_after`'s, as for jobs, briefings and shared
+    blocks (#1115): the occurrence is a UTC instant, which is also the run's key, so
+    an hourly briefing runs in both passes of a repeated hour and a gap slot runs at
+    the jump. Only the latest occurrence is admitted, so downtime leaves no backlog.
+    """
     from .briefings import group_runs, group_store
+    from .cron_loader import last_fire_at_or_before
     from .groups.policy import GroupError
     from . import modules
 
     if not modules.module_available("briefings"):
         return []
-    now = _now(timezone.utc)
+    now = _now(timezone.utc).astimezone(timezone.utc)
     with db.get_db(config.db_path) as conn:
         definitions = conn.execute("SELECT id FROM group_briefing_configs WHERE enabled = 1 AND admin_hold_at IS NULL "
                                    "AND deleted_at IS NULL").fetchall()
         for row in definitions:
             definition = group_store.get_definition(conn, row["id"])
-            tz = ZoneInfo(definition["timezone"])
-            local = now.astimezone(tz)
-            wall = local.replace(tzinfo=None)
-            # Evaluate naive wall time like personal/shared cron scheduling.
-            # The latest due occurrence avoids a backlog after downtime.
             try:
-                due_wall = croniter(definition["cron"], wall + timedelta(microseconds=1)).get_prev(datetime)
+                due = last_fire_at_or_before(definition["cron"], now, ZoneInfo(definition["timezone"]))
             except Exception as e:  # noqa: BLE001 - one definition must not cost the rest (ISSUE-1089)
                 logger.warning(
                     "Skipping group briefing %s: its schedule cannot be evaluated: %s",
                     definition["id"], e,
                 )
                 continue
-            if _is_stale_fire(f"group briefing {definition['id']}", due_wall, wall,
-                              config.scheduler.cron_max_staleness_minutes):
+            if due is None or group_store.has_scheduled_run(conn, definition["id"], due):
                 continue
-            due = due_wall.replace(tzinfo=tz)
-            # A nonexistent spring-forward wall time is never a real occurrence.
-            if due.astimezone(timezone.utc).astimezone(tz).replace(tzinfo=None) != due_wall:
+            # Nothing records a skipped occurrence, so report each one once per process.
+            if _group_stale_reported.get(definition["id"]) == due:
+                continue
+            if _is_stale_fire(f"group briefing {definition['id']}", due, now,
+                              config.scheduler.cron_max_staleness_minutes):
+                _group_stale_reported[definition["id"]] = due
                 continue
             try:
                 group_store.enqueue_run(conn, config, definition["id"], due_at=due, now=now)
