@@ -39,7 +39,7 @@
     type AccountRow,
   } from '$lib/money/api';
   import { displayBalance } from '$lib/money/utils/accounts';
-  import { formatDecimal } from '$lib/format';
+  import { formatShare, formatWholeDollar } from '$lib/format';
   import { parseNumber } from '@minot/ui/ui/parse';
 
   let settings = $state<TaxSettings | null>(null);
@@ -147,20 +147,12 @@
     filingStatuses.length ? filingStatuses : [{ value: filingStatus, label: filingStatus }],
   );
 
-  function dollars(n: number): string {
-    return '$' + formatDecimal(n);
-  }
-
-  function percent(share: number): string {
-    return `${Math.round(share * 1000) / 10}%`;
-  }
-
   let agiHint = $derived.by(() => {
     const threshold = safeHarborAgiThreshold[filingStatus];
     const over =
       threshold === undefined
         ? 'Over the threshold for your filing status'
-        : `Over ${dollars(threshold)}`;
+        : `Over ${formatWholeDollar(threshold)}`;
     return `${over}, the prior-year side of the required payment is 110% of last year's tax rather than 100%.`;
   });
 
@@ -176,7 +168,7 @@
   let stateAgiHint = $derived.by(() => {
     if (!stateRule || !stateAgiRule || stateAgiRule.higher_when_agi_over === null) return undefined;
     const higher = stateAgiRule.higher_share ?? stateAgiRule.share;
-    return `Over ${dollars(stateAgiRule.higher_when_agi_over)} of last year's ${stateRule.name} AGI, the prior-year side is ${percent(higher)} of last year's state tax rather than ${percent(stateAgiRule.share)}.`;
+    return `Over ${formatWholeDollar(stateAgiRule.higher_when_agi_over)} of last year's ${stateRule.name} AGI, the prior-year side is ${formatShare(higher)} of last year's state tax rather than ${formatShare(stateAgiRule.share)}.`;
   });
 
   let stateAgiDescription = $derived.by(() => {
@@ -185,7 +177,7 @@
       return 'Not entered, so your federal adjusted gross income is used.';
     }
     const higher = stateAgiRule.higher_share ?? stateAgiRule.share;
-    return `Not entered, and neither is federal adjusted gross income, so the estimate assumes ${percent(higher)} of last year's state tax.`;
+    return `Not entered, and neither is federal adjusted gross income, so the estimate assumes ${formatShare(higher)} of last year's state tax.`;
   });
 
   // Only where there is a state target to apply a rule to: no caption for a

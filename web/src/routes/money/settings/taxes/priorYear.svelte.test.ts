@@ -216,13 +216,13 @@ it('offers only the current status when the server lists none', async () => {
 
 it('names the federal AGI threshold for the selected status', async () => {
   render(Page);
-  expect((await hintFor('Adjusted gross income')).textContent).toMatch(/^Over \$150,000\.00,/);
+  expect((await hintFor('Adjusted gross income')).textContent).toMatch(/^Over \$150,000,/);
   cleanup();
 
   // Follows an unsaved pick, not only the stored status.
   render(Page);
   await pick('Filing status', 'Married filing separately');
-  expect((await hintFor('Adjusted gross income')).textContent).toMatch(/^Over \$75,000\.00,/);
+  expect((await hintFor('Adjusted gross income')).textContent).toMatch(/^Over \$75,000,/);
 });
 
 it("asks for state AGI where the state's rule measures on it, and saves it", async () => {
@@ -234,7 +234,7 @@ it("asks for state AGI where the state's rule measures on it, and saves it", asy
     screen.getByText(/neither is federal adjusted gross income, so the estimate assumes 110%/),
   ).toBeTruthy();
   expect((await hintFor('State adjusted gross income')).textContent).toMatch(
-    /^Over \$75,000\.00 of last year's California AGI, the prior-year side is 110% of last year's state tax rather than 100%\./,
+    /^Over \$75,000 of last year's California AGI, the prior-year side is 110% of last year's state tax rather than 100%\./,
   );
   // A bundled rule: nothing to say about the federal rule standing in.
   expect(screen.queryByText(/not bundled/)).toBeNull();

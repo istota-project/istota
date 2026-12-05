@@ -1211,7 +1211,8 @@ def _add_tax(sub) -> None:
         "--prior-year-state-agi", type=float,
         help=(
             "State AGI on last year's state return, for a state whose safe "
-            "harbor is measured on it (California); unset, federal AGI is used"
+            "harbor is measured on it (California, Iowa, Kentucky); unset, "
+            "federal AGI is used"
         ),
     )
     state_agi.add_argument(

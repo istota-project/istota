@@ -23,7 +23,7 @@
   } from '@minot/ui';
   import RateProvenanceLine from '$lib/components/money/RateProvenanceLine.svelte';
   import TaxDisclaimer from '$lib/components/money/TaxDisclaimer.svelte';
-  import { formatDecimal } from '$lib/format';
+  import { formatDecimal, formatShare, formatWholeDollar } from '$lib/format';
   import { debounce } from '@minot/ui/ui/debounce';
   import { latest } from '@minot/ui/ui/latest';
 
@@ -132,19 +132,8 @@
     return (n * 100).toFixed(1) + '%';
   }
 
-  // A statutory threshold in whole dollars, as the forms print it ($150,000);
-  // a computed amount keeps its cents through fmtDollar.
-  function fmtWholeDollar(n: number): string {
-    return '$' + n.toLocaleString(undefined, { maximumFractionDigits: 0 });
-  }
-
-  // A share as the forms print it: 90%, 110%, 17.5%.
-  function fmtShare(n: number): string {
-    return `${Number((n * 100).toFixed(1))}%`;
-  }
-
   let statusLabel = $derived(data ? data.filing_status_label || data.filing_status : '');
-  let agiThreshold = $derived(data ? fmtWholeDollar(data.safe_harbor_agi_threshold) : '');
+  let agiThreshold = $derived(data ? formatWholeDollar(data.safe_harbor_agi_threshold) : '');
 
   // Gated on availability as well as on the backend zeroing it: a total that
   // silently exceeds the sum of its visible parts is the worst thing this page
@@ -248,7 +237,7 @@
   // Which side of Form 1040-ES line 12c applied, in words, at the
   // jurisdiction's own shares.
   function paymentSideNote(name: string, rap: RequiredAnnualPayment, hasPriorOption: boolean) {
-    const current = fmtShare(rap.current_share);
+    const current = formatShare(rap.current_share);
     if (rap.prior_year === null || rap.prior_share === null) {
       if (rap.prior_year_excluded) {
         return `${name}: last year's tax cannot be used, so it is ${current} of this year's tax.`;
@@ -258,7 +247,7 @@
       }
       return `${name}: no prior-year tax is entered, so it is ${current} of this year's tax.`;
     }
-    const prior = fmtShare(rap.prior_share);
+    const prior = formatShare(rap.prior_share);
     if (rap.basis === 'prior_year') {
       return `${name}: ${prior} of last year's tax (${fmtDollar(rap.prior_year)}) applies, since it is less than ${current} of this year's (${fmtDollar(rap.current_year)}).`;
     }
@@ -276,12 +265,12 @@
       return rule.omitted_reason ? `${notice} ${rule.omitted_reason}` : notice;
     }
     const parts: string[] = [];
-    let summary = `${name}'s own rule is ${fmtShare(rule.current_year_share)} of this year's tax`;
+    let summary = `${name}'s own rule is ${formatShare(rule.current_year_share)} of this year's tax`;
     if (rule.has_prior_year_option && rule.prior_year_share !== null) {
-      summary += ` or ${fmtShare(rule.prior_year_share)} of last year's`;
+      summary += ` or ${formatShare(rule.prior_year_share)} of last year's`;
       if (rule.higher_share !== null && rule.higher_when_agi_over !== null) {
         const basis = rule.agi_basis === 'state' ? name : 'federal';
-        summary += `, ${fmtShare(rule.higher_share)} when last year's ${basis} AGI was over ${fmtWholeDollar(rule.higher_when_agi_over)}`;
+        summary += `, ${formatShare(rule.higher_share)} when last year's ${basis} AGI was over ${formatWholeDollar(rule.higher_when_agi_over)}`;
       }
       parts.push(`${summary}.`);
     } else {
@@ -293,7 +282,7 @@
       // state AGI the estimate has.
       const over = data.state_agi >= excludedAt;
       parts.push(
-        `Last year's tax cannot be used once this year's ${name} AGI is ${fmtWholeDollar(excludedAt)} or more. This estimate takes it to be the ${name} starting income, projected at ${fmtDollar(data.state_agi)}, so last year's tax ${over ? 'cannot' : 'can'} be used.`,
+        `Last year's tax cannot be used once this year's ${name} AGI is ${formatWholeDollar(excludedAt)} or more. This estimate takes it to be the ${name} starting income, projected at ${fmtDollar(data.state_agi)}, so last year's tax ${over ? 'cannot' : 'can'} be used.`,
       );
     }
     if (rule.agi_basis === 'state' && rule.agi_source === 'federal') {
@@ -308,9 +297,9 @@
     const rule = stateRule;
     if (!rule || !rule.agi_assumed || rule.higher_share === null) return '';
     const basis = rule.agi_basis === 'state' ? `${stateName} ` : '';
-    let text = `Last year's ${basis}adjusted gross income is not entered, so ${stateName}'s required annual payment counts ${fmtShare(rule.higher_share)} of last year's state tax.`;
+    let text = `Last year's ${basis}adjusted gross income is not entered, so ${stateName}'s required annual payment counts ${formatShare(rule.higher_share)} of last year's state tax.`;
     if (rule.higher_when_agi_over !== null && rule.prior_year_share !== null) {
-      text += ` If it was ${fmtWholeDollar(rule.higher_when_agi_over)} or less, ${fmtShare(rule.prior_year_share)} is enough.`;
+      text += ` If it was ${formatWholeDollar(rule.higher_when_agi_over)} or less, ${formatShare(rule.prior_year_share)} is enough.`;
     }
     return text;
   });
@@ -321,8 +310,8 @@
     const share = data.state_required_annual_payment.current_share;
     const schedule = data.state_installment_schedule;
     if (Math.abs(share - 0.9) < 1e-9 || schedule.length !== 4) return '';
-    const pcts = schedule.map((cumulative) => fmtShare(share * cumulative));
-    return `For ${stateName}, whose current-year share is ${fmtShare(share)}, they are ${pcts.slice(0, 3).join(', ')} or ${pcts[3]} of the annualized tax.`;
+    const pcts = schedule.map((cumulative) => formatShare(share * cumulative));
+    return `For ${stateName}, whose current-year share is ${formatShare(share)}, they are ${pcts.slice(0, 3).join(', ')} or ${pcts[3]} of the annualized tax.`;
   });
 
   let stateColumnLabel = $derived(data && data.state ? `State (${data.state})` : 'State');
@@ -355,7 +344,7 @@
 
 {#snippet shareCell(amount: number, share: number | null)}
   <span class="breakdown-val num"
-    >{fmtDollar(amount)}{#if share !== null}<span class="share caption">{fmtShare(share)}</span
+    >{fmtDollar(amount)}{#if share !== null}<span class="share caption">{formatShare(share)}</span
       >{/if}</span
   >
 {/snippet}

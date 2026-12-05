@@ -1000,6 +1000,7 @@ def estimate_quarterly_tax(
 def parse_tax_config(config_path: Path) -> TaxConfig:
     """Parse tax configuration from a TOML file or TAX.md."""
     from istota.money._config_io import read_toml_config
+    from istota.money.config_store import _validate_filing_status
     data = read_toml_config(config_path)
     tax = data.get("tax", data)  # support both [tax] wrapper and flat
 
@@ -1011,7 +1012,7 @@ def parse_tax_config(config_path: Path) -> TaxConfig:
     rates = tax.get("rates", {})
 
     return TaxConfig(
-        filing_status=tax.get("filing_status", "mfj"),
+        filing_status=_validate_filing_status(tax.get("filing_status", "mfj")),
         tax_year=tax.get("tax_year", 2026),
         state=(tax.get("state") or "").upper(),
         w2_income=w2.get("income", 0),

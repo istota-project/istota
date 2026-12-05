@@ -976,6 +976,14 @@ class TestParseTaxConfig:
         assert config.enable_qbi_deduction is False
         assert config.se_income_accounts == ["Income:ScheduleC"]
 
+    def test_unknown_filing_status_is_refused_by_name(self, tmp_path):
+        # The estimate indexes the per-status thresholds strictly, so an
+        # unvalidated legacy status would surface as a bare KeyError.
+        config_file = tmp_path / "tax.toml"
+        config_file.write_text('[tax]\nfiling_status = "married"\n')
+        with pytest.raises(ValueError, match="unknown filing status: married"):
+            parse_tax_config(config_file)
+
     def test_full_config(self, tmp_path):
         config_file = tmp_path / "tax.toml"
         config_file.write_text(
