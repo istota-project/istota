@@ -73,7 +73,7 @@ Hybrid BM25 + vector search over conversations, dated memory files, USER.md, and
 - `sqlite-vec` supplies vector similarity (384-dim `all-MiniLM-L6-v2` embeddings) when the extension and `sentence-transformers` are both available.
 - BM25 and vector ranks are fused via Reciprocal Rank Fusion.
 
-When `sqlite-vec` or `sentence-transformers` is missing, the search degrades to BM25-only without changing the API.
+When `sqlite-vec` or `sentence-transformers` is missing, or `sqlite-vec` is installed and will not load, the search degrades to BM25-only without changing the API. A failed load is logged once at WARNING, and `istota doctor` reports it under `memory.vector_search`.
 
 **Auto-recall.** When `[memory_search] auto_recall = true`, the executor runs the same hybrid search described above using the task prompt as the query, before each interactive task (briefings excluded), and injects the top `auto_recall_limit` (default 5) results into the prompt as a "Recalled memories" section. Recency decay applies here too. There is no LLM call in the recall path. When a `conversation_token` is set, the channel namespace `channel:{token}` is included in the search.
 

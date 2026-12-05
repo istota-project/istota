@@ -342,6 +342,43 @@ def check_pdf_tools(config: "Config", probe: bool) -> CheckResult:
     return CheckResult(name, OK, "pdftotext and pdftoppm are on PATH", scope=IMAGE)
 
 
+def check_memory_vector_search(config: "Config", probe: bool) -> CheckResult:
+    """Whether memory search has its vector half, or runs BM25 only (ISSUE-1096).
+
+    sqlite-vec 0.1.6's arm64 wheel shipped a 32-bit library, so every arm64
+    image fell back to BM25 with one DEBUG line. Asks the loader search itself
+    uses. Loads a library in-process and spawns nothing, so `probe` changes
+    nothing. A failed load is a WARN, like `runtime.pdf_tools`: search still
+    answers, only worse. An install without the memory-search extra is a SKIP.
+    """
+    name = "memory.vector_search"
+    if not config.memory_search.enabled:
+        return CheckResult(name, SKIP, "memory search is disabled ([memory_search] enabled)", scope=IMAGE)
+    from .memory import search as memory_search
+
+    state, detail = memory_search.vector_search_status()
+    if state == "loaded":
+        return CheckResult(
+            name, OK, f"sqlite-vec {detail} loads; memory search is BM25 plus vector", scope=IMAGE,
+        )
+    if state in ("not_installed", "no_embeddings"):
+        return CheckResult(
+            name, SKIP,
+            f"{detail} (the memory-search extra), so memory search is BM25 only",
+            scope=IMAGE,
+        )
+    return CheckResult(
+        name, WARN,
+        f"sqlite-vec is installed and does not load, so memory search is BM25 only: {detail}",
+        remedy=(
+            "Update istota (`istota-stack update` on the stack): releases from this fix pin a "
+            "sqlite-vec whose arm64 build loads. Elsewhere, install a sqlite-vec build for this "
+            "platform, with a Python whose sqlite3 can load extensions."
+        ),
+        scope=IMAGE,
+    )
+
+
 def _reachable_kinds(config: "Config") -> frozenset[str]:
     """The brain kinds a task on this deployment could run under.
 
@@ -11729,6 +11766,7 @@ CHECKS: tuple[tuple[str, Check], ...] = (
     ("models.cli_auth", check_cli_auth),
     ("models.catalogue", check_models_catalogue),
     ("runtime.pdf_tools", check_pdf_tools),
+    ("memory.vector_search", check_memory_vector_search),
     ("runtime.framework_db", check_framework_db),
     ("runtime.task_failure_rate", check_task_failure_rate),
     ("runtime.writable_dirs", check_writable_dirs),
@@ -11855,6 +11893,8 @@ CHECK_SCOPES: dict[str, str] = {
     # Deployment: it reads the install's discovery caches and config file.
     "models.catalogue": DEPLOYMENT,
     "runtime.pdf_tools": IMAGE,
+    # Image: which sqlite-vec build is installed, and whether it loads here.
+    "memory.vector_search": IMAGE,
     "runtime.framework_db": DEPLOYMENT,
     # Deployment, not image: it queries the `tasks` table of an install's own
     # database, which a bare `docker run` has none of.
