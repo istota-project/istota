@@ -16303,6 +16303,34 @@ const handlers: MockHandler[] = [
       return key === null ? null : { ...st.years[key], __year: Number(key) };
     }
 
+    /** `TaxRates.state_safe_harbor`: resolved on its own years, apart from the rates. */
+    function stateSafeHarborRule(code: string, year: number): any {
+      const block = (TAX_RATES.states ?? {})[code]?.safe_harbor;
+      if (!block) return null;
+      const key = resolveYear(block, year);
+      return key === null ? null : { ...block[key], __year: Number(key) };
+    }
+
+    /** `routes._safe_harbor_block`: thresholds for the requested status only. */
+    function safeHarborPayload(rule: any, status: string, year: number): unknown {
+      if (!rule) return null;
+      const prior = rule.prior_year ?? null;
+      return {
+        current_year_share: rule.current_year_share ?? 0.9,
+        prior_year: prior
+          ? {
+              share: prior.share,
+              higher_share: prior.higher_share ?? null,
+              higher_when_agi_over: prior.higher_when_agi_over?.[status] ?? null,
+              agi_basis: prior.agi_basis ?? null,
+              excluded_when_current_agi_at_least:
+                prior.excluded_when_current_agi_at_least?.[status] ?? null,
+            }
+          : null,
+        provenance: provenance(rule, year, false),
+      };
+    }
+
     function jurisdictionOf(code: string): any {
       return (TAX_RATES.jurisdictions ?? []).find((j: any) => j.code === code) ?? null;
     }
@@ -16354,6 +16382,23 @@ const handlers: MockHandler[] = [
     // Statutory rather than indexed, so these stay here — the Python module
     // keeps them as constants for the same reason.
     const SAFE_HARBOR_AGI_THRESHOLD = 150_000;
+    // `config_store.FILING_STATUS_LABELS` and `tax.SAFE_HARBOR_AGI_THRESHOLD`,
+    // in the order the IRS tables use. Every status check below reads this.
+    const FILING_STATUS_LABELS: Record<string, string> = {
+      single: 'Single',
+      mfj: 'Married filing jointly',
+      mfs: 'Married filing separately',
+      hoh: 'Head of household',
+    };
+    const SAFE_HARBOR_AGI_THRESHOLD_BY_STATUS: Record<string, number> = {
+      single: 150_000,
+      mfj: 150_000,
+      mfs: 75_000,
+      hoh: 150_000,
+    };
+    function isFilingStatus(value: unknown): boolean {
+      return typeof value === 'string' && Object.hasOwn(FILING_STATUS_LABELS, value);
+    }
     const FED_CUMULATIVE_PCT: Record<number, number> = { 1: 0.25, 2: 0.5, 3: 0.75, 4: 1.0 };
     const ANNUALIZATION_PERIOD_END_MONTH: Record<number, number> = { 1: 3, 2: 5, 3: 8, 4: 12 };
     const CURRENT_YEAR_SHARE = 0.9;
@@ -16504,6 +16549,8 @@ const handlers: MockHandler[] = [
       prior_year_state_tax: 18_000,
       // Set to null to exercise the "prior-year AGI not entered" notice.
       prior_year_agi: 240_000 as number | null,
+      // California measures its 110% threshold on this; null lets federal AGI stand in.
+      prior_year_state_agi: null as number | null,
       w2_income: 10_000 * MONTHS,
       w2_federal_withholding: 1_800 * MONTHS,
       w2_state_withholding: 600 * MONTHS,
@@ -16807,6 +16854,10 @@ const handlers: MockHandler[] = [
           standard_deduction: field(stdDed, override?.standard_deduction != null),
           brackets: field(brackets, override?.brackets != null),
           provenance: provenance(bundled, year, false),
+          safe_harbor: jur
+            ? safeHarborPayload(stateSafeHarborRule(code, year), status, year)
+            : null,
+          safe_harbor_omitted_reason: jur ? (TAX_RATES.omitted_safe_harbor?.[code] ?? '') : '',
         };
       }
 
@@ -16915,13 +16966,18 @@ const handlers: MockHandler[] = [
             has_bundled_data: bundled.has(j.code),
             note: j.note ?? '',
           })),
+          filing_statuses: Object.entries(FILING_STATUS_LABELS).map(([value, label]) => ({
+            value,
+            label,
+          })),
+          safe_harbor_agi_threshold: { ...SAFE_HARBOR_AGI_THRESHOLD_BY_STATUS },
         };
       }
 
       if (path === `${CONFIG_PATH}/resolved` && method === 'GET') {
         const year = Number(params.get('year')) || config.tax_year;
         const status = params.get('filing_status') ?? config.filing_status;
-        if (status !== 'mfj' && status !== 'single') {
+        if (!isFilingStatus(status)) {
           return { __status: 400, status: 'error', error: `unknown filing status: ${status}` };
         }
         return resolvedPayload(year, status, params.get('state'));
@@ -16939,7 +16995,7 @@ const handlers: MockHandler[] = [
         const jurisdiction =
           scheduleMatch[2].toLowerCase() === 'federal' ? 'federal' : scheduleMatch[2].toUpperCase();
         const status = scheduleMatch[3];
-        if (status !== 'mfj' && status !== 'single') {
+        if (!isFilingStatus(status)) {
           return { __status: 400, status: 'error', error: `unknown filing status: ${status}` };
         }
         if (jurisdiction !== 'federal' && !jurisdictionOf(jurisdiction)) {
@@ -17047,6 +17103,7 @@ const handlers: MockHandler[] = [
             prior_year_federal_tax: config.prior_year_federal_tax,
             prior_year_state_tax: config.prior_year_state_tax,
             prior_year_agi: config.prior_year_agi,
+            prior_year_state_agi: config.prior_year_state_agi,
           },
         };
       }
@@ -17065,6 +17122,7 @@ const handlers: MockHandler[] = [
           'prior_year_federal_tax',
           'prior_year_state_tax',
           'prior_year_agi',
+          'prior_year_state_agi',
         ]);
         const bad = Object.keys(body ?? {}).filter((k) => !allowed.has(k));
         if (bad.length) {
@@ -17080,7 +17138,7 @@ const handlers: MockHandler[] = [
           config.state = code;
         }
         if ('filing_status' in (body ?? {})) {
-          if (body.filing_status !== 'mfj' && body.filing_status !== 'single') {
+          if (!isFilingStatus(body.filing_status)) {
             return {
               __status: 400,
               status: 'error',

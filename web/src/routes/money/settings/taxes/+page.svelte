@@ -31,17 +31,22 @@
     putTaxSchedule,
     putTaxYearRates,
     updateTaxSettings,
+    type FilingStatus,
+    type FilingStatusOption,
     type ResolvedRates,
     type TaxJurisdiction,
     type TaxSettings,
     type AccountRow,
   } from '$lib/money/api';
   import { displayBalance } from '$lib/money/utils/accounts';
+  import { formatDecimal } from '$lib/format';
   import { parseNumber } from '@minot/ui/ui/parse';
 
   let settings = $state<TaxSettings | null>(null);
   let resolved = $state<ResolvedRates | null>(null);
   let jurisdictions = $state<TaxJurisdiction[]>([]);
+  let filingStatuses = $state<FilingStatusOption[]>([]);
+  let safeHarborAgiThreshold = $state<Partial<Record<FilingStatus, number>>>({});
   let loading = $state(true);
   let loadError = $state('');
   let saving = $state(false);
@@ -127,7 +132,8 @@
   let taxYear = $derived(settingsPatch.tax_year ?? settings?.tax_year ?? new Date().getFullYear());
   let stateCode = $derived(settingsPatch.state ?? settings?.state ?? '');
 
-  type PriorYearKey = 'prior_year_federal_tax' | 'prior_year_state_tax' | 'prior_year_agi';
+  type PriorYearKey =
+    'prior_year_federal_tax' | 'prior_year_state_tax' | 'prior_year_agi' | 'prior_year_state_agi';
   function priorYearValue(key: PriorYearKey): number | null {
     if (key in settingsPatch) return settingsPatch[key] ?? null;
     return settings?.[key] ?? null;
@@ -135,10 +141,62 @@
 
   let selectedJurisdiction = $derived(jurisdictions.find((j) => j.code === stateCode) ?? null);
 
-  const FILING_OPTIONS = [
-    { value: 'mfj', label: 'Married filing jointly' },
-    { value: 'single', label: 'Single' },
-  ];
+  // The server owns the list and the labels. A response without them still
+  // renders, offering only the status already set.
+  let filingOptions = $derived(
+    filingStatuses.length ? filingStatuses : [{ value: filingStatus, label: filingStatus }],
+  );
+
+  function dollars(n: number): string {
+    return '$' + formatDecimal(n);
+  }
+
+  function percent(share: number): string {
+    return `${Math.round(share * 1000) / 10}%`;
+  }
+
+  let agiHint = $derived.by(() => {
+    const threshold = safeHarborAgiThreshold[filingStatus];
+    const over =
+      threshold === undefined
+        ? 'Over the threshold for your filing status'
+        : `Over ${dollars(threshold)}`;
+    return `${over}, the prior-year side of the required payment is 110% of last year's tax rather than 100%.`;
+  });
+
+  // The resolved block follows the picked state and status, so this is the
+  // rule the estimate will apply once saved.
+  let stateRule = $derived(resolved?.state?.code === stateCode ? resolved.state : null);
+  let stateAgiRule = $derived(
+    stateRule?.safe_harbor?.prior_year?.agi_basis === 'state'
+      ? stateRule.safe_harbor.prior_year
+      : null,
+  );
+
+  let stateAgiHint = $derived.by(() => {
+    if (!stateRule || !stateAgiRule || stateAgiRule.higher_when_agi_over === null) return undefined;
+    const higher = stateAgiRule.higher_share ?? stateAgiRule.share;
+    return `Over ${dollars(stateAgiRule.higher_when_agi_over)} of last year's ${stateRule.name} AGI, the prior-year side is ${percent(higher)} of last year's state tax rather than ${percent(stateAgiRule.share)}.`;
+  });
+
+  let stateAgiDescription = $derived.by(() => {
+    if (!stateAgiRule || priorYearValue('prior_year_state_agi') !== null) return undefined;
+    if (priorYearValue('prior_year_agi') !== null) {
+      return 'Not entered, so your federal adjusted gross income is used.';
+    }
+    const higher = stateAgiRule.higher_share ?? stateAgiRule.share;
+    return `Not entered, and neither is federal adjusted gross income, so the estimate assumes ${percent(higher)} of last year's state tax.`;
+  });
+
+  // Only where there is a state target to apply a rule to: no caption for a
+  // state with no income tax, no brackets, or an unknown code.
+  let unbundledRuleCaption = $derived.by(() => {
+    if (!stateRule || !stateRule.available || stateRule.safe_harbor) return undefined;
+    const base = `${stateRule.name}'s own safe-harbor rule is not bundled, so the estimate applies the federal rule to its tax.`;
+    return stateRule.safe_harbor_omitted_reason
+      ? `${base} ${stateRule.safe_harbor_omitted_reason}`
+      : base;
+  });
 
   let stateOptions = $derived([
     { value: '', label: 'No state income tax' },
@@ -171,7 +229,9 @@
         getResolvedTaxRates(),
       ]);
       settings = s;
-      jurisdictions = j;
+      jurisdictions = j.jurisdictions;
+      filingStatuses = j.filing_statuses ?? [];
+      safeHarborAgiThreshold = j.safe_harbor_agi_threshold ?? {};
       resolved = rates;
       patterns.reset(p);
       loadError = '';
@@ -314,9 +374,9 @@
       <Select
         fullWidth
         value={filingStatus}
-        options={FILING_OPTIONS}
+        options={filingOptions}
         onValueChange={(v: string) => {
-          editSettings({ filing_status: v as 'mfj' | 'single' });
+          editSettings({ filing_status: v as FilingStatus });
           reloadResolved();
         }}
       />
@@ -371,7 +431,7 @@
       />
     </Field>
     {#if stateCode}
-      <Field label="State tax">
+      <Field label="State tax" description={unbundledRuleCaption}>
         <Input
           type="number"
           prefix="$"
@@ -384,13 +444,34 @@
             })}
         />
       </Field>
+      {#if stateAgiRule}
+        <Field
+          label="State adjusted gross income"
+          hint={stateAgiHint}
+          description={stateAgiDescription}
+        >
+          <Input
+            type="number"
+            prefix="$"
+            class="num"
+            value={priorYearValue('prior_year_state_agi') ?? ''}
+            oninput={(e) =>
+              editSettings({
+                prior_year_state_agi: parseNumber(
+                  (e.currentTarget as HTMLInputElement).value,
+                  'float',
+                ),
+              })}
+          />
+        </Field>
+      {/if}
     {/if}
     <Field
       label="Adjusted gross income"
       warning={priorYearValue('prior_year_agi') === null
         ? 'Not entered, so the estimate assumes 110% of last year’s tax.'
         : undefined}
-      hint="Over $150,000, the prior-year side of the required payment is 110% of last year's tax rather than 100%."
+      hint={agiHint}
     >
       <Input
         type="number"

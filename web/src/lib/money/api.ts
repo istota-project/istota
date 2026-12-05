@@ -1236,8 +1236,11 @@ export { AuthError, ApiError };
 // Tax configuration
 // =============================================================================
 
+/** `config_store.FILING_STATUSES`; the labels come from `GET /config/tax/jurisdictions`. */
+export type FilingStatus = 'single' | 'mfj' | 'mfs' | 'hoh';
+
 export interface TaxSettings {
-  filing_status: 'mfj' | 'single';
+  filing_status: FilingStatus;
   tax_year: number;
   /** Two-letter code, or '' for no state tax. */
   state: string;
@@ -1251,6 +1254,11 @@ export interface TaxSettings {
   prior_year_state_tax: number;
   /** AGI on last year's return; null when not entered (110% is assumed). */
   prior_year_agi: number | null;
+  /**
+   * State AGI on last year's return; read only for a state whose rule measures
+   * its threshold on state AGI. Null when not entered (federal AGI stands in).
+   */
+  prior_year_state_agi: number | null;
 }
 
 export interface TaxJurisdiction {
@@ -1261,6 +1269,33 @@ export interface TaxJurisdiction {
   /** False means selectable but override-driven — say so before they pick. */
   has_bundled_data: boolean;
   note: string;
+}
+
+export interface FilingStatusOption {
+  value: FilingStatus;
+  label: string;
+}
+
+export interface TaxJurisdictions {
+  jurisdictions: TaxJurisdiction[];
+  /** Absent from an older server; the page then offers only the current status. */
+  filing_statuses?: FilingStatusOption[];
+  /** The federal 110% safe-harbor AGI threshold per status. */
+  safe_harbor_agi_threshold?: Partial<Record<FilingStatus, number>>;
+}
+
+/** A state's own safe-harbor rule, with thresholds for the requested status only. */
+export interface StateSafeHarborRule {
+  current_year_share: number;
+  /** Null for a state with no prior-year option. */
+  prior_year: {
+    share: number;
+    higher_share: number | null;
+    higher_when_agi_over: number | null;
+    agi_basis: 'federal' | 'state' | null;
+    excluded_when_current_agi_at_least: number | null;
+  } | null;
+  provenance: RateProvenance;
 }
 
 /** One rate field, plus whether it is the user's number or the shipped one. */
@@ -1280,6 +1315,10 @@ export interface ResolvedStateRates {
   standard_deduction: ResolvedField<number | null>;
   brackets: ResolvedField<number[][]>;
   provenance: RateProvenance;
+  /** Null when no rule is bundled: the estimate applies the federal rule to the state's tax. */
+  safe_harbor: StateSafeHarborRule | null;
+  /** Why the state's rule is not bundled, or ''. */
+  safe_harbor_omitted_reason: string;
 }
 
 export interface ResolvedRates {
@@ -1335,9 +1374,8 @@ export async function updateTaxSettings(patch: Partial<TaxSettings>): Promise<vo
   });
 }
 
-export async function getTaxJurisdictions(): Promise<TaxJurisdiction[]> {
-  const resp = await apiFetch<{ jurisdictions: TaxJurisdiction[] }>('/config/tax/jurisdictions');
-  return resp.jurisdictions;
+export async function getTaxJurisdictions(): Promise<TaxJurisdictions> {
+  return apiFetch<TaxJurisdictions>('/config/tax/jurisdictions');
 }
 
 export async function getResolvedTaxRates(opts?: {
