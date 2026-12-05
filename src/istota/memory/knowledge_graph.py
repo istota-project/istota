@@ -96,9 +96,9 @@ DEFAULT_EPHEMERAL_TTL_DAYS = 90
 FUZZY_DEDUP_THRESHOLD = 0.6
 
 # The one definition of a current fact: no end, or an end after the day bound
-# to its single `?`. The readers, the dedup checks and `invalidate_fact` use it,
-# so none can drift the way the counter (ISSUE-472) and `invalidate_fact`
-# (ISSUE-1080) did by asking `valid_until IS NULL` alone.
+# to its single `?`. Every reader and writer of "current" uses it, so none can
+# drift the way the counter (ISSUE-472), `invalidate_fact` (ISSUE-1080) and
+# supersession (ISSUE-1081) did by asking `valid_until IS NULL` alone.
 CURRENT_FACT_SQL = "(valid_until IS NULL OR valid_until > ?)"
 
 
@@ -295,8 +295,8 @@ def add_fact(
 
     Dedup rules:
     - Same (user_id, subject, predicate, object) with overlapping validity → skip
-    - For single-valued predicates: different object with no valid_until on existing
-      → supersede (set valid_until on old, insert new)
+    - For single-valued predicates: a different object still current at the
+      new fact's start → supersede (end the old at that start, insert new)
     - Temporary facts never trigger supersession of permanent facts
     """
     subject = _normalize(subject)
@@ -394,19 +394,21 @@ def add_fact(
 
     # Supersession for single-valued predicates (only permanent facts supersede)
     if predicate in SINGLE_VALUED_PREDICATES and not temporary:
-        today = valid_from or date.today().isoformat()
-        # Capture pre-update state for audit before mutating.
+        new_start = _start_day(valid_from) or date.today().isoformat()
+        # A different value still current at the new start is replaced,
+        # whether or not it carried an end of its own (ISSUE-1081). The same
+        # value is never cut short by itself: an ended row of it is history.
         superseded_rows = conn.execute(
             "SELECT * FROM knowledge_facts "
-            "WHERE user_id = ? AND subject = ? AND predicate = ? "
-            "AND valid_until IS NULL AND temporary = 0",
-            (user_id, subject, predicate),
+            "WHERE user_id = ? AND subject = ? AND predicate = ? AND object != ? "
+            f"AND {CURRENT_FACT_SQL} AND temporary = 0",
+            (user_id, subject, predicate, object_val, new_start),
         ).fetchall()
         conn.execute(
             "UPDATE knowledge_facts SET valid_until = ?, updated_at = datetime('now') "
-            "WHERE user_id = ? AND subject = ? AND predicate = ? "
-            "AND valid_until IS NULL AND temporary = 0",
-            (today, user_id, subject, predicate),
+            "WHERE user_id = ? AND subject = ? AND predicate = ? AND object != ? "
+            f"AND {CURRENT_FACT_SQL} AND temporary = 0",
+            (new_start, user_id, subject, predicate, object_val, new_start),
         )
         for prev_row in superseded_rows:
             prev_fact = _row_to_fact(prev_row)
@@ -536,12 +538,12 @@ def invalidate_fact(
         (fact_id, user_id),
     ).fetchone()
     # The currency and shortening checks are repeated in the write so a
-    # supersession landing after the plan cannot be undone by it.
+    # supersession landing after the plan cannot be undone by it: the fact
+    # must still be open both today and at the new end.
     cursor = conn.execute(
         "UPDATE knowledge_facts SET valid_until = ?, updated_at = datetime('now') "
-        f"WHERE id = ? AND user_id = ? AND {CURRENT_FACT_SQL} "
-        "AND (valid_until IS NULL OR valid_until > ?)",
-        (ended, fact_id, user_id, date.today().isoformat(), ended),
+        f"WHERE id = ? AND user_id = ? AND {CURRENT_FACT_SQL}",
+        (ended, fact_id, user_id, max(date.today().isoformat(), ended)),
     )
     if cursor.rowcount > 0 and before_row is not None:
         before_fact = _row_to_fact(before_row)
@@ -697,7 +699,7 @@ def get_facts_as_of(
     sql = (
         "SELECT * FROM knowledge_facts WHERE user_id = ? "
         "AND (valid_from IS NULL OR valid_from <= ?) "
-        "AND (valid_until IS NULL OR valid_until > ?)"
+        f"AND {CURRENT_FACT_SQL}"
     )
     params: list = [user_id, as_of, as_of]
 
@@ -765,9 +767,9 @@ def get_fact_count(conn: sqlite3.Connection, user_id: str) -> dict:
     moves because a log was pruned is the wrong shape for a health metric.
 
     That rule is a health metric rather than an audit, and it is wrong in
-    two directions worth naming. `add_fact` only supersedes rows whose
-    `valid_until IS NULL`, so a fact ended by `invalidate_fact` and *then*
-    followed by a new value under the same (subject, predicate) reads as
+    two directions worth naming. `add_fact` only supersedes rows still
+    current at the new value's start, so a fact ended by `invalidate_fact`
+    and *then* followed by a new value under the same (subject, predicate) reads as
     superseded although nothing superseded it; and a genuinely superseded
     fact whose replacement was later hard-deleted, or has since lapsed
     itself, leaves no live key and reads as expired. Both need the audit

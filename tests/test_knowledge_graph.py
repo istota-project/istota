@@ -1412,3 +1412,59 @@ class TestInvalidateAFactWithAFutureEnd:
         assert invalidation_refusal(conn, "alice", fid, "2026-05-01") is None
         assert invalidation_refusal(conn, "alice", fid, None) is None
         assert invalidation_refusal(conn, "bob", fid, None) is not None
+
+
+class TestSupersedeAValueWithAFutureEnd:
+    """ISSUE-1081: a single-valued predicate's value that ends in the future
+    is current, so a new value replaces it rather than standing beside it."""
+
+    def test_a_new_value_closes_a_current_value_with_a_future_end(self, conn, frozen_today):
+        old = add_fact(conn, "alice", "alice", "has_status", "on parental leave",
+                       valid_from="2026-05-01", valid_until="2026-07-01")
+        new = add_fact(conn, "alice", "alice", "has_status", "back at work")
+
+        assert get_fact(conn, old).valid_until == FROZEN_TODAY
+        assert [f.id for f in get_current_facts(conn, "alice")] == [new]
+        sup = next(r for r in get_fact_history(conn, "alice") if r.op == "supersede")
+        assert sup.fact_id == old
+        assert '"valid_until": "2026-07-01"' in sup.before_json
+
+    def test_it_is_closed_at_the_new_values_start(self, conn, frozen_today):
+        old = add_fact(conn, "alice", "alice", "has_status", "on parental leave",
+                       valid_from="2026-05-01", valid_until="2026-09-01")
+        add_fact(conn, "alice", "alice", "has_status", "back at work",
+                 valid_from="2026-06-15")
+        assert get_fact(conn, old).valid_until == "2026-06-15"
+
+    def test_a_value_ending_before_the_new_start_is_left_alone(self, conn, frozen_today):
+        old = add_fact(conn, "alice", "alice", "has_status", "on parental leave",
+                       valid_from="2026-05-01", valid_until="2026-06-10")
+        add_fact(conn, "alice", "alice", "has_status", "back at work",
+                 valid_from="2026-06-20")
+        assert get_fact(conn, old).valid_until == "2026-06-10"
+        assert "supersede" not in [r.op for r in get_fact_history(conn, "alice")]
+
+    def test_an_ended_row_of_the_same_value_is_not_cut_short(self, conn, frozen_today):
+        old = add_fact(conn, "alice", "alice", "works_at", "acme",
+                       valid_from="2024-01-01", valid_until="2026-05-01")
+        add_fact(conn, "alice", "alice", "works_at", "acme", valid_from="2025-01-01")
+        assert get_fact(conn, old).valid_until == "2026-05-01"
+        assert "supersede" not in [r.op for r in get_fact_history(conn, "alice")]
+
+    def test_a_start_with_a_time_of_day_closes_the_old_value_on_that_day(
+        self, conn, frozen_today,
+    ):
+        old = add_fact(conn, "alice", "alice", "has_status", "on leave",
+                       valid_from="2026-01-01", valid_until="2027-06-01")
+        new = add_fact(conn, "alice", "alice", "has_status", "back at work",
+                       valid_from="2026-06-01T08:00")
+        assert get_fact(conn, old).valid_until == FROZEN_TODAY
+        assert [f.id for f in get_current_facts(conn, "alice")] == [new]
+
+    def test_a_start_that_is_not_a_date_supersedes_from_today(self, conn, frozen_today):
+        old = add_fact(conn, "alice", "alice", "has_status", "on leave",
+                       valid_from="2026-01-01", valid_until="2027-06-01")
+        new = add_fact(conn, "alice", "alice", "has_status", "back at work",
+                       valid_from="April 2026")
+        assert get_fact(conn, old).valid_until == FROZEN_TODAY
+        assert [f.id for f in get_current_facts(conn, "alice")] == [new]
