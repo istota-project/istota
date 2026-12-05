@@ -639,6 +639,48 @@ def _invoicing_config(data_dir: Path):
     return config_store.load_invoicing(path)
 
 
+def _refuse_another_entity(number, row, on_invoice, wanted, config) -> None:
+    """Refuse work billed under an entity other than the invoice's (ISSUE-1056).
+
+    The invoice's entity is its stored one, or for a row stored without one
+    (and a new number) what its first entry resolves to. With no invoicing
+    config an entry's entity is only its own override: a new number refuses
+    entries whose overrides differ, and an existing one refuses only an
+    override that names another entity than its stored one.
+    """
+    from istota.money.core.invoicing import (  # noqa: PLC0415
+        entry_entity_key, invoice_entity_key,
+    )
+
+    def billed_under_of(entry):
+        return entry_entity_key(config, entry) if config is not None else entry.entity
+
+    stored = row["entity"] if row is not None else ""
+    if row is None:
+        issued_under = billed_under_of(wanted[0])
+    elif config is None:
+        issued_under = stored
+    else:
+        issued_under = invoice_entity_key(config, stored, on_invoice or wanted)
+    for entry in wanted:
+        billed_under = billed_under_of(entry)
+        if billed_under == issued_under:
+            continue
+        # Without a config a blank side's entity cannot be known.
+        unknown = config is None and not (issued_under and billed_under)
+        if row is not None and unknown:
+            continue
+        if row is None:
+            raise ValueError(
+                f"{number} cannot carry work billed under two entities "
+                f"({issued_under or 'none'}, {billed_under or 'none'})"
+            )
+        raise ValueError(
+            f"{number} was issued under {issued_under}; "
+            f"work billed under {billed_under} cannot go on it"
+        )
+
+
 def _attach(
     conn: sqlite3.Connection,
     number: str,
@@ -651,19 +693,21 @@ def _attach(
     A hand assignment edits the invoice, so its total is recomputed over its
     active lines at the current rates. A ``ValueError`` refuses a voided
     number, a paid invoice (the entry would inherit a payment nobody made for
-    it), and an entry for a client other than the invoice's. Returns the
-    count attached.
+    it), an entry for a client other than the invoice's, and an entry billed
+    under an entity other than the one the invoice was issued under
+    (ISSUE-1056). Returns the count attached.
     """
     from istota.money.core.invoicing import (  # noqa: PLC0415
         client_config_key, entry_entity_key, invoice_income_lines, invoice_total,
     )
 
-    entries = {e.uid: e for e in read_entries(conn)}
+    all_entries = read_entries(conn)
+    entries = {e.uid: e for e in all_entries}
     wanted = [entries[u] for u in dict.fromkeys(uids) if u in entries and not entries[u].invoice]
     if not wanted:
         return 0
     row = conn.execute(
-        "SELECT status, client FROM invoices WHERE number = ?", (number,),
+        "SELECT status, client, entity FROM invoices WHERE number = ?", (number,),
     ).fetchone()
     if row is not None and row["status"] == "voided":
         raise ValueError(f"{number} was voided; a voided number is never reused")
@@ -677,6 +721,8 @@ def _attach(
                 f"{number} is {invoice_client}'s invoice; "
                 f"work for {entry.client} cannot go on it"
             )
+    on_invoice = [e for e in all_entries if e.invoice == number]
+    _refuse_another_entity(number, row, on_invoice, wanted, config)
     if row is None:
         first = wanted[0]
         # The client's config key, as generation stores it (ISSUE-1026).

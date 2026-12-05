@@ -22,6 +22,9 @@ logger = logging.getLogger("istota.memory_search")
 _model = None
 _model_lock = threading.Lock()
 _vec_available = None
+# (state, reason) once a load was tried and failed: "not_installed" or "failed".
+_vec_failure: tuple[str, str] | None = None
+_vec_lock = threading.Lock()
 
 
 @dataclass
@@ -131,28 +134,83 @@ def _serialize_embedding(embedding: list[float]) -> bytes:
 # sqlite-vec helpers
 # ---------------------------------------------------------------------------
 
+def _mark_vec_unavailable(state: str, reason: str) -> None:
+    """Cache a failure for the process, warning once if it was a failed load."""
+    global _vec_available, _vec_failure
+    with _vec_lock:
+        if _vec_available is False:
+            return
+        _vec_available = False
+        _vec_failure = (state, reason)
+    if state == "not_installed":
+        logger.debug("sqlite-vec not installed, vector search unavailable")
+    else:
+        logger.warning(
+            "sqlite-vec is installed but failed to load, so memory search is BM25 only "
+            "for this process: %s", reason,
+        )
+
+
 def enable_vec_extension(conn: sqlite3.Connection) -> bool:
-    """Load sqlite-vec extension. Returns True if successful."""
-    global _vec_available
-    if _vec_available is not None:
-        if not _vec_available:
-            return False
-        # Extension was previously available, but this is a new connection
-        # so we need to load it again.
+    """Load sqlite-vec into `conn`. Returns True if successful.
+
+    A failure is cached for the process. A failed load, as opposed to a
+    missing package, is logged once at WARNING (ISSUE-1096).
+    """
+    global _vec_available, _vec_failure
+    if _vec_available is False:
+        return False
 
     try:
         import sqlite_vec
-        sqlite_vec.load(conn)
-        _vec_available = True
-        return True
     except ImportError:
-        logger.debug("sqlite-vec not installed, vector search unavailable")
-        _vec_available = False
+        _mark_vec_unavailable("not_installed", "sqlite-vec is not installed")
         return False
+    try:
+        # sqlite3 refuses load_extension until it is enabled on the connection
+        # (macOS's library defaults it off), and it goes off again so no SQL
+        # statement can load a library afterwards.
+        conn.enable_load_extension(True)
+        try:
+            sqlite_vec.load(conn)
+        finally:
+            conn.enable_load_extension(False)
     except Exception as e:
-        logger.debug("Failed to load sqlite-vec: %s", e)
-        _vec_available = False
+        reason = " ".join(str(e).split())[:300] or type(e).__name__
+        _mark_vec_unavailable("failed", reason)
         return False
+    with _vec_lock:
+        _vec_available = True
+        _vec_failure = None
+    return True
+
+
+def _embeddings_installed() -> bool:
+    import importlib.util
+
+    return importlib.util.find_spec("sentence_transformers") is not None
+
+
+def vector_search_status() -> tuple[str, str]:
+    """Whether memory search has its vector half in this process, for doctor.
+
+    ``("loaded", version)``, ``("failed", reason)``, ``("not_installed",
+    reason)`` or ``("no_embeddings", reason)``. Goes through
+    `enable_vec_extension`, so it answers with the loader search uses.
+    """
+    conn = sqlite3.connect(":memory:")
+    try:
+        if not enable_vec_extension(conn):
+            failure = _vec_failure or ("failed", "sqlite-vec did not load")
+            return failure
+        version = conn.execute("SELECT vec_version()").fetchone()[0]
+    except Exception as e:
+        return "failed", " ".join(str(e).split())[:300] or type(e).__name__
+    finally:
+        conn.close()
+    if not _embeddings_installed():
+        return "no_embeddings", "sentence-transformers is not installed"
+    return "loaded", str(version)
 
 
 def ensure_vec_table(conn: sqlite3.Connection) -> bool:
@@ -308,15 +366,27 @@ def _insert_chunks(
                 (user_id, source_type, source_id, i, chunk, ch, metadata_json,
                  chunk_topic, entities_json, valid_from, chunk_valid_until),
             )
+            wants_vec = bool(has_vec and embeddings and embeddings[i])
+            row_id = None
             if cursor.rowcount > 0:
                 inserted += 1
-                # Insert vector embedding
-                if has_vec and embeddings and embeddings[i]:
-                    row_id = cursor.lastrowid
-                    conn.execute(
-                        "INSERT INTO memory_chunks_vec (chunk_id, embedding) VALUES (?, ?)",
-                        (row_id, _serialize_embedding(embeddings[i])),
-                    )
+                row_id = cursor.lastrowid
+            elif wants_vec:
+                # Already indexed, possibly while sqlite-vec could not load
+                # (ISSUE-1096): give it the vector it is missing.
+                existing = conn.execute(
+                    "SELECT id FROM memory_chunks WHERE user_id = ? AND content_hash = ?",
+                    (user_id, ch),
+                ).fetchone()
+                if existing and not conn.execute(
+                    "SELECT 1 FROM memory_chunks_vec WHERE chunk_id = ?", (existing[0],),
+                ).fetchone():
+                    row_id = existing[0]
+            if row_id is not None and wants_vec:
+                conn.execute(
+                    "INSERT INTO memory_chunks_vec (chunk_id, embedding) VALUES (?, ?)",
+                    (row_id, _serialize_embedding(embeddings[i])),
+                )
         except Exception as e:
             logger.debug("Failed to insert chunk %d for %s/%s: %s", i, source_type, source_id, e)
 
@@ -426,6 +496,19 @@ def cleanup_old_chunks(
     delete_chunk_ids(conn, chunk_ids)
     conn.commit()
     return len(chunk_ids)
+
+
+def channel_chunk_tokens(conn: sqlite3.Connection) -> list[str]:
+    """The room tokens with rows under a `channel:<token>` namespace.
+
+    For the channel retention pass, which must reach a room that has indexed
+    turns but no memory folder (ISSUE-1079).
+    """
+    rows = conn.execute(
+        "SELECT DISTINCT substr(user_id, 9) FROM memory_chunks "
+        "WHERE user_id LIKE 'channel:%' AND length(user_id) > 8"
+    ).fetchall()
+    return [r[0] for r in rows]
 
 
 _PURGE_COMMIT_SOURCES = 1000

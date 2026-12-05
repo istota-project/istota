@@ -70,8 +70,8 @@ Filters that apply before indexing:
 
 `process_user_sleep_cycle()`:
 
-1. Reads `sleep_cycle_state` (last task id processed for this user).
-2. `gather_day_data()` takes the completed tasks since the last run, within `lookback_hours`, and drops any task in front of more than one human (`is_group_chat`; the channel sleep cycle is that room's one writer) and any mail somebody else wrote. It partitions the rest into INTERACTIVE (turns the user wrote: `talk`, `email`, `web`, `sms`, `whatsapp`, `repl`, `cli`, `istota_file`) and AUTOMATED (every other source type, such as `scheduled`, `briefing`, `subtask`, `assignment`) sections. Interactive tasks get 80% of a 50,000-char budget; each task gets an equal share of the section budget (`interactive_budget // len(interactive)`, min-floored) with tail-biased truncation (40% head + 60% tail).
+1. Reads `sleep_cycle_state`: the last task this user's cycle read, as `(last_processed_completed_at, last_processed_task_id)`.
+2. `gather_day_data()` takes the completed tasks after that watermark by `(completed_at, id)`, within `lookback_hours` on a first run and twice that afterwards, and drops any task in front of more than one human (`is_group_chat`; the channel sleep cycle is that room's one writer) and any mail somebody else wrote. It partitions the rest into INTERACTIVE (turns the user wrote: `talk`, `email`, `web`, `sms`, `whatsapp`, `repl`, `cli`, `istota_file`) and AUTOMATED (every other source type, such as `scheduled`, `briefing`, `subtask`, `assignment`) sections. Interactive tasks get 80% of a 50,000-char budget; each task gets an equal share of the section budget (`interactive_budget // len(interactive)`, min-floored) with tail-biased truncation (40% head + 60% tail).
 3. `build_memory_extraction_prompt()` includes the day data, the current USER.md (so Sonnet skips already-known facts), and a list of suggested predicates with usage hints.
 4. Runs a privileged text-only model call through the **configured brain** (`make_brain(config.brain).execute(BrainRequest(...))`) — no streaming, no sandbox, no task queue. The sleep cycle is privileged orchestration: it goes through the brain abstraction (so a `native` deployment extracts with its own provider) but skips the isolation pipeline user-initiated tasks run through. Per-feature model overrides come from `[sleep_cycle]` (`extraction_model`, `curation_model`). The call's tokens are recorded in `task_usage` with `origin = "sleep_cycle"` and no task id.
 5. `_parse_structured_extraction()` extracts `MEMORIES:` (bullets), `FACTS:` (JSON triples), `TOPICS:` (JSON map), and `PLAYBOOKS:` (distilled procedures). Missing or malformed sections degrade gracefully.
@@ -79,12 +79,10 @@ Filters that apply before indexing:
 7. Inserts each fact via `add_fact()` (fuzzy-deduped, single-valued predicates auto-supersede), and records each episodic fact's close date against the task it came from.
 8. Indexes the dated file via `index_file(..., source_type="memory_file")` with a topic and an episode window per chunk: each bullet's `ref:N` marker maps to a topic from the TOPICS map and to its fact's `valid_until`, and a chunk takes those of its first ref. A chunk with no ref has a NULL topic and no window.
 9. Writes and indexes the learned playbooks (Part B) under `source_type="playbook"`.
-10. Advances `sleep_cycle_state.last_processed_task_id`.
-11. Calls `cleanup_old_memory_files()` (file pruning by date in filename).
-12. Calls `cleanup_old_playbooks()` — age measured from last *use*, not creation, and passed the open connection so the pruned playbook's chunks go with it.
-13. Calls `cleanup_old_chunks()` (chunk pruning, see [Retention](#retention)).
-14. Prunes `knowledge_facts_audit` on its own retention knob, independent of `memory_retention_days`.
-15. If `curate_user_memory` is on, calls `curate_user_memory()`.
+10. Advances the watermark to the last task the gather returned, not to whatever completed by now: a task that finishes during the brain call, or a lower id that finishes after a higher one, is read next time (ISSUE-1077). A refused write or a failed brain call stamps `last_run_at` and leaves the watermark (ISSUE-1078).
+11. If `curate_user_memory` is on, calls `curate_user_memory()`.
+
+Retention is not part of this function; see [Retention](#retention).
 
 The whole pass is skipped when the primary brain is degraded. It calls the brain directly and consults the shared availability breaker (`brain/_fallback.primary_brain_unavailable`), so a `usage_limit` or `not_found` state means no extraction that night rather than a run that burns the quota reporting failures. This is the dominant real-world failure mode.
 
@@ -122,7 +120,7 @@ Detailed semantics — op shapes, validation rules, reject reasons, audit format
 
 ## Retention
 
-`[sleep_cycle] memory_retention_days` is the unified knob. Each nightly user sleep cycle runs:
+`[sleep_cycle] memory_retention_days` is the unified knob. Retention runs once a day on its own scheduler gate, `memory-maintenance` (`scheduler.check_memory_maintenance`), whatever the night's extraction did, and behind neither `sleep_cycle.enabled` nor the brain breaker, since it makes no model call (ISSUE-1079). For each configured user, `sleep_cycle.maintain_user_memory` runs:
 
 1. `cleanup_old_memory_files(config, user_id, retention_days)` — deletes dated files in `memories/` whose date prefix is older than the cutoff.
 2. `cleanup_old_chunks(conn, user_id, retention_days)` — deletes `memory_chunks` rows where `source_type ∈ ("conversation", "memory_file", "channel_memory")` and `created_at` is older than the cutoff. Vec rows cascade row-by-row (the vec table has no trigger; the FTS5 trigger handles `memory_chunks_fts` automatically). Durable `user_memory` chunks are never pruned by age — they refresh on file edit and after curation re-indexes.
@@ -130,7 +128,7 @@ Detailed semantics — op shapes, validation rules, reject reasons, audit format
 3. `cleanup_old_playbooks(...)` — prunes playbooks on `[playbooks] retention_days` (90), measuring age from last *use* rather than creation, so a procedure that keeps proving useful survives. It takes the open connection, so the playbook's `memory_chunks` rows go with it.
 4. Knowledge-graph audit pruning — `knowledge_facts_audit` ages out on its own knob, independent of `memory_retention_days`.
 
-The channel sleep cycle does the same chunk sweep scoped to `channel_memory` only, gated by `[channel_sleep_cycle] memory_retention_days`.
+`sleep_cycle.run_channel_memory_maintenance` does the room half on `[channel_sleep_cycle] memory_retention_days`, through `maintain_channel_memory` per room: the dated files under `Channels/<token>/memories/`, and the ephemeral chunks under `channel:<ref>` for every alias of the room. The same step re-indexes the room's `CHANNEL.md` (`_reindex_channel_durable`, ISSUE-1095), skipping an incognito room, so a hand edit in a quiet room reaches the index within a day and a deleted file's rows go. It visits every room `channel_retention_tokens` names: each folder under `Channels/` (a link is not followed) and each `channel:` namespace with indexed rows, so an idle room and a room with turns but no memory folder are both reached.
 
 A subtle gotcha worth knowing: `cleanup_old_chunks()` formats its cutoff with `strftime('%Y-%m-%d %H:%M:%S')` so it matches SQLite's `datetime('now')` column default exactly. Python's `isoformat()` would emit a `T` separator that lex-compares greater than the SQLite space form for any same-date row, deleting up to 24 hours of rows on the cutoff day.
 
@@ -154,7 +152,7 @@ SQLite tables (`schema.sql`):
 
 | Table | Role |
 |---|---|
-| `sleep_cycle_state` | Per-user `last_run_at`, `last_processed_task_id` |
+| `sleep_cycle_state` | Per-user `last_run_at`, `last_processed_task_id`, `last_processed_completed_at` |
 | `channel_sleep_cycle_state` | Same, keyed on `conversation_token` |
 | `memory_chunks` | Indexed text chunks; columns include `source_type`, `topic`, `entities`, `metadata_json`, `content_hash`, `created_at`, and `valid_from` / `valid_until` episode-window bounds (ISSUE-109) |
 | `memory_chunks_fts` | FTS5 virtual table, trigger-synced from `memory_chunks` |
@@ -193,6 +191,7 @@ The graph stores temporal validity in dedicated columns rather than baking dates
 ## Failure modes and degradation
 
 - **`sqlite-vec` missing**: `enable_vec_extension()` returns False; search degrades to BM25-only. Indexing skips the vec write but still inserts `memory_chunks` and `memory_chunks_fts`.
+- **`sqlite-vec` installed but failing to load** (a wrong-architecture library, or a Python whose `sqlite3` cannot load extensions): the same degradation, cached for the process and logged once at WARNING. `istota doctor`'s `memory.vector_search` check reports it with the load error. `enable_vec_extension()` turns extension loading on for the one load and off again.
 - **`sentence-transformers` missing**: `_get_model()` returns None; same degradation as above.
 - **Sleep cycle brain unavailable or timeout**: extraction is skipped for that user or channel and its state is not advanced, so a later poll tries the same window again. A `usage_limit` or `not_found` failure opens the availability breaker, which holds every further attempt off until its cooldown. (State does advance when the window has no data, or when the output is the no-new-memories sentinel or has no bullets.)
 - **Curation JSON parse failure**: logged with the raw output truncated; nothing is written, no audit entry. The next night re-attempts.

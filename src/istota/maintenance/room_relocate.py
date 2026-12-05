@@ -193,14 +193,10 @@ def load_vector_extension(conn: sqlite3.Connection) -> None:
     if not conn.execute("SELECT 1 FROM sqlite_master WHERE name='memory_chunks_vec'").fetchone():
         return
     from istota.memory.search import enable_vec_extension
-    # The loader opens the installed package's extension, never a DB-
-    # supplied path. Restrict extension loading again immediately.
-    conn.enable_load_extension(True)
-    try:
-        if not enable_vec_extension(conn):
-            raise MigrationRefusal("vector_extension_unavailable")
-    finally:
-        conn.enable_load_extension(False)
+    # The loader opens the installed package's extension, never a DB-supplied
+    # path, and turns extension loading off again itself.
+    if not enable_vec_extension(conn):
+        raise MigrationRefusal("vector_extension_unavailable")
 
 
 def _preflight(conn: sqlite3.Connection, *, guard_tasks: bool = True) -> None:

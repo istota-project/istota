@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { get } from 'svelte/store';
 import { tick } from 'svelte';
-import { selectedFeedId, markReadDelay } from '$lib/stores/feeds';
+import { selectedFeedId, markReadDelay, showUnseen } from '$lib/stores/feeds';
 import { fillApiDouble, type ApiDouble } from '$lib/test/apiDouble';
 import { clearNotices, currentNotice } from '@minot/ui/stores/notices';
 import Page from './+page.svelte';
@@ -260,4 +260,32 @@ it('says the list is empty rather than drawing an empty grid and a 0 / 0 badge',
   expect(document.querySelector('.empty-state')).not.toBeNull();
   expect(document.querySelector('.card-slot')).toBeNull();
   expect(screen.queryByText('0 / 0')).toBeNull();
+});
+
+it('pages the unread view from the last card by its exact value and id', async () => {
+  // ISSUE-1108: a whole-second cursor could not get past 50 entries sharing a
+  // second, so the page sends the last card's own value and id instead.
+  showUnseen.set(true);
+  try {
+    const first = (await api.getFeeds()) as { entries: Record<string, unknown>[] };
+    api.getFeeds.mockClear();
+    api.getFeeds.mockResolvedValue({
+      entries: [{ ...first.entries[0], published_at: '2026-12-04T12:00:00.123456+00:00' }],
+      total: 2,
+    } as never);
+    const { reader } = await open();
+    await fireEvent.click(within(reader).getAllByRole('button', { name: 'Next post' })[0]);
+    const paged = () =>
+      api.getFeeds.mock.calls
+        .map((call) => call[0] as Record<string, string>)
+        .find((params) => params.after_value !== undefined);
+    await waitFor(() => expect(paged()).toBeDefined());
+    const params = paged()!;
+    expect(params.after_value).toBe('2026-12-04T12:00:00.123456+00:00');
+    expect(params.after_id).toBe('1');
+    expect(params.before).toBeUndefined();
+    expect(params.status).toBe('unread');
+  } finally {
+    showUnseen.set(false);
+  }
 });

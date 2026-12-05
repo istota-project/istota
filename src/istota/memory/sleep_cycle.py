@@ -36,6 +36,7 @@ from ..storage import (
     write_regular_file,
     dated_memory_names,
     open_walked_dir,
+    validate_conversation_token,
 )
 
 logger = logging.getLogger("istota.sleep_cycle")
@@ -280,6 +281,20 @@ def _run_sleep_cycle_brain(
         )
         return False, ""
     return True, (result.result_text or "").strip()
+
+
+def _failed_call_waits_for_next_run(config: Config) -> bool:
+    """Whether a failed extraction should be stamped as tonight's run.
+
+    True unless the availability breaker is open (ISSUE-181): a usage limit or
+    a missing binary opens it, and its cooldown then decides when the cycle
+    tries again, which is the point of the breaker. Any other failure — a
+    timeout, an error, an exception — is outside the breaker's cooldown set, so
+    without a stamp the next tick would pay for the same extraction again
+    (ISSUE-1078). The watermark is not moved either way.
+    """
+    available, _reason = primary_brain_unavailable(config.brain)
+    return available
 
 
 def _excerpt(text: str, budget: int) -> str:
@@ -557,15 +572,83 @@ def _format_task_section(
     return parts
 
 
+def _window_start(lookback_hours: int, *, ran_before: bool) -> str:
+    """Where a run's window starts, in `completed_at`'s text form.
+
+    The watermark is what keeps a run from reading a task twice (ISSUE-1077);
+    the window only bounds how old an unread task may be. A first run reads
+    `lookback_hours`. A run after an earlier one reads twice that, so a task
+    the previous run could not read still reaches this one: one that finished
+    during its brain call, a night that wrote nothing (ISSUE-1078), a run that
+    fired later than the one before. Built with `strftime`, never
+    `isoformat`: the two are compared as text, and an ISO `T` sorts above
+    every time on its own day, which hid a whole day of tasks from the window.
+    """
+    hours = lookback_hours * (2 if ran_before else 1)
+    return db.sql_datetime_from_epoch(time.time() - hours * 3600)
+
+
+def _last_read(
+    tasks: list, mark: tuple[str | None, int | None],
+) -> tuple[str | None, int | None]:
+    """The watermark after reading ``tasks``: the latest by ``(completed_at, id)``.
+
+    Taken from what the query returned, not from a fresh look after the brain
+    call, which counted a task that finished during the call as read
+    (ISSUE-1077). It covers the tasks the gather then filters out too, so they
+    are not read again every night. ``mark`` stands when nothing was read.
+    """
+    last = mark if mark[0] is not None else None
+    for task in tasks:
+        if not task.completed_at:
+            continue
+        key = (task.completed_at, task.id)
+        if last is None or key > last:
+            last = key
+    return last if last is not None else mark
+
+
+def _user_day_tasks(
+    conn: "db.sqlite3.Connection",
+    user_id: str,
+    lookback_hours: int,
+    mark: tuple[str | None, int | None],
+    *,
+    ran_before: bool,
+) -> list:
+    """The user's completed tasks after ``mark``, inside the window."""
+    return db.get_completed_tasks_since(
+        conn, user_id, _window_start(lookback_hours, ran_before=ran_before),
+        after_task_id=mark[1], after_completed_at=mark[0],
+    )
+
+
 def gather_day_data(
     config: Config,
     conn: "db.sqlite3.Connection",
     user_id: str,
     lookback_hours: int,
     after_task_id: int | None,
+    *,
+    after_completed_at: str | None = None,
+    ran_before: bool = False,
+) -> str:
+    """The day's interaction data for memory extraction, after the watermark."""
+    tasks = _user_day_tasks(
+        conn, user_id, lookback_hours, (after_completed_at, after_task_id),
+        ran_before=ran_before,
+    )
+    return format_day_data(config, conn, user_id, tasks)
+
+
+def format_day_data(
+    config: Config,
+    conn: "db.sqlite3.Connection",
+    user_id: str,
+    tasks: list,
 ) -> str:
     """
-    Gather the day's interaction data for memory extraction.
+    Format the day's tasks for memory extraction.
 
     Separates interactive conversations from automated/scheduled output
     with clear section headers so the extraction LLM can distinguish
@@ -575,11 +658,6 @@ def gather_day_data(
     to preserve conclusions and decisions. Interactive tasks get 80% of
     the budget when automated tasks are also present.
     """
-    since = datetime.now(tz=ZoneInfo("UTC")) - timedelta(hours=lookback_hours)
-    # DB stores naive UTC timestamps, so strip tzinfo for comparison
-    since_str = since.replace(tzinfo=None).isoformat()
-
-    tasks = db.get_completed_tasks_since(conn, user_id, since_str, after_task_id)
     # A task in front of more than one human is extracted into nobody's
     # personal memory (multiplayer: shared room -> CHANNEL.md only). Its turns
     # name the other people in the room, and the principal repeating a
@@ -1046,17 +1124,20 @@ def process_user_sleep_cycle(
     except Exception as e:
         logger.debug("curation sidecar migration failed for %s: %s", user_id, e)
 
-    # Get last run state
-    last_run_at, last_task_id = db.get_sleep_cycle_last_run(conn, user_id)
-
-    # Gather day data
-    day_data = gather_day_data(
-        config, conn, user_id, sleep_config.lookback_hours, last_task_id
+    last_run_at, _ = db.get_sleep_cycle_last_run(conn, user_id)
+    mark = db.get_sleep_cycle_cursor(conn, user_id)
+    last_task_id = mark[1]
+    tasks = _user_day_tasks(
+        conn, user_id, sleep_config.lookback_hours, mark,
+        ran_before=last_run_at is not None,
     )
+    # What this run will have read if it gets as far as moving the watermark.
+    read_to = _last_read(tasks, mark)
+    day_data = format_day_data(config, conn, user_id, tasks)
 
     if not day_data.strip():
         logger.info("Sleep cycle for %s: no new interactions, skipping", user_id)
-        db.set_sleep_cycle_last_run(conn, user_id, last_task_id)
+        db.set_sleep_cycle_last_run(conn, user_id, read_to[1], read_to[0])
         return False
 
     # Load existing memory to avoid duplication
@@ -1096,13 +1177,15 @@ def process_user_sleep_cycle(
         conn=conn,
     )
     if not ok:
+        if _failed_call_waits_for_next_run(config):
+            db.record_sleep_cycle_run(conn, user_id)
         return False
 
     # Check for sentinel
     if output == NO_NEW_MEMORIES:
         logger.info("Sleep cycle for %s: no new memories to save", user_id)
         # Still update state so we don't reprocess these tasks
-        _update_state(config, conn, user_id, last_task_id)
+        db.set_sleep_cycle_last_run(conn, user_id, read_to[1], read_to[0])
         return False
 
     # Parse structured output (memories + facts + topics + playbooks)
@@ -1112,7 +1195,7 @@ def process_user_sleep_cycle(
 
     if not memories_text or memories_text == NO_NEW_MEMORIES:
         logger.info("Sleep cycle for %s: no memories after parsing", user_id)
-        _update_state(config, conn, user_id, last_task_id)
+        db.set_sleep_cycle_last_run(conn, user_id, read_to[1], read_to[0])
         return False
 
     # Sanity check: real memory output is a list of `- ...` bullets. When the
@@ -1126,18 +1209,22 @@ def process_user_sleep_cycle(
             "(treating as malformed). First 200 chars: %r",
             user_id, memories_text[:200],
         )
-        _update_state(config, conn, user_id, last_task_id)
+        db.set_sleep_cycle_last_run(conn, user_id, read_to[1], read_to[0])
         return False
 
     # Write dated memory file (only the human-readable memories)
     if not config.has_workspace:
         logger.warning("Sleep cycle requires mount mode, skipping file write for %s", user_id)
-        _update_state(config, conn, user_id, last_task_id)
+        db.set_sleep_cycle_last_run(conn, user_id, read_to[1], read_to[0])
         return False
 
     context_dir = _get_mount_path(config, get_user_memories_path(user_id))
     context_fd = _user_dir_for_write(config, user_id, context_dir)
+    # A refused write after a paid extraction is still tonight's run: with no
+    # stamp the user is due again on the next tick (ISSUE-1078). The watermark
+    # stays, so nothing here is marked read.
     if context_fd is None:
+        db.record_sleep_cycle_run(conn, user_id)
         return False
 
     memory_file = context_dir / f"{date_str}.md"
@@ -1153,6 +1240,7 @@ def process_user_sleep_cycle(
     finally:
         os.close(context_fd)
     if file_text is None:
+        db.record_sleep_cycle_run(conn, user_id)
         return False
     logger.info("Wrote dated memory file for %s: %s (%d chars)", user_id, memory_file.name, len(file_text))
 
@@ -1238,44 +1326,7 @@ def process_user_sleep_cycle(
         except Exception as e:
             logger.warning("Playbook processing failed for %s: %s", user_id, e)
 
-    # Update state
-    _update_state(config, conn, user_id, last_task_id)
-
-    # Clean up old memory files
-    cleanup_old_memory_files(config, user_id, sleep_config.memory_retention_days)
-
-    # Clean up old playbooks (use-based age; 0 = keep forever). Pass conn so a
-    # pruned playbook's memory_chunks are deleted with its file (ISSUE-174).
-    if config.playbooks.enabled:
-        cleanup_old_playbooks(config, user_id, config.playbooks.retention_days, conn=conn)
-
-    # Clean up old ephemeral memory_chunks (conversation, memory_file,
-    # channel_memory). Reuses the same retention setting as the file cleanup
-    # so users have a single knob.
-    if sleep_config.memory_retention_days > 0:
-        try:
-            from .search import cleanup_old_chunks
-            n = cleanup_old_chunks(conn, user_id, sleep_config.memory_retention_days)
-            if n:
-                logger.info("Pruned %d ephemeral memory chunks for %s", n, user_id)
-        except Exception as e:
-            logger.debug("memory_chunks cleanup failed for %s: %s", user_id, e)
-
-    # Knowledge graph audit pruning runs on its own knob, independent of
-    # memory_retention_days. Audit rows are tiny but accumulate several
-    # per night per user; tying them to the (often-unset) memory knob
-    # would let the table grow unbounded by default.
-    if sleep_config.knowledge_graph_audit_retention_days > 0:
-        try:
-            from .knowledge_graph import cleanup_old_audit_rows, ensure_table
-            ensure_table(conn)
-            n = cleanup_old_audit_rows(
-                conn, user_id, sleep_config.knowledge_graph_audit_retention_days
-            )
-            if n:
-                logger.info("Pruned %d KG audit rows for %s", n, user_id)
-        except Exception as e:
-            logger.debug("KG audit cleanup failed for %s: %s", user_id, e)
+    db.set_sleep_cycle_last_run(conn, user_id, read_to[1], read_to[0])
 
     # Curate USER.md if enabled
     if sleep_config.curate_user_memory:
@@ -1888,23 +1939,6 @@ def _curate_user_memory_at(
     return True
 
 
-def _update_state(
-    config: Config,
-    conn: "db.sqlite3.Connection",
-    user_id: str,
-    previous_last_task_id: int | None,
-) -> None:
-    """Update sleep cycle state with the latest completed task ID."""
-    # Find the latest completed task ID for this user
-    since = (datetime.now(tz=ZoneInfo("UTC")) - timedelta(hours=48)).replace(tzinfo=None).isoformat()
-    tasks = db.get_completed_tasks_since(conn, user_id, since, previous_last_task_id)
-    if tasks:
-        latest_id = tasks[-1].id
-    else:
-        latest_id = previous_last_task_id
-    db.set_sleep_cycle_last_run(conn, user_id, latest_id)
-
-
 def cleanup_old_memory_files(
     config: Config,
     user_id: str,
@@ -2388,13 +2422,107 @@ def check_sleep_cycles(conn: "db.sqlite3.Connection", config: Config) -> list[st
                     processed.append(user_id)
             except Exception as e:
                 logger.error("Sleep cycle failed for %s: %s", user_id, e)
+                # The failure may have come after the brain call; without a
+                # stamp it would be paid for again on the next tick. One that
+                # came before it also waits for tomorrow, rather than logging
+                # the same error every minute.
+                try:
+                    db.record_sleep_cycle_run(conn, user_id)
+                except Exception as stamp_error:
+                    logger.error(
+                        "Sleep cycle could not record the failed run for %s: %s",
+                        user_id, stamp_error,
+                    )
 
     return processed
 
 
 # ============================================================================
+# Memory retention (ISSUE-1079)
+# ============================================================================
+#
+# Retention used to run at the end of a night that wrote a dated file, so a
+# quiet user, a NO_NEW_MEMORIES night or any failure pruned nothing, and a room
+# whose traffic stopped was never visited again. It makes no model call, so it
+# runs on a scheduler gate of its own (`scheduler.check_memory_maintenance`),
+# behind neither `sleep_cycle.enabled` nor the brain breaker, as the overlay
+# reindex does (ISSUE-343).
+
+
+def maintain_user_memory(
+    config: Config, conn: "db.sqlite3.Connection", user_id: str,
+) -> None:
+    """One user's memory retention, whatever the night's extraction did."""
+    sleep_config = config.sleep_cycle
+
+    cleanup_old_memory_files(config, user_id, sleep_config.memory_retention_days)
+
+    # Use-based age; 0 keeps forever. `conn` so a pruned playbook's
+    # memory_chunks go with its file (ISSUE-174).
+    if config.playbooks.enabled:
+        cleanup_old_playbooks(config, user_id, config.playbooks.retention_days, conn=conn)
+
+    # The ephemeral memory_chunks, on the same knob as the dated files so users
+    # have one.
+    if sleep_config.memory_retention_days > 0:
+        try:
+            from .search import cleanup_old_chunks
+            n = cleanup_old_chunks(conn, user_id, sleep_config.memory_retention_days)
+            if n:
+                logger.info("Pruned %d ephemeral memory chunks for %s", n, user_id)
+        except Exception as e:
+            logger.debug("memory_chunks cleanup failed for %s: %s", user_id, e)
+
+    # Its own knob: audit rows accumulate several a night per user, and tying
+    # them to the often-unset memory knob would leave the table unbounded.
+    if sleep_config.knowledge_graph_audit_retention_days > 0:
+        try:
+            from .knowledge_graph import cleanup_old_audit_rows, ensure_table
+            ensure_table(conn)
+            n = cleanup_old_audit_rows(
+                conn, user_id, sleep_config.knowledge_graph_audit_retention_days
+            )
+            if n:
+                logger.info("Pruned %d KG audit rows for %s", n, user_id)
+        except Exception as e:
+            logger.debug("KG audit cleanup failed for %s: %s", user_id, e)
+
+
+def run_user_memory_maintenance(
+    conn: "db.sqlite3.Connection", config: Config,
+) -> list[str]:
+    """Memory retention for every configured user. Returns the users passed."""
+    done: list[str] = []
+    for user_id in config.users:
+        try:
+            maintain_user_memory(config, conn, user_id)
+            done.append(user_id)
+        except Exception as e:
+            logger.error("Memory retention failed for %s: %s", user_id, e)
+        # One user's deletes are not held behind the next user's mount walk.
+        _release_write_lock(conn)
+    return done
+
+
+# ============================================================================
 # Channel sleep cycle (shared channel memory extraction)
 # ============================================================================
+
+
+def _channel_day_tasks(
+    conn: "db.sqlite3.Connection",
+    conversation_token: str,
+    lookback_hours: int,
+    mark: tuple[str | None, int | None],
+    *,
+    ran_before: bool,
+) -> list:
+    """The room's completed tasks after ``mark``, inside the window."""
+    return db.get_completed_channel_tasks_since(
+        conn, conversation_token,
+        _window_start(lookback_hours, ran_before=ran_before),
+        after_task_id=mark[1], after_completed_at=mark[0],
+    )
 
 
 def gather_channel_data(
@@ -2403,20 +2531,28 @@ def gather_channel_data(
     conversation_token: str,
     lookback_hours: int,
     after_task_id: int | None,
+    *,
+    after_completed_at: str | None = None,
+    ran_before: bool = False,
+) -> str:
+    """The room's interaction data for memory extraction, after the watermark."""
+    tasks = _channel_day_tasks(
+        conn, conversation_token, lookback_hours,
+        (after_completed_at, after_task_id), ran_before=ran_before,
+    )
+    return format_channel_data(config, conn, tasks)
+
+
+def format_channel_data(
+    config: Config,
+    conn: "db.sqlite3.Connection",
+    tasks: list,
 ) -> str:
     """
-    Gather channel interaction data for memory extraction.
+    Format a room's tasks for memory extraction.
 
-    Like gather_day_data but filters by conversation_token and includes
-    user_id attribution per task.
+    Like format_day_data, with the user_id of each task named.
     """
-    since = datetime.now(tz=ZoneInfo("UTC")) - timedelta(hours=lookback_hours)
-    since_str = since.replace(tzinfo=None).isoformat()
-
-    tasks = db.get_completed_channel_tasks_since(
-        conn, conversation_token, since_str, after_task_id
-    )
-
     if not tasks:
         return ""
 
@@ -2520,22 +2656,23 @@ def process_channel_sleep_cycle(
     """
     csc = config.channel_sleep_cycle
 
-    # Get last run state
-    last_run_at, last_task_id = db.get_channel_sleep_cycle_last_run(
-        conn, conversation_token
+    last_run_at, _ = db.get_channel_sleep_cycle_last_run(conn, conversation_token)
+    mark = db.get_channel_sleep_cycle_cursor(conn, conversation_token)
+    tasks = _channel_day_tasks(
+        conn, conversation_token, csc.lookback_hours, mark,
+        ran_before=last_run_at is not None,
     )
-
-    # Gather channel data
-    day_data = gather_channel_data(
-        config, conn, conversation_token, csc.lookback_hours, last_task_id
-    )
+    read_to = _last_read(tasks, mark)
+    day_data = format_channel_data(config, conn, tasks)
 
     if not day_data.strip():
         logger.info(
             "Channel sleep cycle for %s: no new interactions, skipping",
             conversation_token,
         )
-        db.set_channel_sleep_cycle_last_run(conn, conversation_token, last_task_id)
+        db.set_channel_sleep_cycle_last_run(
+            conn, conversation_token, read_to[1], read_to[0],
+        )
         return False
 
     # Load existing channel memory to avoid duplication
@@ -2561,6 +2698,8 @@ def process_channel_sleep_cycle(
         conn=conn,
     )
     if not ok:
+        if _failed_call_waits_for_next_run(config):
+            db.record_channel_sleep_cycle_run(conn, conversation_token)
         return False
 
     # Check for sentinel
@@ -2569,7 +2708,7 @@ def process_channel_sleep_cycle(
             "Channel sleep cycle for %s: no new memories to save",
             conversation_token,
         )
-        _update_channel_state(config, conn, conversation_token, last_task_id)
+        db.set_channel_sleep_cycle_last_run(conn, conversation_token, read_to[1], read_to[0])
         return False
 
     # Write dated memory file
@@ -2578,18 +2717,21 @@ def process_channel_sleep_cycle(
             "Channel sleep cycle requires mount mode, skipping file write for %s",
             conversation_token,
         )
-        _update_channel_state(config, conn, conversation_token, last_task_id)
+        db.set_channel_sleep_cycle_last_run(conn, conversation_token, read_to[1], read_to[0])
         return False
 
     # Any task in the room can plant a link in `Channels/<token>`, so the
     # directories are made by the helper that refuses one at every level.
+    # Each refusal below still stamps the run, as the user cycle does.
     if not ensure_channel_directories(config, conversation_token):
+        db.record_channel_sleep_cycle_run(conn, conversation_token)
         return False
     memories_dir = _get_mount_path(config, get_channel_memories_path(conversation_token))
     memories_fd = _open_dir_for_write(
         _get_mount_path(config, "Channels"), memories_dir, conversation_token,
     )
     if memories_fd is None:
+        db.record_channel_sleep_cycle_run(conn, conversation_token)
         return False
 
     memory_file = memories_dir / f"{date_str}.md"
@@ -2599,6 +2741,7 @@ def process_channel_sleep_cycle(
     finally:
         os.close(memories_fd)
     if file_text is None:
+        db.record_channel_sleep_cycle_run(conn, conversation_token)
         return False
     logger.info(
         "Wrote channel memory file for %s: %s (%d chars)",
@@ -2627,42 +2770,7 @@ def process_channel_sleep_cycle(
                 e,
             )
 
-    # Re-index CHANNEL.md as durable channel memory. Done unconditionally each
-    # channel sleep cycle (the file is small, embedding is fast) which also
-    # covers the case where humans edit CHANNEL.md directly via Nextcloud.
-    _reindex_channel_durable(config, conn, conversation_token)
-
-    # Update state
-    _update_channel_state(config, conn, conversation_token, last_task_id)
-
-    # Clean up old memory files
-    cleanup_old_channel_memory_files(
-        config, conversation_token, csc.memory_retention_days
-    )
-
-    # Clean up old ephemeral memory_chunks for this channel: the dated files'
-    # rows and the room's copy of each indexed turn (ISSUE-1093), which the
-    # user's own retention never reaches. channel_memory_durable (CHANNEL.md)
-    # is outside the ephemeral types — it refreshes on edit, like USER.md.
-    # Every alias recall reads too, such as a phone room's pre-room hash token.
-    if csc.memory_retention_days > 0:
-        try:
-            from .search import cleanup_old_chunks
-            n = 0
-            for ref in db.room_ref_tokens(
-                conn, conversation_token, include_surface_refs=False,
-            ):
-                n += cleanup_old_chunks(
-                    conn, f"channel:{ref}", csc.memory_retention_days,
-                )
-            if n:
-                logger.info(
-                    "Pruned %d channel memory chunks for %s", n, conversation_token
-                )
-        except Exception as e:
-            logger.debug(
-                "channel memory_chunks cleanup failed for %s: %s", conversation_token, e
-            )
+    db.set_channel_sleep_cycle_last_run(conn, conversation_token, read_to[1], read_to[0])
 
     return True
 
@@ -2674,8 +2782,9 @@ def _reindex_channel_durable(
 ) -> None:
     """Re-index CHANNEL.md under source_type=channel_memory_durable.
 
-    Like USER.md indexing — durable, refreshed on file edit (or here, on each
-    channel sleep cycle). Excluded from EPHEMERAL_SOURCE_TYPES so retention
+    Like USER.md indexing — durable, refreshed by the daily
+    `maintain_channel_memory` pass, which reaches a quiet room and picks up a
+    hand edit (ISSUE-1095). Excluded from EPHEMERAL_SOURCE_TYPES so retention
     never deletes it, which is why a missing or blank file clears its rows
     here (ISSUE-1094). Read as `reindex_all` reads it, with the leaf
     `O_NOFOLLOW`: a plain `read_text` indexed whatever a planted link named.
@@ -2686,6 +2795,10 @@ def _reindex_channel_durable(
     if not config.has_workspace:
         return
     try:
+        # An incognito room is outside memory, as in `reindex_all`; the daily
+        # pass visits every room folder, so the check is here, not upstream.
+        if db.room_is_incognito(conn, conversation_token):
+            return
         channel_md = _get_mount_path(config, get_channel_memory_path(conversation_token))
     except Exception:
         return
@@ -2701,31 +2814,9 @@ def _reindex_channel_durable(
             refusal,
         )
     except Exception as e:
-        logger.debug(
+        logger.warning(
             "CHANNEL.md durable indexing failed for %s: %s", conversation_token, e
         )
-
-
-def _update_channel_state(
-    config: Config,
-    conn: "db.sqlite3.Connection",
-    conversation_token: str,
-    previous_last_task_id: int | None,
-) -> None:
-    """Update channel sleep cycle state with the latest completed task ID."""
-    since = (
-        (datetime.now(tz=ZoneInfo("UTC")) - timedelta(hours=48))
-        .replace(tzinfo=None)
-        .isoformat()
-    )
-    tasks = db.get_completed_channel_tasks_since(
-        conn, conversation_token, since, previous_last_task_id
-    )
-    if tasks:
-        latest_id = tasks[-1].id
-    else:
-        latest_id = previous_last_task_id
-    db.set_channel_sleep_cycle_last_run(conn, conversation_token, latest_id)
 
 
 def cleanup_old_channel_memory_files(
@@ -2795,12 +2886,10 @@ def check_channel_sleep_cycles(
     csc = config.channel_sleep_cycle
     processed = []
 
-    # Auto-discover active channels from recent completed tasks
-    since = (
-        (datetime.now(tz=ZoneInfo("UTC")) - timedelta(hours=csc.lookback_hours))
-        .replace(tzinfo=None)
-        .isoformat()
-    )
+    # Auto-discover active channels from recent completed tasks, over the
+    # widest window a room's own run may read, so a room whose only unread
+    # task is past a single lookback is still found.
+    since = _window_start(csc.lookback_hours, ran_before=True)
     active_tokens = db.get_active_channel_tokens(conn, since)
 
     if not active_tokens:
@@ -2848,5 +2937,103 @@ def check_channel_sleep_cycles(
                 logger.error(
                     "Channel sleep cycle failed for %s: %s", token, e
                 )
+                try:
+                    db.record_channel_sleep_cycle_run(conn, token)
+                except Exception as stamp_error:
+                    logger.error(
+                        "Channel sleep cycle could not record the failed run "
+                        "for %s: %s", token, stamp_error,
+                    )
 
     return processed
+
+
+def channel_retention_tokens(
+    config: Config, conn: "db.sqlite3.Connection",
+) -> list[str]:
+    """Every room the channel retention pass visits.
+
+    A folder under `Channels/` (a link is not followed, a name that is not a
+    token is skipped), and every `channel:` namespace with indexed rows: a
+    room whose nights all came back with nothing has turn copies and no
+    memories folder. Not only rooms with recent traffic, which is all the
+    extraction pass ever reached.
+    """
+    tokens: set[str] = set()
+    if config.has_workspace:
+        dir_fd, _absent = open_walked_dir(config.workspace_path, "Channels")
+        if dir_fd is not None:
+            try:
+                with os.scandir(dir_fd) as entries:
+                    for entry in entries:
+                        try:
+                            if not entry.is_dir(follow_symlinks=False):
+                                continue
+                            validate_conversation_token(entry.name)
+                        except (OSError, ValueError):
+                            continue
+                        tokens.add(entry.name)
+            finally:
+                os.close(dir_fd)
+    try:
+        from .search import channel_chunk_tokens
+        tokens.update(channel_chunk_tokens(conn))
+    except Exception as e:
+        logger.debug("channel memory_chunks listing failed: %s", e)
+    return sorted(tokens)
+
+
+def maintain_channel_memory(
+    config: Config, conn: "db.sqlite3.Connection", conversation_token: str,
+) -> None:
+    """One room's memory retention, whatever its extraction did, and the
+    re-index of its CHANNEL.md, which no extraction reaches in a quiet room."""
+    csc = config.channel_sleep_cycle
+
+    _reindex_channel_durable(config, conn, conversation_token)
+
+    cleanup_old_channel_memory_files(
+        config, conversation_token, csc.memory_retention_days
+    )
+
+    # Clean up old ephemeral memory_chunks for this channel: the dated files'
+    # rows and the room's copy of each indexed turn (ISSUE-1093), which the
+    # user's own retention never reaches. channel_memory_durable (CHANNEL.md)
+    # is outside the ephemeral types — it refreshes on edit, like USER.md.
+    # Every alias recall reads too, such as a phone room's pre-room hash token.
+    if csc.memory_retention_days > 0:
+        try:
+            from .search import cleanup_old_chunks
+            n = 0
+            for ref in db.room_ref_tokens(
+                conn, conversation_token, include_surface_refs=False,
+            ):
+                n += cleanup_old_chunks(
+                    conn, f"channel:{ref}", csc.memory_retention_days,
+                )
+            if n:
+                logger.info(
+                    "Pruned %d channel memory chunks for %s", n, conversation_token
+                )
+        except Exception as e:
+            logger.debug(
+                "channel memory_chunks cleanup failed for %s: %s", conversation_token, e
+            )
+
+
+def run_channel_memory_maintenance(
+    conn: "db.sqlite3.Connection", config: Config,
+) -> list[str]:
+    """Memory retention for every room in `channel_retention_tokens`.
+
+    Returns the rooms passed. Runs daily from `scheduler.check_memory_maintenance`.
+    """
+    done: list[str] = []
+    for token in channel_retention_tokens(config, conn):
+        try:
+            maintain_channel_memory(config, conn, token)
+            done.append(token)
+        except Exception as e:
+            logger.error("Channel memory retention failed for %s: %s", token, e)
+        _release_write_lock(conn)
+    return done

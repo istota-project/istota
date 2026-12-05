@@ -16349,6 +16349,50 @@ const handlers: MockHandler[] = [
     const SAFE_HARBOR_AGI_THRESHOLD = 150_000;
     const FED_CUMULATIVE_PCT: Record<number, number> = { 1: 0.25, 2: 0.5, 3: 0.75, 4: 1.0 };
     const ANNUALIZATION_PERIOD_END_MONTH: Record<number, number> = { 1: 3, 2: 5, 3: 8, 4: 12 };
+    const CURRENT_YEAR_SHARE = 0.9;
+
+    // Form 1040-ES line 12c, as `required_annual_payment` in tax.py: a
+    // prior-year tax of 0 is "not entered", and line 12b is skipped.
+    function requiredAnnualPayment(currentYearTax: number, priorYearTax: number, mult: number) {
+      const currentYear = Math.max(0, currentYearTax) * CURRENT_YEAR_SHARE;
+      const priorYear = priorYearTax > 0 ? priorYearTax * mult : null;
+      const usePrior = priorYear !== null && priorYear < currentYear;
+      return {
+        amount: usePrior ? priorYear : currentYear,
+        basis: usePrior ? ('prior_year' as const) : ('current_year' as const),
+        current_year: currentYear,
+        prior_year: priorYear,
+      };
+    }
+
+    // `_cumulative_required` in tax.py: the regular installments on the safe
+    // harbor, Form 2210 Schedule AI lines 21-27 on the annualized method.
+    function cumulativeRequired(
+      method: string,
+      tax: number,
+      rap: number,
+      cumulative: number[],
+      quarter: number,
+    ): number {
+      const shares = cumulative.slice(0, quarter);
+      if (method === 'safe_harbor') return rap * shares[shares.length - 1];
+      const installments: number[] = [];
+      let previous26 = 0;
+      let previous27 = 0;
+      shares.forEach((share, i) => {
+        const line21 = CURRENT_YEAR_SHARE * share * tax;
+        const line24 = (share - (i ? shares[i - 1] : 0)) * rap;
+        const line22 = installments.reduce((a, b) => a + b, 0);
+        const line23 = Math.max(0, line21 - line22);
+        const line25 = i ? previous26 - previous27 : 0;
+        const line26 = line24 + line25;
+        const line27 = Math.min(line23, line26);
+        installments.push(line27);
+        previous26 = line26;
+        previous27 = line27;
+      });
+      return installments.reduce((a, b) => a + b, 0);
+    }
 
     function applyBrackets(taxableIncome: number, brackets: Bracket[]): number {
       if (taxableIncome <= 0) return 0;
@@ -16571,57 +16615,63 @@ const handlers: MockHandler[] = [
       const stateAgi = stateAvailable ? startingIncome : 0;
       const stateCumulative = installmentSchedule(stateCode);
 
-      let federalNetDue: number;
-      let stateNetDue: number;
-      let fedQuarterly: number;
-      let stateQuarterly: number;
-
+      // The required annual payment, once, for both methods (#1073). The
+      // multiplier is keyed on last year's AGI, unknown taking 110%
+      // (§ 6654(d)(1)(C)), and applies only where a prior-year figure is used.
+      const statePriorYearTax = stateAvailable ? config.prior_year_state_tax : 0;
       let safeHarborMult: number | null = null;
-      if (opts.method === 'safe_harbor') {
-        // Keyed on last year's AGI, unknown taking 110% (§ 6654(d)(1)(C)).
+      if (config.prior_year_federal_tax > 0 || statePriorYearTax > 0) {
         const priorAgi = config.prior_year_agi;
         safeHarborMult = priorAgi === null || priorAgi > SAFE_HARBOR_AGI_THRESHOLD ? 1.1 : 1.0;
-        const fedTotalRequired = Math.max(
+      }
+      const fedRap = requiredAnnualPayment(
+        federalTotalLiability,
+        config.prior_year_federal_tax,
+        safeHarborMult ?? 1,
+      );
+      const stateRap = requiredAnnualPayment(stateTax, statePriorYearTax, safeHarborMult ?? 1);
+
+      const fedSchedule = [1, 2, 3, 4].map((q) => FED_CUMULATIVE_PCT[q]);
+      const fedShare = fedSchedule[opts.quarter - 1];
+      const stateShare = stateCumulative[opts.quarter - 1];
+      // Withholding counts as paid in equal parts on each due date.
+      const fedCumulativeDue = Math.max(
+        0,
+        cumulativeRequired(
+          opts.method,
+          federalTotalLiability,
+          fedRap.amount,
+          fedSchedule,
+          opts.quarter,
+        ) -
+          fedWithholdingAnnual * fedShare,
+      );
+      const stateCumulativeDue = Math.max(
+        0,
+        cumulativeRequired(opts.method, stateTax, stateRap.amount, stateCumulative, opts.quarter) -
+          stateWithholdingAnnual * stateShare,
+      );
+      const fedQuarterly = round2(Math.max(0, fedCumulativeDue - opts.federalEstimatedPaid));
+      const stateQuarterly = round2(Math.max(0, stateCumulativeDue - opts.stateEstimatedPaid));
+
+      let federalNetDue: number;
+      let stateNetDue: number;
+      if (opts.method === 'safe_harbor') {
+        federalNetDue = Math.max(
           0,
-          config.prior_year_federal_tax * safeHarborMult - fedWithholdingAnnual,
+          fedRap.amount - fedWithholdingAnnual - opts.federalEstimatedPaid,
         );
-        const stateTotalRequired = stateAvailable
-          ? Math.max(0, config.prior_year_state_tax * safeHarborMult - stateWithholdingAnnual)
-          : 0;
-        federalNetDue = Math.max(0, fedTotalRequired - opts.federalEstimatedPaid);
-        stateNetDue = Math.max(0, stateTotalRequired - opts.stateEstimatedPaid);
-        fedQuarterly = round2(
-          Math.max(
-            0,
-            fedTotalRequired * FED_CUMULATIVE_PCT[opts.quarter] - opts.federalEstimatedPaid,
-          ),
-        );
-        stateQuarterly = round2(
-          Math.max(
-            0,
-            stateTotalRequired * stateCumulative[opts.quarter - 1] - opts.stateEstimatedPaid,
-          ),
+        stateNetDue = Math.max(
+          0,
+          stateRap.amount - stateWithholdingAnnual - opts.stateEstimatedPaid,
         );
       } else {
+        // The projected balance at filing.
         federalNetDue = Math.max(
           0,
           federalTotalLiability - fedWithholdingAnnual - opts.federalEstimatedPaid,
         );
         stateNetDue = Math.max(0, stateTax - stateWithholdingAnnual - opts.stateEstimatedPaid);
-        const fedTotalRequired = Math.max(0, federalTotalLiability - fedWithholdingAnnual);
-        fedQuarterly = round2(
-          Math.max(
-            0,
-            fedTotalRequired * FED_CUMULATIVE_PCT[opts.quarter] - opts.federalEstimatedPaid,
-          ),
-        );
-        const stateTotalRequired = Math.max(0, stateTax - stateWithholdingAnnual);
-        stateQuarterly = round2(
-          Math.max(
-            0,
-            stateTotalRequired * stateCumulative[opts.quarter - 1] - opts.stateEstimatedPaid,
-          ),
-        );
       }
 
       return {
@@ -16669,6 +16719,8 @@ const handlers: MockHandler[] = [
         state_installment_schedule: stateCumulative,
         prior_year_agi: config.prior_year_agi,
         safe_harbor_multiplier: safeHarborMult,
+        federal_required_annual_payment: fedRap,
+        state_required_annual_payment: stateRap,
         state: stateCode,
         state_name: jurisdiction?.name ?? '',
         state_starts_from: stateCode ? startsFrom : '',

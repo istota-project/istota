@@ -625,9 +625,10 @@ def undated_published_at(fetched_at: str | None, position: int) -> str | None:
     """The stand-in date for the entry at ``position`` in one poll's response.
 
     The fetch time less one second per position, so a poll's undated entries
-    keep the feed's own order and each has a second of its own: the reader
-    pages by whole seconds, and a group sharing one could not be paged past
-    once it filled a page.
+    keep the feed's own order rather than the reverse of their ids, and each
+    has a second of its own, which a caller still paging by whole second
+    (``list_entries(before_published_ts=)``, the CLI's ``--before``) needs:
+    the reader and the CLI page by exact value and id since ISSUE-1108.
     """
     if not fetched_at:
         return None
@@ -950,6 +951,28 @@ def defer_feeds_ahead_of(
         (until, *feed_ids, until),
     )
     conn.commit()
+
+
+def stored_content_text(
+    conn: sqlite3.Connection, feed_id: int, guids: list[str],
+) -> dict[str, str | None]:
+    """``content_text`` of each of ``guids`` stored for ``feed_id``; absent guids are left out."""
+    if not guids:
+        return {}
+    marks = ", ".join("?" for _ in guids)
+    rows = conn.execute(
+        f"SELECT guid, content_text FROM feed_entries WHERE feed_id = ? AND guid IN ({marks})",
+        (feed_id, *guids),
+    ).fetchall()
+    return {row["guid"]: row["content_text"] for row in rows}
+
+
+def rekey_entry(conn: sqlite3.Connection, feed_id: int, old_guid: str, new_guid: str) -> None:
+    """Store a feed's entry under ``new_guid``; the caller checks it is free."""
+    conn.execute(
+        "UPDATE feed_entries SET guid = ? WHERE feed_id = ? AND guid = ?",
+        (new_guid, feed_id, old_guid),
+    )
 
 
 def has_due_feeds(conn: sqlite3.Connection, now: datetime | None = None) -> bool:
@@ -1810,8 +1833,18 @@ def list_entries(
     before_published_ts: int | None = None,
     order: str = "published_at",
     direction: str = "desc",
+    after_value: str | None = None,
+    after_id: int | None = None,
 ) -> list[EntryRecord]:
-    """Page through entries."""
+    """Page through entries.
+
+    ``after_value`` and ``after_id`` are the last row already shown, by its
+    exact sort value and id: the page is the rows after it in this order.
+    ``before_published_ts`` is a whole second, so a run of rows sharing one
+    second (every poll that stores entries stamps them with one `fetched_at`)
+    could not be paged past once it filled a page (ISSUE-1108); it stays for
+    callers that page by time.
+    """
     clauses: list[str] = []
     params: list = []
     if status:
@@ -1838,8 +1871,14 @@ def list_entries(
         cutoff = datetime.fromtimestamp(before_published_ts, tz=timezone.utc).isoformat()
         clauses.append(f"{order_col} < ?")
         params.append(cutoff)
-    where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
     direction_sql = "ASC" if direction.lower() == "asc" else "DESC"
+    if after_value is not None and after_id is not None:
+        # The order is (col, id) in one direction, so "after" is the same
+        # comparison on both.
+        past = ">" if direction_sql == "ASC" else "<"
+        clauses.append(f"({order_col} {past} ? OR ({order_col} = ? AND e.id {past} ?))")
+        params.extend([after_value, after_value, after_id])
+    where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
 
     rows = conn.execute(
         f"""

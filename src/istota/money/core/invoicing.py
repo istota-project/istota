@@ -262,6 +262,36 @@ def entry_entity_key(config: InvoicingConfig, entry: WorkEntry) -> str:
     return config.default_entity
 
 
+def invoice_entity_key(
+    config: InvoicingConfig, stored_entity: str, entries: list[WorkEntry],
+) -> str:
+    """The entity key an issued invoice belongs to (ISSUE-1056).
+
+    The stored ``invoices.entity`` when set, whatever the client's entity is
+    now. A row stored with none (the legacy migration run with no config)
+    resolves from its first entry, as every reader did before.
+    """
+    if stored_entity:
+        return stored_entity
+    if not entries:
+        return config.default_entity
+    return entry_entity_key(config, entries[0])
+
+
+def resolve_invoice_entity(
+    config: InvoicingConfig, stored_entity: str, entries: list[WorkEntry],
+) -> CompanyConfig | None:
+    """The company an issued invoice is paid to: :func:`invoice_entity_key`, resolved.
+
+    None when the stored entity names a company no longer configured: paying
+    the fallback company instead would book to another entity's bank account.
+    """
+    if stored_entity and config.companies and stored_entity not in config.companies:
+        return None
+    key = invoice_entity_key(config, stored_entity, entries)
+    return config.companies.get(key, config.company)
+
+
 def resolve_bank_account(entity: CompanyConfig, config: InvoicingConfig) -> str:
     if entity.bank_account:
         return entity.bank_account

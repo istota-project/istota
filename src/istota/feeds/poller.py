@@ -40,6 +40,7 @@ cross-user case, and a limiter that did would need to live outside the process.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import random
 import sqlite3
@@ -386,12 +387,7 @@ def _plain_title(parsed, key: str) -> str | None:
 
 def _rss_entry_to_item(entry) -> FetchedItem:
     """Convert a ``feedparser`` entry dict to :class:`FetchedItem`."""
-    guid = (
-        entry.get("id")
-        or entry.get("guid")
-        or entry.get("link")
-        or entry.get("title", "")
-    )
+    guid = entry.get("id") or entry.get("guid") or entry.get("link")
     title = _plain_title(entry, "title")
     url = entry.get("link")
     author = entry.get("author")
@@ -444,7 +440,7 @@ def _rss_entry_to_item(entry) -> FetchedItem:
     media_url, media_type = playable[0] if playable else (None, None)
 
     return FetchedItem(
-        guid=str(guid) if guid else "",
+        guid=str(guid) if guid else _content_guid(entry.get("title"), content_text),
         title=title,
         url=url,
         author=author,
@@ -454,7 +450,27 @@ def _rss_entry_to_item(entry) -> FetchedItem:
         media_url=media_url,
         media_type=media_type,
         published_at=published_at,
+        legacy_guid=None if guid else (entry.get("title") or None),
     )
+
+
+def _content_guid(title: str | None, content_text: str | None) -> str:
+    """An identity for an RSS item that names none (ISSUE-1087).
+
+    RSS 2.0 requires only a title or a description, and feedparser makes up no
+    id for an item without `<guid>` or `<link>`. Keyed by its title, items
+    sharing one collapsed into a single row, a later one rewriting an earlier
+    one in place, and a description-only item was never stored. A hash of
+    what the item says keeps each distinct item distinct and the same item
+    the same across polls. The text as read, so a change of markup alone is
+    not a new item; and no date, because a feed that stamps every item with
+    the request time would otherwise add a new unread row on every poll. The
+    cost is that two items saying exactly the same thing are one entry, and
+    an item whose text is edited is a new one.
+    """
+    material = f"{title or ''}\x00{content_text or ''}"
+    digest = hashlib.sha256(material.encode("utf-8", "replace")).hexdigest()
+    return f"sha256:{digest[:32]}"
 
 
 def _published_iso(entry) -> str | None:
@@ -625,6 +641,34 @@ def poll_due_feeds(
     return out
 
 
+def _rekey_legacy_rows(conn: sqlite3.Connection, feed_id: int, items: list) -> None:
+    """Move the row an item's bare title keyed before ISSUE-1087 to its new guid.
+
+    Only where nothing is stored under the new guid, a row is stored under
+    the title, that row says the same thing, and no earlier item in the
+    response took it: a different item sharing the title is a new entry,
+    which is the defect the content guid fixes. Without this, every such item
+    already stored would arrive once more, unread, under its new guid. The
+    row is re-keyed in place, once, rather than the item pointed at the title
+    on every poll, so a title row stops being a target as soon as it is seen.
+    """
+    candidates = [item for item in items if item.legacy_guid]
+    if not candidates:
+        return
+    stored = feeds_db.stored_content_text(
+        conn, feed_id,
+        [guid for item in candidates for guid in (item.guid, item.legacy_guid)],
+    )
+    taken: set[str] = set()
+    for item in candidates:
+        legacy = item.legacy_guid
+        if item.guid in stored or legacy not in stored or legacy in taken:
+            continue
+        if stored[legacy] == item.content_text:
+            feeds_db.rekey_entry(conn, feed_id, legacy, item.guid)
+            taken.add(legacy)
+
+
 def _persist_poll(
     conn: sqlite3.Connection,
     feed: FeedRecord,
@@ -708,6 +752,7 @@ def _persist_poll(
         # anything, which `plan_admission`'s own output cannot answer — a feed
         # whose stars fill its maximum admits nothing from a response that
         # returned plenty.
+        _rekey_legacy_rows(conn, feed.id, result.items)
         seen: set[str] = set()
         returned = []
         for item in result.items:

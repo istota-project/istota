@@ -381,6 +381,12 @@ class QuarterlyTaxEstimate:
     # explainer can describe the schedule in force rather than California's.
     state_installment_schedule: list = field(default_factory=list)
     # The prior-year AGI the safe harbor was keyed on (None: not entered, so
-    # 110% was assumed) and the multiplier used, None on the annualized method.
+    # 110% was assumed) and the multiplier used, None when no prior-year tax
+    # is entered.
     prior_year_agi: float | None = None
     safe_harbor_multiplier: float | None = None
+    # Form 1040-ES line 12c per jurisdiction, from `tax.required_annual_payment`:
+    # amount, basis ("current_year" | "prior_year"), current_year (line 12a),
+    # prior_year (line 12b, None when not entered).
+    federal_required_annual_payment: dict = field(default_factory=dict)
+    state_required_annual_payment: dict = field(default_factory=dict)

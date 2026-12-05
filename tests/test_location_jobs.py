@@ -245,6 +245,29 @@ class TestTheImportRunsInTheDaemon:
         assert uid == "alice" and purpose == "alert"
         assert "Garmin track import failed" in msg
 
+    def test_the_alert_comes_exactly_when_the_retry_ladder_gives_up(
+        self, tmp_path, fdb, monkeypatch, sent,
+    ):
+        from istota.scheduler import _run_garmin_track_import_inprocess, decide_retry
+
+        def broken(*a, **k):
+            raise RuntimeError("garmin answered nonsense")
+
+        _connect(fdb)
+        monkeypatch.setattr(gi, "import_tracks", broken)
+        config = _config(tmp_path, fdb)
+        flags = dict(
+            is_cancelled=False, is_policy=False, is_oom=False,
+            is_requeued=False, is_permanent=False, is_sigpipe=False,
+        )
+        for max_attempts in (1, 3, 5):
+            for attempt in range(max_attempts):
+                task = _task(attempt_count=attempt, max_attempts=max_attempts)
+                sent.clear()
+                _run_garmin_track_import_inprocess(task, config, ["import-garmin-tracks"])
+                gives_up = not decide_retry(task, "", **flags).will_retry
+                assert bool(sent) == gives_up, (max_attempts, attempt)
+
     def test_a_dry_run_writes_nothing(self, tmp_path, fdb, monkeypatch, sent):
         """A CRON.md `skill:` row naming the verb reaches this runner too, so a
         `--dry-run` there must stay a dry run."""

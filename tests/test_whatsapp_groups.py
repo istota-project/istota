@@ -786,7 +786,7 @@ class TestPrivateRepliesFromAGroup:
         assert request.text.startswith("re: Family")
         assert request.text.endswith("Reply YES or NO")
         assert _rows(group, "SELECT logical_key FROM sent_whatsapp") == [
-            {"logical_key": f"private-reply:{delivery.message_id}"}]
+            {"logical_key": f"private-reply:{delivery.message_id}:{delivery.delivery_reference}"}]
 
     def test_a_timed_location_share_from_the_group_is_held_for_private_approval(self, config, tmp_path):
         """ISSUE-753: the private chat's confirmation body is what the
