@@ -10,6 +10,7 @@ vi.mock('$app/paths', () => ({ base: '/istota' }));
 await fillApiDouble(api, {});
 import { JobSaveError } from '$lib/api';
 import Harness from './jobsHarness.test.svelte';
+import { selectName } from '$lib/test/select';
 
 const LIST = '/istota/settings/jobs';
 const FORM = `${LIST}?job=1`;
@@ -142,6 +143,7 @@ function open(
 const modelField = () => screen.findByRole('combobox', { name: 'Model' });
 const textbox = (name: string) => screen.findByRole('textbox', { name });
 const button = (name: string) => screen.findByRole('button', { name });
+const select = (label: string) => screen.findByRole('button', { name: selectName(label) });
 const save = async () =>
   fireEvent.click(await screen.findByRole('button', { name: /^(Save|Create job)$/ }));
 
@@ -150,7 +152,7 @@ async function edit(name: string, value: string) {
 }
 
 async function pick(ariaLabel: string, optionLabel: string) {
-  const trigger = await button(ariaLabel);
+  const trigger = await select(ariaLabel);
   await fireEvent.pointerDown(trigger, { pointerType: 'mouse', button: 0 });
   await fireEvent.pointerUp(trigger, { pointerType: 'mouse', button: 0 });
   await fireEvent.click(trigger);
@@ -269,8 +271,8 @@ describe('model and run', () => {
     it('neither renders for someone who cannot set them', async () => {
       open(FORM, [job()]);
       await modelField();
-      expect(screen.queryByRole('button', { name: 'Brain' })).toBeNull();
-      expect(screen.queryByRole('button', { name: 'Provider' })).toBeNull();
+      expect(screen.queryByRole('button', { name: /^Brain(?: |$)/ })).toBeNull();
+      expect(screen.queryByRole('button', { name: /^Provider(?: |$)/ })).toBeNull();
     });
 
     it('changing the brain refetches and clears a model the new list lacks', async () => {
@@ -326,7 +328,7 @@ describe('model and run', () => {
     it('Provider shows only when the choices list providers, and moves the list', async () => {
       api.getJobModelChoices.mockResolvedValue({ ...CHOICES, providers: PROVIDERS });
       open(FORM, [job({ model: 'anthropic/claude-opus', effort: 'high' })], admin);
-      expect(await button('Provider')).toHaveTextContent('anthropic (default)');
+      expect(await select('Provider')).toHaveTextContent('anthropic (default)');
       await pick('Provider', 'openrouter');
       await waitFor(() =>
         expect(api.getJobModelChoices).toHaveBeenLastCalledWith('', 'openrouter'),
@@ -345,7 +347,7 @@ describe('model and run', () => {
 
     it("a pin since taken off the operator's list saves unchanged, with a warning", async () => {
       open(FORM, [job({ brain: 'retired-kind' })], { isAdmin: true });
-      expect(await button('Brain')).toHaveTextContent('retired-kind');
+      expect(await select('Brain')).toHaveTextContent('retired-kind');
       expect(await screen.findByText(/falls through/)).toBeInTheDocument();
       await edit('Schedule', '0 8 * * *');
       await save();
@@ -359,7 +361,7 @@ describe('model and run', () => {
     ])('a %s the sync drops says so, and stays until removed', async (_what, stored, caption) => {
       open(FORM, [job(stored)]);
       expect(await screen.findByText(caption)).toBeInTheDocument();
-      expect(screen.queryByRole('button', { name: 'Brain' })).toBeNull();
+      expect(screen.queryByRole('button', { name: /^Brain(?: |$)/ })).toBeNull();
       await edit('Schedule', '0 8 * * *');
       await save();
       expect(await sent()).toEqual({ cron: '0 8 * * *', revision: 'r1' });
@@ -602,7 +604,7 @@ describe('timezone', () => {
 
   it('sits beside Schedule, which says it is read in it', async () => {
     open(FORM, [job()]);
-    expect(await button('Timezone')).toHaveTextContent('Your timezone (UTC)');
+    expect(await select('Timezone')).toHaveTextContent('Your timezone (UTC)');
     expect(screen.getByText('A cron expression, in the timezone beside it.')).toBeInTheDocument();
   });
 
@@ -615,7 +617,7 @@ describe('timezone', () => {
 
   it('your own timezone is sent as an empty value', async () => {
     open(FORM, [pinned('America/New_York')]);
-    expect(await button('Timezone')).toHaveTextContent('America/New_York');
+    expect(await select('Timezone')).toHaveTextContent('America/New_York');
     await pick('Timezone', 'Your timezone (UTC)');
     await save();
     expect(await sent()).toEqual({ timezone: '', revision: 'r1' });
@@ -623,7 +625,7 @@ describe('timezone', () => {
 
   it('a stored "user" reads as your timezone and is not sent with another edit', async () => {
     open(FORM, [job({ timezone: 'user' })]);
-    expect(await button('Timezone')).toHaveTextContent('Your timezone (UTC)');
+    expect(await select('Timezone')).toHaveTextContent('Your timezone (UTC)');
     await edit('Schedule', '0 8 * * *');
     await save();
     expect(await sent()).toEqual({ cron: '0 8 * * *', revision: 'r1' });
@@ -631,7 +633,7 @@ describe('timezone', () => {
 
   it('a stored zone the browser does not list is still shown and selectable', async () => {
     open(FORM, [pinned('Etc/Unlisted')]);
-    const trigger = await button('Timezone');
+    const trigger = await select('Timezone');
     expect(trigger).toHaveTextContent('Etc/Unlisted');
     await pick('Timezone', 'America/New_York');
     await pick('Timezone', 'Etc/Unlisted');
@@ -655,7 +657,7 @@ describe('timezone', () => {
     await pick('Timezone', 'America/New_York');
     await save();
     const message = await screen.findByText('That is not a timezone Istota knows.');
-    expect(message.closest('.field')).toContainElement(await button('Timezone'));
+    expect(message.closest('.field')).toContainElement(await select('Timezone'));
   });
 
   it('a new job sends a picked zone, and none by default', async () => {

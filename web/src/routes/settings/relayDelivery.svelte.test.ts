@@ -71,6 +71,7 @@ vi.mock('$lib/platform/native', () => ({
 import Page from './delivery/+page.svelte';
 import SettingsLayout from './+layout.svelte';
 import Harness from '$lib/currentUserHarness.test.svelte';
+import { selectName } from '$lib/test/select';
 
 const person: User = {
   username: 'alice',
@@ -98,7 +99,7 @@ async function mount() {
 }
 
 async function open() {
-  const trigger = screen.getByRole('button', { name: LABEL });
+  const trigger = screen.getByRole('button', { name: selectName(LABEL) });
   await fireEvent.pointerDown(trigger, { pointerType: 'mouse', button: 0 });
   await fireEvent.pointerUp(trigger, { pointerType: 'mouse', button: 0 });
   await fireEvent.click(trigger);
@@ -123,7 +124,7 @@ afterEach(() => {
 describe('questions from other users', () => {
   it("reads the asker's choice when nothing is set", async () => {
     await mount();
-    expect(screen.getByRole('button', { name: LABEL })).toHaveTextContent(
+    expect(screen.getByRole('button', { name: selectName(LABEL) })).toHaveTextContent(
       "Asker's choice (default room)",
     );
   });
@@ -155,7 +156,9 @@ describe('questions from other users', () => {
     // holds the value, so hiding it would misstate what is stored.
     currentProfile.value = profile('whatsapp', { room: true });
     await mount();
-    expect(screen.getByRole('button', { name: LABEL })).toHaveTextContent('WhatsApp (not set up)');
+    expect(screen.getByRole('button', { name: selectName(LABEL) })).toHaveTextContent(
+      'WhatsApp (not set up)',
+    );
   });
 
   it('saves only the changed field', async () => {

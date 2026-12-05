@@ -2,7 +2,7 @@
  * The notification inbox: the bell's count, the panel's rows, and the actions.
  *
  * Independent of `notices.ts`, which cannot back this. That store is transient
- * by design — `routes/+layout.svelte` calls `clearNotices()` on every
+ * by design — minot's `AppShell` calls `clearNotices()` on every
  * navigation, because a notice comments on the surface that raised it — and
  * nothing in it survives a reload. An inbox is the opposite: a set of items
  * that are still waiting on you whatever page you are on and however many times

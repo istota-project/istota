@@ -43,7 +43,7 @@ it('opens yesterday across a year boundary in the controls and day requests', as
   expect(getLocationPings).toHaveBeenCalledWith({ date: '2025-12-31' });
   expect(screen.getByLabelText('From date')).toHaveValue('2025-12-31');
   expect(screen.getByLabelText('To date')).toHaveValue('2025-12-31');
-  expect(screen.getByRole('button', { name: 'Date range' })).toHaveTextContent('Yesterday');
+  expect(screen.getByRole('button', { name: /^Date range(?: |$)/ })).toHaveTextContent('Yesterday');
 });
 
 it('keeps an explicit day from a link', async () => {
@@ -51,7 +51,7 @@ it('keeps an explicit day from a link', async () => {
   render(Page);
   await waitFor(() => expect(getDaySummary).toHaveBeenCalledWith('2026-01-01'));
   expect(getLocationPings).toHaveBeenCalledWith({ date: '2026-01-01' });
-  expect(screen.getByRole('button', { name: 'Date range' })).toHaveTextContent('Today');
+  expect(screen.getByRole('button', { name: /^Date range(?: |$)/ })).toHaveTextContent('Today');
 });
 
 it('keeps an explicit range from a link', async () => {

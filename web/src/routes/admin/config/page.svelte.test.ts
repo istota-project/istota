@@ -28,6 +28,7 @@ await fillApiDouble(api);
 import Harness from '$lib/currentUserHarness.test.svelte';
 import Page from './+page.svelte';
 import Layout from '../+layout.svelte';
+import { selectName } from '$lib/test/select';
 
 const user = { username: 'alice', display_name: 'Alice', is_admin: true } as User;
 
@@ -1104,7 +1105,7 @@ describe('model fields', () => {
   /** Pick an option out of a `Select` the way bits-ui listens for it: the
    *  item commits on pointerup, so a plain click selects nothing. */
   async function openSelect(ariaLabel: string) {
-    const trigger = screen.getByRole('button', { name: ariaLabel });
+    const trigger = screen.getByRole('button', { name: selectName(ariaLabel) });
     await fireEvent.pointerDown(trigger, { pointerType: 'mouse', button: 0 });
     await fireEvent.pointerUp(trigger, { pointerType: 'mouse', button: 0 });
     await fireEvent.click(trigger);

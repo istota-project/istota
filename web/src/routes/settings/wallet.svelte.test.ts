@@ -152,7 +152,7 @@ it('changes USD defaults to JPY and clears a failed policy save on retry', async
   });
   render(Harness);
   await screen.findByRole('heading', { name: 'Spending policy' });
-  const trigger = screen.getByRole('button', { name: 'Currency' });
+  const trigger = screen.getByRole('button', { name: /^Currency(?: |$)/ });
   await fireEvent.pointerDown(trigger, { pointerType: 'mouse', button: 0 });
   await fireEvent.click(trigger);
   const option = await screen.findByRole('option', { name: 'JPY' });

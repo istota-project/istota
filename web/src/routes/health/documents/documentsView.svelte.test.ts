@@ -370,7 +370,7 @@ describe('the Documents view', () => {
     // derived from the chosen type as well as from the flags — and without it
     // a `poolNotice` that never re-read `attachType` would leave both of these
     // tests green.
-    await pick(screen.getByRole('button', { name: 'Record type' }), 'Condition');
+    await pick(screen.getByRole('button', { name: /^Record type(?: |$)/ }), 'Condition');
     await waitFor(() =>
       expect(
         within(dialog).getByText(
@@ -399,8 +399,11 @@ describe('the Documents view', () => {
 
     (container.querySelector('.attach') as HTMLElement).click();
     const dialog = await screen.findByRole('dialog');
-    await pick(within(dialog).getByRole('button', { name: 'Record type' }), 'Medication');
-    await pick(within(dialog).getByRole('button', { name: 'Record' }), /Atorvastatin 20mg/);
+    await pick(within(dialog).getByRole('button', { name: /^Record type(?: |$)/ }), 'Medication');
+    await pick(
+      within(dialog).getByRole('button', { name: /^Record (?!type)/ }),
+      /Atorvastatin 20mg/,
+    );
     await fireEvent.click(within(dialog).getByRole('button', { name: 'Attach' }));
 
     await waitFor(() =>

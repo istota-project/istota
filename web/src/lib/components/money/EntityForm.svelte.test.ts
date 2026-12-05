@@ -2,6 +2,7 @@ import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
 import { render, cleanup, screen, fireEvent, waitFor } from '@testing-library/svelte';
 import EntityForm from './EntityForm.svelte';
 import { updateEntity, getBusinessSettings, type EntityRow } from '$lib/money/api';
+import { selectName } from '$lib/test/select';
 
 let ledgers: string[];
 let accounts: Record<string, string[]>;
@@ -59,7 +60,9 @@ afterEach(() => {
 });
 
 async function pick(label: string, optionName: string) {
-  await fireEvent.keyDown(screen.getByRole('button', { name: label }), { key: 'Enter' });
+  await fireEvent.keyDown(screen.getByRole('button', { name: selectName(label) }), {
+    key: 'Enter',
+  });
   const option = await screen.findByRole('option', { name: optionName });
   await fireEvent.pointerDown(option, { pointerType: 'mouse' });
   await fireEvent.pointerUp(option, { pointerType: 'mouse' });
@@ -73,7 +76,9 @@ async function enable() {
 }
 
 async function ready() {
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Ledger' })).not.toBeDisabled());
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: /^Ledger(?: |$)/ })).not.toBeDisabled(),
+  );
 }
 
 function row(overrides: Partial<EntityRow> = {}): EntityRow {
@@ -189,7 +194,7 @@ describe('EntityForm payment detection', () => {
     expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
     await pick('Ledger', 'Business');
     await waitFor(() =>
-      expect(screen.getByRole('button', { name: 'Income account' })).not.toBeDisabled(),
+      expect(screen.getByRole('button', { name: /^Income account(?: |$)/ })).not.toBeDisabled(),
     );
     expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
     await pick('Income account', 'Income:Royalties');
@@ -205,8 +210,8 @@ describe('EntityForm payment detection', () => {
     mount({ entity: data.entities[0] });
     await waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).not.toBeDisabled());
     expect(screen.getByRole('checkbox')).toBeChecked();
-    expect(screen.getByRole('button', { name: 'Ledger' })).toHaveTextContent('Business');
-    expect(screen.getByRole('button', { name: 'Income account' })).toHaveTextContent(
+    expect(screen.getByRole('button', { name: /^Ledger(?: |$)/ })).toHaveTextContent('Business');
+    expect(screen.getByRole('button', { name: /^Income account(?: |$)/ })).toHaveTextContent(
       'Income:Royalties',
     );
   });
@@ -227,7 +232,7 @@ describe('EntityForm payment detection', () => {
     await ready();
     await pick('Ledger', 'Personal');
     await waitFor(() =>
-      expect(screen.getByRole('button', { name: 'Income account' })).toHaveTextContent(
+      expect(screen.getByRole('button', { name: /^Income account(?: |$)/ })).toHaveTextContent(
         'Income:Consulting',
       ),
     );
@@ -241,9 +246,9 @@ describe('EntityForm payment detection', () => {
     );
     await pick('Ledger', 'Business');
     await waitFor(() =>
-      expect(screen.getByRole('button', { name: 'Income account' })).not.toBeDisabled(),
+      expect(screen.getByRole('button', { name: /^Income account(?: |$)/ })).not.toBeDisabled(),
     );
-    expect(screen.getByRole('button', { name: 'Income account' })).toHaveTextContent(
+    expect(screen.getByRole('button', { name: /^Income account(?: |$)/ })).toHaveTextContent(
       'Choose an income account',
     );
     expect(screen.getByText('Save')).toBeDisabled();
@@ -272,7 +277,7 @@ describe('EntityForm payment detection', () => {
     resolveOld(response(accountData(['Income:Wrong'])));
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(screen.queryByText('Old ledger failed')).toBeNull();
-    expect(screen.getByRole('button', { name: 'Income account' })).toHaveTextContent(
+    expect(screen.getByRole('button', { name: /^Income account(?: |$)/ })).toHaveTextContent(
       'Income:Consulting',
     );
   });
@@ -373,7 +378,7 @@ describe('EntityForm payment detection', () => {
     await enable();
     await enable();
     await waitFor(() => expect(screen.getByText('Save')).not.toBeDisabled());
-    expect(screen.getByRole('button', { name: 'Income account' })).toHaveTextContent(
+    expect(screen.getByRole('button', { name: /^Income account(?: |$)/ })).toHaveTextContent(
       'Income:Royalties',
     );
   });

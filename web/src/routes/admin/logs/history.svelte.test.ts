@@ -45,7 +45,7 @@ describe('log source history', () => {
   it('pushes source picks and fetches the prior source on Back', async () => {
     render(Page);
     await waitFor(() => expect(getAdminLogPage).toHaveBeenCalledWith('app', expect.anything()));
-    const trigger = screen.getByRole('button', { name: 'Log source' });
+    const trigger = screen.getByRole('button', { name: /^Log source(?: |$)/ });
     await fireEvent.pointerDown(trigger, { pointerType: 'mouse', button: 0 });
     await fireEvent.pointerUp(trigger, { pointerType: 'mouse', button: 0 });
     await fireEvent.click(trigger);

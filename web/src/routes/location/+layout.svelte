@@ -414,7 +414,6 @@
                 <Chip
                   class="place-filter"
                   checked={searching ? $locationPlacesNearby : nearbyApplies}
-                  aria-pressed={searching ? $locationPlacesNearby : nearbyApplies}
                   disabled={searching || anchor === null}
                   title={searching
                     ? 'Search looks through all places'
@@ -426,7 +425,6 @@
                 <Chip
                   class="place-filter"
                   checked={$locationPlacesUnvisited}
-                  aria-pressed={$locationPlacesUnvisited}
                   disabled={searching}
                   title={searching
                     ? 'Search looks through all places'

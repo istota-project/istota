@@ -86,7 +86,9 @@ afterEach(cleanup);
 it('shows owner recovery, membership history and events without loading notebook content', async () => {
   render(Groups);
   await screen.findByRole('heading', { name: 'Team' });
-  expect(screen.getByRole('button', { name: 'Group' })).toHaveTextContent('Team (needs owner)');
+  expect(screen.getByRole('button', { name: /^Group(?: |$)/ })).toHaveTextContent(
+    'Team (needs owner)',
+  );
   expect(screen.getAllByText('Needs owner').length).toBeGreaterThan(0);
   const history = screen.getByRole('table', { name: 'Membership history' });
   expect(within(history).getByText('Bob')).toBeTruthy();
@@ -113,7 +115,7 @@ it('swaps the group details in place, keeping the current ones until the next ar
   render(Groups);
   await screen.findByRole('heading', { name: 'Team' });
   api.getAdminGroup.mockReturnValueOnce(new Promise((r) => (resolve = r)));
-  const trigger = screen.getByRole('button', { name: 'Group' });
+  const trigger = screen.getByRole('button', { name: /^Group(?: |$)/ });
   await fireEvent.pointerDown(trigger, { pointerType: 'mouse', button: 0 });
   await fireEvent.pointerUp(trigger, { pointerType: 'mouse', button: 0 });
   await fireEvent.click(trigger);

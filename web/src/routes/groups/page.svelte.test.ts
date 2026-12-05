@@ -364,7 +364,7 @@ it('offers replacement ownership and reports the backend last-owner refusal in p
   await fireEvent.click(within(dialog).getByRole('button', { name: 'Remove' }));
   await within(dialog).findByText('Choose a replacement owner');
   api.deleteGroupMember.mockResolvedValue({ ...group, revision: 4 });
-  const select = within(dialog).getByRole('button', { name: 'Replacement owner' });
+  const select = within(dialog).getByRole('button', { name: /^Replacement owner(?: |$)/ });
   await fireEvent.pointerDown(select, { pointerType: 'mouse', button: 0 });
   await fireEvent.pointerUp(select, { pointerType: 'mouse', button: 0 });
   await fireEvent.click(select);

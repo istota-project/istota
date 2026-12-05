@@ -49,6 +49,7 @@ import {
 } from './autocomplete/providers';
 import type { ModelChoices } from './modelPicker';
 import type { ChatModel, ChatRoom, RoomPatch, SelectableBrain } from '$lib/api';
+import { selectName } from '$lib/test/select';
 
 /** A model as `/chat/commands` sends it, enabled and taking the base levels. */
 function pickable(ref: string, overrides: Partial<ChatModel> = {}): ChatModel {
@@ -190,7 +191,7 @@ const ALL_BRAINS = [CLAUDE, SECOND_ANTHROPIC, NATIVE];
  *  commits on pointerup — so a test written with `click` passes while asserting
  *  against a value that never changed. */
 async function pick(ariaLabel: string, optionLabel: string) {
-  const trigger = screen.getByRole('button', { name: ariaLabel });
+  const trigger = screen.getByRole('button', { name: selectName(ariaLabel) });
   await fireEvent.pointerDown(trigger, { pointerType: 'mouse', button: 0 });
   await fireEvent.pointerUp(trigger, { pointerType: 'mouse', button: 0 });
   await fireEvent.click(trigger);
@@ -326,7 +327,7 @@ describe('RoomSettings — brain', () => {
     // empty list in both cases, so emptiness is the whole test.
     offer([]);
     await mountSettled(room());
-    expect(screen.queryByRole('button', { name: BRAIN })).toBeNull();
+    expect(screen.queryByRole('button', { name: selectName(BRAIN) })).toBeNull();
     // The control: the model select, which is not gated, is still there.
     expect(modelField()).toBeTruthy();
   });
@@ -334,19 +335,21 @@ describe('RoomSettings — brain', () => {
   it('renders the control once kinds are offered', async () => {
     offer([CLAUDE, NATIVE]);
     await mountSettled(room());
-    expect(screen.getByRole('button', { name: BRAIN })).toBeTruthy();
+    expect(screen.getByRole('button', { name: selectName(BRAIN) })).toBeTruthy();
   });
 
   it('initializes from room.brain', async () => {
     offer([CLAUDE, NATIVE]);
     await mountSettled(room({ brain: 'native' }));
-    expect(screen.getByRole('button', { name: BRAIN })).toHaveTextContent('Native');
+    expect(screen.getByRole('button', { name: selectName(BRAIN) })).toHaveTextContent('Native');
   });
 
   it('reads an unpinned room as the inherited default', async () => {
     offer([CLAUDE, NATIVE]);
     await mountSettled(room({ brain: null }));
-    expect(screen.getByRole('button', { name: BRAIN })).toHaveTextContent('Default brain');
+    expect(screen.getByRole('button', { name: selectName(BRAIN) })).toHaveTextContent(
+      'Default brain',
+    );
   });
 
   it('clears the stale pin explicitly when the brain crosses', async () => {
@@ -398,7 +401,8 @@ describe('RoomSettings — brain', () => {
     models.mockResolvedValue(catalogue(['anthropic/claude-opus-5']));
     await mountSettled(room({ brain: 'claude_code', model: 'claude-opus-5' }));
     const model = () => modelField();
-    const effort = () => screen.getByRole('button', { name: EFFORT }) as HTMLButtonElement;
+    const effort = () =>
+      screen.getByRole('button', { name: selectName(EFFORT) }) as HTMLButtonElement;
     expect(model().disabled).toBe(false);
     expect(screen.queryByText(CROSSING_NOTE)).toBeNull();
 
@@ -564,9 +568,11 @@ describe('RoomSettings — brain', () => {
     // already re-seed against.
     offer([CLAUDE, NATIVE]);
     const { rerender } = await mountSettled(room({ id: 1, brain: 'native' }));
-    expect(screen.getByRole('button', { name: BRAIN })).toHaveTextContent('Native');
+    expect(screen.getByRole('button', { name: selectName(BRAIN) })).toHaveTextContent('Native');
     await rerender({ room: room({ id: 2, brain: 'claude_code' }) });
-    expect(screen.getByRole('button', { name: BRAIN })).toHaveTextContent('Claude Code');
+    expect(screen.getByRole('button', { name: selectName(BRAIN) })).toHaveTextContent(
+      'Claude Code',
+    );
   });
 
   it('drops a model list that resolved after the modal moved on', async () => {
@@ -649,11 +655,13 @@ describe('RoomSettings — model picker', () => {
     await chooseModel('smart → claude-opus-5-5');
     expect(modelField().value).toBe('smart');
     await pick('Room effort default', 'max');
-    expect(screen.getByRole('button', { name: 'Room effort default' })).toHaveTextContent('max');
+    expect(screen.getByRole('button', { name: /^Room effort default(?: |$)/ })).toHaveTextContent(
+      'max',
+    );
     await chooseModel('openrouter/vendor/plain');
     // A model without reasoning takes no level; the stored pick stays shown,
     // marked, rather than the select showing a value it does not offer.
-    const effort = screen.getByRole('button', { name: 'Room effort default' });
+    const effort = screen.getByRole('button', { name: /^Room effort default(?: |$)/ });
     expect(effort).toHaveTextContent('max (this model takes no effort)');
   });
 
@@ -821,7 +829,7 @@ describe('RoomSettings — a shared room another member hosts', () => {
     const model = modelField();
     expect(model.disabled).toBe(true);
     const guests = screen.getByRole('button', {
-      name: 'How guests are answered',
+      name: /^How guests are answered(?: |$)/,
     }) as HTMLButtonElement;
     expect(guests.disabled).toBe(true);
     expect(screen.queryByRole('button', { name: PROMOTE_LABEL })).toBeNull();
@@ -850,7 +858,7 @@ describe('RoomSettings — a shared room another member hosts', () => {
 
   it('shows a private room no guest policy', async () => {
     await mountSettled(room());
-    expect(screen.queryByRole('button', { name: 'How guests are answered' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^How guests are answered(?: |$)/ })).toBeNull();
   });
 
   // Email on rooms: a correspondent's mail runs as the host, so an email
@@ -868,7 +876,7 @@ describe('RoomSettings — a shared room another member hosts', () => {
         },
       }),
     );
-    expect(screen.queryByRole('button', { name: 'How guests are answered' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^How guests are answered(?: |$)/ })).toBeNull();
   });
 });
 
@@ -894,7 +902,7 @@ describe('RoomSettings — when the bot replies', () => {
 
   it('names what following the deployment means', async () => {
     await mountSettled(shared());
-    expect(screen.getByRole('button', { name: SPEAK })).toBeTruthy();
+    expect(screen.getByRole('button', { name: selectName(SPEAK) })).toBeTruthy();
     expect(screen.getByText('Follow deployment (Only when addressed)')).toBeTruthy();
   });
 
@@ -924,19 +932,19 @@ describe('RoomSettings — when the bot replies', () => {
 
   it('is read-only for a member who is not the host', async () => {
     await mountSettled(shared({ is_host: false }));
-    const control = screen.getByRole('button', { name: SPEAK }) as HTMLButtonElement;
+    const control = screen.getByRole('button', { name: selectName(SPEAK) }) as HTMLButtonElement;
     expect(control.disabled).toBe(true);
     expect(screen.getByText(/host, alice, sets this/)).toBeTruthy();
   });
 
   it('is hidden in an email thread room', async () => {
     await mountSettled(shared({ email_thread: true }));
-    expect(screen.queryByRole('button', { name: SPEAK })).toBeNull();
+    expect(screen.queryByRole('button', { name: selectName(SPEAK) })).toBeNull();
   });
 
   it('is hidden in a private room', async () => {
     await mountSettled(room());
-    expect(screen.queryByRole('button', { name: SPEAK })).toBeNull();
+    expect(screen.queryByRole('button', { name: selectName(SPEAK) })).toBeNull();
   });
 });
 
@@ -1050,7 +1058,7 @@ describe('RoomSettings — add a member', () => {
 
   /** bits-ui's select commits on pointerup, not on click. */
   async function pickMember(optionLabel: string) {
-    const trigger = await screen.findByRole('button', { name: 'Member to add' });
+    const trigger = await screen.findByRole('button', { name: /^Member to add(?: |$)/ });
     await fireEvent.pointerDown(trigger, { pointerType: 'mouse', button: 0 });
     await fireEvent.pointerUp(trigger, { pointerType: 'mouse', button: 0 });
     await fireEvent.click(trigger);
@@ -1146,7 +1154,7 @@ describe('RoomSettings — personal notifications', () => {
 
   it('starts with the account default and no pending edit', async () => {
     await mountSettled(room());
-    expect(screen.getByRole('button', { name: NOTIFICATIONS })).toHaveTextContent(
+    expect(screen.getByRole('button', { name: selectName(NOTIFICATIONS) })).toHaveTextContent(
       'Use account default',
     );
     expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
@@ -1164,7 +1172,9 @@ describe('RoomSettings — personal notifications', () => {
     expect(onSave).toHaveBeenCalledWith({ push_notifications: value });
     cleanup();
     await mountSettled(room({ push_notifications: value }));
-    expect(screen.getByRole('button', { name: NOTIFICATIONS })).toHaveTextContent(label);
+    expect(screen.getByRole('button', { name: selectName(NOTIFICATIONS) })).toHaveTextContent(
+      label,
+    );
     expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
   });
 
@@ -1184,7 +1194,7 @@ describe('RoomSettings — personal notifications', () => {
       onSave,
     );
     expect(modelField()).toBeDisabled();
-    expect(screen.getByRole('button', { name: NOTIFICATIONS })).not.toBeDisabled();
+    expect(screen.getByRole('button', { name: selectName(NOTIFICATIONS) })).not.toBeDisabled();
     await pick(NOTIFICATIONS, 'Use account default');
     await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     expect(onSave).toHaveBeenCalledWith({ push_notifications: 'default' });
@@ -1202,7 +1212,7 @@ describe('RoomSettings — personal notifications', () => {
     const view = await mountSettled(room({ push_notifications: 'off' }));
     await pick(NOTIFICATIONS, 'Badge only');
     await view.rerender({ room: room({ id: 2, push_notifications: 'alerts' }) });
-    expect(screen.getByRole('button', { name: NOTIFICATIONS })).toHaveTextContent(
+    expect(screen.getByRole('button', { name: selectName(NOTIFICATIONS) })).toHaveTextContent(
       'Alerts and badge',
     );
     expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
@@ -1237,7 +1247,9 @@ describe('RoomSettings — personal notifications', () => {
       );
       expect(saved).not.toHaveBeenCalled();
       expect(get(s.rooms)).toEqual([original, other]);
-      expect(screen.getByRole('button', { name: NOTIFICATIONS })).toHaveTextContent('Off');
+      expect(screen.getByRole('button', { name: selectName(NOTIFICATIONS) })).toHaveTextContent(
+        'Off',
+      );
       expect(screen.getByRole('button', { name: 'Save' })).not.toBeDisabled();
       request.mockResolvedValueOnce(
         new Response(JSON.stringify({ ...original, push_notifications: 'off' })),
@@ -1346,13 +1358,15 @@ describe("RoomSettings — a native room's provider", () => {
     // A non-admin, or a room that is not native: the server sends none.
     models.mockResolvedValue(catalogue(REFS));
     await mountSettled(room({ brain: 'native' }));
-    expect(screen.queryByRole('button', { name: PROVIDER })).toBeNull();
+    expect(screen.queryByRole('button', { name: selectName(PROVIDER) })).toBeNull();
   });
 
   it("starts from the room's stored provider", async () => {
     models.mockResolvedValue(catalogue(REFS, { providers: PROVIDERS, roomProvider: 'openrouter' }));
     await mountSettled(room({ brain: 'native' }));
-    expect(screen.getByRole('button', { name: PROVIDER })).toHaveTextContent('openrouter');
+    expect(screen.getByRole('button', { name: selectName(PROVIDER) })).toHaveTextContent(
+      'openrouter',
+    );
   });
 
   it('fills the model list from the chosen provider and sends both', async () => {

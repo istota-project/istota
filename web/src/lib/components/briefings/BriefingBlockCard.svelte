@@ -23,7 +23,7 @@
 {#if fullContent}
   {@render body()}
 {:else}
-  <Card class="briefing-block" data-width={block.presentation.width} ariaLabel={block.title}>
+  <Card class="briefing-block" data-width={block.presentation.width} aria-label={block.title}>
     <div data-masonry-content>
       <header class="block-head">
         <div class="block-title">

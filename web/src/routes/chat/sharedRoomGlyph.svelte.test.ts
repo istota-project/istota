@@ -163,9 +163,11 @@ describe('the shared room glyph in the header', () => {
     expect(g.getAttribute('title')).toBe('Shared room');
     expect(g.getAttribute('aria-label')).toBe('Shared room');
     // Directly after the title, inside the heading, so nothing in the nav
-    // snippet can come between them.
-    expect(g.closest('h1')).toBeTruthy();
-    expect(g.previousElementSibling?.textContent?.trim()).toBe('Team');
+    // snippet can come between them. Above the drawer width the title is the
+    // heading's own text rather than a button, so the glyph is its first element.
+    const heading = g.closest('h1')!;
+    expect(heading.textContent?.trim().startsWith('Team')).toBe(true);
+    expect(heading.firstElementChild).toBe(g);
   });
 
   it('names Talk in the title of a shared Talk room', async () => {

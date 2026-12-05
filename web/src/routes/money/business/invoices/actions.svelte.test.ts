@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import Page from './+page.svelte';
 import FileViewerHost from '$lib/fileViewer/FileViewerHost.svelte';
 import { viewer } from '$lib/fileViewer/store.svelte';
+import { selectName } from '$lib/test/select';
 
 vi.mock('$app/paths', () => ({ base: '/istota', assets: '' }));
 vi.mock('pdfjs-dist', () => ({
@@ -170,7 +171,9 @@ async function choose(number: string, label: string) {
 }
 
 async function pick(label: string, optionName: string) {
-  await fireEvent.keyDown(screen.getByRole('button', { name: label }), { key: 'Enter' });
+  await fireEvent.keyDown(screen.getByRole('button', { name: selectName(label) }), {
+    key: 'Enter',
+  });
   const option = await screen.findByRole('option', { name: optionName });
   await fireEvent.pointerDown(option, { pointerType: 'mouse' });
   await fireEvent.pointerUp(option, { pointerType: 'mouse' });
@@ -425,7 +428,9 @@ describe('the manual invoice dialog', () => {
     await fireEvent.input(within(dialog).getByLabelText('Description'), {
       target: { value: 'Hosting' },
     });
-    await fireEvent.input(within(dialog).getByLabelText('Amount'), { target: { value: '120' } });
+    await fireEvent.input(within(dialog).getByLabelText('Amount', { selector: 'input' }), {
+      target: { value: '120' },
+    });
     await fireEvent.click(create);
 
     await waitFor(() => expect(posts).toHaveLength(1));

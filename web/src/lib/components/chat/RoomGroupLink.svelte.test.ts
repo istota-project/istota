@@ -9,6 +9,7 @@ await fillApiDouble(mocks);
 const { getRoomGroup, putRoomGroup } = mocks;
 
 import RoomGroupLink from './RoomGroupLink.svelte';
+import { selectName } from '$lib/test/select';
 
 const LABEL = 'Group this room is linked to';
 
@@ -28,7 +29,7 @@ function link(over: Record<string, unknown> = {}) {
 
 /** bits-ui commits an item on pointerup, so a plain click selects nothing. */
 async function pick(optionLabel: string) {
-  const trigger = screen.getByRole('button', { name: LABEL });
+  const trigger = screen.getByRole('button', { name: selectName(LABEL) });
   await fireEvent.pointerDown(trigger, { pointerType: 'mouse', button: 0 });
   await fireEvent.pointerUp(trigger, { pointerType: 'mouse', button: 0 });
   await fireEvent.click(trigger);
@@ -78,7 +79,7 @@ describe('RoomGroupLink', () => {
     );
     render(RoomGroupLink, { roomId: 4 });
     await screen.findByText(/host \(alice\)/);
-    const trigger = screen.getByRole('button', { name: LABEL });
+    const trigger = screen.getByRole('button', { name: selectName(LABEL) });
     expect(trigger.hasAttribute('disabled') || trigger.getAttribute('data-disabled') !== null).toBe(
       true,
     );
@@ -111,7 +112,7 @@ describe('RoomGroupLink in a group-owned room', () => {
     );
     render(RoomGroupLink, { roomId: 4 });
     await screen.findByText(/Membership follows Team/);
-    expect(screen.queryByRole('button', { name: LABEL })).toBeNull();
+    expect(screen.queryByRole('button', { name: selectName(LABEL) })).toBeNull();
     const to = screen.getByRole('link', { name: 'Open Team in Groups' });
     expect(to.getAttribute('href')).toBe('/istota/groups/?group=team');
   });

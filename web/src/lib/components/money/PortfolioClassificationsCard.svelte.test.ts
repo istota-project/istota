@@ -8,6 +8,7 @@ import {
   deletePortfolioClassification,
 } from '$lib/money/api';
 import type { PortfolioClassification } from '$lib/money/api';
+import { selectName } from '$lib/test/select';
 
 vi.mock('$lib/money/api', () => ({
   autoClassifyPortfolio: vi.fn(),
@@ -77,9 +78,9 @@ describe('PortfolioClassificationsCard', () => {
 
   it('offers dropdowns rather than free text for class, sub-class and geography', async () => {
     await mount([]);
-    expect(screen.getByRole('button', { name: 'Asset class' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Sub-class' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Geography' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /^Asset class(?: |$)/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: selectName('Sub-class') })).toBeTruthy();
+    expect(screen.getByRole('button', { name: selectName('Geography') })).toBeTruthy();
     // the symbol stays the one typed field
     expect(screen.getByLabelText('Symbol')).toBeTruthy();
     expect(screen.queryByLabelText('Asset class', { selector: 'input' })).toBeNull();
@@ -90,7 +91,7 @@ describe('PortfolioClassificationsCard', () => {
     mockedPut.mockResolvedValue({ status: 'ok', classification: cls() });
 
     await fireEvent.input(screen.getByLabelText('Symbol'), { target: { value: ' vti ' } });
-    const trigger = screen.getByRole('button', { name: 'Asset class' });
+    const trigger = screen.getByRole('button', { name: /^Asset class(?: |$)/ });
     await fireEvent.keyDown(trigger, { key: 'Enter' });
     // bits-ui select items commit on pointerup, not click, and jsdom
     // synthesizes neither from a click() call. A mouse, because jsdom's default
@@ -116,7 +117,7 @@ describe('PortfolioClassificationsCard', () => {
     await fireEvent.click(await screen.findByText('Edit'));
 
     // Prefilled pickers: the edit row's triggers show the stored values.
-    const classTriggers = screen.getAllByRole('button', { name: 'Asset class' });
+    const classTriggers = screen.getAllByRole('button', { name: /^Asset class(?: |$)/ });
     expect(classTriggers.some((t) => t.textContent?.includes('Stocks'))).toBe(true);
     expect(screen.getByRole('button', { name: 'Save' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Cancel' })).toBeTruthy();

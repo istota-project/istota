@@ -207,7 +207,7 @@ describe('transaction selection history', () => {
   it('replaces a year change and restores All years after a reload', async () => {
     mount();
     await screen.findByRole('button', { name: 'Checking' });
-    const trigger = screen.getByRole('button', { name: 'Year' });
+    const trigger = screen.getByRole('button', { name: /^Year(?: |$)/ });
     await fireEvent.pointerDown(trigger, { pointerType: 'mouse', button: 0 });
     await fireEvent.pointerUp(trigger, { pointerType: 'mouse', button: 0 });
     await fireEvent.click(trigger);
@@ -249,7 +249,7 @@ describe('transaction selection history', () => {
     __history.reset('/istota/money/transactions/?year=1900');
     mount();
     await waitFor(() =>
-      expect(screen.getByRole('button', { name: 'Year' }).textContent).toContain('1900'),
+      expect(screen.getByRole('button', { name: /^Year(?: |$)/ }).textContent).toContain('1900'),
     );
     expect(get(selectedYear)).toBe(1900);
   });

@@ -56,7 +56,7 @@ async function open(groups: SearchGroup[]) {
   await waitFor(() => expect(screen.getAllByRole('option').length).toBeGreaterThan(0));
 }
 async function chooseSource(label: string) {
-  const trigger = screen.getByRole('button', { name: 'Search sources' });
+  const trigger = screen.getByRole('button', { name: /^Search sources(?: |$)/ });
   await fireEvent.pointerDown(trigger, { pointerType: 'mouse', button: 0 });
   await fireEvent.pointerUp(trigger, { pointerType: 'mouse', button: 0 });
   await fireEvent.click(trigger);
@@ -181,7 +181,7 @@ it('opens an on-demand transaction from the authenticated ledger response', asyn
 it('places the source dropdown beside the query and the close icon in the header', async () => {
   render(SearchDialog, { open: true, controller, features: { money: true } });
   const input = screen.getByRole('combobox', { name: 'Search everything' });
-  const source = screen.getByRole('button', { name: 'Search sources' });
+  const source = screen.getByRole('button', { name: /^Search sources(?: |$)/ });
   expect(input.parentElement).toContainElement(source);
   expect(source).toHaveTextContent('All');
   const title = screen.getByRole('heading', { name: 'Search' });
@@ -196,7 +196,7 @@ it('places the source dropdown beside the query and the close icon in the header
 it('lists sources before typing and searches only the source chosen first', async () => {
   api.search.mockResolvedValue({ query: 'hello', groups: [] });
   render(SearchDialog, { open: true, controller, features: { feeds: true, money: true } });
-  const trigger = screen.getByRole('button', { name: 'Search sources' });
+  const trigger = screen.getByRole('button', { name: /^Search sources(?: |$)/ });
   await fireEvent.pointerDown(trigger, { pointerType: 'mouse', button: 0 });
   await fireEvent.pointerUp(trigger, { pointerType: 'mouse', button: 0 });
   await fireEvent.click(trigger);
