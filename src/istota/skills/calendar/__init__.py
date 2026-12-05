@@ -24,8 +24,8 @@ from __future__ import annotations
 import argparse
 import logging
 import os
-from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta
+from dataclasses import dataclass, field, replace
+from datetime import date, datetime, timedelta, tzinfo
 from urllib.parse import unquote, urlsplit
 from zoneinfo import ZoneInfo
 
@@ -64,6 +64,103 @@ class CalendarEvent:
     classification: str = "PUBLIC"
     attendees: list[str] = field(default_factory=list)
     links: list[str] = field(default_factory=list)
+
+
+def _zone_named(name: str | None, default: tzinfo | None) -> tzinfo | None:
+    """The zone a stored name stands for: ``default`` for none or "floating",
+    an IANA zone, a fixed offset (``UTC+02:00``), else None."""
+    if not name or name == "floating":
+        return default
+    try:
+        return ZoneInfo(name)
+    except (ValueError, KeyError):
+        pass
+    try:
+        return datetime.fromisoformat("2000-01-01T00:00:00" + name.removeprefix("UTC")).tzinfo
+    except (ValueError, TypeError):
+        return None
+
+
+def _offset_name(offset: timedelta) -> str:
+    """``UTC+HH:MM`` for an offset, the form :func:`_zone_named` reads back."""
+    minutes = int(offset.total_seconds() // 60)
+    sign = "-" if minutes < 0 else "+"
+    hours, minutes = divmod(abs(minutes), 60)
+    return f"UTC{sign}{hours:02d}:{minutes:02d}"
+
+
+def event_tzinfo(event: CalendarEvent, default: tzinfo) -> tzinfo | None:
+    """The zone ``event``'s wall times are in, or None when it cannot be read.
+
+    `get_events` returns the stored wall time with the stored zone beside it
+    (``CalendarEvent.timezone``); a floating event (no zone) is in ``default``.
+    """
+    return _zone_named(event.timezone, default)
+
+
+def _sorted_rows(rows: list[dict], tz: str | None) -> list[dict]:
+    """Listing rows in time order, whatever zone each row's wall time is in.
+
+    CalDAV and feed rows carry the stored zone's wall time, Istota's own and
+    received invitations the user's, so their strings do not sort together
+    (ISSUE-1101). Floating rows are in ``tz``; a row whose zone cannot be read
+    sorts as UTC.
+    """
+    utc = ZoneInfo("UTC")
+    default = _zone_named(tz, None) or utc
+
+    def instant(row: dict) -> datetime:
+        wall = datetime.fromisoformat(row["start"])
+        if wall.tzinfo is None:
+            wall = wall.replace(tzinfo=_zone_named(row.get("timezone"), default) or utc)
+        return wall.astimezone(utc)
+
+    return sorted(rows, key=instant)
+
+
+def in_zone(event: CalendarEvent, zone: tzinfo) -> CalendarEvent:
+    """``event`` with a timed start and end as wall times in ``zone``.
+
+    For anything shown to a user as a clock time or sorted with other events:
+    the stored wall time is in whatever zone the organizer's client wrote
+    (ISSUE-1101). All-day and floating events, and one whose zone cannot be
+    read, come back unchanged.
+    """
+    if event.all_day or not event.timezone:
+        return event
+    source = event_tzinfo(event, zone)
+    if source is None:
+        return event
+
+    def move(value: datetime) -> datetime:
+        aware = value.replace(tzinfo=source) if value.tzinfo is None else value
+        return aware.astimezone(zone).replace(tzinfo=None)
+
+    return replace(event, start=move(event.start), end=move(event.end))
+
+
+def _stored_zone_name(dtstart, start_dt) -> str | None:
+    """The zone name `CalendarEvent.timezone` records for a timed DTSTART.
+
+    The TZID first, else the tzinfo's own name; None for a floating time. A
+    name only this calendar's VTIMEZONE defines (an Exchange display name such
+    as "(UTC+01:00) Amsterdam, Berlin, ...") loads nowhere else, so the offset
+    icalendar resolved for this occurrence is kept instead (ISSUE-1101).
+    """
+    if dtstart is None or getattr(start_dt, "tzinfo", None) is None:
+        return None
+    tzid = dtstart.params.get("TZID") if hasattr(dtstart, "params") else None
+    if tzid:
+        name = str(tzid)
+    elif hasattr(start_dt.tzinfo, "key"):
+        name = start_dt.tzinfo.key
+    elif str(start_dt.tzinfo) in ("UTC", "utc"):
+        name = "UTC"
+    else:
+        name = str(start_dt.tzinfo)
+    if _zone_named(name, None) is None and start_dt.utcoffset() is not None:
+        return _offset_name(start_dt.utcoffset())
+    return name
 
 
 def _require_caldav():
@@ -256,20 +353,7 @@ def get_events(
 
                 all_day = not isinstance(start_dt, datetime)
 
-                # Extract original timezone from DTSTART
-                event_tz = None
-                if not all_day and dtstart:
-                    if hasattr(start_dt, "tzinfo") and start_dt.tzinfo is not None:
-                        # Try TZID parameter first, then tzinfo name
-                        tzid = dtstart.params.get("TZID") if hasattr(dtstart, "params") else None
-                        if tzid:
-                            event_tz = str(tzid)
-                        elif hasattr(start_dt.tzinfo, "key"):
-                            event_tz = start_dt.tzinfo.key
-                        elif str(start_dt.tzinfo) == "UTC" or str(start_dt.tzinfo) == "utc":
-                            event_tz = "UTC"
-                        else:
-                            event_tz = str(start_dt.tzinfo)
+                event_tz = None if all_day else _stored_zone_name(dtstart, start_dt)
 
                 if all_day:
                     # Filter out all-day events that leaked in due to
@@ -422,19 +506,7 @@ def get_event_by_uid(
 
                 all_day = not isinstance(start_dt, datetime)
 
-                # Extract original timezone
-                event_tz = None
-                if not all_day and dtstart:
-                    if hasattr(start_dt, "tzinfo") and start_dt.tzinfo is not None:
-                        tzid = dtstart.params.get("TZID") if hasattr(dtstart, "params") else None
-                        if tzid:
-                            event_tz = str(tzid)
-                        elif hasattr(start_dt.tzinfo, "key"):
-                            event_tz = start_dt.tzinfo.key
-                        elif str(start_dt.tzinfo) in ("UTC", "utc"):
-                            event_tz = "UTC"
-                        else:
-                            event_tz = str(start_dt.tzinfo)
+                event_tz = None if all_day else _stored_zone_name(dtstart, start_dt)
 
                 if all_day:
                     start_dt = datetime.combine(start_dt, datetime.min.time())
@@ -507,7 +579,10 @@ def update_event(
 
 
 def format_event_for_display(event: CalendarEvent) -> str:
-    """Format an event for human-readable display."""
+    """Format an event for human-readable display.
+
+    Prints the wall times as they are, so pass an event through `in_zone` first.
+    """
     if event.all_day:
         time_str = "All day"
     else:
@@ -1178,7 +1253,7 @@ def cmd_list(args) -> dict:
         found = istota_events(user_id, start, end, args.tz)
         if found is None:
             raise CalendarNotFound(f"Calendar not found: {args.calendar}")
-        found.sort(key=lambda e: e["start"])
+        found = _sorted_rows(found, args.tz)
         return {"status": "ok", "calendar": ISTOTA_CALENDAR, "date": label,
                 "event_count": len(found), "events": found}
 
@@ -1186,7 +1261,7 @@ def cmd_list(args) -> dict:
         found = received_invitations(user_id, start, end, args.tz)
         if found is None:
             raise CalendarNotFound(f"Calendar not found: {args.calendar}")
-        found.sort(key=lambda e: e["start"])
+        found = _sorted_rows(found, args.tz)
         return {"status": "ok", "calendar": INVITATIONS_CALENDAR, "date": label,
                 "event_count": len(found), "events": found}
 
@@ -1196,7 +1271,7 @@ def cmd_list(args) -> dict:
         if not feeds:
             raise CalendarNotFound(f"Calendar not found: {args.calendar}")
         events, notes = _feed_events(feeds, start, end)
-        events.sort(key=lambda e: e["start"])
+        events = _sorted_rows(events, args.tz)
         return {
             "status": "ok", "calendar": wanted, "date": label,
             "event_count": len(events), "events": events, **notes,
@@ -1213,7 +1288,7 @@ def cmd_list(args) -> dict:
         # invitations it was sent only.
         events, notes = _feed_events(feeds, start, end)
         events.extend(own or [])
-        events.sort(key=lambda e: e["start"])
+        events = _sorted_rows(events, args.tz)
         return {"status": "ok", "date": label, "event_count": len(events), "events": events, **notes}
 
     # ISSUE-101: close DAVClient so its pooled connections are released.
@@ -1234,7 +1309,7 @@ def cmd_list(args) -> dict:
             feed_events, notes = _feed_events(feeds, start, end)
             all_events.extend(feed_events)
             all_events.extend(own or [])
-            all_events.sort(key=lambda e: e["start"])
+            all_events = _sorted_rows(all_events, args.tz)
             return {
                 "status": "ok",
                 "date": label,

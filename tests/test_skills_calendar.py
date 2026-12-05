@@ -1263,3 +1263,86 @@ class TestReceivedInvitations:
         with _no_caldav(), pytest.raises(CalendarNotFound):
             cmd_list(build_parser().parse_args(
                 ["list", "--calendar", "feed:invitations", "--date", "2026-10-26"]))
+
+
+class TestEventZones:
+    """ISSUE-1101: `get_events` returns stored wall times plus the stored zone;
+    these are the one place a caller turns that into a time in its own zone."""
+
+    @staticmethod
+    def _event(**kw):
+        from datetime import datetime as _dt
+        from istota.skills.calendar import CalendarEvent
+
+        base = dict(uid="u", summary="s", start=_dt(2026, 12, 4, 15, 0), end=_dt(2026, 12, 4, 16, 0))
+        base.update(kw)
+        return CalendarEvent(**base)
+
+    def test_a_stored_zone_is_read_and_floating_takes_the_default(self):
+        from zoneinfo import ZoneInfo
+        from istota.skills.calendar import event_tzinfo
+
+        ny = ZoneInfo("America/New_York")
+        assert event_tzinfo(self._event(timezone="Europe/Berlin"), ny) == ZoneInfo("Europe/Berlin")
+        assert event_tzinfo(self._event(timezone=None), ny) is ny
+        assert event_tzinfo(self._event(timezone="UTC+02:00"), ny).utcoffset(None).total_seconds() == 7200
+        assert event_tzinfo(self._event(timezone="Not/AZone"), ny) is None
+
+    def test_in_zone_moves_a_timed_event_and_leaves_the_rest(self):
+        from datetime import datetime as _dt
+        from zoneinfo import ZoneInfo
+        from istota.skills.calendar import in_zone
+
+        ny = ZoneInfo("America/New_York")
+        moved = in_zone(self._event(timezone="UTC"), ny)
+        assert (moved.start, moved.end) == (_dt(2026, 12, 4, 10, 0), _dt(2026, 12, 4, 11, 0))
+        floating = self._event(timezone=None)
+        assert in_zone(floating, ny) == floating
+        all_day = self._event(timezone=None, all_day=True)
+        assert in_zone(all_day, ny) == all_day
+
+    def test_a_zone_named_only_by_its_own_vtimezone_still_converts(self):
+        """Review of ISSUE-1101: Exchange writes a display name as the TZID
+        with a VTIMEZONE defining it. icalendar resolves it; the name alone
+        loads nowhere, so get_events records the occurrence's offset."""
+        from datetime import datetime as _dt
+        from unittest.mock import MagicMock
+        from zoneinfo import ZoneInfo
+        from istota.skills.calendar import get_events, in_zone
+
+        # As Exchange writes it: quoted as a parameter, escaped as a value.
+        tzid = '"(UTC+01:00) Amsterdam, Berlin, Bern, Rome, Stockholm, Vienna"'
+        tzid_value = r"(UTC+01:00) Amsterdam\, Berlin\, Bern\, Rome\, Stockholm\, Vienna"
+        resource = MagicMock()
+        resource.data = (
+            "BEGIN:VCALENDAR\nVERSION:2.0\nPRODID:-//probe//EN\n"
+            f"BEGIN:VTIMEZONE\nTZID:{tzid_value}\nBEGIN:STANDARD\nDTSTART:16010101T030000\n"
+            "TZOFFSETFROM:+0200\nTZOFFSETTO:+0100\nRRULE:FREQ=YEARLY;BYDAY=-1SU;BYMONTH=10\n"
+            "END:STANDARD\nBEGIN:DAYLIGHT\nDTSTART:16010101T020000\nTZOFFSETFROM:+0100\n"
+            "TZOFFSETTO:+0200\nRRULE:FREQ=YEARLY;BYDAY=-1SU;BYMONTH=3\nEND:DAYLIGHT\nEND:VTIMEZONE\n"
+            f"BEGIN:VEVENT\nUID:ex\nDTSTART;TZID={tzid}:20261207T160000\n"
+            f"DTEND;TZID={tzid}:20261207T170000\nSUMMARY:ex\nEND:VEVENT\nEND:VCALENDAR\n"
+        )
+        client = MagicMock()
+        client.calendar.return_value.search.return_value = [resource]
+        ny = ZoneInfo("America/New_York")
+        (event,) = get_events(client, "https://cal/a/", _dt(2026, 12, 7, tzinfo=ny),
+                              _dt(2026, 12, 8, tzinfo=ny))
+        assert event.timezone == "UTC+01:00"
+        assert in_zone(event, ny).start == _dt(2026, 12, 7, 10, 0)
+
+    def test_the_merged_listing_sorts_by_the_real_instant(self):
+        """Review of ISSUE-1101: CalDAV rows carry the stored zone's wall time
+        and Istota's own rows the user's, so a string sort put a noon event
+        ahead of one at 10:00."""
+        from istota.skills.calendar import _sorted_rows
+
+        rows = [
+            {"uid": "istota", "start": "2026-12-07T12:00:00", "timezone": "America/New_York"},
+            {"uid": "caldav", "start": "2026-12-07T15:00:00", "timezone": "UTC"},
+            {"uid": "floating", "start": "2026-12-07T11:00:00", "timezone": "floating"},
+            {"uid": "all-day", "start": "2026-12-07T00:00:00", "timezone": "floating"},
+        ]
+        assert [r["uid"] for r in _sorted_rows(rows, "America/New_York")] == [
+            "all-day", "caldav", "floating", "istota",
+        ]

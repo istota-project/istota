@@ -2222,3 +2222,61 @@ class TestTaskDeadline:
         assert "Fix the door (due 2026-12-01)" in r.message
         assert "Renew (due 2026-12-02)" in r.message
         assert [t["deadline"] for t in r.details["overdue"]] == ["2026-12-01", "2026-12-02"]
+
+
+class TestCalendarConflictsWindow:
+    """ISSUE-1102: the look-ahead started from the server's naive clock (UTC on
+    the stack), so a user behind UTC lost the next hours' conflicts and a user
+    ahead of it was alerted about ones already over."""
+
+    ICS = (
+        "BEGIN:VCALENDAR\nVERSION:2.0\nPRODID:-//probe//EN\nBEGIN:VEVENT\n"
+        "UID:{uid}\nDTSTART;TZID={zone}:{start}\n"
+        "DTEND;TZID={zone}:{end}\nSUMMARY:{uid}\nEND:VEVENT\nEND:VCALENDAR\n"
+    )
+
+    def _run(self, monkeypatch, zone, utc_now, meetings):
+        from istota import heartbeat
+        from istota.heartbeat import _check_calendar_conflicts
+
+        class ServerClock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return utc_now.replace(tzinfo=None) if tz is None else utc_now.astimezone(tz)
+
+        resources = []
+        for uid, start, end in meetings:
+            res = MagicMock()
+            res.data = self.ICS.format(uid=uid, zone=zone, start=start, end=end)
+            resources.append(res)
+        client = MagicMock()
+        client.__enter__.return_value = client
+        client.__exit__.return_value = False
+        client.calendar.return_value.search.return_value = resources
+        config = Config(
+            nextcloud=NextcloudConfig(url="https://cloud.example.com", username="istota", app_password="pw"),
+            users={"alice": UserConfig(timezone=zone)},
+        )
+        monkeypatch.setattr(heartbeat, "datetime", ServerClock)
+        check = HeartbeatCheck(name="cal", type="calendar-conflicts", config={})
+        with patch("istota.skills.calendar.get_caldav_client", return_value=client), \
+                patch("istota.skills.calendar.owned_calendars", return_value=[("A", "https://cal/a/")]):
+            return _check_calendar_conflicts(check, config, "alice")
+
+    def test_an_overlap_two_hours_ahead_in_the_users_morning_is_found(self, monkeypatch):
+        # 12:00 UTC is 08:00 in New York; the overlap is at 10:30 there.
+        result = self._run(monkeypatch, "America/New_York",
+                           datetime(2026, 6, 15, 12, 0, tzinfo=timezone.utc), [
+            ("Standup", "20260615T100000", "20260615T110000"),
+            ("Review", "20260615T103000", "20260615T113000"),
+        ])
+        assert result.healthy is False, result.message
+
+    def test_an_overlap_that_has_already_ended_is_not_reported(self, monkeypatch):
+        # 00:00 UTC is 09:00 in Tokyo; the overlap was at 01:30 there.
+        result = self._run(monkeypatch, "Asia/Tokyo",
+                           datetime(2026, 6, 15, 0, 0, tzinfo=timezone.utc), [
+            ("Early", "20260615T010000", "20260615T020000"),
+            ("Earlier", "20260615T013000", "20260615T023000"),
+        ])
+        assert result.healthy is True, result.message

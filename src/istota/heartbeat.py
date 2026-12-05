@@ -592,9 +592,15 @@ def _check_calendar_conflicts(check: HeartbeatCheck, config: "Config", user_id: 
         return CheckResult(healthy=False, message="CalDAV not configured")
 
     try:
-        from .skills.calendar import get_caldav_client, get_events, owned_calendars
+        from .skills.calendar import event_tzinfo, get_caldav_client, get_events, owned_calendars
 
-        now = datetime.now()
+        # Aware, in the user's zone: a naive window is read as floating wall
+        # time, which on a UTC server missed the next hours west of UTC and
+        # reached into the past east of it (ISSUE-1102).
+        from .workspace.quick_notes import user_zone as _user_zone
+
+        user_zone = _user_zone(config, user_id)
+        now = datetime.now(user_zone)
         end_time = now + timedelta(hours=lookahead_hours)
 
         # The bot's account sees every calendar shared with it; only the
@@ -619,14 +625,8 @@ def _check_calendar_conflicts(check: HeartbeatCheck, config: "Config", user_id: 
 
         # get_events strips each event's zone, so put it back before
         # comparing; a floating event is in the user's own zone.
-        user_zone = ZoneInfo(config.resolve_user_timezone(user_id))
-
         def _aware(event, value):
-            try:
-                zone = ZoneInfo(event.timezone) if event.timezone else user_zone
-            except (ValueError, KeyError):
-                zone = user_zone
-            return value.replace(tzinfo=zone)
+            return value.replace(tzinfo=event_tzinfo(event, user_zone) or user_zone)
 
         spans = [(_aware(e, e.start), _aware(e, e.end)) for e in all_events]
         conflicts = []

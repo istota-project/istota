@@ -680,3 +680,54 @@ class TestDocumentEmailRendering:
         document = {"blocks": [{"title": "Notes", "body_md": "Complete body",
                                 "source_status": "complete"}]}
         assert briefing_mod.render_briefing_document_html(document) == ""
+
+
+def test_a_utc_stored_meeting_shows_at_the_users_local_time():
+    """ISSUE-1101: the block printed each event's wall time in the zone the
+    calendar stored it in, so a meeting stored as UTC showed five hours late."""
+    from datetime import datetime as _dt, timedelta as _td, timezone as _tz
+    from unittest.mock import MagicMock, patch
+    from zoneinfo import ZoneInfo
+
+    from istota.config import Config, NextcloudConfig
+    from istota.skills.briefing import _fetch_calendar_events
+
+    ny = ZoneInfo("America/New_York")
+    today = _dt.now(ny).date()
+
+    def ics(uid, local_hour, zone_line):
+        start_local = _dt(today.year, today.month, today.day, local_hour, 0, tzinfo=ny)
+        if zone_line == "utc":
+            fmt = lambda d: d.astimezone(_tz.utc).strftime("%Y%m%dT%H%M%SZ")  # noqa: E731
+            start, end = f"DTSTART:{fmt(start_local)}", f"DTEND:{fmt(start_local + _td(hours=1))}"
+        else:
+            berlin = ZoneInfo("Europe/Berlin")
+            fmt = lambda d: d.astimezone(berlin).strftime("%Y%m%dT%H%M%S")  # noqa: E731
+            start = f"DTSTART;TZID=Europe/Berlin:{fmt(start_local)}"
+            end = f"DTEND;TZID=Europe/Berlin:{fmt(start_local + _td(hours=1))}"
+        resource = MagicMock()
+        resource.data = (
+            "BEGIN:VCALENDAR\nVERSION:2.0\nPRODID:-//probe//EN\nBEGIN:VEVENT\n"
+            f"UID:{uid}\n{start}\n{end}\nSUMMARY:{uid}\nEND:VEVENT\nEND:VCALENDAR\n"
+        )
+        return resource
+
+    client = MagicMock()
+    client.__enter__.return_value = client
+    client.__exit__.return_value = False
+    client.calendar.return_value.search.return_value = [
+        ics("Standup", 10, "utc"), ics("Review", 9, "berlin"),
+    ]
+    config = Config(nextcloud=NextcloudConfig(
+        url="https://nc.example.com", username="istota", app_password="secret",
+    ))
+    with patch("istota.skills.calendar.get_caldav_client", return_value=client), \
+            patch("istota.skills.calendar.get_calendars_for_user",
+                  return_value=[("Work", "https://cal/work", True)]):
+        block = _fetch_calendar_events(config, "alice", True, "America/New_York")
+
+    # Both in New York time, and sorted by it: Berlin's 15:00 is 09:00 here.
+    assert block.splitlines()[1:] == [
+        "- 09:00 - 10:00: Review [Work]",
+        "- 10:00 - 11:00: Standup [Work]",
+    ], block
