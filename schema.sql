@@ -318,6 +318,9 @@ CREATE TABLE IF NOT EXISTS processed_emails (
     -- The mail's card metadata, JSON (`inbound.received_mail_meta`), copied onto
     -- the room row when a held mail is approved: `recipients` merges To and Cc.
     mail_meta TEXT,
+    -- A held mail's attachments are still in the mailbox: fetched when the
+    -- approved task first runs (`transport/email/held_attachments.py`).
+    attachments_held INTEGER NOT NULL DEFAULT 0,
     UNIQUE (uidvalidity, email_id),
     FOREIGN KEY (task_id) REFERENCES tasks(id)
 );
