@@ -68,24 +68,25 @@ class TestBundledDataShape:
                 assert len(set(thresholds)) == len(thresholds)
         for code in rates.bundled_state_codes():
             for year in rates.state_years(code):
-                for status in ("mfj", "single"):
+                for status in FILING_STATUSES:
                     brackets = rates.state_year(code, year).brackets(status)
-                    if not brackets:
-                        continue
                     assert brackets[0][0] == 0, f"{code} {year} {status}"
                     thresholds = [b[0] for b in brackets]
                     assert thresholds == sorted(thresholds), f"{code} {year} {status}"
 
-    def test_every_federal_year_covers_every_filing_status(self):
+    def test_every_bundled_year_covers_every_filing_status(self):
         # `YearRates._status` reads one status's block and inherits nothing, so
         # a year block added with two statuses computes the other two from
         # empty brackets and a zero deduction.
         raw = json.loads(tax_data.DATA_PATH.read_text())
-        for year, block in raw["federal"].items():
+        blocks = [(f"federal {y}", b) for y, b in raw["federal"].items()]
+        for code, state in raw["states"].items():
+            blocks += [(f"{code} {y}", b) for y, b in state["years"].items()]
+        for label, block in blocks:
             statuses = block["filing_status"]
             for status in FILING_STATUSES:
-                assert statuses.get(status, {}).get("brackets"), f"{year} {status}"
-                assert "standard_deduction" in statuses[status], f"{year} {status}"
+                assert statuses.get(status, {}).get("brackets"), f"{label} {status}"
+                assert "standard_deduction" in statuses[status], f"{label} {status}"
 
     def test_federal_additional_medicare_thresholds_match_the_statute(self):
         # Two tiers carry the figure: the data file and `tax`'s fallback.
@@ -367,6 +368,48 @@ class TestCalifornia2025:
         assert ca.brackets("mfj")[-1] == (1_485_906, 0.133)
         assert (1_000_000, 0.123) in ca.brackets("mfj")
 
+    def test_separate_takes_schedule_x_and_the_single_deduction(self, ca):
+        # Schedule X is "Single or Married/RDP Filing Separately".
+        assert ca.brackets("mfs") == ca.brackets("single")
+        assert ca.standard_deduction("mfs") == 5_706
+
+    def test_head_of_household_takes_schedule_z(self, ca):
+        # FTB 2025 Tax Rate Schedules, Schedule Z, with the 1% surcharge folded
+        # in at 1,000,000 as in the other two schedules.
+        assert ca.standard_deduction("hoh") == 11_412
+        assert ca.brackets("hoh") == [
+            (0, 0.01),
+            (22_173, 0.02),
+            (52_530, 0.04),
+            (67_716, 0.06),
+            (83_805, 0.08),
+            (98_990, 0.093),
+            (505_208, 0.103),
+            (606_251, 0.113),
+            (1_000_000, 0.123),
+            (1_010_417, 0.133),
+        ]
+
+    def test_schedule_z_recomputes_its_published_base_tax(self, ca):
+        # Schedule Z prints the tax at the start of each band. Recomputing it
+        # from the transcribed bands catches a slipped digit; it does not check
+        # the bands against the source. The printed figure carries no surcharge,
+        # so the 1% above 1,000,000 comes off the last one.
+        brackets = ca.brackets("hoh")
+
+        def tax_at(income):
+            total = 0.0
+            for i, (threshold, rate) in enumerate(brackets):
+                upper = brackets[i + 1][0] if i + 1 < len(brackets) else income
+                if income > threshold:
+                    total += (min(income, upper) - threshold) * rate
+            return total
+
+        assert round(tax_at(98_990), 2) == 3_616.45
+        assert round(tax_at(505_208), 2) == 41_394.72
+        surcharge = (1_010_417 - 1_000_000) * 0.01
+        assert round(tax_at(1_010_417) - surcharge, 2) == 97_472.91
+
     def test_2026_is_deliberately_absent(self):
         # The FTB indexes on the June-to-June CCPI and publishes in the autumn;
         # its own 2026 Form 540-ES tells you to use the 2025 tax table. Shipping
@@ -438,7 +481,7 @@ class TestFlatStates:
     def test_every_flat_state_is_a_single_bracket_at_zero(self, rates):
         flat = ("CO", "GA", "IA", "IL", "IN", "KY", "LA", "MI", "NC", "PA")
         for code in flat:
-            for status in ("mfj", "single"):
+            for status in FILING_STATUSES:
                 brackets = rates.state_year(code, 2026).brackets(status)
                 assert len(brackets) == 1, (code, status)
                 assert brackets[0][0] == 0, (code, status)
@@ -450,6 +493,38 @@ class TestFlatStates:
             assert rates.state_meta(code).installment_schedule == (
                 0.25, 0.50, 0.75, 1.00
             ), code
+
+    def test_separate_and_head_of_household_figures(self, rates):
+        # The spec appendix's per-state table, each figure from the state's own
+        # document: (rate, standard deduction, exemption) for mfs, then hoh.
+        expected = {
+            "CO": ((0.044, 0, 0), (0.044, 0, 0)),
+            "GA": ((0.0499, 15_000, 0), (0.0499, 15_000, 0)),
+            "IA": ((0.038, 0, 0), (0.038, 0, 0)),
+            "IL": ((0.0495, 0, 2_925), (0.0495, 0, 2_925)),
+            "IN": ((0.0295, 0, 1_000), (0.0295, 0, 1_000)),
+            "KY": ((0.035, 3_360, 0), (0.035, 3_360, 0)),
+            "LA": ((0.03, 12_875, 0), (0.03, 25_750, 0)),
+            "MI": ((0.0425, 0, 5_900), (0.0425, 0, 5_900)),
+            "NC": ((0.0399, 12_750, 0), (0.0399, 19_125, 0)),
+            "PA": ((0.0307, 0, 0), (0.0307, 0, 0)),
+        }
+        for code, figures in expected.items():
+            year = rates.state_year(code, 2026)
+            for status, (rate, deduction, exemption) in zip(("mfs", "hoh"), figures):
+                assert year.brackets(status) == [(0, rate)], (code, status)
+                assert year.standard_deduction(status) == deduction, (code, status)
+                assert year.personal_exemption(status) == exemption, (code, status)
+
+    def test_states_with_no_head_of_household_status_take_single(self, rates):
+        # Each state's instructions tell a federal head-of-household filer to
+        # file as single, so the block is single's, and its notes say so.
+        for code in ("KY", "MI", "PA"):
+            year = rates.state_year(code, 2026)
+            assert year.brackets("hoh") == year.brackets("single"), code
+            assert year.standard_deduction("hoh") == year.standard_deduction("single"), code
+            assert year.personal_exemption("hoh") == year.personal_exemption("single"), code
+            assert "head of household" in year.notes.lower(), code
 
     def test_omitted_states_are_recorded_with_a_reason(self, rates):
         # Absent data is fine; absent data that looks like an oversight is not.
@@ -515,4 +590,4 @@ class TestDataIntegrityGuards:
             _check(rates.federal_year(year), f"federal {year}", FILING_STATUSES)
         for code in rates.bundled_state_codes():
             for year in rates.state_years(code):
-                _check(rates.state_year(code, year), f"{code} {year}", ("mfj", "single"))
+                _check(rates.state_year(code, year), f"{code} {year}", FILING_STATUSES)

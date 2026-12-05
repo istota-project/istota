@@ -622,8 +622,8 @@
         "2025": {
           "source": "California Franchise Tax Board, 2025 California Tax Rate Schedules",
           "source_url": "https://www.ftb.ca.gov/forms/2025/2025-540-tax-rate-schedules.pdf",
-          "verified_on": "2026-08-01",
-          "notes": "Schedules X and Y, transcribed from the FTB PDF. Standard deduction from the 2026 Form 540-ES line 2b, which is where the FTB states the 2025 amounts. The top bands fold in the 1% Behavioral Health Services Tax (previously Mental Health Services Tax, R&TC 17043) on income over 1000000 \u2014 a fixed threshold, identical for every filing status, never indexed, so joint filers get no doubling and it is NOT twice the single figure like every other band. 2026 is deliberately absent: the FTB indexes on the June-to-June CCPI and publishes in the autumn, and its own 2026 Form 540-ES tells you to use the 2025 tax table.",
+          "verified_on": "2026-12-05",
+          "notes": "Schedules X, Y and Z, transcribed from the FTB PDF. Standard deduction from the 2026 Form 540-ES line 2b, which is where the FTB states the 2025 amounts. The top bands fold in the 1% Behavioral Health Services Tax (previously Mental Health Services Tax, R&TC 17043) on income over 1000000 \u2014 a fixed threshold, identical for every filing status, never indexed, so joint filers get no doubling and it is NOT twice the single figure like every other band. 2026 is deliberately absent: the FTB indexes on the June-to-June CCPI and publishes in the autumn, and its own 2026 Form 540-ES tells you to use the 2025 tax table. Married/RDP filing separately takes Schedule X ('Single or Married/RDP Filing Separately') and the single deduction (5706); head of household takes Schedule Z and the joint deduction (11412), as 2025 Form 540 line 18 and the 2026 Form 540-ES line 2b give them. Schedule Z's printed base tax (3616.45 at 98990, 41394.72 at 505208, 97472.91 at 1010417) recomputes from these bands. Not expressible here: the personal exemption credit (153 per person, phased out).",
           "filing_status": {
             "mfj": {
               "standard_deduction": 11412,
@@ -714,6 +714,96 @@
                   0.133
                 ]
               ]
+            },
+            "mfs": {
+              "standard_deduction": 5706,
+              "brackets": [
+                [
+                  0,
+                  0.01
+                ],
+                [
+                  11079,
+                  0.02
+                ],
+                [
+                  26264,
+                  0.04
+                ],
+                [
+                  41452,
+                  0.06
+                ],
+                [
+                  57542,
+                  0.08
+                ],
+                [
+                  72724,
+                  0.093
+                ],
+                [
+                  371479,
+                  0.103
+                ],
+                [
+                  445771,
+                  0.113
+                ],
+                [
+                  742953,
+                  0.123
+                ],
+                [
+                  1000000,
+                  0.133
+                ]
+              ]
+            },
+            "hoh": {
+              "standard_deduction": 11412,
+              "brackets": [
+                [
+                  0,
+                  0.01
+                ],
+                [
+                  22173,
+                  0.02
+                ],
+                [
+                  52530,
+                  0.04
+                ],
+                [
+                  67716,
+                  0.06
+                ],
+                [
+                  83805,
+                  0.08
+                ],
+                [
+                  98990,
+                  0.093
+                ],
+                [
+                  505208,
+                  0.103
+                ],
+                [
+                  606251,
+                  0.113
+                ],
+                [
+                  1000000,
+                  0.123
+                ],
+                [
+                  1010417,
+                  0.133
+                ]
+              ]
             }
           }
         }
@@ -726,7 +816,7 @@
           "source": "Colorado Department of Revenue, Individual Income Tax Guide",
           "source_url": "https://tax.colorado.gov/individual-income-tax-guide",
           "verified_on": "2026-08-01",
-          "notes": "Applied to federal taxable income after Colorado additions and subtractions, so there is no separate state standard deduction \u2014 the federal one is already inside the base. The rate is a per-year lookup, not a constant: the TABOR mechanism (SB24-228) temporarily cut it to 4.25% for 2024. Legislative Council's June 2026 forecast expects no trigger for 2026 or 2027.",
+          "notes": "Applied to federal taxable income after Colorado additions and subtractions, so there is no separate state standard deduction \u2014 the federal one is already inside the base. The rate is a per-year lookup, not a constant: the TABOR mechanism (SB24-228) temporarily cut it to 4.25% for 2024. Legislative Council's June 2026 forecast expects no trigger for 2026 or 2027. Married filing separately and head of household take the same flat rate and no deduction.",
           "filing_status": {
             "mfj": {
               "standard_deduction": 0,
@@ -738,6 +828,24 @@
               ]
             },
             "single": {
+              "standard_deduction": 0,
+              "brackets": [
+                [
+                  0,
+                  0.044
+                ]
+              ]
+            },
+            "mfs": {
+              "standard_deduction": 0,
+              "brackets": [
+                [
+                  0,
+                  0.044
+                ]
+              ]
+            },
+            "hoh": {
               "standard_deduction": 0,
               "brackets": [
                 [
@@ -754,10 +862,10 @@
       "starts_from": "federal_agi",
       "years": {
         "2026": {
-          "source": "Georgia HB 463 (2026), enrolled text amending O.C.G.A. 48-7-20 and 48-7-27; corroborated by the Office of the Governor and the GA DOR Employer's Withholding Tax Guide 2026",
+          "source": "Georgia HB 463 (2026), enrolled text amending O.C.G.A. 48-7-20 and 48-7-27; corroborated by the Office of the Governor and the GA DOR Employer's Withholding Tax Guide 2026; GA DOR Important Tax Updates, 2026 changes, for head of household and married filing separately",
           "source_url": "https://www.legis.ga.gov/api/legislation/document/20252026/249080",
-          "verified_on": "2026-08-01",
-          "notes": "HB 463 cut the rate from 5.19% to 4.99% retroactive to 1 January 2026, after most secondary comparison tables were compiled \u2014 a table published early in 2026 will say 5.19%. Withholding split mid-year but the annual return rate is 4.99% for all of 2026. Further cuts to a 3.99% floor are revenue-trigger contingent. DO NOT 'correct' the standard deduction: 30000/15000 coincidentally equals the FEDERAL 2025 figure, which looks exactly like the copy-forward defect this file exists to prevent, but it is Georgia's own number. The enrolled bill strikes '$24,000.00' and inserts '$30,000.00' for a joint return, and strikes '$12,000.00' inserts '$15,000.00' for a single or separate return. The 24000/12000 figures a reader may remember are the pre-HB-463 amounts.",
+          "verified_on": "2026-12-05",
+          "notes": "HB 463 cut the rate from 5.19% to 4.99% retroactive to 1 January 2026, after most secondary comparison tables were compiled \u2014 a table published early in 2026 will say 5.19%. Withholding split mid-year but the annual return rate is 4.99% for all of 2026. Further cuts to a 3.99% floor are revenue-trigger contingent. DO NOT 'correct' the standard deduction: 30000/15000 coincidentally equals the FEDERAL 2025 figure, which looks exactly like the copy-forward defect this file exists to prevent, but it is Georgia's own number. The enrolled bill strikes '$24,000.00' and inserts '$30,000.00' for a joint return, and strikes '$12,000.00' inserts '$15,000.00' for a single or separate return. The 24000/12000 figures a reader may remember are the pre-HB-463 amounts. Head of household and married filing separately take 15000: the DOR's 2026 changes give '$15,000 for single taxpayers, heads of households, and married taxpayers filing separately'.",
           "filing_status": {
             "mfj": {
               "standard_deduction": 30000,
@@ -769,6 +877,24 @@
               ]
             },
             "single": {
+              "standard_deduction": 15000,
+              "brackets": [
+                [
+                  0,
+                  0.0499
+                ]
+              ]
+            },
+            "mfs": {
+              "standard_deduction": 15000,
+              "brackets": [
+                [
+                  0,
+                  0.0499
+                ]
+              ]
+            },
+            "hoh": {
               "standard_deduction": 15000,
               "brackets": [
                 [
@@ -788,7 +914,7 @@
           "source": "Iowa Department of Revenue, 2026 IA 1040ES",
           "source_url": "https://revenue.iowa.gov/media/2725/download",
           "verified_on": "2026-08-01",
-          "notes": "The 2026 estimated-tax worksheet runs federal taxable income -> Iowa modifications -> Iowa taxable income x 3.8%. Do NOT use the deduction amounts in the 2026 withholding formula: that form warns they are a withholding construct, not a standard deduction. The $40/$80 personal credits are not modeled. A stale IDR page still describes HF 2317's 3.9% for 2026; SF 2442 superseded it.",
+          "notes": "The 2026 estimated-tax worksheet runs federal taxable income -> Iowa modifications -> Iowa taxable income x 3.8%. Do NOT use the deduction amounts in the 2026 withholding formula: that form warns they are a withholding construct, not a standard deduction. The $40/$80 personal credits are not modeled. A stale IDR page still describes HF 2317's 3.9% for 2026; SF 2442 superseded it. Married filing separately and head of household take the same flat rate and no deduction.",
           "filing_status": {
             "mfj": {
               "standard_deduction": 0,
@@ -807,6 +933,24 @@
                   0.038
                 ]
               ]
+            },
+            "mfs": {
+              "standard_deduction": 0,
+              "brackets": [
+                [
+                  0,
+                  0.038
+                ]
+              ]
+            },
+            "hoh": {
+              "standard_deduction": 0,
+              "brackets": [
+                [
+                  0,
+                  0.038
+                ]
+              ]
             }
           }
         }
@@ -818,8 +962,8 @@
         "2026": {
           "source": "Illinois DOR Informational Bulletin FY 2026-15; 35 ILCS 5/203",
           "source_url": "https://tax.illinois.gov/research/publications/bulletins/fy-2026-15.html",
-          "verified_on": "2026-08-01",
-          "notes": "Base income is federal AGI as modified. No standard deduction; a personal exemption of 2925 per person instead. Not modeled: the additional 1000 for 65+ or blind, and the hard cliff that removes the exemption entirely above 500000 AGI joint / 250000 otherwise.",
+          "verified_on": "2026-12-05",
+          "notes": "Base income is federal AGI as modified. No standard deduction; a personal exemption of 2925 per person instead. Not modeled: the additional 1000 for 65+ or blind, and the hard cliff that removes the exemption entirely above 500000 AGI joint / 250000 otherwise. Married filing separately and head of household take one 2925 exemption. The 250000 cliff applies to both and is not expressible here.",
           "filing_status": {
             "mfj": {
               "standard_deduction": 0,
@@ -840,6 +984,26 @@
                 ]
               ],
               "personal_exemption": 2925
+            },
+            "mfs": {
+              "standard_deduction": 0,
+              "brackets": [
+                [
+                  0,
+                  0.0495
+                ]
+              ],
+              "personal_exemption": 2925
+            },
+            "hoh": {
+              "standard_deduction": 0,
+              "brackets": [
+                [
+                  0,
+                  0.0495
+                ]
+              ],
+              "personal_exemption": 2925
             }
           }
         }
@@ -851,8 +1015,8 @@
         "2026": {
           "source": "Indiana DOR Departmental Notice #1, effective 1 January 2026",
           "source_url": "https://www.in.gov/dor/files/dn01.pdf",
-          "verified_on": "2026-08-01",
-          "notes": "No standard deduction; a 1000 per-person exemption instead. NOT modeled: Indiana county income taxes, which apply on top of the state rate \u2014 an Indiana filer's real rate is never just this one. Dependent and 65+/blind exemptions are also not modeled.",
+          "verified_on": "2026-12-05",
+          "notes": "No standard deduction; a 1000 per-person exemption instead. NOT modeled: Indiana county income taxes, which apply on top of the state rate \u2014 an Indiana filer's real rate is never just this one. Dependent and 65+/blind exemptions are also not modeled. Married filing separately and head of household take one 1000 exemption.",
           "filing_status": {
             "mfj": {
               "standard_deduction": 0,
@@ -873,6 +1037,26 @@
                 ]
               ],
               "personal_exemption": 1000
+            },
+            "mfs": {
+              "standard_deduction": 0,
+              "brackets": [
+                [
+                  0,
+                  0.0295
+                ]
+              ],
+              "personal_exemption": 1000
+            },
+            "hoh": {
+              "standard_deduction": 0,
+              "brackets": [
+                [
+                  0,
+                  0.0295
+                ]
+              ],
+              "personal_exemption": 1000
             }
           }
         }
@@ -882,10 +1066,10 @@
       "starts_from": "federal_agi",
       "years": {
         "2026": {
-          "source": "Kentucky DOR, 2026 Standard Deduction announcement and 2026 Withholding Formula",
+          "source": "Kentucky DOR, 2026 Standard Deduction announcement and 2026 Withholding Formula; 2025 Form 740 instructions (filing status, line 10) for married filing separately and head of household",
           "source_url": "https://revenue.ky.gov/News/Pages/Kentucky-DOR-Announces-2026-Standard-Deduction.aspx",
-          "verified_on": "2026-08-01",
-          "notes": "HB 1 (2025) cut the rate from 4.0% to 3.5%. The standard deduction is the same figure for both filing statuses. No personal exemption \u2014 KRS 141.019(2)(g) denies the IRC 151 deduction; only small credits remain. The DOR's own income-tax landing page still says 4%; it is stale. The trigger for a 2027 cut was not met.",
+          "verified_on": "2026-12-05",
+          "notes": "HB 1 (2025) cut the rate from 4.0% to 3.5%. The standard deduction is the same figure for every filing status; on a separate return each spouse takes one. Kentucky has no head of household status: the 2025 Form 740 instructions file a federal head of household filer as single (filing status 1), so the hoh block holds single's figures. No personal exemption \u2014 KRS 141.019(2)(g) denies the IRC 151 deduction; only small credits remain. The DOR's own income-tax landing page still says 4%; it is stale. The trigger for a 2027 cut was not met.",
           "filing_status": {
             "mfj": {
               "standard_deduction": 3360,
@@ -897,6 +1081,24 @@
               ]
             },
             "single": {
+              "standard_deduction": 3360,
+              "brackets": [
+                [
+                  0,
+                  0.035
+                ]
+              ]
+            },
+            "mfs": {
+              "standard_deduction": 3360,
+              "brackets": [
+                [
+                  0,
+                  0.035
+                ]
+              ]
+            },
+            "hoh": {
               "standard_deduction": 3360,
               "brackets": [
                 [
@@ -915,8 +1117,8 @@
         "2026": {
           "source": "Louisiana Department of Revenue, Form IT-540ESi (2026)",
           "source_url": "https://dam.ldr.la.gov/taxforms/IT540ESi-2026.pdf",
-          "verified_on": "2026-08-01",
-          "notes": "Act 11 (2025). The form starts from estimated federal AGI. The deduction is CPI-indexed from 1 January 2026 and the form labels these amounts 'estimated'. No personal exemption \u2014 it was folded into the deduction and the dependent/blind/65+ exemptions were repealed. The old rate trigger has itself been repealed.",
+          "verified_on": "2026-12-05",
+          "notes": "Act 11 (2025). The form starts from estimated federal AGI. The deduction is CPI-indexed from 1 January 2026 and the form labels these amounts 'estimated'. No personal exemption \u2014 it was folded into the deduction and the dependent/blind/65+ exemptions were repealed. The old rate trigger has itself been repealed. Married filing separately takes the single deduction (12875) and head of household the joint one (25750), per the 2026 IT-540ESi worksheet line 3.",
           "filing_status": {
             "mfj": {
               "standard_deduction": 25750,
@@ -935,6 +1137,24 @@
                   0.03
                 ]
               ]
+            },
+            "mfs": {
+              "standard_deduction": 12875,
+              "brackets": [
+                [
+                  0,
+                  0.03
+                ]
+              ]
+            },
+            "hoh": {
+              "standard_deduction": 25750,
+              "brackets": [
+                [
+                  0,
+                  0.03
+                ]
+              ]
             }
           }
         }
@@ -944,10 +1164,10 @@
       "starts_from": "federal_agi",
       "years": {
         "2026": {
-          "source": "Michigan Form 446 (Rev. 02-26), 2026 Withholding Guide; MCL 206.30",
+          "source": "Michigan Form 446 (Rev. 02-26), 2026 Withholding Guide; MCL 206.30; 2025 MI-1040 instructions booklet (filing status) for head of household",
           "source_url": "https://www.michigan.gov/taxes/-/media/Project/Websites/taxes/Forms/SUW/TY2026/446_Withholding-Guide_2026.pdf",
-          "verified_on": "2026-08-01",
-          "notes": "MCL 206.30 defines taxable income as federal AGI subject to adjustments, less the personal exemption. The 5900 per-person figure is quoted in Form 446; the 11800 joint figure is 2x that and is derived rather than quoted. Treasury re-determines the rate each April under MCL 206.51(1)(c); on 15 April 2026 no reduction was triggered. Special and disabled-veteran exemptions are not modeled.",
+          "verified_on": "2026-12-05",
+          "notes": "MCL 206.30 defines taxable income as federal AGI subject to adjustments, less the personal exemption. The 5900 per-person figure is quoted in Form 446; the 11800 joint figure is 2x that and is derived rather than quoted. Treasury re-determines the rate each April under MCL 206.51(1)(c); on 15 April 2026 no reduction was triggered. Special and disabled-veteran exemptions are not modeled. Michigan has no head of household status: the 2025 MI-1040 booklet says a federal head of household or qualifying surviving spouse filer 'must file your Michigan return as single', so the hoh block holds single's figures. A separate return takes one 5900 exemption.",
           "filing_status": {
             "mfj": {
               "standard_deduction": 0,
@@ -968,6 +1188,26 @@
                 ]
               ],
               "personal_exemption": 5900
+            },
+            "mfs": {
+              "standard_deduction": 0,
+              "brackets": [
+                [
+                  0,
+                  0.0425
+                ]
+              ],
+              "personal_exemption": 5900
+            },
+            "hoh": {
+              "standard_deduction": 0,
+              "brackets": [
+                [
+                  0,
+                  0.0425
+                ]
+              ],
+              "personal_exemption": 5900
             }
           }
         }
@@ -977,10 +1217,10 @@
       "starts_from": "federal_agi",
       "years": {
         "2026": {
-          "source": "N.C.G.S. 105-153.7 and 105-153.4(a); NCDOR Tax Rate Schedules",
+          "source": "N.C.G.S. 105-153.7 and 105-153.4(a); NCDOR Tax Rate Schedules; NCDOR 2026 NC-40 instructions (standard deduction table) for married filing separately and head of household",
           "source_url": "https://www.ncleg.gov/EnactedLegislation/Statutes/HTML/BySection/Chapter_105/GS_105-153.7.html",
-          "verified_on": "2026-08-01",
-          "notes": "The statute reads 'After 2025 - 3.99%' with no scheduled step-down; every further cut is revenue-trigger driven, floor 2.49%. Widely misreported as scheduled. No personal exemption; the child deduction is not modeled.",
+          "verified_on": "2026-12-05",
+          "notes": "The statute reads 'After 2025 - 3.99%' with no scheduled step-down; every further cut is revenue-trigger driven, floor 2.49%. Widely misreported as scheduled. No personal exemption; the child deduction is not modeled. Married filing separately 12750 and head of household 19125, from the 2026 NC-40 table 'For Tax Years Beginning on or after January 1, 2026'. Not expressible here: the separate deduction drops to 0 when the spouse itemizes.",
           "filing_status": {
             "mfj": {
               "standard_deduction": 25500,
@@ -999,6 +1239,24 @@
                   0.0399
                 ]
               ]
+            },
+            "mfs": {
+              "standard_deduction": 12750,
+              "brackets": [
+                [
+                  0,
+                  0.0399
+                ]
+              ]
+            },
+            "hoh": {
+              "standard_deduction": 19125,
+              "brackets": [
+                [
+                  0,
+                  0.0399
+                ]
+              ]
             }
           }
         }
@@ -1008,10 +1266,10 @@
       "starts_from": "gross_compensation",
       "years": {
         "2026": {
-          "source": "Pennsylvania DoR, REV-413(I) 2026 Instructions for Estimating PA Personal Income Tax",
+          "source": "Pennsylvania DoR, REV-413(I) 2026 Instructions for Estimating PA Personal Income Tax; 2025 PA-40 instructions (filing status) for head of household",
           "source_url": "https://www.pa.gov/content/dam/copapwp-pagov/en/revenue/documents/formsandpublications/formsforindividuals/pit/documents/2026/2026_rev-413i.pdf",
-          "verified_on": "2026-08-01",
-          "notes": "Neither federal AGI nor federal taxable income: Pennsylvania taxes eight classes of income under its own rules and 'does not exempt or exclude from income, or allow a deduction for, any personal expenses, federal itemized deductions, or federal standard deductions'. There is no standard deduction and no personal exemption, which is why both are zero here rather than absent. A loss in one class cannot offset another. The Tax Forgiveness credit (Schedule SP) is not modeled.",
+          "verified_on": "2026-12-05",
+          "notes": "Neither federal AGI nor federal taxable income: Pennsylvania taxes eight classes of income under its own rules and 'does not exempt or exclude from income, or allow a deduction for, any personal expenses, federal itemized deductions, or federal standard deductions'. There is no standard deduction and no personal exemption, which is why both are zero here rather than absent. A loss in one class cannot offset another. The Tax Forgiveness credit (Schedule SP) is not modeled. Pennsylvania has no head of household status, so the hoh block holds single's figures; married filing separately is the same flat rate with no deduction.",
           "filing_status": {
             "mfj": {
               "standard_deduction": 0,
@@ -1023,6 +1281,24 @@
               ]
             },
             "single": {
+              "standard_deduction": 0,
+              "brackets": [
+                [
+                  0,
+                  0.0307
+                ]
+              ]
+            },
+            "mfs": {
+              "standard_deduction": 0,
+              "brackets": [
+                [
+                  0,
+                  0.0307
+                ]
+              ]
+            },
+            "hoh": {
               "standard_deduction": 0,
               "brackets": [
                 [
