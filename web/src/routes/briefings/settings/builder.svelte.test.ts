@@ -581,7 +581,7 @@ describe('briefing block builder', () => {
     await fireEvent.click(within(editor).getByRole('button', { name: 'Save block' }));
     expect(await within(editor).findByRole('alert')).toHaveTextContent('Add at least one source');
     expect(api.putBriefingBlock).not.toHaveBeenCalled();
-    const addSource = within(editor).getByRole('button', { name: 'Add source' });
+    const addSource = within(editor).getByRole('button', { name: /^Add source(?: |$)/ });
     await fireEvent.pointerDown(addSource, { pointerType: 'mouse', button: 0 });
     await fireEvent.pointerUp(addSource, { pointerType: 'mouse', button: 0 });
     await fireEvent.click(addSource);

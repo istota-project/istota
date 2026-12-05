@@ -386,13 +386,8 @@
 
 {#snippet unattachedFilter()}
   <!-- Rendered while the filter is on even at zero, so turning it off is
-             always reachable. `aria-pressed` because `checked` only draws the
-             state; see the Chip component's own note. -->
-  <Chip
-    checked={unattachedOnly}
-    aria-pressed={unattachedOnly}
-    onclick={() => (unattachedOnly = !unattachedOnly)}
-  >
+             always reachable. -->
+  <Chip checked={unattachedOnly} onclick={() => (unattachedOnly = !unattachedOnly)}>
     {unattachedCount} unattached
   </Chip>
 {/snippet}

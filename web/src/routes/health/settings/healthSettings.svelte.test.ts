@@ -50,7 +50,7 @@ const heightCm = () => screen.getByPlaceholderText('178') as HTMLInputElement;
 
 async function pickHeightUnit(label: string) {
   const card = screen.getByRole('heading', { name: 'Display preferences' }).closest('section')!;
-  const trigger = within(card).getByRole('button', { name: 'Height unit' });
+  const trigger = within(card).getByRole('button', { name: /^Height unit(?: |$)/ });
   const mouse = { pointerType: 'mouse', button: 0 };
   await fireEvent.pointerDown(trigger, mouse);
   await fireEvent.pointerUp(trigger, mouse);

@@ -157,7 +157,7 @@ describe('logging a measurement', () => {
     const dialog = await openModal('+ Log measurement');
     // The unit is a Select in the value's box: open it and pick.
     const mouse = { pointerType: 'mouse', button: 0 };
-    const unit = screen.getByRole('button', { name: 'Unit' });
+    const unit = screen.getByRole('button', { name: /^Unit(?: |$)/ });
     await fireEvent.pointerDown(unit, mouse);
     await fireEvent.pointerUp(unit, mouse);
     const lb = await screen.findByRole('option', { name: 'lb' });

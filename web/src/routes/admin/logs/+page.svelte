@@ -417,7 +417,14 @@
         <!-- Set by clicking a `task N` cell; there is no input for it, because
              picking a task off a row you are already reading is the way you
              actually arrive at one. -->
-        <Chip checked onclick={clearTaskFilter} title="Clear the task filter">
+        <!-- Filled to show the filter is on, but a click clears it rather than
+             toggling, so it is not a pressed button. -->
+        <Chip
+          checked
+          aria-pressed={undefined}
+          onclick={clearTaskFilter}
+          title="Clear the task filter"
+        >
           task {taskFilter}
           <Icon icon={X} size="sm" />
         </Chip>

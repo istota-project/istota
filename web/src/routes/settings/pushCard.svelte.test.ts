@@ -119,7 +119,7 @@ it.each(['Mozilla/5.0', 'Mozilla/5.0 IstotaApp/0.10.0'])(
     ).toBeInTheDocument();
     expect(await screen.findByText('No devices registered.')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Register/ })).toBeNull();
-    expect(screen.getByRole('button', { name: 'Chat notifications' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: /^Chat notifications(?: |$)/ })).toBeEnabled();
     expect(await screen.findByRole('checkbox', { name: 'Approvals' })).toBeEnabled();
   },
 );
@@ -132,7 +132,7 @@ it('saves categories and both preferences through the shared settings Save actio
   expect(previews).toBeChecked();
   await fireEvent.click(previews);
   await fireEvent.click(await screen.findByRole('checkbox', { name: 'Approvals' }));
-  await fireEvent.pointerDown(screen.getByRole('button', { name: 'Chat notifications' }), {
+  await fireEvent.pointerDown(screen.getByRole('button', { name: /^Chat notifications(?: |$)/ }), {
     pointerType: 'mouse',
     button: 0,
   });
@@ -149,7 +149,7 @@ it('saves categories and both preferences through the shared settings Save actio
     }),
   );
   await waitFor(() =>
-    expect(screen.getByRole('button', { name: 'Chat notifications' })).toHaveTextContent(
+    expect(screen.getByRole('button', { name: /^Chat notifications(?: |$)/ })).toHaveTextContent(
       'Badge only',
     ),
   );
@@ -266,7 +266,7 @@ it('respects managed category and chat preferences', async () => {
   mount();
   expect(await screen.findByRole('checkbox', { name: /Approvals/ })).toBeDisabled();
   expect(screen.getByRole('checkbox', { name: /A new source from the server/ })).toBeDisabled();
-  expect(screen.getByRole('button', { name: 'Chat notifications' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: /^Chat notifications(?: |$)/ })).toBeDisabled();
   expect(screen.getByRole('checkbox', { name: /Show message previews/ })).toBeDisabled();
 });
 

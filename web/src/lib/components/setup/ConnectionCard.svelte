@@ -19,7 +19,7 @@
   One optional connection on the Email and calendar screen: a title and a line
   until it is added, then its fields and its Test.
 -->
-<Card {title} {description} level={3} variant="outline" padding="sm" ariaLabel={title}>
+<Card {title} {description} level={3} variant="outline" padding="sm" aria-label={title}>
   {#snippet actions()}
     {#if added}
       <Button variant="secondary" size="sm" onclick={onRemove}>Remove</Button>

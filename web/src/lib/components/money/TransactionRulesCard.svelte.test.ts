@@ -9,6 +9,7 @@ import {
   updateTransactionRule,
 } from '$lib/money/api';
 import type { TransactionRule } from '$lib/money/api';
+import { selectName } from '$lib/test/select';
 
 vi.mock('$lib/money/api', () => ({
   getLedgers: vi.fn(),
@@ -84,7 +85,7 @@ async function mount(rules: TransactionRule[]) {
  * and so arms its iOS ghost-click guard, swallowing the next click (#677, #728).
  */
 async function pick(triggerName: string, optionName: string) {
-  const trigger = screen.getAllByRole('button', { name: triggerName })[0];
+  const trigger = screen.getAllByRole('button', { name: selectName(triggerName) })[0];
   await fireEvent.keyDown(trigger, { key: 'Enter' });
   const option = await screen.findByRole('option', { name: optionName });
   await fireEvent.pointerDown(option, { pointerType: 'mouse' });
@@ -138,7 +139,7 @@ describe('TransactionRulesCard', () => {
     // scope, so those rules can be neither seen nor moved.
     mockedLedgers.mockResolvedValue(['personal']);
     await mount([rule({ ledger: 'archive', match_value: 'Software' })]);
-    await fireEvent.keyDown(screen.getByRole('button', { name: 'Filter by ledger' }), {
+    await fireEvent.keyDown(screen.getByRole('button', { name: /^Filter by ledger(?: |$)/ }), {
       key: 'Enter',
     });
     expect(await screen.findByRole('option', { name: 'personal' })).toBeTruthy();
@@ -150,7 +151,7 @@ describe('TransactionRulesCard', () => {
     // `personal` are one scope; two entries would select the same rules.
     mockedLedgers.mockResolvedValue(['personal']);
     await mount([rule({ ledger: 'Personal' })]);
-    await fireEvent.keyDown(screen.getByRole('button', { name: 'Filter by ledger' }), {
+    await fireEvent.keyDown(screen.getByRole('button', { name: /^Filter by ledger(?: |$)/ }), {
       key: 'Enter',
     });
     const options = (await screen.findAllByRole('option')).map((o) => o.textContent?.trim());
@@ -315,7 +316,7 @@ describe('TransactionRulesCard', () => {
     mockedLedgers.mockResolvedValue(['personal']);
     await mount([rule({ ledger: 'Personal' })]);
     await openKebab('Actions for rule 31', 'Edit');
-    const trigger = screen.getByRole('button', { name: 'Edit ledger' });
+    const trigger = screen.getByRole('button', { name: /^Edit ledger(?: |$)/ });
     expect(trigger.textContent).toContain('Personal');
   });
 
@@ -345,7 +346,7 @@ describe('TransactionRulesCard', () => {
     mockedList.mockRejectedValue(new Error('upstream is down'));
     await pick('Filter by ledger', 'personal');
     expect(await screen.findByText(/upstream is down/)).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Filter by ledger' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /^Filter by ledger(?: |$)/ })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Add rule' })).toBeTruthy();
   });
 

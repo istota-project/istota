@@ -284,8 +284,9 @@ it('keeps a file dropped on an index view from navigating the tab', async () => 
   render(Files);
   const index = await screen.findByRole('region', { name: 'Configuration' });
   await within(index).findByText('USER.md');
+  const file = new File(['x'], 'dropped.txt', { type: 'text/plain' });
   const notCancelled = await fireEvent.drop(index, {
-    dataTransfer: { files: [], types: ['Files'] },
+    dataTransfer: { files: [file], types: ['Files'] },
   });
   expect(notCancelled).toBe(false);
 });

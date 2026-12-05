@@ -405,7 +405,7 @@ it('populates search from the signed-in user’s enabled modules before any quer
   render(Layout, { children });
   await screen.findByText('Alice');
   await fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
-  const trigger = screen.getByRole('button', { name: 'Search sources' });
+  const trigger = screen.getByRole('button', { name: /^Search sources(?: |$)/ });
   await fireEvent.pointerDown(trigger, { pointerType: 'mouse', button: 0 });
   await fireEvent.pointerUp(trigger, { pointerType: 'mouse', button: 0 });
   await fireEvent.click(trigger);

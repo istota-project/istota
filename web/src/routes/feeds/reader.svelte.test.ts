@@ -141,7 +141,7 @@ it('keeps search typing and source-control shortcuts away from the feeds listene
   expect(input).toHaveFocus();
   await fireEvent.keyDown(input, { key: 'f' });
   await fireEvent.keyDown(input, { key: 'A', shiftKey: true });
-  const source = screen.getByRole('button', { name: 'Search sources' });
+  const source = screen.getByRole('button', { name: /^Search sources(?: |$)/ });
   source.focus();
   expect(source).toHaveFocus();
   await fireEvent.keyDown(source, { key: 'A', shiftKey: true });

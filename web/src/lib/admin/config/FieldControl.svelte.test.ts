@@ -141,7 +141,7 @@ describe('a control per editor kind', () => {
         choices: ['console', 'file', 'both'],
       }),
     );
-    expect(screen.getByRole('button', { name: 'output' })).toHaveTextContent('both');
+    expect(screen.getByRole('button', { name: /^output(?: |$)/ })).toHaveTextContent('both');
   });
 
   it('a table field is edited as TOML and can be removed from the file', async () => {

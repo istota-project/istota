@@ -122,7 +122,7 @@ describe('TransactionRuleCoverageCard', () => {
       field: 'account',
       values: [value({ value: 'Chase Business', posted_account: 'Assets:Bank:Chase' })],
     });
-    const trigger = screen.getByRole('button', { name: 'Coverage field' });
+    const trigger = screen.getByRole('button', { name: /^Coverage field(?: |$)/ });
     await fireEvent.keyDown(trigger, { key: 'Enter' });
     const option = await screen.findByRole('option', { name: 'Source accounts' });
     await fireEvent.pointerDown(option, { pointerType: 'mouse' });

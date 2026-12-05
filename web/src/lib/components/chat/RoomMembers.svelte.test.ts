@@ -11,6 +11,7 @@ vi.mock('$lib/stores/navUnread', () => ({ invalidateNavUnreadCounts }));
 const { getRoomMembers, getChatUsers, addRoomMember, removeRoomMember } = mocks;
 
 import RoomMembers from './RoomMembers.svelte';
+import { selectName } from '$lib/test/select';
 
 const ALICE = { user_id: 'alice', display_name: 'Alice', is_owner: true };
 const BOB = { user_id: 'bob', display_name: 'Bob', is_owner: false };
@@ -21,7 +22,7 @@ function listing(overrides: Record<string, unknown> = {}) {
 
 /** bits-ui's select commits on pointerup, not on click. */
 async function pick(ariaLabel: string, optionLabel: string) {
-  const trigger = screen.getByRole('button', { name: ariaLabel });
+  const trigger = screen.getByRole('button', { name: selectName(ariaLabel) });
   await fireEvent.pointerDown(trigger, { pointerType: 'mouse', button: 0 });
   await fireEvent.pointerUp(trigger, { pointerType: 'mouse', button: 0 });
   await fireEvent.click(trigger);
@@ -61,7 +62,7 @@ describe('RoomMembers', () => {
     getRoomMembers.mockResolvedValue(listing({ email_thread: true }));
     render(RoomMembers, { roomId: 1, userId: 'alice' });
     await screen.findByText(/belongs to its host/);
-    expect(screen.queryByRole('button', { name: 'Member to add' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Member to add(?: |$)/ })).toBeNull();
     expect(getChatUsers).not.toHaveBeenCalled();
   });
 
@@ -112,7 +113,7 @@ describe('RoomMembers', () => {
     await screen.findByText('Bob');
     expect(button('Leave')).toBeTruthy();
     expect(screen.queryByText('Remove')).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Member to add' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Member to add(?: |$)/ })).toBeNull();
     expect(getChatUsers).not.toHaveBeenCalled();
   });
 
@@ -152,7 +153,7 @@ describe('RoomMembers', () => {
     render(RoomMembers, { roomId: 1, userId: 'alice', phoneLabel: 'SMS' });
     await screen.findByText('Alice');
     expect(screen.getByText(/SMS transcript has one reader/)).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'Member to add' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Member to add(?: |$)/ })).toBeNull();
     expect(getChatUsers).not.toHaveBeenCalled();
   });
 });
@@ -178,7 +179,7 @@ describe('RoomMembers in a group-owned room', () => {
     expect(screen.queryByText('Leave')).toBeNull();
     expect(screen.queryByText('Remove')).toBeNull();
     expect(screen.queryByText('created the room')).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Member to add' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Member to add(?: |$)/ })).toBeNull();
     expect(getChatUsers).not.toHaveBeenCalled();
   });
 });

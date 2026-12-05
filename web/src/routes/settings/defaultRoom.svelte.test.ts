@@ -74,6 +74,7 @@ vi.mock('$lib/platform/native', () => ({
 import Page from './delivery/+page.svelte';
 import SettingsLayout from './+layout.svelte';
 import Harness from '$lib/currentUserHarness.test.svelte';
+import { selectName } from '$lib/test/select';
 
 const person: User = {
   username: 'alice',
@@ -96,7 +97,7 @@ const person: User = {
 const renderPage = () => render(Harness, { component: Page, layout: SettingsLayout, user: person });
 
 /** The bits-ui trigger renders as a button carrying the control's aria-label. */
-const control = (label: string) => screen.queryByRole('button', { name: label });
+const control = (label: string) => screen.queryByRole('button', { name: selectName(label) });
 
 async function settled() {
   await waitFor(() => expect(screen.getByText('Send alerts to')).toBeInTheDocument());

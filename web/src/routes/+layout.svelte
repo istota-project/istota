@@ -1,7 +1,6 @@
 <script lang="ts">
   import FileViewerHost from '$lib/fileViewer/FileViewerHost.svelte';
   import { base } from '$app/paths';
-  import { afterNavigate } from '$app/navigation';
   import { page, updated } from '$app/state';
   import { onMount } from 'svelte';
   import { get } from 'svelte/store';
@@ -12,7 +11,6 @@
   import { NotificationBell } from '$lib/components/notifications';
   import { SearchButton, SearchDialog } from '$lib/components/search';
   import { theme, toggleTheme } from '$lib/stores/theme';
-  import { clearNotices } from '@minot/ui/stores/notices';
   import { isEditableTarget } from '@minot/ui/ui/editableTarget';
   import { onDocumentVisible } from '@minot/ui/ui/visibility';
   import { latest } from '@minot/ui/ui/latest';
@@ -79,13 +77,6 @@
   ): string {
     return count ? `${section}, ${count} unread ${count === 1 ? singular : plural}` : section;
   }
-
-  // A notice comments on the surface that raised it, so leaving that surface
-  // retires it: an error is pinned until acknowledged, and without this one
-  // raised on /chat would sit under the Feeds header describing nothing on
-  // screen. The corollary for callers is that a notice meant to survive a
-  // navigation has to be raised after it, not before.
-  afterNavigate(() => clearNotices());
 
   onMount(() => {
     function searchShortcut(event: KeyboardEvent) {
