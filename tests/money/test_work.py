@@ -682,6 +682,99 @@ class TestHandAssignmentRefusals:
         assert len(get_entries_for_invoice(data_dir, "INV-000001")) == 2
 
 
+class TestHandAssignmentKeepsTheIssuedEntity:
+    """ISSUE-1056: an invoice belongs to the entity it was issued under."""
+
+    def _seed_config(self, data_dir, client_entity="us"):
+        from istota.money import config_store
+        from istota.money.core.models import (
+            ClientConfig, CompanyConfig, InvoicingConfig, ServiceConfig,
+        )
+
+        path = db_path_for(data_dir)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        config_store.init_db(path)
+        us = CompanyConfig(name="US Co", key="us")
+        eu = CompanyConfig(name="EU Co", key="eu")
+        config_store.save_invoicing(path, InvoicingConfig(
+            accounting_path=".", invoice_output="invoices", next_invoice_number=1,
+            company=us, companies={"us": us, "eu": eu}, default_entity="us",
+            clients={"acme": ClientConfig(key="acme", name="Acme", entity=client_entity)},
+            services={"dev": ServiceConfig(key="dev", display_name="Dev", rate=100)},
+        ), replace_collections=True)
+
+    def _issue(self, data_dir):
+        add_work_entry(data_dir, "2026-11-03", "acme", "dev", qty=8)
+        assign_invoice_number(data_dir, [1], "INV-000010")
+        assert get_invoice(data_dir, "INV-000010").entity == "us"
+
+    def test_an_earlier_entry_billed_under_another_entity_is_refused(self, data_dir):
+        self._seed_config(data_dir)
+        self._issue(data_dir)
+        add_work_entry(data_dir, "2026-10-28", "acme", "dev", qty=2, entity="eu", uid="eu-1")
+        with pytest.raises(ValueError, match="INV-000010 was issued under us.*eu"):
+            update_work_entry_by_uid(data_dir, "eu-1", invoice="INV-000010")
+        with pytest.raises(ValueError, match="issued under us"):
+            assign_invoice_number_by_uids(data_dir, ["eu-1"], "INV-000010")
+        with pytest.raises(ValueError, match="issued under us"):
+            add_work_entry(data_dir, "2026-10-29", "acme", "dev", qty=1, entity="eu",
+                           invoice="INV-000010")
+        assert len(get_entries_for_invoice(data_dir, "INV-000010")) == 1
+        assert len(load_work_entries(data_dir)) == 2
+        assert get_invoice(data_dir, "INV-000010").total == 800
+
+    def test_an_entry_pinned_to_the_issued_entity_still_goes_on(self, data_dir):
+        self._seed_config(data_dir)
+        self._issue(data_dir)
+        add_work_entry(data_dir, "2026-10-28", "acme", "dev", qty=2, entity="us", uid="us-1")
+        assert assign_invoice_number_by_uids(data_dir, ["us-1"], "INV-000010") == 1
+        assert get_invoice(data_dir, "INV-000010").entity == "us"
+
+    def test_after_a_client_entity_change_the_clients_new_work_is_refused(self, data_dir):
+        self._seed_config(data_dir)
+        self._issue(data_dir)
+        self._seed_config(data_dir, client_entity="eu")
+        add_work_entry(data_dir, "2026-11-04", "acme", "dev", qty=2, uid="late")
+        with pytest.raises(ValueError, match="issued under us"):
+            assign_invoice_number_by_uids(data_dir, ["late"], "INV-000010")
+        assert get_invoice(data_dir, "INV-000010").entity == "us"
+
+    def test_a_new_number_refuses_entries_for_two_entities(self, data_dir):
+        self._seed_config(data_dir)
+        add_work_entry(data_dir, "2026-10-01", "acme", "dev", qty=8)
+        add_work_entry(data_dir, "2026-10-02", "acme", "dev", qty=4, entity="eu")
+        with pytest.raises(ValueError, match="eu"):
+            assign_invoice_number(data_dir, [1, 2], "INV-000001")
+        assert list_invoices(data_dir) == []
+        assert len(get_uninvoiced_entries(data_dir)) == 2
+
+    def test_with_no_config_only_overrides_are_compared(self, data_dir):
+        add_work_entry(data_dir, "2026-10-01", "acme", "dev", qty=8, uid="plain")
+        add_work_entry(data_dir, "2026-10-02", "acme", "dev", qty=4, entity="eu", uid="eu-1")
+        with pytest.raises(ValueError, match="two entities"):
+            assign_invoice_number_by_uids(data_dir, ["plain", "eu-1"], "INV-000001")
+        assert list_invoices(data_dir) == []
+        assign_invoice_number_by_uids(data_dir, ["eu-1"], "INV-000001")
+        assert get_invoice(data_dir, "INV-000001").entity == "eu"
+        add_work_entry(data_dir, "2026-10-03", "acme", "dev", qty=1, entity="us", uid="us-1")
+        with pytest.raises(ValueError, match="issued under eu"):
+            assign_invoice_number_by_uids(data_dir, ["us-1"], "INV-000001")
+        assert assign_invoice_number_by_uids(data_dir, ["plain"], "INV-000001") == 1
+
+    def test_a_migrated_row_with_no_entity_compares_against_its_first_entry(self, data_dir):
+        """A legacy row stored ``""``; it resolves as before, from its first entry."""
+        self._seed_config(data_dir)
+        self._issue(data_dir)
+        with write_transaction(data_dir) as conn:
+            conn.execute("UPDATE invoices SET entity = '' WHERE number = 'INV-000010'")
+        add_work_entry(data_dir, "2026-10-28", "acme", "dev", qty=2, entity="eu", uid="eu-1")
+        with pytest.raises(ValueError, match="INV-000010 was issued under us.*eu"):
+            assign_invoice_number_by_uids(data_dir, ["eu-1"], "INV-000010")
+        add_work_entry(data_dir, "2026-11-04", "acme", "dev", qty=2, uid="same")
+        assert assign_invoice_number_by_uids(data_dir, ["same"], "INV-000010") == 1
+        assert get_invoice(data_dir, "INV-000010").entity == ""
+
+
 class TestCallerTransactions:
     """A caller holding a transaction on money.db passes its connection."""
 

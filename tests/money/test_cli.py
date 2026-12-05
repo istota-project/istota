@@ -1237,6 +1237,80 @@ class TestSyncMonarchProfiles:
                 assert call_kwargs[1]["profile"] == "business"
 
 
+class TestInvoicePaidBooksToTheIssuedEntity:
+    """ISSUE-1056: a payment books to the entity the invoice was issued under."""
+
+    def _config(self, client_entity):
+        return (
+            'accounting_path = "."\ninvoice_output = "invoices"\n'
+            'next_invoice_number = 1\ndefault_entity = "us"\n'
+            '[companies.us]\nname = "US Co"\nbank_account = "Assets:US:Bank"\ncurrency = "USD"\n'
+            '[companies.eu]\nname = "EU Co"\nbank_account = "Assets:EU:Bank"\ncurrency = "EUR"\n'
+            f'[clients.acme]\nname = "Acme Corp"\nentity = "{client_entity}"\n'
+            '[services.dev]\ndisplay_name = "Development"\nrate = 150.0\ntype = "hours"\n'
+            'income_account = "Income:Dev"\n'
+        )
+
+    def _issue_then_move_the_client(self, runner, tmp_path):
+        ledger = tmp_path / "main.beancount"
+        ledger.write_text(
+            'option "operating_currency" "USD"\n'
+            "2020-01-01 open Assets:US:Bank\n2020-01-01 open Assets:EU:Bank\n"
+            "2020-01-01 open Income:Dev\n"
+        )
+        obj = _make_context(tmp_path, ledgers=[{"name": "default", "path": ledger}])
+        _seed_invoicing(obj.db_path, self._config("us"))
+        created = _invoke(runner, ["invoice", "create", "acme", "-s", "dev", "-q", "8"],
+                          tmp_path=tmp_path, obj=obj)
+        assert created.exit_code == 0, created.output
+        _seed_invoicing(obj.db_path, self._config("eu"))
+        return obj, ledger
+
+    def _pay(self, runner, tmp_path, obj):
+        result = _invoke(runner, ["invoice", "paid", "INV-000001", "-d", "2026-04-15"],
+                         tmp_path=tmp_path, obj=obj)
+        assert result.exit_code == 0, result.output
+        out = json.loads(result.output)
+        assert out["status"] == "ok", out
+        return out
+
+    @patch("istota.money.core.invoicing.generate_invoice_pdf")
+    def test_a_client_entity_change_after_issue_does_not_move_the_payment(
+        self, mock_pdf, runner, tmp_path,
+    ):
+        obj, ledger = self._issue_then_move_the_client(runner, tmp_path)
+        self._pay(runner, tmp_path, obj)
+        text = ledger.read_text()
+        assert "Assets:US:Bank  1200.00 USD" in text
+        assert "Assets:EU:Bank" not in text.split("open Income:Dev", 1)[1]
+
+    @patch("istota.money.core.invoicing.generate_invoice_pdf")
+    def test_a_migrated_row_with_no_entity_resolves_as_before(
+        self, mock_pdf, runner, tmp_path,
+    ):
+        obj, ledger = self._issue_then_move_the_client(runner, tmp_path)
+        _set_invoice(tmp_path, entity="")
+        self._pay(runner, tmp_path, obj)
+        assert "Assets:EU:Bank  1200.00 EUR" in ledger.read_text()
+
+    @patch("istota.money.core.invoicing.generate_invoice_pdf")
+    def test_an_entity_no_longer_configured_is_refused_not_guessed(
+        self, mock_pdf, runner, tmp_path,
+    ):
+        obj, ledger = self._issue_then_move_the_client(runner, tmp_path)
+        before = ledger.read_text()
+        _set_invoice(tmp_path, entity="gone")
+        result = _invoke(runner, ["invoice", "paid", "INV-000001", "-d", "2026-04-15"],
+                         tmp_path=tmp_path, obj=obj)
+        out = json.loads(result.output)
+        assert out["status"] == "error"
+        assert "'gone', which is no longer configured" in out["error"]
+        assert ledger.read_text() == before
+        listed = json.loads(_invoke(runner, ["invoice", "list", "--all"],
+                                    tmp_path=tmp_path, obj=obj).output)
+        assert listed["invoices"][0]["status"] == "outstanding"
+
+
 class TestSyncMonarchInvoiceMatching:
     """ISSUE-083: a synced credit settles the one open invoice it fits.
 

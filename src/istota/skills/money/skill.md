@@ -269,9 +269,9 @@ proposing a change:
 - **A service any work entry names cannot be deleted.** Its unbilled work
   could no longer be billed, and its invoices could no longer be matched to
   payments. Reassign or remove the entries first. An entity is likewise
-  protected while a client names it, a work entry pins it, or it is the entity
-  blank-entity clients bill under. Deleting a *client* is allowed — its
-  entries and invoices survive, showing the raw key instead of a name. While
+  protected while a client names it, a work entry pins it, an open invoice was
+  issued under it, or it is the entity blank-entity clients bill under.
+  Deleting a *client* is allowed — its entries and invoices survive, showing the raw key instead of a name. While
   the work log import is blocked, the two strict deletes refuse rather than
   counting entries as zero.
 - **Client keys are lowercase.** Work entries store the client lowercased, so a
