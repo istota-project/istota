@@ -156,13 +156,17 @@ Rate data is versioned data, not constants: a bundled registry carries federal a
 
 State tax is a real dimension rather than a California special case: `state = ""` (the default) means no state tax, and an unsupported code returns an explicit reason (`no_income_tax`, `no_brackets`, `unknown_state`) so the page drops the state column entirely instead of rendering a misleading zero. Installment schedules are per-state.
 
+Four filing statuses are supported: single, married filing jointly, married filing separately and head of household. Every bundled federal and state year carries brackets and a standard deduction for each. A state with no head-of-household status of its own (Kentucky, Michigan, Pennsylvania) uses its single figures, as its instructions tell a federal head-of-household filer to do. Married filing separately takes the $75,000 safe-harbor AGI threshold (the others take $150,000) and the $125,000 Additional Medicare Tax threshold (joint returns take $250,000, single and head of household $200,000). Set the status on the settings page, with `istota money tax set --filing-status`, or in an imported config. The default is married filing jointly.
+
+The required annual payment follows each jurisdiction's own safe-harbor rule. Federally that is the lesser of 90% of this year's tax and 100% of last year's, or 110% when last year's AGI was over the threshold. Each bundled state has its own rule, also versioned data with a source and a check date: Colorado and Georgia take 70% of this year's tax, Georgia, Illinois, Louisiana, North Carolina and Pennsylvania have no higher prior-year share, and California drops the prior-year option once this year's California AGI reaches $1,000,000 ($500,000 married filing separately). California, Iowa and Kentucky measure their 110% threshold on last year's state AGI, which is a separate optional field (`--prior-year-state-agi`); left blank, federal AGI stands in and the page says so. A state with rates but no bundled rule gets the federal rule, with a notice. A state's due dates, de minimis amount and the conditions on its prior-year option are recorded in the rule's notes and not computed.
+
 Rates are deliberately not fetched from anywhere. The IRS publishes nothing machine-readable, and fetching would not have prevented the class of bug this design targets — a tax year whose *structure* changed returns current-looking thresholds from a bracket API and still produces a wrong answer. What is wanted is knowing when the numbers are stale, which needs no dependency.
 
 The estimate projects from completed months, so income posted in the current month is left out of it. That income appears on its own line, marked as not yet in the projection.
 
 The accounts counted as self-employment are regular expressions anchored at the start of the account name. Edit them on the settings page, which lists what each list matches and the totals for the tax year before you save, or ask the assistant, which uses `istota-skill money tax pattern list|add|remove`.
 
-A disclaimer naming what is not modelled — local taxes, credits, AMT, itemizing — renders persistently on both the estimate and its settings page.
+A disclaimer naming what is not modelled (local taxes, credits, AMT, itemizing, whether you qualify as head of household, and the rules that change the tax on a separate return) renders persistently on both the estimate and its settings page.
 
 ## Portfolio
 
