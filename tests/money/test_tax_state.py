@@ -323,7 +323,7 @@ class TestTaxSchedulesTable:
 
     def test_unknown_filing_status_rejected(self, db):
         with pytest.raises(ValueError):
-            config_store.upsert_tax_schedule(db, 2026, "CA", "hoh")
+            config_store.upsert_tax_schedule(db, 2026, "CA", "qss")
 
     def test_unknown_jurisdiction_rejected(self, db):
         with pytest.raises(ValueError):

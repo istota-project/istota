@@ -144,7 +144,7 @@ CREATE TABLE IF NOT EXISTS tax_year_rates (
 CREATE TABLE IF NOT EXISTS tax_schedules (
     tax_year           INTEGER NOT NULL,
     jurisdiction       TEXT NOT NULL,   -- 'federal' or a two-letter state code
-    filing_status      TEXT NOT NULL,   -- 'mfj' | 'single'
+    filing_status      TEXT NOT NULL,   -- 'single' | 'mfj' | 'mfs' | 'hoh'
     brackets_json      TEXT,
     standard_deduction REAL,
     PRIMARY KEY (tax_year, jurisdiction, filing_status)
@@ -1409,7 +1409,15 @@ def delete_service(db_path: Path | str, key: str) -> bool:
 # =============================================================================
 
 
-FILING_STATUSES = ("mfj", "single")
+# IRS table order. The CLI's `choices` and the settings page's options read it;
+# the page takes it, with the labels, from `GET /config/tax/jurisdictions`.
+FILING_STATUSES = ("single", "mfj", "mfs", "hoh")
+FILING_STATUS_LABELS = {
+    "single": "Single",
+    "mfj": "Married filing jointly",
+    "mfs": "Married filing separately",
+    "hoh": "Head of household",
+}
 
 # The reserved jurisdiction key for federal rates, alongside the two-letter
 # state codes. Kept distinct from a state code so one table carries both.

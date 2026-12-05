@@ -1191,6 +1191,77 @@ class TestSafeHarborKeysOnPriorYearAgi:
         assert r.state_required_annual_payment["prior_year"] is None
 
 
+class TestSeparateAndHeadOfHousehold:
+    """Married filing separately and head of household (#1074).
+
+    MFS: the 110% safe harbor starts over $75,000 (§ 6654(d)(1)(C)(ii)) and
+    the Additional Medicare Tax over $125,000 (§ 3101(b)(2)(B)). HoH keeps
+    $150,000 and takes $200,000, (b)(2)(C). Both have their own brackets.
+    """
+
+    def _estimate(self, status, *, prior_agi=None, prior_tax=0, se_ytd=0, wages=50_000):
+        return estimate_quarterly_tax(
+            se_income_ytd=se_ytd, w2_income=wages, w2_federal_withholding=0,
+            w2_state_withholding=0, federal_estimated_paid=0,
+            state_estimated_paid=0, filing_status=status, tax_year=2026,
+            method="safe_harbor", prior_year_federal_tax=prior_tax,
+            prior_year_agi=prior_agi, current_quarter=1, income_months=12,
+        )
+
+    def test_separate_takes_110_pct_over_75_000(self):
+        mfs = self._estimate("mfs", prior_agi=80_000, prior_tax=10_000)
+        mfj = self._estimate("mfj", prior_agi=80_000, prior_tax=10_000)
+        assert mfs.safe_harbor_multiplier == 1.10
+        assert mfs.federal_required_annual_payment["prior_year"] == pytest.approx(11_000)
+        assert mfj.safe_harbor_multiplier == 1.00
+
+    def test_separate_at_exactly_75_000_is_not_over_it(self):
+        r = self._estimate("mfs", prior_agi=75_000, prior_tax=10_000)
+        assert r.safe_harbor_multiplier == 1.00
+
+    def test_head_of_household_keeps_150_000(self):
+        assert self._estimate("hoh", prior_agi=150_000, prior_tax=10_000).safe_harbor_multiplier == 1.00
+        assert self._estimate("hoh", prior_agi=150_001, prior_tax=10_000).safe_harbor_multiplier == 1.10
+
+    def test_the_estimate_quotes_the_threshold_and_the_label(self):
+        mfs = self._estimate("mfs")
+        assert mfs.safe_harbor_agi_threshold == 75_000
+        assert mfs.filing_status_label == "Married filing separately"
+        hoh = self._estimate("hoh")
+        assert hoh.safe_harbor_agi_threshold == 150_000
+        assert hoh.filing_status_label == "Head of household"
+        assert self._estimate("mfj").filing_status_label == "Married filing jointly"
+
+    def test_additional_medicare_thresholds(self):
+        # SE 300,000 a year: 300,000 × 0.9235 = 277,050 of earnings.
+        # MFS: (277,050 − 125,000) × 0.009 = 1,368.45.
+        # HoH: (277,050 − 200,000) × 0.009 = 693.45, the single figure.
+        mfs = self._estimate("mfs", se_ytd=300_000, wages=0)
+        hoh = self._estimate("hoh", se_ytd=300_000, wages=0)
+        assert round(mfs.additional_medicare_tax, 2) == 1368.45
+        assert round(hoh.additional_medicare_tax, 2) == 693.45
+
+    def test_separate_brackets_end_at_their_own_37_pct_line(self):
+        # 2026 MFS, AGI 500,000: taxable 483,900 after 16,100.
+        # 12,400 × 10% = 1,240; 38,000 × 12% = 4,560; 55,300 × 22% = 12,166;
+        # 96,075 × 24% = 23,058; 54,450 × 32% = 17,424;
+        # 128,125 × 35% = 44,843.75; 99,550 × 37% = 36,833.50.
+        # Total 140,125.25. Single stops at 35% up to 640,600: 138,134.25.
+        taxable, std_ded, tax = compute_federal_tax(500_000, "mfs", 2026)
+        assert std_ded == 16_100
+        assert taxable == 483_900
+        assert round(tax, 2) == 140125.25
+        assert round(compute_federal_tax(500_000, "single", 2026)[2], 2) == 138134.25
+
+    def test_head_of_household_brackets_and_deduction(self):
+        # 2026 HoH, AGI 80,000: taxable 55,850 after 24,150.
+        # 17,700 × 10% = 1,770; 38,150 × 12% = 4,578. Total 6,348.
+        taxable, std_ded, tax = compute_federal_tax(80_000, "hoh", 2026)
+        assert std_ded == 24_150
+        assert taxable == 55_850
+        assert round(tax, 2) == 6348.00
+
+
 class TestSafeHarborNetDueSubtractsEstimatedPayments:
     """Net due is what is left after estimated payments, on both methods (#1045).
 

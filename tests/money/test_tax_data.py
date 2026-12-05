@@ -13,7 +13,8 @@ import json
 
 import pytest
 
-from istota.money.core import tax_data
+from istota.money.config_store import FILING_STATUSES
+from istota.money.core import tax, tax_data
 
 
 class TestBundledDataShape:
@@ -59,9 +60,9 @@ class TestBundledDataShape:
     def test_brackets_are_ascending_and_start_at_zero(self):
         rates = tax_data.load_tax_rates()
         for year in rates.federal_years():
-            for status in ("mfj", "single"):
+            for status in FILING_STATUSES:
                 brackets = rates.federal_year(year).brackets(status)
-                assert brackets[0][0] == 0
+                assert brackets[0][0] == 0, f"{year} {status}"
                 thresholds = [b[0] for b in brackets]
                 assert thresholds == sorted(thresholds)
                 assert len(set(thresholds)) == len(thresholds)
@@ -74,6 +75,26 @@ class TestBundledDataShape:
                     assert brackets[0][0] == 0, f"{code} {year} {status}"
                     thresholds = [b[0] for b in brackets]
                     assert thresholds == sorted(thresholds), f"{code} {year} {status}"
+
+    def test_every_federal_year_covers_every_filing_status(self):
+        # `YearRates._status` reads one status's block and inherits nothing, so
+        # a year block added with two statuses computes the other two from
+        # empty brackets and a zero deduction.
+        raw = json.loads(tax_data.DATA_PATH.read_text())
+        for year, block in raw["federal"].items():
+            statuses = block["filing_status"]
+            for status in FILING_STATUSES:
+                assert statuses.get(status, {}).get("brackets"), f"{year} {status}"
+                assert "standard_deduction" in statuses[status], f"{year} {status}"
+
+    def test_federal_additional_medicare_thresholds_match_the_statute(self):
+        # Two tiers carry the figure: the data file and `tax`'s fallback.
+        rates = tax_data.load_tax_rates()
+        for year in rates.federal_years():
+            for status in FILING_STATUSES:
+                assert rates.federal_year(year).additional_medicare_threshold(
+                    status
+                ) == tax.ADDITIONAL_MEDICARE_THRESHOLD[status], f"{year} {status}"
 
 
 class TestFederal2026:
@@ -139,11 +160,26 @@ class TestFederal2026:
         assert y2026.additional_medicare_threshold("mfj") == 250_000
         assert y2026.additional_medicare_threshold("single") == 200_000
 
+    def test_separate_and_head_of_household(self, y2026):
+        # Rev. Proc. 2025-32 4.01 tables 2 and 4, 4.14(1), 4.26.
+        assert y2026.standard_deduction("mfs") == 16_100
+        assert y2026.standard_deduction("hoh") == 24_150
+        assert y2026.brackets("mfs")[-1] == (384_350, 0.37)
+        assert y2026.brackets("hoh")[-1] == (640_600, 0.37)
+        assert y2026.brackets("hoh")[1] == (17_700, 0.12)
+        # Separate returns have their own QBI row, 25 above the one single and
+        # head of household share.
+        assert y2026.qbi_threshold("mfs") == 201_775
+        assert y2026.qbi_threshold("hoh") == 201_750
+        assert y2026.qbi_phaseout_range("mfs") == 75_000
+        assert y2026.additional_medicare_threshold("mfs") == 125_000
+        assert y2026.additional_medicare_threshold("hoh") == 200_000
+
     def test_2026_is_not_a_copy_of_2025(self):
         rates = tax_data.load_tax_rates()
         y2025 = rates.federal_year(2025)
         y2026 = rates.federal_year(2026)
-        for status in ("mfj", "single"):
+        for status in FILING_STATUSES:
             assert y2025.brackets(status) != y2026.brackets(status)
             assert y2025.standard_deduction(status) != y2026.standard_deduction(status)
         assert y2025.payroll.ss_wage_base != y2026.payroll.ss_wage_base
@@ -171,6 +207,18 @@ class TestFederal2025:
 
     def test_social_security_wage_base(self, y2025):
         assert y2025.payroll.ss_wage_base == 176_100
+
+    def test_separate_and_head_of_household(self, y2025):
+        # Rev. Proc. 2024-40 2.01 tables 2 and 4; the standard deductions are
+        # OBBBA's, from the 2025 Form 1040 instructions, not 2.15's 15,000 / 22,500.
+        assert y2025.standard_deduction("mfs") == 15_750
+        assert y2025.standard_deduction("hoh") == 23_625
+        assert y2025.brackets("mfs")[-1] == (375_800, 0.37)
+        assert y2025.brackets("hoh")[-1] == (626_350, 0.37)
+        assert y2025.brackets("hoh")[1] == (17_000, 0.12)
+        assert y2025.qbi_threshold("mfs") == 197_300
+        assert y2025.qbi_threshold("hoh") == 197_300
+        assert y2025.qbi_phaseout_range("hoh") == 50_000
 
     def test_qbi(self, y2025):
         assert y2025.qbi_threshold("mfj") == 394_600
@@ -454,8 +502,8 @@ class TestDataIntegrityGuards:
 
         rates = tax_data.load_tax_rates()
 
-        def _check(year_rates, label):
-            for status in ("mfj", "single"):
+        def _check(year_rates, label, statuses):
+            for status in statuses:
                 for threshold, rate in year_rates.brackets(status):
                     assert math.isfinite(threshold), f"{label} {status}"
                     assert math.isfinite(rate), f"{label} {status}"
@@ -464,7 +512,7 @@ class TestDataIntegrityGuards:
                 assert year_rates.standard_deduction(status) >= 0
 
         for year in rates.federal_years():
-            _check(rates.federal_year(year), f"federal {year}")
+            _check(rates.federal_year(year), f"federal {year}", FILING_STATUSES)
         for code in rates.bundled_state_codes():
             for year in rates.state_years(code):
-                _check(rates.state_year(code, year), f"{code} {year}")
+                _check(rates.state_year(code, year), f"{code} {year}", ("mfj", "single"))

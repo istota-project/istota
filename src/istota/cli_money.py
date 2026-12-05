@@ -1175,7 +1175,7 @@ def _add_tax(sub) -> None:
 
     setp = s.add_parser("set", help="Set scalar tax fields")
     setp.add_argument("--user", "-u", required=True)
-    setp.add_argument("--filing-status", choices=("mfj", "single"))
+    setp.add_argument("--filing-status", choices=config_store.FILING_STATUSES)
     setp.add_argument("--tax-year", type=int)
     setp.add_argument(
         "--state",
@@ -1194,7 +1194,10 @@ def _add_tax(sub) -> None:
     agi = setp.add_mutually_exclusive_group()
     agi.add_argument(
         "--prior-year-agi", type=float,
-        help="AGI on last year's return; over $150,000 the safe harbor is 110%%",
+        help=(
+            "AGI on last year's return; over $150,000 ($75,000 married filing "
+            "separately) the safe harbor is 110%%"
+        ),
     )
     agi.add_argument(
         "--clear-prior-year-agi", action="store_true",
@@ -1242,7 +1245,9 @@ def _add_tax(sub) -> None:
         "--jurisdiction", required=True,
         help="'federal' or a two-letter state code",
     )
-    sset.add_argument("--filing-status", required=True, choices=("mfj", "single"))
+    sset.add_argument(
+        "--filing-status", required=True, choices=config_store.FILING_STATUSES,
+    )
     sset.add_argument("--standard-deduction", type=float)
     sset.add_argument(
         "--brackets-json",
@@ -1252,7 +1257,9 @@ def _add_tax(sub) -> None:
     srm.add_argument("--user", "-u", required=True)
     srm.add_argument("--year", type=int, required=True)
     srm.add_argument("--jurisdiction", required=True)
-    srm.add_argument("--filing-status", required=True, choices=("mfj", "single"))
+    srm.add_argument(
+        "--filing-status", required=True, choices=config_store.FILING_STATUSES,
+    )
     sls = ss_.add_parser("list", help="List stored overrides")
     sls.add_argument("--user", "-u", required=True)
 

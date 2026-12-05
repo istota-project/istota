@@ -292,8 +292,8 @@
     "2025": {
       "source": "IRS 2025 Form 1040 instructions; Rev. Proc. 2024-40",
       "source_url": "https://www.irs.gov/pub/irs-pdf/i1040gi.pdf",
-      "verified_on": "2026-12-04",
-      "notes": "Brackets and QBI transcribed from Rev. Proc. 2024-40 sections .01 and .27 (https://www.irs.gov/pub/irs-drop/rp-24-40.pdf), checked against the 2025 Form 1040 instructions (tax computation worksheet) and the 2025 Form 8995 instructions. The standard deduction is not Rev. Proc. 2024-40's $15,000 / $30,000: OBBBA (Pub. L. 119-21, section 70102) raised it for 2025 to $15,750 single / $31,500 joint, as the 2025 Form 1040 instructions state under '2025 Changes'. Social Security wage base from SSA.",
+      "verified_on": "2026-12-05",
+      "notes": "Brackets and QBI transcribed from Rev. Proc. 2024-40 sections .01 (tables 1 to 4) and .27 (https://www.irs.gov/pub/irs-drop/rp-24-40.pdf), checked against the 2025 Form 1040 instructions (tax computation worksheet, sections A to D) and the 2025 Form 8995 instructions. The standard deduction is not Rev. Proc. 2024-40's $15,000 / $30,000 / $22,500: OBBBA (Pub. L. 119-21, section 70102) raised it for 2025 to $15,750 single or married filing separately / $31,500 joint / $23,625 head of household, as the 2025 Form 1040 instructions state under '2025 Changes' and in the standard deduction chart. Additional Medicare Tax thresholds from 26 U.S.C. 3101(b)(2) and the 2025 Form 8959 instructions. Social Security wage base from SSA.",
       "filing_status": {
         "mfj": {
           "standard_deduction": 31500,
@@ -366,6 +366,78 @@
           "qbi_threshold": 197300,
           "qbi_phaseout_range": 50000,
           "additional_medicare_threshold": 200000
+        },
+        "mfs": {
+          "standard_deduction": 15750,
+          "brackets": [
+            [
+              0,
+              0.1
+            ],
+            [
+              11925,
+              0.12
+            ],
+            [
+              48475,
+              0.22
+            ],
+            [
+              103350,
+              0.24
+            ],
+            [
+              197300,
+              0.32
+            ],
+            [
+              250525,
+              0.35
+            ],
+            [
+              375800,
+              0.37
+            ]
+          ],
+          "qbi_threshold": 197300,
+          "qbi_phaseout_range": 50000,
+          "additional_medicare_threshold": 125000
+        },
+        "hoh": {
+          "standard_deduction": 23625,
+          "brackets": [
+            [
+              0,
+              0.1
+            ],
+            [
+              17000,
+              0.12
+            ],
+            [
+              64850,
+              0.22
+            ],
+            [
+              103350,
+              0.24
+            ],
+            [
+              197300,
+              0.32
+            ],
+            [
+              250500,
+              0.35
+            ],
+            [
+              626350,
+              0.37
+            ]
+          ],
+          "qbi_threshold": 197300,
+          "qbi_phaseout_range": 50000,
+          "additional_medicare_threshold": 200000
         }
       },
       "payroll": {
@@ -379,8 +451,8 @@
     "2026": {
       "source": "IRS Rev. Proc. 2025-32",
       "source_url": "https://www.irs.gov/pub/irs-drop/rp-25-32.pdf",
-      "verified_on": "2026-08-01",
-      "notes": "Brackets from Rev. Proc. 2025-32 section 4.01 tables 1 and 3; standard deduction from .14; QBI threshold and phase-in range from .26 (OBBBA section 70105 widened the phase-in range to 150000/75000 from 100000/50000 \u2014 a structural change, not an indexation). Social Security wage base 184500 from the SSA 2026 COLA fact sheet.",
+      "verified_on": "2026-12-05",
+      "notes": "Brackets from Rev. Proc. 2025-32 section 4.01 tables 1 to 4; standard deduction from .14; QBI threshold and phase-in range from .26 (OBBBA section 70105 widened the phase-in range to 150000/75000 from 100000/50000 \u2014 a structural change, not an indexation). Married filing separately has its own QBI row (201775), not the all-other-returns row (201750) single and head of household take. Brackets and standard deductions match Form 1040-ES (2026). Additional Medicare Tax thresholds from 26 U.S.C. 3101(b)(2). Social Security wage base 184500 from the SSA 2026 COLA fact sheet.",
       "filing_status": {
         "mfj": {
           "standard_deduction": 32200,
@@ -443,6 +515,78 @@
             ],
             [
               256225,
+              0.35
+            ],
+            [
+              640600,
+              0.37
+            ]
+          ],
+          "qbi_threshold": 201750,
+          "qbi_phaseout_range": 75000,
+          "additional_medicare_threshold": 200000
+        },
+        "mfs": {
+          "standard_deduction": 16100,
+          "brackets": [
+            [
+              0,
+              0.1
+            ],
+            [
+              12400,
+              0.12
+            ],
+            [
+              50400,
+              0.22
+            ],
+            [
+              105700,
+              0.24
+            ],
+            [
+              201775,
+              0.32
+            ],
+            [
+              256225,
+              0.35
+            ],
+            [
+              384350,
+              0.37
+            ]
+          ],
+          "qbi_threshold": 201775,
+          "qbi_phaseout_range": 75000,
+          "additional_medicare_threshold": 125000
+        },
+        "hoh": {
+          "standard_deduction": 24150,
+          "brackets": [
+            [
+              0,
+              0.1
+            ],
+            [
+              17700,
+              0.12
+            ],
+            [
+              67450,
+              0.22
+            ],
+            [
+              105700,
+              0.24
+            ],
+            [
+              201750,
+              0.32
+            ],
+            [
+              256200,
               0.35
             ],
             [

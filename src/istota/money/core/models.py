@@ -256,7 +256,7 @@ class Invoice:
 @dataclass
 class TaxConfig:
     """Configuration for estimated quarterly tax calculations."""
-    filing_status: str = "mfj"  # "mfj" | "single"
+    filing_status: str = "mfj"  # one of config_store.FILING_STATUSES
     tax_year: int = 2026
     # Two-letter state code, or "" for no state tax. "" is a real choice — the
     # nine states with no broad-based income tax, or a user who does not want a
@@ -385,6 +385,10 @@ class QuarterlyTaxEstimate:
     # is entered.
     prior_year_agi: float | None = None
     safe_harbor_multiplier: float | None = None
+    # The status as the page prints it, and the federal 110% AGI threshold for
+    # it, so neither page carries its own table ($75,000 MFS, $150,000 else).
+    filing_status_label: str = ""
+    safe_harbor_agi_threshold: float = 0.0
     # Form 1040-ES line 12c per jurisdiction, from `tax.required_annual_payment`:
     # amount, basis ("current_year" | "prior_year"), current_year (line 12a),
     # prior_year (line 12b, None when not entered).

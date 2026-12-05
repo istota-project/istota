@@ -107,6 +107,47 @@ class TestJurisdictionRegistry:
         assert by_code["CA"]["has_bundled_data"] is True
         assert by_code["TX"]["has_bundled_data"] is False
 
+    def test_carries_the_filing_statuses_with_their_labels(self, client):
+        # The settings page takes its options from here rather than holding a
+        # second copy of the list.
+        body = client.get(f"{API}/config/tax/jurisdictions").json()
+        assert body["filing_statuses"] == [
+            {"value": "single", "label": "Single"},
+            {"value": "mfj", "label": "Married filing jointly"},
+            {"value": "mfs", "label": "Married filing separately"},
+            {"value": "hoh", "label": "Head of household"},
+        ]
+
+    def test_carries_the_safe_harbor_agi_threshold_per_status(self, client):
+        body = client.get(f"{API}/config/tax/jurisdictions").json()
+        assert body["safe_harbor_agi_threshold"] == {
+            "single": 150_000, "mfj": 150_000, "mfs": 75_000, "hoh": 150_000,
+        }
+
+
+class TestFilingStatusSetting:
+    @pytest.mark.parametrize("status", ["single", "mfj", "mfs", "hoh"])
+    def test_each_of_the_four_round_trips(self, client, status):
+        resp = client.put(f"{API}/config/tax", json={"filing_status": status})
+        assert resp.status_code == 200
+        assert client.get(f"{API}/config/tax").json()["tax"]["filing_status"] == status
+
+    def test_a_fifth_status_is_refused(self, client):
+        client.put(f"{API}/config/tax", json={"filing_status": "hoh"})
+        resp = client.put(f"{API}/config/tax", json={"filing_status": "qss"})
+        assert resp.status_code == 400
+        assert "qss" in resp.json()["error"]
+        assert client.get(f"{API}/config/tax").json()["tax"]["filing_status"] == "hoh"
+
+    def test_the_estimate_reports_the_label_and_threshold(self, ctx, client):
+        config_store.save_tax(
+            ctx.db_path, TaxConfig(tax_year=2026, filing_status="mfs"),
+        )
+        body = client.get(f"{API}/tax/estimate").json()
+        assert body["filing_status"] == "mfs"
+        assert body["filing_status_label"] == "Married filing separately"
+        assert body["safe_harbor_agi_threshold"] == 75_000
+
 
 class TestResolvedRates:
     def test_reports_the_figures_actually_in_use(self, client):
@@ -195,7 +236,7 @@ class TestResolvedRates:
 
     def test_bad_filing_status_rejected(self, client):
         assert client.get(
-            f"{API}/config/tax/resolved?filing_status=hoh"
+            f"{API}/config/tax/resolved?filing_status=qss"
         ).status_code == 400
 
 
@@ -246,7 +287,7 @@ class TestScheduleCrud:
 
     def test_unknown_filing_status_rejected(self, client):
         resp = client.put(
-            f"{API}/config/tax/schedules/2026/CA/hoh", json={"standard_deduction": 1},
+            f"{API}/config/tax/schedules/2026/CA/qss", json={"standard_deduction": 1},
         )
         assert resp.status_code == 400
 

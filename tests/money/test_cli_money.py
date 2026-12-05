@@ -166,6 +166,30 @@ class TestTax:
         assert loaded.tax_year == 2026
         assert loaded.w2_income == 80000
 
+    @pytest.mark.parametrize("status", ["mfs", "hoh"])
+    def test_tax_set_takes_separate_and_head_of_household(self, patched_loader, status):
+        rc, out, _ = _run([
+            "money", "tax", "set", "--user", "u1", "--filing-status", status,
+        ])
+        assert "STATE: updated" in out
+        assert config_store.load_tax(patched_loader.db_path).filing_status == status
+
+    def test_tax_set_refuses_a_status_outside_the_four(self, patched_loader):
+        err = _argparse_refusal([
+            "money", "tax", "set", "--user", "u1", "--filing-status", "qss",
+        ])
+        assert "--filing-status" in err
+
+    def test_tax_schedule_takes_a_new_status(self, patched_loader):
+        rc, out, _ = _run([
+            "money", "tax", "schedule", "set", "--user", "u1", "--year", "2026",
+            "--jurisdiction", "federal", "--filing-status", "hoh",
+            "--standard-deduction", "24150",
+        ])
+        assert "STATE: created" in out
+        rows = config_store.list_tax_schedules(patched_loader.db_path)
+        assert rows[0]["filing_status"] == "hoh"
+
     def test_tax_set_noop(self, patched_loader):
         # Initial set produces an "updated" state (it's writing for the first time
         # against the loaded defaults).

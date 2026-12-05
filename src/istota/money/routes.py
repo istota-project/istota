@@ -26,7 +26,7 @@ from fastapi.routing import APIRoute
 
 from istota.money._loader import UserNotFoundError, resolve_for_user
 from istota.money.cli import UserContext
-from istota.money.config_store import FILING_STATUSES
+from istota.money.config_store import FILING_STATUS_LABELS, FILING_STATUSES
 from istota.money.core.tax_data import load_tax_rates
 from istota.money.invoice_files import (
     DEFAULT_INVOICE_OUTPUT,
@@ -2378,7 +2378,11 @@ async def api_config_tax_jurisdictions(
 
     ``has_bundled_data`` drives the "you will need to enter brackets" hint on
     the settings page, so a user is told before they pick rather than after.
+    The filing statuses and their labels, and the federal safe-harbor AGI
+    threshold per status, come from here so the page holds no copy of either.
     """
+    from istota.money.core.tax import SAFE_HARBOR_AGI_THRESHOLD
+
     rates = load_tax_rates()
     bundled = set(rates.bundled_state_codes())
     return {
@@ -2393,6 +2397,12 @@ async def api_config_tax_jurisdictions(
             }
             for j in rates.jurisdictions
         ],
+        "filing_statuses": [
+            {"value": s, "label": FILING_STATUS_LABELS[s]} for s in FILING_STATUSES
+        ],
+        "safe_harbor_agi_threshold": {
+            s: SAFE_HARBOR_AGI_THRESHOLD[s] for s in FILING_STATUSES
+        },
     }
 
 

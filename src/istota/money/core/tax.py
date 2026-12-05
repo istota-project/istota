@@ -48,26 +48,35 @@ SE_TAXABLE_FRACTION = 0.9235
 SE_MINIMUM_NET_EARNINGS = 400
 
 # Additional Medicare Tax (§ 3101(b)(2)). Statutory and explicitly NOT indexed —
-# the thresholds have been $250k/$200k since 2013.
+# the thresholds have been $250k/$200k since 2013. Separate returns take half
+# the joint figure, (b)(2)(B); every other return $200k, (b)(2)(C).
 ADDITIONAL_MEDICARE_RATE = 0.009
 ADDITIONAL_MEDICARE_THRESHOLD: dict[str, float] = {
-    "mfj": 250_000,
     "single": 200_000,
+    "mfj": 250_000,
+    "mfs": 125_000,
+    "hoh": 200_000,
 }
 
 # Safe harbor: 110% of the prior year's tax, not 100%, when the AGI on the
 # prior year's return exceeds this (26 U.S.C. § 6654(d)(1)(C)(i); Form 1040-ES
-# 2026, line 12b). The $75,000 figure for married filing separately is not
-# here because no such filing status is.
-SAFE_HARBOR_AGI_THRESHOLD = 150_000
+# 2026, line 12b); $75,000 for married filing separately, (C)(ii). The status
+# is this year's, applied to last year's AGI (Form 1040-ES 2026, p. 1).
+SAFE_HARBOR_AGI_THRESHOLD: dict[str, float] = {
+    "single": 150_000,
+    "mfj": 150_000,
+    "mfs": 75_000,
+    "hoh": 150_000,
+}
 
 
-def safe_harbor_multiplier(prior_year_agi: float | None) -> float:
+def safe_harbor_multiplier(prior_year_agi: float | None, filing_status: str) -> float:
     """1.10 or 1.00 of the prior year's tax, keyed on the prior year's AGI.
 
     An unknown prior-year AGI takes 110%, which is enough either way.
     """
-    if prior_year_agi is None or prior_year_agi > SAFE_HARBOR_AGI_THRESHOLD:
+    threshold = SAFE_HARBOR_AGI_THRESHOLD[filing_status]
+    if prior_year_agi is None or prior_year_agi > threshold:
         return 1.10
     return 1.00
 
@@ -590,6 +599,8 @@ def estimate_quarterly_tax(
     a quarter of it per due date; annualized pays the smaller of that and the
     annualized installment, by Form 2210 Schedule AI.
     """
+    from istota.money.config_store import FILING_STATUS_LABELS
+
     months = income_months if income_months is not None else annualization_months(
         current_quarter, tax_year
     )
@@ -704,7 +715,7 @@ def estimate_quarterly_tax(
     state_prior_year_tax = prior_year_state_tax if state_result.available else 0.0
     sh_mult: float | None = None
     if prior_year_federal_tax > 0 or state_prior_year_tax > 0:
-        sh_mult = safe_harbor_multiplier(prior_year_agi)
+        sh_mult = safe_harbor_multiplier(prior_year_agi, filing_status)
     fed_rap = required_annual_payment(
         federal_total_liability, prior_year_federal_tax, sh_mult or 1.0,
     )
@@ -752,6 +763,8 @@ def estimate_quarterly_tax(
         quarter=current_quarter,
         method=method,
         filing_status=filing_status,
+        filing_status_label=FILING_STATUS_LABELS.get(filing_status, filing_status),
+        safe_harbor_agi_threshold=SAFE_HARBOR_AGI_THRESHOLD[filing_status],
         w2_months=w2_months,
         annualization_months=months,
         annualization_period_months=annualization_months(current_quarter, tax_year),
