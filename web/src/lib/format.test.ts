@@ -9,7 +9,14 @@
 
 import { describe, expect, it, vi } from 'vitest';
 
-import { formatAmount, formatBytes, formatDecimal, formatDistance } from '$lib/format';
+import {
+  formatAmount,
+  formatBytes,
+  formatDecimal,
+  formatDistance,
+  formatShare,
+  formatWholeDollar,
+} from '$lib/format';
 
 describe('formatBytes', () => {
   it('answers 1536 the way the health helper did, not the way /admin did', () => {
@@ -47,6 +54,18 @@ describe('formatDecimal and formatAmount', () => {
     // figure; `formatAmount` is the one that owns the sign and the currency.
     expect(formatAmount(-1234.5, 'USD')).toBe(`-${formatDecimal(1234.5)} USD`);
     expect(formatAmount(1234.5, 'USD')).toBe(`${formatDecimal(1234.5)} USD`);
+  });
+});
+
+describe('formatWholeDollar and formatShare', () => {
+  it('prints a statutory threshold without cents', () => {
+    expect(formatWholeDollar(75_000)).toMatch(/^\$75[,.\s\u00a0\u202f]?000$/);
+  });
+
+  it('prints a share to one decimal, dropping a trailing zero', () => {
+    expect(formatShare(0.9)).toBe('90%');
+    expect(formatShare(1.1)).toBe('110%');
+    expect(formatShare(0.175)).toBe('17.5%');
   });
 });
 

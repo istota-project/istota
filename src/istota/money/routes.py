@@ -26,7 +26,7 @@ from fastapi.routing import APIRoute
 
 from istota.money._loader import UserNotFoundError, resolve_for_user
 from istota.money.cli import UserContext
-from istota.money.config_store import FILING_STATUSES
+from istota.money.config_store import FILING_STATUS_LABELS, FILING_STATUSES
 from istota.money.core.tax_data import load_tax_rates
 from istota.money.invoice_files import (
     DEFAULT_INVOICE_OUTPUT,
@@ -1597,6 +1597,7 @@ async def api_tax_estimate(
         prior_year_federal_tax=config.prior_year_federal_tax,
         prior_year_state_tax=config.prior_year_state_tax,
         prior_year_agi=config.prior_year_agi,
+        prior_year_state_agi=config.prior_year_state_agi,
         enable_qbi=config.enable_qbi_deduction,
         current_quarter=current_quarter,
         w2_months=saved.get("w2_months", 12),
@@ -1702,6 +1703,7 @@ async def api_tax_estimate_recalculate(
         prior_year_federal_tax=config.prior_year_federal_tax,
         prior_year_state_tax=config.prior_year_state_tax,
         prior_year_agi=config.prior_year_agi,
+        prior_year_state_agi=config.prior_year_state_agi,
         enable_qbi=config.enable_qbi_deduction,
         current_quarter=current_quarter,
         w2_months=w2_months,
@@ -2328,6 +2330,7 @@ async def api_config_tax(user_ctx: UserContext = Depends(get_user_config)):
             "prior_year_federal_tax": cfg.prior_year_federal_tax,
             "prior_year_state_tax": cfg.prior_year_state_tax,
             "prior_year_agi": cfg.prior_year_agi,
+            "prior_year_state_agi": cfg.prior_year_state_agi,
         },
     }
 
@@ -2350,6 +2353,7 @@ async def api_config_tax_put(
         "federal_estimated_paid", "state_estimated_paid",
         "enable_qbi_deduction",
         "prior_year_federal_tax", "prior_year_state_tax", "prior_year_agi",
+        "prior_year_state_agi",
     }
     bad = set(body) - allowed
     if bad:
@@ -2378,7 +2382,11 @@ async def api_config_tax_jurisdictions(
 
     ``has_bundled_data`` drives the "you will need to enter brackets" hint on
     the settings page, so a user is told before they pick rather than after.
+    The filing statuses and their labels, and the federal safe-harbor AGI
+    threshold per status, come from here so the page holds no copy of either.
     """
+    from istota.money.core.tax import SAFE_HARBOR_AGI_THRESHOLD
+
     rates = load_tax_rates()
     bundled = set(rates.bundled_state_codes())
     return {
@@ -2393,6 +2401,12 @@ async def api_config_tax_jurisdictions(
             }
             for j in rates.jurisdictions
         ],
+        "filing_statuses": [
+            {"value": s, "label": FILING_STATUS_LABELS[s]} for s in FILING_STATUSES
+        ],
+        "safe_harbor_agi_threshold": {
+            s: SAFE_HARBOR_AGI_THRESHOLD[s] for s in FILING_STATUSES
+        },
     }
 
 
@@ -2526,6 +2540,8 @@ def _resolved_state_block(db_path, rates, code: str, tax_year: int, status: str)
             "standard_deduction": _resolved_field(None, overridden=False),
             "brackets": _resolved_field([], overridden=False),
             "provenance": _provenance_dict(None),
+            "safe_harbor": None,
+            "safe_harbor_omitted_reason": "",
         }
     bundled = rates.state_year(code, tax_year)
     override = config_store.get_tax_schedule(db_path, tax_year, code, status) or {}
@@ -2557,6 +2573,35 @@ def _resolved_state_block(db_path, rates, code: str, tax_year: int, status: str)
         "standard_deduction": _resolved_field(std_ded, overridden=ov_std is not None),
         "brackets": _resolved_field(brackets, overridden=ov_brackets is not None),
         "provenance": _provenance_dict(bundled),
+        "safe_harbor": _safe_harbor_block(rates.state_safe_harbor(code, tax_year), status),
+        "safe_harbor_omitted_reason": rates.omitted_safe_harbor().get(code, ""),
+    }
+
+
+def _safe_harbor_block(rule, status: str) -> dict | None:
+    """A state's own safe-harbor rule for the settings page, or None when none is bundled.
+
+    Thresholds are given for ``status`` only: the page needs to know which AGI
+    field matters and which figure to quote, not the other statuses' figures.
+    """
+    if rule is None:
+        return None
+    prior = rule.prior_year
+    prior_block = None
+    if prior is not None:
+        prior_block = {
+            "share": prior.share,
+            "higher_share": prior.higher_share,
+            "higher_when_agi_over": (prior.higher_when_agi_over or {}).get(status),
+            "agi_basis": prior.agi_basis,
+            "excluded_when_current_agi_at_least": (
+                prior.excluded_when_current_agi_at_least or {}
+            ).get(status),
+        }
+    return {
+        "current_year_share": rule.current_year_share,
+        "prior_year": prior_block,
+        "provenance": _provenance_dict(rule),
     }
 
 

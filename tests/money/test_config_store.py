@@ -728,6 +728,44 @@ class TestPriorYearAgi:
         assert cs.load_tax(db_path).prior_year_agi is None
 
 
+class TestPriorYearStateAgi:
+    """Carried exactly like the federal prior-year AGI: 0 and a loss are values."""
+
+    def test_unset_loads_as_none(self, tmp_path):
+        db_path = tmp_path / "money.db"
+        cs.save_tax(db_path, cs.load_tax(db_path))
+        assert cs.load_tax(db_path).prior_year_state_agi is None
+
+    @pytest.mark.parametrize("agi", [0, -12_500, 75_000.5])
+    def test_zero_and_negative_are_stored_and_exported(self, tmp_path, agi):
+        db_path = tmp_path / "money.db"
+        cfg = cs.load_tax(db_path)
+        cfg.prior_year_state_agi = agi
+        cs.save_tax(db_path, cfg)
+        assert cs.load_tax(db_path).prior_year_state_agi == agi
+        exported = cs.tax_to_toml_dict(cfg)
+        assert exported["tax"]["safe_harbor"] == {"prior_year_state_agi": agi}
+        assert cs.tax_config_from_toml_dict(exported).prior_year_state_agi == agi
+
+    def test_none_clears_it_and_leaves_the_federal_one(self, tmp_path):
+        db_path = tmp_path / "money.db"
+        cfg = cs.load_tax(db_path)
+        cfg.prior_year_agi = 200_000
+        cfg.prior_year_state_agi = 190_000
+        cs.save_tax(db_path, cfg)
+        cfg.prior_year_state_agi = None
+        cs.save_tax(db_path, cfg)
+        loaded = cs.load_tax(db_path)
+        assert loaded.prior_year_state_agi is None
+        assert loaded.prior_year_agi == 200_000
+
+    def test_import_refuses_a_non_finite_value(self):
+        with pytest.raises(ValueError, match="prior_year_state_agi"):
+            cs.checked_tax_config_from_toml(
+                {"tax": {"safe_harbor": {"prior_year_state_agi": float("inf")}}},
+            )
+
+
 class TestValidateTaxAmounts:
     """A stored non-finite amount 500s the estimate on the way out."""
 
@@ -735,6 +773,7 @@ class TestValidateTaxAmounts:
         "w2_income", "w2_federal_withholding", "w2_state_withholding",
         "federal_estimated_paid", "state_estimated_paid",
         "prior_year_federal_tax", "prior_year_state_tax", "prior_year_agi",
+        "prior_year_state_agi",
     ])
     @pytest.mark.parametrize("bad", [
         float("inf"), float("nan"), "100", True, 10**400, 1.7e308,

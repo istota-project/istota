@@ -107,6 +107,47 @@ class TestJurisdictionRegistry:
         assert by_code["CA"]["has_bundled_data"] is True
         assert by_code["TX"]["has_bundled_data"] is False
 
+    def test_carries_the_filing_statuses_with_their_labels(self, client):
+        # The settings page takes its options from here rather than holding a
+        # second copy of the list.
+        body = client.get(f"{API}/config/tax/jurisdictions").json()
+        assert body["filing_statuses"] == [
+            {"value": "single", "label": "Single"},
+            {"value": "mfj", "label": "Married filing jointly"},
+            {"value": "mfs", "label": "Married filing separately"},
+            {"value": "hoh", "label": "Head of household"},
+        ]
+
+    def test_carries_the_safe_harbor_agi_threshold_per_status(self, client):
+        body = client.get(f"{API}/config/tax/jurisdictions").json()
+        assert body["safe_harbor_agi_threshold"] == {
+            "single": 150_000, "mfj": 150_000, "mfs": 75_000, "hoh": 150_000,
+        }
+
+
+class TestFilingStatusSetting:
+    @pytest.mark.parametrize("status", ["single", "mfj", "mfs", "hoh"])
+    def test_each_of_the_four_round_trips(self, client, status):
+        resp = client.put(f"{API}/config/tax", json={"filing_status": status})
+        assert resp.status_code == 200
+        assert client.get(f"{API}/config/tax").json()["tax"]["filing_status"] == status
+
+    def test_a_fifth_status_is_refused(self, client):
+        client.put(f"{API}/config/tax", json={"filing_status": "hoh"})
+        resp = client.put(f"{API}/config/tax", json={"filing_status": "qss"})
+        assert resp.status_code == 400
+        assert "qss" in resp.json()["error"]
+        assert client.get(f"{API}/config/tax").json()["tax"]["filing_status"] == "hoh"
+
+    def test_the_estimate_reports_the_label_and_threshold(self, ctx, client):
+        config_store.save_tax(
+            ctx.db_path, TaxConfig(tax_year=2026, filing_status="mfs"),
+        )
+        body = client.get(f"{API}/tax/estimate").json()
+        assert body["filing_status"] == "mfs"
+        assert body["filing_status_label"] == "Married filing separately"
+        assert body["safe_harbor_agi_threshold"] == 75_000
+
 
 class TestResolvedRates:
     def test_reports_the_figures_actually_in_use(self, client):
@@ -195,8 +236,69 @@ class TestResolvedRates:
 
     def test_bad_filing_status_rejected(self, client):
         assert client.get(
-            f"{API}/config/tax/resolved?filing_status=hoh"
+            f"{API}/config/tax/resolved?filing_status=qss"
         ).status_code == 400
+
+
+class TestResolvedSafeHarborRule:
+    """The state block names the state's own safe-harbor rule (#1075)."""
+
+    def _state(self, client, query=""):
+        client.put(f"{API}/config/tax", json={"tax_year": 2026, "state": "CA"})
+        return client.get(f"{API}/config/tax/resolved{query}").json()["state"]
+
+    def test_a_bundled_rule_for_the_requested_status(self, client):
+        state = self._state(client)
+        rule = state["safe_harbor"]
+        assert rule["current_year_share"] == 0.90
+        assert rule["prior_year"] == {
+            "share": 1.00, "higher_share": 1.10, "higher_when_agi_over": 150_000,
+            "agi_basis": "state", "excluded_when_current_agi_at_least": 1_000_000,
+        }
+        assert "540-ES" in rule["provenance"]["source"]
+        assert rule["provenance"]["year"] == 2026
+        assert state["safe_harbor_omitted_reason"] == ""
+        mfs = self._state(client, "?filing_status=mfs")["safe_harbor"]["prior_year"]
+        assert mfs["higher_when_agi_over"] == 75_000
+        assert mfs["excluded_when_current_agi_at_least"] == 500_000
+
+    def test_a_rule_with_no_higher_tier(self, client):
+        prior = self._state(client, "?state=GA")["safe_harbor"]["prior_year"]
+        assert prior["share"] == 1.00
+        assert prior["higher_share"] is None
+        assert prior["agi_basis"] is None
+
+    @pytest.mark.parametrize("code", ["NY", "TX", "ZZ"])
+    def test_no_rule_is_null(self, client, code):
+        state = self._state(client, f"?state={code}")
+        assert state["safe_harbor"] is None
+        assert state["safe_harbor_omitted_reason"] == ""
+
+    def test_an_omitted_rule_says_why(self, client, monkeypatch):
+        import copy
+        import json
+
+        from istota.money import routes
+        from istota.money.core import tax_data
+
+        raw = copy.deepcopy(json.loads(tax_data.DATA_PATH.read_text(encoding="utf-8")))
+        del raw["states"]["CO"]["safe_harbor"]
+        raw["omitted_safe_harbor"]["CO"] = "Not confirmed for this test."
+        rates = tax_data.TaxRates(raw)
+        monkeypatch.setattr(routes, "load_tax_rates", lambda: rates)
+        state = self._state(client, "?state=CO")
+        assert state["available"] is True
+        assert state["safe_harbor"] is None
+        assert state["safe_harbor_omitted_reason"] == "Not confirmed for this test."
+
+    def test_the_estimate_carries_the_rule(self, ctx, client):
+        config_store.save_tax(
+            ctx.db_path, TaxConfig(tax_year=2026, filing_status="single", state="CO"),
+        )
+        body = client.get(f"{API}/tax/estimate").json()
+        assert body["state_safe_harbor"]["bundled"] is True
+        assert body["state_safe_harbor"]["current_year_share"] == 0.70
+        assert body["state_required_annual_payment"]["current_share"] == 0.70
 
 
 class TestScheduleCrud:
@@ -246,7 +348,7 @@ class TestScheduleCrud:
 
     def test_unknown_filing_status_rejected(self, client):
         resp = client.put(
-            f"{API}/config/tax/schedules/2026/CA/hoh", json={"standard_deduction": 1},
+            f"{API}/config/tax/schedules/2026/CA/qss", json={"standard_deduction": 1},
         )
         assert resp.status_code == 400
 
@@ -803,6 +905,61 @@ def test_a_failed_in_progress_query_leaves_the_estimate(ctx, client, monkeypatch
     body = client.get(f"{API}/tax/estimate?year=2026&quarter=4").json()
     assert body["se_income_ytd"] == 900
     assert body["se_income_in_progress"] is None
+
+
+class TestPriorYearStateAgiThroughTheRoutes:
+    """The prior-year state AGI follows the federal one's path through the routes."""
+
+    JSON_HEADERS = {"Content-Type": "application/json"}
+
+    def _get(self, client):
+        return client.get(f"{API}/config/tax").json()["tax"]["prior_year_state_agi"]
+
+    def test_round_trips_and_clears(self, client):
+        assert self._get(client) is None
+        assert client.put(
+            f"{API}/config/tax", json={"prior_year_state_agi": 0},
+        ).status_code == 200
+        assert self._get(client) == 0
+        assert client.put(
+            f"{API}/config/tax", json={"prior_year_state_agi": None},
+        ).status_code == 200
+        assert self._get(client) is None
+
+    def test_a_negative_is_accepted(self, client):
+        assert client.put(
+            f"{API}/config/tax", json={"prior_year_state_agi": -8_000},
+        ).status_code == 200
+        assert self._get(client) == -8_000
+
+    def test_clearing_it_leaves_the_federal_agi(self, client):
+        client.put(f"{API}/config/tax", json={
+            "prior_year_agi": 210_000, "prior_year_state_agi": 205_000,
+        })
+        client.put(f"{API}/config/tax", json={"prior_year_state_agi": None})
+        tax = client.get(f"{API}/config/tax").json()["tax"]
+        assert tax["prior_year_state_agi"] is None
+        assert tax["prior_year_agi"] == 210_000
+
+    @pytest.mark.parametrize("literal", ["Infinity", "NaN", '"100"', "true"])
+    def test_a_non_number_is_refused(self, ctx, client, literal):
+        config_store.save_tax(ctx.db_path, TaxConfig(tax_year=2026))
+        resp = client.put(
+            f"{API}/config/tax",
+            content='{"prior_year_state_agi": %s}' % literal,
+            headers=self.JSON_HEADERS,
+        )
+        assert resp.status_code == 400
+        assert "prior_year_state_agi" in resp.json()["error"]
+        assert self._get(client) is None
+
+    def test_the_estimate_runs_with_it_set(self, ctx, client):
+        config_store.save_tax(ctx.db_path, TaxConfig(
+            tax_year=2026, state="CA", w2_income=100_000,
+            prior_year_state_tax=5_000, prior_year_state_agi=160_000,
+        ))
+        resp = client.get(f"{API}/tax/estimate?method=safe_harbor&quarter=1&year=2026")
+        assert resp.status_code == 200
 
 
 class TestPriorYearAgiThroughTheRoutes:

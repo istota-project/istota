@@ -31,6 +31,16 @@ export function formatDecimal(value: number): string {
   });
 }
 
+/** A statutory dollar figure as the tax forms print it: `$150,000`. */
+export function formatWholeDollar(value: number): string {
+  return '$' + value.toLocaleString(undefined, { maximumFractionDigits: 0 });
+}
+
+/** A share as the tax forms print it: `90%`, `110%`, `17.5%`. */
+export function formatShare(share: number): string {
+  return `${Number((share * 100).toFixed(1))}%`;
+}
+
 /** A signed amount with its currency: `-1,234.56 USD`. */
 export function formatAmount(value: number, currency: string): string {
   const sign = value < 0 ? '-' : '';

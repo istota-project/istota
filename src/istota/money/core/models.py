@@ -256,7 +256,7 @@ class Invoice:
 @dataclass
 class TaxConfig:
     """Configuration for estimated quarterly tax calculations."""
-    filing_status: str = "mfj"  # "mfj" | "single"
+    filing_status: str = "mfj"  # one of config_store.FILING_STATUSES
     tax_year: int = 2026
     # Two-letter state code, or "" for no state tax. "" is a real choice — the
     # nine states with no broad-based income tax, or a user who does not want a
@@ -282,6 +282,10 @@ class TaxConfig:
     # AGI on the prior year's return, which decides 100% or 110% of the tax
     # above. None is unknown, not zero: a real AGI can be 0 or negative.
     prior_year_agi: float | None = None
+    # The prior year's state AGI, for a state whose own rule measures its
+    # higher prior-year share on state AGI (California). None, as above, is
+    # unknown; the federal AGI then stands in.
+    prior_year_state_agi: float | None = None
     # Rate overrides for the configured (tax_year, state, filing_status).
     # None means "use the bundled data"; these are user corrections, not the
     # shipped values. Resolution order per field is override, then bundled,
@@ -380,13 +384,24 @@ class QuarterlyTaxEstimate:
     # Cumulative fraction of the state liability due by each quarter, so the
     # explainer can describe the schedule in force rather than California's.
     state_installment_schedule: list = field(default_factory=list)
-    # The prior-year AGI the safe harbor was keyed on (None: not entered, so
-    # 110% was assumed) and the multiplier used, None when no prior-year tax
-    # is entered.
+    # The prior-year AGI the federal safe harbor was keyed on (None: not
+    # entered, so 110% was assumed) and the federal multiplier used, None when
+    # no prior-year federal tax is entered. The state's own shares are on
+    # `state_required_annual_payment` and `state_safe_harbor`.
     prior_year_agi: float | None = None
     safe_harbor_multiplier: float | None = None
+    # The status as the page prints it, and the federal 110% AGI threshold for
+    # it, so neither page carries its own table ($75,000 MFS, $150,000 else).
+    filing_status_label: str = ""
+    safe_harbor_agi_threshold: float = 0.0
     # Form 1040-ES line 12c per jurisdiction, from `tax.required_annual_payment`:
     # amount, basis ("current_year" | "prior_year"), current_year (line 12a),
-    # prior_year (line 12b, None when not entered).
+    # prior_year (line 12b, None when not applied), current_share, prior_share
+    # (None when not applied) and prior_year_excluded (a state's high-income
+    # exclusion removed a prior-year tax that was entered).
     federal_required_annual_payment: dict = field(default_factory=dict)
     state_required_annual_payment: dict = field(default_factory=dict)
+    # The state's own safe-harbor rule as the page describes it, from
+    # `tax._state_safe_harbor_view`; None when no state is computed. `bundled`
+    # False means the federal rule was applied, with `omitted_reason` if any.
+    state_safe_harbor: dict | None = None

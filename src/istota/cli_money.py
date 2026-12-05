@@ -447,6 +447,7 @@ _TAX_OPTIONS_KEYS = {"enable_qbi_deduction"}
 _TAX_ACCOUNTS_KEYS = {"se_income", "se_expenses"}
 _TAX_SAFE_HARBOR_KEYS = {
     "prior_year_federal_tax", "prior_year_state_tax", "prior_year_agi",
+    "prior_year_state_agi",
 }
 _TAX_RATES_KEYS = {
     "ss_wage_base", "ss_rate", "medicare_rate", "se_taxable_fraction",
@@ -814,6 +815,8 @@ def _merge_tax(db_path, data: dict):
         existing.prior_year_state_tax = incoming.prior_year_state_tax
     if "prior_year_agi" in safe:
         existing.prior_year_agi = incoming.prior_year_agi
+    if "prior_year_state_agi" in safe:
+        existing.prior_year_state_agi = incoming.prior_year_state_agi
 
     accounts = tax_data.get("accounts") or {}
     if "se_income" in accounts:
@@ -1175,7 +1178,7 @@ def _add_tax(sub) -> None:
 
     setp = s.add_parser("set", help="Set scalar tax fields")
     setp.add_argument("--user", "-u", required=True)
-    setp.add_argument("--filing-status", choices=("mfj", "single"))
+    setp.add_argument("--filing-status", choices=config_store.FILING_STATUSES)
     setp.add_argument("--tax-year", type=int)
     setp.add_argument(
         "--state",
@@ -1194,11 +1197,27 @@ def _add_tax(sub) -> None:
     agi = setp.add_mutually_exclusive_group()
     agi.add_argument(
         "--prior-year-agi", type=float,
-        help="AGI on last year's return; over $150,000 the safe harbor is 110%%",
+        help=(
+            "AGI on last year's return; over $150,000 ($75,000 married filing "
+            "separately) the safe harbor is 110%%"
+        ),
     )
     agi.add_argument(
         "--clear-prior-year-agi", action="store_true",
         help="Forget the prior-year AGI (the safe harbor then assumes 110%%)",
+    )
+    state_agi = setp.add_mutually_exclusive_group()
+    state_agi.add_argument(
+        "--prior-year-state-agi", type=float,
+        help=(
+            "State AGI on last year's state return, for a state whose safe "
+            "harbor is measured on it (California, Iowa, Kentucky); unset, "
+            "federal AGI is used"
+        ),
+    )
+    state_agi.add_argument(
+        "--clear-prior-year-state-agi", action="store_true",
+        help="Forget the prior-year state AGI (federal AGI then stands in)",
     )
 
     rates = s.add_parser("rates", help="Manage year-keyed rates")
@@ -1242,7 +1261,9 @@ def _add_tax(sub) -> None:
         "--jurisdiction", required=True,
         help="'federal' or a two-letter state code",
     )
-    sset.add_argument("--filing-status", required=True, choices=("mfj", "single"))
+    sset.add_argument(
+        "--filing-status", required=True, choices=config_store.FILING_STATUSES,
+    )
     sset.add_argument("--standard-deduction", type=float)
     sset.add_argument(
         "--brackets-json",
@@ -1252,7 +1273,9 @@ def _add_tax(sub) -> None:
     srm.add_argument("--user", "-u", required=True)
     srm.add_argument("--year", type=int, required=True)
     srm.add_argument("--jurisdiction", required=True)
-    srm.add_argument("--filing-status", required=True, choices=("mfj", "single"))
+    srm.add_argument(
+        "--filing-status", required=True, choices=config_store.FILING_STATUSES,
+    )
     sls = ss_.add_parser("list", help="List stored overrides")
     sls.add_argument("--user", "-u", required=True)
 
@@ -1350,6 +1373,10 @@ def _tax_set(args, istota_config) -> int:
         cfg.prior_year_agi = args.prior_year_agi
     if args.clear_prior_year_agi:
         cfg.prior_year_agi = None
+    if args.prior_year_state_agi is not None:
+        cfg.prior_year_state_agi = args.prior_year_state_agi
+    if args.clear_prior_year_state_agi:
+        cfg.prior_year_state_agi = None
     after = _tax_snapshot(cfg)
     try:
         # argparse's float takes "inf" and "nan".
@@ -1378,6 +1405,7 @@ def _tax_snapshot(cfg) -> dict:
         "prior_year_federal_tax": cfg.prior_year_federal_tax,
         "prior_year_state_tax": cfg.prior_year_state_tax,
         "prior_year_agi": cfg.prior_year_agi,
+        "prior_year_state_agi": cfg.prior_year_state_agi,
     }
 
 

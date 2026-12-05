@@ -1,0 +1,166 @@
+import { expect, it } from 'vitest';
+import { Readable } from 'node:stream';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { ViteDevServer } from 'vite';
+import type { TaxEstimateResponse } from '$lib/money/api';
+import { mockApi } from '../../../../vite-mock-api';
+
+// The estimate mock is a port of tax.py, so these drive it through its routes
+// the way the taxes and settings pages do: one bundled rule (Colorado, 70%),
+// California's state-AGI basis, an unbundled state, and a separate return.
+
+function mockServer() {
+  let middleware: (req: IncomingMessage, res: ServerResponse, next: () => void) => void;
+  const configure = mockApi().configureServer as (server: ViteDevServer) => void;
+  configure({
+    middlewares: {
+      use: (handler: typeof middleware) => {
+        middleware = handler;
+      },
+    },
+  } as ViteDevServer);
+  return function request(method: string, path: string, body?: unknown) {
+    return new Promise<{ status: number; body: any }>((resolve) => {
+      const req = Readable.from(body ? [Buffer.from(JSON.stringify(body))] : []) as IncomingMessage;
+      req.method = method;
+      req.url = `/istota/api${path}`;
+      const res = {
+        statusCode: 200,
+        setHeader() {},
+        end(raw: string) {
+          resolve({ status: res.statusCode, body: JSON.parse(raw) });
+        },
+      } as unknown as ServerResponse;
+      middleware(req, res, () => resolve({ status: 404, body: null }));
+    });
+  };
+}
+
+const request = mockServer();
+
+async function estimateWith(config: Record<string, unknown>): Promise<TaxEstimateResponse> {
+  const put = await request('PUT', '/money/config/tax', config);
+  expect(put.status).toBe(200);
+  const got = await request('GET', '/money/tax/estimate');
+  expect(got.status).toBe(200);
+  return got.body;
+}
+
+it("follows Colorado's own 70% rule on a separate return", async () => {
+  const est = await estimateWith({
+    state: 'CO',
+    filing_status: 'mfs',
+    prior_year_federal_tax: 20_000,
+    prior_year_state_tax: 5_000,
+    prior_year_agi: 80_000,
+    prior_year_state_agi: null,
+  });
+  expect(est.filing_status_label).toBe('Married filing separately');
+  expect(est.safe_harbor_agi_threshold).toBe(75_000);
+  // 80,000 is over the separate-return threshold, so 110% federally too.
+  expect(est.safe_harbor_multiplier).toBe(1.1);
+  expect(est.federal_required_annual_payment).toMatchObject({
+    current_share: 0.9,
+    prior_share: 1.1,
+    prior_year_excluded: false,
+  });
+
+  const rap = est.state_required_annual_payment;
+  expect(rap.current_share).toBe(0.7);
+  expect(rap.prior_share).toBe(1.1);
+  expect(rap.current_year).toBeCloseTo(est.state_tax * 0.7, 6);
+  expect(rap.prior_year).toBeCloseTo(5_500, 6);
+  expect(est.state_safe_harbor).toMatchObject({
+    bundled: true,
+    current_year_share: 0.7,
+    has_prior_year_option: true,
+    prior_year_share: 1,
+    higher_share: 1.1,
+    higher_when_agi_over: 75_000,
+    agi_basis: 'federal',
+    agi_source: 'federal',
+    agi_used: 80_000,
+    agi_assumed: false,
+    excluded_when_current_agi_at_least: null,
+    omitted_reason: '',
+  });
+  expect(est.state_safe_harbor?.provenance?.source).toBeTruthy();
+});
+
+it('reports no federal multiplier when only a prior-year state tax is entered', async () => {
+  const est = await estimateWith({
+    state: 'CO',
+    filing_status: 'single',
+    prior_year_federal_tax: 0,
+    prior_year_state_tax: 5_000,
+    prior_year_agi: 120_000,
+  });
+  expect(est.safe_harbor_multiplier).toBeNull();
+  expect(est.federal_required_annual_payment.prior_share).toBeNull();
+  expect(est.state_required_annual_payment.prior_share).toBe(1);
+});
+
+it("measures California's threshold on state AGI, federal AGI standing in", async () => {
+  const fallback = await estimateWith({
+    state: 'CA',
+    filing_status: 'mfj',
+    prior_year_federal_tax: 20_000,
+    prior_year_state_tax: 5_000,
+    prior_year_agi: 240_000,
+    prior_year_state_agi: null,
+  });
+  expect(fallback.state_safe_harbor).toMatchObject({
+    agi_basis: 'state',
+    agi_source: 'federal',
+    agi_used: 240_000,
+    excluded_when_current_agi_at_least: 1_000_000,
+  });
+  expect(fallback.state_required_annual_payment.prior_share).toBe(1.1);
+
+  const ownAgi = await estimateWith({ prior_year_state_agi: 100_000 });
+  expect(ownAgi.state_safe_harbor).toMatchObject({ agi_source: 'state', agi_used: 100_000 });
+  expect(ownAgi.state_required_annual_payment.prior_share).toBe(1);
+
+  const neither = await estimateWith({ prior_year_agi: null, prior_year_state_agi: null });
+  expect(neither.state_safe_harbor).toMatchObject({ agi_assumed: true, agi_source: null });
+  expect(neither.state_required_annual_payment.prior_share).toBe(1.1);
+});
+
+it('applies the federal rule to a state with no bundled rule', async () => {
+  // New York ships no data, so its brackets are the user's own.
+  const year = (await request('GET', '/money/config/tax')).body.tax.tax_year;
+  const schedule = await request('PUT', `/money/config/tax/schedules/${year}/NY/single`, {
+    brackets: [[0, 0.05]],
+    standard_deduction: 8_000,
+  });
+  expect(schedule.status).toBe(200);
+  const est = await estimateWith({
+    state: 'NY',
+    filing_status: 'single',
+    prior_year_federal_tax: 20_000,
+    prior_year_state_tax: 5_000,
+    prior_year_agi: 120_000,
+    prior_year_state_agi: null,
+  });
+  expect(est.state_available).toBe(true);
+  expect(est.state_safe_harbor).toMatchObject({
+    bundled: false,
+    provenance: null,
+    current_year_share: 0.9,
+    has_prior_year_option: true,
+    prior_year_share: 1,
+    higher_share: 1.1,
+    higher_when_agi_over: 150_000,
+    agi_basis: 'federal',
+    agi_source: 'federal',
+    agi_used: 120_000,
+    agi_assumed: false,
+  });
+  expect(est.state_required_annual_payment).toMatchObject({ current_share: 0.9, prior_share: 1 });
+});
+
+it('drops the state safe harbor where there is no state tax', async () => {
+  const est = await estimateWith({ state: 'TX' });
+  expect(est.state_available).toBe(false);
+  expect(est.state_safe_harbor).toBeNull();
+});

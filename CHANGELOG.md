@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`istota doctor --live` runs the model check by hand.** `runtime.model_execution` makes a real, billed model call, so it used to run only from the `self-check` heartbeat. After changing a model, key or provider, `istota doctor --live --only runtime.model_execution` says straight away whether a task can run.
 - **`istota doctor` says when a newer Baileys release is out, and one script moves the pin.** `whatsapp.baileys_release` warns once a newer release on the pinned line has been on npm for more than 14 days. `scripts/bump-baileys.sh <version>` updates the sidecar's manifest and lockfile, runs its tests, and checks that the library loads in a freshly built sidecar image.
+- **The tax estimate handles married filing separately and head of household.** Both can be picked on the Taxes settings page and with `istota money tax set`, with their own federal and state brackets and standard deductions. Married filing separately also gets its own lower thresholds for the 110% safe harbor and the Additional Medicare Tax, and the taxes page quotes the threshold for your status (ISSUE-1074).
+- **The state's estimated-tax target follows that state's own safe-harbor rule.** The estimate applied the federal 90%, 100% and 110% rule to every state; it now uses each bundled state's rule, such as Colorado's and Georgia's 70% of this year's tax, or California's measuring on California AGI and dropping last year's tax at high incomes. The taxes page shows each side's share and the rule's source, and Settings > Taxes asks for last year's state AGI where the state measures on it (ISSUE-1075).
 
 ### Changed
 

@@ -22,7 +22,17 @@
     "is [0.30, 0.70, 0.70, 1.00] here.",
     "",
     "`starts_from` is the one conformity knob. See STARTING_POINTS in tax_data.py.",
-    "Benefit recapture, exemption phase-outs and per-state credits are not modeled."
+    "Benefit recapture, exemption phase-outs and per-state credits are not modeled.",
+    "",
+    "A state's `safe_harbor` block is its own required-annual-payment rule, keyed by",
+    "year and resolved independently of its rate years. `current_year_share` is the",
+    "share of this year's tax; `prior_year` is null when the state has no prior-year",
+    "option, else `share`, and optionally `higher_share` with `higher_when_agi_over`",
+    "(per filing status, measured on prior-year AGI of `agi_basis`: federal or",
+    "state) and `excluded_when_current_agi_at_least` (per status). `_over` is strictly",
+    "greater, `_at_least` greater-or-equal, as the source words it. A bundled state",
+    "whose rule is unconfirmed goes in `omitted_safe_harbor` with the reason, and the",
+    "estimate applies the federal rule to it."
   ],
   "starting_points": {
     "federal_agi": "Federal AGI, which already carries the above-the-line half-SE deduction. The state's own standard deduction is then subtracted.",
@@ -292,8 +302,8 @@
     "2025": {
       "source": "IRS 2025 Form 1040 instructions; Rev. Proc. 2024-40",
       "source_url": "https://www.irs.gov/pub/irs-pdf/i1040gi.pdf",
-      "verified_on": "2026-12-04",
-      "notes": "Brackets and QBI transcribed from Rev. Proc. 2024-40 sections .01 and .27 (https://www.irs.gov/pub/irs-drop/rp-24-40.pdf), checked against the 2025 Form 1040 instructions (tax computation worksheet) and the 2025 Form 8995 instructions. The standard deduction is not Rev. Proc. 2024-40's $15,000 / $30,000: OBBBA (Pub. L. 119-21, section 70102) raised it for 2025 to $15,750 single / $31,500 joint, as the 2025 Form 1040 instructions state under '2025 Changes'. Social Security wage base from SSA.",
+      "verified_on": "2026-12-05",
+      "notes": "Brackets and QBI transcribed from Rev. Proc. 2024-40 sections .01 (tables 1 to 4) and .27 (https://www.irs.gov/pub/irs-drop/rp-24-40.pdf), checked against the 2025 Form 1040 instructions (tax computation worksheet, sections A to D) and the 2025 Form 8995 instructions. The standard deduction is not Rev. Proc. 2024-40's $15,000 / $30,000 / $22,500: OBBBA (Pub. L. 119-21, section 70102) raised it for 2025 to $15,750 single or married filing separately / $31,500 joint / $23,625 head of household, as the 2025 Form 1040 instructions state under '2025 Changes' and in the standard deduction chart. Additional Medicare Tax thresholds from 26 U.S.C. 3101(b)(2) and the 2025 Form 8959 instructions. Social Security wage base from SSA.",
       "filing_status": {
         "mfj": {
           "standard_deduction": 31500,
@@ -366,6 +376,78 @@
           "qbi_threshold": 197300,
           "qbi_phaseout_range": 50000,
           "additional_medicare_threshold": 200000
+        },
+        "mfs": {
+          "standard_deduction": 15750,
+          "brackets": [
+            [
+              0,
+              0.1
+            ],
+            [
+              11925,
+              0.12
+            ],
+            [
+              48475,
+              0.22
+            ],
+            [
+              103350,
+              0.24
+            ],
+            [
+              197300,
+              0.32
+            ],
+            [
+              250525,
+              0.35
+            ],
+            [
+              375800,
+              0.37
+            ]
+          ],
+          "qbi_threshold": 197300,
+          "qbi_phaseout_range": 50000,
+          "additional_medicare_threshold": 125000
+        },
+        "hoh": {
+          "standard_deduction": 23625,
+          "brackets": [
+            [
+              0,
+              0.1
+            ],
+            [
+              17000,
+              0.12
+            ],
+            [
+              64850,
+              0.22
+            ],
+            [
+              103350,
+              0.24
+            ],
+            [
+              197300,
+              0.32
+            ],
+            [
+              250500,
+              0.35
+            ],
+            [
+              626350,
+              0.37
+            ]
+          ],
+          "qbi_threshold": 197300,
+          "qbi_phaseout_range": 50000,
+          "additional_medicare_threshold": 200000
         }
       },
       "payroll": {
@@ -379,8 +461,8 @@
     "2026": {
       "source": "IRS Rev. Proc. 2025-32",
       "source_url": "https://www.irs.gov/pub/irs-drop/rp-25-32.pdf",
-      "verified_on": "2026-08-01",
-      "notes": "Brackets from Rev. Proc. 2025-32 section 4.01 tables 1 and 3; standard deduction from .14; QBI threshold and phase-in range from .26 (OBBBA section 70105 widened the phase-in range to 150000/75000 from 100000/50000 \u2014 a structural change, not an indexation). Social Security wage base 184500 from the SSA 2026 COLA fact sheet.",
+      "verified_on": "2026-12-05",
+      "notes": "Brackets from Rev. Proc. 2025-32 section 4.01 tables 1 to 4; standard deduction from .14; QBI threshold and phase-in range from .26 (OBBBA section 70105 widened the phase-in range to 150000/75000 from 100000/50000 \u2014 a structural change, not an indexation). Married filing separately has its own QBI row (201775), not the all-other-returns row (201750) single and head of household take. Brackets and standard deductions match Form 1040-ES (2026). Additional Medicare Tax thresholds from 26 U.S.C. 3101(b)(2). Social Security wage base 184500 from the SSA 2026 COLA fact sheet.",
       "filing_status": {
         "mfj": {
           "standard_deduction": 32200,
@@ -453,6 +535,78 @@
           "qbi_threshold": 201750,
           "qbi_phaseout_range": 75000,
           "additional_medicare_threshold": 200000
+        },
+        "mfs": {
+          "standard_deduction": 16100,
+          "brackets": [
+            [
+              0,
+              0.1
+            ],
+            [
+              12400,
+              0.12
+            ],
+            [
+              50400,
+              0.22
+            ],
+            [
+              105700,
+              0.24
+            ],
+            [
+              201775,
+              0.32
+            ],
+            [
+              256225,
+              0.35
+            ],
+            [
+              384350,
+              0.37
+            ]
+          ],
+          "qbi_threshold": 201775,
+          "qbi_phaseout_range": 75000,
+          "additional_medicare_threshold": 125000
+        },
+        "hoh": {
+          "standard_deduction": 24150,
+          "brackets": [
+            [
+              0,
+              0.1
+            ],
+            [
+              17700,
+              0.12
+            ],
+            [
+              67450,
+              0.22
+            ],
+            [
+              105700,
+              0.24
+            ],
+            [
+              201750,
+              0.32
+            ],
+            [
+              256200,
+              0.35
+            ],
+            [
+              640600,
+              0.37
+            ]
+          ],
+          "qbi_threshold": 201750,
+          "qbi_phaseout_range": 75000,
+          "additional_medicare_threshold": 200000
         }
       },
       "payroll": {
@@ -478,8 +632,8 @@
         "2025": {
           "source": "California Franchise Tax Board, 2025 California Tax Rate Schedules",
           "source_url": "https://www.ftb.ca.gov/forms/2025/2025-540-tax-rate-schedules.pdf",
-          "verified_on": "2026-08-01",
-          "notes": "Schedules X and Y, transcribed from the FTB PDF. Standard deduction from the 2026 Form 540-ES line 2b, which is where the FTB states the 2025 amounts. The top bands fold in the 1% Behavioral Health Services Tax (previously Mental Health Services Tax, R&TC 17043) on income over 1000000 \u2014 a fixed threshold, identical for every filing status, never indexed, so joint filers get no doubling and it is NOT twice the single figure like every other band. 2026 is deliberately absent: the FTB indexes on the June-to-June CCPI and publishes in the autumn, and its own 2026 Form 540-ES tells you to use the 2025 tax table.",
+          "verified_on": "2026-12-05",
+          "notes": "Schedules X, Y and Z, transcribed from the FTB PDF. Standard deduction from the 2026 Form 540-ES line 2b, which is where the FTB states the 2025 amounts. The top bands fold in the 1% Behavioral Health Services Tax (previously Mental Health Services Tax, R&TC 17043) on income over 1000000 \u2014 a fixed threshold, identical for every filing status, never indexed, so joint filers get no doubling and it is NOT twice the single figure like every other band. 2026 is deliberately absent: the FTB indexes on the June-to-June CCPI and publishes in the autumn, and its own 2026 Form 540-ES tells you to use the 2025 tax table. Married/RDP filing separately takes Schedule X ('Single or Married/RDP Filing Separately') and the single deduction (5706); head of household takes Schedule Z and the joint deduction (11412), as 2025 Form 540 line 18 and the 2026 Form 540-ES line 2b give them. Schedule Z's printed base tax (3616.45 at 98990, 41394.72 at 505208, 97472.91 at 1010417) recomputes from these bands. Not expressible here: the personal exemption credit (153 per person, phased out).",
           "filing_status": {
             "mfj": {
               "standard_deduction": 11412,
@@ -570,6 +724,122 @@
                   0.133
                 ]
               ]
+            },
+            "mfs": {
+              "standard_deduction": 5706,
+              "brackets": [
+                [
+                  0,
+                  0.01
+                ],
+                [
+                  11079,
+                  0.02
+                ],
+                [
+                  26264,
+                  0.04
+                ],
+                [
+                  41452,
+                  0.06
+                ],
+                [
+                  57542,
+                  0.08
+                ],
+                [
+                  72724,
+                  0.093
+                ],
+                [
+                  371479,
+                  0.103
+                ],
+                [
+                  445771,
+                  0.113
+                ],
+                [
+                  742953,
+                  0.123
+                ],
+                [
+                  1000000,
+                  0.133
+                ]
+              ]
+            },
+            "hoh": {
+              "standard_deduction": 11412,
+              "brackets": [
+                [
+                  0,
+                  0.01
+                ],
+                [
+                  22173,
+                  0.02
+                ],
+                [
+                  52530,
+                  0.04
+                ],
+                [
+                  67716,
+                  0.06
+                ],
+                [
+                  83805,
+                  0.08
+                ],
+                [
+                  98990,
+                  0.093
+                ],
+                [
+                  505208,
+                  0.103
+                ],
+                [
+                  606251,
+                  0.113
+                ],
+                [
+                  1000000,
+                  0.123
+                ],
+                [
+                  1010417,
+                  0.133
+                ]
+              ]
+            }
+          }
+        }
+      },
+      "safe_harbor": {
+        "2026": {
+          "source": "California Franchise Tax Board, 2026 Form 540-ES instructions, sections B and C",
+          "source_url": "https://www.ftb.ca.gov/forms/2026/2026-540-es-instructions.html",
+          "verified_on": "2026-12-05",
+          "notes": "90% of 2026 tax, or 100% of 2025 tax including AMT. 110% when 2025 California AGI is more than $150,000 ($75,000 married/RDP filing separately); the 110% rule does not apply to farmers or fishermen, which the estimate does not check. Taxpayers with 2026 California AGI equal to or greater than $1,000,000 ($500,000 married/RDP filing separately) must figure estimated tax on their 2026 tax (R&TC 19136.3); the estimate measures this on its projected state starting income, which for California is federal AGI. De minimis $500 ($250 married/RDP filing separately), not computed. Installments 30/40/0/30, restated in the same document. Rule year 2026 because the 2026 instructions are the document; the 2025 rule is the same, so a 2025 estimate resolves here as a flagged fallback.",
+          "current_year_share": 0.9,
+          "prior_year": {
+            "share": 1.0,
+            "higher_share": 1.1,
+            "higher_when_agi_over": {
+              "single": 150000,
+              "mfj": 150000,
+              "mfs": 75000,
+              "hoh": 150000
+            },
+            "agi_basis": "state",
+            "excluded_when_current_agi_at_least": {
+              "single": 1000000,
+              "mfj": 1000000,
+              "mfs": 500000,
+              "hoh": 1000000
             }
           }
         }
@@ -582,7 +852,7 @@
           "source": "Colorado Department of Revenue, Individual Income Tax Guide",
           "source_url": "https://tax.colorado.gov/individual-income-tax-guide",
           "verified_on": "2026-08-01",
-          "notes": "Applied to federal taxable income after Colorado additions and subtractions, so there is no separate state standard deduction \u2014 the federal one is already inside the base. The rate is a per-year lookup, not a constant: the TABOR mechanism (SB24-228) temporarily cut it to 4.25% for 2024. Legislative Council's June 2026 forecast expects no trigger for 2026 or 2027.",
+          "notes": "Applied to federal taxable income after Colorado additions and subtractions, so there is no separate state standard deduction \u2014 the federal one is already inside the base. The rate is a per-year lookup, not a constant: the TABOR mechanism (SB24-228) temporarily cut it to 4.25% for 2024. Legislative Council's June 2026 forecast expects no trigger for 2026 or 2027. Married filing separately and head of household take the same flat rate and no deduction.",
           "filing_status": {
             "mfj": {
               "standard_deduction": 0,
@@ -601,7 +871,45 @@
                   0.044
                 ]
               ]
+            },
+            "mfs": {
+              "standard_deduction": 0,
+              "brackets": [
+                [
+                  0,
+                  0.044
+                ]
+              ]
+            },
+            "hoh": {
+              "standard_deduction": 0,
+              "brackets": [
+                [
+                  0,
+                  0.044
+                ]
+              ]
             }
+          }
+        }
+      },
+      "safe_harbor": {
+        "2025": {
+          "source": "Colorado Department of Revenue, DR 0204 (09/25/25), tax year 2025, Part 2 lines 2-7",
+          "source_url": "https://tax.colorado.gov/sites/tax/files/documents/DR0204_2025.pdf",
+          "verified_on": "2026-12-05",
+          "notes": "70% of current-year net Colorado tax (line 4b). 100% of prior-year tax requires a 12-month prior year and a filed Colorado return, which the estimate does not check. 110% when prior-year federal AGI is over $150,000 ($75,000 married filing separately) (line 5b). De minimis: no payment is required when the tax less $1,000 and withholding is zero or less; not computed. No 2026 revision found.",
+          "current_year_share": 0.7,
+          "prior_year": {
+            "share": 1.0,
+            "higher_share": 1.1,
+            "higher_when_agi_over": {
+              "single": 150000,
+              "mfj": 150000,
+              "mfs": 75000,
+              "hoh": 150000
+            },
+            "agi_basis": "federal"
           }
         }
       }
@@ -610,10 +918,10 @@
       "starts_from": "federal_agi",
       "years": {
         "2026": {
-          "source": "Georgia HB 463 (2026), enrolled text amending O.C.G.A. 48-7-20 and 48-7-27; corroborated by the Office of the Governor and the GA DOR Employer's Withholding Tax Guide 2026",
+          "source": "Georgia HB 463 (2026), enrolled text amending O.C.G.A. 48-7-20 and 48-7-27; corroborated by the Office of the Governor and the GA DOR Employer's Withholding Tax Guide 2026; GA DOR Important Tax Updates, 2026 changes, for head of household and married filing separately",
           "source_url": "https://www.legis.ga.gov/api/legislation/document/20252026/249080",
-          "verified_on": "2026-08-01",
-          "notes": "HB 463 cut the rate from 5.19% to 4.99% retroactive to 1 January 2026, after most secondary comparison tables were compiled \u2014 a table published early in 2026 will say 5.19%. Withholding split mid-year but the annual return rate is 4.99% for all of 2026. Further cuts to a 3.99% floor are revenue-trigger contingent. DO NOT 'correct' the standard deduction: 30000/15000 coincidentally equals the FEDERAL 2025 figure, which looks exactly like the copy-forward defect this file exists to prevent, but it is Georgia's own number. The enrolled bill strikes '$24,000.00' and inserts '$30,000.00' for a joint return, and strikes '$12,000.00' inserts '$15,000.00' for a single or separate return. The 24000/12000 figures a reader may remember are the pre-HB-463 amounts.",
+          "verified_on": "2026-12-05",
+          "notes": "HB 463 cut the rate from 5.19% to 4.99% retroactive to 1 January 2026, after most secondary comparison tables were compiled \u2014 a table published early in 2026 will say 5.19%. Withholding split mid-year but the annual return rate is 4.99% for all of 2026. Further cuts to a 3.99% floor are revenue-trigger contingent. DO NOT 'correct' the standard deduction: 30000/15000 coincidentally equals the FEDERAL 2025 figure, which looks exactly like the copy-forward defect this file exists to prevent, but it is Georgia's own number. The enrolled bill strikes '$24,000.00' and inserts '$30,000.00' for a joint return, and strikes '$12,000.00' inserts '$15,000.00' for a single or separate return. The 24000/12000 figures a reader may remember are the pre-HB-463 amounts. Head of household and married filing separately take 15000: the DOR's 2026 changes give '$15,000 for single taxpayers, heads of households, and married taxpayers filing separately'.",
           "filing_status": {
             "mfj": {
               "standard_deduction": 30000,
@@ -632,7 +940,37 @@
                   0.0499
                 ]
               ]
+            },
+            "mfs": {
+              "standard_deduction": 15000,
+              "brackets": [
+                [
+                  0,
+                  0.0499
+                ]
+              ]
+            },
+            "hoh": {
+              "standard_deduction": 15000,
+              "brackets": [
+                [
+                  0,
+                  0.0499
+                ]
+              ]
             }
+          }
+        }
+      },
+      "safe_harbor": {
+        "2025": {
+          "source": "Georgia Department of Revenue, Form 500 UET (Rev. 07/15/25), for tax years 2025 and later, lines 4-5 and Instruction D",
+          "source_url": "https://dor.georgia.gov/document/document/beginning-or-after-january-1-2025-500-uet-underpayment-estimated-tax-individuals/download",
+          "verified_on": "2026-12-05",
+          "notes": "70% of the current year's tax, or 100% of the preceding year's tax, which requires a 12-month preceding-year return (not checked). No higher tier. Georgia's three further exceptions in Instruction D are not computed.",
+          "current_year_share": 0.7,
+          "prior_year": {
+            "share": 1.0
           }
         }
       }
@@ -644,7 +982,7 @@
           "source": "Iowa Department of Revenue, 2026 IA 1040ES",
           "source_url": "https://revenue.iowa.gov/media/2725/download",
           "verified_on": "2026-08-01",
-          "notes": "The 2026 estimated-tax worksheet runs federal taxable income -> Iowa modifications -> Iowa taxable income x 3.8%. Do NOT use the deduction amounts in the 2026 withholding formula: that form warns they are a withholding construct, not a standard deduction. The $40/$80 personal credits are not modeled. A stale IDR page still describes HF 2317's 3.9% for 2026; SF 2442 superseded it.",
+          "notes": "The 2026 estimated-tax worksheet runs federal taxable income -> Iowa modifications -> Iowa taxable income x 3.8%. Do NOT use the deduction amounts in the 2026 withholding formula: that form warns they are a withholding construct, not a standard deduction. The $40/$80 personal credits are not modeled. A stale IDR page still describes HF 2317's 3.9% for 2026; SF 2442 superseded it. Married filing separately and head of household take the same flat rate and no deduction.",
           "filing_status": {
             "mfj": {
               "standard_deduction": 0,
@@ -663,7 +1001,45 @@
                   0.038
                 ]
               ]
+            },
+            "mfs": {
+              "standard_deduction": 0,
+              "brackets": [
+                [
+                  0,
+                  0.038
+                ]
+              ]
+            },
+            "hoh": {
+              "standard_deduction": 0,
+              "brackets": [
+                [
+                  0,
+                  0.038
+                ]
+              ]
             }
+          }
+        }
+      },
+      "safe_harbor": {
+        "2026": {
+          "source": "Iowa Department of Revenue, 2026 IA 1040ES (45-009a); 2025 IA 2210 (45-007a) lines 3-8 and instructions (45-007c)",
+          "source_url": "https://revenue.iowa.gov/media/2725/download",
+          "verified_on": "2026-12-05",
+          "notes": "90% of current-year tax, or 100% of prior-year tax less credits, which requires a 12-month prior year (not checked). 110% when prior-year federal AGI plus Iowa net modifications (IA 1040 line 3, Iowa's own AGI) is over $150,000 ($75,000 married filing separately). The 2026 IA 1040ES repeats the 100%/110% rule; the 2025 IA 2210 is https://revenue.iowa.gov/media/4399/download. Iowa's due dates are April 30, June 30, September 30 and January 31, not the federal dates; the estimate uses the federal ones. De minimis $1,000 for 2026, not computed.",
+          "current_year_share": 0.9,
+          "prior_year": {
+            "share": 1.0,
+            "higher_share": 1.1,
+            "higher_when_agi_over": {
+              "single": 150000,
+              "mfj": 150000,
+              "mfs": 75000,
+              "hoh": 150000
+            },
+            "agi_basis": "state"
           }
         }
       }
@@ -674,8 +1050,8 @@
         "2026": {
           "source": "Illinois DOR Informational Bulletin FY 2026-15; 35 ILCS 5/203",
           "source_url": "https://tax.illinois.gov/research/publications/bulletins/fy-2026-15.html",
-          "verified_on": "2026-08-01",
-          "notes": "Base income is federal AGI as modified. No standard deduction; a personal exemption of 2925 per person instead. Not modeled: the additional 1000 for 65+ or blind, and the hard cliff that removes the exemption entirely above 500000 AGI joint / 250000 otherwise.",
+          "verified_on": "2026-12-05",
+          "notes": "Base income is federal AGI as modified. No standard deduction; a personal exemption of 2925 per person instead. Not modeled: the additional 1000 for 65+ or blind, and the hard cliff that removes the exemption entirely above 500000 AGI joint / 250000 otherwise. Married filing separately and head of household take one 2925 exemption. The 250000 cliff applies to both and is not expressible here.",
           "filing_status": {
             "mfj": {
               "standard_deduction": 0,
@@ -696,7 +1072,39 @@
                 ]
               ],
               "personal_exemption": 2925
+            },
+            "mfs": {
+              "standard_deduction": 0,
+              "brackets": [
+                [
+                  0,
+                  0.0495
+                ]
+              ],
+              "personal_exemption": 2925
+            },
+            "hoh": {
+              "standard_deduction": 0,
+              "brackets": [
+                [
+                  0,
+                  0.0495
+                ]
+              ],
+              "personal_exemption": 2925
             }
+          }
+        }
+      },
+      "safe_harbor": {
+        "2025": {
+          "source": "Illinois Department of Revenue, 2025 IL-2210 lines 6-7 and instructions (R-12/25); 2026 IL-1040-ES",
+          "source_url": "https://tax.illinois.gov/content/dam/soi/en/web/tax/forms/incometax/documents/currentyear/individual/il-2210.pdf",
+          "verified_on": "2026-12-05",
+          "notes": "\"The lesser of 100 percent of the prior year's tax liability or 90 percent of the current year's.\" No higher tier. The 2026 IL-1040-ES is in the same folder. De minimis $1,000, not computed.",
+          "current_year_share": 0.9,
+          "prior_year": {
+            "share": 1.0
           }
         }
       }
@@ -707,8 +1115,8 @@
         "2026": {
           "source": "Indiana DOR Departmental Notice #1, effective 1 January 2026",
           "source_url": "https://www.in.gov/dor/files/dn01.pdf",
-          "verified_on": "2026-08-01",
-          "notes": "No standard deduction; a 1000 per-person exemption instead. NOT modeled: Indiana county income taxes, which apply on top of the state rate \u2014 an Indiana filer's real rate is never just this one. Dependent and 65+/blind exemptions are also not modeled.",
+          "verified_on": "2026-12-05",
+          "notes": "No standard deduction; a 1000 per-person exemption instead. NOT modeled: Indiana county income taxes, which apply on top of the state rate \u2014 an Indiana filer's real rate is never just this one. Dependent and 65+/blind exemptions are also not modeled. Married filing separately and head of household take one 1000 exemption.",
           "filing_status": {
             "mfj": {
               "standard_deduction": 0,
@@ -729,7 +1137,47 @@
                 ]
               ],
               "personal_exemption": 1000
+            },
+            "mfs": {
+              "standard_deduction": 0,
+              "brackets": [
+                [
+                  0,
+                  0.0295
+                ]
+              ],
+              "personal_exemption": 1000
+            },
+            "hoh": {
+              "standard_deduction": 0,
+              "brackets": [
+                [
+                  0,
+                  0.0295
+                ]
+              ],
+              "personal_exemption": 1000
             }
+          }
+        }
+      },
+      "safe_harbor": {
+        "2026": {
+          "source": "Indiana Department of Revenue, \"Estimated payments\"; 2025 Schedule IT-2210A instructions (State Form 48437, R25/9-25), line G and CAUTION box",
+          "source_url": "https://www.in.gov/dor/i-need-to/make-a-payment/estimated-payments/",
+          "verified_on": "2026-12-05",
+          "notes": "90% of current-year tax, or 100% of last year's tax. 110% when prior-year federal AGI (Form IT-40 line 1) is over $150,000 ($75,000 if the current year's status is married filing separately, as federally). The AGI year and threshold are from IT-2210A line G, https://forms.in.gov/Download.aspx?id=16928, read from the Wayback Machine snapshot of 2026-05-19 because forms.in.gov is behind a Cloudflare challenge. De minimis $1,000 of state and county tax (IT-2210A line F), not computed.",
+          "current_year_share": 0.9,
+          "prior_year": {
+            "share": 1.0,
+            "higher_share": 1.1,
+            "higher_when_agi_over": {
+              "single": 150000,
+              "mfj": 150000,
+              "mfs": 75000,
+              "hoh": 150000
+            },
+            "agi_basis": "federal"
           }
         }
       }
@@ -738,10 +1186,10 @@
       "starts_from": "federal_agi",
       "years": {
         "2026": {
-          "source": "Kentucky DOR, 2026 Standard Deduction announcement and 2026 Withholding Formula",
+          "source": "Kentucky DOR, 2026 Standard Deduction announcement and 2026 Withholding Formula; 2025 Form 740 instructions (filing status, line 10) for married filing separately and head of household",
           "source_url": "https://revenue.ky.gov/News/Pages/Kentucky-DOR-Announces-2026-Standard-Deduction.aspx",
-          "verified_on": "2026-08-01",
-          "notes": "HB 1 (2025) cut the rate from 4.0% to 3.5%. The standard deduction is the same figure for both filing statuses. No personal exemption \u2014 KRS 141.019(2)(g) denies the IRC 151 deduction; only small credits remain. The DOR's own income-tax landing page still says 4%; it is stale. The trigger for a 2027 cut was not met.",
+          "verified_on": "2026-12-05",
+          "notes": "HB 1 (2025) cut the rate from 4.0% to 3.5%. The standard deduction is the same figure for every filing status; on a separate return each spouse takes one. Kentucky has no head of household status: the 2025 Form 740 instructions file a federal head of household filer as single (filing status 1), so the hoh block holds single's figures. No personal exemption \u2014 KRS 141.019(2)(g) denies the IRC 151 deduction; only small credits remain. The DOR's own income-tax landing page still says 4%; it is stale. The trigger for a 2027 cut was not met.",
           "filing_status": {
             "mfj": {
               "standard_deduction": 3360,
@@ -760,7 +1208,45 @@
                   0.035
                 ]
               ]
+            },
+            "mfs": {
+              "standard_deduction": 3360,
+              "brackets": [
+                [
+                  0,
+                  0.035
+                ]
+              ]
+            },
+            "hoh": {
+              "standard_deduction": 3360,
+              "brackets": [
+                [
+                  0,
+                  0.035
+                ]
+              ]
             }
+          }
+        }
+      },
+      "safe_harbor": {
+        "2025": {
+          "source": "Kentucky Department of Revenue, 2025 Form 2210-K (42A740-S1, 10-25), Part II lines 5-8 and \"Higher income taxpayers\"; 2025 Form 740 instructions, \"2026 Estimated Tax Payments\"",
+          "source_url": "https://revenue.ky.gov/Forms/2210-K%20(2025).pdf",
+          "verified_on": "2026-12-05",
+          "notes": "90% of current-year tax, or 100% of prior-year tax, which requires a 12-month prior year (not checked). 110% when prior-year Kentucky AGI is over $150,000 ($75,000 if the prior year's status was married filing separately). Kentucky keys the $75,000 on the prior year's status; the estimate uses the configured status, which differs only for someone whose status changed. Kentucky has no head-of-household status, so a federal head-of-household filer files as single and takes $150,000. De minimis $500, not computed. The Form 740 instructions are https://revenue.ky.gov/Forms/740%20Packet%20Instructions.pdf.",
+          "current_year_share": 0.9,
+          "prior_year": {
+            "share": 1.0,
+            "higher_share": 1.1,
+            "higher_when_agi_over": {
+              "single": 150000,
+              "mfj": 150000,
+              "mfs": 75000,
+              "hoh": 150000
+            },
+            "agi_basis": "state"
           }
         }
       }
@@ -771,8 +1257,8 @@
         "2026": {
           "source": "Louisiana Department of Revenue, Form IT-540ESi (2026)",
           "source_url": "https://dam.ldr.la.gov/taxforms/IT540ESi-2026.pdf",
-          "verified_on": "2026-08-01",
-          "notes": "Act 11 (2025). The form starts from estimated federal AGI. The deduction is CPI-indexed from 1 January 2026 and the form labels these amounts 'estimated'. No personal exemption \u2014 it was folded into the deduction and the dependent/blind/65+ exemptions were repealed. The old rate trigger has itself been repealed.",
+          "verified_on": "2026-12-05",
+          "notes": "Act 11 (2025). The form starts from estimated federal AGI. The deduction is CPI-indexed from 1 January 2026 and the form labels these amounts 'estimated'. No personal exemption \u2014 it was folded into the deduction and the dependent/blind/65+ exemptions were repealed. The old rate trigger has itself been repealed. Married filing separately takes the single deduction (12875) and head of household the joint one (25750), per the 2026 IT-540ESi worksheet line 3.",
           "filing_status": {
             "mfj": {
               "standard_deduction": 25750,
@@ -791,7 +1277,37 @@
                   0.03
                 ]
               ]
+            },
+            "mfs": {
+              "standard_deduction": 12875,
+              "brackets": [
+                [
+                  0,
+                  0.03
+                ]
+              ]
+            },
+            "hoh": {
+              "standard_deduction": 25750,
+              "brackets": [
+                [
+                  0,
+                  0.03
+                ]
+              ]
             }
+          }
+        }
+      },
+      "safe_harbor": {
+        "2025": {
+          "source": "Louisiana Department of Revenue, R-210R (1/26), tax year 2025, Section 1; 2026 IT-540ESi",
+          "source_url": "https://dam.ldr.la.gov/taxforms/210R-1-26-F.pdf",
+          "verified_on": "2026-12-05",
+          "notes": "90% of current-year tax, or 100% of prior-year tax (La. R.S. 47:118), which requires a full 12-month prior year that showed a liability (not checked). No higher tier. De minimis $1,000 single, $2,000 joint, not computed. The 2026 IT-540ESi is https://dam.ldr.la.gov/taxforms/IT540ESi-2026.pdf.",
+          "current_year_share": 0.9,
+          "prior_year": {
+            "share": 1.0
           }
         }
       }
@@ -800,10 +1316,10 @@
       "starts_from": "federal_agi",
       "years": {
         "2026": {
-          "source": "Michigan Form 446 (Rev. 02-26), 2026 Withholding Guide; MCL 206.30",
+          "source": "Michigan Form 446 (Rev. 02-26), 2026 Withholding Guide; MCL 206.30; 2025 MI-1040 instructions booklet (filing status) for head of household",
           "source_url": "https://www.michigan.gov/taxes/-/media/Project/Websites/taxes/Forms/SUW/TY2026/446_Withholding-Guide_2026.pdf",
-          "verified_on": "2026-08-01",
-          "notes": "MCL 206.30 defines taxable income as federal AGI subject to adjustments, less the personal exemption. The 5900 per-person figure is quoted in Form 446; the 11800 joint figure is 2x that and is derived rather than quoted. Treasury re-determines the rate each April under MCL 206.51(1)(c); on 15 April 2026 no reduction was triggered. Special and disabled-veteran exemptions are not modeled.",
+          "verified_on": "2026-12-05",
+          "notes": "MCL 206.30 defines taxable income as federal AGI subject to adjustments, less the personal exemption. The 5900 per-person figure is quoted in Form 446; the 11800 joint figure is 2x that and is derived rather than quoted. Treasury re-determines the rate each April under MCL 206.51(1)(c); on 15 April 2026 no reduction was triggered. Special and disabled-veteran exemptions are not modeled. Michigan has no head of household status: the 2025 MI-1040 booklet says a federal head of household or qualifying surviving spouse filer 'must file your Michigan return as single', so the hoh block holds single's figures. A separate return takes one 5900 exemption.",
           "filing_status": {
             "mfj": {
               "standard_deduction": 0,
@@ -824,7 +1340,47 @@
                 ]
               ],
               "personal_exemption": 5900
+            },
+            "mfs": {
+              "standard_deduction": 0,
+              "brackets": [
+                [
+                  0,
+                  0.0425
+                ]
+              ],
+              "personal_exemption": 5900
+            },
+            "hoh": {
+              "standard_deduction": 0,
+              "brackets": [
+                [
+                  0,
+                  0.0425
+                ]
+              ],
+              "personal_exemption": 5900
             }
+          }
+        }
+      },
+      "safe_harbor": {
+        "2026": {
+          "source": "Michigan Department of Treasury, 2025 MI-1040 instructions booklet, \"Estimated Income Tax\"",
+          "source_url": "https://www.michigan.gov/taxes/-/media/Project/Websites/taxes/Forms/IIT/TY2025/MI-1040-Book.pdf",
+          "verified_on": "2026-12-05",
+          "notes": "Read from the Wayback Machine snapshot of 2026-10-15; michigan.gov answers 403. For 2026 estimates: 90% of 2026 tax, or 100% of 2025 tax; 110% \"if 2025 AGI was more than $150,000 if filing joint or single ($75,000 if your 2025 filing status is married filing separately)\". The AGI is federal: \"When AGI is asked for, copy your AGI directly from your U.S. Form 1040\". Michigan keys the $75,000 on the prior year's status; the estimate uses the configured status, which differs only for someone whose status changed. Michigan has no head-of-household status, so a federal head-of-household filer files as single and takes $150,000. The 2025 MI-2210 states the same rule one year back. De minimis $500, not computed. Rule year 2026, the year the booklet's estimated-tax section governs.",
+          "current_year_share": 0.9,
+          "prior_year": {
+            "share": 1.0,
+            "higher_share": 1.1,
+            "higher_when_agi_over": {
+              "single": 150000,
+              "mfj": 150000,
+              "mfs": 75000,
+              "hoh": 150000
+            },
+            "agi_basis": "federal"
           }
         }
       }
@@ -833,10 +1389,10 @@
       "starts_from": "federal_agi",
       "years": {
         "2026": {
-          "source": "N.C.G.S. 105-153.7 and 105-153.4(a); NCDOR Tax Rate Schedules",
+          "source": "N.C.G.S. 105-153.7 and 105-153.4(a); NCDOR Tax Rate Schedules; NCDOR 2026 NC-40 instructions (standard deduction table) for married filing separately and head of household",
           "source_url": "https://www.ncleg.gov/EnactedLegislation/Statutes/HTML/BySection/Chapter_105/GS_105-153.7.html",
-          "verified_on": "2026-08-01",
-          "notes": "The statute reads 'After 2025 - 3.99%' with no scheduled step-down; every further cut is revenue-trigger driven, floor 2.49%. Widely misreported as scheduled. No personal exemption; the child deduction is not modeled.",
+          "verified_on": "2026-12-05",
+          "notes": "The statute reads 'After 2025 - 3.99%' with no scheduled step-down; every further cut is revenue-trigger driven, floor 2.49%. Widely misreported as scheduled. No personal exemption; the child deduction is not modeled. Married filing separately 12750 and head of household 19125, from the 2026 NC-40 table 'For Tax Years Beginning on or after January 1, 2026'. Not expressible here: the separate deduction drops to 0 when the spouse itemizes.",
           "filing_status": {
             "mfj": {
               "standard_deduction": 25500,
@@ -855,7 +1411,37 @@
                   0.0399
                 ]
               ]
+            },
+            "mfs": {
+              "standard_deduction": 12750,
+              "brackets": [
+                [
+                  0,
+                  0.0399
+                ]
+              ]
+            },
+            "hoh": {
+              "standard_deduction": 19125,
+              "brackets": [
+                [
+                  0,
+                  0.0399
+                ]
+              ]
             }
+          }
+        }
+      },
+      "safe_harbor": {
+        "2025": {
+          "source": "North Carolina Department of Revenue, 2025 Form D-422; 2026 NC-40 instructions",
+          "source_url": "https://www.ncdor.gov/2025-form-d-422-underpayment-estimated-tax-individuals/open",
+          "verified_on": "2026-12-05",
+          "notes": "90% of current-year tax, or 100% of prior-year tax, which requires a 12-month prior year and a filed return (not checked). No higher tier. De minimis $1,000, not computed. The 2026 NC-40 instructions are https://www.ncdor.gov/individual-estimated-income-tax/open.",
+          "current_year_share": 0.9,
+          "prior_year": {
+            "share": 1.0
           }
         }
       }
@@ -864,10 +1450,10 @@
       "starts_from": "gross_compensation",
       "years": {
         "2026": {
-          "source": "Pennsylvania DoR, REV-413(I) 2026 Instructions for Estimating PA Personal Income Tax",
+          "source": "Pennsylvania DoR, REV-413(I) 2026 Instructions for Estimating PA Personal Income Tax; 2025 PA-40 instructions (filing status) for head of household",
           "source_url": "https://www.pa.gov/content/dam/copapwp-pagov/en/revenue/documents/formsandpublications/formsforindividuals/pit/documents/2026/2026_rev-413i.pdf",
-          "verified_on": "2026-08-01",
-          "notes": "Neither federal AGI nor federal taxable income: Pennsylvania taxes eight classes of income under its own rules and 'does not exempt or exclude from income, or allow a deduction for, any personal expenses, federal itemized deductions, or federal standard deductions'. There is no standard deduction and no personal exemption, which is why both are zero here rather than absent. A loss in one class cannot offset another. The Tax Forgiveness credit (Schedule SP) is not modeled.",
+          "verified_on": "2026-12-05",
+          "notes": "Neither federal AGI nor federal taxable income: Pennsylvania taxes eight classes of income under its own rules and 'does not exempt or exclude from income, or allow a deduction for, any personal expenses, federal itemized deductions, or federal standard deductions'. There is no standard deduction and no personal exemption, which is why both are zero here rather than absent. A loss in one class cannot offset another. The Tax Forgiveness credit (Schedule SP) is not modeled. Pennsylvania has no head of household status, so the hoh block holds single's figures; married filing separately is the same flat rate with no deduction.",
           "filing_status": {
             "mfj": {
               "standard_deduction": 0,
@@ -886,7 +1472,37 @@
                   0.0307
                 ]
               ]
+            },
+            "mfs": {
+              "standard_deduction": 0,
+              "brackets": [
+                [
+                  0,
+                  0.0307
+                ]
+              ]
+            },
+            "hoh": {
+              "standard_deduction": 0,
+              "brackets": [
+                [
+                  0,
+                  0.0307
+                ]
+              ]
             }
+          }
+        }
+      },
+      "safe_harbor": {
+        "2026": {
+          "source": "Pennsylvania Department of Revenue, 2026 REV-413(I), \"Safe Harbor Rules\"",
+          "source_url": "https://www.pa.gov/content/dam/copapwp-pagov/en/revenue/documents/formsandpublications/formsforindividuals/pit/documents/2026/2026_rev-413i.pdf",
+          "verified_on": "2026-12-05",
+          "notes": "90% of 2026 tax. The prior-year side is the prior year's net PA taxable income (PA-40 line 11) at the current year's rate, available only after a full-year resident PA-40 (not checked). With the rate unchanged at 3.07% that equals 100% of the prior year's tax, so it is bundled as share 1.00; test_tax_data.py fails if a bundled PA rate year carries a different rate, and the rule then moves to omitted_safe_harbor. No higher tier. De minimis $430 of tax, not computed.",
+          "current_year_share": 0.9,
+          "prior_year": {
+            "share": 1.0
           }
         }
       }
@@ -899,5 +1515,8 @@
     "MS": "Neither a single rate nor a federal base: 0% on the first 10000 then 4%, and Form 80-105 builds Mississippi gross income from its own enumerated items rather than from federal AGI or taxable income. The 0% band is expressible as a two-bracket table; the base is not.",
     "OH": "2.75% applies only to nonbusiness income over 26050, and Ohio taxes BUSINESS income separately after the Business Income Deduction \u2014 which is precisely the self-employment income this estimator is about, so a single rate would be wrong for the main case. The exemption tiers also disagree across sources.",
     "UT": "Rate is 4.45% (S.B. 60, retroactive to 1 January 2026; the Tax Commission's own rate page still says 4.5%). Utah has no standard deduction \u2014 a phase-out Taxpayer Tax Credit instead \u2014 and the 2026 credit thresholds and per-dependent exemption are unpublished, so the rate alone would materially overstate the tax."
+  },
+  "omitted_safe_harbor": {
+    "_readme": "Bundled states whose own safe-harbor rule could not be confirmed from a primary source, with the reason. Each is estimated with the federal rule applied to its tax, and the taxes page says so. Empty while every bundled state's rule is confirmed. Removing an entry here means the rule has been verified and a `safe_harbor` block added to the state."
   }
 }

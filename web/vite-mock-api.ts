@@ -16303,6 +16303,34 @@ const handlers: MockHandler[] = [
       return key === null ? null : { ...st.years[key], __year: Number(key) };
     }
 
+    /** `TaxRates.state_safe_harbor`: resolved on its own years, apart from the rates. */
+    function stateSafeHarborRule(code: string, year: number): any {
+      const block = (TAX_RATES.states ?? {})[code]?.safe_harbor;
+      if (!block) return null;
+      const key = resolveYear(block, year);
+      return key === null ? null : { ...block[key], __year: Number(key) };
+    }
+
+    /** `routes._safe_harbor_block`: thresholds for the requested status only. */
+    function safeHarborPayload(rule: any, status: string, year: number): unknown {
+      if (!rule) return null;
+      const prior = rule.prior_year ?? null;
+      return {
+        current_year_share: rule.current_year_share ?? 0.9,
+        prior_year: prior
+          ? {
+              share: prior.share,
+              higher_share: prior.higher_share ?? null,
+              higher_when_agi_over: prior.higher_when_agi_over?.[status] ?? null,
+              agi_basis: prior.agi_basis ?? null,
+              excluded_when_current_agi_at_least:
+                prior.excluded_when_current_agi_at_least?.[status] ?? null,
+            }
+          : null,
+        provenance: provenance(rule, year, false),
+      };
+    }
+
     function jurisdictionOf(code: string): any {
       return (TAX_RATES.jurisdictions ?? []).find((j: any) => j.code === code) ?? null;
     }
@@ -16353,33 +16381,185 @@ const handlers: MockHandler[] = [
 
     // Statutory rather than indexed, so these stay here — the Python module
     // keeps them as constants for the same reason.
-    const SAFE_HARBOR_AGI_THRESHOLD = 150_000;
+    // `config_store.FILING_STATUS_LABELS` and `tax.SAFE_HARBOR_AGI_THRESHOLD`,
+    // in the order the IRS tables use. Every status check below reads this.
+    const FILING_STATUS_LABELS: Record<string, string> = {
+      single: 'Single',
+      mfj: 'Married filing jointly',
+      mfs: 'Married filing separately',
+      hoh: 'Head of household',
+    };
+    const SAFE_HARBOR_AGI_THRESHOLD_BY_STATUS: Record<string, number> = {
+      single: 150_000,
+      mfj: 150_000,
+      mfs: 75_000,
+      hoh: 150_000,
+    };
+    function isFilingStatus(value: unknown): boolean {
+      return typeof value === 'string' && Object.hasOwn(FILING_STATUS_LABELS, value);
+    }
     const FED_CUMULATIVE_PCT: Record<number, number> = { 1: 0.25, 2: 0.5, 3: 0.75, 4: 1.0 };
     const ANNUALIZATION_PERIOD_END_MONTH: Record<number, number> = { 1: 3, 2: 5, 3: 8, 4: 12 };
     const CURRENT_YEAR_SHARE = 0.9;
 
+    // `safe_harbor_multiplier` in tax.py: the federal rule, an unknown AGI
+    // taking 110%.
+    function safeHarborMultiplier(priorYearAgi: number | null, status: string): number {
+      const threshold = SAFE_HARBOR_AGI_THRESHOLD_BY_STATUS[status];
+      return priorYearAgi === null || priorYearAgi > threshold ? 1.1 : 1.0;
+    }
+
     // Form 1040-ES line 12c, as `required_annual_payment` in tax.py: a
-    // prior-year tax of 0 is "not entered", and line 12b is skipped.
-    function requiredAnnualPayment(currentYearTax: number, priorYearTax: number, mult: number) {
-      const currentYear = Math.max(0, currentYearTax) * CURRENT_YEAR_SHARE;
-      const priorYear = priorYearTax > 0 ? priorYearTax * mult : null;
+    // prior-year tax of 0 is "not entered", and line 12b is skipped, as it is
+    // for a `priorShare` of null (no prior-year option, or excluded).
+    function requiredAnnualPayment(
+      currentYearTax: number,
+      priorYearTax: number,
+      priorShare: number | null,
+      currentShare: number = CURRENT_YEAR_SHARE,
+      priorYearExcluded = false,
+    ) {
+      const currentYear = Math.max(0, currentYearTax) * currentShare;
+      const priorYear = priorShare !== null && priorYearTax > 0 ? priorYearTax * priorShare : null;
       const usePrior = priorYear !== null && priorYear < currentYear;
       return {
         amount: usePrior ? priorYear : currentYear,
         basis: usePrior ? ('prior_year' as const) : ('current_year' as const),
         current_year: currentYear,
         prior_year: priorYear,
+        current_share: currentShare,
+        prior_share: priorShare,
+        prior_year_excluded: priorYearExcluded,
+      };
+    }
+
+    // `state_safe_harbor` in tax.py, branch for branch: the state's shares from
+    // its bundled rule, or the federal rule where none is bundled.
+    type StateSafeHarbor = {
+      rule: any;
+      currentShare: number;
+      priorShare: number | null;
+      priorYearExcluded: boolean;
+      agiUsed: number | null;
+      agiSource: string | null;
+      agiAssumed: boolean;
+    };
+
+    function forStatus(thresholds: Record<string, number> | null | undefined, status: string) {
+      if (!thresholds) return null;
+      return thresholds[status] ?? null;
+    }
+
+    function stateSafeHarbor(
+      rule: any,
+      status: string,
+      priorYearStateTax: number,
+      priorYearAgi: number | null,
+      priorYearStateAgi: number | null,
+      currentStateAgi: number,
+    ): StateSafeHarbor {
+      const hasPrior = priorYearStateTax > 0;
+      if (!rule) {
+        return {
+          rule: null,
+          currentShare: CURRENT_YEAR_SHARE,
+          priorShare: hasPrior ? safeHarborMultiplier(priorYearAgi, status) : null,
+          priorYearExcluded: false,
+          agiUsed: priorYearAgi,
+          agiSource: 'federal',
+          agiAssumed: priorYearAgi === null && hasPrior,
+        };
+      }
+      const decided = (
+        priorShare: number | null,
+        extra: Partial<StateSafeHarbor> = {},
+      ): StateSafeHarbor => ({
+        rule,
+        currentShare: rule.current_year_share ?? CURRENT_YEAR_SHARE,
+        priorShare,
+        priorYearExcluded: false,
+        agiUsed: null,
+        agiSource: null,
+        agiAssumed: false,
+        ...extra,
+      });
+
+      const prior = rule.prior_year ?? null;
+      if (!prior || !hasPrior) return decided(null);
+
+      const excludedAt = forStatus(prior.excluded_when_current_agi_at_least, status);
+      if (excludedAt !== null && currentStateAgi >= excludedAt) {
+        return decided(null, { priorYearExcluded: true });
+      }
+
+      const share = prior.share ?? 1.0;
+      const higherShare = prior.higher_share ?? null;
+      const higherOver = forStatus(prior.higher_when_agi_over, status);
+      if (higherShare === null || higherOver === null) return decided(share);
+
+      let agi = priorYearAgi;
+      let source = 'federal';
+      if (prior.agi_basis === 'state' && priorYearStateAgi !== null) {
+        agi = priorYearStateAgi;
+        source = 'state';
+      }
+      if (agi === null) return decided(higherShare, { agiAssumed: true });
+      return decided(agi > higherOver ? higherShare : share, { agiUsed: agi, agiSource: source });
+    }
+
+    // `_state_safe_harbor_view` in tax.py: the rule as the page describes it.
+    function stateSafeHarborView(
+      ssh: StateSafeHarbor,
+      status: string,
+      year: number,
+      omittedReason: string,
+    ) {
+      const rule = ssh.rule;
+      const view = {
+        bundled: rule !== null,
+        provenance: rule ? provenance(rule, year, false) : null,
+        current_year_share: ssh.currentShare,
+        agi_source: ssh.agiSource,
+        agi_used: ssh.agiUsed,
+        agi_assumed: ssh.agiAssumed,
+        omitted_reason: omittedReason,
+      };
+      if (!rule) {
+        return {
+          ...view,
+          has_prior_year_option: true,
+          prior_year_share: 1.0,
+          higher_share: 1.1,
+          higher_when_agi_over: SAFE_HARBOR_AGI_THRESHOLD_BY_STATUS[status],
+          agi_basis: 'federal',
+          excluded_when_current_agi_at_least: null,
+        };
+      }
+      const prior = rule.prior_year ?? null;
+      return {
+        ...view,
+        has_prior_year_option: prior !== null,
+        prior_year_share: prior ? (prior.share ?? 1.0) : null,
+        higher_share: prior?.higher_share ?? null,
+        higher_when_agi_over: forStatus(prior?.higher_when_agi_over, status),
+        agi_basis: prior?.agi_basis ?? null,
+        excluded_when_current_agi_at_least: forStatus(
+          prior?.excluded_when_current_agi_at_least,
+          status,
+        ),
       };
     }
 
     // `_cumulative_required` in tax.py: the regular installments on the safe
-    // harbor, Form 2210 Schedule AI lines 21-27 on the annualized method.
+    // harbor, Form 2210 Schedule AI lines 21-27 on the annualized method, line
+    // 20 at the jurisdiction's current-year share.
     function cumulativeRequired(
       method: string,
       tax: number,
       rap: number,
       cumulative: number[],
       quarter: number,
+      currentShare: number = CURRENT_YEAR_SHARE,
     ): number {
       const shares = cumulative.slice(0, quarter);
       if (method === 'safe_harbor') return rap * shares[shares.length - 1];
@@ -16387,7 +16567,7 @@ const handlers: MockHandler[] = [
       let previous26 = 0;
       let previous27 = 0;
       shares.forEach((share, i) => {
-        const line21 = CURRENT_YEAR_SHARE * share * tax;
+        const line21 = currentShare * share * tax;
         const line24 = (share - (i ? shares[i - 1] : 0)) * rap;
         const line22 = installments.reduce((a, b) => a + b, 0);
         const line23 = Math.max(0, line21 - line22);
@@ -16504,6 +16684,8 @@ const handlers: MockHandler[] = [
       prior_year_state_tax: 18_000,
       // Set to null to exercise the "prior-year AGI not entered" notice.
       prior_year_agi: 240_000 as number | null,
+      // California measures its 110% threshold on this; null lets federal AGI stand in.
+      prior_year_state_agi: null as number | null,
       w2_income: 10_000 * MONTHS,
       w2_federal_withholding: 1_800 * MONTHS,
       w2_state_withholding: 600 * MONTHS,
@@ -16596,7 +16778,12 @@ const handlers: MockHandler[] = [
       const jurisdiction = stateCode ? jurisdictionOf(stateCode) : null;
       const stateBlock = stateCode ? stateYear(stateCode, config.tax_year) : null;
       const stateStatus = stateBlock?.filing_status?.[filingStatus] ?? {};
-      const stateBrackets: Bracket[] = stateStatus.brackets ?? [];
+      // A state's own override wins, as in `compute_state_tax`; it is what makes
+      // a state we ship nothing for computable.
+      const stateOverride = stateCode
+        ? findSchedule(config.tax_year, stateCode, filingStatus)
+        : undefined;
+      const stateBrackets: Bracket[] = stateOverride?.brackets ?? stateStatus.brackets ?? [];
 
       let stateReason = '';
       if (!stateCode) stateReason = 'no_state';
@@ -16613,7 +16800,9 @@ const handlers: MockHandler[] = [
             ? seAnnualized + w2Annualized
             : federalAgi;
 
-      const stateStdDed = stateAvailable ? (stateStatus.standard_deduction ?? 0) : 0;
+      const stateStdDed = stateAvailable
+        ? (stateOverride?.standard_deduction ?? stateStatus.standard_deduction ?? 0)
+        : 0;
       const stateExemption = stateAvailable ? (stateStatus.personal_exemption ?? 0) : 0;
       const stateTaxable = stateAvailable
         ? Math.max(0, startingIncome - stateStdDed - stateExemption)
@@ -16623,20 +16812,46 @@ const handlers: MockHandler[] = [
       const stateCumulative = installmentSchedule(stateCode);
 
       // The required annual payment, once, for both methods (#1073). The
-      // multiplier is keyed on last year's AGI, unknown taking 110%
-      // (§ 6654(d)(1)(C)), and applies only where a prior-year figure is used.
+      // multiplier is the federal rule's, keyed on last year's AGI, and set
+      // only where a prior-year federal tax is entered. The state follows its
+      // own bundled rule, or the federal rule where none is bundled (#1075).
       const statePriorYearTax = stateAvailable ? config.prior_year_state_tax : 0;
       let safeHarborMult: number | null = null;
-      if (config.prior_year_federal_tax > 0 || statePriorYearTax > 0) {
-        const priorAgi = config.prior_year_agi;
-        safeHarborMult = priorAgi === null || priorAgi > SAFE_HARBOR_AGI_THRESHOLD ? 1.1 : 1.0;
+      if (config.prior_year_federal_tax > 0) {
+        safeHarborMult = safeHarborMultiplier(config.prior_year_agi, filingStatus);
       }
       const fedRap = requiredAnnualPayment(
         federalTotalLiability,
         config.prior_year_federal_tax,
-        safeHarborMult ?? 1,
+        safeHarborMult,
       );
-      const stateRap = requiredAnnualPayment(stateTax, statePriorYearTax, safeHarborMult ?? 1);
+      let stateSafeHarborPayload: ReturnType<typeof stateSafeHarborView> | null = null;
+      let stateCurrentShare = CURRENT_YEAR_SHARE;
+      let stateRap = requiredAnnualPayment(stateTax, 0, null);
+      if (stateAvailable) {
+        const ssh = stateSafeHarbor(
+          stateSafeHarborRule(stateCode, config.tax_year),
+          filingStatus,
+          statePriorYearTax,
+          config.prior_year_agi,
+          config.prior_year_state_agi,
+          stateAgi,
+        );
+        stateCurrentShare = ssh.currentShare;
+        stateRap = requiredAnnualPayment(
+          stateTax,
+          statePriorYearTax,
+          ssh.priorShare,
+          ssh.currentShare,
+          ssh.priorYearExcluded,
+        );
+        stateSafeHarborPayload = stateSafeHarborView(
+          ssh,
+          filingStatus,
+          config.tax_year,
+          TAX_RATES.omitted_safe_harbor?.[stateCode] ?? '',
+        );
+      }
 
       const fedSchedule = [1, 2, 3, 4].map((q) => FED_CUMULATIVE_PCT[q]);
       const fedShare = fedSchedule[opts.quarter - 1];
@@ -16655,7 +16870,14 @@ const handlers: MockHandler[] = [
       );
       const stateCumulativeDue = Math.max(
         0,
-        cumulativeRequired(opts.method, stateTax, stateRap.amount, stateCumulative, opts.quarter) -
+        cumulativeRequired(
+          opts.method,
+          stateTax,
+          stateRap.amount,
+          stateCumulative,
+          opts.quarter,
+          stateCurrentShare,
+        ) -
           stateWithholdingAnnual * stateShare,
       );
       const fedQuarterly = round2(Math.max(0, fedCumulativeDue - opts.federalEstimatedPaid));
@@ -16687,6 +16909,8 @@ const handlers: MockHandler[] = [
         quarter: opts.quarter,
         method: opts.method,
         filing_status: filingStatus,
+        filing_status_label: FILING_STATUS_LABELS[filingStatus] ?? filingStatus,
+        safe_harbor_agi_threshold: SAFE_HARBOR_AGI_THRESHOLD_BY_STATUS[filingStatus],
         w2_months: opts.w2Months,
         annualization_months: months,
         annualization_period_months: ANNUALIZATION_PERIOD_END_MONTH[opts.quarter] ?? 12,
@@ -16728,6 +16952,7 @@ const handlers: MockHandler[] = [
         safe_harbor_multiplier: safeHarborMult,
         federal_required_annual_payment: fedRap,
         state_required_annual_payment: stateRap,
+        state_safe_harbor: stateSafeHarborPayload,
         state: stateCode,
         state_name: jurisdiction?.name ?? '',
         state_starts_from: stateCode ? startsFrom : '',
@@ -16807,6 +17032,10 @@ const handlers: MockHandler[] = [
           standard_deduction: field(stdDed, override?.standard_deduction != null),
           brackets: field(brackets, override?.brackets != null),
           provenance: provenance(bundled, year, false),
+          safe_harbor: jur
+            ? safeHarborPayload(stateSafeHarborRule(code, year), status, year)
+            : null,
+          safe_harbor_omitted_reason: jur ? (TAX_RATES.omitted_safe_harbor?.[code] ?? '') : '',
         };
       }
 
@@ -16915,13 +17144,18 @@ const handlers: MockHandler[] = [
             has_bundled_data: bundled.has(j.code),
             note: j.note ?? '',
           })),
+          filing_statuses: Object.entries(FILING_STATUS_LABELS).map(([value, label]) => ({
+            value,
+            label,
+          })),
+          safe_harbor_agi_threshold: { ...SAFE_HARBOR_AGI_THRESHOLD_BY_STATUS },
         };
       }
 
       if (path === `${CONFIG_PATH}/resolved` && method === 'GET') {
         const year = Number(params.get('year')) || config.tax_year;
         const status = params.get('filing_status') ?? config.filing_status;
-        if (status !== 'mfj' && status !== 'single') {
+        if (!isFilingStatus(status)) {
           return { __status: 400, status: 'error', error: `unknown filing status: ${status}` };
         }
         return resolvedPayload(year, status, params.get('state'));
@@ -16939,7 +17173,7 @@ const handlers: MockHandler[] = [
         const jurisdiction =
           scheduleMatch[2].toLowerCase() === 'federal' ? 'federal' : scheduleMatch[2].toUpperCase();
         const status = scheduleMatch[3];
-        if (status !== 'mfj' && status !== 'single') {
+        if (!isFilingStatus(status)) {
           return { __status: 400, status: 'error', error: `unknown filing status: ${status}` };
         }
         if (jurisdiction !== 'federal' && !jurisdictionOf(jurisdiction)) {
@@ -17047,6 +17281,7 @@ const handlers: MockHandler[] = [
             prior_year_federal_tax: config.prior_year_federal_tax,
             prior_year_state_tax: config.prior_year_state_tax,
             prior_year_agi: config.prior_year_agi,
+            prior_year_state_agi: config.prior_year_state_agi,
           },
         };
       }
@@ -17065,6 +17300,7 @@ const handlers: MockHandler[] = [
           'prior_year_federal_tax',
           'prior_year_state_tax',
           'prior_year_agi',
+          'prior_year_state_agi',
         ]);
         const bad = Object.keys(body ?? {}).filter((k) => !allowed.has(k));
         if (bad.length) {
@@ -17080,7 +17316,7 @@ const handlers: MockHandler[] = [
           config.state = code;
         }
         if ('filing_status' in (body ?? {})) {
-          if (body.filing_status !== 'mfj' && body.filing_status !== 'single') {
+          if (!isFilingStatus(body.filing_status)) {
             return {
               __status: 400,
               status: 'error',

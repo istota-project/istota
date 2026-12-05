@@ -166,6 +166,30 @@ class TestTax:
         assert loaded.tax_year == 2026
         assert loaded.w2_income == 80000
 
+    @pytest.mark.parametrize("status", ["mfs", "hoh"])
+    def test_tax_set_takes_separate_and_head_of_household(self, patched_loader, status):
+        rc, out, _ = _run([
+            "money", "tax", "set", "--user", "u1", "--filing-status", status,
+        ])
+        assert "STATE: updated" in out
+        assert config_store.load_tax(patched_loader.db_path).filing_status == status
+
+    def test_tax_set_refuses_a_status_outside_the_four(self, patched_loader):
+        err = _argparse_refusal([
+            "money", "tax", "set", "--user", "u1", "--filing-status", "qss",
+        ])
+        assert "--filing-status" in err
+
+    def test_tax_schedule_takes_a_new_status(self, patched_loader):
+        rc, out, _ = _run([
+            "money", "tax", "schedule", "set", "--user", "u1", "--year", "2026",
+            "--jurisdiction", "federal", "--filing-status", "hoh",
+            "--standard-deduction", "24150",
+        ])
+        assert "STATE: created" in out
+        rows = config_store.list_tax_schedules(patched_loader.db_path)
+        assert rows[0]["filing_status"] == "hoh"
+
     def test_tax_set_noop(self, patched_loader):
         # Initial set produces an "updated" state (it's writing for the first time
         # against the loaded defaults).
@@ -1229,6 +1253,71 @@ class TestTaxPriorYearAgi:
         assert rc != 0
         assert "prior_year_agi" in err
         assert config_store.load_tax(patched_loader.db_path).prior_year_agi is None
+
+
+class TestTaxPriorYearStateAgi:
+    """`tax set` and the importer carry the prior-year state AGI."""
+
+    def _stored(self, patched_loader):
+        return config_store.load_tax(patched_loader.db_path).prior_year_state_agi
+
+    def test_set_and_clear(self, patched_loader):
+        rc, out, _ = _run([
+            "money", "tax", "set", "--user", "u1",
+            "--prior-year-agi", "200000", "--prior-year-state-agi", "-500",
+        ])
+        assert rc == 0 and "STATE: updated" in out
+        assert self._stored(patched_loader) == -500
+        rc, out, _ = _run([
+            "money", "tax", "set", "--user", "u1", "--clear-prior-year-state-agi",
+        ])
+        assert rc == 0 and "STATE: updated" in out
+        assert self._stored(patched_loader) is None
+        assert config_store.load_tax(patched_loader.db_path).prior_year_agi == 200_000
+
+    def test_setting_the_same_value_is_a_noop(self, patched_loader):
+        argv = ["money", "tax", "set", "--user", "u1", "--prior-year-state-agi", "0"]
+        assert _run(argv)[0] == 0
+        rc, out, _ = _run(argv)
+        assert rc == 0 and "STATE: noop" in out
+
+    def test_set_and_clear_together_is_refused(self, patched_loader):
+        assert "not allowed with" in _argparse_refusal([
+            "money", "tax", "set", "--user", "u1",
+            "--prior-year-state-agi", "1", "--clear-prior-year-state-agi",
+        ])
+
+    @pytest.mark.parametrize("bad", ["inf", "nan"])
+    def test_a_non_finite_value_is_refused(self, patched_loader, bad):
+        rc, _, err = _run([
+            "money", "tax", "set", "--user", "u1", "--prior-year-state-agi", bad,
+        ])
+        assert rc != 0
+        assert "prior_year_state_agi" in err
+        assert self._stored(patched_loader) is None
+
+    @pytest.mark.parametrize("extra", [[], ["--replace"]])
+    def test_import_carries_it(self, patched_loader, tmp_path, extra):
+        toml_path = tmp_path / "in.toml"
+        toml_path.write_text("[tax.safe_harbor]\nprior_year_state_agi = 160000\n")
+        rc, _, _ = _run([
+            "money", "config", "import", "--user", "u1",
+            "--file", str(toml_path), "--section", "tax", *extra,
+        ])
+        assert rc == 0
+        assert self._stored(patched_loader) == 160_000
+
+    @pytest.mark.parametrize("extra", [[], ["--replace"]])
+    def test_import_refuses_a_non_finite_value(self, patched_loader, tmp_path, extra):
+        toml_path = tmp_path / "in.toml"
+        toml_path.write_text("[tax.safe_harbor]\nprior_year_state_agi = nan\n")
+        rc, _, err = _run([
+            "money", "config", "import", "--user", "u1",
+            "--file", str(toml_path), "--section", "tax", *extra,
+        ])
+        assert rc != 0
+        assert "prior_year_state_agi" in err
+        assert self._stored(patched_loader) is None
 
 
 # ISSUE-1055: the import path stored a filing status, state or year that the

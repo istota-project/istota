@@ -12,6 +12,7 @@ from __future__ import annotations
 import pytest
 
 from istota.money import config_store
+from istota.money.core import tax_data
 from istota.money.core.models import TaxConfig
 from istota.money.core.tax import (
     compute_state_tax,
@@ -78,6 +79,34 @@ class TestComputeStateTax:
         assert res.available is False
         assert res.reason == "no_brackets"
         assert res.tax == 0
+
+    def test_every_bundled_state_computes_under_every_filing_status(self):
+        # Before the separate and head-of-household blocks landed, a bundled
+        # state under either reported no_brackets and the page dropped it.
+        rates = tax_data.load_tax_rates()
+        for code in rates.bundled_state_codes():
+            for status in config_store.FILING_STATUSES:
+                res = compute_state_tax(150_000, code, status, 2026)
+                assert res.available is True, (code, status)
+                assert res.tax > 0, (code, status)
+
+    def test_california_head_of_household_uses_schedule_z(self):
+        # 150,000 − 11,412 = 138,588 taxable. Schedule Z's printed base tax at
+        # 98,990 is 3,616.45; 39,598 above it at 9.3% is 3,682.614.
+        res = compute_state_tax(150_000, "CA", "hoh", 2025)
+        assert res.standard_deduction == 11_412
+        assert res.taxable_income == 138_588
+        assert round(res.tax, 2) == round(3_616.45 + 39_598 * 0.093, 2)
+
+    def test_north_carolina_head_of_household_takes_its_own_deduction(self):
+        res = compute_state_tax(100_000, "NC", "hoh", 2026)
+        assert res.standard_deduction == 19_125
+        assert round(res.tax, 2) == round((100_000 - 19_125) * 0.0399, 2)
+
+    def test_estimate_keeps_the_state_column_under_separate_returns(self):
+        r = _estimate(state="CA", filing_status="mfs")
+        assert r.state_available is True
+        assert r.state_total_liability > 0
 
     def test_unknown_state_code_is_unavailable(self):
         res = compute_state_tax(150_000, "ZZ", "mfj", 2025)
@@ -323,7 +352,7 @@ class TestTaxSchedulesTable:
 
     def test_unknown_filing_status_rejected(self, db):
         with pytest.raises(ValueError):
-            config_store.upsert_tax_schedule(db, 2026, "CA", "hoh")
+            config_store.upsert_tax_schedule(db, 2026, "CA", "qss")
 
     def test_unknown_jurisdiction_rejected(self, db):
         with pytest.raises(ValueError):

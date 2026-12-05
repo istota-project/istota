@@ -10,10 +10,12 @@ throughout the period the 2026 rows were byte-for-byte copies of 2025.
 from __future__ import annotations
 
 import json
+from datetime import date
 
 import pytest
 
-from istota.money.core import tax_data
+from istota.money.config_store import FILING_STATUSES
+from istota.money.core import tax, tax_data
 
 
 class TestBundledDataShape:
@@ -59,21 +61,42 @@ class TestBundledDataShape:
     def test_brackets_are_ascending_and_start_at_zero(self):
         rates = tax_data.load_tax_rates()
         for year in rates.federal_years():
-            for status in ("mfj", "single"):
+            for status in FILING_STATUSES:
                 brackets = rates.federal_year(year).brackets(status)
-                assert brackets[0][0] == 0
+                assert brackets[0][0] == 0, f"{year} {status}"
                 thresholds = [b[0] for b in brackets]
                 assert thresholds == sorted(thresholds)
                 assert len(set(thresholds)) == len(thresholds)
         for code in rates.bundled_state_codes():
             for year in rates.state_years(code):
-                for status in ("mfj", "single"):
+                for status in FILING_STATUSES:
                     brackets = rates.state_year(code, year).brackets(status)
-                    if not brackets:
-                        continue
                     assert brackets[0][0] == 0, f"{code} {year} {status}"
                     thresholds = [b[0] for b in brackets]
                     assert thresholds == sorted(thresholds), f"{code} {year} {status}"
+
+    def test_every_bundled_year_covers_every_filing_status(self):
+        # `YearRates._status` reads one status's block and inherits nothing, so
+        # a year block added with two statuses computes the other two from
+        # empty brackets and a zero deduction.
+        raw = json.loads(tax_data.DATA_PATH.read_text())
+        blocks = [(f"federal {y}", b) for y, b in raw["federal"].items()]
+        for code, state in raw["states"].items():
+            blocks += [(f"{code} {y}", b) for y, b in state["years"].items()]
+        for label, block in blocks:
+            statuses = block["filing_status"]
+            for status in FILING_STATUSES:
+                assert statuses.get(status, {}).get("brackets"), f"{label} {status}"
+                assert "standard_deduction" in statuses[status], f"{label} {status}"
+
+    def test_federal_additional_medicare_thresholds_match_the_statute(self):
+        # Two tiers carry the figure: the data file and `tax`'s fallback.
+        rates = tax_data.load_tax_rates()
+        for year in rates.federal_years():
+            for status in FILING_STATUSES:
+                assert rates.federal_year(year).additional_medicare_threshold(
+                    status
+                ) == tax.ADDITIONAL_MEDICARE_THRESHOLD[status], f"{year} {status}"
 
 
 class TestFederal2026:
@@ -139,11 +162,26 @@ class TestFederal2026:
         assert y2026.additional_medicare_threshold("mfj") == 250_000
         assert y2026.additional_medicare_threshold("single") == 200_000
 
+    def test_separate_and_head_of_household(self, y2026):
+        # Rev. Proc. 2025-32 4.01 tables 2 and 4, 4.14(1), 4.26.
+        assert y2026.standard_deduction("mfs") == 16_100
+        assert y2026.standard_deduction("hoh") == 24_150
+        assert y2026.brackets("mfs")[-1] == (384_350, 0.37)
+        assert y2026.brackets("hoh")[-1] == (640_600, 0.37)
+        assert y2026.brackets("hoh")[1] == (17_700, 0.12)
+        # Separate returns have their own QBI row, 25 above the one single and
+        # head of household share.
+        assert y2026.qbi_threshold("mfs") == 201_775
+        assert y2026.qbi_threshold("hoh") == 201_750
+        assert y2026.qbi_phaseout_range("mfs") == 75_000
+        assert y2026.additional_medicare_threshold("mfs") == 125_000
+        assert y2026.additional_medicare_threshold("hoh") == 200_000
+
     def test_2026_is_not_a_copy_of_2025(self):
         rates = tax_data.load_tax_rates()
         y2025 = rates.federal_year(2025)
         y2026 = rates.federal_year(2026)
-        for status in ("mfj", "single"):
+        for status in FILING_STATUSES:
             assert y2025.brackets(status) != y2026.brackets(status)
             assert y2025.standard_deduction(status) != y2026.standard_deduction(status)
         assert y2025.payroll.ss_wage_base != y2026.payroll.ss_wage_base
@@ -171,6 +209,18 @@ class TestFederal2025:
 
     def test_social_security_wage_base(self, y2025):
         assert y2025.payroll.ss_wage_base == 176_100
+
+    def test_separate_and_head_of_household(self, y2025):
+        # Rev. Proc. 2024-40 2.01 tables 2 and 4; the standard deductions are
+        # OBBBA's, from the 2025 Form 1040 instructions, not 2.15's 15,000 / 22,500.
+        assert y2025.standard_deduction("mfs") == 15_750
+        assert y2025.standard_deduction("hoh") == 23_625
+        assert y2025.brackets("mfs")[-1] == (375_800, 0.37)
+        assert y2025.brackets("hoh")[-1] == (626_350, 0.37)
+        assert y2025.brackets("hoh")[1] == (17_000, 0.12)
+        assert y2025.qbi_threshold("mfs") == 197_300
+        assert y2025.qbi_threshold("hoh") == 197_300
+        assert y2025.qbi_phaseout_range("hoh") == 50_000
 
     def test_qbi(self, y2025):
         assert y2025.qbi_threshold("mfj") == 394_600
@@ -319,6 +369,48 @@ class TestCalifornia2025:
         assert ca.brackets("mfj")[-1] == (1_485_906, 0.133)
         assert (1_000_000, 0.123) in ca.brackets("mfj")
 
+    def test_separate_takes_schedule_x_and_the_single_deduction(self, ca):
+        # Schedule X is "Single or Married/RDP Filing Separately".
+        assert ca.brackets("mfs") == ca.brackets("single")
+        assert ca.standard_deduction("mfs") == 5_706
+
+    def test_head_of_household_takes_schedule_z(self, ca):
+        # FTB 2025 Tax Rate Schedules, Schedule Z, with the 1% surcharge folded
+        # in at 1,000,000 as in the other two schedules.
+        assert ca.standard_deduction("hoh") == 11_412
+        assert ca.brackets("hoh") == [
+            (0, 0.01),
+            (22_173, 0.02),
+            (52_530, 0.04),
+            (67_716, 0.06),
+            (83_805, 0.08),
+            (98_990, 0.093),
+            (505_208, 0.103),
+            (606_251, 0.113),
+            (1_000_000, 0.123),
+            (1_010_417, 0.133),
+        ]
+
+    def test_schedule_z_recomputes_its_published_base_tax(self, ca):
+        # Schedule Z prints the tax at the start of each band. Recomputing it
+        # from the transcribed bands catches a slipped digit; it does not check
+        # the bands against the source. The printed figure carries no surcharge,
+        # so the 1% above 1,000,000 comes off the last one.
+        brackets = ca.brackets("hoh")
+
+        def tax_at(income):
+            total = 0.0
+            for i, (threshold, rate) in enumerate(brackets):
+                upper = brackets[i + 1][0] if i + 1 < len(brackets) else income
+                if income > threshold:
+                    total += (min(income, upper) - threshold) * rate
+            return total
+
+        assert round(tax_at(98_990), 2) == 3_616.45
+        assert round(tax_at(505_208), 2) == 41_394.72
+        surcharge = (1_010_417 - 1_000_000) * 0.01
+        assert round(tax_at(1_010_417) - surcharge, 2) == 97_472.91
+
     def test_2026_is_deliberately_absent(self):
         # The FTB indexes on the June-to-June CCPI and publishes in the autumn;
         # its own 2026 Form 540-ES tells you to use the 2025 tax table. Shipping
@@ -390,7 +482,7 @@ class TestFlatStates:
     def test_every_flat_state_is_a_single_bracket_at_zero(self, rates):
         flat = ("CO", "GA", "IA", "IL", "IN", "KY", "LA", "MI", "NC", "PA")
         for code in flat:
-            for status in ("mfj", "single"):
+            for status in FILING_STATUSES:
                 brackets = rates.state_year(code, 2026).brackets(status)
                 assert len(brackets) == 1, (code, status)
                 assert brackets[0][0] == 0, (code, status)
@@ -402,6 +494,38 @@ class TestFlatStates:
             assert rates.state_meta(code).installment_schedule == (
                 0.25, 0.50, 0.75, 1.00
             ), code
+
+    def test_separate_and_head_of_household_figures(self, rates):
+        # The spec appendix's per-state table, each figure from the state's own
+        # document: (rate, standard deduction, exemption) for mfs, then hoh.
+        expected = {
+            "CO": ((0.044, 0, 0), (0.044, 0, 0)),
+            "GA": ((0.0499, 15_000, 0), (0.0499, 15_000, 0)),
+            "IA": ((0.038, 0, 0), (0.038, 0, 0)),
+            "IL": ((0.0495, 0, 2_925), (0.0495, 0, 2_925)),
+            "IN": ((0.0295, 0, 1_000), (0.0295, 0, 1_000)),
+            "KY": ((0.035, 3_360, 0), (0.035, 3_360, 0)),
+            "LA": ((0.03, 12_875, 0), (0.03, 25_750, 0)),
+            "MI": ((0.0425, 0, 5_900), (0.0425, 0, 5_900)),
+            "NC": ((0.0399, 12_750, 0), (0.0399, 19_125, 0)),
+            "PA": ((0.0307, 0, 0), (0.0307, 0, 0)),
+        }
+        for code, figures in expected.items():
+            year = rates.state_year(code, 2026)
+            for status, (rate, deduction, exemption) in zip(("mfs", "hoh"), figures):
+                assert year.brackets(status) == [(0, rate)], (code, status)
+                assert year.standard_deduction(status) == deduction, (code, status)
+                assert year.personal_exemption(status) == exemption, (code, status)
+
+    def test_states_with_no_head_of_household_status_take_single(self, rates):
+        # Each state's instructions tell a federal head-of-household filer to
+        # file as single, so the block is single's, and its notes say so.
+        for code in ("KY", "MI", "PA"):
+            year = rates.state_year(code, 2026)
+            assert year.brackets("hoh") == year.brackets("single"), code
+            assert year.standard_deduction("hoh") == year.standard_deduction("single"), code
+            assert year.personal_exemption("hoh") == year.personal_exemption("single"), code
+            assert "head of household" in year.notes.lower(), code
 
     def test_omitted_states_are_recorded_with_a_reason(self, rates):
         # Absent data is fine; absent data that looks like an oversight is not.
@@ -454,8 +578,8 @@ class TestDataIntegrityGuards:
 
         rates = tax_data.load_tax_rates()
 
-        def _check(year_rates, label):
-            for status in ("mfj", "single"):
+        def _check(year_rates, label, statuses):
+            for status in statuses:
                 for threshold, rate in year_rates.brackets(status):
                     assert math.isfinite(threshold), f"{label} {status}"
                     assert math.isfinite(rate), f"{label} {status}"
@@ -464,7 +588,218 @@ class TestDataIntegrityGuards:
                 assert year_rates.standard_deduction(status) >= 0
 
         for year in rates.federal_years():
-            _check(rates.federal_year(year), f"federal {year}")
+            _check(rates.federal_year(year), f"federal {year}", FILING_STATUSES)
         for code in rates.bundled_state_codes():
             for year in rates.state_years(code):
-                _check(rates.state_year(code, year), f"{code} {year}")
+                _check(rates.state_year(code, year), f"{code} {year}", FILING_STATUSES)
+
+
+_RULE_KEYS = {
+    "source", "source_url", "verified_on", "notes", "current_year_share", "prior_year",
+}
+_PRIOR_YEAR_KEYS = {
+    "share", "higher_share", "higher_when_agi_over", "agi_basis",
+    "excluded_when_current_agi_at_least",
+}
+_TIER = {"single": 150_000, "mfj": 150_000, "mfs": 75_000, "hoh": 150_000}
+_CA_EXCLUSION = {"single": 1_000_000, "mfj": 1_000_000, "mfs": 500_000, "hoh": 1_000_000}
+
+
+def _raw_rules():
+    raw = json.loads(tax_data.DATA_PATH.read_text())
+    for code, state in raw["states"].items():
+        for year, rule in (state.get("safe_harbor") or {}).items():
+            yield f"{code} {year}", rule
+
+
+class TestSafeHarborRuleData:
+    """Each bundled state's own required-annual-payment rule.
+
+    The rule decides how much a user is told to pay the state, so the shape is
+    checked over the whole file and the figures are pinned to the spec
+    appendix's table, which names the document each was read from.
+    """
+
+    @pytest.fixture
+    def rates(self):
+        return tax_data.load_tax_rates()
+
+    def test_every_rule_carries_provenance(self):
+        for label, rule in _raw_rules():
+            assert rule.get("source"), label
+            assert rule.get("source_url", "").startswith("https://"), label
+            date.fromisoformat(rule["verified_on"])
+            assert rule.get("notes"), label
+
+    def test_rule_keys_are_known(self):
+        # The comparison is in the key's name (`_over`, `_at_least`), so a
+        # transcriber who picks the wrong one gets a failure, not a silent key
+        # the loader never reads.
+        for label, rule in _raw_rules():
+            assert set(rule) <= _RULE_KEYS, label
+            assert set(rule["prior_year"] or {}) <= _PRIOR_YEAR_KEYS, label
+
+    def test_current_year_share_is_in_range(self):
+        for label, rule in _raw_rules():
+            share = rule["current_year_share"]
+            assert 0 < share <= 1, label
+
+    def test_prior_year_rule_shape(self):
+        for label, rule in _raw_rules():
+            prior = rule["prior_year"]
+            if prior is None:
+                continue
+            assert prior["share"] > 0, label
+            assert ("higher_share" in prior) == ("higher_when_agi_over" in prior), label
+            if "higher_when_agi_over" in prior:
+                assert prior["higher_share"] > prior["share"], label
+                assert set(prior["higher_when_agi_over"]) == set(FILING_STATUSES), label
+                assert prior.get("agi_basis") in tax_data.AGI_BASES, label
+            else:
+                assert "agi_basis" not in prior, label
+            if "excluded_when_current_agi_at_least" in prior:
+                assert set(prior["excluded_when_current_agi_at_least"]) == set(
+                    FILING_STATUSES
+                ), label
+
+    def test_every_bundled_state_has_a_rule_or_a_reason(self, rates):
+        # A state with neither looks like an oversight, and a state with both
+        # is a contradiction the estimate would resolve silently.
+        raw = json.loads(tax_data.DATA_PATH.read_text())
+        omitted = rates.omitted_safe_harbor()
+        for code in rates.bundled_state_codes():
+            has_rule = bool(raw["states"][code].get("safe_harbor"))
+            assert has_rule != (code in omitted), code
+        assert set(omitted) <= set(rates.bundled_state_codes())
+        for code, reason in omitted.items():
+            assert reason, code
+
+    def test_omitted_safe_harbor_starts_empty(self, rates):
+        assert rates.omitted_safe_harbor() == {}
+
+    def test_rules_match_the_appendix(self, rates):
+        # (rule year, current share, prior share, higher share, AGI basis,
+        # exclusion map). Every tier is 150,000, 75,000 separate; head of
+        # household takes 150,000 wherever a tier exists.
+        expected = {
+            "CA": (2026, 0.90, 1.00, 1.10, "state", _CA_EXCLUSION),
+            "CO": (2025, 0.70, 1.00, 1.10, "federal", None),
+            "GA": (2025, 0.70, 1.00, None, None, None),
+            "IA": (2026, 0.90, 1.00, 1.10, "state", None),
+            "IL": (2025, 0.90, 1.00, None, None, None),
+            "IN": (2026, 0.90, 1.00, 1.10, "federal", None),
+            "KY": (2025, 0.90, 1.00, 1.10, "state", None),
+            "LA": (2025, 0.90, 1.00, None, None, None),
+            "MI": (2026, 0.90, 1.00, 1.10, "federal", None),
+            "NC": (2025, 0.90, 1.00, None, None, None),
+            "PA": (2026, 0.90, 1.00, None, None, None),
+        }
+        assert set(expected) == set(rates.bundled_state_codes())
+        for code, (year, current, prior, higher, basis, excluded) in expected.items():
+            rule = rates.state_safe_harbor(code, year)
+            assert rule.year == year, code
+            assert rule.is_fallback is False, code
+            assert rule.verified_on == "2026-12-05", code
+            assert rule.current_year_share == current, code
+            assert rule.prior_year.share == prior, code
+            assert rule.prior_year.higher_share == higher, code
+            assert rule.prior_year.agi_basis == basis, code
+            assert rule.prior_year.higher_when_agi_over == (_TIER if higher else None), code
+            assert rule.prior_year.excluded_when_current_agi_at_least == excluded, code
+
+    def test_prior_year_status_keying_is_noted(self, rates):
+        # Kentucky and Michigan key the 75,000 on last year's status; the
+        # estimate has only the configured one.
+        for code, year in (("KY", 2025), ("MI", 2026)):
+            assert "prior year's status" in rates.state_safe_harbor(code, year).notes, code
+
+    def test_pennsylvania_rule_holds_only_while_its_rate_is_unchanged(self, rates):
+        # PA's prior-year side is last year's income at THIS year's rate. That
+        # is 100% of last year's tax only while the flat rate is the same in
+        # every bundled year. A year with another rate fails here, and the rule
+        # moves to `omitted_safe_harbor` until the shape can express it.
+        if rates.state_safe_harbor("PA", 2026) is None:
+            return
+        tables = {
+            tuple(rates.state_year("PA", year).brackets(status))
+            for year in rates.state_years("PA")
+            for status in FILING_STATUSES
+        }
+        assert len(tables) == 1, tables
+        (table,) = tables
+        assert len(table) == 1, table
+        assert "current year's rate" in rates.state_safe_harbor("PA", 2026).notes
+
+
+class TestSafeHarborResolution:
+    @pytest.fixture
+    def rates(self):
+        return tax_data.load_tax_rates()
+
+    def test_exact_year_is_not_a_fallback(self, rates):
+        rule = rates.state_safe_harbor("CA", 2026)
+        assert rule.year == 2026
+        assert rule.requested_year == 2026
+        assert rule.is_fallback is False
+        assert rule.is_stale is False
+
+    def test_newer_year_falls_back_flagged(self, rates):
+        rule = rates.state_safe_harbor("CO", 2026)
+        assert rule.year == 2025
+        assert rule.requested_year == 2026
+        assert rule.is_fallback is True
+
+    def test_rule_year_is_resolved_independently_of_the_rate_year(self, rates):
+        # California's rates stop at 2025; its rule is read from the 2026
+        # instructions. Neither drags the other.
+        assert rates.state_year("CA", 2026).year == 2025
+        assert rates.state_safe_harbor("CA", 2026).year == 2026
+        older = rates.state_safe_harbor("CA", 2025)
+        assert older.year == 2026
+        assert older.is_fallback is True
+
+    def test_state_with_no_rule_resolves_to_nothing(self, rates):
+        assert rates.state_safe_harbor("NY", 2026) is None
+        assert rates.state_safe_harbor("TX", 2026) is None
+        assert rates.state_safe_harbor("ZZ", 2026) is None
+        assert rates.state_safe_harbor("", 2026) is None
+
+    def test_lowercase_code_resolves(self, rates):
+        assert rates.state_safe_harbor("ca", 2026).year == 2026
+
+    def test_rule_with_no_prior_year_option(self):
+        rates = tax_data.TaxRates({"states": {"XX": {"safe_harbor": {"2026": {
+            "source": "s", "source_url": "https://x", "verified_on": "2026-12-05",
+            "current_year_share": 0.7, "prior_year": None,
+        }}}}})
+        rule = rates.state_safe_harbor("XX", 2026)
+        assert rule.current_year_share == 0.7
+        assert rule.prior_year is None
+
+    def test_missing_fields_read_as_the_documented_defaults(self):
+        rates = tax_data.TaxRates({"states": {"XX": {"safe_harbor": {"2026": {
+            "prior_year": {"share": 1},
+        }}}}})
+        rule = rates.state_safe_harbor("XX", 2026)
+        assert rule.current_year_share == 0.90
+        assert rule.source == "" and rule.verified_on == ""
+        assert rule.is_stale is True
+        assert rule.prior_year == tax_data.PriorYearRule(
+            share=1.0,
+            higher_share=None,
+            higher_when_agi_over=None,
+            agi_basis=None,
+            excluded_when_current_agi_at_least=None,
+        )
+
+    def test_omitted_safe_harbor_skips_its_readme(self):
+        rates = tax_data.TaxRates({"omitted_safe_harbor": {
+            "_readme": "why", "XX": "unconfirmed",
+        }})
+        assert rates.omitted_safe_harbor() == {"XX": "unconfirmed"}
+
+    def test_provenance_builds_from_a_rule(self, rates):
+        prov = tax.build_provenance(rates.state_safe_harbor("CO", 2026), overridden=False)
+        assert prov["year"] == 2025
+        assert prov["is_fallback"] is True
+        assert prov["source_url"].startswith("https://")

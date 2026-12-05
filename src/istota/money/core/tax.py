@@ -23,6 +23,7 @@ from pathlib import Path
 from istota.money.core.models import QuarterlyTaxEstimate, TaxConfig
 from istota.money.core.tax_data import (
     DEFAULT_INSTALLMENT_SCHEDULE,
+    SafeHarborRule,
     YearRates,
     load_tax_rates,
 )
@@ -48,26 +49,35 @@ SE_TAXABLE_FRACTION = 0.9235
 SE_MINIMUM_NET_EARNINGS = 400
 
 # Additional Medicare Tax (§ 3101(b)(2)). Statutory and explicitly NOT indexed —
-# the thresholds have been $250k/$200k since 2013.
+# the thresholds have been $250k/$200k since 2013. Separate returns take half
+# the joint figure, (b)(2)(B); every other return $200k, (b)(2)(C).
 ADDITIONAL_MEDICARE_RATE = 0.009
 ADDITIONAL_MEDICARE_THRESHOLD: dict[str, float] = {
-    "mfj": 250_000,
     "single": 200_000,
+    "mfj": 250_000,
+    "mfs": 125_000,
+    "hoh": 200_000,
 }
 
 # Safe harbor: 110% of the prior year's tax, not 100%, when the AGI on the
 # prior year's return exceeds this (26 U.S.C. § 6654(d)(1)(C)(i); Form 1040-ES
-# 2026, line 12b). The $75,000 figure for married filing separately is not
-# here because no such filing status is.
-SAFE_HARBOR_AGI_THRESHOLD = 150_000
+# 2026, line 12b); $75,000 for married filing separately, (C)(ii). The status
+# is this year's, applied to last year's AGI (Form 1040-ES 2026, p. 1).
+SAFE_HARBOR_AGI_THRESHOLD: dict[str, float] = {
+    "single": 150_000,
+    "mfj": 150_000,
+    "mfs": 75_000,
+    "hoh": 150_000,
+}
 
 
-def safe_harbor_multiplier(prior_year_agi: float | None) -> float:
+def safe_harbor_multiplier(prior_year_agi: float | None, filing_status: str) -> float:
     """1.10 or 1.00 of the prior year's tax, keyed on the prior year's AGI.
 
     An unknown prior-year AGI takes 110%, which is enough either way.
     """
-    if prior_year_agi is None or prior_year_agi > SAFE_HARBOR_AGI_THRESHOLD:
+    threshold = SAFE_HARBOR_AGI_THRESHOLD[filing_status]
+    if prior_year_agi is None or prior_year_agi > threshold:
         return 1.10
     return 1.00
 
@@ -79,31 +89,47 @@ CURRENT_YEAR_SHARE = 0.90
 
 
 def required_annual_payment(
-    current_year_tax: float, prior_year_tax: float, multiplier: float,
+    current_year_tax: float,
+    prior_year_tax: float,
+    prior_share: float | None,
+    current_share: float = CURRENT_YEAR_SHARE,
+    *,
+    prior_year_excluded: bool = False,
 ) -> dict:
     """Form 1040-ES (2026) line 12c: the smaller of line 12a and line 12b.
 
     ``prior_year_tax`` of 0 is "not entered", and line 12b is then skipped, as
-    the worksheet does when no return was filed for the prior year. A plain
-    dict so the estimate stays JSON-serializable. ``basis`` names the side
-    that applied: ``current_year`` (12a) or ``prior_year`` (12b).
+    the worksheet does when no return was filed for the prior year. So is a
+    ``prior_share`` of None: no prior-year tax, a state with no prior-year
+    option, or a high-income exclusion, which the caller names with
+    ``prior_year_excluded`` because nothing here can tell the three apart. A
+    plain dict so the estimate stays JSON-serializable. ``basis`` names the
+    side that applied: ``current_year`` (12a) or ``prior_year`` (12b).
     """
-    current_year = max(0.0, current_year_tax) * CURRENT_YEAR_SHARE
-    prior_year = prior_year_tax * multiplier if prior_year_tax > 0 else None
+    current_year = max(0.0, current_year_tax) * current_share
+    prior_year = None
+    if prior_share is not None and prior_year_tax > 0:
+        prior_year = prior_year_tax * prior_share
+    shares = {"current_share": current_share, "prior_share": prior_share,
+              "prior_year_excluded": prior_year_excluded}
     if prior_year is not None and prior_year < current_year:
         return {"amount": prior_year, "basis": "prior_year",
-                "current_year": current_year, "prior_year": prior_year}
+                "current_year": current_year, "prior_year": prior_year, **shares}
     return {"amount": current_year, "basis": "current_year",
-            "current_year": current_year, "prior_year": prior_year}
+            "current_year": current_year, "prior_year": prior_year, **shares}
 
 
-def applicable_percentages(cumulative: tuple[float, ...] | list[float]) -> list[float]:
-    """Schedule AI line 20 for an installment schedule: 90% of each cumulative share.
+def applicable_percentages(
+    cumulative: tuple[float, ...] | list[float],
+    current_share: float = CURRENT_YEAR_SHARE,
+) -> list[float]:
+    """Schedule AI line 20: the current-year share of each cumulative share.
 
-    For the federal 25/50/75/100 schedule that is the statute's 22.5, 45, 67.5
-    and 90 percent. A state's own schedule takes the same rule.
+    For the federal 25/50/75/100 schedule at 90% that is the statute's 22.5,
+    45, 67.5 and 90 percent. A state's own schedule and share take the same
+    rule: 17.5, 35, 52.5 and 70 for a 70% state on equal quarters.
     """
-    return [CURRENT_YEAR_SHARE * share for share in cumulative]
+    return [current_share * share for share in cumulative]
 
 
 def annualized_installments(
@@ -136,6 +162,7 @@ def _cumulative_required(
     rap: float,
     cumulative: tuple[float, ...] | list[float],
     quarter: int,
+    current_share: float = CURRENT_YEAR_SHARE,
 ) -> float:
     """The installments required through ``quarter``, before withholding.
 
@@ -144,9 +171,9 @@ def _cumulative_required(
     earlier column is given the current period's annualized tax. The
     cumulative through a column is the larger of the earlier cumulatives and
     the smaller of its line 21 and its cumulative regular installment, and the
-    current column's line 21 (90% of its share of the tax) is never below its
-    cumulative regular installment, since the payment is at most 90% of the
-    same tax. So the result is the regular installment whatever the earlier
+    current column's line 21 (the current-year share of its share of the tax)
+    is never below its cumulative regular installment, since the payment is
+    at most the current-year share of the same tax. So the result is the regular installment whatever the earlier
     columns held, and the two methods differ only in Net due. The schedule
     still runs, so per-period income would change the answer where it should.
     """
@@ -157,8 +184,136 @@ def _cumulative_required(
         (share - (shares[i - 1] if i else 0.0)) * rap
         for i, share in enumerate(shares)
     ]
-    annualized = [pct * tax for pct in applicable_percentages(shares)]
+    annualized = [pct * tax for pct in applicable_percentages(shares, current_share)]
     return sum(annualized_installments(annualized, regular))
+
+
+@dataclass(frozen=True)
+class StateSafeHarbor:
+    """The shares a state's required annual payment is figured with (#1075).
+
+    ``rule`` of None means no rule is bundled and the federal rule is applied
+    to the state's tax. ``agi_used`` is the prior-year AGI the higher share's
+    threshold was compared with, ``agi_source`` which return it came from, and
+    ``agi_assumed`` that none was entered, so the higher share was taken.
+    """
+
+    rule: SafeHarborRule | None
+    current_share: float
+    prior_share: float | None
+    prior_year_excluded: bool
+    agi_used: float | None
+    agi_source: str | None
+    agi_assumed: bool
+
+
+def _for_status(thresholds: dict[str, float] | None, filing_status: str) -> float | None:
+    """A rule's threshold for one status; a status missing from the map has none."""
+    if not thresholds:
+        return None
+    return thresholds.get(filing_status)
+
+
+def state_safe_harbor(
+    rule: SafeHarborRule | None,
+    filing_status: str,
+    *,
+    prior_year_state_tax: float,
+    prior_year_agi: float | None,
+    prior_year_state_agi: float | None,
+    current_state_agi: float,
+) -> StateSafeHarbor:
+    """Decide the state's shares from its bundled rule, or the federal rule.
+
+    ``current_state_agi`` is the projected state starting income, the closest
+    figure the estimate has to this year's state AGI, and is what a high-income
+    exclusion of the prior-year option is measured on. "Over" is strictly
+    greater and "at least" includes the boundary, as each source words it.
+    """
+    has_prior = prior_year_state_tax > 0
+    if rule is None:
+        return StateSafeHarbor(
+            rule=None,
+            current_share=CURRENT_YEAR_SHARE,
+            prior_share=safe_harbor_multiplier(prior_year_agi, filing_status) if has_prior else None,
+            prior_year_excluded=False,
+            agi_used=prior_year_agi,
+            agi_source="federal",
+            agi_assumed=prior_year_agi is None and has_prior,
+        )
+
+    def decided(prior_share, *, excluded=False, agi_used=None, agi_source=None,
+                agi_assumed=False):
+        return StateSafeHarbor(
+            rule=rule, current_share=rule.current_year_share,
+            prior_share=prior_share, prior_year_excluded=excluded,
+            agi_used=agi_used, agi_source=agi_source, agi_assumed=agi_assumed,
+        )
+
+    prior = rule.prior_year
+    if prior is None or not has_prior:
+        return decided(None)
+
+    excluded_at = _for_status(prior.excluded_when_current_agi_at_least, filing_status)
+    if excluded_at is not None and current_state_agi >= excluded_at:
+        return decided(None, excluded=True)
+
+    higher_over = _for_status(prior.higher_when_agi_over, filing_status)
+    if prior.higher_share is None or higher_over is None:
+        return decided(prior.share)
+
+    agi, source = prior_year_agi, "federal"
+    if prior.agi_basis == "state" and prior_year_state_agi is not None:
+        agi, source = prior_year_state_agi, "state"
+    if agi is None:
+        return decided(prior.higher_share, agi_assumed=True)
+    share = prior.higher_share if agi > higher_over else prior.share
+    return decided(share, agi_used=agi, agi_source=source)
+
+
+def _state_safe_harbor_view(
+    ssh: StateSafeHarbor, filing_status: str, omitted_reason: str,
+) -> dict:
+    """The estimate's ``state_safe_harbor``: the rule as the page describes it.
+
+    The rule's shares are reported whether or not a prior-year tax is entered,
+    so the page can describe the rule before anything is; the shares applied
+    are on the required annual payment. Unbundled, they are the federal ones.
+    """
+    rule = ssh.rule
+    view = {
+        "bundled": rule is not None,
+        "provenance": build_provenance(rule, overridden=False) if rule else None,
+        "current_year_share": ssh.current_share,
+        "agi_source": ssh.agi_source,
+        "agi_used": ssh.agi_used,
+        "agi_assumed": ssh.agi_assumed,
+        "omitted_reason": omitted_reason,
+    }
+    if rule is None:
+        view.update({
+            "has_prior_year_option": True,
+            "prior_year_share": 1.00,
+            "higher_share": 1.10,
+            "higher_when_agi_over": SAFE_HARBOR_AGI_THRESHOLD[filing_status],
+            "agi_basis": "federal",
+            "excluded_when_current_agi_at_least": None,
+        })
+        return view
+    prior = rule.prior_year
+    view.update({
+        "has_prior_year_option": prior is not None,
+        "prior_year_share": prior.share if prior else None,
+        "higher_share": prior.higher_share if prior else None,
+        "higher_when_agi_over": _for_status(
+            prior.higher_when_agi_over if prior else None, filing_status,
+        ),
+        "agi_basis": prior.agi_basis if prior else None,
+        "excluded_when_current_agi_at_least": _for_status(
+            prior.excluded_when_current_agi_at_least if prior else None, filing_status,
+        ),
+    })
+    return view
 
 
 # Federal estimated tax installment schedule: equal 25% quarters.
@@ -257,7 +412,9 @@ def state_rates(state: str, year: int) -> YearRates | None:
     return load_tax_rates().state_year(state, year)
 
 
-def build_provenance(rates: YearRates | None, *, overridden: bool) -> dict:
+def build_provenance(
+    rates: YearRates | SafeHarborRule | None, *, overridden: bool,
+) -> dict:
     """The citation block the UI renders beside a set of figures.
 
     A plain dict rather than a dataclass so the estimate stays JSON-serializable
@@ -562,6 +719,7 @@ def estimate_quarterly_tax(
     prior_year_federal_tax: float = 0,
     prior_year_state_tax: float = 0,
     prior_year_agi: float | None = None,
+    prior_year_state_agi: float | None = None,
     enable_qbi: bool = False,
     current_quarter: int = 1,
     w2_months: int = 12,
@@ -584,12 +742,16 @@ def estimate_quarterly_tax(
     (default 12). W-2 income/withholding is projected from income_months to
     w2_months, and never falls below the YTD amount already earned.
 
-    Both methods work from the required annual payment: the smaller of 90% of
-    this year's projected tax and the prior-year tax, at 110% when
-    prior_year_agi exceeds the threshold or is None (unknown). Safe harbor pays
-    a quarter of it per due date; annualized pays the smaller of that and the
-    annualized installment, by Form 2210 Schedule AI.
+    Both methods work from the required annual payment: federally, the
+    smaller of 90% of this year's projected tax and the prior-year tax, at 110%
+    when prior_year_agi exceeds the threshold or is None (unknown); for the
+    state, its own bundled rule (``state_safe_harbor``), or the federal rule
+    where none is bundled. Safe harbor pays the payment along the installment
+    schedule; annualized pays the smaller of that and the annualized
+    installment, by Form 2210 Schedule AI.
     """
+    from istota.money.config_store import FILING_STATUS_LABELS
+
     months = income_months if income_months is not None else annualization_months(
         current_quarter, tax_year
     )
@@ -696,21 +858,38 @@ def estimate_quarterly_tax(
     state_cumulative = installment_schedule(state_code)
 
     # The required annual payment, once, for both methods (#1073). The
-    # multiplier applies only where a prior-year figure is used. A prior-year
-    # state figure counts for nothing in a state that taxes no income: move
-    # from a taxing state to Texas and the stale figure is still in the config.
-    # The state borrows the federal rule and multiplier; each state sets its
-    # own, and none is modelled here.
+    # multiplier is the federal rule's and applies only where a prior-year
+    # federal figure is used. A prior-year state figure counts for nothing in
+    # a state that taxes no income: move from a taxing state to Texas and the
+    # stale figure is still in the config. The state follows its own bundled
+    # rule, or the federal rule where none is bundled (#1075).
     state_prior_year_tax = prior_year_state_tax if state_result.available else 0.0
     sh_mult: float | None = None
-    if prior_year_federal_tax > 0 or state_prior_year_tax > 0:
-        sh_mult = safe_harbor_multiplier(prior_year_agi)
+    if prior_year_federal_tax > 0:
+        sh_mult = safe_harbor_multiplier(prior_year_agi, filing_status)
     fed_rap = required_annual_payment(
-        federal_total_liability, prior_year_federal_tax, sh_mult or 1.0,
+        federal_total_liability, prior_year_federal_tax, sh_mult,
     )
-    state_rap = required_annual_payment(
-        state_tax, state_prior_year_tax, sh_mult or 1.0,
-    )
+    state_sh_view: dict | None = None
+    state_current_share = CURRENT_YEAR_SHARE
+    state_rap = required_annual_payment(state_tax, 0.0, None)
+    if state_result.available:
+        rates = load_tax_rates()
+        ssh = state_safe_harbor(
+            rates.state_safe_harbor(state_code, tax_year), filing_status,
+            prior_year_state_tax=state_prior_year_tax,
+            prior_year_agi=prior_year_agi,
+            prior_year_state_agi=prior_year_state_agi,
+            current_state_agi=state_agi,
+        )
+        state_current_share = ssh.current_share
+        state_rap = required_annual_payment(
+            state_tax, state_prior_year_tax, ssh.prior_share, ssh.current_share,
+            prior_year_excluded=ssh.prior_year_excluded,
+        )
+        state_sh_view = _state_safe_harbor_view(
+            ssh, filing_status, rates.omitted_safe_harbor().get(state_code, ""),
+        )
 
     fed_schedule = [FED_CUMULATIVE_PCT[q] for q in (1, 2, 3, 4)]
     fed_share = fed_schedule[current_quarter - 1]
@@ -723,6 +902,7 @@ def estimate_quarterly_tax(
     ) - fed_withholding_annual * fed_share)
     state_cumulative_due = max(0.0, _cumulative_required(
         method, state_tax, state_rap["amount"], state_cumulative, current_quarter,
+        state_current_share,
     ) - state_withholding_annual * state_share)
     fed_quarterly = round(max(0, fed_cumulative_due - federal_estimated_paid), 2)
     state_quarterly = round(max(0, state_cumulative_due - state_estimated_paid), 2)
@@ -752,6 +932,8 @@ def estimate_quarterly_tax(
         quarter=current_quarter,
         method=method,
         filing_status=filing_status,
+        filing_status_label=FILING_STATUS_LABELS.get(filing_status, filing_status),
+        safe_harbor_agi_threshold=SAFE_HARBOR_AGI_THRESHOLD[filing_status],
         w2_months=w2_months,
         annualization_months=months,
         annualization_period_months=annualization_months(current_quarter, tax_year),
@@ -792,6 +974,7 @@ def estimate_quarterly_tax(
         safe_harbor_multiplier=sh_mult,
         federal_required_annual_payment=fed_rap,
         state_required_annual_payment=state_rap,
+        state_safe_harbor=state_sh_view,
         state=state_code,
         state_name=state_result.name,
         state_starts_from=starts_from if state_code else "",
@@ -817,6 +1000,7 @@ def estimate_quarterly_tax(
 def parse_tax_config(config_path: Path) -> TaxConfig:
     """Parse tax configuration from a TOML file or TAX.md."""
     from istota.money._config_io import read_toml_config
+    from istota.money.config_store import _validate_filing_status
     data = read_toml_config(config_path)
     tax = data.get("tax", data)  # support both [tax] wrapper and flat
 
@@ -828,7 +1012,7 @@ def parse_tax_config(config_path: Path) -> TaxConfig:
     rates = tax.get("rates", {})
 
     return TaxConfig(
-        filing_status=tax.get("filing_status", "mfj"),
+        filing_status=_validate_filing_status(tax.get("filing_status", "mfj")),
         tax_year=tax.get("tax_year", 2026),
         state=(tax.get("state") or "").upper(),
         w2_income=w2.get("income", 0),
@@ -842,6 +1026,7 @@ def parse_tax_config(config_path: Path) -> TaxConfig:
         prior_year_federal_tax=safe_harbor.get("prior_year_federal_tax", 0),
         prior_year_state_tax=safe_harbor.get("prior_year_state_tax", 0),
         prior_year_agi=safe_harbor.get("prior_year_agi"),
+        prior_year_state_agi=safe_harbor.get("prior_year_state_agi"),
         federal_brackets=rates.get("federal_brackets"),
         state_brackets=rates.get("state_brackets"),
         federal_standard_deduction=rates.get("federal_standard_deduction"),

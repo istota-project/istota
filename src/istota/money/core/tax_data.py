@@ -41,6 +41,9 @@ DEFAULT_INSTALLMENT_SCHEDULE: tuple[float, float, float, float] = (0.25, 0.50, 0
 # what each means; `tax.compute_state_tax` is what acts on it.
 STARTING_POINTS = ("federal_agi", "federal_taxable_income", "gross_compensation")
 
+# Which prior-year AGI a state's safe-harbor threshold is measured on.
+AGI_BASES = ("federal", "state")
+
 _EMPTY: dict = {}
 
 
@@ -119,6 +122,47 @@ class YearRates:
 
     def has_brackets(self, filing_status: str) -> bool:
         return bool(self._status(filing_status).get("brackets"))
+
+
+@dataclass(frozen=True)
+class PriorYearRule:
+    """A state's prior-year side of the required annual payment.
+
+    Threshold maps are keyed by filing status. ``_over`` is strictly greater,
+    ``_at_least`` greater-or-equal, as each source words it.
+    """
+
+    share: float
+    higher_share: float | None
+    higher_when_agi_over: dict[str, float] | None
+    agi_basis: str | None
+    excluded_when_current_agi_at_least: dict[str, float] | None
+
+
+@dataclass(frozen=True)
+class SafeHarborRule:
+    """One state's own safe-harbor rule for one year, plus how we got here.
+
+    Carries the same provenance fields as ``YearRates`` so ``build_provenance``
+    takes either. Its year resolves independently of the state's rate year.
+    """
+
+    requested_year: int
+    year: int
+    source: str
+    source_url: str
+    verified_on: str
+    notes: str
+    current_year_share: float
+    prior_year: PriorYearRule | None
+
+    @property
+    def is_fallback(self) -> bool:
+        return self.year != self.requested_year
+
+    @property
+    def is_stale(self) -> bool:
+        return is_stale(self.verified_on, self.requested_year)
 
 
 @dataclass(frozen=True)
@@ -266,6 +310,60 @@ class TaxRates:
             notes=data.get("notes", ""),
             _statuses=data.get("filing_status") or {},
         )
+
+    def state_safe_harbor(self, code: str, year: int) -> SafeHarborRule | None:
+        """Resolve a state's own safe-harbor rule, or None when none is bundled.
+
+        None means the caller applies the federal rule to the state's tax and
+        says so; :meth:`omitted_safe_harbor` gives the reason where there is one.
+        """
+        block = self._raw.get("states", {}).get((code or "").upper())
+        if block is None:
+            return None
+        rules = block.get("safe_harbor") or {}
+        resolved = _resolve_year(rules, year)
+        if resolved is None:
+            return None
+        data = rules[str(resolved)]
+        return SafeHarborRule(
+            requested_year=year,
+            year=resolved,
+            source=data.get("source", ""),
+            source_url=data.get("source_url", ""),
+            verified_on=data.get("verified_on", ""),
+            notes=data.get("notes", ""),
+            current_year_share=float(data.get("current_year_share", 0.90)),
+            prior_year=_prior_year_rule(data.get("prior_year")),
+        )
+
+    def omitted_safe_harbor(self) -> dict[str, str]:
+        """Bundled states whose own safe-harbor rule is not shipped, mapped to why."""
+        return {
+            code: reason
+            for code, reason in (self._raw.get("omitted_safe_harbor") or {}).items()
+            if not code.startswith("_")
+        }
+
+
+def _prior_year_rule(raw: dict | None) -> PriorYearRule | None:
+    if not raw:
+        return None
+    higher_share = raw.get("higher_share")
+    return PriorYearRule(
+        share=float(raw.get("share", 1.0)),
+        higher_share=float(higher_share) if higher_share is not None else None,
+        higher_when_agi_over=_status_map(raw.get("higher_when_agi_over")),
+        agi_basis=raw.get("agi_basis"),
+        excluded_when_current_agi_at_least=_status_map(
+            raw.get("excluded_when_current_agi_at_least")
+        ),
+    )
+
+
+def _status_map(raw: dict | None) -> dict[str, float] | None:
+    if raw is None:
+        return None
+    return {status: float(value) for status, value in raw.items()}
 
 
 def _resolve_year(block: dict, year: int) -> int | None:
