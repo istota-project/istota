@@ -330,8 +330,11 @@ istota-skill money portfolio delete-snapshot ID --confirmed
 returns `total_value` plus `by_asset_class`, `by_account`, `by_account_type`,
 `by_group` and `by_geography` — each a list of `{key, value, pct}` sorted by
 value — and `holdings`, with per-symbol quantity, cost basis, `gain` and
-`gain_pct`. Reach for `history` for "how has it changed", `diff` for "what moved
-between these two dates", and `symbol` for one ticker. Symbols are normalized
+`gain_pct`. The gain covers only the accounts that report a cost basis:
+`basis_value` is their value, and `gain_partial` is true when other accounts
+hold the symbol with no basis, so say the gain is partial. Reach for `history`
+for "how has it changed", `diff` for "what moved between these two dates", and
+`symbol` for one ticker. Symbols are normalized
 (`SPAXX**` → `SPAXX`), so either spelling works.
 
 **Account groups are free-form.** A group is any label — an owner, a household

@@ -49,7 +49,16 @@ class ParsedSnapshot:
 
 
 _CASH_SYMBOL_PREFIXES = ("SPAXX", "FZDXX", "CORE", "USD")
-_CASH_DESCRIPTION_RE = re.compile(r"money market|cash|fdic", re.IGNORECASE)
+# A fund type: cash whatever the row's symbol.
+_CASH_FUND_DESCRIPTION_RE = re.compile(
+    r"\bmoney market|\bfdic|\bcash reserves?\b", re.IGNORECASE,
+)
+# The broker's own wording for a cash line. Trusted only on a row with no
+# ticker: a bare "cash" took PACER US CASH COWS 100 ETF (COWZ) for the core
+# position and folded it into CASH (ISSUE-1048).
+_CASH_LINE_DESCRIPTION_RE = re.compile(
+    r"^(held in )?f?cash\b|\bcash$", re.IGNORECASE,
+)
 
 OPTION_DESCRIPTION_RE = re.compile(r"\d+ [CP]$")
 
@@ -59,7 +68,11 @@ def is_cash_row(symbol: str, description: str) -> bool:
 
     Matches the symbol shapes (``SPAXX**``, ``USD***``, ``CORE**``, bare
     ``**``) and the money-market/FDIC description patterns fina's fallback
-    regex cast, minus the dead exact-match list.
+    regex cast, minus the dead exact-match list. A description naming a
+    money market, an FDIC sweep or cash reserves is cash on any row; one
+    that only says cash (``CASH``, ``HELD IN FCASH``, ``BROKERAGE CASH``) is
+    cash only on a row with no ticker, since on a ticker it is a company or
+    fund name.
     """
     sym = (symbol or "").strip()
     if sym:
@@ -67,9 +80,12 @@ def is_cash_row(symbol: str, description: str) -> bool:
             return True
         if sym.endswith("**") or sym == "**":
             return True
-    if description and _CASH_DESCRIPTION_RE.search(description):
+    desc = (description or "").strip()
+    if not desc:
+        return False
+    if _CASH_FUND_DESCRIPTION_RE.search(desc):
         return True
-    return False
+    return not sym and bool(_CASH_LINE_DESCRIPTION_RE.search(desc))
 
 
 def clean_money(raw: str | None) -> float | None:
