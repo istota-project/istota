@@ -10194,26 +10194,42 @@ _PROFILE_GENERATION_TRIGGER_DDL = tuple(
     for suffix, event in (("ai", "INSERT"), ("au", "UPDATE"), ("ad", "DELETE"))
 )
 
+# `UserConfig.briefings` is the same kind of snapshot, re-applied by the same
+# refresh, so its table moves the same counter (#1088).
+_BRIEFING_GENERATION_TRIGGER_DDL = tuple(
+    f"CREATE TRIGGER IF NOT EXISTS briefing_configs_gen_{suffix} "
+    f"AFTER {event} ON briefing_configs\n"
+    "BEGIN UPDATE profile_generation SET generation = generation + 1 "
+    "WHERE id = 1; END"
+    for suffix, event in (("ai", "INSERT"), ("au", "UPDATE"), ("ad", "DELETE"))
+)
+
 
 def _migrate_profile_generation(conn: sqlite3.Connection) -> None:
-    """Create `profile_generation` and the `user_profiles` triggers that bump it.
+    """Create `profile_generation` and the triggers that bump it.
 
     Pure DDL plus an `INSERT OR IGNORE`, so idempotent with no marker row, and
     safe inside whatever transaction the migrations before it left open (the
-    `_migrate_notifications` reasoning). The triggers need `user_profiles`,
-    which a fresh database does not have yet at this point; there `schema.sql`
-    creates all of it a moment later, so they are skipped rather than failed.
-    Kept equal to the block beside `user_profiles` in `schema.sql`.
+    `_migrate_notifications` reasoning). The triggers need `user_profiles` and
+    `briefing_configs`, which a fresh database does not have yet at this point;
+    there `schema.sql` creates all of it a moment later, so they are skipped
+    rather than failed. Kept equal to the block beside `user_profiles` in
+    `schema.sql`.
     """
     try:
         for statement in _PROFILE_GENERATION_TABLE_DDL:
             conn.execute(statement)
-        has_profiles = conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'user_profiles'"
-        ).fetchone()
-        if has_profiles:
-            for statement in _PROFILE_GENERATION_TRIGGER_DDL:
-                conn.execute(statement)
+        for table, triggers in (
+            ("user_profiles", _PROFILE_GENERATION_TRIGGER_DDL),
+            ("briefing_configs", _BRIEFING_GENERATION_TRIGGER_DDL),
+        ):
+            present = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+                (table,),
+            ).fetchone()
+            if present:
+                for statement in triggers:
+                    conn.execute(statement)
     except sqlite3.OperationalError as e:
         # The next boot retries; until then profile edits reach a running
         # process only on restart, which is the behaviour before this table.

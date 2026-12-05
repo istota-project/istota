@@ -149,6 +149,32 @@ class TestReadRoutes:
         assert summary["by_asset_class"]
         assert summary["holdings"][0]["symbol"]
 
+    def test_summary_gain_skips_accounts_without_a_cost_basis(self, client, tmp_path):
+        """ISSUE-1050, through the importer: Fidelity writes `--` for an
+        account that reports no cost basis, and that account's value stays
+        out of the holding's gain."""
+        header = CSV_2025.read_text(encoding="utf-8-sig").splitlines()[0]
+        csv = tmp_path / "Portfolio_Positions_Mixed_Basis.csv"
+        csv.write_text(
+            "\n".join([
+                header,
+                'X11110000,Taxable Brokerage,VTI,VANGUARD TOTAL STK,20,$300.00 ,$1.00 ,'
+                '"$6,000.00 ",$20.00 ,0.33%,"$1,000.00 ",20.00%,50.00%,"$5,000.00 ",$250.00 ,Cash',
+                'X22220000,Health Savings,VTI,VANGUARD TOTAL STK,33.333,$300.00 ,$1.00 ,'
+                '"$10,000.00 ",$33.33 ,0.33%,--,--,100.00%,--,--,Cash',
+                ",,,,,,,,,,,,,,,",
+                "Date downloaded Apr-09-2025 6:30 p.m ET,,,,,,,,,,,,,,,",
+            ]) + "\n",
+            encoding="utf-8",
+        )
+        assert _upload(client, csv).status_code == 200
+        summary = client.get("/api/money/portfolio/summary").json()["summary"]
+        vti = next(h for h in summary["holdings"] if h["symbol"] == "VTI")
+        assert vti["value"] == 16000.0
+        assert vti["gain"] == pytest.approx(1000.0)
+        assert vti["gain_pct"] == pytest.approx(0.2)
+        assert vti["gain_partial"] is True
+
     def test_history(self, client):
         _upload(client, CSV_FINA)
         resp = client.get("/api/money/portfolio/history?group_by=asset_class")

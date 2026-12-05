@@ -6258,10 +6258,10 @@ def check_briefings(db_path, app_config: Config) -> list[int]:
             try:
                 task_id = _create_briefing_task(conn, user_id, briefing)
             except ValueError as e:
-                if str(e) in ("briefing_held", "briefing_deleted"):
-                    # Held, or deleted since this config was loaded. Stamp the
-                    # slot so the next tick does not retry it and a resume
-                    # waits for the next scheduled slot.
+                if str(e) in ("briefing_held", "briefing_deleted", "briefing_disabled"):
+                    # Held, deleted or switched off since this config was
+                    # loaded. Stamp the slot so the next tick does not retry it
+                    # and a resume waits for the next scheduled slot.
                     logger.info("Briefing '%s' skipped: %s", briefing.name, e)
                     db.set_briefing_last_run(conn, user_id, briefing.name)
                     continue
@@ -10574,6 +10574,8 @@ def run_briefing_now(
             return None, f"{label} no longer exists."
         if str(e) == "briefing_held":
             return None, f"{label} is paused by an administrator."
+        if str(e) == "briefing_disabled":
+            return None, f"{label} is turned off."
         return None, f"{label} can't be queued: {e}"
     logger.info(
         "Briefing '%s' (user: %s) run by hand as task %d",

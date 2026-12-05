@@ -2228,6 +2228,121 @@ class TestCheckBriefingsAdminHold:
         assert len(check_briefings(db_path, config)) == 1
 
 
+class TestBriefingEditsReachARunningDaemon:
+    """#1088: an owner's save on the settings page reaches the daemon's overlay.
+
+    Each test boots the overlay, takes the loop's first refresh, writes the row
+    the way the web POST does, then takes the next tick's refresh before the
+    briefings gate runs, which is the order the daemon loop has.
+    """
+
+    def _boot(self, db_path):
+        from istota.config import _apply_user_briefings, refresh_user_profiles_if_changed
+        config = Config(
+            db_path=db_path, users={"alice": UserConfig(timezone="UTC")},
+            scheduler=SchedulerConfig(cron_max_staleness_minutes=0),
+        )
+        _apply_user_briefings(config)
+        refresh_user_profiles_if_changed(config)
+        return config
+
+    def _tick(self, config):
+        from istota.config import refresh_user_profiles_if_changed
+        refresh_user_profiles_if_changed(config)
+
+    def _last_run(self, db_path, when):
+        with db.get_db(db_path) as conn:
+            conn.execute(
+                "INSERT INTO briefing_state (user_id, briefing_name, last_run_at) VALUES (?, ?, ?)"
+                " ON CONFLICT (user_id, briefing_name) DO UPDATE SET last_run_at = excluded.last_run_at",
+                ("alice", "morning", when.isoformat()),
+            )
+
+    def _ensure(self, db_path, **overrides):
+        from istota import user_briefings
+        fields = dict(
+            user_id="alice", name="morning", cron="0 6 * * *",
+            conversation_token="room1", output="talk",
+        )
+        fields.update(overrides)
+        return user_briefings.ensure_briefing(db_path, **fields)
+
+    def test_owner_disabling_a_briefing_stops_it(self, db_path):
+        self._ensure(db_path)
+        self._last_run(db_path, datetime.now(ZoneInfo("UTC")) - timedelta(days=1))
+        config = self._boot(db_path)
+        self._ensure(db_path, enabled=False)
+        self._tick(config)
+        assert check_briefings(db_path, config) == []
+
+    def test_a_briefing_created_after_boot_runs(self, db_path):
+        config = self._boot(db_path)
+        self._ensure(db_path, conversation_token="", output="email")
+        self._last_run(db_path, datetime.now(ZoneInfo("UTC")) - timedelta(days=1))
+        self._tick(config)
+        assert len(check_briefings(db_path, config)) == 1
+
+    @patch("istota.scheduler._now")
+    def test_an_edited_cron_moves_the_slot(self, mock_now, db_path):
+        mock_now.return_value = datetime(2026, 12, 5, 6, 30, tzinfo=ZoneInfo("UTC"))
+        self._ensure(db_path)
+        self._last_run(db_path, datetime(2026, 12, 4, 7, 0, tzinfo=ZoneInfo("UTC")))
+        config = self._boot(db_path)
+        self._ensure(db_path, cron="0 7 * * *")
+        self._tick(config)
+        assert check_briefings(db_path, config) == []
+
+    def test_an_edited_destination_is_the_one_queued(self, db_path):
+        self._ensure(db_path)
+        self._last_run(db_path, datetime.now(ZoneInfo("UTC")) - timedelta(days=1))
+        config = self._boot(db_path)
+        self._ensure(db_path, conversation_token="", output="email")
+        self._tick(config)
+        [task_id] = check_briefings(db_path, config)
+        with db.get_db(db_path) as conn:
+            task = db.get_task(conn, task_id)
+        assert task.output_target == "email"
+        assert not task.conversation_token
+
+    def test_a_disable_after_the_ticks_refresh_is_refused_at_create_task(self, db_path):
+        """The write lands between the refresh and the gate, or the refresh is
+        failing: `require_runnable` refuses the switched-off row and stamps
+        the slot, as it does for a hold."""
+        self._ensure(db_path)
+        self._last_run(db_path, datetime.now(ZoneInfo("UTC")) - timedelta(days=1))
+        config = self._boot(db_path)
+        self._ensure(db_path, enabled=False)
+        assert check_briefings(db_path, config) == []
+        with db.get_db(db_path) as conn:
+            assert conn.execute(
+                "SELECT COUNT(*) FROM tasks WHERE source_type = 'briefing'"
+            ).fetchone()[0] == 0
+            last = datetime.fromisoformat(db.get_briefing_last_run(conn, "alice", "morning"))
+        if last.tzinfo is None:
+            last = last.replace(tzinfo=ZoneInfo("UTC"))
+        assert datetime.now(ZoneInfo("UTC")) - last < timedelta(minutes=5)
+
+    def test_run_now_refuses_a_briefing_switched_off_since_the_refresh(self, db_path):
+        from istota.scheduler import run_briefing_now
+        self._ensure(db_path)
+        config = self._boot(db_path)
+        self._ensure(db_path, enabled=False)
+        with db.get_db(db_path) as conn:
+            task_id, refusal = run_briefing_now(conn, config, "alice", "morning")
+        assert task_id is None
+        assert refusal == "Briefing 'morning' is turned off."
+
+    def test_run_now_finds_a_briefing_created_after_boot(self, db_path):
+        from istota.scheduler import run_briefing_now
+        config = self._boot(db_path)
+        self._ensure(db_path)
+        self._tick(config)
+        with db.get_db(db_path) as conn:
+            task_id, refusal = run_briefing_now(conn, config, "alice", "morning")
+        assert refusal == ""
+        assert task_id is not None
+
+
 class TestBriefingDeferredPrompt:
     """ISSUE-143: the briefing prefetch must not run on the dispatch thread."""
 

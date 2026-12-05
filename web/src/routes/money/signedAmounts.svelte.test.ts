@@ -86,6 +86,8 @@ describe('portfolio amounts', () => {
       quantity: 1,
       value: 100,
       cost_basis: 50,
+      basis_value: 100,
+      gain_partial: false,
       asset_class: 'Equity',
       sub_class: 'Unclassified',
       geography: 'US',
@@ -118,6 +120,50 @@ describe('portfolio amounts', () => {
     expect(amount('-5.0%').dataset.direction).toBe('negative');
     const tile = screen.getByText('Unrealized P&L').parentElement as HTMLElement;
     expect(tile.style.getPropertyValue('--stat-value-fg')).toBe('var(--signed-pos)');
+    expect(screen.queryByText(/covers only the accounts/)).toBeNull();
+  });
+
+  it('marks a gain measured on only some of the accounts', async () => {
+    vi.mocked(getPortfolioSummary).mockResolvedValue({
+      status: 'ok',
+      summary: {
+        snapshot_id: 1,
+        exported_at: '2026-01-01T00:00:00Z',
+        exported_at_estimated: false,
+        total_value: 16000,
+        position_count: 2,
+        by_asset_class: [],
+        by_account: [],
+        by_account_type: [],
+        by_group: [],
+        by_geography: [],
+        holdings: [
+          {
+            symbol: 'VTI',
+            description: '',
+            quantity: 53,
+            value: 16000,
+            cost_basis: 5000,
+            basis_value: 6000,
+            gain: 1000,
+            gain_pct: 0.2,
+            gain_partial: true,
+            asset_class: 'Equity',
+            sub_class: 'Unclassified',
+            geography: 'US',
+            accounts: 2,
+          },
+        ],
+      },
+    });
+    render(PortfolioOverviewPage);
+    await screen.findByText('+20.0%');
+    const cell = amount('+20.0%').parentElement as HTMLElement;
+    expect(cell.textContent).toContain('*');
+    expect(cell.textContent).toContain('partial');
+    expect(screen.getByText(/covers only the accounts that report a cost basis/)).toBeTruthy();
+    const tile = screen.getByText('Unrealized P&L').parentElement as HTMLElement;
+    expect(tile.textContent).toContain('partial');
   });
 });
 

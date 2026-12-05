@@ -76,10 +76,15 @@ class UserBriefing:
 
 
 @contextmanager
-def _connect(db_path: Path) -> Iterator[sqlite3.Connection]:
-    """Open a connection with 30s timeout, matching db.get_db semantics."""
+def _connect(
+    db_path: Path, *, busy_timeout_ms: int | None = None,
+) -> Iterator[sqlite3.Connection]:
+    """Open a connection with 30s timeout, matching db.get_db semantics.
+
+    ``busy_timeout_ms`` overrides it, for reads on the scheduler's main loop.
+    """
     with sqlite_util.open_db(
-        db_path, busy_timeout_ms=None, foreign_keys=False, commit=True,
+        db_path, busy_timeout_ms=busy_timeout_ms, foreign_keys=False, commit=True,
     ) as conn:
         yield conn
 
@@ -133,11 +138,14 @@ def _row_to_briefing(row: sqlite3.Row) -> UserBriefing:
 
 def list_briefings(
     db_path: Path, user_id: str | None = None, *, conn: sqlite3.Connection | None = None,
+    busy_timeout_ms: int | None = None,
 ) -> list[UserBriefing]:
     """Return briefing rows. When ``user_id`` is set, scope to that user."""
     if conn is None and not Path(db_path).exists():
         return []
-    with nullcontext(conn) if conn is not None else _connect(db_path) as conn:
+    with nullcontext(conn) if conn is not None else _connect(
+        db_path, busy_timeout_ms=busy_timeout_ms,
+    ) as conn:
         if user_id is not None:
             rows = conn.execute(
                 "SELECT * FROM briefing_configs WHERE user_id = ? ORDER BY name",
@@ -263,20 +271,25 @@ def hold_view(config, held_at: str | None, held_by: str | None) -> dict | None:
 
 
 def require_runnable(conn: sqlite3.Connection, user_id: str, name: str) -> None:
-    """Refuse to queue a run of a briefing that is gone or an administrator holds.
+    """Refuse to queue a run of a briefing that is gone, held or switched off.
 
     Called from ``db.create_task``, so a manual run, a trigger file and a
-    daemon whose loaded config predates the delete or the hold are all refused:
-    ``briefing_deleted`` when no row names it, ``briefing_held`` when one is held.
+    daemon whose loaded config predates the change are all refused:
+    ``briefing_deleted`` when no row names it, ``briefing_held`` when one is
+    held, ``briefing_disabled`` when its owner turned it off. The overlay
+    refresh normally drops a disabled row first; this covers a write that lands
+    after the tick's refresh, and a refresh that keeps failing (#1088).
     """
     row = conn.execute(
-        "SELECT admin_hold_at FROM briefing_configs WHERE user_id = ? AND name = ?",
+        "SELECT admin_hold_at, enabled FROM briefing_configs WHERE user_id = ? AND name = ?",
         (user_id, name),
     ).fetchone()
     if row is None:
         raise ValueError("briefing_deleted")
     if row[0] is not None:
         raise ValueError("briefing_held")
+    if row[1] is not None and not row[1]:
+        raise ValueError("briefing_disabled")
 
 
 def cancel_queued_tasks(

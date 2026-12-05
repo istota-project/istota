@@ -136,10 +136,11 @@ def _map_archive(row: ArchivedBriefing, *, with_body: bool = True) -> dict:
 def _schedule_names(cfg, username: str) -> list[str]:
     """The user's briefing names from the framework schedule (for the editor).
 
-    Unions the in-memory config snapshot (``get_briefings_for_user`` — refreshed
-    only at config load / SIGHUP) with the live ``briefing_configs`` DB rows, so
-    a briefing just added through ``POST /settings/briefings`` shows up in the
-    content-block editor's dropdown without waiting for a server reload.
+    Unions the in-memory config snapshot (``get_briefings_for_user``, which
+    `refresh_user_profiles_if_changed` re-applies at most once a second here)
+    with the live ``briefing_configs`` DB rows, so a briefing just added
+    through ``POST /settings/briefings`` shows up in the content-block editor's
+    dropdown at once.
     """
     names: list[str] = []
     seen: set[str] = set()

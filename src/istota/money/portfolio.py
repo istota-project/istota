@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import sqlite3
 from dataclasses import dataclass
 from datetime import datetime
@@ -31,9 +32,15 @@ from istota.money.core.importers.positions_base import (
 from istota.lib.timestamps import iso_now as _iso_now
 
 _SEED_SENTINEL = "portfolio_classifications_seeded_at"
+_CASH_RECHECK_SENTINEL = "portfolio_cash_rows_rechecked_at"
 
 UNCLASSIFIED = "Unclassified"
 CASH_CLASS = "Cash & Equivalents"
+
+# "PUT (MU) MICRON TECHNOLOGY JUL 18 25 $120": the worded option spelling.
+_WORDED_OPTION_RE = re.compile(r"^(CALL|PUT) \(")
+# Read only on a row already known to be an option: "... 120 P", or the word.
+_PUT_DESCRIPTION_RE = re.compile(r"\bPUT\b| P$")
 
 HISTORY_GROUP_BYS = ("total", "group", "account_type", "asset_class")
 
@@ -160,6 +167,7 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
     _migrate_owner_to_group(conn)
     _migrate_classification_source(conn)
     seed_classifications(conn)
+    _recheck_stored_cash_rows(conn)
 
 
 def _table_columns(conn: sqlite3.Connection, table: str) -> set[str]:
@@ -209,6 +217,36 @@ def _migrate_classification_source(conn: sqlite3.Connection) -> None:
         {"source": "TEXT NOT NULL DEFAULT ''"},
         commit=True,
     )
+
+
+def _recheck_stored_cash_rows(conn: sqlite3.Connection) -> None:
+    """Return wrongly stored cash rows to positions, once (sentinel-gated).
+
+    ``row_type`` is decided at import, and until ISSUE-1048 any description
+    containing "cash" made a row cash, so a fund like PACER US CASH COWS 100
+    ETF was stored inside the CASH holding. Re-importing the file does not
+    help, since the content hash makes it a duplicate. Idempotent, so two
+    connections running it at once agree.
+    """
+    row = conn.execute(
+        "SELECT value FROM schema_meta WHERE key = ?", (_CASH_RECHECK_SENTINEL,)
+    ).fetchone()
+    if row is not None:
+        return
+    cash_rows = conn.execute(
+        "SELECT id, symbol, description FROM portfolio_positions "
+        "WHERE row_type = 'cash'"
+    ).fetchall()
+    not_cash = [(r[0],) for r in cash_rows if not is_cash_row(r[1], r[2])]
+    conn.executemany(
+        "UPDATE portfolio_positions SET row_type = 'position' WHERE id = ?",
+        not_cash,
+    )
+    conn.execute(
+        "INSERT OR REPLACE INTO schema_meta (key, value) VALUES (?, ?)",
+        (_CASH_RECHECK_SENTINEL, _iso_now()),
+    )
+    conn.commit()
 
 
 def seed_classifications(conn: sqlite3.Connection) -> int:
@@ -525,14 +563,15 @@ def _resolve(
         sub = "Cash" if ("USD" in symbol_norm or "CORE" in symbol_norm or not symbol_norm) else "Money Market"
         return (CASH_CLASS, sub, "US")
     desc = description or ""
+    # Not a bare "CALL"/"PUT" substring: that made SUPER MICRO COMPUTER a put
+    # and TOPGOLF CALLAWAY a call (ISSUE-1049).
     is_option = (
         security_type == "Option"
         or OPTION_DESCRIPTION_RE.search(desc)
-        or "CALL" in desc
-        or "PUT" in desc
+        or _WORDED_OPTION_RE.search(desc)
     )
     if is_option:
-        if "PUT" in desc or desc.endswith(" P"):
+        if _PUT_DESCRIPTION_RE.search(desc):
             sub = "Put Options"
         else:
             sub = "Call Options"
@@ -670,14 +709,21 @@ def snapshot_summary(
             "quantity": None,
             "value": 0.0,
             "cost_basis": None,
+            "basis_value": None,
+            "partial": False,
             "accounts": set(),
         })
         if pos["value"] is not None:
             entry["value"] += pos["value"]
         if pos["quantity"] is not None and key != "CASH":
             entry["quantity"] = (entry["quantity"] or 0.0) + pos["quantity"]
-        if pos["cost_basis"] is not None:
+        # A gain is value less cost over the same rows, so only a row carrying
+        # both counts toward it; a row with one and not the other makes it partial.
+        if pos["value"] is not None and pos["cost_basis"] is not None:
+            entry["basis_value"] = (entry["basis_value"] or 0.0) + pos["value"]
             entry["cost_basis"] = (entry["cost_basis"] or 0.0) + pos["cost_basis"]
+        elif pos["value"] is not None or pos["cost_basis"] is not None:
+            entry["partial"] = True
         if not entry["description"] and pos["description"]:
             entry["description"] = pos["description"]
         entry["accounts"].add(pos["account_id"])
@@ -693,7 +739,7 @@ def snapshot_summary(
         gain = None
         gain_pct = None
         if entry["cost_basis"]:
-            gain = round(entry["value"] - entry["cost_basis"], 2)
+            gain = round(entry["basis_value"] - entry["cost_basis"], 2)
             gain_pct = round(gain / entry["cost_basis"], 4)
         holdings_list.append({
             "symbol": entry["symbol"],
@@ -701,8 +747,10 @@ def snapshot_summary(
             "quantity": entry["quantity"],
             "value": round(entry["value"], 2),
             "cost_basis": round(entry["cost_basis"], 2) if entry["cost_basis"] is not None else None,
+            "basis_value": round(entry["basis_value"], 2) if entry["basis_value"] is not None else None,
             "gain": gain,
             "gain_pct": gain_pct,
+            "gain_partial": gain is not None and entry["partial"],
             "asset_class": asset_class,
             "sub_class": sub_class,
             "geography": geography,

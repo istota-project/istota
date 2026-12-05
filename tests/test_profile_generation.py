@@ -21,6 +21,9 @@ from istota.config import Config, UserConfig, refresh_user_profiles_if_changed
 
 SCHEMA = Path(db.__file__).resolve().parent.parent.parent / "schema.sql"
 TRIGGERS = ("user_profiles_gen_ai", "user_profiles_gen_au", "user_profiles_gen_ad")
+BRIEFING_TRIGGERS = (
+    "briefing_configs_gen_ai", "briefing_configs_gen_au", "briefing_configs_gen_ad",
+)
 
 
 def _generation(db_path) -> int:
@@ -190,8 +193,115 @@ class TestTheMigration:
         flat = " ".join(squash(SCHEMA.read_text()).split())
         for statement in (
             *db._PROFILE_GENERATION_TABLE_DDL, *db._PROFILE_GENERATION_TRIGGER_DDL,
+            *db._BRIEFING_GENERATION_TRIGGER_DDL,
         ):
             assert normal(statement) in flat, statement.split("(")[0]
+
+    def test_the_migration_adds_the_briefing_triggers(self, tmp_path):
+        old = tmp_path / "old.db"
+        db.init_db(old)
+        raw = sqlite3.connect(old)
+        for trigger in BRIEFING_TRIGGERS:
+            raw.execute(f"DROP TRIGGER {trigger}")
+        raw.commit()
+        db._run_migrations(raw)
+        raw.commit()
+        raw.close()
+
+        def _sql(path):
+            with sqlite3.connect(path) as conn:
+                rows = conn.execute(
+                    "SELECT name, sql FROM sqlite_master WHERE name IN (?, ?, ?)",
+                    BRIEFING_TRIGGERS,
+                ).fetchall()
+            return {name: " ".join(sql.split()) for name, sql in rows}
+
+        upgraded = _sql(old)
+        assert set(upgraded) == set(BRIEFING_TRIGGERS)
+        assert upgraded == _sql(self._declared(tmp_path))
+
+
+class TestTheBriefingTriggers:
+    """#1088: `briefing_configs` writes move the same counter, so the refresh
+    that picks up a profile picks up a briefing schedule too."""
+
+    def test_insert_update_and_delete_each_bump(self, db_path):
+        from istota import user_briefings
+
+        start = _generation(db_path)
+        row, _ = user_briefings.ensure_briefing(
+            db_path, user_id="alice", name="morning", cron="0 6 * * *",
+        )
+        after_insert = _generation(db_path)
+        assert after_insert > start
+
+        user_briefings.ensure_briefing(
+            db_path, user_id="alice", name="morning", cron="0 7 * * *",
+        )
+        after_update = _generation(db_path)
+        assert after_update > after_insert
+
+        assert user_briefings.delete_briefing_by_id(db_path, "alice", row.id)
+        assert _generation(db_path) > after_update
+
+    def test_a_briefing_write_is_applied_on_the_next_refresh(self, db_path):
+        from istota import user_briefings
+
+        cfg = _config(db_path, {"alice": UserConfig(display_name="Alice")})
+        refresh_user_profiles_if_changed(cfg)
+        assert cfg.users["alice"].briefings == []
+
+        user_briefings.ensure_briefing(
+            db_path, user_id="alice", name="morning", cron="0 6 * * *",
+        )
+        assert refresh_user_profiles_if_changed(cfg) is True
+        assert [b.name for b in cfg.users["alice"].briefings] == ["morning"]
+
+    def test_a_row_for_an_unknown_owner_adds_no_user(self, db_path):
+        """The registry is the profile overlay's (#1016): an orphan briefing
+        row must not make its owner a configured user in a live process."""
+        from istota import user_briefings
+
+        cfg = _config(db_path, {"alice": UserConfig(display_name="Alice")})
+        refresh_user_profiles_if_changed(cfg)
+        old = cfg.users
+
+        user_briefings.ensure_briefing(
+            db_path, user_id="ghost", name="morning", cron="0 6 * * *",
+        )
+        assert refresh_user_profiles_if_changed(cfg) is True
+        assert cfg.users is old
+        assert set(cfg.users) == {"alice"}
+
+    def test_a_failed_briefing_read_keeps_the_snapshot_and_retries(
+        self, db_path, monkeypatch,
+    ):
+        """Both reads come before anything is applied, so a profile change in
+        the same generation is not applied without its briefings either."""
+        from istota import user_briefings
+
+        user_profiles.ensure_profile(db_path, "alice")
+        cfg = _config(db_path, {"alice": UserConfig(display_name="Alice")})
+        refresh_user_profiles_if_changed(cfg)
+        user_profiles.update_profile(
+            db_path, "alice", email_addresses=["alice@example.com"],
+        )
+        user_briefings.ensure_briefing(
+            db_path, user_id="alice", name="morning", cron="0 6 * * *",
+        )
+
+        def _boom(*_a, **_k):
+            raise sqlite3.OperationalError("database is locked")
+
+        monkeypatch.setattr(user_briefings, "list_briefings", _boom)
+        assert refresh_user_profiles_if_changed(cfg) is False
+        assert cfg.users["alice"].briefings == []
+        assert cfg.users["alice"].email_addresses == []
+
+        monkeypatch.undo()
+        assert refresh_user_profiles_if_changed(cfg) is True
+        assert [b.name for b in cfg.users["alice"].briefings] == ["morning"]
+        assert cfg.find_user_by_email("alice@example.com") == "alice"
 
 
 class TestTheCallers:
@@ -240,6 +350,42 @@ class TestTheCallers:
             t.join(timeout=15.0)
             assert not t.is_alive(), "the loop never resolved the new address"
             assert resolved == ["bob"]
+        finally:
+            sched.request_shutdown()
+            t.join(timeout=10.0)
+
+    def test_the_scheduler_loop_picks_up_a_briefing_saved_since_boot(
+        self, tmp_path, monkeypatch,
+    ):
+        """#1088: a schedule saved on the settings page reaches the daemon's
+        `UserConfig.briefings`, which `check_briefings` reads."""
+        import istota.scheduler as sched
+        from istota import user_briefings
+        from tests.test_background_checks import _daemon_config, _run_daemon_isolated
+
+        cfg = _daemon_config(tmp_path)
+        cfg.scheduler.poll_interval = 0.2
+        wrote = threading.Event()
+        seen: list[str] = []
+
+        def _dispatch(self):
+            if not wrote.is_set():
+                user_briefings.ensure_briefing(
+                    cfg.db_path, user_id="bob", name="evening", cron="0 18 * * *",
+                    output="email",
+                )
+                wrote.set()
+                return
+            names = [b.name for b in cfg.users["bob"].briefings]
+            if names:
+                seen.extend(names)
+                sched.request_shutdown()
+
+        t = _run_daemon_isolated(cfg, monkeypatch, _dispatch)
+        try:
+            t.join(timeout=15.0)
+            assert not t.is_alive(), "the loop never applied the new briefing"
+            assert seen == ["evening"]
         finally:
             sched.request_shutdown()
             t.join(timeout=10.0)

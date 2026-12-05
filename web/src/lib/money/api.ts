@@ -974,8 +974,12 @@ export interface PortfolioHolding {
   quantity: number | null;
   value: number;
   cost_basis: number | null;
+  /** Value of the rows that report a cost basis: what `gain` is measured on. */
+  basis_value: number | null;
   gain: number | null;
   gain_pct: number | null;
+  /** Some of the holding's accounts report no cost basis, so `gain` covers only the rest. */
+  gain_partial: boolean;
   asset_class: string;
   sub_class: string;
   geography: string;
