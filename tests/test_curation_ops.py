@@ -739,3 +739,95 @@ class TestBatch:
         )
         assert applied == []
         assert rejected[0]["reason"] == "missing_field"
+
+
+class TestHeadingNames:
+    """ISSUE-1083: a heading name is compared stripped, and a name held by
+    several `## ` sections addresses all of them as one."""
+
+    def test_add_heading_with_a_spaced_name_is_rejected_as_existing(self):
+        for spelling in ("A ", " A", "\tA  "):
+            new_doc, applied, rejected = apply_ops(
+                _doc("## A\n- a\n"),
+                [{"op": "add_heading", "heading": spelling, "lines": ["- x"]}],
+            )
+            assert applied == [], spelling
+            assert rejected[0]["reason"] == "heading_exists", spelling
+            assert [s.heading for s in new_doc.sections] == ["A"]
+
+    def test_add_heading_stores_the_stripped_name(self):
+        new_doc, applied, _ = apply_ops(
+            _doc("## A\n- a\n"),
+            [{"op": "add_heading", "heading": "  B ", "lines": ["- b"]}],
+        )
+        assert applied[0]["outcome"] == "applied"
+        assert [s.heading for s in new_doc.sections] == ["A", "B"]
+        assert serialize_sectioned_doc(new_doc).endswith("\n## B\n- b\n")
+
+    def test_find_matches_a_heading_parsed_with_a_leading_space(self):
+        doc = _doc("##  A\n- a\n")
+        assert doc.find("A") is doc.sections[0]
+        assert doc.find(" A ") is doc.sections[0]
+
+    def test_a_spaced_name_does_not_slip_past_the_pinned_guard(self):
+        ops = [{"op": "remove_heading", "heading": PINNED + "  "}]
+        new_doc, applied, rejected = apply_ops(_doc(PINNED_MD), ops)
+        assert applied == []
+        assert rejected[0]["reason"] == "pinned_section"
+        assert serialize_sectioned_doc(new_doc) == PINNED_MD
+
+    DUP = "## P\n- tea\n### Sub\n- s1\n\n## Q\n- q\n\n## P \n- coffee\n### Other\n- o1\n"
+
+    def test_append_dedups_against_every_section_of_the_name(self):
+        new_doc, applied, _ = apply_ops(
+            _doc(self.DUP), [{"op": "append", "heading": "P", "line": "coffee"}]
+        )
+        assert applied[0]["outcome"] == "noop_dup"
+        assert serialize_sectioned_doc(new_doc) == serialize_sectioned_doc(_doc(self.DUP))
+
+    def test_append_lands_in_the_first_section(self):
+        new_doc, applied, _ = apply_ops(
+            _doc(self.DUP), [{"op": "append", "heading": "P", "line": "milk"}]
+        )
+        assert applied[0]["outcome"] == "applied"
+        assert "- milk" in new_doc.sections[0].lines
+        assert "- milk" not in new_doc.sections[2].lines
+
+    def test_append_under_a_subheading_of_the_second_section(self):
+        new_doc, applied, _ = apply_ops(
+            _doc(self.DUP),
+            [{"op": "append", "heading": "P", "subheading": "Other", "line": "o2"}],
+        )
+        assert applied[0]["outcome"] == "applied"
+        assert "- o2" in new_doc.sections[2].lines
+
+    def test_remove_subheading_of_the_second_section(self):
+        new_doc, applied, _ = apply_ops(
+            _doc(self.DUP),
+            [{"op": "remove_subheading", "heading": "P", "subheading": "Other"}],
+        )
+        assert applied[0]["outcome"] == "applied"
+        assert "### Other" not in serialize_sectioned_doc(new_doc)
+        assert "### Sub" in serialize_sectioned_doc(new_doc)
+
+    def test_remove_that_empties_a_subsection_of_the_second_section(self):
+        new_doc, applied, _ = apply_ops(
+            _doc(self.DUP), [{"op": "remove", "heading": "P", "match": "o1"}]
+        )
+        assert applied[0]["outcome"] == "applied"
+        assert "### Other" not in serialize_sectioned_doc(new_doc)
+
+    def test_replace_refuses_a_duplicate_held_by_the_other_section(self):
+        new_doc, applied, _ = apply_ops(
+            _doc(self.DUP),
+            [{"op": "replace", "heading": "P", "match": "tea", "line": "coffee"}],
+        )
+        assert applied[0]["outcome"] == "noop_dup"
+        assert serialize_sectioned_doc(new_doc) == serialize_sectioned_doc(_doc(self.DUP))
+
+    def test_remove_heading_drops_every_section_of_the_name(self):
+        new_doc, applied, _ = apply_ops(
+            _doc(self.DUP), [{"op": "remove_heading", "heading": "P"}]
+        )
+        assert applied[0]["outcome"] == "applied"
+        assert [s.heading for s in new_doc.sections] == ["Q"]

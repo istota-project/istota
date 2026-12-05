@@ -57,6 +57,18 @@ Reject reasons (kept on each entry of `rejected`):
   "pinned_section", "pinned_heading", "heading_contains_newline",
   "line_contains_newline"
 
+Heading names
+-------------
+An op's `heading` names a `## ` section compared stripped (`SectionedDoc.find_all`),
+so a stray space neither misses an existing section nor lets `add_heading` write
+a second one of the same name (ISSUE-1083). A file can still hold two sections
+of one name, from before that or from a hand edit, and the ops then treat them
+as one section: `remove`, `replace` and their duplicate checks reach every
+bullet under the name, `append` dedups against all of them and lands in the
+first (or in the first that has the named `### ` subsection), `remove_subheading`
+takes the first matching subsection, and `remove_heading` drops every section
+of the name. Nothing merges or rewrites the duplicates.
+
 Pinned sections
 ---------------
 A `## ` heading carrying `<!-- pinned -->` (`types.PINNED_MARKER`) is closed to
@@ -238,8 +250,7 @@ def _targets_pinned_section(doc: SectionedDoc, op: dict) -> bool:
     heading = op.get("heading")
     if not isinstance(heading, str):
         return False
-    section = doc.find(heading)
-    return section is not None and is_pinned_heading(section.heading)
+    return any(is_pinned_heading(s.heading) for s in doc.find_all(heading))
 
 
 def normalize_to_bullet(text: str) -> str:
@@ -279,8 +290,8 @@ def validate_appendable_line(line: str) -> str | None:
 
 
 def _apply_append(doc: SectionedDoc, op: dict) -> str:
-    section = doc.find(op["heading"])
-    if section is None:
+    sections = doc.find_all(op["heading"])
+    if not sections:
         return "heading_missing"
 
     line = op["line"]
@@ -293,18 +304,25 @@ def _apply_append(doc: SectionedDoc, op: dict) -> str:
 
     sub = op.get("subheading")
     if sub is not None and str(sub).strip():
-        region = subsection_region_indices(section, str(sub))
-        if region is None:
-            return "subheading_missing"
-        return insert_bullet_in_region(section, region, new_bullet, new_text_lower)
+        for candidate in sections:
+            region = subsection_region_indices(candidate, str(sub))
+            if region is not None:
+                return insert_bullet_in_region(
+                    candidate, region, new_bullet, new_text_lower
+                )
+        return "subheading_missing"
 
+    # Dedup: any bullet in a top region of this name whose text matches?
+    for candidate in sections:
+        top_start, top_end = top_region_indices(candidate)
+        for i in range(top_start, top_end):
+            if classify_line(candidate.lines[i]) == "bullet":
+                existing = normalize_bullet_text(candidate.lines[i]).lower()
+                if existing == new_text_lower:
+                    return "noop_dup"
+
+    section = sections[0]
     start, end = top_region_indices(section)
-    # Dedup: any bullet line in top region whose normalized text matches?
-    for i in range(start, end):
-        if classify_line(section.lines[i]) == "bullet":
-            existing = normalize_bullet_text(section.lines[i]).lower()
-            if existing == new_text_lower:
-                return "noop_dup"
 
     # Insertion position: after the last non-blank, non-subheading line in the
     # top region. If top region is empty/all-blank, insert at `start`.
@@ -348,7 +366,11 @@ def _apply_add_heading(
     heading = op["heading"]
     if not isinstance(heading, str) or not heading.strip():
         return "empty_heading"
-    if heading.lstrip().startswith("#"):
+    # One spelling for every check and for the stored section: the existence
+    # check on the raw string let `"Preferences "` write a second
+    # `## Preferences` (ISSUE-1083).
+    heading = heading.strip()
+    if heading.startswith("#"):
         return "heading_starts_with_hash"
     if "\n" in heading or "\r" in heading:
         return "heading_contains_newline"
@@ -382,7 +404,7 @@ def _apply_add_heading(
 
     # Trailing blank for round-trip-friendly serialization.
     new_section_lines.append("")
-    doc.sections.append(Section(heading=heading.strip(), lines=new_section_lines))
+    doc.sections.append(Section(heading=heading, lines=new_section_lines))
     return "applied"
 
 
@@ -416,30 +438,25 @@ def insert_bullet_in_region(
 
 
 def find_unique_bullet(
-    section: Section, needle: str, region: tuple[int, int] | None = None
-) -> int | str:
-    """Return the index of the single bullet whose text contains `needle`.
+    sections: list[Section], needle: str
+) -> tuple[Section, int] | str:
+    """Return the section and index of the single bullet containing `needle`.
 
-    By default searches every bullet line in the section — top region AND
-    subsections — so stale bullets anywhere are reachable. `### subheading`
+    Searches every bullet line of every section given — the sections of one
+    name (`SectionedDoc.find_all`), top regions AND subsections — so stale
+    bullets anywhere under the name are reachable, and a hit in each of two
+    same-named sections is as ambiguous as two in one. `### subheading`
     lines are never candidates (they classify as 'subheading', not 'bullet').
     Returns the reason string `"noop_no_match"` (zero) or `"multiple_matches"`
     (>1) when there isn't exactly one hit.
-
-    `region` bounds the search to a `(start, end)` line range. USER.md never
-    passes one and keeps whole-section reach; an overlay passes one when the
-    caller named a `### ` subsection, because there an explicit target that
-    silently matched somewhere else would be worse than no target at all.
-    It is also the only way to disambiguate a `multiple_matches` in a document
-    whose sole addressing dimension is the subsection.
     """
-    start, end = region if region is not None else (0, len(section.lines))
-    matches: list[int] = []
-    for i in range(start, min(end, len(section.lines))):
-        if classify_line(section.lines[i]) != "bullet":
-            continue
-        if needle in normalize_bullet_text(section.lines[i]).lower():
-            matches.append(i)
+    matches: list[tuple[Section, int]] = []
+    for section in sections:
+        for i, line in enumerate(section.lines):
+            if classify_line(line) != "bullet":
+                continue
+            if needle in normalize_bullet_text(line).lower():
+                matches.append((section, i))
     if len(matches) == 0:
         return "noop_no_match"
     if len(matches) > 1:
@@ -448,19 +465,20 @@ def find_unique_bullet(
 
 
 def _apply_remove(doc: SectionedDoc, op: dict) -> str:
-    section = doc.find(op["heading"])
-    if section is None:
+    sections = doc.find_all(op["heading"])
+    if not sections:
         return "heading_missing"
     match = op["match"]
     if not match or not match.strip():
         return "empty_match"
 
-    found = find_unique_bullet(section, match.strip().lower())
+    found = find_unique_bullet(sections, match.strip().lower())
     if isinstance(found, str):
         return found  # noop_no_match | multiple_matches
 
-    section.lines.pop(found)
-    _drop_emptied_subsection(section, found)
+    section, index = found
+    section.lines.pop(index)
+    _drop_emptied_subsection(section, index)
     return "applied"
 
 
@@ -496,20 +514,21 @@ def _drop_emptied_subsection(section: Section, removed_at: int) -> None:
 
 
 def _apply_remove_subheading(doc: SectionedDoc, op: dict) -> str:
-    section = doc.find(op["heading"])
-    if section is None:
+    sections = doc.find_all(op["heading"])
+    if not sections:
         return "heading_missing"
-    bounds = subsection_bounds(section, str(op["subheading"]))
-    if bounds is None:
-        return "subheading_missing"
-    start, end = bounds
-    del section.lines[start:end]
-    return "applied"
+    for section in sections:
+        bounds = subsection_bounds(section, str(op["subheading"]))
+        if bounds is not None:
+            start, end = bounds
+            del section.lines[start:end]
+            return "applied"
+    return "subheading_missing"
 
 
 def _apply_replace(doc: SectionedDoc, op: dict) -> str:
-    section = doc.find(op["heading"])
-    if section is None:
+    sections = doc.find_all(op["heading"])
+    if not sections:
         return "heading_missing"
     match = op["match"]
     if not match or not match.strip():
@@ -519,10 +538,11 @@ def _apply_replace(doc: SectionedDoc, op: dict) -> str:
     if reason:
         return reason
 
-    found = find_unique_bullet(section, match.strip().lower())
-    if isinstance(found, str):
-        return found  # noop_no_match | multiple_matches
+    found_at = find_unique_bullet(sections, match.strip().lower())
+    if isinstance(found_at, str):
+        return found_at  # noop_no_match | multiple_matches
 
+    section, found = found_at
     original = section.lines[found]
     # Preserve the matched bullet's indentation so a nested (subsection)
     # bullet keeps its depth after the rewrite.
@@ -530,22 +550,23 @@ def _apply_replace(doc: SectionedDoc, op: dict) -> str:
     new_line = indent + normalize_to_bullet(line)
     new_text_lower = normalize_bullet_text(new_line).lower()
     # Don't manufacture a duplicate: if the new text already exists as a bullet
-    # anywhere in the section (the matched bullet itself, or another one), leave
+    # anywhere under the name (the matched bullet itself, or another one), leave
     # the doc unchanged. This also covers the "no actual change" case.
-    for i in range(len(section.lines)):
-        if classify_line(section.lines[i]) != "bullet":
-            continue
-        if normalize_bullet_text(section.lines[i]).lower() == new_text_lower:
-            return "noop_dup"
+    for candidate in sections:
+        for existing in candidate.lines:
+            if classify_line(existing) != "bullet":
+                continue
+            if normalize_bullet_text(existing).lower() == new_text_lower:
+                return "noop_dup"
     section.lines[found] = new_line
     return "applied"
 
 
 def _apply_remove_heading(doc: SectionedDoc, op: dict) -> str:
-    section = doc.find(op["heading"])
-    if section is None:
+    sections = doc.find_all(op["heading"])
+    if not sections:
         return "heading_missing"
-    doc.sections = [s for s in doc.sections if s is not section]
+    doc.sections = [s for s in doc.sections if not any(s is d for d in sections)]
     return "applied"
 
 
