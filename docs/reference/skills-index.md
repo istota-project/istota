@@ -35,6 +35,7 @@ All built-in skills shipped with Istota. Skills marked "always" are loaded for e
 | `todos` | todo, task, checklist, reminder, done, complete | doc-only |
 | `reminders` | remind, reminder, alert me, notify me | doc-only |
 | `rooms` | room, rooms, this room, which room, channel, post to | yes -- list (every room you are in, with the `target` descriptor that delivers into it) |
+| `webui` | link, web ui, web app, dashboard, settings page, url | doc-only -- the web UI's pages and their parameters (a group, a folder in Files, a chat room, each settings page), with the public address filled in, so the bot can link the user straight to a page. Gated on `requires_capability: [web]`: the web UI on with `[site] hostname` set |
 | `schedules` | schedule, recurring, cron, daily, weekly | yes -- check (reads CRON.md the way the scheduler does and lists every problem) |
 | `tasks` | subtask, queue, background, later | yes -- status, recent, transcript (admin-only; read your own task state and finished transcripts, queue subtasks) |
 | `bookmarks` | bookmark, bookmarks, karakeep, saved, reading list, favourited, favorite | yes -- search, list, add, tags, etc. |
@@ -161,7 +162,7 @@ Codifies a spec-driven development workflow. Specs live in `{notes_folder}/Specs
 
 Skill loading is single-axis: a skill is either **eager** (full body in the prompt) or in the **menu** (a one-line "load on demand" entry the model pulls in full via `istota-skill skills show <name>`). A single deterministic pass produces the eager set from these selectors: `always_include`, `source_types` match, `file_types` match, sticky skills (carried from recent conversation turns), and `companion_skills` of the selected set; the `exclude_skills` of a selected skill then come out (`briefing` excludes `email`). Everything else eligible goes in the menu, which is the full eligible catalogue minus the eager set.
 
-The bundled `source_types`: `email` (email, signup), `calendar`, `markets` and `briefing` (briefing), `browse` (group briefing and shared block research), `assignment` (assignment). The bundled `file_types`: `transcribe` (images) and `whisper` (audio). A skill that is `admin_only` (`assignment`, `code_review`, `tasks`), whose `requires_capability` is not deployed (`browse`, `devbox`, `nextcloud`, `servarr`, `whatsapp`), whose `dependencies` are not installed, or which is disabled for the user is left out of both.
+The bundled `source_types`: `email` (email, signup), `calendar`, `markets` and `briefing` (briefing), `browse` (group briefing and shared block research), `assignment` (assignment). The bundled `file_types`: `transcribe` (images) and `whisper` (audio). A skill that is `admin_only` (`assignment`, `code_review`, `tasks`), whose `requires_capability` is not deployed (`browse`, `devbox`, `nextcloud`, `servarr`, `webui`, `whatsapp`), whose `dependencies` are not installed, or which is disabled for the user is left out of both.
 
 Keyword (`triggers`) matching and the former `resource_types` matching are **no longer selectors**. `triggers` survives only as `!skills` documentation; the `resource_types` menu-membership gate was removed in the Resources sunset. The former "progressive disclosure" two-axis model and the LLM Pass-2 pre-router are both gone.
 

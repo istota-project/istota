@@ -1,5 +1,8 @@
 # Skills Changelog
 
+## 2026-12-05
+- The `webui` skill lists the web UI's pages and their addresses: a group's page, a folder in Files (a group's shared folder included), a chat room, each settings page. When the user asks where something is or for a link to a page, pull it and link the page directly instead of describing the clicks or guessing an address
+
 ## 2026-11-14
 - `istota-skill schedules check` reads CRON.md the way the scheduler does and lists every problem. Run it after every edit to CRON.md, reminders included, and fix what it lists before telling the user a job is set. Reading the file back does not tell you whether the scheduler will take it
 - A `skill:` entry in a job's `egress` names only a skill that reaches the network itself; `check` lists those under `egress_skills`. `feeds`, `calendar`, `kv` and the other local skills need no entry

@@ -9406,6 +9406,9 @@ def execute_task(
         workspace_display = str(ws_root) if ws_root is not None else f"/Users/{task.user_id}"
         skills_doc = skills_doc.replace("{workspace}", workspace_display)
         skills_doc = skills_doc.replace("{storage}", config.storage_label)
+        from istota.webui.origin import WEB_UI_BASE_PATH, web_ui_url
+
+        skills_doc = skills_doc.replace("{web_url}", web_ui_url(config) or WEB_UI_BASE_PATH)
     if selected_skills:
         logger.debug("Selected skills: %s", ", ".join(selected_skills))
 

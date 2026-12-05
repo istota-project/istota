@@ -32,7 +32,7 @@ env: [{"var":"MY_API_KEY","from":"secret","service":"my_service","key":"api_key"
 Instructions for Claude on how to use this skill...
 ```
 
-Use `{BOT_NAME}`, `{BOT_DIR}`, `{user_id}`, `{workspace}` (the user's `/Users/<id>`), `{storage}` (the storage label, so a body need not say "Nextcloud") and `{scripts_dir}` placeholders; they are substituted at load time.
+Use `{BOT_NAME}`, `{BOT_DIR}`, `{user_id}`, `{workspace}` (the user's `/Users/<id>`), `{storage}` (the storage label, so a body need not say "Nextcloud"), `{web_url}` (the web UI's public address, `https://<site hostname>/istota`) and `{scripts_dir}` placeholders; they are substituted at load time.
 
 ### Frontmatter fields
 
@@ -48,7 +48,7 @@ Use `{BOT_NAME}`, `{BOT_DIR}`, `{user_id}`, `{workspace}` (the user's `/Users/<i
 | `companion_skills` | list | Pull in these skills when this one is selected |
 | `exclude_skills` | list | Remove these skills when this one is selected |
 | `dependencies` | list | Python packages required (skip skill if missing) |
-| `requires_capability` | list | Gate the skill on a runtime capability being configured: `browser`, `devbox`, `whatsapp`, `nextcloud` or `servarr` |
+| `requires_capability` | list | Gate the skill on a runtime capability being configured: `browser`, `devbox`, `whatsapp`, `nextcloud`, `servarr` or `web` |
 | `experimental` | bool | Hide unless the operator enables the `skill_<name>` feature flag |
 | `exclude_memory` | bool | Skip memory loading for tasks using this skill |
 | `exclude_persona` | bool | Skip persona loading |

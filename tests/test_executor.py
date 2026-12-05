@@ -3842,6 +3842,35 @@ class TestWorkspacePlaceholderDoesNotClobberSandboxBind:
         assert str((config.workspace_path / "Users" / "alice")) in composed
 
 
+class TestWebUrlPlaceholder:
+    """An eager skill body gets the web UI's public address, the same
+    substitution `skills show` makes for a body pulled from the menu."""
+
+    @pytest.mark.parametrize("hostname, expected", [
+        ("app.example.com", "UI at https://app.example.com/istota."),
+        # No public address: the bare base path, never a host-less "https://".
+        ("", "UI at /istota."),
+    ], ids=["configured", "no_hostname"])
+    @patch("istota.executor.subprocess.run")
+    def test_an_eager_body_gets_the_address(self, mock_run, tmp_path, hostname, expected):
+        from istota.config import SiteConfig, WebConfig
+
+        config = _skills_config(
+            tmp_path, mount=True,
+            web=WebConfig(enabled=True), site=SiteConfig(hostname=hostname),
+        )
+        (config.workspace_path / "Users" / "alice").mkdir(parents=True)
+        (config.skills_dir / "files.md").write_text("UI at {web_url}.")
+
+        _execute(config, mock_run, prompt="hi")
+
+        composed = (
+            tmp_path / "temp" / ".control" / "alice" / "task_1" / "system_prompt.txt"
+        ).read_text(encoding="utf-8")
+        assert expected in composed
+        assert "{web_url}" not in composed
+
+
 class TestImagePreparationWritesIntoTheControlDirectory:
     """The destination `execute_task` hands `prepare_image_attachments`.
 

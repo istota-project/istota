@@ -307,6 +307,9 @@ def cmd_show(args) -> None:
     out = out.replace("{scripts_dir}", _scripts_dir(config, ctx["user_id"]))
     out = out.replace("{workspace}", _workspace_dir(config, ctx["user_id"]))
     out = out.replace("{storage}", config.storage_label)
+    from istota.webui.origin import WEB_UI_BASE_PATH, web_ui_url
+
+    out = out.replace("{web_url}", web_ui_url(config) or WEB_UI_BASE_PATH)
     out = out.replace("{user_id}", ctx["user_id"])
     print(out)
 

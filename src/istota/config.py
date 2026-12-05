@@ -3450,6 +3450,11 @@ class Config:
         # daemon built the menu with it (#772).
         if any(name in SERVARR_APPS for name in self.servarr.apps) or self.servarr.daemon_keyed_apps:
             caps.add("servarr")
+        # A web UI with no public address has no link a user could open.
+        from istota.webui.origin import web_ui_url
+
+        if web_ui_url(self) is not None:
+            caps.add("web")
         return caps
 
     def is_admin(self, user_id: str) -> bool:
