@@ -469,7 +469,14 @@ istota money monarch <profile|account-map|category-map|tag-filter> ...
 istota money rules   <list|add|update|remove|test> ...
 ```
 
-`tax set` takes `--state CA` (or `--state ""` for no state tax) alongside `--filing-status` and `--tax-year`.
+`tax set` takes `--state CA` (or `--state ""` for no state tax) alongside `--filing-status` and `--tax-year`. `--filing-status` is one of `single`, `mfj` (married filing jointly), `mfs` (married filing separately) or `hoh` (head of household), here and on `tax schedule set|remove`.
+
+The safe-harbor inputs are last year's figures: `--prior-year-federal-tax`, `--prior-year-state-tax`, `--prior-year-agi` and `--prior-year-state-agi`. Over $150,000 of last year's AGI ($75,000 married filing separately), the federal safe harbor is 110% of last year's tax rather than 100%; with no AGI entered the estimate assumes 110%. `--prior-year-state-agi` is last year's state AGI, read only for a state whose own rule measures its threshold on state AGI (California, Iowa, Kentucky); unset, federal AGI stands in. `--clear-prior-year-agi` and `--clear-prior-year-state-agi` forget either figure.
+
+```bash
+istota money tax set -u USER --filing-status hoh --state CA \
+    --prior-year-state-tax 6200 --prior-year-state-agi 140000
+```
 
 `tax rates` carries the payroll scalars, which really are year-keyed and the same for every filing status:
 
