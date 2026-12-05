@@ -466,6 +466,9 @@ class Case:
     #: second group the user is *not* in with a sentinel that must never
     #: render (groups spec D6, multiplayer D21).
     group: bool = False
+    #: With `group`, empties that group's `GROUP.md`, as a member who moved its
+    #: content into a file in the group's folder leaves it (#1117).
+    group_empty: bool = False
     #: Binds that room to an email thread (email on rooms, stage 2) with one
     #: correspondent on it, and makes the task the host's own turn there: full
     #: reach, the email card and the host's memory.
@@ -651,6 +654,10 @@ CASES: tuple[Case, ...] = (
     # in the user half, with the seeded charter. The second group's sentinel
     # is absent because the user is not in it.
     Case("group_memory", group=True),
+    # The same group with its `GROUP.md` emptied (#1117), against
+    # `group_memory`: the system half still names the group's folder, and the
+    # user half still names the group, with no notebook under it.
+    Case("group_folder_empty", group=True, group_empty=True),
     # A shared room's CHANNEL.md (multiplayer D24), against `shared_room`,
     # which it differs from in the seeded memory: several people write a
     # shared room's notes, so they arrive fenced as untrusted content.
@@ -1115,11 +1122,14 @@ def _seed_groups(config: Config, case: Case) -> None:
         conn.commit()
     storage.ensure_group_directories(config, "family", display_name="Example Family")
     path = config.workspace_path / "Groups" / "family" / "GROUP.md"
-    path.write_text(
-        path.read_text().replace(
-            "## Reference\n", "## Reference\n\n- The plumber is Ana.\n",
+    if case.group_empty:
+        path.write_text("")
+    else:
+        path.write_text(
+            path.read_text().replace(
+                "## Reference\n", "## Reference\n\n- The plumber is Ana.\n",
+            )
         )
-    )
     storage.ensure_group_directories(config, "neighbours", display_name="Neighbours")
     (config.workspace_path / "Groups" / "neighbours" / "GROUP.md").write_text(
         f"{NOT_MY_GROUP_SENTINEL}\n"
@@ -2140,6 +2150,33 @@ class TestGroupMemoryThroughAssembly:
         assert "The plumber is Ana." not in system
         assert NOT_MY_GROUP_SENTINEL not in system + user
 
+    def test_the_system_half_names_the_groups_folder(self, tmp_path, monkeypatch):
+        # #1117: the folder is the group's shared files, and the line says to
+        # list it first. Named by id, since a group's display name is a
+        # member's text and no member's text reaches the system half.
+        system, _user = split_halves(
+            assemble(CASES_BY_NAME["group_memory"], tmp_path, monkeypatch)
+        )
+        assert "/Groups/family/'" in system
+        assert "list the group's folder first" in system
+        assert "Example Family" not in system
+        assert "neighbours" not in system
+
+    def test_an_empty_group_md_still_names_the_group_and_its_folder(self, tmp_path, monkeypatch):
+        system, user = split_halves(
+            assemble(CASES_BY_NAME["group_folder_empty"], tmp_path, monkeypatch)
+        )
+        assert "/Groups/family/'" in system
+        assert "### Example Family (group `family`)" in user
+        assert "The plumber is Ana." not in system + user
+
+    def test_no_group_no_folder_line(self, tmp_path, monkeypatch):
+        system, user = split_halves(
+            assemble(CASES_BY_NAME["base_nextcloud"], tmp_path, monkeypatch)
+        )
+        assert "/Groups/" not in system + user
+        assert "Group folders" not in system
+
     def test_a_guest_turn_carries_none(self, tmp_path, monkeypatch):
         case = Case(
             "group_guest_turn", source_type="talk", conversation_token="room-token",
@@ -2148,6 +2185,7 @@ class TestGroupMemoryThroughAssembly:
         rendered = assemble(case, tmp_path, monkeypatch)
         assert "## Group memory" not in rendered
         assert "The plumber is Ana." not in rendered
+        assert "/Groups/" not in rendered
 
     def test_a_shared_room_of_members_carries_it(self, tmp_path, monkeypatch):
         # `shared` adds OTHER_USER, who is in `family` too; and the room
@@ -2163,6 +2201,27 @@ class TestGroupMemoryThroughAssembly:
         case = Case("group_briefing", source_type="briefing", group=True)
         rendered = assemble(case, tmp_path, monkeypatch)
         assert "## Group memory" not in rendered
+
+
+class TestTheMountIsRemoteStorage:
+    """#1119: on Nextcloud storage the workspace is the rclone mount, where
+    reading a file downloads it, so the file-tools line says not to search
+    file contents across it. Local disk keeps the plain line."""
+
+    def test_nextcloud_storage_warns_off_recursive_content_searches(self, tmp_path, monkeypatch):
+        system, user = split_halves(
+            assemble(CASES_BY_NAME["base_nextcloud"], tmp_path, monkeypatch)
+        )
+        assert "reading a file downloads it" in system
+        assert "`grep -r`" in system
+        assert "`grep -r`" not in user
+
+    def test_local_storage_is_left_alone(self, tmp_path, monkeypatch):
+        system, _user = split_halves(
+            assemble(CASES_BY_NAME["base_local"], tmp_path, monkeypatch)
+        )
+        assert "reading a file downloads it" not in system
+        assert "`grep -r`" not in system
 
 
 class TestSharedRoomNotesAreFenced:

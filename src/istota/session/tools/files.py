@@ -16,6 +16,7 @@ import base64
 import fnmatch
 import os
 import re
+import time
 from pathlib import Path
 
 from istota.agent.coercion import coerce_arguments
@@ -606,8 +607,13 @@ def make_grep_tool(env: ToolEnv) -> AgentTool:
         matched_files: list[str] = []
         content_lines: list[str] = []
         per_file_counts: dict[str, int] = {}
+        deadline = time.monotonic() + env.grep_timeout_seconds
+        stopped = False
 
         for fpath in _iter_files(root, glob_filter):
+            if time.monotonic() >= deadline:
+                stopped = True
+                break
             if not env.contains(fpath):
                 continue
             try:
@@ -638,18 +644,18 @@ def make_grep_tool(env: ToolEnv) -> AgentTool:
                         content_lines.append(f"{fpath}:{lineno}:{snippet}")
 
         if mode == "count":
-            if not per_file_counts:
-                return _ok("No matches.")
             lines = [f"{path}:{count}" for path, count in sorted(per_file_counts.items())]
-            return _ok("\n".join(_apply_head(lines, head_limit)))
-        if mode == "content":
-            if not content_lines:
-                return _ok("No matches.")
-            return _ok("\n".join(_apply_head(content_lines, head_limit)))
-        # files_with_matches
-        if not matched_files:
-            return _ok("No matches.")
-        return _ok("\n".join(_apply_head(sorted(matched_files), head_limit)))
+        elif mode == "content":
+            lines = content_lines
+        else:
+            lines = sorted(matched_files)
+        text = "\n".join(_apply_head(lines, head_limit)) if lines else "No matches."
+        if stopped:
+            text += (
+                f"\n[search stopped after {env.grep_timeout_seconds}s before reading "
+                "every file; search a narrower path]"
+            )
+        return _ok(text)
 
     async def _execute(call_id, args, on_update, abort):
         return await asyncio.to_thread(_grep, args)

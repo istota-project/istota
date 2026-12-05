@@ -66,3 +66,23 @@ def test_the_cwd_falls_back_to_the_first_write_root_outside_them(tmp_path):
     assert request_tool_workspace(sneaky)[0] == tmp_path / "scratch"
     native = NativeBrain(NativeBrainConfig(model="m"), provider=object())
     assert native._hello_payload(req)["cwd"] == str(tmp_path / "scratch")
+
+
+# ---- The Bash timeout the hello carries (#1118) ------------------------------
+
+
+def test_the_hello_carries_the_default_bash_timeout_not_the_task_timeout(tmp_path):
+    """A Bash call with no `timeout` used to run for the whole task timeout,
+    because the hello put `req.timeout_seconds` in the default's place. The
+    task timeout is now the ceiling on an explicit `timeout`, on both brains."""
+    from istota.brain._tool_harness import request_hello
+    from istota.brain.native import NativeBrain
+    from istota.config import NativeBrainConfig
+    from istota.session.tools import ToolEnv
+
+    req = _req(tmp_path, timeout_seconds=3600)
+    default = ToolEnv(cwd=tmp_path).bash_timeout_seconds
+    native = NativeBrain(NativeBrainConfig(model="m"), provider=object())
+    for hello in (request_hello(req, bash_spill_full_output=True), native._hello_payload(req)):
+        assert hello["bash_timeout_seconds"] == default
+        assert hello["bash_max_timeout_seconds"] == 3600

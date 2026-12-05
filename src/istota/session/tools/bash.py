@@ -59,6 +59,8 @@ def bash_result_failed(text: str) -> bool:
     return match is not None and int(match.group(1)) != SIGPIPE_EXIT
 
 
+_DEFAULT_TIMEOUT_SECONDS = ToolEnv.__dataclass_fields__["bash_timeout_seconds"].default
+
 # Module-level for the reason the file schemas are: `session/tools/remote.py`
 # binds a proxy Bash by the same name, and the model is shown *that* one. One
 # constant, two bindings. See `files.py`'s note.
@@ -70,7 +72,9 @@ BASH_SCHEMA = ToolSchema(
         "rather than the last command — note that a non-final `grep` with "
         "no match fails the pipeline. Output (stdout+stderr) is captured "
         "and capped. Provide a short `description` for progress display. "
-        "Optional `timeout` in milliseconds. Set `run_in_background` for a long "
+        f"A command is stopped after {_DEFAULT_TIMEOUT_SECONDS} seconds unless you "
+        "pass `timeout` in milliseconds, which may go up to the task's own time "
+        "limit: pass one for a build or a test run. Set `run_in_background` for a long "
         "build or a server: the call returns a job id at once, BashOutput reads "
         "the job and KillShell stops it, and it is killed when this task attempt "
         "ends, so it cannot serve a later task. A background job has no timeout "
@@ -147,6 +151,8 @@ def make_bash_tool(env: ToolEnv, jobs=None) -> AgentTool:
         exclude_from_context = bool(args.get("exclude_from_context"))
         timeout_ms = args.get("timeout")
         timeout_s = (int(timeout_ms) / 1000.0) if timeout_ms else float(env.bash_timeout_seconds)
+        if env.bash_max_timeout_seconds is not None:
+            timeout_s = min(timeout_s, float(env.bash_max_timeout_seconds))
 
         if args.get("run_in_background"):
             if jobs is None:

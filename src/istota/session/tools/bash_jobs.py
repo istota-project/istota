@@ -310,7 +310,8 @@ def make_bash_output_tool(env: ToolEnv, jobs: BackgroundJobs) -> AgentTool:
 
         wait = args.get("wait_seconds")
         if wait:
-            await _wait_for_end(job, min(float(wait), float(env.bash_timeout_seconds)), abort)
+            cap = env.bash_max_timeout_seconds or env.bash_timeout_seconds
+            await _wait_for_end(job, min(float(wait), float(cap)), abort)
 
         offset = args.get("offset")
         start = job.cursor if offset is None else max(0, int(offset))
