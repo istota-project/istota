@@ -801,15 +801,47 @@ export async function getLedgers(): Promise<string[]> {
 }
 
 /**
- * Form 1040-ES line 12c: the smaller of 90% of this year's tax (line 12a) and
- * the prior-year tax times the multiplier (line 12b, null when not entered).
- * `basis` names the side that applied.
+ * Form 1040-ES line 12c: the smaller of this year's tax times `current_share`
+ * (line 12a) and the prior-year tax times `prior_share` (line 12b, null when
+ * not entered, not offered or excluded). `basis` names the side that applied.
  */
 export interface RequiredAnnualPayment {
   amount: number;
   basis: 'current_year' | 'prior_year';
   current_year: number;
   prior_year: number | null;
+  /** 0.9 federally; a state's own share where its rule is bundled (0.7 in Colorado). */
+  current_share: number;
+  /** The share applied to last year's tax, or null when that side does not apply. */
+  prior_share: number | null;
+  /** A prior-year tax was entered and the state's high-income exclusion removed it. */
+  prior_year_excluded: boolean;
+}
+
+/**
+ * The state's safe-harbor rule as the estimate applied it. Unbundled, the
+ * shares and threshold are the federal ones the fallback applies.
+ */
+export interface EstimateStateSafeHarbor {
+  bundled: boolean;
+  /** Null when no rule is bundled. */
+  provenance: RateProvenance | null;
+  current_year_share: number;
+  has_prior_year_option: boolean;
+  prior_year_share: number | null;
+  higher_share: number | null;
+  /** The configured status's threshold for the higher share. */
+  higher_when_agi_over: number | null;
+  /** Which return's prior-year AGI the threshold is measured on. */
+  agi_basis: 'federal' | 'state' | null;
+  /** Which AGI was actually compared: `federal` where it stood in for a blank state AGI. */
+  agi_source: 'federal' | 'state' | null;
+  agi_used: number | null;
+  /** No AGI was entered on the rule's basis, so the higher share was taken. */
+  agi_assumed: boolean;
+  excluded_when_current_agi_at_least: number | null;
+  /** Why the state's own rule is not bundled, or ''. */
+  omitted_reason: string;
 }
 
 export interface TaxEstimateResponse {
@@ -817,7 +849,11 @@ export interface TaxEstimateResponse {
   tax_year: number;
   quarter: number;
   method: string;
-  filing_status: string;
+  filing_status: FilingStatus;
+  /** `config_store.FILING_STATUS_LABELS`, so the page needs no table of its own. */
+  filing_status_label: string;
+  /** The federal 110% threshold for the configured status: $75,000 separately. */
+  safe_harbor_agi_threshold: number;
   w2_months: number;
   annualization_months: number;
   annualization_period_months: number;
@@ -868,11 +904,16 @@ export interface TaxEstimateResponse {
   state_installment_schedule: number[];
   /** The prior-year AGI the multiplier keyed on; null when none is entered. */
   prior_year_agi: number | null;
-  /** 1.1 or 1 of the prior year's tax; null when no prior-year tax is entered. */
+  /**
+   * The federal rule's 1.1 or 1 of the prior year's tax; null when no
+   * prior-year federal tax is entered. Never the state's.
+   */
   safe_harbor_multiplier: number | null;
   federal_required_annual_payment: RequiredAnnualPayment;
-  /** The state borrows the federal rule; a zero payment when there is no state. */
+  /** The state's own rule, or the federal one; a zero payment when there is no state. */
   state_required_annual_payment: RequiredAnnualPayment;
+  /** Null when no state is computed. */
+  state_safe_harbor: EstimateStateSafeHarbor | null;
   /** Two-letter code, or '' for no state tax. */
   state: string;
   state_name: string;
