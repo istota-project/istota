@@ -639,6 +639,10 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
     # The mail card's metadata (hidden email threads, stage 3), which approving
     # a held mail copies onto its room row. Nothing to backfill.
     _add_columns(conn, "processed_emails", {"mail_meta": "TEXT"})
+    # A held mail leaves its attachments in the mailbox until it is approved.
+    _add_columns(conn, "processed_emails", {
+        "attachments_held": "INTEGER NOT NULL DEFAULT 0",
+    })
 
     # WhatsApp bindings: the adapter split (whatsapp-baileys-adapter spec).
     # `jid` is the Baileys-native identity and `provider` says which adapter
@@ -8405,6 +8409,7 @@ def _migrate_processed_emails_uidvalidity(conn: sqlite3.Connection) -> None:
                 host_asked INTEGER NOT NULL DEFAULT 0,
                 in_reply_to TEXT,
                 mail_meta TEXT,
+                attachments_held INTEGER NOT NULL DEFAULT 0,
                 UNIQUE (uidvalidity, email_id),
                 FOREIGN KEY (task_id) REFERENCES tasks(id)
             )
@@ -11136,6 +11141,7 @@ def mark_email_processed(
     host_asked: bool = False,
     in_reply_to: str | None = None,
     mail_meta: dict | None = None,
+    attachments_held: bool = False,
 ) -> int:
     """Record a processed email, keyed by (uidvalidity, email_id).
 
@@ -11143,16 +11149,17 @@ def mark_email_processed(
     the room token for a message on an email thread room. ``host_asked`` marks
     the host's own authenticated, addressed question there (ISSUE-607).
     ``mail_meta`` is the card metadata a held mail's approval copies onto its
-    room row (`mail_card.received_mail_meta`).
+    room row (`mail_card.received_mail_meta`). ``attachments_held`` marks a held
+    mail whose attachments were left in the mailbox until it is approved.
     """
     cursor = conn.execute(
         """
-        INSERT INTO processed_emails (uidvalidity, email_id, sender_email, subject, thread_id, message_id, "references", user_id, task_id, routing_method, recipients, host_asked, in_reply_to, mail_meta)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO processed_emails (uidvalidity, email_id, sender_email, subject, thread_id, message_id, "references", user_id, task_id, routing_method, recipients, host_asked, in_reply_to, mail_meta, attachments_held)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         RETURNING id
         """,
         (uidvalidity, email_id, sender_email, subject, thread_id, message_id, references, user_id, task_id, routing_method, recipients, int(bool(host_asked)), in_reply_to,
-         json.dumps(mail_meta) if mail_meta is not None else None),
+         json.dumps(mail_meta) if mail_meta is not None else None, int(bool(attachments_held))),
     )
     return cursor.fetchone()[0]
 

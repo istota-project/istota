@@ -1622,6 +1622,143 @@ class TestWindowsPerChunk:
         assert _windows_per_chunk(["- a (ref:1)"], {}) == [None]
 
 
+class TestEpisodeWindowFromStoredFact:
+    """ISSUE-1112: a chunk's episode window comes from the stored fact, not
+    from what `add_fact` returned that night. Only an end after today is a
+    window; a fact that already ended sets none."""
+
+    def _run(self, mock_run, mount_config, conn, words, fact):
+        t = db.create_task(conn, prompt=words, user_id="alice")
+        db.update_task_status(conn, t, "running")
+        db.update_task_status(conn, t, "completed", result="Noted.")
+        fact = dict(fact, source_ref=t)
+        mock_run.return_value = (True, (
+            f"MEMORIES:\n- Alice talked about {words} (ref:{t})\n\n"
+            f"FACTS:\n{json.dumps([fact])}\n\nTOPICS:\n{{}}"
+        ))
+        assert process_user_sleep_cycle(mount_config, conn, "alice") is True
+        return conn.execute(
+            "SELECT valid_until FROM memory_chunks "
+            "WHERE user_id = 'alice' AND source_type = 'memory_file'"
+        ).fetchall()
+
+    def _recalled(self, conn, query, now=None):
+        from istota.memory.search import search
+        return search(conn, "alice", query, now=now, vector=False)
+
+    @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
+    def test_a_fact_that_already_ended_sets_no_window(self, mock_run, mount_config, db_path):
+        with db.get_db(db_path) as conn:
+            rows = self._run(mock_run, mount_config, conn, "initech", {
+                "subject": "alice", "predicate": "worked_at", "object": "initech",
+                "valid_until": "2020-06-30",
+            })
+            assert [r[0] for r in rows] == [None]
+            assert self._recalled(conn, "initech")
+
+    @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
+    def test_a_repeated_current_fact_takes_the_stored_window(
+        self, mock_run, mount_config, db_path,
+    ):
+        from istota.memory.knowledge_graph import add_fact, ensure_table
+        ends = (datetime.now().date() + timedelta(days=60)).isoformat()
+        with db.get_db(db_path) as conn:
+            ensure_table(conn)
+            assert add_fact(
+                conn, "alice", "alice", "interested_in", "lisbon trip",
+                valid_until=ends,
+            ) is not None
+            # The model repeats the fact without the end date it already has.
+            rows = self._run(mock_run, mount_config, conn, "lisbon", {
+                "subject": "alice", "predicate": "interested_in",
+                "object": "lisbon trip",
+            })
+            assert [r[0] for r in rows] == [ends]
+            assert self._recalled(conn, "lisbon")
+            after = (datetime.now().date() + timedelta(days=61)).isoformat()
+            assert self._recalled(conn, "lisbon", now=after) == []
+
+    @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
+    def test_a_repeated_ended_fact_sets_no_window(self, mock_run, mount_config, db_path):
+        from istota.memory.knowledge_graph import add_fact, ensure_table
+        with db.get_db(db_path) as conn:
+            ensure_table(conn)
+            add_fact(
+                conn, "alice", "alice", "worked_at", "initech",
+                valid_until="2020-06-30",
+            )
+            rows = self._run(mock_run, mount_config, conn, "initech", {
+                "subject": "alice", "predicate": "worked_at", "object": "initech",
+                "valid_until": "2020-06-30",
+            })
+            assert [r[0] for r in rows] == [None]
+            assert self._recalled(conn, "initech")
+
+    @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
+    def test_a_durable_fact_beside_a_repeated_episode_keeps_the_chunk(
+        self, mock_run, mount_config, db_path,
+    ):
+        from istota.memory.knowledge_graph import add_fact, ensure_table
+        ends = (datetime.now().date() + timedelta(days=60)).isoformat()
+        with db.get_db(db_path) as conn:
+            ensure_table(conn)
+            add_fact(conn, "alice", "alice", "visiting", "lisbon", valid_until=ends)
+            t = db.create_task(conn, prompt="acme and lisbon", user_id="alice")
+            db.update_task_status(conn, t, "running")
+            db.update_task_status(conn, t, "completed", result="Noted.")
+            facts = [
+                {"subject": "alice", "predicate": "works_at", "object": "acme",
+                 "source_ref": t},
+                {"subject": "alice", "predicate": "visiting", "object": "lisbon",
+                 "source_ref": t},
+            ]
+            mock_run.return_value = (True, (
+                f"MEMORIES:\n- Alice started at Acme before Lisbon (ref:{t})\n\n"
+                f"FACTS:\n{json.dumps(facts)}\n\nTOPICS:\n{{}}"
+            ))
+            assert process_user_sleep_cycle(mount_config, conn, "alice") is True
+            rows = conn.execute(
+                "SELECT valid_until FROM memory_chunks "
+                "WHERE user_id = 'alice' AND source_type = 'memory_file'"
+            ).fetchall()
+            assert [r[0] for r in rows] == [None]
+
+    @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
+    def test_a_repeated_past_episode_takes_no_window_from_a_later_one(
+        self, mock_run, mount_config, db_path,
+    ):
+        from istota.memory.knowledge_graph import add_fact, ensure_table
+        today = datetime.now().date()
+        with db.get_db(db_path) as conn:
+            ensure_table(conn)
+            add_fact(
+                conn, "alice", "alice", "visited", "porto",
+                valid_from=(today - timedelta(days=5)).isoformat(),
+                valid_until=(today + timedelta(days=10)).isoformat(),
+            )
+            add_fact(
+                conn, "alice", "alice", "visited", "porto",
+                valid_from="2024-05-01", valid_until="2024-05-10",
+            )
+            rows = self._run(mock_run, mount_config, conn, "porto", {
+                "subject": "alice", "predicate": "visited", "object": "porto",
+                "valid_from": "2024-05-01", "valid_until": "2024-05-10",
+            })
+            assert [r[0] for r in rows] == [None]
+
+    @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
+    def test_a_new_fact_ending_later_sets_its_window(self, mock_run, mount_config, db_path):
+        ends = (datetime.now().date() + timedelta(days=30)).isoformat()
+        with db.get_db(db_path) as conn:
+            rows = self._run(mock_run, mount_config, conn, "porto", {
+                "subject": "alice", "predicate": "interested_in",
+                "object": "porto trip", "valid_until": ends,
+            })
+            assert [r[0] for r in rows] == [ends]
+            after = (datetime.now().date() + timedelta(days=31)).isoformat()
+            assert self._recalled(conn, "porto", now=after) == []
+
+
 class TestUserMemoryObservability:
     def test_warn_below_threshold_is_silent(self, mount_config):
         """Below 8 KB, no notification fires."""

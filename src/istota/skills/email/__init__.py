@@ -774,6 +774,57 @@ def download_attachments(
         declared; ``transport/email/inbound.py`` and ``cmd_attachments`` both
         do.
     """
+    return _download(
+        email_id, target_dir, folder, config,
+        max_total_bytes=max_total_bytes, max_count=max_count,
+    ).saved
+
+
+class HeldMailGone(Exception):
+    """A held mail's attachments can no longer be fetched by the UID recorded
+    at hold time: the message is gone, or the folder was recreated."""
+
+
+@dataclass
+class AttachmentDownload:
+    saved: list[Path]
+    declared: list[str]  # every named part, in order, saved or not
+    found: bool  # whether the message was in the folder at all
+
+
+def download_held_attachments(
+    email_id: str,
+    *,
+    uidvalidity: int,
+    target_dir: Path,
+    folder: str,
+    config: EmailConfig,
+    max_total_bytes: int | None = None,
+    max_count: int | None = None,
+) -> AttachmentDownload:
+    """`download_attachments` for a mail held until approval.
+
+    The UID was recorded when the mail was held, possibly long before. A
+    folder whose UIDVALIDITY has changed since numbers its messages afresh,
+    so that UID may now name somebody else's message: that, and a message no
+    longer there, raise `HeldMailGone` rather than fetch anything. 0 means
+    the server did not report UIDVALIDITY, which is no information either way.
+    """
+    result = _download(
+        email_id, target_dir, folder, config,
+        max_total_bytes=max_total_bytes, max_count=max_count,
+        expected_uidvalidity=uidvalidity,
+    )
+    if not result.found:
+        raise HeldMailGone(f"email {email_id} is no longer in {folder}")
+    return result
+
+
+def _download(
+    email_id: str, target_dir: Path, folder: str, config: EmailConfig | None, *,
+    max_total_bytes: int | None, max_count: int | None,
+    expected_uidvalidity: int | None = None,
+) -> AttachmentDownload:
     if config is None:
         raise ValueError("config is required")
 
@@ -781,15 +832,23 @@ def download_attachments(
     dest_root = target_dir
 
     downloaded = []
+    declared: list[str] = []
+    found = False
     written = 0
     over_count = 0
     with imap_session(config) as mailbox:
         _select(mailbox, folder, config)
+        if expected_uidvalidity:
+            current = _folder_uidvalidity(mailbox, folder)
+            if current and current != expected_uidvalidity:
+                raise HeldMailGone(f"{folder} was recreated since the mail was held")
 
         for msg in mailbox.fetch(AND(uid=email_id), mark_seen=False):
+            found = True
             for att in msg.attachments:
                 if not isinstance(att.filename, str) or not att.filename:
                     continue
+                declared.append(att.filename)
                 # Before any path work, and logged once below: the sender
                 # chooses how many parts there are.
                 if max_count is not None and len(downloaded) >= max_count:
@@ -837,7 +896,7 @@ def download_attachments(
             "Skipped %d attachments on email %s past its cap of %d",
             over_count, email_id, max_count,
         )
-    return downloaded
+    return AttachmentDownload(saved=downloaded, declared=declared, found=found)
 
 
 def attachment_count_cap(value: int) -> int | None:

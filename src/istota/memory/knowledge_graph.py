@@ -706,6 +706,7 @@ def get_current_facts(
     user_id: str,
     subject: str | None = None,
     predicate: str | None = None,
+    object_val: str | None = None,
 ) -> list[KnowledgeFact]:
     """Get all currently valid facts, optionally filtered."""
     today = date.today().isoformat()
@@ -718,6 +719,9 @@ def get_current_facts(
     if predicate:
         sql += " AND predicate = ?"
         params.append(_normalize(predicate))
+    if object_val is not None:
+        sql += " AND object = ?"
+        params.append(_normalize(object_val))
 
     sql += " ORDER BY subject, predicate, created_at"
     return [_row_to_fact(row) for row in conn.execute(sql, params)]
