@@ -384,9 +384,10 @@ class QuarterlyTaxEstimate:
     # Cumulative fraction of the state liability due by each quarter, so the
     # explainer can describe the schedule in force rather than California's.
     state_installment_schedule: list = field(default_factory=list)
-    # The prior-year AGI the safe harbor was keyed on (None: not entered, so
-    # 110% was assumed) and the multiplier used, None when no prior-year tax
-    # is entered.
+    # The prior-year AGI the federal safe harbor was keyed on (None: not
+    # entered, so 110% was assumed) and the federal multiplier used, None when
+    # no prior-year federal tax is entered. The state's own shares are on
+    # `state_required_annual_payment` and `state_safe_harbor`.
     prior_year_agi: float | None = None
     safe_harbor_multiplier: float | None = None
     # The status as the page prints it, and the federal 110% AGI threshold for
@@ -395,6 +396,12 @@ class QuarterlyTaxEstimate:
     safe_harbor_agi_threshold: float = 0.0
     # Form 1040-ES line 12c per jurisdiction, from `tax.required_annual_payment`:
     # amount, basis ("current_year" | "prior_year"), current_year (line 12a),
-    # prior_year (line 12b, None when not entered).
+    # prior_year (line 12b, None when not applied), current_share, prior_share
+    # (None when not applied) and prior_year_excluded (a state's high-income
+    # exclusion removed a prior-year tax that was entered).
     federal_required_annual_payment: dict = field(default_factory=dict)
     state_required_annual_payment: dict = field(default_factory=dict)
+    # The state's own safe-harbor rule as the page describes it, from
+    # `tax._state_safe_harbor_view`; None when no state is computed. `bundled`
+    # False means the federal rule was applied, with `omitted_reason` if any.
+    state_safe_harbor: dict | None = None

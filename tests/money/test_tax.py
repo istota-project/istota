@@ -1,9 +1,12 @@
 """Tests for money.core.tax module."""
 
+import copy
+import json
 from datetime import date
 
 import pytest
 
+from istota.money.core import tax, tax_data
 from istota.money.core.tax import (
     annualization_months,
     annualized_installments,
@@ -1161,12 +1164,25 @@ class TestSafeHarborKeysOnPriorYearAgi:
         assert r.safe_harbor_multiplier == 1.00
         assert r.prior_year_agi == 0
 
-    def test_the_state_target_uses_the_same_multiplier(self):
+    def test_california_falls_back_to_the_federal_agi(self):
+        # California's 110% keys on prior-year California AGI; with none
+        # entered the federal figure stands in (#1075).
         r = self._estimate(
             prior_agi=300_000, prior_tax=60_000, wages=95_000,
             prior_year_state_tax=5_000, state="CA",
         )
         assert r.state_required_annual_payment["prior_year"] == pytest.approx(5_500)
+        assert r.state_safe_harbor["agi_source"] == "federal"
+        assert r.state_safe_harbor["agi_used"] == 300_000
+
+    def test_a_prior_year_state_tax_alone_reports_no_multiplier(self):
+        # The multiplier on the estimate is the federal one only (#1075).
+        r = self._estimate(
+            prior_agi=300_000, prior_tax=0, wages=95_000,
+            prior_year_state_tax=5_000, state="CA",
+        )
+        assert r.safe_harbor_multiplier is None
+        assert r.state_required_annual_payment["prior_share"] == 1.10
 
     def test_no_prior_year_tax_reports_no_multiplier(self):
         # The multiplier scales line 12b, which needs a prior-year tax; the
@@ -1360,6 +1376,8 @@ class TestRequiredAnnualPayment:
             "amount": pytest.approx(18_000), "basis": "current_year",
             "current_year": pytest.approx(18_000),
             "prior_year": pytest.approx(44_000),
+            "current_share": 0.9, "prior_share": 1.10,
+            "prior_year_excluded": False,
         }
 
     def test_safe_harbor_takes_the_prior_year_when_smaller(self):
@@ -1375,6 +1393,8 @@ class TestRequiredAnnualPayment:
         assert r.federal_required_annual_payment == {
             "amount": pytest.approx(18_000), "basis": "current_year",
             "current_year": pytest.approx(18_000), "prior_year": None,
+            "current_share": 0.9, "prior_share": None,
+            "prior_year_excluded": False,
         }
         assert r.safe_harbor_multiplier is None
         assert r.federal_quarterly_amount == pytest.approx(4_500)
@@ -1456,3 +1476,332 @@ class TestScheduleAiInstallments:
         assert applicable_percentages((0.25, 0.50, 0.75, 1.00)) == pytest.approx(
             [0.225, 0.45, 0.675, 0.90],
         )
+
+
+@pytest.fixture
+def colorado_without_a_rule(monkeypatch):
+    """The bundled data with Colorado's own safe-harbor rule taken out.
+
+    Every bundled state has a rule, so a state with rates and no rule has to be
+    made. Colorado is a 70% state, so its rule left in would change every
+    figure the pin below checks.
+    """
+    raw = copy.deepcopy(json.loads(tax_data.DATA_PATH.read_text(encoding="utf-8")))
+    del raw["states"]["CO"]["safe_harbor"]
+    raw["omitted_safe_harbor"]["CO"] = "Not confirmed for this test."
+    rates = tax_data.TaxRates(raw)
+    monkeypatch.setattr(tax, "load_tax_rates", lambda: rates)
+    return rates
+
+
+class TestNoBundledRuleKeepsTodaysNumbers:
+    """A state with rates and no bundled rule takes the federal rule (#1075).
+
+    Pinned against the estimate before the state rules were read: 90% of this
+    year's state tax against 110% of last year's (prior-year AGI 160,000).
+    """
+
+    def _estimate(self, method):
+        return estimate_quarterly_tax(
+            se_income_ytd=40_000, w2_income=0, w2_federal_withholding=0,
+            w2_state_withholding=0, federal_estimated_paid=0,
+            state_estimated_paid=500, filing_status="single", tax_year=2026,
+            method=method, prior_year_federal_tax=12_000,
+            prior_year_state_tax=3_000, prior_year_agi=160_000,
+            current_quarter=2, income_months=5, state="CO",
+        )
+
+    @pytest.mark.parametrize("method, net_due", [
+        ("safe_harbor", 2395.4655136),
+        ("annualized", 2717.183904),
+    ])
+    def test_the_state_figures_are_unchanged(self, colorado_without_a_rule, method, net_due):
+        r = self._estimate(method)
+        assert r.state_tax == pytest.approx(3217.183904)
+        rap = r.state_required_annual_payment
+        assert rap["amount"] == pytest.approx(2895.4655136)
+        assert rap["basis"] == "current_year"
+        assert rap["current_year"] == pytest.approx(2895.4655136)
+        assert rap["prior_year"] == pytest.approx(3300)
+        assert r.state_quarterly_amount == pytest.approx(947.73)
+        assert r.state_net_due == pytest.approx(net_due)
+        assert r.safe_harbor_multiplier == 1.10
+
+    def test_the_estimate_says_the_federal_rule_was_applied(self, colorado_without_a_rule):
+        ssh = self._estimate("safe_harbor").state_safe_harbor
+        assert ssh["bundled"] is False
+        assert ssh["provenance"] is None
+        assert ssh["omitted_reason"] == "Not confirmed for this test."
+        assert ssh["current_year_share"] == 0.90
+        assert ssh["has_prior_year_option"] is True
+        assert ssh["prior_year_share"] == 1.00
+        assert ssh["higher_share"] == 1.10
+        assert ssh["higher_when_agi_over"] == 150_000
+        assert ssh["agi_basis"] == "federal"
+        assert ssh["agi_source"] == "federal"
+        assert ssh["agi_used"] == 160_000
+        assert ssh["agi_assumed"] is False
+        assert ssh["excluded_when_current_agi_at_least"] is None
+
+
+class TestSharesOnTheRequiredAnnualPayment:
+    """`required_annual_payment` takes each jurisdiction's shares (#1075)."""
+
+    def test_a_70_pct_state(self):
+        rap = tax.required_annual_payment(10_000, 8_000, 1.00, 0.70)
+        assert rap == {
+            "amount": pytest.approx(7_000), "basis": "current_year",
+            "current_year": pytest.approx(7_000), "prior_year": pytest.approx(8_000),
+            "current_share": 0.70, "prior_share": 1.00,
+            "prior_year_excluded": False,
+        }
+
+    def test_no_prior_share_skips_the_prior_year_side(self):
+        rap = tax.required_annual_payment(10_000, 1_000, None)
+        assert rap["prior_year"] is None
+        assert rap["prior_share"] is None
+        assert rap["amount"] == pytest.approx(9_000)
+        assert rap["current_share"] == 0.90
+
+    def test_the_exclusion_is_echoed(self):
+        rap = tax.required_annual_payment(10_000, 1_000, None, prior_year_excluded=True)
+        assert rap["prior_year_excluded"] is True
+        assert rap["prior_year"] is None
+
+    def test_70_pct_applicable_percentages(self):
+        assert applicable_percentages((0.25, 0.50, 0.75, 1.00), 0.70) == pytest.approx(
+            [0.175, 0.35, 0.525, 0.70],
+        )
+
+    def test_schedule_ai_line_20_takes_the_share(self):
+        # Tax 4,400 and a regular installment of 990 (a 3,960 payment): at a
+        # 70% share line 21 is 17.5% of 4,400 = 770, the smaller.
+        assert tax._cumulative_required(
+            "annualized", 4_400, 3_960, (0.25, 0.50, 0.75, 1.00), 1, 0.70,
+        ) == pytest.approx(770)
+        assert tax._cumulative_required(
+            "annualized", 4_400, 3_960, (0.25, 0.50, 0.75, 1.00), 1,
+        ) == pytest.approx(990)
+
+
+def _rule(current=0.90, prior=None):
+    return tax_data.SafeHarborRule(
+        requested_year=2026, year=2026, source="test", source_url="",
+        verified_on="2026-12-05", notes="", current_year_share=current,
+        prior_year=prior,
+    )
+
+
+def _four(single, mfs):
+    return {"single": single, "mfj": single, "mfs": mfs, "hoh": single}
+
+
+_NO_TIER = tax_data.PriorYearRule(
+    share=1.00, higher_share=None, higher_when_agi_over=None, agi_basis=None,
+    excluded_when_current_agi_at_least=None,
+)
+
+
+def _tiered(basis, excluded=None):
+    return tax_data.PriorYearRule(
+        share=1.00, higher_share=1.10,
+        higher_when_agi_over=_four(150_000, 75_000), agi_basis=basis,
+        excluded_when_current_agi_at_least=excluded,
+    )
+
+
+def _ssh(rule, status="single", *, state_tax=5_000, agi=None, state_agi=None,
+         current_agi=100_000):
+    return tax.state_safe_harbor(
+        rule, status, prior_year_state_tax=state_tax, prior_year_agi=agi,
+        prior_year_state_agi=state_agi, current_state_agi=current_agi,
+    )
+
+
+class TestStateSafeHarbor:
+    """`state_safe_harbor()`, branch by branch as Design numbers them (#1075)."""
+
+    def test_no_rule_is_the_federal_rule(self):
+        s = _ssh(None, agi=200_000)
+        assert (s.rule, s.current_share, s.prior_share) == (None, 0.90, 1.10)
+        assert (s.agi_used, s.agi_source, s.agi_assumed) == (200_000, "federal", False)
+        assert s.prior_year_excluded is False
+
+    def test_no_rule_and_no_agi_assumes_110_pct(self):
+        s = _ssh(None)
+        assert s.prior_share == 1.10
+        assert s.agi_assumed is True
+
+    def test_no_rule_and_no_prior_year_tax(self):
+        s = _ssh(None, state_tax=0)
+        assert s.prior_share is None
+        assert s.agi_assumed is False
+
+    def test_no_prior_year_option(self):
+        s = _ssh(_rule(0.70), agi=200_000)
+        assert (s.current_share, s.prior_share) == (0.70, None)
+        assert (s.agi_used, s.agi_source, s.agi_assumed) == (None, None, False)
+
+    def test_no_prior_year_tax_entered(self):
+        s = _ssh(_rule(prior=_tiered("federal")), state_tax=0)
+        assert s.prior_share is None
+        assert s.agi_assumed is False
+
+    def test_exclusion_at_the_threshold_applies(self):
+        rule = _rule(prior=_tiered("state", _four(1_000_000, 500_000)))
+        s = _ssh(rule, current_agi=1_000_000, agi=100_000)
+        assert s.prior_share is None
+        assert s.prior_year_excluded is True
+        assert (s.agi_used, s.agi_source) == (None, None)
+        below = _ssh(rule, current_agi=999_999, agi=100_000)
+        assert below.prior_share == 1.00
+        assert below.prior_year_excluded is False
+
+    def test_exclusion_keys_on_the_status(self):
+        rule = _rule(prior=_tiered("state", _four(1_000_000, 500_000)))
+        assert _ssh(rule, "mfs", current_agi=500_000).prior_year_excluded is True
+        assert _ssh(rule, "mfj", current_agi=500_000).prior_year_excluded is False
+
+    def test_no_prior_year_tax_means_nothing_was_excluded(self):
+        rule = _rule(prior=_tiered("state", _four(1_000_000, 500_000)))
+        s = _ssh(rule, state_tax=0, current_agi=2_000_000)
+        assert s.prior_year_excluded is False
+
+    def test_no_tier_reads_no_agi(self):
+        s = _ssh(_rule(0.70, _NO_TIER), agi=200_000)
+        assert s.prior_share == 1.00
+        assert (s.agi_used, s.agi_source, s.agi_assumed) == (None, None, False)
+
+    def test_federal_basis_ignores_the_state_agi(self):
+        s = _ssh(_rule(prior=_tiered("federal")), agi=100_000, state_agi=200_000)
+        assert s.prior_share == 1.00
+        assert (s.agi_used, s.agi_source) == (100_000, "federal")
+
+    def test_state_basis_reads_the_state_agi(self):
+        s = _ssh(_rule(prior=_tiered("state")), agi=100_000, state_agi=200_000)
+        assert s.prior_share == 1.10
+        assert (s.agi_used, s.agi_source) == (200_000, "state")
+
+    def test_state_basis_falls_back_to_the_federal_agi(self):
+        s = _ssh(_rule(prior=_tiered("state")), agi=100_000)
+        assert s.prior_share == 1.00
+        assert (s.agi_used, s.agi_source, s.agi_assumed) == (100_000, "federal", False)
+
+    def test_no_agi_on_either_basis_takes_the_higher_share(self):
+        for basis in ("federal", "state"):
+            s = _ssh(_rule(prior=_tiered(basis)))
+            assert s.prior_share == 1.10
+            assert (s.agi_used, s.agi_source, s.agi_assumed) == (None, None, True)
+
+    @pytest.mark.parametrize("status, agi, share", [
+        ("single", 150_000, 1.00), ("single", 150_001, 1.10),
+        ("mfs", 75_000, 1.00), ("mfs", 75_001, 1.10),
+    ])
+    def test_over_is_strictly_greater(self, status, agi, share):
+        assert _ssh(_rule(prior=_tiered("federal")), status, agi=agi).prior_share == share
+
+
+def _state_estimate(state, **kw):
+    args = dict(
+        se_income_ytd=0, w2_income=100_000, w2_federal_withholding=0,
+        w2_state_withholding=0, federal_estimated_paid=0,
+        state_estimated_paid=0, filing_status="single", tax_year=2026,
+        method="safe_harbor", current_quarter=1, income_months=12,
+        state=state,
+    )
+    args.update(kw)
+    return estimate_quarterly_tax(**args)
+
+
+class TestStateRulesInTheEstimate:
+    """Each bundled state's own rule, end to end (#1075)."""
+
+    def test_california_high_income_loses_the_prior_year_option(self):
+        # Projected California AGI 1,200,000 is at least 1,000,000, so the
+        # prior-year side is removed and 90% of this year's tax stands.
+        r = _state_estimate("CA", w2_income=1_200_000, prior_year_state_tax=5_000,
+                            prior_year_agi=100_000)
+        rap = r.state_required_annual_payment
+        assert rap["prior_year"] is None
+        assert rap["prior_share"] is None
+        assert rap["prior_year_excluded"] is True
+        assert rap["basis"] == "current_year"
+        assert rap["amount"] == pytest.approx(0.90 * r.state_tax)
+        ssh = r.state_safe_harbor
+        assert ssh["bundled"] is True
+        assert ssh["excluded_when_current_agi_at_least"] == 1_000_000
+        assert ssh["provenance"]["year"] == 2026
+        assert "540-ES" in ssh["provenance"]["source"]
+
+    @pytest.mark.parametrize("state_agi, federal_agi, share", [
+        (150_000, 400_000, 1.00), (150_001, 100_000, 1.10),
+    ])
+    def test_california_110_pct_keys_on_california_agi(self, state_agi, federal_agi, share):
+        # The federal AGI says the opposite of the state AGI on each side of
+        # the line, so only the state figure gives these answers.
+        r = _state_estimate("CA", prior_year_state_tax=1_000,
+                            prior_year_agi=federal_agi,
+                            prior_year_state_agi=state_agi)
+        rap = r.state_required_annual_payment
+        assert rap["prior_share"] == share
+        assert rap["prior_year"] == pytest.approx(1_000 * share)
+        assert rap["basis"] == "prior_year"
+        assert r.state_safe_harbor["agi_source"] == "state"
+        assert r.state_safe_harbor["agi_used"] == state_agi
+
+    def test_a_70_pct_state_safe_harbor(self):
+        # Colorado starts from federal taxable income. Flat 20% federal with no
+        # standard deduction: taxable 100,000, Colorado tax 4.4% = 4,400.
+        # 70% is 3,080, a quarter of it 770.
+        r = _state_estimate("CO", config=_FLAT_20)
+        assert r.state_tax == pytest.approx(4_400)
+        rap = r.state_required_annual_payment
+        assert rap["current_share"] == 0.70
+        assert rap["amount"] == pytest.approx(3_080)
+        assert r.state_quarterly_amount == pytest.approx(770)
+        assert r.state_net_due == pytest.approx(3_080)
+        assert r.state_safe_harbor["current_year_share"] == 0.70
+
+    def test_a_70_pct_state_annualized(self):
+        # 25,000 over five months annualizes to 60,000: Colorado tax 2,640,
+        # 70% is 1,848. Through Q2, line 21 is 17.5% and 35% of 2,640 (462,
+        # 924), line 24 a quarter of 1,848 each (462): 462 + 462 = 924.
+        r = _state_estimate("CO", method="annualized", w2_income=25_000,
+                            income_months=5, current_quarter=2, config=_FLAT_20)
+        assert r.state_tax == pytest.approx(2_640)
+        assert r.state_required_annual_payment["amount"] == pytest.approx(1_848)
+        assert r.state_quarterly_amount == pytest.approx(924)
+
+    def test_georgia_with_no_agi_entered_still_has_its_prior_year_side(self):
+        # No higher tier: 100% of 5,000, compared with 70% of this year's tax.
+        r = _state_estimate("GA", w2_income=200_000, prior_year_state_tax=5_000)
+        rap = r.state_required_annual_payment
+        assert rap["prior_share"] == 1.00
+        assert rap["amount"] == pytest.approx(min(0.70 * r.state_tax, 5_000))
+        assert rap["basis"] == "prior_year"
+        assert r.state_safe_harbor["agi_assumed"] is False
+        assert r.state_safe_harbor["higher_share"] is None
+
+    def test_the_rule_is_described_before_anything_is_entered(self):
+        ssh = _state_estimate("CO").state_safe_harbor
+        assert ssh["has_prior_year_option"] is True
+        assert ssh["prior_year_share"] == 1.00
+        assert ssh["higher_share"] == 1.10
+        assert ssh["higher_when_agi_over"] == 150_000
+        assert ssh["agi_basis"] == "federal"
+        assert ssh["omitted_reason"] == ""
+
+    def test_mfs_quotes_its_own_state_threshold(self):
+        assert _state_estimate("CO", filing_status="mfs").state_safe_harbor[
+            "higher_when_agi_over"] == 75_000
+
+    @pytest.mark.parametrize("state", ["", "TX", "NY"])
+    def test_no_computed_state_has_no_rule(self, state):
+        assert _state_estimate(state).state_safe_harbor is None
+
+    def test_an_existing_mfj_case_is_unchanged(self):
+        # Edge case "stored status from before the change": the federal side.
+        r = _flat(method="safe_harbor", prior_year_federal_tax=15_000,
+                  prior_year_agi=100_000, filing_status="mfj")
+        assert r.federal_required_annual_payment["amount"] == pytest.approx(15_000)
+        assert r.safe_harbor_multiplier == 1.00

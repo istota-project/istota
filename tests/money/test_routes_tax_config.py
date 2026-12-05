@@ -240,6 +240,67 @@ class TestResolvedRates:
         ).status_code == 400
 
 
+class TestResolvedSafeHarborRule:
+    """The state block names the state's own safe-harbor rule (#1075)."""
+
+    def _state(self, client, query=""):
+        client.put(f"{API}/config/tax", json={"tax_year": 2026, "state": "CA"})
+        return client.get(f"{API}/config/tax/resolved{query}").json()["state"]
+
+    def test_a_bundled_rule_for_the_requested_status(self, client):
+        state = self._state(client)
+        rule = state["safe_harbor"]
+        assert rule["current_year_share"] == 0.90
+        assert rule["prior_year"] == {
+            "share": 1.00, "higher_share": 1.10, "higher_when_agi_over": 150_000,
+            "agi_basis": "state", "excluded_when_current_agi_at_least": 1_000_000,
+        }
+        assert "540-ES" in rule["provenance"]["source"]
+        assert rule["provenance"]["year"] == 2026
+        assert state["safe_harbor_omitted_reason"] == ""
+        mfs = self._state(client, "?filing_status=mfs")["safe_harbor"]["prior_year"]
+        assert mfs["higher_when_agi_over"] == 75_000
+        assert mfs["excluded_when_current_agi_at_least"] == 500_000
+
+    def test_a_rule_with_no_higher_tier(self, client):
+        prior = self._state(client, "?state=GA")["safe_harbor"]["prior_year"]
+        assert prior["share"] == 1.00
+        assert prior["higher_share"] is None
+        assert prior["agi_basis"] is None
+
+    @pytest.mark.parametrize("code", ["NY", "TX", "ZZ"])
+    def test_no_rule_is_null(self, client, code):
+        state = self._state(client, f"?state={code}")
+        assert state["safe_harbor"] is None
+        assert state["safe_harbor_omitted_reason"] == ""
+
+    def test_an_omitted_rule_says_why(self, client, monkeypatch):
+        import copy
+        import json
+
+        from istota.money import routes
+        from istota.money.core import tax_data
+
+        raw = copy.deepcopy(json.loads(tax_data.DATA_PATH.read_text(encoding="utf-8")))
+        del raw["states"]["CO"]["safe_harbor"]
+        raw["omitted_safe_harbor"]["CO"] = "Not confirmed for this test."
+        rates = tax_data.TaxRates(raw)
+        monkeypatch.setattr(routes, "load_tax_rates", lambda: rates)
+        state = self._state(client, "?state=CO")
+        assert state["available"] is True
+        assert state["safe_harbor"] is None
+        assert state["safe_harbor_omitted_reason"] == "Not confirmed for this test."
+
+    def test_the_estimate_carries_the_rule(self, ctx, client):
+        config_store.save_tax(
+            ctx.db_path, TaxConfig(tax_year=2026, filing_status="single", state="CO"),
+        )
+        body = client.get(f"{API}/tax/estimate").json()
+        assert body["state_safe_harbor"]["bundled"] is True
+        assert body["state_safe_harbor"]["current_year_share"] == 0.70
+        assert body["state_required_annual_payment"]["current_share"] == 0.70
+
+
 class TestScheduleCrud:
     def test_upsert_and_list(self, client):
         resp = client.put(
