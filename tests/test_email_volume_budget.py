@@ -506,7 +506,9 @@ class TestByteCaps:
 
         # Declared attachments matter: a message reporting none skips the
         # download call entirely, so the budget would never be consulted.
-        mailbox = FakeMailbox(range(1, 8), attachments=["a.bin"])
+        # The user's own mail: a held mail's attachments are not fetched at
+        # poll time at all, so the budget is about mail that is not held.
+        mailbox = FakeMailbox(range(1, 8), attachments=["a.bin"], sender="alice@test.com")
         _prime_cursor(config, mailbox)
 
         _run_poll(config, mailbox, download=_download)
@@ -585,7 +587,7 @@ class TestSkippedAttachmentsAreDeclared:
         with no invoice and no indication one was withheld — the same rule the
         truncated body follows."""
         config = make_config()
-        mailbox = FakeMailbox([1, 2], attachments=["invoice.pdf"])
+        mailbox = FakeMailbox([1, 2], attachments=["invoice.pdf"], sender="alice@test.com")
         _prime_cursor(config, mailbox)
 
         _run_poll(config, mailbox, download=lambda *a, **k: [])
