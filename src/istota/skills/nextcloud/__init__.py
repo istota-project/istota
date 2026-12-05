@@ -22,6 +22,7 @@ from contextlib import closing
 import json
 import os
 import posixpath
+import re
 import sys
 from pathlib import Path
 
@@ -33,6 +34,7 @@ from istota.config import (
     stored_user_ids,
 )
 from istota.lib.sqlite_util import connect_read_only
+from istota.nextcloud._http import dav_prefix, from_remote_path
 from istota.nextcloud import (
     OcsError,
     PathScopeError,
@@ -741,7 +743,7 @@ def _readable_conversations(tokens) -> set[str] | None:
     if not os.environ.get("ISTOTA_TASK_ID", "").strip():
         return None
     caller = _caller()
-    wanted = [t for t in tokens if t]
+    wanted = sorted({t for t in tokens if t})
     readable = {t for t in wanted if _is_own_room(t)}
     db_path = os.environ.get("ISTOTA_DB_PATH", "")
     if not caller or not db_path:
@@ -1188,9 +1190,94 @@ def _notification_summary(item: dict) -> dict:
     }
 
 
+# A named stream is a path segment (`/activity/<filter>`), so anything else
+# could walk the request to another OCS endpoint.
+_ACTIVITY_FILTER_RE = re.compile(r"[a-z0-9_-]+")
+_ACTIVITY_FETCH_CAP = 200
+
+
+def _feed_conversation(entry: dict) -> str | None:
+    """The Talk conversation a feed entry is about, or None when it is not Talk's.
+
+    A notification names it as ``<token>`` or ``<token>/<message id>``; Talk's
+    activity names a numeric room id, which matches no token and so is hidden.
+    """
+    if entry.get("app") != "spreed":
+        return None
+    return str(entry.get("object_id") or "").split("/", 1)[0]
+
+
+def _feed_paths(entry: dict) -> list[str]:
+    if entry.get("object_type") != "files":
+        return []
+    objects = entry.get("objects")
+    paths = list(objects.values()) if isinstance(objects, dict) else []
+    paths.append(entry.get("object_name"))
+    return [p for p in paths if isinstance(p, str) and p]
+
+
+def _path_reachable(config: Config, path: str, *, admin: bool) -> bool:
+    """Whether a path the server named is one the `files` verbs would let the caller reach.
+
+    With a DAV prefix, a path outside it is not in the workspace at all (a share
+    to the bot named ``Users``, say), however it reads once the prefix is gone.
+    """
+    if dav_prefix(config) and from_remote_path(config, path) == path:
+        return False
+    logical = "/" + from_remote_path(config, path).lstrip("/")
+    user_id = _caller()
+    try:
+        scoped = "/" + resolve_scoped_path(logical, user_id, is_admin=admin).lstrip("/")
+        _refuse_withheld_path(scoped, user_id, whole_tree=False)
+    except Exception:
+        return False
+    return True
+
+
+def _visible_feed_entries(config: Config, entries: list[dict]) -> list[dict] | None:
+    """The entries of the bot's notification or activity feed the calling task may see (#1111).
+
+    The feeds are the bot account's, so they hold every user's Talk messages,
+    file changes and shares. A Talk entry is shown by #1106's conversation
+    rule, a file entry when every path it names is within the caller's reach as
+    the `files` verbs scope it, and anything else (shares, comments, server
+    notices), which no rule can attribute to a user, only to an admin. None
+    outside a task, as for the Talk reads.
+    """
+    if not os.environ.get("ISTOTA_TASK_ID", "").strip():
+        return None
+    from istota.sandbox.host_paths import withheld_from_env
+
+    readable = _readable_conversations({_feed_conversation(e) or "" for e in entries}) or set()
+    admin = _caller_is_admin(config, _caller())
+    # The bot's other notices are about files (shares, comments), so a room
+    # that withholds files withholds them too.
+    bot_notices = admin and "files" not in withheld_from_env()
+    kept = []
+    for entry in entries:
+        token = _feed_conversation(entry)
+        if token is not None:
+            if token in readable:
+                kept.append(entry)
+            continue
+        paths = _feed_paths(entry)
+        if paths:
+            if all(_path_reachable(config, p, admin=admin) for p in paths):
+                kept.append(entry)
+            continue
+        if bot_notices:
+            kept.append(entry)
+    return kept
+
+
 def cmd_notify_list(args):
     config = _config_from_env()
-    items = notify_mod.list_notifications(config, limit=args.limit)
+    items = notify_mod.list_notifications(config, limit=0)
+    visible = _visible_feed_entries(config, items)
+    if visible is not None:
+        items = visible
+    if args.limit > 0:
+        items = items[:args.limit]
     return {
         "untrusted": True,
         "notice": _UNTRUSTED_NOTICE,
@@ -1201,19 +1288,40 @@ def cmd_notify_list(args):
 
 def cmd_notify_get(args):
     config = _config_from_env()
+    item = notify_mod.get_notification(config, args.id)
+    if _visible_feed_entries(config, [item]) == []:
+        return error_envelope(
+            "that notification is not about anything of yours, so this task cannot read it",
+            reason="not_your_notification", id=args.id,
+        )
     return {
         "untrusted": True,
         "notice": _UNTRUSTED_NOTICE,
-        "notification": _notification_summary(notify_mod.get_notification(config, args.id)),
+        "notification": _notification_summary(item),
     }
 
 
 def cmd_notify_dismiss(args):
-    return notify_mod.dismiss(_config_from_env(), args.id)
+    config = _config_from_env()
+    if os.environ.get("ISTOTA_TASK_ID", "").strip():
+        item = notify_mod.get_notification(config, args.id)
+        if _visible_feed_entries(config, [item]) == []:
+            return error_envelope(
+                "that notification is not about anything of yours, so this task cannot dismiss it",
+                reason="not_your_notification", id=args.id,
+            )
+    return notify_mod.dismiss(config, args.id)
 
 
 def cmd_notify_dismiss_all(args):
     config = _config_from_env()
+    if os.environ.get("ISTOTA_TASK_ID", "").strip():
+        # From a task, only what this user can see: the feed is everyone's.
+        visible = _visible_feed_entries(config, notify_mod.list_notifications(config, limit=0)) or []
+        ids = [e.get("notification_id") for e in visible if e.get("notification_id") is not None]
+        for nid in ids:
+            notify_mod.dismiss(config, nid)
+        return {"status": "ok", "dismissed": ids}
     try:
         capabilities = caps_mod.fetch_capabilities(config)
     except OcsError:
@@ -1223,14 +1331,27 @@ def cmd_notify_dismiss_all(args):
 
 def cmd_activity_list(args):
     config = _config_from_env()
+    if args.type is not None and not _ACTIVITY_FILTER_RE.fullmatch(args.type):
+        return error_envelope(
+            "--type is an activity filter name such as 'files' or 'shares'",
+            reason="bad_activity_filter",
+        )
+    # From a task the stream is filtered after the fetch, so ask for more.
+    in_task = bool(os.environ.get("ISTOTA_TASK_ID", "").strip())
+    fetch_limit = args.limit
+    if in_task and args.limit > 0:
+        fetch_limit = max(args.limit, min(args.limit * 5, _ACTIVITY_FETCH_CAP))
     items = notify_mod.list_activity(
         config,
         since=args.since,
-        limit=args.limit,
+        limit=fetch_limit,
         activity_filter=args.type,
         object_type=args.object_type,
         object_id=args.object_id,
     )
+    visible = _visible_feed_entries(config, items)
+    if visible is not None:
+        items = visible[:args.limit] if args.limit > 0 else visible
     return {
         "untrusted": True,
         "notice": _UNTRUSTED_NOTICE,
