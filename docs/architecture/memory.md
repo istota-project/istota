@@ -191,6 +191,7 @@ The graph stores temporal validity in dedicated columns rather than baking dates
 ## Failure modes and degradation
 
 - **`sqlite-vec` missing**: `enable_vec_extension()` returns False; search degrades to BM25-only. Indexing skips the vec write but still inserts `memory_chunks` and `memory_chunks_fts`.
+- **`sqlite-vec` installed but failing to load** (a wrong-architecture library, or a Python whose `sqlite3` cannot load extensions): the same degradation, cached for the process and logged once at WARNING. `istota doctor`'s `memory.vector_search` check reports it with the load error. `enable_vec_extension()` turns extension loading on for the one load and off again.
 - **`sentence-transformers` missing**: `_get_model()` returns None; same degradation as above.
 - **Sleep cycle brain unavailable or timeout**: extraction is skipped for that user or channel and its state is not advanced, so a later poll tries the same window again. A `usage_limit` or `not_found` failure opens the availability breaker, which holds every further attempt off until its cooldown. (State does advance when the window has no data, or when the output is the no-new-memories sentinel or has no bullets.)
 - **Curation JSON parse failure**: logged with the raw output truncated; nothing is written, no audit entry. The next night re-attempts.
