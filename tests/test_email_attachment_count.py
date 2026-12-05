@@ -118,14 +118,18 @@ def test_a_mail_saves_at_most_the_configured_number_of_attachments(config):
     assert "and 1975 more" in prompt
 
 
-def test_the_default_cap_applies_to_a_held_mail_from_a_stranger(config):
+def test_a_held_mail_from_a_stranger_saves_nothing_and_names_a_bounded_list(config):
+    """A held mail leaves its attachments in the mailbox until it is approved
+    (`test_email_held_attachments.py`); its prompt still lists a bounded set."""
     created, upload = _poll(
         config, FakeMailbox({1: _with_attachments(2000, sender="stranger@elsewhere.test")}),
     )
 
     assert len(created) == 1
-    assert upload.call_count == config.scheduler.email_max_attachments
-    assert len(_prompt(config)) < 6000
+    assert upload.call_count == 0
+    prompt = _prompt(config)
+    assert len(prompt) < 6000
+    assert "and 1980 more" in prompt
 
 
 def test_zero_means_no_cap(config):

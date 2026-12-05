@@ -17,7 +17,7 @@ A **signup address**, `bot+user_id+slug@domain`, files mail only while that cred
 
 When Istota creates a credential, its username defaults to a signup address if the bot mailbox is configured. The MTA must deliver addresses with two plus tags to that mailbox. A message to an open signup address is stored separately and marked `routing_method="signup"`; it is never used as a task prompt or sent through the sender confirmation gate. Read it with `istota-skill email signup-inbox --slug SLUG`. The returned content is untrusted, and ordinary mailbox reads exclude signup addresses. A message addressed to both an exact user and an unknown, pending, or closed signup tail is discarded. The first message within `[email] signup_task_window_minutes` (30 by default) creates one follow-up task with an Istota-authored prompt; setting it to 0 only files mail. The task's full result stays in the task log; Istota sends a fixed completion or failure notice that contains neither the email body nor the model's reply. Any later message, including one within the window after a task was minted, is filed and raises a notification for the user to inspect. Deleting the credential from the vault closes the tag. Filed bodies are cleared after `[email] signup_body_retention_days` (14 by default); the message rows remain.
 
-Attachments are downloaded to `/Users/{user_id}/inbox/`.
+Attachments are downloaded to `/Users/{user_id}/inbox/`. A mail held for your approval leaves its attachments in the mailbox: they are fetched and saved only once you approve it.
 
 ### Email confirmation gate
 
@@ -114,7 +114,7 @@ It applies to whichever route the mail takes, not only to sender-match routing. 
 
 Two escape hatches keep it usable. An address listed in the user's `trusted_email_senders` is exempt outright, and `!trust <address>` adds one at runtime. Both are deliberate grants rather than the header trusting itself — but an address trusted either way is then trusted for anyone who can spoof it, so a deployment that turns the flag on for the spoofing protection should not immediately trust its way back out of it. For that reason the confirmation prompt for a self-claim offers only `yes` and `no`; the `yes trust` shortcut is offered only for genuinely external senders, where trusting them costs nothing this gate protects.
 
-Two limits to know. An unanswered confirmation is auto-cancelled after `scheduler.confirmation_timeout_minutes`, so leaving the flag on with nobody watching the alerts drops inbound mail rather than queuing it (an undeliverable prompt is logged as a warning). And attachments are downloaded to the user's `inbox/` before the gate runs, so declining a message holds its *processing* — the attached files have already landed and are not removed.
+Two limits to know. An unanswered confirmation is auto-cancelled after `scheduler.confirmation_timeout_minutes`, so leaving the flag on with nobody watching the alerts drops inbound mail rather than queuing it (an undeliverable prompt is logged as a warning). A held message leaves nothing in the user's storage: its attachments stay in the mailbox, named in the held task, and are fetched into `inbox/` when the approved task first runs. Declining one writes nothing at all. If the mail has left the mailbox by the time it is approved (retention, or a mailbox recreated since), the task runs without them and says so.
 
 ### Answering a held mail by email
 

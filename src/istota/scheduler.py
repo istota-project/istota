@@ -1216,6 +1216,39 @@ def _talk_result_mirror_body(
     return body
 
 
+HELD_ATTACHMENTS_UNREACHABLE = "Could not fetch this mail's attachments from the mailbox."
+
+
+def _fetch_held_mail_attachments(config: Config, task: "db.Task", *, dry_run: bool = False):
+    """``(task, failure)``: a held mail's attachments fetched before it runs.
+
+    A mail held for confirmation left its attachments in the mailbox; the
+    approved task fetches them here, outside every write lock, since it
+    crosses the network. A failure to reach the mailbox is ``failure``, a fixed
+    text the attempt fails with so the retry ladder tries again, the mark
+    still set; on the last attempt the task runs without them instead and
+    says why, since a failed approved mail in a thread room tells nobody. It
+    never raises: nothing between the claim and `execute_task` would catch it
+    and the task would sit `running`. A dry run fetches nothing.
+    """
+    if dry_run or task.source_type != "email":
+        return task, None
+    from .transport.email.held_attachments import (
+        fetch_held_attachments, give_up_held_attachments,
+    )
+    try:
+        return fetch_held_attachments(config, task), None
+    except Exception as e:  # noqa: BLE001 — see the docstring
+        logger.warning("Task %s: held attachments not fetched (%s)", task.id, type(e).__name__)
+        if not is_last_attempt(task):
+            return task, HELD_ATTACHMENTS_UNREACHABLE
+    try:
+        return give_up_held_attachments(config, task), None
+    except Exception as e:  # noqa: BLE001 — see the docstring
+        logger.warning("Task %s: held attachments not settled (%s)", task.id, type(e).__name__)
+        return task, HELD_ATTACHMENTS_UNREACHABLE
+
+
 def download_talk_attachments(
     config: Config, task: "db.Task", attachments: list[str],
 ) -> list[str]:
@@ -3746,12 +3779,19 @@ def _process_one_task(
     # command, and brain paths; stops on exit even if execution raises.
     attempt_trace: str | None = None
     with _task_heartbeat(config, task_id):
+        held_failure = None
+        if not task.skill and not task.command:
+            task, held_failure = _fetch_held_mail_attachments(config, task, dry_run=dry_run)
         if task.skill:
             success, result = _execute_skill_task(task, config)
             actions_taken = None
             execution_trace = None
         elif task.command:
             success, result = _execute_command_task(task, config)
+            actions_taken = None
+            execution_trace = None
+        elif held_failure is not None:
+            success, result = False, held_failure
             actions_taken = None
             execution_trace = None
         else:
