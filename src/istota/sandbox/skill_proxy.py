@@ -10,7 +10,6 @@ import json
 import logging
 import socket
 import subprocess
-import sys
 import threading
 from collections.abc import Iterable
 from contextlib import contextmanager, nullcontext
@@ -19,7 +18,7 @@ from time import monotonic, sleep, time
 
 from istota import skill_client
 from istota.lib.egress_log import EGRESS_LOG_VAR, append_refusal, refusal_advice
-from istota.lib.skill_module import bundled_skill_module
+from istota.lib.skill_module import bundled_skill_module, skill_argv
 from istota.sandbox import peer_process
 from istota.sandbox.host_paths import skill_file_env
 from istota.credentials.names import label_for_display
@@ -887,7 +886,7 @@ class SkillProxy:
                 module = self.skill_modules[skill]
             else:
                 module = bundled_skill_module(skill)
-            cmd = [sys.executable, "-m", module] + args
+            cmd = skill_argv(module, args)
 
             # Merge envs: base gets only the credentials this skill needs
             merged_env = dict(self.base_env)

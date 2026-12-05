@@ -786,8 +786,8 @@ class TestSkillProxyProtocol:
 
         cmd = mock_run.call_args[0][0]
         assert cmd[0] == sys.executable
-        assert cmd[1:3] == ["-m", "istota.skills.calendar"]
-        assert cmd[3:] == ["list", "--date", "today", "--tz", "America/New_York"]
+        assert cmd[1:4] == ["-P", "-m", "istota.skills.calendar"]
+        assert cmd[4:] == ["list", "--date", "today", "--tz", "America/New_York"]
 
     @patch("istota.sandbox.skill_proxy.run_capture")
     def test_handles_subprocess_failure(self, mock_run, sock_path):
@@ -887,7 +887,7 @@ class TestSkillClientDirect:
             _run_direct("email", ["send", "--to", "x@y.com"])
         assert exc_info.value.code == 0
         cmd = mock_run.call_args[0][0]
-        assert cmd[1:3] == ["-m", "istota.skills.email"]
+        assert cmd[1:4] == ["-P", "-m", "istota.skills.email"]
 
     def test_proxy_path_connects(self, sock_path):
         """With proxy socket, client connects and parses response."""

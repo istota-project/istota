@@ -16,6 +16,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **WhatsApp over Baileys now runs library version 7.0.0**, the final release, in place of the 7.0.0-rc14 release candidate. `istota-stack update` rebuilds the sidecar with it.
 
+### Security
+
+- **A task can no longer send your Google token to another server.** The Google Workspace tool kept its cache of Google's API descriptions in a folder Istota's tasks can write, trusted what it found there, and sent your Google access token to whatever address a description named; its Model Armor option could do the same from the command alone. Each Google Workspace call now gets a fresh private cache, and Model Armor is refused. The token the tool held expires within an hour, so no reconnect is needed.
+- **Text pulled into a room's search through a link is removed.** A task in a room could replace the room's `CHANNEL.md` with a link, and the nightly memory pass indexed whatever it pointed at, another user's files included. The pass now refuses the link, and the next pass in that room removes anything indexed through one before.
+- **A scheduled skill job no longer loads Python code from the shared temporary folder.** Skill jobs ran with that folder first on Python's search path, so a user whose name matched a Python module could plant code there for every user's skill jobs to run.
+
 ### Fixed
 
 - **Briefing changes take effect without a restart.** Turning a briefing off, creating one, or changing its schedule, destination or title in Briefings → Settings, the briefings skill or the CLI changed nothing in the running daemon until the next restart, so a briefing switched off kept arriving every morning. The daemon now picks up a saved briefing within one scheduler tick.

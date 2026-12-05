@@ -2802,17 +2802,9 @@ def _reindex_channel_durable(
         channel_md = _get_mount_path(config, get_channel_memory_path(conversation_token))
     except Exception:
         return
-    content, refusal = read_regular_file(channel_md)
     try:
-        from .search import reindex_durable_file
-        reindex_durable_file(
-            conn,
-            f"channel:{conversation_token}",
-            str(channel_md),
-            "channel_memory_durable",
-            content,
-            refusal,
-        )
+        from .search import reindex_channel_memory
+        reindex_channel_memory(conn, f"channel:{conversation_token}", channel_md)
     except Exception as e:
         logger.warning(
             "CHANNEL.md durable indexing failed for %s: %s", conversation_token, e

@@ -306,7 +306,7 @@ class TestSkillClientRefusesInSandbox:
         with pytest.raises(SystemExit) as exc:
             _run_direct("kv", ["get", "x"])
         assert exc.value.code == 0
-        assert mock_run.call_args[0][0][1:3] == ["-m", "istota.skills.kv"]
+        assert mock_run.call_args[0][0][1:4] == ["-P", "-m", "istota.skills.kv"]
 
 
 class TestForgeCliPathPrepend:

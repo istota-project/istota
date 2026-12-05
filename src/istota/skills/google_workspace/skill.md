@@ -3,7 +3,7 @@ name: google_workspace
 triggers: [google drive, google docs, google sheets, google calendar, google chat, google workspace, gmail, spreadsheet, gws]
 description: Google Workspace operations via gws CLI (Drive, Gmail, Docs, Sheets, Calendar, Chat)
 cli: true
-env: [{"var":"GOOGLE_WORKSPACE_CLI_TOKEN","from":"setup_env","sensitive":true},{"var":"GOOGLE_WORKSPACE_CLI_CONFIG_DIR","from":"setup_env"}]
+env: [{"var":"GOOGLE_WORKSPACE_CLI_TOKEN","from":"setup_env","sensitive":true}]
 egress: external
 ---
 # Google Workspace skill
@@ -74,6 +74,8 @@ istota-skill google_workspace chat spaces.messages create --parent "spaces/SPACE
 ### Host paths
 
 Any argument naming a file **on this machine** — `drive +upload /path/to/file.pdf` is the one the commands above use — must be inside the user's own workspace, their channel directory, the task's deferred directory, or the copy of an attachment you were sent. Anything else is refused before the command runs, with `"reason": "host_path_refused"`. Copy the file into the workspace first if it is somewhere else.
+
+Model Armor is not available through this skill: the `modelarmor` service and the `--sanitize` flag are refused before the command runs, with `"reason": "gws_argument_refused"`.
 
 Google's own identifiers are untouched: `--fileId`, `--parents FOLDER_ID`, spreadsheet ids and a `--query` containing a slash are not host paths and are passed through as written.
 
