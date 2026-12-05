@@ -36,6 +36,8 @@ import sqlite3
 from dataclasses import asdict, dataclass
 from datetime import date, datetime, timedelta, timezone
 
+from istota.lib.date_parse import parse_loose_date
+
 logger = logging.getLogger("istota.knowledge_graph")
 
 SINGLE_VALUED_PREDICATES = frozenset({
@@ -92,6 +94,12 @@ DEFAULT_EPHEMERAL_TTL_DAYS = 90
 # object pairs that straddle this value, and a tune that moved it past them
 # would leave those tests green while silently defanging them.
 FUZZY_DEDUP_THRESHOLD = 0.6
+
+# The one definition of a current fact: no end, or an end after the day bound
+# to its single `?`. Every reader and writer of "current" uses it, so none can
+# drift the way the counter (ISSUE-472), `invalidate_fact` (ISSUE-1080) and
+# supersession (ISSUE-1081) did by asking `valid_until IS NULL` alone.
+CURRENT_FACT_SQL = "(valid_until IS NULL OR valid_until > ?)"
 
 
 @dataclass
@@ -283,12 +291,18 @@ def add_fact(
 ) -> int | None:
     """Add a fact with dedup and supersession logic.
 
-    Returns the new fact's ID, or None if it was a duplicate.
+    Returns the new fact's ID, or None if it was a duplicate or ends before
+    it starts.
 
     Dedup rules:
-    - Same (user_id, subject, predicate, object) with overlapping validity → skip
-    - For single-valued predicates: different object with no valid_until on existing
-      → supersede (set valid_until on old, insert new)
+    - Same (user_id, subject, predicate, object), or a near-duplicate
+      object, still current → skip. For a fact that has already ended, only
+      a current row that began by the time it ended counts.
+    - A fact that has already ended: the identical row, with the same
+      valid_from and valid_until → skip
+    - For single-valued predicates, when the new fact is itself current: a
+      different object still current at the new fact's start, and starting
+      no later than it → supersede (end the old at that start, insert new)
     - Temporary facts never trigger supersession of permanent facts
     """
     subject = _normalize(subject)
@@ -304,25 +318,45 @@ def add_fact(
     # valid_until — from the extractor or the runtime skill — always wins.
     # Anchor the window on valid_from (the event date) when present so a fact
     # about a long-past event is born already-historical.
+    # The anchor is the day `_iso_day` reads, the one the interval checks below
+    # use, so a start with a time of day is not anchored on today instead.
     if valid_until is None and not temporary and predicate in AUTO_EXPIRE_PREDICATES:
-        anchor = valid_from or date.today().isoformat()
-        try:
-            anchor_date = date.fromisoformat(anchor)
-        except ValueError:
-            anchor_date = date.today()
+        anchor = _iso_day(valid_from) or date.today().isoformat()
+        anchor_date = date.fromisoformat(anchor)
         valid_until = (anchor_date + timedelta(days=DEFAULT_EPHEMERAL_TTL_DAYS)).isoformat()
 
-    # Check for exact duplicate (same subject+predicate+object, still current)
-    today = date.today().isoformat()
-    existing = conn.execute(
-        "SELECT id FROM knowledge_facts "
-        "WHERE user_id = ? AND subject = ? AND predicate = ? AND object = ? "
-        "AND (valid_until IS NULL OR valid_until > ?)",
-        (user_id, subject, predicate, object_val, today),
-    ).fetchone()
+    start_day, end_day = _iso_day(valid_from), _iso_day(valid_until)
+    if start_day and end_day and end_day < start_day:
+        logger.warning(
+            "Skipping a knowledge fact that ends before it starts (%s, %s)",
+            start_day, end_day,
+        )
+        return None
 
-    if existing:
-        return None  # Duplicate
+    today = date.today().isoformat()
+    is_history = not _open_on(valid_until, today)
+    current_rows = conn.execute(
+        "SELECT id, predicate, object, valid_from FROM knowledge_facts "
+        "WHERE user_id = ? AND subject = ? AND predicate = ? "
+        f"AND {CURRENT_FACT_SQL}",
+        (user_id, subject, predicate, today),
+    ).fetchall()
+    if is_history:
+        # A current row that began after this fact ended covers another period.
+        end_day = _iso_day(valid_until) or valid_until
+        current_rows = [r for r in current_rows if (_iso_day(r[3]) or "") <= end_day]
+
+    # Exact duplicate: same subject+predicate+object, still current.
+    if any(row[2] == object_val for row in current_rows):
+        return None
+    # Not a unique index: that would be a schema change (ISSUE-1084).
+    if is_history and conn.execute(
+        "SELECT 1 FROM knowledge_facts "
+        "WHERE user_id = ? AND subject = ? AND predicate = ? AND object = ? "
+        "AND valid_from IS ? AND valid_until = ?",
+        (user_id, subject, predicate, object_val, valid_from, valid_until),
+    ).fetchone():
+        return None
 
     # Fuzzy dedup: catch near-duplicate facts for the same subject, but
     # ONLY when the new and existing facts share a predicate. Predicates
@@ -339,12 +373,7 @@ def add_fact(
     #   2. Word-level Jaccard on objects ≥ FUZZY_DEDUP_THRESHOLD (paired
     #      with audit logging via op="fuzzy_dedup_skip" so dedup quality
     #      is observable and tunable, not silent).
-    near_matches = conn.execute(
-        "SELECT id, predicate, object FROM knowledge_facts "
-        "WHERE user_id = ? AND subject = ? AND predicate = ? "
-        "AND (valid_until IS NULL OR valid_until > ?)",
-        (user_id, subject, predicate, today),
-    ).fetchall()
+    near_matches = current_rows
     new_obj_tokens = set(object_val.split())
     for row in near_matches:
         # Predicates are guaranteed equal by the WHERE clause above.
@@ -384,23 +413,33 @@ def add_fact(
             )
             return None
 
-    # Supersession for single-valued predicates (only permanent facts supersede)
-    if predicate in SINGLE_VALUED_PREDICATES and not temporary:
-        today = valid_from or date.today().isoformat()
-        # Capture pre-update state for audit before mutating.
-        superseded_rows = conn.execute(
+    # Supersession for single-valued predicates: only a permanent fact that
+    # is itself current replaces anything. One that has already ended is
+    # history and leaves the current value alone (ISSUE-1082).
+    if predicate in SINGLE_VALUED_PREDICATES and not temporary and not is_history:
+        new_start = _iso_day(valid_from) or today
+        # A different value still current at the new start is replaced,
+        # whether or not it carried an end of its own (ISSUE-1081). The same
+        # value is never cut short by itself: an ended row of it is history.
+        candidates = conn.execute(
             "SELECT * FROM knowledge_facts "
-            "WHERE user_id = ? AND subject = ? AND predicate = ? "
-            "AND valid_until IS NULL AND temporary = 0",
-            (user_id, subject, predicate),
+            "WHERE user_id = ? AND subject = ? AND predicate = ? AND object != ? "
+            f"AND {CURRENT_FACT_SQL} AND temporary = 0",
+            (user_id, subject, predicate, object_val, new_start),
         ).fetchall()
-        conn.execute(
-            "UPDATE knowledge_facts SET valid_until = ?, updated_at = datetime('now') "
-            "WHERE user_id = ? AND subject = ? AND predicate = ? "
-            "AND valid_until IS NULL AND temporary = 0",
-            (today, user_id, subject, predicate),
-        )
-        for prev_row in superseded_rows:
+        for prev_row in candidates:
+            # Closing a value at the new start must not end it before its own
+            # start (ISSUE-1082). Equal starts are a correction and close
+            # empty; an unreadable start counts as earlier.
+            if (_iso_day(prev_row["valid_from"]) or "") > new_start:
+                continue
+            cursor = conn.execute(
+                "UPDATE knowledge_facts SET valid_until = ?, updated_at = datetime('now') "
+                f"WHERE id = ? AND {CURRENT_FACT_SQL}",
+                (new_start, prev_row["id"], new_start),
+            )
+            if cursor.rowcount == 0:
+                continue
             prev_fact = _row_to_fact(prev_row)
             after_fact_row = conn.execute(
                 "SELECT * FROM knowledge_facts WHERE id = ?", (prev_fact.id,)
@@ -440,6 +479,77 @@ def add_fact(
     return new_id
 
 
+def invalidation_refusal(
+    conn: sqlite3.Connection,
+    user_id: str,
+    fact_id: int,
+    ended: str | None = None,
+) -> str | None:
+    """Why `invalidate_fact` would refuse to end this fact, or None if it would.
+
+    One rule for both halves of the sandboxed path: the CLI asks before it
+    queues the op, so the model hears a refusal while it can still act on
+    it, and the replay asks again through `invalidate_fact`, since the fact
+    can change in between (ISSUE-1080).
+
+    The fact must be current today, and the end may only shorten it: never
+    past its own end, never before its start.
+    """
+    return _plan_invalidation(conn, user_id, fact_id, ended)[1]
+
+
+def _iso_day(value: str | None) -> str | None:
+    """The ISO day a stored `valid_from` or `valid_until` names, or None.
+
+    Nothing validates either on the way in (the extractor's and the CLI's
+    text is stored as given), so `April 2026` must not read as a day after
+    every date, and `2026-12-05T08:00` is 2026-12-05.
+    """
+    if not value:
+        return None
+    head = str(value)[:10]
+    return head if parse_loose_date(head) == head else None
+
+
+def _open_on(valid_until: str | None, day: str) -> bool:
+    """`CURRENT_FACT_SQL` for a fact not yet in the table."""
+    return valid_until is None or valid_until > day
+
+
+def _plan_invalidation(
+    conn: sqlite3.Connection,
+    user_id: str,
+    fact_id: int,
+    ended: str | None,
+) -> tuple[str | None, str | None]:
+    """`(end to write, None)`, or `(None, why not)`.
+
+    A fact that has not started cannot be ended before it starts, and ending
+    it on its start would leave it current until then, since "current" does
+    not read `valid_from`; withdrawing one is `delete-fact`.
+    """
+    today = date.today().isoformat()
+    ended = ended or today
+    if parse_loose_date(ended) != ended:
+        return None, f"End date {ended!r} is not a YYYY-MM-DD date"
+    row = conn.execute(
+        "SELECT valid_from, valid_until FROM knowledge_facts "
+        f"WHERE id = ? AND user_id = ? AND {CURRENT_FACT_SQL}",
+        (fact_id, user_id, today),
+    ).fetchone()
+    if row is None:
+        return None, f"Fact {fact_id} not found or no longer current"
+    start, valid_until = _iso_day(row[0]), row[1]
+    if valid_until is not None and valid_until <= ended:
+        return None, f"Fact {fact_id} already ends on {valid_until}, not after {ended}"
+    if start is not None and start > ended:
+        return None, (
+            f"Fact {fact_id} starts on {start}, after the end date {ended}; "
+            "to withdraw a fact that has not started, use delete-fact"
+        )
+    return ended, None
+
+
 def invalidate_fact(
     conn: sqlite3.Connection,
     user_id: str,
@@ -451,18 +561,23 @@ def invalidate_fact(
     """Mark one of `user_id`'s facts as no longer valid. Returns True if updated.
 
     Another user's fact answers False, the same as a missing one, so the
-    call cannot test whether an id is in use (ISSUE-875).
+    call cannot test whether an id is in use (ISSUE-875). Every other
+    refusal is the one `invalidation_refusal` names.
     """
-    ended = ended or date.today().isoformat()
+    ended, refusal = _plan_invalidation(conn, user_id, fact_id, ended)
+    if refusal is not None:
+        return False
     before_row = conn.execute(
-        "SELECT * FROM knowledge_facts "
-        "WHERE id = ? AND user_id = ? AND valid_until IS NULL",
+        "SELECT * FROM knowledge_facts WHERE id = ? AND user_id = ?",
         (fact_id, user_id),
     ).fetchone()
+    # The currency and shortening checks are repeated in the write so a
+    # supersession landing after the plan cannot be undone by it: the fact
+    # must still be open both today and at the new end.
     cursor = conn.execute(
         "UPDATE knowledge_facts SET valid_until = ?, updated_at = datetime('now') "
-        "WHERE id = ? AND user_id = ? AND valid_until IS NULL",
-        (ended, fact_id, user_id),
+        f"WHERE id = ? AND user_id = ? AND {CURRENT_FACT_SQL}",
+        (ended, fact_id, user_id, max(date.today().isoformat(), ended)),
     )
     if cursor.rowcount > 0 and before_row is not None:
         before_fact = _row_to_fact(before_row)
@@ -491,16 +606,12 @@ def delete_fact(
 
     Scoped like `invalidate_fact`: another user's fact answers False.
     """
-    before_row = conn.execute(
-        "SELECT * FROM knowledge_facts WHERE id = ? AND user_id = ?",
-        (fact_id, user_id),
-    ).fetchone()
+    before_fact = get_user_fact(conn, user_id, fact_id)
     cursor = conn.execute(
         "DELETE FROM knowledge_facts WHERE id = ? AND user_id = ?",
         (fact_id, user_id),
     )
-    if cursor.rowcount > 0 and before_row is not None:
-        before_fact = _row_to_fact(before_row)
+    if cursor.rowcount > 0 and before_fact is not None:
         _write_audit_row(
             conn, user_id, fact_id, "delete",
             before_json=_fact_to_json(before_fact),
@@ -598,10 +709,7 @@ def get_current_facts(
 ) -> list[KnowledgeFact]:
     """Get all currently valid facts, optionally filtered."""
     today = date.today().isoformat()
-    sql = (
-        "SELECT * FROM knowledge_facts WHERE user_id = ? "
-        "AND (valid_until IS NULL OR valid_until > ?)"
-    )
+    sql = f"SELECT * FROM knowledge_facts WHERE user_id = ? AND {CURRENT_FACT_SQL}"
     params: list = [user_id, today]
 
     if subject:
@@ -625,7 +733,7 @@ def get_facts_as_of(
     sql = (
         "SELECT * FROM knowledge_facts WHERE user_id = ? "
         "AND (valid_from IS NULL OR valid_from <= ?) "
-        "AND (valid_until IS NULL OR valid_until > ?)"
+        f"AND {CURRENT_FACT_SQL}"
     )
     params: list = [user_id, as_of, as_of]
 
@@ -661,6 +769,17 @@ def get_fact(conn: sqlite3.Connection, fact_id: int) -> KnowledgeFact | None:
     return _row_to_fact(row) if row else None
 
 
+def get_user_fact(
+    conn: sqlite3.Connection, user_id: str, fact_id: int,
+) -> KnowledgeFact | None:
+    """One of `user_id`'s facts by ID, matched as `delete_fact` matches it."""
+    row = conn.execute(
+        "SELECT * FROM knowledge_facts WHERE id = ? AND user_id = ?",
+        (fact_id, user_id),
+    ).fetchone()
+    return _row_to_fact(row) if row else None
+
+
 def get_fact_count(conn: sqlite3.Connection, user_id: str) -> dict:
     """Count a user's facts by state: current, expired, superseded.
 
@@ -682,9 +801,9 @@ def get_fact_count(conn: sqlite3.Connection, user_id: str) -> dict:
     moves because a log was pruned is the wrong shape for a health metric.
 
     That rule is a health metric rather than an audit, and it is wrong in
-    two directions worth naming. `add_fact` only supersedes rows whose
-    `valid_until IS NULL`, so a fact ended by `invalidate_fact` and *then*
-    followed by a new value under the same (subject, predicate) reads as
+    two directions worth naming. `add_fact` only supersedes rows still
+    current at the new value's start, so a fact ended by `invalidate_fact`
+    and *then* followed by a new value under the same (subject, predicate) reads as
     superseded although nothing superseded it; and a genuinely superseded
     fact whose replacement was later hard-deleted, or has since lapsed
     itself, leaves no live key and reads as expired. Both need the audit
