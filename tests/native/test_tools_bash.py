@@ -81,6 +81,52 @@ class TestBash:
         result = await _run(make_bash_tool(_env(tmp_path)), {"command": "sleep 5", "timeout": 200})
         assert "timed out" in _text(result).lower()
 
+    async def test_a_call_with_no_timeout_stops_at_the_default(self, tmp_path):
+        # #1118: the default, not the task timeout, bounds a call that names none.
+        env = _env(tmp_path, bash_timeout_seconds=1, bash_max_timeout_seconds=600)
+        result = await _run(make_bash_tool(env), {"command": "sleep 30"})
+        assert "[command timed out after 1s]" in _text(result)
+
+    async def test_an_explicit_timeout_above_the_default_applies(self, tmp_path):
+        env = _env(tmp_path, bash_timeout_seconds=1, bash_max_timeout_seconds=600)
+        result = await _run(make_bash_tool(env), {"command": "sleep 2; echo done", "timeout": 10_000})
+        assert "done" in _text(result)
+        assert "timed out" not in _text(result)
+
+    async def test_an_explicit_timeout_is_capped_at_the_ceiling(self, tmp_path):
+        env = _env(tmp_path, bash_timeout_seconds=1, bash_max_timeout_seconds=2)
+        result = await _run(make_bash_tool(env), {"command": "sleep 30", "timeout": 60_000})
+        assert "[command timed out after 2s]" in _text(result)
+
+    async def test_a_timed_out_command_that_will_not_die_still_returns(self, tmp_path):
+        # A command blocked in a FUSE read (`D` state) dies only when the read
+        # returns. The result must come back timed out anyway, within the
+        # timeout plus the reap's bounded wait, rather than waiting on it.
+        import time
+
+        from istota.sandbox.process_group import kill_process_group
+        from istota.session.tools import bash as bash_module
+
+        spawned = []
+        real_spawn = bash_module.spawn_shell
+
+        async def _spawn(env, command, **kw):
+            proc = await real_spawn(env, command, **kw)
+            spawned.append(proc)
+            return proc
+
+        env = _env(tmp_path, bash_timeout_seconds=1)
+        started = time.monotonic()
+        try:
+            with patch.object(bash_module, "kill_group_if_live", lambda proc: None), \
+                 patch.object(bash_module, "spawn_shell", _spawn):
+                result = await _run(make_bash_tool(env), {"command": "sleep 30"})
+        finally:
+            for proc in spawned:
+                kill_process_group(proc.pid, 9)
+        assert "[command timed out after 1s]" in _text(result)
+        assert time.monotonic() - started < 10
+
     async def test_abort_kills_command(self, tmp_path):
         abort = asyncio.Event()
 

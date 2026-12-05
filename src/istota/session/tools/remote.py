@@ -217,6 +217,7 @@ def hello_payload(
     bash_spill_full_output: bool,
     tools: Iterable[str] | None = None,
     text_cap: int | None = None,
+    bash_max_timeout_seconds: int | None = None,
 ) -> dict[str, Any]:
     """The ``hello`` frame: everything the server needs to build its ``ToolEnv``
     and its ``ToolDispatcher``.
@@ -238,6 +239,9 @@ def hello_payload(
         "write_denied_roots": [str(p) for p in (write_denied_roots or ())],
         "deferred_dir": str(deferred_dir) if deferred_dir is not None else None,
         "bash_timeout_seconds": int(bash_timeout_seconds),
+        "bash_max_timeout_seconds": (
+            int(bash_max_timeout_seconds) if bash_max_timeout_seconds is not None else None
+        ),
         "max_output_bytes": int(max_output_bytes),
         "max_read_lines": int(max_read_lines),
         "max_read_bytes": int(max_read_bytes),

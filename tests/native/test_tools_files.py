@@ -220,6 +220,21 @@ class TestGrep:
         result = await _run(make_grep_tool(_env(tmp_path)), {"pattern": "hit", "head_limit": 2})
         assert "more; raise head_limit" in _text(result)
 
+    async def test_a_search_past_its_time_limit_stops_and_says_so(self, tmp_path):
+        # #1119: on the Nextcloud mount every file read is a download, and the
+        # Bash default does not bound this tool. It stops between files.
+        for i in range(5):
+            (tmp_path / f"f{i}.txt").write_text("hit\n")
+        env = ToolEnv(cwd=tmp_path, grep_timeout_seconds=0)
+        result = await _run(make_grep_tool(env), {"pattern": "hit"})
+        assert "[search stopped after 0s" in _text(result)
+        assert "f0.txt" not in _text(result)
+
+    async def test_a_search_inside_its_limit_has_no_note(self, tmp_path):
+        (tmp_path / "a.txt").write_text("hit\n")
+        result = await _run(make_grep_tool(_env(tmp_path)), {"pattern": "hit"})
+        assert "search stopped" not in _text(result)
+
 
 class TestGrepContextAndLiteral:
     """Stage 6 — `-C` context lines and `literal` matching (pure-Python)."""

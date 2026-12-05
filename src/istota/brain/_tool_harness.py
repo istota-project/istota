@@ -202,8 +202,10 @@ def request_hello(req: BrainRequest, *, bash_spill_full_output: bool) -> dict:
     back to ``None`` would hand the server, and through ``merge_proxy_env`` the
     Bash child, the daemon's whole environment.
 
-    The three caps come from ``ToolEnv``'s own defaults: they were never
-    request-derived, and restating them would be a second default.
+    The Bash default and the three caps come from ``ToolEnv``'s own defaults,
+    since restating them would be a second default. The task timeout is the
+    ceiling on an explicit Bash ``timeout``, never the default: as the default
+    it let a call naming none run for the whole task (#1118).
 
     ``tools`` is the grant narrowed to what the server runs, so a turn whose
     grant leaves out Write is refused Write by the server's dispatcher as well
@@ -221,7 +223,8 @@ def request_hello(req: BrainRequest, *, bash_spill_full_output: bool) -> dict:
         write_roots=write_roots,
         write_denied_roots=write_denied_roots,
         deferred_dir=Path(deferred) if deferred else None,
-        bash_timeout_seconds=max(1, req.timeout_seconds),
+        bash_timeout_seconds=defaults.bash_timeout_seconds,
+        bash_max_timeout_seconds=max(1, req.timeout_seconds),
         max_output_bytes=defaults.max_output_bytes,
         max_read_lines=defaults.max_read_lines,
         max_read_bytes=defaults.max_read_bytes,

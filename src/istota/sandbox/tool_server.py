@@ -153,6 +153,10 @@ def build_env(hello: dict[str, Any], process_env: dict[str, str] | None = None):
         cwd=Path(hello["cwd"]),
         subprocess_env=merge_proxy_env(hello.get("subprocess_env"), process_env),
         bash_timeout_seconds=_cap("bash_timeout_seconds", defaults.bash_timeout_seconds),
+        bash_max_timeout_seconds=(
+            None if hello.get("bash_max_timeout_seconds") is None
+            else int(hello["bash_max_timeout_seconds"])
+        ),
         max_output_bytes=_cap("max_output_bytes", defaults.max_output_bytes),
         max_read_lines=_cap("max_read_lines", defaults.max_read_lines),
         max_read_bytes=_cap("max_read_bytes", defaults.max_read_bytes),

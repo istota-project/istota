@@ -137,7 +137,10 @@ class ToolEnv:
       runs in it.
     - ``subprocess_env`` — environment for Bash subprocesses (already
       credential-stripped by the caller). ``None`` inherits the parent env.
-    - ``bash_timeout_seconds`` — default per-command wall-clock cap.
+    - ``bash_timeout_seconds`` — per-command wall-clock cap for a call that
+      names no ``timeout``.
+    - ``bash_max_timeout_seconds`` — the most an explicit ``timeout`` may ask
+      for; the task timeout on a task (#1118). ``None`` = no ceiling.
     - ``max_output_bytes`` — per-tool output cap before truncation.
     - ``max_read_lines`` — default line cap for Read.
     - ``read_roots`` — when set, file tools (Read/Grep/Glob) may only touch
@@ -172,6 +175,9 @@ class ToolEnv:
     cwd: Path
     subprocess_env: dict[str, str] | None = None
     bash_timeout_seconds: int = 120
+    bash_max_timeout_seconds: int | None = None
+    # Checked between files, so one read blocked on a mount still holds it (#1119).
+    grep_timeout_seconds: int = 120
     max_output_bytes: int = 30_000
     max_read_lines: int = 2000
     # Hard byte cap on a single file read (Read / Grep per-file) so a multi-GB

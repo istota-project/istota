@@ -41,6 +41,7 @@ class TestBuildEnv:
             write_denied_roots=(Path("/w/alice/.developer"),),
             deferred_dir=Path("/w/alice"),
             bash_timeout_seconds=45,
+            bash_max_timeout_seconds=900,
             max_output_bytes=111,
             max_read_lines=222,
             max_read_bytes=333,
@@ -53,6 +54,7 @@ class TestBuildEnv:
         assert env.write_denied_roots == (Path("/w/alice/.developer"),)
         assert env.deferred_dir == Path("/w/alice")
         assert env.bash_timeout_seconds == 45
+        assert env.bash_max_timeout_seconds == 900
         assert env.max_output_bytes == 111
         assert env.max_read_lines == 222
         assert env.max_read_bytes == 333
@@ -65,6 +67,9 @@ class TestBuildEnv:
         translation."""
         env = build_env(_hello(), process_env={})
         assert env.read_roots is None and env.confined is False
+
+    def test_no_ceiling_in_the_hello_means_no_ceiling(self):
+        assert build_env(_hello(), process_env={}).bash_max_timeout_seconds is None
 
     def test_the_server_never_builds_a_web_fetch_tool(self):
         """WebFetch stays in the daemon — it is credential-free, its hardening
