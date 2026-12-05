@@ -10,6 +10,7 @@ throughout the period the 2026 rows were byte-for-byte copies of 2025.
 from __future__ import annotations
 
 import json
+from datetime import date
 
 import pytest
 
@@ -591,3 +592,214 @@ class TestDataIntegrityGuards:
         for code in rates.bundled_state_codes():
             for year in rates.state_years(code):
                 _check(rates.state_year(code, year), f"{code} {year}", FILING_STATUSES)
+
+
+_RULE_KEYS = {
+    "source", "source_url", "verified_on", "notes", "current_year_share", "prior_year",
+}
+_PRIOR_YEAR_KEYS = {
+    "share", "higher_share", "higher_when_agi_over", "agi_basis",
+    "excluded_when_current_agi_at_least",
+}
+_TIER = {"single": 150_000, "mfj": 150_000, "mfs": 75_000, "hoh": 150_000}
+_CA_EXCLUSION = {"single": 1_000_000, "mfj": 1_000_000, "mfs": 500_000, "hoh": 1_000_000}
+
+
+def _raw_rules():
+    raw = json.loads(tax_data.DATA_PATH.read_text())
+    for code, state in raw["states"].items():
+        for year, rule in (state.get("safe_harbor") or {}).items():
+            yield f"{code} {year}", rule
+
+
+class TestSafeHarborRuleData:
+    """Each bundled state's own required-annual-payment rule.
+
+    The rule decides how much a user is told to pay the state, so the shape is
+    checked over the whole file and the figures are pinned to the spec
+    appendix's table, which names the document each was read from.
+    """
+
+    @pytest.fixture
+    def rates(self):
+        return tax_data.load_tax_rates()
+
+    def test_every_rule_carries_provenance(self):
+        for label, rule in _raw_rules():
+            assert rule.get("source"), label
+            assert rule.get("source_url", "").startswith("https://"), label
+            date.fromisoformat(rule["verified_on"])
+            assert rule.get("notes"), label
+
+    def test_rule_keys_are_known(self):
+        # The comparison is in the key's name (`_over`, `_at_least`), so a
+        # transcriber who picks the wrong one gets a failure, not a silent key
+        # the loader never reads.
+        for label, rule in _raw_rules():
+            assert set(rule) <= _RULE_KEYS, label
+            assert set(rule["prior_year"] or {}) <= _PRIOR_YEAR_KEYS, label
+
+    def test_current_year_share_is_in_range(self):
+        for label, rule in _raw_rules():
+            share = rule["current_year_share"]
+            assert 0 < share <= 1, label
+
+    def test_prior_year_rule_shape(self):
+        for label, rule in _raw_rules():
+            prior = rule["prior_year"]
+            if prior is None:
+                continue
+            assert prior["share"] > 0, label
+            assert ("higher_share" in prior) == ("higher_when_agi_over" in prior), label
+            if "higher_when_agi_over" in prior:
+                assert prior["higher_share"] > prior["share"], label
+                assert set(prior["higher_when_agi_over"]) == set(FILING_STATUSES), label
+                assert prior.get("agi_basis") in tax_data.AGI_BASES, label
+            else:
+                assert "agi_basis" not in prior, label
+            if "excluded_when_current_agi_at_least" in prior:
+                assert set(prior["excluded_when_current_agi_at_least"]) == set(
+                    FILING_STATUSES
+                ), label
+
+    def test_every_bundled_state_has_a_rule_or_a_reason(self, rates):
+        # A state with neither looks like an oversight, and a state with both
+        # is a contradiction the estimate would resolve silently.
+        raw = json.loads(tax_data.DATA_PATH.read_text())
+        omitted = rates.omitted_safe_harbor()
+        for code in rates.bundled_state_codes():
+            has_rule = bool(raw["states"][code].get("safe_harbor"))
+            assert has_rule != (code in omitted), code
+        assert set(omitted) <= set(rates.bundled_state_codes())
+        for code, reason in omitted.items():
+            assert reason, code
+
+    def test_omitted_safe_harbor_starts_empty(self, rates):
+        assert rates.omitted_safe_harbor() == {}
+
+    def test_rules_match_the_appendix(self, rates):
+        # (rule year, current share, prior share, higher share, AGI basis,
+        # exclusion map). Every tier is 150,000, 75,000 separate; head of
+        # household takes 150,000 wherever a tier exists.
+        expected = {
+            "CA": (2026, 0.90, 1.00, 1.10, "state", _CA_EXCLUSION),
+            "CO": (2025, 0.70, 1.00, 1.10, "federal", None),
+            "GA": (2025, 0.70, 1.00, None, None, None),
+            "IA": (2026, 0.90, 1.00, 1.10, "state", None),
+            "IL": (2025, 0.90, 1.00, None, None, None),
+            "IN": (2026, 0.90, 1.00, 1.10, "federal", None),
+            "KY": (2025, 0.90, 1.00, 1.10, "state", None),
+            "LA": (2025, 0.90, 1.00, None, None, None),
+            "MI": (2026, 0.90, 1.00, 1.10, "federal", None),
+            "NC": (2025, 0.90, 1.00, None, None, None),
+            "PA": (2026, 0.90, 1.00, None, None, None),
+        }
+        assert set(expected) == set(rates.bundled_state_codes())
+        for code, (year, current, prior, higher, basis, excluded) in expected.items():
+            rule = rates.state_safe_harbor(code, year)
+            assert rule.year == year, code
+            assert rule.is_fallback is False, code
+            assert rule.verified_on == "2026-12-05", code
+            assert rule.current_year_share == current, code
+            assert rule.prior_year.share == prior, code
+            assert rule.prior_year.higher_share == higher, code
+            assert rule.prior_year.agi_basis == basis, code
+            assert rule.prior_year.higher_when_agi_over == (_TIER if higher else None), code
+            assert rule.prior_year.excluded_when_current_agi_at_least == excluded, code
+
+    def test_prior_year_status_keying_is_noted(self, rates):
+        # Kentucky and Michigan key the 75,000 on last year's status; the
+        # estimate has only the configured one.
+        for code, year in (("KY", 2025), ("MI", 2026)):
+            assert "prior year's status" in rates.state_safe_harbor(code, year).notes, code
+
+    def test_pennsylvania_rule_holds_only_while_its_rate_is_unchanged(self, rates):
+        # PA's prior-year side is last year's income at THIS year's rate. That
+        # is 100% of last year's tax only while the flat rate is the same in
+        # every bundled year. A year with another rate fails here, and the rule
+        # moves to `omitted_safe_harbor` until the shape can express it.
+        if rates.state_safe_harbor("PA", 2026) is None:
+            return
+        tables = {
+            tuple(rates.state_year("PA", year).brackets(status))
+            for year in rates.state_years("PA")
+            for status in FILING_STATUSES
+        }
+        assert len(tables) == 1, tables
+        (table,) = tables
+        assert len(table) == 1, table
+        assert "current year's rate" in rates.state_safe_harbor("PA", 2026).notes
+
+
+class TestSafeHarborResolution:
+    @pytest.fixture
+    def rates(self):
+        return tax_data.load_tax_rates()
+
+    def test_exact_year_is_not_a_fallback(self, rates):
+        rule = rates.state_safe_harbor("CA", 2026)
+        assert rule.year == 2026
+        assert rule.requested_year == 2026
+        assert rule.is_fallback is False
+        assert rule.is_stale is False
+
+    def test_newer_year_falls_back_flagged(self, rates):
+        rule = rates.state_safe_harbor("CO", 2026)
+        assert rule.year == 2025
+        assert rule.requested_year == 2026
+        assert rule.is_fallback is True
+
+    def test_rule_year_is_resolved_independently_of_the_rate_year(self, rates):
+        # California's rates stop at 2025; its rule is read from the 2026
+        # instructions. Neither drags the other.
+        assert rates.state_year("CA", 2026).year == 2025
+        assert rates.state_safe_harbor("CA", 2026).year == 2026
+        older = rates.state_safe_harbor("CA", 2025)
+        assert older.year == 2026
+        assert older.is_fallback is True
+
+    def test_state_with_no_rule_resolves_to_nothing(self, rates):
+        assert rates.state_safe_harbor("NY", 2026) is None
+        assert rates.state_safe_harbor("TX", 2026) is None
+        assert rates.state_safe_harbor("ZZ", 2026) is None
+        assert rates.state_safe_harbor("", 2026) is None
+
+    def test_lowercase_code_resolves(self, rates):
+        assert rates.state_safe_harbor("ca", 2026).year == 2026
+
+    def test_rule_with_no_prior_year_option(self):
+        rates = tax_data.TaxRates({"states": {"XX": {"safe_harbor": {"2026": {
+            "source": "s", "source_url": "https://x", "verified_on": "2026-12-05",
+            "current_year_share": 0.7, "prior_year": None,
+        }}}}})
+        rule = rates.state_safe_harbor("XX", 2026)
+        assert rule.current_year_share == 0.7
+        assert rule.prior_year is None
+
+    def test_missing_fields_read_as_the_documented_defaults(self):
+        rates = tax_data.TaxRates({"states": {"XX": {"safe_harbor": {"2026": {
+            "prior_year": {"share": 1},
+        }}}}})
+        rule = rates.state_safe_harbor("XX", 2026)
+        assert rule.current_year_share == 0.90
+        assert rule.source == "" and rule.verified_on == ""
+        assert rule.is_stale is True
+        assert rule.prior_year == tax_data.PriorYearRule(
+            share=1.0,
+            higher_share=None,
+            higher_when_agi_over=None,
+            agi_basis=None,
+            excluded_when_current_agi_at_least=None,
+        )
+
+    def test_omitted_safe_harbor_skips_its_readme(self):
+        rates = tax_data.TaxRates({"omitted_safe_harbor": {
+            "_readme": "why", "XX": "unconfirmed",
+        }})
+        assert rates.omitted_safe_harbor() == {"XX": "unconfirmed"}
+
+    def test_provenance_builds_from_a_rule(self, rates):
+        prov = tax.build_provenance(rates.state_safe_harbor("CO", 2026), overridden=False)
+        assert prov["year"] == 2025
+        assert prov["is_fallback"] is True
+        assert prov["source_url"].startswith("https://")

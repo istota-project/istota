@@ -22,7 +22,17 @@
     "is [0.30, 0.70, 0.70, 1.00] here.",
     "",
     "`starts_from` is the one conformity knob. See STARTING_POINTS in tax_data.py.",
-    "Benefit recapture, exemption phase-outs and per-state credits are not modeled."
+    "Benefit recapture, exemption phase-outs and per-state credits are not modeled.",
+    "",
+    "A state's `safe_harbor` block is its own required-annual-payment rule, keyed by",
+    "year and resolved independently of its rate years. `current_year_share` is the",
+    "share of this year's tax; `prior_year` is null when the state has no prior-year",
+    "option, else `share`, and optionally `higher_share` with `higher_when_agi_over`",
+    "(per filing status, measured on prior-year AGI of `agi_basis`: federal or",
+    "state) and `excluded_when_current_agi_at_least` (per status). `_over` is strictly",
+    "greater, `_at_least` greater-or-equal, as the source words it. A bundled state",
+    "whose rule is unconfirmed goes in `omitted_safe_harbor` with the reason, and the",
+    "estimate applies the federal rule to it."
   ],
   "starting_points": {
     "federal_agi": "Federal AGI, which already carries the above-the-line half-SE deduction. The state's own standard deduction is then subtracted.",
@@ -807,6 +817,32 @@
             }
           }
         }
+      },
+      "safe_harbor": {
+        "2026": {
+          "source": "California Franchise Tax Board, 2026 Form 540-ES instructions, sections B and C",
+          "source_url": "https://www.ftb.ca.gov/forms/2026/2026-540-es-instructions.html",
+          "verified_on": "2026-12-05",
+          "notes": "90% of 2026 tax, or 100% of 2025 tax including AMT. 110% when 2025 California AGI is more than $150,000 ($75,000 married/RDP filing separately); the 110% rule does not apply to farmers or fishermen, which the estimate does not check. Taxpayers with 2026 California AGI equal to or greater than $1,000,000 ($500,000 married/RDP filing separately) must figure estimated tax on their 2026 tax (R&TC 19136.3); the estimate measures this on its projected state starting income, which for California is federal AGI. De minimis $500 ($250 married/RDP filing separately), not computed. Installments 30/40/0/30, restated in the same document. Rule year 2026 because the 2026 instructions are the document; the 2025 rule is the same, so a 2025 estimate resolves here as a flagged fallback.",
+          "current_year_share": 0.9,
+          "prior_year": {
+            "share": 1.0,
+            "higher_share": 1.1,
+            "higher_when_agi_over": {
+              "single": 150000,
+              "mfj": 150000,
+              "mfs": 75000,
+              "hoh": 150000
+            },
+            "agi_basis": "state",
+            "excluded_when_current_agi_at_least": {
+              "single": 1000000,
+              "mfj": 1000000,
+              "mfs": 500000,
+              "hoh": 1000000
+            }
+          }
+        }
       }
     },
     "CO": {
@@ -854,6 +890,26 @@
                 ]
               ]
             }
+          }
+        }
+      },
+      "safe_harbor": {
+        "2025": {
+          "source": "Colorado Department of Revenue, DR 0204 (09/25/25), tax year 2025, Part 2 lines 2-7",
+          "source_url": "https://tax.colorado.gov/sites/tax/files/documents/DR0204_2025.pdf",
+          "verified_on": "2026-12-05",
+          "notes": "70% of current-year net Colorado tax (line 4b). 100% of prior-year tax requires a 12-month prior year and a filed Colorado return, which the estimate does not check. 110% when prior-year federal AGI is over $150,000 ($75,000 married filing separately) (line 5b). De minimis: no payment is required when the tax less $1,000 and withholding is zero or less; not computed. No 2026 revision found.",
+          "current_year_share": 0.7,
+          "prior_year": {
+            "share": 1.0,
+            "higher_share": 1.1,
+            "higher_when_agi_over": {
+              "single": 150000,
+              "mfj": 150000,
+              "mfs": 75000,
+              "hoh": 150000
+            },
+            "agi_basis": "federal"
           }
         }
       }
@@ -905,6 +961,18 @@
             }
           }
         }
+      },
+      "safe_harbor": {
+        "2025": {
+          "source": "Georgia Department of Revenue, Form 500 UET (Rev. 07/15/25), for tax years 2025 and later, lines 4-5 and Instruction D",
+          "source_url": "https://dor.georgia.gov/document/document/beginning-or-after-january-1-2025-500-uet-underpayment-estimated-tax-individuals/download",
+          "verified_on": "2026-12-05",
+          "notes": "70% of the current year's tax, or 100% of the preceding year's tax, which requires a 12-month preceding-year return (not checked). No higher tier. Georgia's three further exceptions in Instruction D are not computed.",
+          "current_year_share": 0.7,
+          "prior_year": {
+            "share": 1.0
+          }
+        }
       }
     },
     "IA": {
@@ -952,6 +1020,26 @@
                 ]
               ]
             }
+          }
+        }
+      },
+      "safe_harbor": {
+        "2026": {
+          "source": "Iowa Department of Revenue, 2026 IA 1040ES (45-009a); 2025 IA 2210 (45-007a) lines 3-8 and instructions (45-007c)",
+          "source_url": "https://revenue.iowa.gov/media/2725/download",
+          "verified_on": "2026-12-05",
+          "notes": "90% of current-year tax, or 100% of prior-year tax less credits, which requires a 12-month prior year (not checked). 110% when prior-year federal AGI plus Iowa net modifications (IA 1040 line 3, Iowa's own AGI) is over $150,000 ($75,000 married filing separately). The 2026 IA 1040ES repeats the 100%/110% rule; the 2025 IA 2210 is https://revenue.iowa.gov/media/4399/download. Iowa's due dates are April 30, June 30, September 30 and January 31, not the federal dates; the estimate uses the federal ones. De minimis $1,000 for 2026, not computed.",
+          "current_year_share": 0.9,
+          "prior_year": {
+            "share": 1.0,
+            "higher_share": 1.1,
+            "higher_when_agi_over": {
+              "single": 150000,
+              "mfj": 150000,
+              "mfs": 75000,
+              "hoh": 150000
+            },
+            "agi_basis": "state"
           }
         }
       }
@@ -1007,6 +1095,18 @@
             }
           }
         }
+      },
+      "safe_harbor": {
+        "2025": {
+          "source": "Illinois Department of Revenue, 2025 IL-2210 lines 6-7 and instructions (R-12/25); 2026 IL-1040-ES",
+          "source_url": "https://tax.illinois.gov/content/dam/soi/en/web/tax/forms/incometax/documents/currentyear/individual/il-2210.pdf",
+          "verified_on": "2026-12-05",
+          "notes": "\"The lesser of 100 percent of the prior year's tax liability or 90 percent of the current year's.\" No higher tier. The 2026 IL-1040-ES is in the same folder. De minimis $1,000, not computed.",
+          "current_year_share": 0.9,
+          "prior_year": {
+            "share": 1.0
+          }
+        }
       }
     },
     "IN": {
@@ -1060,6 +1160,26 @@
             }
           }
         }
+      },
+      "safe_harbor": {
+        "2026": {
+          "source": "Indiana Department of Revenue, \"Estimated payments\"; 2025 Schedule IT-2210A instructions (State Form 48437, R25/9-25), line G and CAUTION box",
+          "source_url": "https://www.in.gov/dor/i-need-to/make-a-payment/estimated-payments/",
+          "verified_on": "2026-12-05",
+          "notes": "90% of current-year tax, or 100% of last year's tax. 110% when prior-year federal AGI (Form IT-40 line 1) is over $150,000 ($75,000 if the current year's status is married filing separately, as federally). The AGI year and threshold are from IT-2210A line G, https://forms.in.gov/Download.aspx?id=16928, read from the Wayback Machine snapshot of 2026-05-19 because forms.in.gov is behind a Cloudflare challenge. De minimis $1,000 of state and county tax (IT-2210A line F), not computed.",
+          "current_year_share": 0.9,
+          "prior_year": {
+            "share": 1.0,
+            "higher_share": 1.1,
+            "higher_when_agi_over": {
+              "single": 150000,
+              "mfj": 150000,
+              "mfs": 75000,
+              "hoh": 150000
+            },
+            "agi_basis": "federal"
+          }
+        }
       }
     },
     "KY": {
@@ -1109,6 +1229,26 @@
             }
           }
         }
+      },
+      "safe_harbor": {
+        "2025": {
+          "source": "Kentucky Department of Revenue, 2025 Form 2210-K (42A740-S1, 10-25), Part II lines 5-8 and \"Higher income taxpayers\"; 2025 Form 740 instructions, \"2026 Estimated Tax Payments\"",
+          "source_url": "https://revenue.ky.gov/Forms/2210-K%20(2025).pdf",
+          "verified_on": "2026-12-05",
+          "notes": "90% of current-year tax, or 100% of prior-year tax, which requires a 12-month prior year (not checked). 110% when prior-year Kentucky AGI is over $150,000 ($75,000 if the prior year's status was married filing separately). Kentucky keys the $75,000 on the prior year's status; the estimate uses the configured status, which differs only for someone whose status changed. Kentucky has no head-of-household status, so a federal head-of-household filer files as single and takes $150,000. De minimis $500, not computed. The Form 740 instructions are https://revenue.ky.gov/Forms/740%20Packet%20Instructions.pdf.",
+          "current_year_share": 0.9,
+          "prior_year": {
+            "share": 1.0,
+            "higher_share": 1.1,
+            "higher_when_agi_over": {
+              "single": 150000,
+              "mfj": 150000,
+              "mfs": 75000,
+              "hoh": 150000
+            },
+            "agi_basis": "state"
+          }
+        }
       }
     },
     "LA": {
@@ -1156,6 +1296,18 @@
                 ]
               ]
             }
+          }
+        }
+      },
+      "safe_harbor": {
+        "2025": {
+          "source": "Louisiana Department of Revenue, R-210R (1/26), tax year 2025, Section 1; 2026 IT-540ESi",
+          "source_url": "https://dam.ldr.la.gov/taxforms/210R-1-26-F.pdf",
+          "verified_on": "2026-12-05",
+          "notes": "90% of current-year tax, or 100% of prior-year tax (La. R.S. 47:118), which requires a full 12-month prior year that showed a liability (not checked). No higher tier. De minimis $1,000 single, $2,000 joint, not computed. The 2026 IT-540ESi is https://dam.ldr.la.gov/taxforms/IT540ESi-2026.pdf.",
+          "current_year_share": 0.9,
+          "prior_year": {
+            "share": 1.0
           }
         }
       }
@@ -1211,6 +1363,26 @@
             }
           }
         }
+      },
+      "safe_harbor": {
+        "2026": {
+          "source": "Michigan Department of Treasury, 2025 MI-1040 instructions booklet, \"Estimated Income Tax\"",
+          "source_url": "https://www.michigan.gov/taxes/-/media/Project/Websites/taxes/Forms/IIT/TY2025/MI-1040-Book.pdf",
+          "verified_on": "2026-12-05",
+          "notes": "Read from the Wayback Machine snapshot of 2026-10-15; michigan.gov answers 403. For 2026 estimates: 90% of 2026 tax, or 100% of 2025 tax; 110% \"if 2025 AGI was more than $150,000 if filing joint or single ($75,000 if your 2025 filing status is married filing separately)\". The AGI is federal: \"When AGI is asked for, copy your AGI directly from your U.S. Form 1040\". Michigan keys the $75,000 on the prior year's status; the estimate uses the configured status, which differs only for someone whose status changed. Michigan has no head-of-household status, so a federal head-of-household filer files as single and takes $150,000. The 2025 MI-2210 states the same rule one year back. De minimis $500, not computed. Rule year 2026, the year the booklet's estimated-tax section governs.",
+          "current_year_share": 0.9,
+          "prior_year": {
+            "share": 1.0,
+            "higher_share": 1.1,
+            "higher_when_agi_over": {
+              "single": 150000,
+              "mfj": 150000,
+              "mfs": 75000,
+              "hoh": 150000
+            },
+            "agi_basis": "federal"
+          }
+        }
       }
     },
     "NC": {
@@ -1258,6 +1430,18 @@
                 ]
               ]
             }
+          }
+        }
+      },
+      "safe_harbor": {
+        "2025": {
+          "source": "North Carolina Department of Revenue, 2025 Form D-422; 2026 NC-40 instructions",
+          "source_url": "https://www.ncdor.gov/2025-form-d-422-underpayment-estimated-tax-individuals/open",
+          "verified_on": "2026-12-05",
+          "notes": "90% of current-year tax, or 100% of prior-year tax, which requires a 12-month prior year and a filed return (not checked). No higher tier. De minimis $1,000, not computed. The 2026 NC-40 instructions are https://www.ncdor.gov/individual-estimated-income-tax/open.",
+          "current_year_share": 0.9,
+          "prior_year": {
+            "share": 1.0
           }
         }
       }
@@ -1309,6 +1493,18 @@
             }
           }
         }
+      },
+      "safe_harbor": {
+        "2026": {
+          "source": "Pennsylvania Department of Revenue, 2026 REV-413(I), \"Safe Harbor Rules\"",
+          "source_url": "https://www.pa.gov/content/dam/copapwp-pagov/en/revenue/documents/formsandpublications/formsforindividuals/pit/documents/2026/2026_rev-413i.pdf",
+          "verified_on": "2026-12-05",
+          "notes": "90% of 2026 tax. The prior-year side is the prior year's net PA taxable income (PA-40 line 11) at the current year's rate, available only after a full-year resident PA-40 (not checked). With the rate unchanged at 3.07% that equals 100% of the prior year's tax, so it is bundled as share 1.00; test_tax_data.py fails if a bundled PA rate year carries a different rate, and the rule then moves to omitted_safe_harbor. No higher tier. De minimis $430 of tax, not computed.",
+          "current_year_share": 0.9,
+          "prior_year": {
+            "share": 1.0
+          }
+        }
       }
     }
   },
@@ -1319,5 +1515,8 @@
     "MS": "Neither a single rate nor a federal base: 0% on the first 10000 then 4%, and Form 80-105 builds Mississippi gross income from its own enumerated items rather than from federal AGI or taxable income. The 0% band is expressible as a two-bracket table; the base is not.",
     "OH": "2.75% applies only to nonbusiness income over 26050, and Ohio taxes BUSINESS income separately after the Business Income Deduction \u2014 which is precisely the self-employment income this estimator is about, so a single rate would be wrong for the main case. The exemption tiers also disagree across sources.",
     "UT": "Rate is 4.45% (S.B. 60, retroactive to 1 January 2026; the Tax Commission's own rate page still says 4.5%). Utah has no standard deduction \u2014 a phase-out Taxpayer Tax Credit instead \u2014 and the 2026 credit thresholds and per-dependent exemption are unpublished, so the rate alone would materially overstate the tax."
+  },
+  "omitted_safe_harbor": {
+    "_readme": "Bundled states whose own safe-harbor rule could not be confirmed from a primary source, with the reason. Each is estimated with the federal rule applied to its tax, and the taxes page says so. Empty while every bundled state's rule is confirmed. Removing an entry here means the rule has been verified and a `safe_harbor` block added to the state."
   }
 }
