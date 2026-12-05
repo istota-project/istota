@@ -28,7 +28,7 @@ A skill is **eager** (body in the prompt because a rule in `select_skills` picke
 
 `menu = eligible_skill_names(skill_index, exclude = selected ∪ exclude_skills_of_selected)`, rendered by `build_disclosure_index`; the main model self-selects. It replaced the per-task `claude -p` Pass-2 pre-router, whose cold start timed out in production (`classify_skills`, `build_skill_manifest`, `semantic_routing*` are gone).
 
-`skills show` renders a body with `load_skills`' strip and substitutions (`{BOT_NAME}`, `{BOT_DIR}`, `{scripts_dir}`, `{user_id}`, `{workspace}` = `/Users/{user}` via `_workspace_dir`, `{storage}` = `config.storage_label`, `{web_url}` = `webui.origin.web_ui_url`, else the bare `/istota`; the executor's eager path makes the same substitutions), and re-applies disabled / `admin_only` / experimental / missing-deps guards from config and `ISTOTA_USER_ID`; refusals are an error envelope, exit 1. Runs host-side through the proxy.
+`skills show` renders a body with `load_skills`' strip (`{BOT_NAME}`, `{BOT_DIR}`) and then `_loader.render_body_placeholders`, the one renderer the executor's eager path calls too: `{scripts_dir}`, `{workspace}` = `config.workspace_root(user)`, `{storage}` = `config.storage_label`, `{web_url}` = `webui.origin.web_ui_url` else the bare `/istota`, `{web_module_pages}` = the `WEB_MODULE_PAGES` lines of the modules `is_module_enabled` says are on (read only when a body carries it), `{user_id}` last. It re-applies disabled / `admin_only` / experimental / missing-deps guards from config and `ISTOTA_USER_ID`; refusals are an error envelope, exit 1. Runs host-side through the proxy.
 
 **`skills show` appends companion bodies** under `\n\n---\n<!-- companion: <comp> -->\n\n<body>`; an unavailable one appends `<!-- companion <comp>: unavailable -->` and logs WARNING. This guarantees an ingest skill pulled from the menu (e.g. `browse`) arrives with `untrusted_input` in the same response.
 
@@ -86,7 +86,7 @@ An **additive** source: `{mount}/Users/{uid}/{bot_dir}/config/skills/<skill-name
 ## Skill index
 
 - `always_include`: the seven above. `source_types`: `email` (email, signup); `calendar`, `markets`, `briefing` (briefing). `admin_only` + `cli`: `tasks`, `code_review`. Everything else is a menu skill; keywords are documentation only.
-- `webui`: doc-only menu skill, the web UI's page map with `{web_url}` filled in, `requires_capability: [web]`. `tests/test_skill_webui.py` holds every address and query parameter in the body to a page under `web/src/routes` and that page's (or an enclosing layout's) `createUrlSelection` params, so a page renamed in the app fails there.
+- `webui`: doc-only menu skill, the web UI's page map with `{web_url}` filled in and the module pages limited to the asking user's modules, `requires_capability: [web]`. `tests/test_skill_webui.py` holds every address and query parameter in the body to a page under `web/src/routes` and that page's (or an enclosing layout's) `createUrlSelection` params, so a page renamed in the app fails there.
 - `untrusted_input`: doc-only companion on the ingest skills and `developer`/`code_review`, never selected directly. `sensitive_actions` holds the outbound rules, it the inbound ones.
 - `money` is the sole accounting skill. Module-shaped skills (`feeds`, `money`, `bookmarks`, `location`) and the convention skills (`notes`, `spec`, `todos`) dropped `resource_types`; they live in the menu, and the proxy plus in-process loaders decide whether they can act.
 

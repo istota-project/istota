@@ -179,24 +179,6 @@ def _guard_skill(name: str, ctx: dict) -> str | None:
     return None
 
 
-def _scripts_dir(config, user_id: str) -> str:
-    from istota.storage import get_user_scripts_path
-
-    scripts_nc_path = get_user_scripts_path(user_id, config.bot_dir_name)
-    if config.has_workspace and config.workspace_path is not None:
-        return str(config.workspace_path / scripts_nc_path.lstrip("/"))
-    return scripts_nc_path
-
-
-def _workspace_dir(config, user_id: str) -> str:
-    from istota.storage import get_user_base_path
-
-    base = get_user_base_path(user_id)
-    if config.has_workspace and config.workspace_path is not None:
-        return str(config.workspace_path / base.lstrip("/"))
-    return base
-
-
 def _overlay_dir(config, user_id: str):
     """The user's per-skill overlay directory and an open descriptor on it.
 
@@ -238,7 +220,7 @@ def _render_companion_body(config, name: str, meta) -> str | None:
 def cmd_show(args) -> None:
     import logging
 
-    from istota.skills._loader import expand_companions, load_skills
+    from istota.skills._loader import expand_companions, load_skills, render_body_placeholders
 
     ctx = _load_context()
     name = args.name
@@ -304,13 +286,7 @@ def cmd_show(args) -> None:
             parts.append(f"\n\n---\n<!-- companion: {comp} -->\n\n{cbody}")
 
     out = "".join(parts)
-    out = out.replace("{scripts_dir}", _scripts_dir(config, ctx["user_id"]))
-    out = out.replace("{workspace}", _workspace_dir(config, ctx["user_id"]))
-    out = out.replace("{storage}", config.storage_label)
-    from istota.webui.origin import WEB_UI_BASE_PATH, web_ui_url
-
-    out = out.replace("{web_url}", web_ui_url(config) or WEB_UI_BASE_PATH)
-    out = out.replace("{user_id}", ctx["user_id"])
+    out = render_body_placeholders(out, config, ctx["user_id"])
     print(out)
 
 

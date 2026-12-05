@@ -1860,6 +1860,60 @@ def compute_skills_fingerprint(
     return h.hexdigest()[:12]
 
 
+#: The web UI's module pages, keyed by module, each spelled under `{web_url}`.
+#: `render_body_placeholders` lists only the modules on for the user, so the
+#: `webui` skill never links a page its reader's navigation hides.
+WEB_MODULE_PAGES: dict[str, str] = {
+    "briefings": "Briefings: `{web_url}/briefings`, and their settings at `{web_url}/briefings/settings`",
+    "feeds": "Feeds: `{web_url}/feeds`, `{web_url}/feeds/settings`",
+    "location": "Location: `{web_url}/location`, `{web_url}/location/history`, `{web_url}/location/settings`",
+    "health": (
+        "Health: `{web_url}/health`, `{web_url}/health/stats`, `{web_url}/health/labs`, "
+        "`{web_url}/health/medications`, `{web_url}/health/immunizations`, "
+        "`{web_url}/health/history`, `{web_url}/health/documents`, `{web_url}/health/settings`"
+    ),
+    "money": (
+        "Money: `{web_url}/money`, `{web_url}/money/transactions`, `{web_url}/money/accounts`, "
+        "`{web_url}/money/taxes`, `{web_url}/money/portfolio`, `{web_url}/money/settings`"
+    ),
+}
+
+
+def _web_module_pages(config, user_id: str) -> str:
+    lines = [
+        f"- {pages}" for module, pages in WEB_MODULE_PAGES.items()
+        if config.is_module_enabled(user_id, module)
+    ]
+    return "\n".join(lines) or "- None: every module is switched off for this user."
+
+
+def render_body_placeholders(text: str, config, user_id: str) -> str:
+    """Fill the per-task placeholders of a loaded skill body.
+
+    The one renderer for the eager path and `skills show`, so a body pulled
+    from the menu reads the same as one loaded eagerly. `load_skills` has
+    already filled `{BOT_NAME}` and `{BOT_DIR}`. `{user_id}` goes last, since
+    other values are spelled from it.
+    """
+    from istota.storage import get_user_scripts_path
+    from istota.webui.origin import WEB_UI_BASE_PATH, web_ui_url
+
+    scripts_dir = get_user_scripts_path(user_id, config.bot_dir_name)
+    if config.has_workspace and config.workspace_path is not None:
+        scripts_dir = str(config.workspace_path / scripts_dir.lstrip("/"))
+    ws_root = config.workspace_root(user_id)
+    workspace = str(ws_root) if ws_root is not None else f"/Users/{user_id}"
+
+    # Before `{web_url}`, whose value the module lines carry.
+    if "{web_module_pages}" in text:
+        text = text.replace("{web_module_pages}", _web_module_pages(config, user_id))
+    text = text.replace("{scripts_dir}", scripts_dir)
+    text = text.replace("{workspace}", workspace)
+    text = text.replace("{storage}", config.storage_label)
+    text = text.replace("{web_url}", web_ui_url(config) or WEB_UI_BASE_PATH)
+    return text.replace("{user_id}", user_id)
+
+
 def load_skills_changelog(
     skills_dir: Path,
     bundled_dir: Path | None = None,

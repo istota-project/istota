@@ -73,7 +73,6 @@ from .storage import (
     ensure_channel_directories,
     ensure_group_directories,
     ensure_user_directories_v2,
-    get_user_scripts_path,
     open_user_skill_overlays,
     read_channel_memory,
     read_dated_memories,
@@ -9219,7 +9218,7 @@ def execute_task(
 
     # Select and load relevant skills
     from .skills._loader import (
-        select_skills, load_skills,
+        select_skills, load_skills, render_body_placeholders,
         compute_skills_fingerprint, load_skills_changelog,
         effective_disabled_skills,
     )
@@ -9386,29 +9385,9 @@ def execute_task(
         if _overlay_fd is not None:
             os.close(_overlay_fd)
     if skills_doc:
-        # Resolve per-user scripts directory
-        scripts_nc_path = get_user_scripts_path(task.user_id, config.bot_dir_name)
-        if config.has_workspace:
-            scripts_dir = str(config.workspace_path / scripts_nc_path.lstrip("/"))
-        else:
-            scripts_dir = scripts_nc_path
-        skills_doc = skills_doc.replace("{scripts_dir}", scripts_dir)
-        skills_doc = skills_doc.replace("{user_id}", task.user_id)
-        # Storage-neutral workspace root + product noun (backend-derived).
-        # NOTE: this is a *display string* for the {workspace} placeholder only.
-        # It must NOT clobber the `workspace_dir` parameter — that one is the
-        # REPL `--workspace cwd` bind path (None for normal tasks) and gets
-        # blocklist-validated by build_bwrap_cmd (`_validate_workspace_dir`),
-        # which forbids anything under the workspace root. The per-user
-        # workspace lives under that root, so reusing the variable made every
-        # sandboxed task fail with "overlaps a protected path".
-        ws_root = config.workspace_root(task.user_id)
-        workspace_display = str(ws_root) if ws_root is not None else f"/Users/{task.user_id}"
-        skills_doc = skills_doc.replace("{workspace}", workspace_display)
-        skills_doc = skills_doc.replace("{storage}", config.storage_label)
-        from istota.webui.origin import WEB_UI_BASE_PATH, web_ui_url
-
-        skills_doc = skills_doc.replace("{web_url}", web_ui_url(config) or WEB_UI_BASE_PATH)
+        # A display string only: the `workspace_dir` parameter is the REPL
+        # bind path, and reusing it here failed every sandboxed task.
+        skills_doc = render_body_placeholders(skills_doc, config, task.user_id)
     if selected_skills:
         logger.debug("Selected skills: %s", ", ".join(selected_skills))
 

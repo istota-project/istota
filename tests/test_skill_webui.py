@@ -48,12 +48,12 @@ class TestTheAddress:
 class TestSkillsShow:
     """`skills show webui`: the path a menu skill's body reaches the model by."""
 
-    def _show(self, tmp_path, monkeypatch, capsys, config):
+    def _show(self, tmp_path, monkeypatch, capsys, config, user=None):
         from istota.skills.skills import cmd_show
 
         config.bundled_skills_dir = BODY.parents[1]
         config.skills_dir = tmp_path / "operator_skills"
-        config.users = {"alice": UserConfig()}
+        config.users = {"alice": user or UserConfig()}
         monkeypatch.setattr("istota.config.load_config", lambda *a, **kw: config)
         monkeypatch.setenv("ISTOTA_USER_ID", "alice")
         monkeypatch.delenv("ISTOTA_EXPERIMENTAL_FEATURES", raising=False)
@@ -69,15 +69,39 @@ class TestSkillsShow:
         assert "{web_url}" not in out
         assert "Users/alice/" in out
 
+    def test_only_the_modules_on_for_the_user_are_listed(self, tmp_path, monkeypatch, capsys):
+        out = self._show(tmp_path, monkeypatch, capsys, _config(tmp_path), user=UserConfig(
+            disabled_modules=["health"],
+        ))
+        assert "https://app.example.com/istota/feeds" in out
+        assert "/health" not in out
+        assert "{web_module_pages}" not in out
+
+    def test_every_module_off_says_so(self, tmp_path, monkeypatch, capsys):
+        from istota.modules import MODULE_NAMES
+
+        out = self._show(tmp_path, monkeypatch, capsys, _config(tmp_path), user=UserConfig(
+            disabled_modules=sorted(MODULE_NAMES),
+        ))
+        assert "every module is switched off" in out
+        assert "/feeds" not in out and "/briefings" not in out
+
     def test_refused_without_a_web_ui(self, tmp_path, monkeypatch, capsys):
         out = self._show(tmp_path, monkeypatch, capsys, _config(tmp_path, enabled=False))
         assert "/groups?group=" not in out
 
 
+def _full_body() -> str:
+    """The body with every module's pages listed, the rest left as written."""
+    from istota.skills._loader import WEB_MODULE_PAGES
+
+    return BODY.read_text().replace("{web_module_pages}", "\n".join(WEB_MODULE_PAGES.values()))
+
+
 def _addresses() -> list[tuple[str, list[str]]]:
     """Each `{web_url}/<page>?<params>` in the body, as (page, param names)."""
     found = []
-    for match in re.finditer(r"\{web_url\}(/[A-Za-z0-9/_-]*)(\?[^`\s)]*)?", BODY.read_text()):
+    for match in re.finditer(r"\{web_url\}(/[A-Za-z0-9/_-]*)(\?[^`\s)]*)?", _full_body()):
         page = match.group(1).rstrip("/")
         query = (match.group(2) or "").lstrip("?")
         names = [part.split("=", 1)[0] for part in query.split("&") if part]

@@ -19,9 +19,9 @@ Write the parameter values percent-encoded: `/` is `%2F`, a space is `%20`, `:` 
 |---|---|---|
 | A group's page (members, rooms, notebook, shared files) | `{web_url}/groups?group=<group id>` | The group's id, as in its folder `Groups/<group id>/` |
 | A folder in the Files page | `{web_url}/files?place=<place>&path=<folder>` | See below |
-| A chat room | `{web_url}/chat?room=<room token>` | `istota-skill rooms list`, or the conversation token in your prompt for this room |
+| A chat room | `{web_url}/chat?room=<room token>` | The room's own token, which starts `rm_`: the `token` field of `istota-skill rooms list`, or the conversation token in your prompt for this room. Never a Talk conversation's id, which the room line in your prompt may also show |
 | An assignment | `{web_url}/settings/assignments?assignment=<id>` | The assignment's numeric id from the `assignment` skill |
-| A saved place on the map | `{web_url}/location?place=<id>` | The place's numeric id from the `location` skill |
+| A saved place on the map | `{web_url}/location?place=<id>` | The place's numeric id from the `location` skill. Only when Location is in the module list below |
 
 ### Folders in the Files page
 
@@ -43,13 +43,9 @@ The Files page shows folders. To link one file so it opens directly, use the cha
 - Files: `{web_url}/files`
 - Groups: `{web_url}/groups`
 - Settings: `{web_url}/settings` (profile and account), `{web_url}/settings/preferences`, `{web_url}/settings/notifications`, `{web_url}/settings/delivery`, `{web_url}/settings/connections` (connected services and accounts), `{web_url}/settings/credentials`, `{web_url}/settings/devices`, `{web_url}/settings/jobs` (scheduled jobs), `{web_url}/settings/assignments`, `{web_url}/settings/network` (network access), `{web_url}/settings/wallet`, `{web_url}/settings/plugins`
-- Briefings: `{web_url}/briefings`, and their settings at `{web_url}/briefings/settings`
 
-The pages below belong to modules a user can switch off. Link one only when the user is using that module.
+The pages below belong to modules a user can switch off, and this list holds only the ones switched on for {user_id}. A module missing here is off for them, so do not link its pages. In a shared room another member may have different modules on.
 
-- Feeds: `{web_url}/feeds`, `{web_url}/feeds/settings`
-- Location: `{web_url}/location`, `{web_url}/location/history`, `{web_url}/location/settings`
-- Health: `{web_url}/health`, `{web_url}/health/stats`, `{web_url}/health/labs`, `{web_url}/health/medications`, `{web_url}/health/immunizations`, `{web_url}/health/history`, `{web_url}/health/documents`, `{web_url}/health/settings`
-- Money: `{web_url}/money`, `{web_url}/money/transactions`, `{web_url}/money/accounts`, `{web_url}/money/taxes`, `{web_url}/money/portfolio`, `{web_url}/money/settings`
+{web_module_pages}
 
 Administrators also have `{web_url}/admin`, with `{web_url}/admin/users`, `{web_url}/admin/groups`, `{web_url}/admin/jobs`, `{web_url}/admin/logs` and `{web_url}/admin/config`. Give these only to an administrator.

@@ -179,8 +179,8 @@ from istota.skills._loader import (  # noqa: E402
     _BUNDLED_SKILLS_DIR,
     load_skill_index,
     load_skills,
+    render_body_placeholders,
 )
-from istota.skills.skills import _workspace_dir  # noqa: E402
 
 # The only bundled skill bodies allowed to keep the literal "Nextcloud": the
 # gated deployment note in `files`, sharing, and the named contacts backend.
@@ -207,7 +207,7 @@ class TestSkillBodiesStatic:
 
 class TestSkillPlaceholderSubstitution:
     def _render_eager(self, tmp_path, names, config, user_id="alice"):
-        """Mimic the executor: load_skills then substitute {workspace}/{storage}."""
+        """As the executor does: load_skills, then the shared placeholder renderer."""
         empty_ops = tmp_path / "ops"
         empty_ops.mkdir(exist_ok=True)
         index = load_skill_index(empty_ops, bundled_dir=_BUNDLED_SKILLS_DIR)
@@ -215,11 +215,7 @@ class TestSkillPlaceholderSubstitution:
             empty_ops, names, config.bot_name, config.bot_dir_name,
             skill_index=index, bundled_dir=_BUNDLED_SKILLS_DIR,
         )
-        ws = config.workspace_root(user_id)
-        ws_str = str(ws) if ws is not None else f"/Users/{user_id}"
-        return (
-            doc.replace("{workspace}", ws_str).replace("{storage}", config.storage_label)
-        )
+        return render_body_placeholders(doc, config, user_id)
 
     def test_workspace_placeholder_resolves_local(self, tmp_path):
         config = _base_config(tmp_path, workspace_path=tmp_path / "ws")
@@ -237,9 +233,11 @@ class TestSkillPlaceholderSubstitution:
 
     def test_workspace_dir_helper_scoped(self, tmp_path):
         config = _base_config(tmp_path, workspace_path=tmp_path / "ws")
-        assert _workspace_dir(config, "alice") == str(tmp_path / "ws" / "Users" / "alice")
+        assert render_body_placeholders("{workspace}", config, "alice") == str(
+            tmp_path / "ws" / "Users" / "alice"
+        )
 
     def test_workspace_dir_helper_without_a_workspace(self, tmp_path):
         config = _base_config(tmp_path)
         assert config.workspace_path is None
-        assert _workspace_dir(config, "alice") == "/Users/alice"
+        assert render_body_placeholders("{workspace}", config, "alice") == "/Users/alice"
