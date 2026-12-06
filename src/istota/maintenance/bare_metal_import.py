@@ -526,16 +526,30 @@ def find_snapshot(db_root: Path, what: str) -> tuple[Path, list[str], Path]:
     return snapshot, dbs, framework_db
 
 
-def with_plain_framework(source, data_dir: Path, scratch: contextlib.ExitStack):
+def snapshot_key(master_key: str | None) -> str | None:
+    """The backup passphrase for snapshots an export or a staging sealed under
+    ``master_key`` (``db_backup.backup_passphrase``), None with no key. A key
+    the store refuses is a refusal here, before anything is written."""
+    from istota.credentials.store import SecretKeyTooWeakError
+    from istota.maintenance.db_backup import backup_passphrase
+
+    try:
+        return backup_passphrase(master_key or "")
+    except SecretKeyTooWeakError as exc:
+        raise Refusal(f"the master key cannot open encrypted snapshots: {exc}") from None
+
+
+def with_plain_framework(source, data_dir: Path, scratch: contextlib.ExitStack, *, key: str | None = None):
     """``source`` with ``framework_db`` a file SQLite can open: the export's
-    own when it is plain, else a copy decompressed into ``data_dir`` and
-    removed when ``scratch`` closes. Not ``/tmp``, a tmpfs in the one-shot
-    container, and not the source, mounted read-only."""
+    own when it is plain, else a copy decompressed (and, with ``key``, the
+    backup passphrase, decrypted) into ``data_dir`` and removed when
+    ``scratch`` closes. Not ``/tmp``, a tmpfs in the one-shot container, and
+    not the source, mounted read-only."""
     from istota.maintenance.db_backup import plain_snapshot
 
     try:
         data_dir.mkdir(parents=True, exist_ok=True)
-        local = scratch.enter_context(plain_snapshot(source.framework_db, data_dir))
+        local = scratch.enter_context(plain_snapshot(source.framework_db, data_dir, key=key))
     except OSError as exc:
         raise Refusal(f"the framework database snapshot cannot be read: {exc}") from None
     return dataclasses.replace(source, framework_db=local)
@@ -948,21 +962,22 @@ def _write_secrets(plan: SecretsPlan, target: Target) -> None:
         apply_module.write_private(target.data_dir / name, value)
 
 
-def restore_snapshot(snapshot: Path, names: list[str], target: Target, out) -> None:
+def restore_snapshot(snapshot: Path, names: list[str], target: Target, out, *, key: str | None = None) -> None:
     """Each database of a dated snapshot directory (``framework/istota.db``,
     ``<user>/<module>.db``) into the target, then ``quick_check``. Shared with
-    the standalone import, whose staged databases take the same layout."""
+    the standalone import, whose staged databases take the same layout.
+    ``key`` is the backup passphrase for a sealed snapshot (``snapshot_key``)."""
     from istota.maintenance.db_restore import restore_database
 
     config = _restore_config(target, snapshot)
     for name in names:
         if name == "framework/istota.db":
-            result = restore_database(config, label="framework", date=snapshot.name)
+            result = restore_database(config, label="framework", date=snapshot.name, key=key)
         else:
             user, module_file = name.split("/", 1)
             result = restore_database(
                 config, user=user, module=Path(module_file).stem,
-                date=snapshot.name, force=True,
+                date=snapshot.name, force=True, key=key,
             )
         if result["status"] != "restored":
             raise RuntimeError(f"{name}: {result['status']} {result.get('error', '')}".strip())
@@ -1093,7 +1108,9 @@ def _run(args, out, err, scratch: contextlib.ExitStack) -> int:
         if record is not None:
             out(f"already imported from {record.get('source_host')}; nothing else to do")
             return EXIT_OK
-        source = with_plain_framework(source, target.data_dir, scratch)
+        # The export's own snapshot run sealed with its master key, if it had one.
+        key = snapshot_key(source.env.get("ISTOTA_SECRET_KEY"))
+        source = with_plain_framework(source, target.data_dir, scratch, key=key)
         section = _plan_config(rewrite, target)
         if args.dry_run:
             _print_rewrite(rewrite, section, out)
@@ -1124,7 +1141,7 @@ def _run(args, out, err, scratch: contextlib.ExitStack) -> int:
         _print_secrets(secrets, out)
         _write_secrets(secrets, target)
         out("databases:")
-        restore_snapshot(source.snapshot, source.snapshot_dbs, target, out)
+        restore_snapshot(source.snapshot, source.snapshot_dbs, target, out, key=key)
         out("files:")
         _import_repos(source, target, out)
         _import_side_trees(source, target, out, rehearsal=args.rehearsal)

@@ -39,6 +39,20 @@ here and in ``db_restore`` and the importers takes both through
 rollback the same day), the later write wins. The manifest stays keyed by
 ``rel``.
 
+**With a master key the upload is encrypted** (spec:
+encryption-audit-and-pq-hardening): ``<rel>.gz.age``, the gzip stream sealed
+with age's scrypt passphrase recipient, the passphrase derived from the master
+key (``backup_passphrase``). Symmetric, so nothing a quantum computer breaks,
+and standard age, so the stock ``age -d`` opens one with the derived
+passphrase. pyrage takes bytes, so the compressed snapshot is held in memory
+once; production's largest was about 243 MiB when this was chosen, and
+anything far past that needs a streaming design rather than a bigger box.
+There is no switch: without a key the snapshot stays ``<rel>.gz``, and with a
+key that cannot seal (too short, pyrage missing, a failed seal) that database
+fails, never a plaintext fallback. Every reader takes all three forms through
+``snapshot_file``; a sealed one needs ``key=``, and reading one without it
+raises ``SnapshotKeyMissing``.
+
 Each run writes to its own dated directory (``<root>/<YYYY-MM-DD>/…``) so the
 history isn't a single overwritten slot: a corrupted or emptied live DB can't
 destroy the last good copy on the next run. Retention keeps the N newest dated
@@ -60,6 +74,7 @@ from __future__ import annotations
 
 import contextlib
 import gzip
+import io
 import json
 import logging
 import os
@@ -123,7 +138,7 @@ _STALE_STAGING_SECONDS = 24 * 3600
 # An upload's staging name in a dated dir: ``atomic_writer`` puts a dot and the
 # target's name before ``mkstemp``'s eight characters.
 _UPLOAD_STAGING_RE = re.compile(
-    r"^\.(?:[^/]+\.db(?:\.gz)?(?:\.suspect)?|" + re.escape(MANIFEST_NAME) + r")\.[a-z0-9_]{8}$"
+    r"^\.(?:[^/]+\.db(?:\.gz(?:\.age)?)?(?:\.suspect)?|" + re.escape(MANIFEST_NAME) + r")\.[a-z0-9_]{8}$"
 )
 # A writer renames straight after its last write, so a staging file untouched
 # this long has none.
@@ -131,20 +146,65 @@ _STALE_UPLOAD_SECONDS = 3600
 
 #: What an uploaded snapshot carries after its relpath (#988).
 COMPRESSED_SUFFIX = ".gz"
+#: After ``COMPRESSED_SUFFIX`` when the run had a master key.
+ENCRYPTED_SUFFIX = ".age"
+SEALED_SUFFIX = COMPRESSED_SUFFIX + ENCRYPTED_SUFFIX
 SUSPECT_SUFFIX = ".suspect"
+#: The forms of one snapshot, the newest format first, so it wins a tie.
+_SNAPSHOT_SUFFIXES = (SEALED_SUFFIX, COMPRESSED_SUFFIX, "")
 # gzip -6 took 14 s on a 708 MB framework file; -9 buys little for much more.
 _GZIP_LEVEL = 6
 _CHUNK = 1024 * 1024
 _PLAIN_COPY_PREFIX = ".snapshot-"
+#: HKDF's ``info`` for the backup passphrase. Changing it makes every sealed
+#: snapshot unreadable; the recovery recipe in the docs states it.
+_PASSPHRASE_INFO = b"istota-db-backup-v1"
+
+
+class SnapshotUnreadable(OSError):
+    """A snapshot that will not decompress or decrypt: damaged, truncated, or
+    sealed under another master key. Never carries a key or a passphrase."""
+
+
+class SnapshotKeyMissing(OSError):
+    """A sealed snapshot read with no key to open it."""
+
+
+def backup_passphrase(master_key: str | None = None) -> str | None:
+    """The passphrase a snapshot is sealed with, or None with no master key.
+
+    ``HKDF-SHA256(ikm=key, salt=None, info=b"istota-db-backup-v1", length=32)``
+    as 64 hex characters, from ``credentials.store._validated_key``: of
+    ``master_key`` when given (a restore's, from stdin), else of
+    ``$ISTOTA_SECRET_KEY``. A key under the store's floor raises
+    ``SecretKeyTooWeakError`` rather than reading as absent, since snapshots
+    sealed under it would be no better than plaintext and plaintext is not
+    what an operator who set a key asked for.
+    """
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+
+    from istota.credentials.store import SecretKeyMissingError, _validated_key
+
+    try:
+        secret = _validated_key(master_key)
+    except SecretKeyMissingError:
+        return None
+    derived = HKDF(algorithm=hashes.SHA256(), length=32, salt=None, info=_PASSPHRASE_INFO)
+    return derived.derive(secret.encode("utf-8")).hex()
+
+
+def _forms(dated_dir: Path, rel: str) -> list[Path]:
+    plain = dated_dir / rel
+    return [plain.with_name(plain.name + suffix) for suffix in _SNAPSHOT_SUFFIXES]
 
 
 def snapshot_file(dated_dir: Path, rel: str) -> Path | None:
-    """The good snapshot of ``rel`` in ``dated_dir``, or None: ``<rel>.gz``,
-    or a plain ``<rel>`` from before #988. With both there (an older and a
-    newer release ran the same day) the later write is the snapshot."""
-    plain = dated_dir / rel
-    packed = plain.with_name(plain.name + COMPRESSED_SUFFIX)
-    found = [p for p in (packed, plain) if p.is_file()]
+    """The good snapshot of ``rel`` in ``dated_dir``, or None: ``<rel>.gz.age``,
+    ``<rel>.gz``, or a plain ``<rel>`` from before #988. With more than one
+    there (releases or keys changed the same day) the later write is the
+    snapshot."""
+    found = [p for p in _forms(dated_dir, rel) if p.is_file()]
     if len(found) < 2:
         return found[0] if found else None
     return max(found, key=lambda p: p.stat().st_mtime)
@@ -156,26 +216,66 @@ def _compress(plain: Path, packed: Path) -> None:
             shutil.copyfileobj(source, target, _CHUNK)
 
 
-def plain_copy(snapshot: Path, directory: Path, *, suffix: str = ".db") -> Path:
-    """A plain copy of ``snapshot`` in either form, in a new file in ``directory``.
+def _seal(packed: Path, sealed: Path, passphrase: str) -> None:
+    """``packed`` encrypted to ``sealed``, held in memory once (pyrage takes
+    bytes). Each call derives an scrypt key at age's calibrated work factor."""
+    try:
+        import pyrage.passphrase
 
-    One sequential read of the snapshot (ISSUE-937's reason). The caller
-    removes the file. A failed read, a truncated or corrupt gzip stream
-    included, raises ``OSError`` with nothing left behind.
+        data = pyrage.passphrase.encrypt(packed.read_bytes(), passphrase)
+    except Exception as exc:  # noqa: BLE001 - named as the step that failed
+        raise RuntimeError(f"encrypting the snapshot failed: {type(exc).__name__}: {exc}") from exc
+    fd = os.open(sealed, os.O_WRONLY | os.O_CREAT | os.O_EXCL, _FILE_MODE)
+    with os.fdopen(fd, "wb") as target:
+        target.write(data)
+
+
+def _opened(snapshot: Path, key: str | None) -> io.BytesIO:
+    """A sealed snapshot's gzip stream, decrypted in memory."""
+    if key is None:
+        raise SnapshotKeyMissing(
+            f"{snapshot} is encrypted; reading it needs the master key "
+            "(ISTOTA_SECRET_KEY, or the key a restore is given)"
+        )
+    import pyrage
+    import pyrage.passphrase
+
+    data = snapshot.read_bytes()
+    try:
+        return io.BytesIO(pyrage.passphrase.decrypt(data, key))
+    except pyrage.DecryptError as exc:
+        raise SnapshotUnreadable(
+            f"{snapshot} does not decrypt: it was sealed under another master key, "
+            "or the file is damaged"
+        ) from exc
+
+
+def plain_copy(snapshot: Path, directory: Path, *, suffix: str = ".db", key: str | None = None) -> Path:
+    """A plain copy of ``snapshot`` in any form, in a new file in ``directory``.
+
+    One sequential read of the snapshot (ISSUE-937's reason). ``key`` is the
+    backup passphrase (``backup_passphrase``), needed only for a sealed one.
+    The caller removes the file. A failed read raises ``OSError`` with nothing
+    left behind: ``SnapshotUnreadable`` for a truncated or corrupt gzip or age
+    stream and for the wrong key, ``SnapshotKeyMissing`` for a sealed snapshot
+    and no key.
     """
     fd, name = tempfile.mkstemp(dir=directory, prefix=_PLAIN_COPY_PREFIX, suffix=suffix)
     local = Path(name)
     try:
         with os.fdopen(fd, "wb") as target:
-            if snapshot.name.endswith(COMPRESSED_SUFFIX):
+            if snapshot.name.endswith(SEALED_SUFFIX):
+                with gzip.GzipFile(fileobj=_opened(snapshot, key), mode="rb") as source:
+                    shutil.copyfileobj(source, target, _CHUNK)
+            elif snapshot.name.endswith(COMPRESSED_SUFFIX):
                 with gzip.open(snapshot, "rb") as source:
                     shutil.copyfileobj(source, target, _CHUNK)
             else:
                 with open(snapshot, "rb") as source:
                     shutil.copyfileobj(source, target, _CHUNK)
-    except (EOFError, zlib.error) as exc:
+    except (EOFError, zlib.error, gzip.BadGzipFile) as exc:
         local.unlink(missing_ok=True)
-        raise OSError(f"{snapshot} does not decompress: {exc}") from exc
+        raise SnapshotUnreadable(f"{snapshot} does not decompress: {exc}") from exc
     except BaseException:
         local.unlink(missing_ok=True)
         raise
@@ -183,13 +283,13 @@ def plain_copy(snapshot: Path, directory: Path, *, suffix: str = ".db") -> Path:
 
 
 @contextlib.contextmanager
-def plain_snapshot(snapshot: Path, directory: Path):
+def plain_snapshot(snapshot: Path, directory: Path, *, key: str | None = None):
     """``snapshot`` as a plain file SQLite can open: itself when it is plain,
-    else a decompressed copy in ``directory`` removed on exit."""
-    if not snapshot.name.endswith(COMPRESSED_SUFFIX):
+    else a decompressed (and decrypted) copy in ``directory`` removed on exit."""
+    if not snapshot.name.endswith((COMPRESSED_SUFFIX, ENCRYPTED_SUFFIX)):
         yield snapshot
         return
-    local = plain_copy(snapshot, directory)
+    local = plain_copy(snapshot, directory, key=key)
     try:
         yield local
     finally:
@@ -572,7 +672,7 @@ def _recorded_row_count(dated_dir: Path, rel: str, manifests: dict) -> int | Non
     return None
 
 
-def _copied_row_count(snapshot: Path, scratch: Path) -> int:
+def _copied_row_count(snapshot: Path, scratch: Path, key: str | None) -> int:
     """Rows in ``snapshot``, counted from a copy in ``scratch`` (ISSUE-937).
 
     SQLite opened on an rclone mount reads scattered pages, which rclone turns
@@ -580,7 +680,7 @@ def _copied_row_count(snapshot: Path, scratch: Path) -> int:
     production; one sequential copy downloads it once. A failed copy raises,
     so the DB errors and is retried next run rather than passing the guard.
     """
-    local = plain_copy(snapshot, scratch, suffix=".prior")
+    local = plain_copy(snapshot, scratch, suffix=".prior", key=key)
     try:
         return _data_row_count(local)
     finally:
@@ -643,7 +743,7 @@ def _sweep_upload_leftovers(root: Path) -> None:
 
 def _guard_and_upload(
     root: Path, date_str: str, rel: str, staged: Path, result: dict, manifests: dict,
-    scratch: Path,
+    scratch: Path, passphrase: str | None,
 ) -> tuple[dict, int]:
     """Check the staged snapshot against the prior count, then upload it: to
     ``dest`` when it is good, to ``dest.suspect`` when a DB that held data now
@@ -659,21 +759,31 @@ def _guard_and_upload(
     from before it, which can be 0.
 
     The counting is on the plain ``staged`` file; what is uploaded is its
-    compressed copy, and a plain copy an older release left in today's dir
-    goes with the upload.
+    compressed copy, sealed under ``passphrase`` when there is one, and every
+    other form of ``rel`` an earlier run left in today's dir goes with the
+    upload. A seal that fails raises before anything is uploaded.
     """
     dest = Path(result["dest"])
-    old_form = root / date_str / rel
+    other_forms = [p for p in _forms(root / date_str, rel) if p != dest]
     new_rows = _data_row_count(staged)
     packed = staged.with_name(staged.name + COMPRESSED_SUFFIX)
     _compress(staged, packed)
+    if passphrase is not None:
+        sealed = staged.with_name(staged.name + SEALED_SUFFIX)
+        _seal(packed, sealed, passphrase)
+        packed.unlink()
+        packed = sealed
+
+    def _drop_other_forms() -> None:
+        for old_form in other_forms:
+            try:
+                old_form.unlink(missing_ok=True)
+            except OSError as exc:  # the newer upload is what snapshot_file picks anyway
+                logger.warning("db_backup_old_form_unlink_failed path=%s err=%s", old_form, exc)
 
     def _upload_good() -> None:
         _upload(packed, dest)
-        try:
-            old_form.unlink(missing_ok=True)
-        except OSError as exc:  # the newer .gz is what snapshot_file picks anyway
-            logger.warning("db_backup_old_form_unlink_failed path=%s err=%s", old_form, exc)
+        _drop_other_forms()
 
     dated_dir = _prior_good_dir(root, date_str, rel)
     if dated_dir is None:
@@ -684,7 +794,7 @@ def _guard_and_upload(
         if new_rows > 0:
             _upload_good()
             return result, new_rows
-        prior_rows = _copied_row_count(snapshot_file(dated_dir, rel), scratch)
+        prior_rows = _copied_row_count(snapshot_file(dated_dir, rel), scratch, passphrase)
     result = {**result, "prior_rows": prior_rows, "new_rows": new_rows}
     if prior_rows > 0 and new_rows <= 0:
         suspect = dest.with_name(dest.name + SUSPECT_SUFFIX)
@@ -693,7 +803,8 @@ def _guard_and_upload(
             # the quarantine, as when the fresh file was renamed over it.
             _upload(packed, suspect)
             dest.unlink(missing_ok=True)
-            old_form.unlink(missing_ok=True)
+            for old_form in other_forms:
+                old_form.unlink(missing_ok=True)
         except OSError as exc:  # noqa: BLE001
             logger.error("db_backup_quarantine_failed label=%s err=%s", result["label"], exc)
         logger.error(
@@ -735,17 +846,19 @@ def _sweep_stale_staging(parent: Path) -> None:
 
 def _good_db_relpaths(dated_dir: Path) -> set[str]:
     """Relative paths (POSIX) of the non-suspect snapshots under a dated dir,
-    ``<rel>.gz`` and a plain ``<rel>`` both named ``rel``. No snapshot's name
-    starts with a dot: those are upload staging files, and the ``._`` files a
-    macOS tar adds beside each member."""
+    ``<rel>.gz.age``, ``<rel>.gz`` and a plain ``<rel>`` all named ``rel``. No
+    snapshot's name starts with a dot: those are upload staging files, and the
+    ``._`` files a macOS tar adds beside each member."""
     out: set[str] = set()
     for p in dated_dir.rglob("*"):
         if p.name.startswith("."):
             continue
         rel = p.relative_to(dated_dir).as_posix()
-        if rel.endswith(".db" + COMPRESSED_SUFFIX):
-            rel = rel.removesuffix(COMPRESSED_SUFFIX)
-        elif not rel.endswith(".db"):
+        for suffix in _SNAPSHOT_SUFFIXES:
+            if suffix and rel.endswith(".db" + suffix):
+                rel = rel.removesuffix(suffix)
+                break
+        if not rel.endswith(".db"):
             continue
         if p.is_file():
             out.add(rel)
@@ -835,9 +948,10 @@ def backup_databases(
     _sweep_stale_staging(staging_parent)
     # Per run, so a manual run beside the scheduler's cannot share a file.
     run_dir = Path(tempfile.mkdtemp(prefix="run-", dir=staging_parent))
+    passphrase, key_problem = _run_passphrase()
     try:
         results, good_rows, suspect_rels = _snapshot_all(
-            config, root, date_str, dated_root, run_dir)
+            config, root, date_str, dated_root, run_dir, passphrase, key_problem)
     finally:
         shutil.rmtree(run_dir, ignore_errors=True)
 
@@ -873,31 +987,49 @@ def backup_databases(
             "clock stale so staleness alerting can fire", errored,
         )
     logger.info(
-        "db_backup complete: %d snapshotted, %d suspect, %d error, %d vanished, root=%s",
-        ok, suspect, errored, vanished, dated_root,
+        "db_backup complete: %d snapshotted, %d suspect, %d error, %d vanished, "
+        "encrypted=%s, root=%s",
+        ok, suspect, errored, vanished, "yes" if passphrase else "no", dated_root,
     )
     return results
 
 
+def _run_passphrase() -> tuple[str | None, str | None]:
+    """The run's passphrase, and why there cannot be one when a key is set
+    that the store refuses. The reason names the key's length, never it."""
+    from istota.credentials.store import SecretKeyTooWeakError
+
+    try:
+        return backup_passphrase(), None
+    except SecretKeyTooWeakError as exc:
+        return None, str(exc)
+
+
 def _snapshot_all(
     config, root: Path, date_str: str, dated_root: Path, run_dir: Path,
+    passphrase: str | None = None, key_problem: str | None = None,
 ) -> tuple[list[dict], dict[str, int], set[str]]:
     """Snapshot every DB through ``run_dir``, one at a time. Returns the per-DB
-    results, the row counts of the good ones, and the relpaths quarantined."""
+    results, the row counts of the good ones, and the relpaths quarantined.
+    With ``key_problem`` every DB that exists fails: the key is there and
+    cannot seal, and an unencrypted upload is not the fallback."""
     results: list[dict] = []
     good_rows: dict[str, int] = {}
     suspect_rels: set[str] = set()
     manifests: dict[Path, dict[str, int] | None] = {}
+    suffix = SEALED_SUFFIX if passphrase is not None else COMPRESSED_SUFFIX
 
     def _run(src: Path, rel: str, label: str) -> None:
-        dest = dated_root / (rel + COMPRESSED_SUFFIX)
+        dest = dated_root / (rel + suffix)
         staged = run_dir / rel
         try:
+            if key_problem is not None and src.exists():
+                raise RuntimeError(f"not encrypted, so not uploaded: {key_problem}")
             res = _snapshot_one(src, staged, label)
             res = {**res, "dest": str(dest)}
             if res["status"] == "ok":
                 res, rows = _guard_and_upload(
-                    root, date_str, rel, staged, res, manifests, run_dir)
+                    root, date_str, rel, staged, res, manifests, run_dir, passphrase)
                 if res["status"] == "ok":
                     good_rows[rel] = rows
                 else:
@@ -922,6 +1054,7 @@ def _snapshot_all(
                 staged,
                 staged.with_name(staged.name + "-journal"),
                 staged.with_name(staged.name + COMPRESSED_SUFFIX),
+                staged.with_name(staged.name + SEALED_SUFFIX),
             ):
                 try:
                     leftover.unlink(missing_ok=True)

@@ -42,6 +42,27 @@ def plain(dated: Path, rel: str) -> Path:
     return target
 
 
+def encrypted(dated: Path, rel: str, passphrase: str) -> Path:
+    """``dated/<rel>.gz.age``, made from whichever form of ``rel`` is there,
+    sealed as a run with a master key seals it."""
+    import pyrage.passphrase
+
+    packed = compressed(dated, rel)
+    sealed = packed.with_name(packed.name + ".age")
+    sealed.write_bytes(pyrage.passphrase.encrypt(packed.read_bytes(), passphrase))
+    packed.unlink()
+    return sealed
+
+
+def encrypt_tree(dated: Path, passphrase: str) -> list[Path]:
+    """Every snapshot under ``dated``, plain or ``.gz``, sealed in place."""
+    rels = sorted(
+        {str(p.relative_to(dated)).removesuffix(".gz") for p in dated.rglob("*.db*")
+         if p.name.endswith((".db", ".db.gz"))}
+    )
+    return [encrypted(dated, rel, passphrase) for rel in rels]
+
+
 def read_copy(snapshot: Path, out: Path) -> Path:
     """A plain copy of ``snapshot`` (either form) at ``out``, the original kept."""
     if snapshot.name.endswith(".gz"):

@@ -23,6 +23,10 @@ on a new stack, in a one-shot container with the stack stopped
    handed back for `istota-stack restore` to install on the VM, which this
    container cannot reach.
 
+The same key opens the snapshots a run with it encrypted (`<rel>.gz.age`,
+`db_backup.backup_passphrase`); a snapshot it does not open is skipped for the
+next older one, or with `--date` refused.
+
 Everything is checked before anything is written: the key's form, the config
 copy (a plain file that parses), a restorable framework snapshot, and that
 nothing already there differs. A different master key, a different config or
@@ -172,7 +176,9 @@ def restore(workspace: Path, config_dir: Path, data_dir: Path, key: str, *,
     from istota.apply import write_private
     from istota.maintenance import db_restore
     from istota.maintenance.bare_metal_import import _quick_check
-    from istota.maintenance.db_backup import MODULES
+    from istota.maintenance.db_backup import MODULES, backup_passphrase
+
+    snapshot_key = backup_passphrase(key)
 
     # --- checks: nothing is written until every one has passed ---
     if marker_required() and not marker_present(workspace):
@@ -210,7 +216,8 @@ def restore(workspace: Path, config_dir: Path, data_dir: Path, key: str, *,
     db_path = Path(config.db_path)
     if db_path.exists() and _task_count(db_path):
         raise Refusal(f"{db_path} already holds tasks: this install has done work, and a restore replaces its database")
-    planned = db_restore.restore_database(config, label="framework", date=date, dry_run=True, force=force)
+    planned = db_restore.restore_database(
+        config, label="framework", date=date, dry_run=True, force=force, key=snapshot_key)
     if planned["status"] == "refused_empty":
         raise Refusal(f"the framework snapshot of {planned['date']} holds no data; --force restores it anyway")
     if planned["status"] == "error" and "date" in planned:
@@ -227,7 +234,7 @@ def restore(workspace: Path, config_dir: Path, data_dir: Path, key: str, *,
     staging = _staging_parent(config)
     staging.mkdir(parents=True, exist_ok=True)
     try:
-        with plain_snapshot(Path(planned["src"]), staging) as framework:
+        with plain_snapshot(Path(planned["src"]), staging, key=snapshot_key) as framework:
             too_new = db.check_schema_version(framework)
     except OSError as exc:
         raise Refusal(f"the framework snapshot of {planned['date']} cannot be read: {exc}") from exc
@@ -257,7 +264,9 @@ def restore(workspace: Path, config_dir: Path, data_dir: Path, key: str, *,
     failed = 0
     installed = config_dir / "config.toml"
     config = load(installed)
-    result = db_restore.restore_database(config, label="framework", date=date, force=force)
+    result = db_restore.restore_database(config, label="framework", date=date, force=force, key=snapshot_key)
+    for skip in result.get("skipped", ()):
+        out(f"framework: skipped {skip['date']}: {skip['error']}")
     if result["status"] != "restored":
         out(f"framework: {result['status']} {result.get('error', '')}".rstrip())
         return 2
@@ -273,7 +282,10 @@ def restore(workspace: Path, config_dir: Path, data_dir: Path, key: str, *,
         for module in MODULES:
             # An empty module database is a module the user never used; the
             # empty-snapshot refusal is for the framework database.
-            result = db_restore.restore_database(config, user=user_id, module=module, date=date, force=True)
+            result = db_restore.restore_database(
+                config, user=user_id, module=module, date=date, force=True, key=snapshot_key)
+            for skip in result.get("skipped", ()):
+                out(f"{module}:{user_id}: skipped {skip['date']}: {skip['error']}")
             status = result["status"]
             if status == "no_snapshot":
                 continue

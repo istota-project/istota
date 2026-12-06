@@ -2434,11 +2434,13 @@ class TestRestore:
         mac.calls_path.unlink()
         return mac
 
-    def test_a_compressed_framework_snapshot_is_a_backup(self, made):
-        """#988: db_backup writes `istota.db.gz`; a folder holding only that
-        form is still one a restore can use."""
+    @pytest.mark.parametrize("suffix", [".gz", ".gz.age"])
+    def test_a_compressed_or_encrypted_framework_snapshot_is_a_backup(self, made, suffix):
+        """#988: db_backup writes `istota.db.gz`, and `istota.db.gz.age` with a
+        master key; a folder holding only that form is still one a restore can
+        use."""
         framework = made.home / "Istota" / "Backups" / "db" / "snapshots" / BACKUP_DATE / "framework"
-        (framework / "istota.db").rename(framework / "istota.db.gz")
+        (framework / "istota.db").rename(framework / f"istota.db{suffix}")
         result = made.run("restore", stdin="istota\n")
         assert result.returncode == 0, result.stdout + result.stderr
         assert ["restore"] in made.stack_calls()
