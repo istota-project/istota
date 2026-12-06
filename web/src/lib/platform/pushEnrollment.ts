@@ -1,9 +1,12 @@
+import { loadSetting, saveSetting } from '@minot/ui/ui/persisted';
 import {
+  AuthError,
   getMobilePushCapabilities,
   getPushSenderKey,
   listPushDevices,
   registerPushDevice,
   type PrivatePushEnrollment,
+  type PushDevice,
   type PushRelayRoute,
 } from '$lib/api';
 import { shellVersion } from './native';
@@ -138,7 +141,7 @@ function conflict(e: unknown, message: string): boolean {
 async function savePrivateEnrollment(
   context: NativeConnectionContext,
   offer: PrivateOffer,
-): Promise<void> {
+): Promise<number> {
   const binding = context.connectionBinding;
   const delivery = offer.delivery;
   for (let attempt = 0; ; attempt++) {
@@ -196,7 +199,7 @@ async function savePrivateEnrollment(
       throw e;
     }
     await recordPushRegistration(saved.id, context);
-    return;
+    return saved.id;
   }
 }
 
@@ -210,12 +213,9 @@ async function savePrivateEnrollment(
 export async function saveEnrollment(
   registration: PushRegistration & { token: string },
   context: NativeConnectionContext | null,
-): Promise<void> {
+): Promise<number> {
   const offer = context ? await privatePushOffer() : null;
-  if (context && offer) {
-    await savePrivateEnrollment(context, offer);
-    return;
-  }
+  if (context && offer) return savePrivateEnrollment(context, offer);
   let saved: { id: number };
   try {
     saved = await registerPushDevice({
@@ -239,37 +239,118 @@ export async function saveEnrollment(
     throw e;
   }
   if (context) await recordPushRegistration(saved.id, context);
+  return saved.id;
+}
+
+export type EnrollmentSync =
+  | { state: 'off' }
+  | { state: 'unsupported' }
+  | { state: 'not_allowed'; permission: 'prompt' | 'denied' }
+  | { state: 'registered'; deviceId: number }
+  | { state: 'signed_out' }
+  | { state: 'failed'; message: string };
+
+/**
+ * Whether the server sends this app anything. Discovery's `delivery` stays `unavailable` under
+ * a relay, and only a shell whose prepare enrolls with the relay can register there.
+ */
+async function pushOffered(): Promise<'yes' | 'no' | 'not_this_app'> {
+  const push = await getMobilePushCapabilities();
+  if (push.delivery === 'direct') return 'yes';
+  if (push.relay === undefined) return 'no';
+  return relayPushAvailable() ? 'yes' : 'not_this_app';
 }
 
 /**
- * Re-enrolls this device when its server row was written by another app version.
- *
- * An in-place upgrade keeps the APNs token, so a 0.11 row keeps receiving alerts without a
- * connection binding, and the 0.12 app drops every tap on them (ISSUE-791). Only a row that
- * already exists is refreshed: a device the user removed stays removed. Never prompts.
- * While another of the user's phones runs a different version, every load asks the app for
- * its token and finds no match; that native call is the whole cost.
+ * The registration this page saw the app accept, by connection. The device list never names a
+ * row's binding, so without it a row left bound to an earlier connection (a refused receipt, a
+ * sign-out whose removal failed offline) would pass for current and its taps would be dropped.
  */
-export async function refreshStaleEnrollment(): Promise<boolean> {
+const RECEIPT_KEY = 'push.receipt';
+interface Receipt {
+  binding: string;
+  generation: number;
+  deviceId: number;
+}
+function heldReceipt(context: NativeConnectionContext, deviceId: number): boolean {
+  const held = loadSetting<Receipt | null>(RECEIPT_KEY, null);
+  return (
+    held?.binding === context.connectionBinding &&
+    held.generation === context.generation &&
+    held.deviceId === deviceId
+  );
+}
+
+function needsEnrollment(
+  row: PushDevice | undefined,
+  version: string,
+  context: NativeConnectionContext | null,
+): boolean {
+  if (!row || !context || !heldReceipt(context, row.id)) return true;
+  return row.app_version !== version || row.stale_key || row.enrollment_state === 'repair';
+}
+
+let running: Promise<EnrollmentSync> | null = null;
+
+/**
+ * Keeps this phone's registration in step with the iOS permission, which is the only switch:
+ * signed in with notifications allowed means registered. Writes only when the account has no
+ * current row for this phone: none, an older app's (ISSUE-791), one in repair or one under an
+ * old sender key. `ask` lets iOS put its one-time question; nothing asks on a server that
+ * sends no notifications. Overlapping callers share one run, since the app refuses a second
+ * registration while one is pending.
+ */
+export function syncEnrollment(options: { ask?: boolean } = {}): Promise<EnrollmentSync> {
+  running ??= runSync(options.ask ?? false).finally(() => {
+    running = null;
+  });
+  return running;
+}
+
+async function runSync(ask: boolean): Promise<EnrollmentSync> {
   const version = shellVersion();
-  if (!appConnectionAvailable() || version === null) return false;
+  if (version === null) return { state: 'off' };
+  // Before 0.12.0 the app cannot bind a registration to its connection.
+  if (!appConnectionAvailable()) return { state: 'unsupported' };
   try {
-    if ((await pushPermissions())?.permission !== 'granted') return false;
-    const { devices } = await listPushDevices();
-    const stale = devices.filter((d) => d.platform === 'ios' && d.app_version !== version);
-    if (stale.length === 0) return false;
+    const permission = (await pushPermissions())?.permission ?? null;
+    if (permission === null) return { state: 'unsupported' };
+    if (permission === 'denied' || (permission === 'prompt' && !ask)) {
+      return { state: 'not_allowed', permission };
+    }
+    const offered = await pushOffered();
+    if (offered === 'no') return { state: 'off' };
+    if (offered === 'not_this_app') return { state: 'unsupported' };
     const context = await connectionContext();
     const registration = await registerForPush();
-    const token = registration?.token;
-    if (!context || !registration || registration.permission !== 'granted' || !token) return false;
-    const mine = stale.some(
-      (d) => d.environment === registration.environment && token.endsWith(d.token_tail),
+    if (!registration) return { state: 'unsupported' };
+    if (registration.permission !== 'granted') {
+      return { state: 'not_allowed', permission: registration.permission };
+    }
+    const token = registration.token;
+    if (!token) throw new Error('No device token was returned.');
+    const { devices } = await listPushDevices();
+    const mine = devices.find(
+      (d) =>
+        d.platform === 'ios' &&
+        d.environment === registration.environment &&
+        token.endsWith(d.token_tail),
     );
-    if (!mine) return false;
-    await saveEnrollment({ ...registration, token }, context);
-    return true;
-  } catch {
-    console.warn('[istota] Could not refresh this device push enrollment.');
-    return false;
+    if (mine && !needsEnrollment(mine, version, context)) {
+      return { state: 'registered', deviceId: mine.id };
+    }
+    const deviceId = await saveEnrollment({ ...registration, token }, context);
+    if (context) {
+      saveSetting<Receipt>(RECEIPT_KEY, {
+        binding: context.connectionBinding,
+        generation: context.generation,
+        deviceId,
+      });
+    }
+    return { state: 'registered', deviceId };
+  } catch (e) {
+    if (e instanceof AuthError) return { state: 'signed_out' };
+    console.warn('[istota] Could not register this device for notifications.');
+    return { state: 'failed', message: (e as Error).message || 'Could not register this device.' };
   }
 }

@@ -1,4 +1,3 @@
-import { tick } from 'svelte';
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import { render, cleanup, screen, fireEvent, waitFor, within } from '@testing-library/svelte';
 import { fillApiDouble, type ApiDouble } from '$lib/test/apiDouble';
@@ -93,6 +92,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  localStorage.clear();
   resetNotifications();
   vi.unstubAllGlobals();
 });
@@ -115,7 +115,7 @@ it.each(['Mozilla/5.0', 'Mozilla/5.0 IstotaApp/0.10.0'])(
     Object.defineProperty(navigator, 'userAgent', { value: userAgent, configurable: true });
     mount();
     expect(
-      await screen.findByText('Register a device from the Istota iOS app.'),
+      await screen.findByText(/Every iPhone and iPad signed in to the Istota app/),
     ).toBeInTheDocument();
     expect(await screen.findByText('No devices registered.')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Register/ })).toBeNull();
@@ -270,8 +270,12 @@ it('respects managed category and chat preferences', async () => {
   expect(screen.getByRole('checkbox', { name: /Show message previews/ })).toBeDisabled();
 });
 
-function nativePush(permission = 'prompt') {
-  Object.defineProperty(navigator, 'userAgent', { value: 'IstotaApp/0.11.0', configurable: true });
+const binding = '0f8e4b0c-2a6d-4c4e-9a43-6d2f1b8e7c51';
+function nativeShell(permission = 'granted', version = '0.12.0') {
+  Object.defineProperty(navigator, 'userAgent', {
+    value: `IstotaApp/${version}`,
+    configurable: true,
+  });
   const plugin = {
     permissions: vi.fn(async () => ({ permission, registered: false })),
     register: vi.fn(async () => ({
@@ -281,99 +285,6 @@ function nativePush(permission = 'prompt') {
     })),
     setBadge: vi.fn(async () => {}),
   };
-  const openAppSettings = vi.fn(async () => {});
-  vi.stubGlobal('Capacitor', {
-    Plugins: { IstotaPush: plugin, IstotaLocation: { openAppSettings } },
-  });
-  return { plugin, openAppSettings };
-}
-
-it('registers a Debug token through the real cookie-authenticated API client', async () => {
-  const { plugin } = nativePush();
-  const real = await vi.importActual<typeof import('$lib/api')>('$lib/api');
-  api.registerPushDevice.mockImplementation(real.registerPushDevice);
-  const request = vi.fn(async () => new Response(JSON.stringify({ id: 7 })));
-  vi.stubGlobal('fetch', request);
-  mount();
-  const button = await screen.findByRole('button', { name: 'Register this device' });
-  expect(plugin.register).not.toHaveBeenCalled();
-  await fireEvent.click(button);
-  await waitFor(() => expect(request).toHaveBeenCalledTimes(1));
-  const [url, options] = request.mock.calls[0] as unknown as [string, RequestInit];
-  expect(url).toBe(`${base}/api/push/devices`);
-  expect(options.method).toBe('POST');
-  expect(options.credentials).toBe('same-origin');
-  expect(JSON.parse(options.body as string)).toEqual({
-    token: 'ab'.repeat(32),
-    environment: 'sandbox',
-    platform: 'ios',
-    app_version: '0.11.0',
-  });
-  await waitFor(() => expect(api.listPushDevices).toHaveBeenCalledTimes(2));
-});
-it('reports denied authorization and opens the existing app Settings control', async () => {
-  const { plugin, openAppSettings } = nativePush();
-  plugin.register.mockResolvedValue({
-    permission: 'denied',
-    token: null as unknown as string,
-    environment: 'sandbox',
-  });
-  mount();
-  await fireEvent.click(await screen.findByRole('button', { name: 'Register this device' }));
-  expect(await screen.findByText(/Notifications are denied/)).toBeInTheDocument();
-  expect(api.registerPushDevice).not.toHaveBeenCalled();
-  await fireEvent.click(screen.getByRole('button', { name: 'Open iOS Settings' }));
-  expect(openAppSettings).toHaveBeenCalledTimes(1);
-});
-it('reports registration failures without claiming success', async () => {
-  const { plugin } = nativePush();
-  plugin.register.mockRejectedValue(new Error('Token request timed out.'));
-  mount();
-  await fireEvent.click(await screen.findByRole('button', { name: 'Register this device' }));
-  expect(await screen.findByRole('alert')).toHaveTextContent('Token request timed out.');
-  expect(api.registerPushDevice).not.toHaveBeenCalled();
-});
-
-it('keeps a denial from registration when an earlier permission read finishes late', async () => {
-  const { plugin } = nativePush();
-  let resolve!: (value: { permission: string; registered: boolean }) => void;
-  plugin.permissions.mockImplementationOnce(
-    () =>
-      new Promise((r) => {
-        resolve = r;
-      }),
-  );
-  plugin.register.mockResolvedValue({
-    permission: 'denied',
-    token: null as unknown as string,
-    environment: 'sandbox',
-  });
-  mount();
-  await fireEvent.click(await screen.findByRole('button', { name: 'Register this device' }));
-  await screen.findByText(/Notifications are denied/);
-  resolve({ permission: 'prompt', registered: false });
-  await Promise.resolve();
-  await Promise.resolve();
-  await tick();
-  await waitFor(() =>
-    expect(screen.getByRole('button', { name: 'Open iOS Settings' })).toBeInTheDocument(),
-  );
-});
-
-it('keeps registration retryable when enrollment fails on the server', async () => {
-  nativePush();
-  api.registerPushDevice.mockRejectedValueOnce(new Error('Enrollment failed.'));
-  mount();
-  await fireEvent.click(await screen.findByRole('button', { name: 'Register this device' }));
-  expect(await screen.findByRole('alert')).toHaveTextContent('Enrollment failed.');
-  expect(screen.queryByText('This device is registered.')).not.toBeInTheDocument();
-  expect(screen.getByRole('button', { name: 'Register this device' })).toBeEnabled();
-});
-
-const binding = '0f8e4b0c-2a6d-4c4e-9a43-6d2f1b8e7c51';
-function genericShell() {
-  const { plugin } = nativePush();
-  Object.defineProperty(navigator, 'userAgent', { value: 'IstotaApp/0.12.0', configurable: true });
   const connection = {
     current: vi.fn(async () => ({
       connectionBinding: binding,
@@ -383,17 +294,30 @@ function genericShell() {
     })),
     recordPushRegistration: vi.fn(async () => {}),
   };
-  const capacitor = globalThis as unknown as { Capacitor: { Plugins: Record<string, unknown> } };
-  capacitor.Capacitor.Plugins.IstotaConnection = connection;
-  return { plugin, connection };
+  const openAppSettings = vi.fn(async () => {});
+  vi.stubGlobal('Capacitor', {
+    Plugins: {
+      IstotaPush: plugin,
+      IstotaConnection: connection,
+      IstotaLocation: { openAppSettings },
+    },
+  });
+  api.getMobilePushCapabilities.mockResolvedValue({ delivery: 'direct' });
+  // The server's list, which a registration adds this device to.
+  let rows: PushDevice[] = [];
+  api.listPushDevices.mockImplementation(async () => ({ devices: rows }));
+  api.registerPushDevice.mockImplementation(async (body) => {
+    rows = [{ ...device, id: 41, token_tail: 'ababab', app_version: body.app_version }];
+    return { id: 41 };
+  });
+  return { plugin, connection, openAppSettings };
 }
 
-it('binds a generic-shell enrollment to the native connection and hands back its ID', async () => {
-  const { connection } = genericShell();
-  api.registerPushDevice.mockResolvedValue({ id: 41 });
+it('registers this device on its own, bound to the app connection, with no button', async () => {
+  const { plugin, connection } = nativeShell('prompt');
   mount();
-  await fireEvent.click(await screen.findByRole('button', { name: 'Register this device' }));
-  expect(await screen.findByText('This device is registered.')).toBeInTheDocument();
+  expect(await screen.findByText('This iPhone · iOS 0.12.0 · …ababab')).toBeInTheDocument();
+  expect(plugin.register).toHaveBeenCalledOnce();
   expect(api.registerPushDevice).toHaveBeenCalledWith({
     token: 'ab'.repeat(32),
     environment: 'sandbox',
@@ -407,16 +331,81 @@ it('binds a generic-shell enrollment to the native connection and hands back its
     connectionBinding: binding,
     generation: 3,
   });
+  expect(screen.queryByRole('button', { name: /Register|Remove/ })).toBeNull();
+  expect(screen.getByText(/To stop notifications on this iPhone/)).toBeInTheDocument();
+});
+
+it('registers through the real cookie-authenticated API client', async () => {
+  nativeShell();
+  const real = await vi.importActual<typeof import('$lib/api')>('$lib/api');
+  api.registerPushDevice.mockImplementation(real.registerPushDevice);
+  const request = vi.fn(async () => new Response(JSON.stringify({ id: 7 })));
+  vi.stubGlobal('fetch', request);
+  mount();
+  await waitFor(() => expect(request).toHaveBeenCalledTimes(1));
+  const [url, options] = request.mock.calls[0] as unknown as [string, RequestInit];
+  expect(url).toBe(`${base}/api/push/devices`);
+  expect(options.method).toBe('POST');
+  expect(options.credentials).toBe('same-origin');
+});
+
+it('leaves a current registration this connection made alone', async () => {
+  nativeShell();
+  localStorage.setItem('push.receipt', JSON.stringify({ binding, generation: 3, deviceId: 7 }));
+  api.listPushDevices.mockResolvedValue({
+    devices: [{ ...device, app_version: '0.12.0', token_tail: 'ababab' }],
+  });
+  mount();
+  expect(await screen.findByText('This iPhone · iOS 0.12.0 · …ababab')).toBeInTheDocument();
+  expect(api.registerPushDevice).not.toHaveBeenCalled();
+});
+
+it('points to iOS Settings when notifications are off for the app', async () => {
+  const { plugin, openAppSettings } = nativeShell('denied');
+  mount();
+  expect(await screen.findByText(/Notifications are off for Istota/)).toBeInTheDocument();
+  expect(plugin.register).not.toHaveBeenCalled();
+  expect(api.registerPushDevice).not.toHaveBeenCalled();
+  await fireEvent.click(screen.getByRole('button', { name: 'Open iOS Settings' }));
+  expect(openAppSettings).toHaveBeenCalledTimes(1);
+});
+
+it('reports a failed registration and registers on Try again', async () => {
+  nativeShell();
+  api.registerPushDevice.mockRejectedValueOnce(new Error('Enrollment failed.'));
+  mount();
+  expect(await screen.findByRole('alert')).toHaveTextContent('Enrollment failed.');
+  await fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+  expect(await screen.findByText('This iPhone · iOS 0.12.0 · …ababab')).toBeInTheDocument();
+  expect(screen.queryByRole('alert')).toBeNull();
 });
 
 it('does not prompt or enroll when the page no longer owns the connection', async () => {
-  const { plugin, connection } = genericShell();
+  const { plugin, connection } = nativeShell('prompt');
   connection.current.mockRejectedValueOnce(new Error('The connection changed.'));
   mount();
-  await fireEvent.click(await screen.findByRole('button', { name: 'Register this device' }));
   expect(await screen.findByRole('alert')).toHaveTextContent('The connection changed.');
   expect(plugin.register).not.toHaveBeenCalled();
   expect(api.registerPushDevice).not.toHaveBeenCalled();
+});
+
+it('never asks on a server that sends no notifications', async () => {
+  const { plugin } = nativeShell('prompt');
+  api.getMobilePushCapabilities.mockResolvedValue({ delivery: 'unavailable' });
+  mount();
+  expect(
+    await screen.findByText('This server is not set up to send notifications.'),
+  ).toBeInTheDocument();
+  expect(plugin.register).not.toHaveBeenCalled();
+});
+
+it('asks an app too old to register to be updated', async () => {
+  const { plugin } = nativeShell('granted', '0.11.0');
+  mount();
+  expect(
+    await screen.findByText('Update the Istota app to get notifications on this iPhone.'),
+  ).toBeInTheDocument();
+  expect(plugin.register).not.toHaveBeenCalled();
 });
 
 function rowFor(tail: string) {
@@ -437,17 +426,17 @@ it('names each device’s content mode and says where private previews are opene
   rowFor('000002').getByText('Private, no preview');
   rowFor('000003').getByText('Standard previews');
   expect(screen.getByText(/decrypted on the phone/)).toBeInTheDocument();
-  expect(screen.queryByText(/Register this device again/)).toBeNull();
+  expect(screen.queryByText(/restores private previews/)).toBeNull();
 });
 
-it('asks a device enrolled under an earlier sender key to register again', async () => {
+it('says opening the app restores private previews after a sender key change', async () => {
   api.listPushDevices.mockResolvedValue({
     devices: [{ ...device, content: 'generic', stale_key: true }],
   });
   mount();
   await screen.findByText(/…ababab$/);
   rowFor('ababab').getByText('Private, no preview');
-  rowFor('ababab').getByText(/Register this device again/);
+  rowFor('ababab').getByText(/restores private previews/);
   expect(screen.queryByText(/Standard previews send message text/)).toBeNull();
 });
 
@@ -461,8 +450,7 @@ it('leaves out the private explanation when every device is standard', async () 
 });
 
 it('enrolls a 0.15.0 app privately when the server offers it', async () => {
-  const { plugin, connection } = genericShell();
-  Object.defineProperty(navigator, 'userAgent', { value: 'IstotaApp/0.15.0', configurable: true });
+  const { plugin, connection } = nativeShell('granted', '0.15.0');
   const native = plugin as unknown as Record<string, ReturnType<typeof vi.fn>>;
   native.preparePrivateRegistration = vi.fn(async () => ({
     content: 'generic',
@@ -478,10 +466,8 @@ it('enrolls a 0.15.0 app privately when the server offers it', async () => {
     private: { versions: [1] },
   });
   api.getPushSenderKey.mockResolvedValue({ version: 1, key_id: 'S'.repeat(43), public_key: 'P' });
-  api.registerPushDevice.mockResolvedValue({ id: 41 });
   mount();
-  await fireEvent.click(await screen.findByRole('button', { name: 'Register this device' }));
-  expect(await screen.findByText('This device is registered.')).toBeInTheDocument();
+  await waitFor(() => expect(connection.recordPushRegistration).toHaveBeenCalledOnce());
   expect(api.registerPushDevice).toHaveBeenCalledWith({
     token: 'cd'.repeat(32),
     environment: 'production',
@@ -496,7 +482,6 @@ it('enrolls a 0.15.0 app privately when the server offers it', async () => {
     generation: 'G'.repeat(22),
     deviceId: 41,
   });
-  expect(connection.recordPushRegistration).toHaveBeenCalledOnce();
   expect(native.cancelPrivateRegistration).not.toHaveBeenCalled();
 });
 
@@ -512,7 +497,7 @@ it('keeps a lasting line on a device whose relay route needs repair', async () =
   expect(
     rowFor('000001').getByText(/Notifications to this device have stopped/),
   ).toBeInTheDocument();
-  expect(rowFor('000001').getByText(/register it again/)).toBeInTheDocument();
+  expect(rowFor('000001').getByText(/turns them\s+back on/)).toBeInTheDocument();
   expect(rowFor('000002').queryByText(/have stopped/)).toBeNull();
 });
 
@@ -524,12 +509,11 @@ it('shows a stale key under relay delivery as a stopped device, not a preview ch
   mount();
   await screen.findByText(/…ababab$/);
   rowFor('ababab').getByText(/Notifications to this device have stopped/);
-  expect(rowFor('ababab').queryByText(/to show private previews/)).toBeNull();
+  expect(rowFor('ababab').queryByText(/restores private previews/)).toBeNull();
 });
 
 it('says a relay installation needs iOS 17 when this device cannot enroll privately', async () => {
-  const { plugin } = genericShell();
-  Object.defineProperty(navigator, 'userAgent', { value: 'IstotaApp/0.16.0', configurable: true });
+  const { plugin } = nativeShell('granted', '0.16.0');
   const native = plugin as unknown as Record<string, ReturnType<typeof vi.fn>>;
   native.preparePrivateRegistration = vi.fn(async () => ({
     content: 'generic',
@@ -550,20 +534,16 @@ it('says a relay installation needs iOS 17 when this device cannot enroll privat
     Object.assign(new Error('private push not offered'), { status: 409 }),
   );
   mount();
-  await fireEvent.click(await screen.findByRole('button', { name: 'Register this device' }));
   expect(await screen.findByRole('alert')).toHaveTextContent(
     'Private notifications on this server need iOS 17 or later.',
   );
-  expect(screen.queryByText('This device is registered.')).not.toBeInTheDocument();
   expect(native.cancelPrivateRegistration).toHaveBeenCalledOnce();
 });
 
 it('does not claim success when the app refuses the registration receipt', async () => {
-  const { connection } = genericShell();
-  api.registerPushDevice.mockResolvedValue({ id: 41 });
+  const { connection } = nativeShell();
   connection.recordPushRegistration.mockRejectedValueOnce(new Error('The connection changed.'));
   mount();
-  await fireEvent.click(await screen.findByRole('button', { name: 'Register this device' }));
   expect(await screen.findByRole('alert')).toHaveTextContent('The connection changed.');
-  expect(screen.queryByText('This device is registered.')).not.toBeInTheDocument();
+  expect(screen.queryByText(/This iPhone ·/)).not.toBeInTheDocument();
 });

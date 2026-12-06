@@ -23,7 +23,7 @@
   import { startPushOpenHandling } from '$lib/platform/pushOpen';
   import { startActionOpenHandling } from '$lib/platform/actionOpen';
   import { syncDeviceActions } from '$lib/stores/deviceActions';
-  import { refreshStaleEnrollment } from '$lib/platform/pushEnrollment';
+  import { syncEnrollment } from '$lib/platform/pushEnrollment';
   import { shellRunsServiceWorker } from '$lib/platform/native';
   import {
     canReadCachedUser,
@@ -227,6 +227,15 @@
   let stopPushOpen: (() => void) | undefined;
   let stopActionOpen: (() => void) | undefined;
   let pushEnrollmentChecked = false;
+  // Only a denial is tried again on return, since the user may have just allowed notifications
+  // in iOS Settings. A failure waits for the next load: under a relay each attempt enrolls there.
+  let pushEnrollmentSettled = false;
+
+  function syncPushEnrollment() {
+    void syncEnrollment({ ask: true }).then((result) => {
+      pushEnrollmentSettled = result.state !== 'not_allowed';
+    });
+  }
 
   /**
    * Resolve who is signed in, and paint something either way.
@@ -311,7 +320,7 @@
       void syncDeviceActions();
       if (!pushEnrollmentChecked) {
         pushEnrollmentChecked = true;
-        void refreshStaleEnrollment();
+        syncPushEnrollment();
       }
       if (fresh.show_nav_unread_badges === true) startNavUnreadPoll(fresh.username);
       else stopNavUnreadPoll();
@@ -416,6 +425,7 @@
     // for the life of the page.
     const offReturn = onDocumentVisible(() => {
       if (!live) void loadUser();
+      else if (pushEnrollmentChecked && !pushEnrollmentSettled) syncPushEnrollment();
     });
     return () => {
       unwatch();
