@@ -30,7 +30,7 @@ async def mobile_config(request: Request) -> JSONResponse:
             headers={"Cache-Control": "no-store"},
         )
 
-    from istota.push.devices import private_versions
+    from istota.push.envelope import VERSIONS as ENVELOPE_VERSIONS
 
     push = config.push
     # The web container need not hold the daemon's signing key. Discovery
@@ -43,8 +43,10 @@ async def mobile_config(request: Request) -> JSONResponse:
     )
     push_capabilities = {"delivery": "direct" if direct_push else "unavailable"}
     # A separate key, never a third `delivery` value: shells 0.12 to 0.14 refuse one.
+    # Both transports carry every envelope version: the relay verifies a route
+    # by the version it enrolled for (istota-relay#2).
     if direct_push and push.content == "private" and push.signing_key_path.strip():
-        push_capabilities["private"] = {"versions": private_versions(push.delivery)}
+        push_capabilities["private"] = {"versions": list(ENVELOPE_VERSIONS)}
     # The load normalized the URL and held it to private content and a key.
     # The app compares it, path included, with its compiled-in relay. Relay
     # delivery is private only: `private` is the envelope, `relay` the
@@ -52,7 +54,7 @@ async def mobile_config(request: Request) -> JSONResponse:
     # and the 0.15 shell enrolls only when the page asks, so an older app does
     # not enroll on these keys.
     if dispatching and push.delivery == "relay":
-        push_capabilities["private"] = {"versions": private_versions(push.delivery)}
+        push_capabilities["private"] = {"versions": list(ENVELOPE_VERSIONS)}
         push_capabilities["relay"] = {"versions": [1], "url": push.relay_url}
     # The only config string serialized is the relay URL, bounded at load, so
     # every branch stays well within the client's 64 KiB discovery limit.

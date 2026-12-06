@@ -311,16 +311,6 @@ def register_device(
         return None
 
 
-def private_versions(delivery: str) -> list[int]:
-    """The envelope versions an installation offers, in discovery and at registration.
-
-    The relay verifies each envelope before forwarding it and knows version 1
-    only (istota-relay `envelope.verify` refuses any other `v` and any other
-    ciphertext length), so relay delivery offers 1 until the relay learns 2.
-    """
-    return [1] if delivery == "relay" else [1, 2]
-
-
 def envelope_version(device: dict) -> int:
     """The envelope version a device enrolled for; rows from before version 2 hold 1 or NULL."""
     version = device.get("private_version")
