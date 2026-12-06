@@ -4,9 +4,9 @@ set -e
 # MacBook Pro 14" scaled resolution (1440x900 is the default "looks like" setting)
 SCREEN_WIDTH=${SCREEN_WIDTH:-1440}
 SCREEN_HEIGHT=${SCREEN_HEIGHT:-900}
-CERT_DIR="/data/browser-profile/ssl"
 PROFILE_DIR="${BROWSER_PROFILE_DIR:-/data/browser-profile}"
 BROWSER_RUNTIME_DIR="/run/istota-browser"
+SECRET_DIR="/dev/shm/istota-browser"
 
 # A token passed in the environment (no compose file) stays out of the children below.
 INHERITED_TOKEN="${ISTOTA_BROWSER_API_TOKEN:-}"
@@ -27,18 +27,24 @@ if ! as_browser unshare --user --pid --net --fork true 2>/dev/null; then
         "user namespaces on the host." >&2
 fi
 
-# Generate self-signed cert on first run (persisted in volume). As the browser
-# user, since Chrome's uid can write this directory and root opens no file in it.
-if [ ! -f "$CERT_DIR/cert.pem" ]; then
-    as_browser sh -c '
-        set -e
-        mkdir -p "$1"
-        openssl req -x509 -newkey rsa:2048 -keyout "$1/key.pem" \
-            -out "$1/cert.pem" -days 3650 -nodes \
-            -subj "/CN=stealth-browser"
-        cat "$1/key.pem" "$1/cert.pem" > "$1/combined.pem"
-    ' sh "$CERT_DIR"
-fi
+# websockify's key and x11vnc's password file (pool.py) live on the container's
+# tmpfs, so neither outlives the container. The certificate is made at every
+# start, P-256 as the setup server's is; a year covers a container's life, since
+# every update recreates it, and nothing pins it.
+rm -rf "$SECRET_DIR"
+install -d -o browser -g browser -m 0700 "$SECRET_DIR"
+as_browser sh -c '
+    set -e
+    umask 077
+    openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -days 365 -nodes \
+        -subj /CN=stealth-browser -addext "subjectAltName=DNS:localhost,IP:127.0.0.1" \
+        -keyout "$1/key.pem" -out "$1/cert.pem"
+    cat "$1/key.pem" "$1/cert.pem" > "$1/console.pem"
+    rm "$1/key.pem" "$1/cert.pem"
+' sh "$SECRET_DIR"
+# Earlier releases kept a ten-year RSA key in the profile volume. As the browser
+# user, since Chrome's uid can write this directory.
+as_browser rm -rf "$PROFILE_DIR/ssl"
 
 # The non-root pool starts one X server per instance. Prepare its socket dir.
 install -d -m 1777 /tmp/.X11-unix
@@ -65,7 +71,7 @@ fi
 # One TLS listener routes operator viewers to the requested live instance. As the
 # browser user: it serves files from a tree that user writes, and as root it
 # followed a link there to the token's secret file.
-as_browser websockify --web "$BROWSER_RUNTIME_DIR/web" --cert "$CERT_DIR/combined.pem" \
+as_browser websockify --web "$BROWSER_RUNTIME_DIR/web" --cert "$SECRET_DIR/console.pem" \
     --token-plugin TokenFile --token-source "$BROWSER_RUNTIME_DIR/vnc-tokens" 6080 &
 
 # Proves a refusal came from the proxy, so a site cannot send one (egress_proxy.py).
