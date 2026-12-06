@@ -488,6 +488,20 @@ class TestGroupBTheRuntime:
         ))
         assert_ok(result, "enable_vec_extension() in the image")
 
+    def test_the_ssl_module_is_openssl_3_5_or_later(self, istota_image):
+        # Python 3.12 cannot set TLS groups, so the daemon's outbound key
+        # exchange is OpenSSL's default; from 3.5 that puts the hybrid
+        # X25519MLKEM768 first. A base image on an older OpenSSL drops it.
+        result = sh(istota_image, (
+            "python -c \"import ssl; print(ssl.OPENSSL_VERSION); "
+            "print(*ssl.OPENSSL_VERSION_INFO[:2])\""
+        ))
+        assert_ok(result, "ssl.OPENSSL_VERSION in the image")
+        name, numbers = result.stdout.strip().splitlines()
+        major, minor = (int(part) for part in numbers.split())
+        assert name.startswith("OpenSSL "), name
+        assert (major, minor) >= (3, 5), name
+
     @pytest.mark.parametrize("script", [ENTRYPOINT, ROOT_PHASE, ISTOTA_SECRETS])
     def test_the_shell_script_parses(self, istota_image, script):
         # `bash -n`, not `sh -n`: both files are #!/bin/bash, /bin/sh in this

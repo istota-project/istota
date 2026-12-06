@@ -51,6 +51,7 @@
 #   scripts/test-image-negative-control.sh browser-console
 #   scripts/test-image-negative-control.sh browser-uid
 #   scripts/test-image-negative-control.sh plugins
+#   scripts/test-image-negative-control.sh tls-groups
 #
 # The second form runs only the third half, the daemon container's run
 # contract (the one-deployment-shape spec's parity rows 1, 2, 3, 4, 5, 6, 8,
@@ -82,7 +83,9 @@
 # whose x11vnc has no `-unixsock` (needs the tier's browser image built). The
 # twelfth, `browser-uid`, runs #902's witnesses against the native browser image
 # with those changes taken back. The thirteenth, `plugins`, runs the skill
-# plugins' image witnesses against an image without the plugins `.pth`.
+# plugins' image witnesses against an image without the plugins `.pth`. The
+# fourteenth, `tls-groups`, runs the nginx key exchange witnesses against a
+# tls.conf whose groups are classical X25519 alone.
 #
 # No arrays anywhere: macOS ships bash 3.2, where `"${empty[@]}"` under `set -u`
 # is fatal, and this script's whole audience is a developer machine.
@@ -148,6 +151,11 @@ fi
 only_plugins=""
 if [ "$platform" = "plugins" ]; then
     only_plugins=1
+    platform=""
+fi
+only_tls_groups=""
+if [ "$platform" = "tls-groups" ]; then
+    only_tls_groups=1
     platform=""
 fi
 only_browser_console=""
@@ -874,6 +882,72 @@ plugins_half() {
     echo "[control] OK: plugins turned the skills list witness red and the sync still ran."
 }
 
+NGINX_TESTS="tests/image/test_nginx_ingress.py"
+
+# The shipped tls.conf with its key exchange groups cut to classical X25519,
+# bound over the real one through ISTOTA_TEST_NGINX_TLS_CONF (an ISTOTA_TEST
+# name, so the suite's environment scrub keeps it). Needs only the nginx image,
+# which the tests pull themselves.
+tls_groups_half() {
+    echo
+    echo "[control] tls-groups: nginx with ssl_ecdh_curve X25519"
+    tls_dir="$(mktemp -d)"
+    sed 's/^ssl_ecdh_curve .*/ssl_ecdh_curve X25519;/' docker/nginx/tls.conf > "${tls_dir}/tls.conf"
+    if ! grep -Fxq "ssl_ecdh_curve X25519;" "${tls_dir}/tls.conf"; then
+        rm -rf "$tls_dir"
+        echo "[control] FAILED: docker/nginx/tls.conf has no ssl_ecdh_curve line to replace."
+        exit 1
+    fi
+    tls_out="$(mktemp)"
+    set +e
+    ISTOTA_TEST_NGINX_TLS_CONF="${tls_dir}/tls.conf" \
+        uv run pytest -m image -n0 -q --no-header -rfE -p no:randomly "$NGINX_TESTS" \
+        -k "key_exchange or hybrid or classical" 2>&1 | tee "$tls_out"
+    set -e
+    rm -rf "$tls_dir"
+    for tls_node in \
+            "${NGINX_TESTS}::test_the_key_exchange_groups_are_pinned" \
+            "${NGINX_TESTS}::test_a_client_offering_only_the_hybrid_group_is_served_with_it" \
+            "${NGINX_TESTS}::test_a_default_client_negotiates_the_hybrid_group"; do
+        if ! grep -Fq "FAILED ${tls_node}" "$tls_out"; then
+            rm -f "$tls_out"
+            echo "[control] FAILED: tls-groups did not turn ${tls_node} red."
+            exit 1
+        fi
+    done
+    # A server that never started would turn the classical client red too.
+    if grep -Fq "FAILED ${NGINX_TESTS}::test_a_classical_client_is_still_served[x25519-only]" "$tls_out" \
+            || grep -Fq "ERROR ${NGINX_TESTS}" "$tls_out"; then
+        rm -f "$tls_out"
+        echo "[control] FAILED: tls-groups broke the handshake probe itself;"
+        echo "[control]   the X25519 client should still be served."
+        exit 1
+    fi
+    rm -f "$tls_out"
+    echo "[control] OK: tls-groups turned the hybrid witnesses red and an X25519 client was still served."
+
+    # The daemon's half: its OpenSSL floor, asked of a Python image on
+    # bookworm's OpenSSL 3.0, which has no ML-KEM.
+    echo
+    echo "[control] tls-groups: the daemon's OpenSSL floor against ${OLD_OPENSSL_IMAGE}"
+    openssl_node="tests/image/test_istota_image.py::TestGroupBTheRuntime::test_the_ssl_module_is_openssl_3_5_or_later"
+    openssl_out="$(mktemp)"
+    set +e
+    ISTOTA_IMAGE_TAG="$OLD_OPENSSL_IMAGE" \
+        uv run pytest -m image -n0 -q --no-header -rfE -p no:randomly "$openssl_node" 2>&1 | tee "$openssl_out"
+    set -e
+    if ! grep -Fq "FAILED ${openssl_node}" "$openssl_out" || ! grep -Fq "assert (3, 0) >= (3, 5)" "$openssl_out"; then
+        rm -f "$openssl_out"
+        echo "[control] FAILED: the OpenSSL floor did not go red on OpenSSL 3.0."
+        exit 1
+    fi
+    rm -f "$openssl_out"
+    echo "[control] OK: the OpenSSL floor went red on OpenSSL 3.0."
+}
+
+# python:3.12-slim-bookworm, whose ssl module is OpenSSL 3.0.
+OLD_OPENSSL_IMAGE="python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64"
+
 DOCUMENT_RENDER_TESTS="tests/image/test_browser_image.py"
 
 # The share-map bundle with the name it registers its renderer under changed:
@@ -1047,6 +1121,10 @@ if [ -n "$only_web_setup" ]; then
 fi
 if [ -n "$only_plugins" ]; then
     plugins_half
+    exit 0
+fi
+if [ -n "$only_tls_groups" ]; then
+    tls_groups_half
     exit 0
 fi
 
@@ -1394,6 +1472,7 @@ if [ -z "$platform" ] && [ -z "$only_devbox" ]; then
     group_rooms_half
     web_setup_half
     plugins_half
+    tls_groups_half
     document_render_half
     browser_console_half
 fi
