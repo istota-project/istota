@@ -1649,7 +1649,7 @@ requires-dist = [
     { name = "click", marker = "extra == 'feeds'", specifier = ">=8.2" },
     { name = "click", marker = "extra == 'money'", specifier = ">=8.2" },
     { name = "croniter", specifier = ">=2.0.0" },
-    { name = "cryptography", specifier = ">=47" },
+    { name = "cryptography", specifier = ">=50" },
     { name = "fastapi", marker = "extra == 'location'", specifier = ">=0.100.0" },
     { name = "fastapi", marker = "extra == 'web'", specifier = ">=0.100.0" },
     { name = "faster-whisper", marker = "extra == 'whisper'", specifier = ">=1.1.0" },

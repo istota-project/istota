@@ -1,13 +1,17 @@
-"""The private push envelope, version 1: seal for a device, open for the tests.
+"""The private push envelope, versions 1 and 2: seal for a device, open for the tests.
 
-`docs/reference/private-push-v1.md` is the normative description; this module
-is the reference implementation the iOS app and the relay are held to through
-`tests/fixtures/private_push_v1/vectors.json`. Change neither without the other.
+`docs/reference/private-push-v1.md` and `private-push-v2.md` are the normative
+descriptions; this module is the reference implementation the iOS app and the
+relay are held to through `tests/fixtures/private_push_v1/vectors.json` and
+`tests/fixtures/private_push_v2/vectors.json`. Change neither without the other.
 
-HPKE base mode (RFC 9180, DHKEM(X25519, HKDF-SHA256), HKDF-SHA256, AES-128-GCM)
-protects the content; it does not say who sent it, so an Ed25519 signature over
-the header and `enc || ciphertext` does. Every message is one single-shot HPKE
-context: APNs drops, coalesces and reorders, so no context is ever kept.
+HPKE base mode (RFC 9180) protects the content: version 1 with DHKEM(X25519,
+HKDF-SHA256), HKDF-SHA256 and AES-128-GCM, version 2 with the X-Wing hybrid KEM
+(ML-KEM-768 and X25519), HKDF-SHA256 and AES-256-GCM. HPKE does not say who
+sent it, so an Ed25519 signature over the header and `enc || ciphertext` does.
+Every message is one single-shot HPKE context: APNs drops, coalesces and
+reorders, so no context is ever kept. A device's enrollment fixes its version;
+nothing here picks one from a message.
 
 No function here logs. Titles, bodies, headers, envelopes and keys stay out of
 every log line, which is the caller's rule too.
@@ -26,10 +30,18 @@ from pathlib import Path
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import mlkem
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
 from cryptography.hazmat.primitives.hashes import SHA256
-from cryptography.hazmat.primitives.hpke import AEAD, KDF, KEM, Suite
+from cryptography.hazmat.primitives.hpke import (
+    AEAD,
+    KDF,
+    KEM,
+    MLKEM768X25519PrivateKey,
+    MLKEM768X25519PublicKey,
+    Suite,
+)
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 from istota.lib.atomic_write import write_bytes_atomic
@@ -48,6 +60,22 @@ MAX_APNS_BYTES = 4096
 TITLE_MAX = 80
 BODY_MAX = 180
 _ENC_BYTES = 32
+
+VERSION_V2 = 2
+KEM_V2 = KEM.MLKEM768_X25519
+KDF_V2 = KDF.HKDF_SHA256
+AEAD_V2 = AEAD.AES_256_GCM
+SUITE_V2 = Suite(KEM_V2, KDF_V2, AEAD_V2)
+INFO_PREFIX_V2 = b"istota-private-push-v2\x00"
+SIGN_PREFIX_V2 = b"istota-private-push-sign-v2\x00"
+# The 1120-byte encapsulated key leaves room for two buckets under 4096 bytes
+# with a 128-byte margin; tests/test_push_envelope_v2.py measures the worst case.
+BUCKETS_V2 = (512, 1024)
+ENC_BYTES_V2 = 1120
+XWING_SEED_BYTES = 32
+_MLKEM768_PUBLIC_BYTES = 1184
+XWING_PUBLIC_KEY_BYTES = _MLKEM768_PUBLIC_BYTES + 32
+
 _TAG_BYTES = 16
 _SIGNATURE_BYTES = 64
 _MAX_HEADER_BYTES = 1024
@@ -76,6 +104,31 @@ class PayloadTooLarge(EnvelopeError):
 
 class KeyFileError(ValueError):
     pass
+
+
+@dataclass(frozen=True)
+class _Version:
+    number: int
+    suite: Suite
+    info_prefix: bytes
+    sign_prefix: bytes
+    enc_bytes: int
+    device_key_bytes: int
+    buckets: tuple
+
+
+_VERSIONS = {
+    VERSION: _Version(VERSION, SUITE, INFO_PREFIX, SIGN_PREFIX, _ENC_BYTES, 32, BUCKETS),
+    VERSION_V2: _Version(VERSION_V2, SUITE_V2, INFO_PREFIX_V2, SIGN_PREFIX_V2, ENC_BYTES_V2,
+                         XWING_PUBLIC_KEY_BYTES, BUCKETS_V2),
+}
+VERSIONS = tuple(_VERSIONS)
+
+
+def _version(number) -> _Version:
+    if not _is_int(number) or number not in _VERSIONS:
+        raise ValueError("unknown private push version")
+    return _VERSIONS[number]
 
 
 @dataclass(frozen=True)
@@ -142,20 +195,55 @@ def _strict_json(data: bytes, reason: str):
 # --- Identifiers ---------------------------------------------------------------
 
 
-def usable_device_key(raw_public_key: bytes) -> bool:
-    """Whether HPKE can seal to this X25519 key; a low-order point gives an all-zero secret and fails."""
+def usable_device_key(raw_public_key: bytes, version: int = VERSION) -> bool:
+    """Whether HPKE can seal to this device key under `version`.
+
+    An X25519 low-order point gives an all-zero secret and fails, in both
+    versions; version 2 also needs an ML-KEM-768 key that encapsulates.
+    """
+    params = _version(version)
+    if len(raw_public_key) != params.device_key_bytes:
+        return False
     try:
-        X25519PrivateKey.generate().exchange(X25519PublicKey.from_public_bytes(raw_public_key))
-    except ValueError:
+        X25519PrivateKey.generate().exchange(X25519PublicKey.from_public_bytes(raw_public_key[-32:]))
+        if params.number == VERSION_V2:
+            SUITE_V2.encrypt(b"", _hpke_public_key(raw_public_key, params))
+    except Exception:
         return False
     return True
 
 
 def key_id(raw_public_key: bytes) -> str:
-    """`kid` / `sid`: base64url SHA-256 of a raw 32-byte public key."""
-    if len(raw_public_key) != 32:
-        raise ValueError("a raw public key is 32 bytes")
+    """`kid` / `sid`: base64url SHA-256 of a raw public key, 32 bytes or an X-Wing key's 1216."""
+    if len(raw_public_key) not in (32, XWING_PUBLIC_KEY_BYTES):
+        raise ValueError("a raw public key is 32 or 1216 bytes")
     return b64url(hashlib.sha256(raw_public_key).digest())
+
+
+def xwing_private_key(seed: bytes) -> tuple[MLKEM768X25519PrivateKey, bytes]:
+    """An X-Wing key pair from its 32-byte seed, and the raw 1216-byte public key.
+
+    The seed is the X-Wing decapsulation key: SHAKE256 expands it to the
+    ML-KEM-768 seed (64 bytes) and the X25519 private key (32 bytes), and the
+    public key is the ML-KEM encapsulation key followed by the X25519 public
+    key. The known-answer test holds this to the published vectors.
+    """
+    if len(seed) != XWING_SEED_BYTES:
+        raise ValueError("an X-Wing seed is 32 bytes")
+    expanded = hashlib.shake_256(seed).digest(96)
+    ml_kem = mlkem.MLKEM768PrivateKey.from_seed_bytes(expanded[:64])
+    x25519 = X25519PrivateKey.from_private_bytes(expanded[64:])
+    public = ml_kem.public_key().public_bytes_raw() + x25519.public_key().public_bytes_raw()
+    return MLKEM768X25519PrivateKey(ml_kem, x25519), public
+
+
+def _hpke_public_key(raw: bytes, params: _Version):
+    if len(raw) != params.device_key_bytes:
+        raise ValueError(f"device public key is not {params.device_key_bytes} bytes")
+    if params.number == VERSION:
+        return X25519PublicKey.from_public_bytes(raw)
+    return MLKEM768X25519PublicKey(mlkem.MLKEM768PublicKey.from_public_bytes(raw[:_MLKEM768_PUBLIC_BYTES]),
+                                   X25519PublicKey.from_public_bytes(raw[_MLKEM768_PUBLIC_BYTES:]))
 
 
 def new_event_id() -> str:
@@ -294,31 +382,31 @@ def _check_inner(inner: dict, header: dict) -> None:
 # --- Seal ---------------------------------------------------------------------------
 
 
-def pad(inner_json: bytes) -> bytes:
+def pad(inner_json: bytes, buckets: tuple = BUCKETS) -> bytes:
     """Length prefix, the JSON, random bytes to the smallest bucket that holds them."""
     needed = 4 + len(inner_json)
-    for bucket in BUCKETS:
+    for bucket in buckets:
         if needed <= bucket:
             return len(inner_json).to_bytes(4, "big") + inner_json + secrets.token_bytes(bucket - needed)
     raise EnvelopeError("inner_too_large", f"{len(inner_json)} bytes")
 
 
 def sign_and_encrypt(header_bytes: bytes, padded: bytes, device_public_key: bytes,
-                     signing_key: Ed25519PrivateKey) -> tuple[bytes, bytes]:
+                     signing_key: Ed25519PrivateKey, version: int = VERSION) -> tuple[bytes, bytes]:
     """`(enc || ciphertext, signature)` for exact header bytes and padded plaintext."""
+    params = _version(version)
     try:
-        recipient = X25519PublicKey.from_public_bytes(device_public_key)
-        sealed = SUITE.encrypt(padded, recipient, info=INFO_PREFIX + header_bytes)
+        recipient = _hpke_public_key(device_public_key, params)
+        sealed = params.suite.encrypt(padded, recipient, info=params.info_prefix + header_bytes)
     except Exception as error:
         # A stored key that is the wrong length or a low-order point lands here.
         raise EnvelopeError("seal", error.__class__.__name__) from error
-    message = SIGN_PREFIX + len(header_bytes).to_bytes(4, "big") + header_bytes + sealed
+    message = params.sign_prefix + len(header_bytes).to_bytes(4, "big") + header_bytes + sealed
     return sealed, signing_key.sign(message)
 
 
-def _fit_inner(fields: dict, title: str, body: str, target: dict) -> bytes:
-    """Shorten the body, then the title, to fit the largest bucket."""
-    limit = BUCKETS[-1] - 4
+def _fit_inner(fields: dict, title: str, body: str, target: dict, limit: int) -> bytes:
+    """Shorten the body, then the title, to fit `limit` bytes of JSON."""
     inner = dict(fields, title=title, body=body, target=target)
 
     def encoded():
@@ -334,21 +422,24 @@ def _fit_inner(fields: dict, title: str, body: str, target: dict) -> bytes:
 def seal(*, signing_key: Ed25519PrivateKey, device_public_key: bytes, binding: str,
          generation: str, now: float, alert_title: str, title: str, body: str,
          badge: int | None, logical_group: str | None, target: dict,
-         mid: str | None = None) -> tuple[bytes, str | None]:
-    """The exact APNs body for one device and its collapse ID.
+         mid: str | None = None, version: int = VERSION) -> tuple[bytes, str | None]:
+    """The exact APNs body for one device and its collapse ID, in the device's envelope version.
 
     `title`, `body` and `alert_title` arrive sanitized and capped by the caller;
     text over the caps is refused rather than cut here. A target too large to
     fit even with no text is replaced by the inbox target, keeping the text.
+    A device key of the wrong size for `version` is a `seal` refusal, so a
+    version 2 device is never sent version 1.
     """
+    params = _version(version)
     if len(title) > TITLE_MAX or len(body) > BODY_MAX:
         raise ValueError("title or body over its cap")
-    if len(device_public_key) != 32:
-        raise EnvelopeError("seal", "device public key is not 32 bytes")
+    if len(device_public_key) != params.device_key_bytes:
+        raise EnvelopeError("seal", f"device public key is not {params.device_key_bytes} bytes")
     iat = int(now)
     collapse = None if logical_group is None else collapse_id(signing_key, binding, logical_group)
     header = {
-        "v": VERSION, "binding": binding, "generation": generation,
+        "v": params.number, "binding": binding, "generation": generation,
         "kid": key_id(device_public_key), "sid": key_id(signing_key.public_key().public_bytes_raw()),
         "mid": new_event_id() if mid is None else mid, "iat": iat, "exp": iat + MAX_LIFETIME,
         "kind": "alert", "collapse": collapse, "badge": badge,
@@ -358,13 +449,13 @@ def seal(*, signing_key: Ed25519PrivateKey, device_public_key: bytes, binding: s
 
     fields = {name: header[name] for name in _MATCHED_KEYS}
     fields["group"] = collapse
-    limit = BUCKETS[-1] - 4
-    inner_json = _fit_inner(fields, title, body, target)
+    limit = params.buckets[-1] - 4
+    inner_json = _fit_inner(fields, title, body, target, limit)
     if len(inner_json) > limit:
-        inner_json = _fit_inner(fields, title, body, dict(INBOX_TARGET))
-    padded = pad(inner_json)
+        inner_json = _fit_inner(fields, title, body, dict(INBOX_TARGET), limit)
+    padded = pad(inner_json, params.buckets)
 
-    sealed, signature = sign_and_encrypt(header_bytes, padded, device_public_key, signing_key)
+    sealed, signature = sign_and_encrypt(header_bytes, padded, device_public_key, signing_key, params.number)
     aps = {"alert": {"title": alert_title, "body": GENERIC_BODY}, "mutable-content": 1, "sound": "default"}
     if badge is not None:
         aps["badge"] = badge
@@ -385,14 +476,24 @@ def _decode_field(private: dict, name: str) -> bytes:
         raise EnvelopeError("malformed", name) from error
 
 
-def open_for_tests(payload: bytes, *, device_private_key: X25519PrivateKey,
+# `device_private_key` is unannotated: gitleaks' generic rule reads `X25519PrivateKey | bytes` there as a secret.
+def open_for_tests(payload: bytes, *, device_private_key,
                    sender_public_key: Ed25519PublicKey, now: float,
-                   binding: str | None = None, generation: str | None = None) -> Opened:
+                   binding: str | None = None, generation: str | None = None,
+                   version: int = VERSION) -> Opened:
     """Verify and decrypt as a receiver must, in the protocol document's order.
 
     Used by the tests and as the reference the extension and the relay match.
-    `binding` and `generation`, when given, are the receiver's active enrollment.
+    `binding` and `generation`, when given, are the receiver's active enrollment,
+    and `version` its envelope version. The device key is an X25519 private key
+    for version 1 and the 32-byte X-Wing seed for version 2.
     """
+    params = _version(version)
+    if params.number == VERSION:
+        hpke_private = device_private_key
+        device_public = device_private_key.public_key().public_bytes_raw()
+    else:
+        hpke_private, device_public = xwing_private_key(device_private_key)
     if len(payload) > MAX_APNS_BYTES:
         raise EnvelopeError("malformed", "payload over 4096 bytes")
     outer = _strict_json(payload, "malformed")
@@ -411,21 +512,21 @@ def open_for_tests(payload: bytes, *, device_private_key: X25519PrivateKey,
         raise EnvelopeError("malformed", "header size")
     if len(signature) != _SIGNATURE_BYTES:
         raise EnvelopeError("malformed", "signature size")
-    if len(sealed) - _ENC_BYTES - _TAG_BYTES not in BUCKETS:
+    if len(sealed) - params.enc_bytes - _TAG_BYTES not in params.buckets:
         raise EnvelopeError("malformed", "ciphertext size")
 
     header = _strict_json(header_bytes, "header_invalid")
     if not isinstance(header, dict):
         raise EnvelopeError("header_invalid", "not an object")
-    if not _is_int(header.get("v")) or header["v"] != VERSION:
+    if not _is_int(header.get("v")) or header["v"] != params.number:
         raise EnvelopeError("version")
     _check_header(header)
     if header["sid"] != key_id(sender_public_key.public_bytes_raw()):
         raise EnvelopeError("sender_key")
-    if header["kid"] != key_id(device_private_key.public_key().public_bytes_raw()):
+    if header["kid"] != key_id(device_public):
         raise EnvelopeError("device_key")
 
-    message = SIGN_PREFIX + len(header_bytes).to_bytes(4, "big") + header_bytes + sealed
+    message = params.sign_prefix + len(header_bytes).to_bytes(4, "big") + header_bytes + sealed
     try:
         sender_public_key.verify(signature, message)
     except InvalidSignature as error:
@@ -443,13 +544,13 @@ def open_for_tests(payload: bytes, *, device_private_key: X25519PrivateKey,
         raise EnvelopeError("badge")
 
     try:
-        padded = SUITE.decrypt(sealed, device_private_key, info=INFO_PREFIX + header_bytes)
+        padded = params.suite.decrypt(sealed, hpke_private, info=params.info_prefix + header_bytes)
     except Exception as error:
         raise EnvelopeError("decrypt", error.__class__.__name__) from error
     length = int.from_bytes(padded[:4], "big")
-    if len(padded) not in BUCKETS or length > len(padded) - 4:
+    if len(padded) not in params.buckets or length > len(padded) - 4:
         raise EnvelopeError("padding")
-    smaller = [bucket for bucket in BUCKETS if bucket < len(padded)]
+    smaller = [bucket for bucket in params.buckets if bucket < len(padded)]
     if smaller and 4 + length <= smaller[-1]:
         raise EnvelopeError("padding", "not the smallest bucket")
     inner = _strict_json(padded[4:4 + length], "inner_invalid")
