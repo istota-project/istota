@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.54.0] - 2026-12-06
+
 You can ask Istota for a link to any page of the web app, such as a group's page, a folder in Files or a settings page, and it answers with a direct link. The Istota app on iOS now registers for notifications on its own once you allow them, and private push can encrypt each preview so that a quantum computer cannot open it later. A file sent into a shared chat room opens for everyone in it, and the bot knows where a group's shared files are. The tax estimate handles married filing separately and head of household, and follows each state's own safe-harbor rule.
 
 Database backups and config copies are now encrypted with the master key, and `istota doctor` reports the encryption settings you can fix. WhatsApp over Baileys runs the final 7.0.0 release and connects again after WhatsApp's change of 1 December, with an alert when it stays down. This release has 180 commits, against 91 in 0.53.0 and 30 in 0.52.0. Most of the rest fix the money module's ledger, tax and Monarch sync handling, keep scheduled jobs and the nightly memory pass on time across daylight saving changes, and stop one user's task reaching another user's conversations, notifications or credentials.
@@ -3677,7 +3679,8 @@ Breaking changes this release:
 - Hybrid context selection: recent N messages always included, older messages triaged by Haiku/Sonnet.
 - Native `imap-tools` + `smtplib` email backend with RFC 5322 References-header threading (replacing the pre-fork himalaya CLI).
 
-[Unreleased]: https://github.com/istota-project/istota/compare/v0.53.0...main
+[Unreleased]: https://github.com/istota-project/istota/compare/v0.54.0...main
+[0.54.0]: https://github.com/istota-project/istota/releases/tag/v0.54.0
 [0.53.0]: https://github.com/istota-project/istota/releases/tag/v0.53.0
 [0.52.0]: https://github.com/istota-project/istota/releases/tag/v0.52.0
 [0.51.0]: https://github.com/istota-project/istota/releases/tag/v0.51.0
