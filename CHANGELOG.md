@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **The Istota app registers for notifications on its own.** Allowing notifications in iOS was not enough: a phone got nothing until you found Register this device on the Notifications settings page, and signing out and back in removed the registration again. The app now asks once after you sign in, and registers or repairs the phone on each launch while notifications are allowed; to stop them on a phone, turn them off for Istota in iOS Settings.
 - **WhatsApp over Baileys now runs library version 7.0.0**, the final release, in place of the 7.0.0-rc14 release candidate. `istota-stack update` rebuilds the sidecar with it.
 
 ### Security

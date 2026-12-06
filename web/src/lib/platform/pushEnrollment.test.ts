@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { refreshStaleEnrollment, saveEnrollment } from './pushEnrollment';
+import { saveEnrollment, syncEnrollment } from './pushEnrollment';
 vi.mock('$app/paths', () => ({ base: '/istota' }));
 
 const binding = '0f8e4b0c-2a6d-4c4e-9a43-6d2f1b8e7c51';
@@ -18,6 +18,7 @@ const connection = {
   recordPushRegistration: vi.fn(async () => {}),
 };
 let devices: Record<string, unknown>[] = [];
+let devicesStatus = 200;
 const privateDiscovery = { push: { delivery: 'direct', private: { versions: [1] } } };
 let discovery: { status: number; body: unknown } = { status: 200, body: privateDiscovery };
 const senderKey = { version: 1, key_id: 'S'.repeat(43), public_key: 'P'.repeat(43) };
@@ -34,7 +35,7 @@ const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
   if (url === '/istota/api/mobile/config') return json(discovery.body, discovery.status);
   if (url === '/istota/api/push/sender-key') return json(senderKeys.shift() ?? senderKey);
   if (init?.method === 'DELETE') return json({ ok: true });
-  return json({ devices });
+  return json({ devices }, devicesStatus);
 });
 function device(overrides: Record<string, unknown> = {}) {
   return {
@@ -58,10 +59,12 @@ function posts() {
 beforeEach(() => {
   vi.clearAllMocks();
   devices = [device()];
+  devicesStatus = 200;
   discovery = { status: 200, body: privateDiscovery };
   senderKeys = [];
   postReplies = [];
   shell('IstotaApp/0.12.0');
+  localStorage.clear();
   vi.stubGlobal('fetch', fetchMock);
   vi.stubGlobal('Capacitor', { Plugins: { IstotaPush: push, IstotaConnection: connection } });
 });
@@ -69,9 +72,10 @@ afterEach(() => {
   vi.unstubAllGlobals();
   shell('Mozilla/5.0');
 });
-
-it('re-enrolls a row left by an older app with this connection and records the receipt', async () => {
-  expect(await refreshStaleEnrollment()).toBe(true);
+// Registration follows the iOS permission: signed in with notifications allowed means registered.
+it('registers this phone when the account has no row for it, and records the receipt', async () => {
+  devices = [];
+  expect(await syncEnrollment()).toEqual({ state: 'registered', deviceId: 41 });
   expect(posts()).toHaveLength(1);
   expect(JSON.parse(posts()[0][1]!.body as string)).toEqual({
     token,
@@ -88,40 +92,172 @@ it('re-enrolls a row left by an older app with this connection and records the r
   });
 });
 
-it('does nothing when the row already carries the running version', async () => {
-  devices = [device({ app_version: '0.12.0' })];
-  expect(await refreshStaleEnrollment()).toBe(false);
-  expect(push.register).not.toHaveBeenCalled();
+it('re-enrolls a row left by an older app', async () => {
+  expect(await syncEnrollment()).toEqual({ state: 'registered', deviceId: 41 });
+  expect(posts()).toHaveLength(1);
+});
+
+/** Registers once, so this connection holds the receipt for row 41, then lists that row. */
+async function registeredHere(overrides: Record<string, unknown> = {}) {
+  devices = [];
+  await syncEnrollment();
+  devices = [device({ id: 41, app_version: '0.12.0', ...overrides })];
+  fetchMock.mockClear();
+  connection.recordPushRegistration.mockClear();
+}
+
+it('leaves a current row this connection registered alone and names it as this device', async () => {
+  await registeredHere();
+  expect(await syncEnrollment()).toEqual({ state: 'registered', deviceId: 41 });
   expect(posts()).toHaveLength(0);
+});
+
+it.each([
+  ['in repair', { enrollment_state: 'repair' }],
+  ['enrolled under an old sender key', { stale_key: true }],
+])('re-enrolls a current row %s', async (_label, overrides) => {
+  await registeredHere(overrides);
+  await syncEnrollment();
+  expect(posts()).toHaveLength(1);
+});
+
+// The device list never names a row's binding, so the page keeps the receipt the app took.
+it('registers a current row again when this connection holds no receipt for it', async () => {
+  devices = [device({ app_version: '0.12.0' })];
+  expect(await syncEnrollment()).toEqual({ state: 'registered', deviceId: 41 });
+  expect(posts()).toHaveLength(1);
+});
+
+it('registers again after the app refused the receipt', async () => {
+  devices = [];
+  connection.recordPushRegistration.mockRejectedValueOnce(new Error('The connection changed.'));
+  expect((await syncEnrollment()).state).toBe('failed');
+  devices = [device({ id: 41, app_version: '0.12.0' })];
+  await syncEnrollment();
+  expect(posts()).toHaveLength(2);
+  expect(connection.recordPushRegistration).toHaveBeenCalledTimes(2);
+});
+
+it('registers again under a new connection generation', async () => {
+  await registeredHere();
+  connection.current.mockResolvedValueOnce({
+    connectionBinding: binding,
+    generation: 4,
+    baseURL: 'https://your-host.tld/istota/',
+    state: 'active',
+  });
+  await syncEnrollment();
+  expect(posts()).toHaveLength(1);
 });
 
 it.each([
   ['another token', { token_tail: '123456' }],
   ['another environment', { environment: 'production' }],
-])('does not enroll this device when the stale row is %s', async (_label, overrides) => {
-  devices = [device(overrides)];
-  expect(await refreshStaleEnrollment()).toBe(false);
-  expect(posts()).toHaveLength(0);
+])('registers this phone when the only row is %s', async (_label, overrides) => {
+  devices = [device({ app_version: '0.12.0', ...overrides })];
+  await syncEnrollment();
+  expect(posts()).toHaveLength(1);
 });
 
-it.each(['prompt', 'denied'])('never asks or enrolls when permission is %s', async (permission) => {
-  push.permissions.mockResolvedValueOnce({ permission, registered: false });
-  expect(await refreshStaleEnrollment()).toBe(false);
+it('neither asks nor sends when notifications are denied', async () => {
+  push.permissions.mockResolvedValueOnce({ permission: 'denied', registered: false });
+  expect(await syncEnrollment({ ask: true })).toEqual({
+    state: 'not_allowed',
+    permission: 'denied',
+  });
   expect(push.register).not.toHaveBeenCalled();
   expect(fetchMock).not.toHaveBeenCalled();
 });
 
-it('is inert on a shell without the connection plugin', async () => {
+it('asks for permission only when told to', async () => {
+  push.permissions.mockResolvedValue({ permission: 'prompt', registered: false });
+  expect(await syncEnrollment()).toEqual({ state: 'not_allowed', permission: 'prompt' });
+  expect(push.register).not.toHaveBeenCalled();
+  devices = [];
+  expect(await syncEnrollment({ ask: true })).toEqual({ state: 'registered', deviceId: 41 });
+  expect(push.register).toHaveBeenCalledOnce();
+  push.permissions.mockReset();
+  push.permissions.mockImplementation(async () => ({ permission: 'granted', registered: false }));
+});
+
+it('reports an answer of no to the question', async () => {
+  push.permissions.mockResolvedValueOnce({ permission: 'prompt', registered: false });
+  push.register.mockResolvedValueOnce({ permission: 'denied', environment: 'sandbox' } as never);
+  expect(await syncEnrollment({ ask: true })).toEqual({
+    state: 'not_allowed',
+    permission: 'denied',
+  });
+  expect(posts()).toHaveLength(0);
+});
+
+it('never asks on a server that sends no notifications', async () => {
+  push.permissions.mockResolvedValueOnce({ permission: 'prompt', registered: false });
+  discovery = { status: 200, body: { push: { delivery: 'unavailable' } } };
+  expect(await syncEnrollment({ ask: true })).toEqual({ state: 'off' });
+  expect(push.register).not.toHaveBeenCalled();
+  expect(posts()).toHaveLength(0);
+});
+
+const relayOnly = {
+  push: {
+    delivery: 'unavailable',
+    private: { versions: [1] },
+    relay: { versions: [1], url: 'https://relay.example.com/istota' },
+  },
+};
+
+it('registers on a relay installation, where discovery says unavailable', async () => {
+  onPrivateShell('0.16.0');
+  privatePush.preparePrivateRegistration.mockResolvedValueOnce(
+    prepared({
+      relay: { route_id: 'R'.repeat(22), send_capability: 'C'.repeat(43), lease_expires_at: 1 },
+    }),
+  );
+  devices = [];
+  discovery = { status: 200, body: relayOnly };
+  expect((await syncEnrollment()).state).toBe('registered');
+  expect(privatePush.register).toHaveBeenCalledOnce();
+});
+
+it('never asks when the server sends only through a relay this app cannot enroll with', async () => {
+  push.permissions.mockResolvedValueOnce({ permission: 'prompt', registered: false });
+  discovery = { status: 200, body: relayOnly };
+  expect(await syncEnrollment({ ask: true })).toEqual({ state: 'unsupported' });
+  expect(push.register).not.toHaveBeenCalled();
+});
+
+it('is unsupported when the app has no push plugin', async () => {
+  vi.stubGlobal('Capacitor', { Plugins: { IstotaConnection: connection } });
+  expect(await syncEnrollment({ ask: true })).toEqual({ state: 'unsupported' });
+});
+
+it('reports a signed-out session rather than a failure', async () => {
+  devicesStatus = 401;
+  expect(await syncEnrollment()).toEqual({ state: 'signed_out' });
+  expect(posts()).toHaveLength(0);
+});
+
+it('is inert in a browser, and on a shell without the connection plugin', async () => {
   shell('IstotaApp/0.11.2');
-  expect(await refreshStaleEnrollment()).toBe(false);
+  expect(await syncEnrollment({ ask: true })).toEqual({ state: 'unsupported' });
+  shell('Mozilla/5.0');
+  expect(await syncEnrollment({ ask: true })).toEqual({ state: 'off' });
   expect(push.permissions).not.toHaveBeenCalled();
   expect(fetchMock).not.toHaveBeenCalled();
 });
 
-it('swallows a failure so the page load is unaffected', async () => {
+it('reports a failure without throwing', async () => {
   push.register.mockRejectedValueOnce(new Error('PUSH_TOKEN_TIMEOUT'));
-  expect(await refreshStaleEnrollment()).toBe(false);
+  expect(await syncEnrollment()).toEqual({ state: 'failed', message: 'PUSH_TOKEN_TIMEOUT' });
   expect(posts()).toHaveLength(0);
+});
+
+it('runs once for callers that overlap', async () => {
+  devices = [];
+  const [first, second] = await Promise.all([syncEnrollment(), syncEnrollment()]);
+  expect(first).toEqual(second);
+  expect(push.register).toHaveBeenCalledOnce();
+  expect(posts()).toHaveLength(1);
 });
 
 // Private enrollment (0.15.0): sender key, native prepare, POST with `private`, native commit.
@@ -371,7 +507,7 @@ it('keeps the plain path when discovery cannot be read', async () => {
 it('refreshes a stale row through the private path on a 0.15.0 shell', async () => {
   onPrivateShell();
   devices = [device({ app_version: '0.14.0', token_tail: token.slice(-6) })];
-  expect(await refreshStaleEnrollment()).toBe(true);
+  expect(await syncEnrollment()).toEqual({ state: 'registered', deviceId: 41 });
   expect(postedBodies()[0].private.content).toBe('encrypted');
   expect(privatePush.commitPrivateRegistration).toHaveBeenCalledOnce();
 });

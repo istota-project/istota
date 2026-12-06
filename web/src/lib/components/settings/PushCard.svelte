@@ -1,7 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { onDocumentVisible } from '@minot/ui/ui/visibility';
-  import { latest } from '@minot/ui/ui/latest';
   import {
     AuthError,
     listPushDevices,
@@ -14,14 +13,9 @@
   import { getUserSettings } from '$lib/settings/userSettingsContext';
   import { isManaged, managedBadge } from '$lib/settings/managed';
   import { getCurrentUser } from '$lib/userContext';
-  import {
-    pushAvailable,
-    pushPermissions,
-    registerForPush,
-    type PushPermission,
-  } from '$lib/platform/nativePush';
-  import { connectionContext } from '$lib/platform/nativeConnection';
-  import { saveEnrollment } from '$lib/platform/pushEnrollment';
+  import { pushAvailable } from '$lib/platform/nativePush';
+  import { deviceModel } from '$lib/platform/native';
+  import { syncEnrollment, type EnrollmentSync } from '$lib/platform/pushEnrollment';
   // The location plugin already opens this app's system Settings page.
   import { openAppSettings } from '$lib/platform/nativeLocation';
   import { invalidateNotificationCounts } from '$lib/stores/notifications';
@@ -44,47 +38,26 @@
   let categoriesLoading = $state(true);
   let categoriesError = $state('');
   let native = $state(false);
-  let permission: PushPermission | null = $state(null);
-  let registering = $state(false);
-  let registrationMessage = $state('');
-  const permissionReads = latest();
+  const model = deviceModel();
+  let sync = $state<EnrollmentSync | null>(null);
+  let syncing = $state(false);
+  const thisDeviceId = $derived(sync?.state === 'registered' ? sync.deviceId : null);
+  const otherDevices = $derived(devices.some((device) => device.id !== thisDeviceId));
 
-  async function readPermission() {
-    if (registering) return;
-    const current = permissionReads.next();
+  // The iOS permission is the only switch: the layout registers this device on load, and
+  // this repeats it so the card shows the result, and after a denial on return from iOS Settings.
+  async function runSync() {
+    if (syncing) return;
+    syncing = true;
     try {
-      const result = await pushPermissions();
-      if (current()) permission = result?.permission ?? null;
-    } catch {
-      if (!current()) return;
-      error = 'Could not read notification permission. Try registering again.';
-    }
-  }
-
-  async function registerDevice() {
-    if (registering) return;
-    registering = true;
-    permissionReads.invalidate();
-    error = '';
-    registrationMessage = '';
-    try {
-      // Read before enrolling: the server row names this connection, and the app
-      // refuses to record it if the page has since moved to another one.
-      const context = await connectionContext();
-      const result = await registerForPush();
-      if (!result) throw new Error('Push notifications are unavailable in this app build.');
-      permission = result.permission;
-      if (result.permission !== 'granted') return;
-      if (!result.token) throw new Error('No device token was returned. Try again.');
-      await saveEnrollment({ ...result, token: result.token }, context);
-      registrationMessage = 'This device is registered.';
-      invalidateNotificationCounts();
-      await loadDevices();
-    } catch (e) {
-      if (e instanceof AuthError) identity.expireSession();
-      else error = (e as Error).message || 'Could not register this device.';
+      sync = await syncEnrollment({ ask: true });
+      if (sync.state === 'signed_out') identity.expireSession();
+      if (sync.state === 'registered') {
+        invalidateNotificationCounts();
+        await loadDevices();
+      }
     } finally {
-      registering = false;
+      syncing = false;
     }
   }
 
@@ -128,7 +101,6 @@
   async function removeDevice(id: number) {
     removing = id;
     error = '';
-    registrationMessage = '';
     try {
       await deletePushDevice(id);
       devices = devices.filter((device) => device.id !== id);
@@ -145,12 +117,10 @@
     void loadDevices();
     void loadCategories();
     if (!native) return;
-    void readPermission();
-    const offVisible = onDocumentVisible(() => void readPermission());
-    return () => {
-      offVisible();
-      permissionReads.dispose();
-    };
+    void runSync();
+    return onDocumentVisible(() => {
+      if (sync?.state === 'not_allowed') void runSync();
+    });
   });
 </script>
 
@@ -191,31 +161,34 @@
   </LoadState>
 </Card>
 
-<Card title="Push notifications">
+<Card
+  title="Push notifications"
+  description="Every iPhone and iPad signed in to the Istota app gets notifications, unless they are turned off for the app in its iOS Settings."
+>
   {#if native}
-    {#if permission === 'denied'}
+    {#if sync?.state === 'not_allowed'}
       <p class="description">
-        Notifications are denied in iOS Settings. Enable them there, then register this device.
+        Notifications are off for Istota in iOS Settings. Turn them on there and this {model} is registered
+        when you come back.
       </p>
       <Button variant="secondary" size="sm" onclick={openSettings}>Open iOS Settings</Button>
-    {:else}
+    {:else if sync?.state === 'failed'}
+      <Alert appearance="inline" variant="danger" role="alert"
+        >Could not register this {model} for notifications: {sync.message}</Alert
+      >
       <Button
         variant="secondary"
         size="sm"
-        loading={registering}
-        loadingLabel="Registering…"
-        onclick={registerDevice}
+        loading={syncing}
+        loadingLabel="Trying again…"
+        onclick={runSync}>Try again</Button
       >
-        Register this device
-      </Button>
+    {:else if sync?.state === 'unsupported'}
+      <p class="description">Update the Istota app to get notifications on this {model}.</p>
+    {:else if sync?.state === 'off'}
+      <p class="description">This server is not set up to send notifications.</p>
     {/if}
-    {#if registrationMessage && permission !== 'denied'}<p class="description" role="status">
-        {registrationMessage}
-      </p>{/if}
-  {:else}
-    <p class="description">Register a device from the Istota iOS app.</p>
   {/if}
-  <p class="description">iOS notification settings control whether alerts appear on each device.</p>
   {#if error}<Alert appearance="inline" variant="danger" role="alert">{error}</Alert>{/if}
   {#if loading}
     <p class="caption">Loading devices…</p>
@@ -224,19 +197,21 @@
       {#each devices as device (device.id)}
         <li>
           <div class="vstack" style:--vstack-gap="var(--space-1)">
-            <span>iOS {device.app_version} · …{device.token_tail}</span>
+            <span
+              >{device.id === thisDeviceId ? `This ${model} · ` : ''}iOS {device.app_version} · …{device.token_tail}</span
+            >
             {#if contentLabels[device.content]}<span class="caption"
                 >{contentLabels[device.content]}</span
               >{/if}
             {#if device.stale_key && device.enrollment_state !== 'repair'}<Alert
                 appearance="inline"
                 variant="warn"
-                >This server's notification key changed. Register this device again to show private
-                previews.</Alert
+                >This server's notification key changed. Opening the Istota app on this device
+                restores private previews.</Alert
               >{/if}
             {#if device.enrollment_state === 'repair'}<Alert appearance="inline" variant="warn"
-                >Notifications to this device have stopped. Open the Istota app on it and register
-                it again to re-enable them.</Alert
+                >Notifications to this device have stopped. Opening the Istota app on it turns them
+                back on.</Alert
               >{/if}
             {#if device.last_error && device.enrollment_state === 'repair'}<p class="description">
                 {device.last_error}
@@ -245,20 +220,30 @@
                 when one is delivered.</Alert
               >{/if}
           </div>
-          <Button
-            variant="secondary"
-            size="sm"
-            disabled={removing !== null}
-            loading={removing === device.id}
-            loadingLabel="Removing…"
-            onclick={() => removeDevice(device.id)}
-            ariaLabel={`Remove device ending ${device.token_tail}`}
-          >
-            Remove
-          </Button>
+          {#if device.id !== thisDeviceId}<Button
+              variant="secondary"
+              size="sm"
+              disabled={removing !== null}
+              loading={removing === device.id}
+              loadingLabel="Removing…"
+              onclick={() => removeDevice(device.id)}
+              ariaLabel={`Remove device ending ${device.token_tail}`}
+            >
+              Remove
+            </Button>{/if}
         </li>
       {/each}
     </ul>
+    {#if thisDeviceId !== null}
+      <p class="description">
+        To stop notifications on this {model}, turn them off for Istota in iOS Settings.
+      </p>
+    {/if}
+    {#if otherDevices}
+      <p class="description">
+        A removed device that is still signed in registers again when the app is next opened on it.
+      </p>
+    {/if}
     {#if anyPrivate}
       <p class="description">
         Private previews are decrypted on the phone. Apple sees only a fixed alert and the badge
