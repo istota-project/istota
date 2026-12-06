@@ -80,6 +80,10 @@ Relay delivery offers version 2 as well. istota-relay (from commit `2392343`, is
 - Before forwarding, the relay's `envelope.verify` checks the header `v`, the `sealed` length and the signature prefix against the route's version. The two versions' sealed lengths do not overlap, so a route refuses the other version's envelope at the first check.
 - The relay takes the device key's key ID, never the key, and builds the APNs body itself under Apple's 4096-byte cap with the fixed outer title `Istota`.
 
+The registration's `relay` object may carry `envelope_version`, the version the app enrolled the route for. The server refuses, with 400 `invalid private enrollment`, a value that is not 1 or 2 and one that differs from `private.version`, since that route would refuse every envelope sealed for the device's key. An absent `envelope_version` claims nothing. The web page forwards the field when the app reports it and refuses the same mismatch before posting.
+
+If the relay refuses an alert anyway with 400 `invalid_payload` and no `apns_status`, the server records `relay_envelope_refused` on the device. The relay gives that answer for any envelope check it fails, including an envelope past its `exp` or a clock more than 60 seconds behind its `iat`, so the device stays active and the next alert is still sent: holding it would make a passing cause permanent. An alert whose `exp` has already passed when the server comes to send it is recorded as `relay_envelope_expired` and not sent. Either error shows as a warning on the device card and in `istota doctor` (`push.delivery`) until an alert to that device is delivered. A 400 carrying `apns_status`, and a 409 or 413, concern one send and are recorded as `invalid_payload`.
+
 The server sends a version 2 device's envelope through its route unchanged; nothing on this side depends on the transport. A device enrolled for version 2 under direct delivery has no relay route, so after a switch to relay delivery it is marked for repair and gets nothing until it enrolls again, as a version 1 device does.
 
 ## The APNs payload

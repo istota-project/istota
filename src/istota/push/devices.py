@@ -473,16 +473,18 @@ def record_refusal(conn: sqlite3.Connection, device: dict, reason: str) -> None:
 
 
 def record_result(conn: sqlite3.Connection, device_id: int, result: "ApnsResult", *,
-                  credentials_dir: Path | None = None) -> None:
+                  credentials_dir: Path | None = None, kind: str = "alert") -> None:
     """Apply a response to the registration that was actually sent to APNs or the relay.
 
     A deleted row's relay capability file goes with it, from `credentials_dir`:
     the relay revokes the route itself when it reports the device invalid.
-    A route result in `REPAIR_REASONS` marks the device `repair`.
+    A route result in `REPAIR_REASONS` marks the device `repair`. Every other
+    failure, a deployment mistake (`BadTopic`, `InvalidProviderToken`) included,
+    sets `last_error` and leaves the enrollment alone. Only a delivered alert
+    clears it: a delivered badge (`kind` "badge") carries no envelope, so it
+    says nothing about whether alerts get through.
     """
     try:
-        if result.reason in {"BadTopic", "InvalidProviderToken"}:
-            return  # Deployment mistakes must not change device state.
         generation = result.device_created_at
         guard = "id = ? AND (? IS NULL OR created_at = ?)"
         params = (device_id, generation, generation)
@@ -503,6 +505,11 @@ def record_result(conn: sqlite3.Connection, device_id: int, result: "ApnsResult"
             conn.execute(
                 f"UPDATE push_devices SET last_error = ?, enrollment_state = 'repair' WHERE {guard}",
                 (f"{result.status} {result.reason}", *params),
+            )
+        elif result.success and kind == "badge":
+            conn.execute(
+                f"UPDATE push_devices SET last_seen_at = ?, last_badge = COALESCE(?, last_badge) WHERE {guard}",
+                (iso_utc_now(), result.badge, *params),
             )
         elif result.success:
             conn.execute(

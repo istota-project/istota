@@ -631,3 +631,64 @@ it.each([
   expect(posts()).toHaveLength(0);
   expect(privatePush.cancelPrivateRegistration).toHaveBeenCalledOnce();
 });
+
+// A route enrolled for one envelope version refuses every alert sealed for the other, so the
+// version the app enrolled the route for must be the one registered (#1124).
+const relayV2Discovery = {
+  push: { ...relayDiscovery.push, private: { versions: [1, 2] } },
+};
+function onRelayV2Shell(returned: ReturnType<typeof prepared>) {
+  onPrivateShell('0.17.0');
+  discovery = { status: 200, body: relayV2Discovery };
+  privatePush.preparePrivateRegistration.mockResolvedValueOnce(returned);
+}
+
+it('forwards the version the app enrolled the relay route for', async () => {
+  onRelayV2Shell(
+    relayPrepared({
+      version: 2,
+      encryptionPublicKey: xwingKey,
+      relay: { ...route, envelope_version: 2 },
+    }),
+  );
+  await saveEnrollment(registration, context);
+  expect(postedBodies()[0].private).toMatchObject({
+    version: 2,
+    relay: { ...route, envelope_version: 2 },
+  });
+});
+
+it('forwards version 1 for a route the app enrolled for version 1', async () => {
+  onRelayV2Shell(relayPrepared({ version: 1, relay: { ...route, envelope_version: 1 } }));
+  await saveEnrollment(registration, context);
+  expect(postedBodies()[0].private).toMatchObject({
+    version: 1,
+    relay: { ...route, envelope_version: 1 },
+  });
+});
+
+it('sends no route version when the app reports none', async () => {
+  onRelayV2Shell(relayPrepared({ version: 2, encryptionPublicKey: xwingKey }));
+  await saveEnrollment(registration, context);
+  expect(postedBodies()[0].private.relay).toEqual(route);
+});
+
+it.each([
+  ['a route enrolled for version 1 under a version 2 key', 2, 1],
+  ['a route enrolled for version 2 under a version 1 key', 1, 2],
+  ['a route version that is not a number', 2, '2'],
+  ['a route version istota does not seal', 2, 3],
+])('cancels without posting for %s', async (_l, version, routeVersion) => {
+  onRelayV2Shell(
+    relayPrepared({
+      version,
+      encryptionPublicKey: version === 2 ? xwingKey : 'E'.repeat(43),
+      relay: { ...route, envelope_version: routeVersion },
+    }),
+  );
+  await expect(saveEnrollment(registration, context)).rejects.toThrow(
+    'The app returned an unusable private enrollment.',
+  );
+  expect(posts()).toHaveLength(0);
+  expect(privatePush.cancelPrivateRegistration).toHaveBeenCalledOnce();
+});

@@ -124,6 +124,7 @@ These skip when the developer skill has no forge token configured.
 | `push.credentials` | The APNs signing key's metadata, without opening the key or sending. Skipped under relay delivery |
 | `push.signing_key` | With `[push] content = "private"`: the private push signing key is a regular file, mode 0600, owned by the service user, parses as Ed25519, and matches its `.pub` file. Reports the key ID. Skipped when push is disabled or content is legacy |
 | `push.relay` | With `[push] delivery = "relay"`: the relay URL is a normalized `https://` base URL, and the relay answers `GET <relay_url>/healthz` with 200. An unreachable relay or a 5xx is a warning, a redirect or a 4xx a failure. Fails when the push credentials directory is not a directory, has a mode looser than 0700, or holds a `.cap` file readable by others; warns when it cannot be written or created. Warns when devices are waiting to enroll again (their route expired or was revoked, or its credential file is missing), when route revocations have been queued for more than a day, and when APNs settings are set, since relay delivery ignores them. Skipped when push is disabled or delivery is direct |
+| `push.delivery` | Warns when one or more devices' latest notification was not delivered, counting devices by the recorded error, such as `400 relay_envelope_refused` or `400 BadTopic`. A device's error clears when an alert to it is delivered. Devices waiting to enroll again are left to `push.relay`. Skipped when push is disabled |
 
 ## Web
 

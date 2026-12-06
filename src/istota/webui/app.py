@@ -15421,7 +15421,11 @@ def _relay_route(relay) -> dict | None:
     """The validated relay route, or None: IDs as canonical base64url of 16 and 32 bytes, the lease as Unix time."""
     from istota.push import envelope
 
-    if not isinstance(relay, dict) or set(relay) != _RELAY_ROUTE_KEYS:
+    if not isinstance(relay, dict) or not _RELAY_ROUTE_KEYS <= set(relay) <= _RELAY_ROUTE_KEYS | {"envelope_version"}:
+        return None
+    # The envelope version the app enrolled the route for, when it says; absent claims nothing.
+    route_version = relay.get("envelope_version")
+    if "envelope_version" in relay and (type(route_version) is not int or route_version not in envelope.VERSIONS):
         return None
     for key, size in (("route_id", 16), ("send_capability", 32)):
         try:
@@ -15432,7 +15436,9 @@ def _relay_route(relay) -> dict | None:
     lease = relay["lease_expires_at"]
     if type(lease) is not int or not 1 <= lease <= _MAX_SAFE_INTEGER:
         return None
-    return {key: relay[key] for key in _RELAY_ROUTE_KEYS}
+    route = {key: relay[key] for key in _RELAY_ROUTE_KEYS}
+    route["envelope_version"] = route_version
+    return route
 
 
 def _private_enrollment(private, *, relay_delivery: bool = False) -> dict:
@@ -15462,6 +15468,11 @@ def _private_enrollment(private, *, relay_delivery: bool = False) -> dict:
     version = private["version"]
     if type(version) is not int or version not in envelope.VERSIONS:
         raise refused
+    # A route enrolled for the other version would refuse every alert sealed for this one (#1124).
+    if relay is not None:
+        route_version = relay.pop("envelope_version")
+        if route_version is not None and route_version != version:
+            raise refused
     generation = private["generation"]
     if not isinstance(generation, str) or not _PUSH_GENERATION.fullmatch(generation):
         raise refused

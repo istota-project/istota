@@ -11789,7 +11789,9 @@ def check_push_relay(config: "Config", probe: bool) -> CheckResult:
     if repair:
         notes.append(f"{repair} device(s) in repair: their relay route expired or was revoked, "
                      "their credential file is missing, or they enrolled under an older signing key")
-        remedies.append("Each such device must enroll again from the app's notification settings.")
+        remedies.append("Each such device must enroll again from the app's notification settings. "
+                        "A failed send that enrolling again does not fix, such as a relay refusal or "
+                        "clock skew, leaves the device active and is counted by push.delivery.")
     pending = _relay_revocations_pending(config)
     if pending:
         notes.append(f"{pending} route revocation(s) still queued after a day")
@@ -11874,6 +11876,76 @@ def _relay_repair_count(config: "Config", *, sender_key_id: str | None = None) -
             conn.close()
 
 
+_DELIVERY_REMEDIES = {
+    "relay_envelope_refused": (
+        "relay_envelope_refused: the relay refused the sealed notification. Check that this server's clock "
+        "is right; if it persists on one device, that device's relay route may have been enrolled for "
+        "another encryption version, and enrolling it again from the app fixes that."
+    ),
+    "relay_envelope_expired": (
+        "relay_envelope_expired: notifications aged past five minutes before they could be sent. Check "
+        "the daemon log for slow push sweeps and that this server's clock did not jump."
+    ),
+    "BadTopic": "BadTopic: [push] apns_topic is not the app's bundle ID.",
+    "InvalidProviderToken": ("InvalidProviderToken: APNs refused the provider token. Check [push] apns_key_id, "
+                             "apns_team_id and the key file."),
+}
+
+
+def check_push_delivery(config: "Config", probe: bool) -> CheckResult:
+    """Devices whose latest notification was not delivered, counted by the recorded error.
+
+    `devices.record_result` clears `last_error` only when an alert is delivered
+    and registration clears it, so a set `last_error` is the latest alert's
+    outcome, with no timestamp needed. Devices `push.relay` counts as needing
+    repair are left to it. Counts and reasons only, never a device, token or user.
+    """
+    from istota.push import devices
+
+    name = "push.delivery"
+    push = config.push
+    if not push.enabled:
+        return CheckResult(name, SKIP, "Push notifications are disabled")
+    db_path = Path(getattr(config, "db_path", "") or "")
+    if not db_path.name or not db_path.exists():
+        return CheckResult(name, SKIP, "No database to read")
+    sender_key_id = _current_sender_key_id(config) if push.delivery == "relay" else None
+    conn = None
+    try:
+        conn = sqlite_util.connect_read_only(db_path)
+        rows = conn.execute(
+            "SELECT last_error, enrollment_state, private_content, encryption_public_key, sender_key_id "
+            "FROM push_devices",
+        ).fetchall()
+    except Exception as exc:  # noqa: BLE001 — a check reports, it does not propagate
+        return CheckResult(name, WARN, f"Could not read the push devices ({type(exc).__name__})",
+                           "Check that the database is readable by the service account.")
+    finally:
+        if conn is not None:
+            conn.close()
+    failing: dict[str, int] = {}
+    for row in rows:
+        error = row[0]
+        if not error:
+            continue
+        device = {"enrollment_state": row[1], "private_content": row[2],
+                  "encryption_public_key": row[3], "sender_key_id": row[4]}
+        _, stale = devices.device_content(push.content, device, sender_key_id)
+        if devices.needs_repair(push.delivery, device, stale):
+            continue
+        failing[error] = failing.get(error, 0) + 1
+    if not failing:
+        return CheckResult(name, OK, f"No device's latest notification failed ({len(rows)} device(s))")
+    total = sum(failing.values())
+    counts = ", ".join(f"{error} ({count})" for error, count in sorted(failing.items()))
+    remedies = ["Each clears when a notification to that device is delivered; the daemon log has a "
+                "warning for each failed send."]
+    seen = {error.rpartition(" ")[2] for error in failing}
+    remedies.extend(text for reason, text in _DELIVERY_REMEDIES.items() if reason in seen)
+    return CheckResult(name, WARN, f"{total} device(s) whose latest notification failed: {counts}",
+                       " ".join(remedies))
+
+
 def _relay_revocations_pending(config: "Config") -> int:
     """Queued relay revocations older than a day; 0 with no database or no readable table."""
     conn = None
@@ -11953,6 +12025,7 @@ CHECKS: tuple[tuple[str, Check], ...] = (
     ("push.credentials", check_push_credentials),
     ("push.signing_key", check_push_signing_key),
     ("push.relay", check_push_relay),
+    ("push.delivery", check_push_delivery),
     ("runtime.platform", check_platform),
     ("runtime.bwrap", check_bwrap),
     ("runtime.model_cli", check_model_cli),
@@ -12078,6 +12151,7 @@ CHECK_SCOPES: dict[str, str] = {
     "push.credentials": DEPLOYMENT,
     "push.signing_key": DEPLOYMENT,
     "push.relay": DEPLOYMENT,
+    "push.delivery": DEPLOYMENT,
     "runtime.platform": IMAGE,
     "runtime.bwrap": IMAGE,
     "runtime.model_cli": IMAGE,

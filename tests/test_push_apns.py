@@ -110,12 +110,13 @@ def test_wire_headers_hosts_payload_and_success_recording(signing, registry, env
     assert row["last_badge"] == 3
 
 
-@pytest.mark.parametrize("status,reason,deleted,unchanged", [
-    (400, "BadDeviceToken", True, False), (400, "DeviceTokenNotForTopic", True, False),
-    (400, "BadTopic", False, True), (403, "InvalidProviderToken", False, True),
-    (429, "TooManyRequests", False, False), (503, "ServiceUnavailable", False, False),
+@pytest.mark.parametrize("status,reason,deleted", [
+    (400, "BadDeviceToken", True), (400, "DeviceTokenNotForTopic", True),
+    # Deployment mistakes leave the enrollment alone but are recorded, so every lost alert shows (#1124).
+    (400, "BadTopic", False), (403, "InvalidProviderToken", False),
+    (429, "TooManyRequests", False), (503, "ServiceUnavailable", False),
 ])
-def test_response_actions_through_http_and_database(signing, registry, status, reason, deleted, unchanged):
+def test_response_actions_through_http_and_database(signing, registry, status, reason, deleted):
     config, _ = signing
     device = registered(registry)
     result = apns.send(config, device, PAYLOAD, transport=httpx.MockTransport(lambda request: httpx.Response(status, json={"reason": reason})))
@@ -125,8 +126,10 @@ def test_response_actions_through_http_and_database(signing, registry, status, r
     if deleted:
         assert rows == []
     else:
-        assert rows[0]["last_error"] == ("old" if unchanged else f"{status} {reason}")
+        assert rows[0]["last_error"] == f"{status} {reason}"
         assert rows[0]["last_badge"] == -1
+        assert rows[0]["enrollment_state"] == "active"
+        assert rows[0]["created_at"] == "2026-01-01T00:00:00.000Z"
 
 
 @pytest.mark.parametrize("delta,deleted", [(-1, False), (0, True), (1, True)])
