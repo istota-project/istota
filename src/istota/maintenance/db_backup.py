@@ -51,7 +51,9 @@ There is no switch: without a key the snapshot stays ``<rel>.gz``, and with a
 key that cannot seal (too short, pyrage missing, a failed seal) that database
 fails, never a plaintext fallback. Every reader takes all three forms through
 ``snapshot_file``; a sealed one needs ``key=``, and reading one without it
-raises ``SnapshotKeyMissing``.
+raises ``SnapshotKeyMissing``. The config copies beside the snapshots
+(``copy_config_files``) are sealed the same way, as ``config.toml.age`` and
+``admins.age``, through the same two helpers (``_encrypt``, ``_decrypt``).
 
 Each run writes to its own dated directory (``<root>/<YYYY-MM-DD>/…``) so the
 history isn't a single overwritten slot: a corrupted or emptied live DB can't
@@ -162,12 +164,13 @@ _PASSPHRASE_INFO = b"istota-db-backup-v1"
 
 
 class SnapshotUnreadable(OSError):
-    """A snapshot that will not decompress or decrypt: damaged, truncated, or
-    sealed under another master key. Never carries a key or a passphrase."""
+    """A snapshot or config copy that will not decompress or decrypt: damaged,
+    truncated, or sealed under another master key. Never carries a key or a
+    passphrase."""
 
 
 class SnapshotKeyMissing(OSError):
-    """A sealed snapshot read with no key to open it."""
+    """A sealed snapshot or config copy read with no key to open it."""
 
 
 def backup_passphrase(master_key: str | None = None) -> str | None:
@@ -199,15 +202,26 @@ def _forms(dated_dir: Path, rel: str) -> list[Path]:
     return [plain.with_name(plain.name + suffix) for suffix in _SNAPSHOT_SUFFIXES]
 
 
+def _later_write(candidates: list[Path]) -> Path | None:
+    found = [p for p in candidates if p.is_file()]
+    if len(found) < 2:
+        return found[0] if found else None
+    return max(found, key=lambda p: p.stat().st_mtime)
+
+
 def snapshot_file(dated_dir: Path, rel: str) -> Path | None:
     """The good snapshot of ``rel`` in ``dated_dir``, or None: ``<rel>.gz.age``,
     ``<rel>.gz``, or a plain ``<rel>`` from before #988. With more than one
     there (releases or keys changed the same day) the later write is the
     snapshot."""
-    found = [p for p in _forms(dated_dir, rel) if p.is_file()]
-    if len(found) < 2:
-        return found[0] if found else None
-    return max(found, key=lambda p: p.stat().st_mtime)
+    return _later_write(_forms(dated_dir, rel))
+
+
+def config_copy_file(dated_dir: Path, name: str) -> Path | None:
+    """The copy of ``name`` (``config.toml``, ``admins``) in a dated config
+    dir, or None: ``<name>.age`` from a run with a master key, or the plain
+    ``<name>``. With both there the later write is the copy."""
+    return _later_write([dated_dir / (name + ENCRYPTED_SUFFIX), dated_dir / name])
 
 
 def _compress(plain: Path, packed: Path) -> None:
@@ -216,15 +230,54 @@ def _compress(plain: Path, packed: Path) -> None:
             shutil.copyfileobj(source, target, _CHUNK)
 
 
-def _seal(packed: Path, sealed: Path, passphrase: str) -> None:
-    """``packed`` encrypted to ``sealed``, held in memory once (pyrage takes
-    bytes). Each call derives an scrypt key at age's calibrated work factor."""
+def _encrypt(data: bytes, passphrase: str, what: str = "the snapshot") -> bytes:
+    """``data`` sealed to ``passphrase`` as standard age. Each call derives an
+    scrypt key at age's calibrated work factor. A failure is a RuntimeError
+    naming ``what``, never the passphrase."""
     try:
         import pyrage.passphrase
 
-        data = pyrage.passphrase.encrypt(packed.read_bytes(), passphrase)
+        return pyrage.passphrase.encrypt(data, passphrase)
     except Exception as exc:  # noqa: BLE001 - named as the step that failed
-        raise RuntimeError(f"encrypting the snapshot failed: {type(exc).__name__}: {exc}") from exc
+        raise RuntimeError(f"encrypting {what} failed: {type(exc).__name__}: {exc}") from exc
+
+
+def _require_key(source: Path, key: str | None) -> None:
+    if key is None:
+        raise SnapshotKeyMissing(
+            f"{source} is encrypted; reading it needs the master key "
+            "(ISTOTA_SECRET_KEY, or the key a restore is given)"
+        )
+
+
+def _decrypt(data: bytes, source: Path, key: str | None) -> bytes:
+    """``data``, read from the sealed ``source``, decrypted with ``key`` (the
+    backup passphrase)."""
+    _require_key(source, key)
+    import pyrage
+    import pyrage.passphrase
+
+    try:
+        return pyrage.passphrase.decrypt(data, key)
+    except pyrage.DecryptError as exc:
+        raise SnapshotUnreadable(
+            f"{source} does not decrypt: it was sealed under another master key, "
+            "or the file is damaged"
+        ) from exc
+
+
+def unsealed(source: Path, data: bytes, key: str | None) -> bytes:
+    """``data`` as read from ``source``: decrypted when ``source`` is a sealed
+    form (``.age``), else as it is. The config copies' read path."""
+    if not source.name.endswith(ENCRYPTED_SUFFIX):
+        return data
+    return _decrypt(data, source, key)
+
+
+def _seal(packed: Path, sealed: Path, passphrase: str) -> None:
+    """``packed`` encrypted to ``sealed``, held in memory once (pyrage takes
+    bytes)."""
+    data = _encrypt(packed.read_bytes(), passphrase)
     fd = os.open(sealed, os.O_WRONLY | os.O_CREAT | os.O_EXCL, _FILE_MODE)
     with os.fdopen(fd, "wb") as target:
         target.write(data)
@@ -232,22 +285,8 @@ def _seal(packed: Path, sealed: Path, passphrase: str) -> None:
 
 def _opened(snapshot: Path, key: str | None) -> io.BytesIO:
     """A sealed snapshot's gzip stream, decrypted in memory."""
-    if key is None:
-        raise SnapshotKeyMissing(
-            f"{snapshot} is encrypted; reading it needs the master key "
-            "(ISTOTA_SECRET_KEY, or the key a restore is given)"
-        )
-    import pyrage
-    import pyrage.passphrase
-
-    data = snapshot.read_bytes()
-    try:
-        return io.BytesIO(pyrage.passphrase.decrypt(data, key))
-    except pyrage.DecryptError as exc:
-        raise SnapshotUnreadable(
-            f"{snapshot} does not decrypt: it was sealed under another master key, "
-            "or the file is damaged"
-        ) from exc
+    _require_key(snapshot, key)
+    return io.BytesIO(_decrypt(snapshot.read_bytes(), snapshot, key))
 
 
 def plain_copy(snapshot: Path, directory: Path, *, suffix: str = ".db", key: str | None = None) -> Path:
@@ -447,6 +486,8 @@ def _mount_problem(config, resolved_mount: Path) -> str | None:
 
 #: Where the config copies go, beside ``Backups/db/snapshots``.
 _CONFIG_COPY_DIR = Path("Backups") / "config"
+#: The one config copy the ISSUE-769 scrub reads.
+CONFIG_COPY = "config.toml"
 #: The names ``istota-stack`` gives the stack's ``.env`` and ``host.env`` in a
 #: dated config copy (``copy_stack_env_out``); a restore puts them back.
 STACK_ENV_COPY = "stack.env"
@@ -476,6 +517,12 @@ def copy_config_files(config, date_str: str) -> Path | None:
     take a write now. ``secrets/`` and the master key are never copied: a
     credential beside the snapshots would put both halves in one place. Kept
     to the snapshots' retention, newest first. Never raises.
+
+    With a master key each copy is sealed as the snapshots are
+    (``config.toml.age``, ``admins.age``), and the day's other form of it is
+    removed, so the later write wins as it does for a snapshot. A key the
+    store refuses, or a failed seal, writes no copy rather than a plain one.
+    ``config.toml`` is scrubbed of moved credentials before it is written.
     """
     mount = getattr(config, "workspace_mount_path", None)
     workspace = getattr(config, "workspace_path", None)
@@ -489,6 +536,10 @@ def copy_config_files(config, date_str: str) -> Path | None:
     if problem:
         logger.error("db_backup config copy skipped: %s", problem)
         return None
+    passphrase, key_problem = _run_passphrase()
+    if key_problem is not None:
+        logger.error("db_backup config copy skipped: not encrypted, so not copied: %s", key_problem)
+        return None
     dated = root / date_str
     try:
         _secure_mkdir(root)
@@ -496,11 +547,11 @@ def copy_config_files(config, date_str: str) -> Path | None:
         for source in _config_sources(config):
             if not source.is_file():
                 continue
-            write_bytes_atomic(dated / source.name, source.read_bytes(), mode=_FILE_MODE)
-    except OSError as exc:
+            _write_config_copy(dated, source.name, source.read_bytes(), passphrase)
+    except (OSError, RuntimeError) as exc:
         logger.error("db_backup config copy failed dir=%s err=%s", dated, exc)
         return None
-    _scrub_config_copies(root)
+    _scrub_config_copies(root, passphrase, skip=dated)
     keep = getattr(config.scheduler, "db_backup_retention", 7)
     if keep > 0:
         dated_dirs = _dated_dirs(root)
@@ -518,19 +569,55 @@ def copy_config_files(config, date_str: str) -> Path | None:
     return dated
 
 
-def _scrub_config_copies(root: Path) -> None:
-    """Remove a credential moved to its secret file from every day's copy of
-    ``config.toml`` (ISSUE-769). Never raises."""
-    from istota.apply import scrub_moved_credentials
+def _write_config_copy(dated: Path, name: str, data: bytes, passphrase: str | None) -> None:
+    """One config copy into ``dated``, sealed when there is a passphrase, then
+    the day's other form of it removed."""
+    from istota.apply import scrubbed_config
 
+    if name == CONFIG_COPY:
+        data = scrubbed_config(data) or data
+    plain = dated / name
+    sealed = dated / (name + ENCRYPTED_SUFFIX)
+    if passphrase is not None:
+        target, other = sealed, plain
+        data = _encrypt(data, passphrase, f"the {name} copy")
+    else:
+        target, other = plain, sealed
+    write_bytes_atomic(target, data, mode=_FILE_MODE)
+    try:
+        other.unlink(missing_ok=True)
+    except OSError as exc:  # config_copy_file picks the later write anyway
+        logger.warning("db_backup_old_form_unlink_failed path=%s err=%s", other, exc)
+
+
+def _scrub_config_copies(root: Path, passphrase: str | None, *, skip: Path) -> None:
+    """Remove a credential moved to its secret file from every earlier day's
+    copy of ``config.toml`` (ISSUE-769); ``skip``, today's, was scrubbed before
+    it was written. A sealed copy is opened, scrubbed and sealed again, which
+    costs two scrypt derivations, so it is opened only when some secret file
+    holds a value. One sealed under another key is left. Never raises."""
+    from istota.apply import any_credential_moved, scrub_moved_credentials, scrubbed_config
+
+    open_sealed = passphrase is not None and any_credential_moved()
     for dated in _dated_dirs(root):
-        copy = dated / "config.toml"
-        if copy.is_symlink() or not copy.is_file():
+        if dated == skip:
+            continue
+        copy = dated / CONFIG_COPY
+        if not copy.is_symlink() and copy.is_file():
+            try:
+                scrub_moved_credentials(copy)
+            except OSError as exc:
+                logger.warning("db_backup_config_scrub_failed file=%s err=%s", copy, exc)
+        sealed = dated / (CONFIG_COPY + ENCRYPTED_SUFFIX)
+        if not open_sealed or sealed.is_symlink() or not sealed.is_file():
             continue
         try:
-            scrub_moved_credentials(copy)
-        except OSError as exc:
-            logger.warning("db_backup_config_scrub_failed file=%s err=%s", copy, exc)
+            scrubbed = scrubbed_config(_decrypt(sealed.read_bytes(), sealed, passphrase))
+            if scrubbed is not None:
+                write_bytes_atomic(
+                    sealed, _encrypt(scrubbed, passphrase, f"the {CONFIG_COPY} copy"), mode=_FILE_MODE)
+        except (OSError, RuntimeError) as exc:
+            logger.warning("db_backup_config_scrub_failed file=%s err=%s", sealed, exc)
 
 
 def _date_str(today: str | None) -> str:

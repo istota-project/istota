@@ -427,23 +427,49 @@ def scrub_moved_credentials(copy: Path, environ=None) -> bool:
     credential (ISSUE-769). A copy that does not parse is left as it is. The
     rewrite goes through the plan renderer, so comments and key order go too.
     """
+    try:
+        data = copy.read_bytes()
+    except OSError:
+        return False
+    scrubbed = scrubbed_config(data, environ)
+    if scrubbed is None:
+        return False
+    write_private(copy, scrubbed)
+    return True
+
+
+def scrubbed_config(data: bytes, environ=None) -> bytes | None:
+    """`data`, a `config.toml`, rendered without every credential whose secret
+    file holds a value; None when it holds none or does not parse. The bytes
+    half of `scrub_moved_credentials`, for a copy that is stored encrypted."""
     from istota.config_editor.edits import _unset_everywhere, inline_file_credentials
 
     environ = os.environ if environ is None else environ
     try:
-        document = tomllib.loads(copy.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
-        return False
+        document = tomllib.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError):
+        return None
     moved = [
         path for path, name in inline_file_credentials(document)
         if _overrides_inline(name, environ.get(name.upper(), ""))
     ]
     if not moved:
-        return False
+        return None
     for path in moved:
         _unset_everywhere(document, path)
-    write_private(copy, render_config(document))
-    return True
+    return render_config(document).encode("utf-8")
+
+
+def any_credential_moved(environ=None) -> bool:
+    """Whether any secret file holds a value the loader takes over an inline
+    one, so that some copy of `config.toml` could have something to scrub."""
+    from istota.config_editor import schema
+
+    environ = os.environ if environ is None else environ
+    return any(
+        _overrides_inline(name, environ.get(name.upper(), ""))
+        for name in schema.file_credentials().values()
+    )
 
 
 def _overrides_inline(name: str, raw: str) -> bool:

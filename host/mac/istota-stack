@@ -2032,13 +2032,16 @@ purge_instance() {
 # a config copy and a framework snapshot, of the date given or of any date.
 # The layout is db_backup's default; the VM's restore reads the config's own.
 # A snapshot is istota.db.gz.age (a run with the master key), istota.db.gz, or
-# a plain istota.db from before #988.
+# a plain istota.db from before #988; a config copy is config.toml.age (a run
+# with the master key) or config.toml.
 require_backups() {
     local folder="$1" date="$2" pattern="${2:-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]}" found what path suffix
     for what in "Backups/config/%s/config.toml" "Backups/db/snapshots/%s/framework/istota.db"; do
         found=""
-        for suffix in "" ".gz" ".gz.age"; do
-            [ -n "$suffix" ] && [ "${what%.db}" = "$what" ] && continue
+        for suffix in "" ".gz" ".gz.age" ".age"; do
+            case "${what##*.}:${suffix}" in
+                db:.age|toml:.gz|toml:.gz.age) continue ;;
+            esac
             # shellcheck disable=SC2059
             for path in "${folder}"/$(printf "$what" "$pattern")$suffix; do
                 if [ -f "$path" ]; then found=1; break 2; fi

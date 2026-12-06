@@ -2445,6 +2445,25 @@ class TestRestore:
         assert result.returncode == 0, result.stdout + result.stderr
         assert ["restore"] in made.stack_calls()
 
+    def test_an_encrypted_config_copy_is_a_backup(self, made):
+        """With a master key db_backup writes `config.toml.age` and no plain
+        copy; a folder holding only that is still one a restore can use."""
+        copy = made.home / "Istota" / "Backups" / "config" / BACKUP_DATE
+        (copy / "config.toml").rename(copy / "config.toml.age")
+        (copy / "admins").rename(copy / "admins.age")
+        result = made.run("restore", stdin="istota\n")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert ["restore"] in made.stack_calls()
+
+    @pytest.mark.parametrize("name", ["config.toml.gz", "config.toml.gz.age"])
+    def test_a_config_copy_in_a_snapshots_form_is_not_one(self, made, name):
+        copy = made.home / "Istota" / "Backups" / "config" / BACKUP_DATE
+        (copy / "config.toml").rename(copy / name)
+        result = made.run("restore", stdin="istota\n")
+        assert result.returncode == 78, result.stdout + result.stderr
+        assert "Backups/config" in result.stderr
+        assert ["restore"] not in made.stack_calls()
+
     def test_a_folder_with_no_framework_snapshot_is_refused(self, made):
         framework = made.home / "Istota" / "Backups" / "db" / "snapshots" / BACKUP_DATE / "framework"
         (framework / "istota.db").rename(framework / "istota.db.gz.suspect")
