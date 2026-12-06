@@ -138,7 +138,7 @@ What Apple still sees: when each notification is sent, its size rounded up to on
 
 If the signing key goes missing or cannot be read, the dispatcher logs one warning and sends every device the generic alert until it can read the key again, so phones still hear that something arrived and badges stay current. No text is sent in that time, and no preview is recovered later. A device whose stored key cannot be used records `private_payload` as its last error and the other devices are still sent. Switching back to `content = "legacy"` returns every device to plaintext previews, and is the operator's choice. The wire format is [private push v1](../reference/private-push-v1.md).
 
-A device can enroll for [private push v2](../reference/private-push-v2.md) instead, which encrypts with a hybrid of ML-KEM-768 and X25519, so a preview recorded today stays closed to a future quantum computer. Direct delivery offers it; relay delivery does not yet. Each device keeps the version it enrolled with, and a device enrolled for version 2 is never sent version 1.
+A device can enroll for [private push v2](../reference/private-push-v2.md) instead, which encrypts with a hybrid of ML-KEM-768 and X25519, so a preview recorded today stays closed to a future quantum computer. Direct and relay delivery both offer it. Each device keeps the version it enrolled with, and a device enrolled for version 2 is never sent version 1.
 
 ### Relay delivery
 

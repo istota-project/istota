@@ -15495,7 +15495,7 @@ def _private_enrollment(private, *, relay_delivery: bool = False) -> dict:
 
 def _private_enrollment_refusal(private: dict) -> HTTPException | None:
     """The 409 or 503 a well-formed private enrollment gets against this installation, if any."""
-    from istota.push import devices, envelope
+    from istota.push import envelope
 
     try:
         raw = _push_sender_key()
@@ -15506,8 +15506,6 @@ def _private_enrollment_refusal(private: dict) -> HTTPException | None:
     # The relay forwards only sealed envelopes, so there is no generic content through it.
     if _config.push.delivery == "relay" and private["private_content"] != "encrypted":
         return HTTPException(409, "private push not offered")
-    if private["private_version"] not in devices.private_versions(_config.push.delivery):
-        return HTTPException(409, "private push version not offered")
     if private["sender_key_id"] is not None and private["sender_key_id"] != envelope.key_id(raw):
         return HTTPException(409, "sender key changed")
     return None

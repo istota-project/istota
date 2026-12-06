@@ -58,7 +58,7 @@ Every other key and identifier (sender key, `sid`, `binding`, `generation`, `mid
 
 ## Enrollment
 
-The server offers version 2 in mobile discovery (`GET /istota/api/mobile/config`): `push.private.versions` is `[1, 2]` on a direct-delivery installation and `[1]` under relay delivery. A device advertises that it wants version 2 by registering with it. The registration is the same `POST /istota/api/push/devices` as version 1, with these differences inside the `private` object:
+The server offers version 2 in mobile discovery (`GET /istota/api/mobile/config`): `push.private.versions` is `[1, 2]` under both direct and relay delivery. A device advertises that it wants version 2 by registering with it. The registration is the same `POST /istota/api/push/devices` as version 1, with these differences inside the `private` object:
 
 - `version` is the integer `2`.
 - `encryption_public_key` is the raw 1216-byte X-Wing public key, encoded as unpadded base64url (1622 characters).
@@ -74,13 +74,13 @@ There is no fallback. A device enrolled for version 2 is only ever sent version 
 
 ### Relay delivery
 
-Relay delivery offers `[1]` only, and refuses a version 2 registration with 409 `private push version not offered`. What istota-relay does today (read from its source at commit `e40521367cf6eb471e3a53ffca98dc7b59510317`):
+Relay delivery offers version 2 as well. istota-relay (from commit `2392343`, istota-relay#2) enrolls each route for one envelope version and verifies every send on it with that version's checks only:
 
-- It does not pass envelopes through unchecked. Before forwarding, `envelope.verify` refuses any header `v` but 1, any `sealed` length but version 1's four, and a `c` field longer than version 1's largest; it also checks the signature with version 1's prefix. A version 2 envelope would be refused there.
-- Its enrollment takes `version: 1` and the device key's key ID (`encryption_key_id`, 32 bytes decoded), never the key itself, so a larger key does not change the enrollment body sent to the relay.
-- Its send body is capped at 8192 bytes, and it builds the APNs body itself under Apple's 4096-byte cap. A version 2 envelope fits both; the version and length checks are what refuse it.
+- The app enrolls with the relay directly. The enrollment body's `version` stays the relay API version, 1; the envelope version is the optional `envelope_version`, 1 or 2, and 1 when absent. A version 2 enrollment adds `"envelope_version": 2` to the canonical tuple the relay's challenge hashes, so the device's check covers the version it asked for; a version 1 tuple leaves the field out.
+- Before forwarding, the relay's `envelope.verify` checks the header `v`, the `sealed` length and the signature prefix against the route's version. The two versions' sealed lengths do not overlap, so a route refuses the other version's envelope at the first check.
+- The relay takes the device key's key ID, never the key, and builds the APNs body itself under Apple's 4096-byte cap with the fixed outer title `Istota`.
 
-Relay delivery can offer version 2 once the relay can verify it; that is istota-relay work.
+The server sends a version 2 device's envelope through its route unchanged; nothing on this side depends on the transport. A device enrolled for version 2 under direct delivery has no relay route, so after a switch to relay delivery it is marked for repair and gets nothing until it enrolls again, as a version 1 device does.
 
 ## The APNs payload
 

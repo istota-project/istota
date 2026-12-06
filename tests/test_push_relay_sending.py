@@ -124,20 +124,26 @@ def relay(tmp_path, monkeypatch):
     client.close()
 
 
-def _enroll(state, token, route, *, capability=CAPABILITY, user=ACCOUNT):
-    raw = state.device_key.public_key().public_bytes_raw()
+def _enroll(state, token, route, *, capability=CAPABILITY, user=ACCOUNT, version=1):
+    if version == 2:
+        _private, raw = envelope.xwing_private_key(XWING_SEED)
+    else:
+        raw = state.device_key.public_key().public_bytes_raw()
     sender = envelope.key_id(state.signing_key.public_key().public_bytes_raw())
     relay = {"route_id": route_id(route), "send_capability": capability, "lease_expires_at": LEASE}
     with db.get_db(state.config.db_path) as conn:
         device_id = devices.register_device(
             conn, user, token, "production", "ios", "0.15.0", auth_method="nextcloud", auth_epoch=0,
-            connection_binding=BINDING, connection_generation=3, private_version=1, private_content="encrypted",
+            connection_binding=BINDING, connection_generation=3, private_version=version, private_content="encrypted",
             encryption_public_key=envelope.b64url(raw), encryption_key_id=envelope.key_id(raw),
             sender_key_id=sender, push_generation=GENERATION, relay=relay, credentials_dir=state.directory,
             relay_url=state.config.push.relay_url)
     assert device_id is not None
     state.mock.capabilities[route_id(route)] = capability
     return device_id
+
+
+XWING_SEED = bytes(range(100, 132))
 
 
 def row(state, device_id):
@@ -183,6 +189,21 @@ def test_an_alert_goes_to_the_route_under_the_base_path_with_its_capability(rela
         now=time.time(), binding=BINDING, generation=GENERATION)
     assert opened.plaintext["title"] == "Quarterly planning"
     assert request.extensions["timeout"] == {"connect": 7, "read": 7, "write": 7, "pool": 7}
+
+
+def test_a_version_2_device_gets_a_version_2_envelope_through_the_relay(relay):
+    # The relay verifies a route by the envelope version it enrolled for (istota-relay#2).
+    device_id = relay.enroll(version=2)
+    prepared, result = send_one(relay, device_id)
+    assert result.success and not relay.mock.problems
+    body = json.loads(relay.mock.requests[0].content)
+    assert body["envelope"] == json.loads(prepared.payload)["istota_private"]
+    opened = envelope.open_for_tests(
+        json.dumps({"aps": {}, "istota_private": body["envelope"]}).encode(),
+        device_private_key=XWING_SEED, sender_public_key=relay.signing_key.public_key(),
+        now=time.time(), binding=BINDING, generation=GENERATION, version=2)
+    assert opened.header["v"] == 2
+    assert opened.plaintext["title"] == "Quarterly planning"
 
 
 def test_a_badge_goes_as_a_badge_with_a_fresh_request_id(relay):

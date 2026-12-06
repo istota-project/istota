@@ -104,11 +104,11 @@ async def test_relay_delivery_is_a_separate_key_and_delivery_stays_unavailable(c
     response = await client.get(URL)
     # Shells 0.12 to 0.14 accept only `unavailable` and `direct`; the path is
     # part of the URL the app compares, so it is sent whole. Relay delivery is
-    # private only, so the envelope versions ride beside the transport. The
-    # relay verifies version 1 envelopes only, so version 2 is not offered.
+    # private only, so the envelope versions ride beside the transport, and the
+    # relay verifies both envelope versions (istota-relay#2).
     assert response.json()["push"] == {
         "delivery": "unavailable",
-        "private": {"versions": [1]},
+        "private": {"versions": [1, 2]},
         "relay": {"versions": [1], "url": RELAY},
     }
     assert "signing.key" not in response.text
@@ -120,7 +120,7 @@ async def test_relay_delivery_never_reports_direct_even_with_apns_settings(clien
                                           apns_key_id="example-key", apns_team_id="example-team")
     push = (await client.get(URL)).json()["push"]
     assert push["delivery"] == "unavailable"
-    assert push["private"] == {"versions": [1]}
+    assert push["private"] == {"versions": [1, 2]}
     assert push["relay"] == {"versions": [1], "url": RELAY}
 
 
