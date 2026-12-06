@@ -350,7 +350,11 @@ class TestConfigLoading:
 
     def test_parse_default_briefings_section(self, tmp_path):
         p = tmp_path / "config.toml"
+        # The default db_path is relative to the cwd; a database there makes
+        # load_config refuse un-migrated default_briefings.
         p.write_text(
+            f'db_path = "{tmp_path / "absent.db"}"\n'
+            '\n'
             '[[default_briefings]]\n'
             'name = "Daily"\n'
             'cron = "0 7 * * *"\n'
