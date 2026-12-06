@@ -32,7 +32,7 @@ env: [{"var":"MY_API_KEY","from":"secret","service":"my_service","key":"api_key"
 Instructions for Claude on how to use this skill...
 ```
 
-Use `{BOT_NAME}`, `{BOT_DIR}`, `{user_id}`, `{workspace}` (the user's `/Users/<id>`), `{storage}` (the storage label, so a body need not say "Nextcloud"), `{web_url}` (the web UI's public address, `https://<site hostname>/istota`) and `{scripts_dir}` placeholders; they are substituted at load time.
+Use `{BOT_NAME}`, `{BOT_DIR}`, `{user_id}`, `{workspace}` (the user's `/Users/<id>`), `{storage}` (the storage label, so a body need not say "Nextcloud"), `{web_url}` (the web UI's public address, `https://<site hostname>/istota`), `{web_module_pages}` (one line of web UI links per module the user has switched on, as their navigation shows them) and `{scripts_dir}` placeholders; they are substituted at load time.
 
 ### Frontmatter fields
 

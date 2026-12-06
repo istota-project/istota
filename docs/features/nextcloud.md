@@ -114,6 +114,8 @@ What is here:
 
 The transport seam and its persistent-loop `TalkClient` keep owning inbound polling and outbound delivery. This group is for the agent to look a room up, read what was said in one, search history, or deliberately post somewhere other than the current conversation.
 
+The bot's account is in every user's conversations, so from a task the reads are limited to the caller's own: the conversation the task was asked in and the rooms the user is a current member of. `talk read`, `room`, `participants`, `mentions` and `search --token` refuse any other conversation with `reason: not_your_conversation`, and `talk rooms` and a `search` without `--token` leave such conversations out. Membership is read from the room registry, so a room the user hid, or a Talk member the poll has not added yet, is refused until their next turn there. Run from an operator's shell, outside a task, nothing is filtered. `!search` applies the same rule to its Talk results.
+
 `talk share-file` is the verb that bridges the two surfaces: a Talk attachment is a share of type 10 whose `shareWith` is the conversation token.
 
 The skill CLI is a one-shot subprocess with no persistent asyncio runtime, so it uses `nextcloud.talk.transient_client(config)` — the single documented exemption to the "no `TalkClient` outside the singleton" invariant, recorded in `.claude/rules/transport.md`.
@@ -125,6 +127,8 @@ The skill CLI is a one-shot subprocess with no persistent asyncio runtime, so it
 Read and dismiss only. *Sending* a Nextcloud notification needs the `admin_notifications` app and admin rights, and the bot already has two working push channels to its own user (ntfy and Talk), so the send path is deferred rather than half-built. `dismiss-all` is gated on the server advertising the `delete-all` endpoint.
 
 Both feeds are bounded by default (25 entries) — an unbounded activity stream is a context-flooding hazard.
+
+Both feeds belong to the bot's account and hold every user's entries, so from a task they show only what is the user's: Talk entries for conversations the user may read (the rule above), file entries whose paths are all inside the user's own files, and anything else (shares, comments, server notices) only to an admin. `notify get` and `notify dismiss` refuse other entries with `reason: not_your_notification`, and `dismiss-all` dismisses only the entries the task can see. `activity list` over-fetches so the filter does not empty a page; `notify list` cannot, since the server returns its default page whatever is asked, so on a busy bot it filters the newest 25. `activity list --type` takes an activity filter name such as `files` or `shares`.
 
 ## Sharing calendars and address books with Istota
 

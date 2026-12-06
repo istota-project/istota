@@ -67,7 +67,7 @@ All job types go through the same task queue with retry logic, `!stop` support, 
 
 | Field | Required | Description |
 |---|---|---|
-| `name` | yes | Job identifier |
+| `name` | yes | Job identifier, unique within the file. A later job repeating a name is refused with an error in the file check, the web editor and `istota apply`, and only the first one runs |
 | `cron` | yes | Cron expression, read in the zone `timezone` names |
 | `timezone` | no | `"UTC"` or a zone name such as `"America/New_York"`. Left out, or `"user"`, the job follows your own timezone. See "Which clock a job follows" below |
 | `prompt` | for prompt jobs | The prompt to send to Claude |
@@ -107,6 +107,8 @@ prompt = "Summarise today's close"
 ```
 
 UTC alone cannot say "after the US close" all year: the close is 21:00 UTC in winter and 20:00 UTC in summer.
+
+Across a daylight saving change a job keeps its schedule. A slot in the hour that is skipped in spring runs once, as soon as the clock jumps, so a job at 02:30 runs at 03:00 that day. In the hour that repeats in autumn, a job whose hour field is `*` runs in both passes and keeps its real cadence, and any other job runs in the first pass only. Briefings, group briefings, shared blocks and the nightly memory pass follow the same rule. A cron that is valid but never fires, such as `0 0 31 2 *`, is skipped with a warning.
 
 Changing a job's zone is a schedule change, like editing its `cron`. The job's last run is set to the moment of the change, so a slot that falls between the old last run and now in the new zone does not fire as a catch-up. It does not lift a suspension; use `!cron enable` for that.
 
@@ -225,7 +227,7 @@ Three things lift a suspension:
 
 ## Catch-up suppression after outages
 
-When the daemon returns from a long outage, it does not fire every missed cron instance at once. If a job or briefing's computed next fire time is more than `cron_max_staleness_minutes` (default 60) behind the current time, the fire is skipped and `last_run_at` is bumped so the schedule resumes from the next future fire. This prevents a thundering herd of stale tasks from flooding the queue after a restart. A `once` job that has not run yet is exempt and fires late, since skipping its slot could leave it waiting a year.
+When the daemon returns from a long outage, it does not fire every missed cron instance at once. If a job or briefing's computed next fire time is more than `cron_max_staleness_minutes` (default 60) behind the current time, the fire is skipped and `last_run_at` is bumped so the schedule resumes from the next future fire. Lateness is measured in real time, so a daylight saving change does not make a slot look an hour late. This prevents a thundering herd of stale tasks from flooding the queue after a restart. A `once` job that has not run yet is exempt and fires late, since skipping its slot could leave it waiting a year.
 
 Set `cron_max_staleness_minutes = 0` in `[scheduler]` to restore the prior behavior (unconditional catch-up of all missed fires).
 
