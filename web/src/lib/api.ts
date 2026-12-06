@@ -8404,7 +8404,8 @@ export interface PushRelayRoute {
 /** The `private` field of a registration (docs/reference/private-push-v1.md). */
 export type PrivatePushEnrollment =
   | {
-      version: 1;
+      /** 1 is an X25519 key, 2 an X-Wing key (`docs/reference/private-push-v2.md`). */
+      version: 1 | 2;
       content: 'encrypted';
       encryption_public_key: string;
       encryption_key_id: string;

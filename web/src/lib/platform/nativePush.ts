@@ -22,6 +22,8 @@ export interface PreparedPrivateRegistration {
   token: string;
   environment: 'production' | 'sandbox';
   versions: number[];
+  /** From 0.17.0: the envelope version the new key is for. Absent from older apps, meaning 1. */
+  version?: unknown;
   /** From 0.16.0, on a relay installation: the route the app enrolled, for the server only. */
   relay?: { route_id?: unknown; send_capability?: unknown; lease_expires_at?: unknown };
 }
@@ -30,6 +32,7 @@ interface PrivatePushMethods {
     binding: string;
     senderKey: string;
     senderKeyId: string;
+    versions?: number[];
   }): Promise<PreparedPrivateRegistration>;
   commitPrivateRegistration(input: {
     binding: string;
@@ -79,6 +82,8 @@ export async function preparePrivateRegistration(input: {
   binding: string;
   senderKey: string;
   senderKeyId: string;
+  /** The envelope versions discovery offers; an app before 0.17.0 ignores it. */
+  versions?: number[];
 }): Promise<PreparedPrivateRegistration | null> {
   return (await privatePushPlugin()?.preparePrivateRegistration(input)) ?? null;
 }
