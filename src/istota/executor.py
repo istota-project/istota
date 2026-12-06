@@ -107,6 +107,7 @@ from .image_attachments import (
 )
 from istota.sandbox.shell_exec import pipefail_env
 from istota.sandbox.attachment_source import copy_fd, open_attachment, write_copy
+from istota.transport.web.room_uploads import ATTACHMENTS_DIR as SHARED_ATTACHMENTS_DIR
 from istota.sandbox.host_paths import workspace_roots
 from istota.sandbox.user_scope import is_within, paths_overlap, scoped_user_dir
 from .skills._group_access import GROUP_MEMORY_LABEL
@@ -808,8 +809,9 @@ def task_deferred_dir(config: Config, task: "db.Task") -> Path:
 def stage_attachments(
     config: Config, attachments: "list[str] | None", dest_dir: Path,
     *, user_id: str | None = None, files_withheld: bool = False,
+    group_ids: "Iterable[str]" = (), conversation_token: str | None = None,
 ) -> "list[str] | None":
-    """Copy a task's own Talk attachments into ``dest_dir``.
+    """Copy a task's own Talk and shared-room attachments into ``dest_dir``.
 
     No sandbox binds ``{mount}/Talk``, since that directory is flat and holds
     the attachments of every conversation the bot is in (ISSUE-880). The files
@@ -820,8 +822,16 @@ def stage_attachments(
     under ``{mount}/Users/{user_id}``: the scheduler maps an email or WhatsApp
     inbox attachment there, and that tree is not bound once ``files`` is
     withheld, so without the copy the prompt would name a path the sandbox
-    does not have. Anything else is left as given, and so is a path reached
-    through a link at any component (`sandbox.attachment_source`).
+    does not have. A web upload sent into a shared room lives in that room's
+    ``Channels/<token>/attachments`` or its group's
+    ``Groups/<id>/attachments`` (`transport.web.room_uploads`), and is copied
+    too: a group folder is bound only when the group set resolved later in the
+    task holds it, and audio transcription reads no room folder. Only the
+    task's own room and the user's own groups (``group_ids``) are sources, and
+    only their ``attachments`` folder. Every task in the room can write that
+    folder, so a file there may have grown since it was sent, and its copy
+    takes the web upload cap. Anything else is left as given, and so is a path
+    reached through a link at any component (`sandbox.attachment_source`).
 
     ``dest_dir`` is under the task's control directory, which no task can
     write: the daemon writes here, and a destination the model could reach
@@ -837,9 +847,18 @@ def stage_attachments(
         own = scoped_user_dir(Path(mount) / "Users", user_id)
         if own is not None:
             roots.append(own)
+    shared_roots = [
+        scoped_user_dir(Path(mount) / "Groups", group_id)
+        for group_id in sorted(set(group_ids))
+    ]
+    if conversation_token:
+        shared_roots.append(scoped_user_dir(Path(mount) / "Channels", conversation_token))
+    shared_roots = [root for root in shared_roots if root is not None]
+    roots.extend(shared_roots)
     # Every task copies its Talk files now, into `temp_dir` (tmpfs on the
     # stack), so they take the cap the local workspace's fetch applies.
     talk_cap = max(0, int(config.talk.attachment_max_mb)) * 1024 * 1024
+    upload_cap = max(0, int(config.web.chat.max_attachment_mb)) * 1024 * 1024
     staged: list[str] = []
     used: set[str] = set()
     for raw in attachments:
@@ -851,12 +870,22 @@ def stage_attachments(
             staged.append(raw)
             continue
         src_fd, source = opened
+        shared = source.anchor in shared_roots
+        if shared and source.parts[0] != SHARED_ATTACHMENTS_DIR:
+            os.close(src_fd)
+            staged.append(raw)
+            continue
         leaf = Path(source.parts[-1])
-        limit = None if own is not None and source.anchor == own else talk_cap
+        if shared:
+            limit = upload_cap
+        elif own is not None and source.anchor == own:
+            limit = None
+        else:
+            limit = talk_cap
         if limit is not None and os.fstat(src_fd).st_size > limit:
             os.close(src_fd)
             logger.warning(
-                "attachment %s not staged: over [talk] attachment_max_mb", leaf.name,
+                "attachment %s not staged: over its size cap", leaf.name,
             )
             staged.append(raw)
             continue
@@ -8832,6 +8861,20 @@ def _ambient_memory_off(
         return True
 
 
+def _user_group_ids(
+    config: Config,
+    task: db.Task,
+    conn: "db.sqlite3.Connection | None",
+) -> list[str]:
+    """The groups the task's user is a current member of, or none on any error."""
+    try:
+        with db.get_db_if_present(config.db_path, conn) as c:
+            return [] if c is None else db.list_user_groups(c, task.user_id)
+    except Exception as exc:  # noqa: BLE001 — unreadable means no group copies
+        logger.warning("could not read the groups for task %s: %s", task.id, exc)
+        return []
+
+
 def _resolve_task_groups(
     config: Config,
     task: db.Task,
@@ -9117,6 +9160,8 @@ def execute_task(
     task.attachments = stage_attachments(
         config, task.attachments, attachments_dir(control_dir),
         user_id=task.user_id, files_withheld="files" in _withheld,
+        group_ids=_user_group_ids(config, task, conn) if task.attachments else (),
+        conversation_token=task.conversation_token,
     )
 
     # Pre-transcribe audio attachments so skill selection sees real text.

@@ -5688,10 +5688,11 @@ def _room_events_batch(
     truncated = len(rows) > want
     events: list[dict] = []
     total = 0
+    attachment_access: dict = {}
     for r in rows[:want]:
         d = _cross_room_message_dict(
             r, username, about_names=about_names, parked=parked, mail_views=mail_views,
-            noted=noted, note_parts=note_parts,
+            noted=noted, note_parts=note_parts, attachment_access=attachment_access,
         )
         if r["msg_id"] in undeletable:
             d["deletable"] = False
@@ -11058,7 +11059,9 @@ def _row_attachment_names(row, *, message_column: bool = True) -> list[str] | No
     return [os.path.basename(str(p)) for p in paths]
 
 
-def _row_attachment_paths(row, username: str, *, message_column: bool = True):
+def _row_attachment_paths(
+    row, username: str, *, message_column: bool = True, access: dict | None = None,
+):
     """Workspace paths the caller's attachment chips can be linked at, parallel
     to `_row_attachment_names`, or None when none of them can be.
 
@@ -11067,10 +11070,11 @@ def _row_attachment_paths(row, username: str, *, message_column: bool = True):
     predating that column, and for the `tasks` gap-fill rows — a derivation
     from the host paths still on the task.
 
-    Both are re-scoped to **the caller's own** workspace, because a room is
-    shared: a co-member sees the chip, but `/chat/files` serves only the
-    caller's own files and would refuse the path. Offering it as a link would
-    promise a download the endpoint then 403s.
+    Both are re-scoped to what **the caller** can open, because a room is
+    shared: a co-member sees the chip, and `/chat/files` would refuse them a
+    path in the sender's home. A path in a shared room's folder or its group's
+    folder (`transport.web.room_uploads`) is offered to a current member of
+    that room or group, the places `/chat/files` serves them.
     """
     from istota.transport.ingest import workspace_attachment_paths
 
@@ -11081,11 +11085,7 @@ def _row_attachment_paths(row, username: str, *, message_column: bool = True):
         except (TypeError, ValueError):
             stored = None
         if isinstance(stored, list) and stored:
-            prefix = f"/Users/{username}/"
-            scoped = [
-                p if isinstance(p, str) and p.startswith(prefix) else None
-                for p in stored
-            ]
+            scoped = _readable_attachment_paths(stored, username, access)
             return scoped if any(scoped) else None
     raw_paths = None
     if not message_column and "attachments" in keys:
@@ -11100,10 +11100,54 @@ def _row_attachment_paths(row, username: str, *, message_column: bool = True):
         return None
     if not isinstance(paths, list) or not paths:
         return None
-    return workspace_attachment_paths(_config, username, [str(p) for p in paths])
+    derived = workspace_attachment_paths(_config, username, [str(p) for p in paths])
+    if not derived:
+        return None
+    scoped = _readable_attachment_paths(derived, username, access)
+    return scoped if any(scoped) else None
 
 
-def _row_attachment_fields(row, username: str, *, message_column: bool = True) -> dict:
+def _readable_attachment_paths(
+    paths: list, username: str, access: dict | None = None,
+) -> list[str | None]:
+    """Each stored chip path the caller may open, else None in its place.
+
+    ``access`` caches the membership answers; a caller rendering a page of
+    rows passes one dict for the page so each room or group is asked once.
+    """
+    from istota import db
+
+    own = f"/Users/{username}/"
+    out: list[str | None] = []
+    shared: dict[tuple[str, str], bool] = access if access is not None else {}
+    for path in paths:
+        if not isinstance(path, str):
+            out.append(None)
+            continue
+        if path.startswith(own):
+            out.append(path)
+            continue
+        parts = path.split("/")
+        if len(parts) < 4 or parts[0] != "" or parts[1] not in ("Channels", "Groups"):
+            out.append(None)
+            continue
+        key = (parts[1], parts[2])
+        if key not in shared:
+            try:
+                with db.get_db(_config.db_path) as conn:
+                    if key[0] == "Groups":
+                        shared[key] = db.is_group_member(conn, key[1], username)
+                    else:
+                        shared[key] = db.is_room_member(conn, key[1], username)
+            except sqlite3.Error:
+                shared[key] = False
+        out.append(path if shared[key] else None)
+    return out
+
+
+def _row_attachment_fields(
+    row, username: str, *, message_column: bool = True, access: dict | None = None,
+) -> dict:
     """The attachment keys a history row contributes to its payload, if any.
 
     `attachments` are the chip labels; `attachment_paths` is the positional
@@ -11114,7 +11158,9 @@ def _row_attachment_fields(row, username: str, *, message_column: bool = True) -
     if not names:
         return {}
     out: dict = {"attachments": names}
-    paths = _row_attachment_paths(row, username, message_column=message_column)
+    paths = _row_attachment_paths(
+        row, username, message_column=message_column, access=access,
+    )
     if paths:
         out["attachment_paths"] = paths
     return out
@@ -11522,6 +11568,7 @@ def _chat_room_messages(
 
     messages: list[dict] = []
     seen: set[tuple[str, object]] = set()  # (role, task_id) already rendered
+    attachment_access: dict = {}
 
     # 1. Durable store turns (authoritative).
     for r in reversed(msg_rows):  # oldest-first
@@ -11535,7 +11582,7 @@ def _chat_room_messages(
                 "msg_id": r["msg_id"], "starred": bool(r["starred"]),
                 **_user_row_display(r, username, mail=mail_view),
             }
-            d.update(_row_attachment_fields(r, username))
+            d.update(_row_attachment_fields(r, username, access=attachment_access))
         else:  # assistant — a stored assistant row is by definition a completed turn
             d = _assistant_message_dict(r, r["body"], r["status"] or "completed")
             _decorate_outgoing_mail(d, mail_view)
@@ -11563,7 +11610,9 @@ def _chat_room_messages(
                 "role": "user", "text": r["prompt"], "task_id": tid,
                 "created_at": _turn_created_at(r),
             }
-            d.update(_row_attachment_fields(r, username, message_column=False))
+            d.update(_row_attachment_fields(
+                r, username, message_column=False, access=attachment_access,
+            ))
             messages.append(d)
             seen.add(("user", tid))
         status = r["status"]
@@ -11785,6 +11834,7 @@ def _chat_create_web_task(
     *,
     report_replay: bool = False,
     provider: str | None = None,
+    attachments_out: list[str] | None = None,
 ) -> tuple[str, int | None]:
     """Rate-limited web-task creation. Returns ``("ok", task_id)``,
     ``("recorded", message_id)`` when the speech gate stored the turn without
@@ -11806,11 +11856,17 @@ def _chat_create_web_task(
     A parent that is a relay question addressed to this user makes the send an
     answer: `relay_answer` is the exact text offered, and the task is created
     by `message_relays.accept_room_reply` in this same transaction.
+
+    In a shared room the uploads move into the room's shared folder
+    (`transport.web.room_uploads`) once every refusal above has passed and
+    the send is not a replay, and back again if no turn was stored.
+    ``attachments_out`` receives the paths a stored turn carries.
     """
     from istota import confirmations, db
     from istota.relay import relays as message_relays
     from istota.transport import classify_ahead, record_inbound
     from istota.transport.web import addressed_to_bot_in_text
+    from istota.transport.web.room_uploads import move_back, move_into_room
     chat = _config.web.chat
     addressed = addressed_to_bot_in_text(
         text, (_config.bot_name, _config.talk.bot_username),
@@ -11924,16 +11980,25 @@ def _chat_create_web_task(
                     "Cancelled %d pending confirmation(s) in %s for %s (new message)",
                     cancelled, token, username,
                 )
-        if relay is not None:
-            _outcome, task_id = message_relays.accept_room_reply(
-                conn, _config, actor_user_id=username, relay_id=relay["id"], surface="web",
-                inbound_id=None, text=relay_answer if relay_answer is not None else text,
-                task_text=text, channel=token, attachments=attachments or None,
-                attachment_names=attachment_names or None, client_msg_id=client_msg_id,
-                reply_to_id=reply_to_msg_id, model=model, effort=effort,
-                model_prefix_used=not apply_room_default,
-            )
-            return ("ok", task_id)
+        renamed: list[tuple[str, str]] = []
+        if attachments and not replaying:
+            # Under the write lock, so the refusals above and the turn below
+            # decide together: on an rclone mount each move is a server-side
+            # call, and that is the price of never sharing a refused send's file.
+            attachments, renamed = move_into_room(_config, conn, token, username, attachments)
+        try:
+            if relay is not None:
+                _outcome, task_id = message_relays.accept_room_reply(
+                    conn, _config, actor_user_id=username, relay_id=relay["id"], surface="web",
+                    inbound_id=None, text=relay_answer if relay_answer is not None else text,
+                    task_text=text, channel=token, attachments=attachments or None,
+                    attachment_names=attachment_names or None, client_msg_id=client_msg_id,
+                    reply_to_id=reply_to_msg_id, model=model, effort=effort,
+                    model_prefix_used=not apply_room_default,
+                )
+                if attachments_out is not None:
+                    attachments_out[:] = attachments or []
+                return ("ok", task_id)
         # Route through the shared inbound helper so the web user turn lands in
         # the canonical `messages` store (and the room is registered) exactly
         # like Talk — instead of living only in tasks.prompt.
@@ -11941,20 +12006,27 @@ def _chat_create_web_task(
         # origin (streamed over SSE) plus a push mirror to a bound Talk room, if
         # any. For a web-only room it resolves to just the web stream (same as
         # the old "web").
-        result = record_inbound(
-            conn, _config, surface="web", surface_ref=token, user_id=username,
-            text=text, source_type="web", output_target="room", priority=5,
-            attachments=attachments or None, model=model, effort=effort,
-            provider=provider,
-            apply_room_default=apply_room_default,
-            attachment_names=attachment_names or None,
-            client_msg_id=client_msg_id,
-            reply_to_canonical_id=reply_to_msg_id,
-            reply_to_content=reply_to_content,
-            addressed_to_bot=addressed,
-            classified=classified,
-            about_room_token=about_room_token,
-        )
+            result = record_inbound(
+                conn, _config, surface="web", surface_ref=token, user_id=username,
+                text=text, source_type="web", output_target="room", priority=5,
+                attachments=attachments or None, model=model, effort=effort,
+                provider=provider,
+                apply_room_default=apply_room_default,
+                attachment_names=attachment_names or None,
+                client_msg_id=client_msg_id,
+                reply_to_canonical_id=reply_to_msg_id,
+                reply_to_content=reply_to_content,
+                addressed_to_bot=addressed,
+                classified=classified,
+                about_room_token=about_room_token,
+            )
+        except BaseException:
+            move_back(_config, renamed)
+            raise
+        if result.message_id is None or result.outcome == "replayed":
+            move_back(_config, renamed)
+        elif attachments_out is not None:
+            attachments_out[:] = attachments or []
     if result.gate_reason == "vetoed":
         return ("room_off", 0)
     if report_replay and result.outcome == "replayed":
@@ -13816,7 +13888,7 @@ def _apply_noted(d: dict, noted: tuple[int, dict | None] | None) -> None:
 def _cross_room_message_dict(
     r, username: str, *, about_names: dict | None = None, parked: dict | None = None,
     mail_views: dict | None = None, noted: dict | None = None,
-    note_parts: dict | None = None,
+    note_parts: dict | None = None, attachment_access: dict | None = None,
 ) -> dict:
     """One `db._CROSS_ROOM_COLUMNS` row → the history payload shape.
 
@@ -13849,7 +13921,7 @@ def _cross_room_message_dict(
             # The bot may still decline this turn (#675), so nobody follows its
             # task: an answer arrives as its stored row, a decline as nothing.
             d["declinable"] = True
-        d.update(_row_attachment_fields(r, username))
+        d.update(_row_attachment_fields(r, username, access=attachment_access))
     elif r["role"] == "assistant":
         d = _assistant_message_dict(r, r["body"], r["status"] or "completed")
         _decorate_outgoing_mail(d, (mail_views or {}).get(r["room_token"]))
@@ -13914,8 +13986,10 @@ def _chat_aggregate_messages(
     oldest_cursor = (
         {"ts": rows[-1]["created_at"], "id": rows[-1]["msg_id"]} if rows else None
     )
+    attachment_access: dict = {}
     messages = [_cross_room_message_dict(r, username, about_names=about_names,
-                                         mail_views=mail_views)
+                                         mail_views=mail_views,
+                                         attachment_access=attachment_access)
                 for r in reversed(rows)]
     for m in messages:
         if m["msg_id"] in undeletable:
@@ -14295,6 +14369,7 @@ async def chat_send_message(
                 }
             # Nothing was parked — "yes" is just a message. Fall through.
 
+    sent_attachments: list[str] = []
     outcome, value = await asyncio.to_thread(
         _chat_create_web_task, username, room.token, text, attachments,
         model_override, effort_override, not model_prefix_used,
@@ -14304,7 +14379,9 @@ async def chat_send_message(
         text if model_prefix_used else raw_text,
         about_room,
         provider=provider_override,
+        attachments_out=sent_attachments,
     )
+    moved_fields = _moved_attachment_fields(username, attachments, sent_attachments)
     if outcome == "about_room_refused":
         return JSONResponse({"error": ABOUT_ROOM_REFUSED}, status_code=400)
     if outcome == "rate_limited":
@@ -14332,13 +14409,13 @@ async def chat_send_message(
         await _mirror_web_turn_as_user(
             username, room.token, text, None, reply_to_msg_id, message_id=value,
         )
-        return {"task_id": None, "message_id": value, "status": "recorded"}
+        return {"task_id": None, "message_id": value, "status": "recorded", **moved_fields}
     if outcome == "declinable":
         task_id, message_id = value
         await _mirror_web_turn_as_user(
             username, room.token, text, task_id, reply_to_msg_id,
         )
-        return {"task_id": None, "message_id": message_id, "status": "recorded"}
+        return {"task_id": None, "message_id": message_id, "status": "recorded", **moved_fields}
     task_id = value
     # Post-as-user mirror into a bound Talk room, at send time (bounded ~5s,
     # best-effort). When it succeeds the scheduler suppresses its completion-
@@ -14351,7 +14428,21 @@ async def chat_send_message(
         "status": "pending",
         "stream_url": f"/istota/api/chat/tasks/{task_id}/stream",
         "snapshot_url": f"/istota/api/chat/tasks/{task_id}/events",
+        **moved_fields,
     }
+
+
+def _moved_attachment_fields(username: str, sent: list[str], stored: list[str]) -> dict:
+    """``attachment_paths`` for the send's response when the turn moved its
+    uploads into a shared folder, else nothing: the path the upload route
+    returned names the inbox copy, which is gone, so the sender's own chip
+    needs the new one."""
+    if not stored or stored == sent:
+        return {}
+    from istota.transport.ingest import workspace_attachment_paths
+
+    chips = workspace_attachment_paths(_config, username, stored) or [None] * len(stored)
+    return {"attachment_paths": chips}
 
 
 _CONFIRM_FROM_PRIVATE_CHAT = (

@@ -185,6 +185,31 @@ describe('chat store — attachment chips', () => {
     expect(user?.attachmentPaths).toEqual(['/Users/alice/inbox/web-chat/note-a1.txt']);
   });
 
+  it('relinks the chip when the send moved the file into a shared folder', async () => {
+    // A send into a shared room moves the upload out of the inbox, so the
+    // path the upload returned no longer names a file.
+    api.getRoomMessages.mockResolvedValue(history([]));
+    api.sendChatMessage.mockResolvedValue({
+      ok: true,
+      status: 200,
+      task_id: 16,
+      attachment_paths: ['/Groups/family/attachments/2026-12-06/note-a1.txt'],
+    });
+    api.getTaskEvents.mockResolvedValue({ events: [] });
+    const s = await freshSession();
+    await s.init();
+    await s.send('read this', [
+      {
+        path: '/mnt/nc/Users/alice/inbox/web-chat/2026-12-06/note-a1.txt',
+        name: 'note.txt',
+        size: 11,
+        workspace_path: '/Users/alice/inbox/web-chat/2026-12-06/note-a1.txt',
+      },
+    ]);
+    const user = get(s.messages).find((m) => m.role === 'user');
+    expect(user?.attachmentPaths).toEqual(['/Groups/family/attachments/2026-12-06/note-a1.txt']);
+  });
+
   it('leaves the optimistic chip inert when the upload gave no path', async () => {
     api.getRoomMessages.mockResolvedValue(history([]));
     api.sendChatMessage.mockResolvedValue({ ok: true, status: 200, task_id: 15 });

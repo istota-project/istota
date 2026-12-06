@@ -4254,6 +4254,9 @@ export interface SendResult {
   // stream. `message_id` is the stored row's canonical id.
   recorded?: boolean;
   message_id?: number;
+  // Set when the send moved its uploads into a shared room's folder: the chip
+  // paths to link, positional against the attachments sent.
+  attachment_paths?: (string | null)[];
 }
 
 export interface TaskEventDTO {

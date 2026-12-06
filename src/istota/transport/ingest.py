@@ -148,27 +148,37 @@ def workspace_attachment_paths(
     row, which retention deletes long before the transcript stops showing the
     turn.
 
-    An attachment outside the sender's own workspace resolves to None rather
-    than being dropped — the list is positional against the display names, and
-    an inert chip is the intended outcome for a file the endpoint could not
-    serve anyway (a Talk attachment under `/Talk`, an upload that fell back to
-    the temp dir on a mountless deployment).
+    A web upload sent into a shared room has been moved to the room's or its
+    group's folder (`transport.web.room_uploads`), which maps to
+    ``/Channels/<token>/…`` or ``/Groups/<id>/…``; the reader decides whether
+    the viewer may follow it.
+
+    Anything else resolves to None rather than being dropped — the list is
+    positional against the display names, and an inert chip is the intended
+    outcome for a file the endpoint could not serve anyway (a Talk attachment
+    under `/Talk`, an upload that fell back to the temp dir on a mountless
+    deployment).
     """
     if not attachments:
         return None
-    root = config.workspace_root(user_id)
-    if root is None:
+    workspace = config.workspace_root()
+    if workspace is None or config.workspace_root(user_id) is None:
         return None
-    real_root = os.path.normpath(str(root))
+    real_root = os.path.normpath(str(workspace))
     out: list[str | None] = []
     for host_path in attachments:
         real = os.path.normpath(str(host_path))
-        if real.startswith(real_root + os.sep):
-            relative = real[len(real_root) + 1:].replace(os.sep, "/")
-            out.append(f"/Users/{user_id}/{relative}")
-        else:
-            out.append(None)
+        parts = (
+            real[len(real_root) + 1:].split(os.sep)
+            if real.startswith(real_root + os.sep) else []
+        )
+        shared = len(parts) > 2 and parts[0] in _SHARED_ATTACHMENT_ROOTS
+        own = len(parts) > 2 and parts[:2] == ["Users", user_id]
+        out.append("/" + "/".join(parts) if shared or own else None)
     return out if any(out) else None
+
+
+_SHARED_ATTACHMENT_ROOTS = ("Channels", "Groups")
 
 
 @dataclass(frozen=True)
