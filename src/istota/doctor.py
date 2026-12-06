@@ -42,6 +42,8 @@ what happened to be imported.
 
 from __future__ import annotations
 
+import base64
+import binascii
 import errno
 import importlib.util
 import ipaddress
@@ -3872,6 +3874,10 @@ def check_secret_key(config: "Config", probe: bool) -> CheckResult:
     table that could not be read stays FAIL because it has established nothing.
     Only the count is read; no row is decrypted and no ciphertext is selected.
 
+    A present key past the floor that is not 64 hex characters WARNs: the floor
+    stops ``changeme``, not a passphrase, and the salt is fixed. An absent key
+    on an install whose backups run adds that the snapshots leave unencrypted.
+
     Spawns nothing, so it is safe under ``probe=False``. Never reports the
     value or any prefix of it: a ``CheckResult`` is rendered into the boot log
     and the admin dashboard.
@@ -3884,8 +3890,10 @@ def check_secret_key(config: "Config", probe: bool) -> CheckResult:
     raw = os.environ.get(var, "").strip()
 
     if secrets_store.secret_key_available():
+        if not _DOCUMENTED_KEY_FORM.fullmatch(raw):
+            return _undocumented_key_form(name, var, len(raw), "")
         return CheckResult(
-            name, OK, f"{var} is set and meets the length floor",
+            name, OK, f"{var} is set in the documented 64-hex form",
         )
 
     if raw:
@@ -3907,6 +3915,10 @@ def check_secret_key(config: "Config", probe: bool) -> CheckResult:
     env_file, file_key = _secret_key_from_env_file(config, var)
     if file_key:
         if len(file_key) >= floor:
+            if not _DOCUMENTED_KEY_FORM.fullmatch(file_key):
+                return _undocumented_key_form(
+                    name, var, len(file_key), f" in {env_file}, which the daemon sources at start-up,",
+                )
             return CheckResult(
                 name,
                 OK,
@@ -3951,13 +3963,14 @@ def check_secret_key(config: "Config", probe: bool) -> CheckResult:
     # that could not be read has not established that nothing is stored, so it
     # keeps the FAIL.
     stored = _stored_secret_count(config)
+    backups = _unencrypted_backups_clause(config)
     if stored == 0:
         return CheckResult(
             name,
             WARN,
             f"{var} is not set and the secrets table is empty, so the "
             f"encrypted store is off — nothing is unreachable yet, but every "
-            f"attempt to store a credential will raise",
+            f"attempt to store a credential will raise{backups}",
             remedy=_secret_key_remedy(config),
         )
     counted = (
@@ -3970,8 +3983,55 @@ def check_secret_key(config: "Config", probe: bool) -> CheckResult:
         FAIL,
         f"{var} is not set, so {counted}can be neither encrypted nor read "
         f"back — the secrets table is unreachable and a connected service "
-        f"reports as unconfigured rather than as broken",
+        f"reports as unconfigured rather than as broken{backups}",
         remedy=_secret_key_remedy(config),
+    )
+
+
+#: The form `istota setup` and the stack's entrypoint generate
+#: (`secrets.token_hex(32)`), and the one `credentials/store.py` documents.
+_DOCUMENTED_KEY_FORM = re.compile(r"[0-9a-fA-F]{64}")
+
+
+def _undocumented_key_form(name: str, var: str, length: int, where: str) -> CheckResult:
+    """A master key past the length floor that is not 64 hex characters.
+
+    The store stretches whatever it is given with scrypt under a fixed salt, so
+    a passphrase holds only the entropy its words carry, where the generated
+    form holds 256 bits. Only the length is reported.
+    """
+    return CheckResult(
+        name,
+        WARN,
+        f"{var}{where} is {length} characters and not in the documented form "
+        f"of 64 hex characters, so its strength is whatever the value carries "
+        f"rather than the 256 bits of a generated key",
+        remedy=(
+            "Leave it in place on an install that has stored credentials: "
+            "everything sealed under it becomes unreadable with a new key, and "
+            "there is no re-key command. On a new install, replace it before "
+            "storing anything, with `python3 -c \"import secrets; "
+            "print(secrets.token_hex(32))\"`."
+        ),
+    )
+
+
+def _unencrypted_backups_clause(config: "Config") -> str:
+    """What a missing master key costs the database backups, or ``""``.
+
+    Backups take their key from the master key, so with none they go out as
+    plain gzip. Said only where backups run and have somewhere to go.
+    """
+    from istota.maintenance.db_backup import backup_destination  # noqa: PLC0415
+
+    try:
+        if not config.scheduler.db_backup_enabled or backup_destination(config) is None:
+            return ""
+    except Exception:  # noqa: BLE001 - a check never raises
+        return ""
+    return (
+        "; database snapshots and config copies also leave the host "
+        "unencrypted, and encrypting them needs this key"
     )
 
 
@@ -4403,7 +4463,7 @@ def check_secret_key_separation(config: "Config", probe: bool) -> CheckResult:
     destination = backup_destination(config)
     if destination is not None:
         roots.append(destination.resolve())
-    files = [Path("/data/.secret_key"), _secret_key_env_file(config)]
+    files = [_STACK_KEY_FILES[0], _secret_key_env_file(config)]
     colocated = []
     for path in files:
         if path is not None and path.is_file():
@@ -4421,6 +4481,142 @@ def check_secret_key_separation(config: "Config", probe: bool) -> CheckResult:
         detail += "; credential backup recipients could not be checked"
     return CheckResult("security.key_separation", WARN if colocated else OK, detail,
         remedy="Back up the secret key separately from the database and its backups, or enable an age credential backup." if colocated else "")
+
+
+#: The stack's master key and the web-only token key, as the entrypoint writes
+#: them (0600, uid 10001). The first is also `security.key_separation`'s.
+_STACK_KEY_FILES = (Path("/data/.secret_key"), Path("/data/.web_token_key"))
+
+#: Where compose mounts the secret files `istota setup` writes 0400.
+_SECRET_FILES_DIR = Path("/run/secrets")
+
+
+def check_key_file_modes(config: "Config", probe: bool) -> CheckResult:
+    """Plaintext key files that a group or other account can read or write.
+
+    Covers the master key, the web token key, the stack's secret files and the
+    `istota.env` that `istota serve` sources. The other plaintext keys have
+    their own checks: `push.signing_key`, `push.credentials`, `push.relay`,
+    `security.credential_broker.ca`, `whatsapp.baileys_session` and
+    `models.catalogue`. An empty secret file is an unused credential and is
+    skipped. Stats only; never opens a file.
+
+    A WARN rather than the push key's FAIL: the testbed writes its secret
+    files 0444 on purpose (a bind mount keeps the host's owner), and a FAIL
+    there would page on every run of the smoke and full tiers.
+    """
+    name = "security.key_file_modes"
+    candidates: list[Path] = list(_STACK_KEY_FILES)
+    env_file = _secret_key_env_file(config)
+    if env_file is not None:
+        candidates.append(env_file)
+    unreadable_dir = ""
+    try:
+        if _SECRET_FILES_DIR.is_dir():
+            candidates.extend(sorted(_SECRET_FILES_DIR.iterdir()))
+    except OSError as exc:
+        unreadable_dir = f"; {_SECRET_FILES_DIR} could not be listed ({type(exc).__name__})"
+
+    checked = 0
+    loose: list[str] = []
+    for path in candidates:
+        try:
+            info = path.stat()
+        except OSError:
+            continue
+        if not stat.S_ISREG(info.st_mode) or info.st_size == 0:
+            continue
+        checked += 1
+        mode = stat.S_IMODE(info.st_mode)
+        if mode & 0o077:
+            loose.append(f"{path} ({mode:04o})")
+
+    remedy = ("chmod 0600 each file named (0400 under secrets/ on the VM), owned by the "
+              "account the daemon runs as (uid 10001 on the stack).")
+    if loose:
+        return CheckResult(
+            name, WARN,
+            f"{len(loose)} of {checked} plaintext key file(s) are open to group or others: "
+            + ", ".join(loose) + unreadable_dir,
+            remedy=remedy,
+        )
+    if unreadable_dir:
+        return CheckResult(name, WARN, f"{checked} key file(s) are private{unreadable_dir}",
+                           remedy=f"Check that {_SECRET_FILES_DIR} is readable by the daemon's account.")
+    if not checked:
+        return CheckResult(name, SKIP, "no plaintext key file at the known places; keys come from "
+                           "the environment")
+    return CheckResult(name, OK, f"{checked} plaintext key file(s), none open to group or others")
+
+
+def _looks_like_fernet(value: object) -> bool:
+    """Whether a stored cell has the shape of a Fernet token, without a key.
+
+    base64url of version byte 0x80, an 8-byte time, a 16-byte IV, at least one
+    16-byte cipher block and a 32-byte HMAC. A plaintext OAuth token
+    (`ya29.…`, `1//…`) is never that shape.
+    """
+    if isinstance(value, bytes):
+        try:
+            value = value.decode("ascii")
+        except UnicodeDecodeError:
+            return False
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_-]+={0,2}", value):
+        return False
+    try:
+        raw = base64.urlsafe_b64decode(value)
+    except (ValueError, binascii.Error):
+        return False
+    return len(raw) >= 73 and raw[0] == 0x80 and (len(raw) - 57) % 16 == 0
+
+
+def check_google_oauth_sealed(config: "Config", probe: bool) -> CheckResult:
+    """Rows in `google_oauth_tokens` whose tokens are not sealed.
+
+    `db._migrate_google_oauth_encryption` seals plaintext rows at `istota init`,
+    and only when the master key is there, so an install that had none at
+    boot keeps them as written. Judged by shape, so it needs no key and
+    decrypts nothing; a count, never a user id.
+    """
+    import sqlite3
+    from contextlib import closing
+
+    name = "security.google_oauth_sealed"
+    db_path = Path(getattr(config, "db_path", "") or "")
+    if not db_path.name or not db_path.exists():
+        return CheckResult(name, SKIP, "no framework database")
+    try:
+        with closing(sqlite_util.connect_read_only(db_path)) as conn:
+            rows = conn.execute(
+                "SELECT access_token, refresh_token FROM google_oauth_tokens"
+            ).fetchall()
+    except sqlite3.OperationalError as exc:
+        if "no such table" in str(exc):
+            return CheckResult(name, SKIP, "no google_oauth_tokens table")
+        return CheckResult(name, WARN, f"could not read Google OAuth tokens: {type(exc).__name__}",
+                           remedy="Check the framework database (`istota doctor --only runtime.framework_db`).")
+    except Exception as exc:  # noqa: BLE001 - a check never raises
+        return CheckResult(name, WARN, f"could not read Google OAuth tokens: {type(exc).__name__}",
+                           remedy="Check the framework database (`istota doctor --only runtime.framework_db`).")
+    if not rows:
+        return CheckResult(name, OK, "no Google OAuth tokens stored")
+    unsealed = sum(1 for access, refresh in rows
+                   if not (_looks_like_fernet(access) and _looks_like_fernet(refresh)))
+    if not unsealed:
+        return CheckResult(name, OK, f"{len(rows)} Google OAuth row(s), every token sealed")
+    from istota.credentials import store as secrets_store  # noqa: PLC0415
+
+    if secrets_store.secret_key_available():
+        remedy = ("Restart the daemon: `istota init` seals plaintext rows at start. If they stay, "
+                  "the user disconnects and reconnects Google.")
+    else:
+        remedy = ("Set ISTOTA_SECRET_KEY (see security.secret_key) and restart the daemon, which "
+                  "seals them; until then they are plain text in the database and its snapshots.")
+    return CheckResult(
+        name, WARN,
+        f"{unsealed} of {len(rows)} Google OAuth row(s) hold a token that is not sealed",
+        remedy=remedy,
+    )
 
 
 def check_credential_isolation(config: "Config", probe: bool) -> CheckResult:
@@ -11794,6 +11990,8 @@ CHECKS: tuple[tuple[str, Check], ...] = (
     ("security.secret_key", check_secret_key),
     ("security.admins", check_admins),
     ("security.key_separation", check_secret_key_separation),
+    ("security.key_file_modes", check_key_file_modes),
+    ("security.google_oauth_sealed", check_google_oauth_sealed),
     ("security.credential_library", check_credential_library),
     ("security.credential_isolation", check_credential_isolation),
     ("security.wallet", check_wallet),
@@ -11951,6 +12149,9 @@ CHECK_SCOPES: dict[str, str] = {
     "security.secret_key": DEPLOYMENT,
     "security.admins": DEPLOYMENT,
     "security.key_separation": DEPLOYMENT,
+    # Deployment: the stack's key files and the install's own database.
+    "security.key_file_modes": DEPLOYMENT,
+    "security.google_oauth_sealed": DEPLOYMENT,
     "security.credential_library": IMAGE,
     # Deployment, not image: every question it asks is about an install — which
     # users a rendered config declares, a file on that install's workspace, and

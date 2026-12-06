@@ -152,6 +152,7 @@ const sidebars: SidebarsConfig = {
         'reference/doctor-checks',
         'reference/skills-index',
         'reference/environment-variables',
+        'reference/encryption',
         'reference/private-push-v1',
       ],
     },

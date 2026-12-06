@@ -60,9 +60,11 @@ A `skip` is not a pass. The forge checks skip when no forge token is configured,
 | `security.proxy_peer_check` | The skill proxy can tell its own task's processes from others |
 | `security.credential_broker` | The credential broker is ready, without generating a CA or reading a secret |
 | `security.skill_model_credential` | A skill CLI that calls a model of its own (the code review) can authenticate |
-| `security.secret_key` | The encrypted secrets store has a master key of sufficient length |
+| `security.secret_key` | The encrypted secrets store has a master key of sufficient length, in the generated form of 64 hex characters; with no key and backups on, says the snapshots leave the host unencrypted |
 | `security.admins` | Fails when two or more users are configured and nobody is an admin |
 | `security.key_separation` | Key files are not stored beside the databases or backups they protect |
+| `security.key_file_modes` | The master key, the web token key, the stack's secret files and `istota.env` are not open to group or others |
+| `security.google_oauth_sealed` | Every stored Google OAuth token is sealed with the master key, counted without decrypting |
 | `security.credential_library` | The KeePass import and export libraries are installed. *image* |
 | `security.credential_isolation` | Credential vaults for several users are kept apart by the sandbox |
 | `security.credential_backup` | Scheduled credential backups to registered recipients are not failing or overdue |
