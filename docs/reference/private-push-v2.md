@@ -44,7 +44,7 @@ The suite was checked against published vectors before anything else in version 
 - X-Wing: the vector for KEM `0x647a`, HKDF-SHA256 and ChaCha20-Poly1305. Its 32-byte private seed expands (as under Device key, below) to the published 1216-byte public key, and its first message opens with `cryptography`'s KEM and KDF and decrypts to the published plaintext.
 - AES-256-GCM: the working group publishes no X-Wing vector with AES-256-GCM, so the AEAD is held by the ML-KEM-1024, HKDF-SHA384, AES-256-GCM vector, which also opens.
 
-`tests/test_push_envelope_v2.py` runs both on every test run, against the KEM, KDF and AEAD constants `envelope.py` seals with. What this does not show is CryptoKit opening a version 2 message: no CryptoKit runs in this repository, so that is not yet settled. Opening the positive vectors in `vectors.json` with CryptoKit is the first step of the app's work (istota-mobile#3), and is the test of it.
+`tests/test_push_envelope_v2.py` runs both on every test run, against the KEM, KDF and AEAD constants `envelope.py` seals with. No CryptoKit runs in this repository. Outside it, macOS 26 CryptoKit opened every positive vector in `vectors.json` with `HPKE.Ciphersuite.XWingMLKEM768X25519_SHA256_AES_GCM_256`, rebuilt each device public key from its 32-byte seed, and refused `decrypt_failure`. That is the framework iOS 26 ships, but it was not a device run, and it did not check signatures or the other negative vectors. The app's own test run on iOS is part of istota-mobile#3.
 
 ## Device key
 
