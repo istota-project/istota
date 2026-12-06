@@ -14,6 +14,7 @@ import io
 import logging
 import os
 import sqlite3
+import sys
 from pathlib import Path
 
 import pytest
@@ -174,18 +175,18 @@ class TestARunWithAMasterKey:
         assert sorted(p.name for p in (dated / "framework").iterdir()) == ["istota.db.gz.age"]
 
     def test_a_failed_seal_fails_that_database_and_uploads_nothing(self, tmp_path, monkeypatch, caplog):
-        import pyrage.passphrase
+        from istota.maintenance import age_worker
 
-        real = pyrage.passphrase.encrypt
+        real = age_worker.default_command
         calls = []
 
-        def _first_fails(data, passphrase):
-            calls.append(passphrase)
+        def _first_fails(mode, *args):
+            calls.append(mode)
             if len(calls) == 1:
-                raise pyrage.EncryptError("boom")
-            return real(data, passphrase)
+                return [sys.executable, "-c", f"raise SystemExit({age_worker.EXIT_FAILED})"]
+            return real(mode, *args)
 
-        monkeypatch.setattr(pyrage.passphrase, "encrypt", _first_fails)
+        monkeypatch.setattr(age_worker, "default_command", _first_fails)
         monkeypatch.setenv("ISTOTA_SECRET_KEY", KEY)
         cfg = _config(tmp_path)
         _with_tasks(cfg, 1)
@@ -264,6 +265,87 @@ class TestReadingASealedSnapshot:
         scratch.mkdir()
         with db_backup.plain_snapshot(sealed, scratch, key=_documented_passphrase(KEY)) as local:
             assert _tasks_in(local) == 3
+        assert list(scratch.iterdir()) == []
+
+
+class TestTheAgeWorkRunsInAChild:
+    """pyrage holds the GIL for a whole scrypt derivation and allocates 1 GiB
+    for it, so neither seal nor open may run in the process that called it."""
+
+    @pytest.fixture
+    def modes(self, monkeypatch):
+        from istota.maintenance import age_worker
+
+        real = age_worker.default_command
+        seen = []
+
+        def _recorded(mode, *args):
+            seen.append(mode)
+            return real(mode, *args)
+
+        monkeypatch.setattr(age_worker, "default_command", _recorded)
+        return seen
+
+    @pytest.fixture
+    def no_pyrage_here(self, monkeypatch):
+        import pyrage.passphrase
+
+        def _called(*args):
+            raise AssertionError("pyrage ran in the calling process")
+
+        monkeypatch.setattr(pyrage.passphrase, "encrypt", _called)
+        monkeypatch.setattr(pyrage.passphrase, "decrypt", _called)
+
+    def test_a_seal_and_an_open_each_spawn_the_worker(self, tmp_path, monkeypatch, modes, no_pyrage_here):
+        monkeypatch.setenv("ISTOTA_SECRET_KEY", KEY)
+        cfg = _config(tmp_path)
+        _with_tasks(cfg, 2)
+
+        results = db_backup.backup_databases(cfg, today=DAY)
+
+        assert {r["label"]: r["status"] for r in results}["framework"] == "ok"
+        assert modes == ["seal"]
+        sealed = tmp_path / "backups" / DAY / (FRAMEWORK + ".gz.age")
+        local = db_backup.plain_copy(sealed, tmp_path, key=db_backup.backup_passphrase())
+        try:
+            assert _tasks_in(local) == 2
+        finally:
+            local.unlink()
+        assert modes == ["seal", "open"]
+
+    def _crashing(self, monkeypatch, script: str) -> None:
+        from istota.maintenance import age_worker
+
+        monkeypatch.setattr(age_worker, "default_command", lambda mode, *a: [sys.executable, "-c", script])
+
+    def test_a_child_killed_mid_seal_fails_the_database_and_uploads_nothing(self, tmp_path, monkeypatch):
+        self._crashing(monkeypatch, "import os, signal; os.kill(os.getpid(), signal.SIGKILL)")
+        monkeypatch.setenv("ISTOTA_SECRET_KEY", KEY)
+        cfg = _config(tmp_path)
+        _with_tasks(cfg, 1)
+
+        results = db_backup.backup_databases(cfg, today=DAY)
+
+        framework = next(r for r in results if r["label"] == "framework")
+        assert framework["status"] == "error"
+        assert "killed" in framework["error"]
+        assert not list((tmp_path / "backups" / DAY).rglob("*istota.db*"))
+
+    @pytest.mark.parametrize("script", [
+        "import os, signal; os.kill(os.getpid(), signal.SIGKILL)",
+        "raise SystemExit(4)",
+        # Part of a gzip stream, then killed: what a child dying mid-answer leaves.
+        "import os, signal, sys; sys.stdin.buffer.read(); sys.stdout.buffer.write(b'\\x1f\\x8b\\x08\\x00');"
+        " sys.stdout.flush(); os.kill(os.getpid(), signal.SIGKILL)",
+    ], ids=["killed", "failed", "killed-mid-answer"])
+    def test_a_child_that_fails_an_open_reads_as_unreadable(self, tmp_path, monkeypatch, sealed_framework, script):
+        sealed = _plant(tmp_path / DAY, FRAMEWORK, sealed_framework)
+        scratch = tmp_path / "scratch"
+        scratch.mkdir()
+        self._crashing(monkeypatch, script)
+
+        with pytest.raises(db_backup.SnapshotUnreadable):
+            db_backup.plain_copy(sealed, scratch, key=_documented_passphrase(KEY))
         assert list(scratch.iterdir()) == []
 
 

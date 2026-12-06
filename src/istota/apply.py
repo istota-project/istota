@@ -42,6 +42,7 @@ is written and the exit code stays 0, so nothing restarts for it.
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import sys
@@ -460,16 +461,32 @@ def scrubbed_config(data: bytes, environ=None) -> bytes | None:
     return render_config(document).encode("utf-8")
 
 
-def any_credential_moved(environ=None) -> bool:
-    """Whether any secret file holds a value the loader takes over an inline
-    one, so that some copy of `config.toml` could have something to scrub."""
+def newest_credential_move(environ=None, secrets_dir: Path | None = None) -> float | None:
+    """When the newest credential a scrub would remove reached its secret file:
+    the latest mtime among the files whose value the loader takes over an
+    inline one. None when no credential has moved, so no copy of `config.toml`
+    has anything to scrub. `math.inf` when one has and its file cannot be
+    dated (the value reached the environment some other way), which a caller
+    reads as: any copy may hold it.
+
+    The files are the stack's secret directory's (`deployment_secrets_dir`),
+    the ones `istota-secrets` exported into this environment.
+    """
     from istota.config_editor import schema
+    from istota.config_editor.backup import deployment_secrets_dir
 
     environ = os.environ if environ is None else environ
-    return any(
-        _overrides_inline(name, environ.get(name.upper(), ""))
-        for name in schema.file_credentials().values()
-    )
+    directory = deployment_secrets_dir(environ) if secrets_dir is None else secrets_dir
+    newest = None
+    for name in set(schema.file_credentials().values()):
+        if not _overrides_inline(name, environ.get(name.upper(), "")):
+            continue
+        try:
+            mtime = os.stat(directory / name).st_mtime
+        except (OSError, ValueError):
+            return math.inf
+        newest = mtime if newest is None else max(newest, mtime)
+    return newest
 
 
 def _overrides_inline(name: str, raw: str) -> bool:

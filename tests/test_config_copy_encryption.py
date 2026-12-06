@@ -14,7 +14,9 @@ import logging
 import os
 import sqlite3
 import stat
+import sys
 import tempfile
+import time
 import tomllib
 from pathlib import Path
 
@@ -24,7 +26,7 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 from istota import db
 from istota.config import Config, EmailConfig, NextcloudConfig, SchedulerConfig, TalkConfig, UserConfig
-from istota.maintenance import db_backup, db_restore, workspace_restore
+from istota.maintenance import age_worker, db_backup, db_restore, workspace_restore
 
 KEY = "4b" * 32
 OTHER_KEY = "a7" * 32
@@ -47,7 +49,11 @@ def _open(path: Path, master_key: str = KEY) -> bytes:
 
 
 @pytest.fixture(autouse=True)
-def _environment(monkeypatch):
+def _environment(monkeypatch, tmp_path):
+    # No secret file dates a move unless a test writes one.
+    secrets = tmp_path / "secrets"
+    secrets.mkdir()
+    monkeypatch.setenv("ISTOTA_SECRETS_DIR", str(secrets))
     monkeypatch.setattr(db_restore, "_daemon_running", lambda *a, **k: False)
     monkeypatch.setenv("ISTOTA_WORKSPACE_FSTYPE", "virtiofs")
     monkeypatch.delenv("ISTOTA_WORKSPACE_MARKER_REQUIRED", raising=False)
@@ -155,14 +161,12 @@ class TestTheCopiesAreSealed:
         assert "too-short" not in caplog.text
         assert "config copy" in caplog.text
 
-    def test_a_failed_seal_leaves_no_plaintext_behind(self, install, monkeypatch, caplog):
-        import pyrage
-        import pyrage.passphrase
-
-        def _fails(data, passphrase):
-            raise pyrage.EncryptError("boom")
-
-        monkeypatch.setattr(pyrage.passphrase, "encrypt", _fails)
+    @pytest.mark.parametrize("script", [
+        f"raise SystemExit({age_worker.EXIT_FAILED})",
+        "import os, signal; os.kill(os.getpid(), signal.SIGKILL)",
+    ], ids=["failed", "killed"])
+    def test_a_failed_seal_leaves_no_plaintext_behind(self, install, monkeypatch, caplog, script):
+        monkeypatch.setattr(age_worker, "default_command", lambda mode, *a: [sys.executable, "-c", script])
         monkeypatch.setenv("ISTOTA_SECRET_KEY", KEY)
 
         with caplog.at_level(logging.ERROR):
@@ -204,24 +208,101 @@ class TestTheScrubOnSealedCopies:
 
         assert CREDENTIAL.encode() not in _open(install.copy_dir() / "config.toml.age")
 
-    def test_with_no_credential_moved_no_sealed_copy_is_opened(self, install, monkeypatch):
+    @pytest.fixture
+    def modes(self, monkeypatch):
+        """Each mode the age worker was asked for, in order."""
+        real = age_worker.run
+        seen = []
+
+        def _recorded(mode, *args, **kwargs):
+            seen.append(mode)
+            return real(mode, *args, **kwargs)
+
+        monkeypatch.setattr(age_worker, "run", _recorded)
+        return seen
+
+    def _secret_file(self, install, value: str, *, age_seconds: float = 0) -> Path:
+        path = Path(os.environ["ISTOTA_SECRETS_DIR"]) / "istota_nextcloud_app_password"
+        path.write_text(value)
+        stamp = time.time() - age_seconds
+        os.utime(path, (stamp, stamp))
+        return path
+
+    def _age(self, path: Path, seconds: float) -> None:
+        stamp = time.time() - seconds
+        os.utime(path, (stamp, stamp))
+
+    def test_with_no_credential_moved_no_sealed_copy_is_opened(self, install, monkeypatch, modes):
         """Opening one costs a scrypt derivation; with no secret file holding
         a value there is nothing any copy could lose."""
-        import pyrage.passphrase
-
         monkeypatch.setenv("ISTOTA_SECRET_KEY", KEY)
         older = install.copy_dir()
         older.mkdir(parents=True)
         (older / "config.toml.age").write_bytes(b"not age at all")
-        opened = []
-        real = pyrage.passphrase.decrypt
-        monkeypatch.setattr(
-            pyrage.passphrase, "decrypt", lambda *a: opened.append(a) or real(*a))
 
         db_backup.copy_config_files(install.cfg(), NEXT_DAY)
 
-        assert opened == []
+        assert age_worker.OPEN not in modes
         assert (older / "config.toml.age").read_bytes() == b"not age at all"
+
+    def test_in_steady_state_no_sealed_copy_is_opened(self, install, monkeypatch, modes):
+        """A credential moved long ago, and every copy written since: each was
+        scrubbed before it was sealed, so none is opened."""
+        install.write_config(inline=False)
+        monkeypatch.setenv("ISTOTA_SECRET_KEY", KEY)
+        monkeypatch.setenv("ISTOTA_NEXTCLOUD_APP_PASSWORD", CREDENTIAL)
+        self._secret_file(install, CREDENTIAL, age_seconds=7200)
+        older = install.copy_dir()
+        older.mkdir(parents=True)
+        (older / "config.toml.age").write_bytes(b"not age at all")
+        self._age(older / "config.toml.age", 3600)
+
+        db_backup.copy_config_files(install.cfg(), NEXT_DAY)
+
+        assert age_worker.OPEN not in modes
+        assert age_worker.SEAL in modes
+        assert (older / "config.toml.age").read_bytes() == b"not age at all"
+
+    def test_a_copy_older_than_a_newly_written_secret_file_is_scrubbed(self, install, monkeypatch, modes):
+        monkeypatch.setenv("ISTOTA_SECRET_KEY", KEY)
+        db_backup.copy_config_files(install.cfg(), DAY)
+        older = install.copy_dir() / "config.toml.age"
+        assert CREDENTIAL.encode() in _open(older)
+        self._age(older, 3600)
+
+        install.write_config(inline=False)
+        self._secret_file(install, CREDENTIAL)
+        monkeypatch.setenv("ISTOTA_NEXTCLOUD_APP_PASSWORD", CREDENTIAL)
+        modes.clear()
+        db_backup.copy_config_files(install.cfg(), NEXT_DAY)
+
+        assert modes.count(age_worker.OPEN) == 1
+        assert CREDENTIAL.encode() not in _open(older)
+        assert tomllib.loads(_open(older).decode())["bot_name"] == "Zed"
+
+        # Resealed after the move, so the next run leaves it.
+        modes.clear()
+        db_backup.copy_config_files(install.cfg(), NEXT_DAY)
+        assert age_worker.OPEN not in modes
+
+    def test_a_copy_opened_and_found_clean_is_not_opened_again(self, install, monkeypatch, modes):
+        install.write_config(inline=False)
+        monkeypatch.setenv("ISTOTA_SECRET_KEY", KEY)
+        db_backup.copy_config_files(install.cfg(), DAY)
+        older = install.copy_dir() / "config.toml.age"
+        sealed_bytes = older.read_bytes()
+        self._age(older, 3600)
+        self._secret_file(install, CREDENTIAL)
+        monkeypatch.setenv("ISTOTA_NEXTCLOUD_APP_PASSWORD", CREDENTIAL)
+
+        modes.clear()
+        db_backup.copy_config_files(install.cfg(), NEXT_DAY)
+        assert modes.count(age_worker.OPEN) == 1
+        assert older.read_bytes() == sealed_bytes
+
+        modes.clear()
+        db_backup.copy_config_files(install.cfg(), NEXT_DAY)
+        assert age_worker.OPEN not in modes
 
     def test_a_copy_under_another_key_is_left_and_the_run_goes_on(self, install, monkeypatch, caplog):
         import pyrage.passphrase

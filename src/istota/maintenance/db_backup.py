@@ -44,9 +44,15 @@ encryption-audit-and-pq-hardening): ``<rel>.gz.age``, the gzip stream sealed
 with age's scrypt passphrase recipient, the passphrase derived from the master
 key (``backup_passphrase``). Symmetric, so nothing a quantum computer breaks,
 and standard age, so the stock ``age -d`` opens one with the derived
-passphrase. pyrage takes bytes, so the compressed snapshot is held in memory
-once; production's largest was about 243 MiB when this was chosen, and
-anything far past that needs a streaming design rather than a bigger box.
+passphrase. Every seal and open runs in a disposable child (``age_worker``):
+pyrage holds the GIL for the whole scrypt derivation, which age sizes at
+1 GiB and up to two seconds, and in the scheduler's process that stalled
+every thread beside the backup. This process streams the file through the
+child's pipes and holds none of it. The child holds it twice over, input and
+output, since pyrage takes bytes, beside the scrypt buffer: production's
+largest compressed snapshot was about 243 MiB when this was chosen, so a child
+peaks near 1.5 GiB, and anything far past that needs a streaming design
+rather than a bigger box.
 There is no switch: without a key the snapshot stays ``<rel>.gz``, and with a
 key that cannot seal (too short, pyrage missing, a failed seal) that database
 fails, never a plaintext fallback. Every reader takes all three forms through
@@ -76,9 +82,9 @@ from __future__ import annotations
 
 import contextlib
 import gzip
-import io
 import json
 import logging
+import math
 import os
 import re
 import shutil
@@ -96,6 +102,7 @@ from istota.lib.atomic_write import atomic_writer, write_bytes_atomic, write_tex
 from istota.lib.workspace_marker import (
     FSTYPE_ENV, MARKER_NAME, marker_present, marker_required, undeclared_mount,
 )
+from istota.maintenance import age_worker
 from istota.modules import MODULE_NAMES
 from istota.sandbox.user_scope import is_within
 
@@ -231,15 +238,13 @@ def _compress(plain: Path, packed: Path) -> None:
 
 
 def _encrypt(data: bytes, passphrase: str, what: str = "the snapshot") -> bytes:
-    """``data`` sealed to ``passphrase`` as standard age. Each call derives an
-    scrypt key at age's calibrated work factor. A failure is a RuntimeError
-    naming ``what``, never the passphrase."""
+    """``data`` sealed to ``passphrase`` as standard age, in the age worker.
+    Each call derives an scrypt key at age's calibrated work factor. A failure
+    is a RuntimeError naming ``what``, never the passphrase."""
     try:
-        import pyrage.passphrase
-
-        return pyrage.passphrase.encrypt(data, passphrase)
-    except Exception as exc:  # noqa: BLE001 - named as the step that failed
-        raise RuntimeError(f"encrypting {what} failed: {type(exc).__name__}: {exc}") from exc
+        return age_worker.run_bytes(age_worker.SEAL, passphrase, data)
+    except (age_worker.AgeWorkerError, OSError) as exc:
+        raise RuntimeError(f"encrypting {what} failed: {exc}") from exc
 
 
 def _require_key(source: Path, key: str | None) -> None:
@@ -250,20 +255,23 @@ def _require_key(source: Path, key: str | None) -> None:
         )
 
 
-def _decrypt(data: bytes, source: Path, key: str | None) -> bytes:
-    """``data``, read from the sealed ``source``, decrypted with ``key`` (the
-    backup passphrase)."""
-    _require_key(source, key)
-    import pyrage
-    import pyrage.passphrase
-
-    try:
-        return pyrage.passphrase.decrypt(data, key)
-    except pyrage.DecryptError as exc:
-        raise SnapshotUnreadable(
+def _unreadable(source: Path, exc: age_worker.AgeWorkerError) -> SnapshotUnreadable:
+    if isinstance(exc, age_worker.AgeRefused):
+        return SnapshotUnreadable(
             f"{source} does not decrypt: it was sealed under another master key, "
             "or the file is damaged"
-        ) from exc
+        )
+    return SnapshotUnreadable(f"{source} could not be decrypted: {exc}")
+
+
+def _decrypt(data: bytes, source: Path, key: str | None) -> bytes:
+    """``data``, read from the sealed ``source``, decrypted with ``key`` (the
+    backup passphrase) in the age worker."""
+    _require_key(source, key)
+    try:
+        return age_worker.run_bytes(age_worker.OPEN, key, data)
+    except age_worker.AgeWorkerError as exc:
+        raise _unreadable(source, exc) from exc
 
 
 def unsealed(source: Path, data: bytes, key: str | None) -> bytes:
@@ -275,18 +283,36 @@ def unsealed(source: Path, data: bytes, key: str | None) -> bytes:
 
 
 def _seal(packed: Path, sealed: Path, passphrase: str) -> None:
-    """``packed`` encrypted to ``sealed``, held in memory once (pyrage takes
-    bytes)."""
-    data = _encrypt(packed.read_bytes(), passphrase)
+    """``packed`` encrypted to a new ``sealed`` (0600), streamed through the
+    age worker. A failure is a RuntimeError and leaves no ``sealed``."""
     fd = os.open(sealed, os.O_WRONLY | os.O_CREAT | os.O_EXCL, _FILE_MODE)
-    with os.fdopen(fd, "wb") as target:
-        target.write(data)
+    try:
+        with os.fdopen(fd, "wb") as target, open(packed, "rb") as source:
+            age_worker.run(
+                age_worker.SEAL, passphrase, source,
+                lambda out: shutil.copyfileobj(out, target, _CHUNK))
+    except age_worker.AgeWorkerError as exc:
+        sealed.unlink(missing_ok=True)
+        raise RuntimeError(f"encrypting the snapshot failed: {exc}") from exc
+    except BaseException:
+        sealed.unlink(missing_ok=True)
+        raise
 
 
-def _opened(snapshot: Path, key: str | None) -> io.BytesIO:
-    """A sealed snapshot's gzip stream, decrypted in memory."""
+def _open_sealed(snapshot: Path, key: str | None, target) -> None:
+    """A sealed snapshot decrypted in the age worker and decompressed into
+    ``target`` as it streams back."""
     _require_key(snapshot, key)
-    return io.BytesIO(_decrypt(snapshot.read_bytes(), snapshot, key))
+
+    def _decompress(out) -> None:
+        with gzip.GzipFile(fileobj=out, mode="rb") as source:
+            shutil.copyfileobj(source, target, _CHUNK)
+
+    try:
+        with open(snapshot, "rb") as sealed:
+            age_worker.run(age_worker.OPEN, key, sealed, _decompress)
+    except age_worker.AgeWorkerError as exc:
+        raise _unreadable(snapshot, exc) from exc
 
 
 def plain_copy(snapshot: Path, directory: Path, *, suffix: str = ".db", key: str | None = None) -> Path:
@@ -304,8 +330,7 @@ def plain_copy(snapshot: Path, directory: Path, *, suffix: str = ".db", key: str
     try:
         with os.fdopen(fd, "wb") as target:
             if snapshot.name.endswith(SEALED_SUFFIX):
-                with gzip.GzipFile(fileobj=_opened(snapshot, key), mode="rb") as source:
-                    shutil.copyfileobj(source, target, _CHUNK)
+                _open_sealed(snapshot, key, target)
             elif snapshot.name.endswith(COMPRESSED_SUFFIX):
                 with gzip.open(snapshot, "rb") as source:
                     shutil.copyfileobj(source, target, _CHUNK)
@@ -593,12 +618,21 @@ def _write_config_copy(dated: Path, name: str, data: bytes, passphrase: str | No
 def _scrub_config_copies(root: Path, passphrase: str | None, *, skip: Path) -> None:
     """Remove a credential moved to its secret file from every earlier day's
     copy of ``config.toml`` (ISSUE-769); ``skip``, today's, was scrubbed before
-    it was written. A sealed copy is opened, scrubbed and sealed again, which
-    costs two scrypt derivations, so it is opened only when some secret file
-    holds a value. One sealed under another key is left. Never raises."""
-    from istota.apply import any_credential_moved, scrub_moved_credentials, scrubbed_config
+    it was written. One sealed under another key is left. Never raises.
 
-    open_sealed = passphrase is not None and any_credential_moved()
+    A sealed copy is opened, scrubbed and sealed again, two scrypt derivations,
+    so only one that could hold a moved credential is opened: one no newer
+    than the newest secret file the scrub keys on (``newest_credential_move``).
+    A later copy was scrubbed under that value before it was sealed. A copy
+    opened and found clean has its mtime moved past the move, so the next run
+    leaves it; not where the dated dir also holds the plain form, since the
+    later write is the copy a restore takes. The residual: a copy written
+    between a secret file's write and the restart that loads it was scrubbed
+    without that value, and is newer than the file.
+    """
+    from istota.apply import newest_credential_move, scrub_moved_credentials, scrubbed_config
+
+    moved_at = newest_credential_move() if passphrase is not None else None
     for dated in _dated_dirs(root):
         if dated == skip:
             continue
@@ -609,13 +643,17 @@ def _scrub_config_copies(root: Path, passphrase: str | None, *, skip: Path) -> N
             except OSError as exc:
                 logger.warning("db_backup_config_scrub_failed file=%s err=%s", copy, exc)
         sealed = dated / (CONFIG_COPY + ENCRYPTED_SUFFIX)
-        if not open_sealed or sealed.is_symlink() or not sealed.is_file():
+        if moved_at is None or sealed.is_symlink() or not sealed.is_file():
             continue
         try:
+            if sealed.stat().st_mtime > moved_at:
+                continue
             scrubbed = scrubbed_config(_decrypt(sealed.read_bytes(), sealed, passphrase))
             if scrubbed is not None:
                 write_bytes_atomic(
                     sealed, _encrypt(scrubbed, passphrase, f"the {CONFIG_COPY} copy"), mode=_FILE_MODE)
+            elif not math.isinf(moved_at) and not copy.exists():
+                os.utime(sealed)
         except (OSError, RuntimeError) as exc:
             logger.warning("db_backup_config_scrub_failed file=%s err=%s", sealed, exc)
 
