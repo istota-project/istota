@@ -25,7 +25,13 @@ export interface PreparedPrivateRegistration {
   /** From 0.17.0: the envelope version the new key is for. Absent from older apps, meaning 1. */
   version?: unknown;
   /** From 0.16.0, on a relay installation: the route the app enrolled, for the server only. */
-  relay?: { route_id?: unknown; send_capability?: unknown; lease_expires_at?: unknown };
+  relay?: {
+    route_id?: unknown;
+    send_capability?: unknown;
+    lease_expires_at?: unknown;
+    /** The envelope version the app enrolled the route for, when it reports it. */
+    envelope_version?: unknown;
+  };
 }
 interface PrivatePushMethods {
   preparePrivateRegistration(input: {

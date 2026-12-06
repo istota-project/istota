@@ -114,7 +114,8 @@ def _send(config: Config, device: dict, prepared):
         return
     result = delivery.send_prepared(config, device, prepared)
     with db.get_db(config.db_path) as conn:
-        devices.record_result(conn, device["id"], result, credentials_dir=devices.relay_credentials_dir(config))
+        devices.record_result(conn, device["id"], result, credentials_dir=devices.relay_credentials_dir(config),
+                              kind=prepared.kind)
 
 
 def _dispatch_user(config: Config, user_id: str, pending: list[dict], ceiling: int, now: float,

@@ -238,7 +238,12 @@
                 >Notifications to this device have stopped. Open the Istota app on it and register
                 it again to re-enable them.</Alert
               >{/if}
-            {#if device.last_error}<p class="description">{device.last_error}</p>{/if}
+            {#if device.last_error && device.enrollment_state === 'repair'}<p class="description">
+                {device.last_error}
+              </p>{:else if device.last_error}<Alert appearance="inline" variant="warn"
+                >The latest notification to this device failed ({device.last_error}). This clears
+                when one is delivered.</Alert
+              >{/if}
           </div>
           <Button
             variant="secondary"

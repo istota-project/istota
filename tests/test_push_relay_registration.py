@@ -369,3 +369,55 @@ async def test_a_version_2_enrollment_through_the_relay_stores_its_version_and_r
     with db.get_db(_db_path()) as conn:
         stored = conn.execute("SELECT private_version, relay_route_id FROM push_devices").fetchone()
     assert tuple(stored) == (2, RELAY["route_id"])
+
+
+async def test_a_route_reported_for_version_2_registers_version_2(client, relay_push):  # noqa: F811
+    from tests.test_push_routes import _encrypted_v2
+
+    cookies = await _login(client, "alice")
+    body = _encrypted_v2(relay_push["kid"])
+    body["private"]["relay"] = {**RELAY, "envelope_version": 2}
+    response = await client.post(URL, cookies=cookies, headers=ORIGIN, json=body)
+    assert response.status_code == 200
+    with db.get_db(_db_path()) as conn:
+        stored = conn.execute("SELECT private_version, relay_route_id FROM push_devices").fetchone()
+    assert tuple(stored) == (2, RELAY["route_id"])
+
+
+async def test_a_route_reported_for_version_1_registers_version_1(client, relay_push):  # noqa: F811
+    from tests.test_push_routes import _encrypted
+
+    cookies = await _login(client, "alice")
+    body = _encrypted(relay_push["kid"])
+    body["private"]["relay"] = {**RELAY, "envelope_version": 1}
+    response = await client.post(URL, cookies=cookies, headers=ORIGIN, json=body)
+    assert response.status_code == 200
+    with db.get_db(_db_path()) as conn:
+        stored = conn.execute("SELECT private_version, relay_route_id FROM push_devices").fetchone()
+    assert tuple(stored) == (1, RELAY["route_id"])
+
+
+@pytest.mark.parametrize("private_version,route_version", [(1, 2), (2, 1)])
+async def test_a_route_enrolled_for_another_envelope_version_is_refused(
+        client, relay_push, private_version, route_version):  # noqa: F811
+    # The relay would refuse every alert sealed for the other version (#1124).
+    from tests.test_push_routes import _encrypted, _encrypted_v2
+
+    cookies = await _login(client, "alice")
+    body = (_encrypted_v2 if private_version == 2 else _encrypted)(relay_push["kid"])
+    body["private"]["relay"] = {**RELAY, "envelope_version": route_version}
+    response = await client.post(URL, cookies=cookies, headers=ORIGIN, json=body)
+    assert response.status_code == 400
+    assert _device_count() == 0
+
+
+@pytest.mark.parametrize("value", [0, 3, True, "2", 2.0, None])
+async def test_a_route_version_that_is_not_one_istota_seals_is_refused(client, relay_push, value):  # noqa: F811
+    from tests.test_push_routes import _encrypted_v2
+
+    cookies = await _login(client, "alice")
+    body = _encrypted_v2(relay_push["kid"])
+    body["private"]["relay"] = {**RELAY, "envelope_version": value}
+    response = await client.post(URL, cookies=cookies, headers=ORIGIN, json=body)
+    assert response.status_code == 400
+    assert _device_count() == 0

@@ -8399,6 +8399,8 @@ export interface PushRelayRoute {
   route_id: string;
   send_capability: string;
   lease_expires_at: number;
+  /** The envelope version the route was enrolled for; the server refuses one that differs. */
+  envelope_version?: 1 | 2;
 }
 
 /** The `private` field of a registration (docs/reference/private-push-v1.md). */

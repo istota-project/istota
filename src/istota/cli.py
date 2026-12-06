@@ -3753,7 +3753,8 @@ def cmd_push_test(args):
                 continue
             result = delivery.send_prepared(config, device, prepared)
             with db.get_db(config.db_path) as conn:
-                devices.record_result(conn, device["id"], result, credentials_dir=credentials_dir)
+                devices.record_result(conn, device["id"], result, credentials_dir=credentials_dir,
+                                      kind=prepared.kind)
             outcome = f"accepted by {receiver}" if result.success else f"failed: {result.status} {result.reason}"
             print(f"{label}: {outcome}")
             failed = failed or not result.success

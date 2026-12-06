@@ -60,8 +60,12 @@ async function privatePushOffer(): Promise<PrivateOffer | null> {
   }
 }
 
-/** The route as the app returned it, checked for shape only; the server validates the rest. */
-function relayRoute(prepared: PreparedPrivateRegistration): PushRelayRoute {
+/**
+ * The route as the app returned it, checked for shape only; the server validates the rest.
+ * A route enrolled for another envelope version than the key would refuse every alert, so a
+ * reported route version must be the registered one; an app that reports none claims nothing.
+ */
+function relayRoute(prepared: PreparedPrivateRegistration, version: 1 | 2): PushRelayRoute {
   const relay = prepared.relay;
   if (
     !relay ||
@@ -72,10 +76,13 @@ function relayRoute(prepared: PreparedPrivateRegistration): PushRelayRoute {
   ) {
     throw new Error(UNUSABLE);
   }
+  const reported = relay.envelope_version !== undefined;
+  if (reported && relay.envelope_version !== version) throw new Error(UNUSABLE);
   return {
     route_id: relay.route_id,
     send_capability: relay.send_capability,
     lease_expires_at: relay.lease_expires_at,
+    ...(reported ? { envelope_version: version } : {}),
   };
 }
 
@@ -116,7 +123,7 @@ function privateField(
     encryption_key_id: prepared.encryptionKeyId,
     sender_key_id: senderKeyId,
     generation: prepared.generation,
-    ...(offer.delivery === 'relay' ? { relay: relayRoute(prepared) } : {}),
+    ...(offer.delivery === 'relay' ? { relay: relayRoute(prepared, version) } : {}),
   };
 }
 

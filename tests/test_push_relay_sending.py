@@ -269,9 +269,12 @@ def test_one_logical_push_gives_the_same_envelope_through_direct_and_relay(relay
      "502 provider_unavailable"),
     (503, {"result": "provider_unavailable", "retry_after": 1}, "503 provider_unavailable"),
     (504, {"result": "delivery_unknown"}, "504 delivery_unknown"),
-    (400, {"result": "invalid_payload"}, "400 invalid_payload"),
     (409, {"result": "invalid_payload"}, "409 invalid_payload"),
     (413, {"result": "invalid_payload"}, "413 invalid_payload"),
+    # A 400 carrying an APNs status is APNs refusing the body's size, not the envelope check.
+    (400, {"result": "invalid_payload", "apns_status": 413}, "400 invalid_payload"),
+    # The relay's envelope check: named, and never a repair (#1124).
+    (400, {"result": "invalid_payload"}, "400 relay_envelope_refused"),
 ])
 def test_a_transient_or_refused_send_keeps_the_device_active_and_is_not_resent(relay, status, answer, error):
     device_id = relay.enroll()
@@ -282,6 +285,67 @@ def test_a_transient_or_refused_send_keeps_the_device_active_and_is_not_resent(r
     kept = row(relay, device_id)
     assert (kept["enrollment_state"], kept["last_error"]) == ("active", error)
     assert (relay.directory / kept["relay_credential_ref"]).is_file()
+
+
+def test_an_alert_the_relay_refuses_stays_active_and_the_next_alert_is_sent(relay):
+    # A 400 invalid_payload on an alert is the relay's envelope check, which clock skew or a slow
+    # sweep fails as surely as a mismatched route. Repair would hold the device until someone
+    # re-enrolled it, so the refusal is recorded and the next alert still goes (#1124).
+    device_id = relay.enroll()
+    _pending_alert(relay, "task:1")
+    relay.mock.answer(400, {"result": "invalid_payload"})
+    dispatch.run_push_dispatch(relay.config)
+    refused = row(relay, device_id)
+    assert (refused["enrollment_state"], refused["last_error"]) == ("active", "400 relay_envelope_refused")
+    _pending_alert(relay, "task:2")
+    dispatch.run_push_dispatch(relay.config)
+    assert [json.loads(r.content)["kind"] for r in relay.mock.requests] == ["alert", "alert"]
+    delivered = row(relay, device_id)
+    assert (delivered["enrollment_state"], delivered["last_error"]) == ("active", None)
+
+
+def test_a_delivered_badge_does_not_clear_a_failed_alert(relay):
+    # A badge carries no envelope, so its success says nothing about whether alerts get through;
+    # clearing the error would hide a route that refuses every alert.
+    device_id = relay.enroll()
+    _pending_alert(relay)
+    relay.mock.answer(400, {"result": "invalid_payload"})
+    dispatch.run_push_dispatch(relay.config)
+    dispatch.run_push_dispatch(relay.config)
+    assert [json.loads(r.content)["kind"] for r in relay.mock.requests] == ["alert", "badge"]
+    kept = row(relay, device_id)
+    assert kept["last_error"] == "400 relay_envelope_refused"
+    assert kept["last_seen_at"] is not None and kept["last_badge"] == 1
+
+
+def test_an_envelope_past_its_expiry_is_not_sent(relay, caplog):
+    # The relay refuses an envelope past `exp`; sending it would only turn a slow sweep into a refusal.
+    device_id = relay.enroll()
+    device = row(relay, device_id)
+    stale = delivery.build_delivery(relay.config, device, chat_alert(), now=NOW - envelope.MAX_LIFETIME,
+                                    signing_key=relay.signing_key)
+    fresh = delivery.build_delivery(relay.config, device, chat_alert(), now=NOW - envelope.MAX_LIFETIME + 1,
+                                    signing_key=relay.signing_key)
+    with caplog.at_level(logging.WARNING, logger="istota.push.relay_client"):
+        result = delivery.send_prepared(relay.config, device, stale)
+    assert (result.success, result.reason) == (False, "relay_envelope_expired")
+    assert not relay.mock.requests
+    assert "expired" in caplog.text and CAPABILITY not in caplog.text and route_id(1) not in caplog.text
+    with db.get_db(relay.config.db_path) as conn:
+        devices.record_result(conn, device_id, result, credentials_dir=relay.directory)
+    kept = row(relay, device_id)
+    assert (kept["enrollment_state"], kept["last_error"]) == ("active", "0 relay_envelope_expired")
+    assert delivery.send_prepared(relay.config, device, fresh).success
+    assert len(relay.mock.requests) == 1
+
+
+def test_a_refused_badge_keeps_the_device_active(relay):
+    # A badge carries no envelope, so a refused one says nothing about the route.
+    device_id = relay.enroll()
+    relay.mock.answer(400, {"result": "invalid_payload"})
+    send_one(relay, device_id, delivery.badge_only(4))
+    kept = row(relay, device_id)
+    assert (kept["enrollment_state"], kept["last_error"]) == ("active", "400 invalid_payload")
 
 
 @pytest.mark.parametrize("status,answer", [
@@ -646,3 +710,48 @@ def test_doctor_does_not_count_a_stale_key_while_the_public_key_is_unreadable(re
         conn.execute("UPDATE push_devices SET sender_key_id = ? WHERE id = ?", ("A" * 43, device_id))
     Path(relay.config.push.signing_key_path + ".pub").unlink()
     assert doctor.check_push_relay(relay.config, False).status == doctor.OK
+
+
+def test_doctor_push_delivery_counts_failed_devices_by_reason_only(relay):
+    from istota import doctor
+    assert doctor.CHECK_SCOPES["push.delivery"] == doctor.DEPLOYMENT
+    assert "push.delivery" in {name for name, _ in doctor.CHECKS}
+    refused = relay.enroll()
+    other = relay.enroll("cd" * 32, route=2, capability=OTHER_CAPABILITY)
+    assert doctor.check_push_delivery(relay.config, False).status == doctor.OK
+    relay.mock.answer(400, {"result": "invalid_payload"})
+    send_one(relay, refused)
+    relay.mock.answer(503, {"result": "provider_unavailable"})
+    send_one(relay, other)
+    result = doctor.check_push_delivery(relay.config, False)
+    assert result.status == doctor.WARN
+    assert "2 device(s)" in result.detail
+    assert "400 relay_envelope_refused (1)" in result.detail and "503 provider_unavailable (1)" in result.detail
+    assert "clock" in result.remedy
+    for private in (ACCOUNT, route_id(1), CAPABILITY, "ab" * 32, f"device {refused}"):
+        assert private not in result.detail + result.remedy
+    send_one(relay, refused)
+    send_one(relay, other)
+    assert doctor.check_push_delivery(relay.config, False).status == doctor.OK
+
+
+def test_doctor_push_delivery_leaves_devices_in_repair_to_push_relay(relay):
+    from istota import doctor
+    device_id = relay.enroll()
+    relay.mock.answer(403, {"result": "expired_route"})
+    send_one(relay, device_id)
+    assert row(relay, device_id)["enrollment_state"] == "repair"
+    assert doctor.check_push_delivery(relay.config, False).status == doctor.OK
+    assert doctor.check_push_relay(relay.config, False).status == doctor.WARN
+
+
+def test_doctor_push_delivery_reports_a_direct_deployment_mistake(tmp_path, monkeypatch):
+    from istota import doctor
+    config, _, _, healthy = _direct_config(tmp_path, monkeypatch)
+    with db.get_db(config.db_path) as conn:
+        devices.record_result(conn, healthy, apns.ApnsResult(400, "BadTopic"))
+    result = doctor.check_push_delivery(config, False)
+    assert result.status == doctor.WARN
+    assert "400 BadTopic (1)" in result.detail and "apns_topic" in result.remedy
+    config.push.enabled = False
+    assert doctor.check_push_delivery(config, False).status == doctor.SKIP

@@ -20,7 +20,8 @@ to the relay's finite result schema, each result at its own HTTP status;
 anything else, a redirect included, is `delivery_unknown`. Results become
 `ApnsResult`s so `devices.record_result` applies them: `invalid_device`
 deletes like an APNs 410, the route results in `devices.REPAIR_REASONS` mark
-the device `repair`, and the rest are transient.
+the device `repair`, and the rest leave it active with `last_error` set. An
+alert whose envelope is past its `exp` is not sent (`relay_envelope_expired`).
 
 `revoke` is the revocation sweep's `DELETE {relay_url}/v1/routes/{route_id}`
 (istota-relay's `delete_route` in `src/relay/app.py`), with the same client,
@@ -66,6 +67,10 @@ _INVALID_DEVICE_REASONS = {"BadDeviceToken", "DeviceTokenNotForTopic"}
 UNKNOWN = "delivery_unknown"
 UNREACHABLE = "relay_unreachable"
 NEEDS_ENVELOPE = "relay_needs_envelope"
+# The relay's envelope check refused an alert (400 invalid_payload with no APNs status).
+ENVELOPE_REFUSED = "relay_envelope_refused"
+# The alert's envelope was past its `exp` before it could be sent; the relay would refuse it.
+ENVELOPE_EXPIRED = "relay_envelope_expired"
 
 _lock = threading.Lock()
 _http_client: httpx.Client | None = None
@@ -103,6 +108,16 @@ def _request_body(prepared) -> dict | None:
         return None
     request_id = prepared.event_id if _is_id(prepared.event_id) else envelope.new_event_id()
     return {"version": PROTOCOL_VERSION, "request_id": request_id, "kind": "alert", "envelope": private}
+
+
+def _envelope_expiry(private: dict) -> int | None:
+    """The sealed header's `exp`, or None when the header cannot be read (the relay then judges it)."""
+    try:
+        header = envelope._strict_json(envelope._decode_field(private, "h"), "header_invalid")
+    except (ValueError, KeyError):
+        return None
+    expiry = header.get("exp") if isinstance(header, dict) else None
+    return expiry if _is_int(expiry) else None
 
 
 def _answer(status: int, data: bytes) -> dict | None:
@@ -202,6 +217,11 @@ def send(config: Config, device: dict, prepared, *, client: httpx.Client | None 
     body = _request_body(prepared)
     if body is None:
         return ApnsResult(0, NEEDS_ENVELOPE, None, badge, created_at)
+    if body["kind"] == "alert":
+        expiry = _envelope_expiry(body["envelope"])
+        if expiry is not None and time.time() >= expiry:
+            logger.warning("Push relay alert for device %s expired before it was sent", device.get("id"))
+            return ApnsResult(0, ENVELOPE_EXPIRED, None, badge, created_at)
     url = f"{config.push.relay_url}/v1/routes/{route_id}/send"
     headers = {"authorization": f"Bearer {capability}", "content-type": "application/json"}
     content = envelope.encode_json(body)
@@ -224,6 +244,12 @@ def send(config: Config, device: dict, prepared, *, client: httpx.Client | None 
         logger.warning("Push relay answered device %s outside its schema (HTTP %s)", device.get("id"), status)
         return ApnsResult(0, UNKNOWN, None, badge, created_at)
     result = _result(status, answer, badge, created_at)
+    # A 400 on an alert with no APNs status is the relay's envelope check: named so it shows, never
+    # a repair, since clock skew or a slow sweep passes on its own (#1124). With `apns_status` it is
+    # APNs refusing the body's size.
+    if (answer["result"] == "invalid_payload" and status == 400 and prepared.kind != "badge"
+            and "apns_status" not in answer):
+        result = ApnsResult(status, ENVELOPE_REFUSED, None, badge, created_at)
     if not result.success:
         logger.warning("Push relay device %s: %s %s", device.get("id"), result.status, result.reason)
     return result
