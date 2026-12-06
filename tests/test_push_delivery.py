@@ -327,6 +327,54 @@ def test_badge_only_is_the_same_in_every_mode(private, mode):
         b'{"aps":{"badge":7}}', "badge", 5, "badge", 7)
 
 
+XWING_SEED = bytes(range(100, 132))
+
+
+def v2_device(signing_key, device_key, **row):
+    _private, public = envelope.xwing_private_key(XWING_SEED)
+    return encrypted_device(signing_key, device_key, private_version=2, encryption_public_key=envelope.b64url(public),
+                            encryption_key_id=envelope.key_id(public), **row)
+
+
+def test_a_version_2_device_gets_a_version_2_envelope(private):
+    config, signing_key, device_key = private
+    prepared = delivery.build_delivery(config, v2_device(signing_key, device_key), chat_alert(), now=NOW,
+                                       signing_key=signing_key)
+    assert len(prepared.payload) <= 4096 - 128
+    opened = envelope.open_for_tests(prepared.payload, device_private_key=XWING_SEED,
+                                     sender_public_key=signing_key.public_key(), now=NOW,
+                                     binding=BINDING, generation=GENERATION, version=2)
+    assert opened.header["v"] == 2
+    assert (opened.plaintext["title"], opened.plaintext["body"]) == (ROOM_NAME, BODY)
+    assert prepared.event_id == opened.header["mid"]
+    plaintext_free(prepared.payload, prepared.collapse_id)
+
+
+@pytest.mark.parametrize("version", [1, None])
+def test_an_existing_row_reads_as_version_1(private, version):
+    # Rows enrolled before version 2 hold 1, and rows from before the column hold NULL.
+    config, signing_key, device_key = private
+    device = encrypted_device(signing_key, device_key, private_version=version)
+    prepared = delivery.build_delivery(config, device, chat_alert(), now=NOW, signing_key=signing_key)
+    opened = envelope.open_for_tests(prepared.payload, device_private_key=device_key,
+                                     sender_public_key=signing_key.public_key(), now=NOW)
+    assert opened.header["v"] == 1
+
+
+@pytest.mark.parametrize("damage", ["version_1_key", "unknown_version"])
+def test_a_version_2_device_is_never_sent_version_1(private, damage):
+    config, signing_key, device_key = private
+    if damage == "version_1_key":
+        raw = device_key.public_key().public_bytes_raw()
+        row = {"encryption_public_key": envelope.b64url(raw), "encryption_key_id": envelope.key_id(raw)}
+    else:
+        row = {"private_version": 3}
+    device = {**v2_device(signing_key, device_key), **row}
+    with pytest.raises(delivery.DeliveryError) as refused:
+        delivery.build_delivery(config, device, chat_alert(), now=NOW, signing_key=signing_key)
+    assert refused.value.reason == "private_payload"
+
+
 def test_a_bad_stored_key_is_a_private_payload_refusal(private):
     config, signing_key, device_key = private
     device = encrypted_device(signing_key, device_key, encryption_public_key="not-a-key")

@@ -154,6 +154,7 @@ const sidebars: SidebarsConfig = {
         'reference/environment-variables',
         'reference/encryption',
         'reference/private-push-v1',
+        'reference/private-push-v2',
       ],
     },
   ],

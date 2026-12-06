@@ -134,9 +134,11 @@ With `[push] content = "private"` and a signing key (from `istota push keygen`; 
 - **Private previews:** a device that enrolled a device key (iOS 17 or newer, on a shell that supports it) gets the title, body and tap target encrypted to that key and signed by the installation. The phone decrypts the preview itself, with no network request. Apple delivers the fixed alert described in the next item, and the phone replaces it with the decrypted preview.
 - **Private, no preview:** every other device gets a fixed alert, the bot's name and "You have new activity.", with no preview and no tap target. That covers iOS 15 and 16, older shells, and a device enrolled before the signing key was replaced, until it enrolls again. A private installation never falls back to a plaintext preview.
 
-What Apple still sees: when each notification is sent, its size rounded up to one of four padding sizes, the badge count, the device token, and opaque identifiers that change with the signing key. It does not see room names, room tokens, notification IDs, routes or account names. Badge-only updates are the same as on a standard installation, since they carry only the count.
+What Apple still sees: when each notification is sent, its size rounded up to one of four padding sizes (two for version 2, below), the badge count, the device token, and opaque identifiers that change with the signing key. It does not see room names, room tokens, notification IDs, routes or account names. Badge-only updates are the same as on a standard installation, since they carry only the count.
 
 If the signing key goes missing or cannot be read, the dispatcher logs one warning and sends every device the generic alert until it can read the key again, so phones still hear that something arrived and badges stay current. No text is sent in that time, and no preview is recovered later. A device whose stored key cannot be used records `private_payload` as its last error and the other devices are still sent. Switching back to `content = "legacy"` returns every device to plaintext previews, and is the operator's choice. The wire format is [private push v1](../reference/private-push-v1.md).
+
+A device can enroll for [private push v2](../reference/private-push-v2.md) instead, which encrypts with a hybrid of ML-KEM-768 and X25519, so a preview recorded today stays closed to a future quantum computer. Direct delivery offers it; relay delivery does not yet. Each device keeps the version it enrolled with, and a device enrolled for version 2 is never sent version 1.
 
 ### Relay delivery
 

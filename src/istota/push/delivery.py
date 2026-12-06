@@ -9,9 +9,11 @@ push relay under `[push] delivery = "relay"`. The three modes:
 - `legacy`: today's plaintext payload, from the helpers below, unchanged.
 - `generic`: a private deployment and a device without an encrypted
   enrollment, or one enrolled under an older signing key. A fixed alert.
-- `encrypted`: `envelope.seal`, the text and routing inside the envelope.
+- `encrypted`: `envelope.seal`, the text and routing inside the envelope, in
+  the envelope version the device enrolled for.
 
-A private deployment never falls back to plaintext. Nothing here logs content.
+A private deployment never falls back to plaintext, and a version 2 device
+never falls back to version 1. Nothing here logs content.
 """
 
 import copy
@@ -169,7 +171,7 @@ def _sealed(config: Config, device: dict, logical: LogicalPush, now: float, sign
             alert_title=_sanitize(config.bot_name, _ALERT_TITLE_MAX),
             title=_sanitize(logical.title, _ALERT_TITLE_MAX), body=_sanitize(logical.body, _ALERT_BODY_MAX),
             badge=None if logical.badge is None else min(logical.badge, envelope.MAX_BADGE),
-            logical_group=logical.group, target=target, mid=mid,
+            logical_group=logical.group, target=target, mid=mid, version=devices.envelope_version(device),
         )
     except envelope.PayloadTooLarge as error:
         raise DeliveryError("payload_too_large", type(error).__name__) from error

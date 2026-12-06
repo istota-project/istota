@@ -355,3 +355,16 @@ async def test_a_registration_with_push_disabled_on_a_relay_installation_says_so
         assert response.status_code == 409
         assert response.json()["detail"] == "push not enabled"
     assert _device_count() == 0
+
+
+async def test_a_version_2_enrollment_is_not_offered_through_the_relay(client, relay_push):  # noqa: F811
+    # The relay verifies version 1 envelopes only (istota-relay `envelope.verify`).
+    from tests.test_push_routes import _encrypted_v2
+
+    cookies = await _login(client, "alice")
+    body = _encrypted_v2(relay_push["kid"])
+    body["private"]["relay"] = dict(RELAY)
+    response = await client.post(URL, cookies=cookies, headers=ORIGIN, json=body)
+    assert response.status_code == 409
+    assert response.json()["detail"] == "private push version not offered"
+    assert _device_count() == 0

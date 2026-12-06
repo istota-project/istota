@@ -4,7 +4,7 @@
 
 Every key in it is a test key. Each one is `SHA-256(label)` of the public label stored beside it (for example `istota private push v2 test device key`), so anyone can rederive it, and none is used by any installation or device. For an `xwing` key that 32-byte value is the X-Wing seed, and `public_raw` is the 1216-byte public key it expands to. The binding, generation, room token and names in the messages are made up.
 
-`xwing_hpke_kat.json` is not ours: it holds two vectors copied unchanged from the HPKE working group's draft-ietf-hpke-pq test vectors, with the URL, commit and SHA-256 of the file they came from. `tests/test_push_envelope_v2.py` runs the suite version 2 seals with against them, so a `cryptography` release whose `MLKEM768_X25519` is not X-Wing fails there.
+`xwing_hpke_kat.json` is not ours: it holds two vectors from the HPKE working group's draft-ietf-hpke-pq test vectors, unchanged apart from leaving out their shared secrets and every message after the first, with the URL, commit and SHA-256 of the file they came from. `tests/test_push_envelope_v2.py` runs the suite version 2 seals with against them, so a `cryptography` release whose `MLKEM768_X25519` is not X-Wing fails there.
 
 ## Regenerating
 
