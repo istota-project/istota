@@ -184,6 +184,7 @@ it('enrolls privately in five steps and commits before recording the receipt', a
     binding,
     senderKey: senderKey.public_key,
     senderKeyId: senderKey.key_id,
+    versions: [1],
   });
   expect(postedBodies()).toEqual([
     {
@@ -259,6 +260,7 @@ it('restarts once from the sender key when the server says it changed', async ()
     binding,
     senderKey: rotated.public_key,
     senderKeyId: rotated.key_id,
+    versions: [1],
   });
   expect(privatePush.cancelPrivateRegistration).toHaveBeenCalledOnce();
   expect(privatePush.cancelPrivateRegistration).toHaveBeenCalledWith({
@@ -564,4 +566,68 @@ it.each([
   ];
   expect(JSON.stringify(nativeArgs)).not.toContain(sendCapability);
   for (const spy of spies) spy.mockRestore();
+});
+
+// Envelope version 2 (X-Wing): the page passes discovery's versions and registers the one the
+// app says its new key is for (#1123).
+const xwingKey = 'X'.repeat(1622);
+const directV2Discovery = { push: { delivery: 'direct', private: { versions: [1, 2] } } };
+
+it('registers version 2 with the X-Wing key when the app prepares one', async () => {
+  onPrivateShell('0.17.0');
+  discovery = { status: 200, body: directV2Discovery };
+  privatePush.preparePrivateRegistration.mockResolvedValueOnce(
+    prepared({ version: 2, encryptionPublicKey: xwingKey, versions: [1, 2] }),
+  );
+  await saveEnrollment(registration, context);
+  expect(privatePush.preparePrivateRegistration).toHaveBeenCalledWith({
+    binding,
+    senderKey: senderKey.public_key,
+    senderKeyId: senderKey.key_id,
+    versions: [1, 2],
+  });
+  expect(postedBodies()[0].private).toEqual({
+    version: 2,
+    content: 'encrypted',
+    encryption_public_key: xwingKey,
+    encryption_key_id: 'F'.repeat(43),
+    sender_key_id: senderKey.key_id,
+    generation: 'G'.repeat(22),
+  });
+  expect(privatePush.commitPrivateRegistration).toHaveBeenCalledOnce();
+});
+
+it('registers version 1 when an older app returns no version though 2 is offered', async () => {
+  onPrivateShell('0.16.0');
+  discovery = { status: 200, body: directV2Discovery };
+  await saveEnrollment(registration, context);
+  expect(postedBodies()[0].private.version).toBe(1);
+  expect(privatePush.commitPrivateRegistration).toHaveBeenCalledOnce();
+});
+
+it('offers only version 1 to the app on a relay installation', async () => {
+  onRelayShell();
+  await saveEnrollment(registration, context);
+  expect(privatePush.preparePrivateRegistration.mock.calls[0][0]).toMatchObject({ versions: [1] });
+  expect(postedBodies()[0].private.version).toBe(1);
+});
+
+it.each([
+  ['a version discovery did not offer', [1], { version: 2, encryptionPublicKey: xwingKey }],
+  ['a version that is not 1 or 2', [1, 2], { version: 3 }],
+  ['a version that is not a number', [1, 2], { version: '2' }],
+  [
+    'a generic enrollment for version 2',
+    [1, 2],
+    { version: 2, content: 'generic', encryptionPublicKey: undefined, encryptionKeyId: undefined },
+  ],
+])('cancels without posting when the app returns %s', async (_l, versions, overrides) => {
+  onPrivateShell('0.17.0');
+  discovery = { status: 200, body: { push: { delivery: 'direct', private: { versions } } } };
+  privatePush.preparePrivateRegistration.mockResolvedValueOnce(prepared(overrides));
+  await expect(saveEnrollment(registration, context)).rejects.toThrow(
+    'The app returned an unusable private enrollment.',
+  );
+  expect(posts()).toHaveLength(0);
+  expect(privatePush.cancelPrivateRegistration).toHaveBeenCalledOnce();
 });

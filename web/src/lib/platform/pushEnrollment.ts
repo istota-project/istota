@@ -26,6 +26,11 @@ import {
 } from './nativeConnection';
 
 type PrivateDelivery = 'direct' | 'relay';
+interface PrivateOffer {
+  delivery: PrivateDelivery;
+  /** The envelope versions discovery offers, passed to the app's prepare. */
+  versions: number[];
+}
 
 const UNUSABLE = 'The app returned an unusable private enrollment.';
 const RELAY_NEEDS_IOS_17 = 'Private notifications on this server need iOS 17 or later.';
@@ -38,13 +43,17 @@ const PUSH_OFF = 'Notifications are turned off on this server.';
  * enrolls with the relay (0.16.0) takes that offer. A discovery read that fails counts as no
  * offer: a plain registration on a private installation gets the fixed alert, never text.
  */
-async function privatePushOffer(): Promise<PrivateDelivery | null> {
+async function privatePushOffer(): Promise<PrivateOffer | null> {
   if (!privatePushAvailable()) return null;
   try {
     const push = await getMobilePushCapabilities();
-    if (!(push.private?.versions ?? []).includes(1)) return null;
-    if (push.delivery === 'direct') return 'direct';
-    if (relayPushAvailable() && (push.relay?.versions ?? []).includes(1)) return 'relay';
+    // The app refuses anything but positive integers, so pass only those on.
+    const versions = (push.private?.versions ?? []).filter((v) => Number.isSafeInteger(v) && v > 0);
+    if (!versions.includes(1)) return null;
+    if (push.delivery === 'direct') return { delivery: 'direct', versions };
+    if (relayPushAvailable() && (push.relay?.versions ?? []).includes(1)) {
+      return { delivery: 'relay', versions };
+    }
     return null;
   } catch {
     return null;
@@ -70,12 +79,27 @@ function relayRoute(prepared: PreparedPrivateRegistration): PushRelayRoute {
   };
 }
 
+/**
+ * The envelope version the app prepared its key for: absent means 1 (an app before 0.17.0),
+ * and anything discovery did not offer is unusable rather than left for the server to refuse.
+ */
+function preparedVersion(prepared: PreparedPrivateRegistration, offer: PrivateOffer): 1 | 2 {
+  const version = prepared.version ?? 1;
+  if ((version !== 1 && version !== 2) || !offer.versions.includes(version)) {
+    throw new Error(UNUSABLE);
+  }
+  return version;
+}
+
 function privateField(
   prepared: PreparedPrivateRegistration,
   senderKeyId: string,
-  delivery: PrivateDelivery,
+  offer: PrivateOffer,
 ): PrivatePushEnrollment {
+  const version = preparedVersion(prepared, offer);
   if (prepared.content === 'generic') {
+    // Version 2 is an X-Wing key; a generic enrollment has none.
+    if (version !== 1) throw new Error(UNUSABLE);
     return { version: 1, content: 'generic', generation: prepared.generation };
   }
   if (
@@ -86,13 +110,13 @@ function privateField(
     throw new Error(UNUSABLE);
   }
   return {
-    version: 1,
+    version,
     content: 'encrypted',
     encryption_public_key: prepared.encryptionPublicKey,
     encryption_key_id: prepared.encryptionKeyId,
     sender_key_id: senderKeyId,
     generation: prepared.generation,
-    ...(delivery === 'relay' ? { relay: relayRoute(prepared) } : {}),
+    ...(offer.delivery === 'relay' ? { relay: relayRoute(prepared) } : {}),
   };
 }
 
@@ -106,15 +130,17 @@ function conflict(e: unknown, message: string): boolean {
  */
 async function savePrivateEnrollment(
   context: NativeConnectionContext,
-  delivery: PrivateDelivery,
+  offer: PrivateOffer,
 ): Promise<void> {
   const binding = context.connectionBinding;
+  const delivery = offer.delivery;
   for (let attempt = 0; ; attempt++) {
     const sender = await getPushSenderKey();
     const prepared = await preparePrivateRegistration({
       binding,
       senderKey: sender.public_key,
       senderKeyId: sender.key_id,
+      versions: offer.versions,
     });
     if (!prepared) throw new Error('Private notifications are unavailable in this app build.');
     const pending = { binding, generation: prepared.generation };
@@ -127,7 +153,7 @@ async function savePrivateEnrollment(
         app_version: shellVersion() ?? '',
         connection_binding: binding,
         connection_generation: context.generation,
-        private: privateField(prepared, sender.key_id, delivery),
+        private: privateField(prepared, sender.key_id, offer),
       });
     } catch (e) {
       await cancelPrivateRegistration(pending).catch(() => {});
@@ -172,14 +198,15 @@ async function savePrivateEnrollment(
  * and hands the registration ID back so the app can remove it on disconnect. From 0.15.0,
  * where the server offers private push, the app's own enrollment replaces the plain one; from
  * 0.16.0 that includes a relay installation, where the registration carries the relay route.
+ * From 0.17.0 the app may prepare an X-Wing key, registered as envelope version 2.
  */
 export async function saveEnrollment(
   registration: PushRegistration & { token: string },
   context: NativeConnectionContext | null,
 ): Promise<void> {
-  const delivery = context ? await privatePushOffer() : null;
-  if (context && delivery) {
-    await savePrivateEnrollment(context, delivery);
+  const offer = context ? await privatePushOffer() : null;
+  if (context && offer) {
+    await savePrivateEnrollment(context, offer);
     return;
   }
   let saved: { id: number };
