@@ -5507,6 +5507,14 @@ function createSession(): ChatSession {
     // pending mark clearing is the ack's visible form; there is no receipt to
     // leave behind.
     settleSend(userCid, roomId);
+    const movedPaths = res.attachment_paths;
+    if (Array.isArray(movedPaths) && movedPaths.length === paths.length) {
+      // The upload's inbox copy moved into the room's shared folder, so the
+      // optimistic chip would link a file that is no longer there.
+      updateMsg(userCid, (m) => {
+        if (m.attachmentPaths?.length === movedPaths.length) m.attachmentPaths = movedPaths;
+      });
+    }
     if (res.recorded) {
       // The speech gate stored the turn and nobody is answering it, so there
       // is no assistant row to hand over to. The id is what dedups the room

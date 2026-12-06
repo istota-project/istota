@@ -89,6 +89,74 @@ class TestStaging:
         assert out == [str(dest / "note.txt")]
         assert (dest / "note.txt").read_bytes() == b"hello"
 
+    def test_a_group_upload_is_copied_only_for_the_users_own_group(self, mount, tmp_path):
+        """A web upload sent into a group's room sits in the group folder,
+        which the task binds only when its group set holds the group, so it is
+        copied. Another group's folder is no source, whatever the path says."""
+        from istota.executor import stage_attachments
+
+        config = _nextcloud_config(mount)
+        config.talk.attachment_max_mb = 0
+        ours = mount / "Groups" / "family" / "attachments" / "2026-12-06" / "vet-1a2b.pdf"
+        theirs = mount / "Groups" / "other" / "attachments" / "2026-12-06" / "x-3c4d.pdf"
+        for path in (ours, theirs):
+            path.parent.mkdir(parents=True)
+            path.write_bytes(b"%PDF")
+        dest = tmp_path / "control" / "room-attachments"
+        dest.parent.mkdir()
+
+        out = stage_attachments(
+            config, [str(ours), str(theirs)], dest, user_id="alice", group_ids=["family"],
+        )
+
+        # Not held to Talk's cap: the web upload cap already applied.
+        assert out == [str(dest / "vet-1a2b.pdf"), str(theirs)]
+        assert not (dest / "x-3c4d.pdf").exists()
+
+    def test_a_room_upload_is_copied_from_the_tasks_own_room(self, mount, tmp_path):
+        """Audio transcription reads no room folder, so a voice note sent into
+        a shared room is copied too. Only the room's `attachments` folder is a
+        source: its notes and another room's folder are not."""
+        from istota.executor import stage_attachments
+
+        config = _nextcloud_config(mount)
+        room = mount / "Channels" / "rm_ours"
+        voice = room / "attachments" / "2026-12-06" / "voice-5e6f.weba"
+        notes = room / "CHANNEL.md"
+        other = mount / "Channels" / "rm_theirs" / "attachments" / "2026-12-06" / "y-7a8b.pdf"
+        for path in (voice, notes, other):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"x")
+        dest = tmp_path / "control" / "room-attachments"
+        dest.parent.mkdir()
+
+        out = stage_attachments(
+            config, [str(voice), str(notes), str(other)], dest,
+            user_id="alice", conversation_token="rm_ours",
+        )
+
+        assert out == [str(dest / "voice-5e6f.weba"), str(notes), str(other)]
+
+    def test_a_room_upload_grown_past_the_upload_cap_is_not_copied(self, mount, tmp_path):
+        """Every task in the room can write its folder, so a file there may
+        have grown since it was sent; the copy into tmpfs keeps the web cap."""
+        from istota.executor import stage_attachments
+
+        config = _nextcloud_config(mount)
+        config.web.chat.max_attachment_mb = 1
+        big = mount / "Channels" / "rm_ours" / "attachments" / "2026-12-06" / "x-9c0d.bin"
+        big.parent.mkdir(parents=True)
+        big.write_bytes(b"x" * (2 * 1024 * 1024))
+        dest = tmp_path / "control" / "room-attachments"
+        dest.parent.mkdir()
+
+        out = stage_attachments(
+            config, [str(big)], dest, user_id="alice", conversation_token="rm_ours",
+        )
+
+        assert out == [str(big)]
+        assert not (dest / "x-9c0d.bin").exists()
+
 
 class TestTheSkillCliRoots:
     @pytest.fixture

@@ -2,6 +2,7 @@
 
 import json
 import os
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -1818,10 +1819,216 @@ class TestChatAttachmentLinks:
         user_msgs = [m for m in data["messages"] if m["role"] == "user"]
         assert user_msgs[0]["attachment_paths"] == [up["workspace_path"]]
 
+    async def _shared_room(
+        self, client, *, group: str | None = None, members=("alice", "bob"),
+        group_members=("alice", "bob"),
+    ):
+        """Alice's general room with ``members`` in it, linked to ``group`` if given."""
+        import istota.webui.app as mod
+        alice = await _login(client, "alice")
+        room = await self._room(client, alice)
+        with db.get_db(mod._config.db_path) as c:
+            for member in members:
+                if member != "alice":
+                    db.add_room_member(c, room["token"], member)
+                    db.ensure_web_chat_handle(c, member, room["token"], "general")
+            if group is not None:
+                db.create_group(c, group, kind="group", display_name="Family", created_by="alice")
+                for member in group_members:
+                    db.add_group_member(c, group, member, added_by="alice")
+                db.set_room_group(c, room["token"], group)
+        return alice, room
+
+    async def _member_view(self, client, user, token):
+        # The client keeps the session it last saw; a viewer gets theirs alone.
+        client.cookies.clear()
+        cookies = await _login(client, user)
+        me = (await client.get("/istota/api/chat/config", cookies=cookies)).json()
+        assert me["user_id"] == user
+        room = next(
+            r for r in (await client.get(
+                "/istota/api/chat/rooms", cookies=cookies,
+            )).json()["rooms"] if r["token"] == token
+        )
+        return cookies, room
+
+    async def test_shared_room_upload_opens_for_every_member(self, chat_client):
+        """A file sent into a room more than one person reads goes to the room's
+        folder, which `/chat/files` serves to each of them, so bob's chip opens
+        the same bytes alice's does."""
+        alice, room = await self._shared_room(chat_client)
+        up = await self._upload(chat_client, alice, "vet.pdf", b"pdf bytes")
+        sent = await self._send(chat_client, alice, room, {
+            "text": "for the vet", "attachments": [up["path"]],
+            "attachment_names": ["vet.pdf"],
+        })
+        # The sender's optimistic chip named the inbox copy; the ack hands it
+        # the moved one.
+        assert sent.json()["attachment_paths"][0].startswith(
+            f"/Channels/{room['token']}/attachments/",
+        )
+        bob, bob_room = await self._member_view(chat_client, "bob", room["token"])
+        for cookies, view in ((alice, room), (bob, bob_room)):
+            user_msgs = [m for m in await self._history(chat_client, cookies, view)
+                         if m["role"] == "user"]
+            path = user_msgs[0]["attachment_paths"][0]
+            assert path.startswith(f"/Channels/{room['token']}/attachments/")
+            resp = await chat_client.get(
+                "/istota/api/chat/files", params={"path": path}, cookies=cookies,
+            )
+            assert resp.status_code == 200
+            assert resp.content == b"pdf bytes"
+
+    async def test_shared_room_upload_leaves_the_senders_inbox(self, chat_client):
+        """Moved, not copied, and the task carries the moved path, so any
+        member's later turn in the room can read it too."""
+        import istota.webui.app as mod
+        alice, room = await self._shared_room(chat_client)
+        up = await self._upload(chat_client, alice, "vet.pdf")
+        resp = await self._send(chat_client, alice, room, {
+            "text": "@Istota for the vet", "attachments": [up["path"]],
+        })
+        assert not Path(up["path"]).exists()
+        with db.get_db(mod._config.db_path) as c:
+            task = db.get_task(c, resp.json()["task_id"])
+        moved = Path(task.attachments[0])
+        assert moved.read_bytes() == b"hello world"
+        assert moved.parent.parent == mod._config.workspace_path / "Channels" / room["token"] / "attachments"
+
+    async def test_group_room_upload_goes_to_the_group_folder(self, chat_client):
+        alice, room = await self._shared_room(chat_client, group="family")
+        up = await self._upload(chat_client, alice, "vet.pdf", b"pdf bytes")
+        await self._send(chat_client, alice, room, {
+            "text": "for the vet", "attachments": [up["path"]],
+            "attachment_names": ["vet.pdf"],
+        })
+        bob, bob_room = await self._member_view(chat_client, "bob", room["token"])
+        user_msgs = [m for m in await self._history(chat_client, bob, bob_room)
+                     if m["role"] == "user"]
+        path = user_msgs[0]["attachment_paths"][0]
+        assert path.startswith("/Groups/family/attachments/")
+        resp = await chat_client.get(
+            "/istota/api/chat/files", params={"path": path}, cookies=bob,
+        )
+        assert resp.status_code == 200
+        assert resp.content == b"pdf bytes"
+
+    async def test_linked_room_with_a_non_member_uses_the_room_folder(self, chat_client):
+        """Carol reads the room but is not in the group, so the group folder
+        would be a file she could not open, and no task in the room binds it."""
+        alice, room = await self._shared_room(
+            chat_client, group="family", members=("alice", "bob", "carol"),
+        )
+        up = await self._upload(chat_client, alice, "vet.pdf")
+        await self._send(chat_client, alice, room, {
+            "text": "for the vet", "attachments": [up["path"]],
+        })
+        user_msgs = [m for m in await self._history(chat_client, alice, room)
+                     if m["role"] == "user"]
+        assert user_msgs[0]["attachment_paths"][0].startswith(f"/Channels/{room['token']}/")
+
+    async def test_a_group_wider_than_the_room_gets_the_room_folder(self, chat_client):
+        """Bob is in the linked group but not in the room. The group folder is
+        his to open, so a file sent to the room must not land there."""
+        alice, room = await self._shared_room(
+            chat_client, group="family", members=("alice", "carol"),
+            group_members=("alice", "bob", "carol"),
+        )
+        up = await self._upload(chat_client, alice, "vet.pdf")
+        sent = await self._send(chat_client, alice, room, {
+            "text": "for the vet", "attachments": [up["path"]],
+        })
+        path = sent.json()["attachment_paths"][0]
+        assert path.startswith(f"/Channels/{room['token']}/attachments/")
+        chat_client.cookies.clear()
+        bob = await _login(chat_client, "bob")
+        assert (await chat_client.get(
+            "/istota/api/chat/config", cookies=bob,
+        )).json()["user_id"] == "bob"
+        resp = await chat_client.get(
+            "/istota/api/chat/files", params={"path": path}, cookies=bob,
+        )
+        assert resp.status_code == 403
+
+    async def test_a_refused_send_leaves_the_file_in_the_inbox(self, chat_client):
+        """A send refused before any turn is stored shares nothing: here the
+        reply target is gone, so the 404 hands the message back to the
+        composer, and its chip still names the inbox copy."""
+        alice, room = await self._shared_room(chat_client)
+        up = await self._upload(chat_client, alice, "vet.pdf")
+        resp = await self._send(chat_client, alice, room, {
+            "text": "for the vet", "attachments": [up["path"]],
+            "reply_to_msg_id": 999999,
+        })
+        assert resp.status_code == 404
+        assert Path(up["path"]).exists()
+        import istota.webui.app as mod
+        shared = mod._config.workspace_path / "Channels" / room["token"] / "attachments"
+        assert not shared.exists() or not any(shared.rglob("*.pdf"))
+
+    async def test_a_replay_does_not_move_the_file_its_turn_holds(self, chat_client):
+        """Accepted while alice read the room alone, so the turn holds the
+        inbox path. Bob joins, and the client retries under the same key: the
+        replay answers with that turn, and the file stays where it points."""
+        import istota.webui.app as mod
+        alice = await _login(chat_client, "alice")
+        room = await self._room(chat_client, alice)
+        up = await self._upload(chat_client, alice, "vet.pdf")
+        body = {"text": "for the vet", "attachments": [up["path"]], "client_msg_id": "key-1"}
+        first = await self._send(chat_client, alice, room, body)
+        with db.get_db(mod._config.db_path) as c:
+            db.add_room_member(c, room["token"], "bob")
+            db.ensure_web_chat_handle(c, "bob", room["token"], "general")
+        again = await self._send(chat_client, alice, room, body)
+        assert again.json()["task_id"] == first.json()["task_id"]
+        assert "attachment_paths" not in again.json()
+        with db.get_db(mod._config.db_path) as c:
+            task = db.get_task(c, first.json()["task_id"])
+        assert Path(task.attachments[0]).exists()
+
+    async def test_a_link_planted_in_the_room_folder_is_not_followed(self, chat_client, tmp_path):
+        """Every task in the room can write `Channels/<token>`, so one could
+        leave `attachments` as a link elsewhere. The move refuses it and the
+        upload stays where it was."""
+        import istota.webui.app as mod
+        alice, room = await self._shared_room(chat_client)
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir()
+        channel = mod._config.workspace_path / "Channels" / room["token"]
+        channel.mkdir(parents=True, exist_ok=True)
+        (channel / "attachments").symlink_to(elsewhere)
+        up = await self._upload(chat_client, alice, "vet.pdf")
+        sent = await self._send(chat_client, alice, room, {
+            "text": "for the vet", "attachments": [up["path"]],
+        })
+        assert sent.status_code == 200
+        assert Path(up["path"]).exists()
+        assert list(elsewhere.iterdir()) == []
+        assert "attachment_paths" not in sent.json()
+
+    async def test_resend_after_the_move_finds_the_moved_file(self, chat_client):
+        """A retry carries the inbox path the client still holds; the file is
+        in the room folder by then, and the turn must point there, not at a
+        name that no longer exists."""
+        alice, room = await self._shared_room(chat_client)
+        up = await self._upload(chat_client, alice, "vet.pdf")
+        first = await self._send(chat_client, alice, room, {
+            "text": "one", "attachments": [up["path"]],
+        })
+        assert first.status_code == 200
+        await self._send(chat_client, alice, room, {
+            "text": "two", "attachments": [up["path"]],
+        })
+        user_msgs = [m for m in await self._history(chat_client, alice, room)
+                     if m["role"] == "user"]
+        paths = {m["attachment_paths"][0] for m in user_msgs}
+        assert len(paths) == 1
+        assert next(iter(paths)).startswith(f"/Channels/{room['token']}/attachments/")
+
     async def test_a_co_members_attachment_is_not_linked(self, chat_client):
-        """Rooms are shared. Bob may see alice's chip, but `/chat/files` is
-        scoped to the caller's own workspace and would refuse the path — so it
-        must not be offered as a link to him."""
+        """Sent while alice was the room's only reader, the file stayed in her
+        inbox. Bob, added later, may see the chip, but `/chat/files` would
+        refuse him that path, so it must not be offered as a link to him."""
         import istota.webui.app as mod
         alice = await _login(chat_client, "alice")
         room = await self._room(chat_client, alice)

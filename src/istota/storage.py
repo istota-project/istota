@@ -2005,7 +2005,7 @@ def _copy_regular_at(src_fd: int, name: str, dst_fd: int, dst_name: str) -> bool
     return True
 
 
-def _move_at(src_fd: int, name: str, dst_fd: int, dst_name: str) -> bool:
+def move_at(src_fd: int, name: str, dst_fd: int, dst_name: str) -> bool:
     """Rename one entry between two pinned directories, never replacing.
 
     A rename moves a link as a link, so the entry itself may be anything; what
@@ -2082,7 +2082,7 @@ def _migrate_notes_to_workspace(user_base: Path) -> None:
     if base_fd is None:
         return
     try:
-        if _is_plain_dir_at(base_fd, "notes") and _move_at(base_fd, "notes", base_fd, "workspace"):
+        if _is_plain_dir_at(base_fd, "notes") and move_at(base_fd, "notes", base_fd, "workspace"):
             logger.info("Migrated %s → %s", user_base / "notes", user_base / "workspace")
     finally:
         os.close(base_fd)
@@ -2106,7 +2106,7 @@ def _migrate_workspace_files(user_base: Path) -> None:
             st = _lstat_at(base_fd, filename)
             if st is None or not stat.S_ISREG(st.st_mode):
                 continue
-            if _move_at(base_fd, filename, workspace_fd, filename):
+            if move_at(base_fd, filename, workspace_fd, filename):
                 logger.info("Migrated %s → %s", user_base / filename, user_base / "workspace" / filename)
     finally:
         os.close(workspace_fd)
@@ -2137,7 +2137,7 @@ def _migrate_workspace_to_bot_dir(user_base: Path, bot_dir: str) -> None:
     if base_fd is None:
         return
     try:
-        if _is_plain_dir_at(base_fd, "workspace") and _move_at(base_fd, "workspace", base_fd, bot_dir):
+        if _is_plain_dir_at(base_fd, "workspace") and move_at(base_fd, "workspace", base_fd, bot_dir):
             logger.info("Migrated %s → %s", user_base / "workspace", user_base / bot_dir)
     finally:
         os.close(base_fd)
@@ -2156,7 +2156,7 @@ def _migrate_workspace_to_bot_dir(user_base: Path, bot_dir: str) -> None:
             st = _lstat_at(bot_fd, filename)
             if st is None or not stat.S_ISREG(st.st_mode):
                 continue
-            if _move_at(bot_fd, filename, config_fd, filename):
+            if move_at(bot_fd, filename, config_fd, filename):
                 logger.info("Migrated %s/%s → %s/config/%s", bot_dir, filename, bot_dir, filename)
     finally:
         os.close(bot_fd)
@@ -2182,7 +2182,7 @@ def _migrate_dir_into_bot_dir(user_base: Path, name: str, bot_dir: str) -> None:
             logger.warning("migrate_dir_refused dir=%s errno=%s", name, e.errno)
             return
         for entry in entries:
-            if _move_at(old_fd, entry, new_fd, entry):
+            if move_at(old_fd, entry, new_fd, entry):
                 logger.info("Migrated %s/%s → %s/%s/%s", name, entry, bot_dir, name, entry)
     finally:
         os.close(old_fd)
