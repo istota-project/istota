@@ -100,6 +100,7 @@ Each directory under `src/istota/skills/` is one skill. "Always" means `always_i
 | `untrusted_input` | How to read outside content; a companion only |
 | `usage` | Token usage and cost |
 | `wallet` | Purchase approval and payment card fills |
+| `webui` | Direct links to pages of the web UI (`web`) |
 | `whatsapp` | A message to the user's own WhatsApp (`whatsapp`) |
 | `whisper` | Audio transcription (eager on audio attachments) |
 | `wordpress` | WordPress sites over the REST API |
