@@ -214,6 +214,7 @@ src/istota/
 │   ├── db_relocate.py    # One-time migrator: per-user module DBs from the mount → local disk, DELETE→WAL
 │   ├── db_backup.py      # Timed online-backup snapshot of local DBs to dated dirs on the mount; retention, row-count collapse guard, 0700/0600 → maintenance.md
 │   ├── db_restore.py     # Restore a cold snapshot back to local disk (newest good, or `--date`); refuses an empty snapshot without `--force` → maintenance.md
+│   ├── age_worker.py     # Every age seal and open of a snapshot or config copy, in a disposable child: passphrase on stdin, data through pipes → scheduler.md
 │   ├── workspace_restore.py  # `istota migrate restore-workspace`: master key (stdin), config copy and databases from the workspace's backups onto a new stack → maintenance.md
 │   ├── standalone_import.py  # `istota migrate import-standalone`: a standalone install (staged by the Mac, istota.env on stdin) onto the local VM's stack → maintenance.md
 │   ├── repos_relocate.py # One-shot migrator: `developer.repos_dir` → per-user subtrees

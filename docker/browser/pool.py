@@ -28,6 +28,11 @@ RUNTIME_DIR = Path("/run/istota-browser")
 # predates the console volume; the browser then runs without the socket.
 CONSOLE_DIR = Path("/run/istota-browser-console")
 CONSOLE_SOCKET_WAIT_S = 15
+# On the container's tmpfs, 0700, made by entrypoint.sh. x11vnc's password goes
+# through a file here because its argv is readable by every uid, host included.
+SECRET_DIR = Path("/dev/shm/istota-browser")
+# x11vnc's -passwdfile skips, comments out or reinterprets a line holding these.
+_PASSWDFILE_MARKERS = ("__SKIP__", "__COMM__", "__EMPTY__", "__BEGIN_VIEWONLY__")
 PROFILE_ROOT = chrome.PROFILE_ROOT
 RETIRED_PROFILE = "__briefings__"
 MAX_INSTANCES = int(os.environ.get("BROWSER_MAX_INSTANCES", "2"))
@@ -218,6 +223,28 @@ def _wait_for_console_socket(inst):
         log.warning("console_socket_chmod_failed slot=%d: %s", inst.slot, exc)
 
 
+def _write_vnc_password_file(inst, password):
+    """Write the password as x11vnc's one password line, 0600, or refuse it.
+
+    A password the file format reads differently could leave x11vnc with no
+    password at all, so the launch fails instead. The value is never logged.
+    """
+    if (password.startswith("#") or not password.strip()
+            or "\n" in password or "\r" in password
+            or any(marker in password for marker in _PASSWDFILE_MARKERS)):
+        raise RuntimeError(
+            "VNC_PASSWORD cannot go in x11vnc's password file: it starts with '#', "
+            "is blank, holds a line break, or contains one of "
+            + ", ".join(_PASSWDFILE_MARKERS))
+    SECRET_DIR.mkdir(mode=0o700, exist_ok=True)
+    path = SECRET_DIR / f"vnc-passwd-{inst.slot}"
+    path.unlink(missing_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(password + "\n")
+    return path
+
+
 def _start_display(inst):
     global _console_disabled_logged
     width = int(os.environ.get("SCREEN_WIDTH", "1440"))
@@ -238,13 +265,20 @@ def _start_display(inst):
         _console_disabled_logged = True
         log.info("console_socket_disabled dir=%s", CONSOLE_DIR)
     password = os.environ.get("VNC_PASSWORD", "")
+    password_file = None
     if password:
-        args.extend(["-passwd", password])
-    inst.x11vnc_proc = subprocess.Popen(
-        args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        start_new_session=True,
-    )
-    _wait_for_vnc(inst)
+        password_file = _write_vnc_password_file(inst, password)
+        args.extend(["-passwdfile", str(password_file)])
+    try:
+        inst.x11vnc_proc = subprocess.Popen(
+            args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        # x11vnc reads the file once, before it listens.
+        _wait_for_vnc(inst)
+    finally:
+        if password_file is not None:
+            password_file.unlink(missing_ok=True)
     if console:
         _wait_for_console_socket(inst)
 

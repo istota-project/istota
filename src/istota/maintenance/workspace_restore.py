@@ -23,9 +23,15 @@ on a new stack, in a one-shot container with the stack stopped
    handed back for `istota-stack restore` to install on the VM, which this
    container cannot reach.
 
+The same key opens the snapshots a run with it encrypted (`<rel>.gz.age`,
+`db_backup.backup_passphrase`); a snapshot it does not open is skipped for the
+next older one, or with `--date` refused. It opens the sealed config copies
+too (`config.toml.age`, `admins.age`); a copy it cannot open is a refusal,
+never a fall back to an older day's config.
+
 Everything is checked before anything is written: the key's form, the config
-copy (a plain file that parses), a restorable framework snapshot, and that
-nothing already there differs. A different master key, a different config or
+copy (a plain file that opens and parses), a restorable framework snapshot,
+and that nothing already there differs. A different master key, a different config or
 a framework database that holds tasks is a refusal, because a restore goes
 onto a new VM and anything else there is somebody's work. What a first run
 wrote is the same bytes on a second, so only the database refusal stops it.
@@ -47,6 +53,7 @@ import os
 import re
 import stat
 import sys
+import tempfile
 import tomllib
 from pathlib import Path
 
@@ -97,13 +104,14 @@ def _read_plain(path: Path) -> bytes | None:
 
 
 def config_copy_dir(workspace: Path, date: str | None) -> Path:
-    from istota.maintenance.db_backup import _CONFIG_COPY_DIR, _dated_dirs
+    from istota.maintenance.db_backup import _CONFIG_COPY_DIR, ENCRYPTED_SUFFIX, _dated_dirs
 
     root = workspace / _CONFIG_COPY_DIR
     candidates = [root / date] if date else _dated_dirs(root)
     for candidate in candidates:
-        if os.path.lexists(candidate / "config.toml"):
-            return candidate
+        for name in ("config.toml", "config.toml" + ENCRYPTED_SUFFIX):
+            if os.path.lexists(candidate / name):
+                return candidate
     when = f"for {date} " if date else ""
     raise Refusal(f"no config copy {when}in {root} (Backups/config/<date>/config.toml)")
 
@@ -167,12 +175,25 @@ def _mint_session_secret(secrets_dir: Path, out) -> None:
     out(f"wrote a new web session key to {path}")
 
 
+def _load_copy(data: bytes, load):
+    """The config copy's bytes, loaded from a private temporary file: a sealed
+    copy has no plain file to load, and this is the text that is installed."""
+    from istota.apply import write_private
+
+    with tempfile.TemporaryDirectory(prefix="istota-restore-") as scratch:
+        path = Path(scratch) / "config.toml"
+        write_private(path, data)
+        return load(path)
+
+
 def restore(workspace: Path, config_dir: Path, data_dir: Path, key: str, *,
             date: str | None, force: bool, load, out, vm_dir: Path | None = None) -> int:
     from istota.apply import write_private
     from istota.maintenance import db_restore
     from istota.maintenance.bare_metal_import import _quick_check
-    from istota.maintenance.db_backup import MODULES
+    from istota.maintenance.db_backup import MODULES, backup_passphrase, config_copy_file, unsealed
+
+    snapshot_key = backup_passphrase(key)
 
     # --- checks: nothing is written until every one has passed ---
     if marker_required() and not marker_present(workspace):
@@ -183,15 +204,20 @@ def restore(workspace: Path, config_dir: Path, data_dir: Path, key: str, *,
     source = config_copy_dir(workspace, date)
     copies: dict[str, bytes] = {}
     for name in CONFIG_FILES:
-        data = _read_plain(source / name)
-        if data is not None:
-            copies[name] = data
+        found = config_copy_file(source, name) or source / name
+        data = _read_plain(found)
+        if data is None:
+            continue
+        try:
+            copies[name] = unsealed(found, data, snapshot_key)
+        except OSError as exc:
+            raise Refusal(str(exc)) from exc
     if "config.toml" not in copies:
         raise Refusal(f"no config copy in {source}")
     try:
         tomllib.loads(copies["config.toml"].decode("utf-8"))
     except (UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
-        raise Refusal(f"{source / 'config.toml'} is not a config: {exc}") from exc
+        raise Refusal(f"the config copy in {source} is not a config: {exc}") from exc
     env_date, env_files = stack_files(workspace, source.name) if vm_dir is not None else (None, {})
 
     key_path = data_dir / KEY_NAME
@@ -204,13 +230,14 @@ def restore(workspace: Path, config_dir: Path, data_dir: Path, key: str, *,
             raise Refusal(f"{config_dir / name} is there and differs from the copy in {source}; a restore goes onto a new VM")
 
     try:
-        config = load(source / "config.toml")
+        config = _load_copy(copies["config.toml"], load)
     except Exception as exc:  # noqa: BLE001 - any load failure is a refusal here
-        raise Refusal(f"{source / 'config.toml'} does not load: {exc}") from exc
+        raise Refusal(f"the config copy in {source} does not load: {exc}") from exc
     db_path = Path(config.db_path)
     if db_path.exists() and _task_count(db_path):
         raise Refusal(f"{db_path} already holds tasks: this install has done work, and a restore replaces its database")
-    planned = db_restore.restore_database(config, label="framework", date=date, dry_run=True, force=force)
+    planned = db_restore.restore_database(
+        config, label="framework", date=date, dry_run=True, force=force, key=snapshot_key)
     if planned["status"] == "refused_empty":
         raise Refusal(f"the framework snapshot of {planned['date']} holds no data; --force restores it anyway")
     if planned["status"] == "error" and "date" in planned:
@@ -227,7 +254,7 @@ def restore(workspace: Path, config_dir: Path, data_dir: Path, key: str, *,
     staging = _staging_parent(config)
     staging.mkdir(parents=True, exist_ok=True)
     try:
-        with plain_snapshot(Path(planned["src"]), staging) as framework:
+        with plain_snapshot(Path(planned["src"]), staging, key=snapshot_key) as framework:
             too_new = db.check_schema_version(framework)
     except OSError as exc:
         raise Refusal(f"the framework snapshot of {planned['date']} cannot be read: {exc}") from exc
@@ -257,7 +284,9 @@ def restore(workspace: Path, config_dir: Path, data_dir: Path, key: str, *,
     failed = 0
     installed = config_dir / "config.toml"
     config = load(installed)
-    result = db_restore.restore_database(config, label="framework", date=date, force=force)
+    result = db_restore.restore_database(config, label="framework", date=date, force=force, key=snapshot_key)
+    for skip in result.get("skipped", ()):
+        out(f"framework: skipped {skip['date']}: {skip['error']}")
     if result["status"] != "restored":
         out(f"framework: {result['status']} {result.get('error', '')}".rstrip())
         return 2
@@ -273,7 +302,10 @@ def restore(workspace: Path, config_dir: Path, data_dir: Path, key: str, *,
         for module in MODULES:
             # An empty module database is a module the user never used; the
             # empty-snapshot refusal is for the framework database.
-            result = db_restore.restore_database(config, user=user_id, module=module, date=date, force=True)
+            result = db_restore.restore_database(
+                config, user=user_id, module=module, date=date, force=True, key=snapshot_key)
+            for skip in result.get("skipped", ()):
+                out(f"{module}:{user_id}: skipped {skip['date']}: {skip['error']}")
             status = result["status"]
             if status == "no_snapshot":
                 continue

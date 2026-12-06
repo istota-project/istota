@@ -3422,13 +3422,13 @@ class TestSecretKey:
     def test_present_is_ok_and_never_reports_the_value(
         self, make_config, monkeypatch
     ):
-        key = "0" * 31 + "sentinelkeymaterial" + "1" * 20
+        key = "0" * 24 + "5e171e15e171e15e" + "1" * 24
         monkeypatch.setenv("ISTOTA_SECRET_KEY", key)
         result = self._run(make_config())
         assert result.status == OK
         # Never the value, and never a prefix of it.
-        assert "sentinelkeymaterial" not in result.detail
-        assert "sentinelkeymaterial" not in result.remedy
+        assert "5e171e15e171e15e" not in result.detail
+        assert "5e171e15e171e15e" not in result.remedy
         assert key[:8] not in result.detail
 
     @pytest.mark.parametrize("marker", _NON_DAEMON_MARKERS)
@@ -3488,11 +3488,11 @@ class TestSecretKey:
         """`cmd_serve` is the only thing that sources istota.env, so `istota
         doctor` in an operator's shell carries no marker and never read the
         file; taking its own env as the answer failed a correct install."""
-        config = self._with_env_file(make_config, tmp_path, "ISTOTA_SECRET_KEY=" + "h" * 64 + "\n")
+        config = self._with_env_file(make_config, tmp_path, "ISTOTA_SECRET_KEY=" + "c" * 64 + "\n")
         result = self._run(config)
         assert result.status == OK
         assert "istota.env" in result.detail
-        assert "h" * 8 not in result.detail
+        assert "c" * 8 not in result.detail
 
     def test_a_short_key_in_the_env_file_fails(self, make_config, tmp_path):
         result = self._run(self._with_env_file(make_config, tmp_path, "ISTOTA_SECRET_KEY=tooshort\n"))
@@ -3519,9 +3519,9 @@ class TestSecretKey:
     ):
         """The drift guard: a raised floor must move the verdict here without
         any edit to doctor."""
-        monkeypatch.setenv("ISTOTA_SECRET_KEY", "a" * 40)
+        monkeypatch.setenv("ISTOTA_SECRET_KEY", "a" * 64)
         assert self._run(make_config()).status == OK
-        monkeypatch.setattr(secrets_store, "_MIN_KEY_LEN", 64)
+        monkeypatch.setattr(secrets_store, "_MIN_KEY_LEN", 65)
         assert self._run(make_config()).status == FAIL
 
     def test_scope_is_deployment(self):

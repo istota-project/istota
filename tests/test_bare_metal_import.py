@@ -1022,6 +1022,25 @@ class TestACompressedExport:
         assert "quick_check" in capsys.readouterr().err
         assert target.snapshot() == before
 
+    def test_an_export_sealed_under_its_master_key_lands(self, source, target):
+        """An export from a release that encrypts its snapshots: the key is the
+        one in the export's own secrets.env."""
+        from istota.maintenance.db_backup import backup_passphrase
+
+        sealed = snapshots.encrypt_tree(source / "db" / "2026-10-10", backup_passphrase(SECRET_KEY))
+        assert sealed and all(p.name.endswith(".db.gz.age") for p in sealed)
+        assert bmi.main(target.args(source)) == bmi.EXIT_OK
+        assert target.rows("SELECT COUNT(*) FROM tasks") == [(2,)]
+
+    def test_an_export_sealed_under_another_key_is_refused(self, source, target, capsys):
+        from istota.maintenance.db_backup import backup_passphrase
+
+        snapshots.encrypt_tree(source / "db" / "2026-10-10", backup_passphrase("b" * 64))
+        before = target.snapshot()
+        assert bmi.main(target.args(source)) == bmi.EXIT_REFUSED
+        assert "cannot be read" in capsys.readouterr().err
+        assert target.snapshot() == before
+
     def test_a_truncated_framework_snapshot_is_refused(self, compressed_source, target, capsys):
         packed = compressed_source / "db" / "2026-10-10" / "framework" / "istota.db.gz"
         packed.write_bytes(packed.read_bytes()[: packed.stat().st_size // 2])

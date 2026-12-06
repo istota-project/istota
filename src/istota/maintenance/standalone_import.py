@@ -639,6 +639,17 @@ def _finish_database(source: Source, target: bmi.Target, prefixes) -> bmi.DbRepo
     return report
 
 
+def _snapshot_key(env: dict[str, str]) -> str | None:
+    """The backup passphrase from istota.env's master key, for a staged
+    snapshot that is sealed. The Mac stages plain `sqlite3 .backup` copies, so
+    this is only ever needed for a staging made some other way. A key too short
+    to use is left to `map_secrets`, which refuses it by name."""
+    try:
+        return bmi.snapshot_key(env.get("ISTOTA_SECRET_KEY"))
+    except bmi.Refusal:
+        return None
+
+
 def run(args, *, env_text: str, out, err) -> int:
     with contextlib.ExitStack() as scratch:
         return _run(args, env_text=env_text, out=out, err=err, scratch=scratch)
@@ -656,9 +667,11 @@ def _run(args, *, env_text: str, out, err, scratch: contextlib.ExitStack) -> int
             out(f"already imported from {record.get('source_root')} at {record.get('imported_at')}; nothing to do")
             return EXIT_OK
         check_layout(source)
-        source = bmi.with_plain_framework(source, target.data_dir, scratch)
+        env = parse_env_text(env_text)
+        key = _snapshot_key(env)
+        source = bmi.with_plain_framework(source, target.data_dir, scratch, key=key)
         rewrite = rewrite_config(source.config, source=source, hostname=args.hostname)
-        plan = map_secrets(parse_env_text(env_text), rewrite.credentials)
+        plan = map_secrets(env, rewrite.credentials)
         check_user_ids(
             list((source.config.get("users") or {}).keys()),
             profile_user_ids(source.framework_db),
@@ -700,7 +713,7 @@ def _run(args, *, env_text: str, out, err, scratch: contextlib.ExitStack) -> int
         if vm_dir is not None:
             _write_stack_files(rewrite.answers, vm_dir)
         out("databases:")
-        bmi.restore_snapshot(source.snapshot, source.snapshot_dbs, target, out)
+        bmi.restore_snapshot(source.snapshot, source.snapshot_dbs, target, out, key=key)
         logs = source.root / STANDALONE_LOGS
         dst = target.db_path.parent / STANDALONE_LOGS
         if logs.is_dir() and not dst.exists():

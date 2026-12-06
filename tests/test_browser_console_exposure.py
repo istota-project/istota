@@ -7,7 +7,7 @@ published on, and whether x11vnc was given a password.
 
 Both were wrong by default (ISSUE-297). The port was published on ``0.0.0.0``
 while the browser's own API port on the line directly above was correctly bound
-to ``127.0.0.1``, and ``docker/browser/entrypoint.sh`` passes ``-passwd`` only
+to ``127.0.0.1``, and the browser container gives x11vnc a password only
 when ``VNC_PASSWORD`` is non-empty. A default deployment therefore published an
 unauthenticated interactive console of a logged-in browser on every interface.
 
@@ -240,32 +240,77 @@ def test_the_web_extra_carries_websockets():
     assert any(re.match(r"websockets\b", dep) for dep in extras["web"])
 
 
-class TestTheEntrypointStillHonoursThePassword:
-    """A password the operator sets has to reach x11vnc."""
+def _load_pool(monkeypatch, secret_dir):
+    import importlib.util
+    import sys
+    from unittest import mock
 
-    def test_a_password_is_passed_to_x11vnc(self, monkeypatch):
-        monkeypatch.syspath_prepend(str(ENTRYPOINT.parent))
-        import importlib.util
-        import sys
+    monkeypatch.syspath_prepend(str(ENTRYPOINT.parent))
+    spec = importlib.util.spec_from_file_location(
+        "browser_pool_password_test", ENTRYPOINT.parent / "pool.py",
+    )
+    module = importlib.util.module_from_spec(spec)
+    with mock.patch.dict(sys.modules, {"chrome": mock.Mock(), spec.name: module}):
+        spec.loader.exec_module(module)
+    monkeypatch.setattr(module, "SECRET_DIR", secret_dir)
+    return module
+
+
+class TestTheBrowserStillHonoursThePassword:
+    """A password the operator sets has to reach x11vnc, through a file and
+    never its argv, which `ps` shows to every uid in the container and on the host."""
+
+    def _start(self, module, password):
         from unittest import mock
 
-        spec = importlib.util.spec_from_file_location(
-            "browser_pool_password_test", ENTRYPOINT.parent / "pool.py",
-        )
-        module = importlib.util.module_from_spec(spec)
-        with mock.patch.dict(sys.modules, {"chrome": mock.Mock(), spec.name: module}):
-            spec.loader.exec_module(module)
-        for password in ("", "test-password"):
-            inst = module.BrowserInstance("alice", "/unused", ":100", 9300, 5900, 0)
-            with mock.patch.dict("os.environ", {"VNC_PASSWORD": password}), \
-                 mock.patch.object(module, "_wait_for_display"), \
-                 mock.patch.object(module, "_wait_for_vnc"), \
-                 mock.patch.object(module.subprocess, "Popen") as popen:
-                module._start_display(inst)
-            args = popen.call_args_list[-1].args[0]
-            assert ("-passwd" in args) == bool(password)
-            if password:
-                assert args[args.index("-passwd") + 1] == password
+        seen = {}
+
+        def popen(args, **kwargs):
+            if "-passwdfile" in args:
+                path = Path(args[args.index("-passwdfile") + 1])
+                seen["mode"] = path.stat().st_mode & 0o777
+                seen["text"] = path.read_text()
+                seen["path"] = path
+            return mock.Mock()
+
+        inst = module.BrowserInstance("alice", "/unused", ":100", 9300, 5900, 0)
+        with mock.patch.dict("os.environ", {"VNC_PASSWORD": password}), \
+             mock.patch.object(module, "_wait_for_display"), \
+             mock.patch.object(module, "_wait_for_vnc"), \
+             mock.patch.object(module.subprocess, "Popen", side_effect=popen) as spawned:
+            module._start_display(inst)
+        return spawned.call_args_list[-1].args[0], seen
+
+    def test_a_password_reaches_x11vnc_in_a_private_file(self, monkeypatch, tmp_path):
+        module = _load_pool(monkeypatch, tmp_path)
+        args, seen = self._start(module, "test-password")
+        assert "-passwd" not in args
+        assert not any("test-password" in arg for arg in args)
+        assert seen["text"] == "test-password\n"
+        assert seen["mode"] == 0o600
+        assert seen["path"].parent == tmp_path
+        # Read once at x11vnc's start; gone once its listener is up.
+        assert not seen["path"].exists()
+
+    def test_no_password_gives_x11vnc_none(self, monkeypatch, tmp_path):
+        module = _load_pool(monkeypatch, tmp_path)
+        args, seen = self._start(module, "")
+        assert "-passwd" not in args and "-passwdfile" not in args
+        assert seen == {}
+
+    @pytest.mark.parametrize("password", [
+        "#hash", "a__SKIP__b", "p__EMPTY__q", "x__COMM__", "z__BEGIN_VIEWONLY__",
+        "two\nlines", "cr\rhere", "   ",
+    ])
+    def test_a_password_the_file_would_read_otherwise_is_refused(
+            self, monkeypatch, tmp_path, password):
+        """x11vnc's file format skips or reinterprets these, so it could start
+        with no password at all; refusing the launch fails closed."""
+        module = _load_pool(monkeypatch, tmp_path)
+        with pytest.raises(RuntimeError, match="VNC_PASSWORD") as raised:
+            self._start(module, password)
+        assert password.strip() == "" or password not in str(raised.value)
+        assert list(tmp_path.iterdir()) == []
 
 
 class TestTheseAssertionsCanFail:

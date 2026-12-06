@@ -14,7 +14,7 @@ dependencies = [
     "croniter>=2.0.0",
     "tomli>=2.0.0",
     "tomli-w>=1.0.0",
-    "cryptography>=47",
+    "cryptography>=50",
     # Image pre-shrink for vision attachments runs on every task with an image
     # attachment, so Pillow + HEIC support live in core, not an extra.
     "Pillow>=10.0.0",
@@ -32,6 +32,10 @@ dependencies = [
     # Briefings is core and runs its Click tree in-process. 8.2 is the first
     # release whose CliRunner keeps stderr apart from stdout (ISSUE-1006).
     "click>=8.2",
+    # Database snapshots are sealed with age's passphrase recipient whenever a
+    # master key is set, so every install that backs up needs it; the
+    # credential backup export uses it too. One abi3 wheel, no dependencies.
+    "pyrage>=1.4,<2",
 ]
 
 [project.optional-dependencies]
@@ -219,7 +223,6 @@ sms = [
 # a sync cycle that stops at the file digest loads none of it.
 vault = [
     "pykeepass>=4.2",
-    "pyrage>=1.4,<2",
 ]
 
 # Meta WhatsApp Cloud API client. `pywa`, not `pywa[server]`: istota already

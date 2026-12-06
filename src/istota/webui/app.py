@@ -15459,13 +15459,14 @@ def _private_enrollment(private, *, relay_delivery: bool = False) -> dict:
         private = {key: value for key, value in private.items() if key != "relay"}
     if set(private) != _PRIVATE_ENROLLMENT_KEYS[content]:
         raise refused
-    if type(private["version"]) is not int or private["version"] != 1:
+    version = private["version"]
+    if type(version) is not int or version not in envelope.VERSIONS:
         raise refused
     generation = private["generation"]
     if not isinstance(generation, str) or not _PUSH_GENERATION.fullmatch(generation):
         raise refused
     columns = {
-        "private_version": 1, "private_content": content, "push_generation": generation,
+        "private_version": version, "private_content": content, "push_generation": generation,
         "encryption_public_key": None, "encryption_key_id": None, "sender_key_id": None,
     }
     if content == "generic":
@@ -15477,7 +15478,8 @@ def _private_enrollment(private, *, relay_delivery: bool = False) -> dict:
         raw = envelope.b64url_decode(public_key)
     except ValueError:
         raise refused from None
-    if len(raw) != 32 or key_id != envelope.key_id(raw) or not envelope.usable_device_key(raw):
+    # The key's size follows the version: X25519 for 1, X-Wing for 2.
+    if not envelope.usable_device_key(raw, version) or key_id != envelope.key_id(raw):
         raise refused
     try:
         sender_digest = envelope.b64url_decode(sender_key_id)
@@ -15493,7 +15495,7 @@ def _private_enrollment(private, *, relay_delivery: bool = False) -> dict:
 
 def _private_enrollment_refusal(private: dict) -> HTTPException | None:
     """The 409 or 503 a well-formed private enrollment gets against this installation, if any."""
-    from istota.push import envelope
+    from istota.push import devices, envelope
 
     try:
         raw = _push_sender_key()
@@ -15504,6 +15506,8 @@ def _private_enrollment_refusal(private: dict) -> HTTPException | None:
     # The relay forwards only sealed envelopes, so there is no generic content through it.
     if _config.push.delivery == "relay" and private["private_content"] != "encrypted":
         return HTTPException(409, "private push not offered")
+    if private["private_version"] not in devices.private_versions(_config.push.delivery):
+        return HTTPException(409, "private push version not offered")
     if private["sender_key_id"] is not None and private["sender_key_id"] != envelope.key_id(raw):
         return HTTPException(409, "sender key changed")
     return None

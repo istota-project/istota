@@ -288,8 +288,9 @@ def native_browser_image(pytestconfig):
 
 
 @contextmanager
-def _browser_service(image: str):
+def _browser_service(image: str, env: dict[str, str] | None = None):
     volume = f"istota-test-browser-secret-{uuid.uuid4().hex[:10]}"
+    env_flags = [flag for name, value in (env or {}).items() for flag in ("-e", f"{name}={value}")]
     secret = f"{SECRETS_DIR}/istota_browser_api_token"
     assert _docker("volume", "create", volume).returncode == 0
     seeded = _docker(
@@ -299,7 +300,7 @@ def _browser_service(image: str):
     )
     assert seeded.returncode == 0, seeded.stderr
     started = _docker(
-        "run", "-d", "--init", "--shm-size", "1g", *RUN_CONTRACT,
+        "run", "-d", "--init", "--shm-size", "1g", *RUN_CONTRACT, *env_flags,
         "-v", f"{volume}:{SECRETS_DIR}:ro", image,
     )
     try:
@@ -399,6 +400,161 @@ def test_a_user_site_planted_by_chromes_user_does_not_run_at_the_next_start(nati
         _wait_live(container)
         ran = _docker("exec", container, "test", "-e", "/tmp/planted-ran")
         assert ran.returncode == 1, "the API's interpreter ran a .pth from the browser user's home"
+
+
+# --- the console's certificate and the VNC password ---------------------------
+#
+# websockify's certificate is made at every start into the container's tmpfs,
+# P-256, and x11vnc reads the password from a file there rather than its argv,
+# which `ps` shows to every uid in the container and on the host.
+
+# Eight characters, as VNC reads; nothing like it is in any path on an argv.
+VNC_PASSWORD = "Qz7-tier"
+SHM_DIR = "/dev/shm/istota-browser"
+OLD_CERT_DIR = "/data/browser-profile/ssl"
+
+CONSOLE_SECRETS_PROBE = r"""
+import json, os, socket, ssl, stat, subprocess, sys
+# From the environment: on the argv it would be found in this probe's own.
+password = os.environ.get("PROBE_PASSWORD", "").encode()
+shm_dir, old_cert_dir = sys.argv[1], sys.argv[2]
+out = {"cmdlines": 0, "holders": [], "x11vnc": []}
+
+for pid in (name for name in os.listdir("/proc") if name.isdigit()):
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as handle:
+            raw = handle.read()
+    except OSError:
+        continue
+    words = [word.decode("utf-8", "replace") for word in raw.split(b"\0") if word]
+    if not words:
+        continue
+    out["cmdlines"] += 1
+    if password and password in raw:
+        out["holders"].append(os.path.basename(words[0]))
+    if os.path.basename(words[0]) == "x11vnc":
+        out["x11vnc"].append({
+            "passwd": "-passwd" in words,
+            "passwdfile": "-passwdfile" in words,
+            "port": int(words[words.index("-rfbport") + 1]),
+        })
+
+def recv_exact(conn, size):
+    data = b""
+    while len(data) < size:
+        chunk = conn.recv(size - len(data))
+        if not chunk:
+            raise EOFError(len(data))
+        data += chunk
+    return data
+
+def security_types(port):
+    with socket.create_connection(("127.0.0.1", port), timeout=10) as conn:
+        banner = recv_exact(conn, 12)
+        conn.sendall(b"RFB 003.008\n")
+        count = recv_exact(conn, 1)[0]
+        return {"banner": banner.decode("ascii", "replace").strip(),
+                "types": list(recv_exact(conn, count))}
+
+out["rfb"] = [security_types(entry["port"]) for entry in out["x11vnc"]]
+
+def run(*argv, data=None):
+    done = subprocess.run(argv, input=data, capture_output=True)
+    return done.returncode, done.stdout.decode("utf-8", "replace")
+
+served = ssl.get_server_certificate(("127.0.0.1", 6080)).encode()
+_, out["served_text"] = run("openssl", "x509", "-noout", "-text", data=served)
+_, out["served_fingerprint"] = run("openssl", "x509", "-noout", "-fingerprint", "-sha256", data=served)
+# 0 when the certificate is still valid 400 days from now.
+out["valid_past_400_days"], _ = run("openssl", "x509", "-noout", "-checkend", str(400 * 86400), data=served)
+
+def describe(path):
+    try:
+        st = os.lstat(path)
+    except OSError as exc:
+        return type(exc).__name__
+    return {"mode": oct(stat.S_IMODE(st.st_mode)), "uid": st.st_uid}
+
+out["shm_dir"] = describe(shm_dir)
+out["shm_files"] = {name: describe(os.path.join(shm_dir, name))
+                    for name in (os.listdir(shm_dir) if os.path.isdir(shm_dir) else [])}
+_, out["shm_fstype"] = run("stat", "-f", "-c", "%T", shm_dir)
+out["shm_fstype"] = out["shm_fstype"].strip()
+out["browser_uid"] = int(run("id", "-u", "browser")[1].strip() or -1)
+out["old_cert_dir"] = os.path.lexists(old_cert_dir)
+print(json.dumps(out))
+"""
+
+
+def _console_probe(container: str, password: str = "") -> dict:
+    result = subprocess.run(
+        ["docker", "exec", "-i", "-e", f"PROBE_PASSWORD={password}", container,
+         "python", "-", SHM_DIR, OLD_CERT_DIR],
+        input=CONSOLE_SECRETS_PROBE, capture_output=True, text=True, timeout=120,
+    )
+    assert result.returncode == 0, result.stderr[-3000:]
+    return json.loads(result.stdout.strip().splitlines()[-1])
+
+
+@pytest.fixture(scope="module")
+def console_report(native_browser_image):
+    """One service with a password, probed, then planted with the old certificate
+    directory and restarted, then probed again; and one without a password, whose
+    x11vnc offering no authentication is what shows the auth probe can tell."""
+    report = {}
+    with _browser_service(native_browser_image.tag, {"VNC_PASSWORD": VNC_PASSWORD}) as container:
+        _browse(container, "console-witness")
+        report["first"] = _console_probe(container, VNC_PASSWORD)
+        planted = _docker(
+            "exec", "-u", "browser", container, "sh", "-c",
+            f"mkdir -p {OLD_CERT_DIR} && echo old > {OLD_CERT_DIR}/cert.pem",
+        )
+        assert planted.returncode == 0, planted.stderr
+        assert _docker("restart", container, timeout=120).returncode == 0
+        _wait_live(container)
+        report["restarted"] = _console_probe(container, VNC_PASSWORD)
+    with _browser_service(native_browser_image.tag) as container:
+        _browse(container, "console-control")
+        report["control"] = _console_probe(container)
+    return report
+
+
+def test_the_console_certificate_is_p256_and_short_lived(console_report):
+    served = console_report["first"]["served_text"]
+    assert "Public Key Algorithm: id-ecPublicKey" in served, served
+    assert "NIST CURVE: P-256" in served, served
+    assert console_report["first"]["valid_past_400_days"] != 0, served
+
+
+def test_the_console_certificate_is_made_at_every_start(console_report):
+    first, restarted = console_report["first"], console_report["restarted"]
+    assert first["served_fingerprint"] and restarted["served_fingerprint"]
+    assert first["served_fingerprint"] != restarted["served_fingerprint"]
+    assert restarted["old_cert_dir"] is False
+
+
+def test_the_console_key_is_in_the_containers_tmpfs(console_report):
+    report = console_report["first"]
+    assert report["shm_fstype"] == "tmpfs", report
+    assert report["shm_dir"] == {"mode": "0o700", "uid": report["browser_uid"]}, report
+    assert report["shm_files"] == {"console.pem": {"mode": "0o600", "uid": report["browser_uid"]}}, report
+
+
+def test_no_process_shows_the_vnc_password(console_report):
+    report = console_report["first"]
+    # Many readable command lines, x11vnc's among them, or the scan saw nothing.
+    assert report["cmdlines"] > 10, report
+    assert report["x11vnc"], report
+    assert report["holders"] == [], report
+    assert all(entry["passwdfile"] and not entry["passwd"] for entry in report["x11vnc"]), report
+
+
+def test_x11vnc_asks_for_the_password(console_report):
+    """VNC authentication (2) and not None (1); the control without one offers None."""
+    with_password, control = console_report["first"]["rfb"], console_report["control"]["rfb"]
+    assert with_password and all(2 in rfb["types"] and 1 not in rfb["types"]
+                                 for rfb in with_password), with_password
+    assert control and all(rfb["types"] == [1] for rfb in control), control
 
 
 def test_browser_card_checkout(browser_image):

@@ -20,6 +20,8 @@ Image tier rather than smoke: it needs Docker and the nginx image, not a stack.
 
 from __future__ import annotations
 
+import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -237,21 +239,131 @@ def test_every_mode_relays_the_browser_console_as_a_websocket(
     assert "map $http_upgrade $connection_upgrade" in directives, case
 
 
-def test_the_tls_floor_is_tls_1_2(nginx_image, cert_pair, tmp_path):
+#: The key exchange groups tls.conf pins, in preference order: the hybrid
+#: ML-KEM group first, then the classical ones for clients without it.
+KEY_EXCHANGE_GROUPS = "X25519MLKEM768:X25519:prime256v1:secp384r1"
+
+
+def _tls_conf_override() -> list[str]:
+    """A tls.conf bound over the shipped one, for the negative control only.
+
+    `scripts/test-image-negative-control.sh tls-groups` sets it to a copy whose
+    groups are classical, and the handshake tests below must then go red.
+    """
+    override = os.environ.get("ISTOTA_TEST_NGINX_TLS_CONF")
+    if not override:
+        return []
+    return ["-v", f"{Path(override).resolve()}:/etc/istota-nginx/tls.conf:ro"]
+
+
+def _direct_tls_argv(nginx_image, cert_pair, tmp_path, script: str) -> list[str]:
+    """`docker run` of the direct mode with a certificate, running `script`."""
+    return [
+        "docker", "run", "--rm",
+        "-v", f"{NGINX_DIR}:/etc/istota-nginx:ro",
+        *_tls_conf_override(),
+        "-v", f"{SCRIPT}:/docker-entrypoint.d/15-istota-ingress.sh:ro",
+        "-v", f"{_cert_dir(tmp_path, cert_pair, 'files')}:/etc/nginx/certs:ro",
+        "-e", "INGRESS=direct", "-e", f"DOMAIN={DOMAIN}", "-e", "TLS_CERT_SOURCE=files",
+        "--entrypoint", "sh", nginx_image, "-c", script,
+    ]
+
+
+def _rendered_tls_conf(nginx_image, cert_pair, tmp_path) -> str:
     result = subprocess.run(
-        ["docker", "run", "--rm",
-         "-v", f"{NGINX_DIR}:/etc/istota-nginx:ro",
-         "-v", f"{SCRIPT}:/docker-entrypoint.d/15-istota-ingress.sh:ro",
-         "-v", f"{_cert_dir(tmp_path, cert_pair, 'files')}:/etc/nginx/certs:ro",
-         "-e", "INGRESS=direct", "-e", f"DOMAIN={DOMAIN}", "-e", "TLS_CERT_SOURCE=files",
-         "--entrypoint", "sh", nginx_image, "-c",
-         "/docker-entrypoint.d/15-istota-ingress.sh >/dev/null && cat /etc/nginx/istota/tls.conf"],
+        _direct_tls_argv(
+            nginx_image, cert_pair, tmp_path,
+            "/docker-entrypoint.d/15-istota-ingress.sh >/dev/null && cat /etc/nginx/istota/tls.conf",
+        ),
         capture_output=True, text=True, timeout=120,
     )
-
     assert result.returncode == 0, result.stderr
-    assert "ssl_protocols TLSv1.2 TLSv1.3;" in result.stdout
-    assert "ssl_certificate /etc/nginx/certs/fullchain.pem;" in result.stdout
+    return "\n".join(line for line in result.stdout.splitlines() if not line.strip().startswith("#"))
+
+
+def test_the_tls_floor_is_tls_1_2(nginx_image, cert_pair, tmp_path):
+    conf = _rendered_tls_conf(nginx_image, cert_pair, tmp_path)
+
+    assert "ssl_protocols TLSv1.2 TLSv1.3;" in conf
+    assert "ssl_certificate /etc/nginx/certs/fullchain.pem;" in conf
+
+
+def test_the_key_exchange_groups_are_pinned(nginx_image, cert_pair, tmp_path):
+    # Pinned rather than left to OpenSSL's default, so a base image that drops
+    # or reorders the hybrid group fails here instead of downgrading quietly.
+    conf = _rendered_tls_conf(nginx_image, cert_pair, tmp_path)
+
+    assert f"ssl_ecdh_curve {KEY_EXCHANGE_GROUPS};" in conf
+
+
+#: What each client offers, as curl arguments, and the group the handshake
+#: must settle on. The image's curl links the same OpenSSL 3.5 as its nginx,
+#: and its verbose line names the negotiated group.
+OFFERS = {
+    "default": ([], "X25519MLKEM768"),
+    "hybrid-only": (["--curves", "X25519MLKEM768"], "X25519MLKEM768"),
+    "x25519-only": (["--curves", "X25519"], "x25519"),
+    # OpenSSL's name for the group tls.conf calls prime256v1.
+    "p256-tls12": (["--curves", "P-256", "--tls-max", "1.2"], "secp256r1"),
+}
+
+
+@pytest.fixture(scope="module")
+def handshakes(nginx_image, cert_pair, tmp_path_factory) -> dict[str, tuple[int, str | None, str]]:
+    """One running nginx, one curl per offer: `{offer: (exit, group, output)}`.
+
+    The client is the nginx image's own curl, so the tier pulls nothing more.
+    `nginx` returns once its listening sockets are bound, so no wait is needed.
+    """
+    lines = ["/docker-entrypoint.d/15-istota-ingress.sh >/dev/null || exit 90",
+             "nginx -e stderr 2>/dev/null || exit 91"]
+    for name, (args, _expected) in OFFERS.items():
+        lines.append(f"echo '=== {name}'")
+        lines.append(
+            "curl -sSkv --max-time 10 " + " ".join(args)
+            + f" --resolve {DOMAIN}:443:127.0.0.1 -o /dev/null https://{DOMAIN}/ 2>&1"
+        )
+        lines.append("echo \"=== exit $?\"")
+    result = subprocess.run(
+        _direct_tls_argv(nginx_image, cert_pair, tmp_path_factory.mktemp("tls"), "\n".join(lines)),
+        capture_output=True, text=True, timeout=180,
+    )
+    assert result.returncode == 0, f"exit {result.returncode}\n{result.stdout}\n{result.stderr}"
+
+    found: dict[str, tuple[int, str | None, str]] = {}
+    sections = re.finditer(r"^=== (\S+)\n(.*?)^=== exit (\d+)$", result.stdout, re.S | re.M)
+    for match in sections:
+        name, body, status = match.group(1), match.group(2), int(match.group(3))
+        group = None
+        for line in body.splitlines():
+            # "* SSL connection using TLSv1.3 / TLS_AES_256_GCM_SHA384 / X25519MLKEM768 / id-ecPublicKey"
+            if "SSL connection using" in line:
+                group = line.split(" / ")[2].strip()
+        found[name] = (status, group, body)
+    assert set(found) == set(OFFERS), result.stdout
+    return found
+
+
+def test_a_client_offering_only_the_hybrid_group_is_served_with_it(handshakes):
+    status, group, output = handshakes["hybrid-only"]
+
+    assert status == 0, output
+    assert group == "X25519MLKEM768", output
+
+
+def test_a_default_client_negotiates_the_hybrid_group(handshakes):
+    status, group, output = handshakes["default"]
+
+    assert status == 0, output
+    assert group == "X25519MLKEM768", output
+
+
+@pytest.mark.parametrize("offer", ["x25519-only", "p256-tls12"])
+def test_a_classical_client_is_still_served(handshakes, offer):
+    status, group, output = handshakes[offer]
+
+    assert status == 0, output
+    assert group == OFFERS[offer][1], output
 
 
 def test_the_fixture_root_serves_nextcloud_and_the_shipped_one_does_not(

@@ -1,14 +1,18 @@
 """Restore cold DB snapshots produced by ``db_backup`` back to local disk.
 
 Counterpart to ``db_backup``: pick a dated snapshot (newest good copy by
-default, or an explicit ``--date``), decompress it (``<rel>.gz``) or copy it (a
-plain ``<rel>`` from before #988) into a new file beside the live local path,
+default, or an explicit ``--date``), decrypt and decompress it
+(``<rel>.gz.age``, with the master key), decompress it (``<rel>.gz``) or copy
+it (a plain ``<rel>`` from before #988) into a new file beside the live local
+path,
 count its rows there, rename it over the live path, and let ``init_db``
 re-flip it to WAL on the next service start — exactly what ``db_relocate``
 does. A row-count sanity check refuses to restore an empty snapshot over a
 live path unless ``--force`` is given, so a restore drill can't quietly wipe
 data with a bad backup, and a snapshot that does not decompress leaves the
-live path as it was.
+live path as it was. Without ``--date`` a snapshot that will not decrypt or
+decompress (a rotated master key, a truncated upload) is skipped and named, and
+the next older one is tried; with ``--date`` it is an error.
 
 Restore the whole set after a disaster::
 
@@ -36,10 +40,12 @@ from pathlib import Path
 
 from .db_backup import (
     MODULES,
+    SnapshotUnreadable,
     _dated_dirs,
     _data_row_count,
     _staging_parent,
     backup_destination,
+    backup_passphrase,
     plain_copy,
     snapshot_file,
 )
@@ -90,18 +96,25 @@ def list_snapshots(config) -> list[dict]:
     return [{"date": d.name, "dir": str(d)} for d in _dated_dirs(root)]
 
 
-def _newest_snapshot(root: Path, rel: str, date: str | None) -> tuple[str, Path] | None:
-    """Resolve the snapshot of ``rel`` to restore: the exact ``date`` if given,
-    else the newest dated dir that holds a non-suspect copy. Returns
-    ``(date_str, path)`` or None."""
+def _snapshots(root: Path, rel: str, date: str | None) -> list[tuple[str, Path]]:
+    """The snapshots of ``rel`` a restore may take, in the order it tries
+    them: the exact ``date`` alone if given, else every dated dir holding a
+    non-suspect copy, newest first. Each is ``(date_str, path)``."""
     if date is not None:
         candidate = snapshot_file(root / date, rel)
-        return (date, candidate) if candidate is not None else None
+        return [(date, candidate)] if candidate is not None else []
+    found = []
     for d in _dated_dirs(root):  # newest first
         candidate = snapshot_file(d, rel)
         if candidate is not None:
-            return (d.name, candidate)
-    return None
+            found.append((d.name, candidate))
+    return found
+
+
+def _newest_snapshot(root: Path, rel: str, date: str | None) -> tuple[str, Path] | None:
+    """The first snapshot ``_snapshots`` would try, or None."""
+    found = _snapshots(root, rel, date)
+    return found[0] if found else None
 
 
 def _target(config, *, label: str | None, user: str | None, module: str | None):
@@ -123,19 +136,23 @@ def restore_database(
     date: str | None = None,
     dry_run: bool = False,
     force: bool = False,
+    key: str | None = None,
 ) -> dict:
     """Restore one DB from its cold snapshot. Returns a status dict:
-    restored / would_restore / no_snapshot / refused_empty / error."""
+    restored / would_restore / no_snapshot / refused_empty / error, with
+    ``skipped`` naming each newer snapshot that would not decrypt or
+    decompress. ``key`` is the backup passphrase
+    (``db_backup.backup_passphrase``), needed for a sealed snapshot."""
     root = backup_destination(config)
     resolved_label, rel, dest = _target(config, label=label, user=user, module=module)
     result: dict = {"label": resolved_label, "dest": str(dest)}
     if root is None:
         return {**result, "status": "no_destination"}
 
-    found = _newest_snapshot(root, rel, date)
-    if found is None:
+    candidates = _snapshots(root, rel, date)
+    if not candidates:
         return {**result, "status": "no_snapshot"}
-    snap_date, src = found
+    snap_date, src = candidates[0]
     result = {**result, "date": snap_date, "src": str(src)}
 
     # Never overwrite a DB the scheduler has open in WAL — replacing the main
@@ -152,9 +169,23 @@ def restore_database(
     # writes nothing there, and counts in the backup's own staging instead.
     work_dir = _staging_parent(config) if dry_run else dest.parent
     local = None
+    skipped: list[dict] = []
     try:
         work_dir.mkdir(parents=True, exist_ok=True)
-        local = plain_copy(src, work_dir)
+        # A key missing is not a reason to fall back: an older snapshot would
+        # be restored in place of the one the operator could open with it.
+        for snap_date, src in candidates:
+            result = {**result, "date": snap_date, "src": str(src)}
+            try:
+                local = plain_copy(src, work_dir, key=key)
+                break
+            except SnapshotUnreadable as exc:
+                if (snap_date, src) == candidates[-1]:
+                    raise
+                logger.warning("db_restore_skipped label=%s date=%s err=%s", resolved_label, snap_date, exc)
+                skipped.append({"date": snap_date, "error": str(exc)})
+        if skipped:
+            result = {**result, "skipped": skipped}
         rows = _data_row_count(local)
         result = {**result, "rows": rows}
         if rows <= 0 and not force:
@@ -168,6 +199,8 @@ def restore_database(
         _clear_wal_sidecars(dest)
     except OSError as exc:  # noqa: BLE001
         logger.error("db_restore_failed label=%s err=%s", resolved_label, exc)
+        if skipped:
+            result = {**result, "skipped": skipped}
         return {**result, "status": "error", "error": str(exc)}
     finally:
         if local is not None:
@@ -180,22 +213,38 @@ def restore_database(
     return {**result, "status": "restored"}
 
 
-def restore_all(config, *, date: str | None = None, dry_run: bool = False, force: bool = False) -> list[dict]:
+def restore_all(
+    config, *, date: str | None = None, dry_run: bool = False, force: bool = False,
+    key: str | None = None,
+) -> list[dict]:
     """Restore the framework DB + every configured user's module DBs from their
     newest good snapshot (or the given ``date``). Labels with no snapshot are
     reported ``no_snapshot``, not errors."""
     results = [
-        restore_database(config, label="framework", date=date, dry_run=dry_run, force=force)
+        restore_database(config, label="framework", date=date, dry_run=dry_run, force=force, key=key)
     ]
     for user_id in config.users:
         for module in MODULES:
             results.append(
                 restore_database(
                     config, user=user_id, module=module,
-                    date=date, dry_run=dry_run, force=force,
+                    date=date, dry_run=dry_run, force=force, key=key,
                 )
             )
     return results
+
+
+def _cli_key() -> str | None:
+    """The backup passphrase from this process's master key. A key the store
+    refuses reads as none, so plain snapshots still restore and a sealed one
+    says it needs the key."""
+    from istota.credentials.store import SecretKeyTooWeakError
+
+    try:
+        return backup_passphrase()
+    except SecretKeyTooWeakError as exc:
+        print(f"warning: {exc}; encrypted snapshots cannot be read", file=sys.stderr)
+        return None
 
 
 def main() -> int:
@@ -226,8 +275,9 @@ def main() -> int:
             print(s["date"])
         return 0
 
+    key = _cli_key()
     if args.all:
-        results = restore_all(config, date=args.date, dry_run=args.dry_run, force=args.force)
+        results = restore_all(config, date=args.date, dry_run=args.dry_run, force=args.force, key=key)
     else:
         results = [
             restore_database(
@@ -238,11 +288,14 @@ def main() -> int:
                 date=args.date,
                 dry_run=args.dry_run,
                 force=args.force,
+                key=key,
             )
         ]
 
     failed = 0
     for r in results:
+        for skip in r.get("skipped", ()):
+            print(f"{r['label']}: skipped {skip['date']}: {skip['error']}", file=sys.stderr)
         status = r["status"]
         line = f"{r['label']}: {status}"
         if "date" in r:

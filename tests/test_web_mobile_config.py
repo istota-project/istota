@@ -75,7 +75,8 @@ async def test_private_push_is_a_separate_discovery_key(client, configured, cont
     push = response.json()["push"]
     # Shipped shells check `delivery` against a closed list, so private push never changes it.
     assert push["delivery"] == "direct"
-    assert push.get("private") == ({"versions": [1]} if advertised else None)
+    # Direct delivery offers envelope version 2 beside 1; the app picks one per enrollment.
+    assert push.get("private") == ({"versions": [1, 2]} if advertised else None)
     assert ("private" in push) == advertised
     assert "signing.key" not in response.text
     assert len(response.content) < 512
@@ -103,7 +104,8 @@ async def test_relay_delivery_is_a_separate_key_and_delivery_stays_unavailable(c
     response = await client.get(URL)
     # Shells 0.12 to 0.14 accept only `unavailable` and `direct`; the path is
     # part of the URL the app compares, so it is sent whole. Relay delivery is
-    # private only, so the envelope versions ride beside the transport.
+    # private only, so the envelope versions ride beside the transport. The
+    # relay verifies version 1 envelopes only, so version 2 is not offered.
     assert response.json()["push"] == {
         "delivery": "unavailable",
         "private": {"versions": [1]},

@@ -88,9 +88,15 @@ def _derive_fernet_key(secret: str) -> bytes:
     return base64.urlsafe_b64encode(derived)
 
 
-def _validated_key() -> str:
-    """Return the master key, after stripping whitespace and length-checking."""
-    secret = os.environ.get(_KEY_ENV_VAR, "").strip()
+def _validated_key(secret: str | None = None) -> str:
+    """Return the master key, after stripping whitespace and length-checking.
+
+    ``secret`` is a key the caller holds (a restore's, from stdin); None reads
+    ``$ISTOTA_SECRET_KEY``. Either way the same floor applies.
+    """
+    if secret is None:
+        secret = os.environ.get(_KEY_ENV_VAR, "")
+    secret = secret.strip()
     if not secret:
         raise SecretKeyMissingError(
             f"{_KEY_ENV_VAR} is not set; cannot encrypt or decrypt stored secrets."

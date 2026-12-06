@@ -422,3 +422,56 @@ async def test_an_unusable_device_key_is_refused_at_enrollment(client, private_p
     assert response.status_code == 400
     assert response.json()["detail"] == "invalid private enrollment"
     assert _device_count() == 0
+
+
+# --- Envelope version 2 --------------------------------------------------------------
+
+
+def _xwing_key() -> bytes:
+    from istota.push import envelope
+
+    _private, public = envelope.xwing_private_key(hashlib.sha256(b"istota push routes test v2 device").digest())
+    return public
+
+
+def _encrypted_v2(sender_kid, **patch):
+    public = _xwing_key()
+    fields = {"version": 2, "encryption_public_key": _b64(public), "encryption_key_id": _kid(public)}
+    return _encrypted(sender_kid, **{**fields, **patch})
+
+
+async def test_a_version_2_enrollment_stores_its_version_and_hybrid_key(client, private_push):  # noqa: F811
+    cookies = await _login(client, "alice")
+    body = {**_encrypted_v2(private_push["kid"]), "token": "ab" * 100, "app_version": "x" * 100,
+            "connection_generation": 2**53 - 1}
+    assert len(json.dumps(body).encode()) < 4096
+    response = await client.post(URL, cookies=cookies, headers=ORIGIN, json=body)
+    assert response.status_code == 200
+    public = _xwing_key()
+    assert _private_columns() == (2, "encrypted", _b64(public), _kid(public), private_push["kid"], GENERATION)
+    listed, = (await client.get(URL, cookies=cookies)).json()["devices"]
+    assert listed["content"] == "encrypted"
+
+
+@pytest.mark.parametrize("patch", [
+    {"encryption_public_key": _b64(DEVICE_KEY), "encryption_key_id": _kid(DEVICE_KEY)},
+    {"version": 3},
+    {"version": 1},
+])
+async def test_a_hybrid_key_needs_version_2_and_version_2_needs_one(client, private_push, patch):  # noqa: F811
+    cookies = await _login(client, "alice")
+    response = await client.post(URL, cookies=cookies, headers=ORIGIN,
+                                 json=_encrypted_v2(private_push["kid"], **patch))
+    assert response.status_code == 400
+    assert response.json()["detail"] == "invalid private enrollment"
+    assert _device_count() == 0
+
+
+async def test_an_unusable_hybrid_key_is_refused(client, private_push):  # noqa: F811
+    low_order = _xwing_key()[:1184] + bytes(32)
+    cookies = await _login(client, "alice")
+    body = _encrypted_v2(private_push["kid"], encryption_public_key=_b64(low_order),
+                         encryption_key_id=_kid(low_order))
+    response = await client.post(URL, cookies=cookies, headers=ORIGIN, json=body)
+    assert response.status_code == 400
+    assert _device_count() == 0
