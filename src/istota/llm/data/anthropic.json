@@ -278,28 +278,6 @@
       "price_tiers": []
     },
     {
-      "id": "claude-sonnet-4-5",
-      "name": "Claude Sonnet 4.5",
-      "family": "sonnet",
-      "released": "2025-09-29",
-      "deprecated": true,
-      "context_window": 200000,
-      "max_output_tokens": 64000,
-      "input": [
-        "text",
-        "image"
-      ],
-      "reasoning": true,
-      "effort_map": {},
-      "supports_tools": true,
-      "supports_structured_outputs": true,
-      "input_price_per_mtok": 3.0,
-      "output_price_per_mtok": 15.0,
-      "cache_read_price_per_mtok": 0.3,
-      "cache_write_price_per_mtok": 3.75,
-      "price_tiers": []
-    },
-    {
       "id": "claude-sonnet-4-6",
       "name": "Claude Sonnet 4.6",
       "family": "sonnet",
