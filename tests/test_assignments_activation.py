@@ -432,6 +432,68 @@ def test_another_turns_charter_edit_still_stops_the_held_turn(config, monkeypatc
 
 
 # ---------------------------------------------------------------------------
+# From the user's own WhatsApp chat
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def whatsapp_config(config):
+    from tests.support.whatsapp_config import build_whatsapp_config
+    from tests.test_whatsapp_webhook import (
+        APP_SECRET, PHONE_NUMBER_ID, USER_BSUID, USER_NUMBER, VERIFY_TOKEN, WABA_ID,
+    )
+
+    config.whatsapp = build_whatsapp_config(
+        enabled=True, waba_id=WABA_ID, phone_number_id=PHONE_NUMBER_ID,
+        business_phone_number="+15551230000", access_token="wa-access-token",
+        app_secret=APP_SECRET, verify_token=VERIFY_TOKEN, business_timezone="UTC",
+    )
+    config.site.hostname = "assistant.example.com"
+    with db.get_db(config.db_path) as conn:
+        db.set_whatsapp_binding(conn, "alice", bootstrap_phone_number=USER_NUMBER, bsuid=USER_BSUID)
+    return config
+
+
+def test_a_whatsapp_activation_parks_and_a_yes_in_the_chat_starts_it(whatsapp_config, monkeypatch):
+    """Drafted and activated in the private chat, approved with YES there."""
+    from istota.scheduler import process_one_task
+    from istota.transport import routing
+    from tests.test_whatsapp_webhook import _dispositions, _handle, _text_payload
+
+    config = whatsapp_config
+    monkeypatch.setattr("istota.notifications.delivery.send_notification", lambda *a, **k: True)
+    turn = _handle(config, _text_payload(message_id="wamid.go", text="Start the heat pump one"))
+    assert _dispositions(turn) == ["task"]
+    task_id = turn[0].task_id
+    with db.get_db(config.db_path) as conn:
+        chat = routing.private_phone_room(conn, "whatsapp", "alice")
+        assert chat is not None
+
+    def execute(*args, **kwargs):
+        monkeypatch.setenv("ISTOTA_TASK_ID", str(task_id))
+        code, out = _run(*CREATE)
+        assert code == 0, out
+        code, out = _run("activate", str(out["assignment"]["id"]))
+        assert code == 0 and out["status"] == "held", out
+        return True, json.dumps(out), None, None
+
+    with patch("istota.scheduler.execute_task", side_effect=execute):
+        assert process_one_task(config) == (task_id, True)
+    parked = _task(config, task_id)
+    assert parked.status == "pending_confirmation"
+    assert parked.whatsapp_confirmation_request_id is not None
+    with db.get_db(config.db_path) as conn:
+        (assignment,) = store.list_assignments(conn, "alice")
+    assert assignment.state == "draft"
+
+    answer = _handle(config, _text_payload(message_id="wamid.yes", text="YES"))
+
+    assert _dispositions(answer) == ["confirmation_answer"]
+    assert _assignment(config, assignment.id).state == "sleeping"
+    assert _request(config, parked.whatsapp_confirmation_request_id)["state"] == "approved"
+
+
+# ---------------------------------------------------------------------------
 # The CHECK rebuild
 # ---------------------------------------------------------------------------
 

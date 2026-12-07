@@ -16,7 +16,9 @@ Every command is `istota-skill assignment <verb>` and answers one JSON object. A
 
 ## Who may do what
 
-The charter (title, goal, what you may do without asking, done-when items, frozen commitments, budget, deadline, check-in interval) belongs to the user. Only the user's own turn in their private web or Talk chat may change it, or activate, pause, resume, wake, top up, abandon, close, leave a note or report a hand-off done. Anywhere else (email, a scheduled job, a shared room, a wake) those verbs answer `not_a_user_turn`. Do not try to work round that: tell the user to say it in their own chat.
+The charter (title, goal, what you may do without asking, done-when items, frozen commitments, budget, deadline, check-in interval) belongs to the user. Only the user's own turn in their private web or Talk chat, or their own WhatsApp chat, may change it, or activate, pause, resume, wake, top up, abandon, close, leave a note or report a hand-off done. Anywhere else (email, a scheduled job, a shared room, a WhatsApp group, a wake) those verbs answer `not_a_user_turn`. Do not try to work round that: tell the user to say it in their own chat.
+
+By SMS the user may pause an assignment and nothing else: every other one of those verbs answers `weak_surface`, since a text message's sender can be faked. Tell them pause works by SMS and anything else is done on web, Talk or WhatsApp.
 
 `list` and `show` work from any task of the user.
 
@@ -95,4 +97,4 @@ istota-skill assignment complete --evidence "quotes.csv has three quotes with so
 - `handoff` returns the hand-off's id. Quote the step as one argument.
 - `report` and `handoff` are refused once the assignment is completed or abandoned.
 
-Error codes: `feature_disabled`, `not_admin`, `not_found`, `not_a_user_turn`, `not_a_wake`, `wrong_assignment`, `bad_state` (with `state`), `over_ceiling`, `too_many_active`, `invalid_charter`, `invalid_validator`, `invalid_duration`, `invalid_input`, `deadline_passed`, `confirmation_pending`.
+Error codes: `feature_disabled`, `not_admin`, `not_found`, `not_a_user_turn`, `weak_surface`, `not_a_wake`, `wrong_assignment`, `bad_state` (with `state`), `over_ceiling`, `too_many_active`, `invalid_charter`, `invalid_validator`, `invalid_duration`, `invalid_input`, `deadline_passed`, `confirmation_pending`.

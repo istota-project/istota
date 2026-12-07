@@ -127,15 +127,23 @@ def _db_path() -> str:
     return path
 
 
-def _require_user_turn(ctx: _Ctx) -> None:
+def _require_user_turn(ctx: _Ctx, *, weak_ok: bool = False) -> None:
+    """The user's own turn, and on a weak surface (SMS) only for a verb that
+    passes ``weak_ok``: pause stops spending, and any strong surface undoes it."""
     from istota.assignments import caller
 
     found = caller.classify(ctx.conn, task_id=os.environ.get("ISTOTA_TASK_ID"), user_id=ctx.user_id)
     if not isinstance(found, caller.UserTurn):
         raise Refusal(
             "not_a_user_turn",
-            "only the user's own turn in their private web or Talk chat can do this; "
+            "only the user's own turn in their private web, Talk or WhatsApp chat can do this; "
             "ask them to say it there",
+        )
+    if found.assurance == "weak" and not weak_ok:
+        raise Refusal(
+            "weak_surface",
+            "this can't be done by SMS; pause is the only change SMS can make. "
+            "Use web, Talk or WhatsApp",
         )
 
 
@@ -408,7 +416,7 @@ def cmd_activate(ctx: _Ctx, args) -> dict:
 def cmd_pause(ctx: _Ctx, args) -> dict:
     from istota.assignments import lifecycle
 
-    _require_user_turn(ctx)
+    _require_user_turn(ctx, weak_ok=True)
     assignment = _resolve(ctx, args.id)
     return _state_result(ctx, lifecycle.pause(ctx.conn, assignment.id, user_id=ctx.user_id))
 

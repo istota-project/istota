@@ -4,12 +4,17 @@ Decided from the task row named by `ISTOTA_TASK_ID`, read from the framework
 DB, never from anything the model wrote. `ISTOTA_ASSIGNMENT_ID` is a
 convenience default for the CLI's argument and never authority.
 
-**A user turn** is a running task of this user, from web, Talk or the local
-CLI, that answers a turn the user wrote in a room only they read: no guest, no
-other author on the stored turn, no shared or group-owned room, no parent task,
-no scheduled job, and not itself a wake. Email, SMS and WhatsApp are refused
-because their prompts can carry other people's text; scheduled, briefing,
-subtask and wake tasks are not the user speaking.
+**A user turn** is a running task of this user, from web, Talk, the user's own
+WhatsApp or SMS chat, or the local CLI, that answers a turn the user wrote in a
+room only they read: no guest, no other author on the stored turn, no shared or
+group-owned room, no parent task, no scheduled job, and not itself a wake. A
+phone turn's room must be that user's own chat on that surface
+(`routing.is_private_phone_room`), never a WhatsApp group. Email is refused
+because its prompt is a correspondent's mail; scheduled, briefing, subtask and
+wake tasks are not the user speaking.
+
+`UserTurn.assurance` is the surface's (`rooms.surfaces.assurance_for_source_type`):
+an SMS turn is `weak`, and the CLI decides what a weak turn may do.
 
 **A wake** is a running `source_type = 'assignment'` task of this user with
 `assignment_id` set. Its wake row is found by task id.
@@ -23,7 +28,8 @@ from dataclasses import dataclass
 from istota import db
 from istota.assignments import store
 
-USER_TURN_SOURCES = ("web", "talk", "cli")
+USER_TURN_SOURCES = ("web", "talk", "whatsapp", "sms", "cli")
+_PHONE_SOURCES = ("whatsapp", "sms")
 #: Set in a wake's skill-proxy environment (`sandbox.task_env`); a default for
 #: the CLI's argument, checked against the task row.
 ASSIGNMENT_ID_VAR = "ISTOTA_ASSIGNMENT_ID"
@@ -32,6 +38,7 @@ ASSIGNMENT_ID_VAR = "ISTOTA_ASSIGNMENT_ID"
 @dataclass(frozen=True)
 class UserTurn:
     task_id: int
+    assurance: str
 
 
 @dataclass(frozen=True)
@@ -76,7 +83,9 @@ def classify(conn: sqlite3.Connection, *, task_id: object, user_id: str) -> Call
         return Wake(task_id=tid, assignment_id=task.assignment_id, wake_id=wake.id if wake else None)
 
     if _is_user_turn(conn, task):
-        return UserTurn(tid)
+        from istota.rooms.surfaces import assurance_for_source_type
+
+        return UserTurn(tid, assurance=assurance_for_source_type(task.source_type))
     return Other(tid, "not_a_user_turn")
 
 
@@ -97,7 +106,17 @@ def _is_user_turn(conn: sqlite3.Connection, task: db.Task) -> bool:
     if task.conversation_token:
         room = canonical_token(conn, task.conversation_token)
         # An unregistered token is not a room we can prove private, so it is refused.
-        if room is None or not db.is_private_room_of(conn, room, task.user_id):
+        if room is None:
+            return False
+        if task.source_type in _PHONE_SOURCES:
+            from istota.transport.routing import is_private_phone_room
+
+            # The private-room test alone passes a WhatsApp group room whose only
+            # istota member is this user; the chat test is what refuses it.
+            if not (is_private_phone_room(conn, task.source_type, task.user_id, room)
+                    and db.is_private_room_of(conn, room, task.user_id, allow_phone=True)):
+                return False
+        elif not db.is_private_room_of(conn, room, task.user_id):
             return False
     elif task.source_type != "cli":
         return False

@@ -59,6 +59,19 @@ def turn(config, monkeypatch) -> int:
     return task_id
 
 
+def _phone_turn(config, surface: str, user_id="alice") -> tuple[int, str]:
+    """A turn in the user's own SMS or WhatsApp chat, recorded the webhook's way."""
+    from istota.transport.sms.webhook import record_sms_turn
+    from istota.transport.whatsapp.webhook import record_whatsapp_turn
+
+    record = record_sms_turn if surface == "sms" else record_whatsapp_turn
+    with db.get_db(config.db_path) as conn:
+        result = record(conn, config, user_id, "hi")
+        assert result.task_id is not None and result.room_token
+        conn.execute("UPDATE tasks SET status = 'running' WHERE id = ?", (result.task_id,))
+        return result.task_id, result.room_token
+
+
 def _run(*argv) -> tuple[int, dict]:
     from istota.skills.assignment import main
 
@@ -103,7 +116,47 @@ class TestCallerFromTaskRows:
     def test_a_private_web_turn_is_the_users(self, config):
         task_id = _web_turn(config)
         with db.get_db(config.db_path) as conn:
-            assert caller.classify(conn, task_id=task_id, user_id="alice") == caller.UserTurn(task_id)
+            found = caller.classify(conn, task_id=task_id, user_id="alice")
+            assert found == caller.UserTurn(task_id, assurance="strong")
+
+    def test_a_private_whatsapp_turn_is_a_strong_user_turn(self, config):
+        task_id, _ = _phone_turn(config, "whatsapp")
+        with db.get_db(config.db_path) as conn:
+            found = caller.classify(conn, task_id=task_id, user_id="alice")
+            assert found == caller.UserTurn(task_id, assurance="strong")
+
+    def test_a_private_sms_turn_is_a_weak_user_turn(self, config):
+        task_id, _ = _phone_turn(config, "sms")
+        with db.get_db(config.db_path) as conn:
+            found = caller.classify(conn, task_id=task_id, user_id="alice")
+            assert found == caller.UserTurn(task_id, assurance="weak")
+
+    def test_a_whatsapp_group_room_is_not(self, config):
+        # Alice is the room's only istota member, so the private-room predicate
+        # alone would pass it; the binding is the group's JID, not her chat.
+        with db.get_db(config.db_path) as conn:
+            room = db.register_bound_room(
+                conn, "alice", origin="whatsapp", name=None, surface="whatsapp",
+                surface_ref="120363000000000001@g.us",
+            )
+            assert room is not None
+            assert db.is_private_room_of(conn, room.token, "alice", allow_phone=True)
+            task_id = _running(conn, user_id="alice", source_type="whatsapp",
+                               conversation_token=room.token)
+            assert not caller.user_turn(conn, task_id=task_id, user_id="alice")
+
+    def test_a_phone_room_another_member_reads_is_not(self, config):
+        task_id, room = _phone_turn(config, "whatsapp")
+        with db.get_db(config.db_path) as conn:
+            db.add_room_member(conn, room, "bob")
+            assert not caller.user_turn(conn, task_id=task_id, user_id="alice")
+
+    def test_the_other_phone_surfaces_room_is_not(self, config):
+        _, whatsapp_room = _phone_turn(config, "whatsapp")
+        with db.get_db(config.db_path) as conn:
+            task_id = _running(conn, user_id="alice", source_type="sms",
+                               conversation_token=whatsapp_room)
+            assert not caller.user_turn(conn, task_id=task_id, user_id="alice")
 
     def test_a_private_talk_turn_through_its_binding(self, config):
         with db.get_db(config.db_path) as conn:
@@ -117,7 +170,8 @@ class TestCallerFromTaskRows:
     def test_a_local_cli_task_with_no_room(self, config):
         with db.get_db(config.db_path) as conn:
             task_id = _running(conn, user_id="alice", source_type="cli")
-            assert caller.user_turn(conn, task_id=task_id, user_id="alice")
+            found = caller.classify(conn, task_id=task_id, user_id="alice")
+            assert found == caller.UserTurn(task_id, assurance="strong")
 
     def test_a_guest_turn_is_not(self, config):
         task_id = _web_turn(config)
@@ -308,6 +362,11 @@ class TestRefusals:
         # The read verbs answer a wake.
         assert _run("show", str(assignment_id))[0] == 0
 
+    def test_the_not_a_user_turn_message_names_whatsapp(self, config):
+        code, out = _run(*CREATE)
+        assert (code, out["error"]) == (1, "not_a_user_turn")
+        assert "web, Talk or WhatsApp" in out["message"]
+
     def test_another_users_assignment_is_not_found(self, config, turn, monkeypatch):
         bobs_turn = _web_turn(config, user_id="bob")
         monkeypatch.setenv("ISTOTA_USER_ID", "bob")
@@ -320,6 +379,63 @@ class TestRefusals:
                 code, out = _run(*argv)
                 assert (code, out["error"]) == (1, "not_found"), argv
         assert _run("list")[1]["assignments"] == []
+
+
+# ---------------------------------------------------------------------------
+# A weak surface: SMS may read and pause, nothing else
+# ---------------------------------------------------------------------------
+
+
+class TestWeakSurface:
+    @pytest.fixture
+    def sleeping(self, config, turn, monkeypatch) -> int:
+        """An activated assignment, then an SMS turn as the calling task."""
+        assignment_id = _create()["assignment"]["id"]
+        _state(config, assignment_id, "sleeping")
+        task_id, _ = _phone_turn(config, "sms")
+        monkeypatch.setenv("ISTOTA_TASK_ID", str(task_id))
+        return assignment_id
+
+    def test_pause_list_and_show_work_by_sms(self, config, sleeping):
+        assert _run("list")[0] == 0
+        assert _run("show", str(sleeping))[0] == 0
+        code, out = _run("pause", str(sleeping))
+        assert code == 0, out
+        assert _get(config, sleeping).state == "paused"
+
+    def test_every_other_user_turn_verb_is_refused_by_sms(self, config, sleeping):
+        ident = str(sleeping)
+        verbs = (
+            CREATE,
+            ("set", ident, "--cadence", "1d"),
+            ("item", "add", ident, "--text", "Picked one", "--kind", "confirmed"),
+            ("item", "remove", ident, "1"),
+            ("item", "confirm", ident, "1"),
+            ("frozen", "add", ident, "--name", "ceiling", "--value", "12000 USD"),
+            ("frozen", "remove", ident, "1"),
+            ("activate", ident),
+            ("resume", ident),
+            ("abandon", ident),
+            ("wake", ident),
+            ("topup", ident, "--usd", "5"),
+            ("note", ident, "Acme called"),
+            ("handoff", "done", ident, "1", "--report", "sent the form"),
+            ("close", ident, "--completed"),
+        )
+        before = _get(config, sleeping)
+        for argv in verbs:
+            code, out = _run(*argv)
+            assert (code, out["error"]) == (1, "weak_surface"), argv
+            assert "web, Talk or WhatsApp" in out["message"], argv
+        assert _get(config, sleeping) == before
+        assert _inbox(config, sleeping) == []
+
+    def test_whatsapp_is_not_held_to_the_sms_limit(self, config, sleeping, monkeypatch):
+        task_id, _ = _phone_turn(config, "whatsapp")
+        monkeypatch.setenv("ISTOTA_TASK_ID", str(task_id))
+        code, out = _run("note", str(sleeping), "Acme called")
+        assert code == 0, out
+        assert [event.kind for event in _inbox(config, sleeping)] == ["user_note"]
 
 
 # ---------------------------------------------------------------------------
