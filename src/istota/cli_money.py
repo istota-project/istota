@@ -792,11 +792,11 @@ def _merge_tax(db_path, data: dict):
 
     w2 = tax_data.get("w2") or {}
     if "income" in w2:
-        existing.w2_income = incoming.w2_income
+        existing.you.wages = incoming.you.wages
     if "federal_withholding" in w2:
-        existing.w2_federal_withholding = incoming.w2_federal_withholding
+        existing.you.federal_withholding = incoming.you.federal_withholding
     if "state_withholding" in w2:
-        existing.w2_state_withholding = incoming.w2_state_withholding
+        existing.you.state_withholding = incoming.you.state_withholding
 
     est = tax_data.get("estimated_payments") or {}
     if "federal" in est:
@@ -1354,11 +1354,11 @@ def _tax_set(args, istota_config) -> int:
         # truthiness check — otherwise the state could never be cleared.
         cfg.state = state
     if args.w2_income is not None:
-        cfg.w2_income = args.w2_income
+        cfg.you.wages = args.w2_income
     if args.w2_federal_withholding is not None:
-        cfg.w2_federal_withholding = args.w2_federal_withholding
+        cfg.you.federal_withholding = args.w2_federal_withholding
     if args.w2_state_withholding is not None:
-        cfg.w2_state_withholding = args.w2_state_withholding
+        cfg.you.state_withholding = args.w2_state_withholding
     if args.federal_estimated_paid is not None:
         cfg.federal_estimated_paid = args.federal_estimated_paid
     if args.state_estimated_paid is not None:
@@ -1396,9 +1396,9 @@ def _tax_snapshot(cfg) -> dict:
         "filing_status": cfg.filing_status,
         "tax_year": cfg.tax_year,
         "state": cfg.state,
-        "w2_income": cfg.w2_income,
-        "w2_federal_withholding": cfg.w2_federal_withholding,
-        "w2_state_withholding": cfg.w2_state_withholding,
+        "w2_income": cfg.you.wages,
+        "w2_federal_withholding": cfg.you.federal_withholding,
+        "w2_state_withholding": cfg.you.state_withholding,
         "federal_estimated_paid": cfg.federal_estimated_paid,
         "state_estimated_paid": cfg.state_estimated_paid,
         "enable_qbi_deduction": cfg.enable_qbi_deduction,

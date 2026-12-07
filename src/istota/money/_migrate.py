@@ -627,6 +627,9 @@ def ensure_initialised(ctx: UserContext) -> None:
     # Fold the legacy year-keyed bracket columns into the status-keyed table.
     # Markered, so this is a no-op after the first run.
     config_store.migrate_tax_schedules(db_path)
+    # The one W-2 and the taxes page's saved inputs into per-spouse keys.
+    # After the legacy import above, so a legacy file's W-2 is moved with it.
+    config_store.migrate_tax_earners(db_path)
     seed_default_ledger(ctx)
     backfill_transaction_ids(ctx)
     backfill_work_entry_ids(ctx)

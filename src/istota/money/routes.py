@@ -134,33 +134,43 @@ def _se_income_in_progress(ledger_path, config, months: int, today) -> dict | No
     return {"through": today.isoformat(), "amount": amount}
 
 
-def _legacy_earners(
-    filing_status: str,
-    *,
-    se_income_ytd: float,
-    w2_income: float,
-    w2_federal_withholding: float,
-    w2_state_withholding: float,
-    w2_months: int,
-):
-    """The one stored W-2 as earners, the way the estimate used to read it.
+# The page's flat W-2 names and the EarnerInputs field each one sets.
+_FLAT_W2_FIELDS = (
+    ("w2_income", "wages"),
+    ("w2_federal_withholding", "federal_withholding"),
+    ("w2_state_withholding", "state_withholding"),
+    ("w2_months", "w2_months"),
+)
 
-    Temporary, until the store holds each spouse's figures: on a joint return
-    the W-2 is the spouse's, otherwise yours. The ledger's SE income is
-    always yours.
+
+def _flat_w2_earner(config):
+    """The earner the page's one W-2 is: the spouse on a joint return, else you.
+
+    Temporary, until the page posts each spouse's figures; it is the rule the
+    stored W-2 was migrated by.
     """
-    from istota.money.core.models import EarnerInputs
+    return config.spouse if config.filing_status == "mfj" else config.you
 
-    w2 = dict(
-        wages=w2_income,
-        federal_withholding=w2_federal_withholding,
-        state_withholding=w2_state_withholding,
-        w2_months=w2_months,
-    )
-    if filing_status == "mfj":
-        you = EarnerInputs(se_income_ytd=se_income_ytd, w2_months=w2_months)
-        return you, EarnerInputs(**w2)
-    return EarnerInputs(se_income_ytd=se_income_ytd, **w2), None
+
+def _legacy_earners(config, *, se_income_ytd: float, w2: dict):
+    """The stored earners, with the page's flat W-2 figures over the one it edits.
+
+    ``w2`` maps the flat names to a value; None leaves the stored figure. The
+    ledger's SE income is always yours, and the spouse counts only on a joint
+    return.
+    """
+    from dataclasses import replace
+
+    overrides = {
+        field: w2[name] for name, field in _FLAT_W2_FIELDS if w2.get(name) is not None
+    }
+    you, spouse = config.you, config.spouse
+    if config.filing_status == "mfj":
+        spouse = replace(spouse, **overrides)
+    else:
+        you = replace(you, **overrides)
+        spouse = None
+    return replace(you, se_income_ytd=se_income_ytd), spouse
 
 
 def _estimate_response(result, se_income_in_progress) -> dict:
@@ -1621,14 +1631,7 @@ async def api_tax_estimate(
         v = saved.get(key)
         return v if v is not None else fallback
 
-    you, spouse = _legacy_earners(
-        config.filing_status,
-        se_income_ytd=se_income_ytd,
-        w2_income=_val("w2_income", config.w2_income),
-        w2_federal_withholding=_val("w2_federal_withholding", config.w2_federal_withholding),
-        w2_state_withholding=_val("w2_state_withholding", config.w2_state_withholding),
-        w2_months=saved.get("w2_months", 12),
-    )
+    you, spouse = _legacy_earners(config, se_income_ytd=se_income_ytd, w2=saved)
     result = estimate_quarterly_tax(
         you=you,
         spouse=spouse,
@@ -1692,12 +1695,13 @@ async def api_tax_estimate_recalculate(
         v = body.get(key)
         return v if v is not None else fallback
 
-    w2_income = _bval("w2_income", config.w2_income)
-    w2_fed_wh = _bval("w2_federal_withholding", config.w2_federal_withholding)
-    w2_state_wh = _bval("w2_state_withholding", config.w2_state_withholding)
+    stored_w2 = _flat_w2_earner(config)
+    w2_income = _bval("w2_income", stored_w2.wages)
+    w2_fed_wh = _bval("w2_federal_withholding", stored_w2.federal_withholding)
+    w2_state_wh = _bval("w2_state_withholding", stored_w2.state_withholding)
     fed_est_paid = _bval("federal_estimated_paid", config.federal_estimated_paid)
     state_est_paid = _bval("state_estimated_paid", config.state_estimated_paid)
-    w2_months = _bval("w2_months", 12)
+    w2_months = _bval("w2_months", stored_w2.w2_months)
 
     save_tax_inputs(user_ctx.db_path, {
         "w2_income": w2_income,
@@ -1725,14 +1729,12 @@ async def api_tax_estimate_recalculate(
         except Exception:
             pass
 
-    you, spouse = _legacy_earners(
-        config.filing_status,
-        se_income_ytd=se_income_ytd,
-        w2_income=w2_income,
-        w2_federal_withholding=w2_fed_wh,
-        w2_state_withholding=w2_state_wh,
-        w2_months=w2_months,
-    )
+    you, spouse = _legacy_earners(config, se_income_ytd=se_income_ytd, w2={
+        "w2_income": w2_income,
+        "w2_federal_withholding": w2_fed_wh,
+        "w2_state_withholding": w2_state_wh,
+        "w2_months": w2_months,
+    })
     result = estimate_quarterly_tax(
         you=you,
         spouse=spouse,
@@ -2356,9 +2358,9 @@ async def api_config_tax(user_ctx: UserContext = Depends(get_user_config)):
             "filing_status": cfg.filing_status,
             "tax_year": cfg.tax_year,
             "state": cfg.state,
-            "w2_income": cfg.w2_income,
-            "w2_federal_withholding": cfg.w2_federal_withholding,
-            "w2_state_withholding": cfg.w2_state_withholding,
+            "w2_income": cfg.you.wages,
+            "w2_federal_withholding": cfg.you.federal_withholding,
+            "w2_state_withholding": cfg.you.state_withholding,
             "federal_estimated_paid": cfg.federal_estimated_paid,
             "state_estimated_paid": cfg.state_estimated_paid,
             "enable_qbi_deduction": cfg.enable_qbi_deduction,
@@ -2403,8 +2405,12 @@ async def api_config_tax_put(
         return JSONResponse({"status": "error", "error": str(exc)}, 400)
     if state is not config_store.UNSET:
         body = {**body, "state": state}
+    flat_w2 = dict(_FLAT_W2_FIELDS)
     for k, v in body.items():
-        setattr(cfg, k, v)
+        if k in flat_w2:
+            setattr(cfg.you, flat_w2[k], v)
+        else:
+            setattr(cfg, k, v)
     config_store.save_tax(user_ctx.db_path, cfg, replace_collections=False)
     return {"status": "ok"}
 

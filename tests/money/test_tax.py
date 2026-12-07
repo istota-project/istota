@@ -1211,7 +1211,7 @@ class TestParseTaxConfig:
         config = parse_tax_config(config_file)
         assert config.filing_status == "mfj"
         assert config.tax_year == 2025
-        assert config.w2_income == 0
+        assert config.you.wages == 0
         assert config.enable_qbi_deduction is False
         assert config.se_income_accounts == ["Income:ScheduleC"]
 
@@ -1250,9 +1250,9 @@ class TestParseTaxConfig:
         config = parse_tax_config(config_file)
         assert config.filing_status == "single"
         assert config.tax_year == 2026
-        assert config.w2_income == 120_000
-        assert config.w2_federal_withholding == 18_000
-        assert config.w2_state_withholding == 6_000
+        assert config.you.wages == 120_000
+        assert config.you.federal_withholding == 18_000
+        assert config.you.state_withholding == 6_000
         assert config.federal_estimated_paid == 8_000
         assert config.state_estimated_paid == 2_000
         assert config.enable_qbi_deduction is True

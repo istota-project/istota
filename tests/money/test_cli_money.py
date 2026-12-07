@@ -164,7 +164,7 @@ class TestTax:
         assert "STATE: updated" in out
         loaded = config_store.load_tax(patched_loader.db_path)
         assert loaded.tax_year == 2026
-        assert loaded.w2_income == 80000
+        assert loaded.you.wages == 80000
 
     @pytest.mark.parametrize("status", ["mfs", "hoh"])
     def test_tax_set_takes_separate_and_head_of_household(self, patched_loader, status):
@@ -476,7 +476,7 @@ class TestMergeModePreservesScalars:
         from istota.money import config_store
         existing = config_store.load_tax(patched_loader.db_path)
         existing.tax_year = 2026
-        existing.w2_income = 80000
+        existing.you.wages = 80000
         existing.filing_status = "single"
         config_store.save_tax(patched_loader.db_path, existing)
 
@@ -490,7 +490,7 @@ class TestMergeModePreservesScalars:
         loaded = config_store.load_tax(patched_loader.db_path)
         assert loaded.tax_year == 2027
         # Untouched
-        assert loaded.w2_income == 80000
+        assert loaded.you.wages == 80000
         assert loaded.filing_status == "single"
 
     def test_existing_monarch_sync_preserved(self, patched_loader, tmp_path):

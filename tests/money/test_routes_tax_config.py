@@ -17,7 +17,7 @@ from fastapi.testclient import TestClient
 
 from istota.money import config_store
 from istota.money.cli import UserContext
-from istota.money.core.models import TaxConfig
+from istota.money.core.models import EarnerInputs, TaxConfig
 from istota.money.routes import get_user_config, require_auth, router
 
 API = "/istota/api/money"
@@ -955,7 +955,7 @@ class TestPriorYearStateAgiThroughTheRoutes:
 
     def test_the_estimate_runs_with_it_set(self, ctx, client):
         config_store.save_tax(ctx.db_path, TaxConfig(
-            tax_year=2026, state="CA", w2_income=100_000,
+            tax_year=2026, state="CA", you=EarnerInputs(wages=100_000),
             prior_year_state_tax=5_000, prior_year_state_agi=160_000,
         ))
         resp = client.get(f"{API}/tax/estimate?quarter=1&year=2026")
@@ -1011,7 +1011,7 @@ class TestPriorYearAgiThroughTheRoutes:
         # Wages high enough that 90% of this year's tax is above the prior-year
         # figure, so the prior-year side of the required annual payment holds.
         cfg = TaxConfig(
-            tax_year=2026, filing_status="single", w2_income=400_000,
+            tax_year=2026, filing_status="single", you=EarnerInputs(wages=400_000),
             prior_year_federal_tax=60_000, prior_year_agi=prior_year_agi,
         )
         config_store.save_tax(ctx.db_path, cfg)
@@ -1031,7 +1031,7 @@ class TestPriorYearAgiThroughTheRoutes:
         # 90% of this year's tax, and the response says so. The route
         # annualizes the wages from the period's months, so they are kept small.
         cfg = TaxConfig(
-            tax_year=2026, filing_status="single", w2_income=10_000,
+            tax_year=2026, filing_status="single", you=EarnerInputs(wages=10_000),
             prior_year_federal_tax=60_000, prior_year_agi=300_000,
         )
         config_store.save_tax(ctx.db_path, cfg)
@@ -1069,7 +1069,7 @@ class TestNoMethodToggle:
 
     def _config(self, ctx):
         config_store.save_tax(ctx.db_path, TaxConfig(
-            tax_year=2026, filing_status="single", w2_income=400_000,
+            tax_year=2026, filing_status="single", you=EarnerInputs(wages=400_000),
             prior_year_federal_tax=60_000, prior_year_agi=100_000,
         ))
 
@@ -1103,16 +1103,18 @@ class TestNoMethodToggle:
         assert "method" not in load_tax_inputs(ctx.db_path)
 
 
-class TestTheOneW2AsEarners:
-    """Until the store holds both spouses, the one W-2 is placed as before:
-    the spouse's on a joint return, yours otherwise."""
+class TestTheStoredEarners:
+    """Each spouse's stored figures reach the estimate. Until the page posts
+    each spouse's figures, its one W-2 edits the spouse's on a joint return
+    and yours otherwise, the rule the stored W-2 was migrated by."""
 
-    def _config(self, ctx, status):
+    def _config(self, ctx, status, you=0):
         config_store.save_tax(ctx.db_path, TaxConfig(
-            tax_year=2026, filing_status=status, w2_income=100_000,
+            tax_year=2026, filing_status=status,
+            you=EarnerInputs(wages=you), spouse=EarnerInputs(wages=100_000),
         ))
 
-    def test_joint_puts_the_w2_on_the_spouse(self, ctx, client):
+    def test_joint_counts_the_spouse(self, ctx, client):
         self._config(ctx, "mfj")
         body = client.get(f"{API}/tax/estimate?quarter=4&year=2026").json()
         # The projection depends on today's date, so compare the placement.
@@ -1122,20 +1124,21 @@ class TestTheOneW2AsEarners:
         assert body["earners"]["you"]["wages_annualized"] == 0
         assert body["se_ss_wages"] == 0
 
-    def test_single_puts_the_w2_on_you(self, ctx, client):
-        self._config(ctx, "single")
+    def test_single_counts_you_alone(self, ctx, client):
+        self._config(ctx, "single", you=50_000)
         body = client.get(f"{API}/tax/estimate?quarter=4&year=2026").json()
         wages = body["w2_income_annualized"]
-        assert wages >= 100_000
+        assert 50_000 <= wages < 100_000
         assert body["earners"]["spouse"] is None
         assert body["earners"]["you"]["wages_annualized"] == wages
         assert body["se_ss_wages"] == wages
 
-    def test_recalculate_keeps_the_saved_months(self, ctx, client):
+    def test_recalculate_on_a_joint_return_edits_the_spouse(self, ctx, client):
         self._config(ctx, "mfj")
         body = client.post(
             f"{API}/tax/estimate", json={"quarter": 4, "year": 2026, "w2_months": 8},
         ).json()
         assert body["w2_months"] == 8
+        assert body["earners"]["spouse"]["w2_months"] == 8
         get = client.get(f"{API}/tax/estimate?quarter=4&year=2026").json()
         assert get["w2_months"] == 8

@@ -275,11 +275,12 @@ class TaxConfig:
     # it rather than showing zeros. The default is "" so a fresh user picks
     # their own state rather than inheriting California.
     state: str = ""
-    # W-2 defaults (YTD values, editable in UI)
-    w2_income: float = 0
-    w2_federal_withholding: float = 0
-    w2_state_withholding: float = 0
-    # Estimated payments defaults (YTD, editable in UI)
+    # Each spouse's W-2 and, for the spouse, entered SE income. Your own SE
+    # income is never stored: it is the ledger's. The spouse counts only on a
+    # joint return.
+    you: EarnerInputs = field(default_factory=EarnerInputs)
+    spouse: EarnerInputs = field(default_factory=EarnerInputs)
+    # Estimated payments, joint (YTD, editable in UI)
     federal_estimated_paid: float = 0
     state_estimated_paid: float = 0
     # Options
