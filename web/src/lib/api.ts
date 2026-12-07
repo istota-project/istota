@@ -2683,6 +2683,21 @@ export interface UserProfile {
   // null when unset. The folder need not exist yet; the first note creates it.
   // A value the server cannot use is a 422 with `code: 'invalid_folder'`.
   quick_notes_folder?: string | null;
+  // The scopes a text message may use beyond `weak_turn_options.defaults`. A
+  // name on the server's refused list is a 400; one the user no longer has is
+  // ignored by the reader. Absent on a server that predates it.
+  weak_turn_scopes?: string[];
+  // Read-only: whether an SMS number is bound. The number itself is not sent.
+  sms_number_bound?: boolean;
+  // Read-only: what the SMS access control offers.
+  weak_turn_options?: WeakTurnOptions;
+}
+
+export interface WeakTurnOptions {
+  /** The scopes every text keeps; not a setting. */
+  defaults: string[];
+  /** The scopes this user has that `weak_turn_scopes` may add. */
+  choices: string[];
 }
 
 export interface WebRoomOption {

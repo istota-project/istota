@@ -1,8 +1,10 @@
 <script lang="ts">
   import {
+    Badge,
     Button,
     ConfirmDialog,
     Field,
+    FormStack,
     Select,
     type SelectOption,
     Card,
@@ -22,11 +24,31 @@
   import { theme, setTheme, type Theme } from '$lib/stores/theme';
   import { getUserSettings } from '$lib/settings/userSettingsContext';
   import { formatList, parseList } from '@minot/ui/ui/parse';
-  import { isManaged, managedBadge } from '$lib/settings/managed';
+  import { isManaged, managedBadge, MANAGED_BADGE } from '$lib/settings/managed';
 
   const settings = getUserSettings();
   const profile = $derived(settings.profile);
   let pickingFolder = $state(false);
+
+  // What a text message may use. The defaults are fixed; a stored name the
+  // server no longer offers stays listed so it can be unchecked, and each
+  // toggle adds or removes one name, leaving the rest of the stored list alone.
+  const smsDefaults = $derived(profile?.weak_turn_options?.defaults ?? []);
+  const smsAddable = $derived.by(() => {
+    const choices = profile?.weak_turn_options?.choices ?? [];
+    const stale = (profile?.weak_turn_scopes ?? []).filter(
+      (name) => !choices.includes(name) && !smsDefaults.includes(name),
+    );
+    return [...choices, ...new Set(stale)];
+  });
+
+  function toggleSmsScope(name: string, on: boolean) {
+    if (!profile) return;
+    const current = profile.weak_turn_scopes ?? [];
+    profile.weak_turn_scopes = on
+      ? [...current, name]
+      : current.filter((stored) => stored !== name);
+  }
 
   // Appearance. Both are client-local (localStorage, per browser), so they
   // apply on change with no Save step and no round-trip. Theme is also on the
@@ -251,6 +273,44 @@
         />
       </Field>
     </Card>
+
+    <!-- Hidden with no number bound; the stored list stays and applies again
+         once one is. -->
+    {#if profile.sms_number_bound}
+      <Card
+        title="Text messages"
+        description="SMS cannot prove who sent a text, so a text reaches only what is checked here. Anything else is done from the web, Talk or WhatsApp."
+      >
+        {#snippet status()}
+          {#if isManaged(profile, 'weak_turn_scopes')}<Badge size="sm">{MANAGED_BADGE}</Badge>{/if}
+        {/snippet}
+        <FormStack legend="Always available" gap={2}>
+          {#each smsDefaults as name (name)}
+            <Field label={name} checkbox>
+              <Checkbox checked disabled />
+            </Field>
+          {/each}
+        </FormStack>
+        <FormStack legend="You can add" gap={2} disabled={isManaged(profile, 'weak_turn_scopes')}>
+          {#each smsAddable as name (name)}
+            <Field
+              label={name}
+              checkbox
+              description={profile.weak_turn_options?.choices.includes(name)
+                ? undefined
+                : 'Not available to you now, so it has no effect.'}
+            >
+              <Checkbox
+                checked={(profile.weak_turn_scopes ?? []).includes(name)}
+                onchange={(on) => toggleSmsScope(name, on)}
+              />
+            </Field>
+          {:else}
+            <p class="caption">Nothing else can be added.</p>
+          {/each}
+        </FormStack>
+      </Card>
+    {/if}
 
     <!-- The id is the target the app's "Open settings" lands on. -->
     <div id="quick-notes">
