@@ -213,6 +213,54 @@ def held_destination(row) -> dict:
     return value if isinstance(value, dict) else {}
 
 
+def weak_surface_may_approve(conn, task: db.Task, surface: str) -> bool:
+    """Whether an answer on weak surface ``surface`` may approve ``task``.
+
+    Only the surface's own model-asked question: the task's source type is
+    ``surface``, its conversation is the user's private room on that surface
+    (`routing.is_private_phone_room`), and it is not relay-held
+    (`whatsapp_confirmation_request_id` is None), which excludes every
+    authorization kind, relay question and room post.
+    """
+    from .transport.routing import is_private_phone_room
+
+    if task.source_type != surface or task.whatsapp_confirmation_request_id:
+        return False
+    if not task.conversation_token:
+        return False
+    # A task from before the room was minted carries the hash token, which the
+    # room keeps as an alias.
+    token = db._canonical_room_token(conn, task.conversation_token, cross_surface=False)
+    return is_private_phone_room(conn, surface, task.user_id, token)
+
+
+def answered_by_text(conn, task: db.Task) -> str | None:
+    """The surface whose text answers ``task``'s question, or None when the
+    bell and the web may answer it.
+
+    ``"whatsapp"`` for a park in the user's private WhatsApp chat.
+    ``"sms"`` for a park in the private SMS chat that SMS may approve
+    (`weak_surface_may_approve`). None for everything else: a relay-held or
+    authorization park in the SMS chat, which SMS may not approve, and every
+    park in the private email room, whose surface is strong and whose
+    emailed answer may be refused by the mail path's DMARC verdict.
+
+    Not `routing.phone_transcript_surface`, which asks whether the room is a
+    read-only transcript on the web; the two differ for those two cases.
+    """
+    from .rooms.surfaces import is_weak_surface
+    from .transport.routing import phone_transcript_surface
+
+    if not task.conversation_token:
+        return None
+    surface = phone_transcript_surface(conn, task.conversation_token)
+    if surface is None or surface == "email":
+        return None
+    if is_weak_surface(surface) and not weak_surface_may_approve(conn, task, surface):
+        return None
+    return surface
+
+
 def describe_title(conn, task: db.Task) -> str:
     """The bell title for a held task, by what it is waiting to send.
 

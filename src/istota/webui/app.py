@@ -9067,16 +9067,16 @@ def _email_thread_room(room_token: str) -> bool:
         return is_email_thread_room(conn, room_token)
 
 
-def _task_phone_transcript_surface(task_id: int) -> str | None:
-    """The phone surface when the task's room is a read-only phone transcript."""
-    from istota import db
-    from istota.transport.routing import phone_transcript_surface
+def _task_answered_by_text(task_id: int) -> str | None:
+    """The surface whose text answers the task's question, when web may not
+    (`confirmations.answered_by_text`)."""
+    from istota import confirmations, db
 
     with db.get_db(_config.db_path) as conn:
         task = db.get_task(conn, task_id)
-        if task is None or not task.conversation_token:
+        if task is None:
             return None
-        return phone_transcript_surface(conn, task.conversation_token)
+        return confirmations.answered_by_text(conn, task)
 
 
 _PHONE_LABELS = {"sms": "SMS", "whatsapp": "WhatsApp"}
@@ -15022,8 +15022,8 @@ async def chat_discard_draft(
 
 
 def _chat_cancel_task(task_id: int, actor_user_id: str | None = None) -> str | None:
-    """Cancel or decline. Returns the phone surface when the decline is
-    refused because the question belongs to a read-only phone room."""
+    """Cancel or decline. Returns the surface when the decline is refused
+    because the question is answered by text there."""
     from istota import confirmations, db
     with db.get_db(_config.db_path) as conn:
         row = conn.execute(
@@ -15042,13 +15042,12 @@ def _chat_cancel_task(task_id: int, actor_user_id: str | None = None) -> str | N
                 from fastapi import HTTPException
                 raise HTTPException(status_code=403, detail="not your task")
             task = db.get_task(conn, task_id)
-            # Declining is answering, and a phone task is answered by text
-            # (the read-only phone room, decided 2026-10-01). Stopping a
-            # running one below is not an answer and stays open.
-            if task is not None and task.conversation_token:
-                from istota.transport.routing import phone_transcript_surface
-
-                surface = phone_transcript_surface(conn, task.conversation_token)
+            # Declining is answering, and a question answered by text is
+            # answered there (`_task_answered_by_text`'s rule, read on this
+            # connection). Stopping a running one below is not an answer and
+            # stays open.
+            if task is not None:
+                surface = confirmations.answered_by_text(conn, task)
                 if surface:
                     return surface
             if task is not None:
@@ -15079,9 +15078,9 @@ async def chat_confirm_task(
     _csrf: None = Depends(_verify_origin),
 ):
     await _authorize_task_access(task_id, user)
-    # A phone task's question was asked by text and is answered by text: the
+    # A question answered by text on its own surface is answered there: the
     # read-only room shows the card without buttons, and this is the gate.
-    phone = await asyncio.to_thread(_task_phone_transcript_surface, task_id)
+    phone = await asyncio.to_thread(_task_answered_by_text, task_id)
     if phone is not None:
         return _read_only_refusal(phone)
     # Optional `{"room": <token>}`: the room the card rendered in. The bell's
@@ -15111,7 +15110,7 @@ async def chat_confirm_task_from_bell(
     preview the bell rendered, so a preview changed since is refused.
     """
     await _authorize_task_access(task_id, user)
-    phone = await asyncio.to_thread(_task_phone_transcript_surface, task_id)
+    phone = await asyncio.to_thread(_task_answered_by_text, task_id)
     if phone is not None:
         return _read_only_refusal(phone)
     if not re.fullmatch(r"[0-9a-f]{64}", digest):

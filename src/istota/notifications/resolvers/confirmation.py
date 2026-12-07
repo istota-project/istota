@@ -207,6 +207,8 @@ def _title(conn, row: "NotificationRow", task) -> str:
     return row.title or describe(conn, task)
 
 
+_TEXT_SURFACE_LABELS = {"sms": "SMS", "whatsapp": "WhatsApp"}
+
 # Lines of a relay hold's preview the bell shows when a private room shows the
 # whole of it: there the bell is a pointer to the preview, not the place to
 # approve.
@@ -321,17 +323,15 @@ class ConfirmationResolver:
         if task.status != HELD_STATUS:
             return None
 
-        # A phone task's question was asked by text and is answered by text;
-        # both endpoints refuse it from web (room-surface-model Stage 24), so
-        # buttons here would never work.
-        from istota.transport.routing import phone_transcript_surface
+        # A question answered by text on its own surface; the confirm and
+        # cancel routes refuse it from web, so buttons here would never work.
+        # Everything else, the private email room and an SMS park SMS may not
+        # approve included, falls through to the views below (#1127).
+        from istota.confirmations import answered_by_text
 
-        phone = (
-            phone_transcript_surface(conn, task.conversation_token)
-            if task.conversation_token else None
-        )
-        if phone is not None:
-            label = "SMS" if phone == "sms" else "WhatsApp"
+        by_text = answered_by_text(conn, task)
+        if by_text is not None:
+            label = _TEXT_SURFACE_LABELS.get(by_text, by_text)
             # The question too: when its text did not arrive, the bell is
             # where the owed push sends the user to read it (#638).
             question = body_for(task.confirmation_prompt)
