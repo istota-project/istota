@@ -174,8 +174,12 @@ def _cumulative_required(
     current column's line 21 (the current-year share of its share of the tax)
     is never below its cumulative regular installment, since the payment is at
     most the current-year share of the same tax. So the result is the regular
-    installment whatever the earlier columns held. The schedule still runs, so
-    per-period income would change the answer where it should (#1126).
+    installment whatever the earlier columns held, and giving each earlier
+    column its own period's income would change nothing here (#1126). The two
+    methods part only when a column's line 21 falls below its cumulative
+    regular installment, which needs a required annual payment above the
+    current-year share of that column's tax: the year's actual tax, looked
+    back on at filing.
     """
     shares = list(cumulative[:quarter])
     regular = [
