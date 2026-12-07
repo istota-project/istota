@@ -31,6 +31,7 @@
   import { ADMIN_MANAGED_BADGE, adminManagedHint } from '$lib/settings/managed';
   import { timezoneOptions } from '$lib/settings/timezones';
   import { signInStateLabel } from '$lib/admin/signInState';
+  import ScopeWideningField from './ScopeWideningField.svelte';
   import { notifySuccess } from '@minot/ui/stores/notices';
 
   /**
@@ -190,6 +191,10 @@
     })),
   );
 
+  const weakTurnOptions = $derived(
+    (detail?.options.weak_turn_options.choices ?? []).map((name) => ({ value: name, label: name })),
+  );
+
   const whatsappStatus = $derived.by(() => {
     const w = detail?.whatsapp;
     if (!w) return { label: '', variant: 'neutral' as const };
@@ -209,7 +214,7 @@
 
   /** Whether a field's `error` slot is on screen to report a refusal. */
   function showsError(field: string): boolean {
-    if (field === 'sms_phone_number') return showSms;
+    if (field === 'sms_phone_number' || field === 'weak_turn_scopes') return showSms;
     if (field === 'whatsapp_number') return showWhatsApp;
     if (field === 'disabled_modules') return !!detail?.options.modules.length;
     if (field === 'disabled_skills') return !!detail?.options.skills.length;
@@ -520,25 +525,21 @@
               }}
             />
           </Field>
-          <Field
+          <ScopeWideningField
             label="Also available to mail from others"
+            subject="Mail someone else wrote"
+            defaults={detail.options.correspondent_default_scopes}
+            risk="Whoever sends it can ask for anything added here, writes included."
+            value={form.correspondent_scopes}
+            options={correspondentOptions}
+            onValueChange={(next) => {
+              if (form) form.correspondent_scopes = next;
+            }}
+            disabled={locked('correspondent_scopes')}
             badge={badge('correspondent_scopes')}
             hint={hint('correspondent_scopes')}
-            description={`Mail someone else wrote can use only ${detail.options.correspondent_default_scopes.join(', ')}. Whoever sends it can ask for anything added here, writes included.`}
             error={errors.correspondent_scopes}
-          >
-            <MultiSelect
-              value={form.correspondent_scopes}
-              options={correspondentOptions}
-              onValueChange={(next) => {
-                if (form) form.correspondent_scopes = next;
-              }}
-              disabled={locked('correspondent_scopes')}
-              placeholder="Search skills to add…"
-              emptyLabel="Nothing added."
-              ariaLabel="Also available to mail from others"
-            />
-          </Field>
+          />
         </section>
 
         {#if showSms || showWhatsApp}
@@ -564,6 +565,21 @@
                   invalid={smsInvalid || !!errors.sms_phone_number}
                 />
               </Field>
+              <ScopeWideningField
+                label="Also available to text messages"
+                subject="A text message"
+                defaults={detail.options.weak_turn_options.defaults}
+                risk="SMS cannot prove who sent a text, so whoever holds the number can ask for anything added here."
+                value={form.weak_turn_scopes}
+                options={weakTurnOptions}
+                onValueChange={(next) => {
+                  if (form) form.weak_turn_scopes = next;
+                }}
+                disabled={locked('weak_turn_scopes')}
+                badge={badge('weak_turn_scopes')}
+                hint={hint('weak_turn_scopes')}
+                error={errors.weak_turn_scopes}
+              />
             {/if}
             {#if showWhatsApp}
               <Field

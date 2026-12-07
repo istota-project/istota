@@ -3674,6 +3674,9 @@ def _admin_user_detail(conn, config, user_id: str) -> dict | None:
 
 def _with_options(config, detail: dict) -> dict:
     detail["options"] = _admin_user_options(config)
+    # The user's own skill set, as their Text messages card reads it, so the two
+    # editors offer the same names.
+    detail["options"]["weak_turn_options"] = _weak_turn_options(config, detail["user_id"])
     return detail
 
 

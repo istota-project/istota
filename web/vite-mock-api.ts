@@ -6608,6 +6608,7 @@ const mockAdminUserDetail = (userId: string): AdminUserDetail | undefined => {
     max_background_workers: 0,
     sms_phone_number: userId === 'bob' ? '+15550100002' : '',
     correspondent_scopes: [],
+    weak_turn_scopes: [],
   });
   const whatsapp = mockAdminUserWhatsApp[userId];
   return {
@@ -6629,8 +6630,12 @@ const mockAdminUserDetail = (userId: string): AdminUserDetail | undefined => {
     options: {
       modules: ['briefings', 'feeds', 'health', 'location', 'money'],
       skills: ['browse', 'calendar', 'developer', 'email', 'files', 'whisper'],
-      correspondent_scopes: ['web', 'browse', 'calendar', 'developer'],
+      correspondent_scopes: ['web', 'browse', 'calendar', 'contacts'],
       correspondent_default_scopes: ['email', 'markets', 'skills', 'transcribe', 'whisper'],
+      weak_turn_options: {
+        defaults: ['calendar', 'markets', 'skills', 'transcribe', 'webui', 'whisper'],
+        choices: ['bookmarks', 'browse', 'contacts', 'relay'],
+      },
       outbound_approval: ['', 'off', 'untrusted', 'all'],
       outbound_approval_floor: 'untrusted',
       email_enabled: true,
