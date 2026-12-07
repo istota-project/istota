@@ -32,11 +32,14 @@ from tests.test_assignments_wakes import (
     _ended_wake,
     _file,
     _get,
+    _home_whatsapp,
     _iso,
     _later,
     _live,
     _now,
+    _posts,
     _start,
+    _stub_whatsapp,
 )
 
 STEP = "photograph the furnace label in the basement"
@@ -601,3 +604,227 @@ class TestItsNetworkRequestBell:
             notices.settle(conn, a)
             conn.commit()
         assert self._badge(config) == 1
+
+
+# ---------------------------------------------------------------------------
+# The home room's copy (spec Design section 5)
+# ---------------------------------------------------------------------------
+
+
+def _set_home(config, assignment_id, token) -> None:
+    with db.get_db(config.db_path) as conn:
+        store.update_assignment(conn, assignment_id, home_room=token)
+
+
+def _web_home(config, assignment_id, name="general") -> str:
+    with db.get_db(config.db_path) as conn:
+        token = db.create_web_chat_room(conn, "alice", name).token
+    _set_home(config, assignment_id, token)
+    return token
+
+
+def _sms_home(config, assignment_id) -> str:
+    from istota.transport.sms import sms_conversation_token
+
+    with db.get_db(config.db_path) as conn:
+        token = db.register_room(conn, None, "alice", origin="sms", name="SMS").token
+        db.add_room_binding(conn, token, "sms", sms_conversation_token("alice"))
+    _set_home(config, assignment_id, token)
+    return token
+
+
+def _handed_off_with_home(config, home_of) -> tuple[int, str, int]:
+    """A wake that hands off `STEP`, its assignment's home room made by `home_of`."""
+    a = _live(config)
+    home = home_of(config, a)
+    made = _start(config, a)
+    action_id = _handoff(config, made)
+    _end(config, made)
+    return a, home, action_id
+
+
+@pytest.fixture
+def whatsapp_sends(monkeypatch):
+    return _stub_whatsapp(monkeypatch)
+
+
+@pytest.fixture
+def texted(monkeypatch):
+    """The SMS transport boundary: every send, accepted."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    sent = AsyncMock(return_value=SimpleNamespace(status="accepted"))
+    monkeypatch.setattr("istota.transport.sms.SmsTransport.send_record", sent)
+    return sent
+
+
+class TestTheHomeRoomGetsTheNotice:
+    def test_a_whatsapp_home_room_carries_the_full_text_and_replaces_the_push(
+        self, config, notify, whatsapp_sends,
+    ):
+        a, home, action_id = _handed_off_with_home(config, _home_whatsapp)
+        [row] = _rows(config, "handoff")
+        [post] = _posts(config, home)
+        assert post["delivery_reference"] == f"private-assignment:{row['id']}:1"
+        assert post["role"] == "system" and post["origin_surface"] == "whatsapp"
+        lines = post["body"].splitlines()
+        assert lines[0] == f"Assignment {a} · {_get(config, a).slug}"
+        assert lines[1] == "Assignment 'Heat pump quotes': a step for you"
+        assert STEP in post["body"]
+        assert lines[-1] == notices.POST_ACT_STRONG
+        # No `re:` header: the notice is about the room it lands in.
+        assert not post["body"].startswith("re: ")
+
+        assert whatsapp_sends.await_count == 1
+        assert whatsapp_sends.await_args.kwargs["text"] == post["body"]
+        # The post is the push.
+        assert notify.call_count == 0
+        assert row["last_delivered_at"] is not None
+        # The bell keeps its own copy.
+        assert STEP in row["body"] and row["state"] == "open"
+
+    def test_a_post_that_does_not_reach_the_user_falls_back_to_the_pointer(
+        self, config, notify, whatsapp_sends,
+    ):
+        whatsapp_sends.state["status"] = "failed"
+        _a, home, _action = _handed_off_with_home(config, _home_whatsapp)
+        # The row stays in the chat's transcript, readable in web.
+        assert len(_posts(config, home)) == 1
+        [pushed] = _pushed_texts(notify)
+        # The answer-absence rule holds for the fallback push too (#638).
+        assert STEP not in pushed and pushed.endswith(notices.PUSH_POINTER)
+        assert notify.call_args.kwargs.get("only_surfaces") is None
+
+    def test_a_send_that_raises_falls_back_to_the_pointer(self, config, notify, whatsapp_sends):
+        whatsapp_sends.side_effect = RuntimeError("bridge down")
+        _handed_off_with_home(config, _home_whatsapp)
+        [pushed] = _pushed_texts(notify)
+        assert STEP not in pushed and notices.PUSH_POINTER in pushed
+
+    def test_a_web_home_room_takes_the_row_and_the_push_is_room_free(self, config, notify):
+        _a, home, _action = _handed_off_with_home(config, _web_home)
+        [post] = _posts(config, home)
+        assert STEP in post["body"] and post["origin_surface"] == "web"
+        assert notify.call_count == 1
+        assert notify.call_args.kwargs["only_surfaces"] == bell.ROOM_FREE_SURFACES
+        assert STEP not in _pushed_texts(notify)[0]
+
+    def test_no_home_room_is_the_bell_and_the_pointer_as_before(self, config, notify):
+        a = _live(config)
+        made = _start(config, a)
+        _handoff(config, made)
+        _end(config, made)
+        assert _posts(config) == []
+        [pushed] = _pushed_texts(notify)
+        assert pushed.endswith(notices.PUSH_POINTER)
+        assert notify.call_args.kwargs.get("only_surfaces") is None
+
+    def test_a_home_room_that_stopped_being_private_is_skipped_and_kept(self, config, notify):
+        a = _live(config)
+        home = _web_home(config, a)
+        with db.get_db(config.db_path) as conn:
+            db.add_web_room_member(conn, home, "bob")
+        made = _start(config, a)
+        _handoff(config, made)
+        _end(config, made)
+        assert _posts(config) == []
+        [pushed] = _pushed_texts(notify)
+        assert pushed.endswith(notices.PUSH_POINTER)
+        assert _get(config, a).home_room == home
+
+    def test_an_sms_home_room_is_texted_with_the_weak_act_line(self, config, notify, texted):
+        _a, home, _action = _handed_off_with_home(config, _sms_home)
+        [post] = _posts(config, home)
+        assert STEP in post["body"]
+        assert post["body"].splitlines()[-1] == notices.POST_ACT_WEAK
+        assert notices.POST_ACT_STRONG not in post["body"]
+        assert texted.await_count == 1
+        assert texted.await_args.args[1] == post["body"]
+        assert notify.call_count == 0
+
+    def test_two_notices_in_one_finish_are_two_posts(self, config, notify, whatsapp_sends):
+        a = _live(config)
+        home = _home_whatsapp(config, a)
+        made = _start(config, a)
+        _handoff(config, made)
+        with db.get_db(config.db_path) as conn:
+            lifecycle.add_report(conn, a, user_id="alice", wake_id=made.wake_id,
+                                 task_id=made.task_id, text="Two installers replied.")
+        _end(config, made)
+        posts = _posts(config, home)
+        assert len(posts) == 2
+        assert len({p["delivery_reference"] for p in posts}) == 2
+        assert whatsapp_sends.await_count == 2 and notify.call_count == 0
+
+    def test_a_bump_posts_nothing(self, config, notify, whatsapp_sends):
+        a, home, action_id = _handed_off_with_home(config, _home_whatsapp)
+        with db.get_db(config.db_path) as conn:
+            [send] = notices.write_notices(conn, a, [("handoff", action_id)], config=config)
+        assert send.raised is not None and send.raised.deliver is False
+        assert send.post is None
+        notices.deliver_notices(config, [send])
+        assert len(_posts(config, home)) == 1
+        assert whatsapp_sends.await_count == 1 and notify.call_count == 0
+
+    def test_a_reopen_posts_again_under_a_new_reference(self, config, notify, whatsapp_sends):
+        a = _live(config)
+        home = _home_whatsapp(config, a)
+        for n in range(3):
+            _end(config, _start(config, a, now=_later()), result=f"Looked again, round {n}.")
+        with db.get_db(config.db_path) as conn:
+            lifecycle.resume(conn, config.assignments, a, user_id="alice")
+        _end(config, _start(config, a, now=_later()))
+        assert _get(config, a).state_reason == "stalled"
+
+        [row] = _rows(config, "paused")
+        references = [p["delivery_reference"] for p in _posts(config, home)]
+        assert references == [f"private-assignment:{row['id']}:1",
+                              f"private-assignment:{row['id']}:2"]
+        assert whatsapp_sends.await_count == 2 and notify.call_count == 0
+
+    def test_no_config_writes_the_bell_row_and_posts_nothing(self, config, notify):
+        a = _live(config)
+        _web_home(config, a)
+        with db.get_db(config.db_path) as conn:
+            [send] = notices.write_notices(conn, a, [("budget_low", None)])
+        assert send.raised is not None and send.raised.deliver is True
+        assert send.post is None
+        assert _posts(config) == []
+
+    def test_a_close_by_the_user_posts_nothing(self, config, notify, whatsapp_sends):
+        a = _live(config, items=(("Picked an installer", "confirmed", None),))
+        home = _home_whatsapp(config, a)
+        made = _start(config, a)
+        _complete(config, made)
+        _end(config, made)
+        with db.get_db(config.db_path) as conn:
+            lifecycle.close(conn, config, a, user_id="alice", completed=True)
+        # Only the proposal was posted; the user closed it in the chat.
+        [post] = _posts(config, home)
+        assert "goal is met" in post["body"]
+
+
+class TestPostText:
+    def _assignment(self, config):
+        a = _live(config)
+        made = _start(config, a)
+        _handoff(config, made)
+        with db.get_db(config.db_path) as conn:
+            assignment = store.get_assignment(conn, a)
+            action = conn.execute(
+                "SELECT id FROM assignment_actions WHERE assignment_id = ?", (a,),
+            ).fetchone()[0]
+        return assignment, action
+
+    def test_strong_and_weak_differ_only_in_the_act_line(self, config):
+        assignment, action = self._assignment(config)
+        with db.get_db(config.db_path) as conn:
+            strong = notices.post_text(conn, assignment, "handoff", action, weak=False)
+            weak = notices.post_text(conn, assignment, "handoff", action, weak=True)
+            body = notices.body_for(conn, assignment, "handoff", action)
+        assert strong.splitlines()[:-1] == weak.splitlines()[:-1]
+        assert body in strong
+        assert strong.endswith(notices.POST_ACT_STRONG)
+        assert weak.endswith(notices.POST_ACT_WEAK)
+        assert "pause" in notices.POST_ACT_WEAK

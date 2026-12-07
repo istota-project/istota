@@ -218,7 +218,7 @@ def _dispatch_one(
     conn: sqlite3.Connection, config: "Config", assignment_id: int, now: datetime,
     raised: list,
 ) -> CreatedWake | None:
-    """Decide one assignment and wake it. A budget pause's bell row goes into
+    """Decide one assignment and wake it. A budget pause's notice goes into
     `raised`, for the caller to deliver once this transaction has committed."""
     with write_transaction(conn):
         assignment = store.get_assignment(conn, assignment_id)
@@ -237,7 +237,9 @@ def _dispatch_one(
             return None
         if not budget.check_before_wake(conn, assignment):
             lifecycle.pause_for_budget(conn, assignment_id)
-            raised.extend(assignment_notices.write_notices(conn, assignment_id, [("paused", "budget")]))
+            raised.extend(assignment_notices.write_notices(
+                conn, assignment_id, [("paused", "budget")], config=config,
+            ))
             logger.info("assignment %d paused: budget spent", assignment_id)
             return None
 
@@ -281,8 +283,6 @@ def dispatch_due(
             "SELECT id FROM assignments WHERE state IN ('sleeping', 'waiting') ORDER BY id",
         ).fetchall()
     ]
-    from istota.notifications.store import deliver_pending
-
     created: list[CreatedWake] = []
     for assignment_id in candidates:
         raised: list = []
@@ -293,7 +293,7 @@ def dispatch_due(
             conn.rollback()
             logger.exception("assignment %d: could not create its wake; skipped", assignment_id)
             continue
-        deliver_pending(config, raised)
+        assignment_notices.deliver_notices(config, raised)
         if made is not None:
             created.append(made)
     return created
@@ -524,10 +524,10 @@ class Finished:
     #: `(kind, ref)` for every notice the user must see: `handoff` (action id),
     #: `report` (event id), `budget_low`, `paused` (reason), `completion`,
     #: `closed`. Recorded on the `wake_finished` event and written to the bell
-    #: on the same transaction.
+    #: (and the home room) on the same transaction.
     notices: list[tuple[str, object]]
-    #: The bell rows those notices wrote, for `deliver_pending` after commit.
-    raised: tuple = ()
+    #: What those notices wrote (`NoticeSend`), for `deliver_notices` after commit.
+    sends: tuple = ()
     #: The scratchpad text `scratchpad.end` chose to write back after commit.
     rewrite: str | None = None
 
@@ -577,8 +577,6 @@ def finish_wake(
     a failed finish ends the wake `failed` and pauses the assignment
     (`failures`), so it does not wake again on a broken path.
     """
-    from istota.notifications.store import deliver_pending
-
     now = datetime.now(timezone.utc)
     try:
         with db.get_db(config.db_path) as conn:
@@ -612,7 +610,7 @@ def finish_wake(
                     scratchpad.write_restored(
                         config, conn, assignment, finished.wake_id, finished.rewrite, phase="end",
                     )
-        deliver_pending(config, finished.raised)
+        assignment_notices.deliver_notices(config, finished.sends)
         return True
     except Exception:
         logger.exception("could not finish assignment wake %s (task %s)",
@@ -748,10 +746,10 @@ def _finish(
             "state": state, "notices": [list(n) for n in notices],
         },
     )
-    raised = assignment_notices.write_notices(conn, assignment.id, notices)
+    sends = assignment_notices.write_notices(conn, assignment.id, notices, config=config)
     assignment_notices.settle(conn, assignment.id)
     return Finished(
-        wake.id, assignment.id, wake_outcome, signals, state, notices, tuple(raised), rewrite,
+        wake.id, assignment.id, wake_outcome, signals, state, notices, tuple(sends), rewrite,
     )
 
 
@@ -998,9 +996,7 @@ def _record_finish_failed(config: "Config", *, wake_id: int | None, task: db.Tas
     """End the wake as failed, leave a `finish_failed` event and pause the
     assignment (`failures`), so neither the reaper nor the gate retries a
     broken finish every tick. Best-effort."""
-    from istota.notifications.store import deliver_pending
-
-    raised: list = []
+    sends: list = []
     try:
         with db.get_db(config.db_path) as conn:
             with write_transaction(conn):
@@ -1016,9 +1012,9 @@ def _record_finish_failed(config: "Config", *, wake_id: int | None, task: db.Tas
                     detail={"finish_failed": True},
                     from_states=("active", "sleeping", "waiting"),
                 ):
-                    raised = assignment_notices.write_notices(
-                        conn, wake.assignment_id, [("paused", "failures")],
+                    sends = assignment_notices.write_notices(
+                        conn, wake.assignment_id, [("paused", "failures")], config=config,
                     )
-        deliver_pending(config, raised)
+        assignment_notices.deliver_notices(config, sends)
     except Exception:
         logger.exception("could not record the failed finish of assignment wake %s", wake_id)

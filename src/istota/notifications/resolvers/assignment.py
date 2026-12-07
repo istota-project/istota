@@ -27,16 +27,26 @@ and capped at `MODEL_TEXT_CHARS`, and stays in the bell: every push is cut to
 its title and `PUSH_POINTER` with `_common.pushing_only`, because the alert
 route can be a room.
 
+**The home room's copy.** A notice that delivers (an insert or a reopen) is
+also posted, with its full text (`post_text`), to the assignment's home room
+when `private_replies.own_room_destination` still accepts it: recorded by
+`write_notices(config=)` on the producer's transaction, sent by
+`deliver_notices` after commit. A post that reached the user on Talk, WhatsApp
+or SMS is the push; a web home room's row is its delivery there, so the
+pointer push goes room-free; no home room, or a post that reached nobody, is
+the pointer push as before. The bell row is always written.
+
 Producers: `wakes.finish_wake` (every kind a wake can cause), the pre-wake
 budget pause in `wakes.dispatch_due`, the failed-finish pause, and
 `lifecycle.close --completed`, which writes the `closed` row without alert
-delivery, since the user is in the chat that closed it.
+delivery or a post, since the user is in the chat that closed it.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from . import _common, egress_refused
@@ -47,6 +57,7 @@ if TYPE_CHECKING:
     from istota.config import Config
     from istota.notifications.sources import NotificationRow, NotificationView
     from istota.notifications.store import RaiseResult
+    from istota.rooms.private_replies import PrivateDelivery
 
 logger = logging.getLogger(__name__)
 
@@ -64,6 +75,9 @@ MODEL_TEXT_CHARS = 500
 _SUMMARY_CHARS = 160
 
 PUSH_POINTER = "Details are in your notifications."
+#: The last line of a home-room post: how to act on it from there.
+POST_ACT_STRONG = "Reply here, or open it under Settings > Assignments."
+POST_ACT_WEAK = "By SMS you can pause it. Anything else is done on web, Talk or WhatsApp."
 
 _TITLE_SUFFIX = {
     "handoff": "a step for you",
@@ -248,9 +262,38 @@ def body_for(conn: "sqlite3.Connection", assignment, kind: str, ref: object = No
     raise ValueError(f"not an assignment notice kind: {kind!r}")
 
 
+def _heading(assignment) -> str:
+    return f"Assignment {assignment.id} · {assignment.slug}"
+
+
+def post_text(conn: "sqlite3.Connection", assignment, kind: str, ref: object, *, weak: bool) -> str:
+    """The home room's copy of a notice: `Assignment <id> · <slug>`, the
+    title, the body (`body_for`, already flattened and capped), and one line
+    on how to act on it, which on a weak surface says only pause works there."""
+    return "\n".join((
+        _heading(assignment),
+        title_for(assignment.title, kind),
+        "",
+        body_for(conn, assignment, kind, ref),
+        "",
+        POST_ACT_WEAK if weak else POST_ACT_STRONG,
+    ))
+
+
 # ---------------------------------------------------------------------------
 # Producer
 # ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class NoticeSend:
+    """One notice as written, for `deliver_notices` after the commit."""
+
+    raised: "RaiseResult | None"
+    #: The home room's row, or None when nothing was posted.
+    post: "PrivateDelivery | None" = None
+    #: What the post's surface carries: the row's own body.
+    text: str = ""
 
 
 def write(
@@ -280,22 +323,115 @@ def write(
     return _common.pushing_only(result, PUSH_POINTER)
 
 
+def _post(
+    conn: "sqlite3.Connection", config: "Config", assignment, kind: str, ref: object,
+    result: "RaiseResult",
+) -> NoticeSend:
+    """Record the home room's copy of one delivering notice, on the caller's
+    transaction. A home room `own_room_destination` refuses now is no home
+    room for this notice; the column is the user's to clear."""
+    from istota.relay.requests import write_transaction
+    from istota.rooms import private_replies
+    from istota.rooms.surfaces import assurance
+
+    dest = private_replies.own_room_destination(conn, assignment.home_room, assignment.user_id)
+    if dest is None:
+        return NoticeSend(result)
+    text = post_text(conn, assignment, kind, ref, weak=assurance(dest.surface) == "weak")
+    try:
+        # A savepoint, so a failed post leaves the bell row and the caller's work.
+        with write_transaction(conn):
+            post = private_replies.deliver_private(
+                conn, config, user_id=assignment.user_id, about_token=assignment.home_room,
+                kind="assignment", reference=f"{result.notification_id}:{result.episode}",
+                body=text,
+            )
+    except Exception as exc:
+        logger.warning("assignment %s: could not post its %s notice to the home room (%s)",
+                       assignment.id, kind, type(exc).__name__)
+        return NoticeSend(result)
+    if post.dest is None:
+        return NoticeSend(result)
+    return NoticeSend(result, post, text)
+
+
 def write_notices(
-    conn: "sqlite3.Connection", assignment_id: int, notices,
-) -> list["RaiseResult | None"]:
-    """Write every `(kind, ref)` in `notices` for one assignment. Never raises."""
+    conn: "sqlite3.Connection", assignment_id: int, notices, *, config: "Config | None" = None,
+) -> list[NoticeSend]:
+    """Write every `(kind, ref)` in `notices` for one assignment. Never raises.
+
+    With `config`, a notice that delivers (an insert or a reopen, never a
+    bump) is also recorded in the assignment's home room, for
+    `deliver_notices` to send after the caller commits.
+    """
     from istota.assignments import store
 
-    results: list = []
+    sends: list[NoticeSend] = []
     try:
         assignment = store.get_assignment(conn, assignment_id)
         if assignment is None:
-            return results
+            return sends
         for kind, ref in notices:
-            results.append(write(conn, assignment, kind, ref))
+            result = write(conn, assignment, kind, ref)
+            if config is None or result is None or not result.deliver or not assignment.home_room:
+                sends.append(NoticeSend(result))
+                continue
+            sends.append(_post(conn, config, assignment, kind, ref, result))
     except Exception:
         logger.warning("could not write the notices of assignment %s", assignment_id, exc_info=True)
-    return results
+    return sends
+
+
+def _deliver_one(config: "Config", send: NoticeSend) -> None:
+    from dataclasses import replace
+
+    from istota import db
+    from istota.async_runtime import run_coro
+    from istota.notifications.store import deliver_pending, mark_delivered
+    from istota.rooms import private_replies
+
+    raised = send.raised
+    if raised is None or not raised.deliver:
+        return
+    post = send.post
+    if post is None or post.dest is None:
+        deliver_pending(config, [raised])
+        return
+    if not post.dest.pushes:
+        # The row in the web room is the delivery there; ntfy and email still
+        # get the pointer.
+        deliver_pending(config, [replace(raised, room_free=True)])
+        return
+    try:
+        delivered = run_coro(private_replies.send_private(config, post, body=send.text))
+    except Exception as exc:
+        # `send_private` never raises; the runtime can (a timeout, a call on its own loop).
+        logger.warning("assignment notice %s: the %s post could not be sent (%s)",
+                       raised.notification_id, post.dest.surface, type(exc).__name__)
+        delivered = False
+    if delivered:
+        # The post is the push.
+        with db.get_db(config.db_path) as conn:
+            mark_delivered(conn, [raised.notification_id])
+        return
+    logger.warning("assignment notice %s: the %s post did not reach the user; pushing the pointer",
+                   raised.notification_id, post.dest.surface)
+    deliver_pending(config, [raised])
+
+
+def deliver_notices(config: "Config", sends) -> None:
+    """Send what `write_notices` recorded, after the caller's commit. Never raises.
+
+    A post that reached the user on Talk, WhatsApp or SMS replaces the push; a
+    web home room's push is room-free; anything else is the pointer push.
+    """
+    for send in sends or []:
+        try:
+            _deliver_one(config, send)
+        except Exception as exc:
+            raised = getattr(send, "raised", None)
+            logger.warning("assignment notice %s: delivery failed (%s)",
+                           getattr(raised, "notification_id", None), type(exc).__name__)
 
 
 # ---------------------------------------------------------------------------
@@ -471,7 +607,7 @@ class AssignmentResolver:
         kind, ref = _parse_key(row.dedup_key)
         if kind not in KINDS or not is_open(conn, assignment, kind, ref):
             return None
-        body = f"Assignment {assignment.id} · {assignment.slug}"
+        body = _heading(assignment)
         if row.body:
             body += "\n" + row.body
         return NotificationView(
