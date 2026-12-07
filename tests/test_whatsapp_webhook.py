@@ -1972,6 +1972,75 @@ class TestInboundDispositions:
         with db.get_db(config.db_path) as conn:
             assert db.get_task(conn, held).status == "cancelled"
 
+    @staticmethod
+    def _job(conn, token, *, minutes_later=0):
+        """A scheduled job's question parked in the chat. The scheduler never
+        sends it to WhatsApp (`_own_origin_whatsapp` needs a whatsapp source
+        type), so the chat never asked it; it waits in the bell."""
+        job = db.create_task(conn, prompt="nightly", user_id="alice",
+                             source_type="scheduled", conversation_token=token,
+                             queue="background")
+        db.set_task_confirmation(conn, job, "Send the summary?")
+        if minutes_later:
+            conn.execute(
+                "UPDATE tasks SET created_at = datetime('now', ?) WHERE id = ?",
+                (f"+{minutes_later} minutes", job),
+            )
+        return job
+
+    def test_a_bare_yes_reaches_the_chats_question_behind_a_newer_job_question(
+        self, tmp_path,
+    ):
+        """#1129: the newest park in the chat used to be taken first and then
+        dropped for its source type, so a newer job question hid this one."""
+        config = _config(tmp_path)
+        _bind(config, bootstrap_phone_number=USER_NUMBER, bsuid=USER_BSUID)
+        token = whatsapp_conversation_token("alice")
+        with db.get_db(config.db_path) as conn:
+            own = db.create_task(
+                conn, prompt="delete it", user_id="alice", source_type="whatsapp",
+                conversation_token=token, output_target="whatsapp",
+            )
+            db.set_task_confirmation(conn, own, "May I delete it?")
+            job = self._job(conn, token, minutes_later=1)
+
+        results = _handle(config, _text_payload(text="YES"))
+
+        assert _dispositions(results) == ["confirmation_answer"]
+        with db.get_db(config.db_path) as conn:
+            assert db.get_task(conn, own).status == "pending"
+            assert db.get_task(conn, job).status == "pending_confirmation"
+
+    @pytest.mark.parametrize("word", ["yes", "NO", "yes trust"])
+    def test_a_bare_answer_to_a_job_question_alone_leaves_it_parked(
+        self, tmp_path, word,
+    ):
+        """#1129: a bare answer reaches only a question this chat asked. It
+        must not become a task either, whose `cancel_for_conversation` would
+        cancel the question the reply points the user to."""
+        config = _config(tmp_path)
+        _bind(config, bootstrap_phone_number=USER_NUMBER, bsuid=USER_BSUID)
+        token = whatsapp_conversation_token("alice")
+        with db.get_db(config.db_path) as conn:
+            job = self._job(conn, token)
+            tasks_before = conn.execute("SELECT count(*) FROM tasks").fetchone()[0]
+
+        (result,) = _handle(config, _text_payload(text=word))
+
+        assert result.disposition == "confirmation_refused"
+        assert result.task_id is None
+        assert f"!confirm {job} yes" in result.response_text
+        assert f"!confirm {job} no" in result.response_text
+        with db.get_db(config.db_path) as conn:
+            assert db.get_task(conn, job).status == "pending_confirmation"
+            assert conn.execute("SELECT count(*) FROM tasks").fetchone()[0] == tasks_before
+            # Recorded as any answer is, with its reply beside it.
+            room = db.resolve_room_token(conn, "whatsapp", token)
+            bodies = [r[0] for r in conn.execute(
+                "SELECT body FROM messages WHERE room_token = ? ORDER BY id", (room,),
+            ).fetchall()]
+            assert bodies == [word, result.response_text]
+
 
 # ---------------------------------------------------------------------------
 # Isolation guards

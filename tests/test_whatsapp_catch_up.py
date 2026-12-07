@@ -233,6 +233,27 @@ class TestLateAnswersAndCommands:
         with db.get_db(config.db_path) as conn:
             assert db.get_task(conn, parked).status == "pending_confirmation"
 
+    @pytest.mark.parametrize("word", ["yes", "NO"])
+    def test_a_late_bare_answer_beside_a_job_question_is_refused_as_stale(
+        self, config, word,
+    ):
+        """#1129: a scheduled job's question in the chat is not the chat's,
+        and a late bare answer beside it still never falls through to the
+        task whose `cancel_for_conversation` would cancel it."""
+        token = _private_room(config)
+        with db.get_db(config.db_path) as conn:
+            job = db.create_task(conn, user_id="alice", source_type="scheduled",
+                                 prompt="nightly", conversation_token=token,
+                                 queue="background")
+            db.set_task_confirmation(conn, job, "Send the summary?")
+
+        (result,) = _apply(config, _private(word, message_id="L1"))
+
+        assert result.disposition == "confirmation_stale"
+        assert result.task_id is None
+        with db.get_db(config.db_path) as conn:
+            assert db.get_task(conn, job).status == "pending_confirmation"
+
     def test_a_late_confirm_command_is_refused_as_stale(self, config):
         parked = self._parked(config)
 

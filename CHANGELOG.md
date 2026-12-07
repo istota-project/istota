@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **A Google connection that Google has revoked or expired no longer shows as connected.** The settings card says to reconnect, the bell tells the user once, and Istota stops retrying the dead token every few minutes. Network errors and Google outages still count as temporary.
+- **A bare YES or NO in your WhatsApp chat no longer cancels a scheduled job's question there.** It answers the chat's own question even when a job asked one later, and with only the job's question waiting it leaves it waiting and replies with the `!confirm <id> yes|no` that answers it.
 - **An ordinary WhatsApp reconnect over Baileys no longer logs an ERROR.** A close that reconnects within seconds is now a WARNING, and the line names WhatsApp's close code. A refused client version and a session that stays down are still logged as errors.
 
 ### Changed
