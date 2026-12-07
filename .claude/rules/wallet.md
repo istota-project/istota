@@ -13,7 +13,7 @@ paths:
 
 Card number and CVC use the existing encrypted secrets store under `service='wallet'`, keys `card:<id>:number` and `card:<id>:cvc`. They are absent from `CONNECTED_SERVICE_SCHEMA`, `vault_entries`, credential snapshots and public reveal requests. Keep card POST bodies hand-parsed and bounded: automatic validation responses can echo secret input. Errors never include submitted values. Metadata includes cardholder name and billing address and is visible to the owner's tasks.
 
-`vault_isolation_refusal` gates writes, requests and fills. Withheld room scopes refuse Wallet; a member's own shared-room turn always holds for private approval. The GET settings route remains readable when isolation is refused; mutations return 403. Card removal deletes secrets and cancels open purchases through the same lifecycle helpers that close held approvals. Purchases outlive task retention and never write to the Money ledger.
+`vault_isolation_refusal` gates writes, requests and fills. `policy.unavailable_reason` refuses a weak-surface (SMS) turn first, as `weak_surface` (`rooms.scopes.weak_turn_refused`, which fails closed; #1127), so the task is told why rather than `scopes_withheld`; `weak_surface` is one of `purchases._PUBLIC_REASONS`. `wallet` is on `WEAK_TURN_REFUSED_SCOPES`, so the check is the second layer behind reach. Withheld room scopes refuse Wallet; a member's own shared-room turn always holds for private approval. The GET settings route remains readable when isolation is refused; mutations return 403. Card removal deletes secrets and cancels open purchases through the same lifecycle helpers that close held approvals. Purchases outlive task retention and never write to the Money ledger.
 
 ## Policy and approval
 

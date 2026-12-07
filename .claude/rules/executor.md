@@ -22,7 +22,7 @@ Returns `(success, result_text, actions_taken_json, execution_trace_json)`. The 
 3. **Skills**: `select_skills()` (deterministic, the only pass) gives the **eager** set; `eligible_skill_names(exclude = selected ∪ their exclude_skills)` gives the **menu**, rendered by `build_disclosure_index` as `skills_index`. Selected means eager, else eligible means menu; no `progressive_disclosure` flag. The menu replaced LLM Pass 2. Logs `skills: eager=N menu=M`.
 4. **Skills changelog**: `_SKILLS_CHANGELOG_SOURCE_TYPES` only.
 5. **Context**: `_INTERACTIVE_SOURCE_TYPES` with a `conversation_token`.
-6-8. USER.md (not briefings), CHANNEL.md (with a token), CalDAV discovery.
+6-8. USER.md (not briefings, and not when `Reach.standing_memory_loads` is false: a guest's turn or an unasked task; a correspondent's and a weak-surface turn keep it), CHANNEL.md (with a token), CalDAV discovery. Steps 8b to 8d2 are `_skip_recalled_memory`, true whenever `memory` is withheld, so a weak (SMS) turn gets none of them (#1127; `.claude/rules/prompts.md`).
 8b. Dated memories (`auto_load_dated_days`, not briefings).
 8c. `_recall_memories()`, BM25 over `retrieval_query`, with `include_user_ids=[channel:<token>]`. A task is indexed under both namespaces, so `search()` collapses by `content_hash` before `[:limit]` (ISSUE-471).
 8d. Knowledge facts, filtered by `retrieval_query`, capped by `max_knowledge_facts`.

@@ -322,6 +322,7 @@ Mail between you and the bot alone, with nobody else on From, To or Cc, is a tur
 - **Scheduling into it.** A task in this room is told to use `target = "email"` to deliver into it from a scheduled job. That mails you and records the mail here.
 - **Not a thread.** No one else's mail lands in it, even one that quotes or replies to a message in it: a Message-ID is not a secret. Mail with anyone else on it is a [thread room](#email-thread-rooms).
 - **Held mail.** With [`confirm_sender_match`](#confirm_sender_match) set to `verify` or `gate`, a mail claiming your address that does not pass is held. Approving it adds it to the room and runs it.
+- **Questions.** A question waiting in the room is answered with Confirm and Cancel on its card in web chat or from the notification bell, as in a private web room. For a relay question, a room post or another request that needs your approval, the bell shows the full text you approve. Any other question can also be [answered by email](#answering-a-held-mail-by-email) when your mail authenticates.
 
 Mail you sent yourself before this existed is not copied into the room.
 
