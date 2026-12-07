@@ -1109,7 +1109,9 @@ class TestConfirmFromAWeakSurface:
             conn.commit()
             result = await self._dispatch(config, conn, f"!confirm {own} trust",
                                           surface="sms", token=sms)
-            assert result.text == "Trusting a sender can't be done by SMS."
+            assert result.text == (
+                "Trusting a sender can't be done by SMS. Use the web, Talk or WhatsApp."
+            )
             assert db.get_task(conn, own).status == "pending_confirmation"
 
     async def test_a_legacy_authorization_park_is_refused_and_declinable(self, make_config):
