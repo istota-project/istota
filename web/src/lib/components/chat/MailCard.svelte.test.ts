@@ -310,9 +310,7 @@ describe('an outgoing card', () => {
     render(MailCard, {
       card: sentCard({ ...sent, state: 'held', notePath: '/chat/r/web-1/t/9' }, 'x'),
     });
-    expect(card().querySelector('.mail-state')?.textContent?.trim()).toBe(
-      'Held for your approval',
-    );
+    expect(card().querySelector('.mail-state')?.textContent?.trim()).toBe('Held for your approval');
     const link = screen.getByText('Open in your private chat').closest('a');
     expect(link?.getAttribute('href')).toBe('/chat/r/web-1/t/9');
     for (const control of ['Send', 'Approve', 'Edit', 'Discard']) {

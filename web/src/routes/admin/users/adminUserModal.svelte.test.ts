@@ -37,6 +37,7 @@ function detail(overrides: Partial<AdminUserDetail> = {}): AdminUserDetail {
       max_background_workers: 0,
       sms_phone_number: '+15550100002',
       correspondent_scopes: [],
+      weak_turn_scopes: [],
     },
     channels: { log_channel: 'logtoken', alerts_channel: '' },
     whatsapp: {
@@ -52,6 +53,7 @@ function detail(overrides: Partial<AdminUserDetail> = {}): AdminUserDetail {
       skills: ['browse', 'email'],
       correspondent_scopes: ['web', 'calendar', 'contacts'],
       correspondent_default_scopes: ['email', 'markets', 'skills', 'transcribe', 'whisper'],
+      weak_turn_options: { defaults: ['calendar', 'markets'], choices: ['bookmarks', 'relay'] },
       outbound_approval: ['', 'off', 'untrusted', 'all'],
       outbound_approval_floor: 'untrusted',
       email_enabled: true,
@@ -203,6 +205,71 @@ describe('the admin user editor', () => {
       expect(within(dialog).getByText('Set by deployment')).toBeTruthy();
       expect(within(dialog).getByText('calendar')).toBeTruthy();
       expect(within(dialog).queryByRole('button', { name: 'Remove calendar' })).toBeNull();
+      expect(within(dialog).queryByRole('combobox', { name: NAME })).toBeNull();
+    });
+  });
+
+  describe('what a text message may also use', () => {
+    const NAME = 'Also available to text messages';
+
+    it('names the defaults as fixed and adds a choice to the PATCH', async () => {
+      const { dialog } = await open();
+      expect(
+        within(dialog).getByText(/A text message can use only calendar, markets\./),
+      ).toBeTruthy();
+      const search = within(dialog).getByRole('combobox', { name: NAME });
+      await fireEvent.input(search, { target: { value: 'calendar' } });
+      await fireEvent.keyDown(search, { key: 'ArrowDown' });
+      await fireEvent.keyDown(search, { key: 'Enter' });
+      // A default is not a choice: nothing to add.
+      expect(within(dialog).queryByRole('button', { name: 'Remove calendar' })).toBeNull();
+      await fireEvent.input(search, { target: { value: 'rel' } });
+      await fireEvent.keyDown(search, { key: 'ArrowDown' });
+      await fireEvent.keyDown(search, { key: 'Enter' });
+      await within(dialog).findByRole('button', { name: 'Remove relay' });
+      await fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+      await waitFor(() =>
+        expect(api.updateAdminUser).toHaveBeenCalledWith('bob', { weak_turn_scopes: ['relay'] }),
+      );
+    });
+
+    it('keeps a stored name the server no longer offers removable', async () => {
+      const stored = detail();
+      stored.profile.weak_turn_scopes = ['retired', 'bookmarks'];
+      const { dialog } = await open(stored);
+      await fireEvent.click(within(dialog).getByRole('button', { name: 'Remove retired' }));
+      await fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+      await waitFor(() =>
+        expect(api.updateAdminUser).toHaveBeenCalledWith('bob', {
+          weak_turn_scopes: ['bookmarks'],
+        }),
+      );
+    });
+
+    it('locks the control when the deployment manages it', async () => {
+      const managed = detail({ managed: ['weak_turn_scopes'] });
+      managed.profile.weak_turn_scopes = ['relay'];
+      const { dialog } = await open(managed);
+      expect(within(dialog).getByText('relay')).toBeTruthy();
+      expect(within(dialog).queryByRole('button', { name: 'Remove relay' })).toBeNull();
+      expect(within(dialog).queryByRole('combobox', { name: NAME })).toBeNull();
+    });
+
+    it('names no defaults when the server could not read them', async () => {
+      const unread = detail();
+      unread.options.weak_turn_options = { defaults: [], choices: [] };
+      const { dialog } = await open(unread);
+      expect(within(dialog).queryByText(/A text message can use only/)).toBeNull();
+      expect(within(dialog).getByText(/whoever holds the number can ask/)).toBeTruthy();
+    });
+
+    it('is not shown without SMS', async () => {
+      const { dialog } = await open(
+        detail({
+          options: { ...detail().options, sms_enabled: false },
+          profile: { ...detail().profile, sms_phone_number: '' },
+        }),
+      );
       expect(within(dialog).queryByRole('combobox', { name: NAME })).toBeNull();
     });
   });

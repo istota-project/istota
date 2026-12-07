@@ -408,7 +408,7 @@ class RoomSwitchedOff(Exception):
 
 
 #: What a weak surface is told when it may not approve a question (#1127).
-WEAK_SURFACE_REFUSAL = (
+WEAK_APPROVAL_REFUSAL = (
     "This needs approval on the web, in Talk or in WhatsApp. It's in your notifications."
 )
 
@@ -801,7 +801,7 @@ def apply_answer(
     except RoomSwitchedOff:
         return SWITCHED_OFF_ACK
     except WeakSurfaceRefused:
-        return WEAK_SURFACE_REFUSAL
+        return WEAK_APPROVAL_REFUSAL
     if db.get_task(conn, task.id).status == "cancelled":
         return CANCELLED_APPROVAL_ACK
     if trusted:

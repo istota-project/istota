@@ -794,13 +794,42 @@ def _own_parked_confirmation(conn, user_id: str, token: str):
     id WhatsApp does not have, so this is Path B; `private_chat_resolution`
     adds the questions a shared room parked in this chat. `!confirm <id>
     yes|no` stays the explicit route to any other surface's question.
+
+    Selected by source type in the query, so a newer park of another source
+    in this chat (a scheduled job whose room is the chat) cannot hide it
+    (#1129; `_other_parked_confirmation`).
     """
     if not _confirmation_tokens(conn, token):
         return None
-    task = db.get_pending_confirmation(conn, token, user_id=user_id)
-    if task is None or task.source_type != "whatsapp":
+    return db.get_pending_confirmation(
+        conn, token, user_id=user_id, source_type="whatsapp",
+    )
+
+
+def _other_parked_confirmation(conn, user_id: str, token: str):
+    """The newest question another source parked in this chat, or ``None``.
+
+    A scheduled job whose room is the chat parks here, but its question is
+    never sent to WhatsApp (the scheduler asks in the chat only for a
+    whatsapp-origin task), so a bare answer is not an answer to it. The
+    webhook still consumes that answer rather than letting it fall through to
+    task creation, whose `cancel_for_conversation` would cancel the question
+    (#1129).
+    """
+    if not _confirmation_tokens(conn, token):
         return None
-    return task
+    return db.get_pending_confirmation(conn, token, user_id=user_id)
+
+
+def _not_this_chats_question(conn, task) -> str:
+    """The reply to a bare answer that reached only another source's park:
+    what is waiting, and the command that answers it by id. No Markdown and
+    no closing period, as in `private_replies.whatsapp_confirmation_body`."""
+    return (
+        f"A bare yes or no answers only a question asked in this chat. "
+        f"Task #{task.id} is waiting: {confirmations.describe(conn, task)}\n\n"
+        f"Reply !confirm {task.id} yes or !confirm {task.id} no"
+    )
 
 
 def private_chat_resolution(conn, user_id: str, token: str | None = None):
@@ -1176,7 +1205,12 @@ def _dispatch_inbound(
     answer = confirmations.parse_answer(text) if text else None
     if answer is not None:
         resolution = private_chat_resolution(conn, user_id, token)
-        if late is not None and (resolution.ambiguous or resolution.task is not None):
+        other = None
+        if not resolution.ambiguous and resolution.task is None:
+            other = _other_parked_confirmation(conn, user_id, token)
+        if late is not None and (
+            resolution.ambiguous or resolution.task is not None or other is not None
+        ):
             return _stale_answer(conn, config, event, user_id, text, late)
         if resolution.ambiguous:
             # Nothing is decided: the listing names each question's id.
@@ -1195,6 +1229,17 @@ def _dispatch_inbound(
             return WhatsAppEventResult(
                 "confirmation_answer", user_id=user_id, response_text=response,
                 response_logical_key=f"confirmation-answer:{event.message_id}",
+            )
+        if other is not None:
+            # Approves and declines nothing: the question stays parked for the
+            # bell or `!confirm <id>`. Falling through would make a task whose
+            # `cancel_for_conversation` cancels it (#1129).
+            turn = record_whatsapp_turn(conn, config, user_id, text, record_only=True)
+            response = _not_this_chats_question(conn, other)
+            _ack_in_private_room(conn, user_id, turn.room_token, response)
+            return WhatsAppEventResult(
+                "confirmation_refused", user_id=user_id, response_text=response,
+                response_logical_key=f"confirmation-refused:{event.message_id}",
             )
 
     if not text and event.media is None:

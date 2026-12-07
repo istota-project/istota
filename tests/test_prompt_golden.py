@@ -297,6 +297,8 @@ SHARES_SKILL = {"shares": ([], "SHARES BODY")}
 #: Likewise for `Case.shared_block_research`; the research gate refuses a task
 #: that has no `browse` selected.
 BROWSE_SKILL = {"browse": (["source_types: [shared_block_research]"], "BROWSE BODY")}
+#: Likewise for `Case.email_skill`.
+EMAIL_SKILL = {"email": ([], "EMAIL BODY")}
 
 
 def _write_skills(bundled: Path, extra_skills: dict | None = None) -> None:
@@ -508,6 +510,10 @@ class Case:
     #: needs the deployment's own web origin). Unset everywhere else, so
     #: `base_nextcloud` is the no-hostname control.
     site_hostname: str = ""
+    #: Puts an `email` skill in the catalogue, so `email` is a scope a turn can
+    #: withhold and the prompt's email lines can be seen to go with it (#1130).
+    #: On the SMS, guest and research cases, which withhold it in production.
+    email_skill: bool = False
 
 
 #: The research identity, which has no profile.
@@ -537,11 +543,14 @@ CASES: tuple[Case, ...] = (
     # says what an SMS turn cannot reach, every scope but the allowlist is
     # withheld (the synthetic catalogue holds none of it, so the menu and the
     # CLI list are empty), and `USER.md` still loads in `room_sms`. Against
-    # `source_whatsapp` and `room_whatsapp`, the strong phone surface.
-    Case("source_sms", source_type="sms"),
+    # `source_whatsapp` and `room_whatsapp`, the strong phone surface. Both
+    # carry an `email` skill, withheld, so neither the file lines nor the email
+    # lines are there (#1130).
+    Case("source_sms", source_type="sms", email_skill=True),
     Case(
         "room_sms", source_type="sms", conversation_token="rm_sms_fixture",
         room=("SMS", "sms"), memory=True, history=True, history_source_type="sms",
+        email_skill=True,
     ),
     # The channel guideline is standing instruction, so it must land in the
     # system half — the half a compaction summary does not replace. Asserted
@@ -653,6 +662,7 @@ CASES: tuple[Case, ...] = (
         room=("family", "talk"),
         shared=True,
         guest_turn=True,
+        email_skill=True,
     ),
     # Group memory (groups spec Stage 3), against `base_nextcloud`, which it
     # differs from in nothing else: the diff is the `## Group memory` block,
@@ -740,7 +750,7 @@ CASES: tuple[Case, ...] = (
     # published verbatim, and the research withholding (no workspace, no
     # memory, `browse` eager).
     Case("shared_block_research", source_type="shared_block_research",
-         admin=False, shared_block_research=True),
+         admin=False, shared_block_research=True, email_skill=True),
 )
 
 CASES_BY_NAME = {c.name: c for c in CASES}
@@ -753,7 +763,8 @@ def _build_config(case: Case, tmp_path: Path) -> Config:
     bundled = tmp_path / "bundled"
     _write_skills(bundled, {**(CALENDAR_SKILL if case.shared_feed else {}),
                             **(SHARES_SKILL if case.shared_folder else {}),
-                            **(BROWSE_SKILL if case.shared_block_research else {})})
+                            **(BROWSE_SKILL if case.shared_block_research else {}),
+                            **(EMAIL_SKILL if case.email_skill else {})})
     if case.skills_changelog:
         (bundled / "CHANGELOG.md").write_text(SKILLS_CHANGELOG + "\n")
 

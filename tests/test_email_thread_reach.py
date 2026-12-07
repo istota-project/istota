@@ -302,6 +302,33 @@ def _proxy_reason(allowed: frozenset[str], skill: str) -> str | None:
 
 NO_WEB_LINE = "you have no search or fetch tool on this turn"
 
+FILE_TOOLS_LINE = "Your files live in"
+WORKSPACE_LINE = "Your workspace is at Users/alice/"
+NO_WORKSPACE_LINE = "Your workspace is not available on this turn."
+EMAIL_TOOL_LINE = "`istota-skill email send` sends immediately"
+EMAIL_RULE_LINE = "Emails to the user's own addresses"
+
+
+class TestTheStandingLinesFollowTheReach:
+    """#1130: `files` is withheld, so the prompt does not say where the files
+    live; `email` is kept, so its lines stay."""
+
+    def test_a_correspondents_turn_is_not_told_about_files(self, config):
+        for make_turn in (_thread_turn, _roomless_turn):
+            system = _run(config, make_turn)["system"]
+            assert FILE_TOOLS_LINE not in system
+            assert WORKSPACE_LINE not in system
+            assert NO_WORKSPACE_LINE in system
+            assert EMAIL_TOOL_LINE in system
+            assert EMAIL_RULE_LINE in system
+
+    def test_control_the_hosts_own_turn_is(self, config):
+        system = _run(config, _own_thread_turn)["system"]
+        assert FILE_TOOLS_LINE in system
+        assert WORKSPACE_LINE in system
+        assert NO_WORKSPACE_LINE not in system
+        assert EMAIL_TOOL_LINE in system
+
 
 class TestTheWebTools:
     def test_a_correspondents_turn_has_none(self, config):

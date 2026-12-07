@@ -336,6 +336,15 @@ class TestTheSelfPut:
 
 
 class TestTheAdminPatch:
+    async def test_the_get_offers_what_the_users_own_page_offers(self, client, configured):  # noqa: F811
+        options = (await client.get(ADMIN_URL + "/bob")).json()["options"]["weak_turn_options"]
+        session(client, configured, "bob")
+        own = (await client.get(PROFILE_URL)).json()["profile"]["weak_turn_options"]
+        assert options == own
+        assert "calendar" in options["defaults"]
+        assert {"bookmarks", "feeds"} <= set(options["choices"])
+        assert not set(options["choices"]) & set(user_profiles.WEAK_TURN_REFUSED_SCOPES)
+
     async def test_an_admin_write_reaches_what_a_turn_reads(self, client, configured):  # noqa: F811
         response = await client.patch(ADMIN_URL + "/bob", json={"weak_turn_scopes": ["browse"]})
         assert response.status_code == 200, response.text

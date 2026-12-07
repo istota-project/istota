@@ -1163,6 +1163,8 @@ export interface AdminUserProfile {
   sms_phone_number: string;
   /** Skills, and the `web` token, that mail somebody else wrote may also use. */
   correspondent_scopes: string[];
+  /** Skills a text message may use beyond `options.weak_turn_options.defaults`. */
+  weak_turn_scopes: string[];
 }
 
 export type AdminWhatsAppStatus = 'unbound' | 'awaiting_first_message' | 'enrolled' | 'opted_out';
@@ -1197,6 +1199,8 @@ export interface AdminUserDetail {
     correspondent_scopes: string[];
     /** What such mail keeps with nothing added. */
     correspondent_default_scopes: string[];
+    /** The user's own Text messages options, as their Preferences page reads them. */
+    weak_turn_options: WeakTurnOptions;
     outbound_approval: AdminUserProfile['outbound_approval'][];
     outbound_approval_floor: 'off' | 'untrusted' | 'all';
     /** The `[email]` transport. */

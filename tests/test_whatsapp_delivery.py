@@ -2718,6 +2718,37 @@ class TestSchedulerDelivery:
             f"confirmation:{notification_id}"
         ]
 
+    def test_a_newer_job_question_in_the_chat_does_not_turn_off_the_bare_answer(
+        self, tmp_path, monkeypatch,
+    ):
+        # #1129: a bare YES reaches this question past a job's question parked
+        # in the chat, so the body must still ask for one. The job's question
+        # was never sent here and counts for nothing.
+        from istota.scheduler import process_one_task
+
+        config = _config(tmp_path)
+        _bind(config)
+        client = _FakeClient()
+        task_id = self._task(
+            config, monkeypatch, client,
+            "I need your confirmation before deleting the file.",
+        )
+        with db.get_db(config.db_path) as conn:
+            job = db.create_task(
+                conn, prompt="nightly", user_id="alice", source_type="scheduled",
+                conversation_token=whatsapp_conversation_token("alice"),
+                queue="background",
+            )
+            db.set_task_confirmation(conn, job, "Send the summary?")
+            conn.execute("UPDATE tasks SET created_at = datetime('now', '+1 minute') "
+                         "WHERE id = ?", (job,))
+
+        assert process_one_task(config, user_id="alice") == (task_id, True)
+
+        (request,) = client.requests
+        assert f"Task #{task_id}. Reply YES or NO." in request.text
+        assert "!confirm" not in request.text
+
     def test_a_prompt_never_claims_the_task_result_key_when_no_row_is_written(
         self, tmp_path, monkeypatch,
     ):

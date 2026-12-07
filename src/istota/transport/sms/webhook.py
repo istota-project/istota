@@ -239,7 +239,7 @@ def handle_provider_event(
             if answer.approve and not confirmations.weak_surface_may_approve(
                 conn, parked, "sms",
             ):
-                response = confirmations.WEAK_SURFACE_REFUSAL
+                response = confirmations.WEAK_APPROVAL_REFUSAL
                 disposition = "confirmation_refused"
             else:
                 response = confirmations.apply_answer(

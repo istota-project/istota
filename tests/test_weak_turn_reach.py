@@ -305,6 +305,33 @@ class TestAnSmsTurnThroughTheRuntime:
         assert "email" not in seen["disabled"]
         assert "cannot prove who sent it" not in seen["system"]
 
+    def test_it_is_not_told_about_files_or_mail(self, config):
+        # #1130: `files` and `email` are withheld, so no standing line says
+        # where the files live or how to send mail.
+        system = _thread._run(config, _sms_turn)["system"]
+        assert _thread.FILE_TOOLS_LINE not in system
+        assert _thread.WORKSPACE_LINE not in system
+        assert _thread.NO_WORKSPACE_LINE in system
+        assert _thread.EMAIL_TOOL_LINE not in system
+        assert _thread.EMAIL_RULE_LINE not in system
+        assert "Emails to external addresses" not in system
+        assert "Modifying calendars, deleting files, sharing externally" in system
+
+    def test_the_per_user_address_goes_with_mail(self, config):
+        config.email.enabled = True
+        config.email.bot_email = "bot@example.com"
+        assert "Per-user email" not in _thread._run(config, _sms_turn)["system"]
+        assert "Per-user email: bot+alice@example.com" in _thread._run(
+            config, _whatsapp_turn)["system"]
+
+    def test_control_a_whatsapp_turn_is(self, config):
+        system = _thread._run(config, _whatsapp_turn)["system"]
+        assert _thread.FILE_TOOLS_LINE in system
+        assert _thread.WORKSPACE_LINE in system
+        assert _thread.NO_WORKSPACE_LINE not in system
+        assert _thread.EMAIL_TOOL_LINE in system
+        assert _thread.EMAIL_RULE_LINE in system
+
 
 GROUP_SENTINEL = "alice-group-notebook-sentinel"
 
