@@ -20,7 +20,24 @@ login Keychain: istota.local / secret-key-istota (a copy of the master key)
 - A Mac with Apple silicon. An Intel Mac is refused.
 - Lima 2.0 or later: `brew install lima`. The installer does not install Homebrew or Lima for you.
 - A model backend: a Claude Code OAuth token, an API key, or an OpenAI-compatible server through the [native brain](../configuration/native-brain.md). A model server on the Mac itself needs one more step, [below](#reaching-a-service-on-your-mac).
-- Room for the VM. By default it takes half the Mac's CPUs (2 to 8), a quarter of its memory (4 to 16 GiB) and a disk of up to a quarter of the free space (40 to 100 GiB). The disk grows as it is used, so its size is a ceiling. On a terminal, `create` shows these defaults and asks for each one; Enter takes the default. `--cpus`, `--memory` and `--disk` give the size without asking, and `istota-stack set-size` changes it later ([changing the VM's size](#changing-the-vms-size)).
+- At least 25 GiB of free disk space (about 27 GB as Finder counts it). `create` checks before it makes anything and stops if there is less. The Mac app asks for the same.
+- Room for the VM to run in: up to 4 GiB of memory and 4 CPU cores. Every Apple silicon Mac has that.
+
+### What Istota takes on your Mac
+
+Istota runs inside a virtual machine (VM): a separate computer that your Mac runs in software, with its own memory, processors and disk. That keeps the bot's programs apart from the rest of your Mac. It also decides how Istota uses your Mac's space and memory.
+
+**Disk space.** The VM's disk is a single file on your Mac, in the hidden folder `~/.lima/istota/`. Its size is set to 40 GiB, but that is the most it can grow to, not what it takes. The file starts much smaller and grows as Istota installs updates and stores its databases and logs. To see what it takes now, run `du -sh ~/.lima/istota` in Terminal. Finder may show the file at its full 40 GiB; that is its limit, not the space it uses.
+
+Because the file grows into your Mac's free space, the Mac needs room for it to grow. An update also builds the new version of Istota next to the old one before it removes the old one, so for a while the disk holds both. If the Mac's disk fills up, the VM can no longer write to its own disk, and Istota stops working properly until you free some space. That is why `create` asks for 25 GiB free before it starts. Keep more free than that if you can, since the disk can grow to 40 GiB.
+
+Your workspace folder, `~/Istota`, is an ordinary folder on your Mac, outside the VM's disk. Files Istota puts there take space like any other files on your Mac, and they do not count toward the 40 GiB.
+
+**Memory and processors.** While the VM runs it can use up to 4 GiB of your Mac's memory and 4 of its CPU cores. These are limits, not a reservation: when Istota is idle it uses very little processor time. `istota-stack stop` stops the VM and gives its memory back to the Mac.
+
+This is the smallest size Istota is known to run at, and `create` picks it on every Mac without asking, as the Mac app does. If Istota is slow or its disk runs out of room, `istota-stack set-size` gives it more ([changing the VM's size](#changing-the-vms-size)). `--cpus`, `--memory` and `--disk` on `create` set a different size from the start.
+
+Sizes here are in GiB, which are slightly larger than the GB Finder shows: 25 GiB is about 27 GB, and 40 GiB about 43 GB.
 
 ## Install
 
@@ -38,9 +55,9 @@ The installer refuses to run as root, on anything but an Apple silicon Mac, or w
 |---|---|---|
 | `--workspace DIR` | `~/Istota` | the workspace folder ([rules below](#where-the-folder-may-be)) |
 | `--port N` | `8080` | the Mac port the web UI is on, 1024 or higher and not 6080 or 9223, which the browser uses in the VM; `istota-stack set-port N` [changes it later](#changing-the-web-port) |
-| `--cpus N` | half the Mac's, 2 to 8 | the VM's CPUs, at most the Mac's |
-| `--memory N` | a quarter of the Mac's, 4 to 16 | the VM's memory in whole GiB, leaving macOS at least 2 |
-| `--disk N` | a quarter of the free disk, 40 to 100 | the most the VM's disk grows to, in whole GiB from 10 |
+| `--cpus N` | `4` | the VM's CPUs, at most the Mac's |
+| `--memory N` | `4` | the VM's memory in whole GiB, leaving macOS at least 2 |
+| `--disk N` | `40` | the most the VM's disk grows to, in whole GiB from 10 |
 | `--adopt` | off | use a folder that already holds files |
 | `--terminal-setup` | off | answer the setup questions in the terminal rather than in the browser ([setting up](#setting-up)) |
 | `--no-setup` | off | stop before the setup questions |
@@ -51,7 +68,7 @@ The scripts the installer downloads come from `main`, as with any `curl | bash` 
 
 ## What `create` does
 
-1. Refuses a folder in the wrong place, a port something on the Mac already listens on (it names the process), and an existing non-empty folder without `--adopt`. Nothing is written before these checks pass.
+1. Refuses a folder in the wrong place, a port something on the Mac already listens on (it names the process), less than 25 GiB of free disk space for a new VM, and an existing non-empty folder without `--adopt`. Nothing is written before these checks pass.
 2. Creates the folder and an empty `.istota-workspace` marker file at its root.
 3. Creates and starts the Lima VM. On first boot the VM clones the repository, verifies the tag against the key, checks it out and runs `host/provision.sh` from it.
 4. Writes the VM's `host.env`: `STORAGE=host-folder`, `INGRESS=local`, the block on the Mac's loopback (`HOST_LOOPBACK_BLOCK=1`, `HOST_GATEWAY_ADDR=192.168.5.2`), and `LOCAL_FORWARD_PORT`, the port Lima forwards, which setup publishes nginx and the setup page on.
@@ -195,7 +212,7 @@ istota-stack restore --date 2026-10-01     # a given day
 istota-stack restore --no-start            # leave the stack stopped, and held off the network
 ```
 
-`restore` checks the folder's marker, the backups, the Keychain item, `create`'s options and, while the old VM runs, that the Keychain's key is that VM's own, before it touches anything. Then it deletes the existing VM, after you type its name, creates a new one without the setup questions, and in it writes the key from the Keychain (on stdin), the config files, the `.env` and `host.env` copies in effect on the restored config's date, and the databases. Then it starts the stack, unless you pass `--no-start`, which leaves it stopped and off at the VM's next boot, with its containers held off the network across reboots, so you can check the install first (see [Recovering a lost installation](../deployment/running-the-stack.md#recovering-a-lost-installation)); `istota-stack up` starts it, still held, `istota-stack hold off` lets it out, and `istota-stack create` turns it back on at boot. `--force` restores a snapshot that looks empty. It takes `create`'s options too (`--tag`, `--signing-key`, `--port`, ...), and without them uses the ones `create` recorded and installs the tag the VM last ran, which every `create` and `update` records.
+`restore` checks the folder's marker, the backups, the Keychain item, `create`'s options, that the Mac has 25 GiB free once the old VM's disk is deleted, and, while the old VM runs, that the Keychain's key is that VM's own, before it touches anything. Then it deletes the existing VM, after you type its name, creates a new one without the setup questions, and in it writes the key from the Keychain (on stdin), the config files, the `.env` and `host.env` copies in effect on the restored config's date, and the databases. Then it starts the stack, unless you pass `--no-start`, which leaves it stopped and off at the VM's next boot, with its containers held off the network across reboots, so you can check the install first (see [Recovering a lost installation](../deployment/running-the-stack.md#recovering-a-lost-installation)); `istota-stack up` starts it, still held, `istota-stack hold off` lets it out, and `istota-stack create` turns it back on at boot. `--force` restores a snapshot that looks empty. It takes `create`'s options too (`--tag`, `--signing-key`, `--port`, ...), and without them uses the ones `create` recorded and installs the tag the VM last ran, which every `create` and `update` records.
 
 `secrets/` is never copied into the folder, so after a restore the stack's own credentials (the model key, mail and Nextcloud passwords) are empty. Write them again as files, one per credential (the names are in [Credentials](../deployment/running-the-stack.md#credentials)), with `put-files`, which takes JSON on stdin:
 
