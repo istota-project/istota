@@ -1,0 +1,56 @@
+{
+  "description": "Istota mobile pairing v1 payloads the server emits. `hostname` is [site] hostname; `server` is the canonical base built from it; `payload` is the exact QR string. See README.md and docs/reference/mobile-pairing-v1.md.",
+  "version": 1,
+  "valid": [
+    {
+      "name": "plain host",
+      "hostname": "example.com",
+      "server": "https://example.com/istota/",
+      "code": "bceIURgV0HUyIOkiGzmWz8fhyC5mf5CPKr5fhP-gfI4",
+      "payload": "{\"istota\":\"pair\",\"v\":1,\"server\":\"https://example.com/istota/\",\"code\":\"bceIURgV0HUyIOkiGzmWz8fhyC5mf5CPKr5fhP-gfI4\"}"
+    },
+    {
+      "name": "subdomain",
+      "hostname": "istota.example.org",
+      "server": "https://istota.example.org/istota/",
+      "code": "0ak9IpwoF-AutN7bpJCn2h7WV-0JLo8bPHNYwBwPx7E",
+      "payload": "{\"istota\":\"pair\",\"v\":1,\"server\":\"https://istota.example.org/istota/\",\"code\":\"0ak9IpwoF-AutN7bpJCn2h7WV-0JLo8bPHNYwBwPx7E\"}"
+    },
+    {
+      "name": "internationalized host in xn-- form",
+      "hostname": "bücher.example",
+      "server": "https://xn--bcher-kva.example/istota/",
+      "code": "DDXnYKJLHEgBOHGJ5HLzu9pNmAJzCOQKLq2YapgBQwU",
+      "payload": "{\"istota\":\"pair\",\"v\":1,\"server\":\"https://xn--bcher-kva.example/istota/\",\"code\":\"DDXnYKJLHEgBOHGJ5HLzu9pNmAJzCOQKLq2YapgBQwU\"}"
+    },
+    {
+      "name": "custom port",
+      "hostname": "example.com:8443",
+      "server": "https://example.com:8443/istota/",
+      "code": "vA5AvPkQPmB0a7utboDfWCDHkKye4KuF2xEX0bFsuD4",
+      "payload": "{\"istota\":\"pair\",\"v\":1,\"server\":\"https://example.com:8443/istota/\",\"code\":\"vA5AvPkQPmB0a7utboDfWCDHkKye4KuF2xEX0bFsuD4\"}"
+    },
+    {
+      "name": "default port omitted",
+      "hostname": "example.com:443",
+      "server": "https://example.com/istota/",
+      "code": "68DOqpSCW6CaflXA9BOP64UE8aZ9yowMWYlt5v0fKxc",
+      "payload": "{\"istota\":\"pair\",\"v\":1,\"server\":\"https://example.com/istota/\",\"code\":\"68DOqpSCW6CaflXA9BOP64UE8aZ9yowMWYlt5v0fKxc\"}"
+    },
+    {
+      "name": "host lowercased",
+      "hostname": "Istota.Example.COM",
+      "server": "https://istota.example.com/istota/",
+      "code": "6tfFEnmY22ZgzntmqSlkmu_HXKsiLITsw2la-v0g7rg",
+      "payload": "{\"istota\":\"pair\",\"v\":1,\"server\":\"https://istota.example.com/istota/\",\"code\":\"6tfFEnmY22ZgzntmqSlkmu_HXKsiLITsw2la-v0g7rg\"}"
+    }
+  ],
+  "accepted": [
+    {
+      "name": "keys in another order",
+      "payload": "{\"code\":\"kzWGrmu1BFDKLW5jIAqthjy0MgszDpTh6WUc2efyD6o\",\"server\":\"https://example.com/istota/\",\"v\":1,\"istota\":\"pair\"}",
+      "server": "https://example.com/istota/",
+      "code": "kzWGrmu1BFDKLW5jIAqthjy0MgszDpTh6WUc2efyD6o"
+    }
+  ]
+}

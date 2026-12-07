@@ -1427,6 +1427,7 @@ CREATE TABLE IF NOT EXISTS credential_task_grants (
     _migrate_received_invitations(conn)
     _migrate_device_tokens(conn)
     _migrate_mobile_auth_requests(conn)
+    _migrate_mobile_pairings(conn)
     _migrate_notifications_push_pending(conn)
     # Same shape: pure DDL, no marker, no transaction of its own.
     _migrate_profile_generation(conn)
@@ -10286,6 +10287,26 @@ def _migrate_mobile_auth_requests(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX IF NOT EXISTS idx_web_mobile_auth_expiry ON web_mobile_auth_requests(expires_at)")
     conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_web_mobile_auth_code ON web_mobile_auth_requests(code_digest)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_web_mobile_auth_source ON web_mobile_auth_requests(source, expires_at)")
+
+
+def _migrate_mobile_pairings(conn: sqlite3.Connection) -> None:
+    """Add QR sign-in codes without committing the caller's transaction."""
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS web_mobile_pairings (
+            id INTEGER PRIMARY KEY,
+            code_digest TEXT NOT NULL UNIQUE,
+            user_id TEXT NOT NULL,
+            auth_method TEXT NOT NULL,
+            auth_epoch INTEGER NOT NULL,
+            created_at TEXT NOT NULL,
+            expires_at TEXT NOT NULL,
+            redeemed_at TEXT,
+            cancelled_at TEXT,
+            request_id TEXT
+        )
+    """)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_web_mobile_pairings_user ON web_mobile_pairings(user_id, expires_at)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_web_mobile_pairings_expiry ON web_mobile_pairings(expires_at)")
 
 
 def _migrate_push_tables(conn: sqlite3.Connection) -> None:

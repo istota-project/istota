@@ -2968,6 +2968,23 @@ CREATE INDEX IF NOT EXISTS idx_web_mobile_auth_expiry ON web_mobile_auth_request
 CREATE UNIQUE INDEX IF NOT EXISTS idx_web_mobile_auth_code ON web_mobile_auth_requests(code_digest);
 CREATE INDEX IF NOT EXISTS idx_web_mobile_auth_source ON web_mobile_auth_requests(source, expires_at);
 
+-- QR sign-in codes shown by a signed-in browser. Only the code's digest is
+-- stored; redemption turns a row into an approved web_mobile_auth_requests row.
+CREATE TABLE IF NOT EXISTS web_mobile_pairings (
+    id INTEGER PRIMARY KEY,
+    code_digest TEXT NOT NULL UNIQUE,
+    user_id TEXT NOT NULL,
+    auth_method TEXT NOT NULL,
+    auth_epoch INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    redeemed_at TEXT,
+    cancelled_at TEXT,
+    request_id TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_web_mobile_pairings_user ON web_mobile_pairings(user_id, expires_at);
+CREATE INDEX IF NOT EXISTS idx_web_mobile_pairings_expiry ON web_mobile_pairings(expires_at);
+
 -- One-purpose links that let a user enter a secret without a web session
 -- (istota.webui.secret_links). Only token digests are stored, and params
 -- never holds a secret. Not joined to web_auth_identities, so a user with no

@@ -70,6 +70,10 @@ def _connect_everything(db_path, user):
         for key in ("revision:acme", "granted_existing", "auto:acme"):
             db.kv_set(conn, user, "_credential_grants", key, "1")
         db.kv_set(conn, user, "_credential_fields", "acme", "acme")
+        conn.execute(
+            "INSERT INTO web_mobile_pairings (code_digest, user_id, auth_method, auth_epoch, created_at, expires_at)"
+            " VALUES (?, ?, 'nextcloud', 0, '2026-01-01', '2099-01-01')", (f"digest-{user}", user),
+        )
     auth.upsert_identity(db_path, user, f"{user}@example.com")
     auth.set_password(db_path, user, "correct horse battery staple")
 
@@ -83,7 +87,7 @@ def _what_is_left(db_path, user):
                 "secrets_history", "credential_bindings", "credential_grants",
                 "credential_grant_rooms", "credential_task_grants", "credential_audit",
                 "wallet_cards", "wallet_policies", "push_devices", "push_state",
-                "web_auth_identities",
+                "web_auth_identities", "web_mobile_pairings",
             )
         }
         counts["istota_kv"] = conn.execute(
