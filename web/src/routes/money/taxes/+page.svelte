@@ -141,6 +141,9 @@
       if (!current()) return;
       data = resp;
     } catch (e) {
+      // Each POST names only the groups edited since the last one, so a lost
+      // group goes out again with the next edit.
+      for (const g of groups) edited.add(g);
       if (!current()) return;
       if (e instanceof Error) error = e.message;
       else error = 'Recalculation failed';
@@ -174,9 +177,25 @@
       : 0,
   );
 
+  // Per spouse: a loss or an amount under the $400 floor is that spouse's 0.
   let seTaxableBase = $derived(
-    data ? data.se_income_annualized * (data.se_taxable_fraction || 0.9235) : 0,
+    data ? data.earners.you.se_net_earnings + (data.earners.spouse?.se_net_earnings ?? 0) : 0,
   );
+
+  // Each W-2 projects to its own job's months.
+  let w2ShortJobs = $derived.by(() => {
+    if (!data) return [];
+    const short: { whose: string; months: number }[] = [];
+    const you = data.earners.you;
+    const spouse = data.earners.spouse;
+    if (you.wages_annualized > 0 && you.w2_months < 12) {
+      short.push({ whose: 'Your', months: you.w2_months });
+    }
+    if (spouse && spouse.wages_annualized > 0 && spouse.w2_months < 12) {
+      short.push({ whose: "Your spouse's", months: spouse.w2_months });
+    }
+    return short;
+  });
   let seEffectiveRate = $derived(
     data && data.se_income_annualized > 0
       ? (data.federal_total_liability +
@@ -704,13 +723,11 @@
                   where available, with January as the minimum span, so an incomplete month is not
                   normally scaled as a full month.
                 {/if}
-                {#if data.w2_months < 12}
-                  W-2 income is projected from those {data.annualization_months} months to
-                  {data.w2_months} months of employment (the job ending early), and never falls below
-                  the amount already earned.
-                {:else}
-                  W-2 income is projected from the same {data.annualization_months} months to a full year.
-                {/if}
+                W-2 income is projected from the same {data.annualization_months} months to a full year.
+                {#each w2ShortJobs as job (job.whose)}
+                  {job.whose} W-2 income is projected to {job.months} months of employment instead (the
+                  job ending early), and never falls below the amount already earned.
+                {/each}
               </p>
             </Disclosure>
 

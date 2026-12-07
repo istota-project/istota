@@ -815,6 +815,17 @@ class TestMigrateTaxEarners:
         assert str(db) in warnings[0]
         assert "not json" not in warnings[0]
 
+    @pytest.mark.parametrize("saved, stored", [(0, 1), (-3, 1), (6.6, 7), (13, 12)])
+    def test_an_unchecked_saved_months_is_brought_into_range(self, tmp_path, saved, stored):
+        # The old page stored months unchecked and the projection used them;
+        # 0 and 1, or 13 and 12, project the same.
+        db = tmp_path / "money.db"
+        _seed_legacy_tax(
+            db, {"filing_status": "single", **_LEGACY_W2}, blob={"w2_months": saved},
+        )
+        config_store.migrate_tax_earners(db)
+        assert config_store.load_tax(db).you.w2_months == stored
+
     def test_an_unusable_saved_value_falls_back_to_the_setting(self, tmp_path):
         db = tmp_path / "money.db"
         _seed_legacy_tax(

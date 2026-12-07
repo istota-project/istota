@@ -276,6 +276,32 @@ describe("your income and your spouse's", () => {
     expect(body.spouse).toMatchObject({ wages: 21_000, se_income_ytd: 5_000, w2_months: 6 });
   });
 
+  it('sends a group again with the next edit when its post failed', async () => {
+    vi.mocked(getTaxEstimate).mockResolvedValue({ ...estimate(), inputs: STORED });
+    vi.mocked(recalculateTaxEstimate)
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValue(estimate());
+    render(Page);
+    await screen.findByRole('group', { name: 'Your income' });
+    vi.useFakeTimers();
+    await fireEvent.input(group('Your income').getByLabelText('W-2 wages YTD (box 1)'), {
+      target: { value: '31000' },
+    });
+    await vi.advanceTimersByTimeAsync(1000);
+    await fireEvent.input(screen.getByLabelText('Federal estimated paid'), {
+      target: { value: '2000' },
+    });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(recalculateTaxEstimate).toHaveBeenCalledTimes(2);
+    const body = vi.mocked(recalculateTaxEstimate).mock.calls[1][0];
+    expect(Object.keys(body).sort()).toEqual([
+      'federal_estimated_paid',
+      'state_estimated_paid',
+      'you',
+    ]);
+    expect(body.you).toMatchObject({ wages: 31_000 });
+  });
+
   it('posts a cleared box 3 as the same as wages, and payments on their own', async () => {
     vi.mocked(getTaxEstimate).mockResolvedValue({ ...estimate(), inputs: STORED });
     vi.mocked(recalculateTaxEstimate).mockResolvedValue(estimate());
@@ -376,6 +402,24 @@ describe('SE tax explainer', () => {
     await fireEvent.click(await screen.findByText('How SE tax works'));
     return (screen.getByText(/SE tax is 15\.3%/).textContent ?? '').replace(/\s+/g, ' ');
   }
+
+  it("takes the taxable base per spouse, so a spouse's loss does not lower it", async () => {
+    const text = await explainer({
+      filing_status: 'mfj',
+      se_income_annualized: 60_000,
+      se_tax: 11_304.39,
+      earners: {
+        you: figures({
+          se_income_annualized: 80_000,
+          se_net_earnings: 73_880,
+          se_tax: 11_304.39,
+          ss_wage_base_left: 184_500,
+        }),
+        spouse: figures({ se_income_ytd: -20_000, se_income_annualized: -20_000 }),
+      },
+    });
+    expect(text).toContain('The taxable base is $73,880.00.');
+  });
 
   it('says your own box 3 wages used up your wage base', async () => {
     const text = await explainer({

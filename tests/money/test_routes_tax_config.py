@@ -1202,6 +1202,20 @@ class TestEstimateInputs:
         assert get["inputs"] == body["inputs"]
         assert get["earners"] == body["earners"]
 
+    @pytest.mark.parametrize("field, value", [("quarter", 5), ("quarter", 0), ("year", 10_000)])
+    def test_post_refuses_an_out_of_range_period_before_writing(self, ctx, client, field, value):
+        self._config(ctx, you=EarnerInputs(wages=40_000))
+        resp = client.post(f"{API}/tax/estimate", json={
+            field: value, "you": {"wages": 1},
+        })
+        assert resp.status_code == 400
+        assert field in resp.json()["error"]
+        assert config_store.load_tax(ctx.db_path).you.wages == 40_000
+
+    def test_get_refuses_an_out_of_range_quarter(self, ctx, client):
+        self._config(ctx)
+        assert client.get(f"{API}/tax/estimate?quarter=5").status_code == 422
+
     def test_post_leaves_the_other_earner_alone(self, ctx, client):
         self._config(
             ctx, you=EarnerInputs(wages=40_000),

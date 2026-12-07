@@ -1622,8 +1622,8 @@ async def api_work_delete(
 async def api_tax_estimate(
     request: Request,
     ledger: str | None = None,
-    quarter: int | None = None,
-    year: int | None = None,
+    quarter: int | None = Query(None, ge=1, le=4),
+    year: int | None = Query(None, ge=1900, le=2200),
     user: dict = Depends(require_auth),
     user_ctx: UserContext = Depends(get_user_config),
 ):
@@ -1659,11 +1659,18 @@ async def api_tax_estimate_recalculate(
         return JSONResponse(
             {"status": "error", "error": f"unknown keys: {unknown}"}, 400,
         )
-    for key in ("quarter", "year"):
+    for key, low, high in (
+        ("quarter", 1, 4),
+        ("year", config_store.TAX_YEAR_MIN, config_store.TAX_YEAR_MAX),
+    ):
         value = body.get(key)
-        if value is not None and (isinstance(value, bool) or not isinstance(value, int)):
+        if value is not None and (
+            isinstance(value, bool) or not isinstance(value, int)
+            or not low <= value <= high
+        ):
             return JSONResponse(
-                {"status": "error", "error": f"{key} must be a whole number"}, 400,
+                {"status": "error", "error": f"{key} must be a whole number from {low} to {high}"},
+                400,
             )
     try:
         config_store.update_tax_inputs(

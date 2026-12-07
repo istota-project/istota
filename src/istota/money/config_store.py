@@ -1551,6 +1551,20 @@ def _usable_w2_months(value: Any) -> bool:
     return not isinstance(value, bool) and isinstance(value, int) and 1 <= value <= 12
 
 
+def _legacy_w2_months(value: Any) -> Any:
+    """A months figure the old page stored unchecked, brought into 1 to 12.
+
+    The projection never falls below the amount already earned, so 0 or a
+    negative projected as 1 does, and anything over 12 as 12 does. A fraction
+    is rounded. Anything else is returned as it is, for the caller to refuse.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return value
+    if not math.isfinite(value):
+        return value
+    return min(12, max(1, int(round(value))))
+
+
 def earner_inputs_dict(earner: EarnerInputs, who: str) -> dict:
     """One spouse's stored inputs as plain data; yours without the ledger's SE income."""
     return {field: getattr(earner, field) for field in _earner_keys(who)}
@@ -2319,6 +2333,8 @@ def migrate_tax_earners(db_path: Path | str) -> bool:
         def legacy(saved_key: str, settings_key: str | None, default: Any) -> Any:
             nonlocal passed_over
             value = saved.get(saved_key)
+            if saved_key == "w2_months":
+                value = _legacy_w2_months(value)
             if value is not None:
                 usable = (
                     _usable_w2_months(value) if saved_key == "w2_months"

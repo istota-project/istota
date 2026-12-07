@@ -16747,7 +16747,7 @@ const handlers: MockHandler[] = [
 
     function amountProblem(name: string, value: unknown): string | null {
       if (value === null || value === undefined) return null;
-      return typeof value === 'number' && Number.isFinite(value)
+      return typeof value === 'number' && Number.isFinite(value) && Math.abs(value) < 1e15
         ? null
         : `${name} must be a number under 1e15`;
     }
