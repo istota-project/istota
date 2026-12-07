@@ -709,7 +709,7 @@ def is_weak_turn(conn: sqlite3.Connection | None, task: "db.Task") -> bool:
 
 
 #: What a request function says when it refuses a weak turn (`weak_surface`).
-WEAK_SURFACE_REFUSAL = "This can't be asked by SMS. Ask from the web, Talk or WhatsApp."
+WEAK_REQUEST_REFUSAL = "This can't be asked by SMS. Ask from the web, Talk or WhatsApp."
 
 
 def weak_turn_refused(conn: sqlite3.Connection | None, task: "db.Task") -> bool:

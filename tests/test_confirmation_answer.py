@@ -1001,6 +1001,18 @@ def _legacy_authorization(conn, config, room, name="a"):
     return _relay_held(conn, config, token=room, source_type="sms", name=name)
 
 
+def test_the_two_weak_refusals_are_named_for_what_they_refuse():
+    """#1133: one name for two texts let an import pick the wrong one silently."""
+    from istota.rooms import scopes
+
+    assert confirmations.WEAK_APPROVAL_REFUSAL == _WEAK_REFUSAL
+    assert scopes.WEAK_REQUEST_REFUSAL == (
+        "This can't be asked by SMS. Ask from the web, Talk or WhatsApp."
+    )
+    assert not hasattr(confirmations, "WEAK_SURFACE_REFUSAL")
+    assert not hasattr(scopes, "WEAK_SURFACE_REFUSAL")
+
+
 class TestTheWeakSurfaceBackstop:
     """`approve` refuses a weak `by` itself, whatever its caller forgot."""
 

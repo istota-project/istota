@@ -100,14 +100,14 @@ class TestWeakTurn:
 
     @pytest.mark.parametrize("captured", [False, True], ids=["request", "enrollment-claim"])
     def test_an_sms_turn_is_refused(self, recovery_env, sock, captured):
-        from istota.rooms.scopes import WEAK_SURFACE_REFUSAL
+        from istota.rooms.scopes import WEAK_REQUEST_REFUSAL
 
         config, _ = recovery_env
         self._as(recovery_env, "sms")
         with proxy_for(recovery_env, sock) as proxy:
             if captured:
                 proxy._captured_codes_this_attempt[NAME] = "acme.example"
-            assert fill(proxy, sock) == {"reason": "weak_surface", "error": WEAK_SURFACE_REFUSAL}
+            assert fill(proxy, sock) == {"reason": "weak_surface", "error": WEAK_REQUEST_REFUSAL}
         with db.get_db(config.db_path) as conn:
             assert generated.recovery_state(conn, "alice", NAME)["spent"] == []
             assert conn.execute("SELECT count(*) FROM recovery_fill_authorizations").fetchone()[0] == 0

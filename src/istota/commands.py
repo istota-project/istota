@@ -1008,7 +1008,7 @@ async def cmd_confirm(ctx: CommandContext):
     if weak and verb == "approve" and not confirmations.weak_surface_may_approve(
         conn, task, ctx.surface,
     ):
-        return confirmations.WEAK_SURFACE_REFUSAL
+        return confirmations.WEAK_APPROVAL_REFUSAL
 
     if task.whatsapp_confirmation_request_id:
         from istota.relay import relays as message_relays
@@ -1042,7 +1042,7 @@ async def cmd_confirm(ctx: CommandContext):
             ctx, f"Cancelled #{task.id} — {label}. {confirmations.SWITCHED_OFF_ACK}",
         )
     except confirmations.WeakSurfaceRefused:
-        return confirmations.WEAK_SURFACE_REFUSAL
+        return confirmations.WEAK_APPROVAL_REFUSAL
     if db.get_task(conn, task.id).status == "cancelled":
         return _record_confirm_exchange(ctx, confirmations.CANCELLED_APPROVAL_ACK)
     if trusted:
