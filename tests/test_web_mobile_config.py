@@ -35,7 +35,8 @@ async def test_anonymous_discovery_is_small_and_has_no_session(client):
         "mobile_protocol": 1,
         "minimum_app_version": "0.12.0",
         "web_base_path": "/istota/",
-        "auth": {"mode": "browser_handoff", "version": 1},
+        # Shipped apps match `mode` and `version` exactly and ignore `pairing`.
+        "auth": {"mode": "browser_handoff", "version": 1, "pairing": {"versions": [1]}},
         "location_ingest_path": None,
         "push": {"delivery": "unavailable"},
     }
@@ -168,6 +169,16 @@ async def test_request_and_private_config_never_enter_manifest(client, configure
     assert "secret" not in response.text
     assert "private" not in response.text
     assert "set-cookie" not in response.headers
+
+
+async def test_pairing_is_advertised_beside_the_unchanged_handoff(client, configured):
+    configured._config.location.enabled = True
+    configured._config.push = _relay_push()
+    response = await client.get(URL)
+    auth = response.json()["auth"]
+    assert auth["mode"] == "browser_handoff" and auth["version"] == 1
+    assert auth["pairing"] == {"versions": [1]}
+    assert len(response.content) < 512
 
 
 @pytest.mark.parametrize("hostname", ["", "localhost:8766", "127.0.0.1:8766"])

@@ -11,6 +11,7 @@ import base64
 from dataclasses import dataclass
 import hashlib
 import hmac
+import logging
 from pathlib import Path
 import re
 import json
@@ -21,6 +22,8 @@ from urllib.parse import urlsplit
 from istota.db import get_db
 from istota.webui import auth
 from istota.webui.origin import WEB_UI_BASE_PATH, external_origin
+
+logger = logging.getLogger("istota.webui.mobile_auth")
 
 REQUEST_TTL_SECONDS = 600
 CODE_TTL_SECONDS = 60
@@ -275,6 +278,7 @@ def create_pairing(config, *, user_id: str, method: str, epoch: int) -> Pairing:
     # Commit bounded maintenance even when the cap refused the code.
     if not admitted:
         raise HandoffError("throttled")
+    logger.info("mobile_pairing_created user=%r id=%d", user_id, pairing_id)
     return Pairing(pairing_id, code, expires)
 
 
@@ -318,7 +322,25 @@ def cancel_pairing(db_path: Path, user_id: str, pairing_id: int) -> bool:
 
 
 def redeem_pairing(config, *, pairing: str, challenge: str, state: str, source: str) -> Approval:
-    """Spend a code for the app's challenge, leaving the request row approve_request would."""
+    """Spend a code for the app's challenge, leaving the request row approve_request would.
+
+    Logs one line either way, naming the user and pairing id or the refusal and
+    a short tag of the source digest; never the code, challenge or state.
+    """
+    try:
+        approval, user_id, pairing_id = _redeem_pairing(config, pairing, challenge, state, source)
+    except HandoffError as exc:
+        try:
+            tag = _source_digest(source)[:8]
+        except HandoffError:
+            tag = "-"
+        logger.info("mobile_pairing_refused reason=%s source=%s", exc, tag)
+        raise
+    logger.info("mobile_pairing_redeemed user=%r id=%d", user_id, pairing_id)
+    return approval
+
+
+def _redeem_pairing(config, pairing: str, challenge: str, state: str, source: str) -> tuple[Approval, str, int]:
     if not _valid_proof(pairing) or not _valid_proof(challenge) or not _valid_proof(state):
         raise HandoffError("invalid")
     source_digest = _source_digest(source)
@@ -357,4 +379,4 @@ def redeem_pairing(config, *, pairing: str, challenge: str, state: str, source: 
     # Commit the attempt record even when the code was refused.
     if refusal is not None:
         raise HandoffError(refusal)
-    return Approval(request_id, code, state)
+    return Approval(request_id, code, state), row["user_id"], row["id"]
