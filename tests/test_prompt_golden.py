@@ -533,6 +533,11 @@ CASES: tuple[Case, ...] = (
     # channel guidelines and their own output target.
     Case("source_talk", source_type="talk", conversation_token="room-token"),
     Case("source_email", source_type="email"),
+    # The two SMS cases are the weak-turn goldens (#1127): the requester line
+    # says what an SMS turn cannot reach, every scope but the allowlist is
+    # withheld (the synthetic catalogue holds none of it, so the menu and the
+    # CLI list are empty), and `USER.md` still loads in `room_sms`. Against
+    # `source_whatsapp` and `room_whatsapp`, the strong phone surface.
     Case("source_sms", source_type="sms"),
     Case(
         "room_sms", source_type="sms", conversation_token="rm_sms_fixture",

@@ -35,13 +35,22 @@ rest of their memory does not: the correspondent's mail would be the search
 query and the reply a way out. The native web tools go too unless the user
 allowed `web` (`Reach.web_tools_load`). The reply itself goes through the
 unchanged outbound gate. The host's own tasks on a thread room withhold nothing.
+
+A weak-surface turn (`is_weak_turn`: SMS, or any subtask or `!retry` copy of
+one, #1127) is a fourth. Its author stays ``own``, so every reader asking
+whether the turn is the user's keeps its answer, and the narrowing is in the
+withheld set alone: everything but `weak_turn_scopes`, so the task gets its own
+temp dir, no vault and the isolated browser profile. `USER.md` and overlays
+load, as on a correspondent's turn, and the rest of the memory does not, since
+the text is the query and the reply goes to whoever holds the number. The
+native web tools stay.
 """
 
 from __future__ import annotations
 
 import logging
 import sqlite3
-from collections.abc import Collection, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping
 from dataclasses import dataclass
 from typing import Literal
 
@@ -65,15 +74,24 @@ _TURN_CHAIN_LIMIT = 64
 #: makes anything private readable by the sender who reads the reply.
 CORRESPONDENT_DEFAULT_SCOPES = frozenset({"email", "skills", "transcribe", "whisper", "markets"})
 
-#: (user, name) already warned about, so a stale setting is one line per process
-#: rather than one per seam per task.
-_warned_correspondent_names: set[tuple[str, str]] = set()
+#: What a weak-surface turn keeps. `assignment` gates its own verbs on assurance
+#: (#851); `calendar` and `markets` are what a phone is asked most; `skills`
+#: opens a menu body; `transcribe` and `whisper` read the turn's own staged
+#: attachments; `webui` gives links to the page that can approve.
+WEAK_TURN_DEFAULT_SCOPES = frozenset(
+    {"assignment", "calendar", "markets", "skills", "transcribe", "whisper", "webui"}
+)
+
+#: (setting, user, name) already warned about, so a stale setting is one line
+#: per process rather than one per seam per task.
+_warned_scope_names: set[tuple[str, str, str]] = set()
 
 
 @dataclass(frozen=True)
 class CorrespondentAllowance:
-    """What a correspondent's turn may reach. ``web`` names the native web
-    tools, which are not a scope."""
+    """What a correspondent's or a weak turn may reach. ``web`` names the native
+    web tools, which are not a scope; a weak turn has them regardless and never
+    sets it."""
 
     scopes: frozenset[str] = frozenset()
     web: bool = False
@@ -108,6 +126,9 @@ class Reach:
     #: is why `egress_hosts` is None. Decided once per occurrence and kept on its
     #: row (`job_posture`).
     public: bool = False
+    #: A weak-surface turn (`is_weak_turn`): author ``own``, everything withheld
+    #: but `allowance.scopes`, and `USER.md` and overlays still loaded.
+    weak: bool = False
 
     @property
     def restricted(self) -> bool:
@@ -119,7 +140,7 @@ class Reach:
     @property
     def standing_memory_loads(self) -> bool:
         """Whether `USER.md` and per-skill overlays may reach this task."""
-        return "memory" not in self.withheld or self.author == "correspondent"
+        return "memory" not in self.withheld or self.author == "correspondent" or self.weak
 
     @property
     def web_tools_load(self) -> bool:
@@ -187,30 +208,81 @@ def correspondent_scopes(
         stored_correspondent_scopes,
     )
 
-    widening = set(stored_correspondent_scopes(conn, user_id)) if conn is not None else set()
-    web = "web" in widening
-    widening.discard("web")
+    scopes, tokens = _allowance(
+        conn, user_id, skill_index=skill_index,
+        default=CORRESPONDENT_DEFAULT_SCOPES,
+        refused=CORRESPONDENT_REFUSED_SCOPES,
+        read_stored=stored_correspondent_scopes,
+        setting="correspondent_scopes",
+        tokens=frozenset({"web"}),
+    )
+    return CorrespondentAllowance(scopes=scopes, web="web" in tokens)
+
+
+def weak_turn_scopes(
+    conn: sqlite3.Connection | None,
+    user_id: str,
+    *,
+    skill_index: Mapping[str, object],
+) -> frozenset[str]:
+    """What ``user_id``'s weak-surface turns keep: `WEAK_TURN_DEFAULT_SCOPES` of
+    the scopes this index has. No ``web`` token, since the native web tools are
+    always on for a weak turn.
+
+    The per-user widening is not stored yet, so nothing is read and nothing is
+    refused; the setting plugs in here as ``read_stored`` and ``refused``.
+    """
+    scopes, _tokens = _allowance(
+        conn, user_id, skill_index=skill_index,
+        default=WEAK_TURN_DEFAULT_SCOPES,
+        refused=(),
+        read_stored=None,
+        setting="weak_turn_scopes",
+    )
+    return scopes
+
+
+def _allowance(
+    conn: sqlite3.Connection | None,
+    user_id: str,
+    *,
+    skill_index: Mapping[str, object],
+    default: frozenset[str],
+    refused: Collection[str],
+    read_stored: Callable[[sqlite3.Connection, str], list[str]] | None,
+    setting: str,
+    tokens: frozenset[str] = frozenset(),
+) -> tuple[frozenset[str], frozenset[str]]:
+    """The shared body of the per-user allowlists: ``(scopes, tokens)``.
+
+    ``scopes`` is the default plus the stored widening, less ``refused``, of the
+    scopes this index has. ``tokens`` are the stored names in ``tokens``, which
+    are not scopes (`correspondent_scopes`' ``web``). A refused or unknown name
+    is dropped with one warning per process.
+    """
+    widening: set[str] = set()
+    if conn is not None and read_stored is not None:
+        widening = set(read_stored(conn, user_id))
+    found_tokens = frozenset(widening & tokens)
+    widening -= tokens
     known = all_scopes(skill_index)
-    refused = widening & set(CORRESPONDENT_REFUSED_SCOPES)
-    widening -= refused
-    for name in sorted(refused):
-        _warn_about_correspondent_name(user_id, name, "may not be widened")
+    dropped = widening & set(refused)
+    widening -= dropped
+    for name in sorted(dropped):
+        _warn_about_scope_name(setting, user_id, name, "may not be widened")
     if skill_index:
         for name in sorted(widening - known):
-            _warn_about_correspondent_name(user_id, name, "is not a scope")
-    return CorrespondentAllowance(
-        scopes=(CORRESPONDENT_DEFAULT_SCOPES | widening) & known,
-        web=web,
-    )
+            _warn_about_scope_name(setting, user_id, name, "is not a scope")
+    return (default | widening) & known, found_tokens
 
 
-def _warn_about_correspondent_name(user_id: str, name: str, why: str) -> None:
-    if (user_id, name) in _warned_correspondent_names:
+def _warn_about_scope_name(setting: str, user_id: str, name: str, why: str) -> None:
+    if (setting, user_id, name) in _warned_scope_names:
         return
-    _warned_correspondent_names.add((user_id, name))
+    _warned_scope_names.add((setting, user_id, name))
     logger.warning(
-        "room_scopes: correspondent_scopes for %s names %r, which %s; dropped",
-        user_id, name, why,
+        "room_scopes: %s for %s names %r, which %s; dropped",
+        setting, user_id, name, why,
     )
 
 
@@ -240,7 +312,8 @@ def reach_for_task(
     both read.
 
     Every scope on a guest's turn. All but the allowlist on a correspondent's
-    (`correspondent_scopes`), with a room or without one. Every scope, too, on
+    (`correspondent_scopes`), with a room or without one, and on a weak-surface
+    turn (`is_weak_turn`, `weak_turn_scopes`), whose author stays ``own``. Every scope, too, on
     a task in a room more than one human reads that no member asked there: one
     with no origin surface (a subtask, a CLI task, a heartbeat) unless it is
     the user's own cron job or briefing and the user is a current member. Such
@@ -278,6 +351,20 @@ def reach_for_task(
     if author == "correspondent":
         allowance = correspondent_scopes(conn, task.user_id, skill_index=skill_index)
         return Reach(all_scopes(skill_index) - allowance.scopes, author, allowance)
+    try:
+        weak = is_weak_turn(conn, task)
+    except Exception as exc:
+        logger.warning(
+            "room_scopes: could not read whether task %s is a weak turn, "
+            "withholding every scope: %s", task.id, exc,
+        )
+        return Reach(all_scopes(skill_index), "guest")
+    if weak:
+        kept = weak_turn_scopes(conn, task.user_id, skill_index=skill_index)
+        return Reach(
+            all_scopes(skill_index) - kept, "own",
+            CorrespondentAllowance(scopes=kept), weak=True,
+        )
     posture = _job_posture_narrowing(conn, task)
     if posture == "public":
         return Reach(
@@ -586,6 +673,33 @@ def turn_author(
         if link == "correspondent":
             someone_else = True
     return "correspondent" if someone_else else "own"
+
+
+def is_weak_turn(conn: sqlite3.Connection | None, task: "db.Task") -> bool:
+    """Whether this task answers a weak-surface turn: any link of its
+    `parent_task_id` chain originated on a weak surface
+    (`surfaces.is_weak_surface(origin_surface_for_source_type(link.source_type))`).
+
+    A subtask or a `!retry` copy of an SMS turn is weak; so is a copy made
+    from a strong surface, since the copy keeps the original's source type.
+    With no database the task's own row decides. A broken chain is not
+    weak here: `turn_author` already answers ``correspondent`` for it and the
+    reach withholds more than this would. Raises what the reads raise; each
+    caller chooses its failure direction.
+    """
+    from .surfaces import is_weak_surface, origin_surface_for_source_type
+
+    def _weak(link: "db.Task") -> bool:
+        return is_weak_surface(origin_surface_for_source_type(link.source_type))
+
+    if conn is None:
+        return _weak(task)
+    for link in _turn_chain(conn, task):
+        if link is None:
+            return False
+        if _weak(link):
+            return True
+    return False
 
 
 def _turn_chain(conn: sqlite3.Connection, task: "db.Task") -> "Iterator[db.Task | None]":

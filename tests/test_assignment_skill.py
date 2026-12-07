@@ -327,6 +327,16 @@ class TestRefusals:
         code, out = _run("list")
         assert (code, out["error"]) == (1, "not_a_user_turn")
 
+    def test_an_sms_turn_is_restricted_and_passes_the_restricted_read(self, config, monkeypatch):
+        # #1127: a weak turn withholds all but its allowlist, `assignment`
+        # included in it, and stays the user's own; `_require_user_turn` then
+        # holds it to the weak verbs (`TestWeakSurface`).
+        task_id, _ = _phone_turn(config, "sms")
+        monkeypatch.setenv("ISTOTA_TASK_ID", str(task_id))
+        reach = self._reach(config)[0]
+        assert (reach.restricted, reach.weak, reach.author) == (True, True, "own")
+        assert _run("list")[0] == 0
+
     def test_the_environment_alone_with_no_task_still_refuses(self, config, monkeypatch):
         monkeypatch.setenv("ISTOTA_WITHHELD_SCOPES", "browse")
         code, out = _run("list")

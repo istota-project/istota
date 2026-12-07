@@ -7292,6 +7292,30 @@ def _correspondent_line(task: "db.Task", reach: "Reach | None") -> str:
     return line
 
 
+def _weak_turn_line(task: "db.Task", reach: "Reach | None") -> str:
+    """What a weak-surface turn is told it cannot reach and why, or empty.
+
+    In the system half beside the requester line, naming no user-half material.
+    Like `_correspondent_line`, it tells the model not to park a question this
+    turn could not act on, since a yes by SMS would not widen the reach.
+    """
+    if reach is None or not reach.weak:
+        return ""
+    from istota.rooms.scopes import WEAK_TURN_DEFAULT_SCOPES
+
+    line = (
+        "This turn came by SMS, which cannot prove who sent it, so the user's "
+        "files, memory, mail and most other tools are not available on it. "
+        "Anything else is done from the web, Talk or WhatsApp; say so in the "
+        "reply. Do not park a question for an action this turn cannot take: "
+        "a yes by SMS would not make it available."
+    )
+    extra = [_header_scalar(s) for s in sorted(reach.allowance.scopes - WEAK_TURN_DEFAULT_SCOPES)]
+    if extra:
+        line += f" You can also use: {', '.join(extra)}."
+    return line
+
+
 def _email_room_card(
     config: Config, task: "db.Task", conn=None, *, correspondent_line: str = "",
 ) -> str | None:
@@ -8505,6 +8529,9 @@ Execute the action you proposed. If you drafted an email, send it now via `istot
             requester_line += f" {correspondent_line}"
     else:
         requester_line = f"You are responding to a request from user '{display_user_id}'."
+        weak_line = _weak_turn_line(task, reach)
+        if weak_line:
+            requester_line += f" {weak_line}"
 
     # Per-user plus-addressed email line
     per_user_email_line = ""
