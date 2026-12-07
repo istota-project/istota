@@ -161,6 +161,118 @@ class TestOwnWagesReduceSocialSecurityBase:
         assert round(se_tax, 2) == 2678.15
 
 
+_PARITY_COMMON = dict(tax_year=2026, enable_qbi=True)
+
+# Three invented households and the estimate the one-W-2 code gave for each,
+# recorded before the estimate took one set of figures per spouse. The figures
+# are the ones a migrated config has to keep producing.
+_PARITY = {
+    "mfj_w2_and_se": (
+        dict(
+            se_income_ytd=60_000, w2_income=90_000, w2_federal_withholding=12_000,
+            w2_state_withholding=4_000, federal_estimated_paid=5_000,
+            state_estimated_paid=1_000, filing_status="mfj",
+            prior_year_federal_tax=30_000, prior_year_state_tax=8_000,
+            prior_year_agi=200_000, current_quarter=3, w2_months=12,
+            income_months=8, state="CA",
+        ),
+        {
+            "se_income_annualized": 90000.0,
+            "w2_income_annualized": 135000.0,
+            "se_tax": 12716.6,
+            "half_se_deduction": 6358.3,
+            "additional_medicare_tax": 0.0,
+            "federal_agi": 218641.7,
+            "qbi_deduction": 16728.34,
+            "federal_taxable_income": 169713.36,
+            "federal_tax": 26760.94,
+            "federal_total_liability": 39477.53,
+            "state_agi": 218641.7,
+            "state_tax": 12149.64,
+            "federal_withholding": 18000.0,
+            "state_withholding": 6000.0,
+            "federal_quarterly_amount": 6250.0,
+            "state_quarterly_amount": 960.0,
+            "federal_net_due": 16477.53,
+            "state_net_due": 5149.64,
+            "federal_required_remaining": 10000.0,
+            "state_required_remaining": 1800.0,
+        },
+    ),
+    "single_w2_and_se": (
+        dict(
+            se_income_ytd=40_000, w2_income=70_000, w2_federal_withholding=9_000,
+            w2_state_withholding=3_000, federal_estimated_paid=2_000,
+            state_estimated_paid=0, filing_status="single",
+            current_quarter=2, w2_months=10, income_months=5, state="CO",
+        ),
+        {
+            "se_income_annualized": 96000.0,
+            "w2_income_annualized": 140000.0,
+            "se_tax": 8089.02,
+            "half_se_deduction": 4044.51,
+            "additional_medicare_tax": 257.9,
+            "federal_agi": 231955.49,
+            "qbi_deduction": 14932.23,
+            "federal_taxable_income": 200923.26,
+            "federal_tax": 40819.58,
+            "federal_total_liability": 49166.51,
+            "state_agi": 200923.26,
+            "state_tax": 8840.62,
+            "federal_withholding": 18000.0,
+            "state_withholding": 6000.0,
+            "federal_quarterly_amount": 11124.93,
+            "state_quarterly_amount": 94.22,
+            "federal_net_due": 29166.51,
+            "state_net_due": 2840.62,
+            "federal_required_remaining": 24249.86,
+            "state_required_remaining": 188.44,
+        },
+    ),
+    "mfj_se_only": (
+        dict(
+            se_income_ytd=120_000, w2_income=0, w2_federal_withholding=0,
+            w2_state_withholding=0, federal_estimated_paid=0,
+            state_estimated_paid=0, filing_status="mfj",
+            current_quarter=1, income_months=3,
+        ),
+        {
+            "se_income_annualized": 480000.0,
+            "w2_income_annualized": 0,
+            "se_tax": 35733.12,
+            "half_se_deduction": 17866.56,
+            "additional_medicare_tax": 1739.52,
+            "federal_agi": 462133.44,
+            "qbi_deduction": 76138.99,
+            "federal_taxable_income": 353794.45,
+            "federal_tax": 70106.67,
+            "federal_total_liability": 107579.31,
+            "state_agi": 0.0,
+            "state_tax": 0.0,
+            "federal_withholding": 0,
+            "state_withholding": 0,
+            "federal_quarterly_amount": 24205.34,
+            "state_quarterly_amount": 0,
+            "federal_net_due": 107579.31,
+            "state_net_due": 0,
+            "federal_required_remaining": 96821.38,
+            "state_required_remaining": 0,
+        },
+    ),
+}
+
+
+class TestParityWithTheOneW2Estimate:
+    """The same households give the same estimate."""
+
+    @pytest.mark.parametrize("name", sorted(_PARITY))
+    def test_the_figures_are_unchanged(self, name):
+        inputs, expected = _PARITY[name]
+        r = estimate_quarterly_tax(**_PARITY_COMMON, **inputs)
+        got = {field: getattr(r, field) for field in expected}
+        assert got == pytest.approx(expected, abs=0.005)
+
+
 class TestApplyBrackets:
     def test_zero_income(self):
         brackets = [(0, 0.10), (10000, 0.20)]
