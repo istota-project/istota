@@ -202,6 +202,39 @@ class TestReading:
         assert isinstance(data["external_skills"], list)
         assert data["chat_href"].startswith("/chat")
         assert data["folder_href"] == f"/files/assignments/{assignment_id}"
+        assert data["home_room"] is None
+
+    async def test_the_home_room_is_shown_with_whether_a_post_would_go_there(  # noqa: F811
+        self, admin, config,  # noqa: F811
+    ):
+        a = _seed(config)
+        with db.get_db(config.db_path) as conn:
+            room = db.create_web_chat_room(conn, "alice", "Planning")
+            store.update_assignment(conn, a, home_room=room.token)
+        data = (await admin.get(f"{BASE}/{a}")).json()
+        assert data["home_room"] == {
+            "token": room.token, "surface": "web", "label": "Planning", "usable": True,
+            "href": f"/chat/r/{room.token}",
+        }
+        assert data["chat_href"] == f"/chat/r/{room.token}"
+
+        # Somebody else joins: the column stays, the room no longer takes notices.
+        with db.get_db(config.db_path) as conn:
+            db.add_room_member(conn, room.token, "bob")
+        data = (await admin.get(f"{BASE}/{a}")).json()
+        assert data["home_room"]["token"] == room.token
+        assert data["home_room"]["usable"] is False
+        assert data["home_room"]["surface"] is None
+        assert data["home_room"]["href"] is None
+        assert data["home_room"]["label"] == "Planning"
+        assert _get(config, a).home_room == room.token
+
+    async def test_a_home_room_that_is_gone_says_so(self, admin, config):  # noqa: F811
+        a = _seed(config)
+        with db.get_db(config.db_path) as conn:
+            store.update_assignment(conn, a, home_room="rm_gone")
+        home = (await admin.get(f"{BASE}/{a}")).json()["home_room"]
+        assert home["usable"] is False and home["label"] == "a room that is gone"
 
     async def test_a_terminal_assignment_has_no_network_card(self, admin, config):  # noqa: F811
         assignment_id = _seed(config, "abandoned")

@@ -151,6 +151,83 @@ class TestTheTable:
         with pytest.raises(TypeError):
             surfaces.SurfaceRoomFacts()  # type: ignore[call-arg]
 
+    def test_assurance_has_no_default(self):
+        # The three room fields given, the new one left out: a row added
+        # without stating its assurance must not quietly pick one.
+        with pytest.raises(TypeError):
+            surfaces.SurfaceRoomFacts(  # type: ignore[call-arg]
+                room_role=None, room_view=None, user_turn_mirror=None,
+            )
+
+
+# The settled table, row by row. Restated rather than read from the leaf, so a
+# row that changes its answer goes red here.
+ASSURANCE = {
+    "web": "strong",
+    "talk": "strong",
+    "whatsapp": "strong",
+    "repl": "strong",
+    "sms": "weak",
+    "email": "weak",
+    "istota_file": "weak",
+    "ntfy": "weak",
+}
+
+
+class TestAssurance:
+    def test_the_table_covers_every_surface(self):
+        assert set(ASSURANCE) == set(surfaces.SURFACES)
+
+    @pytest.mark.parametrize("surface", sorted(ASSURANCE))
+    def test_each_surface_declares_its_assurance(self, surface):
+        assert surfaces.SURFACES[surface].assurance == ASSURANCE[surface]
+
+    def test_no_facts_is_weak(self):
+        assert surfaces._NO_FACTS.assurance == "weak"
+
+    @pytest.mark.parametrize("surface", sorted(ASSURANCE))
+    def test_the_surface_reader_answers_each_row(self, surface):
+        assert surfaces.assurance(surface) == ASSURANCE[surface]
+
+    @pytest.mark.parametrize("value", ["cli", "", "totally-unknown", None, 3])
+    def test_the_surface_reader_fails_closed(self, value):
+        # `cli` is a source type, not a surface: only the source-type reader
+        # answers it strong.
+        assert surfaces.assurance(value) == "weak"
+
+    @pytest.mark.parametrize("source_type", SHIPPED_SOURCE_TYPES)
+    def test_every_shipped_source_type_is_answered(self, source_type):
+        answer = surfaces.assurance_for_source_type(source_type)
+        if source_type == "cli":
+            assert answer == "strong"
+        elif source_type in ORIGIN_SURFACE_SOURCE_TYPES:
+            assert answer == ASSURANCE[source_type]
+        else:
+            assert answer == "weak"
+
+    @pytest.mark.parametrize(
+        "source_type", ["scheduled", "subtask", "briefing", "", "totally-unknown"],
+    )
+    def test_a_synthetic_or_unknown_source_type_is_weak(self, source_type):
+        assert surfaces.assurance_for_source_type(source_type) == "weak"
+
+    def test_ntfy_is_weak_though_no_task_originates_there(self):
+        # `ntfy` is a surface name and passes through the origin map, so its
+        # answer is its row's rather than the fallback's.
+        assert surfaces.assurance_for_source_type("ntfy") == "weak"
+
+    @pytest.mark.parametrize("value", JUNK)
+    def test_junk_is_weak(self, value):
+        assert surfaces.assurance_for_source_type(value) == "weak"
+
+    def test_the_answer_follows_the_row(self, monkeypatch):
+        # Read through the table, not a second list: flipping a row flips the
+        # answer for its source type.
+        monkeypatch.setitem(surfaces.SURFACES, "sms", dataclasses.replace(
+            surfaces.SURFACES["sms"], assurance="strong",
+        ))
+        assert surfaces.assurance_for_source_type("sms") == "strong"
+
 
 class TestTheTwoPredicatesAreSeparateReads:
     """The two predicates read independent fields, including unshipped shapes.
@@ -169,6 +246,7 @@ class TestTheTwoPredicatesAreSeparateReads:
             surfaces.SURFACES, "imaginary",
             surfaces.SurfaceRoomFacts(
                 room_role="member", room_view=None, user_turn_mirror=None,
+                assurance="weak",
             ),
         )
         assert surfaces.is_room_member("imaginary") is True
@@ -183,7 +261,7 @@ class TestTheTwoPredicatesAreSeparateReads:
             surfaces.SURFACES, "imaginary",
             surfaces.SurfaceRoomFacts(
                 room_role="guest", room_view="external",
-                user_turn_mirror="attributed",
+                user_turn_mirror="attributed", assurance="weak",
             ),
         )
         assert surfaces.is_room_member("imaginary") is False

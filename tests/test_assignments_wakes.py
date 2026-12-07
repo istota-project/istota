@@ -1860,3 +1860,122 @@ class TestAWakeSpawnsNoSubtasks:
             ).fetchone()[0] == 0
             refused = [e for e in store.list_events(conn, a) if e.kind == "subtasks_refused"]
         assert [e.payload for e in refused] == [{"task_id": task.id, "count": 1}]
+
+
+# ---------------------------------------------------------------------------
+# Notices posted to the home room: every producer here posts
+# ---------------------------------------------------------------------------
+
+
+def _home_whatsapp(config, assignment_id, user="alice") -> str:
+    """The user's own WhatsApp chat, made the assignment's home room."""
+    from istota.transport.whatsapp import whatsapp_conversation_token
+
+    with db.get_db(config.db_path) as conn:
+        token = db.register_room(conn, None, user, origin="whatsapp", name="WhatsApp").token
+        db.add_room_binding(conn, token, "whatsapp", whatsapp_conversation_token(user))
+        store.update_assignment(conn, assignment_id, home_room=token)
+    return token
+
+
+def _posts(config, room=None) -> list[dict]:
+    sql = "SELECT * FROM messages WHERE delivery_reference LIKE 'private-assignment:%'"
+    params: tuple = ()
+    if room is not None:
+        sql += " AND room_token = ?"
+        params = (room,)
+    with db.get_db(config.db_path) as conn:
+        return [dict(r) for r in conn.execute(sql + " ORDER BY id", params).fetchall()]
+
+
+@pytest.fixture
+def whatsapp_sends(monkeypatch):
+    return _stub_whatsapp(monkeypatch)
+
+
+def _stub_whatsapp(monkeypatch):
+    """The WhatsApp transport boundary: every send, accepted unless
+    `.state["status"]` says otherwise."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    state = {"status": "accepted"}
+
+    async def deliver(config, *, logical_key, user_id, text, **kwargs):
+        return SimpleNamespace(status=state["status"])
+
+    sent = AsyncMock(side_effect=deliver)
+    monkeypatch.setattr("istota.transport.whatsapp.outbound.current_destination",
+                        lambda config, user_id, caps=None: "15551234567@s.whatsapp.net")
+    monkeypatch.setattr("istota.transport.whatsapp.outbound.deliver_whatsapp", sent)
+    sent.state = state
+    return sent
+
+
+@pytest.fixture
+def pushes():
+    with patch("istota.notifications.delivery.send_notification", return_value=True) as sent:
+        yield sent
+
+
+class TestEveryProducerPostsToTheHomeRoom:
+    def test_a_finished_wakes_notice_is_posted_and_not_pushed(self, config, whatsapp_sends, pushes):
+        a = _live(config)
+        home = _home_whatsapp(config, a)
+        made = _start(config, a)
+        with db.get_db(config.db_path) as conn:
+            lifecycle.add_report(conn, a, user_id="alice", wake_id=made.wake_id,
+                                 task_id=made.task_id, text="Two installers replied.")
+        _end(config, made)
+
+        [post] = _posts(config, home)
+        assert "Two installers replied." in post["body"]
+        assert whatsapp_sends.await_count == 1
+        assert whatsapp_sends.await_args.kwargs["text"] == post["body"]
+        assert pushes.call_count == 0
+
+    def test_the_pre_wake_budget_pause_posts(self, config, whatsapp_sends, pushes):
+        a = _assignment(config, next_wake_at=_iso(_now()), budget_fields={**BUDGET, "max_wakes": 1})
+        home = _home_whatsapp(config, a)
+        _ended_wake(config, a, ended_at=_now() - timedelta(hours=2))
+        assert _dispatch(config) == []
+
+        [post] = _posts(config, home)
+        assert "budget is spent" in post["body"]
+        assert whatsapp_sends.await_count == 1 and pushes.call_count == 0
+
+    def test_the_failures_pause_posts(self, config, whatsapp_sends, pushes):
+        a = _live(config)
+        home = _home_whatsapp(config, a)
+        made = _start(config, a)
+        with db.get_db(config.db_path) as conn:
+            task = db.get_task(conn, made.task_id)
+        with patch.object(wakes, "_progress_signals", side_effect=RuntimeError("broken")):
+            assert wakes.finish_wake(config, task, "completed") is False
+
+        [post] = _posts(config, home)
+        assert "could not be finished" in post["body"]
+        assert whatsapp_sends.await_count == 1 and pushes.call_count == 0
+
+    def test_a_finish_retried_after_the_files_moved_posts_once(self, config, whatsapp_sends, pushes):
+        a = _live(config)
+        home = _home_whatsapp(config, a)
+        made = _start(config, a)
+        with db.get_db(config.db_path) as conn:
+            lifecycle.add_report(conn, a, user_id="alice", wake_id=made.wake_id,
+                                 task_id=made.task_id, text="Booked a visit.")
+        real = wakes._finish
+        calls = []
+
+        def moved_once(*args, **kwargs):
+            finished = real(*args, **kwargs)
+            calls.append(finished)
+            if len(calls) == 1:
+                raise wakes._FilesMoved
+            return finished
+
+        with patch.object(wakes, "_finish", side_effect=moved_once):
+            _end(config, made)
+        assert len(calls) == 2
+        assert len(_posts(config, home)) == 1
+        assert whatsapp_sends.await_count == 1

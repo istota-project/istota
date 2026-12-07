@@ -77,6 +77,7 @@
   const finished = $derived(isFinished(assignment.state));
   const maxCost = $derived(assignment.budget.max_cost_usd ?? 0);
   const maxWakes = $derived(assignment.budget.max_wakes ?? 0);
+  const home = $derived(detail.home_room);
 
   let busy = $state(false);
   let abandonOpen = $state(false);
@@ -195,30 +196,38 @@
       >{ASSIGNMENT_STATE_LABEL[assignment.state]}</Badge
     >
   {/snippet}
-  {#if reason || dueText || (assignment.next_wake_at && !finished) || assignment.deadline || assignment.closed_at}
-    <dl class="kv">
-      {#if reason}
-        <dt>Why</dt>
-        <dd class="wake-text">{reason}</dd>
+  <dl class="kv">
+    {#if reason}
+      <dt>Why</dt>
+      <dd class="wake-text">{reason}</dd>
+    {/if}
+    {#if dueText}
+      <dt>Wake</dt>
+      <dd>{dueText}</dd>
+    {/if}
+    {#if assignment.next_wake_at && !finished}
+      <dt>Next wake</dt>
+      <dd><Timestamp value={assignment.next_wake_at} format="datetime" /></dd>
+    {/if}
+    {#if assignment.deadline}
+      <dt>Deadline</dt>
+      <dd><Timestamp value={assignment.deadline} format="datetime" /></dd>
+    {/if}
+    {#if assignment.closed_at}
+      <dt>Closed</dt>
+      <dd><Timestamp value={assignment.closed_at} format="datetime" /></dd>
+    {/if}
+    <dt>Notices</dt>
+    <dd>
+      {#if !home}
+        None, notices go to the bell
+      {:else if home.usable && home.href}
+        <a href="{base}{home.href}" data-sveltekit-reload>{home.label}</a>
+      {:else}
+        {home.label}: not available, notices go to the bell
       {/if}
-      {#if dueText}
-        <dt>Wake</dt>
-        <dd>{dueText}</dd>
-      {/if}
-      {#if assignment.next_wake_at && !finished}
-        <dt>Next wake</dt>
-        <dd><Timestamp value={assignment.next_wake_at} format="datetime" /></dd>
-      {/if}
-      {#if assignment.deadline}
-        <dt>Deadline</dt>
-        <dd><Timestamp value={assignment.deadline} format="datetime" /></dd>
-      {/if}
-      {#if assignment.closed_at}
-        <dt>Closed</dt>
-        <dd><Timestamp value={assignment.closed_at} format="datetime" /></dd>
-      {/if}
-    </dl>
-  {/if}
+    </dd>
+  </dl>
 
   {#if assignment.state === 'draft'}
     <p>Continue this in chat to activate it.</p>
