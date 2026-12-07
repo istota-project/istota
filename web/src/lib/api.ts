@@ -95,6 +95,8 @@ async function apiFetch<T>(path: string, init?: RequestInit, timeoutMs = 0): Pro
     // Reported before the status branches, since a status is an answer.
     noteTransport(true);
     if (resp.status === 401) throw new AuthError();
+    // A 204 has no body to parse; its caller is typed `Promise<void>`.
+    if (resp.status === 204) return undefined as T;
     if (!resp.ok) {
       const detail = await resp.json().catch(() => null);
       throw Object.assign(new Error(await errorMessage(resp, detail)), {
@@ -2389,6 +2391,70 @@ export function createDevice(req: {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(req),
   });
+}
+
+/**
+ * Where a QR sign-in code stands (docs/reference/mobile-pairing-v1.md):
+ * `signing_in` once a phone has spent it, `connected` once that phone holds a
+ * session. `expired` covers a sign-in that never finished as well.
+ */
+export type PairingStatus = 'pending' | 'signing_in' | 'connected' | 'expired' | 'cancelled';
+
+/** A freshly minted QR sign-in code. `payload` is the QR text and is never shown again. */
+export interface MobilePairing {
+  id: number;
+  payload: string;
+  /** The canonical server address the code names, for the user to read. */
+  server: string;
+  /** Seconds left at receipt; counted from receipt, so clock skew does not matter. */
+  expires_in: number;
+}
+
+/** The server has no public https address, so no phone could reach the code's server. */
+export class PairingUnavailableError extends Error {
+  constructor() {
+    super('pairing_unavailable');
+    this.name = 'PairingUnavailableError';
+  }
+}
+
+/** The user already has the most live codes the server allows. */
+export class PairingLimitError extends Error {
+  constructor() {
+    super('too_many_codes');
+    this.name = 'PairingLimitError';
+  }
+}
+
+/**
+ * Mint a five-minute QR sign-in code for this session. A 503 for a server
+ * without a public https address and a 429 at the live-code cap become typed
+ * errors; a 503 `unavailable` (a database failure) stays an ordinary error.
+ */
+export async function createMobilePairing(): Promise<MobilePairing> {
+  try {
+    return await apiFetch<MobilePairing>('/mobile/pairings', { method: 'POST' });
+  } catch (e) {
+    const status = (e as { status?: unknown }).status;
+    const body = (e as { body?: unknown }).body as { error?: unknown } | null | undefined;
+    if (status === 503 && body?.error === 'pairing_unavailable') {
+      throw new PairingUnavailableError();
+    }
+    if (status === 429) throw new PairingLimitError();
+    throw e;
+  }
+}
+
+export function getMobilePairing(
+  id: number,
+  signal?: AbortSignal,
+): Promise<{ status: PairingStatus }> {
+  return apiFetch(`/mobile/pairings/${id}`, signal ? { signal } : undefined);
+}
+
+/** Withdraw a code nobody has scanned. The server answers 204 whether or not one was live. */
+export function cancelMobilePairing(id: number): Promise<void> {
+  return apiFetch(`/mobile/pairings/${id}`, { method: 'DELETE' });
 }
 
 /** Revoke one device token, leaving the phone's location token alone. 404 for a row that is not the caller's. */

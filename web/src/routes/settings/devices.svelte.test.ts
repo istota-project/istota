@@ -37,6 +37,19 @@ await fillApiDouble(api, {
     store.legacy = false;
     return { ok: true };
   }),
+  createMobilePairing: vi.fn(async () => ({
+    id: 3,
+    payload: JSON.stringify({
+      istota: 'pair',
+      v: 1,
+      server: 'https://istota.example.invalid/istota/',
+      code: 'a'.repeat(43),
+    }),
+    server: 'https://istota.example.invalid/istota/',
+    expires_in: 300,
+  })),
+  getMobilePairing: vi.fn(async () => ({ status: 'pending' })),
+  cancelMobilePairing: vi.fn(async () => undefined),
 });
 
 vi.mock('$lib/platform/native', () => ({
@@ -210,6 +223,18 @@ describe('Settings → Devices', () => {
     expect(
       dialog.getByText(/iPhone stops saving quick notes and sending voice tasks/),
     ).toBeInTheDocument();
+  });
+
+  it('offers to add a phone, and opens the sign-in code dialog', async () => {
+    render(Harness, { component: Page, layout: SettingsLayout, user: person(false) });
+    expect(await screen.findByText('Add a phone')).toBeInTheDocument();
+    expect(
+      screen.getByText('Sign in to the Istota iPhone app by scanning a code.'),
+    ).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole('button', { name: 'Show sign-in code' }));
+    const dialog = within(await screen.findByRole('dialog'));
+    expect(await dialog.findByRole('img', { name: 'Sign-in code' })).toBeInTheDocument();
+    expect(api.createMobilePairing).toHaveBeenCalledTimes(1);
   });
 
   it('marks the phone the page runs on as this device', async () => {

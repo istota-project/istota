@@ -1,4 +1,6 @@
 import { describe, it, expect } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import {
   PROVISIONING_VERSION,
   decodeProvisioning,
@@ -53,6 +55,22 @@ describe('decodeProvisioning rejects', () => {
   it('an over-long token inside otherwise valid JSON', () => {
     const fat = JSON.stringify({ v: 1, endpoint: GOOD.endpoint, token: 'x'.repeat(600) });
     expect(decodeProvisioning(fat)).toBeNull();
+  });
+
+  it('a QR sign-in code', () => {
+    // A pairing payload carries `v: 1` too, so this is the case where only the
+    // missing `endpoint` and `token` keep the location card from reading a
+    // sign-in code as a tracker. Read off the server's own vectors.
+    const vectors = JSON.parse(
+      readFileSync(
+        join(process.cwd(), '..', 'tests', 'fixtures', 'mobile_pairing_v1', 'valid.json'),
+        'utf8',
+      ),
+    ) as { valid: { payload: string }[] };
+    expect(vectors.valid.length).toBeGreaterThan(0);
+    for (const vector of vectors.valid) {
+      expect(decodeProvisioning(vector.payload)).toBeNull();
+    }
   });
 });
 
