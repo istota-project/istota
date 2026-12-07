@@ -100,6 +100,7 @@ function detail(assignment: Record<string, unknown> = {}, overrides: Record<stri
     completion_evidence: null,
     network: networkSubject,
     external_skills: ['browse'],
+    home_room: null,
     chat_href: '/chat/r/room1',
     folder_href: '/files/assignments/1',
     ...overrides,
@@ -355,6 +356,33 @@ describe('the detail', () => {
     expect(screen.queryByRole('heading', { name: 'Note' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Top up' })).toBeNull();
     expect(screen.getByRole('heading', { name: 'Network access' })).toBeInTheDocument();
+  });
+
+  it('says where notices go: the home room, a room that stopped qualifying, or the bell', async () => {
+    const home = {
+      token: 'wa1',
+      surface: 'whatsapp',
+      label: 'WhatsApp',
+      usable: true,
+      href: '/chat/r/wa1',
+    };
+    openDetail({}, { home_room: home });
+    let now = await cardNamed('Now');
+    expect(now.getByRole('link', { name: 'WhatsApp' })).toHaveAttribute(
+      'href',
+      '/istota/chat/r/wa1',
+    );
+    cleanup();
+
+    openDetail({}, { home_room: { ...home, surface: null, usable: false, href: null } });
+    now = await cardNamed('Now');
+    expect(now.getByText('WhatsApp: not available, notices go to the bell')).toBeInTheDocument();
+    expect(now.queryByRole('link', { name: 'WhatsApp' })).toBeNull();
+    cleanup();
+
+    openDetail();
+    now = await cardNamed('Now');
+    expect(now.getByText('None, notices go to the bell')).toBeInTheDocument();
   });
 
   it('runs an action and refreshes', async () => {

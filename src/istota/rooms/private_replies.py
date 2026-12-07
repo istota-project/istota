@@ -13,7 +13,11 @@ The delivery, each a plain function:
   decisions (`db.default_web_room`, `db.configured_default_room`,
   `db._default_room_candidates`, `transport.routing.private_phone_room`), each
   candidate re-checked by `db.is_private_room_of`, the predicate the relay's
-  default-room destination uses too. SMS is never a destination.
+  default-room destination uses too. SMS is never a destination there.
+- `own_room_destination`, the other classifier: whether a room a caller already
+  names (a secret link's asking room, an assignment's home room) is one of the
+  user's own. It admits the user's SMS chat, so a caller with a weak-surface
+  rule (secret links) checks the destination's surface itself.
 - `deliver_private`, the record phase, inside the caller's transaction: one
   `role='system'` row in the member's room, tagged with `about_room_token` and
   keyed `private-<kind>:<reference>`. The key is unique across the whole
@@ -24,7 +28,8 @@ The delivery, each a plain function:
   short connections: the Talk post (after the live audience check, stamping
   the Talk id onto the row so a Talk reply resolves to it), the WhatsApp send
   (keyed `private-reply:<row id>:<delivery reference>`, which is how a quote
-  is resolved back to the row), and the bell row's delivery. There is no mail: a note about an
+  is resolved back to the row), the SMS send under the same key, and the bell
+  row's delivery. There is no mail: a note about an
   email thread reaches the member in a private room like any other. Never raises. Nothing crosses the network under a writer lock.
 
 Linking (`linked_about`, `quoted_private_reply`, `linked_room`,
@@ -101,16 +106,24 @@ def is_shared_room(conn, room_token: str, *, is_group_chat: bool = False) -> boo
     return bool(is_group_chat) or db.room_is_shared(conn, room_token)
 
 
-def room_label(room: db.Room | None) -> str:
-    """A room's name for a header line: flattened, capped, never empty."""
+def room_label(room: db.Room | None, *, fallback: str = "a shared room") -> str:
+    """A room's name for a header line: flattened, capped, never empty.
+
+    ``fallback`` names a room with no name; the default fits a shared room,
+    which is what a note's header is about.
+    """
     from istota.confirmations import flatten
 
     name = flatten(db.room_display_name(room, None) or "") if room else ""
-    return name[:_LABEL_MAX] or "a shared room"
+    return name[:_LABEL_MAX] or fallback
 
 
 
-KINDS = ("whisper", "confirmation", "proposal", "answer_notice", "pass_on", "secret_link")
+KINDS = ("whisper", "confirmation", "proposal", "answer_notice", "pass_on", "secret_link",
+         "assignment")
+#: The kinds addressed to the room they land in: the host's own text, sent with
+#: no ``re: <room>`` header.
+_SELF_ADDRESSED_KINDS = ("secret_link", "assignment")
 #: The kinds with no park behind them: no bell row is owed by anyone else, so
 #: one that reaches nobody becomes its own `private_note` bell row.
 _UNPARKED_KINDS = ("whisper", "pass_on")
@@ -132,18 +145,20 @@ class PrivateDestination:
     """A member's own private room, and how a note reaches it."""
 
     room_token: str
-    #: ``web``, ``talk`` or ``whatsapp``: the surface the row is recorded as.
+    #: ``web``, ``talk``, ``whatsapp`` or ``sms``: the surface the row is recorded as.
     surface: str
     #: The room's Talk binding, posted to after the live audience check.
     talk_ref: str | None = None
     #: The member's private WhatsApp room: sent to their own chat.
     whatsapp: bool = False
+    #: The member's own SMS chat, reached only through `own_room_destination`.
+    sms: bool = False
 
     @property
     def pushes(self) -> bool:
         """Whether a note here is also sent to a surface: a web-only room's
         row is its delivery, so ``send_private``'s False there is no failure."""
-        return bool(self.talk_ref or self.whatsapp)
+        return bool(self.talk_ref or self.whatsapp or self.sms)
 
 
 @dataclass(frozen=True)
@@ -172,7 +187,7 @@ def _checked(conn, token, user_id: str, *, surface: str, allow_phone: bool = Fal
     talk = db.get_room_binding(conn, room.token, "talk")
     return PrivateDestination(room_token=room.token, surface=surface,
                               talk_ref=talk.surface_ref if talk else None,
-                              whatsapp=surface == "whatsapp")
+                              whatsapp=surface == "whatsapp", sms=surface == "sms")
 
 
 def _talk_candidates(conn, user_id: str) -> list[str]:
@@ -249,6 +264,38 @@ def private_room_for(conn, config, user_id: str, about_token: str) -> PrivateDes
     return None
 
 
+def own_room_destination(conn, token: str | None, user_id: str) -> PrivateDestination | None:
+    """``token`` as one of ``user_id``'s own private rooms a note can reach, or None.
+
+    A private web room, a private Talk room (Talk-bound, ``talk_ref`` set), or
+    the user's own WhatsApp or SMS chat (`routing.is_private_phone_room`).
+    Never an email-bound room (a thread room, or the private email room, where
+    a note would be a mail), a shared room (`db.room_is_shared`), a WhatsApp
+    group room, or anything `db.is_private_room_of` refuses. SMS is a weak
+    surface: a caller that must not reach one checks ``dest.surface``.
+    """
+    from istota.transport.routing import is_private_phone_room, phone_room
+
+    room = canonical_token(conn, token) if token else None
+    # `is_private_room_of` reads members only; a thread room or a Talk group
+    # with guests has one member and is still read by others.
+    if (room is None or db.room_is_shared(conn, room)
+            or db.get_room_binding(conn, room, "email") is not None):
+        return None
+    phone = phone_room(conn, room)
+    if phone is None:
+        talk = db.get_room_binding(conn, room, "talk") is not None
+        dest = _checked(conn, room, user_id, surface="talk" if talk else "web")
+        return dest if dest is not None and (dest.talk_ref or not talk) else None
+    if phone.group or phone.surface not in ("whatsapp", "sms"):
+        return None
+    # The private-room test alone passes a WhatsApp group room whose only
+    # istota member is this user; the chat test is what refuses it.
+    if not is_private_phone_room(conn, phone.surface, user_id, room):
+        return None
+    return _checked(conn, room, user_id, surface=phone.surface, allow_phone=True)
+
+
 # ---------------------------------------------------------------------------
 # Linking
 # ---------------------------------------------------------------------------
@@ -263,16 +310,28 @@ SECRET_LINK_REFERENCE_PREFIX = "private-secret_link:"
 SECRET_LINK_SNAPSHOT = "the secret link message"
 
 
+#: The delivery reference of an assignment notice posted to its home room.
+ASSIGNMENT_NOTICE_REFERENCE_PREFIX = "private-assignment:"
+#: The fence around a quoted assignment notice: it carries a wake's words, and
+#: a wake reads the web, so the strong user turn quoting it must not read it
+#: in the daemon's voice.
+ASSIGNMENT_NOTICE_LABEL = "assignment notice"
+
+
 def is_secret_link_reference(reference: object) -> bool:
     """Whether a `messages.delivery_reference` (or Talk `referenceId`) names a secret link."""
     return isinstance(reference, str) and reference.startswith(SECRET_LINK_REFERENCE_PREFIX)
 
 
 def reply_snapshot(body: str | None, reference: object) -> str:
-    """The prompt snapshot of a quoted parent: its body capped, or fixed text for a secret link."""
+    """The prompt snapshot of a quoted parent: its body capped, fixed text for
+    a secret link, fenced as untrusted for an assignment notice."""
     if is_secret_link_reference(reference):
         return SECRET_LINK_SNAPSHOT
-    return (body or "")[:REPLY_SNAPSHOT_CHARS]
+    snapshot = (body or "")[:REPLY_SNAPSHOT_CHARS]
+    if isinstance(reference, str) and reference.startswith(ASSIGNMENT_NOTICE_REFERENCE_PREFIX):
+        return frame_untrusted(snapshot, ASSIGNMENT_NOTICE_LABEL)
+    return snapshot
 
 
 def linked_about(conn, parent_message_id: int | None, room_token: str | None) -> str | None:
@@ -657,7 +716,8 @@ def _existing(conn, delivery_reference: str, user_id: str) -> PrivateDestination
     talk = db.get_room_binding(conn, row["room_token"], "talk")
     return PrivateDestination(room_token=row["room_token"], surface=row["origin_surface"],
                               talk_ref=talk.surface_ref if talk else None,
-                              whatsapp=row["origin_surface"] == "whatsapp")
+                              whatsapp=row["origin_surface"] == "whatsapp",
+                              sms=row["origin_surface"] == "sms")
 
 
 def _bell_reference(kind: str, reference: str) -> str:
@@ -690,6 +750,10 @@ def deliver_private(conn, config, *, user_id: str, about_token: str, kind: str,
     ``reference`` is unique per note for the caller (it carries the task or
     request id). A resolver read error is logged and treated as "no private
     room", which fails toward the bell. Call `send_private` after commit.
+
+    An ``assignment`` note's ``about_token`` is the home room itself, used only
+    when `own_room_destination` accepts it; there is no fallback room, and the
+    caller owns the bell.
     """
     if kind not in KINDS:
         raise ValueError(f"unknown private reply kind: {kind!r}")
@@ -699,6 +763,8 @@ def deliver_private(conn, config, *, user_id: str, about_token: str, kind: str,
         dest = _existing(conn, delivery_reference, user_id)
         if dest is None and kind == "secret_link":
             dest = _secret_link_destination(conn, config, user_id, about)
+        elif dest is None and kind == "assignment":
+            dest = own_room_destination(conn, about, user_id)
         elif dest is None:
             dest = private_room_for(conn, config, user_id, about)
     except _Taken:
@@ -774,18 +840,25 @@ async def _post_talk(config, delivery: PrivateDelivery, text: str) -> bool:
     return True
 
 
+def _ledger_key(delivery: PrivateDelivery) -> str:
+    """The phone ledgers' key for a note, ``private-reply:<row id>:<reference>``.
+
+    The reference as well as the rowid: `messages.id` has no AUTOINCREMENT,
+    so a deleted newest row's id is handed to the next insert, and the ledger
+    never forgets a key. Keyed by the rowid alone, the next note in that id
+    found the old send settled and was reported delivered unsent (ISSUE-1091).
+    The reference index is global, so the pair is one row's.
+    """
+    return f"{WHATSAPP_KEY_PREFIX}{delivery.message_id}:{delivery.delivery_reference}"
+
+
 async def _send_whatsapp(config, delivery: PrivateDelivery, text: str) -> bool:
     from istota.transport.whatsapp import REACHED_META
     from istota.transport.whatsapp.outbound import current_destination, deliver_whatsapp
 
     if not await asyncio.to_thread(current_destination, config, delivery.user_id):
         return False
-    # The reference as well as the rowid: `messages.id` has no AUTOINCREMENT,
-    # so a deleted newest row's id is handed to the next insert, and the
-    # ledger never forgets a key. Keyed by the rowid alone, the next note in
-    # that id found the old send settled and was reported delivered unsent
-    # (ISSUE-1091). The reference index is global, so the pair is one row's.
-    logical_key = f"{WHATSAPP_KEY_PREFIX}{delivery.message_id}:{delivery.delivery_reference}"
+    logical_key = _ledger_key(delivery)
     try:
         record = await deliver_whatsapp(
             config, logical_key=logical_key, user_id=delivery.user_id, text=text,
@@ -795,6 +868,23 @@ async def _send_whatsapp(config, delivery: PrivateDelivery, text: str) -> bool:
                        delivery.delivery_reference, type(exc).__name__)
         return False
     return record.status in REACHED_META
+
+
+async def _send_sms(config, delivery: PrivateDelivery, text: str) -> bool:
+    """Text a note to the member's own number, through the transport's cached
+    provider registry as `notifications.delivery._send_sms` does."""
+    from istota.transport.sms import SmsTransport
+    from istota.transport.sms._types import REACHED_PROVIDER
+
+    try:
+        record = await SmsTransport(config).send_record(
+            "", text, user_id=delivery.user_id, reference_id=_ledger_key(delivery),
+        )
+    except Exception as exc:
+        logger.warning("private %s: SMS send failed (%s)",
+                       delivery.delivery_reference, type(exc).__name__)
+        return False
+    return record is not None and record.status in REACHED_PROVIDER
 
 
 def _late_bell_note(config, delivery: PrivateDelivery, body: str):
@@ -810,9 +900,9 @@ async def _send(config, delivery: PrivateDelivery, *, header_room_label, body: s
 
     if delivery.notice is not None:
         await asyncio.to_thread(deliver_pending, config, [delivery.notice])
-    if delivery.kind == "secret_link":
-        # The host's own fixed text, which names what it is for; it may be
-        # about the private room itself, which has no "re:" to give.
+    if delivery.kind in _SELF_ADDRESSED_KINDS:
+        # The host's own text, about the room it lands in, which has no "re:"
+        # to give: a secret link names what it is for, a notice its assignment.
         text = body
     else:
         label = await asyncio.to_thread(_parent_label, config, delivery.about_token)
@@ -829,6 +919,9 @@ async def _send(config, delivery: PrivateDelivery, *, header_room_label, body: s
         if dest.whatsapp:
             pushed = True
             delivered = await _send_whatsapp(config, delivery, text) or delivered
+        if dest.sms:
+            pushed = True
+            delivered = await _send_sms(config, delivery, text) or delivered
     if delivery.kind in _UNPARKED_KINDS and pushed and not delivered:
         # A whisper or a pass-on has no park bell behind it: one routed to a
         # surface that reached nobody there would sit unannounced in a transcript.
@@ -848,8 +941,8 @@ async def send_private(config, delivery: PrivateDelivery, *, body: str,
                        header_room_label: str | None = None) -> bool:
     """Push a recorded note to the surface its room lives on. Never raises.
 
-    True when it reached the member outside web: a Talk post, a WhatsApp send
-    the provider accepted. A web room
+    True when it reached the member outside web: a Talk post, a WhatsApp or
+    SMS send the provider accepted. A web room
     needs no push (the room-event stream reads the row), so it reports False,
     and so does every failure. For a confirmation or a proposal, False means
     the park's own bell row is still owed its delivery. A whisper owes the
@@ -1374,26 +1467,19 @@ SECRET_LINK_KEY_PREFIX = "secret-link-"
 def _secret_link_destination(conn, config, user_id: str, about: str) -> PrivateDestination | None:
     """The room a secret link asked for in ``about`` reaches ``user_id`` in.
 
-    The asking room itself when it is one of the user's own private rooms on a
-    surface a note can reach, so a link asked for in a 1:1 WhatsApp chat
-    answers there rather than in a web room a chat-only user never opens.
-    Otherwise `private_room_for`, as for a note about a shared room.
+    The asking room itself when it is one of the user's own rooms
+    (`own_room_destination`) on a strong surface, so a link asked for in a 1:1
+    WhatsApp chat answers there rather than in a web room a chat-only user
+    never opens. Never a weak one: a link is a capability, and SMS crosses
+    carriers in clear to a number a SIM swap can take. Otherwise
+    `private_room_for`, as for a note about a shared room, which never yields
+    SMS.
     """
-    from istota.transport.routing import phone_room
+    from istota.rooms.surfaces import assurance
 
-    # `is_private_room_of` reads members only; a thread room or a Talk group
-    # with guests has one member and is still read by others.
-    if about and not db.room_is_shared(conn, about) and db.get_room_binding(conn, about, "email") is None:
-        phone = phone_room(conn, about)
-        if phone is None:
-            talk = db.get_room_binding(conn, about, "talk") is not None
-            dest = _checked(conn, about, user_id, surface="talk" if talk else "web")
-            if dest is not None and (dest.talk_ref or not talk):
-                return dest
-        elif phone.surface == "whatsapp" and not phone.group:
-            dest = _checked(conn, about, user_id, surface="whatsapp", allow_phone=True)
-            if dest is not None:
-                return dest
+    dest = own_room_destination(conn, about, user_id)
+    if dest is not None and assurance(dest.surface) == "strong":
+        return dest
     return private_room_for(conn, config, user_id, about)
 
 

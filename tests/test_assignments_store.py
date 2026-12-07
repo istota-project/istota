@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from pathlib import Path
 
@@ -200,6 +201,133 @@ class TestAssignments:
         store.set_state(db_conn, assignment_id, "paused", reason="budget")
         a = store.get_assignment(db_conn, assignment_id)
         assert a.state == "paused" and a.state_reason == "budget" and a.waiting_on == []
+
+
+class TestHomeRoom:
+    def test_none_until_written_and_cleared_by_writing_none(self, db_conn):
+        assignment_id = _assignment(db_conn)
+        assert store.get_assignment(db_conn, assignment_id).home_room is None
+        store.update_assignment(db_conn, assignment_id, home_room="room-a")
+        assert store.get_assignment(db_conn, assignment_id).home_room == "room-a"
+        store.update_assignment(db_conn, assignment_id, home_room=None)
+        assert store.get_assignment(db_conn, assignment_id).home_room is None
+
+    def test_an_upgraded_database_matches_a_fresh_one(self, tmp_path):
+        fresh = tmp_path / "fresh.db"
+        db.init_db(fresh)
+        old = tmp_path / "old.db"
+        db.init_db(old)
+        raw = sqlite3.connect(old)
+        raw.execute("ALTER TABLE assignments DROP COLUMN home_room")
+        raw.commit()
+        raw.close()
+        db.init_db(old)
+        declared = tmp_path / "declared.db"
+        raw = sqlite3.connect(declared)
+        raw.executescript(SCHEMA.read_text())
+        raw.close()
+
+        def info(path):
+            with db.get_db(path) as conn:
+                return [tuple(r)[1:] for r in conn.execute("PRAGMA table_info(assignments)")
+                        if r[1] == "home_room"]
+
+        assert info(declared) == info(old) == info(fresh) == [("home_room", "TEXT", 0, None, 0)]
+
+
+class TestHomeRoomBackfill:
+    """`db._migrate_assignment_home_room`: the approved activation's room, once."""
+
+    MARKER = "assignment_home_room_v1"
+
+    def _approved(self, conn, assignment_id, token, *, key="k1", state="approved",
+                  approved_at="2026-11-01 10:00:00", surface="web"):
+        conn.execute(
+            "INSERT INTO whatsapp_skill_requests (id, requester_user_id, request_key, kind,"
+            " recipient_user_id, content_hash, service_hash, provider, binding_fingerprint, state,"
+            " approved_at, origin, destination) VALUES (?, 'alice', ?, 'assignment_activation',"
+            " 'alice', 'h', 's', 'assignment', 'fp', ?, ?, ?, ?)",
+            (f"req-{key}", key, state, approved_at,
+             json.dumps({"surface": surface, "room_token": token}),
+             json.dumps({"assignment_id": assignment_id, "charter_digest": "d"})),
+        )
+
+    def _room(self, conn) -> str:
+        return db.register_room(conn, None, "alice", origin="web").token
+
+    def _rerun(self, conn):
+        conn.execute("DELETE FROM _migration_state WHERE name = ?", (self.MARKER,))
+        db._migrate_assignment_home_room(conn)
+
+    def _home(self, conn, assignment_id):
+        return store.get_assignment(conn, assignment_id).home_room
+
+    def test_a_fresh_database_is_marked_done(self, db_conn):
+        assert db_conn.execute(
+            "SELECT 1 FROM _migration_state WHERE name = ?", (self.MARKER,),
+        ).fetchone() is not None
+
+    def test_it_copies_the_newest_approved_activations_room(self, db_conn):
+        assignment_id = _assignment(db_conn)
+        store.set_state(db_conn, assignment_id, "sleeping")
+        older, newer, held = self._room(db_conn), self._room(db_conn), self._room(db_conn)
+        self._approved(db_conn, assignment_id, older, key="k1", approved_at="2026-11-01 10:00:00")
+        self._approved(db_conn, assignment_id, newer, key="k2", approved_at="2026-11-02 10:00:00")
+        self._approved(db_conn, assignment_id, held, key="k3", state="held", approved_at=None)
+        self._rerun(db_conn)
+        assert self._home(db_conn, assignment_id) == newer
+
+    def test_a_draft_is_skipped(self, db_conn):
+        assignment_id = _assignment(db_conn)
+        self._approved(db_conn, assignment_id, self._room(db_conn))
+        self._rerun(db_conn)
+        assert self._home(db_conn, assignment_id) is None
+
+    def test_a_token_naming_no_room_is_skipped(self, db_conn):
+        assignment_id = _assignment(db_conn)
+        store.set_state(db_conn, assignment_id, "paused", reason="user")
+        self._approved(db_conn, assignment_id, "gone-room")
+        self._rerun(db_conn)
+        assert self._home(db_conn, assignment_id) is None
+
+    def test_a_migrated_token_is_followed_to_its_room(self, db_conn):
+        assignment_id = _assignment(db_conn)
+        store.set_state(db_conn, assignment_id, "completed")
+        room = self._room(db_conn)
+        db_conn.execute(
+            "INSERT INTO room_token_migration (old_token, new_token, migrated_at)"
+            " VALUES ('old-hash-token', ?, '2026-10-01')", (room,),
+        )
+        self._approved(db_conn, assignment_id, "old-hash-token")
+        self._rerun(db_conn)
+        assert self._home(db_conn, assignment_id) == room
+
+    def test_a_talk_ref_is_resolved_through_its_binding(self, db_conn):
+        # A Talk origin may hold the Talk ref, with no alias row; the removed
+        # view-time lookup found it through the binding.
+        assignment_id = _assignment(db_conn)
+        store.set_state(db_conn, assignment_id, "sleeping")
+        room = self._room(db_conn)
+        db.add_room_binding(db_conn, room, "talk", "talkref42")
+        self._approved(db_conn, assignment_id, "talkref42", surface="talk")
+        self._rerun(db_conn)
+        assert self._home(db_conn, assignment_id) == room
+
+    def test_a_home_room_already_set_is_kept(self, db_conn):
+        assignment_id = _assignment(db_conn)
+        store.set_state(db_conn, assignment_id, "sleeping")
+        chosen = self._room(db_conn)
+        store.update_assignment(db_conn, assignment_id, home_room=chosen)
+        self._approved(db_conn, assignment_id, self._room(db_conn))
+        self._rerun(db_conn)
+        assert self._home(db_conn, assignment_id) == chosen
+
+    def test_it_runs_once(self, db_conn):
+        assignment_id = _assignment(db_conn)
+        store.set_state(db_conn, assignment_id, "sleeping")
+        self._approved(db_conn, assignment_id, self._room(db_conn))
+        db._migrate_assignment_home_room(db_conn)  # the marker is already set
+        assert self._home(db_conn, assignment_id) is None
 
 
 class TestItemsAndFrozen:

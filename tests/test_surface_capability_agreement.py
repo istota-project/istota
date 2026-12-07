@@ -113,6 +113,17 @@ class TestTheCapabilityRecordIsInternallyConsistent:
                 assert caps.inbound_room_role == "member", name
 
 
+def test_assurance_has_one_copy():
+    # Unlike the three room facts, assurance is not restated on the transport:
+    # `rooms.surfaces.SURFACES` is its only declaration, so there is nothing
+    # for an agreement test to hold in step.
+    import dataclasses
+
+    names = {f.name for f in dataclasses.fields(TransportCapabilities)}
+    assert "assurance" not in names
+    assert all(hasattr(facts, "assurance") for facts in surfaces.SURFACES.values())
+
+
 class TestTheDefaults:
     def test_an_undeclared_surface_is_no_part_of_the_room_model(self):
         # `ntfy`, `istota_file` and `repl` declare none of the three and rely on

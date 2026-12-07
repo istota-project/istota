@@ -3112,6 +3112,8 @@ CREATE TABLE IF NOT EXISTS assignments (
     updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
     activated_at TEXT,
     closed_at TEXT,
+    -- Canonical room token notices are posted to; re-checked at every post.
+    home_room TEXT,
     UNIQUE (user_id, slug)
 );
 CREATE INDEX IF NOT EXISTS idx_assignments_due ON assignments(state, next_wake_at);

@@ -10,6 +10,8 @@ In web chat the room is marked with a phone icon and is read-only: there is no c
 
 Assigning a phone number gives that number authority to act as the user. It can create tasks, run commands, and answer that user's pending SMS confirmation questions. A bare `yes` or `no` answers only a question parked by an SMS task — it will not resolve one waiting in Talk, web chat, or the inbound email gate, because the number is the weakest credential any surface authenticates with. Use `!confirm <id> yes|no` to answer another surface's question deliberately. Provider signatures prove which provider sent a webhook, but they do not prove that the same person still controls the SIM. Remove or change the assignment when a number is lost, transferred, or recycled.
 
+Because of that, SMS is a weak surface, and two things are held back from it. A [secret link](../configuration/credentials.md#secret-links) is never sent by SMS: asked for in your SMS chat, it goes to your default web room, your private Talk room or your WhatsApp chat, the first you have, and with none of them no link is sent. And an [assignment](assignments.md) can be listed, shown and paused by SMS, and nothing else; changing it is done on web, Talk or WhatsApp. An assignment whose home room is your SMS chat still has its notices texted to you in full, ending with a line saying only pause works there.
+
 Phone numbers must use exact E.164 form and must be unique across users. Assign or clear one with the operator CLI:
 
 ```bash

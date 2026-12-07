@@ -10,7 +10,7 @@ Assignments are on by default and for admins only. A non-admin gets `not_admin` 
 
 ## Starting one
 
-You describe the goal in your private web or Talk chat, and the bot turns it into a charter with the `assignment` skill. The charter is:
+You describe the goal in your private web, Talk or WhatsApp chat, and the bot turns it into a charter with the `assignment` skill. The charter is:
 
 - a title and a goal;
 - what the bot may do without asking (the autonomy clause), stated as actions and recipients, such as "may email the installers on the approved list about quotes";
@@ -23,7 +23,9 @@ After each change the bot shows you the charter as rendered text. When you are h
 
 After activation, charter changes you make in chat apply at once, and the next wake is told what changed. Raising the budget is a top-up.
 
-Only your own turn in your private chat can change the charter, activate, pause, resume, wake, top up, abandon, close, leave a note or report a step done. Email, SMS, WhatsApp, scheduled jobs, shared rooms and the wakes themselves cannot. [The Assignments page](#the-assignments-page) can do everything on that list but change the charter and activate.
+Only your own turn in your private web, Talk or WhatsApp chat can change the charter, activate, pause, resume, wake, top up, abandon, close, leave a note, report a step done or set the home room. Email, scheduled jobs, shared rooms, WhatsApp groups and the wakes themselves cannot. [The Assignments page](#the-assignments-page) can do everything on that list but change the charter, activate and set the home room.
+
+Your own SMS chat can list and show your assignments and pause one, and nothing else. The sender of a text message can be forged and a phone number can be moved to another SIM, so SMS gets only the change that stops spending, which any other chat can undo. Anything else asked by SMS is refused with `weak_surface`.
 
 ### Mechanical checks
 
@@ -80,9 +82,17 @@ What needs you reaches the [notifications](notifications.md) bell, under the pus
 | Progress report | A wake reports a milestone | You see it |
 | Completed | It completes | You see it |
 
-Each notice in the bell starts with the assignment's number and slug (`Assignment 1 · heat-pump-quotes`), so you can name it in chat. It has three links: Open assignment goes to its page in Settings, Open in chat goes to the room you activated the assignment from, or your default room when that one is gone or you have left it, and Open folder opens the assignment's folder on the Files page.
+Each notice in the bell starts with the assignment's number and slug (`Assignment 1 · heat-pump-quotes`), so you can name it in chat. It has three links: Open assignment goes to its page in Settings, Open in chat goes to the assignment's home room (below), or your default room when it has none, the room is gone or you have left it, and Open folder opens the assignment's folder on the Files page.
 
-A notice's text may quote what a wake wrote, such as the step or the report, and that text stays in the bell. A push names the assignment and points to the bell. When you confirm completion yourself, in chat or on its page, the completed notice goes to the bell without a push.
+A notice's text may quote what a wake wrote, such as the step or the report. That text stays in the bell and the home room. A push names the assignment and points to the bell. When you confirm completion yourself, in chat or on its page, the completed notice goes to the bell without a push and to no room.
+
+### The home room
+
+An assignment can have a home room: your private web or Talk room, or your own WhatsApp or SMS chat. Each notice is also posted there in full, with the assignment's number and slug and a line on how to act on it. From SMS that line says only pause works there. Activation sets the home room to the chat you approved it in, when that is one of these. `assignment home <id> here|whatsapp|sms|none` changes it from your web, Talk or WhatsApp chat: `here` is the chat you are in, `whatsapp` and `sms` are your own chats on those surfaces, and `none` clears it. A shared room, an email room, a WhatsApp group or a chat that does not exist yet is refused with `no_home_room`; nothing creates a chat for it.
+
+A notice posted to Talk, WhatsApp or SMS is the alert, so no push is sent for it. When the post does not reach you (a closed WhatsApp window, an opt-out, a failed Talk check, a provider error), the usual push to the bell goes out instead. A notice in a web home room appears in that room, and the push goes only to ntfy and email. With no home room, notices go to the bell and push as before.
+
+The home room is checked again at every notice. If it stops being private to you (someone else joins it, it is archived or deleted, or the WhatsApp or SMS binding is removed), notices go to the bell until it qualifies again or you change it; the setting itself is kept. Replies in the home room are ordinary turns: the bot finds the hand-off you mean with `assignment list` or `show`, and notice text is not read back into later conversation.
 
 ## The Assignments page
 
@@ -92,7 +102,7 @@ The list has the active assignments, drafts included, each with its state, its n
 
 | Part | What it has |
 |---|---|
-| Now | The state and why, when it wakes and the deadline, with Pause, Resume, Wake now and Abandon where the state allows them. A proposed completion shows its evidence, with Complete and Send back |
+| Now | The state and why, when it wakes and the deadline, and where notices go (a link to the home room, the home room as not available, or none), with Pause, Resume, Wake now and Abandon where the state allows them. A proposed completion shows its evidence, with Complete and Send back |
 | Hand-offs | Each open step, with a report field and Mark done |
 | Done when | Each item and its status, and Confirm on an item you were asked to confirm |
 | Budget | Cost and wakes against their limits, wakes that could not be measured, and Top up |
@@ -117,7 +127,7 @@ Each wake's time limit is the charter's per-wake minutes, never past `task_timeo
 
 All verbs are `istota-skill assignment <verb>`, normally run by the bot for you. `<id>` is the number or the slug.
 
-From your own turn: `create`, `set`, `item add|remove|confirm`, `frozen add|remove`, `activate`, `pause`, `resume`, `abandon`, `wake`, `topup --usd N | --wakes N`, `note`, `handoff done <id> <action-id> --report`, and `close --completed | --reject "what is missing"`. From any task of yours: `list` and `show`. From a wake, on its own assignment only: `next`, `handoff`, `report`, `attempt` and `complete`.
+From your own turn: `create`, `set`, `item add|remove|confirm`, `frozen add|remove`, `activate`, `pause`, `resume`, `abandon`, `wake`, `topup --usd N | --wakes N`, `note`, `handoff done <id> <action-id> --report`, `close --completed | --reject "what is missing"`, and `home <id> here|whatsapp|sms|none`. From your own SMS chat, only `pause`. From any task of yours: `list` and `show`. From a wake, on its own assignment only: `next`, `handoff`, `report`, `attempt` and `complete`.
 
 `show` and the replies of the other verbs include `wake_due`: why the scheduler will wake the assignment on its next pass (`inbox`, `time` or `deadline`), or empty when it will not. An assignment waiting on you that shows `inbox` has already been answered and is about to wake.
 
@@ -128,7 +138,9 @@ Errors are `{"status": "error", "error": "<code>", "message": "..."}`:
 | `feature_disabled` | The `assignment` skill is disabled for this user or unavailable on this deployment |
 | `not_admin` | The caller is not an admin |
 | `not_found` | No such assignment, item, hand-off or frozen commitment for this user |
-| `not_a_user_turn` | The verb needs your own turn in your private chat, or the task has restricted reach (a guest's or correspondent's turn, a public job, or a task nobody asked in a shared room) |
+| `not_a_user_turn` | The verb needs your own turn in your private web, Talk or WhatsApp chat, or the task has restricted reach (a guest's or correspondent's turn, a public job, or a task nobody asked in a shared room) |
+| `weak_surface` | The verb was asked from your SMS chat, where only `pause` (and `list` and `show`) work |
+| `no_home_room` | `home` named a room that cannot take notices, or a WhatsApp or SMS chat that does not exist yet |
 | `not_a_wake` | A wake-only verb from something other than a running wake |
 | `wrong_assignment` | A wake named another assignment |
 | `bad_state` | Not allowed in the current state, which the error names |
@@ -177,3 +189,5 @@ Deployment limits, in `[assignments]`:
 ## Upgrading
 
 The first start adds the assignment tables and two columns, and rebuilds the request ledger table to allow the activation request. The rebuild is a migration covered by the upgrade tier (`scripts/test-upgrade.sh`).
+
+A later release adds the home room column. Its first start fills it once for every assignment past draft, from the room its activation was approved in; a room that is no longer private to you is kept and skipped at each notice, as above.

@@ -127,15 +127,23 @@ def _db_path() -> str:
     return path
 
 
-def _require_user_turn(ctx: _Ctx) -> None:
+def _require_user_turn(ctx: _Ctx, *, weak_ok: bool = False) -> None:
+    """The user's own turn, and on a weak surface (SMS) only for a verb that
+    passes ``weak_ok``: pause stops spending, and any strong surface undoes it."""
     from istota.assignments import caller
 
     found = caller.classify(ctx.conn, task_id=os.environ.get("ISTOTA_TASK_ID"), user_id=ctx.user_id)
     if not isinstance(found, caller.UserTurn):
         raise Refusal(
             "not_a_user_turn",
-            "only the user's own turn in their private web or Talk chat can do this; "
+            "only the user's own turn in their private web, Talk or WhatsApp chat can do this; "
             "ask them to say it there",
+        )
+    if found.assurance == "weak" and not weak_ok:
+        raise Refusal(
+            "weak_surface",
+            "this can't be done by SMS; pause is the only change SMS can make. "
+            "Use web, Talk or WhatsApp",
         )
 
 
@@ -408,7 +416,7 @@ def cmd_activate(ctx: _Ctx, args) -> dict:
 def cmd_pause(ctx: _Ctx, args) -> dict:
     from istota.assignments import lifecycle
 
-    _require_user_turn(ctx)
+    _require_user_turn(ctx, weak_ok=True)
     assignment = _resolve(ctx, args.id)
     return _state_result(ctx, lifecycle.pause(ctx.conn, assignment.id, user_id=ctx.user_id))
 
@@ -469,6 +477,51 @@ def cmd_handoff_done(ctx: _Ctx, args) -> dict:
         ctx.conn, assignment.id, user_id=ctx.user_id, action_id=args.action_id, report=args.report,
     )
     return _state_result(ctx, assignment, handoff={"id": action.id, "status": action.status})
+
+
+def _home_target(ctx: _Ctx, target: str):
+    """The room `home` names, as a `PrivateDestination`, or a `no_home_room` refusal.
+
+    Never creates a room: a phone surface with no chat yet is refused."""
+    from istota import db
+    from istota.rooms.private_replies import own_room_destination
+    from istota.transport import routing
+
+    if target == "here":
+        task = db.get_task(ctx.conn, int(os.environ["ISTOTA_TASK_ID"]))
+        token = task.conversation_token if task is not None else None
+        if not token:
+            raise Refusal("no_home_room", "this turn has no room to make the home room")
+    else:
+        token = routing.private_phone_room(ctx.conn, target, ctx.user_id)
+        if not token:
+            raise Refusal(
+                "no_home_room",
+                f"there is no private {'WhatsApp' if target == 'whatsapp' else 'SMS'} chat with "
+                "you yet; send a message there first",
+            )
+    dest = own_room_destination(ctx.conn, token, ctx.user_id)
+    if dest is None:
+        raise Refusal(
+            "no_home_room",
+            "that room can't be the home room: it has to be your own private web, Talk, "
+            "WhatsApp or SMS chat, read by nobody else",
+        )
+    return dest
+
+
+def cmd_home(ctx: _Ctx, args) -> dict:
+    """Set the room the assignment's notices are posted to, or clear it."""
+    from istota.assignments import lifecycle
+
+    _require_user_turn(ctx)
+    assignment = _resolve(ctx, args.id)
+    dest = None if args.target == "none" else _home_target(ctx, args.target)
+    updated = lifecycle.set_home_room(
+        ctx.conn, assignment.id, dest.room_token if dest is not None else None, user_id=ctx.user_id,
+    )
+    home = {"token": dest.room_token, "surface": dest.surface} if dest is not None else None
+    return _state_result(ctx, updated, home_room=home)
 
 
 def cmd_close(ctx: _Ctx, args) -> dict:
@@ -706,6 +759,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("id")
     p.add_argument("text")
 
+    p = sub.add_parser("home", help="Where the assignment's notices are posted")
+    p.add_argument("id")
+    p.add_argument("target", choices=["here", "whatsapp", "sms", "none"])
+
     # Two verbs share the word: a wake's `handoff "<step>"` and the user's
     # `handoff done <id> <action-id>`, told apart by shape in `_handoff_shape`.
     p = sub.add_parser(
@@ -776,6 +833,7 @@ COMMANDS = {
     "topup": cmd_topup,
     "note": cmd_note,
     "handoff done": cmd_handoff_done,
+    "home": cmd_home,
     "close": cmd_close,
     "next": cmd_next,
     "handoff": cmd_handoff,

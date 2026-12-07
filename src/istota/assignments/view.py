@@ -105,6 +105,42 @@ def ledger(conn, assignment) -> dict:
     }
 
 
+#: A home room with no name of its own, by the surface it is on.
+_UNNAMED_HOME = {
+    "web": "your web chat",
+    "talk": "your Talk chat",
+    "whatsapp": "your WhatsApp chat",
+    "sms": "your SMS chat",
+}
+
+
+def home_room(conn, assignment) -> dict | None:
+    """Where notices are posted: None with no home room, else the room, its
+    surface (None when it no longer qualifies), its label, and whether a post
+    would go there now. The column is kept when the room stops qualifying, so
+    ``usable`` is asked at read time, as each post asks it."""
+    from istota import db
+    from istota.notifications.resolvers.assignment import room_href
+    from istota.rooms.private_replies import own_room_destination, room_label
+
+    token = assignment.home_room
+    if not token:
+        return None
+    dest = own_room_destination(conn, token, assignment.user_id)
+    room = db.get_room(conn, token)
+    if dest is not None:
+        fallback = _UNNAMED_HOME.get(dest.surface, "your chat")
+    else:
+        fallback = "an unnamed room" if room is not None else "a room that is gone"
+    return {
+        "token": token,
+        "surface": dest.surface if dest is not None else None,
+        "label": room_label(room, fallback=fallback),
+        "usable": dest is not None,
+        "href": room_href(token) if dest is not None else None,
+    }
+
+
 def show(conn, config, assignment, *, wake_count: int | None = None) -> dict:
     from istota.assignments import charter, store
     from istota.assignments.prompt import UNTRUSTED_NOTICE
@@ -135,5 +171,6 @@ def show(conn, config, assignment, *, wake_count: int | None = None) -> dict:
              "summary_truncated": len(w.summary or "") > SUMMARY_SHOW_CHARS}
             for w in recent
         ],
+        "home_room": home_room(conn, assignment),
         "notice": UNTRUSTED_NOTICE,
     }

@@ -48,6 +48,9 @@ class Assignment:
     updated_at: str
     activated_at: str | None
     closed_at: str | None
+    #: The canonical room token notices are posted to, or None. Kept when the
+    #: room stops qualifying; each post re-checks it.
+    home_room: str | None
 
 
 @dataclass(frozen=True)
@@ -196,6 +199,7 @@ def _assignment(row: sqlite3.Row) -> Assignment:
         updated_at=row["updated_at"],
         activated_at=row["activated_at"],
         closed_at=row["closed_at"],
+        home_room=row["home_room"],
     )
 
 
@@ -298,6 +302,7 @@ _ASSIGNMENT_UPDATABLE: dict[str, Any] = {
     "next_wake_at": None,
     "activated_at": None,
     "closed_at": None,
+    "home_room": None,
 }
 
 
