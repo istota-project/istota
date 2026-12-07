@@ -88,6 +88,7 @@ PLAN_FIELDS = {
     "quiet_email_senders": "quiet email senders",
     "outbound_approval": "outbound mail approval",
     "correspondent_scopes": "correspondent access",
+    "weak_turn_scopes": "SMS access",
     "disabled_skills": "disabled skills",
     "disabled_modules": "disabled modules",
     "log_channel": "log room",

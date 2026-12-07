@@ -66,6 +66,15 @@ CALENDAR_DELIVERY_VALUES = ("invite", "feed")
 # with an admin host's repositories and the operator's forge tokens
 # (ISSUE-1104). Widening any of them is a code change.
 CORRESPONDENT_REFUSED_SCOPES = ("files", "memory", "recall", "memory_search", "developer")
+# Never widened for a weak-surface (SMS) turn, whose sender a cloned number can
+# be: mail, money, location, credentials-adjacent tools, the user's stored
+# memory, code with the user's repositories, and anything that creates work
+# which later runs at full reach (jobs, reminders, heartbeats, briefings).
+WEAK_TURN_REFUSED_SCOPES = (
+    "files", "memory", "recall", "memory_search", "developer", "devbox", "email",
+    "google_workspace", "wallet", "location", "schedules", "reminders",
+    "heartbeat", "tasks", "kv", "scripts", "briefings", "briefings_config",
+)
 
 
 @dataclass
@@ -139,6 +148,9 @@ class UserProfile:
     # Scopes and the `web` token a correspondent's turn keeps beyond the default.
     # Read at a task by `rooms.scopes.correspondent_scopes`, from the row.
     correspondent_scopes: list[str] = field(default_factory=list)
+    # Scopes a weak-surface (SMS) turn keeps beyond the default. Read at a task
+    # by `rooms.scopes.weak_turn_scopes`, from the row.
+    weak_turn_scopes: list[str] = field(default_factory=list)
 
 
 _PROFILE_COLUMNS = (
@@ -153,6 +165,7 @@ _PROFILE_COLUMNS = (
     "timezone_follow_location", "show_nav_unread_badges", "chat_read_on_view",
     "push_chat_alerts", "push_preview", "push_inbox_categories",
     "google_scopes", "quick_notes_folder", "correspondent_scopes",
+    "weak_turn_scopes",
 )
 
 # Columns whose value is a JSON-encoded dict (vs the JSON-list columns).
@@ -160,6 +173,7 @@ _DICT_COLUMNS = frozenset({"routing", "google_scopes", "push_inbox_categories"})
 _LIST_COLUMNS = frozenset({
     "email_addresses", "disabled_skills", "trusted_email_senders",
     "quiet_email_senders", "disabled_modules", "correspondent_scopes",
+    "weak_turn_scopes",
 })
 # Columns stored as INTEGER 0/1 booleans, mapped to the default a missing
 # value means. Per-column rather than one shared default: the briefing pair are
@@ -184,6 +198,8 @@ _E164_PATTERN = re.compile(r"^\+[1-9][0-9]{7,14}$")
 # WhatsApp number and the login email are not profile columns and are handled
 # beside these tuples, not in them. `correspondent_scopes` is admin-only too: a
 # user widening their own correspondents' reach is the wrong direction.
+# `weak_turn_scopes` is in both: the risk is to the user's own number, and the
+# self PUT is a web session, a strong surface.
 SELF_EDITABLE_FIELDS = (
     "display_name", "timezone", "log_channel", "alerts_channel",
     "email_addresses", "trusted_email_senders", "quiet_email_senders",
@@ -191,14 +207,14 @@ SELF_EDITABLE_FIELDS = (
     "default_destination", "default_room", "routing",
     "briefing_email_html", "timezone_follow_location", "show_nav_unread_badges", "chat_read_on_view",
     "external_turn_display", "relay_delivery", "push_chat_alerts", "push_preview", "push_inbox_categories",
-    "quick_notes_folder", "calendar_delivery",
+    "quick_notes_folder", "calendar_delivery", "weak_turn_scopes",
 )
 ADMIN_EDITABLE_FIELDS = (
     "display_name", "timezone", "email_addresses",
     "trusted_email_senders", "quiet_email_senders", "outbound_approval",
     "disabled_skills", "disabled_modules",
     "max_foreground_workers", "max_background_workers", "sms_phone_number",
-    "correspondent_scopes",
+    "correspondent_scopes", "weak_turn_scopes",
 )
 
 
@@ -208,16 +224,30 @@ def validate_correspondent_scopes(value: object) -> list[str]:
     An unknown name passes, so a skill removed later does not fail a config
     load; the reader drops it.
     """
+    return _validate_scope_widening(
+        value, "correspondent_scopes", CORRESPONDENT_REFUSED_SCOPES,
+        "a correspondent's turn never reaches these",
+    )
+
+
+def validate_weak_turn_scopes(value: object) -> list[str]:
+    """`validate_correspondent_scopes` for what an SMS turn keeps."""
+    return _validate_scope_widening(
+        value, "weak_turn_scopes", WEAK_TURN_REFUSED_SCOPES,
+        "a text message never reaches these",
+    )
+
+
+def _validate_scope_widening(
+    value: object, setting: str, refused_names: tuple[str, ...], why: str,
+) -> list[str]:
     if value is None:
         return []
     if not isinstance(value, list) or not all(isinstance(name, str) for name in value):
-        raise ValueError("correspondent_scopes must be a list of strings")
-    refused = [name for name in value if name in CORRESPONDENT_REFUSED_SCOPES]
+        raise ValueError(f"{setting} must be a list of strings")
+    refused = [name for name in value if name in refused_names]
     if refused:
-        raise ValueError(
-            f"correspondent_scopes may not name {', '.join(refused)}: "
-            "a correspondent's turn never reaches these"
-        )
+        raise ValueError(f"{setting} may not name {', '.join(refused)}: {why}")
     return list(value)
 
 
@@ -227,15 +257,25 @@ def stored_correspondent_scopes(conn: sqlite3.Connection, user_id: str) -> list[
     A database without the column, or a value that is not a JSON array of
     strings, reads as none, with a WARNING.
     """
+    return _stored_scope_widening(conn, user_id, "correspondent_scopes")
+
+
+def stored_weak_turn_scopes(conn: sqlite3.Connection, user_id: str) -> list[str]:
+    """`stored_correspondent_scopes` for what an SMS turn keeps."""
+    return _stored_scope_widening(conn, user_id, "weak_turn_scopes")
+
+
+def _stored_scope_widening(conn: sqlite3.Connection, user_id: str, column: str) -> list[str]:
+    # `column` is one of the two literals above, never caller data.
     try:
         row = conn.execute(
-            "SELECT correspondent_scopes FROM user_profiles WHERE user_id = ?",
+            f"SELECT {column} FROM user_profiles WHERE user_id = ?",
             (user_id,),
         ).fetchone()
     except sqlite3.Error as exc:
         logger.warning(
-            "user_profiles: could not read correspondent_scopes for %s (%s); "
-            "reading none", user_id, type(exc).__name__,
+            "user_profiles: could not read %s for %s (%s); "
+            "reading none", column, user_id, type(exc).__name__,
         )
         return []
     if row is None or row[0] is None:
@@ -246,8 +286,8 @@ def stored_correspondent_scopes(conn: sqlite3.Connection, user_id: str) -> list[
         parsed = None
     if not isinstance(parsed, list) or not all(isinstance(name, str) for name in parsed):
         logger.warning(
-            "user_profiles: correspondent_scopes for %s is not a JSON array of "
-            "strings; reading none", user_id,
+            "user_profiles: %s for %s is not a JSON array of "
+            "strings; reading none", column, user_id,
         )
         return []
     return parsed
@@ -506,7 +546,7 @@ def _row_to_profile(row: sqlite3.Row, *, strict: bool = False) -> UserProfile:
         if not set(_PROFILE_COLUMNS) <= set(row.keys()):
             raise ValueError("profile table is missing a column")
         for name in _LIST_COLUMNS | (_DICT_COLUMNS - {"google_scopes", "push_inbox_categories"}):
-            if name == "correspondent_scopes" and row[name] is None:
+            if name in ("correspondent_scopes", "weak_turn_scopes") and row[name] is None:
                 continue
             value = json.loads(row[name])
             expected = list if name in _LIST_COLUMNS else dict
@@ -560,6 +600,7 @@ def _row_to_profile(row: sqlite3.Row, *, strict: bool = False) -> UserProfile:
         google_scopes=_parse_json_dict(_row_get(row, "google_scopes")),
         quick_notes_folder=_row_get(row, "quick_notes_folder") or None,
         correspondent_scopes=_parse_json_list(_row_get(row, "correspondent_scopes")),
+        weak_turn_scopes=_parse_json_list(_row_get(row, "weak_turn_scopes")),
     )
 
 
@@ -1200,6 +1241,7 @@ def insert_profile(conn: sqlite3.Connection, profile: UserProfile, *, replace: b
         json.dumps(dict(profile.google_scopes)),
         _normalized_profile_value("quick_notes_folder", profile.quick_notes_folder),
         json.dumps(_normalized_profile_value("correspondent_scopes", profile.correspondent_scopes)),
+        json.dumps(_normalized_profile_value("weak_turn_scopes", profile.weak_turn_scopes)),
     )
     cols_sql = ", ".join(insert_cols)
     if replace:
@@ -1460,6 +1502,8 @@ def _normalized_profile_value(col: str, value: object) -> object:
         return normalize_sms_phone_number(value, allow_empty=True)
     if col == "correspondent_scopes":
         return validate_correspondent_scopes(value)
+    if col == "weak_turn_scopes":
+        return validate_weak_turn_scopes(value)
     if col in _LIST_COLUMNS:
         return list(value or [])
     if col == "push_inbox_categories":

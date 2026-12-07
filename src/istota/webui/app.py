@@ -19118,6 +19118,23 @@ def _settings_skill_options(config, user_id: str) -> list[str]:
     return list(_user_skill_index(config, user_id))
 
 
+def _weak_turn_options(config, user_id: str) -> dict:
+    """What the SMS access control offers: ``defaults``, the scopes every text
+    keeps, and ``choices``, the scopes this user has that a setting may add.
+    Neither lists a refused scope."""
+    from istota.rooms.scopes import WEAK_TURN_DEFAULT_SCOPES, scope_names
+
+    names = scope_names(_user_skill_index(config, user_id))
+    refused = set(user_profiles.WEAK_TURN_REFUSED_SCOPES)
+    return {
+        "defaults": [name for name in names if name in WEAK_TURN_DEFAULT_SCOPES],
+        "choices": [
+            name for name in names
+            if name not in WEAK_TURN_DEFAULT_SCOPES and name not in refused
+        ],
+    }
+
+
 async def _secret_route_index(service: str, user_id: str) -> dict | None:
     """The skill index a secret write for ``service`` is judged against.
 
@@ -19430,6 +19447,7 @@ _PROFILE_FIELD_SPECS: dict[str, dict] = {
     "quiet_email_senders":    {"type": "list[str]"},
     "disabled_skills":        {"type": "list[str]"},
     "disabled_modules":       {"type": "list[str]"},
+    "weak_turn_scopes":       {"type": "weak_turn_scopes"},
     "max_foreground_workers": {"type": "int"},
     "max_background_workers": {"type": "int"},
     # Admin-only, below: the authority table says who may send them.
@@ -19940,6 +19958,8 @@ def coerce_profile_field(
             raise ProfileFieldRefused(exc.status, exc.code, exc.message) from None
     if t == "correspondent_scopes":
         return user_profiles.validate_correspondent_scopes(value)
+    if t == "weak_turn_scopes":
+        return user_profiles.validate_weak_turn_scopes(value)
     if t == "push_categories":
         from istota.push.preferences import validate_inbox_categories
         return validate_inbox_categories(value)
@@ -20185,6 +20205,13 @@ async def settings_profile(user: dict = Depends(_require_api_auth)) -> dict:
         "relay_delivery": profile.relay_delivery,
         "relay_delivery_options": _relay_delivery_options(user["username"]),
         "quick_notes_folder": profile.quick_notes_folder,
+        "weak_turn_scopes": profile.weak_turn_scopes,
+        # The SMS control is shown only with a number bound; the number itself
+        # is an operator-bound identity this page does not show.
+        "sms_number_bound": bool(profile.sms_phone_number),
+        "weak_turn_options": await asyncio.to_thread(
+            _weak_turn_options, _config, user["username"],
+        ),
         "delivery_surfaces": _registered_delivery_surfaces(),
         "web_rooms": _user_web_rooms(user["username"]),
         # Which of this profile's own web pins are dead, asked of the server

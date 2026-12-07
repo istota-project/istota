@@ -119,6 +119,8 @@ def _validate_profile(conn, config, user, fields, existing):
                     raise ValueError("unknown skill")
             elif name == "correspondent_scopes":
                 user_profiles.validate_correspondent_scopes(value)
+            elif name == "weak_turn_scopes":
+                user_profiles.validate_weak_turn_scopes(value)
             elif name == "relay_delivery" and value not in user_profiles.RELAY_DELIVERY_VALUES:
                 raise ValueError("invalid relay preference")
             elif name == "calendar_delivery" and value not in user_profiles.CALENDAR_DELIVERY_VALUES:

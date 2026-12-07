@@ -1060,6 +1060,7 @@ CREATE TABLE IF NOT EXISTS user_profiles (
     google_scopes TEXT NOT NULL DEFAULT '{}',            -- JSON object: Google service -> off|readonly|full (bounded by the operator's ceiling; {} = unset = the whole ceiling)
     quick_notes_folder TEXT,                             -- folder below My files that quick notes are written to, no leading or trailing slash; NULL = unset
     correspondent_scopes TEXT,                           -- JSON array: scopes and the `web` token a correspondent's turn keeps beyond the default; NULL = none
+    weak_turn_scopes TEXT,                               -- JSON array: scopes a weak-surface (SMS) turn keeps beyond the default; NULL = none
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );

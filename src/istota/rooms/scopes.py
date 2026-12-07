@@ -225,18 +225,24 @@ def weak_turn_scopes(
     *,
     skill_index: Mapping[str, object],
 ) -> frozenset[str]:
-    """What ``user_id``'s weak-surface turns keep: `WEAK_TURN_DEFAULT_SCOPES` of
-    the scopes this index has. No ``web`` token, since the native web tools are
-    always on for a weak turn.
+    """What ``user_id``'s weak-surface turns keep: `WEAK_TURN_DEFAULT_SCOPES` and
+    the user's widening (`user_profiles.weak_turn_scopes`), of the scopes this
+    index has. No ``web`` token, since the native web tools are always on for a
+    weak turn; a stored ``web`` is an unknown name.
 
-    The per-user widening is not stored yet, so nothing is read and nothing is
-    refused; the setting plugs in here as ``read_stored`` and ``refused``.
+    As for `correspondent_scopes`, a refused name a hand-edited row carries is
+    dropped here too.
     """
+    from istota.user_profiles import (
+        WEAK_TURN_REFUSED_SCOPES,
+        stored_weak_turn_scopes,
+    )
+
     scopes, _tokens = _allowance(
         conn, user_id, skill_index=skill_index,
         default=WEAK_TURN_DEFAULT_SCOPES,
-        refused=(),
-        read_stored=None,
+        refused=WEAK_TURN_REFUSED_SCOPES,
+        read_stored=stored_weak_turn_scopes,
         setting="weak_turn_scopes",
     )
     return scopes
