@@ -464,6 +464,9 @@ interface MockChatRoom {
   color?: string | null;
   /** Set on a group-owned room, whose members are the group's. */
   group_id?: string | null;
+  email_thread?: boolean;
+  listed?: boolean;
+  read_only?: boolean;
 }
 interface MockChatTask {
   id: number;
@@ -758,6 +761,70 @@ const mockMemoryRevision = (content: string) =>
   createHash('sha256')
     .update(content.trim() ? content : '', 'utf8')
     .digest('hex');
+
+// An email thread room, so the mail cards render on the mock server. Its
+// history is the two fixed rows below, not tasks.
+const MOCK_MAIL_ROOM: MockChatRoom = {
+  id: 90,
+  token: 'email-thread-dinner',
+  name: 'Re: Dinner plans',
+  archived: false,
+  created_at: new Date().toISOString(),
+  updated_at: new Date().toISOString(),
+  email_thread: true,
+  listed: true,
+  read_only: true,
+};
+mockChatRooms.push(MOCK_MAIL_ROOM);
+
+function mockMailRoomHistory() {
+  const sentAt = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+  const labels = { 'carol@example.com': 'you', 'istota@bot.example.com': 'Istota' };
+  return [
+    {
+      role: 'user',
+      msg_id: 900001,
+      text: 'Thursday works for me.',
+      created_at: sentAt,
+      received_mail: {
+        from: { name: 'Alice Ash', address: 'alice@ext.example' },
+        to: [{ name: '', address: 'istota@bot.example.com' }],
+        cc: [
+          { name: '', address: 'carol@example.com' },
+          { name: 'Bob', address: 'bob@ext.example' },
+        ],
+        date: sentAt,
+        subject: 'Re: Dinner plans',
+        attachments: [{ filename: 'menu.pdf', size: 48213 }],
+        new_text: 'Thursday works for me. Shall we say 19:30 at the usual place?',
+        rest: 'On Mon, Carol wrote:\n> Dinner this week?',
+        labels,
+        message_id: '<a2@ext.example>',
+        in_reply_to: '<root@example.com>',
+        sender_check: 'verified',
+        trusted: true,
+      },
+    },
+    {
+      role: 'assistant',
+      msg_id: 900002,
+      task_id: 900002,
+      text: 'Thursday at 19:30 is on your calendar.',
+      created_at: new Date().toISOString(),
+      mail: {
+        to: ['carol@example.com'],
+        cc: [],
+        subject: 'Re: Dinner plans',
+        state: 'sent',
+        body:
+          'Done. Dinner with Alice is on your calendar for Thursday, 19:30 to 21:30, at the usual place.\n\n' +
+          'Alice asked whether Bob is coming; nothing in the thread says, so I left him off the invitation.\n\n' +
+          'Istota',
+        labels,
+      },
+    },
+  ];
+}
 
 const mockChatTasks = new Map<number, MockChatTask>();
 // Past the seeded ids, or a created room would take one of theirs.
@@ -2301,6 +2368,15 @@ const chatHandler: MockHandler = ({ url, method, body }) => {
   if (msgMatch && method === 'GET') {
     const room = mockChatRooms.find((r) => r.id === Number(msgMatch[1]));
     if (!room) return { error: 'room not found' };
+    if (room === MOCK_MAIL_ROOM) {
+      return {
+        messages: mockMailRoomHistory(),
+        active_task: null,
+        active_tasks: [],
+        has_more: false,
+        oldest_cursor: null,
+      };
+    }
     const q = new URL(`http://x${url}`).searchParams;
     const limit = Math.max(1, Math.min(Number(q.get('limit') || '50'), 200));
     const beforeTs = q.get('before_ts');
