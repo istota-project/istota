@@ -21,6 +21,8 @@ istota-skill money import-csv …
 
 The same operations are reachable operator-side as `istota money <op> -u USER`. See the [CLI reference](../reference/cli.md#money).
 
+Ledgers are read outside the sandbox, by the web process, the skill CLI and the scheduler, while a task can write the ledger folder. So a ledger may not run code. Money refuses, saying why, a ledger that names a plugin other than beancount's own (`beancount.plugins.*`), sets `insert_pythonpath` or `documents`, passes a non-literal config to `check_average_cost`, `check_commodity` or `commodity_attr`, or includes a file outside the ledger's folder. No pickle cache is read or written. `money query` accepts only `SELECT`, `BALANCES`, `JOURNAL` and `PRINT` statements.
+
 ## Transaction sync
 
 Monarch Money sync uses a stored cookie pair (`session_id`, `csrftoken`) in the encrypted secrets table — both keys are required. `debug-monarch` is a whoami probe for checking the credentials are still live before blaming the sync.
@@ -111,7 +113,7 @@ On the Invoices page, **Preview** opens an invoice's PDF in the file viewer, and
 
 ### Payments
 
-`invoice paid` books the payment to the ledger: the bank account receives the invoice's stored total, and the income accounts are credited with the split recorded when the invoice was issued. Each service's work goes to its `income_account` (or `Income:<Service>`), and manual items go to `Income:Services`. A rate change after an invoice is issued does not change what its payment books.
+`invoice paid` books the payment to the ledger: the bank account receives the invoice's stored total, and the income accounts are credited with the split recorded when the invoice was issued. Each service's work goes to its `income_account` (or `Income:<Service>`), and manual items go to `Income:Services`. A rate change after an invoice is issued does not change what its payment books. The bank account and currency are those of the entity stored on the invoice, for `invoice paid` and automatic payment detection alike, so changing a client's entity later does not move an old invoice's payment. If that entity has been deleted, the payment is refused rather than guessed. An entity with open invoices cannot be deleted, and work billed under another entity cannot be added to an invoice.
 
 ### Invoice dates
 

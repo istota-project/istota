@@ -11,7 +11,7 @@ Heartbeat needs a configured on-disk workspace. The config file lives there, so 
 | `file-watch` | Monitors file age and existence. `path` must be in your own folder, `/Users/<you>/...`; anything else, a `..` or a symlink reads as not found |
 | `shell-command` | Runs a command and evaluates a condition (**admin-only**) |
 | `url-health` | Checks HTTP status codes (**admin-only**, granted hosts only) |
-| `calendar-conflicts` | Detects overlapping calendar events |
+| `calendar-conflicts` | Detects overlapping timed events on your own calendars within `lookahead_hours` (default 24), counted from now in your timezone. All-day events are not counted |
 | `task-deadline` | Finds open items in TASKS.md (`@due(YYYY-MM-DD)` or `due: YYYY-MM-DD`) that are overdue or due within `warn_hours_before` (default 24). Dates are read in your timezone: an item warns from `warn_hours_before` ahead of the start of its date, and is overdue from the midnight after it |
 | `self-check` | Runs the `istota doctor` check registry and reports its verdict, including a live model execution test |
 
@@ -58,3 +58,5 @@ For an immediate health check, independent of the heartbeat schedule, run `istot
 ## Configuration
 
 Heartbeat checks are defined in HEARTBEAT.md as markdown with embedded TOML, similar to CRON.md. The scheduler evaluates checks every `[scheduler] heartbeat_check_interval` seconds (default 60; `0` turns heartbeat off).
+
+A HEARTBEAT.md that does not parse, or whose `[settings]` or a check has the wrong shape (`settings = "quiet"`, say), is skipped and logged with its owner, and no checks run for that user until it is fixed; the web editor reports where the error is. Other users' checks are not affected, and a check that fails in some other unexpected way costs only that check.

@@ -44,7 +44,7 @@ Heartbeat and cron shell commands run in the task sandbox with the same environm
 
 ## Filesystem sandbox (bubblewrap)
 
-When `sandbox_enabled = true` (default), each task's tools run inside a `bwrap` mount namespace with PID isolation: one tool server per task attempt, which runs every Read, Write, Edit, Grep, Glob, Bash, BashOutput and KillShell call on either brain. A background job started with Bash is in the same namespace and cgroup, and it ends with the attempt.
+When `sandbox_enabled = true` (default), each task's tools run inside a `bwrap` mount namespace with PID isolation: one tool server per task attempt, which runs every Read, Write, Edit, Grep, Glob, Bash, BashOutput and KillShell call on either brain. A background job started with Bash is in the same namespace and cgroup, and it ends with the attempt. A foreground Bash call that names no `timeout` is stopped after 120 seconds, and one that names a timeout is capped at the task's own (`[scheduler] task_timeout_minutes`); a background job has no timeout unless the call names one. Grep checks a 120-second deadline between files and returns what it found so far. A command blocked in a read on a FUSE mount survives its kill until the read returns, but the call still comes back as timed out.
 
 **Every task sees**:
 

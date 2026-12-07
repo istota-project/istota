@@ -155,6 +155,8 @@ The bot invokes `istota-skill google_workspace <args>` (the skill wrapper); the 
 
 - OAuth tokens are stored in the database, scoped per-user
 - The access token is routed through the credential proxy (`GOOGLE_WORKSPACE_CLI_TOKEN` is stripped from the subprocess env and injected server-side)
+- Each call runs `gws` with a fresh, private config directory created outside the sandbox and removed after the call, so Google's API descriptions are fetched per call rather than cached where a task could plant one that sends the token elsewhere
+- `--sanitize` and the `modelarmor` service are refused (`gws_argument_refused`): Model Armor builds its host from an unvalidated location, which could send the token to another server
 - Network isolation allowlists specific Google API hosts (googleapis.com subdomains) when the user's Google credentials are present (authorized via the credential set, decoupled from prompt-time skill selection)
 - Users can only access their own Google account data
 - The skill sends data to Google, so a scheduled job with limited network access needs a `skill:google_workspace` approval on its Network access card before it can use it (see [egress](../architecture/egress.md))
