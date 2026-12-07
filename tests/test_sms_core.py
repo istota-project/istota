@@ -1519,23 +1519,64 @@ class TestATextedAnswerSmsMayNotGive:
         with db.get_db(config.db_path) as conn:
             assert db.get_task(conn, own).status == "pending"
 
-    def test_yes_does_not_reach_a_scheduled_task_parked_in_the_sms_room(self, tmp_path):
+    def _job(self, conn, room):
+        job = db.create_task(conn, prompt="nightly", user_id="alice",
+                             source_type="scheduled", conversation_token=room)
+        db.set_task_confirmation(conn, job, "Send the summary?")
+        return job
+
+    def test_yes_to_a_scheduled_task_parked_in_the_sms_room_is_refused(self, tmp_path):
+        """SMS may not approve it, and the YES must not become a task, whose
+        `cancel_for_conversation` would cancel the question it points to."""
         config, room = self._setup(tmp_path)
         with db.get_db(config.db_path) as conn:
-            job = db.create_task(conn, prompt="nightly", user_id="alice",
-                                 source_type="scheduled", conversation_token=room)
-            db.set_task_confirmation(conn, job, "Send the summary?")
+            job = self._job(conn, room)
+            tasks_before = conn.execute("SELECT count(*) FROM tasks").fetchone()[0]
 
-        result, _ = self._send(config, "yes", 1)
+        result, calls = self._send(config, "yes", 1)
 
-        # Not this chat's question, so the text is an ordinary turn.
-        assert result.disposition == "task"
+        assert result.disposition == "confirmation_refused"
+        assert result.task_id is None
+        assert calls == [self.REFUSAL]
         with db.get_db(config.db_path) as conn:
-            assert db.get_task(conn, job).status != "pending"
+            assert db.get_task(conn, job).status == "pending_confirmation"
+            assert conn.execute("SELECT count(*) FROM tasks").fetchone()[0] == tasks_before
             assert conn.execute(
                 "SELECT count(*) FROM task_logs WHERE task_id = ? AND message = ?",
                 (job, "User confirmed task"),
             ).fetchone()[0] == 0
+
+    def test_no_to_a_scheduled_task_parked_in_the_sms_room_declines_it(self, tmp_path):
+        """A weak surface may decline a question it was sent (Design 6)."""
+        config, room = self._setup(tmp_path)
+        with db.get_db(config.db_path) as conn:
+            job = self._job(conn, room)
+
+        result, calls = self._send(config, "no", 1)
+
+        assert result.disposition == "confirmation_answer"
+        assert calls == ["Task cancelled."]
+        with db.get_db(config.db_path) as conn:
+            assert db.get_task(conn, job).status == "cancelled"
+
+    def test_yes_reaches_an_sms_question_behind_a_newer_job_question(self, tmp_path):
+        config, room = self._setup(tmp_path)
+        with db.get_db(config.db_path) as conn:
+            own = db.create_task(conn, prompt="delete it", user_id="alice",
+                                 source_type="sms", conversation_token=room,
+                                 output_target="sms")
+            db.set_task_confirmation(conn, own, "May I delete it?")
+            job = self._job(conn, room)
+            conn.execute("UPDATE tasks SET created_at = datetime('now', '+1 minute') "
+                         "WHERE id = ?", (job,))
+
+        result, calls = self._send(config, "yes", 1)
+
+        assert result.disposition == "confirmation_answer"
+        assert calls == ["Confirmed."]
+        with db.get_db(config.db_path) as conn:
+            assert db.get_task(conn, own).status == "pending"
+            assert db.get_task(conn, job).status == "pending_confirmation"
 
 
 # ---------------------------------------------------------------------------

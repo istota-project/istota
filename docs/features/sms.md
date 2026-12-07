@@ -23,7 +23,7 @@ A request you send by text runs with a short list of skills. These are always av
 - `transcribe` and `whisper`: read text in an image and transcribe audio
 - `webui`: links to pages of the web app, such as the page where you can approve something
 
-Web search and reading web pages also work. Everything else is out of reach: your files, your memory, your mail, your credentials, the browser's saved sign-ins, and every other skill. `USER.md` and your per-skill additions still load, since a text cannot change them. Dated memories, recalled memories, knowledge facts and playbooks do not, because the text would be the search query and the answer goes to whoever holds the number. The assistant is told this, and says so when you ask for something a text cannot do.
+Web search and reading web pages also work. Everything else is out of reach: your files, your memory, your [groups](groups.md)' folders and notes, your mail, your credentials, the browser's saved sign-ins, and every other skill. `USER.md` and your per-skill additions still load, since a text cannot change them. Dated memories, recalled memories, knowledge facts and playbooks do not, because the text would be the search query and the answer goes to whoever holds the number. The assistant is told this, and says so when you ask for something a text cannot do.
 
 You can add skills to the list in Settings → Preferences → Text messages. The card is shown only when a number is assigned to you. It lists the defaults as fixed and the skills you may add as checkboxes. An administrator can set the same list in a [settings plan](../configuration/declarative-settings.md) as the profile field `weak_turn_scopes`; a list set there is marked managed on the page.
 
@@ -37,7 +37,7 @@ A text can approve only a question the assistant asked you by text, in your SMS 
 
 Some questions are never approved by text, even in your SMS chat: a relay question or room post, a purchase, a recovery-code fill, a location share, and an assignment waiting to be activated. `yes` to one of those answers "This needs approval on the web, in Talk or in WhatsApp. It's in your notifications." and leaves the question waiting. Approve it from the notification bell, which shows the full preview with a Confirm button. Where web chat shows the question's card, the card has the same Confirm. `no` declines it, since declining only stops something. `yes trust` by text approves what it may and trusts nobody, and `!confirm <id> trust` is refused.
 
-A scheduled job that delivers into your SMS chat is not answered by a bare text either; its question goes to the bell.
+A question a scheduled job asks in your SMS chat is not approved by text either. `yes` gets the same answer and leaves it waiting in the bell, and `no` declines it.
 
 ### What a text cannot ask for
 
@@ -51,14 +51,16 @@ A text may read what its own turn could reach and may stop things. It may not st
 
 | Command | By SMS |
 |---|---|
-| `!help`, `!status`, `!models`, `!usage`, `!skills`, `!steer`, `!untrust` | Work as anywhere. |
+| `!help`, `!models`, `!usage`, `!skills`, `!untrust` | Work as anywhere. |
+| `!status` | Lists only the tasks you asked by text in your SMS chat. |
+| `!steer` | Steers the newest running task you asked by text in your SMS chat, never a scheduled job's. |
 | `!stop` | Stops the task running in your SMS chat, or one named by id in that chat. |
 | `!confirm`, `!yes`, `!no` | Only questions asked in your SMS chat; see [Approvals](#approvals). |
 | `!brain`, `!room` | Show the setting; changing it is refused. `!room notes` is refused. |
 | `!cron` | `!cron disable <name>` works; listing jobs and `!cron enable` are refused. |
 | `!relay` | `reply`, `list`, `blocked`, `block` and `cancel` work; `show` and `unblock` are refused. |
 | `!drafts` | `!drafts discard <id>` works, without naming the recipients or subject; listing and `send` are refused. |
-| `!more` | Only for a task in your SMS chat. |
+| `!more` | Only for a task you asked by text in your SMS chat. |
 | `!retry`, `!resume` | Only for a task you asked by text in your SMS chat, and running a scheduled job or briefing now is refused. Text-message tasks cannot be re-run from any chat today, so in practice neither works by SMS. |
 | `!memory`, `!search`, `!export`, `!trust`, `!flagged`, `!unflag`, `!arr` | Refused. |
 

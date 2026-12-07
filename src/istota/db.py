@@ -2681,6 +2681,7 @@ def get_pending_confirmation(
     conversation_token: str,
     *,
     user_id: str | None = None,
+    source_type: str | None = None,
 ) -> Task | None:
     """
     Get a task that is pending confirmation for a conversation.
@@ -2688,7 +2689,8 @@ def get_pending_confirmation(
     Returns the most recent task awaiting confirmation, or None if none found.
     ``user_id`` narrows it to that user's tasks, for a caller answering on
     their behalf from somewhere else (a private room answering a shared room's
-    park).
+    park). ``source_type`` narrows it to tasks of that source, in the query,
+    so a newer park of another source cannot hide an older one of this.
     """
     refs = _room_ref_tokens(conn, conversation_token, include_surface_refs=False)
     marks = ", ".join("?" for _ in refs)
@@ -2699,10 +2701,11 @@ def get_pending_confirmation(
         WHERE conversation_token IN ({marks})
         AND status = 'pending_confirmation'
         AND (? IS NULL OR user_id = ?)
+        AND (? IS NULL OR source_type = ?)
         ORDER BY created_at DESC
         LIMIT 1
         """,
-        (*refs, user_id, user_id),
+        (*refs, user_id, user_id, source_type, source_type),
     )
     row = cursor.fetchone()
     if not row:

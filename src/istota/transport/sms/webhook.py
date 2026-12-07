@@ -67,21 +67,38 @@ def _own_parked_confirmation(conn, user_id: str, token: str):
     is parked in that task.
 
     Path A is unreachable from SMS (no Talk response id), so this is Path B
-    alone: a question an SMS task parked in this SMS conversation, the filter
-    the WhatsApp twin applies. A cron job delivering into the room is not this
-    chat's question (#1127). `!confirm <id> yes|no` reaches only this chat's
-    questions too.
+    alone: the newest question an SMS task parked in this SMS conversation,
+    selected in the query, so a newer park of another source cannot hide it.
+    A cron job delivering into the room is not this chat's question (#1127;
+    `_other_parked_confirmation`). `!confirm <id> yes|no` reaches only this
+    chat's questions too.
     """
-    if conn.execute(
+    if _deleted_room_alias(conn, token):
+        return None
+    return db.get_pending_confirmation(conn, token, user_id=user_id, source_type="sms")
+
+
+def _other_parked_confirmation(conn, user_id: str, token: str):
+    """The newest question another source parked in this SMS conversation (a
+    cron job whose room is the SMS room), or ``None``.
+
+    SMS may not approve it. A bare answer to it is still handled here rather
+    than falling through to task creation, whose `cancel_for_conversation`
+    would cancel the question a YES is sent to approve elsewhere (#1127).
+    """
+    if _deleted_room_alias(conn, token):
+        return None
+    return db.get_pending_confirmation(conn, token, user_id=user_id)
+
+
+def _deleted_room_alias(conn, token: str) -> bool:
+    """Whether ``token`` is the alias of a room that was deleted: its history
+    went with the room, and so did any question parked under it."""
+    return bool(conn.execute(
         "SELECT 1 FROM room_token_migration WHERE old_token=?", (token,),
-    ).fetchone() and db.get_room(
+    ).fetchone()) and db.get_room(
         conn, db._canonical_room_token(conn, token, cross_surface=False),
-    ) is None:
-        return None
-    task = db.get_pending_confirmation(conn, token, user_id=user_id)
-    if task is None or task.user_id != user_id or task.source_type != "sms":
-        return None
-    return task
+    ) is None
 
 
 def record_sms_turn(
@@ -207,13 +224,18 @@ def handle_provider_event(
         # No ambiguity arm: this conversation holds at most one parked
         # question, so there is never a set to disambiguate. The listing arm
         # existed only for Path C's "any surface" fallthrough.
-        parked = _own_parked_confirmation(conn, user_id, token)
+        parked = (
+            _own_parked_confirmation(conn, user_id, token)
+            or _other_parked_confirmation(conn, user_id, token)
+        )
         if parked is not None:
             turn = record_sms_turn(conn, config, user_id, text, record_only=True)
-            # A yes SMS may not give (a relay-held park from before #1127) is
-            # answered here and leaves the question parked for the bell. It
-            # must not fall through to task creation, whose
-            # `cancel_for_conversation` would cancel that very question.
+            # A yes SMS may not give (a relay-held park from before #1127, or
+            # a cron job's question in this room) is answered here and leaves
+            # the question parked for the bell. It must not fall through to
+            # task creation, whose `cancel_for_conversation` would cancel that
+            # very question. A no declines either: a weak surface may decline
+            # what it was asked.
             if answer.approve and not confirmations.weak_surface_may_approve(
                 conn, parked, "sms",
             ):
