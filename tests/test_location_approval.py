@@ -3,6 +3,7 @@
 from datetime import datetime, timedelta, timezone
 import asyncio
 import json
+import sqlite3
 from unittest.mock import patch
 
 import pytest
@@ -313,6 +314,48 @@ def test_timed_request_refuses_unowned_or_synthetic_turn(env, change):
         with pytest.raises(RequestError):
             request(conn, config, ident, **options)
         assert conn.execute("SELECT count(*) FROM location_share_grants").fetchone()[0] == 0
+
+
+def _from_surface(config, room, surface):
+    ident = turn(config, room)
+    with db.get_db(config.db_path) as conn:
+        conn.execute("UPDATE tasks SET status='running', source_type=? WHERE id=?", (surface, ident))
+        conn.execute("UPDATE messages SET origin_surface=? WHERE task_id=?", (surface, ident))
+    return ident
+
+
+class TestWeakTurn:
+    """#1127: a weak-surface turn cannot raise a location share or snapshot."""
+
+    def test_an_sms_turn_is_refused_before_anything_is_held(self, env):
+        config, room = env
+        ident = _from_surface(config, room, "sms")
+        with db.get_db(config.db_path) as conn:
+            with pytest.raises(RequestError, match="^weak_surface$"):
+                request(conn, config, ident)
+            with pytest.raises(RequestError, match="^weak_surface$"):
+                sharing.share_location_snapshot(conn, config, actor_user_id="alice", task_id=ident,
+                                                request_key="snap", now=NOW, room="Hiking")
+            assert conn.execute("SELECT count(*) FROM location_share_grants").fetchone()[0] == 0
+            assert conn.execute("SELECT count(*) FROM whatsapp_skill_requests").fetchone()[0] == 0
+
+    def test_a_whatsapp_turn_is_admitted(self, env):
+        config, room = env
+        ident = _from_surface(config, room, "whatsapp")
+        with db.get_db(config.db_path) as conn:
+            task = sharing._interactive_task(conn, config, actor_user_id="alice", task_id=ident)
+            assert task.id == ident and task.source_type == "whatsapp"
+
+    def test_a_read_error_refuses(self, env, monkeypatch):
+        def broken(conn, task):
+            raise sqlite3.OperationalError("disk I/O error")
+
+        config, room = env
+        ident = _from_surface(config, room, "web")
+        monkeypatch.setattr("istota.rooms.scopes.is_weak_turn", broken)
+        with db.get_db(config.db_path) as conn:
+            with pytest.raises(RequestError, match="^weak_surface$"):
+                request(conn, config, ident)
 
 
 def test_private_origin_requires_target_and_preserves_frozen_terms(env):

@@ -640,6 +640,11 @@ def _clean_turn(conn, config, task, recipient_user_id: str, *, post_text: str | 
     """
     if task.source_type not in _CLEAN_TURN_SURFACES:
         return False
+    # The prompt is the sender's own text, but SMS cannot prove who the sender
+    # is (#1127): a weak turn's ask is always held for a strong-surface yes.
+    from istota.rooms.scopes import weak_turn_refused
+    if weak_turn_refused(conn, task):
+        return False
     # A guest's turn (multiplayer D2): the prompt is somebody else's words,
     # run as the host, so it can vouch for nothing the host would send.
     if getattr(task, "guest_participant_id", None) is not None:

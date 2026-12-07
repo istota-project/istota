@@ -19,7 +19,8 @@ if TYPE_CHECKING:
     from istota.notifications.store import RaiseResult
 
 OPEN_STATES = ("held", "authorized", "filled")
-_PUBLIC_REASONS = frozenset({"card_not_found", "card_paused", "card_expired", "wallet_request_limit", "over_ceiling"})
+_PUBLIC_REASONS = frozenset({"card_not_found", "card_paused", "card_expired", "wallet_request_limit", "over_ceiling",
+                             "weak_surface"})
 
 
 class WalletRefusal(ValueError):

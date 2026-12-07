@@ -708,6 +708,24 @@ def is_weak_turn(conn: sqlite3.Connection | None, task: "db.Task") -> bool:
     return False
 
 
+#: What a request function says when it refuses a weak turn (`weak_surface`).
+WEAK_SURFACE_REFUSAL = "This can't be asked by SMS. Ask from the web, Talk or WhatsApp."
+
+
+def weak_turn_refused(conn: sqlite3.Connection | None, task: "db.Task") -> bool:
+    """Whether a request function must refuse ``task`` as ``weak_surface``.
+
+    `is_weak_turn`, failing closed: the purchase, recovery-fill, location-share
+    and clean-turn gates refuse a task whose chain cannot be read (#1127).
+    """
+    try:
+        return is_weak_turn(conn, task)
+    except Exception as exc:
+        logger.warning("room_scopes: could not read whether task %s is a weak turn, refusing: %s",
+                       task.id, exc)
+        return True
+
+
 def _turn_chain(conn: sqlite3.Connection, task: "db.Task") -> "Iterator[db.Task | None]":
     """``task``, then each ancestor up `parent_task_id`. Ends in None where the
     chain breaks: a missing ancestor, a cycle or a chain past the limit."""

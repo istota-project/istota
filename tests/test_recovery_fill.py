@@ -1,5 +1,6 @@
 """One approved recovery fill spends one code through the private proxy."""
 import json
+import sqlite3
 
 import pytest
 
@@ -87,6 +88,59 @@ def test_noninteractive_refused_even_after_capture(recovery_env, sock, source):
         assert fill(proxy, sock)["reason"] == "recovery_fill_not_interactive"
     with db.get_db(config.db_path) as conn:
         assert generated.recovery_state(conn, "alice", NAME)["spent"] == []
+
+
+class TestWeakTurn:
+    """#1127: a weak-surface turn can neither ask for a fill nor claim one."""
+
+    def _as(self, env, source, parent=None):
+        config, task = env
+        with db.get_db(config.db_path) as conn:
+            conn.execute("UPDATE tasks SET source_type=?, parent_task_id=? WHERE id=?", (source, parent, task))
+
+    @pytest.mark.parametrize("captured", [False, True], ids=["request", "enrollment-claim"])
+    def test_an_sms_turn_is_refused(self, recovery_env, sock, captured):
+        from istota.rooms.scopes import WEAK_SURFACE_REFUSAL
+
+        config, _ = recovery_env
+        self._as(recovery_env, "sms")
+        with proxy_for(recovery_env, sock) as proxy:
+            if captured:
+                proxy._captured_codes_this_attempt[NAME] = "acme.example"
+            assert fill(proxy, sock) == {"reason": "weak_surface", "error": WEAK_SURFACE_REFUSAL}
+        with db.get_db(config.db_path) as conn:
+            assert generated.recovery_state(conn, "alice", NAME)["spent"] == []
+            assert conn.execute("SELECT count(*) FROM recovery_fill_authorizations").fetchone()[0] == 0
+            assert conn.execute("SELECT count(*) FROM whatsapp_skill_requests").fetchone()[0] == 0
+
+    def test_a_whatsapp_turn_is_held_for_approval(self, recovery_env, sock):
+        self._as(recovery_env, "whatsapp")
+        with proxy_for(recovery_env, sock) as proxy:
+            assert fill(proxy, sock) == {"held": True}
+
+    def test_a_subtask_of_an_sms_turn_is_refused(self, recovery_env):
+        from istota.credentials import recovery_fill
+
+        config, task = recovery_env
+        with db.get_db(config.db_path) as conn:
+            parent = db.create_task(conn, user_id="alice", source_type="sms")
+        # `subtask` is not interactive either; `talk` isolates the chain's answer.
+        self._as(recovery_env, "talk", parent)
+        with db.get_db(config.db_path) as conn:
+            with pytest.raises(recovery_fill.RecoveryFillError, match="weak_surface"):
+                recovery_fill.request(conn, user_id="alice", task_id=task, name=NAME, host="acme.example")
+
+    def test_a_read_error_refuses(self, recovery_env, monkeypatch):
+        from istota.credentials import recovery_fill
+
+        def broken(conn, task):
+            raise sqlite3.OperationalError("disk I/O error")
+
+        monkeypatch.setattr("istota.rooms.scopes.is_weak_turn", broken)
+        config, task = recovery_env
+        with db.get_db(config.db_path) as conn:
+            with pytest.raises(recovery_fill.RecoveryFillError, match="weak_surface"):
+                recovery_fill.request(conn, user_id="alice", task_id=task, name=NAME, host="acme.example")
 
 
 @pytest.mark.parametrize("case,reason", [("format", "recovery_fill_format"), ("empty", "recovery_none_left"),

@@ -10,7 +10,7 @@ from istota import db, location
 from istota.location.logic import location_snapshot
 from istota.relay.requests import RequestError, _question_response, _validate_input, write_transaction
 from istota.rooms import private_replies
-from istota.rooms.scopes import canonical_token, is_current_member
+from istota.rooms.scopes import canonical_token, is_current_member, weak_turn_refused
 
 
 def _interactive_task(conn, config, *, actor_user_id, task_id):
@@ -22,6 +22,8 @@ def _interactive_task(conn, config, *, actor_user_id, task_id):
             or task.parent_task_id or task.command or task.skill or task.scheduled_job_id
             or task.guest_participant_id is not None):
         raise RequestError("unsupported_origin")
+    if weak_turn_refused(conn, task):
+        raise RequestError("weak_surface")
     own = canonical_token(conn, task.conversation_token)
     message = conn.execute(
         "SELECT m.*, p.kind AS participant_kind, p.user_id AS participant_user_id "

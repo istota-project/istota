@@ -8,6 +8,7 @@ setting, and reset when an attempt starts.
 """
 import asyncio
 import json
+import sqlite3
 from unittest.mock import patch
 
 import pytest
@@ -418,6 +419,49 @@ class TestTheRule:
         again = hold(setup)
         assert again["status"] == "queued" and again["approval"] == "clean_turn"
         assert again["request_id"] == first["request_id"]
+
+
+class TestAWeakTurn:
+    """#1127: an SMS turn is never clean, though its prompt is the sender's own text."""
+
+    def _clean(self, config, ident, source):
+        with db.get_db(config.db_path) as conn:
+            conn.execute("UPDATE tasks SET source_type=? WHERE id=?", (source, ident))
+            return requests._clean_turn(conn, config, db.get_task(conn, ident), "bob")
+
+    def test_the_same_turn_is_clean_on_every_surface_but_sms(self, setup):
+        config, ident, _, _ = setup
+        set_prompt(config, ident, "Ask Bob what time dinner is")
+        adapter_for(config, ident).on_event(relay_call())
+        assert self._clean(config, ident, "web") is True
+        assert self._clean(config, ident, "whatsapp") is True
+        assert self._clean(config, ident, "sms") is False
+
+    def test_a_read_error_is_not_clean(self, setup, monkeypatch):
+        def broken(conn, task):
+            raise sqlite3.OperationalError("disk I/O error")
+
+        config, ident, _, _ = setup
+        set_prompt(config, ident, "Ask Bob what time dinner is")
+        adapter_for(config, ident).on_event(relay_call())
+        monkeypatch.setattr("istota.rooms.scopes.is_weak_turn", broken)
+        assert self._clean(config, ident, "web") is False
+
+    def test_an_sms_ask_is_held_for_approval(self, setup):
+        from istota.transport.sms import sms_conversation_token
+
+        config, ident, _, sent = setup
+        config.sms.enabled = True
+        config.sms.max_segments = 10
+        config.users["alice"].sms_phone_number = "+15550001111"
+        with db.get_db(config.db_path) as conn:
+            conn.execute("UPDATE tasks SET source_type='sms', conversation_token=? WHERE id=?",
+                         (sms_conversation_token("alice"), ident))
+        result = queue_with(setup, "Ask Bob what time dinner is", [relay_call()])
+        assert result["status"] == "held" and result["needs_confirmation"]
+        assert "approval" not in result
+        asyncio.run(requests.drain_requests(config))
+        assert not sent
 
 
 class TestTheApprovalIsShown:

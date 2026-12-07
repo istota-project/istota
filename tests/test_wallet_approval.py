@@ -123,8 +123,8 @@ def test_cleanup_continues_when_wallet_expiry_fails(wallet_env):
         run_cleanup_checks(config)
 
 
-# SMS left these two in #1127: an SMS turn withholds `wallet` and every scope
-# beyond its allowlist, so `unavailable_reason` refuses it before any preview.
+# SMS left these two in #1127: `unavailable_reason` refuses an SMS turn as
+# `weak_surface` before any preview (tests/test_wallet_policy.py::TestWeakTurn).
 @pytest.mark.parametrize("surface", ["whatsapp"])
 def test_phone_purchase_refuses_a_truncated_preview(wallet_env, surface):
     path, config, _, task_id = wallet_env
