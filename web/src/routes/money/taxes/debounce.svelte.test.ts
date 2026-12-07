@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte';
 import { fillApiDouble, type ApiDouble } from '$lib/test/apiDouble';
-import type { TaxEstimateResponse } from '$lib/money/api';
+import type { EarnerFigures, TaxEstimateResponse, TaxInputs } from '$lib/money/api';
 
 const api = vi.hoisted(() => ({}) as ApiDouble);
 vi.mock('$lib/api', () => api);
@@ -47,7 +47,6 @@ const ZERO_FIELDS = [
   'state_quarterly_amount',
   'quarters_remaining',
   'ss_wage_base',
-  'se_ss_wages',
 ];
 
 function estimate(): TaxEstimateResponse {
@@ -87,7 +86,54 @@ function estimate(): TaxEstimateResponse {
     federal_required_annual_payment: noPriorYear(),
     state_required_annual_payment: noPriorYear(),
     state_safe_harbor: null,
+    earners: { you: figures(), spouse: null },
+    inputs: inputs(),
   } as unknown as TaxEstimateResponse;
+}
+
+function figures(overrides: Partial<EarnerFigures> = {}): EarnerFigures {
+  return {
+    se_income_ytd: 0,
+    se_income_annualized: 0,
+    se_net_earnings: 0,
+    se_tax: 0,
+    half_se_deduction: 0,
+    wages_annualized: 0,
+    ss_wages_annualized: 0,
+    ss_wage_base_left: 0,
+    medicare_wages: 0,
+    federal_withholding: 0,
+    state_withholding: 0,
+    w2_months: 12,
+    ...overrides,
+  };
+}
+
+function inputs(
+  overrides: {
+    you?: Partial<TaxInputs['you']>;
+    spouse?: Partial<TaxInputs['spouse']>;
+    federal_estimated_paid?: number;
+    state_estimated_paid?: number;
+  } = {},
+): TaxInputs {
+  const earner = {
+    wages: 0,
+    ss_wages: null,
+    federal_withholding: 0,
+    state_withholding: 0,
+    w2_months: 12,
+  };
+  return {
+    federal_estimated_paid: overrides.federal_estimated_paid ?? 0,
+    state_estimated_paid: overrides.state_estimated_paid ?? 0,
+    you: { ...earner, ...overrides.you },
+    spouse: { ...earner, se_income_ytd: 0, ...overrides.spouse },
+  };
+}
+
+function group(name: string) {
+  return within(screen.getByRole('group', { name }));
 }
 
 function noPriorYear() {
@@ -105,6 +151,7 @@ function noPriorYear() {
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
+  vi.clearAllMocks();
 });
 
 describe('taxes recalculation debounce', () => {
@@ -112,7 +159,8 @@ describe('taxes recalculation debounce', () => {
     vi.mocked(getTaxEstimate).mockResolvedValue(estimate());
     vi.mocked(recalculateTaxEstimate).mockResolvedValue(estimate());
     const view = render(Page);
-    const input = await screen.findByLabelText('W-2 income YTD');
+    await screen.findByRole('group', { name: 'Your income' });
+    const input = group('Your income').getByLabelText('W-2 wages YTD (box 1)');
     vi.useFakeTimers();
     await fireEvent.input(input, { target: { value: '1000' } });
     view.unmount();
@@ -124,13 +172,132 @@ describe('taxes recalculation debounce', () => {
     vi.mocked(getTaxEstimate).mockResolvedValue(estimate());
     vi.mocked(recalculateTaxEstimate).mockResolvedValue(estimate());
     render(Page);
-    const input = await screen.findByLabelText('W-2 income YTD');
+    await screen.findByRole('group', { name: 'Your income' });
+    const input = group('Your income').getByLabelText('W-2 wages YTD (box 1)');
     expect(screen.queryByText('Method')).toBeNull();
     vi.useFakeTimers();
     await fireEvent.input(input, { target: { value: '1000' } });
     await vi.advanceTimersByTimeAsync(1000);
     expect(recalculateTaxEstimate).toHaveBeenCalledTimes(1);
     expect(vi.mocked(recalculateTaxEstimate).mock.calls[0][0]).not.toHaveProperty('method');
+  });
+});
+
+describe("your income and your spouse's", () => {
+  const STORED = inputs({
+    you: { wages: 30_000, ss_wages: 25_000, federal_withholding: 4_000, state_withholding: 900 },
+    spouse: { wages: 20_000, federal_withholding: 2_500, w2_months: 6, se_income_ytd: 5_000 },
+    federal_estimated_paid: 1_000,
+    state_estimated_paid: 300,
+  });
+
+  const JOINT = { filing_status: 'mfj', filing_status_label: 'Married filing jointly' } as const;
+
+  function valueOf(groupName: string, label: string): string {
+    return (group(groupName).getByLabelText(label) as HTMLInputElement).value;
+  }
+
+  it('fills the fields from the stored inputs, not the annualized figures', async () => {
+    vi.mocked(getTaxEstimate).mockResolvedValue({
+      ...estimate(),
+      ...JOINT,
+      federal_withholding: 99_999,
+      inputs: STORED,
+    });
+    render(Page);
+    await screen.findByRole('group', { name: 'Your income' });
+    expect(valueOf('Your income', 'W-2 wages YTD (box 1)')).toBe('30000');
+    expect(valueOf('Your income', 'Social Security wages YTD (box 3)')).toBe('25000');
+    expect(valueOf('Your income', 'Federal withholding YTD')).toBe('4000');
+    expect(valueOf('Your income', 'State withholding YTD')).toBe('900');
+    expect(valueOf('Your income', 'W-2 employment months')).toBe('12');
+    expect(valueOf("Spouse's income", 'W-2 wages YTD (box 1)')).toBe('20000');
+    expect(valueOf("Spouse's income", 'Federal withholding YTD')).toBe('2500');
+    expect(valueOf("Spouse's income", 'W-2 employment months')).toBe('6');
+    expect(valueOf("Spouse's income", 'Self-employment net income YTD')).toBe('5000');
+    expect((screen.getByLabelText('Federal estimated paid') as HTMLInputElement).value).toBe(
+      '1000',
+    );
+    expect((screen.getByLabelText('State estimated paid') as HTMLInputElement).value).toBe('300');
+  });
+
+  it('leaves box 3 blank when it is the same as wages', async () => {
+    vi.mocked(getTaxEstimate).mockResolvedValue({
+      ...estimate(),
+      inputs: inputs({ you: { wages: 30_000 } }),
+    });
+    render(Page);
+    await screen.findByRole('group', { name: 'Your income' });
+    const box3 = group('Your income').getByLabelText(
+      'Social Security wages YTD (box 3)',
+    ) as HTMLInputElement;
+    expect(box3.value).toBe('');
+    expect(box3.placeholder).toBe('Same as wages');
+  });
+
+  it('has no spouse group off a joint return, and says saved figures are not counted', async () => {
+    vi.mocked(getTaxEstimate).mockResolvedValue({ ...estimate(), inputs: STORED });
+    render(Page);
+    await screen.findByRole('group', { name: 'Your income' });
+    expect(screen.queryByRole('group', { name: "Spouse's income" })).toBeNull();
+    expect(screen.queryByLabelText('Self-employment net income YTD')).toBeNull();
+    expect(
+      screen.getByText("Your spouse's figures are saved but not counted on this return."),
+    ).toBeTruthy();
+  });
+
+  it('says nothing about spouse figures that are all at their defaults', async () => {
+    vi.mocked(getTaxEstimate).mockResolvedValue(estimate());
+    render(Page);
+    await screen.findByRole('group', { name: 'Your income' });
+    expect(screen.queryByText(/saved but not counted/)).toBeNull();
+  });
+
+  it('shows the spouse group on a joint return, with no caption', async () => {
+    vi.mocked(getTaxEstimate).mockResolvedValue({ ...estimate(), ...JOINT, inputs: STORED });
+    render(Page);
+    expect(await screen.findByRole('group', { name: "Spouse's income" })).toBeTruthy();
+    expect(screen.queryByText(/saved but not counted/)).toBeNull();
+  });
+
+  it("posts only the spouse when the spouse's figure is edited", async () => {
+    vi.mocked(getTaxEstimate).mockResolvedValue({ ...estimate(), ...JOINT, inputs: STORED });
+    vi.mocked(recalculateTaxEstimate).mockResolvedValue(estimate());
+    render(Page);
+    await screen.findByRole('group', { name: "Spouse's income" });
+    vi.useFakeTimers();
+    await fireEvent.input(group("Spouse's income").getByLabelText('W-2 wages YTD (box 1)'), {
+      target: { value: '21000' },
+    });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(recalculateTaxEstimate).toHaveBeenCalledTimes(1);
+    const body = vi.mocked(recalculateTaxEstimate).mock.calls[0][0];
+    expect(Object.keys(body)).toEqual(['spouse']);
+    expect(body.spouse).toMatchObject({ wages: 21_000, se_income_ytd: 5_000, w2_months: 6 });
+  });
+
+  it('posts a cleared box 3 as the same as wages, and payments on their own', async () => {
+    vi.mocked(getTaxEstimate).mockResolvedValue({ ...estimate(), inputs: STORED });
+    vi.mocked(recalculateTaxEstimate).mockResolvedValue(estimate());
+    render(Page);
+    await screen.findByRole('group', { name: 'Your income' });
+    vi.useFakeTimers();
+    await fireEvent.input(
+      group('Your income').getByLabelText('Social Security wages YTD (box 3)'),
+      { target: { value: '' } },
+    );
+    await vi.advanceTimersByTimeAsync(1000);
+    let body = vi.mocked(recalculateTaxEstimate).mock.calls[0][0];
+    expect(Object.keys(body)).toEqual(['you']);
+    expect(body.you).toMatchObject({ wages: 30_000, ss_wages: null });
+    expect(body.you).not.toHaveProperty('se_income_ytd');
+
+    await fireEvent.input(screen.getByLabelText('Federal estimated paid'), {
+      target: { value: '2000' },
+    });
+    await vi.advanceTimersByTimeAsync(1000);
+    body = vi.mocked(recalculateTaxEstimate).mock.calls[1][0];
+    expect(body).toEqual({ federal_estimated_paid: 2_000, state_estimated_paid: 300 });
   });
 });
 
@@ -210,29 +377,117 @@ describe('SE tax explainer', () => {
     return (screen.getByText(/SE tax is 15\.3%/).textContent ?? '').replace(/\s+/g, ' ');
   }
 
-  it("says a single filer's wages used up the wage base", async () => {
+  it('says your own box 3 wages used up your wage base', async () => {
     const text = await explainer({
       filing_status: 'single',
       se_income_annualized: 100_000,
       w2_income_annualized: 184_500,
-      se_ss_wages: 184_500,
       se_tax: 2678.15,
+      earners: {
+        you: figures({
+          se_income_annualized: 100_000,
+          se_net_earnings: 92_350,
+          se_tax: 2678.15,
+          wages_annualized: 184_500,
+          ss_wages_annualized: 184_500,
+          ss_wage_base_left: 0,
+        }),
+        spouse: null,
+      },
     });
-    expect(text).toMatch(/Your W-2 wages \(\$184,500\.00\).*leaving \$0\.00 for SE income/);
-    expect(text).toContain('SE income pays only the 2.9% Medicare rate.');
-    expect(text).not.toContain("spouse's");
+    expect(text).toMatch(
+      /Your Social Security wages \(W-2 box 3, \$184,500\.00\) count against the 2026 Social Security wage base \(\$184,500\.00\) first, leaving \$0\.00 for your SE income\./,
+    );
+    expect(text).toContain('Your SE income pays only the 2.9% Medicare rate.');
+    expect(text).not.toContain('spouse');
   });
 
-  it("says a joint return's wages are taken to be the spouse's", async () => {
+  it("says your spouse's wages leave your wage base whole", async () => {
     const text = await explainer({
       filing_status: 'mfj',
       se_income_annualized: 100_000,
       w2_income_annualized: 120_000,
-      se_ss_wages: 0,
       se_tax: 14129.55,
+      earners: {
+        you: figures({
+          se_income_annualized: 100_000,
+          se_net_earnings: 92_350,
+          se_tax: 14129.55,
+          ss_wage_base_left: 184_500,
+        }),
+        spouse: figures({
+          wages_annualized: 120_000,
+          ss_wages_annualized: 120_000,
+          ss_wage_base_left: 64_500,
+        }),
+      },
     });
-    expect(text).toContain("taken to be your spouse's");
-    expect(text).not.toContain('Your W-2 wages');
+    expect(text).toContain(
+      "Your spouse's Social Security wages count against their own wage base, not yours.",
+    );
+    expect(text).not.toContain('taken to be');
+    expect(text).not.toContain('Your Social Security wages');
+  });
+
+  it('gives each spouse with SE tax a row and a sentence of their own', async () => {
+    vi.mocked(getTaxEstimate).mockResolvedValue({
+      ...estimate(),
+      filing_status: 'mfj',
+      filing_status_label: 'Married filing jointly',
+      ss_wage_base: 184_500,
+      se_income_ytd: 30_000,
+      se_income_annualized: 120_000,
+      se_tax: 16_955.82,
+      earners: {
+        you: figures({
+          se_income_ytd: 25_000,
+          se_income_annualized: 100_000,
+          se_net_earnings: 92_350,
+          se_tax: 14_129.55,
+          ss_wages_annualized: 150_000,
+          ss_wage_base_left: 34_500,
+        }),
+        spouse: figures({
+          se_income_ytd: 5_000,
+          se_income_annualized: 20_000,
+          se_net_earnings: 18_470,
+          se_tax: 2_826.27,
+          ss_wage_base_left: 184_500,
+        }),
+      },
+      inputs: inputs({ spouse: { se_income_ytd: 5_000 } }),
+    });
+    render(Page);
+    const yours = await screen.findByText('Your SE tax');
+    expect(yours.closest('.record-row')?.textContent).toContain('$14,129.55');
+    const theirs = screen.getByText("Spouse's SE tax");
+    expect(theirs.closest('.record-row')?.textContent).toContain('$2,826.27');
+    const total = screen.getByText('SE tax');
+    expect(total.closest('.record-row')?.textContent).toContain('$16,955.82');
+    const spouseIncome = screen.getByText(/Spouse's SE income/);
+    expect(spouseIncome.closest('.record-row')?.textContent).toContain('$5,000.00');
+    const ledger = screen.getByText(/^SE income \(net, through/);
+    expect(ledger.closest('.record-row')?.textContent).toContain('$25,000.00');
+
+    await fireEvent.click(screen.getByText('How SE tax works'));
+    const text = (screen.getByText(/SE tax is 15\.3%/).textContent ?? '').replace(/\s+/g, ' ');
+    expect(text).toContain('leaving $34,500.00 for your SE income');
+    expect(text).toContain('Your SE income above that pays only the 2.9% Medicare rate.');
+    expect(text).toContain('Each spouse has their own wage base');
+  });
+
+  it('has one SE tax row when only one spouse owes it', async () => {
+    vi.mocked(getTaxEstimate).mockResolvedValue({
+      ...estimate(),
+      filing_status: 'mfj',
+      se_tax: 1_000,
+      earners: { you: figures({ se_tax: 1_000 }), spouse: figures() },
+    });
+    render(Page);
+    await screen.findByText('SE tax');
+    expect(screen.queryByText('Your SE tax')).toBeNull();
+    expect(screen.queryByText("Spouse's SE tax")).toBeNull();
+    expect(screen.queryByText(/Spouse's SE income/)).toBeNull();
   });
 
   it('says nothing about the wage base under the $400 floor', async () => {
@@ -240,11 +495,19 @@ describe('SE tax explainer', () => {
       filing_status: 'single',
       se_income_annualized: 300,
       w2_income_annualized: 200_000,
-      se_ss_wages: 200_000,
       se_tax: 0,
+      earners: {
+        you: figures({
+          se_income_annualized: 300,
+          se_net_earnings: 0,
+          wages_annualized: 200_000,
+          ss_wages_annualized: 200_000,
+        }),
+        spouse: null,
+      },
     });
     expect(text).toContain('Under $400 of net earnings there is no SE tax.');
-    expect(text).not.toContain('Your W-2 wages');
+    expect(text).not.toContain('Social Security wages');
     expect(text).not.toContain('Medicare rate');
   });
 });
