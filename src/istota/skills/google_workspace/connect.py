@@ -105,7 +105,8 @@ def connect_link(argv: list[str]) -> dict:
 
     try:
         with db.get_db(config.db_path) as conn:
-            connected = db.has_google_token(conn, user_id)
+            # A row Google refused is not a connection: the link is the fix.
+            connected = db.google_token_state(conn, user_id) == "connected"
         link, delivered_to = secret_links.issue_and_queue(
             config, user_id=user_id, task_id=task_id, intent="google_connect", params={},
             compose=compose, check=_one_link_per_task(task_id),

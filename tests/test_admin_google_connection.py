@@ -1,5 +1,6 @@
 """Google configuration facts on the real admin Connections index."""
 
+import json
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -356,6 +357,28 @@ class TestConnectingFromALink:
         again = await client.get(CALLBACK)
         assert again.status_code == 302 and again.headers["location"] == "/istota/login"
         app._oauth.google.authorize_access_token.assert_awaited_once()
+
+    async def test_a_reconnect_clears_a_refused_token_and_closes_its_notice(
+            self, app, client, config):
+        # ISSUE-1125: the reconnect notice closes in the callback's own transaction.
+        from istota.notifications.resolvers import connected_service
+
+        with db.get_db(config.db_path) as conn:
+            db.upsert_google_token(conn, "alice", "a", "r", "2000-01-01T00:00:00+00:00",
+                                   json.dumps([DRIVE_RO]))
+            assert db.mark_google_token_refused(
+                conn, "alice", "Token has been expired or revoked.",
+                sealed_refresh_token=db.get_google_token(conn, "alice")["sealed_refresh_token"],
+            )
+            connected_service.write(conn, "alice", service="google", reason="expired")
+            conn.commit()
+        token, link = self._issue(config)
+        await self._post(client, token)
+        assert (await client.get(CALLBACK)).headers["location"] == CONNECTED
+        with db.get_db(config.db_path) as conn:
+            assert db.google_token_state(conn, "alice") == "connected"
+        (reconnect,) = [n for n in self._notices(config) if n["source"] == "connected_service"]
+        assert reconnect["state"] == "resolved" and reconnect["resolved_by"] == "reconnect"
 
     async def test_an_abandoned_consent_leaves_the_link_consent_started(self, app, client, config):
         # #1000: pressing Continue is not a connection. Nothing came back from Google.

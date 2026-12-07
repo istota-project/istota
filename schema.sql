@@ -949,6 +949,10 @@ CREATE TABLE IF NOT EXISTS google_oauth_tokens (
     refresh_token BLOB NOT NULL,
     token_expiry TEXT NOT NULL,     -- ISO 8601 datetime
     scopes TEXT NOT NULL DEFAULT '[]',  -- JSON array of granted scopes
+    -- Set when Google answered `invalid_grant` to a refresh (ISSUE-1125). The row
+    -- stays so the grant is still shown; the next connect clears both.
+    refused_at TEXT,
+    refused_reason TEXT,
     created_at TEXT DEFAULT (datetime('now')),
     updated_at TEXT DEFAULT (datetime('now'))
 );

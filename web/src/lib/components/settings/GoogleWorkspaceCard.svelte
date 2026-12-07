@@ -178,10 +178,14 @@
 -->
 {#snippet statusPill()}
   {#if status?.enabled}
-    <Badge tone="subtle" uppercase={false} variant={status.connected ? 'success' : 'neutral'}>
-      {status.connected ? 'Connected' : 'Not connected'}
-    </Badge>
-    {#if status.connected && status.missing_scopes.length > 0}
+    {#if status.connected && status.refused}
+      <Badge tone="subtle" uppercase={false} variant="danger">Reconnect needed</Badge>
+    {:else}
+      <Badge tone="subtle" uppercase={false} variant={status.connected ? 'success' : 'neutral'}>
+        {status.connected ? 'Connected' : 'Not connected'}
+      </Badge>
+    {/if}
+    {#if status.connected && !status.refused && status.missing_scopes.length > 0}
       <Badge tone="subtle" uppercase={false} variant="warn">Reconnect needed</Badge>
     {/if}
   {/if}
@@ -200,7 +204,12 @@
     <EmptyState>Google Workspace OAuth is not configured on this Istota instance.</EmptyState>
   {:else}
     {#if status.connected}
-      {#if status.missing_scopes.length > 0}
+      {#if status.refused}
+        <Alert appearance="inline" variant="danger">
+          Google refused the stored connection: it expired or was revoked. Nothing that uses your
+          Google account works until you reconnect.
+        </Alert>
+      {:else if status.missing_scopes.length > 0}
         <Alert appearance="inline" variant="warn">
           Your grant is narrower than what this instance now asks for. Reconnect to apply the
           current selection; until then some Google actions will fail.
@@ -277,7 +286,11 @@
 
     <div class="actions">
       {#if status.connected}
-        <Button variant="secondary" {...browserLink} disabled={busy || nothingRequested}>
+        <Button
+          variant={status.refused ? 'primary' : 'secondary'}
+          {...browserLink}
+          disabled={busy || nothingRequested}
+        >
           Reconnect
         </Button>
         <Button variant="secondary" onclick={() => (confirmingDisconnect = true)} disabled={busy}>

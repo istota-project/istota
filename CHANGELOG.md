@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **A Google connection that Google has revoked or expired no longer shows as connected.** The settings card says to reconnect, the bell tells the user once, and Istota stops retrying the dead token every few minutes. Network errors and Google outages still count as temporary.
+
 ### Changed
 
 - **The taxes page shows both amounts left for the year, with no method to pick.** Both methods asked the same quarterly payment and differed only in what Net due meant. The page now shows what is still required to avoid an underpayment penalty beside the projected balance at filing.

@@ -106,8 +106,9 @@ If no services are selected, the agent gets `no_scopes` and sends the settings a
 
 ### What the card shows
 
-The card reads the granted scopes back out of the stored token, so it reports what the user consented to rather than what was asked for. Each service's row carries the whole account of that service — the level to ask for next time, what Google currently holds, and whether that grant is partial — rather than splitting it across a picker and a separate grant list; the connection state itself is a status pill beside the card title, as on every other service card. Three states are worth knowing:
+The card reads the granted scopes back out of the stored token, so it reports what the user consented to rather than what was asked for. Each service's row carries the whole account of that service — the level to ask for next time, what Google currently holds, and whether that grant is partial — rather than splitting it across a picker and a separate grant list; the connection state itself is a status pill beside the card title, as on every other service card. Four states are worth knowing:
 
+- **"Reconnect needed"** with "Google refused the stored connection" — Google answered `invalid_grant` when Istota tried to renew the access token: the user revoked access, or the seven-day limit of an app in Testing ran out. The stored grant is kept and still shown, Istota stops asking Google until the user reconnects, and the user gets one notification in the bell saying so. Network errors and Google outages change nothing.
 - **Partial** on a granted service — the consent screen's boxes were not all ticked.
 - **"Your grant is narrower than what this instance now asks for"** — the selection or the ceiling changed after the grant was made. Some commands will fail until the user reconnects. This is the state behind most "the bot can't see my calendar" reports.
 - **"Also granted, not recognised as a service"** — a scope in the token that Istota's service map does not know, usually a hand-edited `scopes` list. It is displayed verbatim rather than hidden.
@@ -127,7 +128,7 @@ The consent screen appears on every connect, not only the first. Istota requests
 | `redirect_uri_mismatch` | Compare Google's registered URI with the URL built from `site.hostname`, including `/istota/google/callback`. |
 | `invalid_client` or a failed code exchange | Check that the client ID and secret belong to the same Web application client and that both services loaded the new secret. |
 | Access blocked or user not allowed | Check the app's audience, test-user list, verification status and Workspace administrator's app policy. |
-| Reconnect needed after seven days | Check whether the External OAuth app is still in Testing. |
+| Reconnect needed after seven days | Check whether the External OAuth app is still in Testing. The card and a bell notification tell the user when Google refuses the token. |
 | An API is disabled or permissions are missing | Enable the service's API in the same Cloud project, check the instance scope ceiling, then have the user select access and reconnect. |
 
 Replacing the OAuth client ID requires users to reconnect: existing refresh tokens belong to the old client. Rotating a secret for the same client is different; update the instance credential and restart both services before retiring the old secret.
