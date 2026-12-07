@@ -155,6 +155,7 @@ const sidebars: SidebarsConfig = {
         'reference/encryption',
         'reference/private-push-v1',
         'reference/private-push-v2',
+        'reference/mobile-pairing-v1',
       ],
     },
   ],
