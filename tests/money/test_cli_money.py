@@ -9,11 +9,12 @@ from contextlib import redirect_stdout, redirect_stderr
 from unittest.mock import patch
 
 import pytest
+import tomli
 
 from istota import cli_money
 from istota.money import config_store
 from istota.money.cli import UserContext
-from istota.money.core.models import TaxConfig
+from istota.money.core.models import EarnerInputs, TaxConfig
 
 
 @pytest.fixture
@@ -1223,13 +1224,20 @@ class TestTaxPriorYearAgi:
             "--prior-year-agi", "1", "--clear-prior-year-agi",
         ])
 
-    @pytest.mark.parametrize("flag", ["--prior-year-agi", "--w2-income"])
+    @pytest.mark.parametrize("flag, name", [
+        ("--prior-year-agi", "prior_year_agi"),
+        ("--w2-income", "you.wages"),
+        ("--spouse-w2-income", "spouse.wages"),
+        ("--spouse-se-income-ytd", "spouse.se_income_ytd"),
+    ])
     @pytest.mark.parametrize("bad", ["inf", "nan"])
-    def test_a_non_finite_amount_is_refused(self, patched_loader, flag, bad):
+    def test_a_non_finite_amount_is_refused(self, patched_loader, flag, name, bad):
         rc, _, err = _run(["money", "tax", "set", "--user", "u1", flag, bad])
         assert rc != 0
-        assert flag[2:].replace("-", "_") in err
-        assert config_store.load_tax(patched_loader.db_path).prior_year_agi is None
+        assert name in err
+        cfg = config_store.load_tax(patched_loader.db_path)
+        assert cfg.prior_year_agi is None
+        assert cfg.you == EarnerInputs() and cfg.spouse == EarnerInputs()
 
     @pytest.mark.parametrize("extra", [[], ["--replace"]])
     def test_import_carries_it(self, patched_loader, tmp_path, extra):
@@ -1318,6 +1326,195 @@ class TestTaxPriorYearStateAgi:
         assert rc != 0
         assert "prior_year_state_agi" in err
         assert self._stored(patched_loader) is None
+
+
+_YOURS = EarnerInputs(
+    wages=90_000, ss_wages=85_000, federal_withholding=12_000,
+    state_withholding=4_000, w2_months=6,
+)
+_SPOUSES = EarnerInputs(
+    wages=60_000, ss_wages=0, federal_withholding=7_000,
+    state_withholding=3_000, w2_months=9, se_income_ytd=-2_000,
+)
+
+
+def _seed_earners(db_path) -> None:
+    config_store.update_tax_inputs(
+        db_path,
+        you=config_store.earner_inputs_dict(_YOURS, "you"),
+        spouse=config_store.earner_inputs_dict(_SPOUSES, "spouse"),
+    )
+
+
+def _import_tax(toml_path, *extra) -> tuple[int, str, str]:
+    return _run([
+        "money", "config", "import", "--user", "u1",
+        "--file", str(toml_path), "--section", "tax", *extra,
+    ])
+
+
+class TestTaxSetEarners:
+    """`tax set` takes each spouse's W-2, and the spouse's own SE income."""
+
+    def test_sets_both_earners(self, patched_loader):
+        rc, out, _ = _run([
+            "money", "tax", "set", "--user", "u1",
+            "--w2-income", "90000", "--w2-ss-wages", "85000",
+            "--w2-federal-withholding", "12000", "--w2-state-withholding", "4000",
+            "--w2-months", "6",
+            "--spouse-w2-income", "60000", "--spouse-w2-ss-wages", "0",
+            "--spouse-w2-federal-withholding", "7000",
+            "--spouse-w2-state-withholding", "3000", "--spouse-w2-months", "9",
+            "--spouse-se-income-ytd", "-2000",
+        ])
+        assert rc == 0 and "STATE: updated" in out
+        cfg = config_store.load_tax(patched_loader.db_path)
+        assert cfg.you == _YOURS
+        assert cfg.spouse == _SPOUSES
+
+    def test_an_absent_flag_leaves_the_field_alone(self, patched_loader):
+        _seed_earners(patched_loader.db_path)
+        rc, out, _ = _run([
+            "money", "tax", "set", "--user", "u1", "--spouse-w2-income", "70000",
+        ])
+        assert rc == 0 and "STATE: updated" in out
+        cfg = config_store.load_tax(patched_loader.db_path)
+        assert cfg.you == _YOURS
+        assert cfg.spouse.wages == 70_000
+        assert cfg.spouse.se_income_ytd == -2_000
+
+    def test_clear_ss_wages_means_same_as_wages(self, patched_loader):
+        _seed_earners(patched_loader.db_path)
+        rc, out, _ = _run([
+            "money", "tax", "set", "--user", "u1",
+            "--clear-w2-ss-wages", "--clear-spouse-w2-ss-wages",
+        ])
+        assert rc == 0 and "STATE: updated" in out
+        cfg = config_store.load_tax(patched_loader.db_path)
+        assert cfg.you.ss_wages is None and cfg.spouse.ss_wages is None
+        assert cfg.spouse.wages == 60_000
+
+    def test_ss_wages_and_its_clear_together_are_refused(self, patched_loader):
+        assert "not allowed with" in _argparse_refusal([
+            "money", "tax", "set", "--user", "u1",
+            "--spouse-w2-ss-wages", "1", "--clear-spouse-w2-ss-wages",
+        ])
+
+    @pytest.mark.parametrize("flag, value, name", [
+        ("--w2-months", "13", "you.w2_months"),
+        ("--spouse-w2-months", "0", "spouse.w2_months"),
+        ("--w2-ss-wages", "-1", "you.ss_wages"),
+    ])
+    def test_refuses_an_out_of_range_value(self, patched_loader, flag, value, name):
+        rc, _, err = _run(["money", "tax", "set", "--user", "u1", flag, value])
+        assert rc != 0
+        assert name in err
+        cfg = config_store.load_tax(patched_loader.db_path)
+        assert cfg.you == EarnerInputs() and cfg.spouse == EarnerInputs()
+
+    def test_there_is_no_flag_for_your_se_income(self, patched_loader):
+        # Yours is the ledger's.
+        assert "unrecognized arguments" in _argparse_refusal([
+            "money", "tax", "set", "--user", "u1", "--se-income-ytd", "1",
+        ])
+
+
+class TestTaxTomlEarners:
+    """`[tax.w2]` is yours; `[tax.spouse.w2]` and `[tax.spouse.se]` the spouse's."""
+
+    def test_export_then_import_round_trips_both_earners(
+        self, patched_loader, tmp_path,
+    ):
+        _seed_earners(patched_loader.db_path)
+        export_path = tmp_path / "tax.toml"
+        rc, _, _ = _run([
+            "money", "config", "export", "--user", "u1",
+            "--section", "tax", "--file", str(export_path),
+        ])
+        assert rc == 0
+        exported = tomli.loads(export_path.read_text())["tax"]
+        assert exported["w2"] == {
+            "income": 90_000, "ss_wages": 85_000, "federal_withholding": 12_000,
+            "state_withholding": 4_000, "months": 6,
+        }
+        assert exported["spouse"] == {
+            "w2": {
+                "income": 60_000, "ss_wages": 0, "federal_withholding": 7_000,
+                "state_withholding": 3_000, "months": 9,
+            },
+            "se": {"income_ytd": -2_000},
+        }
+
+        other = tmp_path / "other" / "money.db"
+        other.parent.mkdir()
+        config_store.init_db(other)
+        other_ctx = UserContext(data_dir=other.parent, ledgers=[], db_path=other)
+        with patch.object(cli_money, "_load_user_ctx", return_value=other_ctx):
+            rc, _, err = _import_tax(export_path, "--strict")
+        assert rc == 0, err
+        cfg = config_store.load_tax(other)
+        assert cfg.you == _YOURS
+        assert cfg.spouse == _SPOUSES
+
+    def test_defaults_are_not_exported(self, patched_loader):
+        config_store.update_tax_inputs(
+            patched_loader.db_path, you={"wages": 50_000}, spouse={"w2_months": 12},
+        )
+        tax = cli_money._section_to_dict(patched_loader, "tax")["tax"]
+        assert tax["w2"] == {"income": 50_000}
+        assert "spouse" not in tax
+
+    @pytest.mark.parametrize("toml, key", [
+        ('[tax.spouse]\nname = "x"\n', "tax.spouse.name"),
+        ("[tax.spouse.w2]\nsalary = 1\n", "tax.spouse.w2.salary"),
+        ("[tax.spouse.se]\nincome = 1\n", "tax.spouse.se.income"),
+        ("[tax.w2]\nse_income_ytd = 1\n", "tax.w2.se_income_ytd"),
+        ("[tax.se]\nincome_ytd = 1\n", "tax.se"),
+    ])
+    def test_strict_refuses_an_unknown_key(self, patched_loader, tmp_path, toml, key):
+        toml_path = tmp_path / "in.toml"
+        toml_path.write_text(toml)
+        rc, _, err = _import_tax(toml_path, "--strict")
+        assert rc == 2
+        assert key in err
+        cfg = config_store.load_tax(patched_loader.db_path)
+        assert cfg.you == EarnerInputs() and cfg.spouse == EarnerInputs()
+
+    def test_merge_keeps_what_the_file_omits(self, patched_loader, tmp_path):
+        _seed_earners(patched_loader.db_path)
+        toml_path = tmp_path / "in.toml"
+        toml_path.write_text(
+            "[tax.w2]\nmonths = 8\n[tax.spouse.w2]\nincome = 70000\n",
+        )
+        rc, _, err = _import_tax(toml_path)
+        assert rc == 0, err
+        cfg = config_store.load_tax(patched_loader.db_path)
+        assert cfg.you == EarnerInputs(**{**vars(_YOURS), "w2_months": 8})
+        assert cfg.spouse == EarnerInputs(**{**vars(_SPOUSES), "wages": 70_000})
+
+    def test_merge_of_a_file_without_earners_keeps_them(self, patched_loader, tmp_path):
+        _seed_earners(patched_loader.db_path)
+        toml_path = tmp_path / "in.toml"
+        toml_path.write_text("[tax]\ntax_year = 2027\n")
+        assert _import_tax(toml_path)[0] == 0
+        cfg = config_store.load_tax(patched_loader.db_path)
+        assert cfg.you == _YOURS and cfg.spouse == _SPOUSES
+
+    @pytest.mark.parametrize("extra", [[], ["--replace"]])
+    @pytest.mark.parametrize("toml, name", [
+        ("[tax.spouse.w2]\nmonths = 13\n", "spouse.w2_months"),
+        ("[tax.w2]\nss_wages = -1\n", "you.ss_wages"),
+        ("[tax.spouse.se]\nincome_ytd = nan\n", "spouse.se_income_ytd"),
+        ('[tax.spouse.w2]\nincome = "lots"\n', "spouse.wages"),
+    ])
+    def test_import_refuses_a_bad_value(self, patched_loader, tmp_path, extra, toml, name):
+        toml_path = tmp_path / "in.toml"
+        toml_path.write_text(toml)
+        rc, _, err = _import_tax(toml_path, *extra)
+        assert rc != 0
+        assert name in err
+        cfg = config_store.load_tax(patched_loader.db_path)
+        assert cfg.you == EarnerInputs() and cfg.spouse == EarnerInputs()
 
 
 # ISSUE-1055: the import path stored a filing status, state or year that the

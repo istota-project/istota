@@ -771,7 +771,6 @@ class TestValidateTaxAmounts:
     """A stored non-finite amount 500s the estimate on the way out."""
 
     @pytest.mark.parametrize("key", [
-        "w2_income", "w2_federal_withholding", "w2_state_withholding",
         "federal_estimated_paid", "state_estimated_paid",
         "prior_year_federal_tax", "prior_year_state_tax", "prior_year_agi",
         "prior_year_state_agi",
@@ -785,7 +784,7 @@ class TestValidateTaxAmounts:
 
     def test_accepts_numbers_and_none(self):
         cs.validate_tax_amounts({
-            "w2_income": 1, "prior_year_federal_tax": 2.5,
+            "federal_estimated_paid": 1, "prior_year_federal_tax": 2.5,
             "prior_year_agi": -10, "prior_year_state_tax": None,
             "filing_status": "anything",  # not an amount: not this check's
         })
@@ -875,6 +874,28 @@ class TestTaxEarners:
         assert cs.tax_to_toml_dict(cfg)["tax"]["w2"] == {
             "income": 80000, "federal_withholding": 12000, "state_withholding": 4000,
         }
+
+    def test_toml_carries_the_spouse_and_box_3(self):
+        cfg = cs.tax_config_from_toml_dict(tomli.loads(
+            TAX_TOML.replace("[tax.w2]\n", "[tax.w2]\nss_wages = 0\nmonths = 7\n")
+            + "[tax.spouse.w2]\nincome = 60000\nmonths = 9\n"
+            + "[tax.spouse.se]\nincome_ytd = -2000\n",
+        ))
+        assert cfg.you == EarnerInputs(
+            wages=80_000, ss_wages=0, federal_withholding=12_000,
+            state_withholding=4_000, w2_months=7,
+        )
+        assert cfg.spouse == EarnerInputs(wages=60_000, w2_months=9, se_income_ytd=-2_000)
+        tax = cs.tax_to_toml_dict(cfg)["tax"]
+        assert tax["w2"]["ss_wages"] == 0 and tax["w2"]["months"] == 7
+        assert tax["spouse"] == {
+            "w2": {"income": 60_000, "months": 9}, "se": {"income_ytd": -2_000},
+        }
+        assert cs.tax_config_from_toml_dict({"tax": tax}).spouse == cfg.spouse
+
+    def test_checked_toml_refuses_a_section_that_is_not_a_table(self):
+        with pytest.raises(ValueError, match="tax.spouse.w2"):
+            cs.checked_tax_config_from_toml({"tax": {"spouse": {"w2": 5}}})
 
 
 class TestUpdateTaxInputs:

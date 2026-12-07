@@ -1108,46 +1108,16 @@ def estimate_quarterly_tax(
 
 
 def parse_tax_config(config_path: Path) -> TaxConfig:
-    """Parse tax configuration from a TOML file or TAX.md."""
+    """Parse tax configuration from a TOML file or TAX.md.
+
+    The same reading of the ``[tax]`` table as ``config import``, with the
+    filing status checked because the estimate indexes per-status tables.
+    """
     from istota.money._config_io import read_toml_config
-    from istota.money.config_store import _validate_filing_status
-    data = read_toml_config(config_path)
-    tax = data.get("tax", data)  # support both [tax] wrapper and flat
-
-    w2 = tax.get("w2", {})
-    options = tax.get("options", {})
-    accounts = tax.get("accounts", {})
-    safe_harbor = tax.get("safe_harbor", {})
-    estimated = tax.get("estimated_payments", {})
-    rates = tax.get("rates", {})
-
-    return TaxConfig(
-        filing_status=_validate_filing_status(tax.get("filing_status", "mfj")),
-        tax_year=tax.get("tax_year", 2026),
-        state=(tax.get("state") or "").upper(),
-        you=EarnerInputs(
-            wages=w2.get("income", 0),
-            federal_withholding=w2.get("federal_withholding", 0),
-            state_withholding=w2.get("state_withholding", 0),
-        ),
-        federal_estimated_paid=estimated.get("federal", 0),
-        state_estimated_paid=estimated.get("state", 0),
-        enable_qbi_deduction=options.get("enable_qbi_deduction", False),
-        se_income_accounts=accounts.get("se_income", ["Income:ScheduleC"]),
-        se_expense_accounts=accounts.get("se_expenses", ["Expenses:Business"]),
-        prior_year_federal_tax=safe_harbor.get("prior_year_federal_tax", 0),
-        prior_year_state_tax=safe_harbor.get("prior_year_state_tax", 0),
-        prior_year_agi=safe_harbor.get("prior_year_agi"),
-        prior_year_state_agi=safe_harbor.get("prior_year_state_agi"),
-        federal_brackets=rates.get("federal_brackets"),
-        state_brackets=rates.get("state_brackets"),
-        federal_standard_deduction=rates.get("federal_standard_deduction"),
-        state_standard_deduction=rates.get("state_standard_deduction"),
-        ss_wage_base=rates.get("ss_wage_base"),
-        ss_rate=rates.get("ss_rate"),
-        medicare_rate=rates.get("medicare_rate"),
-        se_taxable_fraction=rates.get("se_taxable_fraction"),
-    )
+    from istota.money.config_store import _validate_filing_status, tax_config_from_toml_dict
+    cfg = tax_config_from_toml_dict(read_toml_config(config_path))
+    cfg.filing_status = _validate_filing_status(cfg.filing_status)
+    return cfg
 
 
 # =============================================================================

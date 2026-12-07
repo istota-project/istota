@@ -1495,15 +1495,12 @@ _TAX_ZERO_IS_A_VALUE = frozenset({
 _TAX_NONZERO_DEFAULTS = {"w2.months": 12, "spouse.w2.months": 12}
 
 # The money amounts on a TaxConfig, by field name (the name the web PUT and
-# the CLI use). None is allowed for each: it unsets the field. The three
-# `w2_*` names are the flat W-2 keys `tax set` still takes for your own W-2;
-# the web routes refuse them and take `you` / `spouse`.
+# the CLI use). None is allowed for each: it unsets the field. Each spouse's
+# W-2 and SE amounts are under `you` / `spouse`, checked by
+# `validate_earner_inputs`.
 # The bound keeps the estimate's arithmetic (a 1.1 multiplier, sums) finite.
 _TAX_AMOUNT_LIMIT = 1e15
 TAX_AMOUNT_FIELDS = (
-    "w2_income",
-    "w2_federal_withholding",
-    "w2_state_withholding",
     "federal_estimated_paid",
     "state_estimated_paid",
     "prior_year_federal_tax",
@@ -1588,13 +1585,36 @@ def validate_earner_inputs(who: str, values: Any) -> None:
             raise ValueError(f"{name} must be 0 or more: {value!r}")
 
 
+def earner_inputs_from_toml(tax: dict, who: str) -> dict:
+    """One spouse's inputs present in a parsed ``[tax]`` table, by field name.
+
+    The TOML path of each is its `tax_settings` key: ``[tax.w2]`` is yours,
+    ``[tax.spouse.w2]`` and ``[tax.spouse.se]`` the spouse's. A field the
+    file leaves out is absent from the result, so a merge can leave it alone.
+    Raises ``ValueError`` on a section that is not a table.
+    """
+    found: dict[str, Any] = {}
+    for field, key in _earner_keys(who).items():
+        *sections, name = key.split(".")
+        node: Any = tax
+        for depth, section in enumerate(sections):
+            node = node.get(section)
+            if node is None:
+                break
+            if not isinstance(node, dict):
+                path = ".".join(["tax", *sections[:depth + 1]])
+                raise ValueError(f"{path} must be a table")
+        if isinstance(node, dict) and name in node:
+            found[field] = node[name]
+    return found
+
+
 def tax_config_from_toml_dict(data: dict) -> TaxConfig:
     """Hydrate :class:`TaxConfig` from a parsed TOML dict.
 
     Accepts both the wrapped ``[tax]`` form and a flat top-level dict.
     """
     tax = data.get("tax", data)
-    w2 = tax.get("w2", {}) or {}
     options = tax.get("options", {}) or {}
     accounts = tax.get("accounts", {}) or {}
     safe_harbor = tax.get("safe_harbor", {}) or {}
@@ -1605,11 +1625,8 @@ def tax_config_from_toml_dict(data: dict) -> TaxConfig:
         filing_status=tax.get("filing_status", "mfj"),
         tax_year=tax.get("tax_year", 2026),
         state=(tax.get("state") or "").upper(),
-        you=EarnerInputs(
-            wages=w2.get("income", 0),
-            federal_withholding=w2.get("federal_withholding", 0),
-            state_withholding=w2.get("state_withholding", 0),
-        ),
+        you=EarnerInputs(**earner_inputs_from_toml(tax, "you")),
+        spouse=EarnerInputs(**earner_inputs_from_toml(tax, "spouse")),
         federal_estimated_paid=estimated.get("federal", 0),
         state_estimated_paid=estimated.get("state", 0),
         enable_qbi_deduction=options.get("enable_qbi_deduction", False),
@@ -1666,15 +1683,17 @@ def tax_to_toml_dict(cfg: TaxConfig) -> dict:
     }
     if cfg.state:
         tax["state"] = cfg.state
-    w2: dict[str, Any] = {}
-    if cfg.you.wages:
-        w2["income"] = cfg.you.wages
-    if cfg.you.federal_withholding:
-        w2["federal_withholding"] = cfg.you.federal_withholding
-    if cfg.you.state_withholding:
-        w2["state_withholding"] = cfg.you.state_withholding
-    if w2:
-        tax["w2"] = w2
+    for who in EARNERS:
+        earner = getattr(cfg, who)
+        for field, key in _earner_keys(who).items():
+            value = getattr(earner, field)
+            if _is_tax_default(key, value):
+                continue
+            *sections, name = key.split(".")
+            node = tax
+            for section in sections:
+                node = node.setdefault(section, {})
+            node[name] = value
 
     estimated: dict[str, Any] = {}
     if cfg.federal_estimated_paid:
@@ -1879,17 +1898,24 @@ def _load_earner(scalars: dict[str, Any], who: str) -> EarnerInputs:
     return EarnerInputs(**stored)
 
 
-def _store_tax_scalar(conn: sqlite3.Connection, key: str, value: Any) -> None:
-    """Write one `tax_settings` scalar, or delete it when it holds its default.
+def _is_tax_default(key: str, value: Any) -> bool:
+    """Whether a `tax_settings` scalar holds its default, so is neither stored nor exported.
 
-    Defaults are not stored, to keep the table lean: None, and 0 or False
-    unless the key's 0 is a value, and 12 for a W-2's months.
+    None, and 0 or False unless the key's 0 is a value, and 12 for a W-2's months.
     """
-    if (
+    return (
         value is None
         or (key in _TAX_NONZERO_DEFAULTS and value == _TAX_NONZERO_DEFAULTS[key])
         or (key not in _TAX_ZERO_IS_A_VALUE and (value == 0 or value is False))
-    ):
+    )
+
+
+def _store_tax_scalar(conn: sqlite3.Connection, key: str, value: Any) -> None:
+    """Write one `tax_settings` scalar, or delete it when it holds its default.
+
+    Defaults are not stored, to keep the table lean.
+    """
+    if _is_tax_default(key, value):
         _kv_delete(conn, "tax_settings", key)
     else:
         _kv_set(conn, "tax_settings", key, value)

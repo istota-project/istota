@@ -1215,6 +1215,19 @@ class TestParseTaxConfig:
         assert config.enable_qbi_deduction is False
         assert config.se_income_accounts == ["Income:ScheduleC"]
 
+    def test_reads_both_earners(self, tmp_path):
+        config_file = tmp_path / "tax.toml"
+        config_file.write_text(
+            '[tax.w2]\nincome = 90000\nss_wages = 85000\nmonths = 6\n'
+            '[tax.spouse.w2]\nincome = 60000\nfederal_withholding = 7000\n'
+            '[tax.spouse.se]\nincome_ytd = 12000\n'
+        )
+        config = parse_tax_config(config_file)
+        assert config.you == EarnerInputs(wages=90_000, ss_wages=85_000, w2_months=6)
+        assert config.spouse == EarnerInputs(
+            wages=60_000, federal_withholding=7_000, se_income_ytd=12_000,
+        )
+
     def test_unknown_filing_status_is_refused_by_name(self, tmp_path):
         # The estimate indexes the per-status thresholds strictly, so an
         # unvalidated legacy status would surface as a bare KeyError.
