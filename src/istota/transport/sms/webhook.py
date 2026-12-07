@@ -67,8 +67,10 @@ def _own_parked_confirmation(conn, user_id: str, token: str):
     is parked in that task.
 
     Path A is unreachable from SMS (no Talk response id), so this is Path B
-    alone: a question parked in this SMS conversation. `!confirm <id> yes|no`
-    stays as the explicit, deliberate route to any other surface's question.
+    alone: a question an SMS task parked in this SMS conversation, the filter
+    the WhatsApp twin applies. A cron job delivering into the room is not this
+    chat's question (#1127). `!confirm <id> yes|no` reaches only this chat's
+    questions too.
     """
     if conn.execute(
         "SELECT 1 FROM room_token_migration WHERE old_token=?", (token,),
@@ -77,7 +79,7 @@ def _own_parked_confirmation(conn, user_id: str, token: str):
     ) is None:
         return None
     task = db.get_pending_confirmation(conn, token, user_id=user_id)
-    if task is None or task.user_id != user_id:
+    if task is None or task.user_id != user_id or task.source_type != "sms":
         return None
     return task
 
@@ -208,13 +210,24 @@ def handle_provider_event(
         parked = _own_parked_confirmation(conn, user_id, token)
         if parked is not None:
             turn = record_sms_turn(conn, config, user_id, text, record_only=True)
-            response = confirmations.apply_answer(
-                conn, parked, answer, config, by="sms",
-            )
+            # A yes SMS may not give (a relay-held park from before #1127) is
+            # answered here and leaves the question parked for the bell. It
+            # must not fall through to task creation, whose
+            # `cancel_for_conversation` would cancel that very question.
+            if answer.approve and not confirmations.weak_surface_may_approve(
+                conn, parked, "sms",
+            ):
+                response = confirmations.WEAK_SURFACE_REFUSAL
+                disposition = "confirmation_refused"
+            else:
+                response = confirmations.apply_answer(
+                    conn, parked, answer, config, by="sms",
+                )
+                disposition = "confirmation_answer"
             _ack_in_private_room(conn, user_id, turn.room_token, response)
-            _set_disposition(conn, event, "confirmation_answer")
+            _set_disposition(conn, event, disposition)
             return SmsEventResult(
-                "confirmation_answer", user_id=user_id, response_text=response,
+                disposition, user_id=user_id, response_text=response,
                 response_logical_key=(
                     f"confirmation-answer:{event.provider}:{event.provider_message_id}"
                 ),

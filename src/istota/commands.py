@@ -34,7 +34,7 @@ from istota.sandbox.process_group import signal_task_worker
 from .config import Config
 # The static room-model table: a stdlib-only leaf importing nothing, so it
 # costs this module — which is imported on the Talk polling path — nothing.
-from istota.rooms.surfaces import is_room_member
+from istota.rooms.surfaces import is_room_member, is_weak_surface
 # The cost-render rule, imported rather than copied. It already has two
 # implementations — this one and `web/src/lib/usageFormat.ts` — pinned against
 # each other by a parity test; a third, inside a surface, is exactly what those
@@ -923,7 +923,16 @@ async def cmd_confirm(ctx: CommandContext):
         return parsed_words
     target_id, verb = parsed_words
 
+    weak = is_weak_surface(ctx.surface)
+    if weak and verb == "trust":
+        return "Trusting a sender can't be done by SMS."
+
     pending = confirmations.pending_for_user(conn, user_id)
+    if weak:
+        # A weak surface sees only its own chat's questions (#1127): another
+        # surface's is not listed, not counted toward the lone-question rule,
+        # and naming one gets the same not-waiting answer as any other miss.
+        pending = [t for t in pending if confirmations.asked_on_surface(conn, t, ctx.surface)]
     if not pending:
         return "Nothing is waiting for your confirmation."
 
@@ -943,6 +952,11 @@ async def cmd_confirm(ctx: CommandContext):
         # Nothing decided, so nothing recorded — same rule as the bare-answer
         # path on both surfaces.
         return confirmations.ambiguity_listing(conn, pending)
+
+    if weak and verb == "approve" and not confirmations.weak_surface_may_approve(
+        conn, task, ctx.surface,
+    ):
+        return confirmations.WEAK_SURFACE_REFUSAL
 
     if task.whatsapp_confirmation_request_id:
         from istota.relay import relays as message_relays
@@ -975,6 +989,8 @@ async def cmd_confirm(ctx: CommandContext):
         return _record_confirm_exchange(
             ctx, f"Cancelled #{task.id} — {label}. {confirmations.SWITCHED_OFF_ACK}",
         )
+    except confirmations.WeakSurfaceRefused:
+        return confirmations.WEAK_SURFACE_REFUSAL
     if db.get_task(conn, task.id).status == "cancelled":
         return _record_confirm_exchange(ctx, confirmations.CANCELLED_APPROVAL_ACK)
     if trusted:

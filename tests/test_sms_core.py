@@ -1440,6 +1440,104 @@ class TestATextedAnswerResolvesOnlyItsOwnConversation:
             assert db.get_task(conn, sms_task).status != "pending_confirmation"
 
 
+class TestATextedAnswerSmsMayNotGive:
+    """#1127, Design 6: a text approves only the SMS task's own question."""
+
+    REFUSAL = (
+        "This needs approval on the web, in Talk or in WhatsApp. It's in your notifications."
+    )
+
+    def _setup(self, tmp_path):
+        from istota.transport.sms.webhook import record_sms_turn
+
+        config = _config(tmp_path)
+        config.users["bob"] = UserConfig()
+        with db.get_db(config.db_path) as conn:
+            room = record_sms_turn(conn, config, "alice", "first", record_only=True).room_token
+        return config, room
+
+    def _send(self, config, text, ident):
+        calls = []
+
+        def send(req):
+            calls.append(req.text)
+            return SmsSendResult(f"opaque-{ident}", "accepted", 1)
+
+        result = asyncio.run(_handle(config, _providers(_adapter(send)), _inbound(
+            provider_message_id=f"m-{ident}", provider_event_id=f"e-{ident}", text=text,
+        )))
+        return result, calls
+
+    @pytest.mark.parametrize("text", ["YES", "yes trust"])
+    def test_yes_on_a_legacy_authorization_park_leaves_it_parked(self, tmp_path, text):
+        from .test_phone_room_web import _relay_held
+
+        config, room = self._setup(tmp_path)
+        with db.get_db(config.db_path) as conn:
+            held = _relay_held(conn, config, token=room, source_type="sms", name="a")
+            tasks_before = conn.execute("SELECT count(*) FROM tasks").fetchone()[0]
+
+        result, calls = self._send(config, text, 1)
+
+        assert result.disposition == "confirmation_refused"
+        assert result.task_id is None
+        assert calls == [self.REFUSAL]
+        with db.get_db(config.db_path) as conn:
+            assert db.get_task(conn, held).status == "pending_confirmation"
+            assert conn.execute("SELECT count(*) FROM tasks").fetchone()[0] == tasks_before
+            # The turn is recorded as any answer is.
+            assert conn.execute(
+                "SELECT count(*) FROM messages WHERE room_token = ? AND body = ?",
+                (room, text),
+            ).fetchone()[0] == 1
+
+    def test_no_on_a_legacy_authorization_park_declines(self, tmp_path):
+        from .test_phone_room_web import _relay_held
+
+        config, room = self._setup(tmp_path)
+        with db.get_db(config.db_path) as conn:
+            held = _relay_held(conn, config, token=room, source_type="sms", name="a")
+
+        result, calls = self._send(config, "no", 1)
+
+        assert result.disposition == "confirmation_answer"
+        assert calls == ["Task cancelled."]
+        with db.get_db(config.db_path) as conn:
+            assert db.get_task(conn, held).status == "cancelled"
+
+    def test_yes_trust_on_its_own_question_confirms_without_trusting(self, tmp_path):
+        config, room = self._setup(tmp_path)
+        with db.get_db(config.db_path) as conn:
+            own = db.create_task(conn, prompt="delete it", user_id="alice", source_type="sms",
+                                 conversation_token=room, output_target="sms")
+            db.set_task_confirmation(conn, own, "May I delete it?")
+
+        result, calls = self._send(config, "yes trust", 1)
+
+        assert result.disposition == "confirmation_answer"
+        assert calls == ["Confirmed."]
+        with db.get_db(config.db_path) as conn:
+            assert db.get_task(conn, own).status == "pending"
+
+    def test_yes_does_not_reach_a_scheduled_task_parked_in_the_sms_room(self, tmp_path):
+        config, room = self._setup(tmp_path)
+        with db.get_db(config.db_path) as conn:
+            job = db.create_task(conn, prompt="nightly", user_id="alice",
+                                 source_type="scheduled", conversation_token=room)
+            db.set_task_confirmation(conn, job, "Send the summary?")
+
+        result, _ = self._send(config, "yes", 1)
+
+        # Not this chat's question, so the text is an ordinary turn.
+        assert result.disposition == "task"
+        with db.get_db(config.db_path) as conn:
+            assert db.get_task(conn, job).status != "pending"
+            assert conn.execute(
+                "SELECT count(*) FROM task_logs WHERE task_id = ? AND message = ?",
+                (job, "User confirmed task"),
+            ).fetchone()[0] == 0
+
+
 # ---------------------------------------------------------------------------
 # A status callback that overtakes our own provider_message_id write
 # ---------------------------------------------------------------------------
