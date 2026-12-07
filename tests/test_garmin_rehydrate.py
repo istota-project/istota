@@ -21,6 +21,7 @@ from garminconnect import (
 
 from istota import db as framework_db
 from istota.health import garmin as gm
+from tests.support.sleep_spy import sleep_spy
 
 _TOKENSTORE = "x" * 600
 
@@ -244,7 +245,7 @@ def real_sdk(monkeypatch):
     import garminconnect
     import garminconnect.client as gc_client
 
-    monkeypatch.setattr(garminconnect.time, "sleep", lambda *_: None)
+    sleep_spy(monkeypatch, garminconnect, record=False)
     state = {"refresh": None, "api": None, "refresh_calls": 0}
 
     def http_post(self, url, **kwargs):

@@ -24,6 +24,7 @@ function status(over: Partial<GoogleStatus> = {}): GoogleStatus {
   return {
     enabled: true,
     connected: false,
+    refused: false,
     offered: [
       { service: 'drive', label: 'Drive', max_level: 'full' },
       { service: 'gmail', label: 'Gmail', max_level: 'readonly' },
@@ -209,6 +210,16 @@ describe('GoogleWorkspaceCard', () => {
     );
     expect(await screen.findByText('Reconnect needed')).toBeInTheDocument();
     expect(screen.getByText(/narrower than what this instance now asks for/i)).toBeInTheDocument();
+  });
+
+  it('says Google refused the connection and leads with Reconnect', async () => {
+    await mount(status({ connected: true, refused: true, missing_scopes: [GMAIL_RO] }));
+    expect(await screen.findByText('Reconnect needed')).toBeInTheDocument();
+    expect(screen.queryByText('Connected')).not.toBeInTheDocument();
+    expect(screen.getByText(/Google refused the stored connection/i)).toBeInTheDocument();
+    // The refusal outranks the narrower-grant banner: one reconnect fixes both.
+    expect(screen.queryByText(/narrower than what this instance/i)).not.toBeInTheDocument();
+    expect(screen.getAllByText('Reconnect needed')).toHaveLength(1);
   });
 
   it('reports a grant wider than the current selection', async () => {

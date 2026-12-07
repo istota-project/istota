@@ -16,8 +16,9 @@
 #                               --signing-key gives one. --appliance DIR is an unpacked
 #                               release (<releases>/<tag>/): the VM boots its disk and
 #                               installs it from <releases>, mounted read-only, with
-#                               no network. A new VM's size defaults from this Mac's
-#                               CPUs, memory and free disk, and is asked on a terminal
+#                               no network. A new VM takes 4 CPUs, 4 GiB of memory and
+#                               a disk of up to 40 GiB unless --cpus, --memory or --disk
+#                               says otherwise, and needs 25 GiB free on this Mac
 #   istota-stack start          start the VM
 #   istota-stack stop           stop the stack, then the VM
 #   istota-stack set-port N     move the web UI to port N (1024 to 65535) on this Mac:
@@ -528,19 +529,10 @@ host_free_disk_gib() {
     printf '%s\n' "$(( kb / 1048576 ))"
 }
 
-clamp() {
-    local value="$1" low="$2" high="$3"
-    [ "$value" -ge "$low" ] || value="$low"
-    [ "$value" -le "$high" ] || value="$high"
-    printf '%s\n' "$value"
-}
-
-# Half the CPUs, a quarter of the memory and a quarter of the free disk,
-# within bounds; the template's own 4, 4 and 40 when a fact cannot be read.
-# A Lima disk is sparse, so its size is a ceiling, not space taken up front.
-default_cpus() { if [ -n "$1" ]; then clamp "$(( $1 / 2 ))" 2 8; else echo 4; fi; }
-default_memory() { if [ -n "$1" ]; then clamp "$(( $1 / 4 ))" 4 16; else echo 4; fi; }
-default_disk() { if [ -n "$1" ]; then clamp "$(( $1 / 4 ))" 40 100; else echo 40; fi; }
+# The smallest size the stack is known to run at, whatever the Mac: the
+# template's own. The Mac app offers the same through `size`. A Lima disk is
+# sparse, so its size is a ceiling, not space taken up front.
+DEFAULT_CPUS=4 DEFAULT_MEMORY_GIB=4 DEFAULT_DISK_GIB=40
 
 # The bounds on a VM's size, in CPUs and whole GiB, held once: create,
 # set-size and `size` all take them through size_limits and check_size.
@@ -601,49 +593,36 @@ check_size() {
     fi
 }
 
-# One size on the terminal: Enter takes the default, anything else is asked
-# again until it is a whole number from low to high. Into ASKED.
-ASKED=""
-ask_size() {
-    local prompt="$1" default="$2" low="$3" high="$4" answer
-    while true; do
-        answer=""
-        read -r -p "[istota-stack] ${prompt} [${default}]: " answer || { ASKED="$default"; echo; return 0; }
-        [ -n "$answer" ] || answer="$default"
-        if size_in_range "$answer" "$low" "$high"; then
-            ASKED="$answer"
-            return 0
-        fi
-        echo "[istota-stack] a whole number from ${low} to ${high}, please." >&2
-    done
+# Free space a new VM needs where Lima keeps its disks, the Mac app's own
+# floor: the disk grows into it, and an update builds beside what runs. $1 is
+# KiB a restore frees by deleting the old VM first. Unknown free space passes.
+MIN_FREE_DISK_GIB=25
+require_room_for_a_vm() {
+    local free freed_kb="${1:-0}"
+    free="$(host_free_disk_gib)"
+    [ -n "$free" ] || return 0
+    free=$(( free + freed_kb / 1048576 ))
+    [ "$free" -ge "$MIN_FREE_DISK_GIB" ] \
+        || fail "$EX_CONFIG" "a new VM needs ${MIN_FREE_DISK_GIB} GiB free on this Mac's disk, and ${free} GiB is free. Free up some space, then run this again. Nothing was changed."
 }
 
-# A new VM's CPUs, memory and disk: what was given or recorded, else asked on
-# a terminal with this Mac's defaults, else those defaults.
+# What the instance's directory takes on disk, in KiB, which deleting it frees.
+instance_disk_kb() {
+    local dir="${LIMA_HOME:-${HOME}/.lima}/${INSTANCE}" kb
+    [ -d "$dir" ] || { echo 0; return 0; }
+    kb="$(du -sk "$dir" 2>/dev/null | awk '{ print $1 }' || true)"
+    case "$kb" in ""|*[!0-9]*) echo 0 ;; *) echo "$kb" ;; esac
+}
+
+# A new VM's CPUs, memory and disk: what was given or recorded, else the
+# defaults. Nothing is asked, so a terminal and the Mac app make the same VM.
 size_new_vm() {
-    local cpus memory free
+    local free
     size_limits
-    cpus="$HOST_CPUS"
-    memory="$HOST_MEMORY_GIB"
     free="$HOST_FREE_DISK_GIB"
-    if [ -t 0 ] && { [ -z "$CREATE_CPUS" ] || [ -z "$CREATE_MEMORY" ] || [ -z "$CREATE_DISK" ]; }; then
-        log "this Mac has ${cpus:-an unknown number of} CPUs, ${memory:-unknown} GiB of memory and ${free:-unknown} GiB of free disk; the VM takes:"
-        if [ -z "$CREATE_CPUS" ]; then
-            ask_size "CPUs" "$(default_cpus "$cpus")" "$SIZE_MIN_CPUS" "$LIMIT_MAX_CPUS"
-            CREATE_CPUS="$ASKED"
-        fi
-        if [ -z "$CREATE_MEMORY" ]; then
-            ask_size "memory, GiB" "$(default_memory "$memory")" "$SIZE_MIN_MEMORY" "$LIMIT_MAX_MEMORY"
-            CREATE_MEMORY="$ASKED"
-        fi
-        if [ -z "$CREATE_DISK" ]; then
-            ask_size "disk, GiB" "$(default_disk "$free")" "$LIMIT_MIN_DISK" "$SIZE_MAX_DISK"
-            CREATE_DISK="$ASKED"
-        fi
-    fi
-    [ -n "$CREATE_CPUS" ] || CREATE_CPUS="$(default_cpus "$cpus")"
-    [ -n "$CREATE_MEMORY" ] || CREATE_MEMORY="$(default_memory "$memory")"
-    [ -n "$CREATE_DISK" ] || CREATE_DISK="$(default_disk "$free")"
+    [ -n "$CREATE_CPUS" ] || CREATE_CPUS="$DEFAULT_CPUS"
+    [ -n "$CREATE_MEMORY" ] || CREATE_MEMORY="$DEFAULT_MEMORY_GIB"
+    [ -n "$CREATE_DISK" ] || CREATE_DISK="$DEFAULT_DISK_GIB"
     if [ -n "$free" ] && [ "$CREATE_DISK" -gt "$free" ]; then
         log "warning: the disk may grow to ${CREATE_DISK} GiB and this Mac has ${free} GiB free."
     fi
@@ -1121,6 +1100,7 @@ cmd_create() {
     if [ -z "$status" ]; then
         require_new_vm_inputs
         require_port_free "$port"
+        require_room_for_a_vm
         size_new_vm
     elif [ "$status" != Running ]; then
         # The forward the VM was made with, which a --port now does not move.
@@ -1589,9 +1569,9 @@ cmd_size() {
     printf 'HOST_CPUS=%s\n' "$HOST_CPUS"
     printf 'HOST_MEMORY_GIB=%s\n' "$HOST_MEMORY_GIB"
     printf 'HOST_FREE_DISK_GIB=%s\n' "$HOST_FREE_DISK_GIB"
-    printf 'DEFAULT_CPUS=%s\n' "$(default_cpus "$HOST_CPUS")"
-    printf 'DEFAULT_MEMORY_GIB=%s\n' "$(default_memory "$HOST_MEMORY_GIB")"
-    printf 'DEFAULT_DISK_GIB=%s\n' "$(default_disk "$HOST_FREE_DISK_GIB")"
+    printf 'DEFAULT_CPUS=%s\n' "$DEFAULT_CPUS"
+    printf 'DEFAULT_MEMORY_GIB=%s\n' "$DEFAULT_MEMORY_GIB"
+    printf 'DEFAULT_DISK_GIB=%s\n' "$DEFAULT_DISK_GIB"
     printf 'MIN_CPUS=%s\n' "$SIZE_MIN_CPUS"
     printf 'MAX_CPUS=%s\n' "$LIMIT_MAX_CPUS"
     printf 'MIN_MEMORY_GIB=%s\n' "$SIZE_MIN_MEMORY"
@@ -2103,6 +2083,11 @@ cmd_restore() {
 
     local status rc=0
     status="$(instance_status)"
+    if [ -n "$status" ]; then
+        require_room_for_a_vm "$(instance_disk_kb)"
+    else
+        require_room_for_a_vm
+    fi
     # The folder's snapshots are the running VM's: a Keychain key that is not
     # its key would restore credentials nothing can decrypt.
     if [ "$status" = Running ]; then

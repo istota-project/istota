@@ -1,6 +1,7 @@
 """A connected third-party service whose stored credential stopped working.
 
-Two services: Garmin and the user-scoped Nextcloud OAuth pair (ISSUE-333).
+Three services: Garmin, the user-scoped Nextcloud OAuth pair (ISSUE-333), and
+Google Workspace (ISSUE-1125).
 
 Garmin. A six-hourly sync hits an auth error,
 `garmin.mark_token_error` wipes the OAuth blob so the settings card stops
@@ -18,6 +19,12 @@ exactly like Garmin, the moment of the error is the only moment anything knows.
 closes on the next successful login, and the settings Disconnect handler closes
 on a deliberate teardown.
 
+Google. A refresh Google answers with `invalid_grant` (a revoked grant, or a
+Testing-status OAuth app's seven-day expiry) marks the token row refused rather
+than deleting it, so the card keeps the grant and nothing calls the token
+endpoint again; `google_tokens.access_token_for` raises the row once, on the
+call that set the mark. A reconnect (`upsert_google_token`) or a disconnect
+clears the condition, and the callback and the disconnect route close the row.
 
 **`object_id` is a service name, not an integer**, so it gets the explicit
 segment check the spec asks for in place of the `int()` coercion the other
@@ -29,9 +36,10 @@ unknown name is refused before the lookup. `SAFE_PATH_RE` remains the runtime
 backstop behind that rather than the check.
 
 The consequence sentence and the remedy sentence are per service too, because
-the two services fail differently: Garmin stops collecting data, while Nextcloud
-loses nothing and silently changes how two features behave. A warning that
-describes the wrong failure is worse than a generic one.
+the services fail differently: Garmin stops collecting data, Nextcloud loses
+nothing and silently changes how two features behave, and Google stops every
+feature that uses the account. A warning that describes the wrong failure is
+worse than a generic one.
 """
 
 from __future__ import annotations
@@ -75,6 +83,7 @@ SEVERITY = "warning"
 RECONNECT_HREFS: dict[str, str] = {
     "garmin": "/settings/connections",
     "nextcloud": "/reconnect",
+    "google": "/settings/connections",
 }
 
 # Retained as the fallback for a service with no entry above, and because it is
@@ -86,6 +95,7 @@ RECONNECT_HREF = "/settings/connections"
 SERVICES: dict[str, str] = {
     "garmin": "Garmin Connect",
     "nextcloud": "Nextcloud",
+    "google": "Google Workspace",
 }
 
 _ACTION_LABELS: dict[str, str] = {}
@@ -107,6 +117,10 @@ _CONSEQUENCE: dict[str, str] = {
         "chat are being reposted by the bot instead of appearing under your own "
         "name, and read state is no longer syncing with Talk."
     ),
+    "google": (
+        "Google refused the stored {label} connection, so nothing that uses your "
+        "Google account works until you reconnect."
+    ),
 }
 
 _DEFAULT_CONSEQUENCE = (
@@ -119,6 +133,7 @@ _DEFAULT_CONSEQUENCE = (
 _REMEDY: dict[str, str] = {
     "garmin": "Reconnect under Settings → Connections.",
     "nextcloud": "Reconnect to restore both — it takes one round trip and keeps you signed in.",
+    "google": "Reconnect under Settings → Connections.",
 }
 
 _DEFAULT_REMEDY = "Reconnect under Settings → Connections."
@@ -373,13 +388,12 @@ def _is_connected(
 ) -> bool:
     """Whether the stored credential is usable again.
 
-    The two credential services read the framework DB through their own status
-    helper rather than through `conn`: `secrets_store` opens its own connection
-    and is the only thing that knows how to decrypt. Both answer False when
+    Garmin and Nextcloud read the framework DB through their own status helper
+    rather than through `conn`: `secrets_store` opens its own connection and is
+    the only thing that knows how to decrypt. Both answer False when
     `ISTOTA_SECRET_KEY` is out of scope, which is the safe direction — an
     unreadable store leaves the row open rather than closing a warning nobody
-    has acted on.
-
+    has acted on. Google reads `conn`, since its check decrypts nothing.
     """
     db_path = getattr(config, "db_path", None)
     if db_path is None:
@@ -398,6 +412,12 @@ def _is_connected(
         from istota.webui import tokens as web_tokens
 
         return web_tokens.token_status(db_path, user_id) is not None
+    if service == "google":
+        # The condition is a refused row. No row is a deliberate disconnect,
+        # which leaves nothing to reconnect, so it closes the notice too.
+        from istota import db
+
+        return db.google_token_state(conn, user_id) != "refused"
     return False
 
 

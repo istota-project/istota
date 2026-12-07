@@ -746,6 +746,52 @@ class TestGoogleScopeSelection:
             with pytest.raises(sqlite3.OperationalError):
                 await client.get("/istota/api/google/status", cookies=cookies)
 
+    async def test_status_reports_a_token_google_refused(self, tmp_path, client, app):
+        # ISSUE-1125: the row stays, so the grant is still shown beside the refusal.
+        from istota import db
+        _patch_app(self._cfg(tmp_path))
+        cookies = await self._login(client, app)
+        with db.get_db(self._db_path) as conn:
+            db.upsert_google_token(
+                conn, "alice", "a", "r", "2099-01-01T00:00:00+00:00", json.dumps([DRIVE_RO]),
+            )
+        body = (await client.get("/istota/api/google/status", cookies=cookies)).json()
+        assert body["refused"] is False
+        with db.get_db(self._db_path) as conn:
+            db.mark_google_token_refused(
+                conn, "alice", "Token has been expired or revoked.",
+                sealed_refresh_token=db.get_google_token(conn, "alice")["sealed_refresh_token"],
+            )
+        body = (await client.get("/istota/api/google/status", cookies=cookies)).json()
+        assert body["connected"] is True and body["refused"] is True
+        assert [g["service"] for g in body["granted"]] == ["drive"]
+
+    async def test_disconnect_closes_the_reconnect_notice(self, tmp_path, client, app):
+        from istota import db
+        from istota.notifications.resolvers import connected_service
+        _patch_app(self._cfg(tmp_path))
+        cookies = await self._login(client, app)
+        with db.get_db(self._db_path) as conn:
+            db.upsert_google_token(
+                conn, "alice", "a", "r", "2099-01-01T00:00:00+00:00", json.dumps([DRIVE_RO]),
+            )
+            db.mark_google_token_refused(
+                conn, "alice", "revoked",
+                sealed_refresh_token=db.get_google_token(conn, "alice")["sealed_refresh_token"],
+            )
+            connected_service.write(conn, "alice", service="google")
+            conn.commit()
+        resp = await client.delete(
+            "/istota/api/google/disconnect", cookies=cookies,
+            headers={"Origin": "https://example.com"},
+        )
+        assert resp.status_code == 200 and resp.json()["was_connected"] is True
+        with db.get_db(self._db_path) as conn:
+            state, by = conn.execute(
+                "SELECT state, resolved_by FROM notifications WHERE source = 'connected_service'"
+            ).fetchone()
+        assert (state, by) == ("resolved", "disconnect")
+
     async def test_status_requires_auth(self, tmp_path, client, app):
         _patch_app(self._cfg(tmp_path))
         resp = await client.get("/istota/api/google/status")

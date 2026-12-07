@@ -2170,6 +2170,9 @@ export interface GoogleGrantedService {
 export interface GoogleStatus {
   enabled: boolean;
   connected: boolean;
+  /** Google refused the stored refresh token (expired or revoked). The grant is
+   *  still listed; nothing works until the user reconnects. */
+  refused: boolean;
   offered: GoogleOfferedService[];
   granted: GoogleGrantedService[];
   unrecognized_scopes: string[];

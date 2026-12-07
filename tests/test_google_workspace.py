@@ -686,6 +686,19 @@ class TestConnectLink:
         reply, code = self._run(monkeypatch, capsys)
         assert code == 0 and reply["connected"] is True
 
+    def test_a_token_google_refused_is_not_connected(self, cfg, monkeypatch, capsys, secret_key):
+        # ISSUE-1125: the link is the fix, so the reply must not say it is not needed.
+        self._running(cfg, monkeypatch=monkeypatch)
+        with db.get_db(cfg.db_path) as conn:
+            db.upsert_google_token(conn, "alice", "a", "r", "2030-01-01T00:00:00+00:00",
+                                   json.dumps([DRIVE_RO_SCOPE]))
+            db.mark_google_token_refused(
+                conn, "alice", "revoked",
+                sealed_refresh_token=db.get_google_token(conn, "alice")["sealed_refresh_token"],
+            )
+        reply, code = self._run(monkeypatch, capsys)
+        assert code == 0 and reply["connected"] is False
+
     def test_a_later_turns_link_supersedes_the_first(self, cfg, monkeypatch, capsys):
         self._running(cfg, monkeypatch=monkeypatch)
         self._run(monkeypatch, capsys)

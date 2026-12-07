@@ -93,6 +93,10 @@ if name == "df":
         f"/dev/disk3s5 970000000 1000 {free_kb} 10% /System/Volumes/Data\n")
     sys.exit(0)
 
+if name == "du":
+    out(f"{state.get('instance_kb', 0)}\t{argv[-1]}\n")
+    sys.exit(0)
+
 if name == "lsof":
     if any(a.endswith("istota-scheduler-daemon.lock") for a in argv):
         if state.get("lock_holder"):
@@ -206,6 +210,8 @@ if verb in ("start", "stop"):
 if verb == "delete":
     state["instance"] = None
     state["vm"] = {}
+    # Deleting a VM frees what its disk took.
+    state["free_gib"] = state.get("free_gib", 400) + state.pop("instance_kb", 0) // 1024 ** 2
     save()
     sys.exit(0)
 if verb == "autostart":
@@ -466,7 +472,7 @@ def mac(tmp_path) -> Mac:
     stub = stubs / "stub"
     stub.write_text(STUB.replace("{python}", sys.executable))
     stub.chmod(0o755)
-    for name in ("limactl", "security", "lsof", "netstat", "open", "uname", "git", "curl", "sysctl", "df", "zstd"):
+    for name in ("limactl", "security", "lsof", "netstat", "open", "uname", "git", "curl", "sysctl", "df", "du", "zstd"):
         (stubs / name).symlink_to(stub)
     state = tmp_path / "state.json"
     state.write_text(json.dumps({"key": KEY}))
@@ -1077,26 +1083,33 @@ def _create_on_a_terminal(mac: Mac, answers: str, *args: str) -> subprocess.Comp
 
 
 class TestTheVmsSize:
-    """A new VM is sized from this Mac: half its CPUs, a quarter of its memory
-    and a quarter of its free disk, within bounds, asked on a terminal."""
+    """A new VM takes the smallest size the stack is known to run at, 4 CPUs,
+    4 GiB and a disk of up to 40 GiB, on any Mac and without asking, as the
+    Mac app does; the flags and `set-size` give another."""
 
-    def test_with_nothing_given_the_size_follows_the_mac(self, mac):
-        mac.set(ncpu=10, memory_gib=32, free_gib=200)
+    @pytest.mark.parametrize("facts", [
+        dict(ncpu=10, memory_gib=32, free_gib=200),
+        dict(ncpu=24, memory_gib=128, free_gib=2000),
+        dict(ncpu=8, memory_gib=8, free_gib=100),
+    ])
+    def test_with_nothing_given_the_size_is_the_same_on_any_mac(self, mac, facts):
+        mac.set(**facts)
         result = _create(mac)
         assert result.returncode == 0, result.stdout + result.stderr
-        assert _size(_limactl_create(mac)) == ("5", "8", "50")
+        assert _size(_limactl_create(mac)) == ("4", "4", "40")
         state = (mac.home / ".config" / "istota-stack" / "istota.env").read_text()
-        assert "CPUS=5\n" in state and "MEMORY=8\n" in state and "DISK=50\n" in state
+        assert "CPUS=4\n" in state and "MEMORY=4\n" in state and "DISK=40\n" in state
 
-    def test_the_defaults_are_bounded(self, mac):
-        mac.set(ncpu=24, memory_gib=128, free_gib=2000)
-        assert _create(mac).returncode == 0
-        assert _size(_limactl_create(mac)) == ("8", "16", "100")
-
-    def test_a_mac_it_cannot_read_gets_the_templates_size(self, mac):
+    def test_a_mac_it_cannot_read_gets_the_same_size(self, mac):
         mac.set(sysctl_rc=1)
         assert _create(mac).returncode == 0
-        assert _size(_limactl_create(mac))[:2] == ("4", "4")
+        assert _size(_limactl_create(mac)) == ("4", "4", "40")
+
+    def test_a_disk_past_the_free_space_is_warned_about(self, mac):
+        mac.set(free_gib=30)
+        result = _create(mac)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "may grow to 40 GiB and this Mac has 30 GiB free" in result.stdout + result.stderr
 
     def test_given_sizes_win(self, mac):
         result = _create(mac, "--cpus", "6", "--memory", "12", "--disk", "80GiB")
@@ -1113,28 +1126,55 @@ class TestTheVmsSize:
     def test_a_disk_too_small_is_a_usage_error(self, mac):
         assert _create(mac, "--disk", "5").returncode == 64
 
-    def test_a_terminal_is_asked_and_enter_takes_the_default(self, mac):
+    def test_a_terminal_is_not_asked(self, mac):
         mac.set(ncpu=10, memory_gib=32, free_gib=200)
-        result = _create_on_a_terminal(mac, "lots\n12\n6\n\n60\n")
-        assert result.returncode == 0, result.stdout + result.stderr
-        assert "from 1 to 10" in result.stderr
-        assert _size(_limactl_create(mac)) == ("6", "8", "60")
-
-    def test_a_terminal_is_not_asked_what_was_given(self, mac):
-        mac.set(ncpu=10, memory_gib=32, free_gib=200)
-        result = _create_on_a_terminal(mac, "\n", "--cpus", "3", "--memory", "6")
+        result = _create_on_a_terminal(mac, "6\n12\n60\n")
         assert result.returncode == 0, result.stdout + result.stderr
         assert "CPUs [" not in result.stderr and "memory, GiB [" not in result.stderr
-        assert _size(_limactl_create(mac)) == ("3", "6", "50")
+        assert _size(_limactl_create(mac)) == ("4", "4", "40")
 
-    def test_an_existing_vm_is_not_resized_or_asked(self, mac):
+    def test_a_terminal_takes_what_was_given(self, mac):
+        mac.set(ncpu=10, memory_gib=32, free_gib=200)
+        result = _create_on_a_terminal(mac, "", "--cpus", "3", "--memory", "6")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert _size(_limactl_create(mac)) == ("3", "6", "40")
+
+    def test_an_existing_vm_is_not_resized(self, mac):
         assert _create(mac).returncode == 0
         mac.calls_path.unlink()
         result = _create_on_a_terminal(mac, "", "--cpus", "2")
         assert result.returncode == 0, result.stdout + result.stderr
         assert not any(c[:1] == ["create"] for c in mac.calls("limactl"))
         state = (mac.home / ".config" / "istota-stack" / "istota.env").read_text()
-        assert "CPUS=5\n" in state
+        assert "CPUS=4\n" in state
+
+
+class TestFreeSpace:
+    """A new VM needs 25 GiB free where Lima keeps its disks, the Mac app's
+    own floor, and is refused before anything is made without it."""
+
+    def test_too_little_is_refused_before_anything_is_made(self, mac):
+        mac.set(free_gib=24)
+        result = _create(mac)
+        assert result.returncode == 78, result.stdout + result.stderr
+        assert "needs 25 GiB free" in result.stderr and "24 GiB is free" in result.stderr
+        assert not any(c[:1] == ["create"] for c in mac.calls("limactl"))
+        assert not (mac.home / "Istota").exists()
+
+    def test_the_floor_itself_is_enough(self, mac):
+        mac.set(free_gib=25)
+        result = _create(mac)
+        assert result.returncode == 0, result.stdout + result.stderr
+
+    def test_free_space_it_cannot_read_is_not_a_refusal(self, mac):
+        mac.set(df_rc=1)
+        assert _create(mac).returncode == 0
+
+    def test_a_made_vm_is_not_refused_on_a_rerun(self, mac):
+        assert _create(mac).returncode == 0
+        mac.set(free_gib=5)
+        result = _create(mac)
+        assert result.returncode == 0, result.stdout + result.stderr
 
 
 SIZE_KEYS = [
@@ -1162,7 +1202,7 @@ class TestTheSizeVerb:
         mac.set(ncpu=12, memory_gib=32, free_gib=410)
         assert _size_report(mac) == {
             "HOST_CPUS": "12", "HOST_MEMORY_GIB": "32", "HOST_FREE_DISK_GIB": "410",
-            "DEFAULT_CPUS": "6", "DEFAULT_MEMORY_GIB": "8", "DEFAULT_DISK_GIB": "100",
+            "DEFAULT_CPUS": "4", "DEFAULT_MEMORY_GIB": "4", "DEFAULT_DISK_GIB": "40",
             "MIN_CPUS": "1", "MAX_CPUS": "12", "MIN_MEMORY_GIB": "1", "MAX_MEMORY_GIB": "30",
             "MIN_DISK_GIB": "10", "MAX_DISK_GIB": "999",
             "CPUS": "", "MEMORY_GIB": "", "DISK_GIB": "",
@@ -1208,7 +1248,7 @@ class TestSetSize:
     @pytest.fixture
     def made(self, mac):
         mac.set(ncpu=10, memory_gib=32, free_gib=400)
-        assert _create(mac).returncode == 0
+        assert _create(mac, "--cpus", "5", "--memory", "8", "--disk", "100").returncode == 0
         assert "CPUS=5\n" in _state_file(mac) and "DISK=100\n" in _state_file(mac)
         mac.calls_path.unlink()
         return mac
@@ -2472,8 +2512,24 @@ class TestRestore:
         assert "nothing to restore" in result.stderr
         assert ["restore"] not in made.stack_calls()
 
+    def test_too_little_free_space_is_refused_before_the_old_vm_goes(self, made):
+        made.set(free_gib=10)
+        result = made.run("restore", stdin="istota\n")
+        assert result.returncode == 78, result.stdout + result.stderr
+        assert "needs 25 GiB free" in result.stderr
+        assert not any(c[:1] == ["delete"] for c in made.calls("limactl"))
+
+    def test_what_the_old_vm_frees_counts_toward_the_room(self, made):
+        (made.home / ".lima" / "istota").mkdir(parents=True)
+        made.set(free_gib=10, instance_kb=20 * 1024 ** 2)
+        result = made.run("restore", stdin="istota\n")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert ["delete", "--force", "istota"] in made.calls("limactl")
+
     def test_the_new_vm_takes_the_old_ones_size(self, made):
-        made.set(ncpu=24, memory_gib=128, free_gib=2000)
+        resized = made.run("set-size", "--cpus", "5", "--memory", "8", "--disk", "100")
+        assert resized.returncode == 0, resized.stdout + resized.stderr
+        made.calls_path.unlink()
         result = made.run("restore", stdin="istota\n")
         assert result.returncode == 0, result.stdout + result.stderr
         assert _size(_limactl_create(made)) == ("5", "8", "100")

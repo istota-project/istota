@@ -2923,6 +2923,7 @@ async def google_callback(request: Request):
     scopes_json = json.dumps(scopes.split()) if isinstance(scopes, str) else json.dumps(scopes)
 
     from istota import db
+    from istota.notifications.resolvers import connected_service
     from istota.webui import secret_links
     link = None
     try:
@@ -2941,6 +2942,7 @@ async def google_callback(request: Request):
             # Before the upsert, whose own commit then carries both writes.
             if link is not None and not secret_links.finish_consent(conn, link.id):
                 raise _GoogleLinkRefused()
+            connected_service.resolve_for_service(conn, user_id, "google", by="reconnect")
             db.upsert_google_token(
                 conn, user_id, access_token, refresh_token, expiry, scopes_json,
             )
@@ -3044,8 +3046,9 @@ def _has_google_token(username: str) -> bool:
         return False
 
 
-def _google_granted_scopes(username: str) -> list[str] | None:
-    """Scopes Google granted this user, or None if never connected.
+def _google_granted_scopes(username: str) -> tuple[list[str] | None, bool]:
+    """Scopes Google granted this user (None if never connected), and whether
+    Google has since refused the stored refresh token.
 
     Decryption-free (``db.get_google_scopes``): the display must survive a
     rotated ``ISTOTA_SECRET_KEY`` on a row that is still present.
@@ -3057,10 +3060,11 @@ def _google_granted_scopes(username: str) -> list[str] | None:
     is a 500 the card reports as a failure to load, which is what happened.
     """
     if not _config:
-        return None
+        return None, False
     from istota import db
     with db.get_db(_config.db_path) as conn:
-        return db.get_google_scopes(conn, username)
+        scopes = db.get_google_scopes(conn, username)
+        return scopes, db.google_token_state(conn, username) == "refused"
 
 
 def _google_scope_selection(username: str) -> dict[str, str]:
@@ -16766,6 +16770,7 @@ def _google_status_payload(username: str) -> dict:
         return {
             "enabled": False,
             "connected": False,
+            "refused": False,
             "offered": [],
             "granted": [],
             "unrecognized_scopes": [],
@@ -16779,7 +16784,7 @@ def _google_status_payload(username: str) -> dict:
 
     ceiling = _config.google_workspace.scopes
     stored = _google_scope_selection(username)
-    granted = _google_granted_scopes(username)
+    granted, refused = _google_granted_scopes(username)
     requested = google_scopes.resolve_selection(stored, ceiling)
     summary = google_scopes.summarize_granted(granted or [])
 
@@ -16801,6 +16806,9 @@ def _google_status_payload(username: str) -> dict:
     return {
         "enabled": True,
         "connected": granted is not None,
+        # Google answered `invalid_grant` to a refresh (ISSUE-1125): the row and
+        # its grant are still here, and nothing works until the user reconnects.
+        "refused": refused,
         "offered": offered,
         "granted": summary["services"],
         "unrecognized_scopes": summary["unrecognized"],
@@ -16891,7 +16899,7 @@ async def google_set_scopes(
     # here must not turn a successful save into a 500. (The status endpoint
     # makes the opposite call: there the grant *is* the answer.)
     try:
-        granted = _google_granted_scopes(username)
+        granted, _refused = _google_granted_scopes(username)
     except Exception:  # noqa: BLE001
         logger.warning(
             "google_workspace: could not read the grant for %s after saving the "
@@ -17030,7 +17038,11 @@ async def google_disconnect(
 ):
     """Remove Google OAuth tokens for the current user."""
     from istota import db
+    from istota.notifications.resolvers import connected_service
     with db.get_db(_config.db_path) as conn:
+        connected_service.resolve_for_service(
+            conn, user["username"], "google", by="disconnect",
+        )
         deleted = db.delete_google_token(conn, user["username"])
     if deleted:
         logger.info("Google account disconnected for user %s", user["username"])

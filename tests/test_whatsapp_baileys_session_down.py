@@ -286,6 +286,49 @@ class TestTheStatusSaysSo:
         errors = [r for r in caplog.records if r.levelname == "ERROR"]
         assert len(errors) == 1
 
+    def test_a_routine_reconnect_warns_once_a_run_with_its_status(
+        self, tmp_path, caplog,
+    ):
+        """#1116: a close that reconnects in seconds is not a fault."""
+        bridge, _ = _bridge(tmp_path)
+
+        with caplog.at_level("DEBUG", logger=baileys_bridge.logger.name):
+            for step in range(3):
+                _fatal(bridge, "disconnected", now=2000.0 + step, status=428)
+
+        fatal = [r for r in caplog.records if "baileys.fatal" in r.getMessage()]
+        assert [r.levelname for r in fatal] == ["WARNING", "DEBUG", "DEBUG"]
+        assert "reason=disconnected status=428 permanent=False" in (
+            fatal[0].getMessage()
+        )
+
+    @pytest.mark.parametrize("status", [None, "428", True, 0, -1])
+    def test_a_missing_or_odd_status_logs_unknown(
+        self, tmp_path, caplog, status,
+    ):
+        bridge, _ = _bridge(tmp_path)
+        fields = {} if status is None else {"status": status}
+
+        with caplog.at_level("DEBUG", logger=baileys_bridge.logger.name):
+            _fatal(bridge, "disconnected", now=2000.0, **fields)
+
+        (record,) = [
+            r for r in caplog.records if "baileys.fatal" in r.getMessage()
+        ]
+        assert "status=unknown" in record.getMessage()
+
+    def test_a_permanent_fault_still_logs_error(self, tmp_path, caplog):
+        bridge, _ = _bridge(tmp_path)
+
+        with caplog.at_level("DEBUG", logger=baileys_bridge.logger.name):
+            _fatal(bridge, "logged_out", now=2000.0, permanent=True, status=401)
+
+        (record,) = [
+            r for r in caplog.records if "baileys.fatal" in r.getMessage()
+        ]
+        assert record.levelname == "ERROR"
+        assert "status=401" in record.getMessage()
+
 
 class TestDoctorFails:
     def test_a_paired_session_down_past_the_threshold_fails(self, tmp_path):

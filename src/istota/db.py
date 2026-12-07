@@ -1348,6 +1348,8 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
     _add_columns(conn, "tasks", {"host_absent": "INTEGER NOT NULL DEFAULT 0"})
     # #675. Nothing to backfill: no earlier task could decline.
     _add_columns(conn, "tasks", {"declinable": "INTEGER NOT NULL DEFAULT 0"})
+    # ISSUE-1125. A row refused before this reads as connected until its next refresh.
+    _add_columns(conn, "google_oauth_tokens", {"refused_at": "TEXT", "refused_reason": "TEXT"})
 
     # Encrypt any plaintext Google OAuth tokens at rest. Idempotent --
     # rows already in Fernet form (the new write path) are detected via
@@ -11361,7 +11363,8 @@ def get_google_token(conn: sqlite3.Connection, user_id: str) -> dict | None:
     the user has to re-connect Google).
     """
     cursor = conn.execute(
-        "SELECT access_token, refresh_token, token_expiry, scopes FROM google_oauth_tokens WHERE user_id = ?",
+        "SELECT access_token, refresh_token, token_expiry, scopes, refused_at "
+        "FROM google_oauth_tokens WHERE user_id = ?",
         (user_id,),
     )
     row = cursor.fetchone()
@@ -11393,6 +11396,10 @@ def get_google_token(conn: sqlite3.Connection, user_id: str) -> dict | None:
         "refresh_token": refresh_token,
         "token_expiry": row["token_expiry"],
         "scopes": row["scopes"],
+        "refused_at": row["refused_at"],
+        # The stored cell as read, for `mark_google_token_refused`: every upsert
+        # encrypts afresh, so it names this grant and no later one.
+        "sealed_refresh_token": row["refresh_token"],
     }
 
 
@@ -11424,10 +11431,44 @@ def upsert_google_token(
             refresh_token = excluded.refresh_token,
             token_expiry = excluded.token_expiry,
             scopes = excluded.scopes,
+            refused_at = NULL,
+            refused_reason = NULL,
             updated_at = datetime('now')""",
         (user_id, access_ct, refresh_ct, token_expiry, scopes),
     )
     conn.commit()
+
+
+def mark_google_token_refused(
+    conn: sqlite3.Connection, user_id: str, reason: str, *, sealed_refresh_token,
+) -> bool:
+    """Record that Google refused this user's refresh token (ISSUE-1125).
+
+    The row is kept, so the card still shows the grant and a reconnect is one
+    click; ``upsert_google_token`` clears the mark. ``sealed_refresh_token`` is
+    the cell the refused refresh read (``get_google_token``), so a reconnect
+    that landed while Google was answering is not marked. True only for the
+    call that set it, which is the one that tells the user.
+    """
+    cursor = conn.execute(
+        "UPDATE google_oauth_tokens SET refused_at = datetime('now'), refused_reason = ?, "
+        "updated_at = datetime('now') "
+        "WHERE user_id = ? AND refused_at IS NULL AND refresh_token = ?",
+        (reason, user_id, sealed_refresh_token),
+    )
+    conn.commit()
+    return cursor.rowcount > 0
+
+
+def google_token_state(conn: sqlite3.Connection, user_id: str) -> str | None:
+    """``None`` with no row, ``"refused"`` when Google refused its refresh token,
+    else ``"connected"``. Decryption-free, like ``has_google_token``."""
+    row = conn.execute(
+        "SELECT refused_at FROM google_oauth_tokens WHERE user_id = ?", (user_id,),
+    ).fetchone()
+    if row is None:
+        return None
+    return "refused" if row["refused_at"] else "connected"
 
 
 def _as_bytes(value) -> bytes:

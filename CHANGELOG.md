@@ -7,8 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **A Google connection that Google has revoked or expired no longer shows as connected.** The settings card says to reconnect, the bell tells the user once, and Istota stops retrying the dead token every few minutes. Network errors and Google outages still count as temporary.
+- **An ordinary WhatsApp reconnect over Baileys no longer logs an ERROR.** A close that reconnects within seconds is now a WARNING, and the line names WhatsApp's close code. A refused client version and a session that stays down are still logged as errors.
+
 ### Changed
 
+- **A new local VM on a Mac takes 4 CPUs, 4 GiB of memory and a disk of up to 40 GiB, and `create` no longer asks.** That is the smallest size Istota is known to run at, and the Mac app picks the same. `--cpus`, `--memory`, `--disk` and `istota-stack set-size` still give another size; an existing VM keeps its own. A new VM needs 25 GiB free, as in the app, and the install guide explains how the VM uses disk space and memory.
 - **The taxes page shows both amounts left for the year, with no method to pick.** Both methods asked the same quarterly payment and differed only in what Net due meant. The page now shows what is still required to avoid an underpayment penalty beside the projected balance at filing.
 
 - **The tax estimate takes your income and your spouse's separately.** A joint return has W-2 figures for each of you, box 3 wages where they differ, and your spouse's own self-employment income, with Schedule SE per person. A saved joint-return W-2 becomes your spouse's, but an imported `[tax.w2]` now always means yours; `tax set` takes `--spouse-` flags.

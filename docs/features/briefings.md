@@ -336,4 +336,6 @@ The size cap is `[briefings] max_source_chars`, spent item by item: an item that
 
 ## Scheduling
 
-Personal cron expressions are evaluated in each user's timezone. Group schedules use their definition’s stored timezone and a unique occurrence per due instant. The scheduler checks for due briefings every `briefing_check_interval` (60s). Personal schedules track their last run in `briefing_state`; group runs use the framework occurrence ledger.
+Personal cron expressions are evaluated in each user's timezone. Group schedules use their definition’s stored timezone and a unique occurrence per due instant. The scheduler checks for due briefings every `briefing_check_interval` (60s). Personal schedules track their last run in `briefing_state`; group runs use the framework occurrence ledger. Personal briefings, group briefings and shared blocks all follow the scheduled jobs' rule across a daylight saving change (see [Scheduling](scheduling.md#which-clock-a-job-follows)).
+
+A cron that cannot be read (`every morning`, `0 6 * *`) or that never fires (`0 0 31 2 *`) is refused when a briefing or shared block is saved, on every path. One stored before that check is skipped and logged, and the others still run.
