@@ -10146,6 +10146,12 @@ const handlers: MockHandler[] = [
         { value: 'whatsapp', available: false },
         { value: 'sms', available: false },
       ],
+      weak_turn_scopes: [],
+      sms_number_bound: true,
+      weak_turn_options: {
+        defaults: ['assignment', 'calendar', 'markets', 'skills', 'transcribe', 'webui', 'whisper'],
+        choices: ['browse', 'contacts', 'relay'],
+      },
       purposes: ['reply', 'alert', 'log', 'briefing', 'notification'],
       delivery_surfaces: ['email', 'ntfy', 'talk', 'web'],
       web_rooms: [
