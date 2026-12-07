@@ -1496,8 +1496,8 @@ _TAX_NONZERO_DEFAULTS = {"w2.months": 12, "spouse.w2.months": 12}
 
 # The money amounts on a TaxConfig, by field name (the name the web PUT and
 # the CLI use). None is allowed for each: it unsets the field. The three
-# `w2_*` names are the flat W-2 keys the web routes and `tax set` still take
-# for your own W-2.
+# `w2_*` names are the flat W-2 keys `tax set` still takes for your own W-2;
+# the web routes refuse them and take `you` / `spouse`.
 # The bound keeps the estimate's arithmetic (a 1.1 multiplier, sums) finite.
 _TAX_AMOUNT_LIMIT = 1e15
 TAX_AMOUNT_FIELDS = (

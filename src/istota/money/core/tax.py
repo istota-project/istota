@@ -1151,54 +1151,6 @@ def parse_tax_config(config_path: Path) -> TaxConfig:
 
 
 # =============================================================================
-# Input persistence
-# =============================================================================
-
-_TAX_INPUTS_KEY = "tax_inputs"
-
-
-def _ensure_kv_table(conn) -> None:
-    """Create kv_store table if it doesn't exist yet."""
-    conn.execute(
-        "CREATE TABLE IF NOT EXISTS kv_store ("
-        "key TEXT PRIMARY KEY, value TEXT NOT NULL, "
-        "updated_at TEXT DEFAULT (datetime('now')))"
-    )
-
-
-def load_tax_inputs(db_path: Path) -> dict:
-    """Load saved tax inputs from the DB kv_store, or empty dict."""
-    import json
-
-    from istota.money.db import get_db, kv_get
-
-    if not db_path or not db_path.exists():
-        return {}
-    try:
-        with get_db(db_path) as conn:
-            _ensure_kv_table(conn)
-            raw = kv_get(conn, _TAX_INPUTS_KEY)
-        if raw:
-            return json.loads(raw)
-    except Exception:
-        pass
-    return {}
-
-
-def save_tax_inputs(db_path: Path, inputs: dict) -> None:
-    """Save tax inputs to the DB kv_store."""
-    import json
-
-    from istota.money.db import get_db, kv_set
-
-    if not db_path:
-        return
-    with get_db(db_path) as conn:
-        _ensure_kv_table(conn)
-        kv_set(conn, _TAX_INPUTS_KEY, json.dumps(inputs))
-
-
-# =============================================================================
 # Ledger queries
 # =============================================================================
 

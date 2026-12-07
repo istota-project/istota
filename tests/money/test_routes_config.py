@@ -127,11 +127,24 @@ class TestTaxScalars:
     def test_put_get(self, ctx, client):
         resp = client.put(
             "/istota/api/money/config/tax",
-            json={"tax_year": 2026, "w2_income": 90000},
+            json={
+                "tax_year": 2026,
+                "you": {"wages": 90000},
+                "spouse": {"wages": 40000, "se_income_ytd": 5000},
+            },
         )
         assert resp.status_code == 200
         body = client.get("/istota/api/money/config/tax").json()
-        assert body["tax"]["w2_income"] == 90000
+        assert body["tax"]["you"]["wages"] == 90000
+        assert body["tax"]["spouse"]["wages"] == 40000
+        assert body["tax"]["spouse"]["se_income_ytd"] == 5000
+
+    def test_the_flat_w2_keys_are_refused(self, ctx, client):
+        resp = client.put(
+            "/istota/api/money/config/tax", json={"w2_income": 90000},
+        )
+        assert resp.status_code == 400
+        assert "w2_income" in resp.json()["error"]
 
 
 class TestTaxYears:
