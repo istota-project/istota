@@ -18,7 +18,6 @@
     StatTile,
     LoadState,
     Disclosure,
-    Select,
     Timestamp,
   } from '@minot/ui';
   import RateProvenanceLine from '$lib/components/money/RateProvenanceLine.svelte';
@@ -32,7 +31,6 @@
   let error = $state('');
 
   // Editable inputs
-  let method = $state('annualized');
   let w2Income = $state(0);
   let w2FedWithholding = $state(0);
   let w2StateWithholding = $state(0);
@@ -40,13 +38,8 @@
   let stateEstimatedPaid = $state(0);
   let w2Months = $state(12);
 
-  const METHOD_OPTIONS = [
-    { value: 'annualized', label: 'Annualized income' },
-    { value: 'safe_harbor', label: 'Safe harbor (required annual payment)' },
-  ];
-
   const scheduleRecalc = debounce(() => void recalc(), 400);
-  // The method picker recalculates at once while a debounced one may be out.
+  // A debounced recalculation can fire while the previous one is still out.
   const recalcs = latest();
   onDestroy(() => {
     scheduleRecalc.cancel();
@@ -61,7 +54,6 @@
       const resp = await getTaxEstimate({ ledger: $selectedLedger || undefined });
       data = resp;
       // Populate editable fields from response
-      method = resp.method;
       w2Income = resp.w2_income;
       // The withholding fields are year-to-date inputs, but the response
       // carries them annualized, so they have to be un-projected to get back
@@ -98,7 +90,6 @@
     try {
       const resp = await recalculateTaxEstimate(
         {
-          method,
           w2_income: w2Income,
           w2_federal_withholding: w2FedWithholding,
           w2_state_withholding: w2StateWithholding,
@@ -216,7 +207,7 @@
 
   // Last year's side of the required annual payment, keyed on no prior-year
   // AGI, assumed 110%. Said here because it can set the figure the user is
-  // about to pay, on either method.
+  // about to pay.
   let priorAgiMissing = $derived(
     !!data && data.safe_harbor_multiplier !== null && data.prior_year_agi === null,
   );
@@ -403,18 +394,6 @@
         <section class="input-section">
           <h2 class="title-section">Inputs</h2>
           <Card as="div" padding="sm" class="input-card">
-            <Field label="Method">
-              <Select
-                fullWidth
-                value={method}
-                options={METHOD_OPTIONS}
-                onValueChange={(v: string) => {
-                  method = v;
-                  void recalc();
-                }}
-              />
-            </Field>
-
             <Field label="W-2 income YTD">
               <Input
                 type="number"
@@ -813,7 +792,16 @@
                 >{/if}
             </div>
             <div class="record-row record-row--tree highlight">
-              <span class="breakdown-label">Net due</span>
+              <span class="breakdown-label"
+                >Still required this year <span class="caption">to avoid a penalty</span></span
+              >
+              <span class="breakdown-val num">{fmtDollar(data.federal_required_remaining)}</span>
+              {#if showState}<span class="breakdown-val num"
+                  >{fmtDollar(data.state_required_remaining)}</span
+                >{/if}
+            </div>
+            <div class="record-row record-row--tree highlight">
+              <span class="breakdown-label">Projected balance at filing</span>
               <span class="breakdown-val num">{fmtDollar(data.federal_net_due)}</span>
               {#if showState}<span class="breakdown-val num">{fmtDollar(data.state_net_due)}</span
                 >{/if}
@@ -827,35 +815,30 @@
             </div>
             <Disclosure class="info-panel" summary="How the quarterly amount is determined">
               <p class="caption">
-                {#if data.method !== 'safe_harbor'}
-                  Each installment is worked through this quarter as the smaller of two amounts
-                  (Form 2210, Schedule AI): the annualized installment, 22.5%, 45%, 67.5% or 90% of
-                  the annualized tax, and the regular installment, 25% a quarter of the required
-                  annual payment. Withholding counts as paid in equal parts on each due date, and
-                  estimated payments already made are subtracted.
-                  {#if showState}{installmentDescription} {stateApplicablePercentages}{/if} This estimate
-                  projects the year from the income to date, so the annualized tax and this year's side
-                  of the required annual payment are the same projection, and the annualized installment
-                  never comes out below the regular one. This method therefore asks the same quarterly
-                  amount as safe harbor and differs only in Net due. If you expect less income for the
-                  rest of the year, the required annual payment, and with it this installment, can be
-                  lower than shown. Net due is the projected balance at filing: total liability less annualized
-                  withholding and the estimated payments already made.
+                Each installment is worked through this quarter as the smaller of two amounts (Form
+                2210, Schedule AI): the annualized installment, 22.5%, 45%, 67.5% or 90% of the
+                annualized tax, and the regular installment, 25% a quarter of the required annual
+                payment. Withholding counts as paid in equal parts on each due date, and estimated
+                payments already made are subtracted.
+                {#if showState}{installmentDescription} {stateApplicablePercentages}{/if} This estimate
+                projects the year from the income to date, so the two amounts come from the same projection
+                and the installment is the regular one. If you expect less income for the rest of the
+                year, the annualized installment, and with it this one, can be lower than shown.
+              </p>
+              <p class="caption">
+                Still required this year is the required annual payment less annualized withholding
+                and the estimated payments already made. Paid on time, it avoids the underpayment
+                penalty.
+                {#if data.federal_required_annual_payment.basis === 'prior_year'}
+                  Federally it rests on last year's tax, so it holds however this year's income
+                  turns out.
                 {:else}
-                  Safe harbor pays the required annual payment in four equal installments, less
-                  annualized withholding. Net due also subtracts the estimated payments already
-                  made.
-                  {#if showState}{installmentDescription}{/if}
-                  {#if data.federal_required_annual_payment.basis === 'prior_year'}
-                    Paid on time, last year's figure avoids the federal underpayment penalty however
-                    this year's income turns out.
-                  {:else}
-                    90% of this year's projected tax avoids the federal underpayment penalty only
-                    while the projection holds: if this year's tax turns out higher, so does the
-                    required payment{#if data.federal_required_annual_payment.prior_year !== null},
-                      up to last year's figure{/if}.
-                  {/if}
+                  Federally it rests on 90% of this year's projected tax, so it holds only while the
+                  projection does: if this year's tax turns out higher, so does the required payment{#if data.federal_required_annual_payment.prior_year !== null},
+                    up to last year's figure{/if}.
                 {/if}
+                Projected balance at filing is the total liability less the same payments: what the return
+                would show as owed if the projection holds.
               </p>
               {#if data.se_income_annualized > 0}
                 <p class="caption">

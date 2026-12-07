@@ -958,7 +958,7 @@ class TestPriorYearStateAgiThroughTheRoutes:
             tax_year=2026, state="CA", w2_income=100_000,
             prior_year_state_tax=5_000, prior_year_state_agi=160_000,
         ))
-        resp = client.get(f"{API}/tax/estimate?method=safe_harbor&quarter=1&year=2026")
+        resp = client.get(f"{API}/tax/estimate?quarter=1&year=2026")
         assert resp.status_code == 200
 
 
@@ -1015,15 +1015,13 @@ class TestPriorYearAgiThroughTheRoutes:
             prior_year_federal_tax=60_000, prior_year_agi=prior_year_agi,
         )
         config_store.save_tax(ctx.db_path, cfg)
-        return client.get(
-            f"{API}/tax/estimate?method=safe_harbor&quarter=4&year=2026",
-        ).json()
+        return client.get(f"{API}/tax/estimate?quarter=4&year=2026").json()
 
     def test_the_estimate_keys_on_it(self, ctx, client):
         body = self._estimate(ctx, client, 300_000)
         assert body["safe_harbor_multiplier"] == 1.10
         assert body["prior_year_agi"] == 300_000
-        assert body["federal_net_due"] == pytest.approx(66_000)
+        assert body["federal_required_remaining"] == pytest.approx(66_000)
         rap = body["federal_required_annual_payment"]
         assert rap["basis"] == "prior_year"
         assert rap["amount"] == pytest.approx(66_000)
@@ -1037,9 +1035,7 @@ class TestPriorYearAgiThroughTheRoutes:
             prior_year_federal_tax=60_000, prior_year_agi=300_000,
         )
         config_store.save_tax(ctx.db_path, cfg)
-        body = client.get(
-            f"{API}/tax/estimate?method=safe_harbor&quarter=1&year=2026",
-        ).json()
+        body = client.get(f"{API}/tax/estimate?quarter=1&year=2026").json()
         rap = body["federal_required_annual_payment"]
         assert rap["basis"] == "current_year"
         assert rap["prior_year"] == pytest.approx(66_000)
@@ -1056,10 +1052,52 @@ class TestPriorYearAgiThroughTheRoutes:
         self._estimate(ctx, client, 100_000)
         body = client.post(
             f"{API}/tax/estimate",
-            json={"method": "safe_harbor", "quarter": 4, "year": 2026,
-                  "federal_estimated_paid": 45_000},
+            json={"quarter": 4, "year": 2026, "federal_estimated_paid": 45_000},
         ).json()
         assert body["safe_harbor_multiplier"] == 1.00
         assert body["federal_quarterly_amount"] == pytest.approx(15_000)
-        # Net due is after the estimated payments, on this method too (#1045).
-        assert body["federal_net_due"] == pytest.approx(15_000)
+        # What is still required is after the estimated payments (#1045).
+        assert body["federal_required_remaining"] == pytest.approx(15_000)
+
+
+class TestNoMethodToggle:
+    """The estimate has one method, so a stored `method` input is ignored.
+
+    Wages of 400,000 against a 60,000 prior-year tax put the required annual
+    payment well under this year's liability, so the two due figures differ.
+    """
+
+    def _config(self, ctx):
+        config_store.save_tax(ctx.db_path, TaxConfig(
+            tax_year=2026, filing_status="single", w2_income=400_000,
+            prior_year_federal_tax=60_000, prior_year_agi=100_000,
+        ))
+
+    def test_a_stale_saved_method_changes_nothing(self, ctx, client):
+        from istota.money.core.tax import save_tax_inputs
+
+        self._config(ctx)
+        inputs = {"federal_estimated_paid": 10_000, "w2_months": 12}
+        save_tax_inputs(ctx.db_path, inputs)
+        plain = client.get(f"{API}/tax/estimate?quarter=4&year=2026").json()
+        save_tax_inputs(ctx.db_path, {**inputs, "method": "safe_harbor"})
+        stale = client.get(f"{API}/tax/estimate?quarter=4&year=2026").json()
+
+        assert stale == plain
+        assert "method" not in stale
+        assert stale["federal_net_due"] == pytest.approx(
+            stale["federal_total_liability"] - 10_000,
+        )
+        assert stale["federal_required_remaining"] == pytest.approx(60_000 - 10_000)
+
+    def test_recalculate_saves_no_method(self, ctx, client):
+        from istota.money.core.tax import load_tax_inputs
+
+        self._config(ctx)
+        resp = client.post(
+            f"{API}/tax/estimate",
+            json={"method": "safe_harbor", "quarter": 4, "year": 2026},
+        )
+        assert resp.status_code == 200
+        assert "method" not in resp.json()
+        assert "method" not in load_tax_inputs(ctx.db_path)

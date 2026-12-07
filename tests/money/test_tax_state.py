@@ -37,7 +37,6 @@ def _estimate(**overrides):
         state_estimated_paid=0,
         filing_status="mfj",
         tax_year=2025,
-        method="annualized",
         current_quarter=4,
         income_months=12,
     )
@@ -200,8 +199,7 @@ class TestInstallmentSchedule:
         )
         q1 = _estimate(state="NY", config=cfg, current_quarter=1)
         assert q1.state_total_liability > 0
-        # Federal quarters, not California's 30%: the annualized method's 90%
-        # of a 25% share.
+        # Federal quarters, not California's 30%: 90% of a 25% share.
         assert q1.state_quarterly_amount == round(
             q1.state_total_liability * 0.90 * 0.25, 2
         )
@@ -670,7 +668,7 @@ class TestSafeHarborRespectsStateAvailability:
             se_income_ytd=250_000, w2_income=0, w2_federal_withholding=0,
             w2_state_withholding=0, federal_estimated_paid=0,
             state_estimated_paid=0, filing_status="mfj", tax_year=2026,
-            method="safe_harbor", prior_year_federal_tax=40_000,
+            prior_year_federal_tax=40_000,
             prior_year_state_tax=9_000, prior_year_agi=200_000,
             current_quarter=1, income_months=12, state=state,
         )
@@ -679,12 +677,14 @@ class TestSafeHarborRespectsStateAvailability:
         r = self._safe_harbor("TX")
         assert r.state_available is False
         assert r.state_quarterly_amount == 0
+        assert r.state_required_remaining == 0
         assert r.state_net_due == 0
 
     def test_state_without_brackets_owes_nothing(self):
         r = self._safe_harbor("NY")
         assert r.state_available is False
         assert r.state_quarterly_amount == 0
+        assert r.state_required_remaining == 0
         assert r.state_net_due == 0
 
     def test_unset_state_owes_nothing(self):

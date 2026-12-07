@@ -306,7 +306,6 @@ class QuarterlyTaxEstimate:
     """Result of a quarterly estimated tax calculation."""
     tax_year: int
     quarter: int
-    method: str  # "annualized" | "safe_harbor"
     filing_status: str
     w2_months: int
     annualization_months: int
@@ -345,6 +344,8 @@ class QuarterlyTaxEstimate:
     state_total_liability: float
     federal_net_due: float
     state_net_due: float
+    federal_required_remaining: float
+    state_required_remaining: float
     federal_quarterly_amount: float
     state_quarterly_amount: float
     quarters_remaining: int
