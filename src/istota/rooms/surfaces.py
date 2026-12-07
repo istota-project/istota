@@ -36,8 +36,10 @@ literals:
 A fourth fact sits here because this is the one table of surfaces, not because
 it is a room question: ``assurance``, ``strong`` or ``weak``. It answers both
 "is the sender the account holder" and "who else can read what we send", on
-one axis, because every weak surface is weak on both. Read it for a task
-through `assurance_for_source_type`.
+one axis, because every weak surface is weak on both. ``sms`` and ``ntfy`` are
+weak, and only ``sms`` takes turns; email and TASKS.md are strong (#1127).
+Read it for a task through `assurance_for_source_type`, and as a gate through
+`is_weak_surface`, which every weak-surface gate reads.
 
 Bidirectional sync is not a field, because it is not a property a surface has:
 a surface is bidirectional for a room when (1) is not ``None`` and (2) is not
@@ -195,21 +197,24 @@ SURFACES: dict[str, SurfaceRoomFacts] = {
     # names, so it stays where it is. The two sets being equal is a
     # coincidence, not a derivation.
     #
-    # Weak: a sender is spoofable apart from DMARC, which has its own machinery
-    # (correspondent turns, sender flags).
+    # Strong (#1127): the user's own sender is proved by the operator's
+    # `[email] confirm_sender_match` and the DMARC rules, and a mail from anyone
+    # else is a correspondent's turn with its own allowlist.
     "email": SurfaceRoomFacts(
         room_role="guest", room_view=None, user_turn_mirror=None,
-        assurance="weak",
+        assurance="strong",
     ),
     # Outbound only, to a topic whoever knows its name can read.
     "ntfy": SurfaceRoomFacts(
         room_role=None, room_view=None, user_turn_mirror=None,
         assurance="weak",
     ),
-    # TASKS.md sits in the user's tree, which any of the user's tasks can write.
+    # TASKS.md is written only by the user's own tasks, and a weak turn has no
+    # `files` (#1127). Whether a person is there is a separate question
+    # (`rooms.scopes._root_is_attended`), and the answer stays no.
     "istota_file": SurfaceRoomFacts(
         room_role=None, room_view=None, user_turn_mirror=None,
-        assurance="weak",
+        assurance="strong",
     ),
     # A local terminal on the host.
     "repl": SurfaceRoomFacts(
@@ -391,3 +396,16 @@ def assurance_for_source_type(source_type: object) -> str:
     if source_type == "cli":
         return "strong"
     return _facts(origin_surface_for_source_type(source_type)).assurance
+
+
+def is_weak_surface(surface: object) -> bool:
+    """Whether ``surface`` is a surface this table knows and declares ``weak``.
+
+    False for anything unrecognised, unlike `assurance`, which fails closed to
+    ``weak``: answer attributions such as ``"system"``, ``"bell"`` or ``"cli"``
+    reach the callers of this reader, and must not read as a weak surface.
+    Today ``sms`` and ``ntfy``; only ``sms`` takes turns.
+    """
+    if not isinstance(surface, str) or surface not in SURFACES:
+        return False
+    return SURFACES[surface].assurance == "weak"

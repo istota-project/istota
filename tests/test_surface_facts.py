@@ -167,9 +167,9 @@ ASSURANCE = {
     "talk": "strong",
     "whatsapp": "strong",
     "repl": "strong",
+    "email": "strong",
+    "istota_file": "strong",
     "sms": "weak",
-    "email": "weak",
-    "istota_file": "weak",
     "ntfy": "weak",
 }
 
@@ -227,6 +227,51 @@ class TestAssurance:
             surfaces.SURFACES["sms"], assurance="strong",
         ))
         assert surfaces.assurance_for_source_type("sms") == "strong"
+
+
+class TestEmailAndTasksFileAreStrong:
+    """#1127: email's sender proof is the operator's `confirm_sender_match` and
+    DMARC, and TASKS.md is written only by the user's own tasks."""
+
+    @pytest.mark.parametrize("source_type", ["email", "istota_file"])
+    def test_the_source_type_reader_answers_strong(self, source_type):
+        assert surfaces.assurance_for_source_type(source_type) == "strong"
+
+    @pytest.mark.parametrize("value", ["totally-unknown", "", None, "scheduled"])
+    def test_unknown_values_still_fail_closed(self, value):
+        assert surfaces.assurance_for_source_type(value) == "weak"
+
+
+class TestIsWeakSurface:
+    """The one predicate every weak-surface gate reads (#1127)."""
+
+    @pytest.mark.parametrize("surface", sorted(ASSURANCE))
+    def test_only_sms_and_ntfy_are_weak(self, surface):
+        assert surfaces.is_weak_surface(surface) is (surface in {"sms", "ntfy"})
+
+    @pytest.mark.parametrize(
+        "value", ["system", "cli", "bell", "totally-unknown", "", "SMS", "sms "],
+    )
+    def test_an_attribution_or_unknown_name_is_not_weak(self, value):
+        # Unlike `assurance`, which fails closed: `by="system"` reaches the
+        # gates that read this and must not refuse every system approval.
+        assert surfaces.is_weak_surface(value) is False
+
+    @pytest.mark.parametrize("value", JUNK)
+    def test_junk_is_not_weak_and_does_not_raise(self, value):
+        assert surfaces.is_weak_surface(value) is False
+
+    def test_the_answer_follows_the_row(self, monkeypatch):
+        monkeypatch.setitem(surfaces.SURFACES, "sms", dataclasses.replace(
+            surfaces.SURFACES["sms"], assurance="strong",
+        ))
+        assert surfaces.is_weak_surface("sms") is False
+
+    def test_a_weak_row_makes_its_surface_weak(self, monkeypatch):
+        monkeypatch.setitem(surfaces.SURFACES, "whatsapp", dataclasses.replace(
+            surfaces.SURFACES["whatsapp"], assurance="weak",
+        ))
+        assert surfaces.is_weak_surface("whatsapp") is True
 
 
 class TestTheTwoPredicatesAreSeparateReads:
