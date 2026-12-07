@@ -17,10 +17,24 @@ def _is_expired(token_expiry: str) -> bool:
         return True
 
 
+class RefreshRefused(Exception):
+    """Google answered ``invalid_grant``: the refresh token is expired or revoked.
+
+    Only this error means the stored grant is dead. Anything else (a network
+    failure, a 5xx, ``invalid_client`` from an operator's credentials) is
+    transient as far as the user's connection goes.
+    """
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
 def _refresh_token(refresh_token: str, client_id: str, client_secret: str) -> dict | None:
     """Refresh a Google OAuth access token.
 
-    Returns dict with access_token, expires_in on success, None on failure.
+    Returns dict with access_token, expires_in on success, None on a transient
+    failure. Raises :class:`RefreshRefused` on ``invalid_grant``.
     """
     import httpx
 
@@ -35,13 +49,38 @@ def _refresh_token(refresh_token: str, client_id: str, client_secret: str) -> di
             },
             timeout=10.0,
         )
-        if resp.status_code != 200:
-            logger.warning("Google token refresh failed: %s %s", resp.status_code, resp.text)
-            return None
-        return resp.json()
     except Exception as e:
         logger.warning("Google token refresh error: %s", e)
         return None
+    if resp.status_code != 200:
+        logger.warning("Google token refresh failed: %s %s", resp.status_code, resp.text)
+        try:
+            body = resp.json()
+        except ValueError:
+            body = None
+        if isinstance(body, dict) and body.get("error") == "invalid_grant":
+            description = body.get("error_description")
+            raise RefreshRefused(description if isinstance(description, str) else "")
+        return None
+    try:
+        return resp.json()
+    except ValueError:
+        logger.warning("Google token refresh returned a body that is not JSON")
+        return None
+
+
+def _note_refused(conn, config, user_id: str, reason: str, sealed_refresh_token) -> None:
+    """Mark the row and tell the user, once per refusal."""
+    from istota.notifications.resolvers import connected_service
+
+    if not db.mark_google_token_refused(
+        conn, user_id, reason, sealed_refresh_token=sealed_refresh_token,
+    ):
+        return
+    logger.warning(
+        "Google refused the refresh token for user %s; marked for reconnect", user_id,
+    )
+    connected_service.raise_for_service(config, user_id, "google", reason)
 
 
 def access_token_for(conn, config, user_id: str) -> str | None:
@@ -49,17 +88,23 @@ def access_token_for(conn, config, user_id: str) -> str | None:
     if not gw_config or not gw_config.enabled:
         return None
     token_data = db.get_google_token(conn, user_id)
-    if not token_data:
+    if not token_data or token_data["refused_at"]:
         return None
 
     access_token = token_data["access_token"]
 
     if _is_expired(token_data["token_expiry"]):
-        refreshed = _refresh_token(
-            token_data["refresh_token"],
-            gw_config.client_id,
-            gw_config.client_secret,
-        )
+        try:
+            refreshed = _refresh_token(
+                token_data["refresh_token"],
+                gw_config.client_id,
+                gw_config.client_secret,
+            )
+        except RefreshRefused as refused:
+            _note_refused(
+                conn, config, user_id, refused.reason, token_data["sealed_refresh_token"],
+            )
+            return None
         if not refreshed or "access_token" not in refreshed:
             logger.warning("Could not refresh Google token for user %s", user_id)
             return None

@@ -4442,6 +4442,7 @@ function mockGoogleStatus() {
     requested_scopes: requested,
     missing_scopes: granted ? googleMissing(requested, granted) : [],
     extra_scopes: granted ? googleMissing(granted, requested) : [],
+    refused: false,
   };
 }
 
