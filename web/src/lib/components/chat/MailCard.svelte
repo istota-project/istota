@@ -3,7 +3,7 @@
   import { base } from '$app/paths';
   import { chatFileUrl } from '$lib/api';
   import { copyText } from '@minot/ui/clipboard';
-  import { Icon, KebabMenu, type KebabItem } from '@minot/ui';
+  import { Badge, Icon, KebabMenu, type BadgeVariant, type KebabItem } from '@minot/ui';
   import { renderUntrustedMarkdown } from '$lib/markdown';
   import {
     addressLabel,
@@ -19,6 +19,13 @@
 
   /** Addresses a list shows before it folds the rest into "+N more". */
   const SHOWN_ADDRESSES = 3;
+
+  const STATE_VARIANTS: Record<NonNullable<MailCardData['state']>, BadgeVariant> = {
+    sent: 'success',
+    held: 'warn',
+    failed: 'danger',
+    discarded: 'neutral',
+  };
 
   let {
     card,
@@ -103,18 +110,20 @@
   {#if list.length}
     {@const open = !!expandedLists[label]}
     {@const shown = open ? list : list.slice(0, SHOWN_ADDRESSES)}
-    <div class="mail-people">
-      {label}:{' '}{#each shown as person, i (i)}<span class="mail-person" title={person.address}
-          >{addressLabel(person, card.labels)}</span
-        >{i < shown.length - 1 ? ', ' : ''}{/each}
-      {#if !open && list.length > SHOWN_ADDRESSES}
-        {' '}<button
-          class="mail-link link-action"
-          type="button"
-          onclick={() => (expandedLists = { ...expandedLists, [label]: true })}
-          >+{list.length - SHOWN_ADDRESSES} more</button
-        >
-      {/if}
+    <div class="mail-field">
+      <span class="mail-field-label">{label}:</span>{' '}<span class="mail-field-value"
+        >{#each shown as person, i (i)}<span class="mail-person" title={person.address}
+            >{addressLabel(person, card.labels)}</span
+          >{i < shown.length - 1 ? ', ' : ''}{/each}
+        {#if !open && list.length > SHOWN_ADDRESSES}
+          {' '}<button
+            class="mail-link link-action"
+            type="button"
+            onclick={() => (expandedLists = { ...expandedLists, [label]: true })}
+            >+{list.length - SHOWN_ADDRESSES} more</button
+          >
+        {/if}</span
+      >
     </div>
   {/if}
 {/snippet}
@@ -132,54 +141,64 @@
       <span>{directionLabel}</span>
       {#if counterpart}<span>· {counterpart}</span>{/if}
       {#if card.subject}<span class="mail-subject-inline">· {card.subject}</span>{/if}
-      {#if stateLabel}<span class="mail-badge">{stateLabel}</span>{/if}
+      {#if stateLabel && card.state}
+        <Badge class="mail-state" variant={STATE_VARIANTS[card.state]} size="sm">{stateLabel}</Badge
+        >
+      {/if}
     </button>
   {:else}
     <div class="mail-head">
       <span class="mail-mark" aria-hidden="true"><Icon icon={Mail} size="sm" /></span>
       <span>{directionLabel}</span>
       {#if date}<span class="mail-date">{date}</span>{/if}
+      {#if stateLabel && card.state}
+        <Badge class="mail-state" variant={STATE_VARIANTS[card.state]} size="sm">{stateLabel}</Badge
+        >
+      {/if}
       <span class="mail-menu">
         <KebabMenu items={menu} ariaLabel="Mail actions" />
       </span>
     </div>
-    {#if card.subject}
-      <div class="mail-subject">{card.subject}</div>
-    {/if}
-    {#if incoming && card.from}
-      <div class="mail-people" data-testid="mail-from">
-        From:{' '}<span class="mail-person">{addressLabel(card.from, card.labels)}</span>
-        {#if addressLabel(card.from, card.labels) !== card.from.address}
-          <span class="mail-address">&lt;{card.from.address}&gt;</span>
+    {#if card.subject || (incoming && card.from) || card.to.length || card.cc.length}
+      <div class="mail-fields">
+        {#if card.subject}
+          <div class="mail-field">
+            <span class="mail-field-label">Subject:</span>{' '}<span
+              class="mail-field-value mail-subject">{card.subject}</span
+            >
+          </div>
         {/if}
-        {#each marks as mark (mark)}
-          {@const { label, icon: CheckGlyph, warn } = SENDER_CHECKS[mark]}
-          <span
-            class="mail-check"
-            class:mail-check-warn={warn}
-            role="img"
-            title={label}
-            aria-label={label}
-            data-testid="sender-check"
-            data-check={mark}><Icon icon={CheckGlyph} size="sm" /></span
-          >
-        {/each}
+        {#if incoming && card.from}
+          <div class="mail-field" data-testid="mail-from">
+            <span class="mail-field-label">From:</span>{' '}<span class="mail-field-value"
+              ><span class="mail-person">{addressLabel(card.from, card.labels)}</span>
+              {#if addressLabel(card.from, card.labels) !== card.from.address}
+                <span class="mail-address">&lt;{card.from.address}&gt;</span>
+              {/if}
+              {#each marks as mark (mark)}
+                {@const { label, icon: CheckGlyph, warn } = SENDER_CHECKS[mark]}
+                <span
+                  class="mail-check"
+                  class:mail-check-warn={warn}
+                  role="img"
+                  title={label}
+                  aria-label={label}
+                  data-testid="sender-check"
+                  data-check={mark}><Icon icon={CheckGlyph} size="sm" /></span
+                >
+              {/each}</span
+            >
+          </div>
+        {/if}
+        {@render people('To', card.to)}
+        {@render people('Cc', card.cc)}
       </div>
     {/if}
-    {@render people('To', card.to)}
-    {@render people('Cc', card.cc)}
-    {#if stateLabel}
+    {#if card.state === 'held' && card.notePath}
       <div class="mail-badges">
-        <span
-          class="mail-badge"
-          class:mail-badge-warn={card.state === 'failed'}
-          data-testid="mail-state">{stateLabel}</span
+        <a class="mail-link link-action" href="{base}{card.notePath}" data-sveltekit-reload
+          >Open in your private chat</a
         >
-        {#if card.state === 'held' && card.notePath}
-          <a class="mail-link link-action" href="{base}{card.notePath}" data-sveltekit-reload
-            >Open in your private chat</a
-          >
-        {/if}
       </div>
     {/if}
     {#if card.body}
@@ -208,12 +227,12 @@
           {#if item.path}
             <a class="mail-attachment" href={chatFileUrl(item.path)} download={item.filename}
               ><Icon icon={Paperclip} size="xs" />
-              {item.filename}{#if size}<span class="mail-size"> {size}</span>{/if}</a
+              {item.filename}{#if size}<span class="mail-size">{size}</span>{/if}</a
             >
           {:else}
             <span class="mail-attachment"
               ><Icon icon={Paperclip} size="xs" />
-              {item.filename}{#if size}<span class="mail-size"> {size}</span>{/if}</span
+              {item.filename}{#if size}<span class="mail-size">{size}</span>{/if}</span
             >
           {/if}
         {/each}
@@ -250,10 +269,12 @@
     border-left: 2px solid var(--border-hover);
     border-radius: var(--radius-sm);
   }
+  /* Centred rather than baseline: the icon and the badge have no text
+     baseline worth matching, and on baseline the envelope sat below the line. */
   .mail-head,
   .mail-collapsed {
     display: flex;
-    align-items: baseline;
+    align-items: center;
     flex-wrap: wrap;
     gap: var(--space-2);
     font-size: var(--text-xs);
@@ -271,12 +292,10 @@
   }
   .mail-mark {
     display: inline-flex;
-    align-self: center;
     color: var(--text-muted);
   }
   .mail-menu {
     margin-left: auto;
-    align-self: center;
   }
   /* Attacker-supplied and routinely long, so it clips in the one-line form. */
   .mail-subject-inline {
@@ -287,18 +306,34 @@
     white-space: nowrap;
     color: var(--text-secondary);
   }
-  .mail-subject {
-    margin-top: var(--space-1);
-    font-size: var(--text-sm);
-    font-weight: var(--weight-semibold);
-    color: var(--text-primary);
-    overflow-wrap: anywhere;
+  .mail-fields {
+    margin-top: var(--space-2);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    overflow: hidden;
   }
-  .mail-people {
-    margin-top: var(--space-1);
+  .mail-field {
+    display: flex;
+    gap: var(--space-2);
+    padding: var(--space-1) var(--space-2);
     font-size: var(--text-xs);
     color: var(--text-secondary);
+  }
+  .mail-field:nth-child(odd) {
+    background: var(--surface-stripe);
+  }
+  .mail-field-label {
+    flex: 0 0 4.5em;
+    color: var(--text-muted);
+  }
+  .mail-field-value {
+    flex: 1 1 auto;
+    min-width: 0;
     overflow-wrap: anywhere;
+  }
+  .mail-subject {
+    font-weight: var(--weight-semibold);
+    color: var(--text-primary);
   }
   .mail-address {
     color: var(--text-muted);
@@ -310,11 +345,6 @@
     gap: var(--space-2);
     margin-top: var(--space-1);
   }
-  .mail-badge {
-    font-size: var(--text-xs);
-    color: var(--text-muted);
-  }
-  .mail-badge-warn,
   .mail-check-warn {
     color: var(--status-danger-fg);
   }
@@ -327,8 +357,11 @@
   .mail-link {
     font-size: var(--text-xs);
   }
+  /* Menlo, then the faces it is drawn from or close to on other systems:
+     DejaVu Sans Mono (Linux), Consolas (Windows). */
   .mail-body {
     margin-top: var(--space-2);
+    font-family: Menlo, 'DejaVu Sans Mono', 'Bitstream Vera Sans Mono', Consolas, monospace;
     font-size: var(--text-sm);
     line-height: var(--leading-normal);
     color: var(--text-primary);
@@ -365,6 +398,7 @@
     color: var(--link);
   }
   .mail-size {
+    margin-left: var(--space-1);
     color: var(--text-muted);
   }
   .mail-headers {

@@ -267,7 +267,7 @@ describe('an outgoing card', () => {
     expect(text()).toContain('Cc: you');
     // Mailed as plain text, so it reads as typed rather than rendered.
     expect(card().querySelector('.mail-body.markdown')).toBeNull();
-    expect(card().querySelector('[data-testid="mail-state"]')?.textContent?.trim()).toBe('Sent');
+    expect(card().querySelector('.mail-state')?.textContent?.trim()).toBe('Sent');
     expect(card().querySelector('[data-testid="sender-check"]')).toBeNull();
   });
 
@@ -310,7 +310,7 @@ describe('an outgoing card', () => {
     render(MailCard, {
       card: sentCard({ ...sent, state: 'held', notePath: '/chat/r/web-1/t/9' }, 'x'),
     });
-    expect(card().querySelector('[data-testid="mail-state"]')?.textContent?.trim()).toBe(
+    expect(card().querySelector('.mail-state')?.textContent?.trim()).toBe(
       'Held for your approval',
     );
     const link = screen.getByText('Open in your private chat').closest('a');
