@@ -1597,6 +1597,24 @@ async def mobile_request(request: Request):
                          "expires_in": mobile_auth.REQUEST_TTL_SECONDS}, headers=_AUTH_PAGE_HEADERS)
 
 
+@auth_router.post("/auth/mobile/pair")
+async def mobile_pair(request: Request):
+    """Spend a QR sign-in code for the app's challenge; the exchange route does the rest.
+
+    Anonymous, and under the auth root for the reason the other handoff routes
+    are: `_ApiBodyAuthGuard` refuses an anonymous body under `/istota/api/`.
+    """
+    try:
+        fields = await read_handoff_fields(request, _config, json_body=True,
+                                           names={"pairing", "challenge", "state"})
+        source = _client_ip(request) or (request.client.host if request.client else "unknown")
+        approval = await asyncio.to_thread(mobile_auth.redeem_pairing, _config, source=source, **fields)
+    except (BodyError, mobile_auth.HandoffError, sqlite3.Error) as exc:
+        return _mobile_error(exc)
+    return JSONResponse({"request_id": approval.request_id, "code": approval.code, "state": approval.state},
+                        headers=_AUTH_PAGE_HEADERS)
+
+
 @auth_router.get("/auth/mobile/authorize/{request_id}")
 async def mobile_authorize_page(request: Request, request_id: str):
     try:
@@ -3172,6 +3190,88 @@ def mobile_session(request: Request):
     except (_UnauthorizedException, mobile_auth.HandoffError, sqlite3.Error):
         return JSONResponse({"error": "unauthorized"}, status_code=401, headers=_AUTH_PAGE_HEADERS)
     return JSONResponse({"request_id": request_id, "user_id": user["username"]}, headers=_AUTH_PAGE_HEADERS)
+
+
+# QR sign-in codes, minted and watched by a signed-in browser. The route's own
+# answers, refusals included, are `no-store`. A POST or DELETE with no live
+# session is answered by `_ApiBodyAuthGuard` before it gets here.
+_PAIRING_HEADERS = {"Cache-Control": "no-store"}
+_PAIRING_ID = re.compile(r"[1-9][0-9]{0,17}")
+
+
+def _pairing_refusal(status: int, error: str) -> JSONResponse:
+    return JSONResponse({"error": error}, status_code=status, headers=_PAIRING_HEADERS)
+
+
+def _pairing_write_credential(request: Request) -> dict:
+    _verify_origin(request)
+    return _session_auth(request)
+
+
+@api_router.post("/mobile/pairings")
+async def mobile_pairing_create(request: Request, user: dict = Depends(_require_api_auth)):
+    """Mint a five-minute code for this session's credential. No body is read."""
+    try:
+        credential = await asyncio.to_thread(_pairing_write_credential, request)
+    except _UnauthorizedException:
+        return _pairing_refusal(401, "unauthorized")
+    except _ForbiddenException:
+        return _pairing_refusal(403, "forbidden")
+    try:
+        server = mobile_auth.pairing_server(_config)
+    except ValueError:
+        return _pairing_refusal(503, "pairing_unavailable")
+    try:
+        pairing = await asyncio.to_thread(
+            mobile_auth.create_pairing, _config, user_id=user["username"],
+            method=credential["method"], epoch=credential["epoch"],
+        )
+    except mobile_auth.HandoffError as exc:
+        if str(exc) == "throttled":
+            return _pairing_refusal(429, "too_many_codes")
+        return _pairing_refusal(401, "unauthorized")
+    except sqlite3.Error:
+        return _pairing_refusal(503, "unavailable")
+    return JSONResponse({
+        "id": pairing.id, "payload": mobile_auth.pairing_payload(server, pairing.code),
+        "server": server, "expires_in": mobile_auth.PAIRING_TTL_SECONDS,
+    }, status_code=201, headers=_PAIRING_HEADERS)
+
+
+@api_router.get("/mobile/pairings/{pairing_id}")
+async def mobile_pairing_get(request: Request, pairing_id: str):
+    try:
+        user = await asyncio.to_thread(_require_api_auth, request)
+    except _UnauthorizedException:
+        return _pairing_refusal(401, "unauthorized")
+    if not _PAIRING_ID.fullmatch(pairing_id):
+        return _pairing_refusal(404, "not_found")
+    try:
+        status = await asyncio.to_thread(mobile_auth.pairing_status, _config.db_path,
+                                         user["username"], int(pairing_id))
+    except mobile_auth.HandoffError:
+        return _pairing_refusal(404, "not_found")
+    except sqlite3.Error:
+        return _pairing_refusal(503, "unavailable")
+    return JSONResponse({"status": status}, headers=_PAIRING_HEADERS)
+
+
+@api_router.delete("/mobile/pairings/{pairing_id}")
+async def mobile_pairing_cancel(request: Request, pairing_id: str, user: dict = Depends(_require_api_auth)):
+    """204 whether or not a live code was cancelled: the code expires anyway."""
+    try:
+        await asyncio.to_thread(_pairing_write_credential, request)
+    except _UnauthorizedException:
+        return _pairing_refusal(401, "unauthorized")
+    except _ForbiddenException:
+        return _pairing_refusal(403, "forbidden")
+    if not _PAIRING_ID.fullmatch(pairing_id):
+        return _pairing_refusal(404, "not_found")
+    try:
+        await asyncio.to_thread(mobile_auth.cancel_pairing, _config.db_path, user["username"], int(pairing_id))
+    except sqlite3.Error:
+        return _pairing_refusal(503, "unavailable")
+    return Response(status_code=204, headers=_PAIRING_HEADERS)
 
 
 @api_router.get("/me")

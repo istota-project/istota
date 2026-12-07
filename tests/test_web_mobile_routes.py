@@ -163,6 +163,7 @@ async def test_a_browser_sign_in_keeps_the_full_page(client, configured, monkeyp
 
 @pytest.mark.parametrize("endpoint,content_type", [
     ("requests", "application/json"), ("exchange", "application/x-www-form-urlencoded"),
+    ("pair", "application/json"),
 ])
 @pytest.mark.parametrize("case,status", [("type", 415), ("origin", 403), ("port", 403),
                                           ("scheme", 403), ("null", 403), ("zero-port", 403), ("length", 413)])
@@ -188,6 +189,7 @@ async def test_rejected_headers_never_consume_body(client, endpoint, content_typ
 @pytest.mark.parametrize("declared", [None, "1"])
 @pytest.mark.parametrize("endpoint,content_type", [
     ("requests", "application/json"), ("exchange", "application/x-www-form-urlencoded"),
+    ("pair", "application/json"),
 ])
 async def test_stream_limit_stops_before_the_rest(client, declared, endpoint, content_type):
     taken = 0
@@ -519,3 +521,227 @@ async def test_no_auth_receipt_rejects_disabled_account(client, configured):
     assert exchanged.status_code == 303
     auth.set_disabled(configured._config.db_path, "alice", True)
     assert (await client.get("/istota/api/mobile/session")).status_code == 401
+
+
+# Pairing: a signed-in browser mints a code, a cookie-less phone spends it.
+
+PAIRINGS = "/istota/api/mobile/pairings"
+ORIGIN = {"Origin": "https://example.com"}
+
+
+async def mint(client, **headers):
+    response = await client.post(PAIRINGS, headers={**ORIGIN, **headers})
+    assert response.status_code == 201, response.text
+    assert response.headers["cache-control"] == "no-store"
+    body = response.json()
+    assert set(body) == {"id", "payload", "server", "expires_in"}
+    assert body["expires_in"] == 300 and type(body["id"]) is int
+    return body
+
+
+def pairing_code(minted):
+    payload = json.loads(minted["payload"])
+    assert list(payload) == ["istota", "v", "server", "code"]
+    assert payload["istota"] == "pair" and payload["v"] == 1 and payload["server"] == minted["server"]
+    return payload["code"]
+
+
+async def pair(client, code, **headers):
+    verifier, state = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+    response = await client.post(ROOT + "/pair", json={"pairing": code, "challenge": challenge, "state": state},
+                                 headers=headers)
+    assert response.headers["cache-control"] == "no-store"
+    return response, verifier, state
+
+
+async def status(client, pairing_id):
+    response = await client.get(f"{PAIRINGS}/{pairing_id}")
+    assert response.status_code == 200, response.text
+    assert response.headers["cache-control"] == "no-store"
+    return response.json()["status"]
+
+
+async def test_pairing_signs_in_a_phone_with_no_cookies(client, configured, caplog):
+    import logging
+
+    await sign_in(client)
+    with caplog.at_level(logging.INFO, logger="istota"):
+        minted = await mint(client)
+        assert minted["server"] == "https://example.com/istota/"
+        code = pairing_code(minted)
+        assert await status(client, minted["id"]) == "pending"
+        async with AsyncClient(transport=ASGITransport(app=configured.app),
+                               base_url="https://example.com") as phone:
+            response, verifier, state = await pair(phone, code)
+            assert response.status_code == 200, response.text
+            assert response.headers["referrer-policy"] == "no-referrer"
+            approval = response.json()
+            assert set(approval) == {"request_id", "code", "state"} and approval["state"] == state
+            assert not phone.cookies
+            assert await status(client, minted["id"]) == "signing_in"
+            exchanged = await phone.post(ROOT + "/exchange", data={
+                "request_id": approval["request_id"], "code": approval["code"], "verifier": verifier,
+            })
+            assert exchanged.status_code == 303, exchanged.text
+            receipt = await phone.get("/istota/api/mobile/session")
+            assert receipt.status_code == 200
+            assert receipt.json() == {"request_id": approval["request_id"], "user_id": "alice"}
+            assert session(phone)["auth"] == session(client)["auth"]
+            assert await status(client, minted["id"]) == "connected"
+            replay, _, _ = await pair(phone, code)
+            assert replay.status_code == 409
+            assert replay.json() == {"error": "mobile_handoff_failed"}
+    logged = caplog.text
+    assert f"mobile_pairing_created user='alice' id={minted['id']}" in logged
+    assert f"mobile_pairing_redeemed user='alice' id={minted['id']}" in logged
+    assert "mobile_pairing_refused reason=replay source=" in logged
+    for secret in (code, minted["payload"], approval["code"], verifier, state):
+        assert secret not in logged
+
+
+async def test_minting_needs_a_session_and_the_origin(client, configured):
+    assert (await client.post(PAIRINGS, headers=ORIGIN)).status_code == 401
+    await sign_in(client)
+    refused = await client.post(PAIRINGS)
+    assert refused.status_code == 403 and refused.headers["cache-control"] == "no-store"
+    cross = await client.post(PAIRINGS, headers={"Origin": "https://other.example.com"})
+    assert cross.status_code == 403
+    with db.get_db(configured._config.db_path) as conn:
+        assert conn.execute("SELECT count(*) FROM web_mobile_pairings").fetchone()[0] == 0
+    auth.bump_epoch(configured._config.db_path, "alice")
+    # `_ApiBodyAuthGuard` answers a POST from a dead session before the route runs.
+    assert (await client.post(PAIRINGS, headers=ORIGIN)).status_code == 401
+    stale = await client.get(f"{PAIRINGS}/1")
+    assert stale.status_code == 401 and stale.headers["cache-control"] == "no-store"
+
+
+async def test_anonymous_mint_is_refused_before_its_body_is_read(client):
+    async def unread():
+        pytest.fail("anonymous pairing body was read")
+        yield b"{}"
+
+    assert (await client.post(PAIRINGS, content=unread(), headers=ORIGIN)).status_code == 401
+    assert (await client.delete(f"{PAIRINGS}/1", headers=ORIGIN)).status_code == 401
+    anonymous = await client.get(f"{PAIRINGS}/1")
+    assert anonymous.status_code == 401 and anonymous.headers["cache-control"] == "no-store"
+
+
+async def test_minting_ignores_a_body(client):
+    await sign_in(client)
+    response = await client.post(PAIRINGS, json={"server": "https://other.example.com/istota/"}, headers=ORIGIN)
+    assert response.status_code == 201
+    assert response.json()["server"] == "https://example.com/istota/"
+
+
+async def test_payload_server_comes_from_config_not_the_request(client):
+    await sign_in(client)
+    minted = await mint(client, Host="other.example.com", **{"X-Forwarded-Host": "forwarded.example.com"})
+    assert minted["server"] == "https://example.com/istota/"
+    assert "other.example.com" not in minted["payload"] and "forwarded.example.com" not in minted["payload"]
+
+
+@pytest.mark.parametrize("hostname", ["localhost:8766", "127.0.0.1:8766"])
+async def test_minting_without_an_https_origin_is_unavailable(client, configured, hostname):
+    configured._config.web.auth = ["none"]
+    configured._config.site.hostname = hostname
+    client.base_url = f"https://{hostname}"
+    response = await client.post(PAIRINGS)
+    assert response.status_code == 503
+    assert response.json() == {"error": "pairing_unavailable"}
+    assert response.headers["cache-control"] == "no-store"
+    with db.get_db(configured._config.db_path) as conn:
+        assert conn.execute("SELECT count(*) FROM web_mobile_pairings").fetchone()[0] == 0
+
+
+async def test_three_live_codes_then_too_many(client):
+    await sign_in(client)
+    for _ in range(3):
+        await mint(client)
+    response = await client.post(PAIRINGS, headers=ORIGIN)
+    assert response.status_code == 429
+    assert response.json() == {"error": "too_many_codes"}
+    assert response.headers["cache-control"] == "no-store"
+
+
+async def test_cancelled_code_cannot_be_spent(client):
+    await sign_in(client)
+    minted = await mint(client)
+    response = await client.delete(f"{PAIRINGS}/{minted['id']}", headers=ORIGIN)
+    assert response.status_code == 204 and response.headers["cache-control"] == "no-store"
+    assert await status(client, minted["id"]) == "cancelled"
+    again = await client.delete(f"{PAIRINGS}/{minted['id']}", headers=ORIGIN)
+    assert again.status_code == 204
+    client.cookies.clear()
+    response, _, _ = await pair(client, pairing_code(minted))
+    assert response.status_code == 410
+    assert response.json() == {"error": "mobile_handoff_failed"}
+
+
+async def test_cancel_needs_the_origin(client):
+    await sign_in(client)
+    minted = await mint(client)
+    assert (await client.delete(f"{PAIRINGS}/{minted['id']}")).status_code == 403
+    assert await status(client, minted["id"]) == "pending"
+
+
+@pytest.mark.parametrize("pairing_id", ["x", "0", "-1", "1.0", "01", "9" * 40])
+async def test_malformed_pairing_ids_are_not_found(client, pairing_id):
+    await sign_in(client)
+    for response in (await client.get(f"{PAIRINGS}/{pairing_id}"),
+                     await client.delete(f"{PAIRINGS}/{pairing_id}", headers=ORIGIN)):
+        assert response.status_code == 404
+        assert response.json() == {"error": "not_found"}
+        assert response.headers["cache-control"] == "no-store"
+
+
+async def test_another_users_pairing_is_not_found(client, configured):
+    await sign_in(client)
+    minted = await mint(client)
+    with db.get_db(configured._config.db_path) as conn:
+        conn.execute("UPDATE web_mobile_pairings SET user_id='bob'")
+    assert (await client.get(f"{PAIRINGS}/{minted['id']}")).status_code == 404
+    assert (await client.get(f"{PAIRINGS}/{minted['id'] + 1}")).status_code == 404
+
+
+async def test_epoch_bump_between_mint_and_scan_refuses_the_code(client, configured):
+    await sign_in(client)
+    minted = await mint(client)
+    auth.bump_epoch(configured._config.db_path, "alice")
+    client.cookies.clear()
+    response, _, _ = await pair(client, pairing_code(minted))
+    assert response.status_code == 400
+    assert not client.cookies
+
+
+async def test_pair_guesses_are_throttled(client, caplog):
+    import logging
+
+    with caplog.at_level(logging.INFO, logger="istota"):
+        for _ in range(10):
+            response, _, _ = await pair(client, secrets.token_urlsafe(32))
+            assert response.status_code == 400
+        response, _, _ = await pair(client, secrets.token_urlsafe(32))
+    assert response.status_code == 429
+    assert "mobile_pairing_refused reason=invalid" in caplog.text
+    assert "mobile_pairing_refused reason=throttled" in caplog.text
+
+
+@pytest.mark.parametrize("body", [
+    b'{"pairing":"x","pairing":"y","challenge":"z","state":"w"}',
+    b'{"pairing":"x","challenge":"z","state":"w","server":"https://other.example.com/"}',
+    b'{"pairing":"x","challenge":"z"}',
+    b'{"pairing":1,"challenge":"z","state":"w"}',
+])
+async def test_pair_fields_fail_closed(client, body):
+    response = await client.post(ROOT + "/pair", content=body, headers={"Content-Type": "application/json"})
+    assert response.status_code == 400
+    assert response.json() == {"error": "mobile_handoff_failed"}
+    assert response.headers["cache-control"] == "no-store"
+
+
+async def test_pair_with_the_database_unavailable_is_503(client, configured):
+    with db.get_db(configured._config.db_path) as conn:
+        conn.execute("DROP TABLE web_mobile_pairings")
+    response, _, _ = await pair(client, secrets.token_urlsafe(32))
+    assert response.status_code == 503

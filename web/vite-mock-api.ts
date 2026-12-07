@@ -3865,6 +3865,72 @@ const deviceTokensHandler: MockHandler = ({ url, method, body }) => {
   return undefined;
 };
 
+/**
+ * QR sign-in codes. Nothing scans them here, so each status read moves a code
+ * on by itself: pending for five reads (ten seconds of the dialog's poll),
+ * signing in for two, then connected, so every state shows on the dev server.
+ * A code left unread expires after five minutes, as a real one does, so the
+ * live-code cap frees itself.
+ */
+const MOCK_PAIRING_SERVER = 'https://istota.example.invalid/istota/';
+const MOCK_PAIRING_LIVE_MAX = 3;
+const MOCK_PAIRING_TTL_MS = 300_000;
+type MockMobilePairing = { reads: number; cancelled: boolean; created: number };
+const mockMobilePairings = new Map<number, MockMobilePairing>();
+let mockMobilePairingNextId = 1;
+
+function mockMobilePairingStatus(row: MockMobilePairing): string {
+  if (row.cancelled) return 'cancelled';
+  if (row.reads <= 5 && Date.now() - row.created >= MOCK_PAIRING_TTL_MS) return 'expired';
+  if (row.reads <= 5) return 'pending';
+  if (row.reads <= 7) return 'signing_in';
+  return 'connected';
+}
+
+const mobilePairingsHandler: MockHandler = ({ url, method }) => {
+  const path = url.split('?')[0];
+  const noStore = { 'Cache-Control': 'no-store' };
+  if (path === '/istota/api/mobile/pairings' && method === 'POST') {
+    const live = [...mockMobilePairings.values()].filter(
+      (row) => mockMobilePairingStatus(row) === 'pending',
+    );
+    if (live.length >= MOCK_PAIRING_LIVE_MAX) {
+      return { __status: 429, __headers: noStore, error: 'too_many_codes' };
+    }
+    const id = mockMobilePairingNextId++;
+    mockMobilePairings.set(id, { reads: 0, cancelled: false, created: Date.now() });
+    const payload = JSON.stringify({
+      istota: 'pair',
+      v: 1,
+      server: MOCK_PAIRING_SERVER,
+      code: mockToken(),
+    });
+    return {
+      __status: 201,
+      __headers: noStore,
+      id,
+      payload,
+      server: MOCK_PAIRING_SERVER,
+      expires_in: 300,
+    };
+  }
+  const m = path.match(/^\/istota\/api\/mobile\/pairings\/([^/]+)$/);
+  if (!m) return undefined;
+  const row = /^[1-9][0-9]*$/.test(m[1]) ? mockMobilePairings.get(Number(m[1])) : undefined;
+  if (method === 'GET') {
+    if (!row) return { __status: 404, __headers: noStore, error: 'not_found' };
+    row.reads += 1;
+    return { __headers: noStore, status: mockMobilePairingStatus(row) };
+  }
+  if (method === 'DELETE') {
+    if (!/^[1-9][0-9]*$/.test(m[1]))
+      return { __status: 404, __headers: noStore, error: 'not_found' };
+    if (row && mockMobilePairingStatus(row) === 'pending') row.cancelled = true;
+    return { __status: 204, __headers: noStore };
+  }
+  return undefined;
+};
+
 /** Quick notes written through `/notes/new`, by path. Nothing reaches the mock workspace. */
 const mockQuickNotes = new Map<string, { content: string; revision: string }>();
 const mockQuickNoteKeys = new Map<string, string>();
@@ -11562,6 +11628,7 @@ const handlers: MockHandler[] = [
   },
   locationDevicesHandler,
   deviceTokensHandler,
+  mobilePairingsHandler,
   quickNotesHandler,
 
   ({ url, method }) => {

@@ -122,6 +122,7 @@ See [notifications and the inbox](../features/notifications.md).
 | `web_auth_attempts` | Sign-in attempts by kind and key, for throttling |
 | `web_auth_step_ups` | Step-up confirmations for sensitive actions, bound to the session and the action |
 | `web_mobile_auth_requests` | Short-lived browser approvals for the iOS app's sign-in; raw codes and verifiers are never stored |
+| `web_mobile_pairings` | QR sign-in codes a signed-in browser shows for the iOS app ([mobile pairing](../reference/mobile-pairing-v1.md)): a digest of each five-minute, single-use code, the minting user's sign-in method and credential epoch, and the handoff request a spend created |
 | `secret_links` | One-purpose links that let a user enter a secret without a web session (`webui/secret_links.py`); token digests only, and `params` never holds a secret |
 | `push_devices` | Native push registrations: platform token, auth binding, encryption keys, relay route and enrolment state |
 | `push_state` | Per-user chat watermark: the last message pushed |

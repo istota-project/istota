@@ -24,7 +24,8 @@ export interface DoctorRunOptions {
   signal?: AbortSignal;
 }
 
-function pause(ms: number, signal: AbortSignal | undefined): Promise<void> {
+/** Wait `ms`, or less if `signal` aborts first. Shared with the QR sign-in dialog's poll. */
+export function pause(ms: number, signal: AbortSignal | undefined): Promise<void> {
   return new Promise((resolve) => {
     if (signal?.aborted) return resolve();
     const done = () => {

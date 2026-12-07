@@ -23,6 +23,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **The tax estimate takes your income and your spouse's separately.** A joint return has W-2 figures for each of you, box 3 wages where they differ, and your spouse's own self-employment income, with Schedule SE per person. A saved joint-return W-2 becomes your spouse's, but an imported `[tax.w2]` now always means yours; `tax set` takes `--spouse-` flags.
 
+### Added
+
+- **Sign in to the Istota iPhone app by scanning a code.** Settings → Devices has an Add a phone card that shows a QR code for five minutes, and the dialog says when the phone has signed in. The code works once and needs a public HTTPS address; see docs/reference/mobile-pairing-v1.md.
+
 ## [0.54.0] - 2026-12-06
 
 You can ask Istota for a link to any page of the web app, such as a group's page, a folder in Files or a settings page, and it answers with a direct link. The Istota app on iOS now registers for notifications on its own once you allow them, and private push can encrypt each preview so that a quantum computer cannot open it later. A file sent into a shared chat room opens for everyone in it, and the bot knows where a group's shared files are. The tax estimate handles married filing separately and head of household, and follows each state's own safe-harbor rule.

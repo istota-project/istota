@@ -20,3 +20,5 @@ export { default as MailAccountFormModal } from './MailAccountFormModal.svelte';
 export { default as SharingCard } from './SharingCard.svelte';
 export { default as PushCard } from './PushCard.svelte';
 export { default as DeviceTokensCard } from './DeviceTokensCard.svelte';
+export { default as AddPhoneCard } from './AddPhoneCard.svelte';
+export { default as PairingDialog } from './PairingDialog.svelte';

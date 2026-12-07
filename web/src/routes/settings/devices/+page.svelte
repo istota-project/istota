@@ -3,7 +3,7 @@
   import { base } from '$app/paths';
   import { AuthError, listDevices, type DevicesResponse } from '$lib/api';
   import { SettingsLayout } from '@minot/ui';
-  import { DeviceTokensCard } from '$lib/components/settings';
+  import { AddPhoneCard, DeviceTokensCard } from '$lib/components/settings';
   import { getCurrentUser } from '$lib/userContext';
   import { latest } from '@minot/ui/ui/latest';
   import { actionsStatus } from '$lib/platform/nativeActions';
@@ -56,6 +56,7 @@
   onRetry={retry}
 >
   {#if devices}
+    <AddPhoneCard onChanged={refresh} onAuthLost={() => identity.expireSession()} />
     <DeviceTokensCard {devices} {thisDeviceId} onChanged={refresh}>
       {#if user.features.location}
         <p class="caption">

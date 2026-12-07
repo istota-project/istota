@@ -1,0 +1,147 @@
+{
+  "description": "Istota mobile pairing v1 strings a reader must not sign in with. `not_pairing` means the string is not a pairing payload and goes to the reader's other scanners; every other reason is a pairing payload the reader refuses.",
+  "version": 1,
+  "max_length": 1024,
+  "invalid": [
+    {
+      "name": "plain URL",
+      "payload": "https://example.com/istota/",
+      "reason": "not_pairing"
+    },
+    {
+      "name": "location provisioning payload",
+      "payload": "{\"v\":1,\"endpoint\":\"https://example.com/istota/api/location/ingest\",\"token\":\"0ak9IpwoF-AutN7bpJCn2h7WV-0JLo8bPHNYwBwPx7E\"}",
+      "reason": "not_pairing"
+    },
+    {
+      "name": "other istota value",
+      "payload": "{\"istota\":\"pairs\",\"v\":1,\"server\":\"https://example.com/istota/\",\"code\":\"bceIURgV0HUyIOkiGzmWz8fhyC5mf5CPKr5fhP-gfI4\"}",
+      "reason": "not_pairing"
+    },
+    {
+      "name": "JSON array",
+      "payload": "[\"pair\",1]",
+      "reason": "not_pairing"
+    },
+    {
+      "name": "version 2",
+      "payload": "{\"istota\":\"pair\",\"v\":2,\"server\":\"https://example.com/istota/\",\"code\":\"bceIURgV0HUyIOkiGzmWz8fhyC5mf5CPKr5fhP-gfI4\"}",
+      "reason": "version"
+    },
+    {
+      "name": "version as a string",
+      "payload": "{\"istota\":\"pair\",\"v\":\"1\",\"server\":\"https://example.com/istota/\",\"code\":\"bceIURgV0HUyIOkiGzmWz8fhyC5mf5CPKr5fhP-gfI4\"}",
+      "reason": "version"
+    },
+    {
+      "name": "version as a float",
+      "payload": "{\"istota\":\"pair\",\"v\":1.0,\"server\":\"https://example.com/istota/\",\"code\":\"bceIURgV0HUyIOkiGzmWz8fhyC5mf5CPKr5fhP-gfI4\"}",
+      "reason": "version"
+    },
+    {
+      "name": "missing code",
+      "payload": "{\"istota\":\"pair\",\"v\":1,\"server\":\"https://example.com/istota/\"}",
+      "reason": "missing_key"
+    },
+    {
+      "name": "missing server",
+      "payload": "{\"istota\":\"pair\",\"v\":1,\"code\":\"bceIURgV0HUyIOkiGzmWz8fhyC5mf5CPKr5fhP-gfI4\"}",
+      "reason": "missing_key"
+    },
+    {
+      "name": "extra key",
+      "payload": "{\"istota\":\"pair\",\"v\":1,\"server\":\"https://example.com/istota/\",\"code\":\"bceIURgV0HUyIOkiGzmWz8fhyC5mf5CPKr5fhP-gfI4\",\"user\":\"alice\"}",
+      "reason": "unknown_key"
+    },
+    {
+      "name": "duplicate key",
+      "payload": "{\"istota\":\"pair\",\"v\":1,\"server\":\"https://example.com/istota/\",\"code\":\"bceIURgV0HUyIOkiGzmWz8fhyC5mf5CPKr5fhP-gfI4\",\"code\":\"0ak9IpwoF-AutN7bpJCn2h7WV-0JLo8bPHNYwBwPx7E\"}",
+      "reason": "duplicate_key"
+    },
+    {
+      "name": "http server",
+      "payload": "{\"istota\":\"pair\",\"v\":1,\"server\":\"http://example.com/istota/\",\"code\":\"bceIURgV0HUyIOkiGzmWz8fhyC5mf5CPKr5fhP-gfI4\"}",
+      "reason": "server"
+    },
+    {
+      "name": "query in server",
+      "payload": "{\"istota\":\"pair\",\"v\":1,\"server\":\"https://example.com/istota/?next=x\",\"code\":\"bceIURgV0HUyIOkiGzmWz8fhyC5mf5CPKr5fhP-gfI4\"}",
+      "reason": "server"
+    },
+    {
+      "name": "fragment in server",
+      "payload": "{\"istota\":\"pair\",\"v\":1,\"server\":\"https://example.com/istota/#x\",\"code\":\"bceIURgV0HUyIOkiGzmWz8fhyC5mf5CPKr5fhP-gfI4\"}",
+      "reason": "server"
+    },
+    {
+      "name": "userinfo in server",
+      "payload": "{\"istota\":\"pair\",\"v\":1,\"server\":\"https://alice@example.com/istota/\",\"code\":\"bceIURgV0HUyIOkiGzmWz8fhyC5mf5CPKr5fhP-gfI4\"}",
+      "reason": "server"
+    },
+    {
+      "name": "non-canonical path",
+      "payload": "{\"istota\":\"pair\",\"v\":1,\"server\":\"https://example.com/istota\",\"code\":\"bceIURgV0HUyIOkiGzmWz8fhyC5mf5CPKr5fhP-gfI4\"}",
+      "reason": "server"
+    },
+    {
+      "name": "doubled trailing slash",
+      "payload": "{\"istota\":\"pair\",\"v\":1,\"server\":\"https://example.com/istota//\",\"code\":\"bceIURgV0HUyIOkiGzmWz8fhyC5mf5CPKr5fhP-gfI4\"}",
+      "reason": "server"
+    },
+    {
+      "name": "uppercase host",
+      "payload": "{\"istota\":\"pair\",\"v\":1,\"server\":\"https://Example.com/istota/\",\"code\":\"bceIURgV0HUyIOkiGzmWz8fhyC5mf5CPKr5fhP-gfI4\"}",
+      "reason": "server"
+    },
+    {
+      "name": "explicit default port",
+      "payload": "{\"istota\":\"pair\",\"v\":1,\"server\":\"https://example.com:443/istota/\",\"code\":\"bceIURgV0HUyIOkiGzmWz8fhyC5mf5CPKr5fhP-gfI4\"}",
+      "reason": "server"
+    },
+    {
+      "name": "unicode host",
+      "payload": "{\"istota\":\"pair\",\"v\":1,\"server\":\"https://bücher.example/istota/\",\"code\":\"bceIURgV0HUyIOkiGzmWz8fhyC5mf5CPKr5fhP-gfI4\"}",
+      "reason": "server"
+    },
+    {
+      "name": "server not a string",
+      "payload": "{\"istota\":\"pair\",\"v\":1,\"server\":5,\"code\":\"bceIURgV0HUyIOkiGzmWz8fhyC5mf5CPKr5fhP-gfI4\"}",
+      "reason": "server"
+    },
+    {
+      "name": "short code",
+      "payload": "{\"istota\":\"pair\",\"v\":1,\"server\":\"https://example.com/istota/\",\"code\":\"bceIURgV0HUyIOkiGzmWz8fhyC5mf5CPKr5fhP-gfI\"}",
+      "reason": "code"
+    },
+    {
+      "name": "long code",
+      "payload": "{\"istota\":\"pair\",\"v\":1,\"server\":\"https://example.com/istota/\",\"code\":\"bceIURgV0HUyIOkiGzmWz8fhyC5mf5CPKr5fhP-gfI4A\"}",
+      "reason": "code"
+    },
+    {
+      "name": "padded code",
+      "payload": "{\"istota\":\"pair\",\"v\":1,\"server\":\"https://example.com/istota/\",\"code\":\"bceIURgV0HUyIOkiGzmWz8fhyC5mf5CPKr5fhP-gfI4=\"}",
+      "reason": "code"
+    },
+    {
+      "name": "standard base64 alphabet",
+      "payload": "{\"istota\":\"pair\",\"v\":1,\"server\":\"https://example.com/istota/\",\"code\":\"+ceIURgV0HUyIOkiGzmWz8fhyC5mf5CPKr5fhP-gfI4\"}",
+      "reason": "code"
+    },
+    {
+      "name": "non-canonical final character",
+      "payload": "{\"istota\":\"pair\",\"v\":1,\"server\":\"https://example.com/istota/\",\"code\":\"bceIURgV0HUyIOkiGzmWz8fhyC5mf5CPKr5fhP-gfIJ\"}",
+      "reason": "code"
+    },
+    {
+      "name": "code not a string",
+      "payload": "{\"istota\":\"pair\",\"v\":1,\"server\":\"https://example.com/istota/\",\"code\":null}",
+      "reason": "code"
+    },
+    {
+      "name": "oversize",
+      "payload": "{\"istota\":\"pair\",\"v\":1,\"server\":\"https://example.com/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/\",\"code\":\"bceIURgV0HUyIOkiGzmWz8fhyC5mf5CPKr5fhP-gfI4\"}",
+      "reason": "oversize"
+    }
+  ]
+}

@@ -63,7 +63,8 @@ async def mobile_config(request: Request) -> JSONResponse:
         "mobile_protocol": 1,
         "minimum_app_version": "0.12.0",
         "web_base_path": "/istota/",
-        "auth": {"mode": "browser_handoff", "version": 1},
+        # Shipped apps match `mode` and `version` exactly and ignore `pairing`.
+        "auth": {"mode": "browser_handoff", "version": 1, "pairing": {"versions": [1]}},
         "location_ingest_path": "/webhooks/location" if config.location.enabled else None,
         "push": push_capabilities,
     }, headers={"Cache-Control": "no-store"})

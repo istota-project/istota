@@ -33,6 +33,7 @@ _TABLES = (
     "web_auth_step_ups",
     "web_auth_sign_ins",
     "web_mobile_auth_requests",
+    "web_mobile_pairings",
     "google_oauth_tokens",
     "web_user_tokens",
     "secrets",
