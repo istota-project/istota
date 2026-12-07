@@ -953,3 +953,192 @@ class TestWebAnswer:
         assert resp.json()["task_id"] is not None
         with db.get_db(mod._config.db_path) as conn:
             assert db.get_task(conn, task_id).status == "pending_confirmation"
+
+
+# ---------------------------------------------------------------------------
+# 6. Answers from a weak surface (#1127, Design 6)
+# ---------------------------------------------------------------------------
+
+
+_SMS_NUMBER = "+15551234567"
+_WEAK_REFUSAL = (
+    "This needs approval on the web, in Talk or in WhatsApp. It's in your notifications."
+)
+
+
+def _sms_config(make_config):
+    from istota.config import SmsConfig
+
+    config = make_config(
+        sms=SmsConfig(enabled=True, provider="twilio", service_numbers=["+15551230000"],
+                      default_sender_number="+15551230000"),
+        users={"alice": UserConfig(sms_phone_number=_SMS_NUMBER), "bob": UserConfig()},
+    )
+    db.init_db(config.db_path)
+    return config
+
+
+def _sms_room(conn, config):
+    from istota.transport.sms.webhook import record_sms_turn
+
+    return record_sms_turn(conn, config, "alice", "first text", record_only=True).room_token
+
+
+def _sms_question(conn, room, prompt="May I delete it?"):
+    return _park(conn, "alice", token=room, prompt="delete it", confirmation=prompt,
+                 source_type="sms")
+
+
+def _web_question(conn, confirmation="Email from A"):
+    room = db.create_web_chat_room(conn, "alice", "w").token
+    return _park(conn, "alice", token=room, source_type="web", confirmation=confirmation)
+
+
+def _legacy_authorization(conn, config, room, name="a"):
+    """A relay-held park in the SMS chat, raised before SMS lost the power."""
+    from .test_phone_room_web import _relay_held
+
+    return _relay_held(conn, config, token=room, source_type="sms", name=name)
+
+
+class TestTheWeakSurfaceBackstop:
+    """`approve` refuses a weak `by` itself, whatever its caller forgot."""
+
+    def test_a_relay_held_sms_park_is_refused_and_stays_parked(self, make_config):
+        config = _sms_config(make_config)
+        with db.get_db(config.db_path) as conn:
+            held = _legacy_authorization(conn, config, _sms_room(conn, config))
+            conn.commit()
+            with pytest.raises(confirmations.WeakSurfaceRefused):
+                confirmations.approve(conn, db.get_task(conn, held), config=config, by="sms")
+            conn.commit()
+            assert db.get_task(conn, held).status == "pending_confirmation"
+
+    def test_trust_from_a_weak_surface_is_refused(self, make_config):
+        config = _sms_config(make_config)
+        with db.get_db(config.db_path) as conn:
+            own = _sms_question(conn, _sms_room(conn, config))
+            conn.commit()
+            with pytest.raises(confirmations.WeakSurfaceRefused):
+                confirmations.approve(conn, db.get_task(conn, own), trust_sender=True,
+                                      config=config, by="sms")
+            conn.commit()
+            assert db.get_task(conn, own).status == "pending_confirmation"
+
+    def test_another_surfaces_question_is_refused(self, make_config):
+        config = _sms_config(make_config)
+        with db.get_db(config.db_path) as conn:
+            web = _web_question(conn)
+            conn.commit()
+            with pytest.raises(confirmations.WeakSurfaceRefused):
+                confirmations.approve(conn, db.get_task(conn, web), config=config, by="sms")
+            assert db.get_task(conn, web).status == "pending_confirmation"
+
+    def test_the_sms_tasks_own_question_is_approved(self, make_config):
+        config = _sms_config(make_config)
+        with db.get_db(config.db_path) as conn:
+            own = _sms_question(conn, _sms_room(conn, config))
+            conn.commit()
+            confirmations.approve(conn, db.get_task(conn, own), config=config, by="sms")
+            assert db.get_task(conn, own).status == "pending"
+
+    def test_an_unattributed_or_strong_by_is_not_a_weak_surface(self, make_config):
+        config = _sms_config(make_config)
+        with db.get_db(config.db_path) as conn:
+            room = _sms_room(conn, config)
+            held = _legacy_authorization(conn, config, room)
+            own = _sms_question(conn, room)
+            conn.commit()
+            confirmations.approve(conn, db.get_task(conn, own), config=config, by="system")
+            assert db.get_task(conn, own).status == "pending"
+            confirmations.approve(conn, db.get_task(conn, held), config=config, by="bell")
+            assert db.get_task(conn, held).status != "pending_confirmation"
+
+    def test_apply_answer_says_where_to_approve(self, make_config):
+        config = _sms_config(make_config)
+        with db.get_db(config.db_path) as conn:
+            held = _legacy_authorization(conn, config, _sms_room(conn, config))
+            conn.commit()
+            ack = confirmations.apply_answer(
+                conn, db.get_task(conn, held),
+                confirmations.Answer(approve=True, trust_sender=False), config, by="sms",
+            )
+            assert ack == _WEAK_REFUSAL
+            assert db.get_task(conn, held).status == "pending_confirmation"
+
+
+class TestConfirmFromAWeakSurface:
+    async def _dispatch(self, config, conn, text, *, surface, token):
+        from istota import commands
+        return await commands.dispatch(config, "alice", token, text, surface=surface, conn=conn)
+
+    async def test_a_bare_yes_from_sms_does_not_see_a_web_question(self, make_config):
+        config = _sms_config(make_config)
+        with db.get_db(config.db_path) as conn:
+            sms = _sms_room(conn, config)
+            web = _web_question(conn)
+            conn.commit()
+            for text in ("!yes", "!confirm", f"!confirm {web}"):
+                result = await self._dispatch(config, conn, text, surface="sms", token=sms)
+                assert result.text == "Nothing is waiting for your confirmation.", text
+            assert db.get_task(conn, web).status == "pending_confirmation"
+
+    async def test_naming_a_web_question_from_sms_lists_only_sms_questions(self, make_config):
+        config = _sms_config(make_config)
+        with db.get_db(config.db_path) as conn:
+            sms = _sms_room(conn, config)
+            web = _web_question(conn, confirmation="Web secret question")
+            own = _sms_question(conn, sms)
+            conn.commit()
+            result = await self._dispatch(config, conn, f"!confirm {web}", surface="sms", token=sms)
+            assert result.text.startswith(f"Task #{web} isn't waiting for your confirmation.")
+            assert f"#{own}" in result.text
+            assert "Web secret question" not in result.text
+            assert db.get_task(conn, web).status == "pending_confirmation"
+            # The web question does not count toward the lone-question rule.
+            result = await self._dispatch(config, conn, "!yes", surface="sms", token=sms)
+            assert result.text.startswith(f"Confirmed #{own}")
+            assert db.get_task(conn, own).status == "pending"
+            assert db.get_task(conn, web).status == "pending_confirmation"
+
+    async def test_trust_is_refused_by_sms(self, make_config):
+        config = _sms_config(make_config)
+        with db.get_db(config.db_path) as conn:
+            sms = _sms_room(conn, config)
+            own = _sms_question(conn, sms)
+            conn.commit()
+            result = await self._dispatch(config, conn, f"!confirm {own} trust",
+                                          surface="sms", token=sms)
+            assert result.text == (
+                "Trusting a sender can't be done by SMS. Use the web, Talk or WhatsApp."
+            )
+            assert db.get_task(conn, own).status == "pending_confirmation"
+
+    async def test_a_legacy_authorization_park_is_refused_and_declinable(self, make_config):
+        config = _sms_config(make_config)
+        with db.get_db(config.db_path) as conn:
+            sms = _sms_room(conn, config)
+            held = _legacy_authorization(conn, config, sms, name="a")
+            other = _legacy_authorization(conn, config, sms, name="b")
+            conn.commit()
+            result = await self._dispatch(config, conn, f"!confirm {held}",
+                                          surface="sms", token=sms)
+            assert result.text == _WEAK_REFUSAL
+            assert db.get_task(conn, held).status == "pending_confirmation"
+            result = await self._dispatch(config, conn, f"!no {other}", surface="sms", token=sms)
+            assert result.text.startswith(f"Declined #{other}")
+            assert db.get_task(conn, other).status == "cancelled"
+
+    async def test_the_same_yes_from_talk_still_approves_the_web_question(self, make_config):
+        """The control: narrowing SMS must not narrow a strong surface."""
+        from .support.rooms import plain_talk_room
+
+        config = _sms_config(make_config)
+        with db.get_db(config.db_path) as conn:
+            talk = plain_talk_room(conn, "alice")
+            web = _web_question(conn)
+            conn.commit()
+            result = await self._dispatch(config, conn, "!yes", surface="talk",
+                                          token=talk.talk_ref)
+            assert result.text.startswith(f"Confirmed #{web}")
+            assert db.get_task(conn, web).status == "pending"

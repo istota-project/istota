@@ -7,7 +7,10 @@ into (decided 2026-10-01). What this file holds the server to:
 - a web send into a phone room is refused by the server, since a hidden
   composer is not a gate. That includes a WhatsApp group room (ISSUE-585): a
   web turn there reaches nobody in the group, so it has no composer either;
-- a phone task's parked question is answered by text, not from web;
+- a phone task's parked question is answered by text, not from web, when
+  `confirmations.answered_by_text` says so: a WhatsApp park, and an SMS
+  task's own question. A relay-held SMS park and every park in the private
+  email room are answered from the bell and the web routes (#1127);
 - a texted turn carries its surface on the history payload;
 - the implicit default web room is never a phone room.
 """
@@ -638,3 +641,426 @@ class TestThePrivateEmailRoom:
             assert [r["body"] for r in conn.execute(
                 "SELECT body FROM messages WHERE room_token = ?", (private,),
             )] == ["first mail"]
+
+
+# ---------------------------------------------------------------------------
+# Who answers a park (#1127, Design 5)
+# ---------------------------------------------------------------------------
+
+
+def _bell(config, conn, task_id):
+    from istota.notifications.resolvers import confirmation
+    from istota.notifications.sources import NotificationRow
+
+    row = NotificationRow(
+        id=1, user_id="alice", source=confirmation.SOURCE,
+        dedup_key=confirmation.dedup_key(task_id), object_type="task",
+        object_id=str(task_id), severity="warning", actionable=True,
+        title="Waiting", body="",
+    )
+    return confirmation.RESOLVER.resolve(config, conn, row)
+
+
+def _park_email(conn, config, prompt="Send the summary to the team?"):
+    """An own-address mail's task, parked on a model-asked question in the
+    private email room."""
+    task_id = _mint_email(conn, config).task_id
+    db.set_task_confirmation(conn, task_id, prompt)
+    return task_id
+
+
+class TestTheBugInThePrivateEmailRoom:
+    """The private email room is not WhatsApp, and is not answered by text.
+
+    Before the fix the bell told the user to reply by WhatsApp, showed no
+    action, and the plain confirm route refused the task as read-only.
+    """
+
+    def test_the_bell_offers_confirm_and_discard(self, db_path, tmp_path):
+        config = _config(db_path, tmp_path)
+        with db.get_db(db_path) as conn:
+            task_id = _park_email(conn, config)
+            view = _bell(config, conn, task_id)
+        assert view is not None
+        assert "WhatsApp" not in view.body
+        assert "Reply by" not in view.body
+        actions = {a.id: a for a in view.actions}
+        assert set(actions) == {"confirm", "discard"}
+        assert actions["confirm"].endpoint == f"/chat/tasks/{task_id}/confirm"
+        assert actions["discard"].endpoint == f"/chat/tasks/{task_id}/cancel"
+
+    @web_only
+    async def test_the_plain_route_confirms_it(self, client, db_path, tmp_path):
+        config = _config(db_path, tmp_path)
+        with db.get_db(db_path) as conn:
+            task_id = _park_email(conn, config)
+        cookies = await _login(client)
+        resp = await client.post(
+            f"/istota/api/chat/tasks/{task_id}/confirm", cookies=cookies, headers=ORIGIN,
+        )
+        assert resp.status_code == 200, resp.text
+        with db.get_db(db_path) as conn:
+            assert db.get_task(conn, task_id).status == "pending"
+
+
+def _relay_held(conn, config, *, token, source_type, name):
+    """A room post parked on its owner's approval, then moved into ``token``.
+
+    Held through the real web path, which a phone or email origin cannot take
+    without a provider, and moved after: approval reads the request row and
+    the task's preview, never the origin again.
+    """
+    from istota.relay import requests
+    from istota.rooms import private_replies
+
+    shared = db.create_web_chat_room(conn, "alice", f"{name} shared").token
+    db.add_web_room_member(conn, shared, "bob")
+    private = db.create_web_chat_room(conn, "alice", f"{name} private").token
+    task_id = db.create_task(conn, user_id="alice", source_type="web", prompt="post it",
+                             conversation_token=private, about_room_token=shared)
+    conn.execute("UPDATE tasks SET status = 'running' WHERE id = ?", (task_id,))
+    private_replies.hold_room_post(conn, config, actor_user_id="alice", task_id=task_id,
+                                   request_key=f"{name}-post", text="Thursday after 7")
+    requests.park_question(conn, config, task=db.get_task(conn, task_id))
+    conn.execute("UPDATE tasks SET source_type = ?, conversation_token = ? WHERE id = ?",
+                 (source_type, token, task_id))
+    assert db.get_task(conn, task_id).whatsapp_confirmation_request_id
+    return task_id
+
+
+def _parked_on(conn, token, source_type, prompt="Sure?"):
+    task_id = db.create_task(conn, user_id="alice", source_type=source_type,
+                             prompt="go", conversation_token=token)
+    db.set_task_confirmation(conn, task_id, prompt)
+    return task_id
+
+
+def _digest(conn, task_id):
+    from istota.relay.requests import text_hash
+
+    return text_hash(db.get_task(conn, task_id).confirmation_prompt or "")
+
+
+class TestAnsweredByText:
+    def test_every_case(self, db_path, tmp_path):
+        from istota import confirmations
+
+        config = _config(db_path, tmp_path)
+        with db.get_db(db_path) as conn:
+            whatsapp = _mint(conn, config, "whatsapp")
+            db.set_task_confirmation(conn, whatsapp.task_id, "Sure?")
+            sms = _mint(conn, config, "sms", text="delete it")
+            db.set_task_confirmation(conn, sms.task_id, "Sure?")
+            email = _park_email(conn, config)
+            email_room = db.get_task(conn, email).conversation_token
+            web = db.create_web_chat_room(conn, "alice", "web").token
+            tasks = {
+                "whatsapp": whatsapp.task_id,
+                "sms": sms.task_id,
+                "sms relay-held": _relay_held(conn, config, token=sms.room_token,
+                                              source_type="sms", name="a"),
+                "email": email,
+                "email relay-held": _relay_held(conn, config, token=email_room,
+                                                source_type="email", name="b"),
+                "web": _parked_on(conn, web, "web"),
+                "scheduled in the sms room": _parked_on(conn, sms.room_token, "scheduled"),
+            }
+            got = {name: confirmations.answered_by_text(conn, db.get_task(conn, ident))
+                   for name, ident in tasks.items()}
+        assert got == {
+            "whatsapp": "whatsapp",
+            "sms": "sms",
+            "sms relay-held": None,
+            "email": None,
+            "email relay-held": None,
+            "web": None,
+            "scheduled in the sms room": None,
+        }
+
+    def test_weak_surface_may_approve_only_its_own_question(self, db_path, tmp_path):
+        from istota import confirmations
+        from istota.transport.sms import sms_conversation_token
+
+        config = _config(db_path, tmp_path)
+        with db.get_db(db_path) as conn:
+            sms = _mint(conn, config, "sms", text="delete it")
+            db.set_task_confirmation(conn, sms.task_id, "Sure?")
+            held = _relay_held(conn, config, token=sms.room_token, source_type="sms", name="a")
+            scheduled = _parked_on(conn, sms.room_token, "scheduled")
+            # A task from before the mint still carries the hash token.
+            pre_mint = _parked_on(conn, sms_conversation_token("alice"), "sms")
+
+            def may(ident, surface="sms"):
+                return confirmations.weak_surface_may_approve(
+                    conn, db.get_task(conn, ident), surface)
+
+            assert may(sms.task_id) is True
+            assert may(pre_mint) is True
+            assert may(held) is False
+            assert may(scheduled) is False
+            assert may(sms.task_id, "whatsapp") is False
+
+    def test_neither_private_room_is_a_preview_room(self, db_path, tmp_path):
+        """Design 5: the bell is where a relay-held park in the private email
+        room or the SMS chat is approved, so neither may count as a room that
+        shows its preview, or the bell would offer an Open link instead."""
+        from istota.rooms.private_replies import preview_rooms
+
+        config = _config(db_path, tmp_path)
+        with db.get_db(db_path) as conn:
+            sms = _mint(conn, config, "sms", text="delete it").room_token
+            email_room = _mint_email(conn, config).room_token
+            for ident in (
+                _relay_held(conn, config, token=sms, source_type="sms", name="a"),
+                _relay_held(conn, config, token=email_room, source_type="email", name="b"),
+            ):
+                assert preview_rooms(conn, db.get_task(conn, ident)) == []
+
+
+class TestTheBellForAParkTheWebAnswers:
+    def _confirm_action(self, config, conn, ident):
+        view = _bell(config, conn, ident)
+        assert view is not None
+        assert "Reply by" not in view.body
+        actions = {a.id: a for a in view.actions}
+        assert "open" not in actions
+        assert actions["confirm"].endpoint == f"/chat/tasks/{ident}/confirm/{_digest(conn, ident)}"
+        assert actions["confirm"].detail_only is True
+        assert actions["discard"].endpoint == f"/chat/tasks/{ident}/cancel"
+        assert "UNTRUSTED APPROVAL PREVIEW" in view.body
+        assert "Thursday after 7" in view.body
+
+    def test_a_relay_held_park_in_the_private_email_room(self, db_path, tmp_path):
+        config = _config(db_path, tmp_path)
+        with db.get_db(db_path) as conn:
+            room = _mint_email(conn, config).room_token
+            ident = _relay_held(conn, config, token=room, source_type="email", name="a")
+            self._confirm_action(config, conn, ident)
+
+    def test_a_relay_held_park_in_the_sms_chat(self, db_path, tmp_path):
+        config = _config(db_path, tmp_path)
+        with db.get_db(db_path) as conn:
+            room = _mint(conn, config, "sms", text="hi").room_token
+            ident = _relay_held(conn, config, token=room, source_type="sms", name="a")
+            self._confirm_action(config, conn, ident)
+
+    def test_a_whatsapp_park_is_unchanged(self, db_path, tmp_path):
+        config = _config(db_path, tmp_path)
+        with db.get_db(db_path) as conn:
+            minted = _mint(conn, config, "whatsapp")
+            db.set_task_confirmation(conn, minted.task_id, "Sure?")
+            held = _relay_held(conn, config, token=minted.room_token,
+                               source_type="whatsapp", name="a")
+            for ident in (minted.task_id, held):
+                view = _bell(config, conn, ident)
+                assert view.actions == ()
+                assert "Reply by WhatsApp" in view.body
+
+
+@web_only
+class TestTheRoutesForAParkTheWebAnswers:
+    async def _post(self, client, cookies, path):
+        return await client.post(f"/istota/api/chat/tasks/{path}", cookies=cookies,
+                                 headers=ORIGIN)
+
+    def _status(self, db_path, ident):
+        with db.get_db(db_path) as conn:
+            return db.get_task(conn, ident).status
+
+    async def test_the_private_email_room(self, client, db_path, tmp_path):
+        config = _config(db_path, tmp_path)
+        with db.get_db(db_path) as conn:
+            generic = _park_email(conn, config)
+            room = db.get_task(conn, generic).conversation_token
+            held = _relay_held(conn, config, token=room, source_type="email", name="a")
+            declined_generic = _parked_on(conn, room, "email")
+            declined_held = _relay_held(conn, config, token=room, source_type="email", name="b")
+            digest = _digest(conn, held)
+        cookies = await _login(client)
+        resp = await self._post(client, cookies, f"{held}/confirm/{digest}")
+        assert resp.status_code == 200, resp.text
+        assert self._status(db_path, held) != "pending_confirmation"
+        resp = await self._post(client, cookies, f"{generic}/confirm")
+        assert resp.status_code == 200, resp.text
+        for ident in (declined_generic, declined_held):
+            resp = await self._post(client, cookies, f"{ident}/cancel")
+            assert resp.status_code == 200, resp.text
+            assert self._status(db_path, ident) == "cancelled"
+
+    async def test_an_sms_relay_held_park(self, client, db_path, tmp_path):
+        config = _config(db_path, tmp_path)
+        with db.get_db(db_path) as conn:
+            room = _mint(conn, config, "sms", text="hi").room_token
+            held = _relay_held(conn, config, token=room, source_type="sms", name="a")
+            declined = _relay_held(conn, config, token=room, source_type="sms", name="b")
+            digest = _digest(conn, held)
+        cookies = await _login(client)
+        resp = await self._post(client, cookies, f"{held}/confirm/{'0' * 64}")
+        assert resp.status_code == 409
+        assert self._status(db_path, held) == "pending_confirmation"
+        resp = await self._post(client, cookies, f"{held}/confirm/{digest}")
+        assert resp.status_code == 200, resp.text
+        assert self._status(db_path, held) != "pending_confirmation"
+        resp = await self._post(client, cookies, f"{declined}/cancel")
+        assert resp.status_code == 200, resp.text
+        assert self._status(db_path, declined) == "cancelled"
+
+    async def test_an_sms_tasks_own_question_stays_answered_by_text(
+        self, client, db_path, tmp_path,
+    ):
+        config = _config(db_path, tmp_path)
+        with db.get_db(db_path) as conn:
+            minted = _mint(conn, config, "sms", text="delete it")
+            db.set_task_confirmation(conn, minted.task_id, "Sure?")
+            digest = _digest(conn, minted.task_id)
+        cookies = await _login(client)
+        for path in (f"{minted.task_id}/confirm", f"{minted.task_id}/confirm/{digest}",
+                     f"{minted.task_id}/cancel"):
+            resp = await self._post(client, cookies, path)
+            assert resp.status_code == 409, path
+            assert resp.json()["read_only"] is True
+            assert "Reply by SMS" in resp.json()["error"]
+        assert self._status(db_path, minted.task_id) == "pending_confirmation"
+
+    async def test_a_whatsapp_park_is_unchanged(self, client, db_path, tmp_path):
+        config = _config(db_path, tmp_path)
+        with db.get_db(db_path) as conn:
+            minted = _mint(conn, config, "whatsapp")
+            db.set_task_confirmation(conn, minted.task_id, "Sure?")
+            held = _relay_held(conn, config, token=minted.room_token,
+                               source_type="whatsapp", name="a")
+            digests = {ident: _digest(conn, ident) for ident in (minted.task_id, held)}
+        cookies = await _login(client)
+        for ident, digest in digests.items():
+            for path in (f"{ident}/confirm", f"{ident}/confirm/{digest}", f"{ident}/cancel"):
+                resp = await self._post(client, cookies, path)
+                assert resp.status_code == 409, path
+                assert "Reply by WhatsApp" in resp.json()["error"]
+            assert self._status(db_path, ident) == "pending_confirmation"
+
+
+@web_only
+class TestTheChatCardFollowsAnsweredByText:
+    """The chat page's card asks the question the bell and the routes ask
+    (`confirmations.answered_by_text`), per task, from the payloads it already
+    reads: the history's parked turn and the task stream's `confirmation`
+    frame. A relay hold no private room previews carries the bell's digest,
+    since the card's plain Confirm is refused outside a preview room."""
+
+    def _confirmation_frame(self, conn, task_id):
+        db.append_task_event(conn, task_id, "confirmation", {"prompt": "Sure?"})
+
+    async def _frame(self, client, cookies, task_id):
+        resp = await client.get(f"/istota/api/chat/tasks/{task_id}/events", cookies=cookies)
+        assert resp.status_code == 200, resp.text
+        frames = [e for e in resp.json()["events"] if e["kind"] == "confirmation"]
+        assert len(frames) == 1
+        return frames[0]["payload"]
+
+    async def test_a_park_in_the_private_email_room_has_buttons(
+        self, client, db_path, tmp_path,
+    ):
+        config = _config(db_path, tmp_path)
+        with db.get_db(db_path) as conn:
+            task_id = _park_email(conn, config)
+            room = db.get_task(conn, task_id).conversation_token
+        cookies = await _login(client)
+        room_id = (await _rooms(client, cookies))[room]["id"]
+        resp = await client.get(f"/istota/api/chat/rooms/{room_id}/messages", cookies=cookies)
+        assert resp.status_code == 200, resp.text
+        parked = [m for m in resp.json()["messages"]
+                  if m.get("task_id") == task_id and m.get("confirmation")]
+        assert len(parked) == 1
+        assert "answered_by_text" in parked[0]
+        assert parked[0]["answered_by_text"] is None
+        assert "confirm_digest" not in parked[0]
+
+    async def test_an_sms_tasks_own_question_is_answered_by_sms(
+        self, client, db_path, tmp_path,
+    ):
+        config = _config(db_path, tmp_path)
+        with db.get_db(db_path) as conn:
+            minted = _mint(conn, config, "sms", text="delete it")
+            db.set_task_confirmation(conn, minted.task_id, "Sure?")
+            self._confirmation_frame(conn, minted.task_id)
+        payload = await self._frame(client, await _login(client), minted.task_id)
+        assert payload["answered_by_text"] == "sms"
+        assert "confirm_digest" not in payload
+        assert payload["prompt"] == "Sure?"
+
+    async def test_an_sms_relay_held_park_is_confirmed_with_the_bells_digest(
+        self, client, db_path, tmp_path,
+    ):
+        config = _config(db_path, tmp_path)
+        with db.get_db(db_path) as conn:
+            room = _mint(conn, config, "sms", text="hi").room_token
+            held = _relay_held(conn, config, token=room, source_type="sms", name="a")
+            self._confirmation_frame(conn, held)
+            digest = _digest(conn, held)
+        cookies = await _login(client)
+        payload = await self._frame(client, cookies, held)
+        assert payload["answered_by_text"] is None
+        assert payload["confirm_digest"] == digest
+        # The digest the card carries is one the route takes.
+        resp = await client.post(
+            f"/istota/api/chat/tasks/{held}/confirm/{payload['confirm_digest']}",
+            cookies=cookies, headers=ORIGIN,
+        )
+        assert resp.status_code == 200, resp.text
+
+    async def test_a_relay_held_park_in_the_private_email_room(
+        self, client, db_path, tmp_path,
+    ):
+        config = _config(db_path, tmp_path)
+        with db.get_db(db_path) as conn:
+            room = _mint_email(conn, config).room_token
+            held = _relay_held(conn, config, token=room, source_type="email", name="a")
+            self._confirmation_frame(conn, held)
+            digest = _digest(conn, held)
+        payload = await self._frame(client, await _login(client), held)
+        assert payload["answered_by_text"] is None
+        assert payload["confirm_digest"] == digest
+
+    async def test_a_whatsapp_park_is_answered_by_whatsapp(
+        self, client, db_path, tmp_path,
+    ):
+        config = _config(db_path, tmp_path)
+        with db.get_db(db_path) as conn:
+            minted = _mint(conn, config, "whatsapp")
+            db.set_task_confirmation(conn, minted.task_id, "Sure?")
+            held = _relay_held(conn, config, token=minted.room_token,
+                               source_type="whatsapp", name="a")
+            for ident in (minted.task_id, held):
+                self._confirmation_frame(conn, ident)
+        cookies = await _login(client)
+        for ident in (minted.task_id, held):
+            payload = await self._frame(client, cookies, ident)
+            assert payload["answered_by_text"] == "whatsapp"
+            assert "confirm_digest" not in payload
+
+    async def test_a_hold_its_private_room_previews_takes_the_plain_route(
+        self, client, db_path, tmp_path,
+    ):
+        """A web task's hold has a preview room, so the card under that room's
+        preview sends the room to the plain route, as before: no digest."""
+        from istota.relay import requests
+        from istota.rooms import private_replies
+
+        config = _config(db_path, tmp_path)
+        with db.get_db(db_path) as conn:
+            shared = db.create_web_chat_room(conn, "alice", "shared").token
+            db.add_web_room_member(conn, shared, "bob")
+            private = db.create_web_chat_room(conn, "alice", "private").token
+            task_id = db.create_task(conn, user_id="alice", source_type="web",
+                                     prompt="post it", conversation_token=private,
+                                     about_room_token=shared)
+            conn.execute("UPDATE tasks SET status = 'running' WHERE id = ?", (task_id,))
+            private_replies.hold_room_post(conn, config, actor_user_id="alice",
+                                           task_id=task_id, request_key="post",
+                                           text="Thursday after 7")
+            requests.park_question(conn, config, task=db.get_task(conn, task_id))
+            assert private_replies.preview_rooms(conn, db.get_task(conn, task_id))
+            self._confirmation_frame(conn, task_id)
+        payload = await self._frame(client, await _login(client), task_id)
+        assert payload["answered_by_text"] is None
+        assert "confirm_digest" not in payload

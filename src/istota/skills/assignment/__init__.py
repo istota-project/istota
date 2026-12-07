@@ -113,7 +113,9 @@ def _gate() -> dict:
     refusal = _guard_skill("assignment", ctx)
     if refusal:
         raise Refusal("feature_disabled", refusal)
-    if ctx["restricted"]:
+    # A weak-surface turn (SMS) is restricted but still the user's own;
+    # `_require_user_turn` decides which verbs it may use (#851, #1127).
+    if ctx["restricted"] and not ctx["weak"]:
         raise Refusal(
             "not_a_user_turn", "assignments are unavailable in a task that runs with restricted reach",
         )

@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 from istota import db
 from istota.credentials import names as vault
 from istota.credentials.broker.grants import _task_context
-from istota.rooms.scopes import canonical_token, withheld_for_task
+from istota.rooms.scopes import canonical_token, weak_turn_refused, withheld_for_task
 from istota.wallet import cards
 from istota.wallet.hosts import PAYMENT_FRAME_HOSTS
 from istota.wallet.money import MAX_MINOR_UNITS, currency_code
@@ -68,6 +68,9 @@ def auto_spent_cents(conn, user_id, now=None):
 
 
 def unavailable_reason(conn, config, user_id, task):
+    # First, so an SMS task is told why rather than `scopes_withheld` (#1127).
+    if task is not None and task.user_id == user_id and weak_turn_refused(conn, task):
+        return "weak_surface"
     refusal = vault.vault_isolation_refusal(config, user_id)
     if refusal:
         return refusal

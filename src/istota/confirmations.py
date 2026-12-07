@@ -213,6 +213,83 @@ def held_destination(row) -> dict:
     return value if isinstance(value, dict) else {}
 
 
+def asked_on_surface(conn, task: db.Task, surface: str) -> bool:
+    """Whether ``task`` is a question asked in the user's own private room on
+    phone surface ``surface``: its source type is ``surface`` and its
+    conversation is that room (`routing.is_private_phone_room`).
+
+    The set `!confirm` lists and counts on a weak surface. Relay-held parks
+    are in it, so a legacy one can still be declined there.
+    """
+    from .transport.routing import is_private_phone_room
+
+    if task.source_type != surface or not task.conversation_token:
+        return False
+    # A task from before the room was minted carries the hash token, which the
+    # room keeps as an alias.
+    token = db._canonical_room_token(conn, task.conversation_token, cross_surface=False)
+    return is_private_phone_room(conn, surface, task.user_id, token)
+
+
+def weak_surface_may_approve(conn, task: db.Task, surface: str) -> bool:
+    """Whether an answer on weak surface ``surface`` may approve ``task``.
+
+    Only the surface's own model-asked question: `asked_on_surface`, and not
+    relay-held (`whatsapp_confirmation_request_id` is None), which excludes
+    every authorization kind, relay question and room post.
+    """
+    if task.whatsapp_confirmation_request_id:
+        return False
+    return asked_on_surface(conn, task, surface)
+
+
+def answered_by_text(conn, task: db.Task) -> str | None:
+    """The surface whose text answers ``task``'s question, or None when the
+    bell and the web may answer it.
+
+    ``"whatsapp"`` for a park in the user's private WhatsApp chat.
+    ``"sms"`` for a park in the private SMS chat that SMS may approve
+    (`weak_surface_may_approve`). None for everything else: a relay-held or
+    authorization park in the SMS chat, which SMS may not approve, and every
+    park in the private email room, whose surface is strong and whose
+    emailed answer may be refused by the mail path's DMARC verdict.
+
+    Not `routing.phone_transcript_surface`, which asks whether the room is a
+    read-only transcript on the web; the two differ for those two cases.
+    """
+    from .rooms.surfaces import is_weak_surface
+    from .transport.routing import phone_transcript_surface
+
+    if not task.conversation_token:
+        return None
+    surface = phone_transcript_surface(conn, task.conversation_token)
+    if surface is None or surface == "email":
+        return None
+    if is_weak_surface(surface) and not weak_surface_may_approve(conn, task, surface):
+        return None
+    return surface
+
+
+def preview_confirm_digest(conn, task: db.Task) -> str | None:
+    """The digest a Confirm for ``task`` carries when no private room shows its
+    preview (#633): a relay hold with a preview to show and no
+    `private_replies.preview_rooms`. The bell and the chat card both post it to
+    `/chat/tasks/{id}/confirm/{digest}`, which refuses it once the preview has
+    changed. None for every other task, which the plain route answers.
+    """
+    from .relay.requests import text_hash
+    from .rooms.private_replies import preview_rooms
+
+    if not task.whatsapp_confirmation_request_id:
+        return None
+    preview = task.confirmation_prompt or ""
+    if not preview.strip():
+        return None
+    if preview_rooms(conn, task):
+        return None
+    return text_hash(preview)
+
+
 def describe_title(conn, task: db.Task) -> str:
     """The bell title for a held task, by what it is waiting to send.
 
@@ -330,6 +407,22 @@ class RoomSwitchedOff(Exception):
     """
 
 
+#: What a weak surface is told when it may not approve a question (#1127).
+WEAK_SURFACE_REFUSAL = (
+    "This needs approval on the web, in Talk or in WhatsApp. It's in your notifications."
+)
+
+
+class WeakSurfaceRefused(Exception):
+    """`approve` refused an answer from a weak surface (#1127).
+
+    Raised before any state changes, when ``by`` is a weak surface and the
+    task is not that surface's own model-asked question
+    (`weak_surface_may_approve`), or when it asks to trust a sender. The task
+    stays parked for a strong surface to answer.
+    """
+
+
 def approve(
     conn, task: db.Task, *, trust_sender: bool = False, config=None,
     by: str = "system", preview_digest: str | None = None,
@@ -367,12 +460,20 @@ def approve(
     relay-held task whose preview has changed since then is refused with
     ``RequestError`` rather than approved. Without it the current preview is
     taken as the one shown.
+
+    A weak ``by`` (`rooms.surfaces.is_weak_surface`) raises
+    :class:`WeakSurfaceRefused` before any state changes unless the task is
+    that surface's own model-asked question, and always with
+    ``trust_sender``. Every answering path reaches this, so the rule holds
+    whatever a caller forgets.
     """
     # Read the association under the writer lock, never trust a stale task
     # object or a confirmed_at timestamp from an earlier action.
     from istota.relay.requests import (
         RequestError, approve_request, text_hash, write_transaction,
     )
+    from istota.rooms.surfaces import is_weak_surface
+
     switched_off = False
     with write_transaction(conn):
         current = db.get_task(conn, task.id)
@@ -381,6 +482,12 @@ def approve(
             # to release, and admission or a trust write would act on a task
             # that is not waiting.
             return False
+        # Both write_transaction blocks share one outer transaction, so this
+        # read holds for the second block too.
+        if is_weak_surface(by) and (
+            trust_sender or not weak_surface_may_approve(conn, current, by)
+        ):
+            raise WeakSurfaceRefused(task.id)
         if _held_in_vetoed_room(conn, current, config):
             # The room was switched off while the mail was held: settle it as
             # the veto settles queued work, not as a run nothing can deliver.
@@ -682,12 +789,19 @@ def apply_answer(
         decline(conn, task, by=by)
         return "Task cancelled."
 
+    from istota.rooms.surfaces import is_weak_surface
+
+    # "yes trust" from a weak surface approves what it may and trusts nobody;
+    # `approve` refuses the trust outright.
+    trust_sender = answer.trust_sender and not is_weak_surface(by)
     try:
         trusted = approve(
-            conn, task, trust_sender=answer.trust_sender, config=config, by=by,
+            conn, task, trust_sender=trust_sender, config=config, by=by,
         )
     except RoomSwitchedOff:
         return SWITCHED_OFF_ACK
+    except WeakSurfaceRefused:
+        return WEAK_SURFACE_REFUSAL
     if db.get_task(conn, task.id).status == "cancelled":
         return CANCELLED_APPROVAL_ACK
     if trusted:

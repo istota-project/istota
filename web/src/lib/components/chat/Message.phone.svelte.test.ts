@@ -4,8 +4,8 @@
  *
  * A turn texted in is the writer's own words, so it carries a provenance line
  * with the surface's icon and none of the external treatment. A parked question
- * in that room was asked by text and is answered by text, so its card has no
- * buttons; the server refuses the answer from web either way.
+ * the server says is answered by text (`answeredByText`) has no buttons on its
+ * card; the server refuses the answer from web either way.
  */
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { render, cleanup } from '@testing-library/svelte';
@@ -92,7 +92,7 @@ describe('a transcribed voice note', () => {
   });
 });
 
-describe('the question in a read-only phone room', () => {
+describe('a question answered by text', () => {
   const asked: ChatMessage = {
     cid: 2,
     role: 'assistant',
@@ -108,8 +108,7 @@ describe('the question in a read-only phone room', () => {
     const { container, getByText } = render(Message, {
       ...base,
       onConfirm,
-      message: asked,
-      answerByText: 'SMS',
+      message: { ...asked, answeredByText: 'sms' },
     });
     expect(getByText('Reply by SMS to answer.')).toBeTruthy();
     const labels = [...container.querySelectorAll('.confirm-card button')].map((b) =>
@@ -119,7 +118,7 @@ describe('the question in a read-only phone room', () => {
     expect(labels).not.toContain('Cancel');
   });
 
-  it('keeps the buttons in an ordinary room', () => {
+  it('keeps the buttons when the server names no surface', () => {
     const { container } = render(Message, { ...base, message: asked });
     const labels = [...container.querySelectorAll('.confirm-card button')].map((b) =>
       b.textContent?.trim(),

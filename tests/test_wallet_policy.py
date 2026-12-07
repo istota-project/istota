@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+import sqlite3
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -129,3 +130,55 @@ def test_currency_change_holds_until_old_spending_leaves_window(wallet_env, old_
         assert request(conn, wallet_env, currency=new_currency).status == "held"
         conn.execute("UPDATE wallet_purchases SET created_at=datetime('now','-31 days') WHERE id=?", (first.purchase_id,))
         assert request(conn, wallet_env, currency=new_currency).status == "authorized"
+
+
+class TestWeakTurn:
+    """#1127: a weak-surface turn cannot raise a purchase, ahead of every other check."""
+
+    def _as(self, conn, task_id, source, parent=None):
+        conn.execute("UPDATE tasks SET source_type=?, parent_task_id=? WHERE id=?", (source, parent, task_id))
+        return db.get_task(conn, task_id)
+
+    def test_an_sms_turn_is_refused_as_weak_surface_not_withheld(self, wallet_env):
+        path, config, _, task_id = wallet_env
+        with db.get_db(path) as conn:
+            task = self._as(conn, task_id, "sms")
+            assert policy.unavailable_reason(conn, config, "alice", task) == "weak_surface"
+
+    def test_a_whatsapp_turn_is_not(self, wallet_env):
+        path, config, _, task_id = wallet_env
+        with db.get_db(path) as conn:
+            task = self._as(conn, task_id, "whatsapp")
+            assert policy.unavailable_reason(conn, config, "alice", task) is None
+            assert request(conn, wallet_env).status == "authorized"
+
+    def test_a_subtask_of_an_sms_turn_is_refused(self, wallet_env):
+        path, config, _, task_id = wallet_env
+        with db.get_db(path) as conn:
+            parent = db.create_task(conn, user_id="alice", source_type="sms")
+            task = self._as(conn, task_id, "subtask", parent)
+            assert policy.unavailable_reason(conn, config, "alice", task) == "weak_surface"
+
+    def test_a_read_error_refuses(self, wallet_env, monkeypatch, caplog):
+        path, config, _, task_id = wallet_env
+
+        def broken(conn, task):
+            raise sqlite3.OperationalError("disk I/O error")
+
+        monkeypatch.setattr("istota.rooms.scopes.is_weak_turn", broken)
+        with db.get_db(path) as conn:
+            task = db.get_task(conn, task_id)
+            assert policy.unavailable_reason(conn, config, "alice", task) == "weak_surface"
+        assert f"task {task_id}" in caplog.text
+
+    def test_the_request_is_refused_with_a_public_reason_and_no_preview(self, wallet_env):
+        path, _, _, task_id = wallet_env
+        with db.get_db(path) as conn:
+            self._as(conn, task_id, "sms")
+            # Over the auto limit, so a strong turn would be held for approval.
+            result = request(conn, wallet_env, amount_cents=6000)
+            assert (result.status, result.reason) == ("refused", "weak_surface")
+            row = conn.execute("SELECT state, reason FROM wallet_purchases WHERE id=?",
+                               (result.purchase_id,)).fetchone()
+            assert tuple(row) == ("refused", "weak_surface")
+            assert conn.execute("SELECT count(*) FROM whatsapp_skill_requests").fetchone()[0] == 0

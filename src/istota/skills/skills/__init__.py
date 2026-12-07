@@ -45,7 +45,7 @@ def _load_context():
     reach = _room_reach(config, user_id, skill_index)
     return skill_context(config, user_id, skill_index, reach.withheld,
                          overlays_load=reach.standing_memory_loads,
-                         restricted=reach.restricted)
+                         restricted=reach.restricted, weak=reach.weak)
 
 
 def _overlay_out_of_reach(name: str, ctx: dict) -> bool:
@@ -58,6 +58,7 @@ def _overlay_out_of_reach(name: str, ctx: dict) -> bool:
 def skill_context(
     config, user_id: str, skill_index, withheld: frozenset[str],
     *, overlays_load: bool | None = None, restricted: bool | None = None,
+    weak: bool = False,
 ) -> dict:
     """The context `_guard_skill` reads, for a caller whose withheld set is known.
 
@@ -90,6 +91,9 @@ def skill_context(
         "disabled": disabled,
         "withheld": withheld,
         "restricted": bool(withheld) if restricted is None else restricted,
+        # A weak-surface turn is restricted and still the user's own
+        # (`Reach.weak`); a CLI that refuses restricted reach reads this.
+        "weak": weak,
         "overlays_load": "memory" not in withheld if overlays_load is None else overlays_load,
         "is_admin": is_admin,
         "enabled_features": enabled_features,
@@ -126,6 +130,7 @@ def _room_reach(config, user_id: str, skill_index):
     raw = os.environ.get(WITHHELD_SCOPES_VAR, "")
     withheld = {part.strip() for part in raw.split(",") if part.strip()}
     author = "own"
+    weak = False
     egress_withheld: frozenset[str] = frozenset()
     try:
         task_id = int(os.environ.get("ISTOTA_TASK_ID", "") or 0)
@@ -148,10 +153,14 @@ def _room_reach(config, user_id: str, skill_index):
                 )
                 withheld |= reach.withheld
                 author = reach.author
+                weak = reach.weak
     except Exception:
         withheld |= room_scopes.all_scopes(skill_index)
         egress_withheld = frozenset()
-    return room_scopes.Reach(frozenset(withheld), author, egress_withheld=egress_withheld)
+        weak = False
+    return room_scopes.Reach(
+        frozenset(withheld), author, egress_withheld=egress_withheld, weak=weak,
+    )
 
 
 def _guard_skill(name: str, ctx: dict) -> str | None:

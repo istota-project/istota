@@ -5497,10 +5497,46 @@ def _task_delivery_refused(task_id: int, username: str | None = None) -> bool:
             conn, task.conversation_token, username)
 
 
+def _confirmation_card(conn, task) -> dict:
+    """What the chat card under ``task``'s parked question offers, read when
+    it is served: ``answered_by_text`` (`confirmations.answered_by_text`, the
+    bell's and the confirm routes' rule), and ``confirm_digest`` where the
+    Confirm goes to the digest route as the bell's does
+    (`confirmations.preview_confirm_digest`)."""
+    from istota import confirmations
+
+    card: dict = {"answered_by_text": confirmations.answered_by_text(conn, task)}
+    if card["answered_by_text"] is None:
+        digest = confirmations.preview_confirm_digest(conn, task)
+        if digest is not None:
+            card["confirm_digest"] = digest
+    return card
+
+
+def _confirmation_cards(conn, task_ids) -> dict[int, dict]:
+    """`_confirmation_card` for each task id that names a task."""
+    from istota import db
+
+    cards: dict[int, dict] = {}
+    for task_id in set(task_ids):
+        task = db.get_task(conn, task_id)
+        if task is not None:
+            cards[task_id] = _confirmation_card(conn, task)
+    return cards
+
+
 def _load_task_events(task_id: int, since_seq: int) -> list[dict]:
     from istota import db
     with db.get_db(_config.db_path) as conn:
-        return db.get_task_events(conn, task_id, since_seq)
+        events = db.get_task_events(conn, task_id, since_seq)
+        # The stored frame says nothing about who answers; that is decided
+        # when it is served, since the room or the hold can change after.
+        if any(ev["kind"] == "confirmation" for ev in events):
+            cards = _confirmation_cards(conn, [task_id])
+            for ev in events:
+                if ev["kind"] == "confirmation":
+                    ev["payload"] = {**(ev["payload"] or {}), **cards.get(task_id, {})}
+        return events
 
 
 _TERMINAL_TASK_STATUSES = frozenset({"completed", "failed", "cancelled"})
@@ -5775,6 +5811,7 @@ def _room_events_batch(
             conn, username,
             [(r["msg_id"], r["delivery_reference"]) for r in rows[:want] if r["role"] == "system"],
         ) if len(rows) <= want else {}
+        confirm_cards = _confirmation_cards(conn, parked.values())
         noted = _noted_rows(
             conn, username,
             [(r["msg_id"], r["delivery_reference"], r["about_room_token"])
@@ -5798,6 +5835,8 @@ def _room_events_batch(
             r, username, about_names=about_names, parked=parked, mail_views=mail_views,
             noted=noted, note_parts=note_parts, attachment_access=attachment_access,
         )
+        if d.get("confirmation"):
+            d.update(confirm_cards.get(d["task_id"], {}))
         if r["msg_id"] in undeletable:
             d["deletable"] = False
         total += len(json.dumps(d))
@@ -9067,16 +9106,16 @@ def _email_thread_room(room_token: str) -> bool:
         return is_email_thread_room(conn, room_token)
 
 
-def _task_phone_transcript_surface(task_id: int) -> str | None:
-    """The phone surface when the task's room is a read-only phone transcript."""
-    from istota import db
-    from istota.transport.routing import phone_transcript_surface
+def _task_answered_by_text(task_id: int) -> str | None:
+    """The surface whose text answers the task's question, when web may not
+    (`confirmations.answered_by_text`)."""
+    from istota import confirmations, db
 
     with db.get_db(_config.db_path) as conn:
         task = db.get_task(conn, task_id)
-        if task is None or not task.conversation_token:
+        if task is None:
             return None
-        return phone_transcript_surface(conn, task.conversation_token)
+        return confirmations.answered_by_text(conn, task)
 
 
 _PHONE_LABELS = {"sms": "SMS", "whatsapp": "WhatsApp"}
@@ -11615,6 +11654,11 @@ def _chat_room_messages(
         parked_notes = _parked_rows(
             conn, username, [(n.id, n.delivery_reference) for n in notes],
         )
+        confirm_cards = _confirmation_cards(
+            conn,
+            [r["id"] for r in task_rows if r["status"] == "pending_confirmation"]
+            + list(parked_notes.values()),
+        )
         noted_notes = _noted_rows(
             conn, username, [(n.id, n.delivery_reference, n.about_room_token) for n in notes],
         )
@@ -11736,9 +11780,11 @@ def _chat_room_messages(
             # the host's private room's, so here it is no turn at all (#665).
             if thread_room or r["location_private_park"]:
                 continue
-            messages.append(_assistant_message_dict(
+            parked_turn = _assistant_message_dict(
                 r, r["confirmation_prompt"] or r["result"] or "", status, confirmation=True,
-            ))
+            )
+            parked_turn.update(confirm_cards.get(tid, {}))
+            messages.append(parked_turn)
             active_tasks.append({"id": tid, "status": status})
         elif status in ("failed", "cancelled"):
             messages.append(_assistant_message_dict(r, r["result"] or r["error"] or "", status))
@@ -11766,6 +11812,7 @@ def _chat_room_messages(
         if parked is not None:
             note["confirmation"] = True
             note["task_id"] = parked
+            note.update(confirm_cards.get(parked, {}))
         _apply_noted(note, noted_notes.get(n.id))
         note.update(note_parts.get(n.id, {}))
         messages.append(note)
@@ -15022,8 +15069,8 @@ async def chat_discard_draft(
 
 
 def _chat_cancel_task(task_id: int, actor_user_id: str | None = None) -> str | None:
-    """Cancel or decline. Returns the phone surface when the decline is
-    refused because the question belongs to a read-only phone room."""
+    """Cancel or decline. Returns the surface when the decline is refused
+    because the question is answered by text there."""
     from istota import confirmations, db
     with db.get_db(_config.db_path) as conn:
         row = conn.execute(
@@ -15042,13 +15089,12 @@ def _chat_cancel_task(task_id: int, actor_user_id: str | None = None) -> str | N
                 from fastapi import HTTPException
                 raise HTTPException(status_code=403, detail="not your task")
             task = db.get_task(conn, task_id)
-            # Declining is answering, and a phone task is answered by text
-            # (the read-only phone room, decided 2026-10-01). Stopping a
-            # running one below is not an answer and stays open.
-            if task is not None and task.conversation_token:
-                from istota.transport.routing import phone_transcript_surface
-
-                surface = phone_transcript_surface(conn, task.conversation_token)
+            # Declining is answering, and a question answered by text is
+            # answered there (`_task_answered_by_text`'s rule, read on this
+            # connection). Stopping a running one below is not an answer and
+            # stays open.
+            if task is not None:
+                surface = confirmations.answered_by_text(conn, task)
                 if surface:
                     return surface
             if task is not None:
@@ -15079,9 +15125,9 @@ async def chat_confirm_task(
     _csrf: None = Depends(_verify_origin),
 ):
     await _authorize_task_access(task_id, user)
-    # A phone task's question was asked by text and is answered by text: the
+    # A question answered by text on its own surface is answered there: the
     # read-only room shows the card without buttons, and this is the gate.
-    phone = await asyncio.to_thread(_task_phone_transcript_surface, task_id)
+    phone = await asyncio.to_thread(_task_answered_by_text, task_id)
     if phone is not None:
         return _read_only_refusal(phone)
     # Optional `{"room": <token>}`: the room the card rendered in. The bell's
@@ -15111,7 +15157,7 @@ async def chat_confirm_task_from_bell(
     preview the bell rendered, so a preview changed since is refused.
     """
     await _authorize_task_access(task_id, user)
-    phone = await asyncio.to_thread(_task_phone_transcript_surface, task_id)
+    phone = await asyncio.to_thread(_task_answered_by_text, task_id)
     if phone is not None:
         return _read_only_refusal(phone)
     if not re.fullmatch(r"[0-9a-f]{64}", digest):
@@ -19118,6 +19164,23 @@ def _settings_skill_options(config, user_id: str) -> list[str]:
     return list(_user_skill_index(config, user_id))
 
 
+def _weak_turn_options(config, user_id: str) -> dict:
+    """What the SMS access control offers: ``defaults``, the scopes every text
+    keeps, and ``choices``, the scopes this user has that a setting may add.
+    Neither lists a refused scope."""
+    from istota.rooms.scopes import WEAK_TURN_DEFAULT_SCOPES, scope_names
+
+    names = scope_names(_user_skill_index(config, user_id))
+    refused = set(user_profiles.WEAK_TURN_REFUSED_SCOPES)
+    return {
+        "defaults": [name for name in names if name in WEAK_TURN_DEFAULT_SCOPES],
+        "choices": [
+            name for name in names
+            if name not in WEAK_TURN_DEFAULT_SCOPES and name not in refused
+        ],
+    }
+
+
 async def _secret_route_index(service: str, user_id: str) -> dict | None:
     """The skill index a secret write for ``service`` is judged against.
 
@@ -19430,6 +19493,7 @@ _PROFILE_FIELD_SPECS: dict[str, dict] = {
     "quiet_email_senders":    {"type": "list[str]"},
     "disabled_skills":        {"type": "list[str]"},
     "disabled_modules":       {"type": "list[str]"},
+    "weak_turn_scopes":       {"type": "weak_turn_scopes"},
     "max_foreground_workers": {"type": "int"},
     "max_background_workers": {"type": "int"},
     # Admin-only, below: the authority table says who may send them.
@@ -19940,6 +20004,8 @@ def coerce_profile_field(
             raise ProfileFieldRefused(exc.status, exc.code, exc.message) from None
     if t == "correspondent_scopes":
         return user_profiles.validate_correspondent_scopes(value)
+    if t == "weak_turn_scopes":
+        return user_profiles.validate_weak_turn_scopes(value)
     if t == "push_categories":
         from istota.push.preferences import validate_inbox_categories
         return validate_inbox_categories(value)
@@ -20185,6 +20251,13 @@ async def settings_profile(user: dict = Depends(_require_api_auth)) -> dict:
         "relay_delivery": profile.relay_delivery,
         "relay_delivery_options": _relay_delivery_options(user["username"]),
         "quick_notes_folder": profile.quick_notes_folder,
+        "weak_turn_scopes": profile.weak_turn_scopes,
+        # The SMS control is shown only with a number bound; the number itself
+        # is an operator-bound identity this page does not show.
+        "sms_number_bound": bool(profile.sms_phone_number),
+        "weak_turn_options": await asyncio.to_thread(
+            _weak_turn_options, _config, user["username"],
+        ),
         "delivery_surfaces": _registered_delivery_surfaces(),
         "web_rooms": _user_web_rooms(user["username"]),
         # Which of this profile's own web pins are dead, asked of the server

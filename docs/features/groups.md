@@ -81,7 +81,7 @@ Each task works out once which groups it may carry, and that one answer decides 
 
 A group is in that set when the task's user is a current member and everyone who will read the answer is a member too:
 
-- **A conversation with the bot alone** loads all of the user's groups except All users, which loads only in a room linked to it. That covers a private room, the user's own SMS or WhatsApp conversation, and a task with no conversation at all.
+- **A conversation with the bot alone** loads all of the user's groups except All users, which loads only in a room linked to it. That covers a private room, the user's own WhatsApp conversation, and a task with no conversation at all. A request sent by text message loads no group, since [SMS cannot prove who sent it](sms.md#what-a-text-can-reach).
 - **A room shared with other people** loads only the groups whose current members include everyone in the room. A family room where all four members are in the `family` group loads it; the same room with a friend in it loads nothing.
 - **Nothing loads** on a guest's turn, on a turn whose audience included someone outside the room's members, while a guest or another bot is present, or in a room whose members are not recorded. Email threads without a registered room fall in the last case.
 - Personal briefings exclude ambient group memory. Group briefings can read an explicitly selected group notebook or file through their authorized source gather; public research receives neither.

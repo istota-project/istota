@@ -22,6 +22,7 @@ from istota.lib.skill_module import bundled_skill_module, skill_argv
 from istota.sandbox import peer_process
 from istota.sandbox.host_paths import skill_file_env
 from istota.credentials.names import label_for_display
+from istota.rooms.scopes import WEAK_SURFACE_REFUSAL
 from istota.sandbox import cgroup as task_cgroup
 from istota.sandbox.process_group import OutputLimitExceeded, kill_group_if_live, run_capture
 from istota.sandbox.unix_server import (
@@ -61,6 +62,7 @@ _DAEMON_ONLY_MESSAGES = {
     "capture_download_not_text": "Recovery downloads must be UTF-8 text files without NUL bytes.",
     "capture_source_invalid": "The secret capture source is invalid.",
     "recovery_fill_not_interactive": "Recovery codes can only be used during an interactive conversation.",
+    "weak_surface": WEAK_SURFACE_REFUSAL,
     "recovery_fill_format": "Only individually stored recovery codes can be filled.",
     "recovery_none_left": "No unused recovery codes remain; regenerate them on the site.",
     "credential_origin_mismatch": "This site is not bound to the credential.",

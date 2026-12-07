@@ -373,6 +373,31 @@ class TestCmdHelp:
         ):
             assert needle in result, needle
 
+    async def test_sms_lists_only_what_sms_may_use(self, make_config):
+        """A command SMS refuses is left out of `!help` there: listing it would
+        offer what the next text is refused. A checked one stays, since some of
+        its verbs work."""
+        from istota.commands import COMMAND_WEAK, COMMANDS
+
+        config = make_config()
+        with db.get_db(config.db_path) as conn:
+            sms = await cmd_help(_ctx(config, conn, surface="sms"))
+            talk = await cmd_help(_ctx(config, conn, surface="talk"))
+
+        listed_sms = {name for name in COMMANDS if f"`!{name}`" in sms}
+        listed_talk = {name for name in COMMANDS if f"`!{name}`" in talk}
+        assert listed_talk == set(COMMANDS)
+        assert listed_sms == {name for name in COMMANDS if COMMAND_WEAK[name] != "refused"}
+        for name in ("memory", "search", "export", "trust"):
+            assert f"`!{name}`" not in sms, name
+        for name in ("help", "stop", "confirm", "cron", "drafts"):
+            assert f"`!{name}`" in sms, name
+
+    async def test_help_by_sms_through_dispatch(self, make_config):
+        result = await _dispatch(make_config(), "!help", None, surface="sms")
+        assert "`!stop`" in result.text
+        assert "`!memory`" not in result.text
+
 
 # =============================================================================
 # TestParseTaskId
@@ -3907,3 +3932,325 @@ class TestResolveRoomNameOnWeb:
             ctx = _ctx(config, conn, conversation_token="talk-1", surface="web")
             assert await resolve_room_name(ctx, "talk-1") == "Talk room"
             assert await resolve_room_name(ctx, "unknown-1") == "unknown-1"
+
+
+# =============================================================================
+# !commands on a weak surface (#1127)
+# =============================================================================
+
+# What every command does on a weak surface, pinned here so a new command, or a
+# changed declaration, is a deliberate edit to this table.
+_WEAK_TABLE = {
+    "help": "allowed", "status": "checked", "models": "allowed",
+    "usage": "allowed", "skills": "allowed", "steer": "allowed",
+    "untrust": "allowed",
+    "stop": "checked", "confirm": "checked", "brain": "checked",
+    "room": "checked", "cron": "checked", "relay": "checked",
+    "drafts": "checked", "more": "checked", "retry": "checked",
+    "resume": "checked",
+    "memory": "refused", "search": "refused", "export": "refused",
+    "trust": "refused", "flagged": "refused", "unflag": "refused",
+    "arr": "refused",
+}
+
+_CHECKED_REFUSAL_TAIL = "can't be done by SMS. Use the web, Talk or WhatsApp."
+
+
+class _NoPush:
+    """A registry with no transports, so a reply is returned rather than sent."""
+
+    def get(self, name):
+        return None
+
+
+class TestEveryCommandDeclaresWeak:
+    def test_every_registered_command_has_a_declaration(self):
+        from istota.commands import COMMAND_WEAK
+
+        assert set(COMMAND_WEAK) == set(COMMANDS)
+        assert set(COMMAND_WEAK.values()) <= {"allowed", "refused", "checked"}
+
+    def test_the_declarations_are_the_table(self):
+        from istota.commands import COMMAND_WEAK
+
+        assert COMMAND_WEAK == _WEAK_TABLE
+
+    def test_a_command_without_a_declaration_cannot_register(self):
+        from istota.commands import COMMAND_WEAK, command
+
+        with pytest.raises(TypeError):
+            command("zz_undeclared", "probe")
+        with pytest.raises(ValueError):
+            command("zz_undeclared", "probe", weak="maybe")
+        assert "zz_undeclared" not in COMMANDS
+        assert "zz_undeclared" not in COMMAND_WEAK
+
+    async def test_an_entry_with_no_declaration_is_refused(self, make_config, monkeypatch):
+        """Something that reaches `COMMANDS` around the decorator fails closed."""
+        called = []
+
+        async def probe(ctx):
+            called.append(ctx.surface)
+            return "ran"
+
+        monkeypatch.setitem(COMMANDS, "zzprobe", (probe, "probe"))
+        config = make_config()
+        with db.get_db(config.db_path) as conn:
+            sms = await dispatch(config, "alice", "room1", "!zzprobe", surface="sms",
+                                 conn=conn, registry=_NoPush())
+            web = await dispatch(config, "alice", "room1", "!zzprobe", surface="web",
+                                 conn=conn, registry=_NoPush())
+        assert sms.text == "!zzprobe can't be used by SMS. Use the web, Talk or WhatsApp."
+        assert web.text == "ran"
+        assert called == ["web"]
+
+    def test_weak_follows_the_surface_table(self):
+        for surface, weak in (("sms", True), ("whatsapp", False), ("web", False),
+                              ("talk", False), ("email", False), ("cli", False)):
+            ctx = CommandContext(config=None, conn=None, user_id="alice",
+                                 conversation_token="t", args="", surface=surface)
+            assert ctx.weak is weak, surface
+
+
+def _weak_config(make_config):
+    from istota.config import SmsConfig
+
+    return make_config(
+        sms=SmsConfig(enabled=True, provider="twilio", service_numbers=["+15551230000"],
+                      default_sender_number="+15551230000"),
+        users={"alice": UserConfig(sms_phone_number="+15557654321"), "bob": UserConfig()},
+    )
+
+
+def _weak_scene(config, conn, surface):
+    """The user's private room on ``surface`` and a web room, with something in each."""
+    from istota.mail import drafts
+    from istota.transport.sms.webhook import record_sms_turn
+    from istota.transport.whatsapp.webhook import record_whatsapp_turn
+
+    record = record_sms_turn if surface == "sms" else record_whatsapp_turn
+    here = record(conn, config, "alice", "first text", record_only=True).room_token
+    web = db.create_web_chat_room(conn, "alice", "w").token
+    scene = {
+        "here": here,
+        "here_running": _task(conn, source_type=surface, token=here),
+        "here_done": _task(conn, "Asked here", source_type=surface, token=here,
+                           status="completed"),
+        "web_running": _task(conn, source_type="web", token=web),
+        "web_done": _task(conn, "Web secret prompt", source_type="web", token=web,
+                          status="completed"),
+        "draft": drafts.hold(
+            conn, user_id="alice", task_id=None, room_token=None,
+            to_addrs=["dave@example.org"], cc_addrs=[], bcc_addrs=[],
+            subject="Held subject", body="b", html=False, in_reply_to=None,
+            references=None, attachments=[], origin_target=None,
+            hold_reason="new recipient",
+        ),
+    }
+    trace = json.dumps([{"type": "text", "text": "worked on it"}])
+    conn.execute("UPDATE tasks SET execution_trace = ? WHERE id IN (?, ?)",
+                 (trace, scene["here_done"], scene["web_done"]))
+    _insert_job(conn, "digest", "0 9 * * *", "Job secret prompt")
+    _insert_job(conn, "paused", "0 9 * * *", "p", enabled=0)
+    conn.commit()
+    return scene
+
+
+# Allowed on SMS: read what the turn could reach, or stop something.
+_WEAK_ALLOWED = [
+    "!help", "!status", "!models", "!usage", "!skills", "!steer go left",
+    "!untrust a@example.com",
+    "!stop", "!stop {here_running}",
+    "!confirm", "!no",
+    "!brain", "!room",
+    "!cron disable digest",
+    "!relay list", "!relay blocked", "!relay block bob", "!relay cancel r1",
+    "!drafts discard {draft}",
+    "!more {here_done}",
+]
+
+# The verbs of checked commands that SMS may not use.
+_WEAK_CHECKED_REFUSED = [
+    "!stop {web_running}",
+    "!confirm trust",
+    "!brain native",
+    "!room model opus", "!room effort high", "!room provider x", "!room host",
+    "!room guests off", "!room speak off", "!room disposition friendly",
+    "!room group none", "!room notes",
+    "!cron", "!cron enable paused",
+    "!relay show r1", "!relay unblock bob",
+    "!drafts", "!drafts list", "!drafts send {draft}",
+    "!more {web_done}",
+]
+
+_WEAK_REFUSED = [
+    "!memory user", "!search hello", "!export", "!trust a@example.com",
+    "!flagged", "!unflag a@example.com", "!arr search film Heat",
+]
+
+
+class TestCommandsOnAWeakSurface:
+    @pytest.fixture(autouse=True)
+    def _no_send(self, monkeypatch):
+        self.released = []
+        monkeypatch.setattr(
+            "istota.commands.release_draft_reply",
+            lambda config, draft_id, recipients, *, by: self.released.append(draft_id) or "sent",
+        )
+
+    async def _run(self, make_config, template, surface):
+        config = _weak_config(make_config)
+        with db.get_db(config.db_path) as conn:
+            scene = _weak_scene(config, conn, surface)
+            result = await dispatch(
+                config, "alice", scene["here"], template.format(**scene),
+                surface=surface, conn=conn, registry=_NoPush(),
+            )
+            conn.commit()
+            return result.text, scene, config
+
+    @pytest.mark.parametrize("template", _WEAK_ALLOWED)
+    async def test_allowed_on_sms(self, make_config, template):
+        text, _, _ = await self._run(make_config, template, "sms")
+        assert "by SMS" not in text
+        assert not text.startswith("Command `!"), text
+
+    @pytest.mark.parametrize("template", _WEAK_CHECKED_REFUSED)
+    async def test_a_checked_verb_is_refused_on_sms(self, make_config, template):
+        text, _, _ = await self._run(make_config, template, "sms")
+        assert text.endswith(_CHECKED_REFUSAL_TAIL), text
+
+    @pytest.mark.parametrize("template", _WEAK_REFUSED)
+    async def test_a_refused_command_is_refused_before_its_handler(self, make_config, template):
+        name = template.split()[0][1:]
+        text, _, _ = await self._run(make_config, template, "sms")
+        assert text == f"!{name} can't be used by SMS. Use the web, Talk or WhatsApp."
+
+    @pytest.mark.parametrize("template", _WEAK_ALLOWED + _WEAK_CHECKED_REFUSED + _WEAK_REFUSED)
+    async def test_whatsapp_is_unaffected(self, make_config, template):
+        text, _, _ = await self._run(make_config, template, "whatsapp")
+        assert "by SMS" not in text, text
+
+    @pytest.mark.parametrize("template", [
+        "!stop {web_running}", "!cron enable paused", "!drafts send {draft}",
+    ])
+    async def test_a_refused_verb_changes_nothing(self, make_config, template):
+        from istota.mail import drafts
+
+        _, scene, config = await self._run(make_config, template, "sms")
+        with db.get_db(config.db_path) as conn:
+            assert not db.is_task_cancelled(conn, scene["web_running"])
+            assert not db.get_scheduled_job_by_name(conn, "alice", "paused").enabled
+            assert drafts.get(conn, scene["draft"]).status == "pending"
+        assert self.released == []
+
+    async def test_a_bare_stop_cancels_this_rooms_task(self, make_config):
+        _, scene, config = await self._run(make_config, "!stop", "sms")
+        with db.get_db(config.db_path) as conn:
+            assert db.is_task_cancelled(conn, scene["here_running"])
+            assert not db.is_task_cancelled(conn, scene["web_running"])
+
+    async def test_cron_disable_disables(self, make_config):
+        _, _, config = await self._run(make_config, "!cron disable digest", "sms")
+        with db.get_db(config.db_path) as conn:
+            assert not db.get_scheduled_job_by_name(conn, "alice", "digest").enabled
+
+    async def test_drafts_discard_discards_without_naming_the_mail(self, make_config):
+        from istota.mail import drafts
+
+        text, scene, config = await self._run(make_config, "!drafts discard {draft}", "sms")
+        with db.get_db(config.db_path) as conn:
+            assert drafts.get(conn, scene["draft"]).status != "pending"
+        # Held mail's recipients stay off a plaintext channel.
+        assert text == f"Discarded #{scene['draft']}."
+
+    async def test_more_shows_this_rooms_task(self, make_config):
+        text, _, _ = await self._run(make_config, "!more {here_done}", "sms")
+        assert "worked on it" in text
+
+    async def test_more_does_not_show_another_rooms_task(self, make_config):
+        text, _, _ = await self._run(make_config, "!more {web_done}", "sms")
+        assert "Web secret prompt" not in text
+
+    async def _job_in_this_room(self, make_config, surface, text):
+        """A scheduled job's finished task whose room is the phone room: it ran
+        at the job's reach, not the text's."""
+        config = _weak_config(make_config)
+        with db.get_db(config.db_path) as conn:
+            scene = _weak_scene(config, conn, surface)
+            job = _task(conn, "Job ran here", source_type="scheduled",
+                        token=scene["here"], status="completed")
+            conn.execute("UPDATE tasks SET execution_trace = ? WHERE id = ?",
+                         (json.dumps([{"type": "text", "text": "job trace secret"}]), job))
+            conn.commit()
+            result = await dispatch(config, "alice", scene["here"], text.format(job=job),
+                                    surface=surface, conn=conn, registry=_NoPush())
+        return result.text
+
+    async def test_more_does_not_show_a_scheduled_jobs_task_in_this_room(self, make_config):
+        text = await self._job_in_this_room(make_config, "sms", "!more {job}")
+        assert "job trace secret" not in text
+        assert text.endswith(_CHECKED_REFUSAL_TAIL), text
+
+    async def test_control_whatsapp_shows_the_jobs_trace(self, make_config):
+        text = await self._job_in_this_room(make_config, "whatsapp", "!more {job}")
+        assert "job trace secret" in text
+
+    async def _status(self, make_config, surface):
+        config = _weak_config(make_config)
+        with db.get_db(config.db_path) as conn:
+            scene = _weak_scene(config, conn, surface)
+            conn.execute("UPDATE tasks SET prompt = 'Web running secret' WHERE id = ?",
+                         (scene["web_running"],))
+            job = _task(conn, "Job running secret", source_type="scheduled",
+                        token=scene["here"])
+            conn.commit()
+            result = await dispatch(config, "alice", scene["here"], "!status",
+                                    surface=surface, conn=conn, registry=_NoPush())
+        return result.text, scene, job
+
+    async def test_status_lists_only_this_rooms_weak_turns(self, make_config):
+        text, scene, job = await self._status(make_config, "sms")
+        assert f"#{scene['here_running']}" in text
+        assert f"#{scene['web_running']}" not in text
+        assert "Web running secret" not in text
+        assert f"#{job}" not in text
+        assert "Job running secret" not in text
+
+    async def test_control_status_on_whatsapp_lists_every_room(self, make_config):
+        text, scene, job = await self._status(make_config, "whatsapp")
+        assert f"#{scene['web_running']}" in text
+        assert f"#{job}" in text
+
+    async def test_an_idle_room_does_not_list_other_rooms_tasks(self, make_config):
+        config = _weak_config(make_config)
+        with db.get_db(config.db_path) as conn:
+            scene = _weak_scene(config, conn, "sms")
+            db.update_task_status(conn, scene["here_running"], "completed")
+            conn.commit()
+            result = await dispatch(config, "alice", scene["here"], "!stop",
+                                    surface="sms", conn=conn, registry=_NoPush())
+        assert result.text == "No active task in this room."
+        assert f"#{scene['web_running']}" not in result.text
+
+    @pytest.mark.parametrize("template", ["!drafts discard 999999", "!drafts discard"])
+    async def test_discarding_by_sms_lists_no_held_mail(self, make_config, template):
+        from istota.mail import drafts
+
+        config = _weak_config(make_config)
+        with db.get_db(config.db_path) as conn:
+            scene = _weak_scene(config, conn, "sms")
+            drafts.hold(
+                conn, user_id="alice", task_id=None, room_token=None,
+                to_addrs=["erin@example.org"], cc_addrs=[], bcc_addrs=[],
+                subject="Second subject", body="b", html=False, in_reply_to=None,
+                references=None, attachments=[], origin_target=None,
+                hold_reason="new recipient",
+            )
+            conn.commit()
+            result = await dispatch(config, "alice", scene["here"], template,
+                                    surface="sms", conn=conn, registry=_NoPush())
+        assert "by SMS" not in result.text
+        for secret in ("Held subject", "dave@example.org", "Second subject",
+                       "erin@example.org"):
+            assert secret not in result.text, result.text

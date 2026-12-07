@@ -122,8 +122,14 @@ class TestAttended:
         reach = _reach(conn, _task(conn, source_type))
         assert reach.author == "own"
         assert reach.egress_hosts is None
-        assert reach.isolated_browser is False
-        assert reach.withheld == frozenset()
+        if source_type == "sms":
+            # A weak-surface turn: attended, so open egress, but narrowed and
+            # on the isolated profile (#1127, `tests/test_weak_turn_reach.py`).
+            assert reach.weak is True
+            assert reach.isolated_browser is True
+        else:
+            assert reach.isolated_browser is False
+            assert reach.withheld == frozenset()
 
     def test_a_subtask_of_an_attended_task_takes_its_roots_answer(self, conn):
         root = _task(conn, "talk")

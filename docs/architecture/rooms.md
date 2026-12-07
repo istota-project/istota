@@ -104,7 +104,7 @@ A shared room is not bound to its host's bot. Every per-user input to a task is 
 
 | Input | Source | Varies per turn? |
 |---|---|---|
-| Per-skill overlays | that user's `{bot_dir}/config/skills/`; not loaded when `memory` is withheld (guest and unasked turns), except on a correspondent's turn | yes |
+| Per-skill overlays | that user's `{bot_dir}/config/skills/`; not loaded when `memory` is withheld (guest and unasked turns), except on a correspondent's or weak-surface turn | yes |
 | Reach (skills, files, credentials) | that user's, minus the withheld scopes above | yes |
 | `USER.md`, recall, knowledge facts, playbooks | not loaded in any shared room | no |
 | My notes | the principal's `{bot_dir}/config/rooms/<token>.md` | yes |
@@ -137,6 +137,7 @@ The audience does not change what a member's own turn may reach. It decides what
 | A task nobody asked in a shared room (a subtask, a CLI or heartbeat task, someone else's scheduled job) | every scope |
 | The host's own task in an email thread room (`rooms.scopes.is_email_thread_room`) | nothing, with ambient memory loaded |
 | A correspondent's turn, in a thread room or roomless, and any subtask or retry of it (`rooms.scopes.turn_author`) | every scope but `email`, `skills`, `transcribe`, `whisper`, `markets` and the user's `correspondent_scopes`; `USER.md` and overlays still load |
+| A weak-surface (SMS) turn, and any subtask or retry of it (`rooms.scopes.is_weak_turn`) | every scope but `assignment`, `calendar`, `markets`, `skills`, `transcribe`, `whisper`, `webui` and the user's `weak_turn_scopes`; `USER.md` and overlays still load, the native web tools stay |
 
 The withheld set is applied at every seam that grants reach: the skill index and selection, the skill proxy's allowed CLIs, setup-env hooks, identity environment, the vault, and the sandbox mount plan. A restricted task gets no workspace bind without `files`, its own temp and deferred-op directory, and Talk writes that check the live roster. No task, restricted or not, binds the bot's shared Talk folder; a task's own attachments are copied in read-only. The details are in [security](../deployment/security.md) and `.claude/rules/sandbox.md`.
 

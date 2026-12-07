@@ -1255,6 +1255,79 @@ class TestACorrespondentsDrain:
         }
 
 
+def _sms_turn(config, *, parent=None, source_type="sms"):
+    """An SMS turn as the run leaves it: its own restricted directory."""
+    from istota.executor import ensure_task_temp_dir
+    from istota.transport.sms import sms_conversation_token
+
+    with db.get_db(config.db_path) as conn:
+        task = db.get_task(conn, db.create_task(
+            conn, prompt="p", user_id="alice", source_type=source_type,
+            conversation_token=sms_conversation_token("alice"), parent_task_id=parent,
+        ))
+    ensure_task_temp_dir(config, task, restricted=True)
+    return task
+
+
+class TestAWeakTurnsDrain:
+    """An SMS turn keeps author ``own``, and its deferred directory is
+    model-writable; the drain keeps what `weak_turn_scopes` allows (#1127)."""
+
+    def test_it_keeps_alerts_subtasks_and_calendar_and_drops_the_rest(self, mail_config):
+        task = _sms_turn(mail_config)
+        directory = _one_file_of_every_kind(mail_config, task)
+        assert directory.name.startswith("room-task-")
+
+        health, garmin = _drain(mail_config, task)
+
+        health.assert_not_called()
+        garmin.assert_not_called()
+        written = _written(mail_config)
+        assert written["facts"] == 0
+        assert written["kv"] is None
+        assert written["sent_emails"] == 0
+        assert written["subtasks"] == 1
+        assert written["events"] == 1
+        assert len(_alerts(mail_config)) == 1
+        assert _left(directory, task) == set()
+
+    def test_a_subtask_of_one_is_held_to_the_same_list(self, mail_config):
+        parent = _sms_turn(mail_config)
+        child = _sms_turn(mail_config, parent=parent.id, source_type="subtask")
+        _one_file_of_every_kind(mail_config, child)
+
+        _drain(mail_config, child)
+
+        assert _written(mail_config)["facts"] == 0
+        assert _written(mail_config)["kv"] is None
+
+    def test_a_read_error_keeps_nothing_a_weak_turn_could_not(self, mail_config, monkeypatch):
+        from istota.rooms import scopes
+
+        def _boom(*args, **kwargs):
+            raise RuntimeError("database is locked")
+
+        monkeypatch.setattr(scopes, "is_weak_turn", _boom)
+        task = _sms_turn(mail_config)
+        _one_file_of_every_kind(mail_config, task)
+
+        _drain(mail_config, task)
+
+        written = _written(mail_config)
+        assert written["facts"] == 0
+        assert written["kv"] is None
+        assert written["subtasks"] == 0
+
+    def test_the_kept_map_names_only_known_suffixes(self):
+        from istota.scheduler import WEAK_TURN_KEPT_SUFFIXES
+        from istota.scheduler_deferred import _KNOWN_DEFERRED_SUFFIXES
+
+        assert set(WEAK_TURN_KEPT_SUFFIXES) <= set(_KNOWN_DEFERRED_SUFFIXES)
+        assert WEAK_TURN_KEPT_SUFFIXES == {
+            "user_alerts": None, "subtasks": None, "istota_events": "calendar",
+        }
+
+
 class TestControlOtherTurnsDrainAsBefore:
     def test_an_own_turn_replays_every_handler(self, mail_config):
         task = _own_turn(mail_config)

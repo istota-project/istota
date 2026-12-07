@@ -1015,12 +1015,14 @@ def phone_transcript_surface(conn, room_token) -> str | None:
     """``'sms'``, ``'whatsapp'`` or ``'email'`` when the room is a private
     thread's transcript, else None.
 
-    The narrower half of :func:`phone_room`: a private thread has one reader
-    and its parked questions are answered by text. A WhatsApp group room is
-    read-only in web too, but takes members and answers a parked question from
-    web, so it is None here. Unlike `private_phone_room` this does not drop a
-    room another member was added to; adding a reader does not make a phone
-    thread writable from web.
+    The narrower half of :func:`phone_room`: a private thread has one reader.
+    A WhatsApp group room is read-only in web too, but takes members, so it is
+    None here. Unlike `private_phone_room` this does not drop a room another
+    member was added to; adding a reader does not make a phone thread writable
+    from web. Read by the member-add refusal and the private email room's
+    failure alert. Whether a parked question here is answered by text is
+    `confirmations.answered_by_text`, which starts from this and answers None
+    for the private email room and for an SMS park SMS may not approve (#1127).
     """
     found = phone_room(conn, room_token)
     if found is None or found.group:

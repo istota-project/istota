@@ -46,7 +46,7 @@ def install(tmp_path, monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _warnings_start_fresh(monkeypatch):
-    monkeypatch.setattr(scopes, "_warned_correspondent_names", set())
+    monkeypatch.setattr(scopes, "_warned_scope_names", set())
 
 
 def _stored(database, user="alice"):

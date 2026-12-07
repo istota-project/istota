@@ -3122,17 +3122,30 @@ def _record_deferred_handler_failure(
         )
 
 
+#: The scope a deferred file needs before a narrowed turn's drain replays it; a
+#: suffix not named here needs none. One table for both narrowed turns below.
+KEPT_SUFFIX_SCOPES = {"istota_events": "calendar"}
+
+
+def _kept_suffix_map(*suffixes: str) -> dict[str, str | None]:
+    return {suffix: KEPT_SUFFIX_SCOPES.get(suffix) for suffix in suffixes}
+
+
 #: What the drain leaves of a correspondent's turn, each under the scope it needs
 #: (`None`: always). The reply is sent after the drain, from the file, so it must
 #: stay on disk; a user alert is how the model flags a suspicious mail to the host;
 #: a sender flag names nobody, since its handler takes the sender from the task.
 #: A suffix not named here is purged, including one added later.
-CORRESPONDENT_KEPT_SUFFIXES = {
-    "email_output": None,
-    "user_alerts": None,
-    "sender_flags": None,
-    "istota_events": "calendar",
-}
+CORRESPONDENT_KEPT_SUFFIXES = _kept_suffix_map(
+    "email_output", "user_alerts", "sender_flags", "istota_events",
+)
+
+#: What the drain leaves of a weak-surface (SMS) turn (#1127). Its author is the
+#: user's own, but a weak turn has no files, memory, mail or health, so its
+#: model-writable directory may not turn into writes to them. A user alert
+#: reaches the user; a subtask is weak through its chain, so it is held to this
+#: same list.
+WEAK_TURN_KEPT_SUFFIXES = _kept_suffix_map("user_alerts", "subtasks", "istota_events")
 
 
 #: A public job's model is reading strangers' pages, with its own deferred directory
@@ -3164,43 +3177,50 @@ def _public_job_kept_suffixes(config: Config, task: db.Task) -> frozenset[str] |
         return frozenset()
 
 
-def _correspondent_kept_suffixes(config: Config, task: db.Task) -> frozenset[str] | None:
+def _narrowed_turn_kept_suffixes(config: Config, task: db.Task) -> frozenset[str] | None:
     """What of this task's deferred files may be replayed, or None for all of
-    them on the user's own turn.
+    them on the user's own turn from a strong surface.
 
     Their deferred directory is model-writable, so the skill-side refusals do
-    not bind it. A turn that cannot be read is treated as a correspondent's with
-    nothing widened: its writes are dropped, and the reply stays, since it still
-    has the outbound gate to pass. A chain with a guest on it keeps nothing, the
-    same as a guest's own turn.
+    not bind it. A correspondent's turn keeps `CORRESPONDENT_KEPT_SUFFIXES`,
+    a weak-surface turn `WEAK_TURN_KEPT_SUFFIXES`, each under its own allowance.
+    A turn that cannot be read, or whose weakness cannot be read, is treated as
+    a correspondent's with nothing widened: its writes are dropped, and the
+    reply stays, since it still has the outbound gate to pass. A chain with a
+    guest on it keeps nothing, the same as a guest's own turn.
     """
     from .mail.support import own_addresses
     from .rooms import scopes
     from .skills._loader import load_skill_index
 
+    table = CORRESPONDENT_KEPT_SUFFIXES
     allowed: frozenset[str] = frozenset()
     try:
         with db.get_db(config.db_path) as conn:
             author = scopes.turn_author(
                 conn, task, own_addresses=own_addresses(config, task.user_id),
             )
-            if author == "own":
-                return None
             if author == "guest":
                 return frozenset()
-            allowed = scopes.correspondent_scopes(
-                conn, task.user_id,
-                skill_index=load_skill_index(
-                    config.skills_dir, bundled_dir=config.bundled_skills_dir,
-                ),
-            ).scopes
+            if author == "own" and not scopes.is_weak_turn(conn, task):
+                return None
+            skill_index = load_skill_index(
+                config.skills_dir, bundled_dir=config.bundled_skills_dir,
+            )
+            if author == "own":
+                table = WEAK_TURN_KEPT_SUFFIXES
+                allowed = scopes.weak_turn_scopes(conn, task.user_id, skill_index=skill_index)
+            else:
+                allowed = scopes.correspondent_scopes(
+                    conn, task.user_id, skill_index=skill_index,
+                ).scopes
     except Exception as exc:
         logger.warning(
             "Task %d: could not read who wrote the turn, its deferred writes "
             "are dropped: %s", task.id, type(exc).__name__,
         )
     return frozenset(
-        suffix for suffix, scope in CORRESPONDENT_KEPT_SUFFIXES.items()
+        suffix for suffix, scope in table.items()
         if scope is None or scope in allowed
     )
 
@@ -3212,9 +3232,10 @@ def _drain_deferred_ops(config: Config, task: db.Task, result: str) -> None:
     the post-success drain — shared by ``process_one_task`` and
     ``run_task_inline`` so the two can't drift.
 
-    On a correspondent's turn (`_correspondent_kept_suffixes`) everything but
+    On a correspondent's turn (`_narrowed_turn_kept_suffixes`) everything but
     the reply, user alerts, a sender flag and, with ``calendar`` allowed, Istota
-    calendar events is purged before any handler runs.
+    calendar events is purged before any handler runs; on a weak-surface turn
+    everything but user alerts, subtasks and, with ``calendar``, the events.
 
     **No ``Exception`` escapes this function** (ISSUE-469). Each handler is
     guarded on its own, so one that raises costs its own files and nothing
@@ -3251,7 +3272,7 @@ def _drain_deferred_ops(config: Config, task: db.Task, result: str) -> None:
         _purge_deferred_files_for_retry(task, user_temp_dir)
         logger.info("Task %d: restricted task, deferred ops dropped", task.id)
         return
-    kept = _correspondent_kept_suffixes(config, task)
+    kept = _narrowed_turn_kept_suffixes(config, task)
     if kept is None:
         kept = _public_job_kept_suffixes(config, task)
     if kept is not None:

@@ -5,6 +5,7 @@ from istota import db
 from istota.credentials import audit, generated
 from istota.credentials.broker.bindings import get_binding
 from istota.relay.requests import RequestError, _store_request, text_hash, write_transaction
+from istota.rooms.scopes import weak_turn_refused
 
 INTERACTIVE_SOURCE_TYPES = ("talk", "web", "email", "sms", "whatsapp")
 
@@ -20,6 +21,8 @@ def eligible(conn, *, user_id, task_id, name, host):
     task = db.get_task(conn, task_id)
     if task is None or task.user_id != user_id or task.source_type not in INTERACTIVE_SOURCE_TYPES:
         raise RecoveryFillError("recovery_fill_not_interactive")
+    if weak_turn_refused(conn, task):
+        raise RecoveryFillError("weak_surface")
     if task.status != "running":
         raise RecoveryFillError("task_unavailable")
     if not generated.is_generated(conn, user_id, name):

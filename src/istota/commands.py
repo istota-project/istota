@@ -14,7 +14,7 @@ from datetime import date, datetime, timedelta, timezone, tzinfo
 from pathlib import Path
 
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal, get_args
 
 from istota import db
 from istota.rooms import policy as room_policy
@@ -34,7 +34,7 @@ from istota.sandbox.process_group import signal_task_worker
 from .config import Config
 # The static room-model table: a stdlib-only leaf importing nothing, so it
 # costs this module — which is imported on the Talk polling path — nothing.
-from istota.rooms.surfaces import is_room_member
+from istota.rooms.surfaces import is_room_member, is_weak_surface
 # The cost-render rule, imported rather than copied. It already has two
 # implementations — this one and `web/src/lib/usageFormat.ts` — pinned against
 # each other by a parity test; a third, inside a surface, is exactly what those
@@ -80,6 +80,12 @@ class CommandContext:
     # onto the returned ``CommandResult.data`` for rich stream surfaces. Most
     # handlers leave it None and just return their text.
     result_data: dict | None = None
+
+    @property
+    def weak(self) -> bool:
+        """Whether this command came from a weak surface (#1127), read from the
+        surface table, so a handler called without ``dispatch`` still sees it."""
+        return is_weak_surface(self.surface)
 
 
 @dataclass
@@ -143,14 +149,41 @@ _COMMAND_ALIASES: dict[str, str] = {
 _STEERABLE_KINDS: frozenset[str] = frozenset({"native"})
 
 
-def command(name: str, help_text: str):
-    """Decorator to register a command handler."""
+# What a command does on a weak surface (#1127): ``allowed`` runs as anywhere,
+# ``refused`` is refused by `dispatch` before the handler, ``checked`` decides
+# per verb inside the handler through `_weak_refusal`. A weak surface may read
+# what its own turn could reach and may stop things; it may not start, release
+# or widen anything, nor read across the user's other rooms.
+WeakPolicy = Literal["allowed", "refused", "checked"]
+_WEAK_POLICIES = frozenset(get_args(WeakPolicy))
+
+# Name -> declaration, beside `COMMANDS` rather than in its tuples, which the web
+# command list and `!help` unpack. `dispatch` reads a missing entry as refused.
+COMMAND_WEAK: dict[str, WeakPolicy] = {}
+
+
+def command(name: str, help_text: str, *, weak: WeakPolicy):
+    """Decorator to register a command handler.
+
+    ``weak`` has no default, so a new command cannot register without saying
+    what it does on a weak surface.
+    """
+    if weak not in _WEAK_POLICIES:
+        raise ValueError(f"!{name}: weak must be one of {sorted(_WEAK_POLICIES)}, not {weak!r}")
 
     def decorator(func: CommandHandler):
         COMMANDS[name] = (func, help_text)
+        COMMAND_WEAK[name] = weak
         return func
 
     return decorator
+
+
+def _weak_refusal(ctx: "CommandContext", what: str) -> str | None:
+    """The refusal for ``what`` asked from a weak surface, else None."""
+    if not ctx.weak:
+        return None
+    return f"{what} can't be done by SMS. Use the web, Talk or WhatsApp."
 
 
 def parse_command(content: str) -> tuple[str, str] | None:
@@ -516,6 +549,10 @@ async def dispatch(
         text = f"Unknown command `!{cmd_name}`. Type `!help` for available commands."
         return await _deliver_result(config, registry, surface, conversation_token, text)
 
+    if is_weak_surface(surface) and COMMAND_WEAK.get(cmd_name, "refused") == "refused":
+        text = f"!{cmd_name} can't be used by SMS. Use the web, Talk or WhatsApp."
+        return await _deliver_result(config, registry, surface, conversation_token, text)
+
     handler, _ = COMMANDS[cmd_name]
 
     async def _run(active_conn: sqlite3.Connection) -> tuple[str, dict | None]:
@@ -556,10 +593,13 @@ async def dispatch(
 # =============================================================================
 
 
-@command("help", "List available commands")
+@command("help", "List available commands", weak="allowed")
 async def cmd_help(ctx: CommandContext):
     lines = ["**Available commands:**", ""]
     for name, (_, help_text) in sorted(COMMANDS.items()):
+        # `dispatch`'s own rule, so the list offers nothing it would refuse.
+        if ctx.weak and COMMAND_WEAK.get(name, "refused") == "refused":
+            continue
         lines.append(f"- `!{name}` -- {help_text}")
     lines.append("")
     lines.append("**Per-task model override:**")
@@ -736,6 +776,7 @@ def _cancel_one(ctx: CommandContext, task_id: int) -> str:
     "stop",
     "Cancel the task running in this room: `!stop`, or `!stop <task-id>` for a "
     "specific one",
+    weak="checked",
 )
 async def cmd_stop(ctx: CommandContext):
     """Cancel a task — the one in this room, or one named by id.
@@ -777,6 +818,10 @@ async def cmd_stop(ctx: CommandContext):
             task.user_id != user_id and not config.is_admin(user_id)
         ):
             return f"Task #{target_id} isn't yours to stop."
+        # A weak surface stops only its own room's task: no admin reach, no
+        # other room.
+        if ctx.weak and not _task_in_this_room(ctx, task):
+            return _weak_refusal(ctx, "Stopping a task in another room")
         if task.status not in _STOPPABLE_STATUSES:
             return f"Task #{target_id} is already {task.status}."
         # The admin exemption covers cancelling somebody's *running* task —
@@ -817,6 +862,10 @@ async def cmd_stop(ctx: CommandContext):
         ).fetchone()
     if row:
         return _cancel_one(ctx, row["id"])
+    if ctx.weak:
+        # The listing below reads across rooms, and a weak surface could not
+        # stop any of them.
+        return "No active task in this room."
 
     others = conn.execute(
         f"""
@@ -894,6 +943,7 @@ def parse_confirm_words(invoked_as: str, args: str) -> tuple[int | None, str] | 
     "confirm",
     "Answer a held task: `!confirm`, `!confirm <task-id>`, `!confirm <id> no`, "
     "`!confirm <id> trust`. `!yes` / `!no` are shorthands",
+    weak="checked",
 )
 async def cmd_confirm(ctx: CommandContext):
     """Approve or decline a task parked in `pending_confirmation`, from any surface.
@@ -923,7 +973,18 @@ async def cmd_confirm(ctx: CommandContext):
         return parsed_words
     target_id, verb = parsed_words
 
+    weak = ctx.weak
+    if verb == "trust":
+        refusal = _weak_refusal(ctx, "Trusting a sender")
+        if refusal is not None:
+            return refusal
+
     pending = confirmations.pending_for_user(conn, user_id)
+    if weak:
+        # A weak surface sees only its own chat's questions (#1127): another
+        # surface's is not listed, not counted toward the lone-question rule,
+        # and naming one gets the same not-waiting answer as any other miss.
+        pending = [t for t in pending if confirmations.asked_on_surface(conn, t, ctx.surface)]
     if not pending:
         return "Nothing is waiting for your confirmation."
 
@@ -943,6 +1004,11 @@ async def cmd_confirm(ctx: CommandContext):
         # Nothing decided, so nothing recorded — same rule as the bare-answer
         # path on both surfaces.
         return confirmations.ambiguity_listing(conn, pending)
+
+    if weak and verb == "approve" and not confirmations.weak_surface_may_approve(
+        conn, task, ctx.surface,
+    ):
+        return confirmations.WEAK_SURFACE_REFUSAL
 
     if task.whatsapp_confirmation_request_id:
         from istota.relay import relays as message_relays
@@ -975,6 +1041,8 @@ async def cmd_confirm(ctx: CommandContext):
         return _record_confirm_exchange(
             ctx, f"Cancelled #{task.id} — {label}. {confirmations.SWITCHED_OFF_ACK}",
         )
+    except confirmations.WeakSurfaceRefused:
+        return confirmations.WEAK_SURFACE_REFUSAL
     if db.get_task(conn, task.id).status == "cancelled":
         return _record_confirm_exchange(ctx, confirmations.CANCELLED_APPROVAL_ACK)
     if trusted:
@@ -1099,6 +1167,7 @@ def _steer_refusal(kind: str) -> str:
     "steer",
     "Steer your running task: `!steer <text>` — delivered to the model mid-run "
     "(doesn't restart it; `!stop` cancels)",
+    weak="allowed",
 )
 async def cmd_steer(ctx: CommandContext):
     config, conn, user_id, args = ctx.config, ctx.conn, ctx.user_id, ctx.args
@@ -1114,15 +1183,21 @@ async def cmd_steer(ctx: CommandContext):
         or ctx.conversation_token
 
     # The user's most recent running/locked task in *this* room. pending_confirmation
-    # is excluded — answer those with a normal reply, not a steer.
-    row = conn.execute(
+    # is excluded — answer those with a normal reply, not a steer. A weak surface
+    # steers only a weak turn: a job whose room this is runs at the job's reach.
+    rows = conn.execute(
         """
         SELECT id, source_type, brain FROM tasks
         WHERE user_id = ? AND conversation_token = ? AND status IN ('running', 'locked')
-        ORDER BY created_at DESC LIMIT 1
+        ORDER BY created_at DESC
         """,
         (user_id, room_token),
-    ).fetchone()
+    ).fetchall()
+    row = None
+    for candidate in rows:
+        if not ctx.weak or _weak_turn_here(ctx, db.get_task(conn, candidate["id"])):
+            row = candidate
+            break
     if not row:
         return "No running task in this room to steer."
     task_id, source_type = row["id"], row["source_type"]
@@ -1290,6 +1365,33 @@ def _task_refusal(ctx: CommandContext, task: "db.Task") -> str | None:
     return _private_only(ctx, "that task")
 
 
+def _task_in_this_room(ctx: CommandContext, task: "db.Task") -> bool:
+    """Whether ``task`` is the user's own and its conversation is this room."""
+    if task.user_id != ctx.user_id or not task.conversation_token:
+        return False
+    conn = ctx.conn
+    here = db._canonical_room_token(conn, _room_token(ctx))
+    return db._canonical_room_token(conn, task.conversation_token) == here
+
+
+def _weak_turn_here(ctx: CommandContext, task: "db.Task") -> bool:
+    """Whether a weak surface may reach ``task``: a weak turn in this room.
+
+    A scheduled job whose room is the SMS room runs at the job's reach, so a
+    text may neither steer it nor read its trace (#1127). A chain that cannot
+    be read is not reachable.
+    """
+    from istota.rooms.scopes import is_weak_turn
+
+    if not _task_in_this_room(ctx, task):
+        return False
+    try:
+        return is_weak_turn(ctx.conn, task)
+    except Exception:  # noqa: BLE001 — fail toward the refusal
+        logger.warning("could not read whether task %s is a weak turn", task.id, exc_info=True)
+        return False
+
+
 def _left_group_room_refusal(conn, user_id: str, task: "db.Task") -> str | None:
     """The refusal for a command that would write into, or read the output of,
     a task in a group room its author or ``user_id`` is not let into, else None.
@@ -1327,6 +1429,7 @@ _MODELS_LIST_CAP = 200
     "models",
     "List the model aliases and the models you can pick, by provider "
     "(admins: `!models all <provider>` for a provider's whole list)",
+    weak="allowed",
 )
 async def cmd_models(ctx: CommandContext):
     # The room's own brain, not the deployment default: offering a room names it
@@ -1577,6 +1680,7 @@ def _describe_failover(config: Config, surface: str, pinned: str) -> str:
     "brain",
     "Show or set this room's brain: `!brain`, `!brain <kind>`, `!brain default` "
     "(admin-only to set; the operator chooses which kinds are offered)",
+    weak="checked",
 )
 async def cmd_brain(ctx: CommandContext):
     config, conn, args = ctx.config, ctx.conn, ctx.args
@@ -1612,6 +1716,9 @@ async def cmd_brain(ctx: CommandContext):
         lines += ["", _describe_failover(config, ctx.surface, pinned if admitted else "")]
         return "\n".join(lines)
 
+    refusal = _weak_refusal(ctx, "Changing this room's brain")
+    if refusal is not None:
+        return refusal
     if not config.is_admin(ctx.user_id):
         return "Only an admin can change this room's brain. `!brain` shows what it runs."
     refusal = room_policy.settings_refusal(conn, token, ctx.user_id)
@@ -1745,6 +1852,7 @@ def _clear_pin_across_namespaces(
     "`!room`, `!room model <alias>`, `!room effort <level>`, "
     "`!room provider <id>` (admin, native rooms) "
     "(applies to every message here, on Talk and web; `default` clears)",
+    weak="checked",
 )
 async def cmd_room(ctx: CommandContext):
     config, conn, args = ctx.config, ctx.conn, ctx.args
@@ -1755,6 +1863,13 @@ async def cmd_room(ctx: CommandContext):
     parts = args.strip().split(maxsplit=1)
     sub = parts[0].lower() if parts else ""
     rest = parts[1].strip() if len(parts) > 1 else ""
+
+    if sub:
+        # Every verb sets something, or (`notes`) reads about other rooms.
+        what = "Reading your notes about rooms" if sub == "notes" else "Changing this room's settings"
+        refusal = _weak_refusal(ctx, what)
+        if refusal is not None:
+            return refusal
 
     if sub == "notes":
         return _room_notes(ctx, room, rest)
@@ -2198,7 +2313,7 @@ def _room_disposition(conn, config, token: str, user_id: str, value: str) -> str
     return f"I now answer here {_DISPOSITION_WORDS[value]} (`{value}`).{inert}"
 
 
-@command("status", "Show your running/pending tasks and system status")
+@command("status", "Show your running/pending tasks and system status", weak="checked")
 async def cmd_status(ctx: CommandContext):
     config, conn, user_id = ctx.config, ctx.conn, ctx.user_id
     refusal = _private_only(ctx, "your tasks")
@@ -2213,6 +2328,10 @@ async def cmd_status(ctx: CommandContext):
         """,
         (user_id,),
     ).fetchall()
+    # A weak surface lists only this room's weak turns: the rest carry prompt
+    # previews from the user's other rooms, held mail and jobs.
+    if ctx.weak:
+        rows = [r for r in rows if _weak_turn_here(ctx, db.get_task(conn, r["id"]))]
 
     interactive = [
         r for r in rows if r["source_type"] in _INTERACTIVE_SOURCE_TYPES
@@ -2302,7 +2421,7 @@ _USAGE_FRESH_SECONDS = 60
 _NO_SUCH_USER = "\x00"
 
 
-@command("usage", "Show token usage, and plan limits on a subscription")
+@command("usage", "Show token usage, and plan limits on a subscription", weak="allowed")
 async def cmd_usage(ctx: CommandContext):
     """Token and cost totals, plus the Claude Code plan windows for an admin.
 
@@ -2713,7 +2832,7 @@ def _usage_age(seconds: float) -> str:
     return f"{secs}s"
 
 
-@command("memory", "Show memory: `!memory user`, `!memory channel`, `!memory facts`")
+@command("memory", "Show memory: `!memory user`, `!memory channel`, `!memory facts`", weak="refused")
 async def cmd_memory(ctx: CommandContext):
     config, conn = ctx.config, ctx.conn
     user_id, args = ctx.user_id, ctx.args
@@ -2788,7 +2907,7 @@ async def cmd_memory(ctx: CommandContext):
     return "Usage: `!memory user`, `!memory channel`, or `!memory facts`"
 
 
-@command("cron", "List/enable/disable scheduled jobs: `!cron`, `!cron enable <name>`, `!cron disable <name>`")
+@command("cron", "List/enable/disable scheduled jobs: `!cron`, `!cron enable <name>`, `!cron disable <name>`", weak="checked")
 async def cmd_cron(ctx: CommandContext):
     config, conn, user_id, args = ctx.config, ctx.conn, ctx.user_id, ctx.args
     from .cron_loader import set_job_enabled
@@ -2796,6 +2915,13 @@ async def cmd_cron(ctx: CommandContext):
     parts = args.strip().split(maxsplit=1)
     subcmd = parts[0].lower() if parts else ""
     job_name = parts[1].strip() if len(parts) > 1 else ""
+
+    if not (subcmd == "disable" and job_name):
+        # Only stopping a job. The listing shows job prompts.
+        what = "Turning a scheduled job on" if subcmd == "enable" else "Listing your scheduled jobs"
+        refusal = _weak_refusal(ctx, what)
+        if refusal is not None:
+            return refusal
 
     # The "db_only" note names every cause because the user cannot tell them
     # apart from here: no CRON.md at all, no such job in it, an entry that did not
@@ -2884,7 +3010,7 @@ async def cmd_cron(ctx: CommandContext):
     return "\n".join(lines)
 
 
-@command("skills", "List available skills and their triggers")
+@command("skills", "List available skills and their triggers", weak="allowed")
 async def cmd_skills(ctx: CommandContext):
     config, user_id, args = ctx.config, ctx.user_id, ctx.args
     from .skills._loader import (
@@ -3167,7 +3293,7 @@ def _export_file_op(user_root: Path, parts: list[str], op):
         os.close(fd)
 
 
-@command("export", "Export conversation history to a file: `!export [markdown|text]`")
+@command("export", "Export conversation history to a file: `!export [markdown|text]`", weak="refused")
 async def cmd_export(ctx: CommandContext):
     config, conn = ctx.config, ctx.conn
     user_id, conversation_token, args = ctx.user_id, _room_token(ctx), ctx.args
@@ -3294,7 +3420,7 @@ async def cmd_export(ctx: CommandContext):
     return f"Exported {len(messages)} messages to `{rel_path}`"
 
 
-@command("more", "Show execution trace for a task: `!more #31875` or `!more 31875`")
+@command("more", "Show execution trace for a task: `!more #31875` or `!more 31875`", weak="checked")
 async def cmd_more(ctx: CommandContext):
     config, conn, user_id, args = ctx.config, ctx.conn, ctx.user_id, ctx.args
     task_id = parse_task_id(args)
@@ -3308,6 +3434,8 @@ async def cmd_more(ctx: CommandContext):
     # Only allow viewing your own tasks (unless admin)
     if task.user_id != user_id and not config.is_admin(user_id):
         return f"Task #{task_id} belongs to another user."
+    if ctx.weak and not _weak_turn_here(ctx, task):
+        return _weak_refusal(ctx, "Showing a task from another room or a scheduled job")
 
     refusal = _task_refusal(ctx, task) or _left_group_room_refusal(conn, user_id, task)
     if refusal is not None:
@@ -3430,6 +3558,9 @@ async def _resolve_retry_target(ctx: CommandContext) -> "tuple[db.Task | None, s
             return None, f"Task #{target_id} not found."
         if task.user_id != user_id and not config.is_admin(user_id):
             return None, f"Task #{task.id} belongs to another user."
+        refusal = _weak_retry_refusal(ctx, task)
+        if refusal is not None:
+            return None, refusal
         # The reply quotes the task's prompt.
         refusal = _task_refusal(ctx, task)
         if refusal is not None:
@@ -3455,10 +3586,26 @@ async def _resolve_retry_target(ctx: CommandContext) -> "tuple[db.Task | None, s
     task = db.get_task(conn, row["id"])
     if task is None:
         return None, "No failed or cancelled task in this room to retry."
-    refusal = _task_refusal(ctx, task)
+    refusal = _weak_retry_refusal(ctx, task) or _task_refusal(ctx, task)
     if refusal is not None:
         return None, refusal
     return task, ""
+
+
+def _weak_retry_refusal(ctx: CommandContext, task: "db.Task") -> str | None:
+    """A weak surface re-runs only a task it asked itself, in this room.
+
+    A copy keeps the original's source type, so re-running a web task from
+    SMS would start a strong-surface turn; a scheduled job or briefing would
+    run at the job's reach.
+    """
+    if not ctx.weak:
+        return None
+    if task.source_type in _RUN_NOW_SOURCE_TYPES:
+        return _weak_refusal(ctx, "Running a scheduled job or briefing now")
+    if task.source_type != ctx.surface or not _task_in_this_room(ctx, task):
+        return _weak_refusal(ctx, "Re-running a task from another room or surface")
+    return None
 
 
 def _create_retry_task(conn, original: "db.Task", prompt: str) -> int:
@@ -3706,6 +3853,7 @@ async def _retry_command(ctx: CommandContext, *, resume: bool) -> str:
     "retry",
     "Re-run a failed/cancelled task from scratch: `!retry` (last in room) or "
     "`!retry #<id>`, which also runs a failed scheduled job or briefing again",
+    weak="checked",
 )
 async def cmd_retry(ctx: CommandContext):
     return await _retry_command(ctx, resume=False)
@@ -3715,6 +3863,7 @@ async def cmd_retry(ctx: CommandContext):
     "resume",
     "Re-run a failed/cancelled task, continuing from its prior progress: "
     "`!resume` or `!resume #<id>`",
+    weak="checked",
 )
 async def cmd_resume(ctx: CommandContext):
     return await _retry_command(ctx, resume=True)
@@ -4092,7 +4241,7 @@ def _build_search_data(
     return {"kind": "search_results", "query": query, "results": out, "text": text}
 
 
-@command("search", "Search conversation history: `!search <query>`, `!search --all <query>`, `!search --since DATE <query>`, `!search --memories <query>`")
+@command("search", "Search conversation history: `!search <query>`, `!search --all <query>`, `!search --since DATE <query>`, `!search --memories <query>`", weak="refused")
 async def cmd_search(ctx: CommandContext):
     config, conn = ctx.config, ctx.conn
     user_id, conversation_token, args = ctx.user_id, _room_token(ctx), ctx.args
@@ -4215,6 +4364,7 @@ async def cmd_search(ctx: CommandContext):
     "Trust an email sender both ways — their mail is processed without asking, "
     "and you may be mailed at that address without approving each message: "
     "`!trust sender@example.com`",
+    weak="refused",
 )
 async def cmd_trust(ctx: CommandContext):
     config, conn, user_id, args = ctx.config, ctx.conn, ctx.user_id, ctx.args
@@ -4303,6 +4453,7 @@ def _drafts_listing(drafts_list, *, lead: str) -> str:
     "drafts",
     "Outbound mail waiting for your approval: `!drafts`, `!drafts send <id>`, "
     "`!drafts discard <id>`",
+    weak="checked",
 )
 async def cmd_drafts(ctx: CommandContext):
     """List and answer the outbound emails the approval gate held.
@@ -4329,10 +4480,18 @@ async def cmd_drafts(ctx: CommandContext):
     if isinstance(parsed, str):
         return parsed
     verb, target_id = parsed
+    if verb != "discard":
+        what = "Sending held mail" if verb == "send" else "Listing held mail"
+        refusal = _weak_refusal(ctx, what)
+        if refusal is not None:
+            return refusal
 
     pending = drafts.pending_for_user(conn, user_id)
     if not pending:
         return "No outbound mail is waiting for your approval."
+    if ctx.weak:
+        # Discard only, and naming no recipient or subject on a plaintext channel.
+        return _weak_drafts_discard(ctx, pending, target_id)
 
     if verb in ("", "list"):
         if target_id is not None:
@@ -4411,6 +4570,26 @@ async def cmd_drafts(ctx: CommandContext):
     )
 
 
+def _weak_drafts_discard(ctx: CommandContext, pending, target_id: int | None) -> str:
+    """`!drafts discard` from a weak surface: no listing on a miss or a tie."""
+    from istota.mail import drafts
+
+    if target_id is not None:
+        draft = next((d for d in pending if d.id == target_id), None)
+        if draft is None:
+            return f"Draft #{target_id} isn't waiting for your approval."
+    elif len(pending) == 1:
+        draft = pending[0]
+    else:
+        return f"{len(pending)} drafts are waiting. Say which: `!drafts discard <id>`."
+    try:
+        drafts.discard(ctx.conn, draft.id, by=ctx.surface)
+    except drafts.DraftError as e:
+        return f"Couldn't discard #{draft.id}: {e}"
+    ctx.conn.commit()
+    return f"Discarded #{draft.id}."
+
+
 def parse_drafts_words(args: str) -> tuple[str, int | None] | str:
     """Read `!drafts`' arguments as (verb, draft id), or the refusal to say.
 
@@ -4471,7 +4650,7 @@ def release_draft_reply(config, draft_id: int, recipients: str, *, by: str) -> s
     return f"Sent #{draft_id} to {recipients} (`{message_id}`)."
 
 
-@command("untrust", "Remove a trusted email sender: `!untrust sender@example.com`")
+@command("untrust", "Remove a trusted email sender: `!untrust sender@example.com`", weak="allowed")
 async def cmd_untrust(ctx: CommandContext):
     conn, user_id, args = ctx.conn, ctx.user_id, ctx.args
     email = args.strip().lower()
@@ -4495,6 +4674,7 @@ def _flagged_address_span(address: str) -> str:
 @command(
     "flagged",
     "List email senders flagged for suspected prompt injection, and which are held: `!flagged`",
+    weak="refused",
 )
 async def cmd_flagged(ctx: CommandContext):
     from istota.mail import sender_flags
@@ -4523,6 +4703,7 @@ async def cmd_flagged(ctx: CommandContext):
 @command(
     "unflag",
     "Clear the suspected-injection flags on an email sender: `!unflag sender@example.com`",
+    weak="refused",
 )
 async def cmd_unflag(ctx: CommandContext):
     from istota.mail import sender_flags
@@ -4582,10 +4763,17 @@ _RELAY_APPROVAL_TEXT = {
 }
 
 
-@command("relay", "Manage private relays: `!relay reply RELAY_ID <answer>`, `!relay block USER_ID`, `!relay unblock USER_ID`, `!relay blocked`, `!relay list`, `!relay show RELAY_ID`, `!relay cancel RELAY_ID`")
+@command("relay", "Manage private relays: `!relay reply RELAY_ID <answer>`, `!relay block USER_ID`, `!relay unblock USER_ID`, `!relay blocked`, `!relay list`, `!relay show RELAY_ID`, `!relay cancel RELAY_ID`", weak="checked")
 async def cmd_relay(ctx: CommandContext):
     from istota.relay import relays as message_relays
     from istota.relay.requests import RequestError
+
+    # `show` reads a relay's question and answer; `unblock` widens who may ask.
+    verb = (ctx.args.split() or [""])[0]
+    if verb in ("show", "unblock"):
+        refusal = _weak_refusal(ctx, "Showing a relay" if verb == "show" else "Unblocking someone")
+        if refusal is not None:
+            return refusal
 
     try:
         origin = message_relays.private_origin(ctx.conn, ctx.config, actor_user_id=ctx.user_id,
@@ -4642,7 +4830,7 @@ async def cmd_relay(ctx: CommandContext):
             return "Relay unavailable."
 
 
-@command("arr", "Request media without a model turn: `!arr search film <title>`, `!arr add film <tmdb-id>`, `!arr add show <tvdb-id> [monitor]`, `!arr add album <mbid>`, or a result number for the id")
+@command("arr", "Request media without a model turn: `!arr search film <title>`, `!arr add film <tmdb-id>`, `!arr add show <tvdb-id> [monitor]`, `!arr add album <mbid>`, or a result number for the id", weak="refused")
 async def cmd_arr(ctx: CommandContext):
     """Search the arr stack and add to its Wanted list, through the servarr skill.
 

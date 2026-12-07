@@ -2683,6 +2683,21 @@ export interface UserProfile {
   // null when unset. The folder need not exist yet; the first note creates it.
   // A value the server cannot use is a 422 with `code: 'invalid_folder'`.
   quick_notes_folder?: string | null;
+  // The scopes a text message may use beyond `weak_turn_options.defaults`. A
+  // name on the server's refused list is a 400; one the user no longer has is
+  // ignored by the reader. Absent on a server that predates it.
+  weak_turn_scopes?: string[];
+  // Read-only: whether an SMS number is bound. The number itself is not sent.
+  sms_number_bound?: boolean;
+  // Read-only: what the SMS access control offers.
+  weak_turn_options?: WeakTurnOptions;
+}
+
+export interface WeakTurnOptions {
+  /** The scopes every text keeps; not a setting. */
+  defaults: string[];
+  /** The scopes this user has that `weak_turn_scopes` may add. */
+  choices: string[];
 }
 
 export interface WebRoomOption {
@@ -4084,6 +4099,13 @@ export interface ChatHistoryMessage {
   // and an answer arrives as its own stored row.
   declinable?: boolean;
   confirmation?: boolean;
+  // On a parked question (`confirmation`): the surface whose text answers it
+  // ('sms' | 'whatsapp'), or null when the card's buttons do. The server's
+  // `confirmations.answered_by_text`, the rule its confirm routes apply.
+  answered_by_text?: string | null;
+  // On a relay hold no private room previews: the preview's digest, which
+  // Confirm posts to the digest route the bell uses.
+  confirm_digest?: string;
   created_at: string;
   // Finished task-backed turns carry their tool-use descriptions (in order)
   // and wall-clock duration so the action strip + timing persist across
@@ -5287,7 +5309,19 @@ export function editOutboundDraft(draftId: number, body: string): Promise<DraftA
 /** `room` is the room the card rendered in. A relay question, room post or
  *  guest proposal is approved only from the private room showing its
  *  preview, and the server answers 409 without it (#624). */
-export function confirmChatTask(taskId: number, room?: string): Promise<{ status: string }> {
+export function confirmChatTask(
+  taskId: number,
+  room?: string,
+  digest?: string,
+): Promise<{ status: string }> {
+  // With a digest the route is the bell's (#633): it approves exactly the
+  // preview the digest names and takes no room.
+  if (digest) {
+    return apiFetch<{ status: string }>(
+      `/chat/tasks/${taskId}/confirm/${encodeURIComponent(digest)}`,
+      { method: 'POST' },
+    );
+  }
   return apiFetch<{ status: string }>(`/chat/tasks/${taskId}/confirm`, {
     method: 'POST',
     ...(room
