@@ -16663,13 +16663,32 @@ const handlers: MockHandler[] = [
     };
     const DEFAULT_LEDGER = 'main';
 
-    // Stands in for TAX.md / the money DB's tax config. The W-2 figures are
-    // year-to-date amounts the user typed, so they are seeded from a monthly
-    // rate over the elapsed period rather than being fixed — otherwise the
-    // starting numbers would only look sensible in whichever quarter they were
-    // written in. Chosen so the three conditional rows the page can render are
-    // all reachable at the defaults: the Social Security wage-base note, the
-    // additional Medicare row, and the QBI deduction.
+    type MockEarner = {
+      wages: number;
+      ss_wages: number | null;
+      federal_withholding: number;
+      state_withholding: number;
+      w2_months: number;
+    };
+    type MockSpouse = MockEarner & { se_income_ytd: number };
+    const NO_W2: MockEarner = {
+      wages: 0,
+      ss_wages: null,
+      federal_withholding: 0,
+      state_withholding: 0,
+      w2_months: 12,
+    };
+
+    // Stands in for the money DB's `tax_settings`, the one store the taxes page
+    // writes through (`update_tax_inputs`). The W-2 figures are year-to-date
+    // amounts the user typed, so they are seeded from a monthly rate over the
+    // elapsed period rather than being fixed — otherwise the starting numbers
+    // would only look sensible in whichever quarter they were written in. The
+    // W-2 is the spouse's, as the migration files a joint return's one W-2.
+    // Chosen so the three conditional rows the page can render are all
+    // reachable at the defaults: the Social Security wage-base note, the
+    // additional Medicare row, and the QBI deduction. Give the spouse an
+    // `se_income_ytd` to see the per-spouse SE tax rows.
     const config = {
       tax_year: TAX_YEAR,
       filing_status: 'mfj',
@@ -16683,32 +16702,101 @@ const handlers: MockHandler[] = [
       prior_year_agi: 240_000 as number | null,
       // California measures its 110% threshold on this; null lets federal AGI stand in.
       prior_year_state_agi: null as number | null,
-      w2_income: 10_000 * MONTHS,
-      w2_federal_withholding: 1_800 * MONTHS,
-      w2_state_withholding: 600 * MONTHS,
+      you: { ...NO_W2 } as MockEarner,
+      spouse: {
+        wages: 10_000 * MONTHS,
+        ss_wages: null,
+        federal_withholding: 1_800 * MONTHS,
+        state_withholding: 600 * MONTHS,
+        w2_months: 12,
+        se_income_ytd: 0,
+      } as MockSpouse,
       federal_estimated_paid: 24_000,
       state_estimated_paid: 7_000,
     };
 
-    // Mirrors `save_tax_inputs` / `load_tax_inputs`: the POST persists the
-    // user's inputs, so a reload (or a ledger switch, which re-issues the GET)
-    // comes back with what was last entered rather than the config defaults.
-    const savedInputs: Record<string, number | string | undefined> = {};
+    // `config_store.validate_earner_inputs`: refuse one spouse's partial
+    // inputs before any is stored. Your SE income is the ledger's, so
+    // `se_income_ytd` is an unknown key on `you`.
+    function earnerProblem(who: 'you' | 'spouse', values: any): string | null {
+      if (!values || typeof values !== 'object' || Array.isArray(values)) {
+        return `${who} must be an object of income fields`;
+      }
+      const known = new Set([
+        ...Object.keys(NO_W2),
+        ...(who === 'spouse' ? ['se_income_ytd'] : []),
+      ]);
+      const unknown = Object.keys(values).filter((k) => !known.has(k));
+      if (unknown.length) return `${who}: unknown keys: ${unknown.sort()}`;
+      for (const [field, value] of Object.entries(values)) {
+        const name = `${who}.${field}`;
+        if (field === 'w2_months') {
+          if (!Number.isInteger(value) || (value as number) < 1 || (value as number) > 12) {
+            return `${name} must be a whole number from 1 to 12`;
+          }
+          continue;
+        }
+        if (value === null) continue;
+        if (typeof value !== 'number' || !Number.isFinite(value) || Math.abs(value) >= 1e15) {
+          return `${name} must be a number under 1e15`;
+        }
+        if (field === 'ss_wages' && value < 0) return `${name} must be at least 0`;
+      }
+      return null;
+    }
 
-    function estimate(opts: {
-      seIncomeYtd: number;
-      w2Income: number;
-      w2FederalWithholding: number;
-      w2StateWithholding: number;
-      federalEstimatedPaid: number;
-      stateEstimatedPaid: number;
-      w2Months: number;
-      quarter: number;
-      months: number;
-    }) {
+    function amountProblem(name: string, value: unknown): string | null {
+      if (value === null || value === undefined) return null;
+      return typeof value === 'number' && Number.isFinite(value)
+        ? null
+        : `${name} must be a number under 1e15`;
+    }
+
+    // A None amount unsets it (loads as 0); `ss_wages` None is "same as wages".
+    function applyEarner(target: MockEarner | MockSpouse, values: Record<string, unknown>) {
+      for (const [field, value] of Object.entries(values)) {
+        (target as any)[field] = value === null && field !== 'ss_wages' ? 0 : value;
+      }
+    }
+
+    function inputsView() {
+      return {
+        you: { ...config.you },
+        spouse: { ...config.spouse },
+        federal_estimated_paid: config.federal_estimated_paid,
+        state_estimated_paid: config.state_estimated_paid,
+      };
+    }
+
+    // `tax._earner_figures`: one spouse's annualized income and own Schedule SE.
+    function earnerFigures(earner: MockEarner, seYtd: number, months: number, payroll: any) {
+      const seAnnualized = Math.max(seYtd, seYtd * (12 / months));
+      const ssWagesYtd = earner.ss_wages === null ? earner.wages : earner.ss_wages;
+      const wagesAnnualized = projectFullYear(earner.wages, months, earner.w2_months);
+      const ssWagesAnnualized = projectFullYear(ssWagesYtd, months, earner.w2_months);
+      const { seTax, halfSe } = computeSeTax(seAnnualized, payroll, ssWagesAnnualized);
+      return {
+        se_income_ytd: seYtd,
+        se_income_annualized: seAnnualized,
+        se_net_earnings: seNetEarnings(seAnnualized, payroll),
+        se_tax: seTax,
+        half_se_deduction: halfSe,
+        wages_annualized: wagesAnnualized,
+        ss_wages_annualized: ssWagesAnnualized,
+        ss_wage_base_left: Math.max(0, payroll.ss_wage_base - ssWagesAnnualized),
+        medicare_wages: Math.max(wagesAnnualized, ssWagesAnnualized),
+        federal_withholding: projectFullYear(earner.federal_withholding, months, earner.w2_months),
+        state_withholding: projectFullYear(earner.state_withholding, months, earner.w2_months),
+        w2_months: earner.w2_months,
+      };
+    }
+
+    function estimate(opts: { seIncomeYtd: number; quarter: number; months: number }) {
       const filingStatus = config.filing_status;
       const stateCode = (config.state ?? '').toUpperCase();
       const months = Math.max(1, opts.months);
+      const federalEstimatedPaid = config.federal_estimated_paid;
+      const stateEstimatedPaid = config.state_estimated_paid;
 
       const fedBlock = federalYear(config.tax_year);
       const fedStatus = fedBlock?.filing_status?.[filingStatus] ?? {};
@@ -16720,29 +16808,36 @@ const handlers: MockHandler[] = [
         additional_medicare_rate: 0.009,
       };
 
-      const seAnnualized = Math.max(opts.seIncomeYtd, opts.seIncomeYtd * (12 / months));
-      const w2Annualized = projectFullYear(opts.w2Income, months, opts.w2Months);
-      const fedWithholdingAnnual = projectFullYear(
-        opts.w2FederalWithholding,
-        months,
-        opts.w2Months,
-      );
-      const stateWithholdingAnnual = projectFullYear(
-        opts.w2StateWithholding,
-        months,
-        opts.w2Months,
-      );
+      // The ledger's SE income is yours; the spouse counts only on a joint return.
+      const spouseCounted = filingStatus === 'mfj';
+      const earners = {
+        you: earnerFigures(config.you, opts.seIncomeYtd, months, payroll),
+        spouse: spouseCounted
+          ? earnerFigures(config.spouse, config.spouse.se_income_ytd, months, payroll)
+          : null,
+      };
+      const counted = earners.spouse ? [earners.you, earners.spouse] : [earners.you];
+      const countedInputs = spouseCounted ? [config.you, config.spouse] : [config.you];
+      const sum = (pick: (e: (typeof counted)[number]) => number) =>
+        counted.reduce((total, e) => total + pick(e), 0);
 
-      // A joint return's W-2 wages are taken to be the spouse's; see tax.py.
-      const seSsWages = filingStatus === 'mfj' ? 0 : w2Annualized;
-      const { seTax, halfSe } = computeSeTax(seAnnualized, payroll, seSsWages);
+      const seAnnualized = sum((e) => e.se_income_annualized);
+      const w2Annualized = sum((e) => e.wages_annualized);
+      const fedWithholdingAnnual = sum((e) => e.federal_withholding);
+      const stateWithholdingAnnual = sum((e) => e.state_withholding);
+      const seTax = sum((e) => e.se_tax);
+      const halfSe = sum((e) => e.half_se_deduction);
+      const seIncomeYtd = opts.seIncomeYtd + (spouseCounted ? config.spouse.se_income_ytd : 0);
+      const w2Income = countedInputs.reduce((total, e) => total + e.wages, 0);
+      // The shortest job among the earners holding one, else yours.
+      const withW2 = countedInputs.filter((e) => e.wages > 0).map((e) => e.w2_months);
+      const w2Months = withW2.length ? Math.min(...withW2) : config.you.w2_months;
       const federalAgi = seAnnualized + w2Annualized - halfSe;
 
-      const seTaxableForMedicare = seNetEarnings(seAnnualized, payroll);
       // `||` not `??`, matching Python's `or` (tax.py).
       const amtThreshold = fedStatus.additional_medicare_threshold || 200_000;
       const additionalMedicare =
-        Math.max(0, w2Annualized + seTaxableForMedicare - amtThreshold) *
+        Math.max(0, sum((e) => e.medicare_wages + e.se_net_earnings) - amtThreshold) *
         payroll.additional_medicare_rate;
 
       const fedStdDed = fedStatus.standard_deduction ?? 0;
@@ -16869,24 +16964,24 @@ const handlers: MockHandler[] = [
         ) -
           stateWithholdingAnnual * stateShare,
       );
-      const fedQuarterly = round2(Math.max(0, fedCumulativeDue - opts.federalEstimatedPaid));
-      const stateQuarterly = round2(Math.max(0, stateCumulativeDue - opts.stateEstimatedPaid));
+      const fedQuarterly = round2(Math.max(0, fedCumulativeDue - federalEstimatedPaid));
+      const stateQuarterly = round2(Math.max(0, stateCumulativeDue - stateEstimatedPaid));
 
       // What the required annual payment still asks for, and the projected
       // balance at filing.
       const federalRequiredRemaining = Math.max(
         0,
-        fedRap.amount - fedWithholdingAnnual - opts.federalEstimatedPaid,
+        fedRap.amount - fedWithholdingAnnual - federalEstimatedPaid,
       );
       const stateRequiredRemaining = Math.max(
         0,
-        stateRap.amount - stateWithholdingAnnual - opts.stateEstimatedPaid,
+        stateRap.amount - stateWithholdingAnnual - stateEstimatedPaid,
       );
       const federalNetDue = Math.max(
         0,
-        federalTotalLiability - fedWithholdingAnnual - opts.federalEstimatedPaid,
+        federalTotalLiability - fedWithholdingAnnual - federalEstimatedPaid,
       );
-      const stateNetDue = Math.max(0, stateTax - stateWithholdingAnnual - opts.stateEstimatedPaid);
+      const stateNetDue = Math.max(0, stateTax - stateWithholdingAnnual - stateEstimatedPaid);
 
       return {
         status: 'ok',
@@ -16895,14 +16990,14 @@ const handlers: MockHandler[] = [
         filing_status: filingStatus,
         filing_status_label: FILING_STATUS_LABELS[filingStatus] ?? filingStatus,
         safe_harbor_agi_threshold: SAFE_HARBOR_AGI_THRESHOLD_BY_STATUS[filingStatus],
-        w2_months: opts.w2Months,
+        w2_months: w2Months,
         annualization_months: months,
         annualization_period_months: ANNUALIZATION_PERIOD_END_MONTH[opts.quarter] ?? 12,
         se_income_through: `${config.tax_year}-${String(months).padStart(2, '0')}-${new Date(config.tax_year, months, 0).getDate()}`,
         se_income_in_progress: null,
-        se_income_ytd: opts.seIncomeYtd,
+        se_income_ytd: seIncomeYtd,
         se_income_annualized: seAnnualized,
-        w2_income: opts.w2Income,
+        w2_income: w2Income,
         w2_income_annualized: w2Annualized,
         se_tax: seTax,
         half_se_deduction: halfSe,
@@ -16919,8 +17014,8 @@ const handlers: MockHandler[] = [
         state_tax: stateTax,
         federal_withholding: fedWithholdingAnnual,
         state_withholding: stateWithholdingAnnual,
-        federal_estimated_paid: opts.federalEstimatedPaid,
-        state_estimated_paid: opts.stateEstimatedPaid,
+        federal_estimated_paid: federalEstimatedPaid,
+        state_estimated_paid: stateEstimatedPaid,
         federal_total_liability: federalTotalLiability,
         state_total_liability: stateTax,
         federal_net_due: federalNetDue,
@@ -16931,7 +17026,7 @@ const handlers: MockHandler[] = [
         state_quarterly_amount: stateQuarterly,
         quarters_remaining: Math.max(1, 5 - opts.quarter),
         ss_wage_base: payroll.ss_wage_base,
-        se_ss_wages: seSsWages,
+        earners,
         se_taxable_fraction: payroll.se_taxable_fraction,
         state_installment_schedule: stateCumulative,
         prior_year_agi: config.prior_year_agi,
@@ -16946,6 +17041,7 @@ const handlers: MockHandler[] = [
         state_unavailable_reason: stateReason,
         federal_rates: provenance(fedBlock, config.tax_year, false),
         state_rates: stateCode ? provenance(stateBlock, config.tax_year, false) : null,
+        inputs: inputsView(),
       };
     }
 
@@ -17258,9 +17354,8 @@ const handlers: MockHandler[] = [
             filing_status: config.filing_status,
             tax_year: config.tax_year,
             state: config.state,
-            w2_income: config.w2_income,
-            w2_federal_withholding: config.w2_federal_withholding,
-            w2_state_withholding: config.w2_state_withholding,
+            you: { ...config.you },
+            spouse: { ...config.spouse },
             federal_estimated_paid: config.federal_estimated_paid,
             state_estimated_paid: config.state_estimated_paid,
             enable_qbi_deduction: config.enable_qbi_deduction,
@@ -17277,9 +17372,8 @@ const handlers: MockHandler[] = [
           'filing_status',
           'tax_year',
           'state',
-          'w2_income',
-          'w2_federal_withholding',
-          'w2_state_withholding',
+          'you',
+          'spouse',
           'federal_estimated_paid',
           'state_estimated_paid',
           'enable_qbi_deduction',
@@ -17291,6 +17385,10 @@ const handlers: MockHandler[] = [
         const bad = Object.keys(body ?? {}).filter((k) => !allowed.has(k));
         if (bad.length) {
           return { __status: 400, status: 'error', error: `unknown keys: ${bad.sort()}` };
+        }
+        for (const who of ['you', 'spouse'] as const) {
+          const problem = who in (body ?? {}) ? earnerProblem(who, body[who]) : null;
+          if (problem) return { __status: 400, status: 'error', error: problem };
         }
         if ('state' in (body ?? {})) {
           const code = String(body.state ?? '')
@@ -17313,7 +17411,8 @@ const handlers: MockHandler[] = [
         }
         for (const [k, v] of Object.entries(body ?? {})) {
           if (k === 'state' || k === 'filing_status') continue;
-          (config as any)[k] = v;
+          if (k === 'you' || k === 'spouse') applyEarner(config[k], v as Record<string, unknown>);
+          else (config as any)[k] = v;
         }
         return { status: 'ok' };
       }
@@ -17329,51 +17428,47 @@ const handlers: MockHandler[] = [
       const params = new URLSearchParams(url.split('?')[1] ?? '');
       const ledger = params.get('ledger');
 
-      const pick = (key: string, fallback: number): number => {
-        const v = savedInputs[key];
-        return typeof v === 'number' ? v : fallback;
-      };
+      const answer = () =>
+        estimate({ seIncomeYtd: seIncomeFor(ledger), quarter: CURRENT_QUARTER, months: MONTHS });
 
-      if (method === 'GET') {
-        return estimate({
-          seIncomeYtd: seIncomeFor(ledger),
-          w2Income: pick('w2_income', config.w2_income),
-          w2FederalWithholding: pick('w2_federal_withholding', config.w2_federal_withholding),
-          w2StateWithholding: pick('w2_state_withholding', config.w2_state_withholding),
-          federalEstimatedPaid: pick('federal_estimated_paid', config.federal_estimated_paid),
-          stateEstimatedPaid: pick('state_estimated_paid', config.state_estimated_paid),
-          w2Months: pick('w2_months', 12),
-          quarter: CURRENT_QUARTER,
-          months: MONTHS,
-        });
-      }
+      if (method === 'GET') return answer();
 
+      // `POST /tax/estimate`: validate, write the given keys only (as
+      // `update_tax_inputs` does), then answer as the GET does.
       if (method === 'POST') {
-        const bval = (key: string, fallback: number): number => {
-          const v = body?.[key];
-          return typeof v === 'number' && Number.isFinite(v) ? v : fallback;
-        };
-        const inputs = {
-          w2_income: bval('w2_income', config.w2_income),
-          w2_federal_withholding: bval('w2_federal_withholding', config.w2_federal_withholding),
-          w2_state_withholding: bval('w2_state_withholding', config.w2_state_withholding),
-          federal_estimated_paid: bval('federal_estimated_paid', config.federal_estimated_paid),
-          state_estimated_paid: bval('state_estimated_paid', config.state_estimated_paid),
-          w2_months: bval('w2_months', 12),
-        };
-        Object.assign(savedInputs, inputs);
-
-        return estimate({
-          seIncomeYtd: seIncomeFor(ledger),
-          w2Income: inputs.w2_income,
-          w2FederalWithholding: inputs.w2_federal_withholding,
-          w2StateWithholding: inputs.w2_state_withholding,
-          federalEstimatedPaid: inputs.federal_estimated_paid,
-          stateEstimatedPaid: inputs.state_estimated_paid,
-          w2Months: inputs.w2_months,
-          quarter: CURRENT_QUARTER,
-          months: MONTHS,
-        });
+        const refuse = (error: string) => ({ __status: 400, status: 'error', error });
+        if (!body || typeof body !== 'object' || Array.isArray(body)) {
+          return refuse('expected an object');
+        }
+        const allowed = new Set([
+          'you',
+          'spouse',
+          'federal_estimated_paid',
+          'state_estimated_paid',
+          'quarter',
+          'year',
+        ]);
+        const unknown = Object.keys(body).filter((k) => !allowed.has(k));
+        if (unknown.length) return refuse(`unknown keys: ${unknown.sort()}`);
+        for (const key of ['quarter', 'year']) {
+          if (body[key] != null && !Number.isInteger(body[key])) {
+            return refuse(`${key} must be a whole number`);
+          }
+        }
+        for (const who of ['you', 'spouse'] as const) {
+          const problem = who in body ? earnerProblem(who, body[who]) : null;
+          if (problem) return refuse(problem);
+        }
+        for (const key of ['federal_estimated_paid', 'state_estimated_paid'] as const) {
+          const problem = amountProblem(key, body[key]);
+          if (problem) return refuse(problem);
+        }
+        if ('you' in body) applyEarner(config.you, body.you);
+        if ('spouse' in body) applyEarner(config.spouse, body.spouse);
+        for (const key of ['federal_estimated_paid', 'state_estimated_paid'] as const) {
+          if (key in body) config[key] = body[key] ?? 0;
+        }
+        return answer();
       }
 
       return undefined;
