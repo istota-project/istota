@@ -1750,6 +1750,48 @@ class TestScheduleAiInstallments:
             [10_000, 5_000], [10_000, 10_000],
         ) == pytest.approx([10_000, 0])
 
+    @pytest.mark.parametrize("cumulative,current_share,prior", [
+        ((0.25, 0.50, 0.75, 1.00), 0.90, 0),
+        ((0.25, 0.50, 0.75, 1.00), 0.90, 30_000),
+        ((0.30, 0.70, 0.70, 1.00), 0.90, 0),
+        ((0.25, 0.50, 0.75, 1.00), 0.70, 0),
+    ])
+    def test_earlier_columns_own_income_cannot_move_the_current_quarter(
+        self, cumulative, current_share, prior,
+    ):
+        # #1126: a slow first half (earlier columns' annualized tax well under
+        # the current one) and a front-loaded one both land on the regular
+        # installment, because the required annual payment rests on the
+        # current column's own projection.
+        current_tax = 40_000
+        rap = tax.required_annual_payment(
+            current_tax, prior, 1.10 if prior else None, current_share,
+        )["amount"]
+        for earlier in ([0], [5_000, 0], [90_000], [90_000, 70_000]):
+            shares = list(cumulative[:len(earlier) + 1])
+            regular = [
+                (s - (shares[i - 1] if i else 0.0)) * rap for i, s in enumerate(shares)
+            ]
+            pcts = applicable_percentages(shares, current_share)
+            line_21 = [p * t for p, t in zip(pcts, [*earlier, current_tax])]
+            assert sum(annualized_installments(line_21, regular)) == pytest.approx(
+                shares[-1] * rap,
+            )
+
+    @pytest.mark.parametrize("quarter", [2, 3])
+    def test_the_estimate_asks_the_regular_installment_in_a_70_pct_state(self, quarter):
+        # The claim above rests on estimate_quarterly_tax building the required
+        # annual payment and Schedule AI's percentages from one share and one tax.
+        r = _flat(state="CO", current_quarter=quarter)
+        assert r.state_required_annual_payment["current_share"] == 0.70
+        share = (0.25, 0.50, 0.75)[quarter - 1]
+        assert r.state_quarterly_amount == pytest.approx(
+            share * r.state_required_annual_payment["amount"], abs=0.01,
+        )
+        assert r.federal_quarterly_amount == pytest.approx(
+            share * r.federal_required_annual_payment["amount"], abs=0.01,
+        )
+
     def test_federal_applicable_percentages_are_the_statute(self):
         # § 6654(d)(2)(C)(ii): 22.5, 45, 67.5 and 90 percent.
         assert applicable_percentages((0.25, 0.50, 0.75, 1.00)) == pytest.approx(
