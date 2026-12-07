@@ -3941,7 +3941,7 @@ class TestResolveRoomNameOnWeb:
 # What every command does on a weak surface, pinned here so a new command, or a
 # changed declaration, is a deliberate edit to this table.
 _WEAK_TABLE = {
-    "help": "allowed", "status": "allowed", "models": "allowed",
+    "help": "allowed", "status": "checked", "models": "allowed",
     "usage": "allowed", "skills": "allowed", "steer": "allowed",
     "untrust": "allowed",
     "stop": "checked", "confirm": "checked", "brain": "checked",
@@ -4171,6 +4171,56 @@ class TestCommandsOnAWeakSurface:
     async def test_more_does_not_show_another_rooms_task(self, make_config):
         text, _, _ = await self._run(make_config, "!more {web_done}", "sms")
         assert "Web secret prompt" not in text
+
+    async def _job_in_this_room(self, make_config, surface, text):
+        """A scheduled job's finished task whose room is the phone room: it ran
+        at the job's reach, not the text's."""
+        config = _weak_config(make_config)
+        with db.get_db(config.db_path) as conn:
+            scene = _weak_scene(config, conn, surface)
+            job = _task(conn, "Job ran here", source_type="scheduled",
+                        token=scene["here"], status="completed")
+            conn.execute("UPDATE tasks SET execution_trace = ? WHERE id = ?",
+                         (json.dumps([{"type": "text", "text": "job trace secret"}]), job))
+            conn.commit()
+            result = await dispatch(config, "alice", scene["here"], text.format(job=job),
+                                    surface=surface, conn=conn, registry=_NoPush())
+        return result.text
+
+    async def test_more_does_not_show_a_scheduled_jobs_task_in_this_room(self, make_config):
+        text = await self._job_in_this_room(make_config, "sms", "!more {job}")
+        assert "job trace secret" not in text
+        assert text.endswith(_CHECKED_REFUSAL_TAIL), text
+
+    async def test_control_whatsapp_shows_the_jobs_trace(self, make_config):
+        text = await self._job_in_this_room(make_config, "whatsapp", "!more {job}")
+        assert "job trace secret" in text
+
+    async def _status(self, make_config, surface):
+        config = _weak_config(make_config)
+        with db.get_db(config.db_path) as conn:
+            scene = _weak_scene(config, conn, surface)
+            conn.execute("UPDATE tasks SET prompt = 'Web running secret' WHERE id = ?",
+                         (scene["web_running"],))
+            job = _task(conn, "Job running secret", source_type="scheduled",
+                        token=scene["here"])
+            conn.commit()
+            result = await dispatch(config, "alice", scene["here"], "!status",
+                                    surface=surface, conn=conn, registry=_NoPush())
+        return result.text, scene, job
+
+    async def test_status_lists_only_this_rooms_weak_turns(self, make_config):
+        text, scene, job = await self._status(make_config, "sms")
+        assert f"#{scene['here_running']}" in text
+        assert f"#{scene['web_running']}" not in text
+        assert "Web running secret" not in text
+        assert f"#{job}" not in text
+        assert "Job running secret" not in text
+
+    async def test_control_status_on_whatsapp_lists_every_room(self, make_config):
+        text, scene, job = await self._status(make_config, "whatsapp")
+        assert f"#{scene['web_running']}" in text
+        assert f"#{job}" in text
 
     async def test_an_idle_room_does_not_list_other_rooms_tasks(self, make_config):
         config = _weak_config(make_config)

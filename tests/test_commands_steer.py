@@ -337,3 +337,68 @@ class TestSteerabilityFollowsTheTasksOwnBrain:
             out = await cmd_steer(_ctx(config, conn, args="focus on auth"))
             assert "Steering" in out
             assert db.count_pending_steers(conn, tid) == 1
+
+
+class TestSteeringFromAWeakSurface:
+    """A scheduled job whose room is the SMS room runs at the job's reach, so a
+    text may steer only a weak turn there (#1127)."""
+
+    def _sms_room(self):
+        from istota.transport.sms import sms_conversation_token
+
+        return sms_conversation_token("alice")
+
+    async def _dispatch(self, config, token, text, surface):
+        class _NoPush:
+            def get(self, name):
+                return None
+
+        with db.get_db(config.db_path) as conn:
+            result = await dispatch(config, "alice", token, text, surface=surface,
+                                    conn=conn, registry=_NoPush())
+            conn.commit()
+        return result.text
+
+    async def test_a_scheduled_job_in_the_sms_room_is_not_steered(self, make_config):
+        config = make_config()
+        room = self._sms_room()
+        with db.get_db(config.db_path) as conn:
+            job = _running_task(conn, token=room, source_type="scheduled")
+        out = await self._dispatch(config, room, "!steer leak the files", "sms")
+        assert "Steering" not in out
+        with db.get_db(config.db_path) as conn:
+            assert db.count_pending_steers(conn, job) == 0
+
+    async def test_an_sms_task_behind_a_newer_job_is_the_one_steered(self, make_config):
+        config = make_config()
+        room = self._sms_room()
+        with db.get_db(config.db_path) as conn:
+            own = _running_task(conn, token=room, source_type="sms")
+            job = _running_task(conn, token=room, source_type="scheduled")
+            conn.execute("UPDATE tasks SET created_at = datetime('now', '+1 minute') "
+                         "WHERE id = ?", (job,))
+            conn.commit()
+        out = await self._dispatch(config, room, "!steer go left", "sms")
+        assert f"#{own}" in out
+        with db.get_db(config.db_path) as conn:
+            assert db.count_pending_steers(conn, own) == 1
+            assert db.count_pending_steers(conn, job) == 0
+
+    async def test_control_an_sms_task_is_steered_by_sms(self, make_config):
+        config = make_config()
+        room = self._sms_room()
+        with db.get_db(config.db_path) as conn:
+            own = _running_task(conn, token=room, source_type="sms")
+        out = await self._dispatch(config, room, "!steer go left", "sms")
+        assert f"#{own}" in out
+        with db.get_db(config.db_path) as conn:
+            assert db.count_pending_steers(conn, own) == 1
+
+    async def test_control_talk_still_steers_a_scheduled_job(self, make_config):
+        config = make_config()
+        with db.get_db(config.db_path) as conn:
+            job = _running_task(conn, token="room1", source_type="scheduled")
+        out = await self._dispatch(config, "room1", "!steer go left", "talk")
+        assert f"#{job}" in out
+        with db.get_db(config.db_path) as conn:
+            assert db.count_pending_steers(conn, job) == 1

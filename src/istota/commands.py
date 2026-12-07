@@ -1183,15 +1183,21 @@ async def cmd_steer(ctx: CommandContext):
         or ctx.conversation_token
 
     # The user's most recent running/locked task in *this* room. pending_confirmation
-    # is excluded — answer those with a normal reply, not a steer.
-    row = conn.execute(
+    # is excluded — answer those with a normal reply, not a steer. A weak surface
+    # steers only a weak turn: a job whose room this is runs at the job's reach.
+    rows = conn.execute(
         """
         SELECT id, source_type, brain FROM tasks
         WHERE user_id = ? AND conversation_token = ? AND status IN ('running', 'locked')
-        ORDER BY created_at DESC LIMIT 1
+        ORDER BY created_at DESC
         """,
         (user_id, room_token),
-    ).fetchone()
+    ).fetchall()
+    row = None
+    for candidate in rows:
+        if not ctx.weak or _weak_turn_here(ctx, db.get_task(conn, candidate["id"])):
+            row = candidate
+            break
     if not row:
         return "No running task in this room to steer."
     task_id, source_type = row["id"], row["source_type"]
@@ -1366,6 +1372,24 @@ def _task_in_this_room(ctx: CommandContext, task: "db.Task") -> bool:
     conn = ctx.conn
     here = db._canonical_room_token(conn, _room_token(ctx))
     return db._canonical_room_token(conn, task.conversation_token) == here
+
+
+def _weak_turn_here(ctx: CommandContext, task: "db.Task") -> bool:
+    """Whether a weak surface may reach ``task``: a weak turn in this room.
+
+    A scheduled job whose room is the SMS room runs at the job's reach, so a
+    text may neither steer it nor read its trace (#1127). A chain that cannot
+    be read is not reachable.
+    """
+    from istota.rooms.scopes import is_weak_turn
+
+    if not _task_in_this_room(ctx, task):
+        return False
+    try:
+        return is_weak_turn(ctx.conn, task)
+    except Exception:  # noqa: BLE001 — fail toward the refusal
+        logger.warning("could not read whether task %s is a weak turn", task.id, exc_info=True)
+        return False
 
 
 def _left_group_room_refusal(conn, user_id: str, task: "db.Task") -> str | None:
@@ -2289,7 +2313,7 @@ def _room_disposition(conn, config, token: str, user_id: str, value: str) -> str
     return f"I now answer here {_DISPOSITION_WORDS[value]} (`{value}`).{inert}"
 
 
-@command("status", "Show your running/pending tasks and system status", weak="allowed")
+@command("status", "Show your running/pending tasks and system status", weak="checked")
 async def cmd_status(ctx: CommandContext):
     config, conn, user_id = ctx.config, ctx.conn, ctx.user_id
     refusal = _private_only(ctx, "your tasks")
@@ -2304,6 +2328,10 @@ async def cmd_status(ctx: CommandContext):
         """,
         (user_id,),
     ).fetchall()
+    # A weak surface lists only this room's weak turns: the rest carry prompt
+    # previews from the user's other rooms, held mail and jobs.
+    if ctx.weak:
+        rows = [r for r in rows if _weak_turn_here(ctx, db.get_task(conn, r["id"]))]
 
     interactive = [
         r for r in rows if r["source_type"] in _INTERACTIVE_SOURCE_TYPES
@@ -3406,8 +3434,8 @@ async def cmd_more(ctx: CommandContext):
     # Only allow viewing your own tasks (unless admin)
     if task.user_id != user_id and not config.is_admin(user_id):
         return f"Task #{task_id} belongs to another user."
-    if ctx.weak and not _task_in_this_room(ctx, task):
-        return _weak_refusal(ctx, "Showing a task from another room")
+    if ctx.weak and not _weak_turn_here(ctx, task):
+        return _weak_refusal(ctx, "Showing a task from another room or a scheduled job")
 
     refusal = _task_refusal(ctx, task) or _left_group_room_refusal(conn, user_id, task)
     if refusal is not None:

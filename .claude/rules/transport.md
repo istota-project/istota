@@ -44,7 +44,8 @@ Bidirectional sync is (1) and (2) both non-`None`, not a setting. The leaf is st
 
 **Commands on a weak surface.** `@command(name, help, *, weak=...)` takes a required `weak`: `allowed`, `refused` or `checked`, stored in `commands.COMMAND_WEAK` beside `COMMANDS` (whose `(handler, help_text)` tuples `!help` and the web command list unpack). There is no default, so a new command does not import without a declaration, and `dispatch` reads a name missing from `COMMAND_WEAK` as `refused`. On a weak surface `dispatch` answers a refused command "!{name} can't be used by SMS. Use the web, Talk or WhatsApp." before the handler runs, and `!help` leaves refused commands out. A `checked` handler decides per verb through `_weak_refusal(ctx, what)`, which holds the shared wording. `CommandContext.weak` is a property over `is_weak_surface(ctx.surface)`, not a field `dispatch` sets, so a handler called directly with `surface="sms"` is weak too. The rule: a weak surface may read what its own turn could reach and may stop things, and may not start, release or widen anything or read across the user's other rooms.
 
-- Allowed: `help`, `status`, `models`, `usage`, `skills`, `steer`, `untrust`.
+- Allowed: `help`, `models`, `usage`, `skills`, `steer`, `untrust`. `steer` from a weak surface takes the newest running task in the room that is a weak turn (`commands._weak_turn_here`: `_task_in_this_room` and `rooms.scopes.is_weak_turn`, a read error refusing), so a scheduled job whose room is the SMS room, which runs at the job's reach, is never steered by text.
+- `status`: only this room's weak turns (`_weak_turn_here`), since the listing carries prompt previews from every room, held mail and jobs included.
 - Refused: `memory`, `search`, `export`, `trust`, `flagged`, `unflag`, `arr`.
 - `stop`: the bare form and `!stop <id>` for a task in this room (`_task_in_this_room`: the user's own, same canonical token); an admin gets no cross-user reach, and an idle room answers "No active task in this room." without the cross-room listing.
 - `confirm` and its aliases: this chat's questions only (`confirmations.asked_on_surface`), so another surface's is not listed, not counted toward the lone-question rule, and an id naming one gets the ordinary not-waiting answer. Approve only where `weak_surface_may_approve`; decline any listed question; `trust` refused.
@@ -52,7 +53,7 @@ Bidirectional sync is (1) and (2) both non-`None`, not a setting. The leaf is st
 - `cron`: `disable <name>` only; the listing (it shows job prompts) and `enable` refused.
 - `relay`: `reply`, `list`, `blocked`, `block`, `cancel` allowed; `show` and `unblock` refused.
 - `drafts`: `discard` only, acknowledged as `Discarded #<id>.` with no listing on a miss or a tie, so no held mail's recipients or subject cross a plaintext channel.
-- `more`: a task in this room only.
+- `more`: a weak turn in this room only (`_weak_turn_here`), never a scheduled job's trace.
 - `retry`, `resume`: only a task whose source type is the surface and whose room is this one (`_weak_retry_refusal`, checked before `_task_refusal` so another room's task status is not revealed); running a scheduled job or briefing now is refused. Today nothing passes: `retry_refusal` re-runs only talk, email, repl and web tasks, so an SMS task is never re-run from any surface.
 
 `tests/test_commands.py` holds the declaration for every entry in `COMMANDS` and runs one allowed and one refused verb per checked command through `dispatch(surface="sms")`, with WhatsApp as the control.
