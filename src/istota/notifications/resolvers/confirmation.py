@@ -245,7 +245,6 @@ def _relay_held_view(conn, row: "NotificationRow", task) -> "NotificationView":
     from istota import confirmations
     from istota.lib.untrusted import frame_untrusted
     from istota.notifications.sources import NotificationAction, NotificationView
-    from istota.relay.requests import text_hash
     from istota.rooms.private_replies import preview_rooms
 
     request = confirmations.held_request(conn, task)
@@ -277,9 +276,11 @@ def _relay_held_view(conn, row: "NotificationRow", task) -> "NotificationView":
         body = f"For {label}. Confirm approves exactly the preview below."
         if lines:
             body += "\n\n" + frame_untrusted(preview, "APPROVAL PREVIEW")
+        digest = confirmations.preview_confirm_digest(conn, task)
+        if digest is not None:
             actions.append(NotificationAction(
                 id="confirm", label="Confirm", kind="primary", method="POST",
-                endpoint=bell_confirm_endpoint(task.id, text_hash(preview)),
+                endpoint=bell_confirm_endpoint(task.id, digest),
                 detail_only=True,
             ))
     actions.append(NotificationAction(

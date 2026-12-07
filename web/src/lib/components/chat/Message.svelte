@@ -71,7 +71,6 @@
     unreadMarks = false,
     active = false,
     touch = false,
-    answerByText = null,
     phoneGroup = false,
     mentions = [],
   }: {
@@ -181,10 +180,6 @@
     // with a trackpad reports hover, and a tap there still strands a synthesized
     // :hover. This mutes the hover reveal for as long as touch is what's in use.
     touch?: boolean;
-    // Set to the surface's label in a read-only phone room: a parked question
-    // there was asked by text and is answered by text, so the card shows that
-    // instead of buttons. The server refuses the answer from web either way.
-    answerByText?: string | null;
     // The room is a WhatsApp group, so the via mark draws the group glyph.
     phoneGroup?: boolean;
     // Who may be `@`-mentioned where this row is shown: the room's members by
@@ -897,7 +892,7 @@
           onReject={() => onReject(message.cid, message.taskId!)}
           {botName}
           {botAvatar}
-          {answerByText}
+          answeredByText={message.answeredByText ?? null}
         />
       {/if}
 
@@ -1254,7 +1249,7 @@
           onReject={() => onReject(message.cid, message.taskId!)}
           {botName}
           {botAvatar}
-          {answerByText}
+          answeredByText={message.answeredByText ?? null}
         />
       {/if}
 

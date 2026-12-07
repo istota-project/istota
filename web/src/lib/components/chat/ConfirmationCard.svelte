@@ -2,13 +2,15 @@
   import { Button } from '@minot/ui';
   import UserAvatar from '$lib/components/UserAvatar.svelte';
 
+  const TEXT_SURFACE_LABELS: Record<string, string> = { sms: 'SMS', whatsapp: 'WhatsApp' };
+
   let {
     onConfirm,
     onReject,
     busy = false,
     botName = 'Istota',
     botAvatar = null,
-    answerByText = null,
+    answeredByText = null,
   }: {
     onConfirm: () => void;
     onReject: () => void;
@@ -21,10 +23,15 @@
     // renders the chip and issues no request; the default is what keeps a
     // caller that knows nothing about avatars rendering what it did before.
     botAvatar?: string | null;
-    // The surface label in a read-only phone room, where the question was
-    // texted and is answered by text: a sentence in place of the buttons.
-    answerByText?: string | null;
+    // The surface whose text answers this question ('sms' | 'whatsapp'), per
+    // task from the server: a sentence in place of the buttons. Null when the
+    // buttons answer it, whatever room the card is in.
+    answeredByText?: string | null;
   } = $props();
+
+  const replyLabel = $derived(
+    answeredByText ? (TEXT_SURFACE_LABELS[answeredByText] ?? answeredByText) : null,
+  );
 </script>
 
 <div class="confirm-card">
@@ -37,8 +44,8 @@
     </span>
     <span class="confirm-label">This action needs your confirmation.</span>
   </span>
-  {#if answerByText}
-    <span class="confirm-elsewhere muted">Reply by {answerByText} to answer.</span>
+  {#if replyLabel}
+    <span class="confirm-elsewhere muted">Reply by {replyLabel} to answer.</span>
   {:else}
     <div class="confirm-actions">
       <Button variant="primary" size="sm" disabled={busy} onclick={onConfirm}>Confirm</Button>

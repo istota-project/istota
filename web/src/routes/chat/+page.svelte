@@ -311,10 +311,10 @@
 
   const activeRoom = $derived($rooms.find((r) => r.id === $activeRoomId) ?? null);
   // The open room is bound to SMS or WhatsApp: read here, written on the
-  // phone. The label is what the notice and the confirmation card name. The
-  // server refuses a send either way; hiding the composer is the courtesy, not
-  // the gate. A WhatsApp group's parked questions are still answered here, so
-  // only a private thread's card says to answer by text.
+  // phone. The label is what the notice names. The server refuses a send
+  // either way; hiding the composer is the courtesy, not the gate. Whether a
+  // parked question's card says to answer by text is the task's own
+  // `answeredByText`, not the room's: a park here may still be the bell's.
   const readOnlyPhone = $derived(
     activeRoom?.read_only && !activeRoom.email_thread
       ? activeRoom.phone_surface === 'whatsapp'
@@ -1817,7 +1817,6 @@
                 unreadMarks={inViewMode && $readOnView}
                 active={message.cid === activeCid}
                 touch={pointerIsTouch}
-                answerByText={inViewMode || readOnlyGroup ? null : readOnlyPhone}
                 phoneGroup={!inViewMode && !!activeRoom && isWhatsAppGroup(activeRoom)}
                 mentions={mentionTargets}
               />

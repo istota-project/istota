@@ -105,6 +105,7 @@ import {
   isAwaitingAnswer,
   isClientOnly,
   answerGate,
+  confirmationCardFields,
   locationShareCard,
   type ChatMessage,
   type LocationShareCardData,
@@ -3134,6 +3135,7 @@ function createSession(): ChatSession {
       taskId: m.task_id,
       status: m.status,
       confirmation: !!m.confirmation,
+      ...(m.confirmation ? confirmationCardFields(m) : {}),
       segments,
       streaming: m.role === 'assistant' && inFlight(m.status),
       createdAt: m.created_at,
@@ -5862,7 +5864,7 @@ function createSession(): ChatSession {
   async function confirm(cid: number, taskId: number) {
     const message = get(messages).find((m) => m.cid === cid);
     try {
-      await confirmChatTask(taskId, cardRoom(message));
+      await confirmChatTask(taskId, cardRoom(message), message?.confirmDigest);
     } catch (err) {
       notifyWarning(err instanceof Error ? err.message : 'Could not confirm.');
       return;

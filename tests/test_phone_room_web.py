@@ -937,3 +937,130 @@ class TestTheRoutesForAParkTheWebAnswers:
                 assert resp.status_code == 409, path
                 assert "Reply by WhatsApp" in resp.json()["error"]
             assert self._status(db_path, ident) == "pending_confirmation"
+
+
+@web_only
+class TestTheChatCardFollowsAnsweredByText:
+    """The chat page's card asks the question the bell and the routes ask
+    (`confirmations.answered_by_text`), per task, from the payloads it already
+    reads: the history's parked turn and the task stream's `confirmation`
+    frame. A relay hold no private room previews carries the bell's digest,
+    since the card's plain Confirm is refused outside a preview room."""
+
+    def _confirmation_frame(self, conn, task_id):
+        db.append_task_event(conn, task_id, "confirmation", {"prompt": "Sure?"})
+
+    async def _frame(self, client, cookies, task_id):
+        resp = await client.get(f"/istota/api/chat/tasks/{task_id}/events", cookies=cookies)
+        assert resp.status_code == 200, resp.text
+        frames = [e for e in resp.json()["events"] if e["kind"] == "confirmation"]
+        assert len(frames) == 1
+        return frames[0]["payload"]
+
+    async def test_a_park_in_the_private_email_room_has_buttons(
+        self, client, db_path, tmp_path,
+    ):
+        config = _config(db_path, tmp_path)
+        with db.get_db(db_path) as conn:
+            task_id = _park_email(conn, config)
+            room = db.get_task(conn, task_id).conversation_token
+        cookies = await _login(client)
+        room_id = (await _rooms(client, cookies))[room]["id"]
+        resp = await client.get(f"/istota/api/chat/rooms/{room_id}/messages", cookies=cookies)
+        assert resp.status_code == 200, resp.text
+        parked = [m for m in resp.json()["messages"]
+                  if m.get("task_id") == task_id and m.get("confirmation")]
+        assert len(parked) == 1
+        assert "answered_by_text" in parked[0]
+        assert parked[0]["answered_by_text"] is None
+        assert "confirm_digest" not in parked[0]
+
+    async def test_an_sms_tasks_own_question_is_answered_by_sms(
+        self, client, db_path, tmp_path,
+    ):
+        config = _config(db_path, tmp_path)
+        with db.get_db(db_path) as conn:
+            minted = _mint(conn, config, "sms", text="delete it")
+            db.set_task_confirmation(conn, minted.task_id, "Sure?")
+            self._confirmation_frame(conn, minted.task_id)
+        payload = await self._frame(client, await _login(client), minted.task_id)
+        assert payload["answered_by_text"] == "sms"
+        assert "confirm_digest" not in payload
+        assert payload["prompt"] == "Sure?"
+
+    async def test_an_sms_relay_held_park_is_confirmed_with_the_bells_digest(
+        self, client, db_path, tmp_path,
+    ):
+        config = _config(db_path, tmp_path)
+        with db.get_db(db_path) as conn:
+            room = _mint(conn, config, "sms", text="hi").room_token
+            held = _relay_held(conn, config, token=room, source_type="sms", name="a")
+            self._confirmation_frame(conn, held)
+            digest = _digest(conn, held)
+        cookies = await _login(client)
+        payload = await self._frame(client, cookies, held)
+        assert payload["answered_by_text"] is None
+        assert payload["confirm_digest"] == digest
+        # The digest the card carries is one the route takes.
+        resp = await client.post(
+            f"/istota/api/chat/tasks/{held}/confirm/{payload['confirm_digest']}",
+            cookies=cookies, headers=ORIGIN,
+        )
+        assert resp.status_code == 200, resp.text
+
+    async def test_a_relay_held_park_in_the_private_email_room(
+        self, client, db_path, tmp_path,
+    ):
+        config = _config(db_path, tmp_path)
+        with db.get_db(db_path) as conn:
+            room = _mint_email(conn, config).room_token
+            held = _relay_held(conn, config, token=room, source_type="email", name="a")
+            self._confirmation_frame(conn, held)
+            digest = _digest(conn, held)
+        payload = await self._frame(client, await _login(client), held)
+        assert payload["answered_by_text"] is None
+        assert payload["confirm_digest"] == digest
+
+    async def test_a_whatsapp_park_is_answered_by_whatsapp(
+        self, client, db_path, tmp_path,
+    ):
+        config = _config(db_path, tmp_path)
+        with db.get_db(db_path) as conn:
+            minted = _mint(conn, config, "whatsapp")
+            db.set_task_confirmation(conn, minted.task_id, "Sure?")
+            held = _relay_held(conn, config, token=minted.room_token,
+                               source_type="whatsapp", name="a")
+            for ident in (minted.task_id, held):
+                self._confirmation_frame(conn, ident)
+        cookies = await _login(client)
+        for ident in (minted.task_id, held):
+            payload = await self._frame(client, cookies, ident)
+            assert payload["answered_by_text"] == "whatsapp"
+            assert "confirm_digest" not in payload
+
+    async def test_a_hold_its_private_room_previews_takes_the_plain_route(
+        self, client, db_path, tmp_path,
+    ):
+        """A web task's hold has a preview room, so the card under that room's
+        preview sends the room to the plain route, as before: no digest."""
+        from istota.relay import requests
+        from istota.rooms import private_replies
+
+        config = _config(db_path, tmp_path)
+        with db.get_db(db_path) as conn:
+            shared = db.create_web_chat_room(conn, "alice", "shared").token
+            db.add_web_room_member(conn, shared, "bob")
+            private = db.create_web_chat_room(conn, "alice", "private").token
+            task_id = db.create_task(conn, user_id="alice", source_type="web",
+                                     prompt="post it", conversation_token=private,
+                                     about_room_token=shared)
+            conn.execute("UPDATE tasks SET status = 'running' WHERE id = ?", (task_id,))
+            private_replies.hold_room_post(conn, config, actor_user_id="alice",
+                                           task_id=task_id, request_key="post",
+                                           text="Thursday after 7")
+            requests.park_question(conn, config, task=db.get_task(conn, task_id))
+            assert private_replies.preview_rooms(conn, db.get_task(conn, task_id))
+            self._confirmation_frame(conn, task_id)
+        payload = await self._frame(client, await _login(client), task_id)
+        assert payload["answered_by_text"] is None
+        assert "confirm_digest" not in payload

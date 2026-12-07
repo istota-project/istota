@@ -270,6 +270,26 @@ def answered_by_text(conn, task: db.Task) -> str | None:
     return surface
 
 
+def preview_confirm_digest(conn, task: db.Task) -> str | None:
+    """The digest a Confirm for ``task`` carries when no private room shows its
+    preview (#633): a relay hold with a preview to show and no
+    `private_replies.preview_rooms`. The bell and the chat card both post it to
+    `/chat/tasks/{id}/confirm/{digest}`, which refuses it once the preview has
+    changed. None for every other task, which the plain route answers.
+    """
+    from .relay.requests import text_hash
+    from .rooms.private_replies import preview_rooms
+
+    if not task.whatsapp_confirmation_request_id:
+        return None
+    preview = task.confirmation_prompt or ""
+    if not preview.strip():
+        return None
+    if preview_rooms(conn, task):
+        return None
+    return text_hash(preview)
+
+
 def describe_title(conn, task: db.Task) -> str:
     """The bell title for a held task, by what it is waiting to send.
 
