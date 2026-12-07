@@ -553,12 +553,16 @@
         <section class="input-section">
           <h2 class="title-section">Inputs</h2>
           <Card as="div" padding="sm" class="input-card">
-            <FormStack legend="Your income" gap={2}>
+            <FormStack aria-labelledby="tax-inputs-you" gap={2}>
+              <h3 id="tax-inputs-you" class="micro-label group-heading">Your income</h3>
               {@render w2Fields(you, 'you')}
             </FormStack>
 
             {#if data.filing_status === 'mfj'}
-              <FormStack legend="Spouse's income" gap={2}>
+              <FormStack aria-labelledby="tax-inputs-spouse" gap={2}>
+                <h3 id="tax-inputs-spouse" class="micro-label group-heading group-heading--ruled">
+                  Spouse's income
+                </h3>
                 {@render w2Fields(spouse, 'spouse')}
                 <Field label="Self-employment net income YTD">
                   <Input
@@ -572,7 +576,10 @@
               </FormStack>
             {/if}
 
-            <FormStack legend="Payments" gap={2}>
+            <FormStack aria-labelledby="tax-inputs-payments" gap={2}>
+              <h3 id="tax-inputs-payments" class="micro-label group-heading group-heading--ruled">
+                Payments
+              </h3>
               <Field label="Federal estimated paid">
                 <Input
                   type="number"
@@ -1077,7 +1084,16 @@
 
   /* Inputs */
   .input-section :global(.input-card) {
-    gap: var(--space-2);
+    gap: var(--space-4);
+  }
+
+  .group-heading {
+    margin: 0;
+  }
+
+  .group-heading--ruled {
+    padding-top: var(--space-4);
+    border-top: 1px solid var(--border-subtle);
   }
 
   .spouse-note {

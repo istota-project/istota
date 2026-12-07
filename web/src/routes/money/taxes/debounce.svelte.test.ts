@@ -257,6 +257,8 @@ describe("your income and your spouse's", () => {
     vi.mocked(getTaxEstimate).mockResolvedValue({ ...estimate(), ...JOINT, inputs: STORED });
     render(Page);
     expect(await screen.findByRole('group', { name: "Spouse's income" })).toBeTruthy();
+    const headings = screen.getAllByRole('heading', { level: 3 }).map((h) => h.textContent?.trim());
+    expect(headings).toEqual(['Your income', "Spouse's income", 'Payments']);
     expect(screen.queryByText(/saved but not counted/)).toBeNull();
   });
 
