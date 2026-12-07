@@ -533,11 +533,12 @@ _REFERENCE_ID_PATTERN = re.compile(r"^istota:task:(\d+):(\w+)$")
 # quotes the guest, a whisper and a question were written by a task reading the
 # room. A reply to one reaches its task framed, as the linked room's context.
 # A pass-on quotes an email correspondent's mail. A secret link is a live
-# capability the model must never read.
+# capability the model must never read. An assignment notice carries a wake's
+# words, and a wake reads the web.
 _RELAY_REFERENCE_PREFIXES = (
     "relay-question:", "relay-return:",
     "private-whisper:", "private-confirmation:", "private-proposal:",
-    "private-pass_on:", SECRET_LINK_REFERENCE_PREFIX,
+    "private-pass_on:", SECRET_LINK_REFERENCE_PREFIX, "private-assignment:",
 )
 
 

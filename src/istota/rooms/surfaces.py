@@ -372,6 +372,12 @@ def origin_surface_for_source_type(source_type: object) -> str | None:
     return source_type if source_type in SURFACES else None
 
 
+def assurance(surface: object) -> str:
+    """``"strong"`` or ``"weak"`` for a surface name; ``"weak"`` for anything
+    unrecognised, so a missing row fails closed."""
+    return _facts(surface).assurance
+
+
 def assurance_for_source_type(source_type: object) -> str:
     """``"strong"`` or ``"weak"`` for a task's source type.
 

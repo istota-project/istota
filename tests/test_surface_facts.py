@@ -185,6 +185,16 @@ class TestAssurance:
     def test_no_facts_is_weak(self):
         assert surfaces._NO_FACTS.assurance == "weak"
 
+    @pytest.mark.parametrize("surface", sorted(ASSURANCE))
+    def test_the_surface_reader_answers_each_row(self, surface):
+        assert surfaces.assurance(surface) == ASSURANCE[surface]
+
+    @pytest.mark.parametrize("value", ["cli", "", "totally-unknown", None, 3])
+    def test_the_surface_reader_fails_closed(self, value):
+        # `cli` is a source type, not a surface: only the source-type reader
+        # answers it strong.
+        assert surfaces.assurance(value) == "weak"
+
     @pytest.mark.parametrize("source_type", SHIPPED_SOURCE_TYPES)
     def test_every_shipped_source_type_is_answered(self, source_type):
         answer = surfaces.assurance_for_source_type(source_type)
