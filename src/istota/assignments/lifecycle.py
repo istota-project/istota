@@ -331,10 +331,14 @@ def activate_from_request(
             return {"error": code}
 
         now = db.iso_utc_now()
+        home_room = assignment.home_room or _origin_home_room(conn, row["origin"], actor_user_id)
         store.set_state(conn, assignment_id, "sleeping")
-        store.update_assignment(conn, assignment_id, next_wake_at=now, activated_at=now)
+        store.update_assignment(
+            conn, assignment_id, next_wake_at=now, activated_at=now, home_room=home_room,
+        )
         store.insert_event(
-            conn, assignment_id, kind="activated", actor="user", payload={"request_id": request_id},
+            conn, assignment_id, kind="activated", actor="user",
+            payload={"request_id": request_id, "home_room": home_room},
         )
         conn.execute(
             "UPDATE whatsapp_skill_requests SET state = 'approved', approved_digest = ?,"
@@ -343,6 +347,41 @@ def activate_from_request(
             (preview_digest, request_id),
         )
         return {"status": "approved", "assignment_id": assignment_id}
+
+
+def _origin_home_room(conn: sqlite3.Connection, origin_json: str | None, user_id: str) -> str | None:
+    """The room an activation was asked in, when it is one of the user's own
+    private rooms (`private_replies.own_room_destination`), else None."""
+    from istota.rooms.private_replies import own_room_destination
+
+    try:
+        origin = json.loads(origin_json or "{}")
+    except ValueError:
+        return None
+    token = origin.get("room_token") if isinstance(origin, dict) else None
+    if not isinstance(token, str) or not token:
+        return None
+    dest = own_room_destination(conn, token, user_id)
+    return dest.room_token if dest is not None else None
+
+
+def set_home_room(
+    conn: sqlite3.Connection, assignment_id: int, token: str | None, *, user_id: str,
+) -> store.Assignment:
+    """Set or clear the room notices are posted to.
+
+    The caller has already checked ``token`` with `own_room_destination`; each
+    post checks it again. A draft may have one, which activation then keeps.
+    """
+    with write_transaction(conn):
+        assignment = _load(conn, assignment_id, user_id)
+        _require_live(assignment, "set the home room of")
+        store.update_assignment(conn, assignment_id, home_room=token)
+        store.insert_event(
+            conn, assignment_id, kind="home_room_changed", actor="user",
+            payload={"from": assignment.home_room, "to": token},
+        )
+        return store.get_assignment(conn, assignment_id)
 
 
 #: The close code of a hold cancelled by its own turn's later charter edit.

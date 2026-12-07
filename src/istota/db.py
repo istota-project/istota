@@ -543,6 +543,9 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
     })
     # The same for a wake's spend, so the ledger outlives the task row.
     _add_columns(conn, "task_usage", {"assignment_id": "INTEGER"})
+    # Backfilled once by `_migrate_assignment_home_room`, after the request
+    # table's rebuilds.
+    _add_columns(conn, "assignments", {"home_room": "TEXT"})
 
     # Sent emails: carry the originating task's resolved Talk room so
     # thread-match follow-ups can deliver to the right channel without re-resolving.
@@ -1456,6 +1459,7 @@ CREATE TABLE IF NOT EXISTS credential_task_grants (
     _migrate_egress_seed_open(conn)
     _migrate_egress_retire_subjects(conn)
     _migrate_departed_room_members(conn)
+    _migrate_assignment_home_room(conn)
     # And then the inbox's one-shot seed, which needs that table to exist. It
     # takes a transaction of its own, so it commits whatever the migrations
     # above left open first (ISSUE-261); nothing after it depends on the
@@ -9138,6 +9142,66 @@ def _migrate_departed_room_members(conn: sqlite3.Connection) -> None:
 
     conn.execute(
         "INSERT OR IGNORE INTO _migration_state (name) VALUES ('departed_room_members_v1')"
+    )
+
+
+def _migrate_assignment_home_room(conn: sqlite3.Connection) -> None:
+    """Give each activated assignment the room its activation was approved in.
+
+    The room "Open in chat" used to resolve at view time: the `origin` of the
+    newest `approved` activation request. For every non-draft assignment with
+    no `home_room`, that token, followed through `room_token_migration`, is
+    written when a `rooms` row exists. No privacy check here: every post
+    re-checks the room. Once, under `assignment_home_room_v1`; a failure logs
+    and leaves the marker unset, so the next start tries again.
+    """
+    try:
+        if conn.execute(
+            "SELECT 1 FROM _migration_state WHERE name = 'assignment_home_room_v1'"
+        ).fetchone():
+            return
+    except sqlite3.OperationalError:
+        return
+
+    has_assignments = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'assignments'"
+    ).fetchone()
+    if has_assignments:
+        try:
+            pending = conn.execute(
+                "SELECT id, user_id FROM assignments WHERE home_room IS NULL AND state != 'draft'"
+            ).fetchall()
+            for assignment in pending:
+                row = conn.execute(
+                    "SELECT origin FROM whatsapp_skill_requests"
+                    " WHERE kind = 'assignment_activation' AND requester_user_id = ?"
+                    " AND state = 'approved' AND json_extract(destination, '$.assignment_id') = ?"
+                    " ORDER BY approved_at DESC, rowid DESC LIMIT 1",
+                    (assignment["user_id"], assignment["id"]),
+                ).fetchone()
+                if row is None:
+                    continue
+                try:
+                    origin = json.loads(row["origin"] or "{}")
+                except ValueError:
+                    continue
+                token = origin.get("room_token") if isinstance(origin, dict) else None
+                if not isinstance(token, str) or not token:
+                    continue
+                token = _canonical_room_token(conn, token, cross_surface=False)
+                if get_room(conn, token) is None:
+                    continue
+                conn.execute(
+                    "UPDATE assignments SET home_room = ? WHERE id = ? AND home_room IS NULL",
+                    (token, assignment["id"]),
+                )
+        except sqlite3.OperationalError as e:
+            logger.warning("assignment home room backfill failed, will retry: %s", e)
+            return
+    # No assignments table: a fresh install, created by schema.sql with no rows.
+
+    conn.execute(
+        "INSERT OR IGNORE INTO _migration_state (name) VALUES ('assignment_home_room_v1')"
     )
 
 

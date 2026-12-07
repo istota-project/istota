@@ -216,6 +216,47 @@ class TestApprove:
             kinds = [e.kind for e in store.list_events(conn, assignment_id)]
         assert "activated" in kinds
 
+    def test_approval_sets_the_home_room_to_the_room_it_was_asked_in(self, config, monkeypatch):
+        assignment_id = _draft(config, monkeypatch)
+        task_id, _request_id = _held(config, monkeypatch, assignment_id)
+        room = _task(config, task_id).conversation_token
+        _approve(config, task_id)
+        assert _assignment(config, assignment_id).home_room == room
+        with db.get_db(config.db_path) as conn:
+            (event,) = [e for e in store.list_events(conn, assignment_id) if e.kind == "activated"]
+        assert event.payload["home_room"] == room
+
+    def test_a_home_room_chosen_in_draft_is_kept(self, config, monkeypatch):
+        assignment_id = _draft(config, monkeypatch)
+        with db.get_db(config.db_path) as conn:
+            chosen = db.register_room(conn, None, "alice", origin="web").token
+            store.update_assignment(conn, assignment_id, home_room=chosen)
+        task_id, _request_id = _held(config, monkeypatch, assignment_id)
+        _approve(config, task_id)
+        assert _assignment(config, assignment_id).home_room == chosen
+
+    def test_a_room_no_longer_the_users_own_is_not_taken(self, config, monkeypatch):
+        assignment_id = _draft(config, monkeypatch)
+        task_id, _request_id = _held(config, monkeypatch, assignment_id)
+        with db.get_db(config.db_path) as conn:
+            db.add_room_member(conn, _task(config, task_id).conversation_token, "bob")
+        _approve(config, task_id)
+        assignment = _assignment(config, assignment_id)
+        assert assignment.state == "sleeping" and assignment.home_room is None
+
+    def test_a_cli_activation_has_no_home_room(self, config, monkeypatch):
+        assignment_id = _draft(config, monkeypatch)
+        with db.get_db(config.db_path) as conn:
+            task_id = db.create_task(conn, prompt="hi", user_id="alice", source_type="cli")
+            conn.execute("UPDATE tasks SET status = 'running' WHERE id = ?", (task_id,))
+        monkeypatch.setenv("ISTOTA_TASK_ID", str(task_id))
+        code, out = _run("activate", str(assignment_id))
+        assert code == 0 and out["status"] == "held", out
+        _park(config, task_id)
+        _approve(config, task_id)
+        assignment = _assignment(config, assignment_id)
+        assert assignment.state == "sleeping" and assignment.home_room is None
+
     def test_charter_md_is_current_after_approval(self, config, monkeypatch):
         """ISSUE-837: approval writes no file, and CHARTER.md said `draft` after it."""
         assignment_id = _draft(config, monkeypatch)
@@ -489,7 +530,9 @@ def test_a_whatsapp_activation_parks_and_a_yes_in_the_chat_starts_it(whatsapp_co
     answer = _handle(config, _text_payload(message_id="wamid.yes", text="YES"))
 
     assert _dispositions(answer) == ["confirmation_answer"]
-    assert _assignment(config, assignment.id).state == "sleeping"
+    started = _assignment(config, assignment.id)
+    assert started.state == "sleeping"
+    assert started.home_room == chat
     assert _request(config, parked.whatsapp_confirmation_request_id)["state"] == "approved"
 
 

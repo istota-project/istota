@@ -421,6 +421,7 @@ class TestWeakSurface:
             ("note", ident, "Acme called"),
             ("handoff", "done", ident, "1", "--report", "sent the form"),
             ("close", ident, "--completed"),
+            ("home", ident, "here"),
         )
         before = _get(config, sleeping)
         for argv in verbs:
@@ -436,6 +437,73 @@ class TestWeakSurface:
         code, out = _run("note", str(sleeping), "Acme called")
         assert code == 0, out
         assert [event.kind for event in _inbox(config, sleeping)] == ["user_note"]
+
+
+class TestHome:
+    """`home <id> here|whatsapp|sms|none`: where the assignment's notices go."""
+
+    def _changes(self, config, assignment_id) -> list:
+        with db.get_db(config.db_path) as conn:
+            return [e.payload for e in store.list_events(conn, assignment_id)
+                    if e.kind == "home_room_changed"]
+
+    def test_here_from_web_sets_it_on_a_draft(self, config, turn):
+        assignment_id = _create()["assignment"]["id"]
+        with db.get_db(config.db_path) as conn:
+            room = db.get_task(conn, turn).conversation_token
+        code, out = _run("home", str(assignment_id), "here")
+        assert code == 0, out
+        assert out["home_room"] == {"token": room, "surface": "web"}
+        assert _get(config, assignment_id).home_room == room
+        assert self._changes(config, assignment_id) == [{"from": None, "to": room}]
+
+    def test_none_clears_it(self, config, turn):
+        assignment_id = _create()["assignment"]["id"]
+        assert _run("home", str(assignment_id), "here")[0] == 0
+        room = _get(config, assignment_id).home_room
+        code, out = _run("home", str(assignment_id), "none")
+        assert code == 0, out
+        assert out["home_room"] is None
+        assert _get(config, assignment_id).home_room is None
+        assert self._changes(config, assignment_id)[-1] == {"from": room, "to": None}
+
+    def test_whatsapp_names_the_users_own_chat(self, config, turn, monkeypatch):
+        assignment_id = _create()["assignment"]["id"]
+        _, chat = _phone_turn(config, "whatsapp")
+        code, out = _run("home", str(assignment_id), "whatsapp")
+        assert code == 0, out
+        assert out["home_room"] == {"token": chat, "surface": "whatsapp"}
+        assert _get(config, assignment_id).home_room == chat
+
+    def test_sms_with_no_sms_chat_is_refused(self, config, turn):
+        assignment_id = _create()["assignment"]["id"]
+        code, out = _run("home", str(assignment_id), "sms")
+        assert (code, out["error"]) == (1, "no_home_room")
+        assert _get(config, assignment_id).home_room is None
+
+    def test_here_with_no_room_is_refused(self, config, monkeypatch):
+        with db.get_db(config.db_path) as conn:
+            task_id = _running(conn, user_id="alice", source_type="cli")
+        monkeypatch.setenv("ISTOTA_TASK_ID", str(task_id))
+        assignment_id = _create()["assignment"]["id"]
+        code, out = _run("home", str(assignment_id), "here")
+        assert (code, out["error"]) == (1, "no_home_room")
+
+    def test_a_chat_another_member_reads_is_refused(self, config, turn):
+        assignment_id = _create()["assignment"]["id"]
+        _, chat = _phone_turn(config, "whatsapp")
+        with db.get_db(config.db_path) as conn:
+            db.add_room_member(conn, chat, "bob")
+        code, out = _run("home", str(assignment_id), "whatsapp")
+        assert (code, out["error"]) == (1, "no_home_room")
+        assert _get(config, assignment_id).home_room is None
+
+    def test_a_completed_assignment_is_bad_state(self, config, turn):
+        assignment_id = _create()["assignment"]["id"]
+        _state(config, assignment_id, "completed")
+        code, out = _run("home", str(assignment_id), "here")
+        assert (code, out["error"]) == (1, "bad_state")
+        assert _get(config, assignment_id).home_room is None
 
 
 # ---------------------------------------------------------------------------
