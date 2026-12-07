@@ -447,13 +447,11 @@ class TestEstimateQuarterlyTax:
             state_estimated_paid=0,
             filing_status="mfj",
             tax_year=2025,
-            method="annualized",
             current_quarter=1,
             state="CA",
         )
         assert result.tax_year == 2025
         assert result.quarter == 1
-        assert result.method == "annualized"
         # SE annualized: 25000 * 4 = 100,000
         assert result.se_income_annualized == 100_000
         # W-2 annualized: 30000 * 4 = 120,000
@@ -489,7 +487,6 @@ class TestEstimateQuarterlyTax:
             state_estimated_paid=3_000,
             filing_status="mfj",
             tax_year=2025,
-            method="annualized",
             current_quarter=3,
         )
         assert result.quarter == 3
@@ -520,14 +517,12 @@ class TestEstimateQuarterlyTax:
             state_estimated_paid=0,
             filing_status="mfj",
             tax_year=2025,
-            method="safe_harbor",
             prior_year_federal_tax=40_000,
             prior_year_state_tax=12_000,
             prior_year_agi=200_000,
             current_quarter=1,
             state="CA",
         )
-        assert result.method == "safe_harbor"
         # Prior-year AGI is above $150K, so line 12b is 110% of 40,000. The
         # payment is the smaller of that and 90% of this year's tax, less the
         # annualized withholding of 18,000, a quarter of it in Q1.
@@ -558,7 +553,6 @@ class TestEstimateQuarterlyTax:
             state_estimated_paid=0,
             filing_status="mfj",
             tax_year=2025,
-            method="safe_harbor",
             prior_year_federal_tax=20_000,
             prior_year_state_tax=6_000,
             prior_year_agi=140_000,
@@ -585,7 +579,6 @@ class TestEstimateQuarterlyTax:
             state_estimated_paid=0,
             filing_status="mfj",
             tax_year=2025,
-            method="annualized",
             current_quarter=1,
         )
         # With low income and high withholding, net due should be <= 0
@@ -602,7 +595,6 @@ class TestEstimateQuarterlyTax:
             state_estimated_paid=0,
             filing_status="mfj",
             tax_year=2025,
-            method="annualized",
             enable_qbi=False,
             current_quarter=1,
         )
@@ -615,7 +607,6 @@ class TestEstimateQuarterlyTax:
             state_estimated_paid=0,
             filing_status="mfj",
             tax_year=2025,
-            method="annualized",
             enable_qbi=True,
             current_quarter=1,
         )
@@ -633,7 +624,6 @@ class TestEstimateQuarterlyTax:
             state_estimated_paid=0,
             filing_status="mfj",
             tax_year=2025,
-            method="annualized",
             enable_qbi=True,
             current_quarter=1,
         )
@@ -655,7 +645,6 @@ class TestEstimateQuarterlyTax:
             state_estimated_paid=0,
             filing_status="mfj",
             tax_year=2025,
-            method="annualized",
             enable_qbi=True,
             current_quarter=1,
         )
@@ -674,7 +663,6 @@ class TestEstimateQuarterlyTax:
             state_estimated_paid=0,
             filing_status="mfj",
             tax_year=2025,
-            method="annualized",
             current_quarter=1,
             state="CA",
         )
@@ -1134,7 +1122,7 @@ class TestSafeHarborKeysOnPriorYearAgi:
             se_income_ytd=0, w2_income=wages, w2_federal_withholding=0,
             w2_state_withholding=0, federal_estimated_paid=0,
             state_estimated_paid=0, filing_status="single", tax_year=2026,
-            method="safe_harbor", prior_year_federal_tax=prior_tax,
+            prior_year_federal_tax=prior_tax,
             prior_year_agi=prior_agi, current_quarter=1, income_months=12,
             **kw,
         )
@@ -1149,11 +1137,11 @@ class TestSafeHarborKeysOnPriorYearAgi:
         rap = r.federal_required_annual_payment
         assert rap["prior_year"] == pytest.approx(66_000)
         assert rap["basis"] == "current_year"
-        assert r.federal_net_due == pytest.approx(rap["current_year"])
+        assert r.federal_required_remaining == pytest.approx(rap["current_year"])
 
     def test_income_rose_still_allows_100_pct(self):
         r = self._estimate(prior_agi=90_000, prior_tax=10_000, wages=200_000)
-        assert r.federal_net_due == pytest.approx(10_000)
+        assert r.federal_required_remaining == pytest.approx(10_000)
         assert r.safe_harbor_multiplier == 1.00
 
     def test_exactly_the_threshold_is_not_over_it(self):
@@ -1193,8 +1181,7 @@ class TestSafeHarborKeysOnPriorYearAgi:
         assert r.state_required_annual_payment["prior_share"] == 1.10
 
     def test_no_prior_year_tax_reports_no_multiplier(self):
-        # The multiplier scales line 12b, which needs a prior-year tax; the
-        # annualized method takes it too when one is entered (#1073).
+        # The multiplier scales line 12b, which needs a prior-year tax (#1073).
         r = estimate_quarterly_tax(
             se_income_ytd=0, w2_income=95_000, w2_federal_withholding=0,
             w2_state_withholding=0, federal_estimated_paid=0,
@@ -1230,7 +1217,7 @@ class TestSeparateAndHeadOfHousehold:
             se_income_ytd=se_ytd, w2_income=wages, w2_federal_withholding=0,
             w2_state_withholding=0, federal_estimated_paid=0,
             state_estimated_paid=0, filing_status=status, tax_year=2026,
-            method="safe_harbor", prior_year_federal_tax=prior_tax,
+            prior_year_federal_tax=prior_tax,
             prior_year_agi=prior_agi, current_quarter=1, income_months=12,
         )
 
@@ -1288,19 +1275,19 @@ class TestSeparateAndHeadOfHousehold:
         assert round(tax, 2) == 6348.00
 
 
-class TestSafeHarborNetDueSubtractsEstimatedPayments:
-    """Net due is what is left after estimated payments, on both methods (#1045).
+class TestRequiredRemainingSubtractsEstimatedPayments:
+    """What is still required is after estimated payments (#1045).
 
     Wages of 400,000 put 90% of this year's tax above the prior-year figures,
     so the prior-year side of the required annual payment is the one in force.
     """
 
-    def _estimate(self, method):
+    def _estimate(self):
         return estimate_quarterly_tax(
             se_income_ytd=0, w2_income=400_000, w2_federal_withholding=0,
             w2_state_withholding=0, federal_estimated_paid=15_000,
             state_estimated_paid=3_000, filing_status="single", tax_year=2026,
-            method=method, prior_year_federal_tax=20_000,
+            prior_year_federal_tax=20_000,
             prior_year_state_tax=4_000, prior_year_agi=100_000,
             current_quarter=4, income_months=12, state="CA",
         )
@@ -1308,13 +1295,13 @@ class TestSafeHarborNetDueSubtractsEstimatedPayments:
     def test_the_issue_scenario(self):
         # Q4, prior-year tax 20,000 at 100%, 15,000 paid: 5,000 left, all of
         # it due this quarter. Net due read 20,000.
-        r = self._estimate("safe_harbor")
-        assert r.federal_net_due == pytest.approx(5_000)
+        r = self._estimate()
+        assert r.federal_required_remaining == pytest.approx(5_000)
         assert r.federal_quarterly_amount == pytest.approx(5_000)
 
-    def test_state_net_due_too(self):
-        r = self._estimate("safe_harbor")
-        assert r.state_net_due == pytest.approx(1_000)
+    def test_state_required_remaining_too(self):
+        r = self._estimate()
+        assert r.state_required_remaining == pytest.approx(1_000)
         assert r.state_quarterly_amount == pytest.approx(1_000)
 
     def test_the_quarterly_figure_is_unchanged_mid_year(self):
@@ -1324,21 +1311,21 @@ class TestSafeHarborNetDueSubtractsEstimatedPayments:
             se_income_ytd=0, w2_income=400_000, w2_federal_withholding=0,
             w2_state_withholding=0, federal_estimated_paid=6_000,
             state_estimated_paid=0, filing_status="single", tax_year=2026,
-            method="safe_harbor", prior_year_federal_tax=20_000,
+            prior_year_federal_tax=20_000,
             prior_year_agi=100_000, current_quarter=2, income_months=12,
         )
         assert r.federal_quarterly_amount == pytest.approx(4_000)
-        assert r.federal_net_due == pytest.approx(14_000)
+        assert r.federal_required_remaining == pytest.approx(14_000)
 
     def test_overpaid_floors_at_zero(self):
         r = estimate_quarterly_tax(
             se_income_ytd=0, w2_income=400_000, w2_federal_withholding=0,
             w2_state_withholding=0, federal_estimated_paid=25_000,
             state_estimated_paid=0, filing_status="single", tax_year=2026,
-            method="safe_harbor", prior_year_federal_tax=20_000,
+            prior_year_federal_tax=20_000,
             prior_year_agi=100_000, current_quarter=4, income_months=12,
         )
-        assert r.federal_net_due == 0
+        assert r.federal_required_remaining == 0
         assert r.federal_quarterly_amount == 0
 
 
@@ -1369,17 +1356,17 @@ class TestRequiredAnnualPayment:
     on the return for the taxable year ... or (ii) 100 percent of the tax shown
     on the return of the individual for the preceding taxable year", at 110%
     under (d)(1)(C). Form 1040-ES (2026), lines 12a-12c; Form 2210 (2025),
-    Part I line 9. Each method used one side only.
+    Part I line 9. The two methods the estimate had before it each used one
+    side only.
     """
 
     def test_safe_harbor_when_income_fell_takes_90_pct(self):
         # Prior-year tax 40,000 on AGI over 150,000: 110% is 44,000. This
         # year's tax is 20,000, so 90% is 18,000, the smaller.
-        r = _flat(method="safe_harbor", prior_year_federal_tax=40_000,
-                  prior_year_agi=160_000)
+        r = _flat(prior_year_federal_tax=40_000, prior_year_agi=160_000)
         assert r.federal_total_liability == pytest.approx(20_000)
         assert r.federal_quarterly_amount == pytest.approx(4_500)
-        assert r.federal_net_due == pytest.approx(18_000)
+        assert r.federal_required_remaining == pytest.approx(18_000)
         assert r.federal_required_annual_payment == {
             "amount": pytest.approx(18_000), "basis": "current_year",
             "current_year": pytest.approx(18_000),
@@ -1389,15 +1376,14 @@ class TestRequiredAnnualPayment:
         }
 
     def test_safe_harbor_takes_the_prior_year_when_smaller(self):
-        r = _flat(method="safe_harbor", prior_year_federal_tax=15_000,
-                  prior_year_agi=100_000)
+        r = _flat(prior_year_federal_tax=15_000, prior_year_agi=100_000)
         assert r.federal_required_annual_payment["amount"] == pytest.approx(15_000)
         assert r.federal_required_annual_payment["basis"] == "prior_year"
         assert r.federal_quarterly_amount == pytest.approx(3_750)
-        assert r.federal_net_due == pytest.approx(15_000)
+        assert r.federal_required_remaining == pytest.approx(15_000)
 
     def test_no_prior_year_tax_entered_takes_90_pct_alone(self):
-        r = _flat(method="safe_harbor", prior_year_agi=100_000)
+        r = _flat(prior_year_agi=100_000)
         assert r.federal_required_annual_payment == {
             "amount": pytest.approx(18_000), "basis": "current_year",
             "current_year": pytest.approx(18_000), "prior_year": None,
@@ -1409,9 +1395,9 @@ class TestRequiredAnnualPayment:
 
     def test_safe_harbor_installment_is_after_withholding(self):
         # 1040-ES line 14a: 12c less withholding, a quarter of it now.
-        r = _flat(method="safe_harbor", w2_federal_withholding=6_000)
+        r = _flat(w2_federal_withholding=6_000)
         assert r.federal_quarterly_amount == pytest.approx((18_000 - 6_000) / 4)
-        assert r.federal_net_due == pytest.approx(12_000)
+        assert r.federal_required_remaining == pytest.approx(12_000)
 
     def test_annualized_steady_income_q1_is_90_pct_of_a_quarter(self):
         # Q1 with a quarter of a 100,000 year earned: the annualized tax is
@@ -1447,21 +1433,48 @@ class TestRequiredAnnualPayment:
 
     def test_the_state_target_takes_the_smaller_side_too(self):
         # California, Q1: 30% of a 1,000 prior-year state tax at 100%.
-        for method in ("safe_harbor", "annualized"):
-            r = _flat(method=method, state="CA", prior_year_state_tax=1_000,
-                      prior_year_agi=100_000)
-            assert r.state_required_annual_payment["basis"] == "prior_year"
-            assert r.state_required_annual_payment["amount"] == pytest.approx(1_000)
-            assert r.state_quarterly_amount == pytest.approx(300)
+        r = _flat(state="CA", prior_year_state_tax=1_000, prior_year_agi=100_000)
+        assert r.state_required_annual_payment["basis"] == "prior_year"
+        assert r.state_required_annual_payment["amount"] == pytest.approx(1_000)
+        assert r.state_quarterly_amount == pytest.approx(300)
 
     def test_the_state_without_a_prior_year_figure_takes_90_pct(self):
-        r = _flat(method="safe_harbor", state="CA")
+        r = _flat(state="CA")
         state_rap = r.state_required_annual_payment
         assert state_rap["basis"] == "current_year"
         assert state_rap["amount"] == pytest.approx(0.90 * r.state_tax)
         assert r.state_quarterly_amount == pytest.approx(
             0.90 * r.state_tax * 0.30, abs=0.01,
         )
+
+
+class TestBothDueFigures:
+    """The estimate returns both due figures, with no method to pick one.
+
+    With no prior-year tax the required annual payment is 90% of this year's
+    tax, so what is still required and the balance at filing come apart.
+    """
+
+    def test_required_remaining_and_net_due_differ(self):
+        # Federal tax 20,000: 90% is 18,000. Withheld 6,000, paid 2,000.
+        r = _flat(w2_federal_withholding=6_000, federal_estimated_paid=2_000)
+        assert r.federal_required_remaining == pytest.approx(18_000 - 6_000 - 2_000)
+        assert r.federal_net_due == pytest.approx(20_000 - 6_000 - 2_000)
+
+    def test_the_state_has_both_too(self):
+        r = _flat(state="CA", state_estimated_paid=100)
+        assert r.state_required_remaining == pytest.approx(0.90 * r.state_tax - 100)
+        assert r.state_net_due == pytest.approx(r.state_tax - 100)
+
+    def test_both_floor_at_zero(self):
+        r = _flat(federal_estimated_paid=25_000)
+        assert r.federal_required_remaining == 0
+        assert r.federal_net_due == 0
+
+    def test_there_is_no_method(self):
+        assert not hasattr(_flat(), "method")
+        with pytest.raises(TypeError):
+            _flat(method="safe_harbor")
 
 
 class TestScheduleAiInstallments:
@@ -1509,22 +1522,18 @@ class TestNoBundledRuleKeepsTodaysNumbers:
     year's state tax against 110% of last year's (prior-year AGI 160,000).
     """
 
-    def _estimate(self, method):
+    def _estimate(self):
         return estimate_quarterly_tax(
             se_income_ytd=40_000, w2_income=0, w2_federal_withholding=0,
             w2_state_withholding=0, federal_estimated_paid=0,
             state_estimated_paid=500, filing_status="single", tax_year=2026,
-            method=method, prior_year_federal_tax=12_000,
+            prior_year_federal_tax=12_000,
             prior_year_state_tax=3_000, prior_year_agi=160_000,
             current_quarter=2, income_months=5, state="CO",
         )
 
-    @pytest.mark.parametrize("method, net_due", [
-        ("safe_harbor", 2395.4655136),
-        ("annualized", 2717.183904),
-    ])
-    def test_the_state_figures_are_unchanged(self, colorado_without_a_rule, method, net_due):
-        r = self._estimate(method)
+    def test_the_state_figures_are_unchanged(self, colorado_without_a_rule):
+        r = self._estimate()
         assert r.state_tax == pytest.approx(3217.183904)
         rap = r.state_required_annual_payment
         assert rap["amount"] == pytest.approx(2895.4655136)
@@ -1532,11 +1541,12 @@ class TestNoBundledRuleKeepsTodaysNumbers:
         assert rap["current_year"] == pytest.approx(2895.4655136)
         assert rap["prior_year"] == pytest.approx(3300)
         assert r.state_quarterly_amount == pytest.approx(947.73)
-        assert r.state_net_due == pytest.approx(net_due)
+        assert r.state_required_remaining == pytest.approx(2395.4655136)
+        assert r.state_net_due == pytest.approx(2717.183904)
         assert r.safe_harbor_multiplier == 1.10
 
     def test_the_estimate_says_the_federal_rule_was_applied(self, colorado_without_a_rule):
-        ssh = self._estimate("safe_harbor").state_safe_harbor
+        ssh = self._estimate().state_safe_harbor
         assert ssh["bundled"] is False
         assert ssh["provenance"] is None
         assert ssh["omitted_reason"] == "Not confirmed for this test."
@@ -1585,10 +1595,10 @@ class TestSharesOnTheRequiredAnnualPayment:
         # Tax 4,400 and a regular installment of 990 (a 3,960 payment): at a
         # 70% share line 21 is 17.5% of 4,400 = 770, the smaller.
         assert tax._cumulative_required(
-            "annualized", 4_400, 3_960, (0.25, 0.50, 0.75, 1.00), 1, 0.70,
+            4_400, 3_960, (0.25, 0.50, 0.75, 1.00), 1, 0.70,
         ) == pytest.approx(770)
         assert tax._cumulative_required(
-            "annualized", 4_400, 3_960, (0.25, 0.50, 0.75, 1.00), 1,
+            4_400, 3_960, (0.25, 0.50, 0.75, 1.00), 1,
         ) == pytest.approx(990)
 
 
@@ -1714,7 +1724,7 @@ def _state_estimate(state, **kw):
         se_income_ytd=0, w2_income=100_000, w2_federal_withholding=0,
         w2_state_withholding=0, federal_estimated_paid=0,
         state_estimated_paid=0, filing_status="single", tax_year=2026,
-        method="safe_harbor", current_quarter=1, income_months=12,
+        current_quarter=1, income_months=12,
         state=state,
     )
     args.update(kw)
@@ -1767,14 +1777,14 @@ class TestStateRulesInTheEstimate:
         assert rap["current_share"] == 0.70
         assert rap["amount"] == pytest.approx(3_080)
         assert r.state_quarterly_amount == pytest.approx(770)
-        assert r.state_net_due == pytest.approx(3_080)
+        assert r.state_required_remaining == pytest.approx(3_080)
         assert r.state_safe_harbor["current_year_share"] == 0.70
 
-    def test_a_70_pct_state_annualized(self):
+    def test_a_70_pct_state_through_q2(self):
         # 25,000 over five months annualizes to 60,000: Colorado tax 2,640,
         # 70% is 1,848. Through Q2, line 21 is 17.5% and 35% of 2,640 (462,
         # 924), line 24 a quarter of 1,848 each (462): 462 + 462 = 924.
-        r = _state_estimate("CO", method="annualized", w2_income=25_000,
+        r = _state_estimate("CO", w2_income=25_000,
                             income_months=5, current_quarter=2, config=_FLAT_20)
         assert r.state_tax == pytest.approx(2_640)
         assert r.state_required_annual_payment["amount"] == pytest.approx(1_848)
@@ -1809,7 +1819,7 @@ class TestStateRulesInTheEstimate:
 
     def test_an_existing_mfj_case_is_unchanged(self):
         # Edge case "stored status from before the change": the federal side.
-        r = _flat(method="safe_harbor", prior_year_federal_tax=15_000,
+        r = _flat(prior_year_federal_tax=15_000,
                   prior_year_agi=100_000, filing_status="mfj")
         assert r.federal_required_annual_payment["amount"] == pytest.approx(15_000)
         assert r.safe_harbor_multiplier == 1.00

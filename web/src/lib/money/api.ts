@@ -848,7 +848,6 @@ export interface TaxEstimateResponse {
   status: string;
   tax_year: number;
   quarter: number;
-  method: string;
   filing_status: FilingStatus;
   /** `config_store.FILING_STATUS_LABELS`, so the page needs no table of its own. */
   filing_status_label: string;
@@ -883,8 +882,12 @@ export interface TaxEstimateResponse {
   state_estimated_paid: number;
   federal_total_liability: number;
   state_total_liability: number;
+  /** The projected balance at filing: total liability less withholding and payments made. */
   federal_net_due: number;
   state_net_due: number;
+  /** What the required annual payment still asks for after withholding and payments made. */
+  federal_required_remaining: number;
+  state_required_remaining: number;
   federal_quarterly_amount: number;
   state_quarterly_amount: number;
   quarters_remaining: number;
@@ -949,7 +952,6 @@ export interface RateProvenance {
 }
 
 export interface TaxEstimateInputs {
-  method?: string;
   w2_income?: number;
   w2_federal_withholding?: number;
   w2_state_withholding?: number;
@@ -958,13 +960,9 @@ export interface TaxEstimateInputs {
   w2_months?: number;
 }
 
-export async function getTaxEstimate(opts?: {
-  ledger?: string;
-  method?: string;
-}): Promise<TaxEstimateResponse> {
+export async function getTaxEstimate(opts?: { ledger?: string }): Promise<TaxEstimateResponse> {
   const params = new URLSearchParams();
   if (opts?.ledger) params.set('ledger', opts.ledger);
-  if (opts?.method) params.set('method', opts.method);
   const qs = params.toString();
   return apiFetch<TaxEstimateResponse>(`/tax/estimate${qs ? '?' + qs : ''}`);
 }

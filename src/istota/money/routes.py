@@ -1532,7 +1532,6 @@ async def api_work_delete(
 async def api_tax_estimate(
     request: Request,
     ledger: str | None = None,
-    method: str = "annualized",
     quarter: int | None = None,
     year: int | None = None,
     user: dict = Depends(require_auth),
@@ -1561,7 +1560,6 @@ async def api_tax_estimate(
     today = _resolve_today(request, user["username"])
     current_quarter = quarter or payment_quarter_from_date(today, tax_year)
     months = annualization_months(current_quarter, tax_year, today)
-    use_method = method if method != "annualized" else saved.get("method", method)
 
     se_income_ytd = 0.0
     se_income_in_progress = None
@@ -1593,7 +1591,6 @@ async def api_tax_estimate(
         state_estimated_paid=_val("state_estimated_paid", config.state_estimated_paid),
         filing_status=config.filing_status,
         tax_year=tax_year,
-        method=use_method,
         prior_year_federal_tax=config.prior_year_federal_tax,
         prior_year_state_tax=config.prior_year_state_tax,
         prior_year_agi=config.prior_year_agi,
@@ -1647,7 +1644,6 @@ async def api_tax_estimate_recalculate(
     except ValueError as exc:
         return JSONResponse({"status": "error", "error": str(exc)}, 400)
     tax_year = body.get("year", config.tax_year)
-    method = body.get("method", "annualized")
     today = _resolve_today(request, user["username"])
     current_quarter = body.get("quarter") or payment_quarter_from_date(today, tax_year)
     months = annualization_months(current_quarter, tax_year, today)
@@ -1664,7 +1660,6 @@ async def api_tax_estimate_recalculate(
     w2_months = _bval("w2_months", 12)
 
     save_tax_inputs(user_ctx.db_path, {
-        "method": method,
         "w2_income": w2_income,
         "w2_federal_withholding": w2_fed_wh,
         "w2_state_withholding": w2_state_wh,
@@ -1699,7 +1694,6 @@ async def api_tax_estimate_recalculate(
         state_estimated_paid=state_est_paid,
         filing_status=config.filing_status,
         tax_year=tax_year,
-        method=method,
         prior_year_federal_tax=config.prior_year_federal_tax,
         prior_year_state_tax=config.prior_year_state_tax,
         prior_year_agi=config.prior_year_agi,

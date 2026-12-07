@@ -157,7 +157,6 @@ def annualized_installments(
 
 
 def _cumulative_required(
-    method: str,
     tax: float,
     rap: float,
     cumulative: tuple[float, ...] | list[float],
@@ -166,20 +165,19 @@ def _cumulative_required(
 ) -> float:
     """The installments required through ``quarter``, before withholding.
 
-    Safe harbor: the regular installments of the required annual payment.
-    Annualized: Schedule AI. The estimate holds one period's income, so every
+    Form 2210 Schedule AI: each column's installment is the smaller of the
+    annualized installment and the regular installment of the required annual
+    payment, with recapture. The estimate holds one period's income, so every
     earlier column is given the current period's annualized tax. The
     cumulative through a column is the larger of the earlier cumulatives and
     the smaller of its line 21 and its cumulative regular installment, and the
     current column's line 21 (the current-year share of its share of the tax)
-    is never below its cumulative regular installment, since the payment is
-    at most the current-year share of the same tax. So the result is the regular installment whatever the earlier
-    columns held, and the two methods differ only in Net due. The schedule
-    still runs, so per-period income would change the answer where it should.
+    is never below its cumulative regular installment, since the payment is at
+    most the current-year share of the same tax. So the result is the regular
+    installment whatever the earlier columns held. The schedule still runs, so
+    per-period income would change the answer where it should (#1126).
     """
     shares = list(cumulative[:quarter])
-    if method == "safe_harbor":
-        return rap * shares[-1]
     regular = [
         (share - (shares[i - 1] if i else 0.0)) * rap
         for i, share in enumerate(shares)
@@ -715,7 +713,6 @@ def estimate_quarterly_tax(
     state_estimated_paid: float,
     filing_status: str,
     tax_year: int,
-    method: str = "annualized",
     prior_year_federal_tax: float = 0,
     prior_year_state_tax: float = 0,
     prior_year_agi: float | None = None,
@@ -742,13 +739,18 @@ def estimate_quarterly_tax(
     (default 12). W-2 income/withholding is projected from income_months to
     w2_months, and never falls below the YTD amount already earned.
 
-    Both methods work from the required annual payment: federally, the
+    The installments work from the required annual payment: federally, the
     smaller of 90% of this year's projected tax and the prior-year tax, at 110%
     when prior_year_agi exceeds the threshold or is None (unknown); for the
     state, its own bundled rule (``state_safe_harbor``), or the federal rule
-    where none is bundled. Safe harbor pays the payment along the installment
-    schedule; annualized pays the smaller of that and the annualized
-    installment, by Form 2210 Schedule AI.
+    where none is bundled. Each installment is the smaller of the annualized
+    installment and the regular one, by Form 2210 Schedule AI.
+
+    Two figures are left for the year. ``*_required_remaining`` is what the
+    required annual payment still asks for after withholding and estimated
+    payments, the amount that avoids an underpayment penalty.
+    ``*_net_due`` is the projected balance at filing: the whole liability less
+    the same payments.
     """
     from istota.money.config_store import FILING_STATUS_LABELS
 
@@ -857,9 +859,8 @@ def estimate_quarterly_tax(
     # state's amounts, so anywhere else got California's payment timing.
     state_cumulative = installment_schedule(state_code)
 
-    # The required annual payment, once, for both methods (#1073). The
-    # multiplier is the federal rule's and applies only where a prior-year
-    # federal figure is used. A prior-year state figure counts for nothing in
+    # The required annual payment (#1073). The multiplier is the federal
+    # rule's and applies only where a prior-year federal figure is used. A prior-year state figure counts for nothing in
     # a state that taxes no income: move from a taxing state to Texas and the
     # stale figure is still in the config. The state follows its own bundled
     # rule, or the federal rule where none is bundled (#1075).
@@ -897,40 +898,36 @@ def estimate_quarterly_tax(
     # Withholding counts as paid in equal parts on each due date (§ 6654(g)(1)),
     # the state's along its own schedule.
     fed_cumulative_due = max(0.0, _cumulative_required(
-        method, federal_total_liability, fed_rap["amount"], fed_schedule,
+        federal_total_liability, fed_rap["amount"], fed_schedule,
         current_quarter,
     ) - fed_withholding_annual * fed_share)
     state_cumulative_due = max(0.0, _cumulative_required(
-        method, state_tax, state_rap["amount"], state_cumulative, current_quarter,
+        state_tax, state_rap["amount"], state_cumulative, current_quarter,
         state_current_share,
     ) - state_withholding_annual * state_share)
     fed_quarterly = round(max(0, fed_cumulative_due - federal_estimated_paid), 2)
     state_quarterly = round(max(0, state_cumulative_due - state_estimated_paid), 2)
 
-    if method == "safe_harbor":
-        # What the safe harbor still asks for after withholding and the
-        # estimated payments already made (#1045).
-        federal_net_due = max(
-            0, fed_rap["amount"] - fed_withholding_annual - federal_estimated_paid,
-        )
-        state_net_due = max(
-            0, state_rap["amount"] - state_withholding_annual - state_estimated_paid,
-        )
-    else:
-        # The projected balance at filing.
-        federal_net_due = max(
-            0,
-            federal_total_liability - fed_withholding_annual - federal_estimated_paid,
-        )
-        state_net_due = max(
-            0,
-            state_tax - state_withholding_annual - state_estimated_paid,
-        )
+    # What the required annual payment still asks for (#1045), and the
+    # projected balance at filing.
+    federal_required_remaining = max(
+        0, fed_rap["amount"] - fed_withholding_annual - federal_estimated_paid,
+    )
+    state_required_remaining = max(
+        0, state_rap["amount"] - state_withholding_annual - state_estimated_paid,
+    )
+    federal_net_due = max(
+        0,
+        federal_total_liability - fed_withholding_annual - federal_estimated_paid,
+    )
+    state_net_due = max(
+        0,
+        state_tax - state_withholding_annual - state_estimated_paid,
+    )
 
     return QuarterlyTaxEstimate(
         tax_year=tax_year,
         quarter=current_quarter,
-        method=method,
         filing_status=filing_status,
         filing_status_label=FILING_STATUS_LABELS.get(filing_status, filing_status),
         safe_harbor_agi_threshold=SAFE_HARBOR_AGI_THRESHOLD[filing_status],
@@ -963,6 +960,8 @@ def estimate_quarterly_tax(
         state_total_liability=state_tax,
         federal_net_due=federal_net_due,
         state_net_due=state_net_due,
+        federal_required_remaining=federal_required_remaining,
+        state_required_remaining=state_required_remaining,
         federal_quarterly_amount=fed_quarterly,
         state_quarterly_amount=state_quarterly,
         quarters_remaining=quarters_remaining,

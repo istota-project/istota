@@ -16550,11 +16550,9 @@ const handlers: MockHandler[] = [
       };
     }
 
-    // `_cumulative_required` in tax.py: the regular installments on the safe
-    // harbor, Form 2210 Schedule AI lines 21-27 on the annualized method, line
-    // 20 at the jurisdiction's current-year share.
+    // `_cumulative_required` in tax.py: Form 2210 Schedule AI lines 21-27,
+    // line 20 at the jurisdiction's current-year share.
     function cumulativeRequired(
-      method: string,
       tax: number,
       rap: number,
       cumulative: number[],
@@ -16562,7 +16560,6 @@ const handlers: MockHandler[] = [
       currentShare: number = CURRENT_YEAR_SHARE,
     ): number {
       const shares = cumulative.slice(0, quarter);
-      if (method === 'safe_harbor') return rap * shares[shares.length - 1];
       const installments: number[] = [];
       let previous26 = 0;
       let previous27 = 0;
@@ -16705,7 +16702,6 @@ const handlers: MockHandler[] = [
       w2StateWithholding: number;
       federalEstimatedPaid: number;
       stateEstimatedPaid: number;
-      method: string;
       w2Months: number;
       quarter: number;
       months: number;
@@ -16811,9 +16807,9 @@ const handlers: MockHandler[] = [
       const stateAgi = stateAvailable ? startingIncome : 0;
       const stateCumulative = installmentSchedule(stateCode);
 
-      // The required annual payment, once, for both methods (#1073). The
-      // multiplier is the federal rule's, keyed on last year's AGI, and set
-      // only where a prior-year federal tax is entered. The state follows its
+      // The required annual payment (#1073). The multiplier is the federal
+      // rule's, keyed on last year's AGI, and set only where a prior-year
+      // federal tax is entered. The state follows its
       // own bundled rule, or the federal rule where none is bundled (#1075).
       const statePriorYearTax = stateAvailable ? config.prior_year_state_tax : 0;
       let safeHarborMult: number | null = null;
@@ -16859,19 +16855,12 @@ const handlers: MockHandler[] = [
       // Withholding counts as paid in equal parts on each due date.
       const fedCumulativeDue = Math.max(
         0,
-        cumulativeRequired(
-          opts.method,
-          federalTotalLiability,
-          fedRap.amount,
-          fedSchedule,
-          opts.quarter,
-        ) -
+        cumulativeRequired(federalTotalLiability, fedRap.amount, fedSchedule, opts.quarter) -
           fedWithholdingAnnual * fedShare,
       );
       const stateCumulativeDue = Math.max(
         0,
         cumulativeRequired(
-          opts.method,
           stateTax,
           stateRap.amount,
           stateCumulative,
@@ -16883,31 +16872,26 @@ const handlers: MockHandler[] = [
       const fedQuarterly = round2(Math.max(0, fedCumulativeDue - opts.federalEstimatedPaid));
       const stateQuarterly = round2(Math.max(0, stateCumulativeDue - opts.stateEstimatedPaid));
 
-      let federalNetDue: number;
-      let stateNetDue: number;
-      if (opts.method === 'safe_harbor') {
-        federalNetDue = Math.max(
-          0,
-          fedRap.amount - fedWithholdingAnnual - opts.federalEstimatedPaid,
-        );
-        stateNetDue = Math.max(
-          0,
-          stateRap.amount - stateWithholdingAnnual - opts.stateEstimatedPaid,
-        );
-      } else {
-        // The projected balance at filing.
-        federalNetDue = Math.max(
-          0,
-          federalTotalLiability - fedWithholdingAnnual - opts.federalEstimatedPaid,
-        );
-        stateNetDue = Math.max(0, stateTax - stateWithholdingAnnual - opts.stateEstimatedPaid);
-      }
+      // What the required annual payment still asks for, and the projected
+      // balance at filing.
+      const federalRequiredRemaining = Math.max(
+        0,
+        fedRap.amount - fedWithholdingAnnual - opts.federalEstimatedPaid,
+      );
+      const stateRequiredRemaining = Math.max(
+        0,
+        stateRap.amount - stateWithholdingAnnual - opts.stateEstimatedPaid,
+      );
+      const federalNetDue = Math.max(
+        0,
+        federalTotalLiability - fedWithholdingAnnual - opts.federalEstimatedPaid,
+      );
+      const stateNetDue = Math.max(0, stateTax - stateWithholdingAnnual - opts.stateEstimatedPaid);
 
       return {
         status: 'ok',
         tax_year: config.tax_year,
         quarter: opts.quarter,
-        method: opts.method,
         filing_status: filingStatus,
         filing_status_label: FILING_STATUS_LABELS[filingStatus] ?? filingStatus,
         safe_harbor_agi_threshold: SAFE_HARBOR_AGI_THRESHOLD_BY_STATUS[filingStatus],
@@ -16941,6 +16925,8 @@ const handlers: MockHandler[] = [
         state_total_liability: stateTax,
         federal_net_due: federalNetDue,
         state_net_due: stateNetDue,
+        federal_required_remaining: federalRequiredRemaining,
+        state_required_remaining: stateRequiredRemaining,
         federal_quarterly_amount: fedQuarterly,
         state_quarterly_amount: stateQuarterly,
         quarters_remaining: Math.max(1, 5 - opts.quarter),
@@ -17349,11 +17335,6 @@ const handlers: MockHandler[] = [
       };
 
       if (method === 'GET') {
-        // A `method` query param only wins when it isn't the default, so a
-        // saved safe-harbor choice survives the page's plain reload.
-        const requested = params.get('method') ?? 'annualized';
-        const useMethod =
-          requested !== 'annualized' ? requested : ((savedInputs.method as string) ?? requested);
         return estimate({
           seIncomeYtd: seIncomeFor(ledger),
           w2Income: pick('w2_income', config.w2_income),
@@ -17361,7 +17342,6 @@ const handlers: MockHandler[] = [
           w2StateWithholding: pick('w2_state_withholding', config.w2_state_withholding),
           federalEstimatedPaid: pick('federal_estimated_paid', config.federal_estimated_paid),
           stateEstimatedPaid: pick('state_estimated_paid', config.state_estimated_paid),
-          method: useMethod,
           w2Months: pick('w2_months', 12),
           quarter: CURRENT_QUARTER,
           months: MONTHS,
@@ -17374,7 +17354,6 @@ const handlers: MockHandler[] = [
           return typeof v === 'number' && Number.isFinite(v) ? v : fallback;
         };
         const inputs = {
-          method: typeof body?.method === 'string' ? body.method : 'annualized',
           w2_income: bval('w2_income', config.w2_income),
           w2_federal_withholding: bval('w2_federal_withholding', config.w2_federal_withholding),
           w2_state_withholding: bval('w2_state_withholding', config.w2_state_withholding),
@@ -17391,7 +17370,6 @@ const handlers: MockHandler[] = [
           w2StateWithholding: inputs.w2_state_withholding,
           federalEstimatedPaid: inputs.federal_estimated_paid,
           stateEstimatedPaid: inputs.state_estimated_paid,
-          method: inputs.method,
           w2Months: inputs.w2_months,
           quarter: CURRENT_QUARTER,
           months: MONTHS,

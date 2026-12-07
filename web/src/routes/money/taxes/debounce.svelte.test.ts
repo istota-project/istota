@@ -41,6 +41,8 @@ const ZERO_FIELDS = [
   'state_total_liability',
   'federal_net_due',
   'state_net_due',
+  'federal_required_remaining',
+  'state_required_remaining',
   'federal_quarterly_amount',
   'state_quarterly_amount',
   'quarters_remaining',
@@ -54,7 +56,6 @@ function estimate(): TaxEstimateResponse {
     status: 'ok',
     tax_year: 2026,
     quarter: 1,
-    method: 'annualized',
     filing_status: 'single',
     filing_status_label: 'Single',
     safe_harbor_agi_threshold: 150_000,
@@ -117,6 +118,35 @@ describe('taxes recalculation debounce', () => {
     view.unmount();
     await vi.advanceTimersByTimeAsync(1000);
     expect(recalculateTaxEstimate).not.toHaveBeenCalled();
+  });
+
+  it('offers no method and sends none', async () => {
+    vi.mocked(getTaxEstimate).mockResolvedValue(estimate());
+    vi.mocked(recalculateTaxEstimate).mockResolvedValue(estimate());
+    render(Page);
+    const input = await screen.findByLabelText('W-2 income YTD');
+    expect(screen.queryByText('Method')).toBeNull();
+    vi.useFakeTimers();
+    await fireEvent.input(input, { target: { value: '1000' } });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(recalculateTaxEstimate).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(recalculateTaxEstimate).mock.calls[0][0]).not.toHaveProperty('method');
+  });
+});
+
+describe('due for the year', () => {
+  it('shows what is still required and the projected balance at filing', async () => {
+    vi.mocked(getTaxEstimate).mockResolvedValue({
+      ...estimate(),
+      federal_required_remaining: 10_000,
+      federal_net_due: 12_000,
+    });
+    render(Page);
+    const required = await screen.findByText('Still required this year');
+    expect(required.closest('.record-row')?.textContent).toContain('$10,000.00');
+    const balance = screen.getByText('Projected balance at filing');
+    expect(balance.closest('.record-row')?.textContent).toContain('$12,000.00');
+    expect(screen.queryByText('Net due')).toBeNull();
   });
 });
 
@@ -223,7 +253,6 @@ describe('safe harbor', () => {
   function safeHarbor(overrides: Partial<TaxEstimateResponse>): TaxEstimateResponse {
     return {
       ...estimate(),
-      method: 'safe_harbor',
       prior_year_agi: null,
       safe_harbor_multiplier: 1.1,
       ...overrides,
@@ -257,7 +286,7 @@ describe('safe harbor', () => {
       ),
     ).toBeTruthy();
     await fireEvent.click(screen.getByText('How the quarterly amount is determined'));
-    expect(screen.getByText(/only while the projection holds/)).toBeTruthy();
+    expect(screen.getByText(/holds only while the projection does/)).toBeTruthy();
   });
 
   it('names the prior-year side when it is smaller, and the reason for 100%', async () => {
@@ -289,7 +318,7 @@ describe('safe harbor', () => {
     expect(screen.getByText(/however this year's income turns out/)).toBeTruthy();
   });
 
-  it('shows the notice on the annualized method too, which takes the same payment', async () => {
+  it('shows the notice whenever a multiplier was applied without the AGI', async () => {
     vi.mocked(getTaxEstimate).mockResolvedValue({
       ...estimate(),
       prior_year_agi: null,
@@ -309,7 +338,8 @@ describe('safe harbor', () => {
     await fireEvent.click(screen.getByText('How the required annual payment is chosen'));
     expect(screen.getByText(/no prior-year tax is entered, so it is 90%/)).toBeTruthy();
     await fireEvent.click(screen.getByText('How the quarterly amount is determined'));
-    expect(screen.getByText(/asks the same quarterly amount as safe harbor/)).toBeTruthy();
+    const quarterly = screen.getByText(/the installment is the regular one/).textContent ?? '';
+    expect(quarterly).not.toMatch(/safe harbor|method/i);
   });
 });
 

@@ -159,6 +159,37 @@ it('applies the federal rule to a state with no bundled rule', async () => {
   expect(est.state_required_annual_payment).toMatchObject({ current_share: 0.9, prior_share: 1 });
 });
 
+it('returns both due figures and no method, ignoring one sent', async () => {
+  await estimateWith({ state: 'CO', filing_status: 'single', prior_year_federal_tax: 0 });
+  const post = await request('POST', '/money/tax/estimate', {
+    method: 'safe_harbor',
+    federal_estimated_paid: 1_000,
+    state_estimated_paid: 100,
+  });
+  expect(post.status).toBe(200);
+  const est: TaxEstimateResponse = post.body;
+  expect(est).not.toHaveProperty('method');
+  const fedWithheld = est.federal_withholding + est.federal_estimated_paid;
+  expect(est.federal_required_remaining).toBeCloseTo(
+    Math.max(0, est.federal_required_annual_payment.amount - fedWithheld),
+    6,
+  );
+  expect(est.federal_net_due).toBeCloseTo(
+    Math.max(0, est.federal_total_liability - fedWithheld),
+    6,
+  );
+  const stateWithheld = est.state_withholding + est.state_estimated_paid;
+  expect(est.state_required_remaining).toBeCloseTo(
+    Math.max(0, est.state_required_annual_payment.amount - stateWithheld),
+    6,
+  );
+  expect(est.state_net_due).toBeCloseTo(Math.max(0, est.state_tax - stateWithheld), 6);
+
+  const got = await request('GET', '/money/tax/estimate?method=safe_harbor');
+  expect(got.body.federal_net_due).toBe(est.federal_net_due);
+  expect(got.body).not.toHaveProperty('method');
+});
+
 it('drops the state safe harbor where there is no state tax', async () => {
   const est = await estimateWith({ state: 'TX' });
   expect(est.state_available).toBe(false);
