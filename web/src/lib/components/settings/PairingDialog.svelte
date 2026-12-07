@@ -225,7 +225,7 @@
         </div>
         <p class="description">On your phone, open the Istota app and tap Scan QR code.</p>
         <CopyField label="Server address" value={view.pairing.server} monospace />
-        <p class="countdown num">Expires in {countdown}</p>
+        <p class="description num">Expires in {countdown}</p>
         {#if view.lost}{@render lostNotice()}{/if}
         <p class="caption">
           Anyone who scans this code can sign in as you. Show it only to your own phone.
@@ -268,10 +268,5 @@
   .code {
     display: flex;
     justify-content: center;
-  }
-
-  .countdown {
-    font-size: var(--text-sm);
-    color: var(--text-muted);
   }
 </style>
