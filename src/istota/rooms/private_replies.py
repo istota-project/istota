@@ -310,16 +310,28 @@ SECRET_LINK_REFERENCE_PREFIX = "private-secret_link:"
 SECRET_LINK_SNAPSHOT = "the secret link message"
 
 
+#: The delivery reference of an assignment notice posted to its home room.
+ASSIGNMENT_NOTICE_REFERENCE_PREFIX = "private-assignment:"
+#: The fence around a quoted assignment notice: it carries a wake's words, and
+#: a wake reads the web, so the strong user turn quoting it must not read it
+#: in the daemon's voice.
+ASSIGNMENT_NOTICE_LABEL = "assignment notice"
+
+
 def is_secret_link_reference(reference: object) -> bool:
     """Whether a `messages.delivery_reference` (or Talk `referenceId`) names a secret link."""
     return isinstance(reference, str) and reference.startswith(SECRET_LINK_REFERENCE_PREFIX)
 
 
 def reply_snapshot(body: str | None, reference: object) -> str:
-    """The prompt snapshot of a quoted parent: its body capped, or fixed text for a secret link."""
+    """The prompt snapshot of a quoted parent: its body capped, fixed text for
+    a secret link, fenced as untrusted for an assignment notice."""
     if is_secret_link_reference(reference):
         return SECRET_LINK_SNAPSHOT
-    return (body or "")[:REPLY_SNAPSHOT_CHARS]
+    snapshot = (body or "")[:REPLY_SNAPSHOT_CHARS]
+    if isinstance(reference, str) and reference.startswith(ASSIGNMENT_NOTICE_REFERENCE_PREFIX):
+        return frame_untrusted(snapshot, ASSIGNMENT_NOTICE_LABEL)
+    return snapshot
 
 
 def linked_about(conn, parent_message_id: int | None, room_token: str | None) -> str | None:

@@ -9188,7 +9188,13 @@ def _migrate_assignment_home_room(conn: sqlite3.Connection) -> None:
                 token = origin.get("room_token") if isinstance(origin, dict) else None
                 if not isinstance(token, str) or not token:
                     continue
-                token = _canonical_room_token(conn, token, cross_surface=False)
+                # The origin's own surface finds a Talk ref by its binding,
+                # as the view-time lookup this replaced did.
+                surface = origin.get("surface")
+                token = _canonical_room_token(
+                    conn, token, surface=surface if isinstance(surface, str) else "",
+                    cross_surface=False,
+                )
                 if get_room(conn, token) is None:
                     continue
                 conn.execute(

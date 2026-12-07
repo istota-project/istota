@@ -334,11 +334,11 @@ def _post(
     from istota.rooms import private_replies
     from istota.rooms.surfaces import assurance
 
-    dest = private_replies.own_room_destination(conn, assignment.home_room, assignment.user_id)
-    if dest is None:
-        return NoticeSend(result)
-    text = post_text(conn, assignment, kind, ref, weak=assurance(dest.surface) == "weak")
     try:
+        dest = private_replies.own_room_destination(conn, assignment.home_room, assignment.user_id)
+        if dest is None:
+            return NoticeSend(result)
+        text = post_text(conn, assignment, kind, ref, weak=assurance(dest.surface) == "weak")
         # A savepoint, so a failed post leaves the bell row and the caller's work.
         with write_transaction(conn):
             post = private_replies.deliver_private(
@@ -416,6 +416,10 @@ def _deliver_one(config: "Config", send: NoticeSend) -> None:
         return
     logger.warning("assignment notice %s: the %s post did not reach the user; pushing the pointer",
                    raised.notification_id, post.dest.surface)
+    if post.dest.whatsapp or post.dest.sms:
+        # A ledger never resends an ambiguous send; a pointer on the same leg
+        # would be one under a new key (`.claude/rules/notifications.md`).
+        raised = replace(raised, skip_surfaces=(*raised.skip_surfaces, post.dest.surface))
     deliver_pending(config, [raised])
 
 

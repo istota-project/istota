@@ -8,6 +8,7 @@ see what an alert push carried.
 
 from __future__ import annotations
 
+import sqlite3
 from datetime import timedelta
 from unittest.mock import patch
 
@@ -702,12 +703,15 @@ class TestTheHomeRoomGetsTheNotice:
         # The answer-absence rule holds for the fallback push too (#638).
         assert STEP not in pushed and pushed.endswith(notices.PUSH_POINTER)
         assert notify.call_args.kwargs.get("only_surfaces") is None
+        # The ledger never resends an ambiguous send; the pointer skips that leg.
+        assert notify.call_args.kwargs["skip_surfaces"] == ("whatsapp",)
 
     def test_a_send_that_raises_falls_back_to_the_pointer(self, config, notify, whatsapp_sends):
         whatsapp_sends.side_effect = RuntimeError("bridge down")
         _handed_off_with_home(config, _home_whatsapp)
         [pushed] = _pushed_texts(notify)
         assert STEP not in pushed and notices.PUSH_POINTER in pushed
+        assert notify.call_args.kwargs["skip_surfaces"] == ("whatsapp",)
 
     def test_a_web_home_room_takes_the_row_and_the_push_is_room_free(self, config, notify):
         _a, home, _action = _handed_off_with_home(config, _web_home)
@@ -726,6 +730,21 @@ class TestTheHomeRoomGetsTheNotice:
         [pushed] = _pushed_texts(notify)
         assert pushed.endswith(notices.PUSH_POINTER)
         assert notify.call_args.kwargs.get("only_surfaces") is None
+
+    def test_a_room_check_that_raises_still_pushes_the_pointer(self, config, notify, monkeypatch):
+        a = _live(config)
+        _web_home(config, a)
+
+        def broken(*_args, **_kwargs):
+            raise sqlite3.OperationalError("disk I/O error")
+
+        monkeypatch.setattr("istota.rooms.private_replies.own_room_destination", broken)
+        made = _start(config, a)
+        _handoff(config, made)
+        _end(config, made)
+        assert _posts(config) == []
+        [pushed] = _pushed_texts(notify)
+        assert pushed.endswith(notices.PUSH_POINTER)
 
     def test_a_home_room_that_stopped_being_private_is_skipped_and_kept(self, config, notify):
         a = _live(config)

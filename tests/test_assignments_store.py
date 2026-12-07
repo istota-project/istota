@@ -241,14 +241,14 @@ class TestHomeRoomBackfill:
     MARKER = "assignment_home_room_v1"
 
     def _approved(self, conn, assignment_id, token, *, key="k1", state="approved",
-                  approved_at="2026-11-01 10:00:00"):
+                  approved_at="2026-11-01 10:00:00", surface="web"):
         conn.execute(
             "INSERT INTO whatsapp_skill_requests (id, requester_user_id, request_key, kind,"
             " recipient_user_id, content_hash, service_hash, provider, binding_fingerprint, state,"
             " approved_at, origin, destination) VALUES (?, 'alice', ?, 'assignment_activation',"
             " 'alice', 'h', 's', 'assignment', 'fp', ?, ?, ?, ?)",
             (f"req-{key}", key, state, approved_at,
-             json.dumps({"surface": "web", "room_token": token}),
+             json.dumps({"surface": surface, "room_token": token}),
              json.dumps({"assignment_id": assignment_id, "charter_digest": "d"})),
         )
 
@@ -299,6 +299,17 @@ class TestHomeRoomBackfill:
             " VALUES ('old-hash-token', ?, '2026-10-01')", (room,),
         )
         self._approved(db_conn, assignment_id, "old-hash-token")
+        self._rerun(db_conn)
+        assert self._home(db_conn, assignment_id) == room
+
+    def test_a_talk_ref_is_resolved_through_its_binding(self, db_conn):
+        # A Talk origin may hold the Talk ref, with no alias row; the removed
+        # view-time lookup found it through the binding.
+        assignment_id = _assignment(db_conn)
+        store.set_state(db_conn, assignment_id, "sleeping")
+        room = self._room(db_conn)
+        db.add_room_binding(db_conn, room, "talk", "talkref42")
+        self._approved(db_conn, assignment_id, "talkref42", surface="talk")
         self._rerun(db_conn)
         assert self._home(db_conn, assignment_id) == room
 
