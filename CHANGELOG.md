@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **Assignments can be steered from your own WhatsApp chat, and paused by SMS.** Your private WhatsApp chat can do everything your private web or Talk chat can. By SMS you can pause an assignment and read it, since a text message's sender can be faked; anything else by SMS is refused with a pointer to web, Talk or WhatsApp. Each assignment also has a home room, the private chat you approved it in, which you can change from chat. Its notices are posted there in full, and the bell keeps a copy.
+- **Assignments can be steered from your own WhatsApp chat, and paused by SMS.** Your private WhatsApp chat can do everything your private web or Talk chat can. By SMS you can pause an assignment and read it, since a text message's sender can be faked; anything else by SMS is refused with a pointer to web, Talk or WhatsApp. Each assignment also has a home room, the private chat you approved it in, which you can change from chat. Its notices are posted there in full, the bell keeps a copy, and Open in chat and the Assignments page point to it.
 
 ### Fixed
 

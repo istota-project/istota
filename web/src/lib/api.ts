@@ -6712,8 +6712,20 @@ export interface AssignmentDetail {
   /** Null on a finished assignment. */
   network: NetworkSubject | null;
   external_skills: string[];
+  /** Where notices are posted; null when they go to the bell only. */
+  home_room: AssignmentHomeRoom | null;
   chat_href: string;
   folder_href: string;
+}
+export interface AssignmentHomeRoom {
+  token: string;
+  /** Null when the room no longer qualifies. */
+  surface: 'web' | 'talk' | 'whatsapp' | 'sms' | null;
+  label: string;
+  /** Whether a notice would be posted there now; the bell takes it otherwise. */
+  usable: boolean;
+  /** The `/chat/r/<token>` redirect, only while usable. */
+  href: string | null;
 }
 export interface AssignmentTopUpResult {
   /** Present when a budget pause stays in place after the top-up. */

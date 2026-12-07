@@ -877,8 +877,9 @@ class TestTheJsonIsUnchanged:
         assert code == 0, out
         assert list(out) == [
             "status", "assignment", "wake_due", "charter", "ledger", "items", "frozen",
-            "open_handoffs", "wakes", "notice",
+            "open_handoffs", "wakes", "home_room", "notice",
         ]
+        assert out["home_room"] is None
         assert out["status"] == "ok"
         assert list(out["assignment"]) == self.SUMMARY
         assert list(out["ledger"]) == [

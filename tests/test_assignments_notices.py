@@ -370,12 +370,12 @@ class TestTheViewLinksToTheChatAndTheFolder:
             assert "on its page or in chat" in line
             assert "\n" not in line
 
-    def test_a_handoff_opens_the_activation_room_and_the_folder(self, config, notify):
+    def test_a_handoff_opens_the_home_room_and_the_folder(self, config, notify):
         a = self._handed_off(config)
         with db.get_db(config.db_path) as conn:
             room = db.create_web_chat_room(conn, "alice", "general")
             db.create_web_chat_room(conn, "alice", "other")
-        _activated_from(config, a, room.token)
+        _set_home(config, a, room.token)
 
         view = _view(config, "handoff")
         actions = {action.id: action for action in view.actions}
@@ -398,11 +398,10 @@ class TestTheViewLinksToTheChatAndTheFolder:
         assert view.body.splitlines()[0] == f"Assignment {a} · {slug}"
         assert STEP in view.body
 
-    def test_no_recorded_room_falls_back_to_the_default_web_room(self, config, notify):
-        a = self._handed_off(config)
+    def test_no_home_room_falls_back_to_the_default_web_room(self, config, notify):
+        self._handed_off(config)
         with db.get_db(config.db_path) as conn:
             room = db.create_web_chat_room(conn, "alice", "general")
-        _activated_from(config, a, None)
         view = _view(config, "handoff")
         [chat] = [action for action in view.actions if action.id == "open-chat"]
         assert chat.href == f"/chat/r/{room.token}"
@@ -411,22 +410,30 @@ class TestTheViewLinksToTheChatAndTheFolder:
         a = self._handed_off(config)
         with db.get_db(config.db_path) as conn:
             bobs = db.create_web_chat_room(conn, "bob", "bob's")
-        _activated_from(config, a, bobs.token)
-        # A held or failed activation is not the room either.
-        _activated_from(config, a, "rm_elsewhere", state="failed")
+        _set_home(config, a, bobs.token)
         view = _view(config, "handoff")
         [chat] = [action for action in view.actions if action.id == "open-chat"]
         assert chat.href == "/chat"
 
-    def test_a_hidden_activation_room_falls_back_to_the_default_room(self, config, notify):
+    def test_a_hidden_home_room_falls_back_to_the_default_room(self, config, notify):
         a = self._handed_off(config)
         with db.get_db(config.db_path) as conn:
             general = db.create_web_chat_room(conn, "alice", "general")
             hidden = db.create_web_chat_room(conn, "alice", "planning")
             db.dismiss_room(conn, hidden.token, "alice")
-        _activated_from(config, a, hidden.token)
+        _set_home(config, a, hidden.token)
         [chat] = [action for action in _view(config, "handoff").actions if action.id == "open-chat"]
         assert chat.href == f"/chat/r/{general.token}"
+
+    def test_the_home_room_wins_over_the_room_it_was_activated_from(self, config, notify):
+        # The column is the one source: the activation request is not read.
+        a = self._handed_off(config)
+        with db.get_db(config.db_path) as conn:
+            asked = db.create_web_chat_room(conn, "alice", "general")
+        _activated_from(config, a, asked.token)
+        home = _sms_home(config, a)
+        [chat] = [action for action in _view(config, "handoff").actions if action.id == "open-chat"]
+        assert chat.href == f"/chat/r/{home}"
 
     def test_a_handoff_now_counts_as_needing_action(self, config, notify):
         # The stored row was always actionable; with no actions the view was not.

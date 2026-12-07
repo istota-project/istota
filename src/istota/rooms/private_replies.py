@@ -106,12 +106,16 @@ def is_shared_room(conn, room_token: str, *, is_group_chat: bool = False) -> boo
     return bool(is_group_chat) or db.room_is_shared(conn, room_token)
 
 
-def room_label(room: db.Room | None) -> str:
-    """A room's name for a header line: flattened, capped, never empty."""
+def room_label(room: db.Room | None, *, fallback: str = "a shared room") -> str:
+    """A room's name for a header line: flattened, capped, never empty.
+
+    ``fallback`` names a room with no name; the default fits a shared room,
+    which is what a note's header is about.
+    """
     from istota.confirmations import flatten
 
     name = flatten(db.room_display_name(room, None) or "") if room else ""
-    return name[:_LABEL_MAX] or "a shared room"
+    return name[:_LABEL_MAX] or fallback
 
 
 

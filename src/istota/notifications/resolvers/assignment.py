@@ -521,52 +521,33 @@ def assignment_href(assignment_id: int) -> str:
     return f"/settings/assignments/open/{int(assignment_id)}"
 
 
-def _activation_room(conn, assignment) -> str | None:
-    """The room the assignment's approved activation was asked in, while the
-    user is a member and can still open it (not archived, not hidden). The
-    assignment row records no room."""
-    from istota import db
-    from istota.rooms.scopes import canonical_token
+def room_href(token: str | None) -> str | None:
+    """The web app's redirect into a room, or None for a token the allowlist refuses."""
+    from istota.notifications.sources import is_safe_path
 
-    row = conn.execute(
-        "SELECT origin FROM whatsapp_skill_requests WHERE kind = 'assignment_activation'"
-        " AND requester_user_id = ? AND state = 'approved'"
-        " AND json_extract(destination, '$.assignment_id') = ?"
-        " ORDER BY approved_at DESC, rowid DESC LIMIT 1",
-        (assignment.user_id, assignment.id),
-    ).fetchone()
-    if row is None:
+    if not token:
         return None
-    try:
-        origin = json.loads(row[0] or "{}")
-    except ValueError:
-        return None
-    token = origin.get("room_token") if isinstance(origin, dict) else None
-    if not isinstance(token, str) or not token:
-        return None
-    token = canonical_token(conn, token)
-    if token is None or not db.is_room_member(conn, token, assignment.user_id):
-        return None
-    if db.visible_room(conn, assignment.user_id, token) is None:
-        return None
-    return token
+    href = f"/chat/r/{token}"
+    return href if is_safe_path(href) else None
 
 
 def chat_href(conn, assignment) -> str:
-    """Open in chat: the activation room, else the user's default web room,
-    else the chat page, through the `/chat/r/<token>` redirect."""
+    """Open in chat: the home room while the user is a member and can still
+    open it (not archived, not hidden), else the user's default web room, else
+    the chat page. A phone home room opens its transcript in web, which is
+    where the notices are."""
     from istota import db
-    from istota.notifications.sources import is_safe_path
 
-    token = _activation_room(conn, assignment)
+    token = assignment.home_room
+    if token and not (
+        db.is_room_member(conn, token, assignment.user_id)
+        and db.visible_room(conn, assignment.user_id, token) is not None
+    ):
+        token = None
     if token is None:
         room = db.default_web_room(conn, assignment.user_id)
         token = room.token if room is not None else None
-    if token:
-        href = f"/chat/r/{token}"
-        if is_safe_path(href):
-            return href
-    return CHAT_FALLBACK_HREF
+    return room_href(token) or CHAT_FALLBACK_HREF
 
 
 def _actions(conn, assignment) -> tuple:
