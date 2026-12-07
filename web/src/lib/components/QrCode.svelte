@@ -13,8 +13,8 @@
    * be the same colour as the code's background and CSS padding on an inline
    * SVG is not.
    *
-   * Nothing about this is location-specific; it lives here because there is one
-   * consumer. Promoting it to `ui/` is a move, not a rewrite.
+   * Two consumers: location provisioning and the QR sign-in dialog. It stays in
+   * this app rather than minot because it depends on `uqr`.
    */
   import { encode } from 'uqr';
 
