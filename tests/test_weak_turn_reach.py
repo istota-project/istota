@@ -304,3 +304,60 @@ class TestAnSmsTurnThroughTheRuntime:
         assert _user_dir(config) in _binds(seen["argv"])
         assert "email" not in seen["disabled"]
         assert "cannot prove who sent it" not in seen["system"]
+
+
+GROUP_SENTINEL = "alice-group-notebook-sentinel"
+
+
+def _in_a_group(config):
+    """Alice in group ``g1``, whose folder and notebook exist on the mount."""
+    with db.get_db(config.db_path) as conn:
+        db.create_group(conn, "g1", kind="family", display_name="G1", created_by="op")
+        db.add_group_member(conn, "g1", "alice", added_by="op")
+        conn.commit()
+    group_dir = config.workspace_path / "Groups" / "g1"
+    group_dir.mkdir(parents=True, exist_ok=True)
+    (group_dir / "GROUP.md").write_text(f"# Group\n\n{GROUP_SENTINEL}\n", encoding="utf-8")
+    return str(group_dir.resolve())
+
+
+class TestAnSmsTurnHasNoGroups:
+    """A weak turn keeps author ``own``, so the own-turn group rule would give
+    the user's SMS 1:1 every group they are in; it gets none (#1127)."""
+
+    def test_task_group_ids_is_empty(self, conn):
+        db.create_group(conn, "g1", kind="family", display_name="G1", created_by="op")
+        db.add_group_member(conn, "g1", "alice", added_by="op")
+        assert room_scopes.task_group_ids(conn, _sms(conn)) == []
+        whatsapp = _task(conn, "whatsapp", token=whatsapp_conversation_token("alice"))
+        assert room_scopes.task_group_ids(conn, whatsapp) == ["g1"]
+
+    def test_a_subtask_of_one_has_none_either(self, conn):
+        db.create_group(conn, "g1", kind="family", display_name="G1", created_by="op")
+        db.add_group_member(conn, "g1", "alice", added_by="op")
+        child = _task(conn, "subtask", token=sms_conversation_token("alice"),
+                      parent=_sms(conn).id)
+        assert room_scopes.task_group_ids(conn, child) == []
+
+    def test_a_read_error_gives_none(self, conn, monkeypatch):
+        db.create_group(conn, "g1", kind="family", display_name="G1", created_by="op")
+        db.add_group_member(conn, "g1", "alice", added_by="op")
+        whatsapp = _task(conn, "whatsapp", token=whatsapp_conversation_token("alice"))
+
+        def _boom(*args, **kwargs):
+            raise sqlite3.OperationalError("database is locked")
+
+        monkeypatch.setattr(room_scopes, "is_weak_turn", _boom)
+        assert room_scopes.task_group_ids(conn, whatsapp) == []
+
+    def test_no_group_bind_and_no_notebook_in_the_runtime(self, config):
+        group_dir = _in_a_group(config)
+        seen = _thread._run(config, _sms_turn)
+        assert group_dir not in _binds(seen["argv"])
+        assert GROUP_SENTINEL not in seen["prompt"] + seen["system"]
+
+    def test_control_a_whatsapp_turn_gets_the_group(self, config):
+        group_dir = _in_a_group(config)
+        seen = _thread._run(config, _whatsapp_turn)
+        assert group_dir in _binds(seen["argv"])
+        assert GROUP_SENTINEL in seen["prompt"] + seen["system"]

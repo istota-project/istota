@@ -965,11 +965,17 @@ def task_group_ids(
     registry records one person in. A token naming no registered room is the
     first case, so an email thread with no thread room loads nothing.
 
-    The exception is the user's own SMS or WhatsApp 1:1 (multiplayer D23):
-    its token is derived from ``task.user_id`` alone and names no room, and
-    the conversation is as private as a room-less task, so it loads the same
-    set. Recognised by deriving the token, never by its prefix, so another
-    user's push token is still an unknown room.
+    Nothing on a weak-surface turn either (`is_weak_turn`: an SMS task, its
+    subtasks and `!retry` copies, #1127). Its author stays ``own``, so this
+    one has to be asked here; a group's folder and notebook are files and
+    memory, which a weak turn never reaches. A read error gives nothing.
+
+    The exception is the user's own WhatsApp 1:1 (multiplayer D23): its token
+    is derived from ``task.user_id`` alone and names no room, and the
+    conversation is as private as a room-less task, so it loads the same set.
+    Recognised by deriving the token, never by its prefix, so another user's
+    push token is still an unknown room. The SMS 1:1 has the same token shape
+    and loads nothing, by the weak-turn rule above.
 
     The audience rule here is the only gate on group material; a member's
     full reach in a shared room is their own data and never widens it. Raises
@@ -980,6 +986,16 @@ def task_group_ids(
     if is_briefing_research(task) or task.guest_participant_id is not None or task.audience == "mixed":
         return []
     if turn_author(conn, task, own_addresses=own_addresses) != "own":
+        return []
+    try:
+        weak = is_weak_turn(conn, task)
+    except Exception as exc:
+        logger.warning(
+            "room_scopes: could not read whether task %s is a weak turn, loading no group: %s",
+            task.id, exc,
+        )
+        return []
+    if weak:
         return []
     if job_posture(conn, task) != "private":
         return []

@@ -61,15 +61,16 @@ class TestOffARoom:
 
 
 class TestOneToOnePushSurfaces:
-    """Multiplayer D23: an SMS or WhatsApp 1:1 is as private as a room-less
-    task. Its token is derived from the user id and names no room, which the
-    room rule alone reads as an unknown audience."""
+    """Multiplayer D23: a WhatsApp 1:1 is as private as a room-less task. Its
+    token is derived from the user id and names no room, which the room rule
+    alone reads as an unknown audience. The SMS 1:1 has the same shape and
+    loads nothing, since an SMS turn is weak (#1127)."""
 
-    def test_the_users_own_sms_token_loads_every_group(self, conn):
+    def test_the_users_own_sms_token_loads_nothing(self, conn):
         from istota.transport.sms import sms_conversation_token
 
         task = _task(sms_conversation_token("alice"), source_type="sms")
-        assert task_group_ids(conn, task) == ["fam", "work"]
+        assert task_group_ids(conn, task) == []
 
     def test_the_users_own_whatsapp_token_loads_every_group(self, conn):
         from istota.transport.whatsapp import whatsapp_conversation_token
@@ -79,9 +80,9 @@ class TestOneToOnePushSurfaces:
         assert task_group_ids(conn, task) == ["fam", "work"]
 
     def test_another_users_push_token_loads_nothing(self, conn):
-        from istota.transport.sms import sms_conversation_token
+        from istota.transport.whatsapp import whatsapp_conversation_token
 
-        task = _task(sms_conversation_token("bob"), source_type="sms")
+        task = _task(whatsapp_conversation_token("bob"), source_type="whatsapp")
         assert task_group_ids(conn, task) == []
 
     def test_a_guest_turn_on_a_push_token_loads_nothing(self, conn):
@@ -92,11 +93,11 @@ class TestOneToOnePushSurfaces:
         assert task_group_ids(conn, task) == []
 
     def test_a_registered_room_under_that_token_takes_the_room_rule(self, conn):
-        from istota.transport.sms import sms_conversation_token
+        from istota.transport.whatsapp import whatsapp_conversation_token
 
-        token = sms_conversation_token("alice")
+        token = whatsapp_conversation_token("alice")
         _room(conn, token, "alice", "carol")
-        assert task_group_ids(conn, _task(token, source_type="sms")) == []
+        assert task_group_ids(conn, _task(token, source_type="whatsapp")) == []
 
 
 class TestInARoom:
