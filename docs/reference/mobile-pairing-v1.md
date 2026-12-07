@@ -67,12 +67,12 @@ Every response from these routes carries `Cache-Control: no-store`. An anonymous
 | Status | Meaning |
 | --- | --- |
 | `pending` | Shown and not yet scanned. |
-| `signing_in` | Spent by a phone, whose exchange has not happened yet. |
+| `signing_in` | Spent by a phone, whose exchange has not happened yet and can still happen: the handoff code from the spend is under 60 seconds old. |
 | `connected` | The phone's exchange consumed the handoff request: it holds a session. |
-| `expired` | Not spent within five minutes, or spent and the handoff request then expired unused. |
+| `expired` | Not spent within five minutes, or spent and the handoff code then lapsed unused. |
 | `cancelled` | Cancelled by the browser before it was spent. |
 
-`connected`, `expired` and `cancelled` are final.
+`expired` and `cancelled` are final. `connected` is final for a caller that stops reading at it, as the web dialog does: once the consumed handoff request is pruned, up to ten minutes after the spend, the same code reads `expired`.
 
 ### Errors
 
@@ -84,7 +84,7 @@ API routes answer `{"error": <name>}`:
 | 403 | `forbidden` | The origin check failed. |
 | 404 | `not_found` | The id is malformed, unknown, or another user's. |
 | 429 | `too_many_codes` | The user already has three live codes. |
-| 503 | `pairing_unavailable` | `[site] hostname` is unset, local plaintext HTTP, or not a bare host, so there is no canonical `server`. Discovery returns 503 for the first two as well. |
+| 503 | `pairing_unavailable` | `[site] hostname` is unset, local plaintext HTTP, not a bare host, an IPv6 literal, or an internationalized name whose IDNA 2003 form names a different domain than browsers resolve (`ß`, joiners, width variants), so there is no canonical `server`. Discovery returns 503 for the first two as well. |
 | 503 | `unavailable` | The database could not be read or written. |
 
 The pair route answers `{"error": "mobile_handoff_failed"}`, as the other handoff routes do, and never echoes what was sent:
@@ -107,7 +107,7 @@ The pair route answers `{"error": "mobile_handoff_failed"}`, as the other handof
 | Code lifetime | 300 seconds from minting (`PAIRING_TTL_SECONDS`). |
 | Uses | One. A second spend is 409, including a retry after a lost response. |
 | Live codes per user | 3 (`MAX_LIVE_PAIRINGS`). Cancelling one frees its slot. |
-| Pair attempts per source | 10 per 10 minutes (`MAX_PAIR_ATTEMPTS`), counted in `web_auth_attempts` with kind `mobile_pair`. An attempt is counted before the code is looked up, so failed guesses spend the budget. |
+| Pair attempts per source | 10 per 10 minutes (`MAX_PAIR_ATTEMPTS`), counted in `web_auth_attempts` with kind `mobile_pair`. An attempt is counted before the code is looked up, so failed guesses spend the budget. The source is the forwarded client address when `web.trusted_proxy_hops` is set, and the connecting address otherwise, as for the other handoff routes. With it at 0 behind a reverse proxy, every phone shares the proxy's address and one client's attempts spend everyone's budget. |
 | Handoff request created by a spend | Lives 600 seconds; its approval code lives 60 seconds, which the app spends at once on the exchange. |
 
 The code stays valid if the browser that showed it signs out, because it carries the credential's epoch, not the browser's session. "Log out everywhere" and a password change bump the epoch and kill it.

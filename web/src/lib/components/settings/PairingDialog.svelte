@@ -112,7 +112,22 @@
 
   function tick() {
     now = Date.now();
-    if (view.kind === 'code' && view.status === 'pending' && now >= deadline) settle('expired');
+    if (view.kind === 'code' && view.status === 'pending' && now >= deadline) {
+      stopTicker();
+      void lastLook(view.pairing.id, run?.signal);
+    }
+  }
+
+  /** A phone may have spent the code since the last poll; ask once before calling it expired. */
+  async function lastLook(id: number, signal: AbortSignal | undefined) {
+    let status: PairingStatus = 'expired';
+    try {
+      ({ status } = await getMobilePairing(id, signal));
+    } catch {
+      // The countdown has already answered.
+    }
+    if (signal?.aborted) return;
+    settle(status === 'pending' ? 'expired' : status);
   }
 
   function settle(status: PairingStatus) {

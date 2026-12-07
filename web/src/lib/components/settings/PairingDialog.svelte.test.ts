@@ -122,6 +122,20 @@ describe('showing a code', () => {
     expect(api.getMobilePairing).toHaveBeenLastCalledWith(8, expect.any(AbortSignal));
   });
 
+  it('reads the status once more at its own deadline, so a code spent at the last moment shows connected', async () => {
+    // 301s puts the local deadline between two polls, which come every 2s.
+    api.createMobilePairing.mockResolvedValue({ ...pairing(7), expires_in: 301 });
+    const props = mount();
+    await advance(0);
+    await advance(300_500);
+    expect(screen.getByText(/Expires in/)).toBeInTheDocument();
+    statuses('connected');
+    await advance(1_000);
+    expect(screen.getByText('Your phone is signed in.')).toBeInTheDocument();
+    expect(screen.queryByText('This code has expired.')).toBeNull();
+    expect(props.onChanged).toHaveBeenCalledTimes(1);
+  });
+
   it('shows expired when the server says the code was cancelled', async () => {
     statuses('cancelled');
     mount();

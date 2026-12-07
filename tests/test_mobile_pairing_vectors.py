@@ -101,7 +101,10 @@ def test_every_payload_is_compact_and_ascii():
 
 
 @pytest.mark.parametrize("hostname", ["", "localhost:8181", "127.0.0.1", "alice@example.com", "example.com/x",
-                                      "example..com", "example.com:0"])
+                                      "example..com", "example.com:0",
+                                      # IDNA 2003 would remap these to another domain than browsers resolve.
+                                      "stra\u00dfe.example", "a\u200db.example", "\uff45xample.com",
+                                      "[2001:db8::1]", "[2001:db8::1]:8443"])
 def test_server_refuses_what_is_not_a_public_https_origin(hostname):
     with pytest.raises(ValueError):
         mobile.pairing_server(Config(site=SiteConfig(hostname=hostname)))

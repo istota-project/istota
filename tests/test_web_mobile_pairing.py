@@ -254,6 +254,14 @@ def test_status_is_expired_when_the_linked_request_lapses_or_is_pruned(config, i
     assert status(pairing) == "expired"
 
 
+def test_status_is_expired_once_the_handoff_code_can_no_longer_be_exchanged(config, identity):
+    pairing = mint(config, identity)
+    redeem(config, pairing.code)
+    with db.get_db(config.db_path) as conn:
+        conn.execute("UPDATE web_mobile_auth_requests SET code_expires_at=?", (auth._timestamp(-1),))
+    assert mobile.pairing_status(config.db_path, "alice", pairing.id) == "expired"
+
+
 def test_status_refuses_unknown_and_foreign_ids(config, identity):
     pairing = mint(config, identity)
     for user_id, pairing_id in (("bob", pairing.id), ("alice", pairing.id + 1000), ("alice", "1")):

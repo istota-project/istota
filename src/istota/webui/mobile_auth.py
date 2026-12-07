@@ -240,8 +240,17 @@ def pairing_server(config) -> str:
     port = parts.port
     if port is not None and not 1 <= port <= 65535:
         raise ValueError("site.hostname has an invalid port")
-    name = parts.hostname
-    authority = f"[{name}]" if ":" in name else name.encode("idna").decode("ascii").lower()
+    name = parts.hostname.lower()
+    if ":" in name:
+        raise ValueError("site.hostname is an IPv6 literal")
+    try:
+        authority = name.encode("idna").decode("ascii")
+    except UnicodeError as exc:
+        raise ValueError("site.hostname is not a valid domain name") from exc
+    # The stdlib codec is IDNA 2003, which remaps some names (ß, joiners, width
+    # forms) to a different domain than browsers and iOS resolve.
+    if authority.encode("ascii").decode("idna") != name:
+        raise ValueError("site.hostname has no unambiguous ASCII form")
     if port is not None and port != 443:
         authority += f":{port}"
     return f"https://{authority}{WEB_UI_BASE_PATH}/"
@@ -290,7 +299,7 @@ def pairing_status(db_path: Path, user_id: str, pairing_id: int) -> str:
     with get_db(db_path) as conn:
         row = conn.execute(
             "SELECT p.expires_at, p.redeemed_at, p.cancelled_at, "
-            "r.request_id AS linked, r.expires_at AS request_expires_at, r.consumed_at "
+            "r.request_id AS linked, r.expires_at AS request_expires_at, r.code_expires_at, r.consumed_at "
             "FROM web_mobile_pairings p LEFT JOIN web_mobile_auth_requests r ON r.request_id = p.request_id "
             "WHERE p.id=? AND p.user_id=?",
             (pairing_id, user_id),
@@ -302,7 +311,9 @@ def pairing_status(db_path: Path, user_id: str, pairing_id: int) -> str:
             return "expired"
         if row["consumed_at"] is not None:
             return "connected"
-        return "signing_in" if row["request_expires_at"] > now else "expired"
+        # The app spends the handoff code at once; past its lifetime the exchange cannot finish.
+        live = row["code_expires_at"] > now and row["request_expires_at"] > now
+        return "signing_in" if live else "expired"
     if row["cancelled_at"] is not None:
         return "cancelled"
     return "pending" if row["expires_at"] > now else "expired"
