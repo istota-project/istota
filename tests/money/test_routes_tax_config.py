@@ -17,7 +17,7 @@ from fastapi.testclient import TestClient
 
 from istota.money import config_store
 from istota.money.cli import UserContext
-from istota.money.core.models import TaxConfig
+from istota.money.core.models import EarnerInputs, TaxConfig
 from istota.money.routes import get_user_config, require_auth, router
 
 API = "/istota/api/money"
@@ -955,7 +955,7 @@ class TestPriorYearStateAgiThroughTheRoutes:
 
     def test_the_estimate_runs_with_it_set(self, ctx, client):
         config_store.save_tax(ctx.db_path, TaxConfig(
-            tax_year=2026, state="CA", w2_income=100_000,
+            tax_year=2026, state="CA", you=EarnerInputs(wages=100_000),
             prior_year_state_tax=5_000, prior_year_state_agi=160_000,
         ))
         resp = client.get(f"{API}/tax/estimate?quarter=1&year=2026")
@@ -976,7 +976,9 @@ class TestPriorYearAgiThroughTheRoutes:
         client.put(f"{API}/config/tax", json={"prior_year_agi": None})
         assert client.get(f"{API}/config/tax").json()["tax"]["prior_year_agi"] is None
 
-    @pytest.mark.parametrize("key", ["prior_year_agi", "prior_year_federal_tax", "w2_income"])
+    @pytest.mark.parametrize("key", [
+        "prior_year_agi", "prior_year_federal_tax", "federal_estimated_paid",
+    ])
     @pytest.mark.parametrize("literal", ["Infinity", "NaN", '"100"', "true"])
     def test_a_non_number_is_refused(self, ctx, client, key, literal):
         config_store.save_tax(ctx.db_path, TaxConfig(tax_year=2026))
@@ -993,7 +995,7 @@ class TestPriorYearAgiThroughTheRoutes:
         config_store.save_tax(ctx.db_path, TaxConfig(tax_year=2026))
         resp = client.post(
             f"{API}/tax/estimate",
-            content='{"w2_income": Infinity}',
+            content='{"spouse": {"wages": Infinity}}',
             headers=self.JSON_HEADERS,
         )
         assert resp.status_code == 400
@@ -1011,7 +1013,7 @@ class TestPriorYearAgiThroughTheRoutes:
         # Wages high enough that 90% of this year's tax is above the prior-year
         # figure, so the prior-year side of the required annual payment holds.
         cfg = TaxConfig(
-            tax_year=2026, filing_status="single", w2_income=400_000,
+            tax_year=2026, filing_status="single", you=EarnerInputs(wages=400_000),
             prior_year_federal_tax=60_000, prior_year_agi=prior_year_agi,
         )
         config_store.save_tax(ctx.db_path, cfg)
@@ -1031,7 +1033,7 @@ class TestPriorYearAgiThroughTheRoutes:
         # 90% of this year's tax, and the response says so. The route
         # annualizes the wages from the period's months, so they are kept small.
         cfg = TaxConfig(
-            tax_year=2026, filing_status="single", w2_income=10_000,
+            tax_year=2026, filing_status="single", you=EarnerInputs(wages=10_000),
             prior_year_federal_tax=60_000, prior_year_agi=300_000,
         )
         config_store.save_tax(ctx.db_path, cfg)
@@ -1060,8 +1062,33 @@ class TestPriorYearAgiThroughTheRoutes:
         assert body["federal_required_remaining"] == pytest.approx(15_000)
 
 
+def _tax_settings(ctx) -> dict:
+    import sqlite3
+
+    with sqlite3.connect(ctx.db_path) as conn:
+        return dict(conn.execute("SELECT key, value FROM tax_settings").fetchall())
+
+
+def _ledger_with_se_income(ctx, monkeypatch, amount=900):
+    """A ledger with ``amount`` of consulting income in September 2026."""
+    from datetime import date
+
+    from istota.money import routes
+
+    ledger = ctx.data_dir / "main.beancount"
+    ledger.write_text(f'''2026-01-01 open Assets:Bank USD
+2026-01-01 open Income:Consulting USD
+2026-09-10 * "Consulting"
+  Income:Consulting -{amount} USD
+  Assets:Bank {amount} USD
+''')
+    monkeypatch.setattr(routes, "_resolve_user_ledger", lambda *_: ledger)
+    monkeypatch.setattr(routes, "_resolve_today", lambda *_: date(2026, 10, 30))
+
+
 class TestNoMethodToggle:
-    """The estimate has one method, so a stored `method` input is ignored.
+    """The estimate has one method, and the page's old `tax_inputs` row with
+    its `method` is gone: a leftover is not read, and a posted one refused.
 
     Wages of 400,000 against a 60,000 prior-year tax put the required annual
     payment well under this year's liability, so the two due figures differ.
@@ -1069,18 +1096,29 @@ class TestNoMethodToggle:
 
     def _config(self, ctx):
         config_store.save_tax(ctx.db_path, TaxConfig(
-            tax_year=2026, filing_status="single", w2_income=400_000,
+            tax_year=2026, filing_status="single", you=EarnerInputs(wages=400_000),
             prior_year_federal_tax=60_000, prior_year_agi=100_000,
+            federal_estimated_paid=10_000,
         ))
 
-    def test_a_stale_saved_method_changes_nothing(self, ctx, client):
-        from istota.money.core.tax import save_tax_inputs
+    def test_a_leftover_tax_inputs_row_is_not_read(self, ctx, client):
+        import json
+        import sqlite3
 
         self._config(ctx)
-        inputs = {"federal_estimated_paid": 10_000, "w2_months": 12}
-        save_tax_inputs(ctx.db_path, inputs)
         plain = client.get(f"{API}/tax/estimate?quarter=4&year=2026").json()
-        save_tax_inputs(ctx.db_path, {**inputs, "method": "safe_harbor"})
+        with sqlite3.connect(ctx.db_path) as conn:
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS kv_store (key TEXT PRIMARY KEY, "
+                "value TEXT NOT NULL, updated_at TEXT DEFAULT (datetime('now')))"
+            )
+            conn.execute(
+                "INSERT INTO kv_store(key, value) VALUES ('tax_inputs', ?)",
+                (json.dumps({
+                    "w2_income": 5, "federal_estimated_paid": 0,
+                    "method": "safe_harbor",
+                }),),
+            )
         stale = client.get(f"{API}/tax/estimate?quarter=4&year=2026").json()
 
         assert stale == plain
@@ -1090,14 +1128,217 @@ class TestNoMethodToggle:
         )
         assert stale["federal_required_remaining"] == pytest.approx(60_000 - 10_000)
 
-    def test_recalculate_saves_no_method(self, ctx, client):
-        from istota.money.core.tax import load_tax_inputs
-
+    def test_recalculate_refuses_a_method(self, ctx, client):
         self._config(ctx)
+        before = _tax_settings(ctx)
         resp = client.post(
             f"{API}/tax/estimate",
             json={"method": "safe_harbor", "quarter": 4, "year": 2026},
         )
+        assert resp.status_code == 400
+        assert "method" in resp.json()["error"]
+        assert _tax_settings(ctx) == before
+
+
+class TestEstimateInputs:
+    """Both estimate routes read the one store and answer with what it holds."""
+
+    def _config(self, ctx, status="mfj", **kwargs):
+        config_store.save_tax(ctx.db_path, TaxConfig(
+            tax_year=2026, filing_status=status,
+            se_income_accounts=["Income:Consulting"],
+            se_expense_accounts=["Expenses:Business"],
+            **kwargs,
+        ))
+
+    def test_get_carries_earners_and_the_stored_inputs(self, ctx, client):
+        self._config(
+            ctx,
+            you=EarnerInputs(wages=40_000, ss_wages=35_000, w2_months=9),
+            spouse=EarnerInputs(wages=100_000, se_income_ytd=2_000),
+            federal_estimated_paid=1_500, state_estimated_paid=300,
+        )
+        body = client.get(f"{API}/tax/estimate?quarter=4&year=2026").json()
+        assert body["inputs"] == {
+            "you": {
+                "wages": 40_000, "ss_wages": 35_000, "federal_withholding": 0,
+                "state_withholding": 0, "w2_months": 9,
+            },
+            "spouse": {
+                "wages": 100_000, "ss_wages": None, "federal_withholding": 0,
+                "state_withholding": 0, "w2_months": 12, "se_income_ytd": 2_000,
+            },
+            "federal_estimated_paid": 1_500,
+            "state_estimated_paid": 300,
+        }
+        assert body["earners"]["you"]["wages_annualized"] >= 40_000
+        assert body["earners"]["spouse"]["wages_annualized"] >= 100_000
+        assert "se_ss_wages" not in body
+
+    def test_post_writes_through_and_a_get_reflects_it(self, ctx, client):
+        self._config(ctx, you=EarnerInputs(wages=40_000))
+        patterns = client.get(f"{API}/config/tax/patterns").json()["patterns"]
+        posted = client.post(f"{API}/tax/estimate", json={
+            "quarter": 4, "year": 2026,
+            "spouse": {"wages": 100_000, "federal_withholding": 9_000, "w2_months": 8},
+            "federal_estimated_paid": 2_000,
+        })
+        assert posted.status_code == 200
+        body = posted.json()
+        assert body["inputs"]["spouse"]["wages"] == 100_000
+        assert body["inputs"]["spouse"]["w2_months"] == 8
+        assert body["inputs"]["you"]["wages"] == 40_000
+        assert body["earners"]["spouse"]["w2_months"] == 8
+        assert body["federal_estimated_paid"] == 2_000
+
+        cfg = config_store.load_tax(ctx.db_path)
+        assert cfg.spouse.wages == 100_000
+        assert cfg.spouse.federal_withholding == 9_000
+        assert cfg.you.wages == 40_000
+        assert cfg.federal_estimated_paid == 2_000
+        assert client.get(f"{API}/config/tax/patterns").json()["patterns"] == patterns
+
+        get = client.get(f"{API}/tax/estimate?quarter=4&year=2026").json()
+        assert get["inputs"] == body["inputs"]
+        assert get["earners"] == body["earners"]
+
+    @pytest.mark.parametrize("field, value", [("quarter", 5), ("quarter", 0), ("year", 10_000)])
+    def test_post_refuses_an_out_of_range_period_before_writing(self, ctx, client, field, value):
+        self._config(ctx, you=EarnerInputs(wages=40_000))
+        resp = client.post(f"{API}/tax/estimate", json={
+            field: value, "you": {"wages": 1},
+        })
+        assert resp.status_code == 400
+        assert field in resp.json()["error"]
+        assert config_store.load_tax(ctx.db_path).you.wages == 40_000
+
+    def test_get_refuses_an_out_of_range_quarter(self, ctx, client):
+        self._config(ctx)
+        assert client.get(f"{API}/tax/estimate?quarter=5").status_code == 422
+
+    def test_post_leaves_the_other_earner_alone(self, ctx, client):
+        self._config(
+            ctx, you=EarnerInputs(wages=40_000),
+            spouse=EarnerInputs(wages=100_000, se_income_ytd=2_000),
+        )
+        resp = client.post(f"{API}/tax/estimate", json={"you": {"ss_wages": 0}})
         assert resp.status_code == 200
-        assert "method" not in resp.json()
-        assert "method" not in load_tax_inputs(ctx.db_path)
+        cfg = config_store.load_tax(ctx.db_path)
+        assert cfg.you.ss_wages == 0 and cfg.you.wages == 40_000
+        assert cfg.spouse == EarnerInputs(wages=100_000, se_income_ytd=2_000)
+
+    def test_the_ledger_is_yours_and_the_spouses_se_income_is_entered(
+        self, ctx, client, monkeypatch,
+    ):
+        _ledger_with_se_income(ctx, monkeypatch)
+        self._config(ctx, spouse=EarnerInputs(se_income_ytd=2_000))
+        body = client.get(f"{API}/tax/estimate?quarter=4&year=2026").json()
+        assert body["earners"]["you"]["se_income_ytd"] == 900
+        assert body["earners"]["spouse"]["se_income_ytd"] == 2_000
+        assert body["se_income_ytd"] == 2_900
+        assert "se_income_ytd" not in body["inputs"]["you"]
+
+    def test_off_a_joint_return_the_spouse_is_kept_but_not_counted(
+        self, ctx, client, monkeypatch,
+    ):
+        _ledger_with_se_income(ctx, monkeypatch)
+        self._config(ctx, "single", spouse=EarnerInputs(wages=100_000, se_income_ytd=2_000))
+        body = client.get(f"{API}/tax/estimate?quarter=4&year=2026").json()
+        assert body["earners"]["spouse"] is None
+        assert body["earners"]["you"]["se_income_ytd"] == 900
+        assert body["se_income_ytd"] == 900
+        assert body["inputs"]["spouse"]["wages"] == 100_000
+        assert body["inputs"]["spouse"]["se_income_ytd"] == 2_000
+
+    def test_post_answers_with_the_ledger_on_you_too(self, ctx, client, monkeypatch):
+        _ledger_with_se_income(ctx, monkeypatch)
+        self._config(ctx)
+        body = client.post(f"{API}/tax/estimate", json={
+            "quarter": 4, "year": 2026, "spouse": {"se_income_ytd": -500},
+        }).json()
+        assert body["earners"]["you"]["se_income_ytd"] == 900
+        assert body["earners"]["spouse"]["se_income_ytd"] == -500
+        assert body["earners"]["spouse"]["se_tax"] == 0
+
+    @pytest.mark.parametrize("payload, named", [
+        ({"w2_income": 50_000}, "w2_income"),
+        ({"w2_federal_withholding": 1}, "w2_federal_withholding"),
+        ({"w2_months": 6}, "w2_months"),
+        ({"you": {"se_income_ytd": 1_000}}, "se_income_ytd"),
+        ({"spouse": {"bonus": 1}}, "bonus"),
+        ({"spouse": {"w2_months": 13}}, "spouse.w2_months"),
+        ({"spouse": {"w2_months": 6.5}}, "spouse.w2_months"),
+        ({"you": {"ss_wages": -1}}, "you.ss_wages"),
+        ({"spouse": {"wages": "lots"}}, "spouse.wages"),
+        ({"you": 5}, "you"),
+        ({"federal_estimated_paid": "1"}, "federal_estimated_paid"),
+    ])
+    def test_post_refuses_and_writes_nothing(self, ctx, client, payload, named):
+        self._config(ctx, you=EarnerInputs(wages=40_000))
+        before = _tax_settings(ctx)
+        resp = client.post(f"{API}/tax/estimate", json={
+            "quarter": 4, "year": 2026, "federal_estimated_paid": 1, **payload,
+        })
+        assert resp.status_code == 400
+        assert resp.json()["status"] == "error"
+        assert named in resp.json()["error"]
+        assert _tax_settings(ctx) == before
+
+    def test_post_refuses_a_body_that_is_not_an_object(self, ctx, client):
+        self._config(ctx)
+        resp = client.post(f"{API}/tax/estimate", json=[1, 2])
+        assert resp.status_code == 400
+
+
+class TestConfigTaxEarners:
+    """`GET` / `PUT /config/tax` carry each spouse's inputs as `you` / `spouse`."""
+
+    def test_round_trip(self, ctx, client):
+        resp = client.put(f"{API}/config/tax", json={
+            "you": {"wages": 90_000, "ss_wages": 80_000, "w2_months": 10},
+            "spouse": {"wages": 50_000, "se_income_ytd": -500},
+        })
+        assert resp.status_code == 200
+        tax = client.get(f"{API}/config/tax").json()["tax"]
+        assert tax["you"] == {
+            "wages": 90_000, "ss_wages": 80_000, "federal_withholding": 0,
+            "state_withholding": 0, "w2_months": 10,
+        }
+        assert tax["spouse"]["wages"] == 50_000
+        assert tax["spouse"]["se_income_ytd"] == -500
+        assert tax["spouse"]["ss_wages"] is None
+        assert "w2_income" not in tax
+
+    def test_put_merges_field_by_field(self, ctx, client):
+        client.put(f"{API}/config/tax", json={
+            "you": {"wages": 90_000, "ss_wages": 0}, "spouse": {"wages": 50_000},
+        })
+        client.put(f"{API}/config/tax", json={"you": {"federal_withholding": 7_000}})
+        cfg = config_store.load_tax(ctx.db_path)
+        assert cfg.you == EarnerInputs(wages=90_000, ss_wages=0, federal_withholding=7_000)
+        assert cfg.spouse.wages == 50_000
+
+    def test_put_keeps_the_patterns(self, ctx, client):
+        original = {"se_income": ["Income:Consulting"], "se_expense": ["Expenses:Business"]}
+        client.put(f"{API}/config/tax/patterns", json=original)
+        client.put(f"{API}/config/tax", json={"spouse": {"wages": 1}})
+        assert client.get(f"{API}/config/tax/patterns").json()["patterns"] == original
+
+    @pytest.mark.parametrize("content, named", [
+        ('{"w2_income": 90000}', "w2_income"),
+        ('{"w2_state_withholding": 1}', "w2_state_withholding"),
+        ('{"you": {"se_income_ytd": 1}}', "se_income_ytd"),
+        ('{"spouse": {"w2_months": 0}}', "spouse.w2_months"),
+        ('{"spouse": {"wages": Infinity}}', "spouse.wages"),
+        ('{"spouse": [1]}', "spouse"),
+    ])
+    def test_put_refuses_and_writes_nothing(self, ctx, client, content, named):
+        client.put(f"{API}/config/tax", json={"you": {"wages": 90_000}})
+        before = _tax_settings(ctx)
+        resp = client.put(
+            f"{API}/config/tax", content=content,
+            headers={"Content-Type": "application/json"},
+        )
+        assert resp.status_code == 400
+        assert named in resp.json()["error"]
+        assert _tax_settings(ctx) == before

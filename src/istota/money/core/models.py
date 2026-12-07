@@ -254,6 +254,17 @@ class Invoice:
 
 
 @dataclass
+class EarnerInputs:
+    """One spouse's year-to-date income inputs."""
+    wages: float = 0                  # W-2 box 1, year to date
+    ss_wages: float | None = None     # W-2 box 3, year to date; None means same as wages
+    federal_withholding: float = 0    # W-2 box 2, year to date
+    state_withholding: float = 0      # W-2 box 17, year to date
+    w2_months: int = 12               # months the W-2 job lasts this year, 1-12
+    se_income_ytd: float = 0          # net SE income, year to date
+
+
+@dataclass
 class TaxConfig:
     """Configuration for estimated quarterly tax calculations."""
     filing_status: str = "mfj"  # one of config_store.FILING_STATUSES
@@ -264,11 +275,12 @@ class TaxConfig:
     # it rather than showing zeros. The default is "" so a fresh user picks
     # their own state rather than inheriting California.
     state: str = ""
-    # W-2 defaults (YTD values, editable in UI)
-    w2_income: float = 0
-    w2_federal_withholding: float = 0
-    w2_state_withholding: float = 0
-    # Estimated payments defaults (YTD, editable in UI)
+    # Each spouse's W-2 and, for the spouse, entered SE income. Your own SE
+    # income is never stored: it is the ledger's. The spouse counts only on a
+    # joint return.
+    you: EarnerInputs = field(default_factory=EarnerInputs)
+    spouse: EarnerInputs = field(default_factory=EarnerInputs)
+    # Estimated payments, joint (YTD, editable in UI)
     federal_estimated_paid: float = 0
     state_estimated_paid: float = 0
     # Options
@@ -378,10 +390,10 @@ class QuarterlyTaxEstimate:
     # "$176,100" inline, which went stale the moment the wage base moved.
     ss_wage_base: float = 0.0
     se_taxable_fraction: float = 0.0
-    # The W-2 wages taken off the wage base before SE income meets it
-    # (Schedule SE line 8a): the W-2 figure on a single return, 0 on a joint
-    # one, where the estimate treats the wages as the spouse's.
-    se_ss_wages: float = 0.0
+    # Each spouse's own figures, from `tax._earner_figures`: {"you": {...},
+    # "spouse": {...} or None when the spouse is not counted}. Schedule SE is
+    # per person, so the wage base left after each one's own W-2 is here.
+    earners: dict = field(default_factory=dict)
     # Cumulative fraction of the state liability due by each quarter, so the
     # explainer can describe the schedule in force rather than California's.
     state_installment_schedule: list = field(default_factory=list)

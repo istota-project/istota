@@ -899,10 +899,13 @@ export interface TaxEstimateResponse {
   ss_wage_base: number;
   se_taxable_fraction: number;
   /**
-   * W-2 wages taken off the wage base before SE income meets it (Schedule SE
-   * line 8a): the W-2 figure on a single return, 0 on a joint one.
+   * Each spouse's own figures: Schedule SE runs once per person. `spouse` is
+   * null when not counted, which is any status but `mfj`. The combined fields
+   * above are their sums.
    */
-  se_ss_wages: number;
+  earners: { you: EarnerFigures; spouse: EarnerFigures | null };
+  /** The inputs as stored, so the page fills its fields from what was saved. */
+  inputs: TaxInputs;
   /** Cumulative fraction of the state liability due by each quarter. */
   state_installment_schedule: number[];
   /** The prior-year AGI the multiplier keyed on; null when none is entered. */
@@ -951,13 +954,59 @@ export interface RateProvenance {
   verified_on: string;
 }
 
+/** One spouse's W-2 inputs, year to date (`config_store.earner_inputs_dict`). */
+export interface EarnerInputs {
+  /** W-2 box 1. */
+  wages: number;
+  /** W-2 box 3; null means the same as `wages`. */
+  ss_wages: number | null;
+  federal_withholding: number;
+  state_withholding: number;
+  /** Months the W-2 job lasts this year, 1 to 12. */
+  w2_months: number;
+}
+
+/** The spouse's inputs. Your SE income is the ledger's and is never entered. */
+export interface SpouseInputs extends EarnerInputs {
+  /** Net SE income, year to date; may be negative. */
+  se_income_ytd: number;
+}
+
+export interface TaxInputs {
+  you: EarnerInputs;
+  spouse: SpouseInputs;
+  federal_estimated_paid: number;
+  state_estimated_paid: number;
+}
+
+/** One spouse's block of the estimate (`tax._earner_figures`), annualized. */
+export interface EarnerFigures {
+  se_income_ytd: number;
+  se_income_annualized: number;
+  /** Net earnings from self-employment; 0 under the $400 floor. */
+  se_net_earnings: number;
+  se_tax: number;
+  half_se_deduction: number;
+  wages_annualized: number;
+  ss_wages_annualized: number;
+  /** The Social Security wage base left for SE income after box 3 wages. */
+  ss_wage_base_left: number;
+  /** The box 5 stand-in, `max(box 1, box 3)`. */
+  medicare_wages: number;
+  federal_withholding: number;
+  state_withholding: number;
+  w2_months: number;
+}
+
+/**
+ * The POST body: only the groups edited. An earner is partial, and a field
+ * left out is left alone. The backend refuses any other key.
+ */
 export interface TaxEstimateInputs {
-  w2_income?: number;
-  w2_federal_withholding?: number;
-  w2_state_withholding?: number;
+  you?: Partial<EarnerInputs>;
+  spouse?: Partial<SpouseInputs>;
   federal_estimated_paid?: number;
   state_estimated_paid?: number;
-  w2_months?: number;
 }
 
 export async function getTaxEstimate(opts?: { ledger?: string }): Promise<TaxEstimateResponse> {
@@ -1283,9 +1332,8 @@ export interface TaxSettings {
   tax_year: number;
   /** Two-letter code, or '' for no state tax. */
   state: string;
-  w2_income: number;
-  w2_federal_withholding: number;
-  w2_state_withholding: number;
+  you: EarnerInputs;
+  spouse: SpouseInputs;
   federal_estimated_paid: number;
   state_estimated_paid: number;
   enable_qbi_deduction: boolean;

@@ -478,6 +478,30 @@ istota money tax set -u USER --filing-status hoh --state CA \
     --prior-year-state-tax 6200 --prior-year-state-agi 140000
 ```
 
+The W-2 flags are your own: `--w2-income` (box 1), `--w2-ss-wages` (box 3; unset means the same as box 1, and `--clear-w2-ss-wages` returns it to that), `--w2-federal-withholding`, `--w2-state-withholding` and `--w2-months` (1 to 12). Each has a `--spouse-` twin for your spouse's W-2, and `--spouse-se-income-ytd` is your spouse's own net self-employment income. Your self-employment income always comes from the ledger, so it has no flag. The spouse's figures count only when filing jointly, and are kept on any other status.
+
+```bash
+istota money tax set -u USER --w2-income 90000 --w2-ss-wages 85000 \
+    --spouse-w2-income 60000 --spouse-se-income-ytd 12000
+```
+
+In a file for `config import` or from `config export`, the same figures are three tables. `[tax.w2]` is always your own W-2, whatever the filing status.
+
+```toml
+[tax.w2]
+income = 90000
+ss_wages = 85000          # optional; absent means the same as income
+federal_withholding = 12000
+state_withholding = 4000
+months = 12
+
+[tax.spouse.w2]           # the same keys as [tax.w2]
+income = 60000
+
+[tax.spouse.se]
+income_ytd = 12000
+```
+
 `tax rates` carries the payroll scalars, which really are year-keyed and the same for every filing status:
 
 ```bash

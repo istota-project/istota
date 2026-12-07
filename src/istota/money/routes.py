@@ -134,6 +134,96 @@ def _se_income_in_progress(ledger_path, config, months: int, today) -> dict | No
     return {"through": today.isoformat(), "amount": amount}
 
 
+def _tax_inputs_view(config) -> dict:
+    """The taxes page's inputs as stored, so it fills its fields from them."""
+    from istota.money.config_store import earner_inputs_dict
+
+    return {
+        "you": earner_inputs_dict(config.you, "you"),
+        "spouse": earner_inputs_dict(config.spouse, "spouse"),
+        "federal_estimated_paid": config.federal_estimated_paid,
+        "state_estimated_paid": config.state_estimated_paid,
+    }
+
+
+def _tax_estimate_answer(
+    request: Request,
+    username: str,
+    user_ctx: UserContext,
+    ledger: str | None,
+    *,
+    quarter: int | None,
+    year: int | None,
+):
+    """The estimate from the stored config, with the ledger's SE income as yours.
+
+    What both estimate routes answer with. The spouse counts only on a joint
+    return; their stored figures are in ``inputs`` either way.
+    """
+    from dataclasses import replace
+
+    from istota.money.core.tax import (
+        UnconvertedCurrencyError,
+        annualization_months,
+        estimate_quarterly_tax,
+        payment_quarter_from_date,
+        query_se_income,
+    )
+
+    try:
+        config = _load_tax_config(user_ctx)
+    except Exception as e:
+        return JSONResponse({"status": "error", "error": str(e)}, status_code=500)
+    if config is None:
+        return JSONResponse({"error": "no tax config"}, status_code=404)
+
+    tax_year = year or config.tax_year
+    today = _resolve_today(request, username)
+    current_quarter = quarter or payment_quarter_from_date(today, tax_year)
+    months = annualization_months(current_quarter, tax_year, today)
+
+    se_income_ytd = 0.0
+    se_income_in_progress = None
+    ledger_path = _resolve_user_ledger(user_ctx, ledger)
+    if ledger_path:
+        config_for_query = (
+            replace(config, tax_year=tax_year) if tax_year != config.tax_year else config
+        )
+        try:
+            se_income_ytd = query_se_income(ledger_path, config_for_query, months)
+            se_income_in_progress = _se_income_in_progress(
+                ledger_path, config_for_query, months, today,
+            )
+        except UnconvertedCurrencyError as e:
+            return JSONResponse({"status": "error", "error": str(e)}, status_code=422)
+        except Exception:
+            pass
+
+    result = estimate_quarterly_tax(
+        you=replace(config.you, se_income_ytd=se_income_ytd),
+        spouse=config.spouse if config.filing_status == "mfj" else None,
+        federal_estimated_paid=config.federal_estimated_paid,
+        state_estimated_paid=config.state_estimated_paid,
+        filing_status=config.filing_status,
+        tax_year=tax_year,
+        prior_year_federal_tax=config.prior_year_federal_tax,
+        prior_year_state_tax=config.prior_year_state_tax,
+        prior_year_agi=config.prior_year_agi,
+        prior_year_state_agi=config.prior_year_state_agi,
+        enable_qbi=config.enable_qbi_deduction,
+        current_quarter=current_quarter,
+        income_months=months,
+        config=config,
+        state=config.state,
+    )
+    return {
+        "status": "ok",
+        **result.__dict__,
+        "se_income_in_progress": se_income_in_progress,
+        "inputs": _tax_inputs_view(config),
+    }
+
+
 def _resolve_user_ledger(user_ctx: UserContext, ledger_name: str | None):
     if not user_ctx.ledgers:
         return None
@@ -1532,81 +1622,18 @@ async def api_work_delete(
 async def api_tax_estimate(
     request: Request,
     ledger: str | None = None,
-    quarter: int | None = None,
-    year: int | None = None,
+    quarter: int | None = Query(None, ge=1, le=4),
+    year: int | None = Query(None, ge=1900, le=2200),
     user: dict = Depends(require_auth),
     user_ctx: UserContext = Depends(get_user_config),
 ):
-    from istota.money.core.models import TaxConfig
-    from istota.money.core.tax import (
-        UnconvertedCurrencyError,
-        annualization_months,
-        estimate_quarterly_tax,
-        load_tax_inputs,
-        payment_quarter_from_date,
-        query_se_income,
+    return _tax_estimate_answer(
+        request, user["username"], user_ctx, ledger, quarter=quarter, year=year,
     )
 
-    try:
-        config = _load_tax_config(user_ctx)
-    except Exception as e:
-        return JSONResponse({"status": "error", "error": str(e)}, status_code=500)
-    if config is None:
-        return JSONResponse({"error": "no tax config"}, status_code=404)
 
-    saved = load_tax_inputs(user_ctx.db_path)
-
-    tax_year = year or config.tax_year
-    today = _resolve_today(request, user["username"])
-    current_quarter = quarter or payment_quarter_from_date(today, tax_year)
-    months = annualization_months(current_quarter, tax_year, today)
-
-    se_income_ytd = 0.0
-    se_income_in_progress = None
-    ledger_path = _resolve_user_ledger(user_ctx, ledger)
-    if ledger_path:
-        try:
-            config_for_query = TaxConfig(
-                **{**config.__dict__, "tax_year": tax_year}
-            ) if tax_year != config.tax_year else config
-            se_income_ytd = query_se_income(ledger_path, config_for_query, months)
-            se_income_in_progress = _se_income_in_progress(
-                ledger_path, config_for_query, months, today,
-            )
-        except UnconvertedCurrencyError as e:
-            return JSONResponse({"status": "error", "error": str(e)}, status_code=422)
-        except Exception:
-            pass
-
-    def _val(key, fallback):
-        v = saved.get(key)
-        return v if v is not None else fallback
-
-    result = estimate_quarterly_tax(
-        se_income_ytd=se_income_ytd,
-        w2_income=_val("w2_income", config.w2_income),
-        w2_federal_withholding=_val("w2_federal_withholding", config.w2_federal_withholding),
-        w2_state_withholding=_val("w2_state_withholding", config.w2_state_withholding),
-        federal_estimated_paid=_val("federal_estimated_paid", config.federal_estimated_paid),
-        state_estimated_paid=_val("state_estimated_paid", config.state_estimated_paid),
-        filing_status=config.filing_status,
-        tax_year=tax_year,
-        prior_year_federal_tax=config.prior_year_federal_tax,
-        prior_year_state_tax=config.prior_year_state_tax,
-        prior_year_agi=config.prior_year_agi,
-        prior_year_state_agi=config.prior_year_state_agi,
-        enable_qbi=config.enable_qbi_deduction,
-        current_quarter=current_quarter,
-        w2_months=saved.get("w2_months", 12),
-        income_months=months,
-        config=config,
-        state=config.state,
-    )
-    return {
-        "status": "ok",
-        **result.__dict__,
-        "se_income_in_progress": se_income_in_progress,
-    }
+_TAX_ESTIMATE_INPUT_KEYS = ("you", "spouse", "federal_estimated_paid", "state_estimated_paid")
+_TAX_ESTIMATE_BODY_KEYS = frozenset({*_TAX_ESTIMATE_INPUT_KEYS, "quarter", "year"})
 
 
 @router.post("/tax/estimate")
@@ -1617,99 +1644,45 @@ async def api_tax_estimate_recalculate(
     user_ctx: UserContext = Depends(get_user_config),
     _csrf: None = Depends(verify_origin),
 ):
-    from istota.money.core.models import TaxConfig
-    from istota.money.core.tax import (
-        UnconvertedCurrencyError,
-        annualization_months,
-        estimate_quarterly_tax,
-        payment_quarter_from_date,
-        query_se_income,
-        save_tax_inputs,
-    )
+    """Store the taxes page's edited inputs, then answer as the GET does.
 
-    try:
-        config = _load_tax_config(user_ctx)
-    except Exception as e:
-        return JSONResponse({"status": "error", "error": str(e)}, status_code=500)
-    if config is None:
-        return JSONResponse({"error": "no tax config"}, status_code=404)
-
+    Writes through `update_tax_inputs`, which touches only the keys given, so
+    an edit on the page never rewrites the SE patterns or other settings.
+    """
     from istota.money import config_store
 
     body = await request.json()
+    if not isinstance(body, dict):
+        return JSONResponse({"status": "error", "error": "expected an object"}, 400)
+    unknown = sorted(set(body) - _TAX_ESTIMATE_BODY_KEYS)
+    if unknown:
+        return JSONResponse(
+            {"status": "error", "error": f"unknown keys: {unknown}"}, 400,
+        )
+    for key, low, high in (
+        ("quarter", 1, 4),
+        ("year", config_store.TAX_YEAR_MIN, config_store.TAX_YEAR_MAX),
+    ):
+        value = body.get(key)
+        if value is not None and (
+            isinstance(value, bool) or not isinstance(value, int)
+            or not low <= value <= high
+        ):
+            return JSONResponse(
+                {"status": "error", "error": f"{key} must be a whole number from {low} to {high}"},
+                400,
+            )
     try:
-        # These are saved as inputs, and a saved input outranks the config on
-        # every later GET, so a bad one would break the page for good.
-        config_store.validate_tax_amounts(body)
+        config_store.update_tax_inputs(
+            user_ctx.db_path,
+            **{k: body[k] for k in _TAX_ESTIMATE_INPUT_KEYS if k in body},
+        )
     except ValueError as exc:
         return JSONResponse({"status": "error", "error": str(exc)}, 400)
-    tax_year = body.get("year", config.tax_year)
-    today = _resolve_today(request, user["username"])
-    current_quarter = body.get("quarter") or payment_quarter_from_date(today, tax_year)
-    months = annualization_months(current_quarter, tax_year, today)
-
-    def _bval(key, fallback):
-        v = body.get(key)
-        return v if v is not None else fallback
-
-    w2_income = _bval("w2_income", config.w2_income)
-    w2_fed_wh = _bval("w2_federal_withholding", config.w2_federal_withholding)
-    w2_state_wh = _bval("w2_state_withholding", config.w2_state_withholding)
-    fed_est_paid = _bval("federal_estimated_paid", config.federal_estimated_paid)
-    state_est_paid = _bval("state_estimated_paid", config.state_estimated_paid)
-    w2_months = _bval("w2_months", 12)
-
-    save_tax_inputs(user_ctx.db_path, {
-        "w2_income": w2_income,
-        "w2_federal_withholding": w2_fed_wh,
-        "w2_state_withholding": w2_state_wh,
-        "federal_estimated_paid": fed_est_paid,
-        "state_estimated_paid": state_est_paid,
-        "w2_months": w2_months,
-    })
-
-    se_income_ytd = 0.0
-    se_income_in_progress = None
-    ledger_path = _resolve_user_ledger(user_ctx, ledger)
-    if ledger_path:
-        try:
-            config_for_query = TaxConfig(
-                **{**config.__dict__, "tax_year": tax_year}
-            ) if tax_year != config.tax_year else config
-            se_income_ytd = query_se_income(ledger_path, config_for_query, months)
-            se_income_in_progress = _se_income_in_progress(
-                ledger_path, config_for_query, months, today,
-            )
-        except UnconvertedCurrencyError as e:
-            return JSONResponse({"status": "error", "error": str(e)}, status_code=422)
-        except Exception:
-            pass
-
-    result = estimate_quarterly_tax(
-        se_income_ytd=se_income_ytd,
-        w2_income=w2_income,
-        w2_federal_withholding=w2_fed_wh,
-        w2_state_withholding=w2_state_wh,
-        federal_estimated_paid=fed_est_paid,
-        state_estimated_paid=state_est_paid,
-        filing_status=config.filing_status,
-        tax_year=tax_year,
-        prior_year_federal_tax=config.prior_year_federal_tax,
-        prior_year_state_tax=config.prior_year_state_tax,
-        prior_year_agi=config.prior_year_agi,
-        prior_year_state_agi=config.prior_year_state_agi,
-        enable_qbi=config.enable_qbi_deduction,
-        current_quarter=current_quarter,
-        w2_months=w2_months,
-        income_months=months,
-        config=config,
-        state=config.state,
+    return _tax_estimate_answer(
+        request, user["username"], user_ctx, ledger,
+        quarter=body.get("quarter"), year=body.get("year"),
     )
-    return {
-        "status": "ok",
-        **result.__dict__,
-        "se_income_in_progress": se_income_in_progress,
-    }
 
 
 # =============================================================================
@@ -2315,9 +2288,8 @@ async def api_config_tax(user_ctx: UserContext = Depends(get_user_config)):
             "filing_status": cfg.filing_status,
             "tax_year": cfg.tax_year,
             "state": cfg.state,
-            "w2_income": cfg.w2_income,
-            "w2_federal_withholding": cfg.w2_federal_withholding,
-            "w2_state_withholding": cfg.w2_state_withholding,
+            "you": config_store.earner_inputs_dict(cfg.you, "you"),
+            "spouse": config_store.earner_inputs_dict(cfg.spouse, "spouse"),
             "federal_estimated_paid": cfg.federal_estimated_paid,
             "state_estimated_paid": cfg.state_estimated_paid,
             "enable_qbi_deduction": cfg.enable_qbi_deduction,
@@ -2343,7 +2315,7 @@ async def api_config_tax_put(
     cfg = config_store.load_tax(user_ctx.db_path)
     allowed = {
         "filing_status", "tax_year", "state",
-        "w2_income", "w2_federal_withholding", "w2_state_withholding",
+        "you", "spouse",
         "federal_estimated_paid", "state_estimated_paid",
         "enable_qbi_deduction",
         "prior_year_federal_tax", "prior_year_state_tax", "prior_year_agi",
@@ -2363,7 +2335,12 @@ async def api_config_tax_put(
     if state is not config_store.UNSET:
         body = {**body, "state": state}
     for k, v in body.items():
-        setattr(cfg, k, v)
+        if k in config_store.EARNERS:
+            earner = getattr(cfg, k)
+            for field, value in v.items():
+                setattr(earner, field, value)
+        else:
+            setattr(cfg, k, v)
     config_store.save_tax(user_ctx.db_path, cfg, replace_collections=False)
     return {"status": "ok"}
 

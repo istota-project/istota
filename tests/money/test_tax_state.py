@@ -13,7 +13,7 @@ import pytest
 
 from istota.money import config_store
 from istota.money.core import tax_data
-from istota.money.core.models import TaxConfig
+from istota.money.core.models import EarnerInputs, TaxConfig
 from istota.money.core.tax import (
     compute_state_tax,
     estimate_quarterly_tax,
@@ -29,10 +29,8 @@ def db(tmp_path):
 
 def _estimate(**overrides):
     kwargs = dict(
-        se_income_ytd=150_000,
-        w2_income=0,
-        w2_federal_withholding=0,
-        w2_state_withholding=0,
+        you=EarnerInputs(se_income_ytd=150_000),
+        spouse=None,
         federal_estimated_paid=0,
         state_estimated_paid=0,
         filing_status="mfj",
@@ -171,6 +169,19 @@ class TestStartingPoint:
             gross_compensation=110_000,
         )
         assert got == 100_000
+
+    def test_pennsylvania_gross_compensation_sums_both_spouses(self):
+        # Pennsylvania taxes its own gross compensation, before any federal
+        # deduction: your 100,000 of profit, the spouse's 20,000 and their
+        # 50,000 of wages.
+        r = _estimate(
+            state="PA", tax_year=2026,
+            you=EarnerInputs(se_income_ytd=100_000),
+            spouse=EarnerInputs(wages=50_000, se_income_ytd=20_000),
+        )
+        assert r.state_starts_from == "gross_compensation"
+        assert r.state_agi == 170_000
+        assert r.state_agi > r.federal_agi
 
     def test_california_starts_from_federal_agi(self):
         # CA conforms to federal AGI, which already carries the above-the-line
@@ -665,8 +676,8 @@ class TestSafeHarborRespectsStateAvailability:
         # Prior-year AGI over SAFE_HARBOR_AGI_THRESHOLD, so the 110%
         # multiplier is actually exercised.
         return estimate_quarterly_tax(
-            se_income_ytd=250_000, w2_income=0, w2_federal_withholding=0,
-            w2_state_withholding=0, federal_estimated_paid=0,
+            you=EarnerInputs(se_income_ytd=250_000), spouse=None,
+            federal_estimated_paid=0,
             state_estimated_paid=0, filing_status="mfj", tax_year=2026,
             prior_year_federal_tax=40_000,
             prior_year_state_tax=9_000, prior_year_agi=200_000,

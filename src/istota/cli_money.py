@@ -439,9 +439,13 @@ _INVOICING_SERVICE_KEYS = {"display_name", "rate", "type", "income_account"}
 
 _TAX_TOP_KEYS = {
     "filing_status", "tax_year", "state",
-    "w2", "options", "accounts", "estimated_payments", "safe_harbor", "rates",
+    "w2", "spouse", "options", "accounts", "estimated_payments", "safe_harbor",
+    "rates",
 }
-_TAX_W2_KEYS = {"income", "federal_withholding", "state_withholding"}
+# [tax.w2] is yours; [tax.spouse.w2] takes the same keys.
+_TAX_W2_KEYS = {"income", "ss_wages", "federal_withholding", "state_withholding", "months"}
+_TAX_SPOUSE_KEYS = {"w2", "se"}
+_TAX_SPOUSE_SE_KEYS = {"income_ytd"}
 _TAX_ESTIMATED_KEYS = {"federal", "state"}
 _TAX_OPTIONS_KEYS = {"enable_qbi_deduction"}
 _TAX_ACCOUNTS_KEYS = {"se_income", "se_expenses"}
@@ -489,9 +493,19 @@ def _unknown_keys(section: str, data: dict) -> set[str]:
         for k in tax:
             if k not in _TAX_TOP_KEYS:
                 bad.add(f"tax.{k}")
-        for k in tax.get("w2", {}) or {}:
+        for k in _toml_table(tax.get("w2")):
             if k not in _TAX_W2_KEYS:
                 bad.add(f"tax.w2.{k}")
+        spouse = _toml_table(tax.get("spouse"))
+        for k in spouse:
+            if k not in _TAX_SPOUSE_KEYS:
+                bad.add(f"tax.spouse.{k}")
+        for k in _toml_table(spouse.get("w2")):
+            if k not in _TAX_W2_KEYS:
+                bad.add(f"tax.spouse.w2.{k}")
+        for k in _toml_table(spouse.get("se")):
+            if k not in _TAX_SPOUSE_SE_KEYS:
+                bad.add(f"tax.spouse.se.{k}")
         for k in tax.get("estimated_payments", {}) or {}:
             if k not in _TAX_ESTIMATED_KEYS:
                 bad.add(f"tax.estimated_payments.{k}")
@@ -523,6 +537,11 @@ def _unknown_keys(section: str, data: dict) -> set[str]:
                 if k not in _MONARCH_PROFILE_KEYS:
                     bad.add(f"monarch.profiles.*.{k}")
     return bad
+
+
+def _toml_table(value: Any) -> dict:
+    """A TOML section for the unknown-key walk; the importer refuses a non-table one by name."""
+    return value if isinstance(value, dict) else {}
 
 
 def _extract_section_data(parsed: dict, section: str) -> dict | None:
@@ -790,13 +809,9 @@ def _merge_tax(db_path, data: dict):
     if "state" in tax_data:
         existing.state = incoming.state
 
-    w2 = tax_data.get("w2") or {}
-    if "income" in w2:
-        existing.w2_income = incoming.w2_income
-    if "federal_withholding" in w2:
-        existing.w2_federal_withholding = incoming.w2_federal_withholding
-    if "state_withholding" in w2:
-        existing.w2_state_withholding = incoming.w2_state_withholding
+    for who in config_store.EARNERS:
+        for field in config_store.earner_inputs_from_toml(tax_data, who):
+            setattr(getattr(existing, who), field, getattr(getattr(incoming, who), field))
 
     est = tax_data.get("estimated_payments") or {}
     if "federal" in est:
@@ -1172,6 +1187,18 @@ def _service_dispatch(args, istota_config) -> int:
 # =============================================================================
 
 
+# `tax set`'s W-2 flags: the same five for each spouse, `--spouse-` prefixed
+# for the spouse's. (flag, EarnerInputs field, argparse type).
+_EARNER_W2_FLAGS = (
+    ("w2-income", "wages", float),
+    ("w2-ss-wages", "ss_wages", float),
+    ("w2-federal-withholding", "federal_withholding", float),
+    ("w2-state-withholding", "state_withholding", float),
+    ("w2-months", "w2_months", int),
+)
+_EARNER_FLAG_PREFIX = {"you": "", "spouse": "spouse-"}
+
+
 def _add_tax(sub) -> None:
     p = sub.add_parser("tax", help="Manage tax config")
     s = p.add_subparsers(dest="tax_action", required=True)
@@ -1184,9 +1211,25 @@ def _add_tax(sub) -> None:
         "--state",
         help='Two-letter state code, or "" for no state tax',
     )
-    setp.add_argument("--w2-income", type=float)
-    setp.add_argument("--w2-federal-withholding", type=float)
-    setp.add_argument("--w2-state-withholding", type=float)
+    for who, prefix in _EARNER_FLAG_PREFIX.items():
+        whose = "your" if who == "you" else "your spouse's"
+        for flag, _field, kind in _EARNER_W2_FLAGS:
+            if flag == "w2-ss-wages":
+                ss = setp.add_mutually_exclusive_group()
+                ss.add_argument(
+                    f"--{prefix}{flag}", type=kind,
+                    help=f"Social Security wages (W-2 box 3) on {whose} W-2",
+                )
+                ss.add_argument(
+                    f"--clear-{prefix}{flag}", action="store_true",
+                    help=f"Take {whose} Social Security wages to be the same as wages",
+                )
+            else:
+                setp.add_argument(f"--{prefix}{flag}", type=kind)
+    setp.add_argument(
+        "--spouse-se-income-ytd", type=float,
+        help="Your spouse's own net SE income, year to date (yours is the ledger's)",
+    )
     setp.add_argument("--federal-estimated-paid", type=float)
     setp.add_argument("--state-estimated-paid", type=float)
     setp.add_argument("--enable-qbi-deduction", action="store_true", default=None)
@@ -1353,12 +1396,16 @@ def _tax_set(args, istota_config) -> int:
         # "" is a real choice (no state tax), so `is not None` rather than a
         # truthiness check — otherwise the state could never be cleared.
         cfg.state = state
-    if args.w2_income is not None:
-        cfg.w2_income = args.w2_income
-    if args.w2_federal_withholding is not None:
-        cfg.w2_federal_withholding = args.w2_federal_withholding
-    if args.w2_state_withholding is not None:
-        cfg.w2_state_withholding = args.w2_state_withholding
+    for who, prefix in _EARNER_FLAG_PREFIX.items():
+        earner = getattr(cfg, who)
+        for flag, field, _kind in _EARNER_W2_FLAGS:
+            value = getattr(args, (prefix + flag).replace("-", "_"))
+            if value is not None:
+                setattr(earner, field, value)
+        if getattr(args, ("clear-" + prefix + "w2-ss-wages").replace("-", "_")):
+            earner.ss_wages = None
+    if args.spouse_se_income_ytd is not None:
+        cfg.spouse.se_income_ytd = args.spouse_se_income_ytd
     if args.federal_estimated_paid is not None:
         cfg.federal_estimated_paid = args.federal_estimated_paid
     if args.state_estimated_paid is not None:
@@ -1396,9 +1443,8 @@ def _tax_snapshot(cfg) -> dict:
         "filing_status": cfg.filing_status,
         "tax_year": cfg.tax_year,
         "state": cfg.state,
-        "w2_income": cfg.w2_income,
-        "w2_federal_withholding": cfg.w2_federal_withholding,
-        "w2_state_withholding": cfg.w2_state_withholding,
+        "you": config_store.earner_inputs_dict(cfg.you, "you"),
+        "spouse": config_store.earner_inputs_dict(cfg.spouse, "spouse"),
         "federal_estimated_paid": cfg.federal_estimated_paid,
         "state_estimated_paid": cfg.state_estimated_paid,
         "enable_qbi_deduction": cfg.enable_qbi_deduction,

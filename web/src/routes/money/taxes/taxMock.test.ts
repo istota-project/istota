@@ -159,16 +159,18 @@ it('applies the federal rule to a state with no bundled rule', async () => {
   expect(est.state_required_annual_payment).toMatchObject({ current_share: 0.9, prior_share: 1 });
 });
 
-it('returns both due figures and no method, ignoring one sent', async () => {
+it('returns both due figures and no method, refusing one sent', async () => {
   await estimateWith({ state: 'CO', filing_status: 'single', prior_year_federal_tax: 0 });
+  const refused = await request('POST', '/money/tax/estimate', { method: 'safe_harbor' });
+  expect(refused.status).toBe(400);
   const post = await request('POST', '/money/tax/estimate', {
-    method: 'safe_harbor',
     federal_estimated_paid: 1_000,
     state_estimated_paid: 100,
   });
   expect(post.status).toBe(200);
   const est: TaxEstimateResponse = post.body;
   expect(est).not.toHaveProperty('method');
+  expect(est.inputs).toMatchObject({ federal_estimated_paid: 1_000, state_estimated_paid: 100 });
   const fedWithheld = est.federal_withholding + est.federal_estimated_paid;
   expect(est.federal_required_remaining).toBeCloseTo(
     Math.max(0, est.federal_required_annual_payment.amount - fedWithheld),
@@ -188,6 +190,86 @@ it('returns both due figures and no method, ignoring one sent', async () => {
   const got = await request('GET', '/money/tax/estimate?method=safe_harbor');
   expect(got.body.federal_net_due).toBe(est.federal_net_due);
   expect(got.body).not.toHaveProperty('method');
+});
+
+const NO_W2 = {
+  wages: 0,
+  ss_wages: null,
+  federal_withholding: 0,
+  state_withholding: 0,
+  w2_months: 12,
+};
+
+it('takes your own box 3 wages off your wage base, box 1 standing in when blank', async () => {
+  const sameAsWages = await estimateWith({
+    state: '',
+    filing_status: 'single',
+    you: { ...NO_W2, wages: 200_000 },
+    spouse: { ...NO_W2, se_income_ytd: 0 },
+  });
+  const you = sameAsWages.earners.you;
+  expect(you.se_income_annualized).toBeGreaterThan(0);
+  expect(you.ss_wages_annualized).toBeGreaterThanOrEqual(200_000);
+  expect(you.ss_wage_base_left).toBe(0);
+  // Over the wage base, so the Medicare rate alone.
+  expect(you.se_tax).toBeCloseTo(you.se_net_earnings * 0.029, 6);
+  expect(sameAsWages.se_tax).toBeCloseTo(you.se_tax, 6);
+  expect(sameAsWages.earners.spouse).toBeNull();
+  expect(sameAsWages).not.toHaveProperty('se_ss_wages');
+
+  const exempt = await estimateWith({ you: { ss_wages: 0 } });
+  expect(exempt.earners.you.ss_wage_base_left).toBe(exempt.ss_wage_base);
+  expect(exempt.earners.you.se_tax).toBeGreaterThan(you.se_tax);
+  expect(exempt.inputs.you).toEqual({ ...NO_W2, wages: 200_000, ss_wages: 0 });
+  expect(exempt.inputs.you).not.toHaveProperty('se_income_ytd');
+});
+
+it('runs Schedule SE per spouse on a joint return, and drops the spouse off it', async () => {
+  const joint = await estimateWith({
+    state: '',
+    filing_status: 'mfj',
+    you: { ...NO_W2 },
+    spouse: { ...NO_W2, wages: 200_000, se_income_ytd: 20_000 },
+  });
+  const { you, spouse } = joint.earners;
+  expect(spouse).not.toBeNull();
+  // The spouse's W-2 uses up their own base, not yours.
+  expect(you.ss_wage_base_left).toBe(joint.ss_wage_base);
+  expect(spouse!.ss_wage_base_left).toBe(0);
+  expect(spouse!.se_tax).toBeCloseTo(spouse!.se_net_earnings * 0.029, 6);
+  expect(joint.se_tax).toBeCloseTo(you.se_tax + spouse!.se_tax, 6);
+  expect(joint.se_income_ytd).toBeCloseTo(you.se_income_ytd + 20_000, 6);
+  expect(joint.w2_income).toBe(200_000);
+
+  const single = await estimateWith({ filing_status: 'single' });
+  expect(single.earners.spouse).toBeNull();
+  expect(single.se_tax).toBeCloseTo(single.earners.you.se_tax, 6);
+  expect(single.w2_income).toBe(0);
+  expect(single.inputs.spouse).toMatchObject({ wages: 200_000, se_income_ytd: 20_000 });
+});
+
+it('writes a posted earner through and refuses what the backend refuses', async () => {
+  await estimateWith({
+    filing_status: 'mfj',
+    you: { ...NO_W2 },
+    spouse: { ...NO_W2, se_income_ytd: 0 },
+  });
+  const post = await request('POST', '/money/tax/estimate', { spouse: { wages: 50_000 } });
+  expect(post.status).toBe(200);
+  expect(post.body.inputs.spouse.wages).toBe(50_000);
+  expect((await request('GET', '/money/tax/estimate')).body.inputs.spouse.wages).toBe(50_000);
+  expect((await request('GET', '/money/config/tax')).body.tax.spouse.wages).toBe(50_000);
+
+  for (const body of [
+    { you: { se_income_ytd: 1_000 } },
+    { you: { w2_months: 13 } },
+    { spouse: { ss_wages: -1 } },
+    { w2_income: 1_000 },
+  ]) {
+    expect((await request('POST', '/money/tax/estimate', body)).status).toBe(400);
+  }
+  expect((await request('PUT', '/money/config/tax', { w2_income: 1 })).status).toBe(400);
+  expect((await request('GET', '/money/tax/estimate')).body.inputs.spouse.wages).toBe(50_000);
 });
 
 it('drops the state safe harbor where there is no state tax', async () => {

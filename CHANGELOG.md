@@ -17,6 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A new local VM on a Mac takes 4 CPUs, 4 GiB of memory and a disk of up to 40 GiB, and `create` no longer asks.** That is the smallest size Istota is known to run at, and the Mac app picks the same. `--cpus`, `--memory`, `--disk` and `istota-stack set-size` still give another size; an existing VM keeps its own. A new VM needs 25 GiB free, as in the app, and the install guide explains how the VM uses disk space and memory.
 - **The taxes page shows both amounts left for the year, with no method to pick.** Both methods asked the same quarterly payment and differed only in what Net due meant. The page now shows what is still required to avoid an underpayment penalty beside the projected balance at filing.
 
+- **The tax estimate takes your income and your spouse's separately.** A joint return has W-2 figures for each of you, box 3 wages where they differ, and your spouse's own self-employment income, with Schedule SE per person. A saved joint-return W-2 becomes your spouse's, but an imported `[tax.w2]` now always means yours; `tax set` takes `--spouse-` flags.
+
 ## [0.54.0] - 2026-12-06
 
 You can ask Istota for a link to any page of the web app, such as a group's page, a folder in Files or a settings page, and it answers with a direct link. The Istota app on iOS now registers for notifications on its own once you allow them, and private push can encrypt each preview so that a quantum computer cannot open it later. A file sent into a shared chat room opens for everyone in it, and the bot knows where a group's shared files are. The tax estimate handles married filing separately and head of household, and follows each state's own safe-harbor rule.

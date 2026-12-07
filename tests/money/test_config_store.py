@@ -21,6 +21,7 @@ from istota.money.core.transactions import (
 from istota.money.core.models import (
     ClientConfig,
     CompanyConfig,
+    EarnerInputs,
     InvoicingConfig,
     MonarchConfig,
     MonarchCredentials,
@@ -443,7 +444,7 @@ class TestTaxRoundTrip:
 
         assert loaded.filing_status == "mfj"
         assert loaded.tax_year == 2026
-        assert loaded.w2_income == 80000
+        assert loaded.you.wages == 80000
         assert loaded.federal_estimated_paid == 5000
         assert loaded.enable_qbi_deduction is True
         assert sorted(loaded.se_income_accounts) == [
@@ -770,7 +771,6 @@ class TestValidateTaxAmounts:
     """A stored non-finite amount 500s the estimate on the way out."""
 
     @pytest.mark.parametrize("key", [
-        "w2_income", "w2_federal_withholding", "w2_state_withholding",
         "federal_estimated_paid", "state_estimated_paid",
         "prior_year_federal_tax", "prior_year_state_tax", "prior_year_agi",
         "prior_year_state_agi",
@@ -784,10 +784,214 @@ class TestValidateTaxAmounts:
 
     def test_accepts_numbers_and_none(self):
         cs.validate_tax_amounts({
-            "w2_income": 1, "prior_year_federal_tax": 2.5,
+            "federal_estimated_paid": 1, "prior_year_federal_tax": 2.5,
             "prior_year_agi": -10, "prior_year_state_tax": None,
             "filing_status": "anything",  # not an amount: not this check's
         })
+
+
+def _tax_settings(db_path) -> dict:
+    with sqlite3.connect(db_path) as conn:
+        return dict(conn.execute("SELECT key, value FROM tax_settings").fetchall())
+
+
+class TestTaxEarners:
+    """Each spouse's inputs live in their own `tax_settings` keys."""
+
+    def test_every_key_round_trips(self, tmp_path):
+        db_path = tmp_path / "money.db"
+        cfg = cs.load_tax(db_path)
+        cfg.you = EarnerInputs(
+            wages=90_000, ss_wages=85_000, federal_withholding=12_000,
+            state_withholding=4_000, w2_months=9,
+        )
+        cfg.spouse = EarnerInputs(
+            wages=60_000, ss_wages=55_000, federal_withholding=7_000,
+            state_withholding=2_500, w2_months=6, se_income_ytd=-3_000,
+        )
+        cs.save_tax(db_path, cfg)
+
+        assert _tax_settings(db_path) == {
+            "filing_status": '"mfj"', "tax_year": "2026", "state": '""',
+            "w2.income": "90000", "w2.ss_wages": "85000",
+            "w2.federal_withholding": "12000", "w2.state_withholding": "4000",
+            "w2.months": "9",
+            "spouse.w2.income": "60000", "spouse.w2.ss_wages": "55000",
+            "spouse.w2.federal_withholding": "7000",
+            "spouse.w2.state_withholding": "2500", "spouse.w2.months": "6",
+            "spouse.se.income_ytd": "-3000",
+        }
+        loaded = cs.load_tax(db_path)
+        assert loaded.you == cfg.you
+        assert loaded.spouse == cfg.spouse
+
+    def test_defaults_are_not_stored_and_load_back(self, tmp_path):
+        db_path = tmp_path / "money.db"
+        cs.save_tax(db_path, cs.load_tax(db_path))
+        assert set(_tax_settings(db_path)) == {"filing_status", "tax_year", "state"}
+        loaded = cs.load_tax(db_path)
+        assert loaded.you == EarnerInputs()
+        assert loaded.spouse == EarnerInputs()
+        assert loaded.spouse.w2_months == 12
+        assert loaded.you.ss_wages is None
+
+    def test_twelve_months_deletes_the_key(self, tmp_path):
+        db_path = tmp_path / "money.db"
+        cfg = cs.load_tax(db_path)
+        cfg.spouse.w2_months = 7
+        cs.save_tax(db_path, cfg)
+        assert "spouse.w2.months" in _tax_settings(db_path)
+        cfg.spouse.w2_months = 12
+        cs.save_tax(db_path, cfg)
+        assert "spouse.w2.months" not in _tax_settings(db_path)
+
+    def test_social_security_wages_of_zero_are_a_value(self, tmp_path):
+        # A W-2 exempt from Social Security: 0 is not "same as wages".
+        db_path = tmp_path / "money.db"
+        cfg = cs.load_tax(db_path)
+        cfg.you = EarnerInputs(wages=50_000, ss_wages=0)
+        cs.save_tax(db_path, cfg)
+        assert cs.load_tax(db_path).you.ss_wages == 0
+        cfg.you.ss_wages = None
+        cs.save_tax(db_path, cfg)
+        assert "w2.ss_wages" not in _tax_settings(db_path)
+        assert cs.load_tax(db_path).you.ss_wages is None
+
+    def test_there_is_no_key_for_your_se_income(self, tmp_path):
+        # Yours is the ledger's, never stored.
+        db_path = tmp_path / "money.db"
+        cfg = cs.load_tax(db_path)
+        cfg.you.se_income_ytd = 40_000
+        cs.save_tax(db_path, cfg)
+        assert not any("se" in key.split(".") for key in _tax_settings(db_path))
+        assert cs.load_tax(db_path).you.se_income_ytd == 0
+
+    def test_toml_w2_is_yours(self):
+        cfg = cs.tax_config_from_toml_dict(tomli.loads(TAX_TOML))
+        assert cfg.you.wages == 80_000
+        assert cfg.you.federal_withholding == 12_000
+        assert cfg.spouse == EarnerInputs()
+        assert cs.tax_to_toml_dict(cfg)["tax"]["w2"] == {
+            "income": 80000, "federal_withholding": 12000, "state_withholding": 4000,
+        }
+
+    def test_toml_carries_the_spouse_and_box_3(self):
+        cfg = cs.tax_config_from_toml_dict(tomli.loads(
+            TAX_TOML.replace("[tax.w2]\n", "[tax.w2]\nss_wages = 0\nmonths = 7\n")
+            + "[tax.spouse.w2]\nincome = 60000\nmonths = 9\n"
+            + "[tax.spouse.se]\nincome_ytd = -2000\n",
+        ))
+        assert cfg.you == EarnerInputs(
+            wages=80_000, ss_wages=0, federal_withholding=12_000,
+            state_withholding=4_000, w2_months=7,
+        )
+        assert cfg.spouse == EarnerInputs(wages=60_000, w2_months=9, se_income_ytd=-2_000)
+        tax = cs.tax_to_toml_dict(cfg)["tax"]
+        assert tax["w2"]["ss_wages"] == 0 and tax["w2"]["months"] == 7
+        assert tax["spouse"] == {
+            "w2": {"income": 60_000, "months": 9}, "se": {"income_ytd": -2_000},
+        }
+        assert cs.tax_config_from_toml_dict({"tax": tax}).spouse == cfg.spouse
+
+    def test_checked_toml_refuses_a_section_that_is_not_a_table(self):
+        with pytest.raises(ValueError, match="tax.spouse.w2"):
+            cs.checked_tax_config_from_toml({"tax": {"spouse": {"w2": 5}}})
+
+
+class TestUpdateTaxInputs:
+    """The taxes page's writer touches only the keys it is given."""
+
+    def _seeded(self, tmp_path):
+        db_path = tmp_path / "money.db"
+        cfg = cs.tax_config_from_toml_dict(tomli.loads(TAX_TOML))
+        cs.save_tax(db_path, cfg, write_schedules=True)
+        cs.upsert_tax_schedule(db_path, 2026, "federal", "single", standard_deduction=15_000)
+        return db_path
+
+    def test_writes_only_the_given_fields(self, tmp_path):
+        db_path = self._seeded(tmp_path)
+        before = _tax_settings(db_path)
+        patterns = cs.list_tax_patterns(db_path)
+        schedules = cs.list_tax_schedules(db_path)
+
+        cs.update_tax_inputs(
+            db_path,
+            you={"ss_wages": 70_000},
+            spouse={"wages": 40_000, "w2_months": 6, "se_income_ytd": 9_000},
+            state_estimated_paid=2_000,
+        )
+
+        after = _tax_settings(db_path)
+        changed = {k for k in set(before) | set(after) if before.get(k) != after.get(k)}
+        assert changed == {
+            "w2.ss_wages", "spouse.w2.income", "spouse.w2.months",
+            "spouse.se.income_ytd", "estimated_payments.state",
+        }
+        loaded = cs.load_tax(db_path)
+        assert loaded.you.wages == 80_000
+        assert loaded.you.ss_wages == 70_000
+        assert loaded.spouse == EarnerInputs(wages=40_000, w2_months=6, se_income_ytd=9_000)
+        assert loaded.state_estimated_paid == 2_000
+        assert loaded.federal_estimated_paid == 5_000
+        assert cs.list_tax_patterns(db_path) == patterns
+        assert cs.list_tax_schedules(db_path) == schedules
+
+    def test_defaults_delete_and_none_means_same_as_wages(self, tmp_path):
+        db_path = self._seeded(tmp_path)
+        cs.update_tax_inputs(db_path, you={"ss_wages": 0, "w2_months": 5})
+        assert cs.load_tax(db_path).you.ss_wages == 0
+        cs.update_tax_inputs(db_path, you={"ss_wages": None, "w2_months": 12, "wages": 0})
+        settings = _tax_settings(db_path)
+        assert not {"w2.ss_wages", "w2.months", "w2.income"} & set(settings)
+        assert cs.load_tax(db_path).you == EarnerInputs(
+            federal_withholding=12_000, state_withholding=4_000,
+        )
+
+    @pytest.mark.parametrize("kwargs, match", [
+        ({"you": {"se_income_ytd": 1}}, "se_income_ytd"),
+        ({"spouse": {"salary": 1}}, "salary"),
+        ({"spouse": {"w2_months": 0}}, "spouse.w2_months"),
+        ({"spouse": {"w2_months": 13}}, "spouse.w2_months"),
+        ({"you": {"w2_months": 6.5}}, "you.w2_months"),
+        ({"you": {"w2_months": True}}, "you.w2_months"),
+        ({"you": {"w2_months": None}}, "you.w2_months"),
+        ({"you": {"ss_wages": -1}}, "you.ss_wages"),
+        ({"spouse": {"wages": float("inf")}}, "spouse.wages"),
+        ({"spouse": {"se_income_ytd": "100"}}, "spouse.se_income_ytd"),
+        ({"you": [1]}, "you"),
+        ({"federal_estimated_paid": float("nan")}, "federal_estimated_paid"),
+    ])
+    def test_refuses_and_writes_nothing(self, tmp_path, kwargs, match):
+        db_path = self._seeded(tmp_path)
+        before = _tax_settings(db_path)
+        # A valid field beside the bad one must not be written either.
+        kwargs = {"state_estimated_paid": 1, **kwargs}
+        with pytest.raises(ValueError, match=match):
+            cs.update_tax_inputs(db_path, **kwargs)
+        assert _tax_settings(db_path) == before
+
+    def test_a_spouse_loss_is_a_value(self, tmp_path):
+        db_path = tmp_path / "money.db"
+        cs.update_tax_inputs(db_path, spouse={"se_income_ytd": -12_000})
+        assert cs.load_tax(db_path).spouse.se_income_ytd == -12_000
+
+
+class TestValidateEarnerAmounts:
+    """`validate_tax_amounts` covers the nested earners for every writer."""
+
+    def test_accepts_a_config_s_own_earners(self):
+        cfg = cs.tax_config_from_toml_dict(tomli.loads(TAX_TOML))
+        cs.validate_tax_amounts(vars(cfg))
+
+    def test_refuses_a_bad_earner_on_a_config(self):
+        cfg = cs.tax_config_from_toml_dict(tomli.loads(TAX_TOML))
+        cfg.spouse.federal_withholding = float("nan")
+        with pytest.raises(ValueError, match="spouse.federal_withholding"):
+            cs.validate_tax_amounts(vars(cfg))
+
+    def test_import_refuses_a_non_finite_w2(self):
+        with pytest.raises(ValueError, match="you.wages"):
+            cs.checked_tax_config_from_toml({"tax": {"w2": {"income": float("inf")}}})
 
 
 class TestHasDataExcludesScalarRoundTrip:

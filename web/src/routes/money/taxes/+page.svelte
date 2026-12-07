@@ -4,7 +4,11 @@
     ApiError,
     getTaxEstimate,
     recalculateTaxEstimate,
+    type EarnerFigures,
+    type EarnerInputs,
     type RequiredAnnualPayment,
+    type SpouseInputs,
+    type TaxEstimateInputs,
     type TaxEstimateResponse,
   } from '$lib/money/api';
   import { selectedLedger } from '$lib/money/stores/ledger';
@@ -14,6 +18,7 @@
     Card,
     EmptyState,
     Field,
+    FormStack,
     Input,
     StatTile,
     LoadState,
@@ -30,13 +35,29 @@
   let loading = $state(true);
   let error = $state('');
 
-  // Editable inputs
-  let w2Income = $state(0);
-  let w2FedWithholding = $state(0);
-  let w2StateWithholding = $state(0);
+  // Editable inputs, filled from what is stored (`inputs` on the response).
+  // Your SE income is not among them: it is the ledger's.
+  const NO_W2: EarnerInputs = {
+    wages: 0,
+    ss_wages: null,
+    federal_withholding: 0,
+    state_withholding: 0,
+    w2_months: 12,
+  };
+  let you = $state<EarnerInputs>({ ...NO_W2 });
+  let spouse = $state<SpouseInputs>({ ...NO_W2, se_income_ytd: 0 });
   let fedEstimatedPaid = $state(0);
   let stateEstimatedPaid = $state(0);
-  let w2Months = $state(12);
+
+  // The groups edited since the last recalculation. The POST names only
+  // those, so an edit to one spouse never rewrites the other's figures.
+  type InputGroup = 'you' | 'spouse' | 'payments';
+  let edited = new Set<InputGroup>();
+
+  function edit(group: InputGroup) {
+    edited.add(group);
+    scheduleRecalc();
+  }
 
   const scheduleRecalc = debounce(() => void recalc(), 400);
   // A debounced recalculation can fire while the previous one is still out.
@@ -53,21 +74,10 @@
     try {
       const resp = await getTaxEstimate({ ledger: $selectedLedger || undefined });
       data = resp;
-      // Populate editable fields from response
-      w2Income = resp.w2_income;
-      // The withholding fields are year-to-date inputs, but the response
-      // carries them annualized, so they have to be un-projected to get back
-      // what the user typed. The backend projects from `annualization_months`
-      // (3/5/8/12) to `w2_months` capped at 12 — *not* from `quarter * 3`,
-      // which only coincides in Q1 and inflated the field every other quarter.
-      // It also never projects below the YTD amount, so a factor under 1 means
-      // the response already is the YTD figure.
-      const annualizeFactor = Math.max(1, Math.min(resp.w2_months, 12) / resp.annualization_months);
-      w2FedWithholding = resp.federal_withholding / annualizeFactor;
-      w2StateWithholding = resp.state_withholding / annualizeFactor;
-      fedEstimatedPaid = resp.federal_estimated_paid;
-      stateEstimatedPaid = resp.state_estimated_paid;
-      w2Months = resp.w2_months;
+      you = { ...resp.inputs.you };
+      spouse = { ...resp.inputs.spouse };
+      fedEstimatedPaid = resp.inputs.federal_estimated_paid;
+      stateEstimatedPaid = resp.inputs.state_estimated_paid;
     } catch (e) {
       // A missing tax config is a 404, which is the state the empty message
       // below describes rather than a failure to report — without this the
@@ -83,25 +93,57 @@
     }
   }
 
+  // A cleared number field binds as null; an amount cleared is a zero.
+  function amount(value: number | null): number {
+    return typeof value === 'number' && Number.isFinite(value) ? value : 0;
+  }
+
+  function earnerBody(earner: EarnerInputs): Partial<EarnerInputs> {
+    const body: Partial<EarnerInputs> = {
+      wages: amount(earner.wages),
+      // Blank box 3 is "same as wages", not zero.
+      ss_wages:
+        typeof earner.ss_wages === 'number' && Number.isFinite(earner.ss_wages)
+          ? earner.ss_wages
+          : null,
+      federal_withholding: amount(earner.federal_withholding),
+      state_withholding: amount(earner.state_withholding),
+    };
+    // Half-typed months are left out rather than sent to be refused.
+    const months = earner.w2_months;
+    if (Number.isInteger(months) && months >= 1 && months <= 12) body.w2_months = months;
+    return body;
+  }
+
+  function editedInputs(groups: Set<InputGroup>): TaxEstimateInputs {
+    const body: TaxEstimateInputs = {};
+    if (groups.has('you')) body.you = earnerBody(you);
+    if (groups.has('spouse')) {
+      body.spouse = { ...earnerBody(spouse), se_income_ytd: amount(spouse.se_income_ytd) };
+    }
+    if (groups.has('payments')) {
+      body.federal_estimated_paid = amount(fedEstimatedPaid);
+      body.state_estimated_paid = amount(stateEstimatedPaid);
+    }
+    return body;
+  }
+
   async function recalc() {
-    if (!data) return;
+    if (!data || edited.size === 0) return;
+    const groups = edited;
+    edited = new Set();
     const current = recalcs.next();
     error = '';
     try {
-      const resp = await recalculateTaxEstimate(
-        {
-          w2_income: w2Income,
-          w2_federal_withholding: w2FedWithholding,
-          w2_state_withholding: w2StateWithholding,
-          federal_estimated_paid: fedEstimatedPaid,
-          state_estimated_paid: stateEstimatedPaid,
-          w2_months: w2Months,
-        },
-        { ledger: $selectedLedger || undefined },
-      );
+      const resp = await recalculateTaxEstimate(editedInputs(groups), {
+        ledger: $selectedLedger || undefined,
+      });
       if (!current()) return;
       data = resp;
     } catch (e) {
+      // Each POST names only the groups edited since the last one, so a lost
+      // group goes out again with the next edit.
+      for (const g of groups) edited.add(g);
       if (!current()) return;
       if (e instanceof Error) error = e.message;
       else error = 'Recalculation failed';
@@ -135,9 +177,25 @@
       : 0,
   );
 
+  // Per spouse: a loss or an amount under the $400 floor is that spouse's 0.
   let seTaxableBase = $derived(
-    data ? data.se_income_annualized * (data.se_taxable_fraction || 0.9235) : 0,
+    data ? data.earners.you.se_net_earnings + (data.earners.spouse?.se_net_earnings ?? 0) : 0,
   );
+
+  // Each W-2 projects to its own job's months.
+  let w2ShortJobs = $derived.by(() => {
+    if (!data) return [];
+    const short: { whose: string; months: number }[] = [];
+    const you = data.earners.you;
+    const spouse = data.earners.spouse;
+    if (you.wages_annualized > 0 && you.w2_months < 12) {
+      short.push({ whose: 'Your', months: you.w2_months });
+    }
+    if (spouse && spouse.wages_annualized > 0 && spouse.w2_months < 12) {
+      short.push({ whose: "Your spouse's", months: spouse.w2_months });
+    }
+    return short;
+  });
   let seEffectiveRate = $derived(
     data && data.se_income_annualized > 0
       ? (data.federal_total_liability +
@@ -148,36 +206,82 @@
       : 0,
   );
 
-  // Schedule SE lines 7 to 10: the filer's own W-2 wages use up the Social
-  // Security wage base first. The backend decides whose wages they are
-  // (`se_ss_wages` is 0 on a joint return); this only says which applied.
-  let socialSecurityNote = $derived.by(() => {
-    // No SE tax (no SE income, or under the $400 floor): nothing to explain.
-    if (!data || data.ss_wage_base <= 0 || data.se_tax <= 0) return '';
-    const base = data.ss_wage_base;
-    const own = data.se_ss_wages ?? 0;
-    const left = Math.max(0, base - own);
+  // The spouse block is null off a joint return.
+  let spouseFigures = $derived<EarnerFigures | null>(data?.earners.spouse ?? null);
+  let bothOweSe = $derived(
+    !!data && !!spouseFigures && data.earners.you.se_tax > 0 && spouseFigures.se_tax > 0,
+  );
+  let showSpouseSeIncome = $derived(!!spouseFigures && spouseFigures.se_income_ytd !== 0);
+  let underSeFloor = $derived(
+    !!data &&
+      [data.earners.you, spouseFigures].some(
+        (e) => !!e && e.se_income_annualized > 0 && e.se_net_earnings <= 0,
+      ),
+  );
+
+  // Schedule SE lines 7 to 10, per spouse: each one's own box 3 wages use up
+  // their own Social Security wage base before their SE income meets it.
+  function wageBaseNote(earner: EarnerFigures, whose: string, year: number, base: number) {
+    if (earner.se_tax <= 0) return [];
+    const own = earner.ss_wages_annualized;
+    const left = earner.ss_wage_base_left;
     const parts: string[] = [];
     if (own > 0) {
       parts.push(
-        `Your W-2 wages (${fmtDollar(own)}), taken to be your Social Security wages (W-2 box 3), count against the ${data.tax_year} Social Security wage base (${fmtDollar(base)}) first, leaving ${fmtDollar(left)} for SE income.`,
+        `${capitalize(whose)} Social Security wages (W-2 box 3, ${fmtDollar(own)}) count against the ${year} Social Security wage base (${fmtDollar(base)}) first, leaving ${fmtDollar(left)} for ${whose} SE income.`,
       );
     }
-    if (seTaxableBase > 0 && left === 0) {
-      parts.push('SE income pays only the 2.9% Medicare rate.');
-    } else if (seTaxableBase > left) {
+    if (left <= 0) {
+      parts.push(`${capitalize(whose)} SE income pays only the 2.9% Medicare rate.`);
+    } else if (earner.se_net_earnings > left) {
       parts.push(
         own > 0
-          ? 'SE income above that pays only the 2.9% Medicare rate.'
-          : `Social Security applies only up to the ${data.tax_year} wage base (${fmtDollar(base)}); income above that pays only the 2.9% Medicare rate.`,
+          ? `${capitalize(whose)} SE income above that pays only the 2.9% Medicare rate.`
+          : `Social Security applies only up to the ${year} wage base (${fmtDollar(base)}); ${whose} SE income above that pays only the 2.9% Medicare rate.`,
       );
     }
-    if (data.filing_status === 'mfj' && data.w2_income_annualized > 0) {
-      parts.push(
-        "On a joint return the W-2 wages are taken to be your spouse's, so they leave the Social Security base for SE income whole. If some of them are yours, this can overstate SE tax.",
-      );
+    return parts;
+  }
+
+  function capitalize(text: string): string {
+    return text.charAt(0).toUpperCase() + text.slice(1);
+  }
+
+  let socialSecurityNote = $derived.by(() => {
+    // No SE tax (no SE income, or under the $400 floor): nothing to explain.
+    if (!data || data.ss_wage_base <= 0 || data.se_tax <= 0) return '';
+    const year = data.tax_year;
+    const base = data.ss_wage_base;
+    const yours = data.earners.you;
+    const parts = wageBaseNote(yours, 'your', year, base);
+    if (spouseFigures) {
+      parts.push(...wageBaseNote(spouseFigures, "your spouse's", year, base));
+      if (bothOweSe) {
+        parts.push(
+          "Each spouse has their own wage base and their own $400 floor, so one spouse's wages or loss does not change the other's SE tax.",
+        );
+      } else if (yours.se_tax > 0 && spouseFigures.ss_wages_annualized > 0) {
+        parts.push(
+          "Your spouse's Social Security wages count against their own wage base, not yours.",
+        );
+      }
     }
     return parts.join(' ');
+  });
+
+  // Saved spouse figures that this return leaves out: kept, not cleared, so
+  // switching back to joint restores them.
+  let spouseSavedNotCounted = $derived.by(() => {
+    if (!data || data.filing_status === 'mfj') return false;
+    const saved = data.inputs.spouse;
+    return (
+      saved.wages !== 0 ||
+      saved.ss_wages !== null ||
+      saved.federal_withholding !== 0 ||
+      saved.state_withholding !== 0 ||
+      saved.w2_months !== 12 ||
+      saved.se_income_ytd !== 0
+    );
   });
 
   let totalGrossIncome = $derived(data ? data.se_income_annualized + data.w2_income_annualized : 0);
@@ -340,6 +444,61 @@
   >
 {/snippet}
 
+{#snippet w2Fields(earner: EarnerInputs, group: InputGroup)}
+  <Field label="W-2 wages YTD (box 1)">
+    <Input
+      type="number"
+      bind:value={earner.wages}
+      oninput={() => edit(group)}
+      prefix="$"
+      class="num"
+    />
+  </Field>
+
+  <Field label="Social Security wages YTD (box 3)">
+    <Input
+      type="number"
+      bind:value={earner.ss_wages}
+      oninput={() => edit(group)}
+      placeholder="Same as wages"
+      prefix="$"
+      class="num"
+    />
+  </Field>
+
+  <Field label="Federal withholding YTD">
+    <Input
+      type="number"
+      bind:value={earner.federal_withholding}
+      oninput={() => edit(group)}
+      prefix="$"
+      class="num"
+    />
+  </Field>
+
+  <Field label="State withholding YTD">
+    <Input
+      type="number"
+      bind:value={earner.state_withholding}
+      oninput={() => edit(group)}
+      prefix="$"
+      class="num"
+    />
+  </Field>
+
+  <Field label="W-2 employment months">
+    <Input
+      type="number"
+      min="1"
+      max="12"
+      bind:value={earner.w2_months}
+      oninput={() => edit(group)}
+      suffix="of 12"
+      class="num"
+    />
+  </Field>
+{/snippet}
+
 {#snippet priorYearCell(rap: RequiredAnnualPayment, hasPriorOption: boolean)}
   {#if rap.prior_year !== null}
     {@render shareCell(rap.prior_year, rap.prior_share)}
@@ -394,68 +553,53 @@
         <section class="input-section">
           <h2 class="title-section">Inputs</h2>
           <Card as="div" padding="sm" class="input-card">
-            <Field label="W-2 income YTD">
-              <Input
-                type="number"
-                bind:value={w2Income}
-                oninput={scheduleRecalc}
-                prefix="$"
-                class="num"
-              />
-            </Field>
+            <FormStack legend="Your income" gap={2}>
+              {@render w2Fields(you, 'you')}
+            </FormStack>
 
-            <Field label="Federal withholding YTD">
-              <Input
-                type="number"
-                bind:value={w2FedWithholding}
-                oninput={scheduleRecalc}
-                prefix="$"
-                class="num"
-              />
-            </Field>
+            {#if data.filing_status === 'mfj'}
+              <FormStack legend="Spouse's income" gap={2}>
+                {@render w2Fields(spouse, 'spouse')}
+                <Field label="Self-employment net income YTD">
+                  <Input
+                    type="number"
+                    bind:value={spouse.se_income_ytd}
+                    oninput={() => edit('spouse')}
+                    prefix="$"
+                    class="num"
+                  />
+                </Field>
+              </FormStack>
+            {/if}
 
-            <Field label="State withholding YTD">
-              <Input
-                type="number"
-                bind:value={w2StateWithholding}
-                oninput={scheduleRecalc}
-                prefix="$"
-                class="num"
-              />
-            </Field>
+            <FormStack legend="Payments" gap={2}>
+              <Field label="Federal estimated paid">
+                <Input
+                  type="number"
+                  bind:value={fedEstimatedPaid}
+                  oninput={() => edit('payments')}
+                  prefix="$"
+                  class="num"
+                />
+              </Field>
 
-            <Field label="W-2 employment months">
-              <Input
-                type="number"
-                min="1"
-                max="12"
-                bind:value={w2Months}
-                oninput={scheduleRecalc}
-                suffix="of 12"
-                class="num"
-              />
-            </Field>
-
-            <Field label="Federal estimated paid">
-              <Input
-                type="number"
-                bind:value={fedEstimatedPaid}
-                oninput={scheduleRecalc}
-                prefix="$"
-                class="num"
-              />
-            </Field>
-
-            <Field label="State estimated paid">
-              <Input
-                type="number"
-                bind:value={stateEstimatedPaid}
-                oninput={scheduleRecalc}
-                prefix="$"
-                class="num"
-              />
-            </Field>
+              <Field label="State estimated paid">
+                <Input
+                  type="number"
+                  bind:value={stateEstimatedPaid}
+                  oninput={() => edit('payments')}
+                  prefix="$"
+                  class="num"
+                />
+              </Field>
+            </FormStack>
           </Card>
+
+          {#if spouseSavedNotCounted}
+            <p class="caption spouse-note">
+              Your spouse's figures are saved but not counted on this return.
+            </p>
+          {/if}
 
           <div class="input-meta caption">
             <span>Q{data.quarter} {data.tax_year}</span>
@@ -517,9 +661,18 @@
                   title={false}
                 />)</span
               >
-              <span class="breakdown-val num">{fmtDollar(data.se_income_ytd)}</span>
+              <span class="breakdown-val num">{fmtDollar(data.earners.you.se_income_ytd)}</span>
               {#if showState}<span class="breakdown-val num"></span>{/if}
             </div>
+            {#if spouseFigures && showSpouseSeIncome}
+              <div class="record-row record-row--tree">
+                <span class="breakdown-label"
+                  >Spouse's SE income (net, year to date) <span class="caption">entered</span></span
+                >
+                <span class="breakdown-val num">{fmtDollar(spouseFigures.se_income_ytd)}</span>
+                {#if showState}<span class="breakdown-val num"></span>{/if}
+              </div>
+            {/if}
             {#if data.se_income_in_progress}
               <div class="record-row record-row--tree">
                 <span class="breakdown-label"
@@ -570,17 +723,27 @@
                   where available, with January as the minimum span, so an incomplete month is not
                   normally scaled as a full month.
                 {/if}
-                {#if data.w2_months < 12}
-                  W-2 income is projected from those {data.annualization_months} months to
-                  {data.w2_months} months of employment (the job ending early), and never falls below
-                  the amount already earned.
-                {:else}
-                  W-2 income is projected from the same {data.annualization_months} months to a full year.
-                {/if}
+                W-2 income is projected from the same {data.annualization_months} months to a full year.
+                {#each w2ShortJobs as job (job.whose)}
+                  {job.whose} W-2 income is projected to {job.months} months of employment instead (the
+                  job ending early), and never falls below the amount already earned.
+                {/each}
               </p>
             </Disclosure>
 
             <div class="record-group micro-label">Self-employment tax</div>
+            {#if spouseFigures && bothOweSe}
+              <div class="record-row record-row--tree">
+                <span class="breakdown-label">Your SE tax</span>
+                <span class="breakdown-val num">{fmtDollar(data.earners.you.se_tax)}</span>
+                {#if showState}<span class="breakdown-val num dim">n/a</span>{/if}
+              </div>
+              <div class="record-row record-row--tree">
+                <span class="breakdown-label">Spouse's SE tax</span>
+                <span class="breakdown-val num">{fmtDollar(spouseFigures.se_tax)}</span>
+                {#if showState}<span class="breakdown-val num dim">n/a</span>{/if}
+              </div>
+            {/if}
             <div class="record-row record-row--tree">
               <span class="breakdown-label">SE tax</span>
               <span class="breakdown-val num">{fmtDollar(data.se_tax)}</span>
@@ -603,8 +766,10 @@
                 SE tax is 15.3% (12.4% Social Security + 2.9% Medicare) on {fmtPct(
                   data.se_taxable_fraction,
                 )} of net SE income. The taxable base is {fmtDollar(seTaxableBase)}.
-                {#if seTaxableBase > 0 && seTaxableBase < 400}
-                  Under $400 of net earnings there is no SE tax.
+                {#if underSeFloor}
+                  {spouseFigures
+                    ? 'A spouse with under $400 of net earnings owes no SE tax.'
+                    : 'Under $400 of net earnings there is no SE tax.'}
                 {/if}
                 {socialSecurityNote}
                 Half of SE tax ({fmtDollar(data.half_se_deduction)}) is an above-the-line deduction
@@ -913,6 +1078,11 @@
   /* Inputs */
   .input-section :global(.input-card) {
     gap: var(--space-2);
+  }
+
+  .spouse-note {
+    margin: var(--space-1) 0 0;
+    padding: 0 var(--space-1);
   }
 
   .input-meta {

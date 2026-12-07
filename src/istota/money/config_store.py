@@ -39,6 +39,7 @@ from istota.money.core import rules as rule_engine
 from istota.money.core.models import (
     ClientConfig,
     CompanyConfig,
+    EarnerInputs,
     InvoicingConfig,
     MonarchConfig,
     MonarchCredentials,
@@ -1439,13 +1440,39 @@ class _Unset:
 
 UNSET = _Unset()
 
+EARNERS = ("you", "spouse")
+
+# The `tax_settings` key for each EarnerInputs field. Yours has no SE key:
+# your SE income is always the ledger's, never stored or entered.
+_EARNER_W2_KEYS = (
+    ("wages", "income"),
+    ("ss_wages", "ss_wages"),
+    ("federal_withholding", "federal_withholding"),
+    ("state_withholding", "state_withholding"),
+    ("w2_months", "months"),
+)
+_EARNER_KEY_PREFIX = {"you": "w2.", "spouse": "spouse.w2."}
+_SPOUSE_SE_KEY = "spouse.se.income_ytd"
+
+
+def _earner_keys(who: str) -> dict[str, str]:
+    """EarnerInputs field name -> `tax_settings` key, for one spouse."""
+    keys = {field: _EARNER_KEY_PREFIX[who] + suffix for field, suffix in _EARNER_W2_KEYS}
+    if who == "spouse":
+        keys["se_income_ytd"] = _SPOUSE_SE_KEY
+    return keys
+
+
+# `tax_settings` key -> (earner, field), for `_tax_scalar`.
+_EARNER_KEY_FIELDS = {
+    key: (who, field) for who in EARNERS for field, key in _earner_keys(who).items()
+}
+
 _TAX_SCALAR_KEYS = (
     "filing_status",
     "tax_year",
     "state",
-    "w2.income",
-    "w2.federal_withholding",
-    "w2.state_withholding",
+    *_EARNER_KEY_FIELDS,
     "estimated_payments.federal",
     "estimated_payments.state",
     "options.enable_qbi_deduction",
@@ -1456,19 +1483,24 @@ _TAX_SCALAR_KEYS = (
 )
 
 # Scalars whose 0 is a value rather than "unset": stored unless None.
+# Social Security wages of 0 are a W-2 exempt from it; None is "same as wages".
 _TAX_ZERO_IS_A_VALUE = frozenset({
     "safe_harbor.prior_year_agi",
     "safe_harbor.prior_year_state_agi",
+    "w2.ss_wages",
+    "spouse.w2.ss_wages",
 })
 
+# Scalars whose default is not zero, deleted when they hold it.
+_TAX_NONZERO_DEFAULTS = {"w2.months": 12, "spouse.w2.months": 12}
+
 # The money amounts on a TaxConfig, by field name (the name the web PUT and
-# the CLI use). None is allowed for each: it unsets the field.
+# the CLI use). None is allowed for each: it unsets the field. Each spouse's
+# W-2 and SE amounts are under `you` / `spouse`, checked by
+# `validate_earner_inputs`.
 # The bound keeps the estimate's arithmetic (a 1.1 multiplier, sums) finite.
 _TAX_AMOUNT_LIMIT = 1e15
 TAX_AMOUNT_FIELDS = (
-    "w2_income",
-    "w2_federal_withholding",
-    "w2_state_withholding",
     "federal_estimated_paid",
     "state_estimated_paid",
     "prior_year_federal_tax",
@@ -1484,23 +1516,111 @@ def validate_tax_amounts(values: dict[str, Any]) -> None:
     A non-finite float or a string stores fine and then breaks the estimate
     on the way out: arithmetic on a string raises, and Starlette will not
     render NaN or Infinity. Keys that are not amounts are ignored.
-    """
-    def usable(value: Any) -> bool:
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
-            return False
-        try:
-            return abs(float(value)) < _TAX_AMOUNT_LIMIT
-        except OverflowError:  # an int too large for a float
-            return False
 
+    ``you`` and ``spouse``, when present, are checked by
+    :func:`validate_earner_inputs`: a partial dict, or a config's own
+    :class:`EarnerInputs`.
+    """
     for key in TAX_AMOUNT_FIELDS:
         if key not in values:
             continue
         value = values[key]
         if value is None:
             continue
-        if not usable(value):
+        if not _usable_tax_amount(value):
             raise ValueError(f"{key} must be a number under 1e15: {value!r}")
+    for who in EARNERS:
+        if who not in values:
+            continue
+        earner = values[who]
+        if isinstance(earner, EarnerInputs):
+            earner = earner_inputs_dict(earner, who)
+        validate_earner_inputs(who, earner)
+
+
+def _usable_tax_amount(value: Any) -> bool:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return abs(float(value)) < _TAX_AMOUNT_LIMIT
+    except OverflowError:  # an int too large for a float
+        return False
+
+
+def _usable_w2_months(value: Any) -> bool:
+    return not isinstance(value, bool) and isinstance(value, int) and 1 <= value <= 12
+
+
+def _legacy_w2_months(value: Any) -> Any:
+    """A months figure the old page stored unchecked, brought into 1 to 12.
+
+    The projection never falls below the amount already earned, so 0 or a
+    negative projected as 1 does, and anything over 12 as 12 does. A fraction
+    is rounded. Anything else is returned as it is, for the caller to refuse.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return value
+    if not math.isfinite(value):
+        return value
+    return min(12, max(1, int(round(value))))
+
+
+def earner_inputs_dict(earner: EarnerInputs, who: str) -> dict:
+    """One spouse's stored inputs as plain data; yours without the ledger's SE income."""
+    return {field: getattr(earner, field) for field in _earner_keys(who)}
+
+
+def validate_earner_inputs(who: str, values: Any) -> None:
+    """Refuse one spouse's inputs before any is stored.
+
+    ``values`` is a partial dict of :class:`EarnerInputs` field names. An
+    unknown field is refused, and ``se_income_ytd`` is one on ``you``: your
+    SE income has one source, the ledger. Amounts are finite numbers, as in
+    :func:`validate_tax_amounts`, and None unsets one; ``ss_wages`` of None
+    means "same as wages" and otherwise must be at least 0; ``w2_months`` is
+    a whole number from 1 to 12. The spouse's SE income may be negative.
+    """
+    if not isinstance(values, dict):
+        raise ValueError(f"{who} must be an object of income fields")
+    unknown = sorted(set(values) - set(_earner_keys(who)))
+    if unknown:
+        raise ValueError(f"{who}: unknown keys: {unknown}")
+    for field, value in values.items():
+        name = f"{who}.{field}"
+        if field == "w2_months":
+            if not _usable_w2_months(value):
+                raise ValueError(f"{name} must be a whole number from 1 to 12: {value!r}")
+            continue
+        if value is None:
+            continue
+        if not _usable_tax_amount(value):
+            raise ValueError(f"{name} must be a number under 1e15: {value!r}")
+        if field == "ss_wages" and value < 0:
+            raise ValueError(f"{name} must be 0 or more: {value!r}")
+
+
+def earner_inputs_from_toml(tax: dict, who: str) -> dict:
+    """One spouse's inputs present in a parsed ``[tax]`` table, by field name.
+
+    The TOML path of each is its `tax_settings` key: ``[tax.w2]`` is yours,
+    ``[tax.spouse.w2]`` and ``[tax.spouse.se]`` the spouse's. A field the
+    file leaves out is absent from the result, so a merge can leave it alone.
+    Raises ``ValueError`` on a section that is not a table.
+    """
+    found: dict[str, Any] = {}
+    for field, key in _earner_keys(who).items():
+        *sections, name = key.split(".")
+        node: Any = tax
+        for depth, section in enumerate(sections):
+            node = node.get(section)
+            if node is None:
+                break
+            if not isinstance(node, dict):
+                path = ".".join(["tax", *sections[:depth + 1]])
+                raise ValueError(f"{path} must be a table")
+        if isinstance(node, dict) and name in node:
+            found[field] = node[name]
+    return found
 
 
 def tax_config_from_toml_dict(data: dict) -> TaxConfig:
@@ -1509,7 +1629,6 @@ def tax_config_from_toml_dict(data: dict) -> TaxConfig:
     Accepts both the wrapped ``[tax]`` form and a flat top-level dict.
     """
     tax = data.get("tax", data)
-    w2 = tax.get("w2", {}) or {}
     options = tax.get("options", {}) or {}
     accounts = tax.get("accounts", {}) or {}
     safe_harbor = tax.get("safe_harbor", {}) or {}
@@ -1520,9 +1639,8 @@ def tax_config_from_toml_dict(data: dict) -> TaxConfig:
         filing_status=tax.get("filing_status", "mfj"),
         tax_year=tax.get("tax_year", 2026),
         state=(tax.get("state") or "").upper(),
-        w2_income=w2.get("income", 0),
-        w2_federal_withholding=w2.get("federal_withholding", 0),
-        w2_state_withholding=w2.get("state_withholding", 0),
+        you=EarnerInputs(**earner_inputs_from_toml(tax, "you")),
+        spouse=EarnerInputs(**earner_inputs_from_toml(tax, "spouse")),
         federal_estimated_paid=estimated.get("federal", 0),
         state_estimated_paid=estimated.get("state", 0),
         enable_qbi_deduction=options.get("enable_qbi_deduction", False),
@@ -1579,15 +1697,17 @@ def tax_to_toml_dict(cfg: TaxConfig) -> dict:
     }
     if cfg.state:
         tax["state"] = cfg.state
-    w2: dict[str, Any] = {}
-    if cfg.w2_income:
-        w2["income"] = cfg.w2_income
-    if cfg.w2_federal_withholding:
-        w2["federal_withholding"] = cfg.w2_federal_withholding
-    if cfg.w2_state_withholding:
-        w2["state_withholding"] = cfg.w2_state_withholding
-    if w2:
-        tax["w2"] = w2
+    for who in EARNERS:
+        earner = getattr(cfg, who)
+        for field, key in _earner_keys(who).items():
+            value = getattr(earner, field)
+            if _is_tax_default(key, value):
+                continue
+            *sections, name = key.split(".")
+            node = tax
+            for section in sections:
+                node = node.setdefault(section, {})
+            node[name] = value
 
     estimated: dict[str, Any] = {}
     if cfg.federal_estimated_paid:
@@ -1696,9 +1816,8 @@ def load_tax(db_path: Path | str) -> TaxConfig:
         filing_status=filing_status,
         tax_year=tax_year,
         state=state,
-        w2_income=scalars.get("w2.income", 0),
-        w2_federal_withholding=scalars.get("w2.federal_withholding", 0),
-        w2_state_withholding=scalars.get("w2.state_withholding", 0),
+        you=_load_earner(scalars, "you"),
+        spouse=_load_earner(scalars, "spouse"),
         federal_estimated_paid=scalars.get("estimated_payments.federal", 0),
         state_estimated_paid=scalars.get("estimated_payments.state", 0),
         enable_qbi_deduction=scalars.get("options.enable_qbi_deduction", False),
@@ -1746,14 +1865,7 @@ def save_tax(
     init_db(db_path)
     with _connect(db_path) as conn:
         for key in _TAX_SCALAR_KEYS:
-            value = _tax_scalar(cfg, key)
-            if value is None or (
-                key not in _TAX_ZERO_IS_A_VALUE and (value == 0 or value is False)
-            ):
-                # Don't write zero/false defaults — keep the DB lean.
-                _kv_delete(conn, "tax_settings", key)
-            else:
-                _kv_set(conn, "tax_settings", key, value)
+            _store_tax_scalar(conn, key, _tax_scalar(cfg, key))
         # Always write filing_status + tax_year (load needs them).
         _kv_set(conn, "tax_settings", "filing_status", cfg.filing_status)
         _kv_set(conn, "tax_settings", "tax_year", cfg.tax_year)
@@ -1791,6 +1903,81 @@ def save_tax(
                     conn, cfg.tax_year, cfg.state.upper(), cfg.filing_status,
                     cfg.state_brackets, cfg.state_standard_deduction,
                 )
+
+
+def _load_earner(scalars: dict[str, Any], who: str) -> EarnerInputs:
+    stored = {
+        field: scalars[key] for field, key in _earner_keys(who).items() if key in scalars
+    }
+    return EarnerInputs(**stored)
+
+
+def _is_tax_default(key: str, value: Any) -> bool:
+    """Whether a `tax_settings` scalar holds its default, so is neither stored nor exported.
+
+    None, and 0 or False unless the key's 0 is a value, and 12 for a W-2's months.
+    """
+    return (
+        value is None
+        or (key in _TAX_NONZERO_DEFAULTS and value == _TAX_NONZERO_DEFAULTS[key])
+        or (key not in _TAX_ZERO_IS_A_VALUE and (value == 0 or value is False))
+    )
+
+
+def _store_tax_scalar(conn: sqlite3.Connection, key: str, value: Any) -> None:
+    """Write one `tax_settings` scalar, or delete it when it holds its default.
+
+    Defaults are not stored, to keep the table lean.
+    """
+    if _is_tax_default(key, value):
+        _kv_delete(conn, "tax_settings", key)
+    else:
+        _kv_set(conn, "tax_settings", key, value)
+
+
+def update_tax_inputs(
+    db_path: Path | str,
+    *,
+    you: dict | _Unset = UNSET,
+    spouse: dict | _Unset = UNSET,
+    federal_estimated_paid: float | None | _Unset = UNSET,
+    state_estimated_paid: float | None | _Unset = UNSET,
+) -> None:
+    """Write the taxes page's inputs, and only those keys, in one transaction.
+
+    ``you`` and ``spouse`` are partial dicts of :class:`EarnerInputs` field
+    names; a field absent from the dict is left alone, and ``ss_wages`` of
+    None stores "same as wages". ``se_income_ytd`` is accepted for the spouse
+    only. Not :func:`save_tax`, which rewrites the SE patterns and every
+    scalar: the page writes on each debounced edit, and would race the
+    patterns and settings pages. Raises ``ValueError`` before writing anything
+    if :func:`validate_tax_amounts` refuses a value.
+    """
+    given: dict[str, Any] = {
+        name: value
+        for name, value in (
+            ("you", you),
+            ("spouse", spouse),
+            ("federal_estimated_paid", federal_estimated_paid),
+            ("state_estimated_paid", state_estimated_paid),
+        )
+        if value is not UNSET
+    }
+    validate_tax_amounts(given)
+    init_db(db_path)
+    with _connect(db_path) as conn:
+        for who in EARNERS:
+            keys = _earner_keys(who)
+            for field, value in given.get(who, {}).items():
+                _store_tax_scalar(conn, keys[field], value)
+        if "federal_estimated_paid" in given:
+            _store_tax_scalar(
+                conn, "estimated_payments.federal", given["federal_estimated_paid"],
+            )
+        if "state_estimated_paid" in given:
+            _store_tax_scalar(
+                conn, "estimated_payments.state", given["state_estimated_paid"],
+            )
 
 
 # =============================================================================
@@ -2080,6 +2267,123 @@ def migrate_tax_schedules(db_path: Path | str) -> int:
     return written
 
 
+_TAX_EARNERS_MIGRATION_MARKER = "tax_earners_migrated_v1"
+# The taxes page's old copy of the W-2 and payment inputs, in `kv_store`.
+_LEGACY_TAX_INPUTS_KEY = "tax_inputs"
+
+
+def _has_kv_store(conn: sqlite3.Connection) -> bool:
+    # `kv_store` is money.db's tracking schema, not this module's.
+    return conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'kv_store'",
+    ).fetchone() is not None
+
+
+def _legacy_tax_inputs(conn: sqlite3.Connection) -> dict | None:
+    """The page's saved inputs, {} when there are none, None when unreadable."""
+    if not _has_kv_store(conn):
+        return {}
+    row = conn.execute(
+        "SELECT value FROM kv_store WHERE key = ?", (_LEGACY_TAX_INPUTS_KEY,),
+    ).fetchone()
+    if row is None:
+        return {}
+    try:
+        saved = json.loads(row["value"])
+    except (TypeError, ValueError):
+        return None
+    return saved if isinstance(saved, dict) else None
+
+
+def migrate_tax_earners(db_path: Path | str) -> bool:
+    """Move the one stored W-2 and the page's saved inputs into per-spouse keys.
+
+    One-time and markered. Before this, the W-2 and the estimated payments
+    lived twice, as `tax_settings` keys and as the taxes page's `tax_inputs`
+    row in `kv_store`, the page's copy winning per field, and the estimate
+    took the W-2 to be the spouse's on a joint return. Each figure is resolved
+    that way, then filed under the spouse on `mfj` and under you otherwise, so
+    no estimate moves. The `tax_inputs` row is deleted.
+
+    A saved input that is unreadable, or a value in it the validators would
+    refuse, is passed over for the `tax_settings` value, with one WARNING
+    naming the database and never the contents. Returns True when it ran.
+    """
+    init_db(db_path)
+    if get_meta(db_path, _TAX_EARNERS_MIGRATION_MARKER):
+        return False
+
+    with _connect(db_path) as conn:
+        # Held to the commit, so a second process running this at once waits
+        # and then sees the marker rather than moving already-moved figures.
+        conn.execute("BEGIN IMMEDIATE")
+        if conn.execute(
+            "SELECT 1 FROM schema_meta WHERE key = ?", (_TAX_EARNERS_MIGRATION_MARKER,),
+        ).fetchone():
+            return False
+
+        settings = _kv_all(conn, "tax_settings")
+        status = settings.get("filing_status", "mfj")
+        if status not in FILING_STATUSES:
+            status = "mfj"
+        saved = _legacy_tax_inputs(conn)
+        passed_over = saved is None
+        saved = saved or {}
+
+        def legacy(saved_key: str, settings_key: str | None, default: Any) -> Any:
+            nonlocal passed_over
+            value = saved.get(saved_key)
+            if saved_key == "w2_months":
+                value = _legacy_w2_months(value)
+            if value is not None:
+                usable = (
+                    _usable_w2_months(value) if saved_key == "w2_months"
+                    else _usable_tax_amount(value)
+                )
+                if usable:
+                    return value
+                passed_over = True
+            if settings_key is not None and settings.get(settings_key) is not None:
+                return settings[settings_key]
+            return default
+
+        w2 = {
+            "wages": legacy("w2_income", "w2.income", 0),
+            "federal_withholding": legacy(
+                "w2_federal_withholding", "w2.federal_withholding", 0,
+            ),
+            "state_withholding": legacy("w2_state_withholding", "w2.state_withholding", 0),
+            "w2_months": legacy("w2_months", None, 12),
+        }
+        federal_paid = legacy("federal_estimated_paid", "estimated_payments.federal", 0)
+        state_paid = legacy("state_estimated_paid", "estimated_payments.state", 0)
+
+        who = "spouse" if status == "mfj" else "you"
+        if who == "spouse":
+            for key in _earner_keys("you").values():
+                _kv_delete(conn, "tax_settings", key)
+        keys = _earner_keys(who)
+        for field, value in w2.items():
+            _store_tax_scalar(conn, keys[field], value)
+        _store_tax_scalar(conn, "estimated_payments.federal", federal_paid)
+        _store_tax_scalar(conn, "estimated_payments.state", state_paid)
+
+        if _has_kv_store(conn):
+            conn.execute("DELETE FROM kv_store WHERE key = ?", (_LEGACY_TAX_INPUTS_KEY,))
+        conn.execute(
+            "INSERT INTO schema_meta(key, value) VALUES (?, '1') "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (_TAX_EARNERS_MIGRATION_MARKER,),
+        )
+    if passed_over:
+        logger.warning(
+            "money_tax_inputs_passed_over db=%s: the taxes page's saved inputs "
+            "were unreadable or held an unusable value; the settings were used",
+            db_path,
+        )
+    return True
+
+
 def _tax_scalar(cfg: TaxConfig, key: str) -> Any:
     if key == "filing_status":
         return cfg.filing_status
@@ -2087,12 +2391,9 @@ def _tax_scalar(cfg: TaxConfig, key: str) -> Any:
         return cfg.tax_year
     if key == "state":
         return cfg.state
-    if key == "w2.income":
-        return cfg.w2_income
-    if key == "w2.federal_withholding":
-        return cfg.w2_federal_withholding
-    if key == "w2.state_withholding":
-        return cfg.w2_state_withholding
+    if key in _EARNER_KEY_FIELDS:
+        who, field = _EARNER_KEY_FIELDS[key]
+        return getattr(getattr(cfg, who), field)
     if key == "estimated_payments.federal":
         return cfg.federal_estimated_paid
     if key == "estimated_payments.state":

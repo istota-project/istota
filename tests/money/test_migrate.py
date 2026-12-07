@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
+from dataclasses import asdict, replace
 from pathlib import Path
 
 import pytest
 
 from istota.money import _migrate, config_store
 from istota.money.cli import UserContext
+from istota.money.core.models import EarnerInputs
 
 
 INVOICING_TOML = """\
@@ -165,7 +168,9 @@ class TestMigrateTax:
         _migrate.ensure_initialised(ctx)
         loaded = config_store.load_tax(ctx.db_path)
         assert loaded.tax_year == 2026
-        assert loaded.w2_income == 50000
+        # A legacy file's W-2 on a joint return was the spouse's.
+        assert loaded.spouse.wages == 50000
+        assert loaded.you.wages == 0
         assert loaded.federal_standard_deduction == 30000
 
 
@@ -667,3 +672,269 @@ class TestMigrateDoesNotClobberStoredConfig:
         assert config_store.get_category_map(ctx.db_path, None) == {
             "Internet Services (Reimbursed)": "Expenses:Internet-Services",
         }
+
+
+# =============================================================================
+# The one W-2 and the page's saved inputs → one set of figures per spouse
+# =============================================================================
+
+
+def _seed_legacy_tax(db_path: Path, settings: dict, blob=None) -> None:
+    """Write tax rows the way the store held them before each spouse had keys.
+
+    ``blob`` is the taxes page's ``tax_inputs`` row: a dict, raw text, or None
+    for no row.
+    """
+    from istota.money.db import init_db as tracking_init_db
+
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    config_store.init_db(db_path)
+    tracking_init_db(db_path)
+    with sqlite3.connect(db_path) as conn:
+        for key, value in settings.items():
+            conn.execute(
+                "INSERT INTO tax_settings(key, value) VALUES (?, ?)",
+                (key, json.dumps(value)),
+            )
+        if blob is not None:
+            conn.execute(
+                "INSERT INTO kv_store(key, value) VALUES ('tax_inputs', ?)",
+                (blob if isinstance(blob, str) else json.dumps(blob),),
+            )
+
+
+def _settings(db_path: Path) -> dict:
+    with sqlite3.connect(db_path) as conn:
+        return {
+            key: json.loads(value)
+            for key, value in conn.execute("SELECT key, value FROM tax_settings")
+        }
+
+
+def _blob_rows(db_path: Path) -> int:
+    with sqlite3.connect(db_path) as conn:
+        return conn.execute(
+            "SELECT COUNT(*) FROM kv_store WHERE key = 'tax_inputs'",
+        ).fetchone()[0]
+
+
+_LEGACY_W2 = {
+    "w2.income": 90_000,
+    "w2.federal_withholding": 12_000,
+    "w2.state_withholding": 4_000,
+    "estimated_payments.federal": 5_000,
+}
+
+
+class TestMigrateTaxEarners:
+    def test_joint_moves_the_w2_to_the_spouse(self, tmp_path):
+        db = tmp_path / "money.db"
+        _seed_legacy_tax(db, {"filing_status": "mfj", **_LEGACY_W2})
+        assert config_store.migrate_tax_earners(db) is True
+
+        settings = _settings(db)
+        assert not any(key.startswith("w2.") for key in settings)
+        assert settings["spouse.w2.income"] == 90_000
+        assert settings["spouse.w2.federal_withholding"] == 12_000
+        assert settings["spouse.w2.state_withholding"] == 4_000
+        assert settings["estimated_payments.federal"] == 5_000
+        cfg = config_store.load_tax(db)
+        assert cfg.you == EarnerInputs()
+        assert cfg.spouse == EarnerInputs(
+            wages=90_000, federal_withholding=12_000, state_withholding=4_000,
+        )
+
+    def test_no_status_is_joint(self, tmp_path):
+        db = tmp_path / "money.db"
+        _seed_legacy_tax(db, _LEGACY_W2)
+        config_store.migrate_tax_earners(db)
+        assert config_store.load_tax(db).spouse.wages == 90_000
+
+    @pytest.mark.parametrize("status", ["single", "hoh", "mfs"])
+    def test_any_other_status_keeps_it_yours(self, tmp_path, status):
+        db = tmp_path / "money.db"
+        _seed_legacy_tax(db, {"filing_status": status, **_LEGACY_W2})
+        config_store.migrate_tax_earners(db)
+
+        settings = _settings(db)
+        assert not any(key.startswith("spouse.") for key in settings)
+        cfg = config_store.load_tax(db)
+        assert cfg.you == EarnerInputs(
+            wages=90_000, federal_withholding=12_000, state_withholding=4_000,
+        )
+        assert cfg.spouse == EarnerInputs()
+
+    def test_the_saved_inputs_win_per_field(self, tmp_path):
+        db = tmp_path / "money.db"
+        _seed_legacy_tax(
+            db, {"filing_status": "single", **_LEGACY_W2},
+            blob={
+                "w2_income": 70_000, "w2_federal_withholding": None,
+                "state_estimated_paid": 800, "w2_months": 9,
+                "method": "safe_harbor",
+            },
+        )
+        config_store.migrate_tax_earners(db)
+
+        cfg = config_store.load_tax(db)
+        assert cfg.you == EarnerInputs(
+            wages=70_000, federal_withholding=12_000, state_withholding=4_000,
+            w2_months=9,
+        )
+        assert cfg.federal_estimated_paid == 5_000
+        assert cfg.state_estimated_paid == 800
+        assert _blob_rows(db) == 0
+
+    def test_saved_inputs_alone_on_a_joint_return(self, tmp_path):
+        db = tmp_path / "money.db"
+        _seed_legacy_tax(db, {}, blob={"w2_income": 50_000, "w2_months": 6})
+        config_store.migrate_tax_earners(db)
+        cfg = config_store.load_tax(db)
+        assert cfg.spouse == EarnerInputs(wages=50_000, w2_months=6)
+        assert cfg.you == EarnerInputs()
+
+    def test_nothing_to_move_writes_only_the_marker(self, tmp_path):
+        db = tmp_path / "money.db"
+        _seed_legacy_tax(db, {"filing_status": "mfj", "tax_year": 2026})
+        assert config_store.migrate_tax_earners(db) is True
+        assert _settings(db) == {"filing_status": "mfj", "tax_year": 2026}
+        assert config_store.get_meta(db, "tax_earners_migrated_v1")
+
+    def test_an_unreadable_blob_is_skipped_with_one_warning(self, tmp_path, caplog):
+        import logging
+
+        db = tmp_path / "money.db"
+        _seed_legacy_tax(db, {"filing_status": "single", **_LEGACY_W2}, blob="{not json")
+        with caplog.at_level(logging.WARNING, logger="istota.money.config_store"):
+            config_store.migrate_tax_earners(db)
+
+        assert config_store.load_tax(db).you.wages == 90_000
+        assert _blob_rows(db) == 0
+        warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+        assert len(warnings) == 1
+        assert str(db) in warnings[0]
+        assert "not json" not in warnings[0]
+
+    @pytest.mark.parametrize("saved, stored", [(0, 1), (-3, 1), (6.6, 7), (13, 12)])
+    def test_an_unchecked_saved_months_is_brought_into_range(self, tmp_path, saved, stored):
+        # The old page stored months unchecked and the projection used them;
+        # 0 and 1, or 13 and 12, project the same.
+        db = tmp_path / "money.db"
+        _seed_legacy_tax(
+            db, {"filing_status": "single", **_LEGACY_W2}, blob={"w2_months": saved},
+        )
+        config_store.migrate_tax_earners(db)
+        assert config_store.load_tax(db).you.w2_months == stored
+
+    def test_an_unusable_saved_value_falls_back_to_the_setting(self, tmp_path):
+        db = tmp_path / "money.db"
+        _seed_legacy_tax(
+            db, {"filing_status": "single", **_LEGACY_W2},
+            blob={"w2_income": "lots", "w2_months": 40},
+        )
+        config_store.migrate_tax_earners(db)
+        cfg = config_store.load_tax(db)
+        assert cfg.you.wages == 90_000
+        assert cfg.you.w2_months == 12
+
+    def test_a_second_run_changes_nothing(self, tmp_path):
+        db = tmp_path / "money.db"
+        _seed_legacy_tax(db, {"filing_status": "mfj", **_LEGACY_W2})
+        config_store.migrate_tax_earners(db)
+        # The user edits afterwards: their own W-2 now, and a different status.
+        config_store.update_tax_inputs(db, you={"wages": 30_000})
+        cfg = config_store.load_tax(db)
+        cfg.filing_status = "single"
+        config_store.save_tax(db, cfg, replace_collections=False)
+        before = _settings(db)
+
+        assert config_store.migrate_tax_earners(db) is False
+        assert _settings(db) == before
+
+    def test_ensure_initialised_runs_it(self, tmp_path):
+        ctx = _make_ctx(tmp_path)
+        _seed_legacy_tax(ctx.db_path, {"filing_status": "mfj", **_LEGACY_W2})
+        _migrate.ensure_initialised(ctx)
+        assert config_store.load_tax(ctx.db_path).spouse.wages == 90_000
+        assert config_store.get_meta(ctx.db_path, "tax_earners_migrated_v1")
+
+
+def _legacy_route_estimate(settings: dict, blob: dict, se_income_ytd: float):
+    """The estimate as the route computed it from the one W-2 and the saved inputs.
+
+    Each figure from the saved inputs when present, else the setting; the W-2
+    the spouse's on a joint return, yours otherwise; the ledger's SE income
+    always yours.
+    """
+    from istota.money.core.tax import estimate_quarterly_tax
+
+    def val(blob_key, settings_key):
+        value = blob.get(blob_key)
+        return value if value is not None else settings.get(settings_key, 0)
+
+    status = settings.get("filing_status", "mfj")
+    months = blob.get("w2_months", 12)
+    w2 = EarnerInputs(
+        wages=val("w2_income", "w2.income"),
+        federal_withholding=val("w2_federal_withholding", "w2.federal_withholding"),
+        state_withholding=val("w2_state_withholding", "w2.state_withholding"),
+        w2_months=months,
+    )
+    if status == "mfj":
+        you = EarnerInputs(se_income_ytd=se_income_ytd, w2_months=months)
+        spouse = w2
+    else:
+        you = replace(w2, se_income_ytd=se_income_ytd)
+        spouse = None
+    return estimate_quarterly_tax(
+        you=you, spouse=spouse,
+        federal_estimated_paid=val("federal_estimated_paid", "estimated_payments.federal"),
+        state_estimated_paid=val("state_estimated_paid", "estimated_payments.state"),
+        filing_status=status, tax_year=2026, prior_year_federal_tax=30_000,
+        enable_qbi=True, current_quarter=3, income_months=8, state="CA",
+    )
+
+
+def _migrated_estimate(db: Path, se_income_ytd: float):
+    from istota.money.core.tax import estimate_quarterly_tax
+
+    cfg = config_store.load_tax(db)
+    return estimate_quarterly_tax(
+        you=replace(cfg.you, se_income_ytd=se_income_ytd),
+        spouse=cfg.spouse if cfg.filing_status == "mfj" else None,
+        federal_estimated_paid=cfg.federal_estimated_paid,
+        state_estimated_paid=cfg.state_estimated_paid,
+        filing_status=cfg.filing_status, tax_year=2026, prior_year_federal_tax=30_000,
+        enable_qbi=True, current_quarter=3, income_months=8, state="CA",
+    )
+
+
+def _figures(result) -> dict:
+    out = asdict(result)
+    # The old route stamped the W-2's months on you as well as the spouse on a
+    # joint return; with no wages on you they project nothing.
+    for block in out["earners"].values():
+        if block is not None and block["wages_annualized"] == 0:
+            block.pop("w2_months", None)
+    return out
+
+
+class TestMigratedEstimateEqualsLegacy:
+    """A migrated config produces the estimate the old route gave."""
+
+    @pytest.mark.parametrize("status", ["mfj", "single"])
+    def test_same_estimate(self, tmp_path, status):
+        db = tmp_path / "money.db"
+        settings = {"filing_status": status, "tax_year": 2026, **_LEGACY_W2}
+        blob = {
+            "w2_income": 60_000, "w2_state_withholding": 3_000,
+            "state_estimated_paid": 1_000, "w2_months": 10,
+        }
+        _seed_legacy_tax(db, settings, blob=blob)
+        legacy = _legacy_route_estimate(settings, blob, se_income_ytd=48_000)
+
+        config_store.migrate_tax_earners(db)
+
+        migrated = _migrated_estimate(db, se_income_ytd=48_000)
+        assert legacy.federal_total_liability > 0
+        assert _figures(migrated) == _figures(legacy)
