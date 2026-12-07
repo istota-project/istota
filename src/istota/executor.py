@@ -7591,12 +7591,16 @@ def build_rules_section(
     scoped_path: str,
     user_email_addresses: list[str] | None,
     db_masked: bool,
+    email_withheld: bool = False,
+    files_withheld: bool = False,
 ) -> str:
     """The `## Important rules` block, for either privilege level.
 
     `scoped_path` is read only for a standard user, and rule 1 is where the two
     blocks used to disagree about what the rule even means: an admin is told
     whose resources are theirs, a standard user is told which directory is.
+    With `email_withheld` rule 2 drops its two email cases, and with
+    `files_withheld` a standard user is not told a directory is theirs (#1130).
     """
     user_id = _one_line(user_id)
     scoped_path = _one_line(scoped_path)
@@ -7611,11 +7615,16 @@ def build_rules_section(
             "1.",
             f"Only access resources that belong to user '{user_id}' as listed above."
             if is_admin
+            else f"Only access resources that belong to user '{user_id}' as listed above. You do NOT have access to the task database or other users' data."
+            if files_withheld
             else f"You can ONLY access files under {scoped_path}. You do NOT have access to the task database or other users' data.",
         ),
         (
             "2.",
-            "For sensitive actions, ask for confirmation EXCEPT:\n"
+            "For sensitive actions, ask for confirmation:\n"
+            "   - Modifying calendars, deleting files, sharing externally need confirmation"
+            if email_withheld
+            else "For sensitive actions, ask for confirmation EXCEPT:\n"
             f"   - Emails to the user's own addresses ({addresses}) do NOT need confirmation\n"
             "   - Emails to external addresses DO need confirmation\n"
             "   - Modifying calendars, deleting files, sharing externally need confirmation",
@@ -7894,9 +7903,16 @@ def build_prompt(
     display_bot_name = _one_line(config.bot_name)
     display_user_id = _one_line(task.user_id)
 
+    # A withheld scope's standing lines go with it (#1130): a guest's,
+    # correspondent's or SMS turn is not told where files live or how to mail.
+    files_withheld = "files" in (withheld_scopes or ())
+    email_withheld = "email" in (withheld_scopes or ())
+
     resource_sections = []
 
-    if config.has_workspace:
+    if files_withheld:
+        resource_sections.append("Your workspace is not available on this turn.")
+    elif config.has_workspace:
         resource_sections.append(
             f"Your workspace is at Users/{display_user_id}/, containing "
             f"shared/, inbox/, memories/, and your bot dir "
@@ -8181,7 +8197,9 @@ Execute the action you proposed. If you drafted an email, send it now via `istot
     ws_user_root = (
         config.workspace_root(task.user_id) if config.has_workspace else None
     )
-    if ws_user_root is not None:
+    if files_withheld:
+        file_tools = ""
+    elif ws_user_root is not None:
         # `_one_line` here as well as on the bare user id above: the path is
         # built from it, so a line break survives `Path` joining into the
         # system half.
@@ -8388,6 +8406,8 @@ Execute the action you proposed. If you drafted an email, send it now via `istot
         scoped_path=scoped_path,
         user_email_addresses=user_email_addresses,
         db_masked=db_masked,
+        email_withheld=email_withheld,
+        files_withheld=files_withheld,
     )
 
     # The citation frame. Unconditional whenever a snapshot exists, because the
@@ -8536,18 +8556,29 @@ Execute the action you proposed. If you drafted an email, send it now via `istot
     # Per-user plus-addressed email line
     per_user_email_line = ""
     # A public job has no `email` skill, and its model reads strangers' pages.
-    _per_user_email = None if reach is not None and reach.public else email_support.per_user_address(config, task.user_id)
+    # Nor does a turn that withholds it.
+    _per_user_email = (
+        None if email_withheld or (reach is not None and reach.public)
+        else email_support.per_user_address(config, task.user_id)
+    )
     if _per_user_email:
         per_user_email_line = f"\nPer-user email: {_one_line(_per_user_email)}"
 
     tools_section = ""
     if not task_is_tool_less(task):
+        email_tool_line = "" if email_withheld else (
+            "\n- Email: two commands exist — `istota-skill email send` sends immediately via SMTP, `istota-skill email output` writes a deferred reply file. Use `send` when the user asks you to email someone (this is the common case). Only use `output` when this task arrived as an incoming email (Source: email) and you are composing the reply. See the email skill for details."
+        )
+        # `file_tools` is empty with `files` withheld, so the list starts at
+        # the next line; the tail is empty with nothing below the Bash line.
+        tool_lines = f"{file_tools}{browser_tool}{web_tools}{bash_tool}".lstrip("\n")
+        tool_tail = f"{cli_skills_section}{db_tool_line}{email_tool_line}{shared_credentials_line}{secret_link_line}"
+        if tool_tail:
+            tool_lines += f"\n{tool_tail}"
         tools_section = f"""## Available tools
 
 You have access to:
-{file_tools}{browser_tool}{web_tools}{bash_tool}
-{cli_skills_section}{db_tool_line}
-- Email: two commands exist — `istota-skill email send` sends immediately via SMTP, `istota-skill email output` writes a deferred reply file. Use `send` when the user asks you to email someone (this is the common case). Only use `output` when this task arrived as an incoming email (Source: email) and you are composing the reply. See the email skill for details.{shared_credentials_line}{secret_link_line}
+{tool_lines}
 
 """
 
