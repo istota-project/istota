@@ -33,6 +33,12 @@ literals:
    an independent axis: a surface that is not an external room view is never a
    fan-out target, so the field means nothing there.
 
+A fourth fact sits here because this is the one table of surfaces, not because
+it is a room question: ``assurance``, ``strong`` or ``weak``. It answers both
+"is the sender the account holder" and "who else can read what we send", on
+one axis, because every weak surface is weak on both. Read it for a task
+through `assurance_for_source_type`.
+
 Bidirectional sync is not a field, because it is not a property a surface has:
 a surface is bidirectional for a room when (1) is not ``None`` and (2) is not
 ``None``. A ``sync`` flag would let an operator ask for states no surface can
@@ -112,6 +118,7 @@ from typing import Literal
 RoomRole = Literal["member", "guest"]
 RoomView = Literal["canonical", "external"]
 UserTurnMirror = Literal["as_user", "attributed"]
+Assurance = Literal["strong", "weak"]
 
 
 @dataclass(frozen=True)
@@ -135,11 +142,16 @@ class SurfaceRoomFacts:
     implementer reading ``as_user`` off this table and posting an external
     correspondent's raw body into a room would be committing a content-safety
     failure, not a routing one.
+
+    ``assurance`` is how far a turn on this surface can be trusted to come from
+    the account holder, and how private what we send there is. Not on
+    `TransportCapabilities`: this table is its one copy.
     """
 
     room_role: RoomRole | None
     room_view: RoomView | None
     user_turn_mirror: UserTurnMirror | None
+    assurance: Assurance
 
 
 # Every surface name `transport.make_registry` can produce, and only those: the
@@ -157,11 +169,15 @@ class SurfaceRoomFacts:
 # through `monkeypatch`: every reader resolves this global per call, so a direct
 # mutation leaks into every later test in the same worker.
 SURFACES: dict[str, SurfaceRoomFacts] = {
+    # A Nextcloud account on the operator's own server.
     "talk": SurfaceRoomFacts(
         room_role="member", room_view="external", user_turn_mirror="as_user",
+        assurance="strong",
     ),
+    # A session cookie plus the origin check.
     "web": SurfaceRoomFacts(
         room_role="member", room_view="canonical", user_turn_mirror=None,
+        assurance="strong",
     ),
     # Guest: an email threaded back into a room joins that room's transcript and
     # never mints one. No room view — see the durable-place test above. Email's
@@ -178,31 +194,48 @@ SURFACES: dict[str, SurfaceRoomFacts] = {
     # it. That question's domain is `source_type` values rather than surface
     # names, so it stays where it is. The two sets being equal is a
     # coincidence, not a derivation.
+    #
+    # Weak: a sender is spoofable apart from DMARC, which has its own machinery
+    # (correspondent turns, sender flags).
     "email": SurfaceRoomFacts(
         room_role="guest", room_view=None, user_turn_mirror=None,
+        assurance="weak",
     ),
+    # Outbound only, to a topic whoever knows its name can read.
     "ntfy": SurfaceRoomFacts(
         room_role=None, room_view=None, user_turn_mirror=None,
+        assurance="weak",
     ),
+    # TASKS.md sits in the user's tree, which any of the user's tasks can write.
     "istota_file": SurfaceRoomFacts(
         room_role=None, room_view=None, user_turn_mirror=None,
+        assurance="weak",
     ),
+    # A local terminal on the host.
     "repl": SurfaceRoomFacts(
         room_role=None, room_view=None, user_turn_mirror=None,
+        assurance="strong",
     ),
     # Phone threads own rooms but show only their own sends and replies, not
     # the whole canonical transcript. Metered sends must be selected explicitly;
     # neither assistant fan-out nor user-turn mirroring targets these bindings.
+    #
+    # SMS is weak: a spoofable sender id, a SIM swap or clone, plaintext through
+    # carriers. WhatsApp is an account bound to a device, end-to-end on Baileys;
+    # re-registering the number moves the account off the user's phone, which
+    # they see.
     "sms": SurfaceRoomFacts(
         room_role="member", room_view=None, user_turn_mirror=None,
+        assurance="weak",
     ),
     "whatsapp": SurfaceRoomFacts(
         room_role="member", room_view=None, user_turn_mirror=None,
+        assurance="strong",
     ),
 }
 
 _NO_FACTS = SurfaceRoomFacts(
-    room_role=None, room_view=None, user_turn_mirror=None,
+    room_role=None, room_view=None, user_turn_mirror=None, assurance="weak",
 )
 
 
@@ -337,3 +370,18 @@ def origin_surface_for_source_type(source_type: object) -> str | None:
     if not isinstance(source_type, str):
         return None
     return source_type if source_type in SURFACES else None
+
+
+def assurance_for_source_type(source_type: object) -> str:
+    """``"strong"`` or ``"weak"`` for a task's source type.
+
+    The surface's own fact for a surface-named source type; ``"strong"`` for
+    ``cli`` (the local shell, which is not a transport); ``"weak"`` for
+    everything else, so an unknown or synthetic source type fails closed.
+
+    ``cli`` is answered here rather than given a row, because `SURFACES` holds
+    transport names only and two tests hold it against the registry.
+    """
+    if source_type == "cli":
+        return "strong"
+    return _facts(origin_surface_for_source_type(source_type)).assurance
