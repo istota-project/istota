@@ -597,6 +597,9 @@ async def dispatch(
 async def cmd_help(ctx: CommandContext):
     lines = ["**Available commands:**", ""]
     for name, (_, help_text) in sorted(COMMANDS.items()):
+        # `dispatch`'s own rule, so the list offers nothing it would refuse.
+        if ctx.weak and COMMAND_WEAK.get(name, "refused") == "refused":
+            continue
         lines.append(f"- `!{name}` -- {help_text}")
     lines.append("")
     lines.append("**Per-task model override:**")

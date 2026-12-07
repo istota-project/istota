@@ -373,6 +373,31 @@ class TestCmdHelp:
         ):
             assert needle in result, needle
 
+    async def test_sms_lists_only_what_sms_may_use(self, make_config):
+        """A command SMS refuses is left out of `!help` there: listing it would
+        offer what the next text is refused. A checked one stays, since some of
+        its verbs work."""
+        from istota.commands import COMMAND_WEAK, COMMANDS
+
+        config = make_config()
+        with db.get_db(config.db_path) as conn:
+            sms = await cmd_help(_ctx(config, conn, surface="sms"))
+            talk = await cmd_help(_ctx(config, conn, surface="talk"))
+
+        listed_sms = {name for name in COMMANDS if f"`!{name}`" in sms}
+        listed_talk = {name for name in COMMANDS if f"`!{name}`" in talk}
+        assert listed_talk == set(COMMANDS)
+        assert listed_sms == {name for name in COMMANDS if COMMAND_WEAK[name] != "refused"}
+        for name in ("memory", "search", "export", "trust"):
+            assert f"`!{name}`" not in sms, name
+        for name in ("help", "stop", "confirm", "cron", "drafts"):
+            assert f"`!{name}`" in sms, name
+
+    async def test_help_by_sms_through_dispatch(self, make_config):
+        result = await _dispatch(make_config(), "!help", None, surface="sms")
+        assert "`!stop`" in result.text
+        assert "`!memory`" not in result.text
+
 
 # =============================================================================
 # TestParseTaskId
