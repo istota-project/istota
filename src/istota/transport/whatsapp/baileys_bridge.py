@@ -345,6 +345,17 @@ ENV_MEDIA_DIR = "ISTOTA_BAILEYS_MEDIA_DIR"
 _ACTIVE_BRIDGE: "BaileysBridge | None" = None
 
 
+def _close_status(value) -> int | str:
+    """The WhatsApp close code a `fatal` frame carries, or ``"unknown"``.
+
+    The sidecar sends 0 when Baileys gave it no code, so only a positive
+    int counts.
+    """
+    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+        return value
+    return "unknown"
+
+
 def set_active_bridge(bridge: "BaileysBridge | None") -> None:
     """Publish the bridge this process's sends go through.
 
@@ -4067,18 +4078,32 @@ class BaileysBridge:
                 # clears the latch, so a re-pair re-arms it, which is the
                 # transition an operator wants to hear about twice.
                 self._call_back(self._on_fatal, reason, label="fatal")
+        status = _close_status(payload.get("status"))
         if repeated:
-            logger.debug("whatsapp.baileys.fatal reason=%s permanent=False", reason)
+            logger.debug(
+                "whatsapp.baileys.fatal reason=%s status=%s permanent=False",
+                reason, status,
+            )
             return
         if not permanent:
             self._session_down_logged = True
+        # An ordinary close that reconnects in seconds is a WARNING (#1116):
+        # a session that stays down has its own ERROR line and alert past
+        # SESSION_DOWN_ALERT_SECONDS. A 405 stays ERROR, since a refused
+        # client version is not fixed by reconnecting.
+        level = (
+            logging.WARNING
+            if not permanent and reason == FATAL_DISCONNECTED
+            else logging.ERROR
+        )
         # Branched, because only the permanent arm refuses anything: `_send`'s
         # gate is `fatal_is_permanent`, so a transient fatal clears `ready` and
         # sends carry on. Telling an operator their sends are blocked when they
         # are not is how a real outage gets read as the usual noise.
-        logger.error(
-            "whatsapp.baileys.fatal reason=%s permanent=%s: %s",
-            reason, permanent,
+        logger.log(
+            level,
+            "whatsapp.baileys.fatal reason=%s status=%s permanent=%s: %s",
+            reason, status, permanent,
             "WhatsApp sends are refused until the session is re-paired"
             if permanent else
             "the session reported a fault; sends are still attempted",
