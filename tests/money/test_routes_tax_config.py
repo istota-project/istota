@@ -1101,3 +1101,41 @@ class TestNoMethodToggle:
         assert resp.status_code == 200
         assert "method" not in resp.json()
         assert "method" not in load_tax_inputs(ctx.db_path)
+
+
+class TestTheOneW2AsEarners:
+    """Until the store holds both spouses, the one W-2 is placed as before:
+    the spouse's on a joint return, yours otherwise."""
+
+    def _config(self, ctx, status):
+        config_store.save_tax(ctx.db_path, TaxConfig(
+            tax_year=2026, filing_status=status, w2_income=100_000,
+        ))
+
+    def test_joint_puts_the_w2_on_the_spouse(self, ctx, client):
+        self._config(ctx, "mfj")
+        body = client.get(f"{API}/tax/estimate?quarter=4&year=2026").json()
+        # The projection depends on today's date, so compare the placement.
+        wages = body["w2_income_annualized"]
+        assert wages >= 100_000
+        assert body["earners"]["spouse"]["wages_annualized"] == wages
+        assert body["earners"]["you"]["wages_annualized"] == 0
+        assert body["se_ss_wages"] == 0
+
+    def test_single_puts_the_w2_on_you(self, ctx, client):
+        self._config(ctx, "single")
+        body = client.get(f"{API}/tax/estimate?quarter=4&year=2026").json()
+        wages = body["w2_income_annualized"]
+        assert wages >= 100_000
+        assert body["earners"]["spouse"] is None
+        assert body["earners"]["you"]["wages_annualized"] == wages
+        assert body["se_ss_wages"] == wages
+
+    def test_recalculate_keeps_the_saved_months(self, ctx, client):
+        self._config(ctx, "mfj")
+        body = client.post(
+            f"{API}/tax/estimate", json={"quarter": 4, "year": 2026, "w2_months": 8},
+        ).json()
+        assert body["w2_months"] == 8
+        get = client.get(f"{API}/tax/estimate?quarter=4&year=2026").json()
+        assert get["w2_months"] == 8

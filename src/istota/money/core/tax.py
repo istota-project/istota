@@ -20,7 +20,7 @@ from datetime import date
 from decimal import Decimal
 from pathlib import Path
 
-from istota.money.core.models import QuarterlyTaxEstimate, TaxConfig
+from istota.money.core.models import EarnerInputs, QuarterlyTaxEstimate, TaxConfig
 from istota.money.core.tax_data import (
     DEFAULT_INSTALLMENT_SCHEDULE,
     SafeHarborRule,
@@ -704,85 +704,84 @@ def _project_full_year(ytd: float, months_elapsed: int, target_months: int) -> f
     return max(projected, ytd)
 
 
-def estimate_quarterly_tax(
-    se_income_ytd: float,
-    w2_income: float,
-    w2_federal_withholding: float,
-    w2_state_withholding: float,
-    federal_estimated_paid: float,
-    state_estimated_paid: float,
+def _earner_figures(
+    earner: EarnerInputs,
+    months: int,
+    config: TaxConfig | None,
+    tax_year: int,
+) -> dict:
+    """One spouse's annualized income and their own Schedule SE.
+
+    SE income annualizes by 12 / months, keeping a negative YTD negative. W-2
+    wages and withholding project from ``months`` to the earner's own
+    ``w2_months``, never below YTD. Box 3 left unset is box 1.
+    """
+    se_ytd = earner.se_income_ytd
+    se_annualized = max(se_ytd, se_ytd * (12 / months))
+    ss_wages_ytd = earner.wages if earner.ss_wages is None else earner.ss_wages
+    wages_annualized = _project_full_year(earner.wages, months, earner.w2_months)
+    ss_wages_annualized = _project_full_year(ss_wages_ytd, months, earner.w2_months)
+    se_tax, half_se = compute_se_tax(
+        se_annualized, config=config, year=tax_year, w2_ss_wages=ss_wages_annualized,
+    )
+    return {
+        "se_income_ytd": se_ytd,
+        "se_income_annualized": se_annualized,
+        "se_net_earnings": se_net_earnings(se_annualized, config, tax_year),
+        "se_tax": se_tax,
+        "half_se_deduction": half_se,
+        "wages_annualized": wages_annualized,
+        "ss_wages_annualized": ss_wages_annualized,
+        "ss_wage_base_left": max(0.0, ss_wage_base(config, tax_year) - ss_wages_annualized),
+        # Stand-in for box 5: box 3 is box 5 capped at the wage base, and box 1
+        # leaves out pre-tax deferrals box 5 includes.
+        "medicare_wages": max(wages_annualized, ss_wages_annualized),
+        "federal_withholding": _project_full_year(
+            earner.federal_withholding, months, earner.w2_months,
+        ),
+        "state_withholding": _project_full_year(
+            earner.state_withholding, months, earner.w2_months,
+        ),
+        "w2_months": earner.w2_months,
+    }
+
+
+def _annual_liability(
+    you: EarnerInputs,
+    spouse: EarnerInputs | None,
+    months: int,
+    *,
     filing_status: str,
     tax_year: int,
-    prior_year_federal_tax: float = 0,
-    prior_year_state_tax: float = 0,
-    prior_year_agi: float | None = None,
-    prior_year_state_agi: float | None = None,
-    enable_qbi: bool = False,
-    current_quarter: int = 1,
-    w2_months: int = 12,
-    income_months: int | None = None,
-    config: TaxConfig | None = None,
-    state: str = "",
-) -> QuarterlyTaxEstimate:
-    """Compute estimated quarterly tax payment.
+    enable_qbi: bool,
+    config: TaxConfig | None,
+    state_code: str,
+) -> dict:
+    """The year's federal and state liability from ``months`` of income.
 
-    current_quarter is the payment quarter (1-4), not the calendar quarter.
-
-    income_months is the number of months of income the YTD figures actually
-    span. When None it defaults to the full IRS annualization period for the
-    quarter (3/5/8/12). Callers that know the real date should pass the
-    date-capped value from ``annualization_months(quarter, year, today)`` so a
-    payment quarter whose period hasn't elapsed yet doesn't annualize partial
-    data as if a full period existed.
-
-    w2_months is the expected number of months the W-2 job will last this year
-    (default 12). W-2 income/withholding is projected from income_months to
-    w2_months, and never falls below the YTD amount already earned.
-
-    The installments work from the required annual payment: federally, the
-    smaller of 90% of this year's projected tax and the prior-year tax, at 110%
-    when prior_year_agi exceeds the threshold or is None (unknown); for the
-    state, its own bundled rule (``state_safe_harbor``), or the federal rule
-    where none is bundled. Each installment is the smaller of the annualized
-    installment and the regular one, by Form 2210 Schedule AI.
-
-    Two figures are left for the year. ``*_required_remaining`` is what the
-    required annual payment still asks for after withholding and estimated
-    payments, the amount that avoids an underpayment penalty.
-    ``*_net_due`` is the projected balance at filing: the whole liability less
-    the same payments.
+    Schedule SE runs per earner; AGI, the Additional Medicare Tax (one
+    combined threshold, Form 8959), QBI (one joint figure, so a loss nets
+    against a profit) and the state's starting income run over their sums.
     """
-    from istota.money.config_store import FILING_STATUS_LABELS
+    earners = {
+        "you": _earner_figures(you, months, config, tax_year),
+        "spouse": None if spouse is None else _earner_figures(
+            spouse, months, config, tax_year,
+        ),
+    }
+    counted = [e for e in earners.values() if e is not None]
 
-    months = income_months if income_months is not None else annualization_months(
-        current_quarter, tax_year
-    )
-    months = max(1, months)
-
-    # SE income annualizes by 12 / months (x4, x2.4, x1.5, x1 for full periods).
-    se_annualized = max(se_income_ytd, se_income_ytd * (12 / months))
-    # W-2 wages + withholding project from the same elapsed months to the
-    # expected employment months, never below YTD.
-    w2_annualized = _project_full_year(w2_income, months, w2_months)
-    fed_withholding_annual = _project_full_year(w2_federal_withholding, months, w2_months)
-    state_withholding_annual = _project_full_year(w2_state_withholding, months, w2_months)
-
-    # Schedule SE line 8a: the filer's own SS wages, with the W-2 figure standing
-    # in for box 3. A joint return's one figure is taken to be the spouse's.
-    se_ss_wages = 0.0 if filing_status == "mfj" else w2_annualized
-    se_tax, half_se = compute_se_tax(
-        se_annualized, config=config, year=tax_year, w2_ss_wages=se_ss_wages,
-    )
-    resolved_wage_base = ss_wage_base(config, tax_year)
+    se_annualized = sum(e["se_income_annualized"] for e in counted)
+    wages_annualized = sum(e["wages_annualized"] for e in counted)
+    se_tax = sum(e["se_tax"] for e in counted)
+    half_se = sum(e["half_se_deduction"] for e in counted)
 
     # AGI: gross income minus above-the-line deductions (half SE is above-the-line)
-    federal_agi = se_annualized + w2_annualized - half_se
+    federal_agi = se_annualized + wages_annualized - half_se
 
-    # Additional Medicare Tax: 0.9% on combined earned income above threshold.
-    # Applies to total wages + SE earnings (after 92.35% factor).
+    # Additional Medicare Tax: 0.9% on Medicare wages plus SE earnings over
+    # the status's one threshold.
     fed_rates = federal_rates(tax_year)
-    se_frac = se_taxable_fraction(config, tax_year)
-    se_taxable_for_medicare = se_net_earnings(se_annualized, config, tax_year)
     amt_threshold = (
         (fed_rates.additional_medicare_threshold(filing_status) if fed_rates else 0)
         or ADDITIONAL_MEDICARE_THRESHOLD.get(filing_status, 200_000)
@@ -791,7 +790,8 @@ def estimate_quarterly_tax(
         (fed_rates.payroll.additional_medicare_rate
          if fed_rates and fed_rates.payroll else 0) or ADDITIONAL_MEDICARE_RATE
     )
-    additional_medicare = max(0, (w2_annualized + se_taxable_for_medicare) - amt_threshold) * amt_rate
+    medicare_earnings = sum(e["medicare_wages"] + e["se_net_earnings"] for e in counted)
+    additional_medicare = max(0, medicare_earnings - amt_threshold) * amt_rate
 
     # QBI deduction: 20% of qualified business income, with caps and phase-out.
     # First pass: get standard deduction for the taxable income cap.
@@ -830,27 +830,138 @@ def estimate_quarterly_tax(
         federal_agi, filing_status, tax_year,
         qbi_deduction=qbi_deduction, config=config,
     )
-    federal_total_liability = fed_tax + se_tax + additional_medicare
 
     # State. `starts_from` picks which federal figure the state's tax is based
     # on; California takes AGI, which already carries the half-SE deduction.
-    state_code = (state or (config.state if config else "") or "").upper()
     meta = load_tax_rates().state_meta(state_code) if state_code else None
     starts_from = meta.starts_from if meta else "federal_agi"
     state_agi = state_starting_income(
         starts_from,
         federal_agi=federal_agi,
         federal_taxable_income=fed_taxable,
-        gross_compensation=se_annualized + w2_annualized,
+        gross_compensation=se_annualized + wages_annualized,
     )
     state_result = compute_state_tax(
         state_agi, state_code, filing_status, tax_year, config=config,
     )
-    state_tax = state_result.tax
     # A state we cannot compute contributes no AGI figure either — rendering
     # one beside an unavailable liability reads as a partial answer.
     if not state_result.available:
         state_agi = 0.0
+
+    return {
+        "earners": earners,
+        "se_income_annualized": se_annualized,
+        "wages_annualized": wages_annualized,
+        "se_tax": se_tax,
+        "half_se_deduction": half_se,
+        "additional_medicare_tax": additional_medicare,
+        "federal_agi": federal_agi,
+        "qbi_deduction": qbi_deduction,
+        "federal_standard_deduction": fed_std_ded,
+        "federal_taxable_income": fed_taxable,
+        "federal_tax": fed_tax,
+        "federal_total_liability": fed_tax + se_tax + additional_medicare,
+        "state_starts_from": starts_from,
+        "state_agi": state_agi,
+        "state_result": state_result,
+    }
+
+
+def estimate_quarterly_tax(
+    you: EarnerInputs,
+    spouse: EarnerInputs | None,
+    federal_estimated_paid: float,
+    state_estimated_paid: float,
+    filing_status: str,
+    tax_year: int,
+    prior_year_federal_tax: float = 0,
+    prior_year_state_tax: float = 0,
+    prior_year_agi: float | None = None,
+    prior_year_state_agi: float | None = None,
+    enable_qbi: bool = False,
+    current_quarter: int = 1,
+    income_months: int | None = None,
+    config: TaxConfig | None = None,
+    state: str = "",
+) -> QuarterlyTaxEstimate:
+    """Compute estimated quarterly tax payment.
+
+    ``you`` carries the ledger's SE income and your own W-2; ``spouse`` is
+    counted only on a joint return, and is ignored on any other status.
+
+    current_quarter is the payment quarter (1-4), not the calendar quarter.
+
+    income_months is the number of months of income the YTD figures actually
+    span. When None it defaults to the full IRS annualization period for the
+    quarter (3/5/8/12). Callers that know the real date should pass the
+    date-capped value from ``annualization_months(quarter, year, today)`` so a
+    payment quarter whose period hasn't elapsed yet doesn't annualize partial
+    data as if a full period existed.
+
+    Each earner's ``w2_months`` is the number of months their W-2 job lasts
+    this year. Their W-2 income and withholding project from income_months to
+    it, and never fall below the YTD amount already earned.
+
+    The installments work from the required annual payment: federally, the
+    smaller of 90% of this year's projected tax and the prior-year tax, at 110%
+    when prior_year_agi exceeds the threshold or is None (unknown); for the
+    state, its own bundled rule (``state_safe_harbor``), or the federal rule
+    where none is bundled. Each installment is the smaller of the annualized
+    installment and the regular one, by Form 2210 Schedule AI.
+
+    Two figures are left for the year. ``*_required_remaining`` is what the
+    required annual payment still asks for after withholding and estimated
+    payments, the amount that avoids an underpayment penalty.
+    ``*_net_due`` is the projected balance at filing: the whole liability less
+    the same payments.
+    """
+    from istota.money.config_store import FILING_STATUS_LABELS
+
+    months = income_months if income_months is not None else annualization_months(
+        current_quarter, tax_year
+    )
+    months = max(1, months)
+
+    if filing_status != "mfj":
+        spouse = None
+    state_code = (state or (config.state if config else "") or "").upper()
+    year = _annual_liability(
+        you, spouse, months,
+        filing_status=filing_status, tax_year=tax_year, enable_qbi=enable_qbi,
+        config=config, state_code=state_code,
+    )
+    earners = year["earners"]
+    counted = [e for e in earners.values() if e is not None]
+    counted_inputs = [you] if spouse is None else [you, spouse]
+
+    se_income_ytd = sum(e.se_income_ytd for e in counted_inputs)
+    w2_income = sum(e.wages for e in counted_inputs)
+    # The months the page explains the W-2 projection by: the shortest job
+    # among the earners holding one, else yours.
+    w2_months = min(
+        (e.w2_months for e in counted_inputs if e.wages > 0), default=you.w2_months,
+    )
+    se_annualized = year["se_income_annualized"]
+    w2_annualized = year["wages_annualized"]
+    se_tax = year["se_tax"]
+    half_se = year["half_se_deduction"]
+    additional_medicare = year["additional_medicare_tax"]
+    federal_agi = year["federal_agi"]
+    qbi_deduction = year["qbi_deduction"]
+    fed_taxable = year["federal_taxable_income"]
+    fed_std_ded = year["federal_standard_deduction"]
+    fed_tax = year["federal_tax"]
+    federal_total_liability = year["federal_total_liability"]
+    starts_from = year["state_starts_from"]
+    state_agi = year["state_agi"]
+    state_result = year["state_result"]
+    state_tax = state_result.tax
+    fed_withholding_annual = sum(e["federal_withholding"] for e in counted)
+    state_withholding_annual = sum(e["state_withholding"] for e in counted)
+    fed_rates = federal_rates(tax_year)
+    se_frac = se_taxable_fraction(config, tax_year)
+    resolved_wage_base = ss_wage_base(config, tax_year)
 
     quarters_remaining = max(1, 5 - current_quarter)
 
@@ -966,7 +1077,7 @@ def estimate_quarterly_tax(
         state_quarterly_amount=state_quarterly,
         quarters_remaining=quarters_remaining,
         ss_wage_base=resolved_wage_base,
-        se_ss_wages=se_ss_wages,
+        earners=earners,
         se_taxable_fraction=se_frac,
         state_installment_schedule=list(state_cumulative),
         prior_year_agi=prior_year_agi,

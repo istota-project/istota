@@ -134,6 +134,45 @@ def _se_income_in_progress(ledger_path, config, months: int, today) -> dict | No
     return {"through": today.isoformat(), "amount": amount}
 
 
+def _legacy_earners(
+    filing_status: str,
+    *,
+    se_income_ytd: float,
+    w2_income: float,
+    w2_federal_withholding: float,
+    w2_state_withholding: float,
+    w2_months: int,
+):
+    """The one stored W-2 as earners, the way the estimate used to read it.
+
+    Temporary, until the store holds each spouse's figures: on a joint return
+    the W-2 is the spouse's, otherwise yours. The ledger's SE income is
+    always yours.
+    """
+    from istota.money.core.models import EarnerInputs
+
+    w2 = dict(
+        wages=w2_income,
+        federal_withholding=w2_federal_withholding,
+        state_withholding=w2_state_withholding,
+        w2_months=w2_months,
+    )
+    if filing_status == "mfj":
+        you = EarnerInputs(se_income_ytd=se_income_ytd, w2_months=w2_months)
+        return you, EarnerInputs(**w2)
+    return EarnerInputs(se_income_ytd=se_income_ytd, **w2), None
+
+
+def _estimate_response(result, se_income_in_progress) -> dict:
+    return {
+        "status": "ok",
+        **result.__dict__,
+        # The taxes page still reads the wage-base figure from here.
+        "se_ss_wages": result.earners["you"]["ss_wages_annualized"],
+        "se_income_in_progress": se_income_in_progress,
+    }
+
+
 def _resolve_user_ledger(user_ctx: UserContext, ledger_name: str | None):
     if not user_ctx.ledgers:
         return None
@@ -1582,11 +1621,17 @@ async def api_tax_estimate(
         v = saved.get(key)
         return v if v is not None else fallback
 
-    result = estimate_quarterly_tax(
+    you, spouse = _legacy_earners(
+        config.filing_status,
         se_income_ytd=se_income_ytd,
         w2_income=_val("w2_income", config.w2_income),
         w2_federal_withholding=_val("w2_federal_withholding", config.w2_federal_withholding),
         w2_state_withholding=_val("w2_state_withholding", config.w2_state_withholding),
+        w2_months=saved.get("w2_months", 12),
+    )
+    result = estimate_quarterly_tax(
+        you=you,
+        spouse=spouse,
         federal_estimated_paid=_val("federal_estimated_paid", config.federal_estimated_paid),
         state_estimated_paid=_val("state_estimated_paid", config.state_estimated_paid),
         filing_status=config.filing_status,
@@ -1597,16 +1642,11 @@ async def api_tax_estimate(
         prior_year_state_agi=config.prior_year_state_agi,
         enable_qbi=config.enable_qbi_deduction,
         current_quarter=current_quarter,
-        w2_months=saved.get("w2_months", 12),
         income_months=months,
         config=config,
         state=config.state,
     )
-    return {
-        "status": "ok",
-        **result.__dict__,
-        "se_income_in_progress": se_income_in_progress,
-    }
+    return _estimate_response(result, se_income_in_progress)
 
 
 @router.post("/tax/estimate")
@@ -1685,11 +1725,17 @@ async def api_tax_estimate_recalculate(
         except Exception:
             pass
 
-    result = estimate_quarterly_tax(
+    you, spouse = _legacy_earners(
+        config.filing_status,
         se_income_ytd=se_income_ytd,
         w2_income=w2_income,
         w2_federal_withholding=w2_fed_wh,
         w2_state_withholding=w2_state_wh,
+        w2_months=w2_months,
+    )
+    result = estimate_quarterly_tax(
+        you=you,
+        spouse=spouse,
         federal_estimated_paid=fed_est_paid,
         state_estimated_paid=state_est_paid,
         filing_status=config.filing_status,
@@ -1700,16 +1746,11 @@ async def api_tax_estimate_recalculate(
         prior_year_state_agi=config.prior_year_state_agi,
         enable_qbi=config.enable_qbi_deduction,
         current_quarter=current_quarter,
-        w2_months=w2_months,
         income_months=months,
         config=config,
         state=config.state,
     )
-    return {
-        "status": "ok",
-        **result.__dict__,
-        "se_income_in_progress": se_income_in_progress,
-    }
+    return _estimate_response(result, se_income_in_progress)
 
 
 # =============================================================================

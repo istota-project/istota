@@ -22,7 +22,15 @@ from istota.money.core.tax import (
     se_net_earnings,
     ANNUALIZATION_PERIOD_END_MONTH,
 )
-from istota.money.core.models import TaxConfig
+from istota.money.core.models import EarnerInputs, TaxConfig
+
+
+def _earner(se=0, wages=0, *, ss=None, fed_wh=0, state_wh=0, months=12):
+    """One spouse's year-to-date figures: SE income, W-2 box 1, box 3 and so on."""
+    return EarnerInputs(
+        wages=wages, ss_wages=ss, federal_withholding=fed_wh,
+        state_withholding=state_wh, w2_months=months, se_income_ytd=se,
+    )
 
 
 class TestComputeSeTax:
@@ -105,8 +113,8 @@ class TestSeTaxFloor:
         # (§1402(b)(2) excludes it from the term), so the 0.9% Additional
         # Medicare Tax is on the wages alone: (300,000 - 250,000) × 0.9%.
         r = estimate_quarterly_tax(
-            se_income_ytd=433, w2_income=300_000, w2_federal_withholding=0,
-            w2_state_withholding=0, federal_estimated_paid=0,
+            you=_earner(se=433), spouse=_earner(wages=300_000),
+            federal_estimated_paid=0,
             state_estimated_paid=0, filing_status="mfj", tax_year=2026,
             current_quarter=4, income_months=12,
         )
@@ -121,14 +129,12 @@ class TestOwnWagesReduceSocialSecurityBase:
     Schedule SE (2026) lines 7 to 10: line 9 is the wage base ($184,500) less
     the filer's Social Security wages, floored at zero, and the 12.4% applies
     to the smaller of line 6 and line 9. 26 U.S.C. §1402(b)(1) says the same.
-    On a single return the W-2 wages can only be the filer's own; on a joint
-    return the estimate treats them as the spouse's.
+    Only the SE earner's own wages count; a spouse's W-2 leaves the base alone.
     """
 
-    def _estimate(self, w2, status):
+    def _estimate(self, status, *, you, spouse=None):
         return estimate_quarterly_tax(
-            se_income_ytd=100_000, w2_income=w2, w2_federal_withholding=0,
-            w2_state_withholding=0, federal_estimated_paid=0,
+            you=you, spouse=spouse, federal_estimated_paid=0,
             state_estimated_paid=0, filing_status=status, tax_year=2026,
             current_quarter=4, income_months=12,
         )
@@ -136,22 +142,61 @@ class TestOwnWagesReduceSocialSecurityBase:
     def test_single_wages_at_the_wage_base_leave_medicare_only(self):
         # Line 9 = 184,500 - 184,500 = 0, so SE tax is line 11 alone:
         # 92,350 × 2.9% = 2,678.15. The estimate charged 14,129.55.
-        r = self._estimate(184_500, "single")
+        r = self._estimate("single", you=_earner(se=100_000, wages=184_500))
         assert round(r.se_tax, 2) == 2678.15
         assert r.half_se_deduction == r.se_tax / 2
-        assert r.se_ss_wages == 184_500
+        assert r.earners["you"]["ss_wages_annualized"] == 184_500
+        assert r.earners["you"]["ss_wage_base_left"] == 0
 
     def test_single_wages_below_the_base_cap_the_social_security_part(self):
         # Line 9 = 184,500 - 150,000 = 34,500, smaller than line 6 (92,350).
         # Line 10 = 34,500 × 12.4% = 4,278.00; line 11 = 2,678.15.
-        r = self._estimate(150_000, "single")
+        r = self._estimate("single", you=_earner(se=100_000, wages=150_000))
         assert round(r.se_tax, 2) == 6956.15
 
-    def test_joint_return_treats_the_wages_as_the_spouses(self):
-        # Unchanged: the W-2 figure is not subtracted, so the full 15.3%.
-        r = self._estimate(184_500, "mfj")
+    def test_a_spouses_wages_leave_your_base_alone(self):
+        # The W-2 is the spouse's, so the full 15.3% on your SE income.
+        r = self._estimate(
+            "mfj", you=_earner(se=100_000), spouse=_earner(wages=184_500),
+        )
         assert round(r.se_tax, 2) == 14129.55
-        assert r.se_ss_wages == 0
+        assert r.earners["you"]["ss_wages_annualized"] == 0
+        assert r.earners["you"]["ss_wage_base_left"] == 184_500
+
+    def test_your_own_wages_on_a_joint_return_use_up_your_base(self):
+        # The same household with the W-2 on you: Medicare only, as single.
+        r = self._estimate("mfj", you=_earner(se=100_000, wages=184_500))
+        assert round(r.se_tax, 2) == 2678.15
+
+    def test_your_own_box_3_reduces_the_base(self):
+        # Box 1 of 120,000 after deferrals, box 3 of 150,000: line 8a is box 3,
+        # so 34,500 of base is left, as in the case above.
+        r = self._estimate(
+            "mfj", you=_earner(se=100_000, wages=120_000, ss=150_000),
+        )
+        assert round(r.se_tax, 2) == 6956.15
+        assert r.earners["you"]["ss_wage_base_left"] == 34_500
+        # Box 3 is still not income: AGI counts box 1.
+        assert r.w2_income_annualized == 120_000
+
+    def test_box_3_unset_is_box_1(self):
+        unset = self._estimate("single", you=_earner(se=100_000, wages=150_000))
+        same = self._estimate(
+            "single", you=_earner(se=100_000, wages=150_000, ss=150_000),
+        )
+        assert unset.se_tax == same.se_tax
+        assert unset.earners["you"] == same.earners["you"]
+
+    def test_box_3_of_zero_leaves_the_whole_base(self):
+        # A W-2 exempt from Social Security: wages, no Social Security wages.
+        r = self._estimate("single", you=_earner(se=100_000, wages=150_000, ss=0))
+        assert round(r.se_tax, 2) == 14129.55
+        assert r.earners["you"]["ss_wage_base_left"] == 184_500
+
+    def test_box_3_over_the_base_leaves_medicare_only(self):
+        r = self._estimate("single", you=_earner(se=100_000, wages=150_000, ss=200_000))
+        assert round(r.se_tax, 2) == 2678.15
+        assert r.earners["you"]["ss_wage_base_left"] == 0
 
     def test_compute_se_tax_takes_the_wages(self):
         se_tax, _ = compute_se_tax(100_000, year=2026, w2_ss_wages=150_000)
@@ -268,9 +313,143 @@ class TestParityWithTheOneW2Estimate:
     @pytest.mark.parametrize("name", sorted(_PARITY))
     def test_the_figures_are_unchanged(self, name):
         inputs, expected = _PARITY[name]
-        r = estimate_quarterly_tax(**_PARITY_COMMON, **inputs)
+        inputs = dict(inputs)
+        w2 = _earner(
+            wages=inputs.pop("w2_income"),
+            fed_wh=inputs.pop("w2_federal_withholding"),
+            state_wh=inputs.pop("w2_state_withholding"),
+            months=inputs.pop("w2_months", 12),
+        )
+        se = inputs.pop("se_income_ytd")
+        # The one W-2 was the spouse's on a joint return and yours otherwise.
+        if inputs["filing_status"] == "mfj":
+            you, spouse = _earner(se=se), w2
+        else:
+            you, spouse = EarnerInputs(**{**w2.__dict__, "se_income_ytd": se}), None
+        r = estimate_quarterly_tax(you=you, spouse=spouse, **_PARITY_COMMON, **inputs)
         got = {field: getattr(r, field) for field in expected}
         assert got == pytest.approx(expected, abs=0.005)
+
+
+def _joint(you, spouse, *, status="mfj", **kw):
+    args = dict(
+        you=you, spouse=spouse, federal_estimated_paid=0, state_estimated_paid=0,
+        filing_status=status, tax_year=2026, current_quarter=4, income_months=12,
+    )
+    args.update(kw)
+    return estimate_quarterly_tax(**args)
+
+
+class TestEachSpouseHasTheirOwnScheduleSe:
+    """Schedule SE is per person; AGI, QBI and Additional Medicare are joint.
+
+    2026: wage base 184,500, net earnings 92.35% of profit, 15.3% under the
+    base. 100,000 of profit is 14,129.55 of SE tax, 60,000 is 8,477.73.
+    """
+
+    def test_two_schedule_se_figures_are_summed(self):
+        r = _joint(_earner(se=100_000), _earner(se=60_000))
+        assert round(r.earners["you"]["se_tax"], 2) == 14129.55
+        assert round(r.earners["spouse"]["se_tax"], 2) == 8477.73
+        assert round(r.se_tax, 2) == 22607.28
+        assert r.half_se_deduction == pytest.approx(r.se_tax / 2)
+        assert r.se_income_annualized == 160_000
+        assert r.se_income_ytd == 160_000
+
+    def test_one_base_each(self):
+        # 200,000 each: one person's 184,700 of earnings would pass the base
+        # once; two people's pass it once each, so each pays the cap.
+        r = _joint(_earner(se=200_000), _earner(se=200_000))
+        one = compute_se_tax(200_000, year=2026)[0]
+        assert r.se_tax == pytest.approx(2 * one)
+
+    def test_a_spouse_under_the_floor_owes_none_and_you_are_unaffected(self):
+        r = _joint(_earner(se=100_000), _earner(se=433))
+        assert r.earners["spouse"]["se_tax"] == 0
+        assert r.earners["spouse"]["se_net_earnings"] == 0
+        assert round(r.se_tax, 2) == 14129.55
+
+    def test_a_spouses_loss_leaves_your_se_tax_and_reduces_agi_and_qbi(self):
+        # The spouse's W-2 keeps taxable income high enough that the 20%
+        # cap does not bind, so QBI moves by 20% of the loss.
+        profit = _joint(
+            _earner(se=200_000), _earner(wages=100_000), enable_qbi=True,
+        )
+        loss = _joint(
+            _earner(se=200_000), _earner(se=-20_000, wages=100_000), enable_qbi=True,
+        )
+        assert loss.earners["spouse"]["se_tax"] == 0
+        assert loss.earners["spouse"]["se_income_annualized"] == -20_000
+        assert loss.se_tax == profit.se_tax
+        assert loss.federal_agi == pytest.approx(profit.federal_agi - 20_000)
+        assert loss.qbi_deduction == pytest.approx(profit.qbi_deduction - 4_000)
+
+    def test_a_spouse_is_ignored_off_a_joint_return(self):
+        alone = _joint(_earner(se=100_000), None, status="single")
+        with_spouse = _joint(
+            _earner(se=100_000), _earner(se=60_000, wages=90_000), status="single",
+        )
+        assert with_spouse.earners["spouse"] is None
+        assert with_spouse.federal_total_liability == alone.federal_total_liability
+        assert with_spouse.federal_agi == alone.federal_agi
+        assert with_spouse.se_income_ytd == 100_000
+
+    def test_no_spouse_on_a_joint_return_is_you_alone(self):
+        r = _joint(_earner(se=100_000), None)
+        assert r.earners["spouse"] is None
+        same = _joint(_earner(se=100_000), _earner())
+        assert same.federal_total_liability == r.federal_total_liability
+
+    def test_additional_medicare_uses_the_larger_of_box_1_and_box_3(self):
+        # Your box 1 is 120,000 after 30,000 of deferrals; box 3 is 150,000.
+        # The spouse's 200,000 of profit is 184,700 of earnings.
+        # (150,000 + 184,700 - 250,000) × 0.9% = 762.30. Box 1 would give 492.30.
+        r = _joint(_earner(wages=120_000, ss=150_000), _earner(se=200_000))
+        assert r.earners["you"]["medicare_wages"] == 150_000
+        assert round(r.additional_medicare_tax, 2) == 762.30
+        # AGI still counts box 1.
+        assert r.w2_income_annualized == 120_000
+
+    def test_additional_medicare_has_one_joint_threshold(self):
+        # 150,000 of wages each: under 250,000 alone, 50,000 over together.
+        r = _joint(_earner(wages=150_000), _earner(wages=150_000))
+        assert round(r.additional_medicare_tax, 2) == 450.00
+
+    def test_each_w2_projects_to_its_own_months(self):
+        # Five months in: 50,000 each, a 10-month job and a full-year one.
+        r = _joint(
+            _earner(wages=50_000, fed_wh=5_000, months=10),
+            _earner(wages=50_000, fed_wh=5_000, months=12),
+            current_quarter=2, income_months=5,
+        )
+        assert r.earners["you"]["wages_annualized"] == 100_000
+        assert r.earners["spouse"]["wages_annualized"] == 120_000
+        assert r.w2_income_annualized == 220_000
+        assert r.w2_income == 100_000
+        assert r.federal_withholding == 10_000 + 12_000
+        assert r.w2_months == 10
+
+    def test_the_earner_block(self):
+        r = _joint(
+            _earner(se=30_000, wages=60_000, ss=70_000, fed_wh=6_000, state_wh=2_000),
+            None, current_quarter=2, income_months=6,
+        )
+        assert r.earners["you"] == pytest.approx({
+            "se_income_ytd": 30_000,
+            "se_income_annualized": 60_000,
+            "se_net_earnings": 55_410,
+            # 44,500 of base left: 44,500 × 12.4% + 55,410 × 2.9%.
+            "se_tax": 7_124.89,
+            "half_se_deduction": 3_562.445,
+            "wages_annualized": 120_000,
+            "ss_wages_annualized": 140_000,
+            "ss_wage_base_left": 44_500,
+            "medicare_wages": 140_000,
+            "federal_withholding": 12_000,
+            "state_withholding": 4_000,
+            "w2_months": 12,
+        })
+        assert r.earners["spouse"] is None
 
 
 class TestApplyBrackets:
@@ -395,8 +574,7 @@ class TestYearSpecificFederalRates:
         # partly phased out under the new one.
         agi = 403_500 + 120_000
         common = dict(
-            se_income_ytd=agi, w2_income=0, w2_federal_withholding=0,
-            w2_state_withholding=0, federal_estimated_paid=0,
+            you=_earner(se=agi), spouse=None, federal_estimated_paid=0,
             state_estimated_paid=0, filing_status="mfj", enable_qbi=True,
             current_quarter=4, income_months=12,
         )
@@ -480,10 +658,8 @@ class TestAdditionalMedicareTax:
     def test_below_threshold_mfj(self):
         # Combined income below $250K MFJ threshold: no additional Medicare
         result = estimate_quarterly_tax(
-            se_income_ytd=50_000,
-            w2_income=0,
-            w2_federal_withholding=0,
-            w2_state_withholding=0,
+            you=_earner(se=50_000),
+            spouse=None,
             federal_estimated_paid=0,
             state_estimated_paid=0,
             filing_status="mfj",
@@ -496,10 +672,8 @@ class TestAdditionalMedicareTax:
     def test_above_threshold_mfj(self):
         # SE income high enough that combined > $250K
         result = estimate_quarterly_tax(
-            se_income_ytd=100_000,  # annualized to $400K
-            w2_income=0,
-            w2_federal_withholding=0,
-            w2_state_withholding=0,
+            you=_earner(se=100_000),  # annualized to $400K
+            spouse=None,
             federal_estimated_paid=0,
             state_estimated_paid=0,
             filing_status="mfj",
@@ -515,10 +689,8 @@ class TestAdditionalMedicareTax:
     def test_combined_w2_and_se(self):
         # W-2 + SE combined exceeds threshold
         result = estimate_quarterly_tax(
-            se_income_ytd=25_000,  # annualized to $100K
-            w2_income=50_000,  # annualized to $200K
-            w2_federal_withholding=7_500,
-            w2_state_withholding=3_000,
+            you=_earner(se=25_000),  # annualized to $100K
+            spouse=_earner(wages=50_000, fed_wh=7_500, state_wh=3_000),  # annualized to $200K
             federal_estimated_paid=0,
             state_estimated_paid=0,
             filing_status="mfj",
@@ -533,10 +705,8 @@ class TestAdditionalMedicareTax:
     def test_single_lower_threshold(self):
         # Single threshold is $200K, lower than MFJ $250K
         result = estimate_quarterly_tax(
-            se_income_ytd=75_000,  # annualized to $300K
-            w2_income=0,
-            w2_federal_withholding=0,
-            w2_state_withholding=0,
+            you=_earner(se=75_000),  # annualized to $300K
+            spouse=None,
             federal_estimated_paid=0,
             state_estimated_paid=0,
             filing_status="single",
@@ -551,10 +721,8 @@ class TestAdditionalMedicareTax:
 class TestEstimateQuarterlyTax:
     def test_annualized_q1(self):
         result = estimate_quarterly_tax(
-            se_income_ytd=25_000,
-            w2_income=30_000,  # YTD Q1
-            w2_federal_withholding=4_500,
-            w2_state_withholding=1_800,
+            you=_earner(se=25_000),
+            spouse=_earner(wages=30_000, fed_wh=4_500, state_wh=1_800),  # YTD Q1
             federal_estimated_paid=0,
             state_estimated_paid=0,
             filing_status="mfj",
@@ -591,10 +759,8 @@ class TestEstimateQuarterlyTax:
 
     def test_annualized_q3_with_prior_payments(self):
         result = estimate_quarterly_tax(
-            se_income_ytd=75_000,
-            w2_income=90_000,
-            w2_federal_withholding=13_500,
-            w2_state_withholding=5_400,
+            you=_earner(se=75_000),
+            spouse=_earner(wages=90_000, fed_wh=13_500, state_wh=5_400),
             federal_estimated_paid=10_000,
             state_estimated_paid=3_000,
             filing_status="mfj",
@@ -621,10 +787,8 @@ class TestEstimateQuarterlyTax:
     def test_safe_harbor_high_income_uses_110_pct(self):
         # Prior-year AGI > $150K: safe harbor uses 110% of prior year tax
         result = estimate_quarterly_tax(
-            se_income_ytd=25_000,
-            w2_income=30_000,
-            w2_federal_withholding=4_500,
-            w2_state_withholding=1_800,
+            you=_earner(se=25_000),
+            spouse=_earner(wages=30_000, fed_wh=4_500, state_wh=1_800),
             federal_estimated_paid=0,
             state_estimated_paid=0,
             filing_status="mfj",
@@ -657,10 +821,8 @@ class TestEstimateQuarterlyTax:
     def test_safe_harbor_low_income_uses_100_pct(self):
         # Prior-year AGI <= $150K: safe harbor uses 100% of prior year tax
         result = estimate_quarterly_tax(
-            se_income_ytd=5_000,   # annualized to $20K
-            w2_income=30_000,      # annualized to $120K
-            w2_federal_withholding=4_500,
-            w2_state_withholding=1_800,
+            you=_earner(se=5_000),  # annualized to $20K
+            spouse=_earner(wages=30_000, fed_wh=4_500, state_wh=1_800),  # annualized to $120K
             federal_estimated_paid=0,
             state_estimated_paid=0,
             filing_status="mfj",
@@ -683,10 +845,8 @@ class TestEstimateQuarterlyTax:
     def test_withholding_exceeds_liability(self):
         # High withholding, low SE income -- nothing due
         result = estimate_quarterly_tax(
-            se_income_ytd=5_000,
-            w2_income=40_000,
-            w2_federal_withholding=15_000,
-            w2_state_withholding=8_000,
+            you=_earner(se=5_000),
+            spouse=_earner(wages=40_000, fed_wh=15_000, state_wh=8_000),
             federal_estimated_paid=0,
             state_estimated_paid=0,
             filing_status="mfj",
@@ -699,10 +859,8 @@ class TestEstimateQuarterlyTax:
 
     def test_qbi_deduction_reduces_tax(self):
         without_qbi = estimate_quarterly_tax(
-            se_income_ytd=50_000,
-            w2_income=0,
-            w2_federal_withholding=0,
-            w2_state_withholding=0,
+            you=_earner(se=50_000),
+            spouse=None,
             federal_estimated_paid=0,
             state_estimated_paid=0,
             filing_status="mfj",
@@ -711,10 +869,8 @@ class TestEstimateQuarterlyTax:
             current_quarter=1,
         )
         with_qbi = estimate_quarterly_tax(
-            se_income_ytd=50_000,
-            w2_income=0,
-            w2_federal_withholding=0,
-            w2_state_withholding=0,
+            you=_earner(se=50_000),
+            spouse=None,
             federal_estimated_paid=0,
             state_estimated_paid=0,
             filing_status="mfj",
@@ -728,10 +884,8 @@ class TestEstimateQuarterlyTax:
     def test_qbi_capped_at_taxable_income(self):
         # Low income scenario: QBI should not exceed 20% of taxable income
         result = estimate_quarterly_tax(
-            se_income_ytd=10_000,  # annualized to $40K
-            w2_income=0,
-            w2_federal_withholding=0,
-            w2_state_withholding=0,
+            you=_earner(se=10_000),  # annualized to $40K
+            spouse=None,
             federal_estimated_paid=0,
             state_estimated_paid=0,
             filing_status="mfj",
@@ -749,10 +903,8 @@ class TestEstimateQuarterlyTax:
     def test_qbi_phaseout_high_income(self):
         # Very high income: QBI should be zero (sole prop, no W-2 employees)
         result = estimate_quarterly_tax(
-            se_income_ytd=200_000,  # annualized to $800K
-            w2_income=0,
-            w2_federal_withholding=0,
-            w2_state_withholding=0,
+            you=_earner(se=200_000),  # annualized to $800K
+            spouse=None,
             federal_estimated_paid=0,
             state_estimated_paid=0,
             filing_status="mfj",
@@ -767,10 +919,8 @@ class TestEstimateQuarterlyTax:
     def test_ca_installment_schedule(self):
         """CA uses 30/40/0/30 quarterly split, not equal 25% like federal."""
         base_kwargs = dict(
-            se_income_ytd=50_000,
-            w2_income=0,
-            w2_federal_withholding=0,
-            w2_state_withholding=0,
+            you=_earner(se=50_000),
+            spouse=None,
             federal_estimated_paid=0,
             state_estimated_paid=0,
             filing_status="mfj",
@@ -787,7 +937,7 @@ class TestEstimateQuarterlyTax:
 
         # Q2 = cumulative 90% of 70%, minus what Q1 paid
         q2 = estimate_quarterly_tax(
-            **{**base_kwargs, "current_quarter": 2, "se_income_ytd": 100_000,
+            **{**base_kwargs, "current_quarter": 2, "you": _earner(se=100_000),
                "state_estimated_paid": q1.state_quarterly_amount}
         )
         state_total_q2 = q2.state_total_liability
@@ -798,7 +948,7 @@ class TestEstimateQuarterlyTax:
 
         # Q3 = 0% (cumulative stays at 70%)
         q3 = estimate_quarterly_tax(
-            **{**base_kwargs, "current_quarter": 3, "se_income_ytd": 150_000,
+            **{**base_kwargs, "current_quarter": 3, "you": _earner(se=150_000),
                "state_estimated_paid": 5000}
         )
         state_total_q3 = q3.state_total_liability
@@ -808,7 +958,7 @@ class TestEstimateQuarterlyTax:
 
         # Q4 = the rest (cumulative 90% of 100%)
         q4 = estimate_quarterly_tax(
-            **{**base_kwargs, "current_quarter": 4, "se_income_ytd": 200_000,
+            **{**base_kwargs, "current_quarter": 4, "you": _earner(se=200_000),
                "state_estimated_paid": 8000}
         )
         state_total_q4 = q4.state_total_liability
@@ -904,8 +1054,7 @@ class TestIrsAnnualizationFactors:
     @pytest.mark.parametrize("quarter,factor", [(1, 4.0), (2, 2.4), (3, 1.5), (4, 1.0)])
     def test_se_factor_per_quarter(self, quarter, factor):
         result = estimate_quarterly_tax(
-            se_income_ytd=10_000, w2_income=0,
-            w2_federal_withholding=0, w2_state_withholding=0,
+            you=_earner(se=10_000), spouse=None,
             federal_estimated_paid=0, state_estimated_paid=0,
             filing_status="mfj", tax_year=2026, current_quarter=quarter,
         )
@@ -920,10 +1069,9 @@ class TestW2ProjectionNeverBelowYtd:
         # w2 YTD 80,000 with an 8-month job, computed at Q3. The old code scaled
         # by 8/9 -> 71,111 (below YTD). It must be >= YTD.
         result = estimate_quarterly_tax(
-            se_income_ytd=0, w2_income=80_000,
-            w2_federal_withholding=10_000, w2_state_withholding=6_000,
-            federal_estimated_paid=0, state_estimated_paid=0,
-            filing_status="mfj", tax_year=2026, current_quarter=3, w2_months=8,
+            you=_earner(wages=80_000, fed_wh=10_000, state_wh=6_000, months=8),
+            spouse=None, federal_estimated_paid=0, state_estimated_paid=0,
+            filing_status="mfj", tax_year=2026, current_quarter=3,
         )
         # Q3 full period = 8 months; project 8 -> 8 months = YTD exactly.
         assert result.w2_income_annualized == 80_000
@@ -933,22 +1081,20 @@ class TestW2ProjectionNeverBelowYtd:
         # 8 months of data but a claimed 6-month job: raw projection dips below
         # YTD; the clamp holds it at YTD.
         result = estimate_quarterly_tax(
-            se_income_ytd=0, w2_income=80_000,
-            w2_federal_withholding=0, w2_state_withholding=0,
+            you=_earner(wages=80_000, months=6), spouse=None,
             federal_estimated_paid=0, state_estimated_paid=0,
             filing_status="mfj", tax_year=2026, current_quarter=3,
-            income_months=8, w2_months=6,
+            income_months=8,
         )
         assert result.w2_income_annualized == 80_000
 
     def test_partial_year_projection_and_withholding(self):
         # 50,000 over 5 months, a 10-month job -> 50000/5*10 = 100,000.
         result = estimate_quarterly_tax(
-            se_income_ytd=0, w2_income=50_000,
-            w2_federal_withholding=5_000, w2_state_withholding=0,
+            you=_earner(wages=50_000, fed_wh=5_000, months=10), spouse=None,
             federal_estimated_paid=0, state_estimated_paid=0,
             filing_status="mfj", tax_year=2026, current_quarter=2,
-            income_months=5, w2_months=10,
+            income_months=5,
         )
         assert result.w2_income_annualized == 100_000
         # Withholding scales by the same ratio: 5000/5*10 = 10,000.
@@ -960,8 +1106,7 @@ class TestIncomeMonthsOverride:
         # Q3 normally annualizes from 8 months (x1.5). With only 5 months of
         # real data, income_months=5 annualizes x2.4 instead.
         result = estimate_quarterly_tax(
-            se_income_ytd=10_000, w2_income=0,
-            w2_federal_withholding=0, w2_state_withholding=0,
+            you=_earner(se=10_000), spouse=None,
             federal_estimated_paid=0, state_estimated_paid=0,
             filing_status="mfj", tax_year=2026, current_quarter=3, income_months=5,
         )
@@ -975,11 +1120,10 @@ class TestIncomeMonthsOverride:
         months = annualization_months(3, 2026, today)
         assert months == 5
         result = estimate_quarterly_tax(
-            se_income_ytd=33_391.01, w2_income=80_000,
-            w2_federal_withholding=0, w2_state_withholding=0,
+            you=_earner(se=33_391.01), spouse=_earner(wages=80_000, months=8),
             federal_estimated_paid=0, state_estimated_paid=0,
             filing_status="mfj", tax_year=2026,
-            current_quarter=3, income_months=months, w2_months=8,
+            current_quarter=3, income_months=months,
         )
         # 33,391.01 x 12/5 = 80,138.42 (not the buggy 44,521.35).
         assert round(result.se_income_annualized, 2) == 80_138.42
@@ -997,8 +1141,7 @@ class TestYearLongConvergence:
         monthly = 5_000.0          # true annual SE = 60,000
         months = ANNUALIZATION_PERIOD_END_MONTH[quarter]
         result = estimate_quarterly_tax(
-            se_income_ytd=monthly * months, w2_income=0,
-            w2_federal_withholding=0, w2_state_withholding=0,
+            you=_earner(se=monthly * months), spouse=None,
             federal_estimated_paid=0, state_estimated_paid=0,
             filing_status="mfj", tax_year=2026, current_quarter=quarter,
         )
@@ -1009,10 +1152,9 @@ class TestYearLongConvergence:
         monthly = 6_000.0          # true annual W-2 = 72,000
         months = ANNUALIZATION_PERIOD_END_MONTH[quarter]
         result = estimate_quarterly_tax(
-            se_income_ytd=0, w2_income=monthly * months,
-            w2_federal_withholding=900.0 * months, w2_state_withholding=0,
-            federal_estimated_paid=0, state_estimated_paid=0,
-            filing_status="mfj", tax_year=2026, current_quarter=quarter, w2_months=12,
+            you=_earner(wages=monthly * months, fed_wh=900.0 * months, months=12),
+            spouse=None, federal_estimated_paid=0, state_estimated_paid=0,
+            filing_status="mfj", tax_year=2026, current_quarter=quarter,
         )
         assert round(result.w2_income_annualized, 2) == 72_000.00
         # Withholding annualizes consistently: 900 * 12 = 10,800.
@@ -1026,11 +1168,9 @@ class TestYearLongConvergence:
         period = ANNUALIZATION_PERIOD_END_MONTH[quarter]
         ytd = monthly * min(period, employment_months)
         result = estimate_quarterly_tax(
-            se_income_ytd=0, w2_income=ytd,
-            w2_federal_withholding=0, w2_state_withholding=0,
+            you=_earner(wages=ytd, months=employment_months), spouse=None,
             federal_estimated_paid=0, state_estimated_paid=0,
             filing_status="mfj", tax_year=2026, current_quarter=quarter,
-            w2_months=employment_months,
         )
         assert round(result.w2_income_annualized, 2) == 48_000.00
 
@@ -1050,12 +1190,11 @@ class TestDateDrivenEndToEnd:
         if today == date(2027, 1, 15):
             assert quarter == 4  # cross-year Q4 resolves correctly
         result = estimate_quarterly_tax(
-            se_income_ytd=monthly_se * months,
-            w2_income=monthly_w2 * months,
-            w2_federal_withholding=0, w2_state_withholding=0,
+            you=_earner(se=monthly_se * months),
+            spouse=_earner(wages=monthly_w2 * months, months=12),
             federal_estimated_paid=0, state_estimated_paid=0,
             filing_status="mfj", tax_year=2026,
-            current_quarter=quarter, income_months=months, w2_months=12,
+            current_quarter=quarter, income_months=months,
         )
         assert round(result.se_income_annualized, 2) == 48_000.00
         assert round(result.w2_income_annualized, 2) == 84_000.00
@@ -1137,8 +1276,7 @@ class TestQbiPhaseoutBasis:
 
     def _estimate(self, se, w2, year=2026, status="mfj"):
         return estimate_quarterly_tax(
-            se_income_ytd=se, w2_income=w2, w2_federal_withholding=0,
-            w2_state_withholding=0, federal_estimated_paid=0,
+            you=_earner(se=se), spouse=_earner(wages=w2), federal_estimated_paid=0,
             state_estimated_paid=0, filing_status=status, tax_year=year,
             enable_qbi=True, current_quarter=4, income_months=12,
         )
@@ -1186,9 +1324,12 @@ class TestQbiExcludesDeductibleHalfOfSeTax:
     """
 
     def _estimate(self, se, w2, status):
+        if status == "mfj":
+            you, spouse = _earner(se=se), _earner(wages=w2)
+        else:
+            you, spouse = _earner(se=se, wages=w2), None
         return estimate_quarterly_tax(
-            se_income_ytd=se, w2_income=w2, w2_federal_withholding=0,
-            w2_state_withholding=0, federal_estimated_paid=0,
+            you=you, spouse=spouse, federal_estimated_paid=0,
             state_estimated_paid=0, filing_status=status, tax_year=2026,
             enable_qbi=True, current_quarter=4, income_months=12,
         )
@@ -1231,8 +1372,7 @@ class TestSafeHarborKeysOnPriorYearAgi:
     def _estimate(self, *, prior_agi, prior_tax, wages, **kw):
         # Wages only, a full year in: this year's AGI is exactly `wages`.
         return estimate_quarterly_tax(
-            se_income_ytd=0, w2_income=wages, w2_federal_withholding=0,
-            w2_state_withholding=0, federal_estimated_paid=0,
+            you=_earner(wages=wages), spouse=None, federal_estimated_paid=0,
             state_estimated_paid=0, filing_status="single", tax_year=2026,
             prior_year_federal_tax=prior_tax,
             prior_year_agi=prior_agi, current_quarter=1, income_months=12,
@@ -1295,8 +1435,7 @@ class TestSafeHarborKeysOnPriorYearAgi:
     def test_no_prior_year_tax_reports_no_multiplier(self):
         # The multiplier scales line 12b, which needs a prior-year tax (#1073).
         r = estimate_quarterly_tax(
-            se_income_ytd=0, w2_income=95_000, w2_federal_withholding=0,
-            w2_state_withholding=0, federal_estimated_paid=0,
+            you=_earner(wages=95_000), spouse=None, federal_estimated_paid=0,
             state_estimated_paid=0, filing_status="single", tax_year=2026,
             prior_year_agi=300_000, current_quarter=1, income_months=12,
         )
@@ -1306,8 +1445,7 @@ class TestSafeHarborKeysOnPriorYearAgi:
         # Moved to a state with no income tax: last year's state figure is
         # still stored, and is used nowhere, so no 110% is reported.
         r = estimate_quarterly_tax(
-            se_income_ytd=0, w2_income=95_000, w2_federal_withholding=0,
-            w2_state_withholding=0, federal_estimated_paid=0,
+            you=_earner(wages=95_000), spouse=None, federal_estimated_paid=0,
             state_estimated_paid=0, filing_status="single", tax_year=2026,
             prior_year_state_tax=5_000, state="TX", current_quarter=1,
             income_months=12,
@@ -1326,8 +1464,7 @@ class TestSeparateAndHeadOfHousehold:
 
     def _estimate(self, status, *, prior_agi=None, prior_tax=0, se_ytd=0, wages=50_000):
         return estimate_quarterly_tax(
-            se_income_ytd=se_ytd, w2_income=wages, w2_federal_withholding=0,
-            w2_state_withholding=0, federal_estimated_paid=0,
+            you=_earner(se=se_ytd, wages=wages), spouse=None, federal_estimated_paid=0,
             state_estimated_paid=0, filing_status=status, tax_year=2026,
             prior_year_federal_tax=prior_tax,
             prior_year_agi=prior_agi, current_quarter=1, income_months=12,
@@ -1396,8 +1533,7 @@ class TestRequiredRemainingSubtractsEstimatedPayments:
 
     def _estimate(self):
         return estimate_quarterly_tax(
-            se_income_ytd=0, w2_income=400_000, w2_federal_withholding=0,
-            w2_state_withholding=0, federal_estimated_paid=15_000,
+            you=_earner(wages=400_000), spouse=None, federal_estimated_paid=15_000,
             state_estimated_paid=3_000, filing_status="single", tax_year=2026,
             prior_year_federal_tax=20_000,
             prior_year_state_tax=4_000, prior_year_agi=100_000,
@@ -1420,8 +1556,7 @@ class TestRequiredRemainingSubtractsEstimatedPayments:
         # Q2: 50% of 20,000 is 10,000 cumulative; 6,000 paid leaves 4,000 this
         # quarter, while 14,000 remains for the year.
         r = estimate_quarterly_tax(
-            se_income_ytd=0, w2_income=400_000, w2_federal_withholding=0,
-            w2_state_withholding=0, federal_estimated_paid=6_000,
+            you=_earner(wages=400_000), spouse=None, federal_estimated_paid=6_000,
             state_estimated_paid=0, filing_status="single", tax_year=2026,
             prior_year_federal_tax=20_000,
             prior_year_agi=100_000, current_quarter=2, income_months=12,
@@ -1431,8 +1566,7 @@ class TestRequiredRemainingSubtractsEstimatedPayments:
 
     def test_overpaid_floors_at_zero(self):
         r = estimate_quarterly_tax(
-            se_income_ytd=0, w2_income=400_000, w2_federal_withholding=0,
-            w2_state_withholding=0, federal_estimated_paid=25_000,
+            you=_earner(wages=400_000), spouse=None, federal_estimated_paid=25_000,
             state_estimated_paid=0, filing_status="single", tax_year=2026,
             prior_year_federal_tax=20_000,
             prior_year_agi=100_000, current_quarter=4, income_months=12,
@@ -1450,10 +1584,9 @@ _FLAT_20 = TaxConfig(
 )
 
 
-def _flat(**kw):
+def _flat(*, wages=100_000, fed_wh=0, **kw):
     args = dict(
-        se_income_ytd=0, w2_income=100_000, w2_federal_withholding=0,
-        w2_state_withholding=0, federal_estimated_paid=0,
+        you=_earner(wages=wages, fed_wh=fed_wh), spouse=None, federal_estimated_paid=0,
         state_estimated_paid=0, filing_status="single", tax_year=2026,
         current_quarter=1, income_months=12, config=_FLAT_20,
     )
@@ -1507,7 +1640,7 @@ class TestRequiredAnnualPayment:
 
     def test_safe_harbor_installment_is_after_withholding(self):
         # 1040-ES line 14a: 12c less withholding, a quarter of it now.
-        r = _flat(w2_federal_withholding=6_000)
+        r = _flat(fed_wh=6_000)
         assert r.federal_quarterly_amount == pytest.approx((18_000 - 6_000) / 4)
         assert r.federal_required_remaining == pytest.approx(12_000)
 
@@ -1515,7 +1648,7 @@ class TestRequiredAnnualPayment:
         # Q1 with a quarter of a 100,000 year earned: the annualized tax is
         # 20,000, and 22.5% of it (Schedule AI line 21) is 4,500, as is 25% of
         # the 18,000 required annual payment (line 24). The page asked 5,000.
-        r = _flat(w2_income=25_000, income_months=3)
+        r = _flat(wages=25_000, income_months=3)
         assert r.federal_total_liability == pytest.approx(20_000)
         assert r.federal_quarterly_amount == pytest.approx(4_500)
         # Net due stays the projected balance at filing.
@@ -1540,7 +1673,7 @@ class TestRequiredAnnualPayment:
     def test_annualized_withholding_counts_a_quarter_per_due_date(self):
         # § 6654(g)(1); Form 2210 (2025) instructions, Part III line 11. Two
         # due dates in, half the 8,000 withheld counts against 9,000.
-        r = _flat(current_quarter=2, w2_federal_withholding=8_000)
+        r = _flat(current_quarter=2, fed_wh=8_000)
         assert r.federal_quarterly_amount == pytest.approx(5_000)
 
     def test_the_state_target_takes_the_smaller_side_too(self):
@@ -1569,7 +1702,7 @@ class TestBothDueFigures:
 
     def test_required_remaining_and_net_due_differ(self):
         # Federal tax 20,000: 90% is 18,000. Withheld 6,000, paid 2,000.
-        r = _flat(w2_federal_withholding=6_000, federal_estimated_paid=2_000)
+        r = _flat(fed_wh=6_000, federal_estimated_paid=2_000)
         assert r.federal_required_remaining == pytest.approx(18_000 - 6_000 - 2_000)
         assert r.federal_net_due == pytest.approx(20_000 - 6_000 - 2_000)
 
@@ -1636,8 +1769,7 @@ class TestNoBundledRuleKeepsTodaysNumbers:
 
     def _estimate(self):
         return estimate_quarterly_tax(
-            se_income_ytd=40_000, w2_income=0, w2_federal_withholding=0,
-            w2_state_withholding=0, federal_estimated_paid=0,
+            you=_earner(se=40_000), spouse=None, federal_estimated_paid=0,
             state_estimated_paid=500, filing_status="single", tax_year=2026,
             prior_year_federal_tax=12_000,
             prior_year_state_tax=3_000, prior_year_agi=160_000,
@@ -1831,10 +1963,9 @@ class TestStateSafeHarbor:
         assert _ssh(_rule(prior=_tiered("federal")), status, agi=agi).prior_share == share
 
 
-def _state_estimate(state, **kw):
+def _state_estimate(state, *, wages=100_000, **kw):
     args = dict(
-        se_income_ytd=0, w2_income=100_000, w2_federal_withholding=0,
-        w2_state_withholding=0, federal_estimated_paid=0,
+        you=_earner(wages=wages), spouse=None, federal_estimated_paid=0,
         state_estimated_paid=0, filing_status="single", tax_year=2026,
         current_quarter=1, income_months=12,
         state=state,
@@ -1849,7 +1980,7 @@ class TestStateRulesInTheEstimate:
     def test_california_high_income_loses_the_prior_year_option(self):
         # Projected California AGI 1,200,000 is at least 1,000,000, so the
         # prior-year side is removed and 90% of this year's tax stands.
-        r = _state_estimate("CA", w2_income=1_200_000, prior_year_state_tax=5_000,
+        r = _state_estimate("CA", wages=1_200_000, prior_year_state_tax=5_000,
                             prior_year_agi=100_000)
         rap = r.state_required_annual_payment
         assert rap["prior_year"] is None
@@ -1896,7 +2027,7 @@ class TestStateRulesInTheEstimate:
         # 25,000 over five months annualizes to 60,000: Colorado tax 2,640,
         # 70% is 1,848. Through Q2, line 21 is 17.5% and 35% of 2,640 (462,
         # 924), line 24 a quarter of 1,848 each (462): 462 + 462 = 924.
-        r = _state_estimate("CO", w2_income=25_000,
+        r = _state_estimate("CO", wages=25_000,
                             income_months=5, current_quarter=2, config=_FLAT_20)
         assert r.state_tax == pytest.approx(2_640)
         assert r.state_required_annual_payment["amount"] == pytest.approx(1_848)
@@ -1904,7 +2035,7 @@ class TestStateRulesInTheEstimate:
 
     def test_georgia_with_no_agi_entered_still_has_its_prior_year_side(self):
         # No higher tier: 100% of 5,000, compared with 70% of this year's tax.
-        r = _state_estimate("GA", w2_income=200_000, prior_year_state_tax=5_000)
+        r = _state_estimate("GA", wages=200_000, prior_year_state_tax=5_000)
         rap = r.state_required_annual_payment
         assert rap["prior_share"] == 1.00
         assert rap["amount"] == pytest.approx(min(0.70 * r.state_tax, 5_000))
