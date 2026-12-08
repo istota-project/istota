@@ -148,13 +148,16 @@
     </button>
   {:else}
     <div class="mail-head">
-      <span class="mail-mark" aria-hidden="true"><Icon icon={Mail} size="sm" /></span>
-      <span>{directionLabel}</span>
-      {#if date}<span class="mail-date">{date}</span>{/if}
-      {#if stateLabel && card.state}
-        <Badge class="mail-state" variant={STATE_VARIANTS[card.state]} size="sm">{stateLabel}</Badge
-        >
-      {/if}
+      <div class="mail-head-meta">
+        <span class="mail-mark" aria-hidden="true"><Icon icon={Mail} size="sm" /></span>
+        <span>{directionLabel}</span>
+        {#if date}<span class="mail-date">{date}</span>{/if}
+        {#if stateLabel && card.state}
+          <Badge class="mail-state" variant={STATE_VARIANTS[card.state]} size="sm"
+            >{stateLabel}</Badge
+          >
+        {/if}
+      </div>
       <span class="mail-menu">
         <KebabMenu items={menu} ariaLabel="Mail actions" />
       </span>
@@ -271,7 +274,7 @@
   }
   /* Centred rather than baseline: the icon and the badge have no text
      baseline worth matching, and on baseline the envelope sat below the line. */
-  .mail-head,
+  .mail-head-meta,
   .mail-collapsed {
     display: flex;
     align-items: center;
@@ -279,6 +282,16 @@
     gap: var(--space-2);
     font-size: var(--text-xs);
     color: var(--text-dim);
+  }
+  /* The metadata wraps under itself; the menu stays on the first line. */
+  .mail-head {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--space-2);
+  }
+  .mail-head-meta {
+    flex: 1 1 auto;
+    min-width: 0;
   }
   .mail-collapsed {
     width: 100%;
@@ -295,7 +308,7 @@
     color: var(--text-muted);
   }
   .mail-menu {
-    margin-left: auto;
+    flex: none;
   }
   /* Attacker-supplied and routinely long, so it clips in the one-line form. */
   .mail-subject-inline {
