@@ -79,6 +79,7 @@ def _every_write(assignment_id):
         (f"{base}/close", {"completed": True}),
         (f"{base}/items/1/confirm", None),
         (f"{base}/handoffs/1/done", {"report": "done"}),
+        (f"{base}/home", {"token": None}),
     ]
 
 
@@ -142,6 +143,7 @@ class TestTheGate:
         }
         assert writes == {
             "pause", "resume", "wake", "abandon", "topup", "note", "close", "confirm", "done",
+            "home",
         }
         for path, body in (
             (BASE, {"title": "New"}),
@@ -411,6 +413,105 @@ class TestActions:
         assert response.status_code == 404
         assert (await self._post(admin, f"{a}/handoffs/x1/done", {"report": "x"})).status_code == 404
         assert (await self._post(admin, f"{a}/items/x1/confirm")).status_code == 404
+
+
+class TestHomeRoom:
+    """The Notices picker: the rooms `own_room_destination` accepts, written as `assignment
+    home` writes, with its refusals."""
+
+    async def _post(self, http, path, body=None):
+        return await http.post(f"{BASE}/{path}", json=body, headers=ORIGIN)
+
+    def _changes(self, config, assignment_id) -> list:  # noqa: F811
+        with db.get_db(config.db_path) as conn:
+            return [(e.actor, e.payload) for e in store.list_events(conn, assignment_id)
+                    if e.kind == "home_room_changed"]
+
+    async def test_the_detail_offers_only_rooms_a_notice_can_reach(self, admin, config):  # noqa: F811
+        a = _seed(config)
+        with db.get_db(config.db_path) as conn:
+            mine = db.create_web_chat_room(conn, "alice", "Planning")
+            shared = db.create_web_chat_room(conn, "alice", "With Bob")
+            db.add_room_member(conn, shared.token, "bob")
+            bobs = db.create_web_chat_room(conn, "bob", "Bob's")
+        choices = (await admin.get(f"{BASE}/{a}")).json()["home_room_choices"]
+        tokens = [choice["token"] for choice in choices]
+        assert mine.token in tokens
+        assert shared.token not in tokens and bobs.token not in tokens
+        assert {"token": mine.token, "surface": "web", "label": "Planning"} in choices
+
+    async def test_a_hidden_home_room_is_still_offered(self, admin, config):  # noqa: F811
+        a = _seed(config)
+        with db.get_db(config.db_path) as conn:
+            room = db.create_web_chat_room(conn, "alice", "Planning")
+            store.update_assignment(conn, a, home_room=room.token)
+            db.dismiss_room(conn, room.token, "alice")
+        data = (await admin.get(f"{BASE}/{a}")).json()
+        assert data["home_room"]["usable"] is True
+        assert room.token in [choice["token"] for choice in data["home_room_choices"]]
+
+    async def test_a_terminal_assignment_offers_no_choice(self, admin, config):  # noqa: F811
+        a = _seed(config, "completed")
+        with db.get_db(config.db_path) as conn:
+            db.create_web_chat_room(conn, "alice", "Planning")
+        assert (await admin.get(f"{BASE}/{a}")).json()["home_room_choices"] == []
+
+    async def test_setting_and_clearing_it(self, admin, config):  # noqa: F811
+        a = _seed(config)
+        with db.get_db(config.db_path) as conn:
+            room = db.create_web_chat_room(conn, "alice", "Planning")
+        response = await self._post(admin, f"{a}/home", {"token": room.token})
+        assert response.status_code == 200, response.text
+        assert response.json()["home_room"]["token"] == room.token
+        assert response.json()["home_room"]["usable"] is True
+        assert _get(config, a).home_room == room.token
+
+        response = await self._post(admin, f"{a}/home", {"token": None})
+        assert response.status_code == 200, response.text
+        assert response.json()["home_room"] is None
+        assert _get(config, a).home_room is None
+        assert self._changes(config, a) == [
+            ("user", {"from": None, "to": room.token}),
+            ("user", {"from": room.token, "to": None}),
+        ]
+
+    async def test_a_draft_may_have_one(self, admin, config):  # noqa: F811
+        a = _seed(config, "draft")
+        with db.get_db(config.db_path) as conn:
+            room = db.create_web_chat_room(conn, "alice", "Planning")
+        assert (await self._post(admin, f"{a}/home", {"token": room.token})).status_code == 200
+        assert _get(config, a).home_room == room.token
+
+    async def test_a_room_that_does_not_qualify_is_refused(self, admin, config):  # noqa: F811
+        a = _seed(config)
+        with db.get_db(config.db_path) as conn:
+            shared = db.create_web_chat_room(conn, "alice", "With Bob")
+            db.add_room_member(conn, shared.token, "bob")
+            bobs = db.create_web_chat_room(conn, "bob", "Bob's")
+        for token in (shared.token, bobs.token, "rm_gone", CANARY):
+            response = await self._post(admin, f"{a}/home", {"token": token})
+            assert response.status_code == 400, token
+            assert response.json()["error"] == "no_home_room"
+            assert CANARY not in response.text
+        assert _get(config, a).home_room is None
+        assert self._changes(config, a) == []
+
+    async def test_a_terminal_assignment_is_bad_state(self, admin, config):  # noqa: F811
+        a = _seed(config, "abandoned")
+        with db.get_db(config.db_path) as conn:
+            room = db.create_web_chat_room(conn, "alice", "Planning")
+        response = await self._post(admin, f"{a}/home", {"token": room.token})
+        assert response.status_code == 409
+        assert response.json()["error"] == "bad_state"
+        assert _get(config, a).home_room is None
+
+    @pytest.mark.parametrize("body", [{}, {"token": 5}, {"token": [CANARY]}, {"token": ""}])
+    async def test_the_body_names_a_room_or_null(self, admin, config, body):  # noqa: F811
+        a = _seed(config)
+        response = await self._post(admin, f"{a}/home", body)
+        assert response.status_code == 400
+        assert CANARY not in response.text
+        assert self._changes(config, a) == []
 
 
 class TestRefusals:

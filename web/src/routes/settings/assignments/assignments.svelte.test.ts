@@ -101,6 +101,7 @@ function detail(assignment: Record<string, unknown> = {}, overrides: Record<stri
     network: networkSubject,
     external_skills: ['browse'],
     home_room: null,
+    home_room_choices: [],
     chat_href: '/chat/r/room1',
     folder_href: '/files/assignments/1',
     ...overrides,
@@ -131,6 +132,16 @@ async function cardNamed(name: string) {
   return within(heading.closest('section') as HTMLElement);
 }
 
+async function pick(label: string, option: string) {
+  const trigger = await screen.findByLabelText(label);
+  await fireEvent.pointerDown(trigger, { pointerType: 'mouse', button: 0 });
+  await fireEvent.pointerUp(trigger, { pointerType: 'mouse', button: 0 });
+  await fireEvent.click(trigger);
+  const choice = await screen.findByRole('option', { name: option });
+  await fireEvent.pointerUp(choice, { pointerType: 'mouse', button: 0 });
+  await fireEvent.click(choice);
+}
+
 function refused(status: number, message: string) {
   return Object.assign(new Error(message), { status });
 }
@@ -147,6 +158,7 @@ beforeEach(() => {
     'sendBackAssignment',
     'confirmAssignmentItem',
     'completeAssignmentHandoff',
+    'setAssignmentHomeRoom',
   ] as const)
     api[name].mockResolvedValue({ status: 'ok' });
 });
@@ -383,6 +395,43 @@ describe('the detail', () => {
     openDetail();
     now = await cardNamed('Now');
     expect(now.getByText('None, notices go to the bell')).toBeInTheDocument();
+  });
+
+  it('sets the home room from the rooms offered, or clears it', async () => {
+    const choices = [
+      { token: 'rm_web', surface: 'web', label: 'Planning' },
+      { token: 'rm_wa', surface: 'whatsapp', label: 'your WhatsApp chat' },
+    ];
+    openDetail({}, { home_room_choices: choices });
+    await pick('Post notices to', 'your WhatsApp chat');
+    await waitFor(() => expect(api.setAssignmentHomeRoom).toHaveBeenCalledWith(1, 'rm_wa'));
+    await waitFor(() => expect(api.getAssignment).toHaveBeenCalledTimes(2));
+    cleanup();
+    vi.clearAllMocks();
+
+    const home = { token: 'rm_web', surface: 'web', label: 'Planning', usable: true };
+    openDetail({}, { home_room: { ...home, href: '/chat/r/rm_web' }, home_room_choices: choices });
+    await pick('Post notices to', 'None, the bell only');
+    await waitFor(() => expect(api.setAssignmentHomeRoom).toHaveBeenCalledWith(1, null));
+  });
+
+  it('reports a refused home room and offers no picker once finished', async () => {
+    const choices = [{ token: 'rm_web', surface: 'web', label: 'Planning' }];
+    openDetail({}, { home_room_choices: choices });
+    api.setAssignmentHomeRoom.mockRejectedValue(refused(400, "that room can't be the home room"));
+    await pick('Post notices to', 'Planning');
+    await waitFor(() =>
+      expect(notices.notifyError).toHaveBeenCalledWith("that room can't be the home room"),
+    );
+    await waitFor(() => expect(api.getAssignment).toHaveBeenCalledTimes(2));
+    await waitFor(() =>
+      expect(screen.getByLabelText('Post notices to')).toHaveTextContent('None, the bell only'),
+    );
+    cleanup();
+
+    openDetail({ state: 'completed' }, { network: null });
+    await cardNamed('Now');
+    expect(screen.queryByLabelText('Post notices to')).toBeNull();
   });
 
   it('runs an action and refreshes', async () => {

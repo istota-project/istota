@@ -176,6 +176,10 @@ def _detail(config, user_id: str, assignment_id: int) -> dict | None:
             "external_skills": sorted(usable_external_skills(config, user_id)),
             "chat_href": notices.chat_href(conn, assignment),
             "folder_href": notices.folder_href(assignment.id),
+            "home_room_choices": (
+                [] if assignment.state in lifecycle.TERMINAL_STATES
+                else view.home_room_choices(conn, user_id)
+            ),
         }
 
 
@@ -299,6 +303,27 @@ def _handoff_done(action_id: int, conn, config, assignment, body: dict) -> dict:
     return view.state_result(conn, config, assignment, handoff={"id": action.id, "status": action.status})
 
 
+def _home(conn, config, assignment, body: dict) -> dict:
+    """`assignment home`'s calls, with the room named by token rather than by `here`."""
+    from istota.rooms.private_replies import own_room_destination
+
+    if "token" not in body:
+        raise _invalid("Name a room, or null for none.")
+    token = body["token"]
+    if token is not None and (not isinstance(token, str) or not token):
+        raise _invalid("The room must be a room's token, or null for none.")
+    dest = None
+    if token is not None:
+        dest = own_room_destination(conn, token, assignment.user_id)
+        if dest is None:
+            raise lifecycle.TransitionError("no_home_room", view.HOME_ROOM_REFUSAL)
+    updated = lifecycle.set_home_room(
+        conn, assignment.id, dest.room_token if dest is not None else None,
+        user_id=assignment.user_id,
+    )
+    return view.state_result(conn, config, updated, home_room=view.home_room(conn, updated))
+
+
 @router.post("/assignments/{assignment_id}/pause")
 async def assignment_pause(
     assignment_id: str, request: Request,
@@ -353,6 +378,14 @@ async def assignment_close(
     user: dict = Depends(require_auth), _csrf: None = Depends(verify_origin),
 ):
     return await _act(request, user, assignment_id, _close, reads_body=True)
+
+
+@router.post("/assignments/{assignment_id}/home")
+async def assignment_home(
+    assignment_id: str, request: Request,
+    user: dict = Depends(require_auth), _csrf: None = Depends(verify_origin),
+):
+    return await _act(request, user, assignment_id, _home, reads_body=True)
 
 
 @router.post("/assignments/{assignment_id}/items/{item_id}/confirm")

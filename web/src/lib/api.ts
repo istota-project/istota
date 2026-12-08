@@ -6818,8 +6818,15 @@ export interface AssignmentDetail {
   external_skills: string[];
   /** Where notices are posted; null when they go to the bell only. */
   home_room: AssignmentHomeRoom | null;
+  /** The rooms the home room may be set to; empty on a finished assignment. */
+  home_room_choices: AssignmentHomeRoomChoice[];
   chat_href: string;
   folder_href: string;
+}
+export interface AssignmentHomeRoomChoice {
+  token: string;
+  surface: 'web' | 'talk' | 'whatsapp' | 'sms';
+  label: string;
 }
 export interface AssignmentHomeRoom {
   token: string;
@@ -6878,6 +6885,10 @@ export function completeAssignment(id: number): Promise<unknown> {
 }
 export function sendBackAssignment(id: number, reject: string): Promise<unknown> {
   return postAssignment(id, 'close', { reject });
+}
+/** Sets the room notices are posted to, or `null` for the bell only. */
+export function setAssignmentHomeRoom(id: number, token: string | null): Promise<unknown> {
+  return postAssignment(id, 'home', { token });
 }
 export function confirmAssignmentItem(id: number, itemId: number): Promise<unknown> {
   return postAssignment(id, `items/${itemId}/confirm`);

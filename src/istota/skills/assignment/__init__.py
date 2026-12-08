@@ -504,11 +504,7 @@ def _home_target(ctx: _Ctx, target: str):
             )
     dest = own_room_destination(ctx.conn, token, ctx.user_id)
     if dest is None:
-        raise Refusal(
-            "no_home_room",
-            "that room can't be the home room: it has to be your own private web, Talk, "
-            "WhatsApp or SMS chat, read by nobody else",
-        )
+        raise Refusal("no_home_room", view.HOME_ROOM_REFUSAL)
     return dest
 
 
