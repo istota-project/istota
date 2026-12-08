@@ -271,6 +271,16 @@ describe('an outgoing card', () => {
     expect(card().querySelector('[data-testid="sender-check"]')).toBeNull();
   });
 
+  // ISSUE-1135: the metadata wraps on a narrow screen, the menu never does.
+  it('keeps the menu outside the wrapping metadata, in the top-right corner', () => {
+    render(MailCard, { card: sentCard(sent, 'Thursday after 7 works') });
+    const head = card().querySelector('.mail-head')!;
+    const meta = head.querySelector(':scope > .mail-head-meta')!;
+    expect(meta.querySelector('.mail-state')).not.toBeNull();
+    expect(meta.querySelector('.mail-menu')).toBeNull();
+    expect(head.lastElementChild?.classList.contains('mail-menu')).toBe(true);
+  });
+
   it('shows the sent body as typed', () => {
     render(MailCard, { card: sentCard(sent, 'See [the menu](https://example.com/menu)') });
     expect(text()).toContain('See [the menu](https://example.com/menu)');
