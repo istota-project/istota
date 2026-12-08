@@ -13,6 +13,7 @@ import io
 import json
 import logging
 import os
+import re
 import stat
 
 import httpx
@@ -377,7 +378,8 @@ class TestThePrivateFile:
             assert path.parent == directory
             assert path.read_bytes() == rendered.data
             assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
-            assert "alice" not in path.name and "48" not in path.name
+            # A shape match, not a substring check: "48" turns up in ~9% of random hex.
+            assert re.fullmatch(r"map-[0-9a-f]{24}\.png", path.name)
         assert not path.exists()
 
     def test_removed_when_the_delivery_raises(self, config, browser, tmp_path):
