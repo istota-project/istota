@@ -20,8 +20,7 @@
   /** Addresses a list shows before it folds the rest into "+N more". */
   const SHOWN_ADDRESSES = 3;
 
-  const STATE_VARIANTS: Record<NonNullable<MailCardData['state']>, BadgeVariant> = {
-    sent: 'success',
+  const STATE_VARIANTS: Record<Exclude<MailCardData['state'], 'sent' | undefined>, BadgeVariant> = {
     held: 'warn',
     failed: 'danger',
     discarded: 'neutral',
@@ -51,7 +50,9 @@
   const directionLabel = $derived(incoming ? 'Received by email' : 'Sent by email');
   const check = $derived(senderCheck(card));
   const marks = $derived(senderMarks(card));
-  const stateLabel = $derived(card.state ? MAIL_STATE_LABELS[card.state] : null);
+  // "Sent by email" already says a sent mail went out; any other state means it
+  // did not, so its badge takes the label's place rather than sitting beside it.
+  const unsent = $derived(card.state && card.state !== 'sent' ? card.state : null);
   const date = $derived(formatMailDate(card.date));
   const counterpart = $derived.by(() => {
     if (incoming) return card.from ? `From ${addressLabel(card.from, card.labels)}` : '';
@@ -128,6 +129,16 @@
   {/if}
 {/snippet}
 
+{#snippet direction()}
+  {#if unsent}
+    <Badge class="mail-state" variant={STATE_VARIANTS[unsent]} size="sm"
+      >{MAIL_STATE_LABELS[unsent]}</Badge
+    >
+  {:else}
+    <span>{directionLabel}</span>
+  {/if}
+{/snippet}
+
 <div class="mail-card" data-testid="mail-card" data-direction={card.direction}>
   {#if folded}
     <button
@@ -138,25 +149,16 @@
       onclick={() => (folded = false)}
     >
       <span class="mail-mark" aria-hidden="true"><Icon icon={Mail} size="sm" /></span>
-      <span>{directionLabel}</span>
-      {#if counterpart}<span>· {counterpart}</span>{/if}
+      {@render direction()}
+      {#if counterpart}<span class="mail-counterpart-inline">· {counterpart}</span>{/if}
       {#if card.subject}<span class="mail-subject-inline">· {card.subject}</span>{/if}
-      {#if stateLabel && card.state}
-        <Badge class="mail-state" variant={STATE_VARIANTS[card.state]} size="sm">{stateLabel}</Badge
-        >
-      {/if}
     </button>
   {:else}
     <div class="mail-head">
       <div class="mail-head-meta">
         <span class="mail-mark" aria-hidden="true"><Icon icon={Mail} size="sm" /></span>
-        <span>{directionLabel}</span>
+        {@render direction()}
         {#if date}<span class="mail-date">{date}</span>{/if}
-        {#if stateLabel && card.state}
-          <Badge class="mail-state" variant={STATE_VARIANTS[card.state]} size="sm"
-            >{stateLabel}</Badge
-          >
-        {/if}
       </div>
       <span class="mail-menu">
         <KebabMenu items={menu} ariaLabel="Mail actions" />
@@ -294,6 +296,7 @@
     min-width: 0;
   }
   .mail-collapsed {
+    flex-wrap: nowrap;
     width: 100%;
     padding: 0;
     background: none;
@@ -310,13 +313,21 @@
   .mail-menu {
     flex: none;
   }
-  /* Attacker-supplied and routinely long, so it clips in the one-line form. */
-  .mail-subject-inline {
-    flex: 1 1 auto;
+  /* The one-line form stays one line: the label or state keeps its width, and
+     the counterpart and the subject (attacker-supplied, routinely long) clip. */
+  .mail-collapsed > :global(*) {
+    flex: none;
+    white-space: nowrap;
+  }
+  .mail-collapsed > .mail-counterpart-inline,
+  .mail-collapsed > .mail-subject-inline {
+    flex: 0 1 auto;
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
-    white-space: nowrap;
+  }
+  .mail-collapsed > .mail-subject-inline {
+    flex-grow: 1;
     color: var(--text-secondary);
   }
   .mail-fields {

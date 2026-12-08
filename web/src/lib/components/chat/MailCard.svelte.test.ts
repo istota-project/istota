@@ -267,13 +267,14 @@ describe('an outgoing card', () => {
     expect(text()).toContain('Cc: you');
     // Mailed as plain text, so it reads as typed rather than rendered.
     expect(card().querySelector('.mail-body.markdown')).toBeNull();
-    expect(card().querySelector('.mail-state')?.textContent?.trim()).toBe('Sent');
+    // The label already says it went out, so a sent mail has no state badge.
+    expect(card().querySelector('.mail-state')).toBeNull();
     expect(card().querySelector('[data-testid="sender-check"]')).toBeNull();
   });
 
   // ISSUE-1135: the metadata wraps on a narrow screen, the menu never does.
   it('keeps the menu outside the wrapping metadata, in the top-right corner', () => {
-    render(MailCard, { card: sentCard(sent, 'Thursday after 7 works') });
+    render(MailCard, { card: sentCard({ ...sent, state: 'held' }, 'Thursday after 7 works') });
     const head = card().querySelector('.mail-head')!;
     const meta = head.querySelector(':scope > .mail-head-meta')!;
     expect(meta.querySelector('.mail-state')).not.toBeNull();
@@ -321,6 +322,8 @@ describe('an outgoing card', () => {
       card: sentCard({ ...sent, state: 'held', notePath: '/chat/r/web-1/t/9' }, 'x'),
     });
     expect(card().querySelector('.mail-state')?.textContent?.trim()).toBe('Held for your approval');
+    // Held, so it was not sent: the badge replaces "Sent by email".
+    expect(text()).not.toContain('Sent by email');
     const link = screen.getByText('Open in your private chat').closest('a');
     expect(link?.getAttribute('href')).toBe('/chat/r/web-1/t/9');
     for (const control of ['Send', 'Approve', 'Edit', 'Discard']) {
@@ -334,7 +337,7 @@ describe('an outgoing card', () => {
     expect(line.textContent?.replace(/\s+/g, ' ')).toContain('Sent by email');
     expect(line.textContent).toContain('To alice@ext.example');
     expect(line.textContent).toContain('Re: Dinner plans');
-    expect(line.textContent).toContain('Sent');
+    expect(line.querySelector('.mail-state')).toBeNull();
     expect(text()).not.toContain('Thursday after 7 works');
     await fireEvent.click(line);
     expect(text()).toContain('Thursday after 7 works');
