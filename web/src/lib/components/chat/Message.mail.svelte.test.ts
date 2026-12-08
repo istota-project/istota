@@ -73,6 +73,7 @@ describe('an outgoing mail row', () => {
       message: botMsg({ mail: { ...sent, state } }),
     });
     expect(container.querySelector('.mail-state')?.textContent?.trim()).toBe(label);
+    expect(card(container)?.textContent).not.toContain('Sent by email');
   });
 
   it('links a held mail to the private chat and offers no draft controls', () => {
