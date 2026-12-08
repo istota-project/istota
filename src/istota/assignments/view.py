@@ -141,6 +141,43 @@ def home_room(conn, assignment) -> dict | None:
     }
 
 
+#: Why a room was refused as a home room: the CLI's `home` and the page's picker.
+HOME_ROOM_REFUSAL = (
+    "that room can't be the home room: it has to be your own private web, Talk, "
+    "WhatsApp or SMS chat, read by nobody else"
+)
+
+
+def home_room_choices(conn, user_id: str) -> list[dict]:
+    """The rooms a home room may be set to: every room of the user's that
+    `own_room_destination` accepts now, as ``{token, surface, label}``.
+
+    The user's member rooms, hidden ones included since a post still lands
+    there, plus their WhatsApp and SMS chats, which `routing.private_phone_room`
+    finds without a membership row. Nothing is created.
+    """
+    from istota import db
+    from istota.rooms.private_replies import own_room_destination, room_label
+    from istota.transport.routing import private_phone_room
+
+    candidates = [room.token for room in db.list_member_rooms(conn, user_id, include_dismissed=True)]
+    for surface in ("whatsapp", "sms"):
+        token = private_phone_room(conn, surface, user_id)
+        if token:
+            candidates.append(token)
+    choices: list[dict] = []
+    seen: set[str] = set()
+    for token in candidates:
+        dest = own_room_destination(conn, token, user_id)
+        if dest is None or dest.room_token in seen:
+            continue
+        seen.add(dest.room_token)
+        label = room_label(db.get_room(conn, dest.room_token),
+                           fallback=_UNNAMED_HOME.get(dest.surface, "your chat"))
+        choices.append({"token": dest.room_token, "surface": dest.surface, "label": label})
+    return choices
+
+
 def show(conn, config, assignment, *, wake_count: int | None = None) -> dict:
     from istota.assignments import charter, store
     from istota.assignments.prompt import UNTRUSTED_NOTICE

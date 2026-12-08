@@ -121,7 +121,7 @@ def dedup_key(assignment_id: int, kind: str, ref: object = None) -> str:
     return key
 
 
-def _parse_key(key: str) -> tuple[str, int | None]:
+def parse_key(key: str) -> tuple[str, int | None]:
     """`(kind, ref)` from a stored key; `ref` is None for the per-assignment kinds."""
     parts = (key or "").split(":")
     kind = parts[0] if parts else ""
@@ -140,10 +140,34 @@ def _flat(text: object, limit: int = MODEL_TEXT_CHARS) -> str:
     return flatten(str(text or ""))[:limit]
 
 
+def flat_title(assignment_title: str) -> str:
+    """The title as a notice names it: one line, at most 80 characters."""
+    return _flat(assignment_title, _TITLE_CHARS)
+
+
+def kind_label(kind: str) -> str:
+    """What a notice of this kind says about its assignment, in a few words."""
+    return _TITLE_SUFFIX[kind]
+
+
 def title_for(assignment_title: str, kind: str) -> str:
-    name = _flat(assignment_title, _TITLE_CHARS)
+    name = flat_title(assignment_title)
     label = f"Assignment '{name}'" if name else "Assignment"
     return f"{label}: {_TITLE_SUFFIX[kind]}"
+
+
+def posted_notification_id(delivery_reference: object) -> int | None:
+    """The notification a home-room post was made for, from its
+    `messages.delivery_reference` (`private-assignment:<id>:<episode>`, as
+    `_post` writes it), or None for any other row."""
+    from istota.rooms.private_replies import ASSIGNMENT_NOTICE_REFERENCE_PREFIX
+
+    if not isinstance(delivery_reference, str):
+        return None
+    if not delivery_reference.startswith(ASSIGNMENT_NOTICE_REFERENCE_PREFIX):
+        return None
+    raw, _, _episode = delivery_reference[len(ASSIGNMENT_NOTICE_REFERENCE_PREFIX):].partition(":")
+    return int(raw) if raw.isdecimal() else None
 
 
 # ---------------------------------------------------------------------------
@@ -487,7 +511,7 @@ def settle(conn: "sqlite3.Connection", assignment_id: int) -> int:
             (assignment.user_id, SOURCE, OBJECT_TYPE, str(assignment.id)),
         ).fetchall()
         for row in rows:
-            kind, ref = _parse_key(row[0])
+            kind, ref = parse_key(row[0])
             if kind not in OBJECT_BACKED_KINDS:
                 continue
             if not is_open(conn, assignment, kind, ref):
@@ -589,7 +613,7 @@ class AssignmentResolver:
         if assignment_id is None:
             return None
         assignment = store.get_assignment(conn, assignment_id, user_id=row.user_id)
-        kind, ref = _parse_key(row.dedup_key)
+        kind, ref = parse_key(row.dedup_key)
         if kind not in KINDS or not is_open(conn, assignment, kind, ref):
             return None
         body = _heading(assignment)

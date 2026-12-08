@@ -15,6 +15,7 @@
     pauseAssignment,
     resumeAssignment,
     sendBackAssignment,
+    setAssignmentHomeRoom,
     topUpAssignment,
     wakeAssignment,
     type AssignmentDetail,
@@ -45,6 +46,7 @@
     Field,
     Input,
     Meter,
+    Select,
     TextArea,
     Timestamp,
     ToggleGroup,
@@ -185,6 +187,19 @@
     if (done) topUpText = '';
   }
 
+  /** A room token is never empty, so the empty value can stand for no home room. */
+  const NO_HOME = '';
+  const homeOptions = $derived([
+    { value: NO_HOME, label: 'None, the bell only' },
+    ...detail.home_room_choices.map((choice) => ({ value: choice.token, label: choice.label })),
+  ]);
+
+  function setHome(value: string) {
+    const current = home ? home.token : NO_HOME;
+    if (value === current) return;
+    act(() => setAssignmentHomeRoom(assignment.id, value === NO_HOME ? null : value));
+  }
+
   function canConfirm(item: AssignmentItem): boolean {
     return can.live && item.kind === 'confirmed' && item.status !== 'confirmed';
   }
@@ -218,13 +233,28 @@
       <dd><Timestamp value={assignment.closed_at} format="datetime" /></dd>
     {/if}
     <dt>Notices</dt>
-    <dd>
-      {#if !home}
-        None, notices go to the bell
-      {:else if home.usable && home.href}
-        <a href="{base}{home.href}" data-sveltekit-reload>{home.label}</a>
-      {:else}
-        {home.label}: not available, notices go to the bell
+    <dd class="vstack notices">
+      <span>
+        {#if !home}
+          None, notices go to the bell
+        {:else if home.usable && home.href}
+          <a href="{base}{home.href}" data-sveltekit-reload>{home.label}</a>
+        {:else}
+          {home.label}: not available, notices go to the bell
+        {/if}
+      </span>
+      {#if !finished}
+        <!-- Keyed so a refused pick goes back to what the server holds. -->
+        {#key detail}
+          <Select
+            ariaLabel="Post notices to"
+            placeholder="Choose a room"
+            value={home ? home.token : NO_HOME}
+            options={homeOptions}
+            disabled={busy}
+            onValueChange={setHome}
+          />
+        {/key}
       {/if}
     </dd>
   </dl>
@@ -542,8 +572,12 @@
   .wake {
     --vstack-gap: var(--space-2);
   }
-  .budget-line {
+  .budget-line,
+  .notices {
     --vstack-gap: var(--space-1);
+  }
+  .notices {
+    align-items: flex-start;
   }
   .item-row {
     display: flex;

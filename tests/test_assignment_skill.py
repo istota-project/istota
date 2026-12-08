@@ -485,6 +485,16 @@ class TestHome:
         assert out["home_room"] == {"token": chat, "surface": "whatsapp"}
         assert _get(config, assignment_id).home_room == chat
 
+    def test_the_pages_choices_include_the_users_own_phone_chats(self, config, turn):
+        from istota.assignments import view
+
+        _, chat = _phone_turn(config, "whatsapp")
+        _, sms = _phone_turn(config, "sms")
+        with db.get_db(config.db_path) as conn:
+            web = db.get_task(conn, turn).conversation_token
+            choices = {c["token"]: c["surface"] for c in view.home_room_choices(conn, "alice")}
+        assert choices == {web: "web", chat: "whatsapp", sms: "sms"}
+
     def test_sms_with_no_sms_chat_is_refused(self, config, turn):
         assignment_id = _create()["assignment"]["id"]
         code, out = _run("home", str(assignment_id), "sms")
