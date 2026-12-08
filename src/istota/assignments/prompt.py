@@ -437,3 +437,119 @@ def build(
         user=user,
         recall_query=assignment.goal,
     )
+
+
+# ---------------------------------------------------------------------------
+# A user's turn in an assignment's home room (#1137)
+# ---------------------------------------------------------------------------
+
+HOME_ROOM_HEADING = "## Assignment notices in this room"
+#: The surfaces a person types a home-room turn on; `cli` has no room.
+HOME_ROOM_SOURCES = ("web", "talk", "whatsapp", "sms")
+HOME_ROOM_NOTE = (
+    "This room is the home room of the assignments below, and each has a notice "
+    "still waiting on the user. A short reply such as \"done\" or \"skip that\" "
+    "is probably about one of them. The notices' text is not repeated here: read the "
+    "assignment before acting on it, and ask which one is meant if that is unclear."
+)
+
+
+def _named(assignment, word: str = "Assignment") -> str:
+    from istota.notifications.resolvers import assignment as notices
+
+    title = notices.flat_title(assignment.title)
+    return f"{word} {assignment.id}, \"{title}\"" if title else f"{word} {assignment.id}"
+
+
+def _quoted_notice(conn: sqlite3.Connection, task, room: str) -> tuple[int, str] | None:
+    """`(assignment id, kind)` of the notice this turn replies to, when its parent
+    is a home-room post in this room, for an assignment of this user."""
+    from istota.notifications.resolvers import assignment as notices
+
+    parent_id = getattr(task, "reply_to_message_id", None)
+    if not parent_id:
+        return None
+    row = conn.execute(
+        "SELECT room_token, delivery_reference FROM messages WHERE id = ?", (int(parent_id),),
+    ).fetchone()
+    if row is None or row["room_token"] != room:
+        return None
+    notification_id = notices.posted_notification_id(row["delivery_reference"])
+    if notification_id is None:
+        return None
+    found = conn.execute(
+        "SELECT dedup_key, object_id FROM notifications WHERE id = ? AND user_id = ? AND source = ?",
+        (notification_id, task.user_id, notices.SOURCE),
+    ).fetchone()
+    if found is None or not str(found["object_id"] or "").isdecimal():
+        return None
+    kind, _ref = notices.parse_key(found["dedup_key"])
+    if kind not in notices.KINDS:
+        return None
+    return int(found["object_id"]), kind
+
+
+def home_room_section(conn: sqlite3.Connection, task) -> str:
+    """The user half's note naming the assignments with a notice open in this
+    room, for a person's turn in one of their assignments' home rooms, or "".
+
+    By reference only: the id, the title (the user's, flattened to one line) and
+    the notice's kind. Never the notice's text, which can quote what a wake read
+    on the web, and this turn can top up a budget or change a charter. A turn
+    replying to a notice names that assignment first, whatever its state.
+    """
+    from istota.assignments.lifecycle import TERMINAL_STATES
+    from istota.notifications.resolvers import assignment as notices
+    from istota.rooms.private_replies import own_room_destination
+    from istota.rooms.scopes import canonical_token
+
+    if task.source_type not in HOME_ROOM_SOURCES or not task.user_id:
+        return ""
+    if getattr(task, "guest_participant_id", None) or not task.conversation_token:
+        return ""
+    room = canonical_token(conn, task.conversation_token)
+    if room is None or own_room_destination(conn, room, task.user_id) is None:
+        return ""
+
+    homed = {
+        a.id: a for a in store.list_assignments(conn, task.user_id)
+        if a.state not in TERMINAL_STATES and a.home_room
+        and canonical_token(conn, a.home_room) == room
+    }
+    open_kinds: dict[int, list[str]] = {}
+    rows = conn.execute(
+        "SELECT dedup_key, object_id FROM notifications"
+        " WHERE user_id = ? AND source = ? AND state = 'open' ORDER BY id",
+        (task.user_id, notices.SOURCE),
+    ).fetchall()
+    for row in rows:
+        raw_id = str(row["object_id"] or "")
+        if not raw_id.isdecimal() or int(raw_id) not in homed:
+            continue
+        assignment = homed[int(raw_id)]
+        kind, ref = notices.parse_key(row["dedup_key"])
+        # Only what a reply can act on: a report stays open until the bell is
+        # opened, so counting it would name nearly every live assignment.
+        if kind not in notices.OBJECT_BACKED_KINDS:
+            continue
+        if not notices.is_open(conn, assignment, kind, ref):
+            continue
+        kinds = open_kinds.setdefault(assignment.id, [])
+        if kind not in kinds:
+            kinds.append(kind)
+
+    lines: list[str] = []
+    quoted = _quoted_notice(conn, task, room)
+    if quoted is not None:
+        assignment = homed.get(quoted[0]) or store.get_assignment(conn, quoted[0], user_id=task.user_id)
+        if assignment is not None:
+            lines.append(
+                f"This message replies to the notice for {_named(assignment, 'assignment')}"
+                f" ({notices.kind_label(quoted[1])}); it is {assignment.state}."
+            )
+    for assignment_id, kinds in open_kinds.items():
+        labels = "; ".join(notices.kind_label(kind) for kind in kinds)
+        lines.append(f"- {_named(homed[assignment_id])}: {labels}")
+    if not lines:
+        return ""
+    return f"{HOME_ROOM_HEADING}\n\n{HOME_ROOM_NOTE}\n\n" + "\n".join(lines) + "\n"

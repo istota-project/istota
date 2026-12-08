@@ -8633,6 +8633,25 @@ Output target: {display_output_target}{per_user_email_line}
             )
             relay_context = ""
 
+    # Optional in the same way: without it the turn still runs, just without
+    # knowing which assignment a short reply here is about (#1137).
+    assignment_notices = ""
+    try:
+        from istota.assignments.prompt import HOME_ROOM_SOURCES, home_room_section
+
+        # Not where the turn cannot run `assignment`: it could not read one.
+        assignment_cli = cli_skill_names is None or "assignment" in cli_skill_names
+        if task.source_type in HOME_ROOM_SOURCES and assignment_cli:
+            with db.get_db_if_present(config.db_path, conn) as c:
+                if c is not None:
+                    assignment_notices = home_room_section(c, task)
+    except Exception:
+        logger.warning(
+            "Task %s: assignment notices unavailable, prompt built without them",
+            task.id, exc_info=True,
+        )
+        assignment_notices = ""
+
     user_blocks = [
         memory_section,
         pins_section,
@@ -8647,6 +8666,7 @@ Output target: {display_output_target}{per_user_email_line}
         linked_block,
         confirmation_section,
         relay_context,
+        assignment_notices,
     ]
     user = "".join(
         block.strip("\n") + "\n\n" for block in user_blocks if block.strip()
