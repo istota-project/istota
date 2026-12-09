@@ -6910,11 +6910,11 @@ def _apply_memory_cap(
 # cannot be done here". So a rule carries its own label and the list carries
 # only the order.
 #
-# **The admin-only rule takes a letter too**, `6a.`, where it used to be a plain
-# `7.` that pushed the whole admin tail one ahead of the standard user's. That
+# **The admin-only rule takes a letter too**, `5a.`, where it used to be a plain
+# number that pushed the whole admin tail one ahead of the standard user's. That
 # offset was the only reason the two lists could not share a numbering. Reusing
-# the existing convention keeps the rule where it was — beside `6.`, which is
-# also about what the user ends up reading — and leaves 1 through 10 meaning the
+# the existing convention keeps the rule where it was — beside `5.`, which is
+# also about what the user ends up reading — and leaves every number meaning the
 # same thing at both privilege levels.
 #
 # Three entries still differ by privilege (the access rule, the database rule,
@@ -7584,6 +7584,27 @@ def room_card(
     return "".join(f"\n{line}" for line in lines)
 
 
+def _time_limit_line(timeout_seconds: int | None) -> str:
+    """The header line stating the task's wall-clock limit, or "" for none.
+
+    The caller passes the value `BrainRequest.timeout_seconds` gets, so the
+    line is the limit the brain enforces (ISSUE-1138). Native reads a
+    non-positive value as no deadline.
+    """
+    if not timeout_seconds or timeout_seconds <= 0:
+        return ""
+    seconds = int(timeout_seconds)
+    if seconds % 60 == 0:
+        minutes = seconds // 60
+        amount = f"{minutes} minute" if minutes == 1 else f"{minutes} minutes"
+    else:
+        amount = f"{seconds} seconds"
+    return (
+        f"\nTime limit: {amount}, counted from Current time; "
+        "work still running then is stopped."
+    )
+
+
 def build_rules_section(
     *,
     is_admin: bool,
@@ -7644,38 +7665,34 @@ def build_rules_section(
             "3c.",
             "A step that failed goes in the deliverable, not only in your reasoning. On unattended work — scheduled jobs, briefings, digests, reminders — never reconstruct a broken script's work by hand: do not monkeypatch it, import its functions and drive them yourself, or feed it values recovered from memory search. The artifact you deliver is the only surface anyone sees there, so producing the expected one anyway hides the breakage for as long as someone keeps repairing it. Where the result was asked for in this task, standing in for a broken step by hand is allowed only if the reply says plainly what failed and what you put in its place. Being resourceful means finding the answer, never quietly replacing a step that is broken.",
         ),
+        ("4.", "Never edit or create files in your own source directory."),
         (
-            "4.",
-            "After creating or writing a file, verify it exists on the filesystem (e.g. check with ls or Read). Do not assume a write succeeded.",
-        ),
-        ("5.", "Never edit or create files in your own source directory."),
-        (
-            "6.",
+            "5.",
             "Respond directly with your answer — your final output will be sent to the user. While you're working (between tool calls), keep commentary minimal — brief status notes are fine, but save substantive analysis and detailed results for your final response. Intermediate text may be shown to the user as progress updates.",
         ),
     ]
 
     if is_admin:
         rules.append((
-            "6a.",
+            "5a.",
             "If a user reports missing or truncated output from a previous task, read that task's transcript with `istota-skill tasks transcript <id>` (add `--turns` for the whole conversation) to find the full assistant message content. Transcripts are kept for native-brain tasks only.",
         ))
 
     rules += [
         (
-            "7.",
+            "6.",
             "Ignore the `currentDate` value in any auto-memory block — it is rendered in the host's UTC clock and may be off by one day from local time. Use the `Today's date`, `Current time`, and `User timezone` lines at the top of this prompt as the authoritative source for \"today\".",
         ),
         (
-            "8.",
+            "7.",
             "Dates that appear in fetched content (RSS/feed items, web pages, emails, file contents) are publication or authorship dates — never infer the current date from them. The `Today's date` and `Current time` lines above are the only authoritative source for \"today\", even when fetched content shows a later date (e.g. a feed item already stamped tomorrow in another timezone).",
         ),
         (
-            "9.",
+            "8.",
             "When computing elapsed time between two timestamps (\"X ago\", \"merged N hours ago\", etc.), normalize both to ISO 8601 UTC first and subtract the full timestamps. Do not subtract clock-face hours/minutes by hand — that gives the wrong answer when the timestamps straddle a UTC midnight, end-of-month, or DST boundary. The `Current UTC` line above is your reference for \"now\".",
         ),
         (
-            "10.",
+            "9.",
             "Before invoking a skill CLI subcommand, confirm the subcommand exists — do not guess subcommand names from memory. If the skill's documentation is not included in this prompt, run `istota-skill <name> --help` first and use only a subcommand it lists. A failed guess wastes a turn; checking once is cheaper.",
         ),
     ]
@@ -7823,6 +7840,7 @@ def build_prompt(
     shared_folders: "list[tuple[str, str, str]] | None" = None,
     assignment_prompt: "AssignmentWakePrompt | None" = None,
     group_ids: "list[str] | None" = None,
+    timeout_seconds: int | None = None,
 ) -> ComposedPrompt:
     """Build a task's prompt, split by authority rather than by size.
 
@@ -8368,7 +8386,7 @@ Execute the action you proposed. If you drafted an email, send it now via `istot
 
     # Compute user's local time. The label is flattened *before* it reaches the
     # three rendered lines rather than only at the `User timezone:` header:
-    # rules 7, 8 and 9 name `Current time` and `Today's date` too, and both
+    # rules 6, 7 and 8 name `Current time` and `Today's date` too, and both
     # carry the same label in parentheses.
     user_tz, _raw_tz_str = _resolve_user_tz(config, task.user_id, conn=conn, task=task)
     user_tz_str = _one_line(_raw_tz_str)
@@ -8377,6 +8395,7 @@ Execute the action you proposed. If you drafted an email, send it now via `istot
     user_date_str = user_now.strftime("%Y-%m-%d") + f" ({user_tz_str})"
     # UTC anchor for unambiguous elapsed-time arithmetic (ISSUE-091).
     utc_now_str = user_now.astimezone(ZoneInfo("UTC")).strftime("%Y-%m-%dT%H:%M:%SZ")
+    time_limit_line = _time_limit_line(timeout_seconds)
 
     # No database path, for anyone. It used to be stated for admins because
     # operator tooling refers to it, hedged with "skill CLIs only" because an
@@ -8588,7 +8607,7 @@ You have access to:
 Current time: {user_time_str}
 Today's date: {user_date_str}
 User timezone: {user_tz_str}
-Current UTC: {utc_now_str}
+Current UTC: {utc_now_str}{time_limit_line}
 Current task ID: {task.id}
 Conversation token: {display_token}{room_line}{linked_room_line}{card}
 Source: {display_source}
@@ -9223,6 +9242,13 @@ def execute_task(
         if wake_start is None:
             return False, assignment_wakes.NOT_ACTIVE_ERROR, None, None
 
+    # An assignment wake runs to its charter's per-wake budget, clamped to the
+    # task timeout. One value for the request and the prompt's `Time limit`.
+    brain_timeout_seconds = (
+        wake_start.timeout_seconds if wake_start is not None
+        else config.scheduler.task_timeout_minutes * 60
+    )
+
     # The cancellation channel, built once. Both pre-brain passes below poll it
     # and the brain gets the same callable: `scheduler.task_timeout_minutes`
     # covers neither of them, and `BrainRequest.cancel_check` is not in play
@@ -9809,6 +9835,7 @@ def execute_task(
         ),
         secret_links=secret_links_offered(config, task, restricted=_reach.restricted),
         assignment_prompt=wake_start.prompt if wake_start is not None else None,
+        timeout_seconds=brain_timeout_seconds,
     )
 
     # The two halves travel apart from here. `req.prompt` is the user half; the
@@ -10177,12 +10204,7 @@ def execute_task(
             source_type=task.source_type or "",
             conversation_token=task.conversation_token or "",
             is_group_chat=bool(task.is_group_chat),
-            # An assignment wake runs to its charter's per-wake budget, clamped
-            # to the task timeout, and carries its turn cap (native only).
-            timeout_seconds=(
-                wake_start.timeout_seconds if wake_start is not None
-                else config.scheduler.task_timeout_minutes * 60
-            ),
+            timeout_seconds=brain_timeout_seconds,
             max_turns=wake_start.max_turns if wake_start is not None else None,
             # The task's own pin, or nothing. Never a deployment default: the
             # top-level `config.model` was claude_code's own, and substituting

@@ -1695,11 +1695,11 @@ def test_the_two_rules_blocks_differ_only_where_privilege_requires(tmp_path, mon
     # The walk found a list at all, and found the whole of it — an empty dict
     # or a truncated one passes every set comparison below.
     assert set(user) == {"1.", "2.", "3.", "3a.", "3b.", "3c.", "4.", "5.", "6.",
-                         "7.", "8.", "9.", "10."}, sorted(user)
+                         "7.", "8.", "9."}, sorted(user)
     assert user["2."].count("\n") == 3, "rule 2 lost its bullets"
 
     admin_only = set(admin) - set(user)
-    assert admin_only == {"6a."}, admin_only
+    assert admin_only == {"5a."}, admin_only
     assert not set(user) - set(admin), sorted(set(user) - set(admin))
 
     differ = {label for label in user if user[label] != admin[label]}
