@@ -14,6 +14,7 @@ crosses the boundary fails by name.
 
 import json
 import re
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -324,9 +325,9 @@ class TestNoSystemLinePointsAtTheUserHalf:
         """
         settled = (
             "as listed above",                       # rule 1 -> resources
-            "lines at the top of this prompt",       # rule 7 -> the time lines
-            "lines above are the only authoritative",  # rule 8 -> the time lines
-            "`Current UTC` line above",              # rule 9 -> the UTC line
+            "lines at the top of this prompt",       # rule 6 -> the time lines
+            "lines above are the only authoritative",  # rule 7 -> the time lines
+            "`Current UTC` line above",              # rule 8 -> the UTC line
             "full instructions are NOT included below",  # menu -> the skills doc
             "this skill's instructions above",       # overlay -> its own skill body
         )
@@ -1052,3 +1053,72 @@ def test_the_dry_run_render_labels_both_halves():
     assert rendered.index(executor.PROMPT_SYSTEM_LABEL) < rendered.index(
         executor.PROMPT_USER_LABEL
     )
+
+
+# ------------------------------------------------ the time limit and the rules
+
+
+class TestTheTimeLimitIsStated:
+    """ISSUE-1138: the header names the limit the brain request is given.
+
+    The line is read off the same value `BrainRequest.timeout_seconds` gets,
+    so a deployment's `task_timeout_minutes` and an assignment wake's own
+    budget are both stated as the brain will enforce them.
+    """
+
+    def test_build_prompt_states_it_in_the_system_half(self, tmp_path):
+        halves = build_prompt(_task(), [], _config(tmp_path), timeout_seconds=1800)
+        assert "\nTime limit: 30 minutes, counted from Current time" in halves.system
+        assert "Time limit:" not in halves.user
+
+    def test_no_limit_given_means_no_line(self, tmp_path):
+        halves = build_prompt(_task(), [], _config(tmp_path))
+        assert "Time limit:" not in halves.system
+
+    def test_a_limit_off_the_minute_is_stated_in_seconds(self, tmp_path):
+        halves = build_prompt(_task(), [], _config(tmp_path), timeout_seconds=90)
+        assert "Time limit: 90 seconds," in halves.system
+
+    def test_the_task_is_told_what_its_request_carries(self, tmp_path):
+        run = TestWhatTheBrainIsHanded()
+        config = run._config(tmp_path)
+        config.scheduler.task_timeout_minutes = 17
+        brain = _CaptureBrain()
+        with db.get_db(config.db_path) as conn:
+            task_id = db.create_task(
+                conn, prompt="do the thing", user_id="alice",
+                source_type="talk", conversation_token="room1",
+            )
+            task = db.get_task(conn, task_id)
+            with patch("istota.executor.make_brain", return_value=brain):
+                success, _r, _a, _t = execute_task(
+                    task, config, [], conn=conn, use_context=False,
+                )
+        assert success
+        req = brain.reqs[-1]
+        assert req.timeout_seconds == 17 * 60
+        system = req.composed_system_prompt_path.read_text()
+        assert "\nTime limit: 17 minutes, counted from Current time" in system
+
+
+_SHIPPED_SYSTEM_PROMPT = Path(__file__).resolve().parents[1] / "config" / "system-prompt.md"
+
+
+class TestNoVerificationRituals:
+    """ISSUE-1138: Write and Edit fail loudly, so a check-after-write rule is
+    an extra tool call on every write for every model on both brains."""
+
+    def test_the_rules_ask_for_no_check_after_a_write(self, halves):
+        assert "verify it exists" not in halves.system
+        assert "Do not assume a write succeeded" not in halves.system
+
+    def test_the_operator_prompt_keeps_the_reporting_half_only(self):
+        text = _SHIPPED_SYSTEM_PROMPT.read_text()
+        assert "Treat your first answer as a draft" not in text
+        assert "try to break your own conclusion" not in text
+        assert "Don't claim a success you haven't checked." in text
+
+    def test_the_operator_prompt_does_not_override_the_codebase_on_comments(self):
+        text = _SHIPPED_SYSTEM_PROMPT.read_text()
+        assert "Default to no comments" not in text
+        assert "comment density" in text

@@ -222,7 +222,7 @@ Over the OpenAI-compatible chat API only, against the provider `[brain.native] p
 Native, gated on `turn_budget_nudge`, a `max_turns`, and tools.
 - `_pick_turn_budget_nudge(turns, max_turns, early_percent, remaining_levels, fired)` counts assistant turns from `new_messages` (monotonic across compaction, like `_max_turns_stop`); once at `turn_budget_nudge_early_percent`, once per `turn_budget_nudge_remaining` level; most urgent wins, overtaken marked fired. Message states steps remaining.
 - **Wall clock (ISSUE-373)**: `_turns_left_by_clock` uses the median of the last `_LATENCY_WINDOW` (5) latencies, needing `_LATENCY_SAMPLES_MIN` (3) (median so one long build cannot spend the ladder). Budget `min(max_turns, turns + turns_left_by_clock)` toward the soft deadline; no estimate = unchanged.
-- `_extract_system_prompt` adds one non-numeric pacing line (a number would anchor).
+- `_extract_system_prompt` adds one non-numeric pacing line (a number would anchor). That rule covers the turn cap only: since ISSUE-1138 the system half's header states the wall-clock limit as a number on every brain.
 - Injected via `prepare_next_turn` (`_next_budget_nudge`) into `ctx.messages` only, not `new_messages`; wire role user, framed by `_TURN_BUDGET_FRAME`.
 
 ### Tool-failure nudge
