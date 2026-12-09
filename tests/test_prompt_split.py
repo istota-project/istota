@@ -1118,7 +1118,7 @@ class TestNoVerificationRituals:
         assert "try to break your own conclusion" not in text
         assert "Don't claim a success you haven't checked." in text
 
-    def test_the_operator_prompt_does_not_override_the_codebase_on_comments(self):
+    def test_the_operator_prompt_keeps_comments_short_whatever_the_file_does(self):
         text = _SHIPPED_SYSTEM_PROMPT.read_text()
-        assert "Default to no comments" not in text
-        assert "comment density" in text
+        assert "comment density" not in text
+        assert "Keep comments short and few, however heavily the surrounding file is commented." in text
