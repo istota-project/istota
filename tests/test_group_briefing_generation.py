@@ -419,3 +419,24 @@ def test_scheduler_admits_no_run_for_a_held_definition(env, clock):
         assert conn.execute("SELECT COUNT(*) FROM group_briefing_runs").fetchone()[0] == 0
         store.clear_hold(conn, env, definition["id"])
     assert len(scheduler.check_group_briefings(env)) == 1
+
+
+def test_the_synthesis_call_carries_the_writing_rules(env, clock, brain, monkeypatch):
+    # A personal briefing gets the `writing` skill as `briefing`'s companion;
+    # this call selects no skills, so it has to load the body itself.
+    with db.get_db(env.db_path) as conn:
+        define(conn, env, timezone="UTC", channel="in_app")
+    monkeypatch.setattr(scheduler, "execute_task", Mock(side_effect=AssertionError("tool-less")))
+    queued = scheduler.check_group_briefings(env)
+    assert scheduler.process_one_task(env, user_id="__briefings__", queue="background") == (queued[0], True)
+    prompt = brain.call_args.args[0].prompt
+    rules, _, rest = prompt.partition("\n\n---\n\n")
+    assert "# Writing and editing prose" in rules
+    assert rest.startswith("Generate one common briefing.")
+
+
+def test_a_disabled_writing_skill_stays_out_of_the_synthesis_call(env, brain):
+    from istota.briefings.shared_blocks import _run_section_brain
+    env.disabled_skills = ["writing"]
+    assert _run_section_brain(env, "SECTION PROMPT", "label") == (True, "Common edition")
+    assert brain.call_args.args[0].prompt == "SECTION PROMPT"

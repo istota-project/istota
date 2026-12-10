@@ -32,8 +32,8 @@ istota-skill kv set-trim     <ns> <key> --keep-newest N     # drop all but the n
 
 `istota_kv.value` is plain `TEXT` with no constraint, so a value is bounded
 only by SQLite (about 10⁹ bytes). The real ceiling is the command line: Linux
-caps a **single argv element** at 32 × page size — **128 KiB** on an ordinary
-4 KiB-page host — and `execve` fails with `E2BIG` above it. A `kv set <ns>
+caps a **single argv element** at 32 × page size, **128 KiB** on an ordinary
+4 KiB-page host, and `execve` fails with `E2BIG` above it. A `kv set <ns>
 <key> '<blob>'` passes the whole value as one element, so an oversized write
 dies before any code runs, at a size nothing reports to you.
 
@@ -47,7 +47,7 @@ What follows from this:
 
 - **A collection that grows without bound is maintained with the set ops**, not
   with `get` + `set`. That is the rule, not a performance suggestion.
-- **For a large whole value** — a document, a generated report — use `kv set
+- **For a large whole value** (a document, a generated report) use `kv set
   --value-file <path>`. Write the file into your own workspace, the current
   channel's directory or `$ISTOTA_DEFERRED_DIR` first; anywhere else on the
   host is refused, symlinks included, and the file is capped at 8 MiB.
@@ -68,9 +68,9 @@ istota-skill kv set-contains warsaw seen_ids id-a id-b id-c
 
 One member keeps the scalar form (`{"contains": true, "batched": false}`); two
 or more return the map above. Read `batched` rather than guessing from how many
-members you passed — a list built from a variable-length collection gives you
+members you passed. A list built from a variable-length collection gives you
 the scalar exactly when it happens to hold one item. Checking 50 items one at a time means 50 process spawns and 50 full
-parses of the same array — the parse is the cost, not the storage. `set-add`
+parses of the same array: the parse is the cost, not the storage. `set-add`
 and `set-remove` batch the same way, and `set-add` is already idempotent, so
 the common check-then-add loop usually collapses into a single `set-add`: pass
 every candidate and read `added` to learn how many were new.
@@ -84,7 +84,7 @@ tasks compose correctly.
 every value in full: each is truncated to 2048 characters with `"truncated":
 true` and a `value_chars` count of the real length. Use `--keys-only` to see
 just the keys and their sizes, `--max-value-chars 0` to get them whole, or
-`get` for a specific entry — `get` and `set-members` are never truncated.
+`get` for a specific entry; `get` and `set-members` are never truncated.
 
 ### Namespaces starting with `_` are reserved
 
@@ -101,12 +101,12 @@ be refused. Pick any other name; there is nothing in these you need and nothing
 you can do with them. The refusal applies the same way to a write made inside
 the sandbox, which is replayed after the task rather than run here.
 
-## Shared (cross-user) store — `--shared`
+## Shared (cross-user) store: `--shared`
 
 The per-user store above is private to you. A separate **shared** store lets one
-identity publish content that *other* users read — used for curated briefing
+identity publish content that *other* users read (used for curated briefing
 content (world headlines, a markets summary, a newsletter digest) that would
-otherwise be regenerated per user.
+otherwise be regenerated per user).
 
 ```bash
 istota-skill kv get       <ns> <key> --shared   # open to any user
@@ -118,7 +118,7 @@ istota-skill kv delete    <ns> <key> --shared            # admin-only
 istota-skill kv shared-status   # can I write shared KV on this deployment?
 ```
 
-- **Reads are open** to any user. **Writes are admin-only** — content flows into
+- **Reads are open** to any user. **Writes are admin-only**: content flows into
   other users' prompts, so it must come from a trusted identity. A non-admin
   write returns `{"status":"error","error":"shared KV writes require admin"}`
   and exits non-zero. On a deployment with a *blank* admins file no one can
@@ -129,14 +129,14 @@ istota-skill kv shared-status   # can I write shared KV on this deployment?
   retry; tell the user to ask for the change themselves.
 - **Check before you wire.** Whether *you* may write shared content is
   deployment-specific (it depends on the admins allowlist, which differs per
-  install). Run `istota-skill kv shared-status` to find out — don't infer it
+  install). Run `istota-skill kv shared-status` to find out; don't infer it
   from being an admin generally. It returns
   `{"status":"ok","user_id":…,"can_write_shared":true|false,"admins_configured":true|false}`.
   The gate is deliberately *not* the same as admin status: a blank admins file
   makes everyone an admin but authorizes **nobody** to write shared KV
   (fail-closed). Use this before adding a `publish_shared_kv` scheduled job or a
   `--shared` write, so a job that can never publish isn't wired up.
-- **Set-ops (`set-add`/`set-remove`/`set-trim`/…) reject `--shared`** — shared
+- **Set-ops (`set-add`/`set-remove`/`set-trim`/…) reject `--shared`**: shared
   content is written as a whole value, not incremental set membership.
 - **Value shape controls briefing granularity** when a briefing `kv` source
   reads the entry:
@@ -146,7 +146,7 @@ istota-skill kv shared-status   # can I write shared KV on this deployment?
     near-verbatim into a `structured` block (share the synthesis too).
   Prefer `{"text": …}` for a finished section, `{"items": […]}` for raw material.
 
-## Group store — `--group <id>`
+## Group store: `--group <id>`
 
 A group is a named set of users (a family, a team) set up by the operator. Each group has its own store, shared by its members: counters, last-run stamps, lists everyone appends to. Prose about the group goes in its `GROUP.md` through `istota-skill memory ... --group <id>` instead.
 
@@ -169,7 +169,7 @@ istota-skill kv set-add    <ns> <key> <member> [<member>...] --group family
 
 | Variable | Description |
 |---|---|
-| `ISTOTA_DB_PATH` | Path to the framework database. Set automatically **for the CLI only** — it is withheld from the task environment, because the file it names is not in the sandbox |
+| `ISTOTA_DB_PATH` | Path to the framework database. Set automatically **for the CLI only**. It is withheld from the task environment, because the file it names is not in the sandbox |
 | `ISTOTA_USER_ID` | Current user ID (set automatically) |
 | `ISTOTA_TASK_GROUPS` | Comma-separated groups this task may reach with `--group`. Set **for the CLI only**, from the task, never by the model |
 | `ISTOTA_DEFERRED_DIR` | Directory for deferred writes from sandbox |
@@ -177,11 +177,11 @@ istota-skill kv set-add    <ns> <key> <member> [<member>...] --group family
 
 ## Sandbox constraints
 
-- **Reads** (`get`, `list`, `namespaces`, `set-contains`, `set-size`, `set-members`) return a value on the spot, `--shared` reads included, and they work for every user — the CLI runs outside the sandbox and scopes each query to you. There is no file to fall back to: the database directories are masked out of the sandbox, so `sqlite3` and Python's `sqlite3` have nothing to open.
+- **Reads** (`get`, `list`, `namespaces`, `set-contains`, `set-size`, `set-members`) return a value on the spot, `--shared` reads included, and they work for every user: the CLI runs outside the sandbox and scopes each query to you. There is no file to fall back to: the database directories are masked out of the sandbox, so `sqlite3` and Python's `sqlite3` have nothing to open.
 - **Writes** (`set`, `delete`, `set-add`, `set-remove`, `set-trim`) are deferred when running in the sandbox: the CLI writes a JSON file to `$ISTOTA_DEFERRED_DIR` and the scheduler processes it after task completion. A `--shared` write carries the shared scope in the deferred op; the scheduler applies it only if your task's identity is an admin (fail-closed). A `--group` write carries `group:<id>`; the scheduler applies it only if your task's user is still a member and the group is still in the task's resolved set when it replays.
-- **`--value-file` reads the file host-side**, where this CLI runs — not inside the sandbox. Both places see the same paths, so write the file into your workspace, the current channel's directory or `$ISTOTA_DEFERRED_DIR` and pass that path. Anywhere else on the host is refused — including another user's workspace, which the host side can see and the sandbox cannot — and so is a symlink.
+- **`--value-file` reads the file host-side**, where this CLI runs, not inside the sandbox. Both places see the same paths, so write the file into your workspace, the current channel's directory or `$ISTOTA_DEFERRED_DIR` and pass that path. Anywhere else on the host is refused, including another user's workspace, which the host side can see and the sandbox cannot, and so is a symlink.
 
-The CLI handles this automatically — use the write commands normally and they will be deferred transparently when `ISTOTA_DEFERRED_DIR` is set.
+The CLI handles this automatically; use the write commands normally and they will be deferred transparently when `ISTOTA_DEFERRED_DIR` is set.
 
 ## Output format
 
@@ -209,6 +209,6 @@ decoded JSON. With `--keys-only` the `value` field is absent entirely.
 ## Notes
 
 - Values must be valid JSON (strings, numbers, objects, arrays, booleans, null)
-- KV store is the standard way to persist runtime state — prefer it over JSON files in `data/`
-- Do not store secrets (passwords, tokens, API keys) here — use the encrypted `secrets` table via `istota secret`.
+- KV store is the standard way to persist runtime state; prefer it over JSON files in `data/`
+- Do not store secrets (passwords, tokens, API keys) here; use the encrypted `secrets` table via `istota secret`.
 - Do not store quantitative health data (measurements, biomarker / lab values, medication doses, current symptoms). That belongs in the `health` module's per-user DB; query it on demand via `istota-skill health latest` / `health trend`.

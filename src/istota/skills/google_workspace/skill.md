@@ -16,8 +16,8 @@ Credentials are injected automatically via the skill proxy. Do not hardcode toke
 
 Two different failures look alike, and telling them apart is the difference between useful advice and wrong advice:
 
-- **No token at all** — the user has never connected their Google account, or disconnected it. Send them a connect link (below) rather than naming a settings page.
-- **Insufficient scope** — they are connected, but did not grant this service, or granted it read-only and the command writes. Google says so explicitly: `insufficientPermissions`, `ACCESS_TOKEN_SCOPE_INSUFFICIENT`, or a 403 mentioning scope. Tell them which service and level the command needs, and that Settings → Google Workspace shows what they granted and lets them change it. A change requires reconnecting — Google has to ask them again.
+- **No token at all**: the user has never connected their Google account, or disconnected it. Send them a connect link (below) rather than naming a settings page.
+- **Insufficient scope**: they are connected, but did not grant this service, or granted it read-only and the command writes. Google says so explicitly: `insufficientPermissions`, `ACCESS_TOKEN_SCOPE_INSUFFICIENT`, or a 403 mentioning scope. Tell them which service and level the command needs, and that Settings → Google Workspace shows what they granted and lets them change it. A change requires reconnecting: Google has to ask them again.
 
 Read-only is the conservative default on most instances, so **assume nothing about write access**. The write verbs below (`gmail +send` / `+reply`, `sheets +append`, `drive +upload`, `calendar +insert`, `docs documents create`, `chat spaces.messages create`) all need the read-and-write level for their service. An instance can also decline to offer a service at all, in which case no amount of reconnecting will help and the operator has to enable the API.
 
@@ -73,7 +73,7 @@ istota-skill google_workspace chat spaces.messages create --parent "spaces/SPACE
 
 ### Host paths
 
-Any argument naming a file **on this machine** — `drive +upload /path/to/file.pdf` is the one the commands above use — must be inside the user's own workspace, their channel directory, the task's deferred directory, or the copy of an attachment you were sent. Anything else is refused before the command runs, with `"reason": "host_path_refused"`. Copy the file into the workspace first if it is somewhere else.
+Any argument naming a file **on this machine** (`drive +upload /path/to/file.pdf` is the one the commands above use) must be inside the user's own workspace, their channel directory, the task's deferred directory, or the copy of an attachment you were sent. Anything else is refused before the command runs, with `"reason": "host_path_refused"`. Copy the file into the workspace first if it is somewhere else.
 
 Model Armor is not available through this skill: the `modelarmor` service and the `--sanitize` flag are refused before the command runs, with `"reason": "gws_argument_refused"`.
 
@@ -81,7 +81,7 @@ Google's own identifiers are untouched: `--fileId`, `--parents FOLDER_ID`, sprea
 
 Relative input paths resolve against the user's workspace, so `+upload notes.pdf` means the file of that name in it. Files are copied into private read-only storage before `gws` opens them. Directory arguments and local output files are unsupported; use stdout for output. Run through `istota-skill`, which cleans up the copies after the command ends.
 
-`+upload` sends the file to Google, and the check it goes through is the read rule rather than the narrower rule `email --attach` uses — so an attachment you were sent or a channel file can be uploaded to Drive where it could not be mailed. Telling an upload from a read means knowing every gws verb, which is a list that would go stale against a program shipped elsewhere.
+`+upload` sends the file to Google, and the check it goes through is the read rule rather than the narrower rule `email --attach` uses, so an attachment you were sent or a channel file can be uploaded to Drive where it could not be mailed. Telling an upload from a read means knowing every gws verb, which is a list that would go stale against a program shipped elsewhere.
 
 ### Helper commands (prefixed with +)
 

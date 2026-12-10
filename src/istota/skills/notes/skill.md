@@ -9,7 +9,7 @@ egress: local
 - Always save notes as `.md` (markdown)
 - Filename: descriptive sentence with spaces (e.g. `Meeting notes from Thursday.md`), not slugified or kebab-case
 - Use YAML frontmatter with at least a `created` date field
-- If the note has non-obvious read/write quirks worth pinning (ordering, structure, things to avoid), set an `agents:` field — a single 1–3 sentence string of per-file instructions, written as a quoted YAML string (e.g. `agents: "Append new entries at the top."`). See the "Markdown frontmatter" section of the system prompt for the full convention.
+- If the note has non-obvious read/write quirks worth pinning (ordering, structure, things to avoid), set an `agents:` field, a single 1–3 sentence string of per-file instructions, written as a quoted YAML string (e.g. `agents: "Append new entries at the top."`). See the "Markdown frontmatter" section of the system prompt for the full convention.
 
 ## Markdown conventions
 
@@ -20,7 +20,7 @@ egress: local
 
 ## Save location
 
-The `notes/` folder under your bot dir is where {BOT_NAME} writes new notes and transcriptions. This is distinct from broader shared folders the user may have — those are for reading, this is the write destination.
+The `notes/` folder under your bot dir is where {BOT_NAME} writes new notes and transcriptions. This is distinct from broader shared folders the user may have: those are for reading, this is the write destination.
 
 Save to whichever of these applies (first match wins):
 1. A path the user specifies in their message

@@ -114,7 +114,7 @@ def call_health_brain(
         # rather than raised because every caller of this treats `None` as
         # "extraction unavailable" and none of them catches anything.
         log.error(
-            "%s_unconfined_grant_refused user_id=%r — a Read grant may not be "
+            "%s_unconfined_grant_refused user_id=%r: a Read grant may not be "
             "paired with sandboxed=False", prefix, user_id,
         )
         return None
@@ -157,7 +157,7 @@ def call_health_brain(
             # renders "extraction unavailable, add the rows by hand", which is
             # a recoverable answer.
             log.warning(
-                "%s_sandbox_refused user_id=%r — not granting Read "
+                "%s_sandbox_refused user_id=%r: not granting Read "
                 "outside a namespace", prefix, user_id,
             )
             release_daemon_sandbox(sandbox)

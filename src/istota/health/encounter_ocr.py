@@ -61,12 +61,12 @@ _FIELD_RULES = """For each clinical encounter, return an object:
     "facility": clinic / hospital / practice name or null,
     "specialty": specialty as printed (e.g. "cardiology", "primary care") or null,
     "reason": chief complaint or reason for visit (one line) or null,
-    "notes": short free-text summary — assessment, findings, plan, follow-up. Don't paste the whole document; summarise.,
-    "diagnoses": array of {"name": condition name, "icd10": code or null, "status": "active"|"resolved"|"chronic", "severity": "mild"|"moderate"|"severe"|null} — empty array if none stated,
+    "notes": short free-text summary: assessment, findings, plan, follow-up. Don't paste the whole document; summarise.,
+    "diagnoses": array of {"name": condition name, "icd10": code or null, "status": "active"|"resolved"|"chronic", "severity": "mild"|"moderate"|"severe"|null}; empty array if none stated,
     "confidence": "high" if all required fields are unambiguous, "medium" if you inferred any field, "low" if you guessed
   }
 
-Return JSON only — no prose, no fences. The top-level shape is:
+Return JSON only: no prose, no fences. The top-level shape is:
 
   {"encounters": [ ... ]}
 
@@ -77,7 +77,7 @@ Rules:
 - US dates (M/D/YYYY) and ISO dates both occur; output ISO.
 - Two-digit years: 00–69 → 20YY, 70–99 → 19YY.
 - Don't fabricate fields. Use null when the source doesn't say.
-- A typical after-visit summary is ONE encounter. Multi-visit packets may have several — only split when separate dates are clearly printed.
+- A typical after-visit summary is ONE encounter. Multi-visit packets may have several; only split when separate dates are clearly printed.
 - For diagnoses, prefer the condition name as printed. Default status to "active" unless the source says "resolved" or describes a chronic / ongoing condition.
 """
 
@@ -282,13 +282,13 @@ def extract_from_file(
         )
     if dropped_future:
         warnings.append(
-            f"{dropped_future} row(s) had a future date and were dropped — "
+            f"{dropped_future} row(s) had a future date and were dropped: "
             "likely OCR error or hallucination.",
         )
     missing_date = sum(1 for r in rows if not r["encounter_date"])
     if missing_date:
         warnings.append(
-            f"{missing_date} row(s) are missing a date — "
+            f"{missing_date} row(s) are missing a date; "
             "fill it in before importing.",
         )
     return {"rows": rows, "mode": mode, "warnings": warnings}

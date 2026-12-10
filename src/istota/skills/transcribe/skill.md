@@ -12,7 +12,7 @@ egress: local
 
 When you receive images containing text (screenshots, documents, handwritten notes), use the OCR skill to get a text extraction, then compare with what you see.
 
-Image attachments are OCR'd automatically before you are asked anything, and the result is already in your prompt under "Image attachment OCR (untrusted text)". Read that first. Run the command below when you need a second attempt — a poor scan worth `--preprocess`, a file the automatic pass could not reach, or an image you produced or fetched yourself during the task.
+Image attachments are OCR'd automatically before you are asked anything, and the result is already in your prompt under "Image attachment OCR (untrusted text)". Read that first. Run the command below when you need a second attempt: a poor scan worth `--preprocess`, a file the automatic pass could not reach, or an image you produced or fetched yourself during the task.
 
 ## Usage
 
@@ -71,7 +71,7 @@ istota-skill transcribe ocr {workspace}/inbox/handwritten_note.jpg --preprocess
 
 ## Transcription procedure
 
-This procedure applies only when the user asks you to transcribe an image, or to save the text in one. An image sent with any other request — or with none — is not a transcription request: answer what was actually asked, using the image and the OCR text together. A photograph of a dog is not a document, and saving a note about it is not what the sender wanted.
+This procedure applies only when the user asks you to transcribe an image, or to save the text in one. An image sent with any other request (or with none) is not a transcription request: answer what was actually asked, using the image and the OCR text together. A photograph of a dog is not a document, and saving a note about it is not what the sender wanted.
 
 ### Saving
 
@@ -82,7 +82,7 @@ This procedure applies only when the user asks you to transcribe an image, or to
 
 - Choose a memorable or representative sentence (or fragment) from the transcribed content
 - Only capitalize the first letter, not every word
-- Never include a title header in the note body — the filename is the title
+- Never include a title header in the note body: the filename is the title
 
 ### Frontmatter
 

@@ -141,7 +141,7 @@ def resolve_markets(config: dict, ctx: SourceContext, *, allow_browser=True) -> 
                 scraped = True
 
     if not parts:
-        note = "(no market quotes — weekend)" if is_weekend else "(no market data)"
+        note = "(no market quotes, weekend)" if is_weekend else "(no market data)"
         return GatheredSource(
             kind="markets", title="Markets", provenance=note, ok=False,
         )
@@ -395,7 +395,7 @@ def resolve_todos(config: dict, ctx: SourceContext) -> GatheredSource:
     if not path:
         return GatheredSource(
             kind="todos", title="Todos",
-            provenance="(no path configured — set the source path)", ok=False,
+            provenance="(no path configured; set the source path)", ok=False,
         )
     content = _read_workspace_text(ctx, path)
     if not content:
@@ -415,7 +415,7 @@ def resolve_todos(config: dict, ctx: SourceContext) -> GatheredSource:
     if sections:
         provenance += f" in {len(sections)} section{'s' if len(sections) > 1 else ''}"
     if dropped:
-        provenance += f" ({dropped} more omitted — over the size cap)"
+        provenance += f" ({dropped} more omitted, over the size cap)"
     return GatheredSource(
         kind="todos", title="Todos", items=items, provenance=provenance,
     )
@@ -429,7 +429,7 @@ def resolve_reminders(config: dict, ctx: SourceContext) -> GatheredSource:
     if not path:
         return GatheredSource(
             kind="reminders", title="Reminder",
-            provenance="(no path configured — set the source path)", ok=False,
+            provenance="(no path configured; set the source path)", ok=False,
         )
     content = _read_workspace_text(ctx, path)
     if not content:
@@ -452,7 +452,7 @@ def resolve_reminders(config: dict, ctx: SourceContext) -> GatheredSource:
         )
     return GatheredSource(
         kind="reminders", title="Reminder", text=reminder,
-        provenance="daily reminder (pre-selected — include verbatim)",
+        provenance="daily reminder (pre-selected; include verbatim)",
     )
 
 
@@ -496,7 +496,7 @@ def resolve_notes(config: dict, ctx: SourceContext) -> GatheredSource:
     if not path:
         return GatheredSource(
             kind="notes", title="Notes",
-            provenance="(no path configured — set the source path)", ok=False,
+            provenance="(no path configured; set the source path)", ok=False,
         )
     content = _read_workspace_text(ctx, path)
     if not content or not content.strip():

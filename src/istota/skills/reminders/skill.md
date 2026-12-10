@@ -4,7 +4,7 @@ triggers: [remind, reminder, reminders, remind me, alert me, notify me, don't fo
 description: Set and manage time-based reminders via CRON.md
 egress: local
 ---
-Reminders are one-shot scheduled jobs in CRON.md. There is no separate reminder system — you MUST write an entry to CRON.md for the reminder to actually fire. Saying "I'll remind you" without writing the file does nothing.
+Reminders are one-shot scheduled jobs in CRON.md. There is no separate reminder system: you MUST write an entry to CRON.md for the reminder to actually fire. Saying "I'll remind you" without writing the file does nothing.
 
 ## Setting a reminder
 
@@ -25,8 +25,8 @@ Reminders are one-shot scheduled jobs in CRON.md. There is no separate reminder 
    once = true
    ```
    - `name`: Use `reminder-` prefix + unix timestamp for uniqueness
-   - `prompt`: MUST use "Reply with ONLY this text, nothing else:" followed by the message starting with `@{user_id}`. The `@` mention notifies the user on the chat surface so they actually get alerted. Without the `@` mention, the reminder fires silently. Do NOT use phrasing like "Send this exact message" — it causes the bot to output reasoning before the message
-   - `target` and `room`: **copy both from the prompt header's `Room:` line**, which gives the descriptor for the room this task is in. A room is one conversation bound to several surfaces, so the descriptor is `talk:<talk_token>` for a Talk room, `web:<token>` for a web chat room, and `web:<token>,talk:<talk_token>` for a web room that is also open in Talk. `istota-skill rooms list` answers the same for any other room. **`target = "talk"` with a web room's token posts nowhere** — the Talk API is handed a token naming no conversation, the job reports success and the reminder never arrives. `room:<token>` also works and means "whichever surfaces this room is on when the job runs"; prefer the header's descriptor, which says which surfaces the reminder was written for
+   - `prompt`: MUST use "Reply with ONLY this text, nothing else:" followed by the message starting with `@{user_id}`. The `@` mention notifies the user on the chat surface so they actually get alerted. Without the `@` mention, the reminder fires silently. Do NOT use phrasing like "Send this exact message": it causes the bot to output reasoning before the message
+   - `target` and `room`: **copy both from the prompt header's `Room:` line**, which gives the descriptor for the room this task is in. A room is one conversation bound to several surfaces, so the descriptor is `talk:<talk_token>` for a Talk room, `web:<token>` for a web chat room, and `web:<token>,talk:<talk_token>` for a web room that is also open in Talk. `istota-skill rooms list` answers the same for any other room. **`target = "talk"` with a web room's token posts nowhere**: the Talk API is handed a token naming no conversation, the job reports success and the reminder never arrives. `room:<token>` also works and means "whichever surfaces this room is on when the job runs"; prefer the header's descriptor, which says which surfaces the reminder was written for
    - `once = true`: The job is automatically removed from DB and CRON.md after it fires successfully. No manual cleanup needed
    - For email delivery, use `target = "email"` instead
 5. **Write the updated CRON.md.**
@@ -39,7 +39,7 @@ NEVER tell the user you set a reminder without actually writing to CRON.md. If y
 
 ## Cleanup
 
-One-time jobs (`once = true`) are automatically removed after successful execution — no manual cleanup needed.
+One-time jobs (`once = true`) are automatically removed after successful execution: no manual cleanup needed.
 
 If a user asks to cancel a reminder, remove its entry from CRON.md manually.
 

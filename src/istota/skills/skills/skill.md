@@ -8,7 +8,7 @@ egress: local
 # Skills loader
 
 Some skills are listed in "Available skills (load on demand)" near the tools
-section with only a one-line description — their full instructions are not in
+section with only a one-line description; their full instructions are not in
 this prompt. Load a skill's documentation before you use it:
 
 ```bash
@@ -18,7 +18,7 @@ istota-skill skills list           # List every skill you can load (name + descr
 
 `show` prints the same markdown documentation that would otherwise be inlined
 in this prompt. Run it once for a deferred skill, read the instructions, then
-use that skill's own CLI. Do not guess a deferred skill's subcommands — load
+use that skill's own CLI. Do not guess a deferred skill's subcommands: load
 its docs first.
 
 If `show` reports the skill is unknown or unavailable, proceed without it (it
@@ -29,7 +29,7 @@ may be disabled or restricted for your account).
 The user can add their own instructions to any skill, in a file of their own at
 `{BOT_DIR}/config/skills/<skill-name>.md`. Whatever is in it is appended to that
 skill's instructions whenever the skill loads, under a heading saying it takes
-precedence — so a skill you loaded normally arrives with its overlay already in
+precedence, so a skill you loaded normally arrives with its overlay already in
 it. The exception is a skill that arrives as a *companion* under another one
 (the extra bodies below a `---` in a `skills show`): those carry no overlay, so
 fetch it with `skills overlay <name>` if you are about to rely on it.
@@ -40,7 +40,7 @@ istota-skill skills overlay notes     # print one overlay
 ```
 
 These two verbs read; nothing here writes. An overlay is the user's own
-document — often prose and code blocks, not a bullet list — so when you are
+document (often prose and code blocks, not a bullet list) so when you are
 asked to change one, edit the file directly with your file tools, the same as
 any other file in their workspace.
 

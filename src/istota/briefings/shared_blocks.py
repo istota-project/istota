@@ -62,7 +62,7 @@ def _alert_brain_unavailable(config, label: str, reason: str) -> None:
 
         send_operator_alert(
             config,
-            f"⏸️ Shared block '{label}' paused — primary brain unavailable "
+            f"⏸️ Shared block '{label}' paused: primary brain unavailable "
             f"({reason}). Briefings will keep serving the last-known-good "
             f"content until the primary recovers.",
         )
@@ -196,7 +196,7 @@ def _build_synthesis_prompt(block_def, non_empty: list[GatheredSource]) -> str:
         lines.append(_render_source(gs))
     lines += [
         "",
-        "Output ONLY the section body as plain text — do NOT emit a title or "
+        "Output ONLY the section body as plain text; do NOT emit a title or "
         f"header line for '{title}' (the consuming briefing supplies the section "
         "title from its block, so a header here would duplicate it). Do NOT "
         "output JSON, a subject line, preamble, commentary, or code fences. Do "
@@ -220,6 +220,31 @@ def assemble_shared_block_input(block_def, config, *, now: datetime | None = Non
     return _build_synthesis_prompt(block_def, non_empty)
 
 
+def writing_rules(config) -> str:
+    """The `writing` skill's body, for a synthesis call that selects no skills.
+
+    A personal briefing gets the skill as `briefing`'s companion. Group editions
+    and shared blocks go round skill selection, so they read the same body
+    through the same loader, and an operator who disabled the skill turns it
+    off here too.
+    """
+    from istota.skills._loader import load_skill_index, load_skills
+
+    if "writing" in config.disabled_skills:
+        return ""
+    try:
+        index = load_skill_index(config.skills_dir, bundled_dir=config.bundled_skills_dir)
+        if "writing" not in index:
+            return ""
+        return load_skills(
+            config.skills_dir, ["writing"], config.bot_name, config.bot_dir_name,
+            skill_index=index, bundled_dir=config.bundled_skills_dir,
+        )
+    except (OSError, ValueError) as e:
+        logger.warning("writing rules not loaded for section synthesis: %s", e)
+        return ""
+
+
 def _run_section_brain(config, prompt: str, label: str, *, task_id=None, usage_out=None, cancel_check=None) -> tuple[bool, str]:
     """Run a privileged, text-only section synthesis through the configured brain.
 
@@ -240,7 +265,7 @@ def _run_section_brain(config, prompt: str, label: str, *, task_id=None, usage_o
     available, _reason = primary_brain_unavailable(config.brain)
     if not available:
         logger.info(
-            "shared block %s skipped — primary brain unavailable (cooling down)",
+            "shared block %s skipped: primary brain unavailable (cooling down)",
             label,
         )
         return False, ""
@@ -251,8 +276,9 @@ def _run_section_brain(config, prompt: str, label: str, *, task_id=None, usage_o
     # callers risks closing a cycle back through it.
     from istota.executor import build_model_cli_env
 
+    rules = writing_rules(config)
     req = BrainRequest(
-        prompt=prompt,
+        prompt=f"{rules}\n\n---\n\n{prompt}" if rules else prompt,
         allowed_tools=[],
         cwd=Path(config.temp_dir) if config.temp_dir else Path("/tmp"),
         # Not `dict(os.environ)`: a daemon-side model call with no task behind

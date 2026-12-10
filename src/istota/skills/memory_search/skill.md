@@ -30,7 +30,7 @@ istota-skill memory_search reindex [--lookback-days 90]
 istota-skill memory_search stats
 ```
 
-`index file` reads from your own workspace or your task's own temp directory (`$ISTOTA_DEFERRED_DIR`) and nowhere else. What it indexes comes back out through `search` after this task is over, so a Talk attachment or a file in the channel directory — material somebody else put there — is refused. Copy it into `{workspace}` first if it belongs in your searchable memory.
+`index file` reads from your own workspace or your task's own temp directory (`$ISTOTA_DEFERRED_DIR`) and nowhere else. What it indexes comes back out through `search` after this task is over, so a Talk attachment or a file in the channel directory (material somebody else put there) is refused. Copy it into `{workspace}` first if it belongs in your searchable memory.
 
 ## Knowledge graph (read-only)
 
@@ -47,14 +47,14 @@ istota-skill memory_search facts --as-of 2026-01-15 [--subject ENTITY]
 istota-skill memory_search timeline ENTITY
 ```
 
-**To write facts** — `add-fact`, `invalidate`, `delete-fact` — see the `memory` skill. The classification gate there decides when a piece of information goes to USER.md vs the knowledge graph; consult it before writing either.
+**To write facts** (`add-fact`, `invalidate`, `delete-fact`), see the `memory` skill. The classification gate there decides when a piece of information goes to USER.md vs the knowledge graph; consult it before writing either.
 
 ## Source Types
 
-- `conversation` — past task prompts and results
-- `memory_file` — dated memory files from sleep cycle
-- `user_memory` — USER.md persistent memory
-- `channel_memory` — CHANNEL.md persistent memory
+- `conversation`: past task prompts and results
+- `memory_file`: dated memory files from sleep cycle
+- `user_memory`: USER.md persistent memory
+- `channel_memory`: CHANNEL.md persistent memory
 
 ## Output
 
@@ -108,5 +108,5 @@ istota-skill memory_search timeline ENTITY
 - Conversations are automatically indexed after completion
 - Memory files are indexed after sleep cycle writes them
 - Use `reindex` to backfill if memory search was enabled after conversations already occurred
-- Results are scoped to the current user — no cross-user leakage
+- Results are scoped to the current user: no cross-user leakage
 - Falls back to keyword search if semantic search is unavailable

@@ -23,7 +23,7 @@ Each entry:
 
 | field | what it is |
 |---|---|
-| `token` | the room's canonical token — the id every other surface resolves through |
+| `token` | the room's canonical token: the id every other surface resolves through |
 | `name` | what the room is called. Set by its participants, so it is fenced as untrusted |
 | `origin` | the surface the room was created on: `web` or `talk` |
 | `talk_token` | the Talk conversation this room is also open in, when it is one |
@@ -33,14 +33,14 @@ Each entry:
 
 A room the user has hidden is left out, as archived ones are. It still exists
 and delivery into it still works, so `nextcloud talk create` refuses its name
-even though nothing here shows it — if that happens, the refusal names the token
+even though nothing here shows it; if that happens, the refusal names the token
 to use.
 
 ## Do not create a room to post into one
 
 `istota-skill nextcloud talk rooms` lists **Talk conversations**, which
 is a different question: a web chat room is absent from it by construction. A
-room missing from that listing has not failed to exist — you asked the wrong
+room missing from that listing has not failed to exist: you asked the wrong
 surface. Ask `rooms list`.
 
 In particular, do not answer "post this to #whatever" by creating a Talk
@@ -50,7 +50,7 @@ person who asked will not see anything you put in it. `nextcloud talk create`
 refuses a name your registry already holds for exactly this reason.
 
 If the user wants a room that is currently web-only to also be open in Talk,
-that is the room settings' **"Also open in Talk"** control in the web UI — it
+that is the room settings' **"Also open in Talk"** control in the web UI: it
 creates the conversation *and* binds it to the room. You cannot do it from here;
 tell them where it is.
 
@@ -61,7 +61,7 @@ assembly:
 
 - a Talk-origin room is `talk:<talk_token>`
 - a web room is `web:<token>`
-- a web room that is also open in Talk is `web:<token>,talk:<talk_token>` —
+- a web room that is also open in Talk is `web:<token>,talk:<talk_token>`:
   **both legs**, because the web leg writes the room's own transcript and pushes
   nothing to Talk. Dropping the Talk half means the room's Talk members never
   see it.

@@ -70,8 +70,8 @@ SUGGESTED_PREDICATES = {
     "staying_in": "temporary location like a trip or hotel (temporary, use valid_from/valid_until for dates)",
     "visiting": "short visit to a place (temporary, use valid_from/valid_until for dates)",
     "traveled_to": "completed trip or visit to a location (use valid_from/valid_until for dates)",
-    "has_scheduled_procedure": "ongoing medical workup or scheduled procedure — context only, NOT the date (calendar owns the date)",
-    "has_medical_workup": "ongoing diagnostic process — context only, NOT the date (calendar owns the date)",
+    "has_scheduled_procedure": "ongoing medical workup or scheduled procedure; context only, NOT the date (calendar owns the date)",
+    "has_medical_workup": "ongoing diagnostic process; context only, NOT the date (calendar owns the date)",
     # Multi-valued (concurrent facts allowed)
     "works_on": "project, product, or initiative",
     "uses_tech": "software, programming language, or digital tool (not physical objects)",
@@ -81,14 +81,14 @@ SUGGESTED_PREDICATES = {
     "allergic_to": "allergy or intolerance",
     "owns": "vehicle, property, or significant possession",
     "relates_to": "relationship between entities (use when no specific predicate fits)",
-    "has_family_member": "family relationship — object encodes both kind and name, e.g. 'brother: max'",
+    "has_family_member": "family relationship; object encodes both kind and name, e.g. 'brother: max'",
     "interested_in": "topic, film, book, or creative interest the user has expressed",
-    "completed": "finished project, task, or milestone — pair with valid_from for the completion date",
+    "completed": "finished project, task, or milestone; pair with valid_from for the completion date",
     "decided": "explicit decision or commitment",
-    "acquired": "purchased, ordered, or otherwise obtained an item — pair with valid_from for the acquisition date",
-    "disposed_of": "returned, sold, gave away, or got rid of an item — pair with valid_from; use the same object string as the prior 'acquired' fact",
-    "grew_up_in": "where the user grew up — biographical, no valid_from",
-    "born_in": "birth city/country — biographical",
+    "acquired": "purchased, ordered, or otherwise obtained an item; pair with valid_from for the acquisition date",
+    "disposed_of": "returned, sold, gave away, or got rid of an item. Pair with valid_from; use the same object string as the prior 'acquired' fact",
+    "grew_up_in": "where the user grew up (biographical, no valid_from)",
+    "born_in": "birth city/country (biographical)",
 }
 
 # Hard cap on object length. Long objects make fuzzy dedup unreliable and
@@ -225,7 +225,7 @@ def _run_sleep_cycle_brain(
     available, _reason = primary_brain_unavailable(config.brain)
     if not available:
         logger.info(
-            "%s skipped — primary brain unavailable (cooling down)", label
+            "%s skipped: primary brain unavailable (cooling down)", label
         )
         return False, ""
 
@@ -356,7 +356,7 @@ def _alert_brain_unavailable(
 
         send_operator_alert(
             config,
-            f"⏸️ Sleep cycle paused — primary brain unavailable ({reason}) "
+            f"⏸️ Sleep cycle paused: primary brain unavailable ({reason}) "
             f"during '{label}'. Memory extraction will resume once the primary "
             f"recovers. Subsequent channels in this pass are skipped.",
         )
@@ -722,7 +722,7 @@ def format_day_data(
         interactive_per_task = max(_MIN_TASK_BUDGET, interactive_budget // len(interactive))
         parts.append(
             "======== INTERACTIVE CONVERSATIONS ========\n"
-            "(User spoke directly — primary source for fact extraction)\n"
+            "(User spoke directly; primary source for fact extraction)\n"
         )
         parts.extend(
             _format_task_section(interactive, interactive_per_task, speakers, user_tz)
@@ -732,7 +732,7 @@ def format_day_data(
         automated_per_task = max(_MIN_TASK_BUDGET, automated_budget // len(automated))
         parts.append(
             "\n======== AUTOMATED/SCHEDULED OUTPUT ========\n"
-            "(Bot-generated — do not attribute facts to people merely mentioned here)\n"
+            "(Bot-generated; do not attribute facts to people merely mentioned here)\n"
         )
         parts.extend(_format_task_section(automated, automated_per_task, speakers, user_tz))
 
@@ -783,7 +783,7 @@ Do NOT repeat any of this information in your output.
 ## Existing knowledge graph facts
 
 These facts are already stored. Do NOT re-emit them. Only emit a fact if today's
-data contradicts, refines, or supersedes an existing one — in which case emit
+data contradicts, refines, or supersedes an existing one, in which case emit
 the updated version (with valid_from set to today, or valid_until set to close
 out a stale fact).
 
@@ -814,34 +814,34 @@ Do NOT create a playbook for:
 - anything containing secrets, tokens, passwords, or personal data
 - a one-off narrative ("summarized this article") with no reusable procedure
 - trivial single-step tasks
-- executable code or scripts — a playbook is markdown guidance that REFERENCES
+- executable code or scripts: a playbook is markdown guidance that REFERENCES
   existing skills/CLIs by name; it never ships code to run
 
 Write the steps as you would teach them to your future self: name the skills
 and CLI subcommands used, the order, and any gotcha hit along the way.
 
-CRITICAL — record verified commands, never reconstructions. Each task's
+CRITICAL: record verified commands, never reconstructions. Each task's
 "Tools (N): ..." line lists the ACTUAL commands and skill invocations that ran
 and succeeded. When a step names a command, script path, module, or skill CLI,
-copy it VERBATIM from that Tools line — do NOT reconstruct a plausible-looking
+copy it VERBATIM from that Tools line; do NOT reconstruct a plausible-looking
 path from memory (e.g. never invent `python -m some.module.path` when the trace
 shows `python scripts/foo.py`). If the exact invocation isn't in the Tools line,
 describe the step without inventing a command string.
 
 Don't re-narrate a script. If a task's work was essentially ONE deterministic
 script or CLI call (the Tools line is dominated by a single invocation), the
-script already captures the procedure — do NOT paraphrase its internal steps
+script already captures the procedure; do NOT paraphrase its internal steps
 into prose (that just re-encodes working logic in a lossy format that drifts).
 Either skip it, or write a THIN ROUTER: recognize the trigger, give the exact
-verified command to run (copied from the Tools line), and name the one gotcha —
-then stop. Never expand a single script call into a multi-step narrative of what
+verified command to run (copied from the Tools line), and name the one gotcha.
+Then stop. Never expand a single script call into a multi-step narrative of what
 the script does internally.
 
 If no reusable procedures emerged today, output an empty array: []"""
 
     return f"""You are extracting important memories from a day of interactions with user '{user_id}'.
 
-Date: {date_str} — the day these interactions are from. Each task header
+Date: {date_str} (the day these interactions are from). Each task header
 carries its own timestamp; where one falls on a different day, date that
 bullet from the task rather than from the line above.
 {existing_section}{kg_section}
@@ -867,7 +867,7 @@ What to skip:
 - Greetings, acknowledgments, and small talk
 - Temporary states no longer relevant (e.g., "waiting for a response" when the response already came)
 - Raw data dumps or lengthy command output
-- Quantitative health data — specific numerical measurements (weight, BP, HR, body temp, SpO2),
+- Quantitative health data: specific numerical measurements (weight, BP, HR, body temp, SpO2),
   biomarker / lab values, medication doses or schedules, dates of specific labs or procedures,
   and current symptoms or transient illnesses. The `health` module owns these in its own DB.
   Stable identity-level medical facts ARE in scope: allergies and named chronic conditions
@@ -881,7 +881,7 @@ INTERACTIVE CONVERSATIONS: Direct exchanges where the user stated facts, made de
 or gave instructions. This is the primary source for extracting memories and facts.
 
 AUTOMATED/SCHEDULED OUTPUT: Bot-generated content (briefings, cron jobs, scheduled tasks).
-The bot produced this content — the user did not state it. For this section:
+The bot produced this content; the user did not state it. For this section:
 - DO extract: outcomes of automated tasks (e.g., "morning briefing was sent successfully")
 - DO extract: notable information the bot surfaced that the user would want to remember
 - DO NOT extract facts about people merely mentioned in bot-generated content
@@ -911,10 +911,10 @@ questions with no new information), respond with exactly: {NO_NEW_MEMORIES}
 Output three sections in this exact order. Each section starts with its marker on its own line.
 
 MEMORIES:
-(bullet points as described above — this is the primary output)
+(bullet points as described above; this is the primary output)
 
 Important: if a piece of information is a personal attribute, relationship, or preference
-that reduces cleanly to a (subject, predicate, object) triple, put it in FACTS only —
+that reduces cleanly to a (subject, predicate, object) triple, put it in FACTS only;
 do NOT also create a MEMORY bullet for it. MEMORIES are for events, decisions, outcomes,
 and situational context that don't reduce to a simple triple.
 
@@ -928,54 +928,54 @@ FACTS:
 (JSON array of entity-relationship triples extracted from the interactions)
 Each triple: {{"subject": "entity", "predicate": "relationship", "object": "value"}}
 Optional temporal fields: "valid_from" and "valid_until" (YYYY-MM-DD) for time-bounded facts.
-Optional traceability field: "source_ref" — the integer task ID (from a "Task NNN" header
+Optional traceability field: "source_ref", the integer task ID (from a "Task NNN" header
 or "ref:NNN" marker in the interaction above) where the fact was stated. Attach this
 whenever a single task clearly supports the fact; omit when the evidence is diffuse.
 
 Suggested predicates (with usage guidance):
 {predicates_str}
-You may use other predicates when none of the above fit — prefer short, lowercase, snake_case verbs.
+You may use other predicates when none of the above fit; prefer short, lowercase, snake_case verbs.
 Choose predicates carefully: use uses_tech for software/tools only (not physical objects like vehicles),
-use has_status for life situations only (not dietary choices — use prefers for those).
+use has_status for life situations only (not dietary choices; use prefers for those).
 
 Temporal facts: for trips, visits, and time-bounded states, put dates in valid_from/valid_until
-fields — NOT in the object string. Example:
+fields, NOT in the object string. Example:
   {{"subject": "felix", "predicate": "visiting", "object": "japan", "valid_from": "2026-04-14", "valid_until": "2026-04-24"}}
 NOT: {{"subject": "felix", "predicate": "visiting", "object": "japan, april 14-24 2026"}}
 
 Calendar-managed events: do NOT create facts that carry the date of a scheduled event whose
 date already lives on the calendar (medical appointments, meetings, deadlines, etc.). The
-calendar is the sole authority for when scheduled events happen — duplicating the date in a
+calendar is the sole authority for when scheduled events happen. Duplicating the date in a
 KG fact creates two independent stores that can disagree, with no tiebreaker. KG facts may
 capture date-less metadata about the event (procedure type, fasting requirements, location
 details, what the workup is for) using predicates like has_scheduled_procedure or
 has_medical_workup. On any such fact, valid_from = when we learned about it, NEVER the event
-date. If the event date is the only thing worth recording, write nothing — the calendar
+date. If the event date is the only thing worth recording, write nothing; the calendar
 already has it.
 
-Normalize entity names to lowercase. Object values MUST be under 10 words (max 100 characters)
-— put context, reasoning, and detail in MEMORIES, not in fact objects. Long objects break
+Normalize entity names to lowercase. Object values MUST be under 10 words (max 100 characters);
+put context, reasoning, and detail in MEMORIES, not in fact objects. Long objects break
 fuzzy dedup.
 
 Time-bound facts should age out of the always-loaded view. For one-off actions and
-passing interests — `interested_in`, `completed`, `acquired`, `disposed_of`, `traveled_to`
-— set `valid_from` to the event date when known; these expire automatically if you give no
+passing interests (`interested_in`, `completed`, `acquired`, `disposed_of`, `traveled_to`),
+set `valid_from` to the event date when known; these expire automatically if you give no
 `valid_until`. For a `decided` fact about a one-time action (a cancellation, a purchase, a
 specific short-lived task), set `valid_until` to a date a few weeks out so it ages out.
-Durable facts — lifestyle/direction/policy decisions, identity, relationships — have no
+Durable facts (lifestyle/direction/policy decisions, identity, relationships) have no
 `valid_until`.
 
 Subject constraints:
 - For user preferences, habits, and decisions, the subject should be "{user_id}"
 - Only create facts about other people if {user_id} explicitly stated something about them
-  in an interactive conversation — not because they appeared in bot-generated output
+  in an interactive conversation, not because they appeared in bot-generated output
 - Facts about projects, tools, or organizations are fine when clearly discussed
 
 Bad fact examples (do NOT produce facts like these):
 - {{"subject": "max", "predicate": "prefers", "object": "morning briefings"}}
-  (Max was mentioned in a briefing the bot generated — {user_id} never said this about Max)
+  (Max was mentioned in a briefing the bot generated; {user_id} never said this about Max)
 - {{"subject": "dana", "predicate": "works_at", "object": "acme corp"}}
-  (Dana appeared in an automated email summary — {user_id} didn't state this)
+  (Dana appeared in an automated email summary; {user_id} didn't state this)
 - {{"subject": "{user_id}", "predicate": "weighs", "object": "82.5 kg"}}
   (Measurements belong in the health module DB, not the knowledge graph)
 - {{"subject": "{user_id}", "predicate": "ldl", "object": "142"}}
@@ -1559,7 +1559,7 @@ def _maybe_warn_usermd_size(config: Config, user_id: str, size_bytes: int) -> No
         )
         return
     msg = (
-        f"USER.md is {size_bytes:,} bytes — over the {USER_MEMORY_SOFT_WARN_BYTES:,} byte "
+        f"USER.md is {size_bytes:,} bytes, over the {USER_MEMORY_SOFT_WARN_BYTES:,} byte "
         "soft threshold. Consider reviewing for stale entries before it crowds out "
         "recall and KG facts in prompts."
     )
@@ -2409,7 +2409,7 @@ def check_sleep_cycles(conn: "db.sqlite3.Connection", config: Config) -> list[st
     available, _reason = primary_brain_unavailable(config.brain)
     if not available:
         logger.info(
-            "Sleep cycle skipped — primary brain unavailable (cooling down)"
+            "Sleep cycle skipped: primary brain unavailable (cooling down)"
         )
         return []
 
@@ -2445,7 +2445,7 @@ def check_sleep_cycles(conn: "db.sqlite3.Connection", config: Config) -> list[st
             avail, _r = primary_brain_unavailable(config.brain)
             if not avail:
                 logger.info(
-                    "Sleep cycle: skipping remaining users — "
+                    "Sleep cycle: skipping remaining users; "
                     "primary brain unavailable"
                 )
                 break
@@ -2632,7 +2632,7 @@ def build_channel_memory_extraction_prompt(
 ## Existing channel memory (CHANNEL.md)
 
 The following information is already stored in this channel's memory file.
-Do NOT repeat any of this information. Respect the existing structure —
+Do NOT repeat any of this information. Respect the existing structure:
 produce new items that could be appended under appropriate headings.
 
 {existing_memory}
@@ -2640,7 +2640,7 @@ produce new items that could be appended under appropriate headings.
 
     return f"""You are extracting shared memories from a day of conversations in channel '{conversation_token}'.
 
-Date: {date_str} — the day these interactions are from. Each task header
+Date: {date_str} (the day these interactions are from). Each task header
 carries its own timestamp; where one falls on a different day, date that
 bullet from the task rather than from the line above.
 {existing_section}
@@ -2905,7 +2905,7 @@ def check_channel_sleep_cycles(
     available, _reason = primary_brain_unavailable(config.brain)
     if not available:
         logger.info(
-            "Channel sleep cycle skipped — primary brain unavailable (cooling down)"
+            "Channel sleep cycle skipped: primary brain unavailable (cooling down)"
         )
         return []
 
@@ -2950,7 +2950,7 @@ def check_channel_sleep_cycles(
             avail, _r = primary_brain_unavailable(config.brain)
             if not avail:
                 logger.info(
-                    "Channel sleep cycle: skipping remaining channels — "
+                    "Channel sleep cycle: skipping remaining channels; "
                     "primary brain unavailable"
                 )
                 break

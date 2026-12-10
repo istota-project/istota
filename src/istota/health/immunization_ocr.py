@@ -58,7 +58,7 @@ def _build_refs_block(refs: list[ImmunizationRef]) -> str:
     lines = []
     for r in refs:
         aliases = ", ".join(r.aliases) if r.aliases else ""
-        suffix = f" — also: {aliases}" if aliases else ""
+        suffix = f" (also: {aliases})" if aliases else ""
         lines.append(f"- {r.name}{suffix}")
     return "\n".join(lines)
 
@@ -73,7 +73,7 @@ _FIELD_RULES = """For each immunization, return an object:
     "confidence": "high" if the date is unambiguous, "medium" if you inferred any field, "low" if you guessed
   }
 
-Return JSON only — no prose, no fences. The top-level shape is:
+Return JSON only: no prose, no fences. The top-level shape is:
 
   {"immunizations": [ ... ]}
 
@@ -251,14 +251,14 @@ def extract_from_file(
         )
     if dropped_future:
         warnings.append(
-            f"{dropped_future} row(s) had a future date and were dropped — "
+            f"{dropped_future} row(s) had a future date and were dropped: "
             "likely OCR error or hallucination. Re-upload a clearer image "
             "or add those rows manually.",
         )
     unknown = sum(1 for r in rows if r["name"] == "Unknown")
     if unknown:
         warnings.append(
-            f"{unknown} row(s) didn't match a canonical vaccine family — "
+            f"{unknown} row(s) didn't match a canonical vaccine family; "
             "review and pick one before importing.",
         )
     return {"rows": rows, "mode": mode, "warnings": warnings}

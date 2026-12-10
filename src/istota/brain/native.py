@@ -191,7 +191,7 @@ def _initial_user_content(
         # for OpenRouter base URLs only, so a direct-Anthropic endpoint resolves
         # to `_DEFAULT` and reads as no-vision until an override says otherwise.
         logger.warning(
-            "native brain: %d image attachment(s) sent as text notices — model "
+            "native brain: %d image attachment(s) sent as text notices: model "
             "%r declares no vision support; set [brain.native.model_overrides] "
             "supports_vision if the catalog is wrong about it",
             len(images), model,
@@ -238,7 +238,7 @@ You are operating as a coding agent. Work carefully and verify your changes.
   new file or a full rewrite.
 - To change several separate locations in one file, make a single `Edit` call
   with multiple entries in `edits[]` rather than many calls.
-- Keep each `old_string` minimal but unique — include just enough surrounding
+- Keep each `old_string` minimal but unique: include just enough surrounding
   context to be unambiguous; do not pad it with large unchanged regions.
 - After changing code, verify it: run the project's tests or build via `Bash`
   when feasible.
@@ -425,7 +425,7 @@ _PARTIAL_ANSWER_MARKERS = {
         "(stopped: detected a repeating tool-call loop with no progress)"
     ),
     "soft_timeout": (
-        "(stopped: ran out of time before reaching a final answer — this is "
+        "(stopped: ran out of time before reaching a final answer; this is "
         "the work as it stood)"
     ),
 }
@@ -452,7 +452,7 @@ _STEER_POLL_INTERVAL_SECONDS = 2.0
 # direction. The budget is always framed as a *shrinking* resource ("~N
 # remaining"), never an upfront allotment, so the number reads as a ceiling
 # running out rather than a target to spend to (the anchoring pitfall).
-_TURN_BUDGET_FRAME = "[Automatic system notice — not from the user: {body}]"
+_TURN_BUDGET_FRAME = "[Automatic system notice, not from the user: {body}]"
 
 # Upfront pacing line appended to the coding system prompt when the nudge is on
 # (mechanism A). Deliberately NON-numeric: stating the cap value up front anchors
@@ -486,7 +486,7 @@ def _turn_budget_nudge_message(remaining: int, phase: str) -> UserMessage:
     else:
         body = (
             f"~{remaining} steps remain before this task stops automatically. "
-            f"Start wrapping up — if you can't finish, summarize what you have "
+            f"Start wrapping up. If you can't finish, summarize what you have "
             f"and deliver a partial answer now"
         )
     return UserMessage(content=[TextContent(text=_TURN_BUDGET_FRAME.format(body=body))])

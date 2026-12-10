@@ -1,7 +1,7 @@
 ---
 name: money
 triggers: [accounting, ledger, beancount, invoice, invoicing, expense, transaction, balance, tax, wash sale, bookkeeping, finances, billing, receivable, work log, work entry, monarch, sync-monarch, money, moneyman, portfolio, positions, holdings, allocation, asset class, brokerage]
-description: Accounting operations (ledger, invoicing, transactions, work log, investment portfolio) — runs in-process via the vendored money package
+description: Accounting operations (ledger, invoicing, transactions, work log, investment portfolio); runs in-process via the vendored money package
 cli: true
 env: [{"var":"MONEY_USER","from":"user_id"},{"var":"MONARCH_SESSION_ID","from":"secret","service":"monarch","key":"session_id","sensitive":true,"fallback_var":"MONARCH_SESSION_ID"},{"var":"MONARCH_CSRFTOKEN","from":"secret","service":"monarch","key":"csrftoken","sensitive":true,"fallback_var":"MONARCH_CSRFTOKEN"}]
 egress: local
@@ -10,13 +10,13 @@ egress: local
 
 Accounting operations via the in-process `money` package. Supports ledger queries, transaction management, invoicing, and work log tracking.
 
-This is now an in-process facade — no subprocess, no HTTP. The skill imports the vendored `money` package directly and invokes its Click CLI in-process.
+This is now an in-process facade: no subprocess, no HTTP. The skill imports the vendored `money` package directly and invokes its Click CLI in-process.
 
 Multiple ledgers can be configured. Use `--ledger NAME` to select which ledger to operate on. Without the flag, the default ledger is used.
 
 ## CLI commands
 
-Run `istota-skill money --help` (or `istota-skill money <subcommand> --help`) to see the live argument list — the examples below cover the common cases but flags evolve.
+Run `istota-skill money --help` (or `istota-skill money <subcommand> --help`) to see the live argument list; the examples below cover the common cases but flags evolve.
 
 ```bash
 # List available ledgers
@@ -88,20 +88,20 @@ Never manually type amounts into ledger files. Use CLI commands:
 
 ## Monarch category mapping
 
-`sync-monarch` decides which beancount account a transaction posts to from the Monarch category. A category with no mapping falls back to `Expenses:Uncategorized:<slug>`, which parses but is rarely where it belongs — so a recurring category is worth mapping once instead of correcting each transaction it produces.
+`sync-monarch` decides which beancount account a transaction posts to from the Monarch category. A category with no mapping falls back to `Expenses:Uncategorized:<slug>`, which parses but is rarely where it belongs, so a recurring category is worth mapping once instead of correcting each transaction it produces.
 
 ```bash
 istota-skill money monarch-category-map list --global
 istota-skill money monarch-category-map set --global --category "Internet Services (Reimbursed)" --account Expenses:Internet-Services
 ```
 
-The scope flag is required. `--global` is the map every profile falls back to; `--profile NAME` is one profile's own map, which wins over the global one for that ledger. Give `--category` exactly as Monarch spells it, punctuation included — the lookup falls back to a case-insensitive match but nothing else.
+The scope flag is required. `--global` is the map every profile falls back to; `--profile NAME` is one profile's own map, which wins over the global one for that ledger. Give `--category` exactly as Monarch spells it, punctuation included; the lookup falls back to a case-insensitive match but nothing else.
 
 `--account` must be an account beancount accepts: two or more components separated by `:`, holding only letters, digits and dashes, with the first component starting with an uppercase letter and later ones with an uppercase letter or a digit. An account it cannot parse is refused here rather than reaching the ledger, where it would break every later read of that file rather than just its own entry. `set` overwrites an existing mapping; removing one is an operator command (`istota money monarch category-map unset`) and is not available here.
 
 Setting a mapping does not move transactions already in the ledger. Correct those with `edit-transaction`, which stamps `edited:` so the next sync leaves them alone.
 
-**The category map is one view of the transaction rules**, not a store of its own. `monarch-category-map` reads and writes the subset that fits a flat category-to-account dict; `transaction-rules` is the whole thing. Both surfaces stay, so keep using the map for a plain category mapping — it is shorter to type and it is what the entries above describe.
+**The category map is one view of the transaction rules**, not a store of its own. `monarch-category-map` reads and writes the subset that fits a flat category-to-account dict; `transaction-rules` is the whole thing. Both surfaces stay, so keep using the map for a plain category mapping: it is shorter to type and it is what the entries above describe.
 
 ## Transaction rules
 
@@ -115,23 +115,23 @@ istota-skill money transaction-rules set --ledger personal --source monarch-api 
 istota-skill money transaction-rules test --ledger personal --source monarch-api --category Software
 ```
 
-**Scope** is `--ledger` and `--source`, and both must be sent on a create. `''` is a legal value on either and means "any", so an omitted one would be a rule applying everywhere — the widest scope has to be chosen rather than arrived at by saying nothing. `--source` is an importer name: `monarch-api` for a sync, `monarch-csv` for a file import.
+**Scope** is `--ledger` and `--source`, and both must be sent on a create. `''` is a legal value on either and means "any", so an omitted one would be a rule applying everywhere. The widest scope has to be chosen rather than arrived at by saying nothing. `--source` is an importer name: `monarch-api` for a sync, `monarch-csv` for a file import.
 
 **Match** is `--field` (`category`, `account`, `payee`, `notes`, `tag`), `--match-value`, and `--match-kind`: `iexact` (case-insensitive equality, the default), `exact`, or `contains` (case-insensitive substring). A `tag` rule matches if any of the transaction's tags do.
 
 **Action** is `--action` with `--target`: `posting_account` and `contra_account` each name a beancount account, and `skip` takes no target and drops the transaction from the import.
 
-**Order** is `--priority`, lower first, 100 by default. One pass runs over the rules in scope and each action slot is filled by the first rule that matches it, so one transaction can take its posting account from one rule and its contra account from another. A matching `skip` ends the pass. Nothing is ranked implicitly — a `contains` rule does not lose to an `exact` one, and a rule written for one ledger does not beat an any-ledger rule. The number is the whole ordering story, and `list` returns rules in the order they are evaluated.
+**Order** is `--priority`, lower first, 100 by default. One pass runs over the rules in scope and each action slot is filled by the first rule that matches it, so one transaction can take its posting account from one rule and its contra account from another. A matching `skip` ends the pass. Nothing is ranked implicitly: a `contains` rule does not lose to an `exact` one, and a rule written for one ledger does not beat an any-ledger rule. The number is the whole ordering story, and `list` returns rules in the order they are evaluated.
 
 An unfilled slot falls back to what the importer did before rules existed: `Expenses:Uncategorized:<slug>` for the posting account, and the profile's default account (or the CSV import's `--account`) for the contra account.
 
-`set` creates a rule, or changes one when given `--id`. A second create for a scope, match and action that already has a rule is refused, and the refusal names that rule's id — pass it back as `--id` to change the rule rather than adding a second one beside it. Ids come from `list`. There is no delete verb here; removing a rule is an operator command (`istota money rules remove`).
+`set` creates a rule, or changes one when given `--id`. A second create for a scope, match and action that already has a rule is refused, and the refusal names that rule's id: pass it back as `--id` to change the rule rather than adding a second one beside it. Ids come from `list`. There is no delete verb here; removing a rule is an operator command (`istota money rules remove`).
 
 Pass a scope to `list`. With neither `--ledger` nor `--source` it returns every rule in the table, which on a stock deployment is around fifty shipped defaults before any of the user's own.
 
 `test` resolves a transaction you describe on the command line and reports what the rules would do with it, without importing anything. Use it before a sync when a mapping is not behaving as expected. It scores against enabled rules only, and `hits` names the rules that filled each slot. The ordered trace of every rule considered, including the ones that matched a slot another rule had already taken, is in the web settings section under Transactions; from here, read `list` alongside `hits`.
 
-Rules the user wrote in the browser, rules migrated from the old Monarch maps and the shipped default map are all rows in the same table, distinguished by `origin` (`user`, `migrated`, `seed`). Rules written here are `user` rules. Editing a rule does not move transactions already in a ledger — correct those with `edit-transaction`.
+Rules the user wrote in the browser, rules migrated from the old Monarch maps and the shipped default map are all rows in the same table, distinguished by `origin` (`user`, `migrated`, `seed`). Rules written here are `user` rules. Editing a rule does not move transactions already in a ledger. Correct those with `edit-transaction`.
 
 
 ## Invoice commands
@@ -183,7 +183,7 @@ For an operator, `istota money company ensure -u USER --key ENTITY --payment-det
 
 A disabled entity creates no new automatic settlements or reviews, and `--match-invoices` cannot override it. Existing reviews remain actionable after settings change. Invalid saved settings skip that entity with a diagnostic without failing sync. Only newly imported positive bank credits are eligible; the normal negative revenue posting is expected. Enabling detection does not backfill old credits.
 
-`sync-monarch` and `run-scheduled` close the loop for the obvious case: a newly synced credit that fits **exactly one** open invoice marks that invoice paid, without a ledger posting — the sync already booked the income. An invoice is a candidate when its total matches the credit to the cent (or within `--tolerance`, in dollars) and it was issued no later than the payment. The credit must land in the invoice entity's configured bank account.
+`sync-monarch` and `run-scheduled` close the loop for the obvious case: a newly synced credit that fits **exactly one** open invoice marks that invoice paid, without a ledger posting: the sync already booked the income. An invoice is a candidate when its total matches the credit to the cent (or within `--tolerance`, in dollars) and it was issued no later than the payment. The credit must land in the invoice entity's configured bank account.
 
 Ambiguity is never resolved by guessing. Two open invoices that fit one credit, or two credits that fit one invoice, are reported and left alone:
 
@@ -194,7 +194,7 @@ Ambiguity is never resolved by guessing. Two open invoices that fit one credit, 
 }}
 ```
 
-Run `invoice review list` to see open reviews with the credit's ledger id and each live candidate's number, client and total. Use `invoice review settle LEDGER_TXN_ID --invoice INV-NNNNNN` to choose a candidate; it uses the credit's date and makes no ledger posting. Use `invoice review dismiss LEDGER_TXN_ID` for a credit that was not an invoice payment. `invoice review list --all` includes decided rows. `invoice matches [--invoice INV-NNNNNN]` shows settled and reverted history. `invoice unpaid` marks the match reverted without reopening its review. `--no-match-invoices` turns the whole thing off for a run (on both `sync-monarch` and `run-scheduled` — unlike `--skip-monarch`, which would also skip the ledger sync), and `invoice unpaid <number>` undoes a match that was wrong. The `invoice_matching` key only appears when there was something to report.
+Run `invoice review list` to see open reviews with the credit's ledger id and each live candidate's number, client and total. Use `invoice review settle LEDGER_TXN_ID --invoice INV-NNNNNN` to choose a candidate; it uses the credit's date and makes no ledger posting. Use `invoice review dismiss LEDGER_TXN_ID` for a credit that was not an invoice payment. `invoice review list --all` includes decided rows. `invoice matches [--invoice INV-NNNNNN]` shows settled and reverted history. `invoice unpaid` marks the match reverted without reopening its review. `--no-match-invoices` turns the whole thing off for a run (on both `sync-monarch` and `run-scheduled`, unlike `--skip-monarch`, which would also skip the ledger sync), and `invoice unpaid <number>` undoes a match that was wrong. The `invoice_matching` key only appears when there was something to report.
 
 Matching compares the credit with the total stored when the invoice was issued. An invoice is left out of matching when it is paid or voided, or when it carries a work entry whose service is no longer in the config (a manual invoice's free-amount lines count as such). The date filter uses the invoice's issue date. An invoice raised before issue dates were recorded was given the latest work billed on it as its date, which never rejects a real payment but can admit a credit from the gap between that work and the invoice going out.
 
@@ -221,7 +221,7 @@ istota-skill money work export [--format csv|json] [--year 2026] [--out /Users/{
 
 **Entry identity.** `work list` returns both an `id` (1-based display index) and a
 `uid` (stable). The `#N` index is what `work update` / `work remove` take, but it
-shifts whenever an entry is inserted before it — so re-run `work list` immediately
+shifts whenever an entry is inserted before it, so re-run `work list` immediately
 before acting on an index, never reuse one from earlier in the conversation. The
 web UI addresses entries by `uid` for exactly this reason.
 
@@ -262,7 +262,7 @@ proposing a change:
 
 - **Two fields are closed sets.** A service's `type` is `hours`, `days`, `flat`
   or `other`; a client's `schedule` is `on-demand` or `monthly`. A value outside
-  either set is now rejected rather than stored — `--type hourly` used to be
+  either set is now rejected rather than stored: `--type hourly` used to be
   accepted and then silently billed as hours, and `--schedule weekly` was
   accepted and then never fired. An existing record that already holds such a
   value stays editable: only a field you actually change is checked.
@@ -271,7 +271,7 @@ proposing a change:
   payments. Reassign or remove the entries first. An entity is likewise
   protected while a client names it, a work entry pins it, an open invoice was
   issued under it, or it is the entity blank-entity clients bill under.
-  Deleting a *client* is allowed — its entries and invoices survive, showing the raw key instead of a name. While
+  Deleting a *client* is allowed: its entries and invoices survive, showing the raw key instead of a name. While
   the work log import is blocked, the two strict deletes refuse rather than
   counting entries as zero.
 - **Client keys are lowercase.** Work entries store the client lowercased, so a
@@ -285,7 +285,7 @@ proposing a change:
 
 Point-in-time investment portfolio state, imported from Fidelity "Portfolio
 Positions" CSV exports (any format revision) or fina's history file. Snapshots,
-not transactions — nothing here touches the beancount ledgers.
+not transactions: nothing here touches the beancount ledgers.
 
 ```bash
 # Import a positions CSV the user supplied. The format is auto-detected;
@@ -328,8 +328,8 @@ istota-skill money portfolio delete-snapshot ID --confirmed
 
 **Answering a question about the portfolio.** `summary` covers most of them: it
 returns `total_value` plus `by_asset_class`, `by_account`, `by_account_type`,
-`by_group` and `by_geography` — each a list of `{key, value, pct}` sorted by
-value — and `holdings`, with per-symbol quantity, cost basis, `gain` and
+`by_group` and `by_geography`, each a list of `{key, value, pct}` sorted by
+value, and `holdings`, with per-symbol quantity, cost basis, `gain` and
 `gain_pct`. The gain covers only the accounts that report a cost basis:
 `basis_value` is their value, and `gain_partial` is true when other accounts
 hold the symbol with no basis, so say the gain is partial. Reach for `history`
@@ -337,8 +337,8 @@ for "how has it changed", `diff` for "what moved between these two dates", and
 `symbol` for one ticker. Symbols are normalized
 (`SPAXX**` → `SPAXX`), so either spelling works.
 
-**Account groups are free-form.** A group is any label — an owner, a household
-member, a purpose — not a fixed set. Every account flag takes the numeric
+**Account groups are free-form.** A group is any label (an owner, a household
+member, a purpose), not a fixed set. Every account flag takes the numeric
 account **id**, never the account name, so run `accounts` bare first to read the
 ids. `account_type` is guessed once from the account name when the account is
 first seen and is the user's thereafter: a wrong guess stays wrong until
@@ -347,8 +347,8 @@ first seen and is the user's thereafter: a wrong guess stays wrong until
 **Excluding an account hides it from every total.** `--exclude ID` keeps the
 account and its positions imported but drops them from every summary, chart,
 history point and snapshot total; `--include ID` reverses it. That is the right
-tool for an account that isn't really part of the portfolio — someone else's
-money, a pass-through cash account — rather than deleting snapshots.
+tool for an account that isn't really part of the portfolio (someone else's
+money, a pass-through cash account), rather than deleting snapshots.
 
 **Classifications are retroactive.** `classify` writes one row per symbol and
 nothing is stamped onto the stored positions, so classifying a symbol today
@@ -356,7 +356,7 @@ reclassifies every past snapshot the next time it is read. 30 common symbols
 ship pre-classified; `classifications` lists what is on file, seeded rows
 included. Cash and options are recognized automatically and need no row.
 `--asset-class` is required; `--sub-class` and `--geography` are free text and
-default to empty. Anything unrecognized reports as `Unclassified` — when
+default to empty. Anything unrecognized reports as `Unclassified`, when
 `summary` shows an `Unclassified` slice, or `import` returns
 `unclassified_symbols`, offer to classify those symbols rather than leaving the
 slice as is.
@@ -364,15 +364,15 @@ slice as is.
 **New symbols classify themselves on import.** An import returns
 `auto_classified` beside `unclassified_symbols`; what is left in the latter
 resisted both the ticker lookup and the offline description heuristics. Run
-`portfolio autoclass` later to retry those — its response carries
+`portfolio autoclass` later to retry those (its response carries
 `lookups_available: false` when the ticker lookup is unavailable or the operator
-has it switched off — or offer to classify the few by hand. A user's explicit
+has it switched off) or offer to classify the few by hand. A user's explicit
 `classify` always wins: an automatic write is an insert-if-absent, so it cannot
 replace an existing row whatever its value, including one deliberately set to
 "Unclassified".
 
 **Importing is safe to repeat.** Re-importing an identical file is a no-op that
-returns `status: "duplicate"` with the existing snapshot id — a success, not an
+returns `status: "duplicate"` with the existing snapshot id: a success, not an
 error. `--dry-run` parses and previews without touching the database. A fina
 history file holds many dates and imports as several snapshots, returning
 `{"imported": N, "duplicates": M, "results": [...]}` rather than a single
@@ -406,7 +406,7 @@ If the user asks about it, three things are worth knowing:
 - **Rates are bundled data with a citation, not fetched.** Each year names the
   document it came from and the date it was last verified. If a figure looks
   wrong, the answer is to check it against that authority and override it in
-  settings — not to look it up online and assert a number.
+  settings, not to look it up online and assert a number.
 - **The page says when its figures are stale.** If it is showing one year's
   rates for another year, it says so in a banner and in the footnote under the
   breakdown. Read those before doubting the arithmetic.
@@ -416,7 +416,7 @@ If the user asks about it, three things are worth knowing:
   they owe, or reassure them a figure is correct. Point them at the page, its
   provenance footnote, and the authority it cites.
 
-Never invent a bracket, rate or deduction from memory to "help" — that is the
+Never invent a bracket, rate or deduction from memory to "help": that is the
 exact failure the provenance fields exist to prevent.
 
 ## BQL query examples
@@ -443,10 +443,10 @@ A wash sale occurs when you sell a security at a loss and buy substantially iden
 
 | Variable | Description |
 |---|---|
-| `MONEY_USER` | User id — set automatically from the task's user_id |
+| `MONEY_USER` | User id, set automatically from the task's user_id |
 
 ## Workspace layout
 
-Money is a default-on module — no per-user resource declaration is needed. Opt out via the user's `disabled_modules` profile field.
+Money is a default-on module: no per-user resource declaration is needed. Opt out via the user's `disabled_modules` profile field.
 
 The skill resolves `{workspace}/{BOT_DIR}` as the money workspace and synthesizes a `UserContext` rooted there. The user's config lives under `{workspace}/{BOT_DIR}/money/config/` as `INVOICING.md` / `TAX.md` / `MONARCH.md` (each with a fenced ```toml block). Ledger files are auto-discovered from `{workspace}/{BOT_DIR}/money/ledgers/*.beancount` (top-level only). Monarch credentials live in the encrypted `secrets` table.

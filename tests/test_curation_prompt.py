@@ -123,7 +123,7 @@ class TestSkillOverlaySection:
     def test_renders_a_row_per_overlay(self):
         prompt = self._prompt([("notes", 6), ("transcribe", 14)])
         assert (
-            "## Skill overlays (already stored — do not duplicate to USER.md)"
+            "## Skill overlays (already stored; do not duplicate to USER.md)"
             in prompt
         )
         assert "- notes: 6 lines" in prompt

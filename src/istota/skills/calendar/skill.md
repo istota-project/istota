@@ -141,7 +141,7 @@ Output is JSON:
 }
 ```
 
-The `timezone` field shows the original TZID from the iCalendar data. `"floating"` means the event has no timezone — the time is interpreted as-is regardless of the viewer's timezone.
+The `timezone` field shows the original TZID from the iCalendar data. `"floating"` means the event has no timezone: the time is interpreted as-is regardless of the viewer's timezone.
 
 ## Python API
 

@@ -143,7 +143,7 @@ def _render_markdown(
         timeout=_FETCH_TIMEOUT,
     )
     if resp.status_code == 404:
-        logger.info("browse source: browser image has no /render — using text path")
+        logger.info("browse source: browser image has no /render; using text path")
         return None, False
     data = resp.json()
     if data.get("status") != "ok":
@@ -211,7 +211,7 @@ def resolve(config: dict, ctx: SourceContext) -> GatheredSource:
     if not browser or not getattr(browser, "enabled", False):
         return GatheredSource(
             kind="browse", title=title,
-            provenance="(browse unavailable — browser not enabled)", ok=False,
+            provenance="(browse unavailable: browser not enabled)", ok=False,
         )
 
     api_url = browser.api_url
@@ -238,7 +238,7 @@ def resolve(config: dict, ctx: SourceContext) -> GatheredSource:
         logger.warning("browse source: browser busy, skipped %s", url)
         return GatheredSource(
             kind="browse", title=title,
-            provenance="(browse skipped — timed out waiting for busy browser)", ok=False,
+            provenance="(browse skipped: timed out waiting for busy browser)", ok=False,
         )
     except Exception as e:  # noqa: BLE001
         logger.warning("browse source: fetch failed for %s: %s", url, e)
@@ -253,7 +253,7 @@ def resolve(config: dict, ctx: SourceContext) -> GatheredSource:
 
     provenance = f"frontpage of {title}"
     if truncated:
-        provenance += " — truncated"
+        provenance += ", truncated"
 
     return GatheredSource(
         kind="browse", title=title,

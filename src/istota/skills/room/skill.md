@@ -13,7 +13,7 @@ A **shared room** is read by several people. Anything meant for one member and n
 
 A message that reaches a member's private chat this way is tagged with the shared room it is about. When they reply to it or quote it, that turn is linked to the room: you get the room's recent messages as context, and `room post` can put a message there. A turn that does not reply to such a message is an ordinary private turn with no link. If the user clearly means a shared room the turn has no link to, say you have no context for that room and ask them to reply to one of your messages about it, or to name it so you can use `room post --room`.
 
-## `room whisper` — from a shared room, to your principal
+## `room whisper`: from a shared room, to your principal
 
 ```bash
 istota-skill room whisper --request-key KEY "text"
@@ -23,7 +23,7 @@ Puts `text` in the private chat of the user you are acting for. Only they read i
 
 It returns `queued`; the daemon delivers it. When the answer also carries `"delivered_to": "notifications"`, the user has no private chat with you and the note goes to their notifications; end your reply in the room with the `room_notice` text from the answer, exactly as given. It is refused (`not_a_shared_room`) outside a shared room, where your ordinary answer already reaches only the user.
 
-## `room answer-privately` — answer the question in their private chat instead
+## `room answer-privately`: answer the question in their private chat instead
 
 ```bash
 istota-skill room answer-privately
@@ -33,7 +33,7 @@ When the user you are acting for asks something whose answer should not be read 
 
 It returns `queued` with the new task's id. It is refused for a guest's message (`guest_turn`), outside a shared room (`not_a_shared_room`), for anything but the user's own message (`unsupported_origin`), and when the user has no private chat with you (`no_private_room`): then tell the room you could not answer privately and ask them to message you directly first.
 
-## `room post` — from their private chat, into a shared room
+## `room post`: from their private chat, into a shared room
 
 ```bash
 istota-skill room post --request-key KEY [--room ROOM] "text"
