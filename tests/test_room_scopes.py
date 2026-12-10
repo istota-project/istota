@@ -543,12 +543,13 @@ class TestTheManifestField:
 def test_the_shipped_safe_set_is_exactly_the_reviewed_one(tmp_path):
     # Widening this is a disclosure decision. The room location verbs check
     # explicit grants and refuse guests themselves; the location skill stays
-    # private because its other verbs read personal history.
+    # private because its other verbs read personal history. `writing` is
+    # writing guidance with no CLI and no data.
     empty = tmp_path / "overrides"
     empty.mkdir()
     index = load_skill_index(empty)
     safe = {name for name, meta in index.items() if meta.shared_room == "safe"}
-    assert safe == {"sensitive_actions", "untrusted_input", "room"}
+    assert safe == {"sensitive_actions", "untrusted_input", "room", "writing"}
 
 
 def test_contacts_are_withheld_on_a_guest_turn(tmp_path, make_task):

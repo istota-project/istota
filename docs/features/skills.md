@@ -104,6 +104,7 @@ Each directory under `src/istota/skills/` is one skill. "Always" means `always_i
 | `whatsapp` | A message to the user's own WhatsApp (`whatsapp`) |
 | `whisper` | Audio transcription (eager on audio attachments) |
 | `wordpress` | WordPress sites over the REST API |
+| `writing` | Editing and long-form writing: the full list of machine-sounding habits |
 
 ## Skill anatomy
 

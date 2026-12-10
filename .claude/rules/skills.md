@@ -87,6 +87,7 @@ An **additive** source: `{mount}/Users/{uid}/{bot_dir}/config/skills/<skill-name
 
 - `always_include`: the seven above. `source_types`: `email` (email, signup); `calendar`, `markets`, `briefing` (briefing). `admin_only` + `cli`: `tasks`, `code_review`. Everything else is a menu skill; keywords are documentation only.
 - `webui`: doc-only menu skill, the web UI's page map with `{web_url}` filled in and the module pages limited to the asking user's modules, `requires_capability: [web]`. `tests/test_skill_webui.py` holds every address and query parameter in the body to a page under `web/src/routes` and that page's (or an enclosing layout's) `createUrlSelection` params, so a page renamed in the app fails there.
+- `writing`: doc-only menu skill, `shared_room: safe`, the long form of the persona's `## Writing style` section (the persona names it). `tests/test_prompt_style.py` holds its prose to the persona's rules, its catalogue to a superset of the persona's banned words and its body to 1,800 words; `tests/test_prompt_split.py`'s positional-reference guard reads it.
 - `untrusted_input`: doc-only companion on the ingest skills and `developer`/`code_review`, never selected directly. `sensitive_actions` holds the outbound rules, it the inbound ones.
 - `money` is the sole accounting skill. Module-shaped skills (`feeds`, `money`, `bookmarks`, `location`) and the convention skills (`notes`, `spec`, `todos`) dropped `resource_types`; they live in the menu, and the proxy plus in-process loaders decide whether they can act.
 

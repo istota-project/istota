@@ -14,9 +14,11 @@ REPO = Path(__file__).resolve().parent.parent
 CONFIG = REPO / "config"
 PERSONA = CONFIG / "persona.md"
 WRITING_HEADING = "## Writing style"
+WRITING_SKILL = REPO / "src" / "istota" / "skills" / "writing" / "skill.md"
+CATALOGUE_HEADING = "## The catalogue"
 
 # Where a file names the banned words by design, so the word scan skips it.
-BAN_LIST_SECTIONS = {PERSONA: WRITING_HEADING}
+BAN_LIST_SECTIONS = {PERSONA: WRITING_HEADING, WRITING_SKILL: CATALOGUE_HEADING}
 
 # A floor, so a reformat of the banned-words line cannot quietly empty the guard.
 MIN_BANNED_TERMS = 20
@@ -24,6 +26,9 @@ MIN_BANNED_TERMS = 20
 # The section is in every task's system half, so its length is paid on every
 # turn; the long form belongs in the `writing` skill.
 MAX_WRITING_SECTION_WORDS = 550
+
+# The skill rides in every briefing prompt, so it has a ceiling too.
+MAX_WRITING_SKILL_WORDS = 1800
 
 
 def prompt_files() -> list[Path]:
@@ -34,6 +39,7 @@ def prompt_files() -> list[Path]:
         CONFIG / "system-prompt.md",
     ]
     files.extend(sorted((CONFIG / "guidelines").glob("*.md")))
+    files.append(WRITING_SKILL)
     return files
 
 
@@ -135,15 +141,27 @@ def test_banned_words_parse():
     assert by_term["key"] is True
 
 
+def _word_count(lines: list[str]) -> int:
+    return len([w for w in " ".join(lines).split() if re.search(r"[A-Za-z0-9]", w)])
+
+
 def test_persona_writing_section_stays_short():
     text = PERSONA.read_text(encoding="utf-8")
     bounds = section_bounds(text, WRITING_HEADING)
     assert bounds is not None, f"persona has no {WRITING_HEADING!r} section"
     body = text.splitlines()[bounds[0]:bounds[1]]
-    words = [w for w in " ".join(body).split() if re.search(r"[A-Za-z0-9]", w)]
-    assert len(words) <= MAX_WRITING_SECTION_WORDS, (
-        f"the persona's writing section is {len(words)} words, over "
+    words = _word_count(body)
+    assert words <= MAX_WRITING_SECTION_WORDS, (
+        f"the persona's writing section is {words} words, over "
         f"{MAX_WRITING_SECTION_WORDS}; move detail to the writing skill"
+    )
+
+
+def test_writing_skill_stays_under_its_ceiling():
+    _, _, body = WRITING_SKILL.read_text(encoding="utf-8").removeprefix("---\n").partition("\n---\n")
+    words = _word_count(body.splitlines())
+    assert words <= MAX_WRITING_SKILL_WORDS, (
+        f"the writing skill is {words} words, over {MAX_WRITING_SKILL_WORDS}"
     )
 
 
@@ -170,3 +188,15 @@ def test_prompt_files_avoid_banned_words(path):
             if pattern.search(line):
                 found.append(f"{_rel(path)}:{lineno}: {term!r}: {line.strip()}")
     assert not found, "banned words in prompt prose:\n" + "\n".join(found)
+
+
+def test_writing_skill_list_covers_persona():
+    text = WRITING_SKILL.read_text(encoding="utf-8")
+    bounds = section_bounds(text, CATALOGUE_HEADING)
+    assert bounds is not None, f"the writing skill has no {CATALOGUE_HEADING!r} section"
+    catalogue = "\n".join(text.splitlines()[bounds[0] - 1:bounds[1]])
+    missing = [t for t, _ in banned_terms() if not _term_pattern(t).search(catalogue)]
+    assert not missing, (
+        "the persona bans words the writing skill's catalogue does not name: "
+        + ", ".join(missing)
+    )
