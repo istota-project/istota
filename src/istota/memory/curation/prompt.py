@@ -67,7 +67,7 @@ def build_op_curation_prompt(
         f"You are curating the durable memory file USER.md for user '{user_id}'.\n"
         "\n"
         "USER.md is the slow tier of memory: small, deliberate, almost append-only.\n"
-        "Your job is to emit a JSON list of small operations — never to rewrite the file."
+        "Your job is to emit a JSON list of small operations, never to rewrite the file."
     )
 
     parts.append("## Current USER.md structure")
@@ -78,13 +78,13 @@ def build_op_curation_prompt(
     parts.append(dated_memories.rstrip("\n") if dated_memories else "(none)")
 
     if kg_facts_text and kg_facts_text.strip():
-        parts.append("## Knowledge graph (already stored — do not duplicate to USER.md)")
+        parts.append("## Knowledge graph (already stored; do not duplicate to USER.md)")
         parts.append(kg_facts_text.rstrip("\n"))
 
     overlay_rows = render_skill_overlay_inventory(skill_overlays)
     if overlay_rows:
         parts.append(
-            "## Skill overlays (already stored — do not duplicate to USER.md)\n"
+            "## Skill overlays (already stored; do not duplicate to USER.md)\n"
             "\n"
             "The user keeps some rules in a file of their own per skill, loaded with\n"
             "that skill. Below are the file names and their sizes. Their contents are\n"
@@ -117,12 +117,12 @@ def build_op_curation_prompt(
         "  lines themselves are NOT bullets and are NEVER matched or removed by these ops.\n"
         "- `remove` and `replace` match `match` as a case-insensitive substring against bullet text\n"
         "  across the WHOLE section (top region AND `### subsections`). If zero bullets match, the op\n"
-        "  is a quiet no-op. If multiple match, the op is rejected — be more specific.\n"
+        "  is a quiet no-op. If multiple match, the op is rejected; be more specific.\n"
         "- `append` without a subheading inserts at the end of the top region (before any `###`).\n"
         '  With "subheading" set, it appends under that subsection instead.\n'
         "- `append` deduplicates: identical bullet text in the target region produces no change.\n"
         "- `replace` preserves the matched bullet's indentation; an identical rewrite is a no-op.\n"
-        "- `remove_heading` deletes the entire section — use it only for sections that are wholly stale.\n"
+        "- `remove_heading` deletes the entire section; use it only for sections that are wholly stale.\n"
         "  Where two `## ` sections share a name, an op on that name covers both: `remove_heading`\n"
         "  deletes both, and `remove` / `replace` match bullets in either.\n"
         "- `add_heading` rejects existing names; use `append` to add a bullet under an existing heading."
@@ -132,10 +132,10 @@ def build_op_curation_prompt(
         "## Rules\n"
         "\n"
         "1. Only emit ops for DURABLE facts: long-lived preferences, projects, people, decisions.\n"
-        "2. Skip anything in the knowledge graph above — it is already stored.\n"
+        "2. Skip anything in the knowledge graph above; it is already stored.\n"
         '3. Skip temporary or time-bound info ("meeting tomorrow", "ordered groceries").\n'
         "4. Skip task references (ref:NNNN).\n"
-        '5. Most nights, the right answer is `{"ops": []}` — do not invent edits to seem useful.\n'
+        '5. Most nights, the right answer is `{"ops": []}`. Do not invent edits to seem useful.\n'
         "6. To remove an outdated entry, it must be clearly contradicted by newer information. If unsure,\n"
         "   leave it.\n"
         "7. For `remove`, the `match` substring must be specific enough that only ONE line matches.\n"

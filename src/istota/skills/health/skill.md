@@ -1,7 +1,7 @@
 ---
 name: health
 triggers: [health, weight, bloodwork, labs, lab results, lab work, urinalysis, urine test, stool test, biomarker, biomarkers, panel, blood pressure, heart rate, body fat, cholesterol, glucose, bmi, vitals, body temp, body temperature, resting hr, spo2, sleep, sleep score, stress, body battery, steps, hrv, vo2, vo2 max, garmin, encounter, doctor, doctor visit, procedure, screening, hospitalization, diagnosis, diagnosed, condition, medical history, icd10, chronic, immunization, immunizations, vaccine, vaccines, vaccinated, vaccination, shot, booster, flu shot, tdap, mmr, shingles, hpv, covid shot, travel vaccine, mychart vaccines, medication, medications, prescription, prescriptions, supplement, supplements]
-description: Health tracking — body stats, lab panels (blood, urine and other specimens), biomarker trends, lab analysis, medical history, immunizations, medications and supplements, and Garmin daily summaries.
+description: Health tracking: body stats, lab panels (blood, urine and other specimens), biomarker trends, lab analysis, medical history, immunizations, medications and supplements, and Garmin daily summaries.
 cli: true
 env: [{"var":"HEALTH_DB_PATH","from":"setup_env","proxy_only":true}]
 egress: local
@@ -9,7 +9,7 @@ egress: local
 
 # Health Skill
 
-Body-stats time series, lab panels, biomarker trends, and lab result tracking. A lab panel is any lab report with numeric results: bloodwork, a urinalysis, a stool or saliva test. Records live in a per-user SQLite database the CLI opens for you; uploaded documents stay under `{workspace}/{BOT_DIR}/health/`. The database itself is on local disk outside your sandbox — go through this CLI, there is nothing to read directly. All values stored metric (kg, cm, °C, mmHg, bpm); the display layer converts to the user's preferred units.
+Body-stats time series, lab panels, biomarker trends, and lab result tracking. A lab panel is any lab report with numeric results: bloodwork, a urinalysis, a stool or saliva test. Records live in a per-user SQLite database the CLI opens for you; uploaded documents stay under `{workspace}/{BOT_DIR}/health/`. The database itself is on local disk outside your sandbox. Go through this CLI; there is nothing to read directly. All values stored metric (kg, cm, °C, mmHg, bpm); the display layer converts to the user's preferred units.
 
 ## When to use
 
@@ -192,11 +192,11 @@ Canonical names (use these for `log`):
 | `vo2_max` | `ml/kg/min` | Garmin estimate |
 | `respiration_avg` | `brpm` | Garmin waking average |
 
-Height is **not** a stat — it's a single value in `settings` (`health set height …`). BMI is derived on read from latest weight + settings height.
+Height is **not** a stat; it's a single value in `settings` (`health set height …`). BMI is derived on read from latest weight + settings height.
 
 ## Biomarker naming
 
-Use canonical names where possible (`Hemoglobin`, `LDL`, `HDL`, `Cholesterol_Total`, `TSH`, `WBC`, `Glucose`, …). The skill normalises common aliases (`Hgb` → `Hemoglobin`) automatically. If the lab uses a name we don't recognise, pass it through verbatim — the trend command matches on canonical name first, then aliases.
+Use canonical names where possible (`Hemoglobin`, `LDL`, `HDL`, `Cholesterol_Total`, `TSH`, `WBC`, `Glucose`, …). The skill normalises common aliases (`Hgb` → `Hemoglobin`) automatically. If the lab uses a name we don't recognise, pass it through verbatim; the trend command matches on canonical name first, then aliases.
 
 `flag` is `H` (high), `L` (low), or `C` (critical). Routes auto-compute `H`/`L` against Istota's canonical reference range (sex-aware when `sex` is set); `C` is only ever respected from the lab.
 
@@ -211,12 +211,12 @@ Use canonical names where possible (`Hemoglobin`, `LDL`, `HDL`, `Cholesterol_Tot
 | "What's my latest weight?" | `latest` and format the weight entry |
 | "How's my cholesterol?" | `trend Cholesterol_Total` |
 | "Show me my lab history" | `panels` (add `--specimen urine` for urine tests) |
-| "Any biomarkers out of range?" | `summary` — surface entries from `alerts` |
+| "Any biomarkers out of range?" | `summary`: surface entries from `alerts` |
 | "Here are my lab results" (+ image) | OCR via `transcribe`/`whisper`, then `add-panel` + `add-biomarker` per row |
 | "I saw the GI doctor today, colonoscopy was clean" | `add-encounter --date 2026-05-15 --type procedure --specialty gastroenterology --reason "Colonoscopy" --notes "Clean, no findings"` |
 | "Diagnosed with X today" | `add-diagnosis "X" --status active --date-diagnosed 2026-05-15` (plus `add-encounter` if visit details given) |
 | "The hemorrhoids cleared up" | `resolve-diagnosis <id> --date 2026-05-15` |
-| "Saw a specialist about my anemia" | `add-encounter …` then `link-encounter <diagnosis-id> --encounter @that-visit` — link, never create a second copy of the condition |
+| "Saw a specialist about my anemia" | `add-encounter …` then `link-encounter <diagnosis-id> --encounter @that-visit`; link, never create a second copy of the condition |
 | "What are my active conditions?" | `diagnoses --status active` |
 | "When was my last eye exam?" | `encounters --since … --type screening` and filter |
 | "Give me a summary for my new doctor" | `history-summary` |
@@ -229,7 +229,7 @@ Use canonical names where possible (`Hemoglobin`, `LDL`, `HDL`, `Cholesterol_Tot
 | "Show me everything I've had" | `immunizations --limit 500` |
 | "Sync my Garmin data" | `garmin-sync --days-back 7` |
 | "Is my Garmin connected?" | `garmin-status` |
-| "How did I sleep last night?" | `latest` — read `sleep_duration_min` / `sleep_score` from Garmin rows |
+| "How did I sleep last night?" | `latest`: read `sleep_duration_min` / `sleep_score` from Garmin rows |
 | "Steps yesterday?" | `stats --metric steps --limit 1` |
 
 When the user uploads a photo or PDF of a lab report through the web UI, the upload pipeline runs the OCR + LLM extraction automatically and the user confirms the extraction in the web UI. From a Talk message with an image attachment, you can transcribe the image and call `add-panel` + `add-biomarker` directly, or recommend they upload via the web UI for the full review-and-edit flow.
@@ -257,7 +257,7 @@ One list covers prescriptions, over-the-counter drugs and supplements. `--catego
 
 ## One condition, several visits
 
-A condition and an encounter are many-to-many. Someone is diagnosed by their GP, referred to a specialist, and seen again at a follow-up — that is one condition linked to three encounters, not three conditions.
+A condition and an encounter are many-to-many. Someone is diagnosed by their GP, referred to a specialist, and seen again at a follow-up. That is one condition linked to three encounters, not three conditions.
 
 - When the user mentions an existing condition in the context of a new visit, `link-encounter` that visit to the existing diagnosis. Do **not** `add-diagnosis` again: a second row splits the condition's history in two, and its trend, documents and resolution date then live on whichever copy you happened to update.
 - Check `diagnoses --status all` for a match by name or ICD-10 code before adding one.
@@ -266,21 +266,21 @@ A condition and an encounter are many-to-many. Someone is diagnosed by their GP,
 
 ## Filing paperwork
 
-A health record and the document that proves it are separate things. `attach-document` links a file the user gave you to the record it evidences — a discharge summary to its encounter, a referral to the condition it names, a vaccination card to the immunization it shows, a prescription label or pharmacy printout to the medication it describes.
+A health record and the document that proves it are separate things. `attach-document` links a file the user gave you to the record it evidences: a discharge summary to its encounter, a referral to the condition it names, a vaccination card to the immunization it shows, a prescription label or pharmacy printout to the medication it describes.
 
 - `--to` / `--from` take a `TYPE:ID` token. Types are `encounter`, `diagnosis`, `immunization`, `medication`. Nothing else (lab panels keep their own source file). `encounter:@name` and `medication:@name` name a record created earlier in the same task with `--ref name`.
-- **Attach to the most specific record the document evidences.** A vaccination card belongs on the immunization, not merely on the visit where the shot was given. One document can be attached to several records — a visit summary covering a diagnosis and a vaccine is one file linked three ways, not three copies.
+- **Attach to the most specific record the document evidences.** A vaccination card belongs on the immunization, not merely on the visit where the shot was given. One document can be attached to several records: a visit summary covering a diagnosis and a vaccine is one file linked three ways, not three copies.
 - If no record exists yet, create it first (`add-encounter` / `add-diagnosis` / `add-immunization` / `add-medication`), then attach.
-- **Only attach files the user supplied** — an email attachment, a photo they sent, a file they named. Never go looking through the workspace for medical documents to file; a document the user did not hand you is not yours to put in their medical record.
+- **Only attach files the user supplied**: an email attachment, a photo they sent, a file they named. Never go looking through the workspace for medical documents to file; a document the user did not hand you is not yours to put in their medical record.
 - Attaching the same bytes twice costs one file: the store recognises it and just adds the link.
 - Deleting a document removes it from *every* record it is attached to, so it is a web-UI action behind a confirmation. Use `detach-document` when you only want it off one record.
 
 ## Privacy
 
-Health data is the most sensitive data in the system. The health DB is the single source of truth — quantitative health data must not be duplicated elsewhere.
+Health data is the most sensitive data in the system. The health DB is the single source of truth; quantitative health data must not be duplicated elsewhere.
 
 - Never write measurements, biomarker values, medication names and schedules, medication doses, lab dates, or current symptoms to USER.md, the knowledge graph, dated memories, or KV. Those stores are not scoped for clinical data and surface in unrelated prompt contexts.
 - Don't include biomarker values in news / briefings / log channels.
 - When another skill or response needs a current value, call `istota-skill health latest` or `health trend NAME` at the moment of use rather than caching the number.
-- Stable identity-level medical facts (allergies, named chronic conditions) stay in the knowledge graph via the `memory` skill — see its classification rules. The detailed encounter/diagnosis registry stays in the health DB; only the identity-level fact (`has_condition: hypertension`) belongs in the KG.
+- Stable identity-level medical facts (allergies, named chronic conditions) stay in the knowledge graph via the `memory` skill; see its classification rules. The detailed encounter/diagnosis registry stays in the health DB; only the identity-level fact (`has_condition: hypertension`) belongs in the KG.
 - Source files for uploaded labs are only served through the auth-gated `/panels/{id}/source` route, never via static file serving. Attached documents likewise go through `/documents/{id}/file`. Never mint a public share link for either.

@@ -435,7 +435,7 @@ Respond with ONLY a JSON object in this exact format:
 Use an empty array if none of these older messages are relevant: {{"relevant_ids": []}}
 
 Rules:
-- When in doubt, INCLUDE the message — more context is better than missing context
+- When in doubt, INCLUDE the message; more context is better than missing context
 - Include messages that could help answer or provide background for the current request
 - Include messages that establish context, preferences, or facts the user might be referring to
 - Include messages about ongoing topics, even if not directly referenced
@@ -729,7 +729,7 @@ Respond with ONLY a JSON object in this exact format:
 Use an empty array if none of these older messages are relevant: {{"relevant_ids": []}}
 
 Rules:
-- When in doubt, INCLUDE the message — more context is better than missing context
+- When in doubt, INCLUDE the message; more context is better than missing context
 - Include messages that could help answer or provide background for the current request
 - Include messages that establish context, preferences, or facts the user might be referring to
 - Include messages about ongoing topics, even if not directly referenced

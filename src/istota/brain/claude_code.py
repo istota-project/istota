@@ -180,9 +180,9 @@ _CLI_ENVELOPE_KEYS = ("modelUsage", "total_cost_usd", "session_id")
 # Read-the-absolute-path directive, rather than inventing a second phrasing for
 # the same instruction.
 
-IMAGE_DIRECTIVE_HEADER = "## Image attachments — open these before answering"
-IMAGE_OMITTED_HEADER = "## Image attachments — not available on this task"
-IMAGE_WITHDRAWN_HEADER = "## Image attachments — withdrawn by the provider"
+IMAGE_DIRECTIVE_HEADER = "## Image attachments: open these before answering"
+IMAGE_OMITTED_HEADER = "## Image attachments: not available on this task"
+IMAGE_WITHDRAWN_HEADER = "## Image attachments: withdrawn by the provider"
 
 _IMAGE_DIRECTIVE_BODY = (
     "Read each of the following absolute paths with the Read tool before you "
@@ -1443,7 +1443,7 @@ class ClaudeCodeBrain:
                 warnings.append(
                     f"alias override {name!r} target {target!r} resolves to no "
                     f"model (it is the reserved 'use the brain default' alias); "
-                    f"tasks using this alias would send it verbatim — pin a "
+                    f"tasks using this alias would send it verbatim; pin a "
                     f"concrete model id or tier instead"
                 )
             elif not isinstance(resolved, Resolution) and not _looks_canonical(base):

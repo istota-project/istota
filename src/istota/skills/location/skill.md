@@ -41,11 +41,11 @@ For another member's current location, load the `room` skill and use `room locat
 ## Places
 
 Places (named geofences) are stored in the database. Full CRUD via CLI:
-- **`places`** — list all saved places (includes `id` and `visit_count` for each); `--near`, `--at`, `--within-km` and `--search` narrow it (below)
-- **`learn`** — save a named place, at given coordinates or (with none) at the current GPS position
-- **`update`** — modify an existing place (category, name, radius, coordinates, notes)
-- **`delete`** — remove a place (also clears place assignment from historical pings)
-- **`place-stats`** — visit count, first/last/longest visit, total time spent (derived from pings)
+- **`places`**: list all saved places (includes `id` and `visit_count` for each); `--near`, `--at`, `--within-km` and `--search` narrow it (below)
+- **`learn`**: save a named place, at given coordinates or (with none) at the current GPS position
+- **`update`**: modify an existing place (category, name, radius, coordinates, notes)
+- **`delete`**: remove a place (also clears place assignment from historical pings)
+- **`place-stats`**: visit count, first/last/longest visit, total time spent (derived from pings)
 
 Changes take effect on the next incoming GPS ping (no restart needed).
 
@@ -54,27 +54,27 @@ For "what's near me" or any place question scoped to where the user is, use `pla
 To find a saved place by name or address, use `places --search TEXT` (add `--near` for distances) instead of reading the whole list; matching ignores case and Polish/other diacritics.
 
 The four `places` flags:
-- **`--near`** — measure from the newest phone-tracker fix (imported watch tracks never count). Adds `distance_m` to each place and sorts nearest first. With no tracker fix at all, `anchor` is `null` and every place comes back in name order without distances.
-- **`--at LAT,LON`** — measure from that point instead. Not with `--near`.
-- **`--within-km KM`** — keep places within KM of the anchor. Needs `--near` or `--at`.
-- **`--search TEXT`** — keep places whose name, category or notes (imported addresses live in notes) contain every term; `"quoted phrases"` stay whole. Ranked: exact name first, then places whose name holds every term, then the rest.
+- **`--near`**: measure from the newest phone-tracker fix (imported watch tracks never count). Adds `distance_m` to each place and sorts nearest first. With no tracker fix at all, `anchor` is `null` and every place comes back in name order without distances.
+- **`--at LAT,LON`**: measure from that point instead. Not with `--near`.
+- **`--within-km KM`**: keep places within KM of the anchor. Needs `--near` or `--at`.
+- **`--search TEXT`**: keep places whose name, category or notes (imported addresses live in notes) contain every term; `"quoted phrases"` stay whole. Ranked: exact name first, then places whose name holds every term, then the rest.
 
 Without `--near` or `--at` the output is the bare list. With either it is `{"anchor": {...}, "places": [...]}`, where `anchor.timestamp` is the fix's time (`null` for `--at`).
 
 ## Discover and dismiss
 
-The web UI surfaces "discovered clusters" — recurring locations that aren't yet saved as named places. The same flow is available via CLI:
+The web UI surfaces "discovered clusters", recurring locations that aren't yet saved as named places. The same flow is available via CLI:
 
-- **`discover`** — find clusters of stationary pings not assigned to any place. Filters out clusters near existing places or inside dismissed zones.
-- **`dismiss-cluster`** — record a lat/lon/radius zone so future `discover` calls skip it (use when the user doesn't want a place suggested again).
-- **`list-dismissed`** — list dismissed cluster zones with their ids.
-- **`restore-dismissed`** — un-dismiss a zone by id (so it can surface again).
+- **`discover`**: find clusters of stationary pings not assigned to any place. Filters out clusters near existing places or inside dismissed zones.
+- **`dismiss-cluster`**: record a lat/lon/radius zone so future `discover` calls skip it (use when the user doesn't want a place suggested again).
+- **`list-dismissed`**: list dismissed cluster zones with their ids.
+- **`restore-dismissed`**: un-dismiss a zone by id (so it can surface again).
 
 ## CLI
 
 Run `istota-skill location --help` (or `istota-skill location <subcommand> --help`) to see the live argument list.
 
-All commands output JSON. The CLI resolves its own databases — `LOCATION_DB_PATH` (your per-user location database, set by the skill's `setup_env` hook) and, for `reverse-geocode` and `day-summary`, `ISTOTA_DB_PATH` for the shared reverse-geocode cache. Both are handed to the CLI, not to you: the files live on local disk outside your sandbox, so this CLI is the only way to reach them.
+All commands output JSON. The CLI resolves its own databases: `LOCATION_DB_PATH` (your per-user location database, set by the skill's `setup_env` hook) and, for `reverse-geocode` and `day-summary`, `ISTOTA_DB_PATH` for the shared reverse-geocode cache. Both are handed to the CLI, not to you: the files live on local disk outside your sandbox, so this CLI is the only way to reach them.
 
 ```bash
 # Current location + place/visit info
@@ -227,8 +227,8 @@ the same otherwise.
 pings that got a horizontal fix without a vertical one, on a fix the device
 flagged as vertically invalid, and on a point the client *declared* rather than
 measured (its wifi-zone feature substitutes a coordinate while the device is on
-a configured network). What it is measured against varies by source — a phone
-reports one reference, an imported watch track another — so treat it as good
+a configured network). What it is measured against varies by source: a phone
+reports one reference, an imported watch track another, so treat it as good
 for "this was a climb" and never as an altimeter reading.
 
 ### places
@@ -293,8 +293,8 @@ With `--near` (or `--at`):
 ```
 
 `source` says which input sited the place: `argument` for `--lat`/`--lon`,
-`cluster` for `--from-cluster`, `latest_ping` when neither was given. Check it
-— a place saved at the device's current position looks identical otherwise.
+`cluster` for `--from-cluster`, `latest_ping` when neither was given. Check it:
+a place saved at the device's current position looks identical otherwise.
 
 `learn` on a name that already exists **moves** that place rather than failing.
 With `--backfill` that means pings can be detached as well as adopted, so both
@@ -326,7 +326,7 @@ the fitted one.
 ```
 
 `reassigned_pings` is `null` without `--backfill` and on an edit that did not
-change `lat`, `lon` or `radius` — there is nothing to reassign. Otherwise
+change `lat`, `lon` or `radius`: there is nothing to reassign. Otherwise
 `released` left the geofence and `assigned` entered it.
 
 ### delete

@@ -34,7 +34,7 @@ logger = logging.getLogger(__name__)
 
 
 _DISCLAIMER = (
-    "Educational information only — not medical advice or diagnosis. "
+    "Educational information only, not medical advice or diagnosis. "
     "Discuss your results with a healthcare professional before acting on them."
 )
 
@@ -67,7 +67,7 @@ Produce a JSON object with exactly these keys:
 - "causes": an array of 3 to 5 short strings, each one a *possible* contributor (lifestyle, diet, hydration, medications, recent illness, lab variability, etc.). Use "may", "can", "common in", "associated with". Never assert.
 - "mitigations": an array of 3 to 5 short strings, each one a non-prescriptive consideration (e.g. "discuss with your doctor whether retesting is warranted", "review hydration status", "review medications and supplements with your prescriber"). Never prescribe drugs or dosages.
 
-HARD RULES — violating any of these makes the output unusable:
+HARD RULES (violating any of these makes the output unusable):
 1. NEVER diagnose a specific disease, condition, or syndrome.
 2. NEVER prescribe medications, supplements, dosages, or specific treatments.
 3. NEVER quantify risk ("you have a 30% chance of…").
@@ -183,7 +183,7 @@ def get_or_generate(
             "direction": direction,
             "summary": (
                 f"A {direction} {display_name} reading sits outside the typical reference "
-                "range. A single value isn't enough to draw conclusions — trends, recent "
+                "range. A single value isn't enough to draw conclusions; trends, recent "
                 "context, and clinical correlation matter."
             ),
             "causes": [

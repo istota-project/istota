@@ -1890,8 +1890,8 @@ class TestTheStorageBackendDimension:
         """
         nextcloud, local = self._pair(tmp_path, monkeypatch)
 
-        assert "`istota-skill nextcloud` — the nextcloud skill" in nextcloud
-        assert "`istota-skill nextcloud` — the nextcloud skill" not in local
+        assert "`istota-skill nextcloud`: the nextcloud skill" in nextcloud
+        assert "`istota-skill nextcloud`: the nextcloud skill" not in local
 
 
 class TestTheCliAdvertisingWiring:
@@ -1933,8 +1933,8 @@ class TestTheCliAdvertisingWiring:
         ungated = self._assemble(tmp_path / "ungated", monkeypatch, ())
 
         # The list half.
-        assert "`istota-skill rooms` — the rooms skill" in ungated
-        assert "`istota-skill rooms` — the rooms skill" not in gated
+        assert "`istota-skill rooms`: the rooms skill" in ungated
+        assert "`istota-skill rooms`: the rooms skill" not in gated
 
         # The `Room:` clause — the leg the wiring carries.
         assert "`istota-skill rooms list` names every room you are in" in ungated

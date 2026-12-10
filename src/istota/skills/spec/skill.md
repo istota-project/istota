@@ -1,7 +1,7 @@
 ---
 name: spec
 triggers: [spec, specs, draft spec, design doc, design document, write a spec, new spec, start spec, finish spec]
-description: Manage specs for spec-driven development. Specs live in the user's notes_folder under Specs/ with three lifecycle subfolders — Drafts, Active, Done.
+description: Manage specs for spec-driven development. Specs live in the user's notes_folder under Specs/ with three lifecycle subfolders: Drafts, Active, Done.
 companion_skills: [files, notes]
 egress: local
 ---
@@ -12,23 +12,23 @@ Specs are markdown files that capture the plan for a feature or change before it
 
 ## Who reads a spec
 
-A spec you write here is usually implemented later by a coding agent working in the project's own checkout, stage by stage, with no way to ask you anything. Each stage is handed to a fresh agent that gets the spec's path and one stage line, and nothing else. That agent reads the sections below **by their exact headings** — `## Design`, `## Existing code this builds on`, `## Test strategy`, `## Decisions & rejected alternatives` — and an implementation run refuses to start while anything is left under `## Open questions`. So the skeleton is a contract, not a suggestion: keep every heading, spelled as shown, and fill every section. A section with nothing in it says so (`_none_`) rather than being dropped.
+A spec you write here is usually implemented later by a coding agent working in the project's own checkout, stage by stage, with no way to ask you anything. Each stage is handed to a fresh agent that gets the spec's path and one stage line, and nothing else. That agent reads the sections below **by their exact headings** (`## Design`, `## Existing code this builds on`, `## Test strategy`, `## Decisions & rejected alternatives`) and an implementation run refuses to start while anything is left under `## Open questions`. So the skeleton is a contract, not a suggestion: keep every heading, spelled as shown, and fill every section. A section with nothing in it says so (`_none_`) rather than being dropped.
 
 ## What a spec must be
 
-A spec is a detailed, thorough implementation document — written so a coding agent can pick it up cold and ship the work without further supervision. Treat the reader as a competent engineer who has not been part of the discussion: every decision they would otherwise have to ask about should already be answered in the document.
+A spec is a detailed, thorough implementation document, written so a coding agent can pick it up cold and ship the work without further supervision. Treat the reader as a competent engineer who has not been part of the discussion: every decision they would otherwise have to ask about should already be answered in the document.
 
 Concretely, a good spec:
 
 - States the problem and the constraints, not just the solution.
-- Names the files, modules, functions, data structures, and interfaces involved — with paths where they exist.
+- Names the files, modules, functions, data structures, and interfaces involved, with paths where they exist.
 - **Surveys what already exists before designing anything new.** Name the modules, helpers and patterns the work builds on, with paths, and say for each new thing why an existing one could not be widened to cover it. A spec is where duplication gets designed in: an implementer handed "add `parse_foo()` to a new `foo_util.py`" writes exactly that, and never asks whether the project already parses foo somewhere. Read the source to do this, not memory or a summary (see "Reading the code" below).
 - Specifies behaviour for the happy path, edge cases, and error handling. No "handle errors appropriately" hand-waving.
 - Calls out data-model changes (schemas, migrations, indexes) and config / env-var changes explicitly.
 - Defines the test strategy: what tests to write, what they assert, what fixtures or mocks are needed.
 - Breaks the work into ordered stages, each independently completable and verifiable (see "Stages" below).
 - Records decisions and the alternatives rejected, so the implementer doesn't relitigate them.
-- Lists open questions explicitly — anything left unanswered is a blocker the implementer will have to escalate, so flag it before handoff rather than burying it.
+- Lists open questions explicitly: anything left unanswered is a blocker the implementer will have to escalate, so flag it before handoff rather than burying it.
 
 If a draft is too thin to hand off blind, it isn't ready to leave `Drafts/`. When drafting, push back on under-specified requests rather than producing a stub.
 
@@ -68,16 +68,16 @@ A spec moves through `Drafts` → `Active` → `Done` left-to-right. It never sk
 
 ## Project specs
 
-`{notes_folder}/Specs/` is for cross-project / personal specs only. When a request explicitly names a project — e.g., "draft a spec for the Acme retry logic" or "list Acme specs" — the spec lives in **that project's own folder**, not under `{notes_folder}/Specs/`.
+`{notes_folder}/Specs/` is for cross-project / personal specs only. When a request explicitly names a project, e.g., "draft a spec for the Acme retry logic" or "list Acme specs", the spec lives in **that project's own folder**, not under `{notes_folder}/Specs/`.
 
-Where each project lives is deployment-specific — the skill does not assume a layout. Resolve the project folder for the named project in this order, stopping at the first hit:
+Where each project lives is deployment-specific; the skill does not assume a layout. Resolve the project folder for the named project in this order, stopping at the first hit:
 
-1. A path the user gives in the request itself ("the spec for Acme — its folder is `~/work/acme`").
-2. Channel memory (`CHANNEL.md`) — channel-scoped projects often record their working directory there.
+1. A path the user gives in the request itself ("the spec for Acme: its folder is `~/work/acme`").
+2. Channel memory (`CHANNEL.md`): channel-scoped projects often record their working directory there.
 3. A configured resource for that project (a `folder` resource whose `display_name` matches, etc.).
-4. User memory (`USER.md`) — long-running projects usually have their root path noted there, sometimes alongside a convention like "all my projects live under `<some-root>/Projects/<name>/`". Honour whatever convention USER.md states.
+4. User memory (`USER.md`): long-running projects usually have their root path noted there, sometimes alongside a convention like "all my projects live under `<some-root>/Projects/<name>/`". Honour whatever convention USER.md states.
 
-If none of those resolve, ask the user where the project's folder is. Do **not** invent a path or fall back to `{notes_folder}/Specs/<Project>/` — that path is reserved for the bot's own notes.
+If none of those resolve, ask the user where the project's folder is. Do **not** invent a path or fall back to `{notes_folder}/Specs/<Project>/`; that path is reserved for the bot's own notes.
 
 Once the project folder is resolved, the layout is:
 
@@ -85,7 +85,7 @@ Once the project folder is resolved, the layout is:
 <project-folder>/Specs/{Drafts,Active,Done,Logs}/
 ```
 
-Create any missing `Specs/{Drafts,Active,Done,Logs}` subfolders inside the project folder on first use without asking — the convention is fixed.
+Create any missing `Specs/{Drafts,Active,Done,Logs}` subfolders inside the project folder on first use without asking; the convention is fixed.
 
 If a request is ambiguous about whether a project is meant, default to `{notes_folder}/Specs/` and ask only if the user pushes back.
 
@@ -186,7 +186,7 @@ Resolve a unique match across all three folders (search Active first, then Draft
 
 ### Edit
 
-When the user asks to edit, extend, or revise a spec, edit it in place — do not move it between folders as a side effect of editing. State transitions are explicit. Keep the skeleton's headings intact while editing.
+When the user asks to edit, extend, or revise a spec, edit it in place; do not move it between folders as a side effect of editing. State transitions are explicit. Keep the skeleton's headings intact while editing.
 
 ## Conventions
 
@@ -194,7 +194,7 @@ When the user asks to edit, extend, or revise a spec, edit it in place — do no
 - Soft-wrap prose; no hard line wrapping inside paragraphs.
 - Stages tracked as a `- [ ]` / `- [x]` checklist under `## Stages`, one line per stage, so the "done" gate and the implementer can read them.
 - Frontmatter: `created` and `author`. Add an `agents:` field only if the spec has non-obvious read/write quirks (per the notes skill convention).
-- Specs are not committed to project repos — they live in the user's notes_folder or the project's folder.
+- Specs are not committed to project repos; they live in the user's notes_folder or the project's folder.
 
 ## Output
 

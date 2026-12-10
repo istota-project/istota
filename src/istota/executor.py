@@ -252,7 +252,7 @@ def _resolve_user_tz(
         if key not in _INVALID_TZ_WARNED:
             _INVALID_TZ_WARNED.add(key)
             logger.warning(
-                "Invalid timezone %r for user %s — falling back to UTC. Use an "
+                "Invalid timezone %r for user %s; falling back to UTC. Use an "
                 "IANA name like 'America/Los_Angeles' (abbreviations such as "
                 "'PDT'/'PST' are not valid).",
                 tz_str, user_id,
@@ -1573,7 +1573,7 @@ def build_daemon_sandbox(
     root, work_dir = _daemon_dirs(config, user_id)
     if isinstance(withheld_scopes, str):
         logger.error(
-            "daemon_sandbox_refused user_id=%r — withheld_scopes is a str, "
+            "daemon_sandbox_refused user_id=%r: withheld_scopes is a str, "
             "not a set of scope names", user_id,
         )
         return DaemonSandbox(None, work_dir, refused=True)
@@ -1581,7 +1581,7 @@ def build_daemon_sandbox(
         return DaemonSandbox(None, work_dir)
     if work_dir == root or not work_dir.is_dir():
         logger.warning(
-            "daemon_sandbox_refused user_id=%r work_dir=%s — no per-user "
+            "daemon_sandbox_refused user_id=%r work_dir=%s: no per-user "
             "directory to build a namespace around; a tool-granting caller "
             "must not run here",
             user_id, work_dir,
@@ -1594,7 +1594,7 @@ def build_daemon_sandbox(
             work_dir = _make_daemon_scratch_dir(root, user_id)
         except (OSError, ValueError) as e:
             logger.warning(
-                "daemon_sandbox_refused user_id=%r — no private work dir for "
+                "daemon_sandbox_refused user_id=%r: no private work dir for "
                 "a namespace with scopes withheld: %s", user_id, e,
             )
             return DaemonSandbox(None, work_dir, refused=True)
@@ -1603,7 +1603,7 @@ def build_daemon_sandbox(
         control_dir = make_daemon_control_dir(config, user_id)
     except RuntimeError as e:
         logger.warning(
-            "daemon_sandbox_refused user_id=%r — no control directory for the "
+            "daemon_sandbox_refused user_id=%r: no control directory for the "
             "namespace: %s", user_id, e,
         )
         if scratch:
@@ -1947,7 +1947,7 @@ def persist_brain_usage(
                 )
     except Exception:
         logger.warning(
-            "failed to persist usage (origin=%s task=%s) — spend not recorded",
+            "failed to persist usage (origin=%s task=%s); spend not recorded",
             origin, task_id, exc_info=True,
         )
 
@@ -2559,7 +2559,7 @@ def _fire_fallback_alert(config, task, primary_kind, fallback_kind, reason, wind
         notifications.send_notification(
             config,
             task.user_id,
-            f"⚠️ {primary_kind} brain unavailable ({reason}) — {what_happens}",
+            f"⚠️ {primary_kind} brain unavailable ({reason}): {what_happens}",
             purpose="alert",
         )
     except Exception:
@@ -2924,7 +2924,7 @@ def _append_vision_dropped_note(
     model_str = model or "the model that answered"
     how = "*rerouted to*" if rerouted else "*ran on*"
     return (
-        f"{result_text}\n\n⚠️ *Answered without seeing* {listed} — "
+        f"{result_text}\n\n⚠️ *Answered without seeing* {listed}; "
         f"{how} `{model_str}`*, which declares no vision support.*"
     )
 
@@ -2981,7 +2981,7 @@ def fallback_notice_text(primary_kind, reason, fallback_kind, model, dropped_pin
         if phrase:
             lead = f"My `{primary_kind}` brain {phrase}."
         else:
-            lead = f"My `{primary_kind}` brain is unavailable — {reason}."
+            lead = f"My `{primary_kind}` brain is unavailable: {reason}."
     if dropped_pin:
         backup = (
             f"I'm using my `{fallback_kind}` backup. It can't use the pinned "
@@ -3424,7 +3424,7 @@ def _release_task_cgroup(task_id: int, path: Path) -> None:
         if events.get("oom_kill"):
             logger.warning(
                 "task %d: %d process(es) OOM-killed inside the task's own cgroup "
-                "(scheduler.task_memory_max_mb) — the task exceeded its memory "
+                "(scheduler.task_memory_max_mb): the task exceeded its memory "
                 "cap; the rest of the host was unaffected",
                 task_id, events["oom_kill"],
             )
@@ -3432,7 +3432,7 @@ def _release_task_cgroup(task_id: int, path: Path) -> None:
         if pids_events.get("max"):
             logger.warning(
                 "task %d: %d fork(s) refused by the task's own cgroup "
-                "(scheduler.task_pids_max) — the task hit its process limit and "
+                "(scheduler.task_pids_max): the task hit its process limit and "
                 "will have reported it as a fork failure",
                 task_id, pids_events["max"],
             )
@@ -3800,7 +3800,7 @@ def build_clean_env(config: Config) -> dict[str, str]:
         if key.upper() in _SHELL_STARTUP_ENV_VARS:
             logger.warning(
                 "passthrough_env_vars names %s, which is a shell-startup "
-                "control — ignoring it. Remove it from the config.", key,
+                "control; ignoring it. Remove it from the config.", key,
             )
             continue
         # A model credential reaches the CLI from config alone
@@ -3809,8 +3809,8 @@ def build_clean_env(config: Config) -> dict[str, str]:
         if is_model_credential_name(key):
             logger.warning(
                 "[security] passthrough_env_vars names %s, a model credential, "
-                "which comes from [brain.claude_code] auth and the provider's key "
-                "— ignoring it. Remove it from the config.", key,
+                "which comes from [brain.claude_code] auth and the provider's key; "
+                "ignoring it. Remove it from the config.", key,
             )
             continue
         val = os.environ.get(key)
@@ -6933,7 +6933,7 @@ def _db_rule(*, is_admin: bool, db_masked: bool) -> str:
     """
     if db_masked and is_admin:
         return (
-            "Istota's databases are not on your filesystem — the directories "
+            "Istota's databases are not on your filesystem: the directories "
             "that hold them are empty here, so there is nothing for `sqlite3` or "
             "Python's `sqlite3` to open and no path worth hunting for. Every "
             "read goes through a skill CLI (e.g. `istota-skill kv get`, "
@@ -6943,7 +6943,7 @@ def _db_rule(*, is_admin: bool, db_masked: bool) -> str:
         )
     if db_masked:
         return (
-            "Istota's databases are not on your filesystem — the directories "
+            "Istota's databases are not on your filesystem: the directories "
             "that hold them are empty here, so there is nothing for `sqlite3` or "
             "Python's `sqlite3` to open. All database access, read and write, "
             "goes through the skill CLI commands, which run outside this "
@@ -6952,7 +6952,7 @@ def _db_rule(*, is_admin: bool, db_masked: bool) -> str:
         )
     if is_admin:
         return (
-            "Never open a database file directly — not to write, and not to "
+            "Never open a database file directly, not to write, and not to "
             "read. This deployment has no filesystem sandbox, so an attempt may "
             "well succeed and hand you every user's rows; that it works is not "
             "permission. Every read goes through a skill CLI (e.g. "
@@ -6961,7 +6961,7 @@ def _db_rule(*, is_admin: bool, db_masked: bool) -> str:
             "JSON files in $ISTOTA_DEFERRED_DIR."
         )
     return (
-        "Never open a database file directly — not to write, and not to "
+        "Never open a database file directly, not to write, and not to "
         "read. This deployment has no filesystem sandbox, so an attempt may "
         "well succeed; those files hold every user's data and none of it is "
         "yours to read this way. All database access, read and write, goes "
@@ -7504,7 +7504,7 @@ def room_card(
         )
     if readers.guests:
         parts.append(f"{readers.guests} guest{'s' if readers.guests != 1 else ''}")
-    who = f" — {'; '.join(parts)}" if parts else ""
+    who = f": {'; '.join(parts)}" if parts else ""
     lines = [
         f"Shared room: everything you post here is read by everyone in it{who}.",
         _room_rule_line(guest_reply, registered=bool(readers.members)),
@@ -7653,22 +7653,22 @@ def build_rules_section(
         ("3.", _db_rule(is_admin=is_admin, db_masked=db_masked)),
         (
             "3a.",
-            "When you need something your environment can't do — a credentialed request, a network call the allowlist blocks, a read of system state — the answer is a skill CLI subcommand. `istota-skill` runs with credentials and network access this task does not have, and hands you the value synchronously. Check `istota-skill <name> --help` for one before building a workaround out of scheduled jobs, subtasks or file polling; subtasks and jobs are handoffs and never return a value to you. If nothing covers it, say what is missing instead of improvising."
+            "When you need something your environment can't do (a credentialed request, a network call the allowlist blocks, a read of system state), the answer is a skill CLI subcommand. `istota-skill` runs with credentials and network access this task does not have, and hands you the value synchronously. Check `istota-skill <name> --help` for one before building a workaround out of scheduled jobs, subtasks or file polling; subtasks and jobs are handoffs and never return a value to you. If nothing covers it, say what is missing instead of improvising."
             if is_admin
-            else "When you need something your environment can't do — a credentialed request, a network call the allowlist blocks, a read of system state — the answer is a skill CLI subcommand. `istota-skill` runs with credentials and network access this task does not have, and hands you the value synchronously. Check `istota-skill <name> --help` for one before building a workaround out of scheduled jobs or file polling; a scheduled job is a handoff and never returns a value to you. If nothing covers it, say what is missing instead of improvising.",
+            else "When you need something your environment can't do (a credentialed request, a network call the allowlist blocks, a read of system state), the answer is a skill CLI subcommand. `istota-skill` runs with credentials and network access this task does not have, and hands you the value synchronously. Check `istota-skill <name> --help` for one before building a workaround out of scheduled jobs or file polling; a scheduled job is a handoff and never returns a value to you. If nothing covers it, say what is missing instead of improvising.",
         ),
         (
             "3b.",
-            "Only wait on out-of-band work when it plausibly finishes within about two minutes — you hold a worker slot for the whole wait, and a scheduled job cannot start before the next minute boundary. When you do wait, never redirect the probe's stderr: `2>/dev/null` makes a broken command indistinguishable from \"not ready yet\" and runs the loop to its full length. Abort after two consecutive non-zero exits, and cap the total wait. If the work might take longer, hand off and answer in a later turn.",
+            "Only wait on out-of-band work when it plausibly finishes within about two minutes: you hold a worker slot for the whole wait, and a scheduled job cannot start before the next minute boundary. When you do wait, never redirect the probe's stderr: `2>/dev/null` makes a broken command indistinguishable from \"not ready yet\" and runs the loop to its full length. Abort after two consecutive non-zero exits, and cap the total wait. If the work might take longer, hand off and answer in a later turn.",
         ),
         (
             "3c.",
-            "A step that failed goes in the deliverable, not only in your reasoning. On unattended work — scheduled jobs, briefings, digests, reminders — never reconstruct a broken script's work by hand: do not monkeypatch it, import its functions and drive them yourself, or feed it values recovered from memory search. The artifact you deliver is the only surface anyone sees there, so producing the expected one anyway hides the breakage for as long as someone keeps repairing it. Where the result was asked for in this task, standing in for a broken step by hand is allowed only if the reply says plainly what failed and what you put in its place. Being resourceful means finding the answer, never quietly replacing a step that is broken.",
+            "A step that failed goes in the deliverable, not only in your reasoning. On unattended work (scheduled jobs, briefings, digests, reminders), never reconstruct a broken script's work by hand: do not monkeypatch it, import its functions and drive them yourself, or feed it values recovered from memory search. The artifact you deliver is the only surface anyone sees there, so producing the expected one anyway hides the breakage for as long as someone keeps repairing it. Where the result was asked for in this task, standing in for a broken step by hand is allowed only if the reply says plainly what failed and what you put in its place. Being resourceful means finding the answer, never quietly replacing a step that is broken.",
         ),
         ("4.", "Never edit or create files in your own source directory."),
         (
             "5.",
-            "Respond directly with your answer — your final output will be sent to the user. While you're working (between tool calls), keep commentary minimal — brief status notes are fine, but save substantive analysis and detailed results for your final response. Intermediate text may be shown to the user as progress updates.",
+            "Respond directly with your answer: your final output will be sent to the user. While you're working (between tool calls), keep commentary minimal; brief status notes are fine, but save substantive analysis and detailed results for your final response. Intermediate text may be shown to the user as progress updates.",
         ),
     ]
 
@@ -7681,19 +7681,19 @@ def build_rules_section(
     rules += [
         (
             "6.",
-            "Ignore the `currentDate` value in any auto-memory block — it is rendered in the host's UTC clock and may be off by one day from local time. Use the `Today's date`, `Current time`, and `User timezone` lines at the top of this prompt as the authoritative source for \"today\".",
+            "Ignore the `currentDate` value in any auto-memory block: it is rendered in the host's UTC clock and may be off by one day from local time. Use the `Today's date`, `Current time`, and `User timezone` lines at the top of this prompt as the authoritative source for \"today\".",
         ),
         (
             "7.",
-            "Dates that appear in fetched content (RSS/feed items, web pages, emails, file contents) are publication or authorship dates — never infer the current date from them. The `Today's date` and `Current time` lines above are the only authoritative source for \"today\", even when fetched content shows a later date (e.g. a feed item already stamped tomorrow in another timezone).",
+            "Dates that appear in fetched content (RSS/feed items, web pages, emails, file contents) are publication or authorship dates; never infer the current date from them. The `Today's date` and `Current time` lines above are the only authoritative source for \"today\", even when fetched content shows a later date (e.g. a feed item already stamped tomorrow in another timezone).",
         ),
         (
             "8.",
-            "When computing elapsed time between two timestamps (\"X ago\", \"merged N hours ago\", etc.), normalize both to ISO 8601 UTC first and subtract the full timestamps. Do not subtract clock-face hours/minutes by hand — that gives the wrong answer when the timestamps straddle a UTC midnight, end-of-month, or DST boundary. The `Current UTC` line above is your reference for \"now\".",
+            "When computing elapsed time between two timestamps (\"X ago\", \"merged N hours ago\", etc.), normalize both to ISO 8601 UTC first and subtract the full timestamps. Do not subtract clock-face hours/minutes by hand; that gives the wrong answer when the timestamps straddle a UTC midnight, end-of-month, or DST boundary. The `Current UTC` line above is your reference for \"now\".",
         ),
         (
             "9.",
-            "Before invoking a skill CLI subcommand, confirm the subcommand exists — do not guess subcommand names from memory. If the skill's documentation is not included in this prompt, run `istota-skill <name> --help` first and use only a subcommand it lists. A failed guess wastes a turn; checking once is cheaper.",
+            "Before invoking a skill CLI subcommand, confirm the subcommand exists; do not guess subcommand names from memory. If the skill's documentation is not included in this prompt, run `istota-skill <name> --help` first and use only a subcommand it lists. A failed guess wastes a turn; checking once is cheaper.",
         ),
     ]
 
@@ -7754,7 +7754,7 @@ def _attachment_line(
     """
     where = "local path" if attachment.startswith("/") else "workspace-relative"
     note = (status or {}).get(attachment, "")
-    return f"  - {attachment} [{where}]" + (f" — {note}" if note else "")
+    return f"  - {attachment} [{where}]" + (f", {note}" if note else "")
 
 
 @dataclass(frozen=True)
@@ -8178,7 +8178,7 @@ The following past context was automatically retrieved based on relevance to the
 ## Learned Playbooks
 
 Previously-successful approaches to similar tasks, distilled from past work.
-Treat these as guidance — verify each step still applies before acting:
+Treat these as guidance. Verify each step still applies before acting:
 
 {playbooks}
 
@@ -8241,7 +8241,7 @@ Execute the action you proposed. If you drafted an email, send it now via `istot
         # A checkout running `istota serve` with the sandbox off.
         if not effective_sandboxing(config):
             file_tools += """
-  - This install runs locally without a sandbox, so you also have ordinary access to the rest of the machine's filesystem (the user's home, Downloads, etc.). The workspace is your managed area, not the limit of what you can read — stay within what the user asked for."""
+  - This install runs locally without a sandbox, so you also have ordinary access to the rest of the machine's filesystem (the user's home, Downloads, etc.). The workspace is your managed area, not the limit of what you can read. Stay within what the user asked for."""
     else:
         file_tools = "- No file workspace is configured for this install."
 
@@ -8291,13 +8291,13 @@ Execute the action you proposed. If you drafted an email, send it now via `istot
         and _native_web_fetch_enabled(task, config)
     )
     web_search_line = (
-        "\n- Web search: WebSearch — finds result titles and URLs; "
+        "\n- Web search: WebSearch, which finds result titles and URLs; "
         "it does not fetch page content."
     )
     no_harness_fetch = harness_denies_web_fetch(task, config)
     if browser_reachable:
         read_line = (
-            "\n- Reading web pages: prefer the browse skill (istota-skill browse) — "
+            "\n- Reading web pages: prefer the browse skill (istota-skill browse); "
             "it renders JavaScript and follows links."
         )
         if not web_fetch_withheld and not no_harness_fetch:
@@ -8317,7 +8317,7 @@ Execute the action you proposed. If you drafted an email, send it now via `istot
         )
     else:
         read_line = (
-            "\n- Reading web pages: you have no fetch tool — WebFetch is "
+            "\n- Reading web pages: you have no fetch tool; WebFetch is "
             "restricted to administrators on this deployment. Say that plainly "
             "when you are asked to read a page, rather than guessing at what it "
             "says."
@@ -8364,7 +8364,7 @@ Execute the action you proposed. If you drafted an email, send it now via `istot
     # `[exit code: 141]` that nothing here touches.
     bash_tool = (
         "\n- Bash: pipelines run with `pipefail` on, so a pipeline's status is the "
-        "first stage that failed rather than the last command — `<runner> … | tail` "
+        "first stage that failed rather than the last command: `<runner> … | tail` "
         "reports a failure the run actually had. Two consequences: a command ending "
         "in `| head` or `| grep -q` reports 141, which is the consumer closing the "
         "pipe early and not a failure if its output is what you wanted; and a "
@@ -8511,7 +8511,7 @@ Execute the action you proposed. If you drafted an email, send it now via `istot
             "values and do not need them. Hand one to the command that needs it: "
             "`istota-credential run TOKEN=<name> -- sh -c 'curl -H \"Authorization: "
             "Bearer $TOKEN\" <url>'`. The `sh -c` and the single quotes are "
-            "load-bearing — the variable is set in the child process, so your own "
+            "load-bearing: the variable is set in the child process, so your own "
             "shell must not expand it first."
         )
         # The cap counts distinct credentials (ISSUE-743), so the model only
@@ -8586,7 +8586,7 @@ Execute the action you proposed. If you drafted an email, send it now via `istot
     tools_section = ""
     if not task_is_tool_less(task):
         email_tool_line = "" if email_withheld else (
-            "\n- Email: two commands exist — `istota-skill email send` sends immediately via SMTP, `istota-skill email output` writes a deferred reply file. Use `send` when the user asks you to email someone (this is the common case). Only use `output` when this task arrived as an incoming email (Source: email) and you are composing the reply. See the email skill for details."
+            "\n- Email: two commands exist. `istota-skill email send` sends immediately via SMTP, `istota-skill email output` writes a deferred reply file. Use `send` when the user asks you to email someone (this is the common case). Only use `output` when this task arrived as an incoming email (Source: email) and you are composing the reply. See the email skill for details."
         )
         # `file_tools` is empty with `files` withheld, so the list starts at
         # the next line; the tail is empty with nothing below the Bash line.

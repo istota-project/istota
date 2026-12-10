@@ -853,7 +853,7 @@ def expand_companions(
             cmeta = skill_index.get(companion)
             if cmeta is None:
                 logger.warning(
-                    "companion %r declared by skill %r not found in index — skipped",
+                    "companion %r declared by skill %r not found in index; skipped",
                     companion, name,
                 )
                 continue
@@ -1081,7 +1081,7 @@ def format_cli_skills(
     does not apply.
     """
     lines = [
-        f"  - `istota-skill {name}` — {skill_index[name].description}"
+        f"  - `istota-skill {name}`: {skill_index[name].description}"
         for name in advertised_cli_skills(
             skill_index, is_admin=is_admin, disabled_skills=disabled_skills,
         )
@@ -1090,7 +1090,7 @@ def format_cli_skills(
         return ""
     header = (
         "- Skill CLI tools (run `--help` for subcommands). "
-        "Credentials are injected by the runtime — NEVER search for "
+        "Credentials are injected by the runtime; NEVER search for "
         "passwords, tokens, API keys, or config files. "
         "If a command fails with an auth error, report it to the user."
     )
@@ -1657,7 +1657,7 @@ def _load_user_overlay(
     )
     if refusal == OVERLAY_UNREADABLY_LARGE:
         logger.warning(
-            "skill overlay %s is %s bytes (cap %d) — not loaded. An overlay "
+            "skill overlay %s is %s bytes (cap %d); not loaded. An overlay "
             "is appended to the bundled body, not a replacement for it.",
             path, size, OVERLAY_MAX_BYTES,
         )
@@ -1678,7 +1678,7 @@ def _load_user_overlay(
         # events, and `logging_setup` installs a console and a file handler and
         # nothing else.)
         logger.debug(
-            "skill overlay %s could not be read (%s) — not loaded", path, refusal
+            "skill overlay %s could not be read (%s); not loaded", path, refusal
         )
         return None
     assert raw is not None
@@ -1697,7 +1697,7 @@ def _load_user_overlay(
     try:
         text = raw.decode("utf-8")
     except UnicodeDecodeError:
-        logger.warning("skill overlay %s is not valid UTF-8 — not loaded", path)
+        logger.warning("skill overlay %s is not valid UTF-8; not loaded", path)
         return None
 
     body = overlay_effective_body(text)

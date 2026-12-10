@@ -4,7 +4,7 @@ triggers: [heartbeat, monitoring, health check, alert, file watch, url health, d
 description: Heartbeat monitoring configuration in istota/config/
 egress: local
 ---
-HEARTBEAT.md is for monitoring — checking conditions and alerting on failures. For running tasks on a schedule (including AI-powered checks), use CRON.md instead.
+HEARTBEAT.md is for monitoring: checking conditions and alerting on failures. For running tasks on a schedule (including AI-powered checks), use CRON.md instead.
 
 The user can configure heartbeat monitoring checks in their `{BOT_DIR}/config/HEARTBEAT.md` file. The system evaluates these checks periodically and sends alerts when conditions fail.
 
@@ -52,10 +52,10 @@ Check file age or existence.
 Run a command and evaluate the output.
 - `command`: Shell command to execute
 - `condition`: Comparison expression:
-  - `< N` / `> N` — numeric comparison
-  - `== value` — exact string match
-  - `contains:text` — substring match
-  - `not-contains:text` — negative substring match
+  - `< N` / `> N`: numeric comparison
+  - `== value`: exact string match
+  - `contains:text`: substring match
+  - `not-contains:text`: negative substring match
 - `message`: Alert message (use `{value}` placeholder)
 - `timeout`: Command timeout in seconds (default: 30)
 

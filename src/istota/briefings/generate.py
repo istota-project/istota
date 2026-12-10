@@ -124,7 +124,7 @@ def _now_in_tz(app_config, user_id: str, now: datetime | None):
 # so precision-tuning here never silently loses editorial content.
 _EMAIL_DISCRIMINATION_NOTE = (
     "Note: these are shared-inbox items and some may not be newsletters. "
-    "Synthesize only genuine newsletter/editorial content — omit obvious "
+    "Synthesize only genuine newsletter/editorial content; omit obvious "
     "receipts, order and shipping notices, account or security alerts, and "
     "spam. If you're unsure whether an item is a newsletter, keep it."
 )
@@ -173,7 +173,7 @@ def _render_source(gs: GatheredSource) -> str:
             line = f"- {item.get('title', '(untitled)')}"
             summary = (item.get("summary") or "").strip()
             if summary:
-                line += f" — {summary}"
+                line += f": {summary}"
             url = item.get("url")
             if url:
                 # The canonical article URL for this item. When this story
@@ -199,7 +199,7 @@ def _default_directive(block: BriefingBlock) -> str:
         "specific article the story came from; use a plain-text source name "
         "when no URL is available. Two shapes carry a URL: an RSS/feed item "
         "ends in '[article: <url>]', and a newsletter body has its links inline "
-        "as markdown '[text](url)' — in a newsletter, pick the link on the story "
+        "as markdown '[text](url)'. In a newsletter, pick the link on the story "
         "itself, not the newsletter's own home or web-version link."
     )
 
