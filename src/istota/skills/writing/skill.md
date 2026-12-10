@@ -47,12 +47,12 @@ Each entry says what to look for and when to keep it. A strong tell is worth act
 ### Rhythm by rule
 
 - Forced triads (strong): three adjectives, clauses or fragments in a row for the cadence, especially the punchy negative kind (*No webhooks, no OAuth apps, no server plugins.*). List the items that apply, however many there are.
-- The same sentence opening repeated down a paragraph or a list.
+- The same sentence opening repeated down a paragraph or a list (weak alone).
 - Dashes as the connector for everything (weak alone). Use a period, comma, colon or parentheses. A writer's own dashes stay when you are matching their voice.
 - Stacked qualifiers: *could potentially*, *might arguably*, *somewhat relatively* (weak alone). Keep one hedge where the doubt is real.
 - Passive voice that hides who acted (weak alone). Keep the passive when the actor is unknown or beside the point.
 
-### Inflation and borrowed authority
+### Inflation and borrowed authority (strong)
 
 - Banned words, filler in almost every use: *delve*, *tapestry*, *landscape* (figurative), *testament*, *bolstered*, *garner*, *underscore* (as "emphasize"), *showcase*, *fostering*, *enduring*, *profound*, *encompasses*, *diverse array*, *groundbreaking*, *pivotal*, *crucial*, *vibrant*, *intricate*, *meticulous*, *interplay*, *additionally* (to open a sentence), *highlight* (as "show"), *key* (as an adjective), *align with*, *robust* (figurative), *quietly* (as color), *valuable*, *nestled*, *natural beauty*, *in the heart of*, *exemplifies*, *renowned*, *commitment to*, *deep dive*. Keep one where it is the literal or technical term: a key in a lookup table, a page in landscape orientation, a robust estimator in statistics.
 - Significance inflation (*a vital role*, *setting the stage for*, *a testament to*, *marks a turning point*) and stock sections that exist because articles tend to have them (*Challenges and legacy*, *Future outlook*, *exciting times ahead*). Keep a claim of significance that a named source makes.
@@ -62,7 +62,7 @@ Each entry says what to look for and when to keep it. A strong tell is worth act
 - Vague and prestige attributions: *experts argue*, *some critics say*, *studies show*, *industry observers*. Name the source or drop the claim. A missing citation alone is not a tell; plenty of people write without them.
 - Avoiding "is", "are" and "has": *serves as*, *stands as*, *represents*, *features*, *offers*, *boasts*. Use the plain verb.
 
-### Formatting by rule
+### Formatting by rule (weak alone)
 
 - Bold as decoration, or a bold phrase in every paragraph.
 - Lists of bold labels with a colon that should be a paragraph.

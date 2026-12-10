@@ -45,7 +45,7 @@ All built-in skills shipped with Istota. Skills marked "always" are loaded for e
 
 | Skill | Keywords | CLI |
 |---|---|---|
-| `briefing` | (auto-selected for briefing source type) | doc-only -- output formatting for a generated briefing. Declares `writing` as a companion, since a briefing drops the persona and its writing section with it |
+| `briefing` | (auto-selected for briefing source type) | doc-only -- output formatting for a generated briefing. Declares `writing` as a companion, since a personal briefing drops the persona and its writing section with it. Group common editions and shared blocks build their prompt without skill selection and get neither |
 | `briefings` | briefing, block, digest, briefing source | yes -- list (every briefing name this user has, with block counts and the latest archived generation), kinds, options, blocks list/add/save/set/reorder/remove, sources list/add/set/reorder/remove, archive list/show/read/mark-read/delete |
 | `briefings_config` | briefing config, briefing schedule, shared block, group briefing | yes -- schedule list/set/remove, shared-block list/show/set/set-prompt/run/remove (admins), group list/show/save/set/run/runs/edition/audience/delivery/approvals/revoke-approval/delete (from the user's private chat only). See [briefings](../features/briefings.md) |
 | `markets` | market, stock, ticker, index, futures | yes -- quote, summary, finviz. Auto-selected for briefings |
