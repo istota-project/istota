@@ -18,8 +18,12 @@ WRITING_HEADING = "## Writing style"
 # Where a file names the banned words by design, so the word scan skips it.
 BAN_LIST_SECTIONS = {PERSONA: WRITING_HEADING}
 
-# Stage 2 of the writing-style spec raises this to 20 with its longer list.
-MIN_BANNED_TERMS = 14
+# A floor, so a reformat of the banned-words line cannot quietly empty the guard.
+MIN_BANNED_TERMS = 20
+
+# The section is in every task's system half, so its length is paid on every
+# turn; the long form belongs in the `writing` skill.
+MAX_WRITING_SECTION_WORDS = 550
 
 
 def prompt_files() -> list[Path]:
@@ -127,6 +131,20 @@ def test_banned_words_parse():
     assert by_term["delve"] is False
     assert by_term["diverse array"] is False
     assert by_term["landscape"] is True
+    assert by_term["align with"] is False
+    assert by_term["key"] is True
+
+
+def test_persona_writing_section_stays_short():
+    text = PERSONA.read_text(encoding="utf-8")
+    bounds = section_bounds(text, WRITING_HEADING)
+    assert bounds is not None, f"persona has no {WRITING_HEADING!r} section"
+    body = text.splitlines()[bounds[0]:bounds[1]]
+    words = [w for w in " ".join(body).split() if re.search(r"[A-Za-z0-9]", w)]
+    assert len(words) <= MAX_WRITING_SECTION_WORDS, (
+        f"the persona's writing section is {len(words)} words, over "
+        f"{MAX_WRITING_SECTION_WORDS}; move detail to the writing skill"
+    )
 
 
 def _term_pattern(term: str) -> re.Pattern:

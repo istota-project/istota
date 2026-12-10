@@ -95,6 +95,7 @@ SHIPPED_PERSONA_DIGESTS: frozenset[str] = frozenset({
     "031b274e68bde658005fcd22a8d3d677c972f6ab63df8780a5b9febd6848285c",  # 1cb9b56a
     "d6a984f5c335920ebc39915cd6252f0b6718f9d02ef43064bed32d959c61c182",  # 7bde8f3e
     "16adb3691243b8e80f3605afa7f9e3b6b6773b5bdd2c8a9b5fdec733be91ae49",  # 0057dd79
+    "5c5add4d1205922495df299b7360a2e34942948745efad53d0f6da3f7542ad77",  # pending
 })
 
 

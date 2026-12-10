@@ -63,6 +63,8 @@ The persona defines:
 - Writing style
 - Boundaries
 
+The writing section is the short form of Istota's writing rules, loaded with the persona on every task: the structural habits that read as machine-written, strongest first, then the banned words. The `writing` skill is the long form, with the full list, when to keep each habit and how to edit text someone else wrote; both draw on Wikipedia's [Signs of AI writing](https://en.wikipedia.org/wiki/Wikipedia:Signs_of_AI_writing) and the [humanizer](https://github.com/blader/humanizer) skill.
+
 Placeholders `{BOT_NAME}` and `{BOT_DIR}` are substituted at load time. Keep them in the file rather than writing the name out, so a `bot_name` change needs no edit.
 
 Skipped, with emissaries and the worldview, when a selected skill sets `exclude_persona: true` in its metadata, as the `briefing` skill does.

@@ -375,6 +375,8 @@ class TestNoSystemLinePointsAtTheUserHalf:
             # The worldview's "above" and "below" are positions, not referents.
             "markets included, above the people in it",
             "runs below reason",
+            # The persona quotes this as a phrase to avoid; it points at nothing.
+            "*The list below shows*",
         }
 
         guidelines = sorted((repo / "config" / "guidelines").glob("*.md"))
