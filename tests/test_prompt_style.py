@@ -1,0 +1,154 @@
+"""Shipped prompt text follows the persona's own writing rules.
+
+A model imitates the register of its instructions, so a prompt file that
+bans em dashes and uses them teaches the dash. The banned-word list has one
+source, the persona's ``## Writing style`` section, which this guard parses.
+"""
+
+import re
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parent.parent
+CONFIG = REPO / "config"
+PERSONA = CONFIG / "persona.md"
+WRITING_HEADING = "## Writing style"
+
+# Where a file names the banned words by design, so the word scan skips it.
+BAN_LIST_SECTIONS = {PERSONA: WRITING_HEADING}
+
+# Stage 2 of the writing-style spec raises this to 20 with its longer list.
+MIN_BANNED_TERMS = 14
+
+
+def prompt_files() -> list[Path]:
+    files = [
+        PERSONA,
+        CONFIG / "emissaries.md",
+        CONFIG / "worldview.md",
+        CONFIG / "system-prompt.md",
+    ]
+    files.extend(sorted((CONFIG / "guidelines").glob("*.md")))
+    return files
+
+
+def prose_lines(text: str) -> list[tuple[int, str]]:
+    """``(line_number, line)`` for prose only: no frontmatter, fences or code spans."""
+    lines = text.splitlines()
+    start = 0
+    if lines and lines[0].strip() == "---":
+        for i in range(1, len(lines)):
+            if lines[i].strip() == "---":
+                start = i + 1
+                break
+
+    result = []
+    in_fence = False
+    for i in range(start, len(lines)):
+        line = lines[i]
+        if line.lstrip().startswith(("```", "~~~")):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        result.append((i + 1, re.sub(r"`[^`]*`", "", line)))
+    return result
+
+
+def section_bounds(text: str, heading: str) -> tuple[int, int] | None:
+    """1-based ``(first, last)`` line numbers of a ``## `` section, heading included."""
+    lines = text.splitlines()
+    first = None
+    for i, line in enumerate(lines):
+        if first is None:
+            if line.strip() == heading:
+                first = i + 1
+        elif line.startswith("## "):
+            return first, i
+    if first is None:
+        return None
+    return first, len(lines)
+
+
+def banned_terms() -> list[tuple[str, bool]]:
+    """``(term, qualified)`` from the persona's ``- Banned words:`` line."""
+    text = PERSONA.read_text(encoding="utf-8")
+    bounds = section_bounds(text, WRITING_HEADING)
+    assert bounds is not None, f"persona has no {WRITING_HEADING!r} section"
+    lines = text.splitlines()[bounds[0] - 1:bounds[1]]
+    banned_line = next((ln for ln in lines if ln.startswith("- Banned words:")), None)
+    assert banned_line is not None, "persona's writing section has no '- Banned words:' line"
+
+    terms = []
+    for match in re.finditer(r"\*([^*]+)\*(\s*\([^)]*\))?", banned_line):
+        term = match.group(1).strip()
+        qualified = match.group(2) is not None
+        terms.append((term, qualified))
+    return terms
+
+
+def _rel(path: Path) -> str:
+    return str(path.relative_to(REPO))
+
+
+EM_DASH = "—"
+EN_DASH_NOT_RANGE = re.compile(r"(?<!\d)–|–(?!\d)")
+
+
+@pytest.mark.parametrize("path", prompt_files(), ids=_rel)
+def test_no_em_dash_in_prompt_prose(path):
+    found = []
+    for lineno, line in prose_lines(path.read_text(encoding="utf-8")):
+        if EM_DASH in line or " -- " in line or EN_DASH_NOT_RANGE.search(line):
+            found.append(f"{_rel(path)}:{lineno}: {line.strip()}")
+    assert not found, "dashes in prompt prose:\n" + "\n".join(found)
+
+
+def test_prose_helper_skips_code_frontmatter_and_ranges():
+    text = (
+        "---\nname: x — y\n---\n"
+        "Plain line.\n"
+        "```\ncode — here\n```\n"
+        "Inline `a — b` span, pages 1–3.\n"
+        "---\n"
+    )
+    for _, line in prose_lines(text):
+        assert EM_DASH not in line
+        assert not EN_DASH_NOT_RANGE.search(line)
+        assert " -- " not in line
+    assert [n for n, _ in prose_lines(text)] == [4, 8, 9]
+
+
+def test_banned_words_parse():
+    terms = banned_terms()
+    assert len(terms) >= MIN_BANNED_TERMS, terms
+    by_term = dict(terms)
+    assert by_term["delve"] is False
+    assert by_term["diverse array"] is False
+    assert by_term["landscape"] is True
+
+
+def _term_pattern(term: str) -> re.Pattern:
+    words = [re.escape(w) for w in term.split()]
+    return re.compile(r"\b" + r"\s+".join(words) + r"\b", re.IGNORECASE)
+
+
+@pytest.mark.parametrize("path", prompt_files(), ids=_rel)
+def test_prompt_files_avoid_banned_words(path):
+    patterns = [(t, _term_pattern(t)) for t, qualified in banned_terms() if not qualified]
+    text = path.read_text(encoding="utf-8")
+
+    skip = None
+    heading = BAN_LIST_SECTIONS.get(path)
+    if heading is not None:
+        skip = section_bounds(text, heading)
+
+    found = []
+    for lineno, line in prose_lines(text):
+        if skip is not None and skip[0] <= lineno <= skip[1]:
+            continue
+        for term, pattern in patterns:
+            if pattern.search(line):
+                found.append(f"{_rel(path)}:{lineno}: {term!r}: {line.strip()}")
+    assert not found, "banned words in prompt prose:\n" + "\n".join(found)
