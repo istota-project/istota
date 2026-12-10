@@ -58,7 +58,7 @@ Each directory under `src/istota/skills/` is one skill. "Always" means `always_i
 |---|---|
 | `assignment` | Goals carried across days (admin; see [assignments](assignments.md)) |
 | `bookmarks` | Karakeep bookmark search and management |
-| `briefing` | Formatting rules for briefing output (eager for briefings) |
+| `briefing` | Formatting rules for briefing output (eager for briefings, with `writing` as its companion) |
 | `briefings` | Briefing content blocks, sources and the archive |
 | `briefings_config` | The user's briefing schedule, shared blocks and group briefings |
 | `browse` | Headless browser (`browser`) |
@@ -104,7 +104,7 @@ Each directory under `src/istota/skills/` is one skill. "Always" means `always_i
 | `whatsapp` | A message to the user's own WhatsApp (`whatsapp`) |
 | `whisper` | Audio transcription (eager on audio attachments) |
 | `wordpress` | WordPress sites over the REST API |
-| `writing` | Editing and long-form writing: the full list of machine-sounding habits |
+| `writing` | Editing and long-form writing: the full list of machine-sounding habits (eager for briefings, a companion of `briefing`) |
 
 ## Skill anatomy
 

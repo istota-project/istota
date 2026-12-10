@@ -45,7 +45,7 @@ All built-in skills shipped with Istota. Skills marked "always" are loaded for e
 
 | Skill | Keywords | CLI |
 |---|---|---|
-| `briefing` | (auto-selected for briefing source type) | doc-only -- output formatting for a generated briefing |
+| `briefing` | (auto-selected for briefing source type) | doc-only -- output formatting for a generated briefing. Declares `writing` as a companion, since a briefing drops the persona and its writing section with it |
 | `briefings` | briefing, block, digest, briefing source | yes -- list (every briefing name this user has, with block counts and the latest archived generation), kinds, options, blocks list/add/save/set/reorder/remove, sources list/add/set/reorder/remove, archive list/show/read/mark-read/delete |
 | `briefings_config` | briefing config, briefing schedule, shared block, group briefing | yes -- schedule list/set/remove, shared-block list/show/set/set-prompt/run/remove (admins), group list/show/save/set/run/runs/edition/audience/delivery/approvals/revoke-approval/delete (from the user's private chat only). See [briefings](../features/briefings.md) |
 | `markets` | market, stock, ticker, index, futures | yes -- quote, summary, finviz. Auto-selected for briefings |
@@ -94,7 +94,7 @@ One reviewer reads the diff and the surrounding code itself, with read-only file
 | Skill | Keywords | CLI |
 |---|---|---|
 | `wordpress` | wordpress, wp, blog post, cms, acf, custom post type, publish | yes -- sites, describe, list, get, create, update, delete, publish, terms, media, users, settings, plugins, rest, abilities, options, network, fields. One vault entry per site (`wordpress_<name>`); publishing and admin writes need `--confirmed`. See [WordPress](../features/wordpress.md) |
-| `writing` | rewrite, edit, proofread, tighten, polish, sounds like ai, de-ai, humanize, draft a document, article | doc-only -- the long form of the persona's writing section: every habit that reads as machine-written with when to keep it, what to leave alone when editing, matching the writer's voice, and an edit process that checks no fact was lost. Safe in shared rooms. See [persona](../configuration/persona.md) |
+| `writing` | rewrite, edit, proofread, tighten, polish, sounds like ai, de-ai, humanize, draft a document, article | doc-only -- the long form of the persona's writing section: every habit that reads as machine-written with when to keep it, what to leave alone when editing, matching the writer's voice, and an edit process that checks no fact was lost. On the menu for ordinary tasks; loads eager with `briefing` on briefing tasks. Safe in shared rooms. See [persona](../configuration/persona.md) |
 
 ## Accounting
 
