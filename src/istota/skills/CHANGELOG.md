@@ -1,5 +1,9 @@
 # Skills Changelog
 
+## 2026-12-10
+- New `writing` skill: the full list of habits that make text read as machine-written, when to keep each, and how to edit text somebody else wrote. Pull it before you edit, tighten, proofread or rewrite a draft, or before you write a long piece other people will read
+- When you edit someone's text, keep every fact, name, number, quote and link, leave quotations and verbatim content alone, and match the writer's own voice when you have a sample of it
+
 ## 2026-12-05
 - The `webui` skill lists the web UI's pages and their addresses: a group's page, a folder in Files (a group's shared folder included), a chat room, each settings page. When the user asks where something is or for a link to a page, pull it and link the page directly instead of describing the clicks or guessing an address
 

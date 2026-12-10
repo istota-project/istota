@@ -360,6 +360,11 @@ class TestNoSystemLinePointsAtTheUserHalf:
         that actually moved relative to the request, and emissaries and persona
         are short enough that a positional reference there is a real risk.
 
+        The `writing` skill is the one body held to it: it rides eagerly in
+        every briefing prompt, it was written with no positional reference,
+        and it quotes phrases to avoid, which is where a stray one would come
+        from.
+
         An allowlist rather than a narrower pattern, because each exemption is
         a judgement about a referent and has to carry its reason.
         """
@@ -375,6 +380,9 @@ class TestNoSystemLinePointsAtTheUserHalf:
             # The worldview's "above" and "below" are positions, not referents.
             "markets included, above the people in it",
             "runs below reason",
+            # The persona and the writing skill quote this as a phrase to
+            # avoid; it points at nothing.
+            "*The list below shows*",
         }
 
         guidelines = sorted((repo / "config" / "guidelines").glob("*.md"))
@@ -383,6 +391,7 @@ class TestNoSystemLinePointsAtTheUserHalf:
             repo / "config" / "emissaries.md",
             repo / "config" / "worldview.md",
             repo / "config" / "persona.md",
+            repo / "src" / "istota" / "skills" / "writing" / "skill.md",
         ]
 
         offenders = []

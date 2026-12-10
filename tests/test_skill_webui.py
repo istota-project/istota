@@ -6,7 +6,6 @@ address in the body to a route under `web/src/routes` and every parameter to
 one that route's `createUrlSelection` reads.
 """
 
-import argparse
 import re
 from pathlib import Path
 
@@ -14,6 +13,7 @@ import pytest
 
 from istota.config import Config, SiteConfig, UserConfig, WebConfig
 from istota.webui.origin import web_ui_url
+from tests.support.skills_show import show_bundled_skill
 
 REPO = Path(__file__).resolve().parents[1]
 ROUTES = REPO / "web" / "src" / "routes"
@@ -49,19 +49,8 @@ class TestSkillsShow:
     """`skills show webui`: the path a menu skill's body reaches the model by."""
 
     def _show(self, tmp_path, monkeypatch, capsys, config, user=None):
-        from istota.skills.skills import cmd_show
-
-        config.bundled_skills_dir = BODY.parents[1]
-        config.skills_dir = tmp_path / "operator_skills"
-        config.users = {"alice": user or UserConfig()}
-        monkeypatch.setattr("istota.config.load_config", lambda *a, **kw: config)
-        monkeypatch.setenv("ISTOTA_USER_ID", "alice")
-        monkeypatch.delenv("ISTOTA_EXPERIMENTAL_FEATURES", raising=False)
-        try:
-            cmd_show(argparse.Namespace(name="webui"))
-        except SystemExit:
-            pass
-        return capsys.readouterr().out
+        return show_bundled_skill("webui", config, tmp_path=tmp_path,
+                                  monkeypatch=monkeypatch, capsys=capsys, user=user)
 
     def test_the_body_carries_the_address(self, tmp_path, monkeypatch, capsys):
         out = self._show(tmp_path, monkeypatch, capsys, _config(tmp_path))
