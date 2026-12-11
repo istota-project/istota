@@ -751,8 +751,18 @@ def resolve(
             if asked_here.ambiguous:
                 return asked_here
             task = asked_here.task
-    in_incognito = bool(conversation_token) and db.room_is_incognito(conn, conversation_token)
-    if task is None and not in_incognito:
+    # Path C would answer another room's question here and record its
+    # description in this room: not in an incognito room, nor in a group room,
+    # whose history the group's later members read (ISSUE-1248).
+    here_only = False
+    if conversation_token:
+        from istota.rooms.scopes import canonical_token
+
+        here = canonical_token(conn, conversation_token)
+        here_only = db.room_is_incognito(conn, conversation_token) or (
+            here is not None and db.is_group_owned_room(db.get_room(conn, here))
+        )
+    if task is None and not here_only:
         open_for_user = pending_for_user(conn, user_id)
         if len(open_for_user) > 1:
             return Resolution(ambiguous=tuple(open_for_user))

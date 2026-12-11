@@ -9,9 +9,10 @@ A flag ages out by a ``WHERE`` clause, so the count does not depend on when
 ``prune`` last ran.
 """
 
+import re
 import sqlite3
 from dataclasses import dataclass
-from email.utils import parseaddr
+from email.utils import getaddresses, parseaddr
 
 from istota import db
 from istota.config import Config
@@ -54,6 +55,41 @@ def address_key(sender: str | None) -> str | None:
     filed under, which ``!unflag`` could never name."""
     key = (parseaddr(sender or "")[1] or "").strip().lower()
     return key if "@" in key else None
+
+
+def typed_address(text: str | None) -> str | None:
+    """The one lowercased addr-spec a person typed, or None.
+
+    For the commands that store or look up an address exactly (`!trust`,
+    `!untrust`, `!unflag`): a header-style ``Name <addr>``, a pasted
+    ``mailto:`` link and a sentence's closing punctuation all reduce to the
+    address. Two addresses, a pattern such as ``*@corp.com`` or a
+    half-address is None, since the stored value would match nobody
+    (ISSUE-1247). Separate from `drafts.normalize_addresses`, which accepts
+    several addresses per entry.
+    """
+    value = (text or "").strip()
+    if not value or "\n" in value or "\r" in value:
+        return None
+    value = value.rstrip(".,;")
+    value = re.sub(r"(^|<)\s*mailto:", r"\1", value, flags=re.IGNORECASE)
+    # The parser joins bare words: `a@x.com yes` would become `a@x.comyes`.
+    angle = re.search(r"<([^>]*)>", value)
+    spec = angle.group(1).strip() if angle else value
+    if any(ch.isspace() for ch in spec):
+        return None
+    found = [addr for _, addr in getaddresses([value]) if addr]
+    if len(found) != 1:
+        return None
+    addr = found[0].strip().lower().rstrip(".")
+    local, at, domain = addr.partition("@")
+    if not at or not local or not domain or "@" in domain:
+        return None
+    # `*` and `?` are legal in a local part but never in a domain name, and a
+    # bare `*` local part is a pattern: config patterns match, stored rows not.
+    if local == "*" or any(ch in "*?" for ch in domain):
+        return None
+    return addr
 
 
 def normalize_reason(value: object) -> str:
