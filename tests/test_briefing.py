@@ -687,7 +687,7 @@ class TestDocumentEmailRendering:
         assert strip_markdown(md, preserve_links=True) == (
             f"- Story ({url})\n- {url}\n- Last item"
         )
-        # The opt-in does not change the existing body-only conversion.
+        # Without the opt-in, destinations are dropped (the archive preview line).
         assert strip_markdown("[Story](https://example.com/story)") == "Story"
 
     def test_document_titles_are_literal_in_both_formats(self):

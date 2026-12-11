@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A group briefing's plain-text email keeps its article links.** A group briefing written from a prompt rather than blocks was mailed with every link reduced to its label, so a member with HTML email turned off, or reading in a plain-text mail app, had no way to reach a cited story. Each link now reads `Source (URL)`, as personal briefings already did.
 - **A bold or italic link in briefing email is shown bold or italic.** A story headline written as a bold link showed its asterisks around the link (`**Fed holds rates**`) in the HTML email instead of bold text. The web reader and the plain-text part were not affected.
 - **A link to a page whose address has parentheses works in briefing email.** A source link such as a Wikipedia article (`/wiki/Mercury_(planet)`) was cut at the first `)`, so it opened a page that does not exist and left a stray `)` after the source name. The web reader was not affected.
 - **Changing the tax year no longer copies last year's payroll overrides onto the new year.** A Social Security wage base or payroll rate entered for one year was filed under the new year when you switched the year on the Taxes settings page, with `istota money tax set --tax-year` or by a config import, replacing any the new year already had. Overrides now stay with the year they were entered for.
