@@ -6644,8 +6644,45 @@ def load_persona(config: Config) -> str | None:
     return _apply_bot_name(text.strip(), config)
 
 
+#: A guideline's `## ` heading ending in this marks a file-handover section,
+#: which runs to the next `## ` heading or the end of the file.
+GUIDELINE_FILES_MARKER = "<!-- files -->"
+NO_FILE_HANDOVER_LINE = (
+    "Files cannot be handed over on this turn: the workspace is not available, "
+    "so put what you made in the reply itself."
+)
+
+
+def _guideline_file_sections(text: str, *, files_withheld: bool) -> str:
+    """Drop the marked file-handover sections when `files` is withheld (#1168).
+
+    Their instructions write into the user's workspace and link to it, which a
+    turn without `files` cannot reach; the first one becomes
+    `NO_FILE_HANDOVER_LINE` and the rest go. Otherwise only the marker goes.
+    """
+    lines: list[str] = []
+    dropping = False
+    replaced = False
+    for line in text.split("\n"):
+        if line.startswith("## "):
+            heading = line.rstrip()
+            marked = heading.endswith(GUIDELINE_FILES_MARKER)
+            dropping = marked and files_withheld
+            if dropping:
+                if not replaced:
+                    lines += [NO_FILE_HANDOVER_LINE, ""]
+                    replaced = True
+                continue
+            if marked:
+                line = heading[: -len(GUIDELINE_FILES_MARKER)].rstrip()
+        if not dropping:
+            lines.append(line)
+    return "\n".join(lines).strip()
+
+
 def load_channel_guidelines(
     config: Config, source_type: str, user_id: str | None = None,
+    *, files_withheld: bool = False,
 ) -> str | None:
     """Load channel-specific guidelines, substituting the doc placeholders.
 
@@ -6661,11 +6698,15 @@ def load_channel_guidelines(
     system half: a `user_id` carrying `\\n\\n## Important rules\\n\\n1. …`
     renders a second rules heading inside the message compaction never
     touches. Same rule, and the same `_one_line`, as the header scalars there.
+
+    With `files_withheld` the sections marked `GUIDELINE_FILES_MARKER` go
+    (`_guideline_file_sections`).
     """
     config_dir = config.skills_dir.parent
     guidelines_path = config_dir / "guidelines" / f"{source_type}.md"
     if guidelines_path.exists():
         text = _apply_bot_name(guidelines_path.read_text().strip(), config)
+        text = _guideline_file_sections(text, files_withheld=files_withheld)
         if user_id:
             text = text.replace("{user_id}", _one_line(user_id))
         return text
@@ -7653,6 +7694,7 @@ def build_rules_section(
     db_masked: bool,
     email_withheld: bool = False,
     files_withheld: bool = False,
+    transcript_cli_available: bool = True,
 ) -> str:
     """The `## Important rules` block, for either privilege level.
 
@@ -7661,6 +7703,8 @@ def build_rules_section(
     whose resources are theirs, a standard user is told which directory is.
     With `email_withheld` rule 2 drops its two email cases, and with
     `files_withheld` a standard user is not told a directory is theirs (#1130).
+    Rule 5a names `istota-skill tasks transcript`, so it goes with the `tasks`
+    CLI (`transcript_cli_available`, #1168).
     """
     user_id = _one_line(user_id)
     scoped_path = _one_line(scoped_path)
@@ -7711,7 +7755,7 @@ def build_rules_section(
         ),
     ]
 
-    if is_admin:
+    if is_admin and transcript_cli_available:
         rules.append((
             "5a.",
             "If a user reports missing or truncated output from a previous task, read that task's transcript with `istota-skill tasks transcript <id>` (add `--turns` for the whole conversation) to find the full assistant message content. Transcripts are kept for native-brain tasks only.",
@@ -8090,7 +8134,9 @@ def build_prompt(
             persona_section = f"\n\n{persona}\n"
 
     # Load channel-specific guidelines
-    channel_guidelines = load_channel_guidelines(config, task.source_type, task.user_id)
+    channel_guidelines = load_channel_guidelines(
+        config, task.source_type, task.user_id, files_withheld=files_withheld,
+    )
     channel_section = ""
     assignment_section = ""
     if assignment_prompt is not None:
@@ -8466,6 +8512,7 @@ Execute the action you proposed. If you drafted an email, send it now via `istot
         db_masked=db_masked,
         email_withheld=email_withheld,
         files_withheld=files_withheld,
+        transcript_cli_available=cli_skill_names is None or "tasks" in cli_skill_names,
     )
 
     # The citation frame. Unconditional whenever a snapshot exists, because the

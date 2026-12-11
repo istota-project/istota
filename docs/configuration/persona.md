@@ -81,7 +81,9 @@ Channel-specific formatting rules in `config/guidelines/`:
 - **`whatsapp.md`**: WhatsApp's own emphasis markers, the length limit, and how a picture is sent
 - **`assignment.md`**: How one wake of an assignment works and ends
 
-Loaded by `source_type` — the loader reads `{source_type}.md` generically, so adding a file is all it takes to cover a new surface. Applied after the request section in the prompt. Guidelines substitute a third placeholder beyond the two above, `{user_id}`, which `web.md` and `whatsapp.md` need for their file links.
+Loaded by `source_type` — the loader reads `{source_type}.md` generically, so adding a file is all it takes to cover a new surface. Applied after the request section in the prompt. Guidelines substitute a third placeholder beyond the two above, `{user_id}`, which `web.md`, `talk.md` and `whatsapp.md` need for their file links.
+
+A `## ` heading ending in `<!-- files -->` marks a file-handover section, which runs to the next `## ` heading. On a turn that cannot reach the user's workspace (a guest's, a correspondent's, an SMS turn) those sections are left out and one line says files cannot be handed over on this turn; on every other turn only the marker is removed. Mark any section whose instructions write into the workspace or link to it.
 
 ## Custom system prompt
 
