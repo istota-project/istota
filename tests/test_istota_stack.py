@@ -440,6 +440,15 @@ class TestARefusedTagChangesNothing:
         fx.tag("v1", key=fx.other_key)
         _assert_unchanged(fx, fx.run("update", "v1"), *before)
 
+    def test_an_inherited_release_tag_signers_is_not_trusted(self, fx, before, tmp_path):
+        """RELEASE_TAG_SIGNERS is the rotation walk's per-call variable. A
+        value exported by whoever runs istota-stack, naming a signers file
+        with their own key, does not choose what a tag is verified against."""
+        signers = tmp_path / "attacker_signers"
+        signers.write_text(f'releases namespaces="git,istota-images" {rotation.pub(fx.other_key)}\n')
+        fx.tag("v1", key=fx.other_key)
+        _assert_unchanged(fx, fx.run("update", "v1", RELEASE_TAG_SIGNERS=str(signers)), *before)
+
     def test_a_tag_ref_naming_another_releases_object_is_refused(self, fx, before):
         """A downgrade by moving refs: v9 pointed at v0's signed object."""
         fx.tag("v1", key=fx.release_key)

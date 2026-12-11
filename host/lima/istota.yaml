@@ -180,6 +180,10 @@ provision:
       # tests/test_host_units.py holds the copy byte for byte equal to the original.
       # --- release tags ------------------------------------------------------------
 
+      # Set only by the walk, per call; a value from the caller's environment
+      # would choose the signers file a tag is verified against.
+      unset RELEASE_TAG_SIGNERS
+
       # git against the checkout, reading no configuration but this. The tags are
       # verified against RELEASE_TAG_SIGNERS when the rotation walk sets it.
       verified_git() {
