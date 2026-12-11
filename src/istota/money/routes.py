@@ -272,16 +272,38 @@ async def api_me(user: dict = Depends(require_auth)):
 
 @router.get("/accounts")
 async def api_accounts(
+    request: Request,
     ledger: str | None = None,
     year: int | None = None,
+    year_totals: bool = False,
+    user: dict = Depends(require_auth),
     user_ctx: UserContext = Depends(get_user_config),
 ):
-    """Return account tree with balances for the authenticated user."""
-    from istota.money.core.ledger import list_open_accounts, run_bean_query
+    """Return account tree with balances for the authenticated user.
+
+    With ``year``, balance-sheet accounts are their balance at the year's end
+    and income and expenses the year's total (ISSUE-1233). ``year_totals``
+    sums only the year's postings instead, for every account, and lists only
+    accounts posted to: what the taxes settings preview matches against.
+    """
+    from istota.money.core.ledger import (
+        YearOutOfRange, account_rows_for_year, list_open_accounts, run_bean_query,
+    )
 
     ledger_path = _resolve_user_ledger(user_ctx, ledger)
     if not ledger_path:
         return JSONResponse({"error": "ledger not found"}, status_code=404)
+
+    if year and not year_totals:
+        try:
+            rows = account_rows_for_year(
+                ledger_path, year, today=_resolve_today(request, user["username"]),
+            )
+        except YearOutOfRange as e:
+            return JSONResponse({"status": "error", "error": str(e)}, status_code=400)
+        except ValueError as e:
+            return JSONResponse({"status": "error", "error": str(e)}, status_code=500)
+        return {"status": "ok", "accounts": rows}
 
     where = f" WHERE year = {int(year)}" if year else ""
     bql = f"SELECT account, sum(position){where} GROUP BY account ORDER BY account"
@@ -311,6 +333,7 @@ async def api_accounts(
 async def api_transactions(
     ledger: str | None = None,
     account: str | None = None,
+    exact_account: str | None = None,
     year: int | None = None,
     filter: str | None = None,
     page: int = 1,
@@ -324,7 +347,9 @@ async def api_transactions(
         return JSONResponse({"error": "ledger not found"}, status_code=404)
 
     try:
-        rows = search_transactions(ledger_path, filter, account=account, year=year)
+        rows = search_transactions(
+            ledger_path, filter, account=account, exact_account=exact_account, year=year,
+        )
         total = len(rows)
         start = (page - 1) * per_page
         end = start + per_page
@@ -679,7 +704,7 @@ async def api_invoice_details(
     invoice_number: str,
     user_ctx: UserContext = Depends(get_user_config),
 ):
-    from istota.money.core.invoicing import build_line_items, manual_line_item
+    from istota.money.core.invoicing import line_snapshots
     from istota.money.work import get_invoice, load_work_entries
 
     data_dir = user_ctx.data_dir
@@ -703,24 +728,26 @@ async def api_invoice_details(
     if not entries:
         return JSONResponse({"error": "invoice not found"}, status_code=404)
 
-    service_entries = [e for e in entries if e.service != "_manual"]
-    items = build_line_items(service_entries, config.services)
-
-    for e in entries:
-        if e.service == "_manual":
-            items.append(manual_line_item(e))
+    # Each line as issued (ISSUE-1230). A line with no stored snapshot (an
+    # invoice issued before them) is recomputed at today's rates, or left out
+    # when its service is gone, and the response says so either way; the
+    # total stays the one issued.
+    missing = [e for e in entries if e.uid not in record.issued_lines]
+    current = line_snapshots(missing, config.services)
+    items = []
+    ordered = [e for e in entries if e.service != "_manual"]
+    ordered += [e for e in entries if e.service == "_manual"]
+    for e in ordered:
+        if e.uid in record.issued_lines:
+            items.append(record.issued_lines[e.uid])
+        elif e.uid in current:
+            items.append(current[e.uid])
 
     return {
         "status": "ok",
         "invoice_number": invoice_number,
-        "items": [{
-            "description": item.display_name,
-            "detail": item.description,
-            "quantity": item.quantity,
-            "rate": round(item.rate, 2),
-            "discount": round(item.discount, 2),
-            "amount": round(item.amount, 2),
-        } for item in items],
+        "items": items,
+        "lines_at_current_rates": bool(missing),
     }
 
 
@@ -1203,7 +1230,12 @@ _WORK_REQUIRED_STRING_FIELDS = ("client", "service")
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x09\x0b-\x1f\x7f]")
 
 
-def _work_row(entry, config, listed: set[str] | frozenset[str] = frozenset()) -> dict:
+def _work_row(
+    entry,
+    config,
+    listed: set[str] | frozenset[str] = frozenset(),
+    billed: dict[str, float] | None = None,
+) -> dict:
     """Enrich a stored work entry into the web row shape.
 
     ``listed`` is the uids any invoice lists (``work.listed_entry_uids``):
@@ -1211,11 +1243,11 @@ def _work_row(entry, config, listed: set[str] | frozenset[str] = frozenset()) ->
 
     ``computed_amount`` runs the same rate resolution invoice generation does
     (``entry_line_item``), so for an uninvoiced entry it is the number that
-    will actually appear on the invoice. For an *invoiced* one it is a
-    reconstruction at today's rate: nothing stores what an entry was billed
-    for (the invoice list re-derives its totals the same way), so a rate change
-    retroactively reprices historical rows. The UI marks those as computed at
-    the current rate rather than presenting them as the billed figure.
+    will actually appear on the invoice. For an *invoiced* one it is the
+    amount its invoice line stored at issue (``billed``, from
+    ``work.billed_line_amounts``) and ``amount_as_billed`` is true; an entry
+    on an invoice issued before line snapshots is still a reconstruction at
+    today's rate, which the UI marks as such (ISSUE-1230).
     """
     from istota.money.core.invoicing import client_config_for, entry_line_item
     from istota.money.work import entry_etag
@@ -1233,7 +1265,10 @@ def _work_row(entry, config, listed: set[str] | frozenset[str] = frozenset()) ->
             warnings.append("unknown_client")
 
     computed = None
-    if svc is not None:
+    as_billed = bool(entry.invoice) and entry.uid in (billed or {})
+    if as_billed:
+        computed = round(billed[entry.uid], 2)
+    elif svc is not None:
         computed = round(entry_line_item(entry, svc).amount, 2)
 
     return {
@@ -1255,6 +1290,7 @@ def _work_row(entry, config, listed: set[str] | frozenset[str] = frozenset()) ->
         "invoice": entry.invoice,
         "paid_date": entry.paid_date.isoformat() if entry.paid_date else None,
         "computed_amount": computed,
+        "amount_as_billed": as_billed,
         "editable": bool(entry.uid) and not entry.invoice,
         "deletable": bool(entry.uid) and not entry.invoice and entry.uid not in listed,
         "warnings": warnings,
@@ -1293,11 +1329,13 @@ def _work_config_or_none(user_ctx: UserContext):
 
 def _work_entry_response(data_dir, uid: str, config) -> dict | None:
     """Re-read an entry by uid and render its row (fresh display index)."""
-    from istota.money.work import listed_entry_uids, load_work_entries
+    from istota.money.work import billed_line_amounts, listed_entry_uids, load_work_entries
 
     for entry in load_work_entries(data_dir):
         if entry.uid and entry.uid == uid:
-            return _work_row(entry, config, listed_entry_uids(data_dir))
+            return _work_row(
+                entry, config, listed_entry_uids(data_dir), billed_line_amounts(data_dir),
+            )
     return None
 
 
@@ -1307,7 +1345,7 @@ def _work_mutation_error(result, config, data_dir) -> JSONResponse:
     Each 409 carries a ``code`` (``invoiced``, ``on_voided_invoice``,
     ``conflict``) so a client can tell a stale etag from a refusal.
     """
-    from istota.money.work import listed_entry_uids
+    from istota.money.work import billed_line_amounts, listed_entry_uids
 
     if result.status == "not_found":
         return JSONResponse({"status": "error", "error": "entry not found"}, status_code=404)
@@ -1327,7 +1365,9 @@ def _work_mutation_error(result, config, data_dir) -> JSONResponse:
         )
     if result.status == "conflict":
         row = (
-            _work_row(result.entry, config, listed_entry_uids(data_dir))
+            _work_row(
+                result.entry, config, listed_entry_uids(data_dir), billed_line_amounts(data_dir),
+            )
             if result.entry else None
         )
         return JSONResponse(
@@ -1414,7 +1454,7 @@ async def api_work_list(
     user_ctx: UserContext = Depends(get_user_config),
 ):
     """List work entries, enriched with display names and computed amounts."""
-    from istota.money.work import listed_entry_uids, load_work_entries
+    from istota.money.work import billed_line_amounts, listed_entry_uids, load_work_entries
 
     if status not in _WORK_STATUSES:
         return JSONResponse(
@@ -1434,7 +1474,8 @@ async def api_work_list(
         entries = [e for e in entries if e.date.isoformat().startswith(period)]
 
     listed = listed_entry_uids(data_dir)
-    rows = [_work_row(e, config, listed) for e in entries]
+    billed = billed_line_amounts(data_dir)
+    rows = [_work_row(e, config, listed, billed) for e in entries]
     totals = _work_totals(rows)
 
     if status == "uninvoiced":
@@ -1553,7 +1594,9 @@ async def api_work_update(
     _csrf: None = Depends(verify_origin),
 ):
     """Update an uninvoiced work entry, addressed by its stable uid."""
-    from istota.money.work import listed_entry_uids, update_work_entry_by_uid
+    from istota.money.work import (
+        billed_line_amounts, listed_entry_uids, update_work_entry_by_uid,
+    )
 
     data_dir = user_ctx.data_dir
     if not data_dir:
@@ -1594,7 +1637,9 @@ async def api_work_update(
     # declared client type has no null case.
     return {
         "status": "ok",
-        "entry": _work_row(result.entry, config, listed_entry_uids(data_dir)),
+        "entry": _work_row(
+            result.entry, config, listed_entry_uids(data_dir), billed_line_amounts(data_dir),
+        ),
     }
 
 

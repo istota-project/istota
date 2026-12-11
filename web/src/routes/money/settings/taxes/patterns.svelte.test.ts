@@ -34,7 +34,8 @@ const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
     return Response.json({ tax: { tax_year: 2026, filing_status: 'single', state: '' } });
   if (path.endsWith('/config/tax/jurisdictions')) return Response.json({ jurisdictions: [] });
   if (path.endsWith('/config/tax/resolved')) return Response.json(null);
-  if (path.endsWith('/accounts') && url.includes('year=')) {
+  // The preview matches the year's postings, not year-end balances.
+  if (path.endsWith('/accounts') && url.includes('year=') && url.includes('year_totals=true')) {
     if (failTotals) return new Response(JSON.stringify({ error: 'No ledger' }), { status: 404 });
     return Response.json({
       accounts: [

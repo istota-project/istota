@@ -72,20 +72,31 @@ export interface TransactionsResponse {
   per_page: number;
 }
 
+/**
+ * Accounts with their figures. With `year`, balance-sheet accounts are their
+ * balance at the year's end (today in the current year) and income and
+ * expenses the year's total. `yearTotals` instead sums only the year's
+ * postings and lists only accounts posted to that year.
+ */
 export async function getAccounts(opts?: {
   ledger?: string;
   year?: number;
+  yearTotals?: boolean;
 }): Promise<AccountsResponse> {
   const params = new URLSearchParams();
   if (opts?.ledger) params.set('ledger', opts.ledger);
   if (opts?.year) params.set('year', String(opts.year));
+  if (opts?.yearTotals) params.set('year_totals', 'true');
   const qs = params.toString();
   return apiFetch<AccountsResponse>(`/accounts${qs ? '?' + qs : ''}`);
 }
 
 export async function getTransactions(opts?: {
   ledger?: string;
+  /** A regular expression matched against the account name. */
   account?: string;
+  /** One account name: that account and its sub-accounts only. */
+  exact_account?: string;
   year?: number;
   filter?: string;
   page?: number;
@@ -94,6 +105,7 @@ export async function getTransactions(opts?: {
   const params = new URLSearchParams();
   if (opts?.ledger) params.set('ledger', opts.ledger);
   if (opts?.account) params.set('account', opts.account);
+  if (opts?.exact_account) params.set('exact_account', opts.exact_account);
   if (opts?.year) params.set('year', String(opts.year));
   if (opts?.filter) params.set('filter', opts.filter);
   if (opts?.page) params.set('page', String(opts.page));
@@ -503,7 +515,10 @@ export interface InvoiceDetailItem {
 export interface InvoiceDetailsResponse {
   status: string;
   invoice_number: string;
+  /** Each line as issued, or recomputed for an invoice issued before lines were stored. */
   items: InvoiceDetailItem[];
+  /** Some lines are at today's rates, so they may not add up to the total as issued. */
+  lines_at_current_rates: boolean;
 }
 
 export async function getInvoiceDetails(invoice_number: string): Promise<InvoiceDetailsResponse> {
@@ -683,8 +698,13 @@ export interface WorkEntryRow {
   separate: boolean;
   invoice: string;
   paid_date: string | null;
-  /** What this entry will bill for, using the same rate rules the invoice uses. */
+  /**
+   * What this entry will bill for, using the same rate rules the invoice uses,
+   * or, once invoiced, what its invoice line billed (`amount_as_billed`).
+   */
   computed_amount: number | null;
+  /** `computed_amount` is the invoiced line as issued, not today's rate. */
+  amount_as_billed: boolean;
   editable: boolean;
   /** False while any invoice lists the entry, a voided one included. */
   deletable: boolean;

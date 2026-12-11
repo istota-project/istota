@@ -252,6 +252,12 @@
           The feed carries the same events. If you accept the invitations and also subscribe to the
           feed, each event shows twice.
         </p>
+      {:else}
+        <p class="caption">
+          Events already sent as invitations keep getting their changes and cancellations by email,
+          so those copies stay current. They are in the feed too, so they show twice until they
+          pass.
+        </p>
       {/if}
       {#if !calendar.can_link}
         <Alert appearance="inline" variant="info"
