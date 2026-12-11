@@ -11406,6 +11406,39 @@ def list_sent_message_ids(
     return [row["message_id"] for row in rows]
 
 
+def list_thread_room_roots(
+    conn: sqlite3.Connection,
+    user_id: str,
+    limit: int = 50,
+) -> list[str]:
+    """Root Message-IDs of the email thread rooms holding this user's mail.
+
+    The thread-room half of the ``--scope mine`` prefilter (ISSUE-1143): a
+    correspondent's reply on a thread room is the host's mail, routed by the
+    room rather than by a plus tag, a sender or one of our own sends. A reply
+    names the root first in References, so one id per room covers it.
+
+    Rooms are found through the mail filed under the user, the same rows the
+    poll writes, most recently active first and capped by ``limit`` for the
+    reason ``list_sent_message_ids`` gives. A private email room's ref starts
+    ``email-`` (``threads._mint`` refuses such a root) and is not a Message-ID.
+    """
+    rows = conn.execute(
+        """
+        SELECT rb.surface_ref, MAX(pe.processed_at) AS last_seen
+        FROM processed_emails pe
+        JOIN room_bindings rb
+          ON rb.room_token = pe.thread_id AND rb.surface = 'email'
+        WHERE pe.user_id = ? AND rb.surface_ref NOT LIKE 'email-%'
+        GROUP BY rb.surface_ref
+        ORDER BY last_seen DESC, rb.surface_ref DESC
+        LIMIT ?
+        """,
+        (user_id, int(limit)),
+    )
+    return [row["surface_ref"] for row in rows]
+
+
 def find_sent_email_by_references(
     conn: sqlite3.Connection,
     references: list[str],
