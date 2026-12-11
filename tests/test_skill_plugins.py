@@ -534,19 +534,19 @@ class TestTheCache:
 
     def test_default_discovery_is_cached_per_process(self, tmp_path, plugin_builder, monkeypatch):
         calls = []
-        real = importlib.metadata.entry_points
+        real = _loader.plugin_entry_points
 
-        def counting(**kwargs):
-            calls.append(kwargs)
-            return real(**kwargs)
+        def counting():
+            calls.append(1)
+            return real()
 
-        monkeypatch.setattr(importlib.metadata, "entry_points", counting)
+        monkeypatch.setattr(_loader, "plugin_entry_points", counting)
         _loader._reset_plugin_cache()
         ops, bundled = _dirs(tmp_path)
         load_skill_index(ops, bundled)
         load_skill_index(ops, bundled)
         plugin_problems(bundled)
-        assert calls == [{"group": "istota.skills"}]
+        assert calls == [1]
 
     def test_a_caller_mutating_its_index_does_not_reach_the_cache(self, tmp_path, plugin_builder):
         p = plugin_builder.installed()
