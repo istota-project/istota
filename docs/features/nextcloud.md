@@ -110,7 +110,7 @@ What is here:
 - `versions` / `restore-version`, `trash list|restore|empty`, `favorite`, `quota`.
 - `upload` / `download` — the exception to the rule, for a large file (chunked above a threshold, plain `PUT` below, and a plain `PUT` when the server reports no `dav.chunking`), a file originating outside the mount, and rclone mode, where there is no local path at all.
 
-`files trash empty` is irreversible and refuses without `--confirmed`.
+`files trash empty` is irreversible and refuses without `--confirmed`. The trash bin is the bot account's, and every user's files live in its storage, so it holds what every user deleted: `trash restore` and `trash empty` are an admin's and refuse anyone else with `admin_only`.
 
 ## talk — a control surface, not a delivery path
 

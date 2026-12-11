@@ -645,6 +645,15 @@ def cmd_files_trash(args):
     if args.trash_action == "list":
         entries = dav_mod.trash_list(config)
         return {"count": len(entries), "entries": entries}
+    # The bin is the bot account's and holds what every user deleted, so
+    # restoring or emptying it has no per-user form (#1149).
+    if args.trash_action in ("restore", "empty") and not _caller_is_admin(config, _caller()):
+        return error_envelope(
+            f"'files trash {args.trash_action}' acts on the trash bin every user "
+            "shares, so only an admin can run it. Ask an admin to restore or "
+            "empty it.",
+            reason="admin_only",
+        )
     if args.trash_action == "restore":
         return dav_mod.trash_restore(config, args.name)
     if args.trash_action == "empty":
