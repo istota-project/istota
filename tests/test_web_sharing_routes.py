@@ -98,9 +98,12 @@ async def test_another_users_feed_cannot_be_removed(signed_client, feed_server, 
     alices = (await signed_client.post(f"{BASE}/feeds", json={"url": url}, headers=ORIGIN)).json()["feed"]
     await login(signed_client, "bob")
     assert (await signed_client.get(BASE)).json()["feeds"] == []
-    for ident in (str(alices["id"]), "99999", "1e3", "../1"):
+    # Each one reaches the route: a "../1" was normalised by the client to a
+    # path off it, which a built web/build answered 405 (#1263).
+    for ident in (str(alices["id"]), "99999", "1e3", "%2E%2E", "\u0661"):
         response = await signed_client.delete(f"{BASE}/feeds/{ident}", headers=ORIGIN)
         assert response.status_code == 404, ident
+        assert response.json()["reason"] == "not_found", ident
     with db.get_db(config.db_path) as conn:
         assert sources.get_source(conn, alices["id"], "alice").state == "active"
 
