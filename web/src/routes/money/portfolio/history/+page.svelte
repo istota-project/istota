@@ -2,6 +2,7 @@
   import { createConfirm } from '@minot/ui/ui/confirm.svelte';
   import { page } from '$app/state';
   import { onDestroy, untrack } from 'svelte';
+  import { latest } from '@minot/ui/ui/latest';
   import {
     Chart,
     BarController,
@@ -94,24 +95,32 @@
     );
   }
 
+  const loads = latest();
+  onDestroy(() => loads.dispose());
+
   async function load(currentGroupBy: PortfolioGroupBy, currentSymbol: string) {
+    const current = loads.next();
     error = '';
     try {
       if (currentSymbol) {
         const resp = await getPortfolioSymbolHistory(currentSymbol);
+        if (!current()) return;
         symbolPoints = resp.history.points;
       } else {
         const resp = await getPortfolioHistory(
           currentGroupBy === 'total' ? undefined : { groupBy: currentGroupBy },
         );
+        if (!current()) return;
         series = resp.series;
       }
       const snaps = await getPortfolioSnapshots();
+      if (!current()) return;
       snapshots = snaps.snapshots;
     } catch (e) {
+      if (!current()) return;
       error = e instanceof Error ? e.message : 'Failed to load history';
     } finally {
-      loading = false;
+      if (current()) loading = false;
     }
   }
 

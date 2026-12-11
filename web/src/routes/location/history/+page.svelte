@@ -1,5 +1,6 @@
 <script lang="ts">
   import { createConfirm } from '@minot/ui/ui/confirm.svelte';
+  import { latest } from '@minot/ui/ui/latest';
   import { base } from '$app/paths';
   import { page } from '$app/state';
   import { goto } from '$app/navigation';
@@ -191,7 +192,13 @@
     goto(`${base}/location/history?${params.toString()}`, { replaceState: true, noScroll: true });
   }
 
+  // A year of pings answers long after a day does, so a range change made
+  // while it loads would otherwise be overwritten by it.
+  const loads = latest();
+  onDestroy(() => loads.dispose());
+
   async function loadData() {
+    const current = loads.next();
     loading = true;
     error = '';
     pings = [];
@@ -204,6 +211,7 @@
           getLocationPings({ date: startStr }),
           getDaySummary(startStr),
         ]);
+        if (!current()) return;
         pings = p.pings;
         summary = s;
         // `elevation.show` belongs here as much as in the toggle's own
@@ -212,13 +220,16 @@
         panelOpen = s.stops.length > 0 || trips.length > 0 || elevation.show;
       } else {
         const p = await getLocationPings({ start: startStr, end: endStr, limit: '50000' });
+        if (!current()) return;
         pings = p.pings;
       }
     } catch {
+      if (!current()) return;
       error = 'Failed to load location data';
     } finally {
-      loading = false;
+      if (current()) loading = false;
     }
+    if (!current()) return;
     // Re-frame the map for the new range (the map's own fit is one-shot, so
     // a range change from the Manhattan routine to the Tokyo trip wouldn't
     // otherwise refit). tick() lets the new pings reach the map first.
