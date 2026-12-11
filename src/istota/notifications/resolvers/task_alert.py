@@ -33,6 +33,10 @@ Each producer writes here under its own key:
                                      (``sharing.itip``), fixed text
 ``istota-calendar:no-address``       the same with no address to mail,
                                      raised once
+``group-needs-owner:{group_id}``     for each admin: a group lost its
+                                     last enabled owner to a removal
+                                     (``groups.service``), naming the
+                                     group and the account
 ===================================  ==================================
 
 ``vault-unscoped`` is a fixed key, like ``room-migration:partial`` — one row
@@ -376,6 +380,11 @@ def admin_readers(config: "Config") -> list[str]:
     if admins:
         return sorted(admins & set(config.users)) or sorted(config.users)
     return sorted(config.users)
+
+
+def group_needs_owner_key(group_id: str) -> str:
+    """One per group: it was left with no enabled owner (`groups.service`)."""
+    return f"group-needs-owner:{_slug(group_id, limit=64, fallback='0')}"
 
 
 # --- the write path ------------------------------------------------------

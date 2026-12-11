@@ -6354,12 +6354,18 @@ def is_group_owned_room(room: Room | None) -> bool:
 def _live_group_member_sql(group: str, user: str) -> str:
     """`is_group_member`'s rule as an SQL ``EXISTS``, over the given SQL
     expressions for the group id and the user id. The one spelling of it, so
-    the access predicate below and the Python gate cannot disagree."""
+    the access predicate below and the Python gate cannot disagree.
+
+    The inner aliases carry a prefix no caller uses: an outer ``gm`` passed in
+    as ``gm.user_id`` would otherwise bind to the inner row and compare it
+    with itself."""
     return (
-        "EXISTS (SELECT 1 FROM group_members gm JOIN groups g ON g.group_id = gm.group_id "
-        f"WHERE gm.group_id = {group} AND gm.user_id = {user} AND gm.ended_at IS NULL "
-        "AND g.archived_at IS NULL AND NOT EXISTS (SELECT 1 FROM web_auth_identities i "
-        "WHERE i.user_id = gm.user_id AND i.disabled = 1))"
+        "EXISTS (SELECT 1 FROM group_members live_gm JOIN groups live_g "
+        "ON live_g.group_id = live_gm.group_id "
+        f"WHERE live_gm.group_id = {group} AND live_gm.user_id = {user} "
+        "AND live_gm.ended_at IS NULL AND live_g.archived_at IS NULL "
+        "AND NOT EXISTS (SELECT 1 FROM web_auth_identities live_i "
+        "WHERE live_i.user_id = live_gm.user_id AND live_i.disabled = 1))"
     )
 
 
@@ -12992,6 +12998,18 @@ def is_group_owner(conn: sqlite3.Connection, group_id: str, user_id: str) -> boo
         (group_id, user_id),
     ).fetchone()
     return row is not None
+
+
+def live_group_owners(conn: sqlite3.Connection, group_id: str) -> list[str]:
+    """The owners `is_group_owner` answers True for, sorted: current owner
+    rows of a live group whose identity is not disabled."""
+    rows = conn.execute(
+        "SELECT DISTINCT gm.user_id FROM group_members gm "
+        "WHERE gm.group_id = ? AND gm.ended_at IS NULL AND gm.role = 'owner' "
+        f"AND {_live_group_member_sql('gm.group_id', 'gm.user_id')} ORDER BY gm.user_id",
+        (group_id,),
+    ).fetchall()
+    return [r["user_id"] for r in rows]
 
 
 def list_group_members(conn: sqlite3.Connection, group_id: str) -> list[str]:

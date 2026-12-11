@@ -477,6 +477,9 @@ def test_lifecycle_revokes_consent_and_cancels_queued_sends_without_revival(env,
         else:
             user_profiles.delete_profile(env.db_path, "bob")
             # A config-only account has no profile-delete callback on removal.
+            # The profile delete ended bob's groups (#1250); config still names him.
+            db.add_group_member(conn, "team", "bob", added_by="alice")
+            conn.commit()
             renewed = approve(conn, env, definition)
             grant = renewed
             del env.users["bob"]

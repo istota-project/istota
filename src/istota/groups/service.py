@@ -111,6 +111,92 @@ def reconcile_rooms(conn, group_id: str, config=None) -> list[int]:
     return [pid for change in changes for pid in change["pids"]]
 
 
+def needs_owner(conn, group) -> bool:
+    """Whether a live ordinary group has no owner who can manage it (#1191)."""
+    if group["archived_at"] or group["system_key"]:
+        return False
+    return not db.live_group_owners(conn, group["group_id"])
+
+
+def _end_membership(conn, group_id, user_id, *, actor_id, old_role, reason=None):
+    db.end_group_membership(conn, group_id, user_id, ended_by=actor_id)
+    details = {"old_role": old_role}
+    if reason:
+        details["reason"] = reason
+    _event(conn, group_id, actor_id, "member_removed", subject=user_id, details=details)
+
+
+def end_memberships_of_removed_account(conn, user_id: str) -> list[int]:
+    """End every ordinary group membership of a removed account (#1250).
+
+    Inside the removal's own transaction, archived groups included. The
+    last-owner guard is not asked: an operator's removal is never refused for
+    a membership, and a group it leaves without an owner is flagged
+    (`needs_owner`) and the admins are told. Returns the worker pids of the
+    account's stopped tasks in group rooms, to signal after the commit.
+    """
+    rows = conn.execute(
+        "SELECT gm.group_id, gm.role FROM group_members gm "
+        "JOIN groups g ON g.group_id = gm.group_id "
+        "WHERE gm.user_id = ? AND gm.ended_at IS NULL AND g.system_key IS NULL "
+        "ORDER BY gm.group_id",
+        (user_id,),
+    ).fetchall()
+    pids: list[int] = []
+    owned = []
+    for row in rows:
+        group_id = row["group_id"]
+        _end_membership(conn, group_id, user_id, actor_id="__system__",
+                        old_role=row["role"], reason="account_removed")
+        for change in group_rooms.reconcile_group_room_members(conn, group_id):
+            pids.extend(change["pids"])
+        _finish(conn, group_id)
+        if row["role"] == "owner":
+            owned.append(group_id)
+    alert_ownerless_groups(conn, owned, user_id=user_id, cause="was removed")
+    return pids
+
+
+def alert_ownerless_groups(conn, group_ids, *, user_id: str, cause: str) -> None:
+    """A bell row for each admin about each of ``group_ids`` that `needs_owner`.
+
+    Written on the caller's connection and not pushed: the callers run in the
+    CLI and the web process, inside their own write transaction. The readers
+    are the admins file's users with a profile row, and nobody else even with
+    no such admin: the body names a group and a person, so it never takes
+    `task_alert.admin_readers`' everyone fallback. The Admin, Groups flag
+    stands either way.
+    """
+    from istota.config import load_admin_users
+    from istota.notifications.resolvers import task_alert
+
+    ownerless = []
+    for group_id in group_ids:
+        group = db.get_group(conn, group_id)
+        if group is not None and needs_owner(conn, group):
+            ownerless.append(group)
+    if not ownerless:
+        return
+    try:
+        admins = load_admin_users()
+    except Exception:
+        logger.warning("group_needs_owner.admins_unreadable", exc_info=True)
+        admins = set()
+    profiles = {row["user_id"] for row in conn.execute("SELECT user_id FROM user_profiles")}
+    readers = sorted(admin for admin in admins & profiles if admin != user_id)
+    if not readers:
+        logger.warning("group_needs_owner.no_admin groups=%s",
+                       ",".join(group["group_id"] for group in ownerless))
+        return
+    for group in ownerless:
+        body = (f"{group['display_name']} ({group['group_id']}) has no enabled owner since "
+                f"{user_id} {cause}. Nobody can manage it, and its shared rooms may stop "
+                "answering, until an administrator appoints an owner under Admin, Groups.")
+        for reader in readers:
+            task_alert.write(conn, reader, dedup_key=task_alert.group_needs_owner_key(group["group_id"]),
+                             title="A group needs an owner", body=body)
+
+
 def create_group(conn, config, group_id: str, *, actor_id: str, expected_revision: int,
                  owners: list[str], display_name: str, kind: str = "group",
                  is_admin: bool = False, is_operator: bool = False) -> dict:
@@ -207,8 +293,7 @@ def change_membership(conn, config, group_id: str, user_id: str, *, actor_id: st
                    details={"role": role, "acknowledge_history": True, "disclosure": history_disclosure(group_id, conn)})
             changed = True
         elif role is None:
-            db.end_group_membership(conn, group_id, user_id, ended_by=actor_id)
-            _event(conn, group_id, actor_id, "member_removed", subject=user_id, details={"old_role": current["role"]})
+            _end_membership(conn, group_id, user_id, actor_id=actor_id, old_role=current["role"])
             changed = True
         elif role != current["role"]:
             conn.execute("UPDATE group_members SET role = ? WHERE group_id = ? AND user_id = ? AND ended_at IS NULL", (role, group_id, user_id))
