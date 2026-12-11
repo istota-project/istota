@@ -100,6 +100,35 @@ def parse_loose_date(raw: object) -> str | None:
         return None
 
 
+# What a person types for a UTC bound. `strptime` takes one-digit fields.
+_UTC_BOUND_FORMATS = ("%Y-%m-%d", "%Y-%m-%d %H:%M", "%Y-%m-%d %H:%M:%S")
+
+
+def stored_utc_bound(raw: str | None) -> str | None:
+    """An absolute UTC timestamp, re-formatted as SQLite's ``datetime('now')``
+    stores it, or ``None`` when it is not one.
+
+    The result is compared as text against a stored column, so it is the
+    parse that is returned and never the input: ``2026-12-10 9:00`` validates
+    and then sorts after ``2026-12-10 15:00:00`` (ISSUE-1193). A ``T``
+    separator is accepted.
+    """
+    if not raw:
+        return None
+    normalized = raw.strip().replace("T", " ", 1)
+    for fmt in _UTC_BOUND_FORMATS:
+        try:
+            parsed = datetime.strptime(normalized, fmt)
+        except ValueError:
+            continue
+        # Not strftime: glibc's %Y does not zero-pad a year below 1000.
+        return (
+            f"{parsed.year:04d}-{parsed.month:02d}-{parsed.day:02d} "
+            f"{parsed.hour:02d}:{parsed.minute:02d}:{parsed.second:02d}"
+        )
+    return None
+
+
 def is_future_date(iso_date: str | None, *, today: date | None = None) -> bool:
     """Whether an ISO date string names a day after ``today``.
 
