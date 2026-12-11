@@ -145,12 +145,22 @@ def credential_files() -> dict[str, str]:
     return found
 
 
-def setup_paths() -> dict[str, str]:
-    """The container layout `istota setup` writes: the top-level absolute paths."""
+def setup_paths() -> tuple[str, ...]:
+    """The container layout `istota setup` writes: the top-level absolute paths,
+    in any storage mode, since some (`workspace_mount_path`) are written in one
+    mode and not another."""
     from istota import setup_wizard
 
-    document = setup_wizard.container_config_document(setup_wizard.ContainerAnswers(), inline_credentials=False)
-    return {k: v for k, v in document.items() if isinstance(v, str) and v.startswith("/")}
+    modes = [
+        setup_wizard.ContainerAnswers(),
+        setup_wizard.ContainerAnswers(host_folder=True),
+        setup_wizard.ContainerAnswers(nextcloud_url="https://cloud.example.com", workspace="mount"),
+    ]
+    names: set[str] = set()
+    for answers in modes:
+        document = setup_wizard.container_config_document(answers, inline_credentials=False)
+        names.update(k for k, v in document.items() if isinstance(v, str) and v.startswith("/"))
+    return tuple(sorted(names))
 
 
 _BANNER = re.compile(r"^[=\-#\s]*$")

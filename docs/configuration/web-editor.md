@@ -32,7 +32,8 @@ The applier is part of the stack's VM, a server or the local VM on a Mac, set up
 These keys are shown read-only, each with the reason and where it is changed instead:
 
 - The container layout `istota setup` writes (`db_path`, `workspace_path` and the rest), and `[users.*]` as form fields.
-- `site.hostname`, `nextcloud.url`, `nextcloud.username` and the Nextcloud app password, which the entrypoint preflight and the rclone mount depend on (`istota-stack setup --force`).
+- `workspace_mount_path` (and its old name `nextcloud_mount_path`), which says what storage the host provides; the entrypoint preflight refuses to start when it disagrees with the mount (`istota-stack setup --force`, or `istota-stack localize-workspace` to move to local disk).
+- `site.hostname`, `nextcloud.url`, `nextcloud.username`, `nextcloud.dav_prefix` and the Nextcloud app password, which the entrypoint preflight and the rclone mount depend on (`istota-stack setup --force`).
 - `devbox.network_subnet`, `web.enabled` and `web.port`.
 - Keys that select a compose profile: `browser.enabled`, `browser.api_url`, `talk.signaling.*`, `whatsapp.enabled`, `whatsapp.provider`.
 - The web session signing key.
