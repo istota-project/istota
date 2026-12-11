@@ -265,6 +265,72 @@ class TestChannelMdIsReindexedDaily:
             assert self._durable(conn, "room456") == []
 
 
+class TestUserMdIsReindexedDaily:
+    """ISSUE-1186: USER.md was re-indexed only by a curation night or a hand-run
+    reindex, so a line the memory CLI removed kept matching search for good."""
+
+    @pytest.fixture
+    def search_config(self, config, no_vec):
+        config.memory_search = MemorySearchConfig(enabled=True, auto_index_memory_files=True)
+        config.sleep_cycle.enabled = False
+        config.channel_sleep_cycle.enabled = False
+        return config
+
+    @staticmethod
+    def _user_md(config):
+        path = config.workspace_path / "Users/alice" / config.bot_dir_name / "config/USER.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        return path
+
+    @staticmethod
+    def _hits(config, word):
+        from istota.memory.search import search
+
+        with db.get_db(config.db_path) as conn:
+            return [r.content for r in search(conn, "alice", word, vector=False)]
+
+    def test_a_removed_bullet_leaves_the_index(self, search_config):
+        from istota.memory.search import reindex_all
+
+        user_md = self._user_md(search_config)
+        user_md.write_text("## Home\n- alarm code is zebraquartz 4471\n- bins go out tuesday\n")
+        with db.get_db(search_config.db_path) as conn:
+            reindex_all(conn, search_config, "alice")
+        user_md.write_text("## Home\n- bins go out tuesday\n- the gate sticks in frostwillow weather\n")
+
+        check_memory_maintenance(search_config)
+
+        assert self._hits(search_config, "zebraquartz") == []
+        assert len(self._hits(search_config, "frostwillow")) == 1
+
+    def test_a_deleted_user_md_leaves_the_index(self, search_config):
+        from istota.memory.search import reindex_all
+
+        user_md = self._user_md(search_config)
+        user_md.write_text("## Home\n- alarm code is zebraquartz 4471\n")
+        with db.get_db(search_config.db_path) as conn:
+            reindex_all(conn, search_config, "alice")
+        user_md.unlink()
+
+        check_memory_maintenance(search_config)
+
+        assert self._hits(search_config, "zebraquartz") == []
+
+    def test_off_when_memory_files_are_not_auto_indexed(self, search_config):
+        from istota.memory.search import reindex_all
+
+        user_md = self._user_md(search_config)
+        user_md.write_text("## Home\n- alarm code is zebraquartz 4471\n")
+        with db.get_db(search_config.db_path) as conn:
+            reindex_all(conn, search_config, "alice")
+        user_md.write_text("## Home\n- bins go out tuesday\n")
+        search_config.memory_search.auto_index_memory_files = False
+
+        check_memory_maintenance(search_config)
+
+        assert len(self._hits(search_config, "zebraquartz")) == 1
+
+
 class TestRetentionLeftTheExtractionPath:
     @patch("istota.memory.sleep_cycle._run_sleep_cycle_brain")
     def test_a_writing_night_prunes_nothing_itself(self, mock_run, config, db_path):

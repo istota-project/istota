@@ -2483,11 +2483,30 @@ def check_sleep_cycles(conn: "db.sqlite3.Connection", config: Config) -> list[st
 # reindex does (ISSUE-343).
 
 
+def _reindex_user_durable(
+    config: Config, conn: "db.sqlite3.Connection", user_id: str,
+) -> None:
+    """Re-index USER.md, the user twin of `_reindex_channel_durable`: the
+    memory CLI and a hand edit touch no index (ISSUE-1186)."""
+    if not (config.memory_search.enabled and config.memory_search.auto_index_memory_files):
+        return
+    if not config.has_workspace:
+        return
+    try:
+        from .search import reindex_user_memory
+        reindex_user_memory(conn, config, user_id)
+    except Exception as e:
+        logger.warning("USER.md durable indexing failed for %s: %s", user_id, e)
+
+
 def maintain_user_memory(
     config: Config, conn: "db.sqlite3.Connection", user_id: str,
 ) -> None:
-    """One user's memory retention, whatever the night's extraction did."""
+    """One user's memory retention, whatever the night's extraction did, and
+    the re-index of USER.md, which no extraction reaches with curation off."""
     sleep_config = config.sleep_cycle
+
+    _reindex_user_durable(config, conn, user_id)
 
     cleanup_old_memory_files(config, user_id, sleep_config.memory_retention_days)
 

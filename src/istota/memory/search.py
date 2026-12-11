@@ -1050,6 +1050,23 @@ def reindex_channel_memory(conn: sqlite3.Connection, user_id: str, channel_md: P
     )
 
 
+def reindex_user_memory(conn: sqlite3.Connection, config, user_id: str) -> int:
+    """Re-index one user's USER.md under ``user_memory``, as `reindex_all` and
+    the daily `maintain_user_memory` pass do. Returns the chunks indexed.
+
+    The memory CLI and a hand edit write the file and touch no index, and
+    nothing ages a durable type out, so this is what takes a removed line out
+    of search (ISSUE-1186).
+    """
+    from istota.storage import read_user_config_text  # noqa: PLC0415 - import cycle
+
+    user_md = config.workspace_path / f"Users/{user_id}/{config.bot_dir_name}/config/USER.md"
+    content, reason = read_user_config_text(config, user_id, "USER.md")
+    return reindex_durable_file(
+        conn, user_id, str(user_md), "user_memory", content, reason,
+    )
+
+
 def reindex_all(
     conn: sqlite3.Connection,
     config,
@@ -1109,7 +1126,6 @@ def reindex_all(
             dated_memory_names,
             open_walked_dir,
             read_regular_file,
-            read_user_config_text,
         )
 
         from istota.sandbox.user_scope import scoped_user_dir  # noqa: PLC0415
@@ -1129,12 +1145,7 @@ def reindex_all(
             finally:
                 os.close(dir_fd)
 
-        # Index USER.md
-        user_md = config.workspace_path / f"Users/{user_id}/{config.bot_dir_name}/config/USER.md"
-        content, reason = read_user_config_text(config, user_id, "USER.md")
-        stats["chunks"] += reindex_durable_file(
-            conn, user_id, str(user_md), "user_memory", content, reason,
-        )
+        stats["chunks"] += reindex_user_memory(conn, config, user_id)
 
         n_files, n_chunks = reindex_skill_overlays(conn, config, user_id)
         stats["skill_overlays"] = n_files

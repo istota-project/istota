@@ -28,7 +28,7 @@ Persistent per-user memory at `/Users/{user_id}/{bot_dir}/config/USER.md`. Auto-
 
 Runtime writes go through `istota-skill memory append|add-heading|remove|replace|remove-heading|remove-subheading|show|headings` — never shell redirection. `append --subheading` writes under a `### ` subsection, and `remove` and `replace` reach bullets anywhere in a section, subsections included. The skill takes a file lock and records an audit entry, which is what lets the nightly curator tell a deliberate edit from drift.
 
-USER.md is also indexed into `memory_chunks` with `source_type = "user_memory"`. Unlike conversation chunks, these are durable — they refresh on file edit (and after curation) but are never pruned by age.
+USER.md is also indexed into `memory_chunks` with `source_type = "user_memory"`. Unlike conversation chunks, these are durable: never pruned by age, and re-indexed once a day by the memory maintenance pass (and after curation), so an edit through the `memory` skill or by hand reaches search and recall within a day, and a deleted or emptied file leaves the index.
 
 ### Layer 2 — Channel memory (CHANNEL.md)
 
