@@ -133,8 +133,56 @@ class TestCmdSearch:
             result = cmd_search(args)
 
         mock_search.assert_called_once()
-        assert mock_search.call_args.kwargs.get("since") == "2026-03-25"
+        assert mock_search.call_args.kwargs.get("since") == "2026-03-25 00:00:00"
         assert result["status"] == "ok"
+
+    def test_since_with_an_unpadded_hour_finds_later_chunks(self, tmp_path, monkeypatch):
+        """`created_at` is stored zero-padded and compared as text (ISSUE-1193)."""
+        db_path = tmp_path / "test.db"
+        conn = _init_db(db_path)
+        with patch("istota.memory.search.ensure_vec_table", return_value=False):
+            from istota.memory.search import _insert_chunks
+            _insert_chunks(conn, "alice", "conversation", "1", ["Python programming guide"], None)
+        conn.execute("UPDATE memory_chunks SET created_at = '2026-12-10 15:00:00'")
+        conn.commit()
+        conn.close()
+        monkeypatch.setenv("ISTOTA_DB_PATH", str(db_path))
+        monkeypatch.setenv("ISTOTA_USER_ID", "alice")
+
+        args = MagicMock()
+        args.query = "Python"
+        args.limit = 10
+        args.source_type = None
+        args.since = "2026-12-10 9:00"
+        args.topic = None
+        args.entity = None
+
+        with patch("istota.memory.search._search_vec", return_value=[]):
+            result = cmd_search(args)
+
+        assert result["status"] == "ok"
+        assert result["count"] == 1
+
+    def test_since_that_is_not_a_timestamp_is_an_error(self, tmp_path, monkeypatch):
+        db_path = tmp_path / "test.db"
+        _init_db(db_path).close()
+        monkeypatch.setenv("ISTOTA_DB_PATH", str(db_path))
+        monkeypatch.setenv("ISTOTA_USER_ID", "alice")
+
+        args = MagicMock()
+        args.query = "test"
+        args.limit = 10
+        args.source_type = None
+        args.since = "last tuesday"
+        args.topic = None
+        args.entity = None
+
+        with patch("istota.memory.search.search") as mock_search:
+            result = cmd_search(args)
+
+        mock_search.assert_not_called()
+        assert result["status"] == "error"
+        assert "since" in result["error"]
 
     def test_search_empty_results(self, tmp_path, monkeypatch):
         db_path = tmp_path / "test.db"
@@ -1141,6 +1189,44 @@ class TestKgMutationsAreScopedToTheCaller:
             rows = {r.op: r for r in get_fact_history(conn, "bob")}
         assert rows["invalidate"].source_task_id == task_id
         assert rows["delete"].source_task_id == task_id
+
+
+class TestFactHistorySince:
+    """`ts` is stored zero-padded and compared as text (ISSUE-1193)."""
+
+    def _args(self, since):
+        import argparse
+        return argparse.Namespace(entity=None, since=since, limit=50)
+
+    def _seed(self, tmp_path, monkeypatch):
+        from istota.memory.knowledge_graph import ensure_table
+
+        db_path = tmp_path / "test.db"
+        conn = _init_db(db_path)
+        ensure_table(conn)
+        conn.execute(
+            "INSERT INTO knowledge_facts_audit (user_id, op, ts) "
+            "VALUES ('alice', 'insert', '2026-12-10 15:00:00')"
+        )
+        conn.commit()
+        conn.close()
+        monkeypatch.setenv("ISTOTA_DB_PATH", str(db_path))
+        monkeypatch.setenv("ISTOTA_USER_ID", "alice")
+
+    def test_an_unpadded_hour_keeps_the_later_rows(self, tmp_path, monkeypatch):
+        from istota.skills.memory_search import cmd_fact_history
+
+        self._seed(tmp_path, monkeypatch)
+        result = cmd_fact_history(self._args("2026-12-10 9:00"))
+        assert result["status"] == "ok"
+        assert result["count"] == 1
+
+    def test_a_since_that_is_not_a_timestamp_is_an_error(self, tmp_path, monkeypatch):
+        from istota.skills.memory_search import cmd_fact_history
+
+        self._seed(tmp_path, monkeypatch)
+        result = cmd_fact_history(self._args("2026-13-45"))
+        assert result["status"] == "error"
 
 
 class TestStatsIncludesKG:

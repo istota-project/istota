@@ -401,6 +401,38 @@ class TestTasksRecentCommand:
         assert exc.value.code == 1
         assert json.loads(capsys.readouterr().out)["status"] == "error"
 
+    def test_since_with_an_unpadded_hour_keeps_the_later_tasks(self, cli_env, capsys):
+        # ISSUE-1193: strptime accepts `9:00`, and the raw string then
+        # compared as text, so "2026-12-10 15:00:00" >= "2026-12-10 9:00"
+        # was false and every task from 10:00 on was left out.
+        with db.get_db(cli_env) as conn:
+            early = _make_task(conn)
+            late = _make_task(conn)
+            conn.execute(
+                "UPDATE tasks SET created_at = '2026-12-10 08:00:00' WHERE id = ?",
+                (early,),
+            )
+            conn.execute(
+                "UPDATE tasks SET created_at = '2026-12-10 15:00:00' WHERE id = ?",
+                (late,),
+            )
+
+        tasks_main(["recent", "--since", "2026-12-10 9:00"])
+
+        out = json.loads(capsys.readouterr().out)
+        assert [t["id"] for t in out["tasks"]] == [late]
+        assert out["filters"]["since"] == "2026-12-10 09:00:00"
+
+    @pytest.mark.parametrize("value, stored", [
+        ("2026-12-10 9:00", "2026-12-10 09:00:00"),
+        ("2026-1-5", "2026-01-05 00:00:00"),
+        ("2026-12-10T9:5:7", "2026-12-10 09:05:07"),
+        ("2026-12-10", "2026-12-10 00:00:00"),
+    ])
+    def test_an_absolute_since_comes_back_in_the_stored_shape(self, value, stored):
+        from istota.skills.tasks import parse_since
+        assert parse_since(value) == stored
+
     @pytest.mark.parametrize("value", ["3651d", "999999999999d"])
     def test_since_past_the_bound_says_so(self, value):
         # Pins the 3650-day bound itself: the enormous-window test above
