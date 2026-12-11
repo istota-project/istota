@@ -5,6 +5,7 @@ mutation during parallel tool execution. Message types are mutable because the
 agent loop appends to ``content`` during streaming.
 """
 
+import json
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -34,6 +35,39 @@ class ToolCallContent:
     id: str = ""
     name: str = ""
     arguments: dict[str, Any] = field(default_factory=dict)
+    # Set when the streamed arguments were not a JSON object; the loop answers
+    # the call with it as an error result rather than running the tool.
+    arguments_error: str | None = None
+
+
+def decode_tool_arguments(text: str) -> tuple[dict[str, Any], str | None]:
+    """A tool call's streamed arguments as an object, or ``{}`` and the error to report.
+
+    The one rule for both assemblers (the provider's and the loop's fallback),
+    matching ``ToolDispatcher.call``'s refusal of a non-object (ISSUE-1163).
+    """
+    if not text.strip():
+        return {}, None
+    try:
+        value = json.loads(text)
+    except (json.JSONDecodeError, RecursionError):
+        return {}, "arguments are not valid JSON"
+    if not isinstance(value, dict):
+        return {}, "arguments must be an object"
+    return value, None
+
+
+def string_argument(arguments: dict[str, Any], *keys: str) -> str:
+    """The first of ``keys`` whose value is a non-empty string, else ``""``.
+
+    For readers that see a call's arguments as the model sent them, before
+    preparation, where a value may be any JSON type (ISSUE-1163).
+    """
+    for key in keys:
+        value = arguments.get(key)
+        if isinstance(value, str) and value:
+            return value
+    return ""
 
 
 @dataclass(frozen=True)
@@ -68,6 +102,7 @@ Content = TextContent | ImageContent | ToolCallContent | ThinkingContent
 
 @dataclass(frozen=True)
 class Usage:
+    # The whole prompt, cache reads included (OpenAI-compatible ``prompt_tokens``).
     input_tokens: int = 0
     output_tokens: int = 0
     cache_read_tokens: int = 0
@@ -80,10 +115,10 @@ class Usage:
 
     @property
     def total_tokens(self) -> int:
+        # Cache reads are already inside input_tokens; count them once.
         return (
-            self.input_tokens
+            max(self.input_tokens, self.cache_read_tokens)
             + self.output_tokens
-            + self.cache_read_tokens
             + self.cache_write_tokens
         )
 
@@ -112,6 +147,11 @@ class AssistantMessage:
     @property
     def text(self) -> str:
         return "\n".join(c.text for c in self.content if isinstance(c, TextContent))
+
+    @property
+    def failed(self) -> bool:
+        """An errored or aborted turn: a record of the failure, never sent back to a model."""
+        return self.stop_reason in ("error", "aborted")
 
 
 @dataclass

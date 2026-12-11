@@ -61,14 +61,15 @@ class TestContentTypes:
 
 
 class TestUsage:
-    def test_total_tokens_sums_all_buckets(self):
+    def test_total_tokens_counts_cache_reads_once(self):
+        # input_tokens already holds the 3 cache reads (ISSUE-1165).
         u = Usage(
             input_tokens=10,
             output_tokens=5,
             cache_read_tokens=3,
             cache_write_tokens=2,
         )
-        assert u.total_tokens == 20
+        assert u.total_tokens == 17
 
     def test_usage_zero_default(self):
         assert Usage().total_tokens == 0

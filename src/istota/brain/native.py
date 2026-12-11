@@ -2937,13 +2937,17 @@ class NativeBrain:
     def _convert_to_llm(self, messages: list[AgentMessage]) -> list[Message]:
         """Render AgentMessages to provider wire format, then repair tool pairs.
 
-        Real LLM messages pass through; a ``CompactionSummaryMessage`` becomes a
+        Real LLM messages pass through, except a failed (errored or aborted)
+        assistant turn, which has nothing an endpoint accepts as an assistant
+        message (ISSUE-1161); a ``CompactionSummaryMessage`` becomes a
         user-role note; unknown custom messages are dropped. ``sanitize_tool_pairs``
         then synthesizes results for any orphaned tool_call (and drops stray
         results) so a resumed / compacted context never 400s.
         """
         rendered: list[Message] = []
         for msg in messages:
+            if isinstance(msg, AssistantMessage) and msg.failed:
+                continue
             if isinstance(msg, (UserMessage, AssistantMessage, ToolResultMessage)):
                 rendered.append(msg)
             elif isinstance(msg, CompactionSummaryMessage):
@@ -3212,13 +3216,19 @@ async def _build_recovery_context(
     already exceeded). Falls back to ``_aggressive_cut`` when ``find_cut_point``
     returns 0 so a turn is always reclaimed. Appends a synthetic user nudge when
     the compacted tail ends on an assistant message, because
-    ``run_agent_loop_continue`` refuses to continue from one.
+    ``run_agent_loop_continue`` refuses to continue from one, or on the
+    summary alone. A failed (errored or aborted) turn is dropped from the tail.
     """
     cut = find_cut_point(transcript, keep_recent_tokens=keep_recent_tokens)
     if cut == 0:
         cut = _aggressive_cut(transcript)
     to_compact = transcript[:cut]
-    remaining = transcript[cut:]
+    # The turn that overflowed is dropped here, not only at conversion, so the
+    # nudge below follows the last real message (ISSUE-1161).
+    remaining = [
+        m for m in transcript[cut:]
+        if not (isinstance(m, AssistantMessage) and m.failed)
+    ]
     # The same pin as the proactive path, and needed here more rather than
     # less: this path always sheds index 0 (`find_cut_point` walks back from
     # the newest, and `_aggressive_cut` cuts harder still), so without it a
@@ -3239,7 +3249,9 @@ async def _build_recovery_context(
         ),
         *remaining,
     ]
-    if messages and getattr(messages[-1], "role", None) == "assistant":
+    # Continue from the user's turn or a tool result; anything else (a real
+    # assistant turn, or the summary alone once the tail is empty) gets the nudge.
+    if getattr(messages[-1], "role", None) not in ("user", "tool_result"):
         messages.append(UserMessage(content=[TextContent(text=_RECOVERY_NUDGE)]))
     ctx = AgentContext(system_prompt=system_prompt, messages=messages, tools=tools)
     return ctx, outcome

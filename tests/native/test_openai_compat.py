@@ -274,6 +274,40 @@ class TestSSEParsing:
         assert calls[0].arguments == {"file_path": "/x"}
         assert done.message.stop_reason == "tool_use"
 
+    async def test_arguments_that_are_not_an_object_are_marked(self):
+        # ISSUE-1163: valid JSON that is not an object (a double-encoded
+        # string here) is recorded as {} with an error the loop reports.
+        args = json.dumps(json.dumps({"file_path": "/x"}))
+        frame = {"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "c", "function": {"name": "Read", "arguments": args}}]}}]}
+        lines = [
+            f"data: {json.dumps(frame)}",
+            'data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}',
+            "data: [DONE]",
+        ]
+        call = (await self._collect(lines))[-1].message.tool_calls[0]
+        assert call.arguments == {}
+        assert call.arguments_error == "arguments must be an object"
+
+    def test_the_loop_fallback_assembler_applies_the_same_rule(self):
+        from istota.agent.loop import _assemble_message
+
+        msg = _assemble_message(
+            [], [{"id": "c", "name": "Read", "args": json.dumps(json.dumps({"file_path": "/x"}))}], "m"
+        )
+        call = msg.tool_calls[0]
+        assert call.arguments == {}
+        assert call.arguments_error == "arguments must be an object"
+
+    async def test_an_object_carries_no_arguments_error(self):
+        lines = [
+            'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c","function":{"name":"Read","arguments":"{\\"file_path\\": \\"/x\\"}"}}]}}]}',
+            'data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}',
+            "data: [DONE]",
+        ]
+        call = (await self._collect(lines))[-1].message.tool_calls[0]
+        assert call.arguments == {"file_path": "/x"}
+        assert call.arguments_error is None
+
     async def test_blank_and_non_data_lines_ignored(self):
         lines = [
             "",

@@ -1366,6 +1366,7 @@ def _process_deferred_health_ops(
     try:
         from . import health as _health
         from .health import db as health_db
+        from .health.units import finite_float
         # Unused since the op loop stopped enumerating exception types, and
         # kept because importing it is the probe that `health.documents` is
         # available at all — `attach_document` imports the module from inside
@@ -1391,6 +1392,9 @@ def _process_deferred_health_ops(
 
     _health.ensure_initialised(ctx)
 
+    def _finite_or_none(raw):
+        return None if raw is None else finite_float(raw)
+
     count = 0
     failures: list[dict[str, Any]] = []
     # Within-batch ref resolution (ISSUE-092): a deferred `insert_panel` can't
@@ -1415,7 +1419,7 @@ def _process_deferred_health_ops(
                     health_db.insert_stat(
                         conn,
                         metric=entry["metric"],
-                        value=float(entry["value"]),
+                        value=finite_float(entry["value"]),
                         unit=entry["unit"],
                         measured_at=entry.get("measured_at"),
                         source=entry.get("source", "manual"),
@@ -1458,10 +1462,10 @@ def _process_deferred_health_ops(
                         conn,
                         panel_id=panel_id,
                         name=entry["name"],
-                        value=float(entry["value"]),
+                        value=finite_float(entry["value"]),
                         unit=entry["unit"],
-                        ref_range_low=entry.get("ref_range_low"),
-                        ref_range_high=entry.get("ref_range_high"),
+                        ref_range_low=_finite_or_none(entry.get("ref_range_low")),
+                        ref_range_high=_finite_or_none(entry.get("ref_range_high")),
                         flag=entry.get("flag"),
                     )
                     count += 1
@@ -1872,6 +1876,8 @@ def _process_deferred_health_ops(
                             health_db.set_setting(conn, "display_units", existing)
                             count += 1
                     else:
+                        if key == "height_cm" and value is not None:
+                            value = finite_float(value)
                         health_db.set_setting(conn, key, value)
                         count += 1
                 else:

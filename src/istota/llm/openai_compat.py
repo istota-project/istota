@@ -38,6 +38,7 @@ from .types import (
     ToolCallContent,
     ToolSchema,
     Usage,
+    decode_tool_arguments,
 )
 
 logger = logging.getLogger("istota.llm.openai_compat")
@@ -914,15 +915,14 @@ class OpenAICompatibleProvider:
             content.append(TextContent(text=joined))
         for idx in sorted(tool_acc):
             slot = tool_acc[idx]
-            try:
-                args = json.loads(slot["args"]) if slot["args"] else {}
-            except json.JSONDecodeError:
-                args = {}
+            args, args_error = decode_tool_arguments(slot["args"])
             # NB-16: synthesize a stable id when the endpoint sent none — an
             # empty id would collide with any other id-less call in the pair
             # sanitizer (which keys on id) and some endpoints 400 on "".
             call_id = slot["id"] or f"call_{idx}"
-            content.append(ToolCallContent(id=call_id, name=slot["name"], arguments=args))
+            content.append(ToolCallContent(
+                id=call_id, name=slot["name"], arguments=args, arguments_error=args_error,
+            ))
 
         usage = Usage()
         if usage_raw:

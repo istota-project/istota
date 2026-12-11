@@ -2493,7 +2493,8 @@ class HealthModuleConfig:
     """Module-level config for the health module (``[health]``).
 
     ``max_document_bytes`` caps a single stored document (scan, discharge
-    summary, vaccination card). ``0`` means unlimited — the documented
+    summary, vaccination card) and every upload the health routes read
+    (lab reports, imports, labs CSVs). ``0`` means unlimited — the documented
     escape hatch for a user whose scanner produces genuinely large files.
     """
     max_document_bytes: int = 25 * 1024 * 1024

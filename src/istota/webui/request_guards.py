@@ -1,4 +1,4 @@
-"""The origin and host checks and the bounded body reader, for the two web apps.
+"""The origin and host checks and the bounded body and upload readers, for the two web apps.
 
 ``web_app`` and the first-run setup server both need them, and the setup
 server must run with no config, so it cannot import ``web_app`` (which loads
@@ -15,6 +15,7 @@ is caught.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 
@@ -160,3 +161,101 @@ async def read_bounded_body(request, limit: int, *, require_length: bool = True)
         # traceback per aborted upload out of the log.
         raise BodyError(400, "the upload was interrupted") from None
     return bytes(buf)
+
+
+# Room for the multipart envelope and a handful of short text fields beside
+# the file, and the bound on any one of those fields.
+_FORM_ALLOWANCE = 64 * 1024
+
+
+@dataclass(frozen=True)
+class BoundedUpload:
+    """The ``file`` part of a multipart body, and the text fields asked for."""
+
+    data: bytes
+    filename: str
+    content_type: str | None
+    fields: dict[str, str]
+
+
+async def read_bounded_upload(
+    request, file_limit: int | None, *, fields: tuple[str, ...] = (),
+    too_large: str = "that upload is too large",
+) -> BoundedUpload:
+    """One file part under ``file_limit`` bytes, refused while the body is read.
+
+    A route that takes ``UploadFile`` has the whole body parsed (and spooled
+    to the temp dir) before its handler runs, so a cap checked there comes
+    after the bytes exist. ``None`` is no cap, for a setting whose ``0`` means
+    unlimited. A missing field reads as ``""``, as FastAPI's ``Form("")`` did;
+    a field not in ``fields`` is refused.
+
+    The other bounded multipart readers in ``webui/app.py`` (voice, avatar,
+    secret import) predate this one and keep their own error types.
+    """
+    import sys
+
+    from python_multipart.exceptions import FormParserError
+    from starlette.datastructures import UploadFile as UploadedPart
+    from starlette.formparsers import MultiPartException, MultiPartParser
+
+    if not request.headers.get("content-type", "").startswith("multipart/form-data"):
+        raise BodyError(400, "expected a multipart upload")
+    if file_limit is None:
+        body = [await read_bounded_body(request, sys.maxsize, require_length=False)]
+    else:
+        try:
+            body = [await read_bounded_body(request, file_limit + _FORM_ALLOWANCE)]
+        except BodyError as exc:
+            declared = request.headers.get("content-length", "")
+            if exc.status == 413 and declared.isdigit():
+                raise BodyError(413, too_large) from None
+            raise
+
+    async def chunks():
+        # Handed over rather than held, so the parser's copy is the only one.
+        yield body.pop()
+
+    parser = MultiPartParser(
+        request.headers, chunks(), max_files=1, max_fields=len(fields),
+        max_part_size=_FORM_ALLOWANCE,
+    )
+    if file_limit is not None:
+        # The part is bounded, so it stays in memory rather than going out to
+        # the temp dir, which is tmpfs on the stack. An unlimited one spills
+        # past Starlette's 1 MiB default, as FastAPI's own parse did.
+        parser.spool_max_size = file_limit + _FORM_ALLOWANCE
+    form = None
+    try:
+        form = await parser.parse()
+        values = dict.fromkeys(fields, "")
+        part = None
+        for name, value in form.multi_items():
+            if name == "file" and isinstance(value, UploadedPart):
+                part = value
+            elif name in values and isinstance(value, str):
+                values[name] = value
+            elif name == "file":
+                raise BodyError(400, "the upload needs a `file` part")
+            else:
+                raise BodyError(400, f"unexpected upload field: {name[:64]}")
+        if part is None:
+            raise BodyError(400, "the upload needs a `file` part")
+        if file_limit is not None and (part.size is None or part.size > file_limit):
+            raise BodyError(413, too_large)
+        return BoundedUpload(
+            data=await part.read(),
+            filename=part.filename or "",
+            content_type=part.content_type,
+            fields=values,
+        )
+    except MultiPartException as exc:
+        raise BodyError(400, exc.message) from None
+    except FormParserError:
+        raise BodyError(400, "that upload is not a valid multipart body") from None
+    finally:
+        if form is not None:
+            await form.close()
+        else:
+            for opened in parser._files_to_close_on_error:
+                opened.close()
