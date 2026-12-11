@@ -105,10 +105,10 @@ Doctor names one of these reasons for each plugin it found and did not load:
 | Reason | What is wrong |
 |---|---|
 | `bad_name` | the entry point name is not lowercase letters, digits and underscores starting with a letter |
-| `reserved_name` | the name is `files`, `memory`, `recall`, `memory_search`, `room_notes` or `web` |
+| `reserved_name` | the name is `files`, `memory`, `recall`, `memory_search`, `developer`, `room_notes` or `web` |
 | `clashes_with_bundled` | a bundled skill has the same name; the bundled skill stays |
 | `duplicate_plugin` | two plugins use the same name; both are refused |
-| `bad_value` | the entry point value is not one top-level package name (`example_plugin`, not `example_plugin.cli` or `example_plugin:main`) |
+| `bad_value` | the entry point value is not one top-level package name (`example_plugin`, not `example_plugin.cli` or `example_plugin:main`), or it is `sitecustomize` or `usercustomize` |
 | `module_not_found` | nothing on the path has that package name |
 | `not_a_package` | the value names a plain module, not a package directory |
 | `namespace_package` | the package has no `__init__.py` |

@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A skill plugin named `sitecustomize` or `usercustomize` is now refused at sync.** Python imports a package of either name by itself when any process starts, so such a plugin passed the check and then ran in the web process, the daemon and every skill command. The loader refuses the name too. An install that already synced one should remove the wheel and run `istota-stack plugins sync --force`.
 - **A devbox no longer hands a self-hosted forge token to gitlab.com or github.com, or sends it over plain http.** Git inside a devbox now gets the token only for the forge address the operator configured, over https and on the same port. An http forge address gets no git credential.
 - **The `gh` and `glab` wrappers now refuse a write through `api` however the method flag is spelled.** Spellings such as `-X=DELETE` and `-iXDELETE` slipped past the check, so a task or a devbox command could delete a repository through the raw API, which `repo delete` refuses.
 - **The nightly cleanup of developer worktrees no longer runs a repository's filter program with the server's secrets.** A filter a task had configured in a checkout could run during the cleanup's status check with the server's full environment, master key included. Git now runs there with only the locale, path, proxy and certificate settings.
