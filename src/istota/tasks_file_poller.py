@@ -29,9 +29,11 @@ class ParsedTask:
     status: str  # 'pending', 'in_progress', 'completed', 'failed'
 
 
-# Regex patterns for task lines
+# One task is one line: `\s` would run past a newline, so an empty checkbox
+# took the next line as its text, which `update_task_in_file` never finds (#1173).
+# `[^\S\n]` is `\s` without the newline, so a no-break space still separates.
 TASK_PATTERN = re.compile(
-    r'^(\s*)-\s*\[(.)\]\s*(.+)$',
+    r'^([^\S\n]*)-[^\S\n]*\[(.)\][^\S\n]*(\S.*)$',
     re.MULTILINE
 )
 
@@ -223,6 +225,8 @@ def parse_tasks_file(content: str) -> list[ParsedTask]:
             continue
 
         normalized = normalize_task_content(task_content)
+        if not normalized:
+            continue
         content_hash = compute_content_hash(task_content)
 
         tasks.append(ParsedTask(
@@ -371,6 +375,8 @@ def _poll_user_tasks_file_locked(config: Config, user_id: str, file_path: str) -
             # Check if already tracked
             if db.is_istota_task_tracked(conn, user_id, parsed_task.content_hash):
                 continue
+            if _ran_under_the_old_pattern(conn, user_id, parsed_task):
+                continue
 
             # Create the main task
             task_id = db.create_task(
@@ -411,6 +417,17 @@ def _poll_user_tasks_file_locked(config: Config, user_id: str, file_path: str) -
             logger.error("Error updating %s for %s: %s", file_path, user_id, e)
 
     return created_task_ids
+
+
+def _ran_under_the_old_pattern(conn, user_id: str, parsed_task: ParsedTask) -> bool:
+    """Whether this line already ran as the text of an empty checkbox above it.
+
+    Before #1173 an empty `- [ ]` took the next line whole as its task text, so
+    that line ran under the hash of `- [ ] <text>` and was never marked. Running
+    it again under its own hash would repeat whatever it did.
+    """
+    legacy_hash = compute_content_hash(parsed_task.original_line.strip())
+    return db.is_istota_task_tracked(conn, user_id, legacy_hash)
 
 
 def _apply_finished_marker(

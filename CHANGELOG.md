@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **An empty checkbox in TASKS.md no longer runs the line below it.** An empty `- [ ]` line, which most editors leave when you press Enter after a checklist item, took the next line as its task: a finished item was run again, and a pending one ran but was never marked in progress or given its result. An empty checkbox is now ignored.
 - **A payment now settles an invoice that has a free-form line.** An invoice with a line typed in by hand, from `invoice create --item` or the web form, was never matched to the payment that arrived for it, so it stayed outstanding with nothing to review. It is matched like any other invoice now.
 - **An invoice PDF prints its amounts in the currency its entity bills in.** Every amount on the PDF had a `$` in front of it, so an entity set to EUR sent its clients a bill in dollars while the payment was booked in euros. EUR, GBP and USD print with their symbol, any other currency with its code (`CHF 1,200.00`).
 - **Moving a standalone install onto a VM you already made no longer copies your files into a folder the VM cannot see.** With the VM made first, as `--dry-run` needs, a `--workspace` given to `import-standalone` sent the files there while the VM kept its own folder, so the stack started without them. The import now uses the folder the VM mounts and the port it forwards, refuses a `create` option that differs, and `--dry-run` with no VM names the `create --no-setup` command to run first.

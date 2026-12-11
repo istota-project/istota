@@ -282,6 +282,79 @@ class TestPollUserTasksFile:
         assert "- [ ]" not in written_content
 
 
+class TestATaskIsOneLine:
+    """An empty checkbox, which an editor leaves after Enter at the end of a
+    checklist item, matches nothing and takes nothing from the next line (#1173)."""
+
+    PATH = "/Users/alice/istota/config/TASKS.md"
+
+    @pytest.fixture
+    def tasks_file(self, tmp_path, make_config):
+        f = tmp_path / "mount/Users/alice/istota/config/TASKS.md"
+        f.parent.mkdir(parents=True)
+        return make_config(), f
+
+    def _prompts(self, db_path):
+        with sqlite3.connect(db_path) as conn:
+            return [r[0] for r in conn.execute("SELECT prompt FROM tasks")]
+
+    def test_an_empty_checkbox_does_not_swallow_a_finished_line(
+        self, tasks_file, db_path,
+    ):
+        config, f = tasks_file
+        f.write_text(
+            "- [ ] \n- [x] 2026-12-01 09:00 | Email bob the invoice | Result: sent\n")
+        assert poll_user_tasks_file(config, "alice", self.PATH) == []
+        assert self._prompts(db_path) == []
+
+    def test_an_empty_checkbox_does_not_hide_the_next_task(self, tasks_file, db_path):
+        config, f = tasks_file
+        f.write_text("- [ ] \n- [ ] Email bob the invoice\n")
+        poll_user_tasks_file(config, "alice", self.PATH)
+        assert self._prompts(db_path) == ["email bob the invoice"]
+        assert f.read_text() == "- [ ] \n- [~] Email bob the invoice...\n"
+
+    def test_an_empty_checkbox_at_the_end_is_no_task(self, tasks_file, db_path):
+        config, f = tasks_file
+        f.write_text("- [ ] Email bob the invoice\n- [ ] ")
+        poll_user_tasks_file(config, "alice", self.PATH)
+        assert self._prompts(db_path) == ["email bob the invoice"]
+
+    def test_a_match_never_spans_lines(self):
+        content = "intro\n\n  - [ ] indented\n-\n[ ] split\n- [\n] split too\n"
+        tasks = parse_tasks_file(content)
+        assert [t.original_line for t in tasks] == ["  - [ ] indented"]
+
+    def test_a_no_break_space_still_separates(self):
+        content = "- [ ] first\n - [ ] second\n- [ ] \r\n"
+        tasks = parse_tasks_file(content)
+        assert [t.normalized_content for t in tasks] == ["first", "second"]
+
+    def test_text_that_normalizes_to_nothing_is_no_task(self):
+        assert parse_tasks_file("- [ ] ...\n- [ ] | Result: x\n") == []
+
+    def test_a_line_the_old_pattern_already_ran_is_not_run_again(
+        self, tasks_file, db_path,
+    ):
+        # Before the fix the empty checkbox ran this line under the hash of
+        # `- [ ] Email bob the invoice` and never marked it.
+        from istota import db
+        config, f = tasks_file
+        with db.get_db(db_path) as conn:
+            task_id = db.create_task(
+                conn, prompt="- [ ] email bob the invoice", user_id="alice",
+                source_type="istota_file")
+            db.track_istota_file_task(
+                conn, user_id="alice",
+                content_hash=compute_content_hash("- [ ] Email bob the invoice"),
+                original_line="- [ ] \n- [ ] Email bob the invoice",
+                normalized_content="- [ ] email bob the invoice",
+                file_path=self.PATH, task_id=task_id)
+        f.write_text("- [ ] \n- [ ] Email bob the invoice\n")
+        assert poll_user_tasks_file(config, "alice", self.PATH) == []
+        assert self._prompts(db_path) == ["- [ ] email bob the invoice"]
+
+
 # --- TestHandleTasksFileCompletion ---
 
 
