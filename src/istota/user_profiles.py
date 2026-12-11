@@ -1071,8 +1071,16 @@ def refused_managed_fields(
     return sorted(refused)
 
 
-def delete_profile(db_path: Path, user_id: str) -> bool:
+def delete_profile(db_path: Path, user_id: str, *, archive=None) -> bool:
     """Remove a profile row and the user's rows keyed on it. True if a profile row went.
+
+    What is the person's data is moved into the removal archive
+    (`maintenance.removal_archive`, ``archive``, or one opened under the state
+    root) rather than dropped: the profile row, resources and briefing
+    schedules, and their memory (knowledge facts and their audit, the
+    curation KV rows, the sleep-cycle state), while the memory search index,
+    which is derived from it, is deleted (#1196). `removal_archive.remove_user`
+    is the whole removal, files included; this is its database half.
 
     With it go the avatars, the WhatsApp binding, egress grants and refusals,
     every bell row the user holds, device tokens, quick note keys, secret links and
@@ -1097,7 +1105,14 @@ def delete_profile(db_path: Path, user_id: str) -> bool:
     the user id, not on the profile, so a user removed twice still leaves none
     behind. The return value stays a statement about the profile row.
     """
+    from istota.maintenance import removal_archive  # noqa: PLC0415
+
+    if archive is None:
+        archive = removal_archive.open_archive(db_path, user_id)
     with _connect(db_path) as conn:
+        # Held from the first read: every row the archive copies is the row
+        # this transaction deletes, with nothing written in between.
+        conn.execute("BEGIN IMMEDIATE")
         avatars.delete_all_user_avatars(conn, user_id)
         # The WhatsApp binding goes with the profile, on this function's own
         # connection for the reason the avatars do. It is a separate table
@@ -1151,6 +1166,10 @@ def delete_profile(db_path: Path, user_id: str) -> bool:
         from istota.credentials.user_removal import delete_user_credentials  # noqa: PLC0415
 
         delete_user_credentials(conn, user_id)
+        # After the credentials, whose KV namespaces are deleted, not archived.
+        memory = removal_archive.archive_memory(conn, archive, user_id)
+        if any(memory.values()):
+            removal_archive.note(archive, "memory", memory)
         # A re-created user starts unlocked: the next `--managed` converge
         # records what it asserts again.
         set_managed_fields(conn, user_id, ())
@@ -1163,11 +1182,11 @@ def delete_profile(db_path: Path, user_id: str) -> bool:
             db.delete_scheduled_job(conn, job[0])
         # Each of these overlays adds a user for any row of theirs at load, so
         # one left behind brings the removed user back at the next restart.
-        conn.execute("DELETE FROM briefing_configs WHERE user_id = ?", (user_id,))
-        conn.execute("DELETE FROM user_resources WHERE user_id = ?", (user_id,))
-        cur = conn.execute(
-            "DELETE FROM user_profiles WHERE user_id = ?", (user_id,),
-        )
+        for table in ("briefing_configs", "user_resources"):
+            removal_archive.archive_rows(conn, archive, table, "user_id = ?", (user_id,))
+        removed = removal_archive.archive_rows(
+            conn, archive, "user_profiles", "user_id = ?", (user_id,),
+        ) > 0
         from .groups.system import sync_account_membership
         sync_account_membership(conn, user_id, enabled=False)
         # After the profile row, so the admin alert for an ownerless group is
@@ -1177,7 +1196,6 @@ def delete_profile(db_path: Path, user_id: str) -> bool:
 
         stopped = end_memberships_of_removed_account(conn, user_id)
         leave_every_room(conn, user_id)
-        removed = cur.rowcount > 0
     from istota.groups.rooms import signal_stopped_tasks  # noqa: PLC0415
     from istota.location import ingest_signal  # noqa: PLC0415
 

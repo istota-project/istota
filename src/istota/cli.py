@@ -2318,15 +2318,27 @@ def cmd_user_show(args):
 
 
 def cmd_user_remove(args):
-    """Remove a user_profiles row and what `user_profiles.delete_profile` removes with it."""
-    from . import user_profiles
+    """Remove a user and archive what was theirs (`maintenance.removal_archive`)."""
+    from .maintenance import removal_archive
 
     config = load_config(Path(args.config) if args.config else None)
-    db_path = config.db_path
-    if user_profiles.delete_profile(db_path, args.name):
+    try:
+        report = removal_archive.remove_user(config, args.name)
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        sys.exit(1)
+    if report.profile_removed:
         print(f"Removed profile row for {args.name!r}.")
     else:
         print(f"No profile row for {args.name!r}; removed anything else left under that id.")
+    for line in report.done:
+        print(f"Archived {line}")
+    print(f"Archive: {report.archive}")
+    if report.problems:
+        for line in report.problems:
+            print(f"Not finished: {line}", file=sys.stderr)
+        print("Run the same command again to finish; it resumes this archive.", file=sys.stderr)
+        sys.exit(2)
 
 
 #: `created_by` / `added_by` / `ended_by` for a write made through this CLI.
