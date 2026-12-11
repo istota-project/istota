@@ -306,3 +306,25 @@ class TestThePollIsGuarded:
         assert out["status"] == "ok"
         assert out["new_entries"] == 1
         assert feed_server.received == ["/feed.xml"]
+
+
+def test_entries_pages_by_value_and_id_as_the_body_documents(monkeypatch):
+    """ISSUE-1194's body sweep: `--after-value` / `--after-id` were documented
+    in skill.md and accepted by `feeds.cli`, but the skill's parser refused them."""
+    from istota.skills import feeds as skill
+
+    sent = []
+    monkeypatch.setattr(skill, "_run", lambda a: sent.append(a) or {"status": "ok"})
+    skill.main(["entries", "--after-value", "2026-08-01T00:00:00+00:00", "--after-id", "7"])
+    assert sent == [["entries", "--after-value", "2026-08-01T00:00:00+00:00", "--after-id", "7"]]
+
+
+def test_entries_paging_reaches_the_click_command(istota_config, capsys):
+    from istota.skills.feeds import _run, main
+
+    assert _run(["add", "--url", "https://feed.example.com/rss"])["status"] == "ok"
+    try:
+        main(["entries", "--after-value", "2026-08-01T00:00:00+00:00", "--after-id", "1"])
+    except SystemExit as e:
+        assert e.code in (0, None), capsys.readouterr()
+    assert json.loads(capsys.readouterr().out)["status"] == "ok"
