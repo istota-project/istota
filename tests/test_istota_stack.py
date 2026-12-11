@@ -4522,6 +4522,91 @@ class TestStaging:
         assert (fx.stack / "staging" / "x").is_dir()
 
 
+class TestReleaseKey:
+    """`release-key [--json]`: the key allowed_signers holds, its fingerprint,
+    the last rotation record adopted and every retired fingerprint, in history
+    order. Read-only, for the management role and the Mac CLI (the release key
+    rotation spec, "trust-signer and a read-only verb")."""
+
+    def _keys(self, fx, tmp_path):
+        return rotation.keygen(tmp_path / "key_a"), rotation.keygen(tmp_path / "key_b")
+
+    def _history(self, fx, *lines: str) -> None:
+        (fx.stack / "release-key-history").write_text("".join(f"{line}\n" for line in lines))
+
+    def test_an_install_with_no_history(self, fx):
+        result = fx.run("release-key")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert result.stdout.splitlines() == [
+            f"key={rotation.pub(fx.release_key)}",
+            f"fingerprint={rotation.fp(fx.release_key)}",
+            "sequence=0",
+        ]
+
+    def test_the_retired_keys_in_history_order(self, fx, tmp_path):
+        a, b = self._keys(fx, tmp_path)
+        self._history(
+            fx,
+            f"1 {rotation.fp(a)} {rotation.fp(b)} 2027-01-15T10:22:03Z rotation",
+            f"- {rotation.fp(b)} {rotation.fp(fx.release_key)} 2027-03-02T08:00:11Z trust-signer",
+        )
+        result = fx.run("release-key")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert result.stdout.splitlines() == [
+            f"key={rotation.pub(fx.release_key)}",
+            f"fingerprint={rotation.fp(fx.release_key)}",
+            "sequence=1",
+            f"retired={rotation.fp(a)}",
+            f"retired={rotation.fp(b)}",
+        ]
+
+    def test_json_is_the_same_as_one_object(self, fx, tmp_path):
+        a, b = self._keys(fx, tmp_path)
+        self._history(
+            fx,
+            f"1 {rotation.fp(a)} {rotation.fp(b)} 2027-01-15T10:22:03Z rotation",
+            f"2 {rotation.fp(b)} {rotation.fp(fx.release_key)} 2027-03-02T08:00:11Z rotation",
+        )
+        result = fx.run("release-key", "--json")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert json.loads(result.stdout) == {
+            "key": rotation.pub(fx.release_key),
+            "fingerprint": rotation.fp(fx.release_key),
+            "sequence": 2,
+            "retired": [rotation.fp(a), rotation.fp(b)],
+        }
+
+    def test_no_allowed_signers_prints_empty_values(self, fx):
+        (fx.stack / "allowed_signers").unlink()
+        result = fx.run("release-key")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert result.stdout.splitlines() == ["key=", "fingerprint=", "sequence=0"]
+        as_json = fx.run("release-key", "--json")
+        assert json.loads(as_json.stdout) == {"key": "", "fingerprint": "", "sequence": 0, "retired": []}
+
+    def test_a_line_that_does_not_parse_is_skipped_with_a_warning(self, fx, tmp_path):
+        a, b = self._keys(fx, tmp_path)
+        self._history(
+            fx,
+            f"7 {rotation.fp(b)} {rotation.fp(fx.release_key)} yesterday rotation",
+            f"1 {rotation.fp(a)} {rotation.fp(fx.release_key)} 2027-01-15T10:22:03Z rotation",
+        )
+        result = fx.run("release-key")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "line 1 does not parse" in result.stderr
+        assert result.stdout.splitlines()[2:] == ["sequence=1", f"retired={rotation.fp(a)}"]
+
+    @pytest.mark.parametrize("args", [("--yaml",), ("--json", "--json"), ("key",)])
+    def test_anything_else_is_a_usage_error(self, fx, args):
+        assert fx.run("release-key", *args).returncode == 64
+
+    def test_the_usage_block_documents_both_verbs(self):
+        """istota-mac's contract test holds its command table to this text."""
+        usage = SCRIPT.read_text().split("# --- end usage ---")[0]
+        assert "#   istota-stack release-key [--json]\n" in usage
+        assert "#   istota-stack trust-signer [--force] KEY\n" in usage
+
+
 class TestTheStackLock:
     """Every verb that writes takes one lock, `flock` on `.stack.lock`, so a
     config-apply cannot interleave with an update, a setup, a put-files or an
@@ -4577,7 +4662,7 @@ class TestTheStackLock:
         assert (fx.stack / "host.env").read_text() == before, args
 
     @pytest.mark.parametrize("args", [("exec", "istota", "doctor"), ("compose", "ps"), ("check-image",),
-                                      ("host-env", "INGRESS")])
+                                      ("host-env", "INGRESS"), ("release-key",), ("release-key", "--json")])
     def test_a_verb_that_writes_nothing_takes_no_lock(self, fx, args):
         held = HeldLock(self._lock(fx), "update")
         try:

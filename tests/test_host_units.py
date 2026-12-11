@@ -25,7 +25,7 @@ import yaml
 from istota.config import DevboxConfig
 from istota.lib.rclone_conf import render_webdav_remote
 from tests.support import rotation
-from tests.support.host_stubs import install_nft_stub
+from tests.support.host_stubs import install_flock, install_nft_stub
 
 REPO = Path(__file__).resolve().parent.parent
 HOST = REPO / "host"
@@ -1113,6 +1113,143 @@ def _provision_function(name: str) -> str:
     match = re.search(rf"^{name}\(\) \{{.*?^\}}", PROVISION.read_text(), re.M | re.S)
     assert match, f"provision.sh defines {name}"
     return match.group(0)
+
+
+class TestProvisionNeverWritesARetiredKey:
+    """provision.sh writes allowed_signers from host.env's RELEASE_SIGNING_KEY,
+    unless release-key-history retired that key: a restore installs a backup's
+    host.env and a stale role writes its own, and neither may put a retired key
+    back. What is retired is istota-stack's rule, asked through `release-key`;
+    these run provision.sh's own function against a stub stack directory, with
+    the repository's istota-stack and real keys."""
+
+    def _stack(self, tmp_path: Path, *, host_key: Path, allowed: Path | None, history: list[str]) -> Path:
+        stack = tmp_path / "srv"
+        stack.mkdir()
+        (stack / "host.env").write_text(f"INGRESS=local\nRELEASE_SIGNING_KEY={rotation.pub(host_key)}\nZRAM_ENABLED=0\n")
+        if allowed is not None:
+            (stack / "allowed_signers").write_text(f'releases namespaces="git,istota-images" {rotation.pub(allowed)}\n')
+        if history:
+            (stack / "release-key-history").write_text("".join(f"{line}\n" for line in history))
+        return stack
+
+    def _run(self, tmp_path: Path, stack: Path, *, stubs: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+        bindir = tmp_path / "bin"
+        bindir.mkdir(exist_ok=True)
+        install_flock(bindir)
+        for name, body in (stubs or {}).items():
+            _stub(bindir, name, body)
+        script = (
+            "set -euo pipefail\n"
+            'log() { echo "[provision] $*"; }\n'
+            'host_env() { awk -F= -v k="$1" \'$1 == k { sub(/^[^=]*=/, ""); v = $0 } END { if (v != "") print v }\' "$HOST_ENV"; }\n'
+            f"{_provision_function('changed_file')}\n"
+            f"{_provision_function('write_release_key')}\n"
+            'release_key_repaired=""\n'
+            'write_release_key "$(host_env RELEASE_SIGNING_KEY)"\n'
+            'echo "repaired=${release_key_repaired}"\n'
+        )
+        env = {"PATH": f"{bindir}:{os.environ['PATH']}", "HOME": str(tmp_path), "LANG": "C.UTF-8",
+               "STACK": str(stack), "HOST_ENV": str(stack / "host.env"), "HERE": str(HOST),
+               "ISTOTA_STACK_LOCK_WAIT": "5", "ISTOTA_MOUNT_DIR": str(tmp_path / "mount")}
+        return subprocess.run(["bash", "-c", f'STACK="$STACK"; HOST_ENV="$HOST_ENV"; HERE="$HERE"\n{script}'],
+                              env=env, capture_output=True, text=True, timeout=60)
+
+    @staticmethod
+    def _signers(key: Path) -> str:
+        return f'releases namespaces="git,istota-images" {rotation.pub(key)}\n'
+
+    @staticmethod
+    def _host_env_key(stack: Path) -> str:
+        return re.search(r"^RELEASE_SIGNING_KEY=(.*)$", (stack / "host.env").read_text(), re.M).group(1)
+
+    def test_a_retired_key_in_host_env_is_replaced_by_the_current_one(self, tmp_path):
+        a = rotation.keygen(tmp_path / "key_a")
+        b = rotation.keygen(tmp_path / "key_b")
+        history = [f"1 {rotation.fp(a)} {rotation.fp(b)} 2027-01-15T10:22:03Z rotation"]
+        stack = self._stack(tmp_path, host_key=a, allowed=b, history=history)
+        result = self._run(tmp_path, stack)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert (stack / "allowed_signers").read_text() == self._signers(b)
+        assert self._host_env_key(stack) == rotation.pub(b)
+        assert "INGRESS=local" in (stack / "host.env").read_text() and "ZRAM_ENABLED=0" in (stack / "host.env").read_text()
+        assert f"RELEASE_SIGNING_KEY in host.env is a retired key ({rotation.fp(a)}); kept {rotation.fp(b)} from allowed_signers" in result.stdout
+        assert (stack / "release-key-history").read_text().splitlines() == history
+        assert "repaired=1" in result.stdout
+
+    @pytest.mark.parametrize("allowed", ["retired", "missing"])
+    def test_with_no_current_key_to_keep_nothing_is_written(self, tmp_path, allowed):
+        a = rotation.keygen(tmp_path / "key_a")
+        b = rotation.keygen(tmp_path / "key_b")
+        history = [f"1 {rotation.fp(a)} {rotation.fp(b)} 2027-01-15T10:22:03Z rotation"]
+        stack = self._stack(tmp_path, host_key=a, allowed=a if allowed == "retired" else None, history=history)
+        host_env = (stack / "host.env").read_text()
+        result = self._run(tmp_path, stack)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "WARNING" in result.stdout and "istota-stack trust-signer" in result.stdout
+        assert (stack / "host.env").read_text() == host_env
+        if allowed == "retired":
+            assert (stack / "allowed_signers").read_text() == self._signers(a)
+        else:
+            assert not (stack / "allowed_signers").exists()
+        assert (stack / "release-key-history").read_text().splitlines() == history
+        assert "repaired=\n" in result.stdout
+
+    def test_a_new_key_is_written_with_a_provision_line(self, tmp_path):
+        a = rotation.keygen(tmp_path / "key_a")
+        b = rotation.keygen(tmp_path / "key_b")
+        stack = self._stack(tmp_path, host_key=b, allowed=a, history=[])
+        result = self._run(tmp_path, stack)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert (stack / "allowed_signers").read_text() == self._signers(b)
+        (line,) = (stack / "release-key-history").read_text().splitlines()
+        assert re.fullmatch(
+            rf"- {re.escape(rotation.fp(a))} {re.escape(rotation.fp(b))} "
+            r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ provision", line), line
+        # istota-stack's own reader takes the line provision.sh wrote.
+        read = subprocess.run(["bash", str(HOST / "istota-stack"), "release-key"], capture_output=True, text=True,
+                              env={**os.environ, "ISTOTA_STACK_DIR": str(stack),
+                                   "ISTOTA_MOUNT_DIR": str(tmp_path / "mount")}, timeout=60)
+        assert f"retired={rotation.fp(a)}" in read.stdout.splitlines(), read.stdout + read.stderr
+
+    def test_the_same_key_writes_no_line(self, tmp_path):
+        a = rotation.keygen(tmp_path / "key_a")
+        stack = self._stack(tmp_path, host_key=a, allowed=a, history=[])
+        result = self._run(tmp_path, stack)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert (stack / "allowed_signers").read_text() == self._signers(a)
+        assert not (stack / "release-key-history").exists()
+
+    def test_a_key_brought_back_by_trust_signer_is_written(self, tmp_path):
+        """A line moving back to a key makes it current again."""
+        a = rotation.keygen(tmp_path / "key_a")
+        b = rotation.keygen(tmp_path / "key_b")
+        history = [f"1 {rotation.fp(a)} {rotation.fp(b)} 2027-01-15T10:22:03Z rotation",
+                   f"- {rotation.fp(b)} {rotation.fp(a)} 2027-03-02T08:00:11Z trust-signer"]
+        stack = self._stack(tmp_path, host_key=a, allowed=a, history=history)
+        result = self._run(tmp_path, stack)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "retired" not in result.stdout
+        assert (stack / "allowed_signers").read_text() == self._signers(a)
+
+    def test_without_a_fingerprint_it_writes_as_before(self, tmp_path):
+        """ssh-keygen missing or failing: the walk is the safety, not provision."""
+        a = rotation.keygen(tmp_path / "key_a")
+        b = rotation.keygen(tmp_path / "key_b")
+        history = [f"1 {rotation.fp(a)} {rotation.fp(b)} 2027-01-15T10:22:03Z rotation"]
+        stack = self._stack(tmp_path, host_key=a, allowed=b, history=history)
+        result = self._run(tmp_path, stack, stubs={"ssh-keygen": "exit 127\n"})
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "WARNING" in result.stdout
+        assert (stack / "allowed_signers").read_text() == self._signers(a)
+
+    def test_provision_writes_the_key_through_it(self):
+        text = PROVISION.read_text()
+        assert 'write_release_key "$signing_key"' in text
+        call = text.index('write_release_key "$signing_key"')
+        assert text.index('[ -z "$release_key_repaired" ] || digest="$(inputs_digest)"') > call
+        header = text.split("set -euo pipefail", 1)[0]
+        assert "release-key-history" in header
 
 
 class TestTheOfflineRule:
@@ -2825,7 +2962,7 @@ class TestEveryAllowedSignersWriterTrustsTheKeyForImages:
 
     WRITERS = [
         ("host/provision.sh", 'changed_file "${STACK}/allowed_signers" "releases namespaces=\\"git,istota-images\\" ${signing_key}"'),
-        ("host/istota-stack", "printf 'releases namespaces=\"git,istota-images\" %s\\n' \"${pair#*=}\" > \"$ALLOWED_SIGNERS\""),
+        ("host/istota-stack", "printf 'releases namespaces=\"git,istota-images\" %s\\n' \"$1\" > \"$ALLOWED_SIGNERS\""),
         ("host/istota-stack", "printf 'releases namespaces=\"git,istota-images\" %s\\n' \"$head\" > \"$tmp\""),
         ("host/istota-stack", "printf 'releases namespaces=\"git,istota-images\" %s\\n' \"$head\" > \"${scratch}/allowed_signers\""),
         ("host/lima/istota.yaml", "printf 'releases namespaces=\"git,istota-images\" %s\\n' \"$SIGNING_KEY\" > \"$ALLOWED_SIGNERS\""),

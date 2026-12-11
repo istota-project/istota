@@ -9,10 +9,12 @@ tag another key signed, and it may not move a tag the checkout already has.
 `--bundle` with `--unsigned` is refused outright, since the app never installs
 an unsigned tag. Each refusal leaves `.env`, the checkout and Docker alone.
 
-`trust-signer KEY` is the only way the release key changes on an existing
-install: it prints the new key's fingerprint and replaces `allowed_signers` and
-the host.env line provision.sh rewrites it from. Not claimed: protection from a
-caller allowed to run it.
+`trust-signer [--force] KEY` is how the release key changes by hand on an
+existing install (an update following a signed rotation is the other way): it
+prints the new key's fingerprint, replaces `allowed_signers` and the host.env
+line provision.sh rewrites it from, records the change in
+`release-key-history`, and refuses a key that history retired unless given
+`--force`. Not claimed: protection from a caller allowed to run it.
 
 The fixture repository, the signing keys and the docker stub are
 `tests/test_istota_stack.py`'s. The negative control is
@@ -21,6 +23,7 @@ The fixture repository, the signing keys and the docker stub are
 
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -28,7 +31,7 @@ from pathlib import Path
 import pytest
 
 from tests import test_istota_stack as stack_tests
-from tests.support import parity
+from tests.support import parity, rotation
 
 # The same fixture: the origin repository, the stack directory, the keys and
 # the recording docker stub.
@@ -220,5 +223,69 @@ class TestTrustSigner:
         assert (fx.stack / "allowed_signers").read_text() == signers
         assert (fx.stack / "host.env").read_text() == host_env
 
-    def test_it_takes_one_key(self, fx):
-        assert fx.run("trust-signer").returncode == 64
+    @pytest.mark.parametrize("args", [(), ("--force",), ("{pub}", "{pub}"), ("--force", "{pub}", "{pub}")])
+    def test_it_takes_one_key(self, fx, args):
+        pub = rotation.pub(fx.other_key)
+        assert fx.run("trust-signer", *(arg.format(pub=pub) for arg in args)).returncode == 64
+
+
+def _history(fx: Fixture) -> list[str]:
+    path = fx.stack / "release-key-history"
+    return path.read_text().splitlines() if path.exists() else []
+
+
+def _release_key_lines(fx: Fixture) -> list[str]:
+    result = fx.run("release-key")
+    assert result.returncode == 0, result.stdout + result.stderr
+    return result.stdout.splitlines()
+
+
+class TestTrustSignerKeepsTheHistory:
+    """trust-signer records a change of key in release-key-history, so a key it
+    replaced counts as retired, and it refuses a retired key unless `--force`
+    says that is meant (the release key rotation spec, "trust-signer and a
+    read-only verb"). The fixture's allowed_signers holds `release_key`."""
+
+    def test_a_new_key_appends_a_trust_signer_line(self, fx):
+        result = fx.run("trust-signer", rotation.pub(fx.other_key))
+        assert result.returncode == 0, result.stdout + result.stderr
+        (line,) = _history(fx)
+        assert re.fullmatch(
+            rf"- {re.escape(rotation.fp(fx.release_key))} {re.escape(rotation.fp(fx.other_key))} "
+            r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ trust-signer", line), line
+        assert f"retired={rotation.fp(fx.release_key)}" in _release_key_lines(fx)
+
+    def test_the_key_it_already_trusts_adds_no_line(self, fx):
+        result = fx.run("trust-signer", rotation.pub(fx.release_key))
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert _history(fx) == []
+
+    def test_a_retired_key_is_refused_and_named(self, fx):
+        line = f"1 {rotation.fp(fx.other_key)} {rotation.fp(fx.release_key)} 2027-01-15T10:22:03Z rotation"
+        (fx.stack / "release-key-history").write_text(line + "\n")
+        signers = (fx.stack / "allowed_signers").read_text()
+        host_env = (fx.stack / "host.env").read_text()
+        result = fx.run("trust-signer", rotation.pub(fx.other_key))
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert rotation.fp(fx.other_key) in result.stderr
+        assert "record 1" in result.stderr and "--force" in result.stderr
+        assert (fx.stack / "allowed_signers").read_text() == signers
+        assert (fx.stack / "host.env").read_text() == host_env
+        assert _history(fx) == [line]
+
+    def test_force_brings_a_retired_key_back(self, fx):
+        line = f"1 {rotation.fp(fx.other_key)} {rotation.fp(fx.release_key)} 2027-01-15T10:22:03Z rotation"
+        (fx.stack / "release-key-history").write_text(line + "\n")
+        result = fx.run("trust-signer", "--force", rotation.pub(fx.other_key))
+        assert result.returncode == 0, result.stdout + result.stderr
+        pubkey = rotation.pub(fx.other_key)
+        assert (fx.stack / "allowed_signers").read_text() == f'releases namespaces="git,istota-images" {pubkey}\n'
+        assert f"RELEASE_SIGNING_KEY={pubkey}" in (fx.stack / "host.env").read_text().splitlines()
+        first, second = _history(fx)
+        assert first == line
+        assert second.startswith(f"- {rotation.fp(fx.release_key)} {rotation.fp(fx.other_key)} ")
+        assert second.endswith(" trust-signer")
+        # The key brought back is current again; the one it replaced is retired.
+        lines = _release_key_lines(fx)
+        assert f"fingerprint={rotation.fp(fx.other_key)}" in lines
+        assert [entry for entry in lines if entry.startswith("retired=")] == [f"retired={rotation.fp(fx.release_key)}"]

@@ -22,9 +22,13 @@
 #                               the stack then runs, and Chrome as istota-browser:<tag>
 #   istota-stack local-layers --status
 #                               one JSON line per layer: absent, building, ready or failed
-#   istota-stack trust-signer KEY
+#   istota-stack trust-signer [--force] KEY
 #                               print the fingerprint of KEY, one line of an SSH public
-#                               key, and make it the one key releases are verified against
+#                               key, and make it the one key releases are verified against;
+#                               a key release-key-history retired is refused without --force
+#   istota-stack release-key [--json]
+#                               print the release key, its fingerprint, the last rotation
+#                               record adopted and each retired fingerprint; changes nothing
 #   istota-stack latest-tag     print the name update --unsigned latest would install; changes nothing
 #   istota-stack browser-grant-addresses   print what the browser's private hosts resolve to, for the firewall
 #   istota-stack rollback       back to the previous tag, if its image can run the database;
@@ -160,7 +164,11 @@
 # reached. Only a tag that verifies moves the install, which writes host.env,
 # then release-key-history, then allowed_signers. An update writes
 # allowed_signers only to follow a rotation signed by the key it holds;
-# `update --unsigned` and rollback never walk.
+# `update --unsigned` and rollback never walk. trust-signer and provision.sh
+# record their changes of key in release-key-history too; a key a line moved
+# away from and no later line moved back to is retired, which trust-signer
+# refuses without --force and provision.sh never writes into allowed_signers.
+# `release-key` prints the key, the last record adopted and the retired keys.
 #
 # `update <tag> --images DIR` changes only where the images come from. After the
 # tag is verified, DIR's images-<tag>.json must carry a good SSH signature in the
@@ -3678,19 +3686,55 @@ cmd_host_env() {
     # signed tag before provision.sh runs.
     for pair in "$@"; do
         if [ "${pair%%=*}" = RELEASE_SIGNING_KEY ] && [ -n "${pair#*=}" ]; then
-            printf 'releases namespaces="git,istota-images" %s\n' "${pair#*=}" > "$ALLOWED_SIGNERS"
-            chmod 0644 "$ALLOWED_SIGNERS"
+            write_allowed_signers "${pair#*=}"
         fi
     done
 }
 
+# allowed_signers' one line for key $1, in the form provision.sh writes.
+write_allowed_signers() {
+    printf 'releases namespaces="git,istota-images" %s\n' "$1" > "$ALLOWED_SIGNERS"
+    chmod 0644 "$ALLOWED_SIGNERS"
+}
+
+# One release-key-history line for a change no rotation record made:
+# FROM_FP TO_FP SOURCE. provision.sh writes the same line for its own.
+record_release_key_change() {
+    printf -- '- %s %s %s %s\n' "$1" "$2" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$3" >> "$RELEASE_KEY_HISTORY" \
+        && chmod 0644 "$RELEASE_KEY_HISTORY"
+}
+
+# What retired fingerprint $1, from the last history line that moved away from it.
+retired_by() {
+    local line seq when source
+    line="$(release_key_history_lines 2>/dev/null | awk -v fp="$1" '$2 == fp { last = $0 } END { if (last != "") print last }')"
+    [ -n "$line" ] || return 0
+    read -r seq _ _ when source <<<"$line"
+    if [ "$seq" = "-" ]; then
+        echo "retired by ${source} on ${when}"
+    else
+        echo "retired by rotation record ${seq} on ${when}"
+    fi
+}
+
 # The release key, replaced by hand: the way it changes on an existing install
 # other than an update following a rotation the key it holds signed. Printed
-# first, so the caller can show what it is about to trust. host.env is written
-# too, or provision.sh puts the old key back.
+# first, so the caller can show what it is about to trust. Written in the
+# rotation's order, host.env, then the history, then allowed_signers, so a stop
+# between two writes is one provision.sh or update repairs. A key the history
+# retired is refused without --force: the role or a restore holding it is the
+# usual way one comes back by mistake.
 cmd_trust_signer() {
-    [ "$#" -eq 1 ] || { usage >&2; exit 64; }
-    local key="$1" fingerprint previous rc=0
+    local allow_retired="" key="" count=0 arg fingerprint new_fp previous previous_fp="" retired rc=0
+    for arg in "$@"; do
+        if [ "$arg" = --force ]; then
+            allow_retired=1
+        else
+            key="$arg"
+            count=$((count + 1))
+        fi
+    done
+    [ "$count" -eq 1 ] || { usage >&2; exit 64; }
     check_bare_key "$key" || rc=$?
     case "$rc" in
         0) ;;
@@ -3699,12 +3743,59 @@ cmd_trust_signer() {
     esac
     fingerprint="$(printf '%s\n' "$key" | ssh-keygen -l -f - 2>/dev/null)" \
         || die "that is not an SSH public key ssh-keygen can read; allowed_signers is unchanged."
-    previous="$(awk '{ $1 = ""; $2 = ""; print }' "$ALLOWED_SIGNERS" 2>/dev/null \
-        | ssh-keygen -l -f - 2>/dev/null || true)"
+    new_fp="$(key_fingerprint "$key")" \
+        || die "that is not an SSH public key ssh-keygen can read; allowed_signers is unchanged."
+    retired="$(retired_fingerprints 2>/dev/null)"
+    if [ -z "$allow_retired" ] && grep -qxF -- "$new_fp" <<<"$retired"; then
+        die "${new_fp} is a retired release key ($(retired_by "$new_fp")); trust-signer --force puts it back. allowed_signers is unchanged."
+    fi
+    previous="$(allowed_signers_key)"
+    if [ -n "$previous" ]; then
+        previous_fp="$(key_fingerprint "$previous")" || previous_fp=""
+    fi
     echo "release key: ${fingerprint}"
-    [ -z "$previous" ] || echo "replacing:   ${previous}"
-    cmd_host_env "RELEASE_SIGNING_KEY=${key}"
+    [ -z "$previous" ] || echo "replacing:   $(printf '%s\n' "$previous" | ssh-keygen -l -f - 2>/dev/null || true)"
+    file_set "$HOST_ENV" "RELEASE_SIGNING_KEY=${key}"
+    if [ -n "$previous_fp" ] && [ "$previous_fp" != "$new_fp" ]; then
+        record_release_key_change "$previous_fp" "$new_fp" trust-signer \
+            || die "could not append to ${RELEASE_KEY_HISTORY}; host.env names the new key, and the next provision.sh writes allowed_signers from it."
+    fi
+    write_allowed_signers "$key"
     log "releases are verified against this key from now on"
+}
+
+# The release key this install trusts, for the management role and the Mac
+# CLI to compare theirs with: allowed_signers' key and fingerprint, the last
+# rotation record adopted and every retired fingerprint, in history order.
+# Reads only, so it takes no lock.
+cmd_release_key() {
+    local json="" key fp="" seq retired
+    case "$#:${1:-}" in
+        0:) ;;
+        1:--json) json=1 ;;
+        *) usage >&2; exit 64 ;;
+    esac
+    key="$(allowed_signers_key)"
+    if [ -n "$key" ]; then
+        fp="$(key_fingerprint "$key")" || fp=""
+    fi
+    seq="$(last_rotation_sequence)"
+    # The history's warnings once, from the line above.
+    retired="$(retired_fingerprints 2>/dev/null)"
+    if [ -n "$json" ]; then
+        # shellcheck disable=SC2086 # one argument per retired fingerprint
+        python3 -I -c '
+import json, sys
+key, fp, seq, *retired = sys.argv[1:]
+print(json.dumps({"key": key, "fingerprint": fp, "sequence": int(seq), "retired": retired}))
+' "$key" "$fp" "$seq" $retired
+        return 0
+    fi
+    printf 'key=%s\nfingerprint=%s\nsequence=%s\n' "$key" "$fp" "$seq"
+    local item
+    while IFS= read -r item; do
+        [ -z "$item" ] || printf 'retired=%s\n' "$item"
+    done <<<"$retired"
 }
 
 # Move a path the Mac CLI copied into the VM into a fresh directory under
@@ -4775,6 +4866,7 @@ main() {
         compose) compose "$@" ;;
         host-env) cmd_host_env "$@" ;;
         trust-signer) cmd_trust_signer "$@" ;;
+        release-key) cmd_release_key "$@" ;;
         local-layers) cmd_local_layers "$@" ;;
         stage) cmd_stage "$@" ;;
         unstage) cmd_unstage "$@" ;;
