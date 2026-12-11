@@ -3690,13 +3690,69 @@ retire_path() {
     fi
 }
 
+# The old role made its containers, volumes and networks with compose, as two
+# projects: NS (the browser, from its directory /srv/app/NS) and NS-devbox (the
+# devbox file's own name). Only those labels say an object is NS's: a name
+# prefix also takes another install whose name starts with NS- or NS_ (#1179).
+retire_docker_ls() {
+    local label='{{.Label "com.docker.compose.project"}}'
+    case "$1" in
+        container) docker ps -a --format "{{.Names}}	${label}" ;;
+        volume) docker volume ls --format "{{.Name}}	${label}" ;;
+        network) docker network ls --format "{{.Name}}	${label}" ;;
+    esac
+}
+
+# Fills RETIRE_DOCKER with "kind name" lines, before anything is removed.
+# Refuses when nothing carries either label but objects with no compose project
+# are named like NS's, rather than guessing from the name whose they are.
+RETIRE_DOCKER=""
+retire_docker_plan() {
+    local ns="$1" kind name project unlabelled=""
+    RETIRE_DOCKER=""
+    command -v docker >/dev/null 2>&1 || return 0
+    for kind in container volume network; do
+        while IFS=$'\t' read -r name project; do
+            [ -n "$name" ] || continue
+            if [ "$project" = "$ns" ] || [ "$project" = "${ns}-devbox" ]; then
+                RETIRE_DOCKER="${RETIRE_DOCKER}${kind} ${name}"$'\n'
+            elif [ -z "$project" ] && { [[ "$name" == "${ns}-"* ]] || [[ "$name" == "${ns}_"* ]]; }; then
+                unlabelled="${unlabelled} ${name}"
+            fi
+        done < <(retire_docker_ls "$kind" 2>/dev/null || true)
+    done
+    if [ -z "$RETIRE_DOCKER" ] && [ -n "$unlabelled" ]; then
+        die "no Docker container, volume or network carries the compose project ${ns} or ${ns}-devbox, and these are named like ${ns}'s with no compose project:${unlabelled}. Remove them by hand if they are ${ns}'s, then run this again. Nothing was removed."
+    fi
+}
+
+retire_docker() {
+    local ns="$1" kind name
+    if [ -z "$RETIRE_DOCKER" ]; then
+        log "  no Docker container, volume or network carries the compose project ${ns} or ${ns}-devbox"
+    fi
+    for kind in container volume network; do
+        while read -r _ name; do
+            case "$kind" in
+                container) retire_run docker rm -f "$name" ;;
+                volume) retire_run docker volume rm "$name" ;;
+                network) retire_run docker network rm "$name" ;;
+            esac
+        done < <(printf '%s' "$RETIRE_DOCKER" | grep "^${kind} " || true)
+    done
+    # The browser's image, which compose named after its project and service.
+    docker image ls --format '{{.Repository}}:{{.Tag}}' 2>/dev/null \
+        | grep -E "^${ns}[-_]browser:" \
+        | while read -r name; do retire_run docker image rm "$name"; done || true
+}
+
 # Remove what the old Ansible role installed for namespace NS, once the stack
 # runs in its place: units, crons, scripts, its /etc and /var/lib directories,
 # the service user and its home, its containers, volumes, networks and images,
 # its host nginx site and its ufw rule for the Docker range. What the stack
 # took over under the same names (mount-nextcloud.service, zram) is left.
 cmd_retire_bare_metal() {
-    local ns="" unit name home domain line number
+    local ns="" unit name home domain line number other
     while [ "$#" -gt 0 ]; do
         case "$1" in
             --namespace) ns="${2:-}"; shift 2 || { usage >&2; exit 64; } ;;
@@ -3713,7 +3769,17 @@ cmd_retire_bare_metal() {
         if systemctl is-active --quiet "${ns}-${unit}.service" || systemctl is-enabled --quiet "${ns}-${unit}.service"; then
             die "${ns}-${unit}.service is still enabled or running; the export stops and disables it. Nothing was removed."
         fi
+        if [ -e "${RETIRE_ROOT}/etc/systemd/system/${ns}-devbox-${unit}.service" ]; then
+            die "an install named ${ns}-devbox is on this host (${ns}-devbox-${unit}.service), and its compose project has the name of ${ns}'s devboxes. Nothing was removed."
+        fi
+        case "$ns" in
+            ?*-devbox)
+                if [ -e "${RETIRE_ROOT}/etc/systemd/system/${ns%-devbox}-${unit}.service" ]; then
+                    die "an install named ${ns%-devbox} is on this host (${ns%-devbox}-${unit}.service), and its devboxes' compose project has the name of ${ns}'s. Nothing was removed."
+                fi ;;
+        esac
     done
+    retire_docker_plan "$ns"
 
     log "retiring ${ns}${RETIRE_DRY:+ (dry run, nothing removed)}:"
     for unit in scheduler web webhooks whatsapp-baileys devbox-iptables; do
@@ -3733,7 +3799,19 @@ cmd_retire_bare_metal() {
     for name in "${ns}" "${ns}-run" "${ns}-backup.sh" "${ns}-browser-watchdog" "${ns}-git-credential" "${ns}-update.sh"; do
         retire_path "/usr/local/bin/${name}"
     done
-    retire_path /usr/local/sbin/istota-devbox-iptables
+    # One path for every install on the host; another's unit may still run it.
+    other=""
+    for unit in "${RETIRE_ROOT}"/etc/systemd/system/*-devbox-iptables.service; do
+        case "${unit##*/}" in
+            "${ns}-devbox-iptables.service") ;;
+            *-devbox-iptables.service) [ ! -e "$unit" ] || other="${unit##*/}" ;;
+        esac
+    done
+    if [ -n "$other" ]; then
+        log "  /usr/local/sbin/istota-devbox-iptables is left: ${other} runs it"
+    else
+        retire_path /usr/local/sbin/istota-devbox-iptables
+    fi
     retire_path "/etc/${ns}"
     retire_path "/var/lib/${ns}"
 
@@ -3754,18 +3832,11 @@ cmd_retire_bare_metal() {
         ufw status numbered 2>/dev/null \
             | grep -F "# Docker containers (${ns})" \
             | sed -n 's/^\[ *\([0-9][0-9]*\)\].*/\1/p' | sort -rn \
-            | while read -r number; do retire_run ufw --force delete "$number"; done
+            | while read -r number; do retire_run ufw --force delete "$number"; done || true
     fi
 
     if command -v docker >/dev/null 2>&1; then
-        docker ps -a --format '{{.Names}}' 2>/dev/null | grep -E "^${ns}-" \
-            | while read -r name; do retire_run docker rm -f "$name"; done
-        docker volume ls --format '{{.Name}}' 2>/dev/null | grep -E "^${ns}[-_]" \
-            | while read -r name; do retire_run docker volume rm "$name"; done
-        docker network ls --format '{{.Name}}' 2>/dev/null | grep -E "^${ns}[-_]" \
-            | while read -r name; do retire_run docker network rm "$name"; done
-        docker image ls --format '{{.Repository}}:{{.Tag}}' 2>/dev/null | grep -E "^${ns}-" \
-            | while read -r name; do retire_run docker image rm "$name"; done
+        retire_docker "$ns"
     fi
 
     line="$(getent passwd "$ns" || true)"
