@@ -71,9 +71,20 @@ def plugin_name_problem(name: object) -> str | None:
     return None
 
 
+#: What `site` imports by itself at interpreter start, after the `.pth` has put
+#: the plugins tree on the path: a package of either name would run in every
+#: process, web included (#1238).
+STARTUP_HOOK_MODULES = frozenset({"sitecustomize", "usercustomize"})
+
+
 def valid_plugin_value(value: object) -> bool:
-    """Whether an entry point value names one top-level package, no attribute."""
-    return isinstance(value, str) and MODULE_NAME_RE.fullmatch(value) is not None
+    """Whether an entry point value names one top-level package, no attribute,
+    and not one the interpreter imports at startup."""
+    return (
+        isinstance(value, str)
+        and MODULE_NAME_RE.fullmatch(value) is not None
+        and value not in STARTUP_HOOK_MODULES
+    )
 
 
 def normalize_dist_name(name: str) -> str:

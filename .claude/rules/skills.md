@@ -50,7 +50,7 @@ Eager rules, in order: (1) `always_include`; (2) `source_type in source_types`; 
 
 ### The untrusted fence: `lib/untrusted.py`
 
-Reasoning in `.claude/rules/leaf-modules.md`. Users: `skills/nextcloud` (`NEXTCLOUD CONTENT`), `skills/rooms` (`ROOM NAME`), `skills/email` (`EMAIL CONTENT`); Room labels differ on purpose: a registry name typed in web chat is not Nextcloud content, and `tests/test_storage_identity.py` forbids "Nextcloud" in bodies other than `files` and `nextcloud`.
+Reasoning in `.claude/rules/leaf-modules.md`. Users: `skills/nextcloud` (`NEXTCLOUD CONTENT`), `skills/rooms` (`ROOM NAME`), `skills/email` (`EMAIL CONTENT`), and through `redact_markers` with a fence of their own, `skills/tasks` (`TRANSCRIPT CONTENT`) and `image_attachments` (`IMAGE TEXT`); Room labels differ on purpose: a registry name typed in web chat is not Nextcloud content, and `tests/test_storage_identity.py` forbids "Nextcloud" in bodies other than `files` and `nextcloud`.
 
 **Residual:** `email` leaves `subject` and `from` unfenced on `list`, `search` and `newsletters` (`signup-inbox` fences them). Predates ISSUE-512; fencing changes every listing's shape, a surface decision.
 
