@@ -245,6 +245,7 @@ class Invoice:
     company: CompanyConfig
     items: list[InvoiceLineItem]
     total: float
+    currency: str  # resolve_currency's answer for the entity; no default, so none is forgotten
     group_name: str = ""
 
 

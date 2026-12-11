@@ -13,9 +13,7 @@ from datetime import date
 
 from istota.money import db, work
 from istota.money.core.invoice_matching import OpenInvoice
-from istota.money.core.invoicing import (
-    build_line_items, resolve_bank_account, resolve_invoice_entity,
-)
+from istota.money.core.invoicing import resolve_bank_account, resolve_invoice_entity
 
 
 def validate_payment_detection(company, ledgers, *, previous=None):
@@ -69,12 +67,12 @@ def open_invoice(config, number, entries, *, total, entity, automatic=False, led
     ``total`` and ``entity`` are the invoice's stored total and entity, what it
     billed and who it was issued by; the entries only decide whether it is
     still open and eligible. An empty stored entity resolves from the first
-    entry (ISSUE-1056).
+    entry (ISSUE-1056). A ``_manual`` line is billable (ISSUE-1221); a line
+    whose service has left the config is not, and keeps the invoice out.
     """
     if not entries or any(e.paid_date is not None for e in entries):
         return None
-    items = build_line_items(entries, config.services)
-    if not items or len(items) != len(entries):
+    if any(e.service != "_manual" and e.service not in config.services for e in entries):
         return None
     issued_under = entity
     entity = resolve_invoice_entity(config, issued_under, entries)
