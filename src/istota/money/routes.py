@@ -374,19 +374,23 @@ async def api_postings(
     ledger: str | None = None,
     user_ctx: UserContext = Depends(get_user_config),
 ):
-    from istota.money.core.ledger import run_bean_query, _sanitize_bql_string
+    from datetime import date as calendar_date
+
+    from istota.money.core.ledger import bql_equals, run_bean_query
 
     ledger_path = _resolve_user_ledger(user_ctx, ledger)
     if not ledger_path:
         return JSONResponse({"error": "ledger not found"}, status_code=404)
+    try:
+        day = calendar_date.fromisoformat(date)
+    except ValueError:
+        return JSONResponse({"status": "error", "error": "invalid date"}, status_code=400)
 
-    conditions = [f"date = {date}"]
+    conditions = [f"date = {day.isoformat()}"]
     if payee:
-        safe = _sanitize_bql_string(payee)
-        conditions.append(f"payee = '{safe}'")
+        conditions.append(bql_equals("payee", payee))
     if narration:
-        safe = _sanitize_bql_string(narration)
-        conditions.append(f"narration = '{safe}'")
+        conditions.append(bql_equals("narration", narration))
 
     where = " WHERE " + " AND ".join(conditions)
     need_grouping = bool(account and position)

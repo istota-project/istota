@@ -1198,7 +1198,7 @@ def query_se_income(
     with neither raises ``UnconvertedCurrencyError`` rather than being dropped
     or guessed at.
     """
-    from istota.money.core.ledger import _sanitize_bql_string, run_bean_query
+    from istota.money.core.ledger import bql_regex, run_bean_query
 
     year = config.tax_year
     end_month = max(1, min(12, through_month))
@@ -1212,7 +1212,7 @@ def query_se_income(
         # Anchor with ^ to avoid matching e.g. Assets:SK-Income-Fidelity. The
         # group holds the anchor over an alternation in a pattern.
         matches = " OR ".join(
-            f"account ~ '^(?:{_sanitize_bql_string(acct)})'" for acct in patterns
+            f"account ~ {bql_regex('^(?:' + acct + ')')}" for acct in patterns
         )
         # Grouped by the posting's own currency and by what convert() made of
         # it. A USD posting counts as posted, even with a price in another

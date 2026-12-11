@@ -170,9 +170,50 @@ def account_rows_for_year(ledger_path: Path, year: int, *, today: date) -> list[
     return rows
 
 
-def _sanitize_bql_string(value: str) -> str:
-    """Escape single quotes in a value interpolated into a BQL query string."""
-    return value.replace("'", "''")
+def bql_string(value: str) -> str:
+    """A BQL string literal holding ``value`` exactly.
+
+    beanquery reads ``'...'`` and ``"..."`` with no escape in either: a doubled
+    quote stays two characters. So the value goes in the quote it does not
+    contain, and a value holding both has no literal (``ValueError``).
+    """
+    if "'" not in value:
+        return f"'{value}'"
+    if '"' not in value:
+        return f'"{value}"'
+    raise ValueError("BQL has no string literal for a value holding both quote characters")
+
+
+def bql_regex(pattern: str) -> str:
+    """A BQL string literal for a regular expression, any quotes kept.
+
+    A pattern holding both quote characters is double-quoted with each ``"``,
+    escaped or not, written as the regex escape ``\\x22``.
+    """
+    if "'" not in pattern or '"' not in pattern:
+        return bql_string(pattern)
+    out = []
+    i = 0
+    while i < len(pattern):
+        char = pattern[i]
+        if char == "\\" and i + 1 < len(pattern):
+            pair = pattern[i:i + 2]
+            out.append(r"\x22" if pair == '\\"' else pair)
+            i += 2
+            continue
+        out.append(r"\x22" if char == '"' else char)
+        i += 1
+    return '"' + "".join(out) + '"'
+
+
+def bql_equals(column: str, value: str) -> str:
+    """A BQL condition that ``column`` equals ``value``, whatever quotes it holds."""
+    try:
+        return f"{column} = {bql_string(value)}"
+    except ValueError:
+        # BQL's ~ ignores case, so the value is held case-sensitive.
+        pattern = "^(?-i:" + re.escape(value) + r")\Z"
+        return f"{column} ~ {bql_regex(pattern)}"
 
 
 def exact_account_pattern(account: str) -> str:
@@ -197,21 +238,23 @@ def search_transactions(
     """
     conditions = []
     if account:
-        safe = _sanitize_bql_string(account)
-        conditions.append(f"account ~ '{safe}'")
+        conditions.append(f"account ~ {bql_regex(account)}")
     if exact_account:
-        safe = _sanitize_bql_string(exact_account_pattern(exact_account))
-        conditions.append(f"account ~ '{safe}'")
+        conditions.append(f"account ~ {bql_regex(exact_account_pattern(exact_account))}")
     if not account and not exact_account:
         conditions.append("account ~ '^(Income|Expenses):'")
     if year:
         conditions.append(f"year = {int(year)}")
     if text:
-        safe = _sanitize_bql_string(text)
-        if safe.startswith("#"):
-            conditions.append(f"'{safe[1:]}' IN tags")
+        if text.startswith("#"):
+            try:
+                conditions.append(f"{bql_string(text[1:])} IN tags")
+            except ValueError:
+                # No tag can hold a quote.
+                conditions.append("FALSE")
         else:
-            conditions.append(f"(payee ~ '{safe}' OR narration ~ '{safe}')")
+            pattern = bql_regex(text)
+            conditions.append(f"(payee ~ {pattern} OR narration ~ {pattern})")
     where = " WHERE " + " AND ".join(conditions)
     bql = (
         "SELECT date, flag, payee, narration, account, position, tags,"
@@ -228,8 +271,7 @@ def search_transactions(
 def balances(ledger_path: Path, account: str | None = None) -> dict:
     """Show account balances."""
     if account:
-        safe_account = _sanitize_bql_string(account)
-        query = f"SELECT account, sum(position) WHERE account ~ '{safe_account}' GROUP BY account ORDER BY account"
+        query = f"SELECT account, sum(position) WHERE account ~ {bql_regex(account)} GROUP BY account ORDER BY account"
     else:
         query = "SELECT account, sum(position) GROUP BY account ORDER BY account"
 
@@ -309,11 +351,9 @@ def report(ledger_path: Path, report_type: str, year: int | None = None) -> dict
 def lots(ledger_path: Path, symbol: str) -> dict:
     """Show open lots for a security symbol."""
     symbol = symbol.upper()
-    safe_symbol = _sanitize_bql_string(symbol)
-
     bql = f"""
         SELECT account, units(position), cost(position), cost_date
-        WHERE currency = '{safe_symbol}'
+        WHERE {bql_equals("currency", symbol)}
         ORDER BY account, cost_date
     """
 
