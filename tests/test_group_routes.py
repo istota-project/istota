@@ -338,3 +338,33 @@ async def test_admin_detail_events_are_the_newest_500(client, configured):
     session(client, configured, "admin")
     events = (await client.get(BASE + "/admin/groups/family")).json()["events"]
     assert [e["details"]["n"] for e in events] == list(range(5, 505))
+
+
+async def test_group_times_are_sent_as_utc_instants(client, configured):
+    # Stored naive UTC must reach the browser marked Z, or it is read as local time (#1208).
+    from istota.groups.files import record_file_event
+    stamp, sent = "2026-12-11 15:00:00", "2026-12-11T15:00:00Z"
+    config = configured._config
+    assert record_file_event(config, "family", "alice", "folder_created", "Plans")
+    with db.get_db(config.db_path) as conn:
+        conn.execute("UPDATE groups SET created_at = ?", (stamp,))
+        conn.execute("UPDATE groups SET archived_at = ? WHERE group_id = 'private'", (stamp,))
+        conn.execute("UPDATE group_members SET added_at = ?, ended_at = ? WHERE user_id = 'bob'", (stamp, stamp))
+        conn.execute("UPDATE group_events SET created_at = ?", (stamp,))
+        conn.commit()
+    activity = (await client.get(BASE + "/groups/family")).json()["file_activity"]
+    assert [e["created_at"] for e in activity] == [sent]
+
+    session(client, configured, "admin")
+    groups = (await client.get(BASE + "/admin/groups")).json()["groups"]
+    assert {(g["created_at"], g["archived_at"]) for g in groups} == {(sent, None), (sent, sent)}
+    detail = (await client.get(BASE + "/admin/groups/family")).json()
+    assert detail["created_at"] == sent
+    bob = next(m for m in detail["history"] if m["user_id"] == "bob")
+    assert (bob["added_at"], bob["ended_at"]) == (sent, sent)
+    assert [e["created_at"] for e in detail["events"]] == [sent]
+    renamed = await client.patch(BASE + "/admin/groups/family", json={"revision": 0, "display_name": "Fam"})
+    assert renamed.json()["created_at"] == sent
+    promoted = await client.patch(BASE + "/admin/groups/family",
+                                  json={"revision": 1, "user_id": "alice", "role": "member"})
+    assert promoted.status_code == 200 and promoted.json()["created_at"] == sent
