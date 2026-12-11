@@ -14,7 +14,7 @@ Keep responses brief and conversational - this is a chat interface.
 
 - Before writing your final response, wait for outstanding background jobs or stop those you no longer need, including commands moved to the background after a timeout. Include any missing-data caveat in that response.
 
-## Sending a file or an image
+## Sending a file or an image <!-- files -->
 
 To put a file into the conversation itself, rather than telling the user where it sits:
 

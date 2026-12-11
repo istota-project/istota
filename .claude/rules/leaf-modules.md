@@ -334,7 +334,7 @@ stdlib-only leaf, never raises.
 
 ## lib/https_endpoint.py
 
-`https_host_port(url)`: `host:port` for a plain https URL (hostname lowercased, port 443 when none is given), or None for any other scheme, userinfo, a backslash, whitespace or an unparseable port. Strict because the answer decides where a credential goes, and Python's parser and libcurl read a backslash and userinfo differently. Moved out of `maintenance/worktree_reaper` (`_forge_host_of`, which decides whether `git fetch origin` reaches only a configured forge) when the devbox proxy's `git_credential` needed the same rule to match a request against `gitlab_url` / `github_url` (ISSUE-1148); the devbox importing the reaper would have run the dependency the wrong way. `executor._configured_url_hosts` builds allowlist entries from the same URLs with its own parse: `hostname:port-or-443` for any scheme, no userinfo or backslash refusal. stdlib-only leaf, never raises.
+`https_host_port(url)`: `host:port` for a plain https URL (hostname lowercased, port 443 when none is given), or None for any other scheme, userinfo, a backslash, whitespace or an unparseable port. Strict because the answer decides where a credential goes, and Python's parser and libcurl read a backslash and userinfo differently. Moved out of `maintenance/worktree_reaper` (`_forge_host_of`) when the devbox proxy's `git_credential` needed the same rule to match a request against `gitlab_url` / `github_url` (ISSUE-1148); the reaper stopped fetching in ISSUE-1183, so the devbox proxy is its one caller. `executor._configured_url_hosts` builds allowlist entries from the same URLs with its own parse: `hostname:port-or-443` for any scheme, no userinfo or backslash refusal. stdlib-only leaf, never raises.
 
 ## lib/egress_log.py
 

@@ -1654,6 +1654,44 @@ class TestLoadChannelGuidelines:
         args = (config, "web") if user_id is None else (config, "web", user_id)
         assert load_channel_guidelines(*args) == expected
 
+    MARKED = (
+        "Intro.\n\n"
+        "## Handing over <!-- files -->\n\nLink /Users/{user_id}/a.csv.\n\n"
+        "## Images <!-- files -->\n\nEmbed /Users/{user_id}/b.png.\n\n"
+        "## Tone\n\nBe brief."
+    )
+
+    def test_a_marked_section_loses_only_its_marker_when_files_are_reachable(self, tmp_path):
+        from istota.executor import load_channel_guidelines
+
+        config = self._make_config(tmp_path, self.MARKED)
+        text = load_channel_guidelines(config, "web", "alice")
+        assert text == self.MARKED.replace(" <!-- files -->", "").replace("{user_id}", "alice")
+
+    def test_marked_sections_become_one_line_when_files_are_withheld(self, tmp_path):
+        # #1168: the workspace is not bound, so its handover instructions go.
+        from istota.executor import NO_FILE_HANDOVER_LINE, load_channel_guidelines
+
+        config = self._make_config(tmp_path, self.MARKED)
+        text = load_channel_guidelines(config, "web", "alice", files_withheld=True)
+        assert text == f"Intro.\n\n{NO_FILE_HANDOVER_LINE}\n\n## Tone\n\nBe brief."
+
+    @pytest.mark.parametrize("name", ["web.md", "talk.md", "whatsapp.md"])
+    def test_no_shipped_guideline_names_the_workspace_when_files_are_withheld(
+        self, tmp_path, name,
+    ):
+        from istota.executor import NO_FILE_HANDOVER_LINE, load_channel_guidelines
+
+        config = self._make_config(tmp_path)
+        (config.skills_dir.parent / "guidelines" / name).write_text(_shipped_guideline(name))
+        source = name.removesuffix(".md")
+        kept = load_channel_guidelines(config, source, "alice")
+        narrowed = load_channel_guidelines(config, source, "alice", files_withheld=True)
+        assert "alice" in kept
+        assert "alice" not in narrowed
+        assert NO_FILE_HANDOVER_LINE in narrowed
+        assert "<!--" not in kept + narrowed
+
 
 def _shipped_guideline(name):
     import istota

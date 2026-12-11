@@ -139,7 +139,6 @@ from .config import (
 )
 from .brain.claude_code import is_api_error_banner, is_permanent_api_error
 from .executor import (
-    _configured_url_hosts,
     detect_malformed_result,
     discover_calendars_for_task,
     execute_task,
@@ -7388,11 +7387,8 @@ def check_worktree_reap(config: Config) -> list:
             # loss: the cache sits at depth 2, so `uv/archive-v0` lands exactly
             # on `_MAX_DEPTH` and every unpacked wheel is listed and lstatted,
             # and a git directory inside the cache at depth 4 or less would be
-            # picked up as a reap candidate — which means `git fetch` against a
-            # model-written `remote.origin.url`, from the unsandboxed
-            # scheduler, outside the CONNECT allowlist, on every sweep.
+            # picked up as a reap candidate.
             skip=_package_cache_dirs(dev.repos_dir),
-            forge_hosts=_configured_url_hosts(config, ["developer"]),
         )
     except Exception as exc:  # noqa: BLE001 - a periodic sweep must not kill the loop
         logger.error("worktree_reap_failed err=%s", exc, exc_info=True)

@@ -1,8 +1,7 @@
 """Which `host:port` an https URL names, strictly enough to hand it a credential.
 
-The worktree reaper decides with it whether `git fetch origin` goes only to a
-configured forge, and the devbox proxy whether git's credential request is for
-the configured forge URL (ISSUE-1148). stdlib-only, imports nothing from `istota`.
+The devbox proxy decides with it whether git's credential request is for the
+configured forge URL (ISSUE-1148). stdlib-only, imports nothing from `istota`.
 """
 
 from __future__ import annotations

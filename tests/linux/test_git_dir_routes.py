@@ -17,7 +17,6 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from types import MappingProxyType
 
 import pytest
 
@@ -25,7 +24,6 @@ from istota import executor
 from istota.maintenance import worktree_reaper
 from istota.maintenance.repos_relocate import apply, plan, repair_after_copy
 from istota.maintenance.worktree_reaper import reap_worktrees
-from istota.sandbox import git_hardening
 
 pytestmark = pytest.mark.linux
 
@@ -265,60 +263,6 @@ class TestWhatTheNamespaceCannotSee:
         reap_worktrees(root, retention_hours=24)
 
         assert not (alice / "worktrees" / "gone").exists()
-
-
-@pytest.fixture
-def local_fetch(monkeypatch):
-    """A fetch from a local path, standing in for an https remote the plant's
-    owner runs. What it writes is the question, not how the bytes arrive."""
-    monkeypatch.setattr(
-        git_hardening, "GIT_SUBPROCESS_ENV",
-        MappingProxyType({**git_hardening.GIT_SUBPROCESS_ENV, "GIT_ALLOW_PROTOCOL": "file"}),
-    )
-    # A local path is no configured forge, and without this no fetch would run at all.
-    monkeypatch.setattr(
-        "istota.maintenance.worktree_reaper._origin_is_a_forge", lambda *a, **k: True,
-    )
-
-
-class TestTheReapersFetch:
-    def _aim_a_pruning_fetch_at_bob(self, root: Path, alice: Path, bob: Path) -> None:
-        upstream = _upstream(root / "alice" / "remote")
-        _git(alice, "config", "remote.origin.url", str(upstream))
-        _git(alice, "config", "remote.origin.fetch", "+refs/heads/*:refs/heads/*")
-        shutil.rmtree(alice / "refs" / "heads")
-        (alice / "refs" / "heads").symlink_to(bob / "refs" / "heads", target_is_directory=True)
-
-    @in_a_namespace
-    def test_it_cannot_prune_the_other_users_branch(self, users, local_fetch):
-        root, alice, bob, _worktree = users
-        self._aim_a_pruning_fetch_at_bob(root, alice, bob)
-
-        reap_worktrees(root, retention_hours=24)
-
-        assert _has_ref(bob, "refs/heads/feature")
-
-    def test_it_prunes_that_branch_without_the_namespace(
-        self, users, local_fetch, monkeypatch
-    ):
-        root, alice, bob, _worktree = users
-        monkeypatch.setattr(executor, "_bwrap_available", lambda: False)
-        self._aim_a_pruning_fetch_at_bob(root, alice, bob)
-
-        reap_worktrees(root, retention_hours=24)
-
-        assert not _has_ref(bob, "refs/heads/feature")
-
-    @in_a_namespace
-    def test_an_ordinary_fetch_still_lands(self, users, local_fetch):
-        root, alice, _bob, _worktree = users
-        upstream = _upstream(root / "alice" / "remote")
-        _git(alice, "config", "remote.origin.url", str(upstream))
-        wanted = _git(upstream, "rev-parse", "HEAD")
-
-        reap_worktrees(root, retention_hours=24)
-
-        assert _git(alice, "rev-parse", "refs/remotes/origin/main") == wanted
 
 
 @pytest.fixture

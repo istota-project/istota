@@ -101,8 +101,9 @@ user and this sweep crosses all of them, while the hardening above says nothing
 about ``worktrees``, ``refs`` or ``objects`` as links, a ``commondir`` file or an
 alternates line. Measured unwrapped: links in one user's clone made git list
 another user's worktree, read its unmerged head as merged, remove it and delete
-its branch, and a pruning fetch through a linked ``refs/heads`` deleted that
-user's branches with no worktree involved. So every call runs in
+its branch, and a pruning fetch through a linked ``refs/heads`` (the sweep
+fetched until ISSUE-1183) deleted that user's branches with no worktree
+involved. So every call runs in
 :mod:`istota.sandbox.git_namespace` with only the subtree the repository is in,
 and a record naming a path outside that subtree is out of scope. A repository
 pointing out of its subtree then fails to answer, and holds back like any other
@@ -112,7 +113,9 @@ which they can already edit.
 Where the answer cannot be established the worktree stays. A bare clone with no
 resolvable ``refs/remotes/origin/HEAD`` has no upstream to compare against, so
 its worktrees are all held rather than compared against a guess — this is a
-delete path, and refusing is the only safe failure.
+delete path, and refusing is the only safe failure. Nothing here fetches
+(ISSUE-1183): the upstream is the remote-tracking ref a task's own fetch left,
+so a stale one holds more back and never reaps more.
 
 Held-back worktrees are reported with a reason rather than passed over in
 silence. The accumulation the entry describes is a problem precisely because
@@ -132,7 +135,6 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import NamedTuple
 
-from istota.lib.https_endpoint import https_host_port
 from istota.sandbox.git_hardening import run_git
 from istota.sandbox.git_remote_scrub import find_git_dirs
 from istota.sandbox.user_scope import is_within
@@ -140,10 +142,6 @@ from istota.sandbox.user_scope import is_within
 logger = logging.getLogger("istota.maintenance.worktree_reaper")
 
 _GIT_TIMEOUT = 60
-
-# `git fetch` reaches the network, so it gets its own, longer budget. Still
-# bounded: a hung forge must not hold the sweep open indefinitely.
-_FETCH_TIMEOUT = 120
 
 # How long a worktree must have been idle before it is a candidate. This is the
 # guard that protects a task *running right now*: the sweep is periodic and
@@ -269,7 +267,6 @@ def _git(
     *args: str,
     timeout: int = _GIT_TIMEOUT,
     scope: Path | None = None,
-    network: bool = False,
 ) -> tuple[int, str]:
     """``(exit_status, stdout)``, through :func:`istota.sandbox.git_hardening.run_git`.
 
@@ -279,7 +276,7 @@ def _git(
     ``GIT_SUBPROCESS_ENV`` is what keeps ``git status`` from rewriting the
     worktree's index, which is one of the mtimes :func:`_last_activity` reads.
     """
-    return run_git(cwd, *args, timeout=timeout, scope=scope, network=network)
+    return run_git(cwd, *args, timeout=timeout, scope=scope)
 
 
 def parse_worktree_list(data: str) -> list[WorktreeRecord] | None:
@@ -343,84 +340,31 @@ def parse_worktree_list(data: str) -> list[WorktreeRecord] | None:
     return records
 
 
-def _origin_is_a_forge(
-    bare: Path, forge_hosts: Iterable[str], *, scope: Path | None = None,
-) -> bool:
-    """Whether ``git fetch origin`` here reaches only a host the operator configured.
-
-    A limited task can write this repository's config, and the sweep runs from the
-    daemon's network, so a model-written URL would be a way out carrying whatever it
-    likes in its name. ``remote get-url`` rather than ``config remote.origin.url``,
-    because ``url.<base>.insteadOf`` in the same file rewrites what a fetch uses. A
-    proxy in that file is refused for the same reason: git resolves and connects to
-    its name, and a URL-scoped key would outrank any ``-c`` override.
-    """
-    allowed = set(forge_hosts)
-    if not allowed:
-        return False
-    code, out = _git(bare, "remote", "get-url", "--all", "origin", scope=scope)
-    urls = out.splitlines()
-    if code != 0 or not urls or not all(https_host_port(url) in allowed for url in urls):
-        return False
-    code, _ = _git(
-        bare, "config", "--get-regexp", r"^http\.(.*\.)?proxy$|^remote\.origin\.proxy$",
-        scope=scope,
-    )
-    return code == 1
-
-
-def _upstream_head(
-    bare: Path, forge_hosts: Iterable[str] = (), *, scope: Path | None = None,
-) -> str:
+def _upstream_head(bare: Path, *, scope: Path | None = None) -> str:
     """The sha ``refs/remotes/origin/HEAD`` resolves to, or ``""``.
 
-    Fetches first when ``origin`` is a configured forge (``_origin_is_a_forge``),
-    best-effort. Without a fetch the comparison runs against whatever the last task
-    left behind: a branch merged upstream an hour ago is still ahead of a stale
-    ``origin/HEAD`` and would be held.
+    **Never fetched here (ISSUE-1183).** The comparison runs against whatever the
+    last task's own ``git fetch origin`` left. The sweep runs from the daemon's
+    network and the repository's config is model-written: ``http.curloptResolve``
+    sends a forge's name to any address, ``http.sslVerify`` accepts whatever
+    answers there and ``http.extraHeader`` carries what the task likes, so a fetch
+    here was a way out past every egress limit a task has, and a request from the
+    daemon's network to anything private. A filter over ``http.*`` keys would have
+    to grow with every option git adds; not fetching needs nothing kept current.
 
-    **The fetch usually fails on a private repository, by design.** The git
-    credential helper is registered per task, through the ``GIT_CONFIG_KEY_*``
-    variables :mod:`istota.skills.developer` returns from ``setup_env``; the
-    scheduler process has none of them, and giving it a credential of its own
-    is a separate decision about where forge tokens live, not something to
-    settle inside a cleanup sweep. ``GIT_TERMINAL_PROMPT=0`` means it fails
-    fast rather than hanging on a prompt.
-
-    That is safe in the only direction that matters: a stale ``origin/HEAD``
-    can only hold more back, never reap more. What it costs is timeliness — on
-    a private repo, freshness comes from the developer skill's own
-    ``git fetch origin`` at the start of the next task on that repository, so a
-    merged worktree is reaped by the first sweep after that task rather than by
-    the first sweep after the merge. A repository nobody works on again keeps
-    its merged worktrees; that residue is the one part of the accumulation this
-    module does not clear.
+    That is safe in the only direction that matters: a stale ``origin/HEAD`` can
+    only hold more back, never reap more. What it costs is timeliness. Freshness
+    comes from the developer skill's ``git fetch origin`` at the start of the next
+    task on that repository, so a merged worktree is reaped by the first sweep
+    after that task rather than the first sweep after the merge. A repository
+    nobody works on again keeps its merged worktrees; that residue is the one part
+    of the accumulation this module does not clear.
 
     ``rev-parse --verify``, not ``symbolic-ref``: a dangling origin/HEAD
     survives the upstream default branch being renamed and reads as present to
     anything that does not resolve it. The developer skill's setup repairs that
     state (ISSUE-269); this module only has to notice it.
     """
-    if _origin_is_a_forge(bare, forge_hosts, scope=scope):
-        # No automatic gc: it runs `worktree prune --expire`, in the namespace's view.
-        code, _ = _git(
-            bare, "fetch", "--quiet", "--prune", "--no-auto-maintenance", "origin",
-            timeout=_FETCH_TIMEOUT, scope=scope, network=True,
-        )
-        if code != 0:
-            logger.info(
-                "worktree_reaper: could not fetch %s (expected on a private repo — "
-                "the git credential helper is registered per task, not for the "
-                "scheduler). Comparing against the local origin/HEAD, which can only "
-                "hold more back; the next developer task on this repository will "
-                "refresh it.", bare,
-            )
-    else:
-        logger.info(
-            "worktree_reaper: not fetching %s: its origin is not a configured forge. "
-            "Comparing against the local origin/HEAD, which can only hold more back.",
-            bare,
-        )
     code, out = _git(
         bare, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/HEAD^{commit}",
         scope=scope,
@@ -869,7 +813,6 @@ def reap_worktrees(
     protect: list[Path] | None = None,
     skip: Iterable[Path | str] = (),
     now: float | None = None,
-    forge_hosts: Iterable[str] = (),
 ) -> list[ReapOutcome]:
     """Sweep every repository under ``root``, removing what has already landed.
 
@@ -888,13 +831,9 @@ def reap_worktrees(
     :func:`git_remote_scrub.find_git_dirs`. Distinct from ``protect``, which
     names worktrees found and then held back: nothing under ``skip`` is a
     repository, so the sweep never has to decide about it.
-
-    ``forge_hosts`` is the ``host:port`` of each forge the operator configured. A
-    repository whose origin is anywhere else is compared with its local
-    ``origin/HEAD`` and not fetched.
     """
     try:
-        return _reap(root, retention_hours, protect, skip, now, forge_hosts)
+        return _reap(root, retention_hours, protect, skip, now)
     except Exception:  # noqa: BLE001 — the public entry point of a delete path
         logger.exception("worktree_reaper: sweep of %s failed", root)
         return []
@@ -906,7 +845,6 @@ def _reap(
     protect: list[Path] | None,
     skip: Iterable[Path | str],
     now: float | None,
-    forge_hosts: Iterable[str] = (),
 ) -> list[ReapOutcome]:
     root_path = Path(root)
     try:
@@ -942,7 +880,7 @@ def _reap(
         # reads the result as complete.
         try:
             outcomes.extend(
-                _sweep_repo(git_dir, resolved_root, root_path, cutoff, protected, forge_hosts)
+                _sweep_repo(git_dir, resolved_root, root_path, cutoff, protected)
             )
         except Exception:  # noqa: BLE001 — see above
             logger.exception("worktree_reaper: sweeping %s failed", git_dir)
@@ -981,7 +919,6 @@ def _sweep_repo(
     configured_root: Path,
     cutoff: float,
     protect: set[Path],
-    forge_hosts: Iterable[str] = (),
 ) -> list[ReapOutcome]:
     scope = _user_subtree(git_dir, root, configured_root)
     if scope is None:
@@ -1016,7 +953,7 @@ def _sweep_repo(
         if records is None:
             return []
 
-    upstream = _upstream_head(git_dir, forge_hosts, scope=scope)
+    upstream = _upstream_head(git_dir, scope=scope)
     outcomes: list[ReapOutcome] = []
 
     for index, record in enumerate(records):
@@ -1051,7 +988,6 @@ def reap_and_report(
     retention_hours: float = DEFAULT_RETENTION_HOURS,
     protect: list[Path] | None = None,
     skip: Iterable[Path | str] = (),
-    forge_hosts: Iterable[str] = (),
 ) -> list[ReapOutcome]:
     """:func:`reap_worktrees`, logged.
 
@@ -1061,7 +997,6 @@ def reap_and_report(
     """
     outcomes = reap_worktrees(
         root, retention_hours=retention_hours, protect=protect, skip=skip,
-        forge_hosts=forge_hosts,
     )
 
     held: dict[str, int] = {}
