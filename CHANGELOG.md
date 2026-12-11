@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Text you type while a file is saving is no longer marked as saved.** In the file editor (room notes, My notes, a group's notebook, and USER.md, CRON.md and the other files on the Files page), anything typed after pressing Save was shown as saved once the save finished, though only the earlier text had been written, and closing the editor lost it. The editor now keeps that text as unsaved changes, with Save enabled.
 - **Two USER.md changes in the same second no longer lose an audit entry.** When two tasks, or a task and the nightly curator, wrote to your memory audit trail within the same second, the second entry replaced the first, so one change had no record. Each entry now gets its own key, and the same holds for a group's notebook trail.
 - **A stray double quote no longer empties memory search.** A request with an odd number of `"` characters, such as an inch mark or a quote still being typed in the search box, found no memories: recall, `!search --memories`, the memory skill and the web search Memory group all came back empty. The quote is now escaped, as the Chats group already did.
 - **A learned playbook you delete or correct by hand is no longer recalled with its old steps.** Recall kept serving the steps it first indexed, so a deleted playbook was injected into tasks for good and a corrected, pinned one kept its wrong steps. The daily memory maintenance pass now re-reads the playbook files.
