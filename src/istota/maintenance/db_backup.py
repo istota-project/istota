@@ -99,9 +99,7 @@ from datetime import timedelta
 from pathlib import Path
 
 from istota.lib.atomic_write import atomic_writer, write_bytes_atomic, write_text_atomic
-from istota.lib.workspace_marker import (
-    FSTYPE_ENV, MARKER_NAME, marker_present, marker_required, undeclared_mount,
-)
+from istota.lib.workspace_marker import mount_problem
 from istota.maintenance import age_worker
 from istota.modules import MODULE_NAMES
 from istota.sandbox.user_scope import is_within
@@ -139,7 +137,9 @@ _LAST_RUN_FILENAME = ".db_backup_last_run"
 
 #: Row counts of a dated dir's good snapshots, keyed by relpath.
 MANIFEST_NAME = "manifest.json"
-_MANIFEST_FORMAT = 1
+# Format 1 counted the rows init_db writes itself (ISSUE-1144), so a DB nobody
+# used reads 0 now against 3 or 30 then; its counts are ignored, not compared.
+_MANIFEST_FORMAT = 2
 #: Local staging for snapshots before upload, beside the framework DB.
 _STAGING_DIRNAME = ".backup-staging"
 # A run directory older than this was left by a process that died mid-run.
@@ -491,22 +491,9 @@ def _destination_is_durable(config) -> bool:
 
 
 def _mount_problem(config, resolved_mount: Path) -> str | None:
-    """Why the workspace mount cannot take a backup now, or None.
-
-    Undeclared: nothing says what is mounted there, and a bind of a plain host
-    directory passes ``ismount`` (the entrypoint's rule). Not mounted: the
-    mountpoint reverts to local disk (ISSUE-480). A host folder without its
-    marker: an empty stand-in for a folder that went away, which a snapshot
-    would vanish with when the folder comes back (row L1).
-    """
-    nextcloud = bool(getattr(config, "storage_is_nextcloud", False))
-    if undeclared_mount(resolved_mount, nextcloud):
-        return f"nothing says what is mounted at {resolved_mount} ({FSTYPE_ENV} is empty)"
-    if not os.path.ismount(str(resolved_mount)):
-        return f"{resolved_mount} is not mounted"
-    if marker_required() and not marker_present(resolved_mount):
-        return f"{resolved_mount} has no {MARKER_NAME}"
-    return None
+    """Why the workspace mount cannot take a backup now, or None
+    (``workspace_marker.mount_problem``, which the persona sync asks too)."""
+    return mount_problem(resolved_mount, bool(getattr(config, "storage_is_nextcloud", False)))
 
 
 #: Where the config copies go, beside ``Backups/db/snapshots``.
@@ -759,6 +746,8 @@ def _read_manifest(dated_dir: Path) -> dict[str, int] | None:
 
     An unreadable or malformed manifest is None, as is an entry that is not an
     int: the caller then looks further back, and in the end reads the snapshot.
+    A manifest of another format is None too: its counts were made by another
+    definition of a row.
     """
     path = dated_dir / MANIFEST_NAME
     try:
@@ -767,6 +756,9 @@ def _read_manifest(dated_dir: Path) -> dict[str, int] | None:
         return None
     except (OSError, ValueError) as exc:
         logger.warning("db_backup_manifest_unreadable path=%s err=%s", path, exc)
+        return None
+    if isinstance(data, dict) and data.get("format") != _MANIFEST_FORMAT:
+        logger.info("db_backup_manifest_other_format path=%s format=%r", path, data.get("format"))
         return None
     rows = data.get("rows") if isinstance(data, dict) else None
     if not isinstance(rows, dict):

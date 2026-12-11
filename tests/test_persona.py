@@ -335,6 +335,59 @@ class TestLastGood:
         assert read_last_good(config) is None
 
 
+
+class TestADroppedMount:
+    """ISSUE-1152: a mount that went away leaves its empty mountpoint behind,
+    which is still a directory; the sync must not write the shipped persona
+    there or record it as the last good copy."""
+
+    @pytest.fixture
+    def mounted(self, setup, monkeypatch):
+        config, root = setup
+        config.workspace_mount_path = root
+        monkeypatch.setenv("ISTOTA_WORKSPACE_FSTYPE", "fuse.rclone")
+        monkeypatch.delenv("ISTOTA_WORKSPACE_MARKER_REQUIRED", raising=False)
+        live = {"mounted": True}
+        real_ismount = os.path.ismount
+        monkeypatch.setattr(
+            os.path, "ismount",
+            lambda p: live["mounted"] if Path(p) == root.resolve() else real_ismount(p),
+        )
+        return config, root, live
+
+    def test_a_dropped_mount_keeps_the_operators_persona(self, mounted):
+        from istota.executor import load_persona
+
+        config, root, live = mounted
+        (root / "PERSONA.md").write_text("You are {BOT_NAME}.\n\nThe operator's own.\n")
+        sync_operator_persona(config)
+        assert "operator's own" in read_last_good(config)
+
+        live["mounted"] = False
+        for p in root.iterdir():  # the bare mountpoint the mount leaves
+            p.unlink()
+
+        assert sync_operator_persona(config).action == "root_unavailable"
+        assert not (root / "PERSONA.md").exists(), "sync wrote onto the bare mountpoint"
+        assert "operator's own" in (read_last_good(config) or ""), "last good copy replaced"
+        assert "operator's own" in load_persona(config)
+
+    def test_a_host_folder_without_its_marker_is_not_written(self, mounted, monkeypatch):
+        config, root, _live = mounted
+        monkeypatch.setenv("ISTOTA_WORKSPACE_MARKER_REQUIRED", "1")
+        assert sync_operator_persona(config).action == "root_unavailable"
+        assert not (root / "PERSONA.md").exists()
+
+        (root / ".istota-workspace").write_text("")
+        assert sync_operator_persona(config).action == "wrote"
+        assert (root / "PERSONA.md").read_text() == SHIPPED
+
+    def test_a_dry_run_reports_the_dropped_mount(self, mounted):
+        config, root, live = mounted
+        live["mounted"] = False
+        assert sync_operator_persona(config, dry_run=True).action == "root_unavailable"
+
+
 class TestStateReadsWriteNothing:
     """The state row is read on a read-only connection (`--dry-run`, the prompt path)."""
 

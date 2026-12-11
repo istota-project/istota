@@ -20,8 +20,9 @@ into the folder when it is created, does.
 ``ISTOTA_WORKSPACE_MARKER_REQUIRED=1`` says this install has one. `istota-stack`
 sets it from host.env's ``STORAGE=host-folder`` and compose passes it to the
 daemon and web; an rclone mount has no marker and nothing asks it for one.
-Three readers: the entrypoint's preflight, doctor's ``runtime.mount_liveness``
-and the backup's mount guard.
+Its readers: the entrypoint's preflight, doctor's ``runtime.mount_liveness``,
+and ``mount_problem``, which the backup's mount guard and the operator persona
+sync ask before writing into the workspace.
 
 stdlib-only leaf, imports nothing from istota, never raises.
 """
@@ -85,3 +86,27 @@ def marker_present(root: str | os.PathLike) -> bool:
     except (OSError, ValueError):
         return False
     return stat.S_ISREG(st.st_mode)
+
+
+def mount_problem(
+    resolved_mount: str | os.PathLike, nextcloud: bool,
+    environ: Mapping[str, str] | None = None,
+) -> str | None:
+    """Why the workspace mount cannot be written to now, or None.
+
+    Undeclared: nothing says what is mounted there, and a bind of a plain host
+    directory passes ``ismount`` (the entrypoint's rule). Not mounted: the
+    mountpoint reverts to local disk (ISSUE-480). A host folder without its
+    marker: an empty stand-in for a folder that went away, which anything
+    written there would vanish with when the folder comes back (row L1).
+
+    ``resolved_mount`` is resolved by the caller: ``ismount`` is False for a
+    symlink, so a symlinked mount path would read as permanently down.
+    """
+    if undeclared_mount(resolved_mount, nextcloud, environ):
+        return f"nothing says what is mounted at {resolved_mount} ({FSTYPE_ENV} is empty)"
+    if not os.path.ismount(os.fspath(resolved_mount)):
+        return f"{resolved_mount} is not mounted"
+    if marker_required(environ) and not marker_present(resolved_mount):
+        return f"{resolved_mount} has no {MARKER_NAME}"
+    return None
