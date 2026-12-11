@@ -13,6 +13,20 @@ def write_edition(conn, recipient):
         params={"group_id": run["snapshot"]["definition"]["group_id"]}, link="/groups")
 
 
+def close_edition(conn, user_id, run_id):
+    """Close the reader's bell row for an edition they just opened (ISSUE-1203).
+
+    Looked up first so an edition read with no open row, the usual case after the
+    first read, takes no write lock inside the reader's snapshot.
+    """
+    from istota.notifications.resolvers._common import resolve_for
+    open_row = conn.execute("SELECT 1 FROM notifications WHERE user_id=? AND source=? AND object_type='group_edition' "
+                            "AND object_id=? AND state='open'", (user_id, SOURCE, str(run_id))).fetchone()
+    if open_row is None:
+        return 0
+    return resolve_for(conn, user_id, SOURCE, "group_edition", run_id, by="edition_read")
+
+
 def sync_approvals(conn, config, definition):
     """Reconcile requests in the definition transaction; never send source details.
 

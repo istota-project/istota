@@ -64,6 +64,10 @@ class CalendarEvent:
     classification: str = "PUBLIC"
     attendees: list[str] = field(default_factory=list)
     links: list[str] = field(default_factory=list)
+    # An occurrence of a series: its original start, as the series stores it
+    # (an override moved elsewhere still names the start it was moved from).
+    recurrence_id: date | datetime | None = None
+    recurring: bool = False
 
 
 def _zone_named(name: str | None, default: tzinfo | None) -> tzinfo | None:
@@ -348,6 +352,7 @@ def get_events(
     result = []
     for event in events:
         ical = Calendar.from_ical(event.data)
+        series = _is_series(*_series_parts(ical))
         for component in recurring_ical_events.of(ical).between(start, end):
             if component.name == "VEVENT":
                 dtstart = component.get("dtstart")
@@ -381,6 +386,11 @@ def get_events(
                     if end_dt.tzinfo is not None:
                         end_dt = end_dt.replace(tzinfo=None)
 
+                # recurring_ical_events stamps every occurrence it expands
+                # with RECURRENCE-ID, a single event's included, so whether
+                # it is a series is read off the stored object.
+                recurrence_id = component.get("recurrence-id") if series else None
+
                 result.append(
                     CalendarEvent(
                         uid=str(component.get("uid", "")),
@@ -397,6 +407,8 @@ def get_events(
                             else [component.get("attendee")]
                         )],
                         links=[str(component["url"])] if component.get("url") else [],
+                        recurrence_id=recurrence_id.dt if recurrence_id is not None else None,
+                        recurring=recurrence_id is not None,
                     )
                 )
 
@@ -480,16 +492,213 @@ def create_event(
     return str(event["uid"])
 
 
-def delete_event(client: caldav.DAVClient, calendar_url: str, uid: str) -> bool:
-    """Delete an event by UID. Returns True if deleted."""
+class RecurringEventRefused(ValueError):
+    """A write to a recurring event that does not say which occurrences (ISSUE-1189)."""
+
+    def __init__(self, reason: str, error: str):
+        super().__init__(error)
+        self.reason = reason
+
+
+_SERIES_PROPERTIES = ("rrule", "rdate", "exrule", "exdate")
+
+
+def _series_parts(ical) -> tuple:
+    """``(master, overrides)`` of a stored object: the VEVENT with no
+    RECURRENCE-ID, wherever it is stored, and the ones that have one."""
+    master = None
+    overrides = []
+    for component in ical.walk("VEVENT"):
+        if component.get("recurrence-id") is not None:
+            overrides.append(component)
+        elif master is None:
+            master = component
+    return master, overrides
+
+
+def _is_series(master, overrides) -> bool:
+    return bool(overrides) or (
+        master is not None and ("RRULE" in master or "RDATE" in master)
+    )
+
+
+def _scope_refusal(uid: str, recurrence_id, all_occurrences: bool, series: bool) -> None:
+    if recurrence_id is not None and all_occurrences:
+        raise ValueError("Pass --recurrence-id or --all-occurrences, not both")
+    if recurrence_id is not None and not series:
+        raise RecurringEventRefused(
+            "not_recurring", f"{uid} is a single event, not a recurring one; leave out --recurrence-id")
+    if series and recurrence_id is None and not all_occurrences:
+        raise RecurringEventRefused(
+            "recurring_event",
+            f"{uid} is a recurring event. Pass --recurrence-id with the occurrence's recurrence_id"
+            " from `list` to change that one occurrence, or --all-occurrences to change the"
+            " whole series.",
+        )
+
+
+def _in_series_zone(value, reference):
+    """``value`` on the series' clock: a wall time with no zone is read in the
+    zone the series starts in, an aware one converted to it, and a floating
+    series stays floating. Dates are left alone."""
+    if not isinstance(value, datetime) or not isinstance(reference, datetime):
+        return value
+    if reference.tzinfo is None:
+        return value.replace(tzinfo=None)
+    if value.tzinfo is None:
+        return value.replace(tzinfo=reference.tzinfo)
+    return value.astimezone(reference.tzinfo)
+
+
+def _same_start(wanted, stored) -> bool:
+    """Whether ``wanted`` names the occurrence starting at ``stored``: a wall
+    time with no zone is read in ``stored``'s, and a zoned one never names a
+    floating occurrence."""
+    if isinstance(wanted, datetime) != isinstance(stored, datetime):
+        return False
+    if isinstance(wanted, datetime):
+        if stored.tzinfo is None and wanted.tzinfo is not None:
+            return False
+        wanted = _in_series_zone(wanted, stored)
+    return wanted == stored
+
+
+def _matching_override(overrides, wanted):
+    for override in overrides:
+        if _same_start(wanted, override["recurrence-id"].dt):
+            return override
+    return None
+
+
+def _generated_start(master, wanted):
+    """The start of the occurrence of ``master``'s rule at ``wanted``, as the
+    series stores it, or None when the rule (less its EXDATEs) makes none there."""
+    if master is None:
+        return None
+    wanted = _in_series_zone(wanted, master["dtstart"].dt)
+    alone = Calendar()
+    alone.add_component(master)
+    margin = timedelta(days=1)
+    window_end = wanted + (margin if isinstance(wanted, datetime) else 2 * margin)
+    for occurrence in recurring_ical_events.of(alone).between(wanted - margin, window_end):
+        start = occurrence["dtstart"].dt
+        if _same_start(wanted, start):
+            return start
+    return None
+
+
+def _shifted(value, delta: timedelta):
+    """``value`` moved by a wall-clock ``delta``, keeping its own zone."""
+    if isinstance(value, datetime) and value.tzinfo is not None:
+        return (value.replace(tzinfo=None) + delta).replace(tzinfo=value.tzinfo)
+    return value + delta
+
+
+def _set(component, name: str, value) -> None:
+    component.pop(name, None)
+    component.add(name, value)
+
+
+def _exdates(master) -> list:
+    found = master.get("exdate")
+    if found is None:
+        return []
+    groups = found if isinstance(found, list) else [found]
+    return [entry.dt for group in groups for entry in group.dts]
+
+
+def _apply_text(component, name: str, value: str) -> None:
+    """Set a text property; an empty location or description removes it."""
+    if value or name == "summary":
+        component[name] = value
+    elif name in component:
+        del component[name]
+
+
+def _apply_changes(component, summary, start, end, location, description) -> None:
+    if start is not None and end is None and component.get("dtend") is not None:
+        # A new start alone keeps the event's length, rather than leaving
+        # an end before the start.
+        old_start, old_end = component["dtstart"].dt, component["dtend"].dt
+        if isinstance(start, datetime) == isinstance(old_start, datetime) == isinstance(old_end, datetime):
+            end = start + (old_end - old_start)
+    if start is not None:
+        _set(component, "dtstart", start)
+    if end is not None:
+        component.pop("duration", None)
+        _set(component, "dtend", end)
+    for name, value in (("summary", summary), ("location", location), ("description", description)):
+        if value is not None:
+            _apply_text(component, name, value)
+
+
+def _new_override(master, start):
+    """An override of ``master``'s occurrence at ``start``: the master's
+    properties, no rule, its own times."""
+    override = Event.from_ical(master.to_ical())
+    for name in _SERIES_PROPERTIES:
+        override.pop(name, None)
+    duration = None
+    if master.get("dtend") is not None:
+        duration = master["dtend"].dt - master["dtstart"].dt
+    _set(override, "recurrence-id", start)
+    _set(override, "dtstart", start)
+    if duration is not None:
+        _set(override, "dtend", start + duration)
+    _set(override, "dtstamp", datetime.now(ZoneInfo("UTC")))
+    return override
+
+
+def delete_event(
+    client: caldav.DAVClient,
+    calendar_url: str,
+    uid: str,
+    *,
+    recurrence_id: date | datetime | None = None,
+    all_occurrences: bool = False,
+) -> bool:
+    """Delete an event by UID. Returns True if deleted.
+
+    On a recurring event, ``recurrence_id`` (an occurrence's original start,
+    as `get_events` gives it) cancels that one occurrence with an EXDATE, and
+    ``all_occurrences`` deletes the series; with neither,
+    `RecurringEventRefused` is raised and nothing is written.
+    """
     calendar = client.calendar(url=calendar_url)
 
     try:
         event = calendar.event_by_uid(uid)
-        event.delete()
-        return True
     except caldav.error.NotFoundError:
         return False
+
+    ical = Calendar.from_ical(event.data)
+    master, overrides = _series_parts(ical)
+    _scope_refusal(uid, recurrence_id, all_occurrences, _is_series(master, overrides))
+
+    if recurrence_id is None:
+        event.delete()
+        return True
+
+    override = _matching_override(overrides, recurrence_id)
+    if override is not None:
+        cancelled = override["recurrence-id"].dt
+        ical.subcomponents.remove(override)
+    else:
+        cancelled = _generated_start(master, recurrence_id)
+        if cancelled is None:
+            raise RecurringEventRefused(
+                "no_such_occurrence", f"{uid} has no occurrence starting at {recurrence_id.isoformat()}")
+    if master is None:
+        # An object holding only overrides: nothing left once the last goes.
+        if not ical.walk("VEVENT"):
+            event.delete()
+            return True
+    else:
+        master.add("exdate", cancelled)
+
+    event.data = ical.to_ical().decode("utf-8")
+    event.save()
+    return True
 
 
 def get_event_by_uid(
@@ -497,42 +706,142 @@ def get_event_by_uid(
     calendar_url: str,
     uid: str,
 ) -> CalendarEvent | None:
-    """Get a single event by UID. Returns None if not found."""
+    """Get a single event by UID: a series' master, not one of its overrides.
+    Returns None if not found."""
     calendar = client.calendar(url=calendar_url)
 
     try:
         event = calendar.event_by_uid(uid)
         ical = Calendar.from_ical(event.data)
+        master, overrides = _series_parts(ical)
+        component = master if master is not None else (overrides[0] if overrides else None)
+        if component is None:
+            return None
 
-        for component in ical.walk():
-            if component.name == "VEVENT":
-                dtstart = component.get("dtstart")
-                dtend = component.get("dtend")
+        dtstart = component.get("dtstart")
+        dtend = component.get("dtend")
 
-                start_dt = dtstart.dt if dtstart else datetime.now()
-                end_dt = dtend.dt if dtend else start_dt
+        start_dt = dtstart.dt if dtstart else datetime.now()
+        end_dt = dtend.dt if dtend else start_dt
 
-                all_day = not isinstance(start_dt, datetime)
+        all_day = not isinstance(start_dt, datetime)
 
-                event_tz = None if all_day else _stored_zone_name(dtstart, start_dt)
+        event_tz = None if all_day else _stored_zone_name(dtstart, start_dt)
 
-                if all_day:
-                    start_dt = datetime.combine(start_dt, datetime.min.time())
-                    end_dt = datetime.combine(end_dt, datetime.min.time())
+        if all_day:
+            start_dt = datetime.combine(start_dt, datetime.min.time())
+            end_dt = datetime.combine(end_dt, datetime.min.time())
 
-                return CalendarEvent(
-                    uid=str(component.get("uid", "")),
-                    summary=str(component.get("summary", "Untitled")),
-                    start=start_dt,
-                    end=end_dt,
-                    location=str(component.get("location", "")) or None,
-                    description=str(component.get("description", "")) or None,
-                    all_day=all_day,
-                    timezone=event_tz,
-                )
-        return None
+        return CalendarEvent(
+            uid=str(component.get("uid", "")),
+            summary=str(component.get("summary", "Untitled")),
+            start=start_dt,
+            end=end_dt,
+            location=str(component.get("location", "")) or None,
+            description=str(component.get("description", "")) or None,
+            all_day=all_day,
+            timezone=event_tz,
+            recurring=_is_series(master, overrides),
+        )
     except caldav.error.NotFoundError:
         return None
+
+
+_TIME_RULE_PARTS = ("BYHOUR", "BYMINUTE", "BYSECOND")
+
+
+def _rules(master) -> list:
+    found = master.get("rrule")
+    if found is None:
+        return []
+    return found if isinstance(found, list) else [found]
+
+
+def _series_move_delta(master, start, end) -> timedelta:
+    """How far a whole-series edit moves the series, on the wall clock, or a
+    refusal when it cannot be moved without changing what the rule makes.
+
+    Only the time of day moves. A new day would re-anchor the series there,
+    dropping every earlier occurrence, and a rule that fixes its days
+    (BYDAY, BYMONTHDAY) would not follow DTSTART at all, so the moved
+    EXDATEs and RECURRENCE-IDs would match nothing.
+    """
+    old_start = master["dtstart"].dt
+    timed = isinstance(old_start, datetime)
+    first_day = (old_start.date() if timed else old_start).isoformat()
+    day_refusal = RecurringEventRefused(
+        "series_date_move",
+        "A whole-series change keeps the series' days: to change the time of every occurrence,"
+        f" pass --start and --end on the series' first day, {first_day}. Moving a series to"
+        " other days is not supported; change one occurrence with --recurrence-id instead.",
+    )
+    for value in (start, end):
+        if value is not None and isinstance(value, datetime) != timed:
+            raise RecurringEventRefused(
+                "series_type_change",
+                "A recurring series cannot be switched between all-day and timed;"
+                " create a new event and delete this series with --all-occurrences",
+            )
+    if start is None:
+        delta = timedelta(0)
+    elif timed:
+        if start.date() != old_start.date():
+            raise day_refusal
+        delta = start.replace(tzinfo=None) - old_start.replace(tzinfo=None)
+    elif start != old_start:
+        raise day_refusal
+    else:
+        delta = timedelta(0)
+    if end is not None and timed:
+        new_start = start if start is not None else old_start
+        if not timedelta(0) < end - new_start <= timedelta(days=1):
+            raise day_refusal
+    if delta:
+        pinned = any(part in rule for rule in _rules(master) for part in _TIME_RULE_PARTS)
+        if pinned or "RDATE" in master:
+            raise RecurringEventRefused(
+                "series_rule_pinned",
+                "This series' rule or extra dates fix its times, so moving its start would not"
+                " move its occurrences; change one occurrence with --recurrence-id instead.",
+            )
+    return delta
+
+
+def _update_series(master, overrides, summary, start, end, location, description) -> None:
+    """Every occurrence: the master, with the series' exceptions kept attached.
+
+    Moving the series' time moves each EXDATE, RECURRENCE-ID and UNTIL by the
+    same wall-clock amount, or the cancelled occurrences would come back and
+    the moved ones show twice (ISSUE-1189). An override still at its original
+    time moves with the series; one moved elsewhere stays where it was.
+    Text changes reach the overrides that still had the master's value.
+    """
+    delta = _series_move_delta(master, start, end)
+    if delta:
+        moved = [_shifted(value, delta) for value in _exdates(master)]
+        master.pop("exdate", None)
+        for value in moved:
+            master.add("exdate", value)
+        for rule in _rules(master):
+            if "UNTIL" in rule:
+                rule["UNTIL"] = [_shifted(value, delta) for value in rule["UNTIL"]]
+        for override in overrides:
+            original = override["recurrence-id"].dt
+            stays = override.get("dtstart") is not None and override["dtstart"].dt == original
+            _set(override, "recurrence-id", _shifted(original, delta))
+            if stays:
+                _set(override, "dtstart", _shifted(original, delta))
+                if override.get("dtend") is not None:
+                    _set(override, "dtend", _shifted(override["dtend"].dt, delta))
+
+    for name, value in (("summary", summary), ("location", location), ("description", description)):
+        if value is None:
+            continue
+        before = str(master.get(name, ""))
+        for override in overrides:
+            if str(override.get(name, "")) == before:
+                _apply_text(override, name, value)
+    _apply_changes(master, summary, start, end, location, description)
 
 
 def update_event(
@@ -544,8 +853,17 @@ def update_event(
     end: date | datetime | None = None,
     location: str | None = None,
     description: str | None = None,
+    *,
+    recurrence_id: date | datetime | None = None,
+    all_occurrences: bool = False,
 ) -> bool:
     """Update an existing event. Only provided fields are changed.
+
+    On a recurring event, ``recurrence_id`` (an occurrence's original start,
+    as `get_events` gives it) changes that one occurrence through an override,
+    and ``all_occurrences`` changes the series; with neither,
+    `RecurringEventRefused` is raised and nothing is written. On a series a
+    time with no zone is read in the series' zone.
 
     Returns False if event not found.
     Raises caldav.error.AuthorizationError if calendar is read-only.
@@ -558,28 +876,33 @@ def update_event(
         return False
 
     ical = Calendar.from_ical(event.data)
+    master, overrides = _series_parts(ical)
+    series = _is_series(master, overrides)
+    _scope_refusal(uid, recurrence_id, all_occurrences, series)
 
-    for component in ical.walk():
-        if component.name == "VEVENT":
-            if summary is not None:
-                component["summary"] = summary
-            if start is not None:
-                component.pop("dtstart", None)
-                component.add("dtstart", start)
-            if end is not None:
-                component.pop("dtend", None)
-                component.add("dtend", end)
-            if location is not None:
-                if location:
-                    component["location"] = location
-                elif "location" in component:
-                    del component["location"]
-            if description is not None:
-                if description:
-                    component["description"] = description
-                elif "description" in component:
-                    del component["description"]
-            break
+    if not series:
+        _apply_changes(master, summary, start, end, location, description)
+    else:
+        reference = (master if master is not None else overrides[0])["dtstart"].dt
+        start = _in_series_zone(start, reference)
+        end = _in_series_zone(end, reference)
+        if recurrence_id is None:
+            if master is None:
+                raise RecurringEventRefused(
+                    "no_series_master",
+                    f"{uid} holds single occurrences with no series; change each with --recurrence-id")
+            _update_series(master, overrides, summary, start, end, location, description)
+        else:
+            target = _matching_override(overrides, recurrence_id)
+            if target is None:
+                original = _generated_start(master, recurrence_id)
+                if original is None:
+                    raise RecurringEventRefused(
+                        "no_such_occurrence",
+                        f"{uid} has no occurrence starting at {recurrence_id.isoformat()}")
+                target = _new_override(master, original)
+                ical.add_component(target)
+            _apply_changes(target, summary, start, end, location, description)
 
     event.data = ical.to_ical().decode("utf-8")
     event.save()
@@ -662,7 +985,41 @@ def _event_to_dict(event: CalendarEvent) -> dict:
         d["timezone"] = event.timezone
     else:
         d["timezone"] = "floating"
+    d["recurring"] = event.recurring
+    if event.recurrence_id is not None:
+        d["recurrence_id"] = event.recurrence_id.isoformat()
     return d
+
+
+def _parse_recurrence_id(value: str) -> date | datetime:
+    """``--recurrence-id`` as `list` writes it: a date, or a time with or
+    without an offset (without one it is read in the series' zone)."""
+    text = value.strip()
+    try:
+        if len(text) == 10:
+            return date.fromisoformat(text)
+        return datetime.fromisoformat(text)
+    except ValueError:
+        raise ValueError(
+            f"Cannot read --recurrence-id {value!r}: pass the recurrence_id `list` gave,"
+            " such as 2026-11-02T09:00:00-08:00 or 2026-11-02"
+        ) from None
+
+
+def _recurrence_scope(args) -> dict:
+    """The keyword arguments `update_event` and `delete_event` take for scope."""
+    scope: dict = {"all_occurrences": bool(getattr(args, "all_occurrences", False))}
+    if getattr(args, "recurrence_id", None) is not None:
+        scope["recurrence_id"] = _parse_recurrence_id(args.recurrence_id)
+    return scope
+
+
+def _scoped_result(args, result: dict) -> dict:
+    if getattr(args, "recurrence_id", None) is not None:
+        result["recurrence_id"] = args.recurrence_id
+    if getattr(args, "all_occurrences", False):
+        result["all_occurrences"] = True
+    return result
 
 
 def _parse_date(date_str: str, tz: str | None = None) -> datetime:
@@ -1427,15 +1784,22 @@ def cmd_delete(args) -> dict:
     if refusal:
         return refusal
     if is_istota_calendar(args.calendar):
+        if args.recurrence_id is not None:
+            return _istota_refusal(
+                "not_recurring", "Events on Istota's calendar are single events; leave out --recurrence-id")
         return _istota_delete(args, task_user_id())
+    scope = _recurrence_scope(args)
     user_id = task_user_id()
     # ISSUE-101: close DAVClient so its pooled connections are released.
     with _get_client_from_env() as client:
         calendar_url = resolve_owned_calendar(client, user_id, args.calendar)
-        deleted = delete_event(client, calendar_url, args.uid)
+        try:
+            deleted = delete_event(client, calendar_url, args.uid, **scope)
+        except RecurringEventRefused as exc:
+            return {"status": "error", "reason": exc.reason, "error": str(exc)}
 
     if deleted:
-        return {"status": "ok", "uid": args.uid, "deleted": True}
+        return _scoped_result(args, {"status": "ok", "uid": args.uid, "deleted": True})
     else:
         return {"status": "error", "error": f"Event not found: {args.uid}"}
 
@@ -1446,6 +1810,9 @@ def cmd_update(args) -> dict:
     if refusal:
         return refusal
     if is_istota_calendar(args.calendar):
+        if args.recurrence_id is not None:
+            return _istota_refusal(
+                "not_recurring", "Events on Istota's calendar are single events; leave out --recurrence-id")
         return _istota_update(args, task_user_id())
     kwargs: dict = {}
     if args.summary is not None:
@@ -1485,14 +1852,18 @@ def cmd_update(args) -> dict:
     if not kwargs:
         return {"status": "error", "error": "No fields to update. Provide at least one of --summary, --start, --end, --location, --description, --clear-location, --clear-description."}
 
+    scope = _recurrence_scope(args)
     user_id = task_user_id()
     # ISSUE-101: close DAVClient so its pooled connections are released.
     with _get_client_from_env() as client:
         calendar_url = resolve_owned_calendar(client, user_id, args.calendar)
-        updated = update_event(client, calendar_url, args.uid, **kwargs)
+        try:
+            updated = update_event(client, calendar_url, args.uid, **kwargs, **scope)
+        except RecurringEventRefused as exc:
+            return {"status": "error", "reason": exc.reason, "error": str(exc)}
 
     if updated:
-        return {"status": "ok", "uid": args.uid, "updated_fields": list(kwargs.keys())}
+        return _scoped_result(args, {"status": "ok", "uid": args.uid, "updated_fields": list(kwargs.keys())})
     else:
         return {"status": "error", "error": f"Event not found: {args.uid}"}
 
@@ -1554,6 +1925,7 @@ def build_parser():
     p_delete = sub.add_parser("delete", help="Delete a calendar event")
     p_delete.add_argument("--calendar", "-c", required=True, help="Calendar URL, or istota")
     p_delete.add_argument("--uid", required=True, help="Event UID to delete")
+    _add_recurrence_scope(p_delete)
 
     # update
     p_update = sub.add_parser("update", help="Update a calendar event")
@@ -1568,8 +1940,21 @@ def build_parser():
     p_update.add_argument("--tz", help="Timezone for start/end times (e.g., America/Los_Angeles)")
     p_update.add_argument("--clear-location", action="store_true", default=False, help="Remove location")
     p_update.add_argument("--clear-description", action="store_true", default=False, help="Remove description")
+    _add_recurrence_scope(p_update)
 
     return parser
+
+
+def _add_recurrence_scope(parser) -> None:
+    scope = parser.add_mutually_exclusive_group()
+    scope.add_argument(
+        "--recurrence-id",
+        help="One occurrence of a recurring event: the recurrence_id `list` gave for it",
+    )
+    scope.add_argument(
+        "--all-occurrences", action="store_true", default=False,
+        help="Every occurrence of a recurring event",
+    )
 
 
 def main(argv=None):

@@ -709,7 +709,8 @@ _REHEARSAL_ROWS = (
         "tasks", "status", "queued task(s) cancelled",
         "SELECT count(*) FROM tasks WHERE status IN "
         f"({', '.join(repr(s) for s in LIVE_TASK_STATUSES)})",
-        "UPDATE tasks SET status = 'cancelled', updated_at = datetime('now') "
+        "UPDATE tasks SET status = 'cancelled', completed_at = datetime('now'), "
+        "updated_at = datetime('now') "
         f"WHERE status IN ({', '.join(repr(s) for s in LIVE_TASK_STATUSES)})",
     ),
 )

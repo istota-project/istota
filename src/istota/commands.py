@@ -198,6 +198,15 @@ def parse_command(content: str) -> tuple[str, str] | None:
     return (match.group(1).lower(), match.group(2).strip())
 
 
+def canonical_command_name(content: str) -> str | None:
+    """The command ``content`` names, hidden aliases resolved (`!no` is
+    ``confirm``), or None when it is not a ``!command``. Known or not."""
+    parsed = parse_command(content)
+    if parsed is None:
+        return None
+    return _COMMAND_ALIASES.get(parsed[0], parsed[0])
+
+
 # `!model <alias> <prompt>` — one-shot model override for a single task.
 # The alias table is owned by the active brain (each brain implementation
 # carries its own provider-specific model namespace); this surface is just
@@ -536,12 +545,10 @@ async def dispatch(
     if parsed is None:
         return CommandResult(handled=False)
 
-    cmd_name, args_str = parsed
-    # Resolve hidden aliases (e.g. `!inject` -> `steer`) to the canonical name.
+    invoked_as, args_str = parsed
     # The typed name is kept — `!yes` and `!no` share one handler and it needs
     # to know which was said.
-    invoked_as = cmd_name
-    cmd_name = _COMMAND_ALIASES.get(cmd_name, cmd_name)
+    cmd_name = canonical_command_name(content)
     if registry is None:
         from .transport import make_registry
         registry = make_registry(config)

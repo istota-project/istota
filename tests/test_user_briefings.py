@@ -235,6 +235,16 @@ class TestAdminHold:
             row = conn.execute("SELECT status, error FROM tasks WHERE id = ?", (old,)).fetchone()
         assert tuple(row) == ("failed", "boom")
 
+    def test_an_admin_delete_cancels_pending_runs_and_keeps_the_owner_scope(self, db_path):
+        b = self._row(db_path)
+        pending = self._task(db_path, "alice", "morning", "pending")
+        assert not user_briefings.delete_briefing_by_id(db_path, "bob", b.id, cancel_queued=True)
+        assert user_briefings.get_briefing(db_path, "alice", "morning") is not None
+        assert self._status(db_path, pending) == "pending"
+        assert user_briefings.delete_briefing_by_id(db_path, "alice", b.id, cancel_queued=True)
+        assert user_briefings.get_briefing(db_path, "alice", "morning") is None
+        assert self._status(db_path, pending) == "cancelled"
+
     def test_create_task_refuses_a_deleted_briefing(self, db_path):
         from istota import db
         b = self._row(db_path)
