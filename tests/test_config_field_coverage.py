@@ -548,3 +548,52 @@ class TestTheNineISSUE438Found:
             "became a section, drop it from this list — but check the example "
             "does not still document a key nothing reads."
         )
+
+
+#: A "(default: N)" in the comment above a key, N one token.
+_STATED_DEFAULT = re.compile(r"\(default:\s*([^)\s,;=]+)")
+
+
+def _stated_defaults() -> list[tuple[tuple[str, ...], str, object]]:
+    """Each documented field whose comment states a default: path, stated, real."""
+    from istota.config_editor.reference import field_docs
+
+    found = []
+    for path, text in field_docs(DOCUMENTED.parent).items():
+        match = _STATED_DEFAULT.search(text)
+        if not match:
+            continue
+        node: object = Config()
+        try:
+            for name in path:
+                node = getattr(node, name)
+        except AttributeError:
+            continue
+        found.append((path, match.group(1).strip('"'), node))
+    return found
+
+
+def test_a_stated_default_is_the_real_one():
+    """ISSUE-1249: the example called 24 the default for a field whose default is 2."""
+    stated = _stated_defaults()
+    assert stated, "no '(default: N)' comment was read; the reader is broken, not the example"
+    wrong = [
+        f"{'.'.join(path)}: example says {said}, Config() has {real!r}"
+        for path, said, real in stated
+        if str(real).lower() != said.lower()
+    ]
+    assert not wrong, wrong
+
+
+def test_a_live_assignment_under_a_stated_default_sets_that_default():
+    import tomllib
+
+    document = tomllib.loads(DOCUMENTED.read_text())
+    wrong = []
+    for path, _said, real in _stated_defaults():
+        node: object = document
+        for name in path:
+            node = node.get(name) if isinstance(node, dict) else None
+        if node is not None and node != real:
+            wrong.append(f"{'.'.join(path)} = {node!r}, default {real!r}")
+    assert not wrong, wrong
