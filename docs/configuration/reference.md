@@ -1060,7 +1060,7 @@ Procedural memory — see [memory](../features/memory.md#layer-6-learned-playboo
 
 | Setting | Default | Description |
 |---|---|---|
-| `max_document_bytes` | `26214400` (25 MiB) | Cap on a single stored document (scan, discharge summary, vaccination card). 0 = unlimited |
+| `max_document_bytes` | `26214400` (25 MiB) | Cap on a single stored document (scan, discharge summary, vaccination card) and on every health upload: lab reports, encounter and immunization imports, labs CSVs. 0 = unlimited |
 
 ## `[feeds]`
 
