@@ -854,10 +854,11 @@ class TestReadVerbs:
         assert code == 0, out
         ledger = out["ledger"]
         assert ledger["cost_usd"] == 1.75
-        assert ledger["wakes"] == 5
+        # The not_active wake is in the timeline but spends no wake (ISSUE-1146).
+        assert ledger["wakes"] == 4
         assert ledger["unmeasured_wakes"] == 2
         assert ledger["billed_input_tokens"] == 200
-        assert ledger["remaining"] == {"cost_usd": 18.25, "wakes": 35}
+        assert ledger["remaining"] == {"cost_usd": 18.25, "wakes": 36}
         assert [w["seq"] for w in out["wakes"]] == [5, 4]
         assert out["open_handoffs"][0]["text"] == "Call Acme"
         assert out["charter"].startswith("# Heat pump quotes")

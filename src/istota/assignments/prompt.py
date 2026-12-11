@@ -172,7 +172,7 @@ def _status(
     }.get(wake.fired_by, _one_line(wake.fired_by))
     line = (
         f"Wake {wake.seq} ({_one_line(wake.kind)}), because {fired}. "
-        f"Spent ${spent.cost_usd:.2f} of ${max_cost:.2f}; this is wake {spent.wakes} of {max_wakes}."
+        f"Spent ${spent.cost_usd:.2f} of ${max_cost:.2f} and {spent.wakes} of {max_wakes} wakes, this one included."
     )
     deadline = _parse(assignment.deadline)
     if deadline is None:
