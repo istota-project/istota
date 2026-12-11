@@ -31,7 +31,7 @@ Money skill — `wash-sales` subcommand (IRS wash-sale violation detector). Enco
 
 1. Add an entry to `KNOWN_FEATURES` in `src/istota/experimental.py`.
 2. Wire the check at the right surface:
-   - CLI subcommand: `@requires_feature("name")` from `istota.experimental`.
+   - CLI subcommand: `@requires_feature("name")` from `istota.experimental`. It reads `ISTOTA_EXPERIMENTAL_FEATURES` where a task set it, else the loaded config the Click context carries as `framework_config`, so the operator CLI honours the flag too.
    - Whole skill: `experimental: true` in the skill's `skill.md` frontmatter. The flag name becomes `skill_<skill_name>`.
    - Whole module: add `"<name>": "module_<name>"` to `EXPERIMENTAL_MODULES` in `src/istota/modules.py` and add the module to `MODULE_NAMES`.
    - Web route: handler returns 404 when `config.experimental.is_enabled("…")` is False.

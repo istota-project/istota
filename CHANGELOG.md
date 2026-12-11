@@ -14,6 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`istota money lots` and `istota money wash-sales` now run when `config.toml` enables their experimental flag.** From the operator's shell they refused as not enabled, although `istota experimental list` showed the flag as on, because the check read only a variable that tasks set and the operator's shell does not have.
+- **`istota kv set` now exits 1 when it refuses a value that is not JSON.** It printed the error and exited 0, so a script checking the exit status went on as though the value had been stored. A malformed `--value-file` is refused the same way.
 - **A group briefing's plain-text email keeps its article links.** A group briefing written from a prompt rather than blocks was mailed with every link reduced to its label, so a member with HTML email turned off, or reading in a plain-text mail app, had no way to reach a cited story. Each link now reads `Source (URL)`, as personal briefings already did.
 - **A bold or italic link in briefing email is shown bold or italic.** A story headline written as a bold link showed its asterisks around the link (`**Fed holds rates**`) in the HTML email instead of bold text. The web reader and the plain-text part were not affected.
 - **A link to a page whose address has parentheses works in briefing email.** A source link such as a Wikipedia article (`/wiki/Mercury_(planet)`) was cut at the first `)`, so it opened a page that does not exist and left a stray `)` after the source name. The web reader was not affected.
