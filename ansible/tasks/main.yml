@@ -4,7 +4,8 @@
 # config or a cron entry, builds an image or runs a migration; host/ owns those.
 #
 # Order matters on a first run: host.env before provision.sh (it reads the
-# release key and the storage mode from it), provision.sh before the secrets
+# storage mode from it, and on a first run the release key; later the release
+# key changes through trust-signer, before the digest), provision.sh before the secrets
 # (it installs istota-stack, which writes them) and the update
 # (allowed_signers), the update before the skill plugins (the verb and
 # plugins/ come with it) and the config (`istota apply` runs in the
@@ -156,6 +157,62 @@
   loop_control:
     label: "{{ item.path }}"
 
+- name: Is istota-stack installed
+  tags: [istota_update]
+  ansible.builtin.stat:
+    path: "{{ istota_stack_command }}"
+  register: _istota_stack_installed
+
+# --- The release key ----------------------------------------------------------------
+# istota_release_signing_key is where a VM starts. An update that follows a
+# signed key rotation moves the VM past it, so once istota-stack can say which
+# key the VM trusts, the role compares rather than writes: the same key is
+# nothing, a key a rotation retired is nothing but a note, and any other key
+# is trusted with `istota-stack trust-signer`. With no istota-stack yet, or
+# one from before `release-key` (which cannot have followed a rotation), the
+# host.env loop writes the key as it always did and provision.sh trusts it.
+
+# An istota-stack from before release-key answers it with usage and 64.
+- name: Read the release key the VM trusts
+  ansible.builtin.command:
+    argv: ["{{ istota_stack_command }}", release-key, --json]
+  register: _istota_release_key
+  changed_when: false
+  failed_when: _istota_release_key.rc != 0 and not (_istota_release_key.rc == 64 and 'release-key' not in (_istota_release_key.stderr | default('')))
+  check_mode: false
+  when: _istota_stack_installed.stat.exists
+
+# On the VM, which has ssh-keygen; release-key prints the same fingerprint form.
+- name: Fingerprint the role's release key
+  ansible.builtin.command:
+    argv: [ssh-keygen, -l, -E, sha256, -f, "-"]
+    stdin: "{{ istota_release_signing_key }}"
+  register: _istota_role_key_fingerprint
+  changed_when: false
+  check_mode: false
+  when:
+    - (_istota_release_key.rc | default(1)) == 0
+    - istota_release_signing_key | length > 0
+
+# host.env: the loop writes the key. none: nothing to do (the same key, or no
+# key in the variable, which latest mode allows). retired: a rotation moved
+# the VM past it. trust: a different key the operator means to change to.
+- name: Decide what the role does with its release key
+  ansible.builtin.set_fact:
+    _istota_release_key_action: >-
+      {%- if (_istota_release_key.rc | default(1)) != 0 -%}
+      host.env
+      {%- elif istota_release_signing_key | length == 0 -%}
+      none
+      {%- else -%}
+      {%- set vm = _istota_release_key.stdout | from_json -%}
+      {%- set role_fp = _istota_role_key_fingerprint.stdout.split()[1] -%}
+      {%- if role_fp == vm.fingerprint -%}none
+      {%- elif role_fp in vm.retired -%}retired
+      {%- else -%}trust
+      {%- endif -%}
+      {%- endif -%}
+
 - name: host.env
   ansible.builtin.lineinfile:
     path: "{{ istota_stack_dir }}/host.env"
@@ -165,10 +222,36 @@
     owner: root
     group: root
     mode: "0644"
-  loop: "{{ (istota_host_env | combine(istota_host_env_extra)) | dict2items }}"
+  loop: "{{ _istota_host_env_items if _istota_release_key_action == 'host.env' else _istota_host_env_items | rejectattr('key', 'equalto', 'RELEASE_SIGNING_KEY') | list }}"
+  vars:
+    _istota_host_env_items: "{{ (istota_host_env | combine(istota_host_env_extra)) | dict2items }}"
   loop_control:
     label: "{{ item.key }}"
   notify: Restart the istota stack
+
+- name: Note a release key the VM moved past by rotation
+  ansible.builtin.debug:
+    msg: >-
+      The VM moved past istota_release_signing_key by a signed key rotation
+      and trusts {{ (_istota_release_key.stdout | from_json).fingerprint }}
+      now. Nothing was changed. Set istota_release_signing_key to the VM's key
+      (`istota-stack release-key`) when convenient.
+  when: _istota_release_key_action == 'retired'
+
+- name: Report the release key change --check would make
+  ansible.builtin.debug:
+    msg: >-
+      would run istota-stack trust-signer with istota_release_signing_key
+      (the VM trusts {{ (_istota_release_key.stdout | from_json).fingerprint | default('no key', true) }})
+  changed_when: true
+  when: ansible_check_mode and _istota_release_key_action == 'trust'
+
+# Before provision.sh's digest: trust-signer writes host.env, so a changed key
+# provisions in the same play.
+- name: Trust the role's release key
+  ansible.builtin.command:
+    argv: ["{{ istota_stack_command }}", trust-signer, "{{ istota_release_signing_key }}"]
+  when: not ansible_check_mode and _istota_release_key_action == 'trust'
 
 - name: The stack's .env keys
   ansible.builtin.lineinfile:
@@ -199,12 +282,6 @@
 # Runs when what it would act on differs from what its last successful run
 # recorded, so a play that died after an input changed still provisions on the
 # next one; after an update; and where istota-stack is missing.
-
-- name: Is istota-stack installed
-  tags: [istota_update]
-  ansible.builtin.stat:
-    path: "{{ istota_stack_command }}"
-  register: _istota_stack_installed
 
 - name: What provision.sh last ran with
   ansible.builtin.command:
