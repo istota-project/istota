@@ -11,6 +11,12 @@ user-editable thereafter.
 Classification is resolved at read time (explicit row → cash patterns →
 options detection → Unclassified), never stamped onto position rows, so
 editing a classification retroactively reclassifies all history.
+
+A position's identity is its normalized symbol, except an option's, which is
+its whole description (:func:`position_identity`). The Fidelity parser stores
+an options row under its underlying's ticker, and stored snapshots keep that
+symbol because the content hash covers it, so the option is told apart at
+read time (ISSUE-1190).
 """
 
 from __future__ import annotations
@@ -143,8 +149,46 @@ class SymbolClassification:
 
 
 def normalize_symbol(symbol: str) -> str:
-    """``SPAXX**`` → ``SPAXX``; join key for classifications and history."""
-    return (symbol or "").strip().rstrip("*").upper()
+    """``SPAXX**`` → ``SPAXX``; join key for classifications and history.
+
+    Runs of whitespace collapse to one space, so an option's contract
+    identity (:func:`position_identity`) and a classification key typed for
+    it agree.
+    """
+    return " ".join((symbol or "").split()).rstrip("*").upper()
+
+
+def _is_option(description: str, security_type: str) -> bool:
+    # Not a bare "CALL"/"PUT" substring: that made SUPER MICRO COMPUTER a put
+    # and TOPGOLF CALLAWAY a call (ISSUE-1049).
+    desc = description or ""
+    return bool(
+        security_type == "Option"
+        or OPTION_DESCRIPTION_RE.search(desc)
+        or _WORDED_OPTION_RE.search(desc)
+    )
+
+
+def position_identity(symbol: str, description: str, security_type: str) -> str:
+    """What a position row is a holding of: its normalized symbol, or for an
+    option stored without one of its own the contract its description names
+    (``MU 18JUL25 120 C``).
+
+    The Fidelity parser stores a blank-symbol options row under its
+    description's first token, the underlying's ticker, so keying it by
+    symbol folds the option into a holding of the stock and hands it the
+    stock's classification. Only that shape (a blank symbol, or one equal to
+    the description's first token) takes the description: an option carrying
+    its own contract symbol, or a fund whose name merely ends like a strike,
+    keeps its symbol and whatever classification row it has. The key for
+    holdings, diffs, symbol history and classification lookup alike.
+    """
+    norm = normalize_symbol(symbol)
+    contract = normalize_symbol(description)
+    if contract and _is_option(description, security_type):
+        if not norm or norm == contract.split()[0]:
+            return contract
+    return norm
 
 
 def guess_account_type(account_name: str) -> str:
@@ -444,7 +488,7 @@ def insert_snapshot(
 
     cls_map = _classification_map(conn)
     unclassified = sorted({
-        normalize_symbol(r.symbol)
+        position_identity(r.symbol, r.description, r.security_type)
         for r in parsed.rows
         if r.row_type == "position"
         and normalize_symbol(r.symbol)
@@ -555,22 +599,20 @@ def _resolve(
     security_type: str,
     row_type: str,
 ) -> tuple[str, str, str]:
-    """Explicit row → cash patterns → options detection → Unclassified."""
-    explicit = cls_map.get(symbol_norm)
+    """Explicit row → cash patterns → options detection → Unclassified.
+
+    The explicit row is looked up by :func:`position_identity`, so an option
+    never takes its underlying's classification; the underlying's row still
+    gives the option its geography.
+    """
+    explicit = cls_map.get(position_identity(symbol_norm, description, security_type))
     if explicit is not None:
         return explicit
     if row_type in ("cash", "pending") or is_cash_row(symbol_norm, description):
         sub = "Cash" if ("USD" in symbol_norm or "CORE" in symbol_norm or not symbol_norm) else "Money Market"
         return (CASH_CLASS, sub, "US")
     desc = description or ""
-    # Not a bare "CALL"/"PUT" substring: that made SUPER MICRO COMPUTER a put
-    # and TOPGOLF CALLAWAY a call (ISSUE-1049).
-    is_option = (
-        security_type == "Option"
-        or OPTION_DESCRIPTION_RE.search(desc)
-        or _WORDED_OPTION_RE.search(desc)
-    )
-    if is_option:
+    if _is_option(desc, security_type):
         if _PUT_DESCRIPTION_RE.search(desc):
             sub = "Put Options"
         else:
@@ -642,7 +684,10 @@ def _load_positions(
 def _holding_key(pos: dict) -> str:
     if pos["row_type"] in ("cash", "pending"):
         return "CASH"
-    return pos["symbol_norm"] or pos["symbol"] or "UNKNOWN"
+    identity = position_identity(
+        pos["symbol_norm"] or pos["symbol"], pos["description"], pos["security_type"],
+    )
+    return identity or "UNKNOWN"
 
 
 def _group_sums(positions: list[dict], label_fn) -> list[dict]:
@@ -814,29 +859,46 @@ def history_series(
 
 
 def symbol_history(conn: sqlite3.Connection, symbol: str) -> dict:
+    """Per-snapshot quantity, price and value of one :func:`position_identity`.
+
+    An option stored under its underlying's ticker (or none) has its
+    description as identity, so the rows that can hold it are those stored
+    under the identity, its first token or a blank symbol, and the identity
+    itself is matched here in Python.
+    """
     norm = normalize_symbol(symbol)
+    first_token = norm.split()[0] if norm else ""
     rows = conn.execute(
-        "SELECT s.id, s.exported_at, SUM(p.quantity), MAX(p.price), SUM(p.value) "
+        "SELECT s.id, s.exported_at, p.symbol_norm, p.description, "
+        "p.security_type, p.quantity, p.price, p.value "
         "FROM portfolio_positions p "
         "JOIN portfolio_snapshots s ON s.id = p.snapshot_id "
         "JOIN portfolio_accounts a ON a.id = p.account_id "
-        "WHERE p.symbol_norm = ? AND a.excluded = 0 "
-        "GROUP BY s.id ORDER BY s.exported_at ASC",
-        (norm,),
+        "WHERE p.symbol_norm IN (?, ?, '') AND a.excluded = 0 "
+        "ORDER BY s.exported_at ASC, s.id ASC",
+        (norm, first_token),
     ).fetchall()
-    return {
-        "symbol": norm,
-        "points": [
-            {
-                "snapshot_id": r[0],
-                "exported_at": r[1],
-                "quantity": r[2],
-                "price": r[3],
-                "value": round(r[4], 2) if r[4] is not None else None,
-            }
-            for r in rows
-        ],
-    }
+    points: dict[int, dict] = {}
+    for snap_id, exported_at, symbol_norm, description, security_type, quantity, price, value in rows:
+        if position_identity(symbol_norm, description, security_type) != norm:
+            continue
+        point = points.setdefault(snap_id, {
+            "snapshot_id": snap_id,
+            "exported_at": exported_at,
+            "quantity": None,
+            "price": None,
+            "value": None,
+        })
+        if quantity is not None:
+            point["quantity"] = (point["quantity"] or 0.0) + quantity
+        if price is not None and (point["price"] is None or price > point["price"]):
+            point["price"] = price
+        if value is not None:
+            point["value"] = (point["value"] or 0.0) + value
+    for point in points.values():
+        if point["value"] is not None:
+            point["value"] = round(point["value"], 2)
+    return {"symbol": norm, "points": list(points.values())}
 
 
 _DIFF_VALUE_NOISE = 0.01
