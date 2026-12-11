@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A bold or italic link in briefing email is shown bold or italic.** A story headline written as a bold link showed its asterisks around the link (`**Fed holds rates**`) in the HTML email instead of bold text. The web reader and the plain-text part were not affected.
 - **A link to a page whose address has parentheses works in briefing email.** A source link such as a Wikipedia article (`/wiki/Mercury_(planet)`) was cut at the first `)`, so it opened a page that does not exist and left a stray `)` after the source name. The web reader was not affected.
 - **Changing the tax year no longer copies last year's payroll overrides onto the new year.** A Social Security wage base or payroll rate entered for one year was filed under the new year when you switched the year on the Taxes settings page, with `istota money tax set --tax-year` or by a config import, replacing any the new year already had. Overrides now stay with the year they were entered for.
 - **A loss on your own business now lowers the tax estimate.** The estimate counted a loss in your ledger as zero, while a loss typed in for a spouse was counted, so a joint return with your loss and your spouse's wages was figured on too much income. Your loss now reduces AGI and offsets a spouse's business profit, as on the return (Schedule 1, line 3).

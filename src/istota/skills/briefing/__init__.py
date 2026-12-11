@@ -11,6 +11,7 @@ import html
 import json
 import logging
 import re
+from collections.abc import Callable
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -92,20 +93,15 @@ def strip_briefing_preamble(text: str) -> str:
 
 def strip_markdown(text: str, *, preserve_links: bool = False) -> str:
     """Strip Markdown, optionally retaining complete destinations in plain text."""
-    links: list[str] = []
+    restore = None
     if preserve_links:
         # Protect entire links before emphasis can change URL paths or labels.
-        marker = "\x00"
-        while marker in text:
-            marker += "\x00"
-
         def keep_link(match: re.Match) -> str:
             raw_label, url = match.group(1), match.group(2)
             label = url if raw_label == url else strip_markdown(raw_label)
-            links.append(f"{label} ({url})" if url and label != url else label)
-            return f"{marker}{len(links) - 1}{marker}"
+            return f"{label} ({url})" if url and label != url else label
 
-        text = _HTML_LINK_RE.sub(keep_link, text)
+        text, restore = _hold_links(text, keep_link)
         text = re.sub(r"(?m)^([ \t]*)[*+]\s+", r"\1- ", text)
     # ATX headings (## Foo) — strip the leading marker, keep the text. Structured
     # briefing sources can emit these verbatim; without this they leak literally
@@ -116,9 +112,8 @@ def strip_markdown(text: str, *, preserve_links: bool = False) -> str:
     text = _HTML_UNDER_ITALIC_RE.sub(r"\1", text)   # _italic_, not snake_case
     text = re.sub(r"==(.+?)==", r"\1", text)         # ==highlight==
     text = _HTML_LINK_RE.sub(r"\1", text)  # [text](url)
-    if preserve_links:
-        for index, link in enumerate(links):
-            text = text.replace(f"{marker}{index}{marker}", link)
+    if restore is not None:
+        text = restore(text)
     return text
 
 
@@ -143,9 +138,37 @@ def strip_markdown(text: str, *, preserve_links: bool = False) -> str:
 # The destination may hold one level of balanced parentheses, as CommonMark
 # allows (`/wiki/Mercury_(planet)`); the web reader's renderer keeps them too.
 _HTML_LINK_RE = re.compile(r"\[([^\[\]]+)\]\(((?:[^()\s]|\([^()\s]*\))*)\)")
+
+
+def _hold_links(text: str, render: Callable[[re.Match], str]) -> tuple[str, Callable[[str], str]]:
+    """Swap each link for a placeholder; return the text and a function that
+    puts ``render(match)`` back in each placeholder's place.
+
+    Emphasis then runs over the whole line, so a pair enclosing a link still
+    matches, while nothing inside a link's label or URL takes part in it.
+    """
+    marker = "\x00"
+    while marker in text:
+        marker += "\x00"
+    held: list[str] = []
+
+    def hold(match: re.Match) -> str:
+        held.append(render(match))
+        return f"{marker}{len(held) - 1}{marker}"
+
+    placeholder = re.compile(re.escape(marker) + r"(\d+)" + re.escape(marker))
+
+    def restore(out: str) -> str:
+        return placeholder.sub(lambda m: held[int(m.group(1))], out)
+
+    return _HTML_LINK_RE.sub(hold, text), restore
+
+
 _HTML_SAFE_SCHEME_RE = re.compile(r"(?:https?|mailto):", re.IGNORECASE)
 _HTML_BOLD_RE = re.compile(r"\*\*(.+?)\*\*")
-_HTML_STAR_ITALIC_RE = re.compile(r"\*([^*\n]+)\*")
+# A `*` beside a space opens or closes nothing (CommonMark's flanking rule), so
+# stray asterisks on either side of a held link do not pair into an `<em>`.
+_HTML_STAR_ITALIC_RE = re.compile(r"\*(?=\S)([^*\n]*?\S)\*")
 # Underscore emphasis only at word boundaries, so `snake_case_name` and an
 # underscored URL path survive intact.
 _HTML_UNDER_ITALIC_RE = re.compile(r"(?<![\w])_([^_\n]+)_(?![\w])")
@@ -169,25 +192,21 @@ def _render_inline(line: str) -> str:
     """Render one line of briefing markdown to HTML.
 
     Escaping happens up front, so every subsequent substitution operates on
-    text that cannot contain markup. Links are handled by walking the matches
-    rather than by a single ``re.sub`` so emphasis never runs over an emitted
-    ``href`` (a URL with underscores would otherwise sprout an ``<em>``).
+    text that cannot contain markup. Links are rendered and held out of the
+    emphasis pass, so emphasis never runs over an emitted ``href`` (a URL with
+    underscores would otherwise sprout an ``<em>``), yet bold around a link
+    still wraps it.
     """
-    escaped = html.escape(line, quote=True)
-    parts: list[str] = []
-    pos = 0
-    for match in _HTML_LINK_RE.finditer(escaped):
-        parts.append(_render_emphasis(escaped[pos:match.start()]))
+    def anchor(match: re.Match) -> str:
         label, url = match.group(1), match.group(2)
         if url and _HTML_SAFE_SCHEME_RE.match(url):
-            parts.append(f'<a href="{url}">{_render_emphasis(label)}</a>')
-        else:
-            # Unsupported scheme (javascript:/data:) or an empty target: keep
-            # the anchor text, drop the destination entirely.
-            parts.append(_render_emphasis(label))
-        pos = match.end()
-    parts.append(_render_emphasis(escaped[pos:]))
-    return "".join(parts)
+            return f'<a href="{url}">{_render_emphasis(label)}</a>'
+        # Unsupported scheme (javascript:/data:) or an empty target: keep the
+        # anchor text, drop the destination entirely.
+        return _render_emphasis(label)
+
+    held, restore = _hold_links(html.escape(line, quote=True), anchor)
+    return restore(_render_emphasis(held))
 
 
 def _render_blocks(lines: list[str]) -> list[str]:

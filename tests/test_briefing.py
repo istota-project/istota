@@ -554,6 +554,24 @@ class TestRenderBriefingHtml:
             in out
         ), out
 
+    def test_bold_around_a_link_is_bold_not_literal_asterisks(self):
+        """ISSUE-1219: emphasis enclosing a link wraps the anchor."""
+        from istota.skills.briefing import render_briefing_html
+        md = "**[Fed holds rates](https://example.com/fed)** The Fed held rates."
+        out = bare(render_briefing_html(md))
+        assert (
+            '<strong><a href="https://example.com/fed">Fed holds rates</a></strong>'
+            " The Fed held rates." in out
+        ), out
+        out = bare(render_briefing_html("*see [AP](https://apnews.com/a_b_c) too*"))
+        assert '<em>see <a href="https://apnews.com/a_b_c">AP</a> too</em>' in out, out
+
+    def test_stray_asterisks_either_side_of_a_link_stay_literal(self):
+        """A `*` beside a space is not emphasis, so these two do not pair."""
+        from istota.skills.briefing import render_briefing_html
+        out = bare(render_briefing_html("2 * 3 [l](https://x.com) and 4 * 5"))
+        assert '2 * 3 <a href="https://x.com">l</a> and 4 * 5' in out, out
+
     def test_horizontal_rule(self):
         from istota.skills.briefing import render_briefing_html
         out = bare(render_briefing_html("before\n\n---\n\nafter"))
