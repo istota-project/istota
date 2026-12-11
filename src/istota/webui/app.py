@@ -9210,6 +9210,14 @@ def _chat_answer_confirmation(
                 "user_msg_id": user_msg_id,
                 "system_msg_id": system_msg_id,
             }
+        # A key that names any other turn of this sender's here is a retry of
+        # an ordinary send ("yes" with nothing parked, ISSUE-1157): the send
+        # path replays it. Answering would approve whatever parked since. A
+        # co-member's key is given up instead, as `record_inbound` does.
+        if client_msg_id and _is_own_replay(conn, token, client_msg_id, username):
+            return None
+        if db.find_send_by_client_msg_id(conn, token, client_msg_id) is not None:
+            client_msg_id = None
 
         talk_response_id: int | None = None
         if reply_to_msg_id is not None:
@@ -9254,6 +9262,23 @@ def _chat_answer_confirmation(
             conn, token, answer_text=text, ack=ack, origin_surface="web",
             client_msg_id=client_msg_id, answered_by=username,
         )
+        if (
+            user_msg_id is None and client_msg_id
+            and db.find_send_by_client_msg_id(conn, token, client_msg_id) is not None
+        ):
+            # A concurrent send took the key between the lookups and the
+            # answer row. An approval nothing in the room records is not
+            # committed; the send path resolves the key instead.
+            conn.rollback()
+            prior = db.find_confirmation_exchange(conn, token, client_msg_id)
+            if prior is None:
+                return None
+            user_msg_id, system_msg_id, ack = prior
+            return {
+                "ack": ack,
+                "user_msg_id": user_msg_id,
+                "system_msg_id": system_msg_id,
+            }
         conn.commit()
 
     return {

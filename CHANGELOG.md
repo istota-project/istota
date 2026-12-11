@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Resending an ordinary "yes" or "no" in web chat no longer answers a question that was asked after it.** If the first send's response was lost and a confirmation was parked before Retry or the send queue sent it again, the retry approved or declined that question. It now replays the original message.
 - **A Google connection that Google has revoked or expired no longer shows as connected.** The settings card says to reconnect, the bell tells the user once, and Istota stops retrying the dead token every few minutes. Network errors and Google outages still count as temporary.
 - **A bare YES or NO in your WhatsApp chat no longer cancels a scheduled job's question there.** It answers the chat's own question even when a job asked one later, and with only the job's question waiting it leaves it waiting and replies with the `!confirm <id> yes|no` that answers it.
 - **A turn that cannot reach your files or mail is no longer told it can.** A text, someone else's email, a guest's message and a shared briefing's research run without your files, and all but the email without mail, but their instructions still said where your files live and how to send email. Those lines now appear only on a turn that can use them.
