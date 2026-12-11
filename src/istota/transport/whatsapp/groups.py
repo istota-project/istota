@@ -997,7 +997,7 @@ def handle_group_message(
             )
     if unsupported and not text and event.unsupported_kind is None:
         # A frame with no kind and no words is whatever the sidecar could not
-        # read at all (a wrapper, a reaction); a row for each would fill the
+        # read at all (a wrapper); a row for each would fill the
         # transcript with noise.
         body = ""
     elif unsupported or event.message_type in media_rules.MEDIA_KINDS:

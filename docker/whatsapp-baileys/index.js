@@ -694,9 +694,7 @@ function groupSender(key, lidToPn) {
 }
 
 function mentionedJids(message) {
-  const content = message && message.message;
-  const context = content && content.extendedTextMessage &&
-    content.extendedTextMessage.contextInfo;
+  const context = contentContext(message);
   const mentioned = context && context.mentionedJid;
   return Array.isArray(mentioned) ? mentioned : [];
 }
@@ -729,7 +727,9 @@ const MAX_MENTIONS = 32;
  * token the body does not carry is left out.
  */
 function groupMentions(message, botIds, lidToPn) {
-  const text = messageText(message);
+  // The frame's words, an unsupported file's caption included: it is
+  // recorded beside its stand-in and its tokens need names too.
+  const text = inboundContent(message).text;
   if (typeof text !== 'string') return [];
   const mine = new Set((botIds || []).map(bareJid).filter(Boolean));
   const seen = new Set();
@@ -929,6 +929,50 @@ const CAPTIONED_UNSUPPORTED = new Set([
 ]);
 
 /*
+ * The `message_type`s of a change to a message that already had its turn,
+ * which the daemon records and answers with silence (`webhook.SILENT_TYPES`).
+ */
+const SILENT_TYPES = ['reaction', 'edited', 'revoked'];
+
+// `protocolMessage.type` values, as the decoded proto carries them.
+const PROTOCOL_TYPES = new Map([
+  [0, 'revoked'], ['REVOKE', 'revoked'],
+  [14, 'edited'], ['MESSAGE_EDIT', 'edited'],
+]);
+
+// A protocol message that is none of the above (a disappearing-messages
+// setting, a key share, a history sync notice), or a change the daemon has no
+// name for: a pin, a keep-in-chat, a poll vote. No turn, so no frame.
+const PROTOCOL_ONLY = 'protocol';
+const UNNAMED_CHANGES = ['pinInChatMessage', 'keepInChatMessage', 'pollUpdateMessage'];
+
+/*
+ * Whether a message is a change to an earlier one rather than a turn
+ * (ISSUE-1214): one of `SILENT_TYPES`, `PROTOCOL_ONLY`, or null.
+ *
+ * Baileys emits every decrypted stanza through `messages.upsert` before it
+ * turns a reaction, an edit or a delete into `messages.reaction` /
+ * `messages.update`, so all three arrive here. Called `unsupported`, each was
+ * answered "that WhatsApp message type is not supported yet". An edit can
+ * arrive wrapped in a top-level `editedMessage`, which is an edit whatever it
+ * holds.
+ */
+function messageChange(message) {
+  const content = message && message.message;
+  if (!content || typeof content !== 'object') return null;
+  const isNode = (node) => Boolean(node) && typeof node === 'object';
+  if (isNode(content.reactionMessage) || isNode(content.encReactionMessage)) {
+    return 'reaction';
+  }
+  if (isNode(content.editedMessage)) return 'edited';
+  if (isNode(content.protocolMessage)) {
+    return PROTOCOL_TYPES.get(content.protocolMessage.type) || PROTOCOL_ONLY;
+  }
+  if (UNNAMED_CHANGES.some((key) => isNode(content[key]))) return PROTOCOL_ONLY;
+  return null;
+}
+
+/*
  * What one inbound message becomes on the frame: its `message_type`, its
  * words, the media part to fetch, and for an unsupported message what it was.
  *
@@ -941,6 +985,10 @@ const CAPTIONED_UNSUPPORTED = new Set([
  * were not there.
  */
 function inboundContent(message) {
+  const change = messageChange(message);
+  if (SILENT_TYPES.includes(change)) {
+    return { messageType: change, text: null, part: null, unsupportedKind: null };
+  }
   const part = mediaPart(message);
   if (part) {
     return { messageType: part.kind, text: messageText(message), part, unsupportedKind: null };
@@ -968,6 +1016,37 @@ function inboundContent(message) {
     }
   }
   return { messageType: 'unsupported', text: caption, part: null, unsupportedKind };
+}
+
+/*
+ * The `contextInfo` of the node a message's content was read from, or null
+ * (ISSUE-1222). WhatsApp carries mentions and the quoted stanza there, on
+ * whichever node holds the content: `extendedTextMessage` for text, but
+ * `imageMessage`, `audioMessage` or `videoMessage` for a photo, a voice note
+ * or a GIF, and an unsupported type's own node for its caption. Reading only
+ * the text node left every captioned photo that named the bot, and every
+ * voice note sent as a reply, unaddressed.
+ */
+function contentContext(message) {
+  const content = message && message.message;
+  if (!content || typeof content !== 'object') return null;
+  const isNode = (node) => Boolean(node) && typeof node === 'object';
+  let node = null;
+  const part = mediaPart(message);
+  if (part) {
+    node = part.node;
+  } else if (isNode(content.extendedTextMessage)) {
+    node = content.extendedTextMessage;
+  } else {
+    for (const [key] of UNSUPPORTED_KINDS) {
+      if (!isNode(content[key])) continue;
+      node = key === 'documentWithCaptionMessage'
+        ? content[key].message && content[key].message.documentMessage
+        : content[key];
+      break;
+    }
+  }
+  return isNode(node) && isNode(node.contextInfo) ? node.contextInfo : null;
 }
 
 /*
@@ -1112,11 +1191,7 @@ function messageShape(message) {
 }
 
 function quotedId(message) {
-  const context =
-    message &&
-    message.message &&
-    message.message.extendedTextMessage &&
-    message.message.extendedTextMessage.contextInfo;
+  const context = contentContext(message);
   return context && typeof context.stanzaId === 'string' ? context.stanzaId : null;
 }
 
@@ -2443,7 +2518,7 @@ class Session {
       // systemd restarts the unit, it reconnects, and its `ready` clears the
       // latch.
       this.stopping = true;
-      // **Dropped, not merely stopped.** `send`'s `if (!this.sock)` guard is
+      // **Dropped, not merely stopped.** `send`'s `connected()` guard is
       // the only thing that answers a send with a definite `not_connected`;
       // with the socket left in place a send reaches `sendMessage` on a dead
       // one and settles the ledger `unknown`, the one state an operator
@@ -2511,7 +2586,11 @@ class Session {
     }
     // Transient. Reconnecting is this process's job, not the daemon's: the
     // daemon's supervisor respawns a sidecar that *exits*, and exiting here
-    // would throw away a live socket and a warm session for a blip.
+    // would throw away a live socket and a warm session for a blip. The
+    // closed socket stays `this.sock` until `start()` replaces it, so its
+    // late events still pass `mine()` and `botIds()` still names the paired
+    // account; `connected()` is what refuses a send in the meantime
+    // (ISSUE-1227).
     this.transientCloses += 1;
     const delay = transientReconnectDelayMs(this.transientCloses);
     this.link.send(MSG_FATAL, {
@@ -2947,7 +3026,7 @@ class Session {
       log('warn', 'a reaction arrived with no request id');
       return;
     }
-    if (!this.sock) {
+    if (!this.connected()) {
       this.answer(requestId, { ok: false, reason: 'not_connected', definite: true });
       return;
     }
@@ -3046,6 +3125,10 @@ class Session {
           stub: message.messageStubType === undefined
             ? 'none' : String(message.messageStubType).slice(0, 40),
         });
+        continue;
+      }
+      if (messageChange(message) === PROTOCOL_ONLY) {
+        log('debug', 'inbound dropped', { why: 'protocol' });
         continue;
       }
       const group = isGroupJid(jid);
@@ -3244,6 +3327,18 @@ class Session {
     }
   }
 
+  /*
+   * Whether a send can reach WhatsApp now. A socket alone is not enough: a
+   * transient close keeps the closed one through the reconnect backoff, and
+   * one `start()` has just made is not open yet. Baileys refuses a send on
+   * either with 428 before writing anything (ISSUE-1227). Refusing here is a
+   * definite `not_connected`, which the ledger records as `failed`; the
+   * library's throw would be ambiguous and settle `unknown`.
+   */
+  connected() {
+    return Boolean(this.sock) && this.open;
+  }
+
   async send(payload) {
     const requestId = payload && payload.request_id;
     if (typeof requestId !== 'string' || !requestId) {
@@ -3258,7 +3353,7 @@ class Session {
       this.answer(requestId, { ok: false, reason: 'rejected', definite: true });
       return;
     }
-    if (!this.sock) {
+    if (!this.connected()) {
       this.answer(requestId, { ok: false, reason: 'not_connected', definite: true });
       return;
     }
@@ -3580,6 +3675,9 @@ module.exports = {
   mediaPart,
   messageText,
   inboundContent,
+  contentContext,
+  messageChange,
+  SILENT_TYPES,
   UNSUPPORTED_KINDS,
   newMediaCollector,
   stagedMediaName,
