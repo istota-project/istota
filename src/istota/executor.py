@@ -285,6 +285,9 @@ from .lib.audio_sniff import VOICE_TRANSCRIPT_LABEL  # noqa: E402
 # only bound there is.
 _PRE_TRANSCRIBE_TOTAL_TIMEOUT_SECONDS = 900.0
 
+#: The fence label around a transcript of audio somebody else sent.
+VOICE_TRANSCRIPT_FENCE = "VOICE TRANSCRIPT"
+
 # Inbound image preparation — extension screening, the pre-decode gates,
 # normalization, the two renditions and automatic OCR — lives in
 # `image_attachments`, which owns the limits and the model-facing notices and
@@ -404,6 +407,7 @@ def _pre_transcribe_attachments(
     temp_dir: "str | Path | None" = None,
     control_dir: "str | Path | None" = None,
     transcribed: dict[str, str] | None = None,
+    untrusted: bool = False,
 ) -> str:
     """Pre-transcribe audio attachments so skill selection sees real text.
 
@@ -448,6 +452,12 @@ def _pre_transcribe_attachments(
     line below. `_audio_in_reach` is the other half: the identity says who is
     asking, and two of the shapes a Talk attachment arrives in are still
     outside every root it names.
+
+    `untrusted` is for a turn somebody other than the user wrote (a
+    correspondent's mail, a guest's message): the transcript is then fenced
+    with `frame_untrusted`, as their typed text already is, rather than
+    appended after the fence as if the daemon had added it (ISSUE-1212).
+    `transcribed` keeps the bare text either way.
     """
     if not attachments:
         return prompt
@@ -525,10 +535,12 @@ def _pre_transcribe_attachments(
 
     transcribed_text = " ".join(transcribed_parts)
     filenames = ", ".join(Path(p).name for p in audio_paths)
-    block = (
-        f"{VOICE_TRANSCRIPT_LABEL}{transcribed_text}\n\n"
-        f"(Original audio: {filenames})"
-    )
+    if untrusted:
+        fenced = frame_untrusted(transcribed_text, VOICE_TRANSCRIPT_FENCE)
+        transcript = f"{VOICE_TRANSCRIPT_LABEL.rstrip()}\n{fenced}"
+    else:
+        transcript = f"{VOICE_TRANSCRIPT_LABEL}{transcribed_text}"
+    block = f"{transcript}\n\n(Original audio: {filenames})"
     return block if not prompt.strip() else f"{prompt}\n\n{block}"
 
 
@@ -6040,6 +6052,43 @@ def native_fs_roots(
     return project_fs_roots(plan, control_dir)
 
 
+# Internal turns whose prompt is synthetic: never read back as conversation.
+_NON_CONVERSATIONAL_SOURCE_TYPES = ("subtask", "heartbeat")
+
+
+def _reply_parent_task(c: "db.sqlite3.Connection", task: db.Task) -> db.Task | None:
+    """The completed task a reply cites, or None.
+
+    The parent is addressed in one of two namespaces, resolved by two distinct
+    lookups: `reply_to_message_id` is a canonical `messages.id` (web, WhatsApp)
+    and `reply_to_talk_id` is a Talk message id. They are never interchangeable —
+    in a Talk-bound room both are small integers, so crossing them resolves to
+    an unrelated turn with no signal that it went wrong. The canonical id is
+    tried first: a task carrying both is one whose canonical citation was
+    derived from the Talk one (Stage 6), where the canonical lookup is the
+    more precise of the two. Every reader of a reply's parent goes through
+    here, so none can be gated on the Talk id alone (ISSUE-1155).
+
+    A subtask's or heartbeat's post is never a parent: its prompt is synthetic
+    and must not read back as the user's earlier turn, the rule
+    `_build_db_context` holds for history. The reply keeps its quoted snapshot.
+    """
+    if not task.conversation_token:
+        return None
+    parent = None
+    if task.reply_to_message_id:
+        parent = db.get_reply_parent_task_by_message_id(
+            c, task.conversation_token, task.reply_to_message_id,
+        )
+    if parent is None and task.reply_to_talk_id:
+        parent = db.get_reply_parent_task(
+            c, task.conversation_token, task.reply_to_talk_id,
+        )
+    if parent is not None and parent.source_type in _NON_CONVERSATIONAL_SOURCE_TYPES:
+        return None
+    return parent
+
+
 def _detect_notification_reply(
     task: db.Task,
     config: Config,
@@ -6051,12 +6100,16 @@ def _detect_notification_reply(
     Returns the parent task if the user is replying to a scheduled or briefing
     notification, so context can be scoped narrowly. Returns None otherwise.
     """
-    if not task.reply_to_talk_id or not task.conversation_token or not conn:
+    if not conn:
         return None
-    parent = db.get_reply_parent_task(conn, task.conversation_token, task.reply_to_talk_id)
-    if parent and parent.source_type in ("scheduled", "briefing"):
-        return parent
-    return None
+    parent = _reply_parent_task(conn, task)
+    if not parent or parent.source_type not in ("scheduled", "briefing"):
+        return None
+    # A post from before an epoch the room's audience did not share stays out,
+    # as it does for the force-included parent.
+    if parent.id <= _front_stage_cutoff(task, conn, config).task_id:
+        return None
+    return parent
 
 
 def _user_email_address_map(config: Config) -> dict[str, list[str]]:
@@ -6116,14 +6169,7 @@ def _ensure_reply_parent_in_history(
     Falls back to injecting reply_to_content as a synthetic message if the
     parent task isn't found in the DB.
 
-    The parent is addressed in one of two namespaces, resolved by two distinct
-    lookups: `reply_to_message_id` is a canonical `messages.id` (web) and
-    `reply_to_talk_id` is a Talk message id. They are never interchangeable —
-    in a Talk-bound room both are small integers, so crossing them resolves to
-    an unrelated turn with no signal that it went wrong. The canonical id is
-    tried first: a task carrying both is one whose canonical citation was
-    derived from the Talk one (Stage 6), where the canonical lookup is the
-    more precise of the two.
+    The parent is resolved by `_reply_parent_task`, canonical id first.
 
     Returns (updated_history, reply_parent_msg) where reply_parent_msg is the
     message that must survive triage (or None if not applicable).
@@ -6142,15 +6188,7 @@ def _ensure_reply_parent_in_history(
     address_map = _user_email_address_map(config)
 
     def _lookup(c: db.sqlite3.Connection) -> tuple[db.Task | None, str | None]:
-        parent = None
-        if task.reply_to_message_id:
-            parent = db.get_reply_parent_task_by_message_id(
-                c, task.conversation_token, task.reply_to_message_id,
-            )
-        if parent is None and task.reply_to_talk_id:
-            parent = db.get_reply_parent_task(
-                c, task.conversation_token, task.reply_to_talk_id,
-            )
+        parent = _reply_parent_task(c, task)
         if parent is None:
             return None, None
         return parent, db.email_sender_for_task(c, parent.id)
@@ -6465,7 +6503,7 @@ def _build_db_context(
     # not a user utterance, and re-injecting it would read back as prior user
     # conversation (the LLM-context isolation invariant — canonical-room-
     # transcript spec). So hard-exclude them from this re-surfacing path as well.
-    _prev_exclude = ["subtask", "heartbeat"]
+    _prev_exclude = list(_NON_CONVERSATIONAL_SOURCE_TYPES)
     prev_tasks = []
     with db.get_db_if_present(config.db_path, conn) as c:
         if c is not None:
@@ -6496,13 +6534,14 @@ def _build_db_context(
     # Apply recency window before selection
     history = _apply_recency_window_db(history, config)
 
-    if history:
-        reply_parent_msg = None
-        if task.reply_to_talk_id and task.conversation_token:
-            history, reply_parent_msg = _ensure_reply_parent_in_history(
-                task, history, config, conn if conn is not None else None,
-            )
+    # A web or WhatsApp reply cites a canonical id and no Talk id, and a parent
+    # is needed most when the window holds nothing, so neither gates this; the
+    # function returns early for a task that cites nothing (ISSUE-1155).
+    history, reply_parent_msg = _ensure_reply_parent_in_history(
+        task, history, config, conn,
+    )
 
+    if history:
         relevant = select_relevant_context(
             task.prompt, history, config,
             completer=_build_triage_completer(task, config),
@@ -9294,6 +9333,9 @@ def execute_task(
         deferred_dir=user_temp_dir,
         temp_dir=config.temp_dir,
         control_dir=control_dir,
+        # Recall never runs on these turns (`memory` is withheld and refused
+        # to every allowance), so the fence cannot reach a retrieval query.
+        untrusted=_reach.author != "own",
     )
     task.transcribed_audio = transcribed_audio
     if enriched_prompt != task.prompt:
@@ -9398,13 +9440,12 @@ def execute_task(
                 limit=2,
             )
             # Also include skills from explicit reply parent (no time limit)
-            if task.reply_to_talk_id:
-                parent = db.get_reply_parent_task(c, task.conversation_token, task.reply_to_talk_id)
-                if parent and parent.selected_skills:
-                    try:
-                        skills |= set(json.loads(parent.selected_skills))
-                    except (json.JSONDecodeError, TypeError):
-                        pass
+            parent = _reply_parent_task(c, task)
+            if parent and parent.selected_skills:
+                try:
+                    skills |= set(json.loads(parent.selected_skills))
+                except (json.JSONDecodeError, TypeError):
+                    pass
             return skills
         try:
             with db.get_db_if_present(config.db_path, conn) as c:
@@ -9558,7 +9599,14 @@ def execute_task(
     # local deliberately — showing without spending repeats the changelog for
     # ever, spending without showing burns it invisibly.
     skills_changelog = None
-    _shows_skills_changelog = task.source_type in _SKILLS_CHANGELOG_SOURCE_TYPES
+    # The user's own turn only: a correspondent's or guest's turn cannot reach
+    # the skills it describes, answers somebody else, and would spend the
+    # host's changelog (ISSUE-1158).
+    _shows_skills_changelog = (
+        task.source_type in _SKILLS_CHANGELOG_SOURCE_TYPES
+        and _reach.author == "own"
+        and not _reach.restricted
+    )
     current_fingerprint = compute_skills_fingerprint(config.skills_dir, bundled_dir=_bundled_dir)
     if _shows_skills_changelog:
         try:
