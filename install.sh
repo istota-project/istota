@@ -296,21 +296,42 @@ last_rotation_sequence() {
     release_key_history_lines | awk '$1 != "-" && $1 + 0 > max { max = $1 + 0 } END { print max + 0 }'
 }
 
+# The `from` fingerprint of every rotation record in the deployed checkout's
+# tree, read by the walk's own rules with no key to follow. Before the clone
+# there is no checkout, and so no record.
+recorded_from_fingerprints() {
+    walk_release_key HEAD "" 0 2>/dev/null | awk '$1 == "record" { print $3 }'
+}
+
 # Fingerprints that some history line moved away from and no later line moved
-# back to, one per line, in history order.
+# back to, in history order, then the `from` of each record in the deployed
+# checkout, one per line. A record never retires the current key:
+# allowed_signers', or the fingerprint $1 when given. The records' signatures
+# go unchecked, since marking a key retired can only take trust away.
+# shellcheck disable=SC2120 # the Lima template passes host.env's key's
 retired_fingerprints() {
-    release_key_history_lines | awk '
-        { from[NR] = $2; to[NR] = $3; n = NR }
-        END {
-            for (i = 1; i <= n; i++) {
-                if (from[i] in done) continue
-                back = 0
-                for (j = i + 1; j <= n; j++) if (to[j] == from[i]) back = 1
-                last = 1
-                for (j = i + 1; j <= n; j++) if (from[j] == from[i]) last = 0
-                if (!back && last) { print from[i]; done[from[i]] = 1 }
-            }
-        }'
+    local current_fp="${1-}" key
+    if [ "$#" -eq 0 ]; then
+        key="$(allowed_signers_key)"
+        if [ -n "$key" ]; then
+            current_fp="$(key_fingerprint "$key")" || current_fp=""
+        fi
+    fi
+    {
+        release_key_history_lines | awk '
+            { from[NR] = $2; to[NR] = $3; n = NR }
+            END {
+                for (i = 1; i <= n; i++) {
+                    if (from[i] in done) continue
+                    back = 0
+                    for (j = i + 1; j <= n; j++) if (to[j] == from[i]) back = 1
+                    last = 1
+                    for (j = i + 1; j <= n; j++) if (from[j] == from[i]) last = 0
+                    if (!back && last) { print from[i]; done[from[i]] = 1 }
+                }
+            }'
+        recorded_from_fingerprints | awk -v current="$current_fp" '$0 != current'
+    } | awk '!seen[$0]++'
 }
 
 # The fingerprint a retired fingerprint was replaced by, on the last line that
@@ -320,9 +341,10 @@ successor_fingerprint() {
 }
 
 # walk_release_key OBJECT KEY LAST_SEQ: follow the rotation records in
-# OBJECT's tree from KEY, skipping sequences up to LAST_SEQ. Prints one
-# "followed <seq> <from fp> <to fp>" line per record followed, "stopped
-# <reason>" when a record stopped the walk, and last "head <key>". A subshell,
+# OBJECT's tree from KEY, skipping sequences up to LAST_SEQ. Prints "record
+# <seq> <from fp>" for each record that parses, one "followed <seq> <from fp>
+# <to fp>" line per record followed, "stopped <reason>" when a record stopped
+# the walk, and last "head <key>". An empty KEY follows nothing. A subshell,
 # so its scratch directory goes with it.
 walk_release_key() (
     local object="$1" current="$2" last_seq="$3"
@@ -397,6 +419,8 @@ walk_release_key() (
             reason="host/release-keys/${name} does not parse: this release's key rotation needs a newer istota-stack"
             break
         fi
+        echo "record ${num} ${from}"
+        [ -n "$current" ] || continue
         current_fp="$(key_fingerprint "$current")" || { reason="the current key has no fingerprint"; break; }
         # Another key's rotation: an install already past it, or on a fork's key.
         [ "$from" = "$current_fp" ] || continue

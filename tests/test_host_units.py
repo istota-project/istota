@@ -1177,6 +1177,22 @@ class TestProvisionNeverWritesARetiredKey:
         assert (stack / "release-key-history").read_text().splitlines() == history
         assert "repaired=1" in result.stdout
 
+    def test_a_restore_onto_a_vm_with_no_history_keeps_the_current_key(self, tmp_path):
+        """The Mac's restore: a new VM trusting B, with no history, takes a
+        backup's host.env naming A. The record in the release the VM runs
+        retires A, so B is kept and no line moves the VM back to A."""
+        a = rotation.keygen(tmp_path / "key_a")
+        b = rotation.keygen(tmp_path / "key_b")
+        stack = self._stack(tmp_path, host_key=a, allowed=b, history=[])
+        rotation.deployed_checkout(stack / "src", (a, b))
+        result = self._run(tmp_path, stack)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert (stack / "allowed_signers").read_text() == self._signers(b)
+        assert self._host_env_key(stack) == rotation.pub(b)
+        assert f"retired key ({rotation.fp(a)}); kept {rotation.fp(b)}" in result.stdout
+        assert not (stack / "release-key-history").exists()
+        assert "repaired=1" in result.stdout
+
     @pytest.mark.parametrize("allowed", ["retired", "missing"])
     def test_with_no_current_key_to_keep_nothing_is_written(self, tmp_path, allowed):
         a = rotation.keygen(tmp_path / "key_a")
@@ -2742,6 +2758,23 @@ class TestTheTemplatesApplianceProvision:
         assert (world["stack"] / "allowed_signers").read_text() == (
             f'releases namespaces="git,istota-images" {rotation.pub(new)}\n')
         assert (world["stack"] / "release-key-history").read_text() == history
+
+    def test_a_rerun_after_a_stop_before_the_history_keeps_the_new_key(self, tmp_path):
+        """Adoption wrote host.env and stopped before the history line: the
+        param key A is in no history, but the record in the checkout retires
+        it, so the boot keeps host.env's B rather than exiting 78 on every
+        boot after."""
+        world, old, new = self._rotated(tmp_path)
+        (world["stack"] / "host.env").write_text(f"RELEASE_SIGNING_KEY={rotation.pub(new)}\n")
+        (world["stack"] / "allowed_signers").write_text(
+            f'releases namespaces="git,istota-images" {rotation.pub(old)}\n')
+
+        result = self._run(tmp_path, world, rotation.pub(old))
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert world["mark"].read_text() == f"provision ran from {self.TAG}\n"
+        assert (world["stack"] / "host.env").read_text() == f"RELEASE_SIGNING_KEY={rotation.pub(new)}\n"
+        assert (world["stack"] / "allowed_signers").read_text() == (
+            f'releases namespaces="git,istota-images" {rotation.pub(new)}\n')
 
     def test_a_key_the_history_never_retired_is_still_refused(self, tmp_path):
         world, old, new = self._rotated(tmp_path)

@@ -4596,6 +4596,39 @@ class TestReleaseKey:
         assert "line 1 does not parse" in result.stderr
         assert result.stdout.splitlines()[2:] == ["sequence=1", f"retired={rotation.fp(a)}"]
 
+    def test_a_record_in_the_deployed_release_retires_its_from_key(self, fx, tmp_path):
+        """A VM with no history (a restore, a new VM made on the new key)
+        still knows the key the release it runs rotated away from."""
+        a, b = self._keys(fx, tmp_path)
+        (fx.stack / "allowed_signers").write_text(f'releases namespaces="git,istota-images" {rotation.pub(b)}\n')
+        rotation.deployed_checkout(fx.src, (a, b))
+        result = fx.run("release-key")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert result.stdout.splitlines() == [
+            f"key={rotation.pub(b)}",
+            f"fingerprint={rotation.fp(b)}",
+            "sequence=0",
+            f"retired={rotation.fp(a)}",
+        ]
+        as_json = json.loads(fx.run("release-key", "--json").stdout)
+        assert as_json["retired"] == [rotation.fp(a)]
+
+    def test_a_record_never_retires_the_key_allowed_signers_holds(self, fx, tmp_path):
+        """trust-signer --force brought A back: the history makes it current
+        again, and the record from A does not undo that."""
+        a, b = self._keys(fx, tmp_path)
+        (fx.stack / "allowed_signers").write_text(f'releases namespaces="git,istota-images" {rotation.pub(a)}\n')
+        self._history(
+            fx,
+            f"1 {rotation.fp(a)} {rotation.fp(b)} 2027-01-15T10:22:03Z rotation",
+            f"- {rotation.fp(b)} {rotation.fp(a)} 2027-03-02T08:00:11Z trust-signer",
+        )
+        rotation.deployed_checkout(fx.src, (a, b))
+        result = fx.run("release-key")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert [line for line in result.stdout.splitlines() if line.startswith("retired=")] == [
+            f"retired={rotation.fp(b)}"]
+
     @pytest.mark.parametrize("args", [("--yaml",), ("--json", "--json"), ("key",)])
     def test_anything_else_is_a_usage_error(self, fx, args):
         assert fx.run("release-key", *args).returncode == 64

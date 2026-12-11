@@ -1634,3 +1634,23 @@ class TestTheReleaseKey:
             out = subprocess.run(argv, input=rotation.pub(key) + "\n", capture_output=True, text=True, timeout=60)
             assert out.returncode == 0, out.stderr
             assert _release_key_action(vm, {"rc": 0, "stdout": out.stdout}, rotation.pub(key)) == action, key.name
+
+    def test_a_vm_with_no_history_still_retires_the_key_its_release_rotated_away_from(self, tmp_path):
+        """A VM restored or made on B has no history; the record A to B in the
+        release it runs is what keeps the role from trusting A again."""
+        from tests.support import rotation
+
+        stack = tmp_path / "stack"
+        stack.mkdir()
+        a, b = (rotation.keygen(tmp_path / name) for name in ("a", "b"))
+        (stack / "allowed_signers").write_text(f'releases namespaces="git,istota-images" {rotation.pub(b)}\n')
+        rotation.deployed_checkout(stack / "src", (a, b))
+        env = {**os.environ, "ISTOTA_STACK_DIR": str(stack), "ISTOTA_MOUNT_DIR": str(tmp_path / "mount")}
+        read = subprocess.run(["bash", str(ISTOTA_STACK), "release-key", "--json"],
+                              capture_output=True, text=True, env=env, timeout=60)
+        assert read.returncode == 0, read.stderr
+        vm = {"rc": 0, "stdout": read.stdout, "stderr": read.stderr}
+        argv = _command_argv(_tasks()[_index(RELEASE_KEY_TASKS["fingerprint"])])
+        out = subprocess.run(argv, input=rotation.pub(a) + "\n", capture_output=True, text=True, timeout=60)
+        assert out.returncode == 0, out.stderr
+        assert _release_key_action(vm, {"rc": 0, "stdout": out.stdout}, rotation.pub(a)) == "retired"

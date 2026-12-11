@@ -273,6 +273,22 @@ class TestTrustSignerKeepsTheHistory:
         assert (fx.stack / "host.env").read_text() == host_env
         assert _history(fx) == [line]
 
+    def test_a_key_the_deployed_release_rotated_away_from_is_refused_with_no_history(self, fx):
+        """The role holding A on a VM that has no history (restored, or made
+        on B): the record in the release the VM runs retires A."""
+        a, b = fx.release_key, fx.other_key
+        (fx.stack / "allowed_signers").write_text(f'releases namespaces="git,istota-images" {rotation.pub(b)}\n')
+        rotation.deployed_checkout(fx.src, (a, b))
+        signers = (fx.stack / "allowed_signers").read_text()
+        host_env = (fx.stack / "host.env").read_text()
+        result = fx.run("trust-signer", rotation.pub(a))
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert rotation.fp(a) in result.stderr and "--force" in result.stderr
+        assert "host/release-keys" in result.stderr
+        assert (fx.stack / "allowed_signers").read_text() == signers
+        assert (fx.stack / "host.env").read_text() == host_env
+        assert _history(fx) == []
+
     def test_force_brings_a_retired_key_back(self, fx):
         line = f"1 {rotation.fp(fx.other_key)} {rotation.fp(fx.release_key)} 2027-01-15T10:22:03Z rotation"
         (fx.stack / "release-key-history").write_text(line + "\n")

@@ -10,6 +10,7 @@ and the first-boot runs in `tests/test_host_units.py` both write them here;
 
 from __future__ import annotations
 
+import os
 import subprocess
 import tempfile
 from pathlib import Path
@@ -64,6 +65,27 @@ def write_record(
         if which not in unsigned:
             sign(record, key, directory / f"{name}.{which}.sig")
     return record
+
+
+def deployed_checkout(src: Path, *pairs: tuple[Path, Path]) -> Path:
+    """A repository at `src` whose HEAD's tree holds one signed record per
+    (from, to) pair, numbered from 1: the deployed checkout istota-stack
+    reads retired keys from. An existing repository gets a commit on HEAD."""
+    env = {"PATH": os.environ["PATH"], "HOME": str(src.parent), "GIT_CONFIG_GLOBAL": "/dev/null",
+           "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "r", "GIT_AUTHOR_EMAIL": "r@example.invalid",
+           "GIT_COMMITTER_NAME": "r", "GIT_COMMITTER_EMAIL": "r@example.invalid"}
+
+    def git(*args: str) -> None:
+        subprocess.run(["git", "-C", str(src), *args], env=env, check=True, capture_output=True)
+
+    if not (src / ".git").exists():
+        src.mkdir(parents=True, exist_ok=True)
+        git("init", "-q", "-b", "main")
+    for seq, (from_key, to_key) in enumerate(pairs, start=1):
+        write_record(src / "host" / "release-keys", seq, from_key, to_key)
+    git("add", "-A", "host/release-keys")
+    git("commit", "-q", "-m", "records")
+    return src
 
 
 def line_fp(line: str) -> str:
