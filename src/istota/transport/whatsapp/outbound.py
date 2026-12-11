@@ -40,6 +40,7 @@ from typing import TYPE_CHECKING
 
 from ... import db
 from ...config import WHATSAPP_FREE_GUARD_MAX_ATTEMPTS, Config
+from ...lib.markdown_plain import outside_urls
 from . import message_fingerprint
 from ._types import (
     LOCAL_TERMINAL_STATES,
@@ -198,16 +199,19 @@ def _clean_markdown(text: str) -> str:
     `_` survive untouched — that is the vocabulary, and stripping it the way
     the SMS renderer does would take formatting the recipient actually sees.
     Inline backticks go the way the fences do: the marker is not rendered, the
-    text it wrapped is.
+    text it wrapped is. None of this touches a URL, whose `__` is part of it.
     """
     lines: list[str] = []
     for line in text.splitlines():
         if _FENCE_LINE.fullmatch(line) or _TABLE_RULE.fullmatch(line):
             continue
         line = _HEADING.sub("", line)
-        line = line.replace("**", "*").replace("__", "_").replace("`", "")
-        lines.append(line)
+        lines.append(outside_urls(line, _demarkdown_inline))
     return _BLANK_RUN.sub("\n\n", "\n".join(lines)).strip()
+
+
+def _demarkdown_inline(text: str) -> str:
+    return text.replace("**", "*").replace("__", "_").replace("`", "")
 
 
 def _truncate(text: str, limit: int, suffix: str) -> str:

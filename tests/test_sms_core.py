@@ -113,6 +113,11 @@ class TestSmsRendering:
         assert rendered.encoding == "gsm7"
         assert rendered.estimated_segments == 1
 
+    def test_a_url_keeps_its_underscores(self):
+        url = "https://example.com/a__b/c?token=x__y"
+
+        assert render_sms(f"**Open** {url}", 4).text == f"Open {url}"
+
     def test_uses_utf16_units_and_truncates_without_splitting_surrogates(self):
         rendered = render_sms("🙂" * 100, 1)
 

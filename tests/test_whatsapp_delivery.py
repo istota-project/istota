@@ -206,6 +206,14 @@ class TestTheRenderer:
 
         assert url in render_whatsapp(f"See {url} for more.")
 
+    def test_a_double_underscore_inside_a_url_survives(self):
+        """A secret link's token is URL-safe base64 and can hold `__`; the
+        emphasis rewrite made it a different, dead token (#1270)."""
+        url = "https://istota.example/istota/secret?token=abc-__def_x"
+
+        assert url in render_whatsapp(f"Enter it here: {url} and __done__")
+        assert render_whatsapp(f"**see** {url}").startswith("*see* ")
+
     def test_whatsapp_emphasis_markers_survive(self):
         # WhatsApp's own vocabulary is single `*` and `_`. Stripping them, as
         # the SMS renderer does, would take formatting the recipient actually
