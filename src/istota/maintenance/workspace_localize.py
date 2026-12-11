@@ -596,52 +596,20 @@ def forget_root(conn: sqlite3.Connection, old_root: str, user_ids: Iterable[str]
     return removed
 
 
-def _reindex_playbooks(conn: sqlite3.Connection, config, user_id: str) -> int:
-    """Index each playbook in the user's bot folder, as the sleep cycle does.
-
-    `reindex_all` does not cover playbooks, which only the sleep cycle indexes
-    when it writes one, so the delete below would otherwise take them out of
-    recall until each is derived again.
-    """
-    from istota.memory.search import index_file
-    from istota.memory.sleep_cycle import _playbook_searchable_body
-    from istota.skills._loader import open_overlay_dir
-
-    dir_fd = open_overlay_dir(
-        config.workspace_path / "Users" / user_id, config.bot_dir_name, "playbooks",
-    )
-    if dir_fd is None:
-        return 0
-    playbooks_dir = config.workspace_path / "Users" / user_id / config.bot_dir_name / "playbooks"
-    chunks = 0
-    try:
-        with os.scandir(dir_fd) as listing:
-            names = sorted(e.name for e in listing if e.name.endswith(".md") and e.is_file(follow_symlinks=False))
-        for name in names:
-            try:
-                fd = os.open(name, _READ_FLAGS, dir_fd=dir_fd)
-            except OSError:
-                continue
-            with os.fdopen(fd, "rb") as handle:
-                if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
-                    continue
-                text = handle.read().decode("utf-8", errors="replace")
-            body = _playbook_searchable_body(text)
-            if body.strip():
-                chunks += index_file(conn, user_id, str(playbooks_dir / name), body, "playbook")
-    finally:
-        os.close(dir_fd)
-    return chunks
-
-
 def reindex_moved_workspace(conn: sqlite3.Connection, config, old_root: str) -> dict:
-    """Reindex every user's files on the current workspace, then forget `old_root`.
+    """Forget `old_root`, then reindex every user's files on the current workspace.
+
+    The forget goes first: rows are unique per content hash, so a file indexed
+    under the new root while its old row still held the same text inserted
+    nothing, and the forget after it left that file with no rows. A run that
+    stops between the two is repaired by running it again.
 
     Conversations are keyed on the task id, not a path, so they are not
     reindexed (`lookback_days=0`). Refuses an `old_root` that is, or contains,
-    the configured workspace, since that delete would take the rows just made.
+    the configured workspace, since that delete would take the workspace's rows.
     """
     from istota.memory.search import reindex_all
+    from istota.memory.sleep_cycle import reindex_playbook_files
 
     prefix = _root_prefix(old_root)
     workspace = config.workspace_path
@@ -650,17 +618,20 @@ def reindex_moved_workspace(conn: sqlite3.Connection, config, old_root: str) -> 
     if (str(workspace).rstrip("/") + "/").startswith(prefix):
         raise LocalizeRefused(f"the workspace {workspace} is under {old_root}; nothing was deleted")
     stats = {"users": 0, "chunks": 0, "playbook_chunks": 0, "removed": 0}
-    for user_id in config.users:
-        result = reindex_all(conn, config, user_id, lookback_days=0)
-        stats["users"] += 1
-        stats["chunks"] += result.get("chunks", 0)
-        stats["playbook_chunks"] += _reindex_playbooks(conn, config, user_id)
     channels = [
         row[0] for row in conn.execute(
             "SELECT DISTINCT user_id FROM memory_chunks WHERE user_id LIKE 'channel:%'"
         ).fetchall()
     ]
     stats["removed"] = forget_root(conn, old_root, [*config.users, *channels])
+    conn.commit()
+    for user_id in config.users:
+        result = reindex_all(conn, config, user_id, lookback_days=0)
+        stats["users"] += 1
+        stats["chunks"] += result.get("chunks", 0)
+        # `reindex_all` does not cover playbooks, which the forget above took
+        # out of recall until each is derived again.
+        stats["playbook_chunks"] += reindex_playbook_files(config, conn, user_id)
     return stats
 
 

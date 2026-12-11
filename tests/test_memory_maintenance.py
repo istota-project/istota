@@ -2,6 +2,7 @@
 did, for every user and for every room with a memory folder or indexed rows,
 and nothing about it waits on the brain."""
 
+import os
 from datetime import datetime, timedelta
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
@@ -329,6 +330,136 @@ class TestUserMdIsReindexedDaily:
         check_memory_maintenance(search_config)
 
         assert len(self._hits(search_config, "zebraquartz")) == 1
+
+
+class TestPlaybooksAreReindexedDaily:
+    """ISSUE-1192: recall serves playbooks from memory_chunks, and nothing
+    re-read the files, so a playbook deleted or corrected by hand kept being
+    recalled with its old steps."""
+
+    PB = {
+        "title": "Publish the newsletter", "triggers": ["newsletter", "mailout"],
+        "steps": "1. Run `publish --list oldlist-quillmoss`", "ref": "7",
+    }
+
+    @pytest.fixture
+    def pb_config(self, config, no_vec):
+        from istota.config import PlaybooksConfig
+
+        config.memory_search = MemorySearchConfig(enabled=True, auto_index_memory_files=True)
+        config.playbooks = PlaybooksConfig(enabled=True)
+        config.sleep_cycle.enabled = False
+        config.channel_sleep_cycle.enabled = False
+        return config
+
+    def _write(self, config):
+        from istota.memory.sleep_cycle import _process_extracted_playbooks
+
+        with db.get_db(config.db_path) as conn:
+            _process_extracted_playbooks(config, conn, "alice", [self.PB], "2026-12-01", 7)
+        return (config.workspace_path / "Users/alice" / config.bot_dir_name
+                / "playbooks/publish-the-newsletter.md")
+
+    @staticmethod
+    def _hits(config, word):
+        from istota.memory.search import search
+
+        with db.get_db(config.db_path) as conn:
+            return [
+                r.content for r in search(
+                    conn, "alice", word, source_types=["playbook"], vector=False,
+                )
+            ]
+
+    @staticmethod
+    def _row_ids(config):
+        with db.get_db(config.db_path) as conn:
+            return [r[0] for r in conn.execute(
+                "SELECT id FROM memory_chunks WHERE user_id = 'alice' "
+                "AND source_type = 'playbook' ORDER BY id"
+            )]
+
+    def test_a_deleted_playbook_leaves_recall(self, pb_config):
+        path = self._write(pb_config)
+        path.unlink()
+
+        check_memory_maintenance(pb_config)
+
+        assert self._hits(pb_config, "quillmoss") == []
+
+    def test_a_pinned_correction_reaches_recall(self, pb_config):
+        path = self._write(pb_config)
+        path.write_text(
+            "---\ntitle: Publish the newsletter\ntriggers: [newsletter]\npinned: true\n---\n\n"
+            "# Publish the newsletter\n\n1. Run `publish --list newlist-sablewren`\n"
+        )
+
+        check_memory_maintenance(pb_config)
+
+        assert self._hits(pb_config, "quillmoss") == []
+        assert len(self._hits(pb_config, "sablewren")) == 1
+
+    def test_an_unchanged_playbook_is_left_as_indexed(self, pb_config):
+        self._write(pb_config)
+        before = self._row_ids(pb_config)
+
+        check_memory_maintenance(pb_config)
+
+        assert self._row_ids(pb_config) == before
+        # The triggers stay searchable: the file's text is read back into the
+        # shape the sleep cycle indexed, not reduced to its body.
+        assert len(self._hits(pb_config, "mailout")) == 1
+
+    def test_a_deleted_playbooks_folder_leaves_recall(self, pb_config):
+        path = self._write(pb_config)
+        path.unlink()
+        path.parent.rmdir()
+
+        check_memory_maintenance(pb_config)
+
+        assert self._hits(pb_config, "quillmoss") == []
+
+    @pytest.mark.requires_dac
+    def test_an_unreadable_playbook_keeps_its_rows(self, pb_config):
+        path = self._write(pb_config)
+        path.chmod(0)
+        try:
+            check_memory_maintenance(pb_config)
+        finally:
+            path.chmod(0o644)
+
+        assert len(self._hits(pb_config, "quillmoss")) == 1
+
+    def test_a_renamed_playbook_keeps_its_rows(self, pb_config):
+        path = self._write(pb_config)
+        path.rename(path.with_name("newsletter.md"))
+
+        check_memory_maintenance(pb_config)
+
+        with db.get_db(pb_config.db_path) as conn:
+            sources = {r[0] for r in conn.execute(
+                "SELECT source_id FROM memory_chunks WHERE source_type = 'playbook'"
+            )}
+        assert [os.path.basename(s) for s in sources] == ["newsletter.md"]
+
+    def test_a_deleted_playbook_leaves_recall_with_indexing_off(self, pb_config):
+        path = self._write(pb_config)
+        path.unlink()
+        pb_config.memory_search.auto_index_memory_files = False
+
+        check_memory_maintenance(pb_config)
+
+        assert self._hits(pb_config, "quillmoss") == []
+
+    def test_a_bot_folder_that_is_not_there_deletes_nothing(self, pb_config):
+        import shutil
+
+        path = self._write(pb_config)
+        shutil.rmtree(path.parent.parent)
+
+        check_memory_maintenance(pb_config)
+
+        assert len(self._hits(pb_config, "quillmoss")) == 1
 
 
 class TestRetentionLeftTheExtractionPath:

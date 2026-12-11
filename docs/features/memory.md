@@ -122,7 +122,7 @@ Where the other layers remember *facts*, playbooks remember *how*. The sleep cyc
 
 A task qualifies only if it used at least `min_tool_calls` tools — a one-shot answer has no procedure to extract. Recall injects the top `recall_limit` playbooks as a `## Learned Playbooks` section, skipped for automated and `skip_memory` tasks. In the memory size cap, playbooks are truncated *last*: an actionable procedure outranks a recalled snippet.
 
-Retention ages from last *use*, not creation, so a playbook that keeps proving useful survives while one that never gets recalled expires.
+Retention ages from last *use*, not creation, so a playbook that keeps proving useful survives while one that never gets recalled expires. The playbook files are the source of truth: once a day the memory maintenance pass re-reads them, so a playbook you correct by hand (add `pinned: true` to its frontmatter to keep the sleep cycle from overwriting it) is recalled with the new steps, and one you delete stops being recalled, within a day.
 
 Off by default. Enable with `[playbooks] enabled = true`.
 
