@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A stray double quote no longer empties memory search.** A request with an odd number of `"` characters, such as an inch mark or a quote still being typed in the search box, found no memories: recall, `!search --memories`, the memory skill and the web search Memory group all came back empty. The quote is now escaped, as the Chats group already did.
 - **A learned playbook you delete or correct by hand is no longer recalled with its old steps.** Recall kept serving the steps it first indexed, so a deleted playbook was injected into tasks for good and a corrected, pinned one kept its wrong steps. The daily memory maintenance pass now re-reads the playbook files.
 - **A line removed from USER.md no longer keeps turning up in memory search.** An edit made through the memory skill or by hand was never re-indexed unless USER.md curation was on, so web search, `!search --memories` and recall kept finding the old line. The daily memory maintenance pass now re-indexes USER.md, as it already did for a room's CHANNEL.md.
 - **A devbox no longer hands a self-hosted forge token to gitlab.com or github.com, or sends it over plain http.** Git inside a devbox now gets the token only for the forge address the operator configured, over https and on the same port. An http forge address gets no git credential.
