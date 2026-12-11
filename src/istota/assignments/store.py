@@ -714,6 +714,24 @@ def consume_inbox(conn: sqlite3.Connection, assignment_id: int, wake_id: int) ->
     return cursor.rowcount
 
 
+def release_inbox(conn: sqlite3.Connection, assignment_id: int, wake_id: int) -> list[int]:
+    """Give back every event a wake claimed, so the next wake claims it.
+    Returns the released ids in arrival order."""
+    ids = [
+        row[0] for row in conn.execute(
+            "SELECT id FROM assignment_inbox WHERE assignment_id = ? AND consumed_by_wake = ? ORDER BY id",
+            (assignment_id, wake_id),
+        ).fetchall()
+    ]
+    if ids:
+        conn.execute(
+            "UPDATE assignment_inbox SET consumed_by_wake = NULL"
+            " WHERE assignment_id = ? AND consumed_by_wake = ?",
+            (assignment_id, wake_id),
+        )
+    return ids
+
+
 # ---------------------------------------------------------------------------
 # assignment_actions
 # ---------------------------------------------------------------------------

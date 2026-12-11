@@ -32,8 +32,15 @@ Commands:
   /model <alias> set the model for subsequent turns (e.g. opus, sonnet, default)
   /effort <tier> set reasoning effort (low|medium|high|xhigh|max|default)
   /help          show this help
-Anything else is sent to the assistant.
+  !stop [ID]     cancel a task (Ctrl-C stops the one running here)
+  !confirm [ID] [no|trust]
+                 answer a held task (also !yes, !no)
+Anything else is sent to the assistant, other !commands included.
 """
+
+# The `!commands` the REPL runs itself, through the shared dispatch and its
+# checks (#1266). Every other `!line` stays a prompt.
+_REPL_COMMANDS = frozenset({"stop", "confirm"})
 
 
 def _mint_token(user_id: str) -> str:
@@ -168,6 +175,22 @@ def _run_loop(
                 continue
             _say(f"unknown command: /{cmd} (/help for the list)")
             continue
+
+        if line.startswith("!"):
+            from ..commands import canonical_command_name, dispatch
+
+            if canonical_command_name(line) in _REPL_COMMANDS:
+                from ..async_runtime import run_coro
+
+                try:
+                    result = run_coro(dispatch(
+                        config, user_id, token, line, surface="repl",
+                    ))
+                except KeyboardInterrupt:
+                    _say("")
+                    continue
+                _say(result.text or "")
+                continue
 
         resolved_model = brain.resolve_model_name(cur_model) if cur_model else None
 

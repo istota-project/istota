@@ -549,6 +549,7 @@ def test_heartbeat_malformed_fence_is_refused(install, content):
     {"name": "web", "type": "url-health", "url": "https://example.com"},
     {"name": "shell", "type": "shell-command", "command": "echo ok"},
     {"name": "watch", "type": "file-watch", "path": "/Users/bob/private"},
+    {"name": "due", "type": "task-deadline", "path": "/Users/bob/todo.md"},
 ])
 def test_heartbeat_rejects_other_users_paths_and_admin_checks(install, check, monkeypatch, tmp_path):
     admins = tmp_path / "other-admins"
@@ -557,6 +558,20 @@ def test_heartbeat_rejects_other_users_paths_and_admin_checks(install, check, mo
     with pytest.raises(engine.ExecutionError, match="validation_error"):
         heartbeat_preview(install, {"checks": [check]})
     assert not install[2].with_name("HEARTBEAT.md").exists()
+
+
+def test_heartbeat_warns_once_about_a_task_deadline_with_no_path(install):
+    # #1176: the check no longer reads TASKS.md, so without a path it is
+    # inactive; apply says so rather than refusing the plan.
+    context, operations = heartbeat_preview(install, {"checks": [
+        {"name": "due", "type": "task-deadline"},
+        {"name": "due2", "type": "task-deadline"},
+        {"name": "named", "type": "task-deadline", "path": "/Users/alice/todo.md"},
+    ]})
+    assert engine.execute_plan(operations, context).exit_code in (0, 2)
+    inactive = [w for w in context.warnings if "no path is inactive" in w]
+    assert inactive == ["users.alice.heartbeat: a task-deadline check with no path"
+                        " is inactive; give it a path in the user's folder"]
 
 
 def test_heartbeat_defaults_match_handler_configuration(install):

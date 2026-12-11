@@ -2142,7 +2142,7 @@ class TestTaskDeadline:
     zone, not overdue from midnight by the server's clock."""
 
     def _run(self, monkeypatch, tmp_path, *, tasks, utc_now, tz="UTC", warn=24):
-        from istota import heartbeat, storage
+        from istota import heartbeat
 
         class FixedDatetime(datetime):
             @classmethod
@@ -2154,11 +2154,12 @@ class TestTaskDeadline:
         cfg = Config(db_path=tmp_path / "absent.db", temp_dir=tmp_path / "t",
                      workspace_path=tmp_path / "ws",
                      users={"alice": UserConfig(timezone=tz)})
-        monkeypatch.setattr(type(cfg), "has_workspace", property(lambda self: True))
-        monkeypatch.setattr(storage, "read_user_config_file", lambda c, u, n: tasks)
+        todo = tmp_path / "ws/Users/alice/notes/todo.md"
+        todo.parent.mkdir(parents=True)
+        todo.write_text(tasks)
         monkeypatch.setattr(heartbeat, "datetime", FixedDatetime)
-        check = HeartbeatCheck(name="d", type="task-deadline",
-                               config={"warn_hours_before": warn})
+        check = HeartbeatCheck(name="d", type="task-deadline", config={
+            "path": "/Users/alice/notes/todo.md", "warn_hours_before": warn})
         return heartbeat._check_task_deadline(check, cfg, "alice")
 
     def test_due_today_is_due_soon_not_overdue(self, monkeypatch, tmp_path):
@@ -2222,6 +2223,100 @@ class TestTaskDeadline:
         assert "Fix the door (due 2026-12-01)" in r.message
         assert "Renew (due 2026-12-02)" in r.message
         assert [t["deadline"] for t in r.details["overdue"]] == ["2026-12-01", "2026-12-02"]
+
+
+class TestTaskDeadlineDoesNotReadTasksMd:
+    """#1176: TASKS.md is the bot's inbox, whose poller runs every open line
+    within one poll, so the deadline check reads a file the user names."""
+
+    def _config(self, tmp_path):
+        from istota.config import EmailConfig
+        db_path = tmp_path / "test.db"
+        db.init_db(db_path)
+        return Config(db_path=db_path, workspace_path=tmp_path / "mount",
+                      users={"alice": UserConfig(email_addresses=["alice@example.com"])},
+                      email=EmailConfig(enabled=False))
+
+    def _overdue(self):
+        return (datetime.now() - timedelta(days=3)).date().isoformat()
+
+    def test_a_deadline_in_tasks_md_is_not_read(self, tmp_path):
+        from istota.heartbeat import _check_task_deadline
+        config = self._config(tmp_path)
+        tasks = tmp_path / "mount/Users/alice/istota/config/TASKS.md"
+        tasks.parent.mkdir(parents=True)
+        tasks.write_text(f"- [ ] Renew the passport @due({self._overdue()})\n")
+
+        check = HeartbeatCheck(name="d", type="task-deadline", config={})
+        r = _check_task_deadline(check, config, "alice")
+        assert "Renew the passport" not in r.message
+        assert r.message.startswith("No path configured")
+
+    def test_the_named_file_is_read(self, tmp_path):
+        from istota.heartbeat import _check_task_deadline
+        config = self._config(tmp_path)
+        todo = tmp_path / "mount/Users/alice/notes/todo.md"
+        todo.parent.mkdir(parents=True)
+        todo.write_text(f"- [ ] Renew the passport @due({self._overdue()})\n")
+
+        check = HeartbeatCheck(name="d", type="task-deadline",
+                               config={"path": "/Users/alice/notes/todo.md"})
+        r = _check_task_deadline(check, config, "alice")
+        assert r.message.startswith("Overdue tasks: Renew the passport"), r.message
+
+    @patch("istota.heartbeat.send_heartbeat_alert")
+    def test_a_check_with_no_path_is_inactive_and_reported_once(
+        self, mock_alert, tmp_path, monkeypatch, caplog,
+    ):
+        # An upgrade must not page on every cooldown for a check that read
+        # TASKS.md until now; the log says so once instead.
+        from istota import heartbeat
+        from istota.heartbeat import check_heartbeats
+        monkeypatch.setattr(heartbeat, "_reported_inactive", set())
+        config = self._config(tmp_path)
+        d = tmp_path / "mount/Users/alice/istota/config"
+        d.mkdir(parents=True)
+        (d / "HEARTBEAT.md").write_text(
+            '```toml\n[[checks]]\nname = "due"\ntype = "task-deadline"\n'
+            'cooldown_minutes = 0\n```\n')
+
+        with caplog.at_level("WARNING", logger="istota.heartbeat"):
+            for _ in range(2):
+                with db.get_db(config.db_path) as conn:
+                    check_heartbeats(conn, config)
+        mock_alert.assert_not_called()
+        with db.get_db(config.db_path) as conn:
+            assert db.get_heartbeat_state(conn, "alice", "due") is None
+        inactive = [r for r in caplog.records if "is inactive" in r.getMessage()]
+        assert len(inactive) == 1
+        assert "task-deadline has no path" in inactive[0].getMessage()
+
+    def test_a_path_outside_the_users_folder_reads_as_not_found(self, tmp_path):
+        from istota.heartbeat import _check_task_deadline
+        config = self._config(tmp_path)
+        other = tmp_path / "mount/Users/bob/todo.md"
+        other.parent.mkdir(parents=True)
+        other.write_text(f"- [ ] Bob's secret @due({self._overdue()})\n")
+
+        check = HeartbeatCheck(name="d", type="task-deadline",
+                               config={"path": "/Users/bob/todo.md"})
+        r = _check_task_deadline(check, config, "alice")
+        assert not r.healthy
+        assert r.message == "File not found: /Users/bob/todo.md"
+
+    def test_a_symlinked_file_is_not_followed(self, tmp_path):
+        from istota.heartbeat import _check_task_deadline
+        config = self._config(tmp_path)
+        target = tmp_path / "elsewhere.md"
+        target.write_text(f"- [ ] Planted @due({self._overdue()})\n")
+        link = tmp_path / "mount/Users/alice/todo.md"
+        link.parent.mkdir(parents=True)
+        link.symlink_to(target)
+
+        check = HeartbeatCheck(name="d", type="task-deadline",
+                               config={"path": "/Users/alice/todo.md"})
+        r = _check_task_deadline(check, config, "alice")
+        assert r.message == "File not found: /Users/alice/todo.md"
 
 
 class TestCalendarConflictsWindow:

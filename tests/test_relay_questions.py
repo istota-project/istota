@@ -253,6 +253,18 @@ def test_scheduler_failed_attempt_closes_unsurfaced_question(setup):
     assert not sent
 
 
+def test_cancelling_a_parked_question_ends_its_task_for_retention(setup):
+    # `cleanup_old_tasks` reaps on `completed_at`; a NULL kept the task forever (ISSUE-1171).
+    config, ident, _, _ = setup
+    held = hold(setup)
+    park(setup)
+    with db.get_db(config.db_path) as conn:
+        assert db.get_task(conn, ident).status == 'pending_confirmation'
+        relays.cancel_relay(conn, actor_user_id='alice', relay_id=held['relay_id'])
+        row = conn.execute('SELECT status, completed_at FROM tasks WHERE id=?', (ident,)).fetchone()
+    assert row['status'] == 'cancelled' and row['completed_at'] is not None
+
+
 def test_origin_becomes_shared_before_parking_body_never_published(setup):
     config, ident, token, _ = setup
     hold(setup)

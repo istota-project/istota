@@ -12392,6 +12392,7 @@ const handlers: MockHandler[] = [
         service_name: svc?.display_name ?? w.service,
         service_type: svc?.type ?? '',
         computed_amount: workAmount(w),
+        amount_as_billed: !!w.invoice,
         editable: !!w.uid && !w.invoice,
         deletable: !!w.uid && !w.invoice,
         warnings,
@@ -12998,7 +12999,14 @@ const handlers: MockHandler[] = [
       if (path === '/transactions' && method === 'GET') {
         let rows = transactions;
         const account = q.get('account');
-        if (account) rows = rows.filter((t) => t.account === account);
+        if (account) {
+          const pattern = new RegExp(account, 'i');
+          rows = rows.filter((t) => pattern.test(t.account));
+        }
+        const exact = q.get('exact_account');
+        if (exact) {
+          rows = rows.filter((t) => t.account === exact || t.account.startsWith(`${exact}:`));
+        }
         const filter = q.get('filter');
         if (filter) {
           const f = filter.toLowerCase();
@@ -13047,7 +13055,12 @@ const handlers: MockHandler[] = [
 
       if (path === '/invoice-details' && method === 'GET') {
         const number = q.get('invoice_number') || '';
-        return { status: 'ok', invoice_number: number, items: invoiceItems[number] || [] };
+        return {
+          status: 'ok',
+          invoice_number: number,
+          items: invoiceItems[number] || [],
+          lines_at_current_rates: false,
+        };
       }
 
       return undefined;

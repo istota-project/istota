@@ -1013,7 +1013,9 @@ class TestSharedFeeds:
     def test_with_caldav_both_kinds_are_listed(self, feed_task, monkeypatch):
         for var in ("CALDAV_URL", "CALDAV_USERNAME", "CALDAV_PASSWORD"):
             monkeypatch.setenv(var, "x")
-        caldav_event = SimpleNamespace(
+        from istota.skills.calendar import CalendarEvent
+
+        caldav_event = CalendarEvent(
             uid="c1", summary="Gym", start=datetime(2026, 10, 26, 7),
             end=datetime(2026, 10, 26, 8), location=None, description=None,
             all_day=False, timezone="UTC",
@@ -1395,3 +1397,423 @@ class TestOneCalendarInTimeOrder:
              patch("istota.skills.calendar.resolve_owned_calendar", return_value=self.URL):
             out = cmd_list(args)
         assert [e["summary"] for e in out["events"]] == ["Invite", "Floating", "Local"], out["events"]
+
+
+# --- ISSUE-1189: one occurrence of a recurring CalDAV event -------------------
+
+_LA = ZoneInfo("America/Los_Angeles")
+_SERIES_URL = "https://cloud.example.com/remote.php/dav/calendars/alice/personal/"
+
+
+class _StoredObject:
+    """One CalDAV object as caldav hands it back: ``data``, ``save``, ``delete``."""
+
+    def __init__(self, ics):
+        self.data = ics
+        self.saved = None
+        self.deleted = False
+
+    def save(self):
+        self.saved = self.data
+
+    def delete(self):
+        self.deleted = True
+
+
+def _object_client(ics):
+    stored = _StoredObject(ics)
+    client = MagicMock()
+    client.__enter__.return_value = client
+    client.__exit__.return_value = False
+    client.calendar.return_value.event_by_uid.return_value = stored
+    return client, stored
+
+
+def _occurrences(ics, start=datetime(2026, 10, 1, tzinfo=_LA), end=datetime(2027, 1, 1, tzinfo=_LA)):
+    """(summary, start) of every occurrence ``ics`` expands to, as a calendar app shows it."""
+    import recurring_ical_events
+
+    cal = Calendar.from_ical(ics)
+    return sorted(
+        (str(c["summary"]), c["dtstart"].dt)
+        for c in recurring_ical_events.of(cal).between(start, end)
+    )
+
+
+def _components(ics):
+    cal = Calendar.from_ical(ics)
+    master = [c for c in cal.walk("VEVENT") if c.get("recurrence-id") is None]
+    overrides = [c for c in cal.walk("VEVENT") if c.get("recurrence-id") is not None]
+    return master, overrides
+
+
+_STANDUP_BEFORE = _occurrences(_STANDUP_ICS)
+
+
+@pytest.mark.skipif(not _has_icalendar, reason="icalendar not installed")
+class TestTheListingMarksAnOccurrence:
+    def _rows(self, objects):
+        import caldav
+
+        from istota.skills.calendar import _event_to_dict
+
+        client = caldav.DAVClient(url="https://cloud.example.com/remote.php/dav/")
+        client.report, _ = _calendar_query_server(objects)
+        events = get_events(client, _SERIES_URL,
+                            datetime(2026, 11, 1, tzinfo=_LA), datetime(2026, 11, 22, tzinfo=_LA))
+        return [_event_to_dict(e) for e in events]
+
+    def test_each_occurrence_carries_its_original_start(self):
+        rows = self._rows({"standup.ics": _STANDUP_ICS, "holiday.ics": _HOLIDAY_ICS})
+        assert [(r["summary"], r["recurring"], r.get("recurrence_id")) for r in rows] == [
+            ("Standup", True, "2026-11-02T09:00:00-08:00"),
+            ("Holiday", False, None),
+            # The moved week names the start it was moved from, not 10:00.
+            ("Standup (moved)", True, "2026-11-16T09:00:00-08:00"),
+        ]
+
+
+@pytest.mark.skipif(not _has_icalendar, reason="icalendar not installed")
+class TestARecurringEventNeedsAScope:
+    """Without --recurrence-id or --all-occurrences, nothing on a series changes."""
+
+    def test_update_without_a_scope_is_refused_and_saves_nothing(self):
+        from istota.skills.calendar import RecurringEventRefused
+
+        client, stored = _object_client(_STANDUP_ICS)
+        with pytest.raises(RecurringEventRefused) as exc:
+            update_event(client, _SERIES_URL, "standup@example",
+                         start=datetime(2026, 11, 2, 10, 0, tzinfo=_LA),
+                         end=datetime(2026, 11, 2, 10, 30, tzinfo=_LA))
+        assert exc.value.reason == "recurring_event"
+        assert "--recurrence-id" in str(exc.value) and "--all-occurrences" in str(exc.value)
+        assert stored.saved is None
+        master, _ = _components(stored.data)
+        assert master[0]["dtstart"].dt == datetime(2026, 10, 19, 9, 0, tzinfo=_LA)
+
+    def test_delete_without_a_scope_is_refused_and_deletes_nothing(self):
+        from istota.skills.calendar import RecurringEventRefused, delete_event
+
+        client, stored = _object_client(_STANDUP_ICS)
+        with pytest.raises(RecurringEventRefused) as exc:
+            delete_event(client, _SERIES_URL, "standup@example")
+        assert exc.value.reason == "recurring_event"
+        assert not stored.deleted and stored.saved is None
+
+    def test_a_single_event_needs_no_scope(self):
+        from istota.skills.calendar import delete_event
+
+        client, stored = _object_client(_make_ical_timed(
+            "one@example", "Once", datetime(2026, 11, 2, 9), datetime(2026, 11, 2, 10)))
+        assert update_event(client, _SERIES_URL, "one@example", summary="Renamed")
+        assert "Renamed" in stored.saved
+        assert delete_event(client, _SERIES_URL, "one@example")
+        assert stored.deleted
+
+    def test_an_occurrence_of_a_single_event_is_refused(self):
+        from istota.skills.calendar import RecurringEventRefused, delete_event
+
+        client, stored = _object_client(_make_ical_timed(
+            "one@example", "Once", datetime(2026, 11, 2, 9), datetime(2026, 11, 2, 10)))
+        with pytest.raises(RecurringEventRefused) as exc:
+            delete_event(client, _SERIES_URL, "one@example",
+                         recurrence_id=datetime(2026, 11, 2, 9))
+        assert exc.value.reason == "not_recurring"
+        assert not stored.deleted
+
+
+@pytest.mark.skipif(not _has_icalendar, reason="icalendar not installed")
+class TestOneOccurrence:
+    NOV_2 = datetime(2026, 11, 2, 9, 0, tzinfo=_LA)
+
+    def test_moving_one_occurrence_moves_only_that_occurrence(self):
+        client, stored = _object_client(_STANDUP_ICS)
+        assert update_event(client, _SERIES_URL, "standup@example", recurrence_id=self.NOV_2,
+                            start=datetime(2026, 11, 2, 10, 0, tzinfo=_LA),
+                            end=datetime(2026, 11, 2, 10, 30, tzinfo=_LA))
+        master, overrides = _components(stored.saved)
+        assert master[0]["dtstart"].dt == datetime(2026, 10, 19, 9, 0, tzinfo=_LA)
+        expected = [o for o in _STANDUP_BEFORE if o[1] != self.NOV_2]
+        expected.append(("Standup", datetime(2026, 11, 2, 10, 0, tzinfo=_LA)))
+        assert _occurrences(stored.saved) == sorted(expected)
+        (moved,) = [o for o in overrides if o["recurrence-id"].dt == self.NOV_2]
+        assert moved["dtend"].dt == datetime(2026, 11, 2, 10, 30, tzinfo=_LA)
+        assert "RRULE" not in moved and "EXDATE" not in moved
+
+    def test_renaming_one_occurrence_keeps_its_time(self):
+        client, stored = _object_client(_STANDUP_ICS)
+        update_event(client, _SERIES_URL, "standup@example", recurrence_id=self.NOV_2,
+                     summary="Standup with guests")
+        after = _occurrences(stored.saved)
+        assert ("Standup with guests", self.NOV_2) in after
+        assert len(after) == len(_STANDUP_BEFORE)
+
+    def test_cancelling_one_occurrence_excludes_only_it(self):
+        from istota.skills.calendar import delete_event
+
+        client, stored = _object_client(_STANDUP_ICS)
+        assert delete_event(client, _SERIES_URL, "standup@example", recurrence_id=self.NOV_2)
+        assert not stored.deleted
+        assert _occurrences(stored.saved) == [o for o in _STANDUP_BEFORE if o[1] != self.NOV_2]
+
+    def test_an_already_moved_occurrence_is_edited_where_it_is(self):
+        client, stored = _object_client(_STANDUP_ICS)
+        nov_16 = datetime(2026, 11, 16, 9, 0, tzinfo=_LA)
+        update_event(client, _SERIES_URL, "standup@example", recurrence_id=nov_16,
+                     start=datetime(2026, 11, 16, 11, 0, tzinfo=_LA),
+                     end=datetime(2026, 11, 16, 11, 30, tzinfo=_LA))
+        _, overrides = _components(stored.saved)
+        assert len(overrides) == 1
+        after = _occurrences(stored.saved)
+        assert ("Standup (moved)", datetime(2026, 11, 16, 11, 0, tzinfo=_LA)) in after
+        assert len(after) == len(_STANDUP_BEFORE)
+
+    def test_cancelling_a_moved_occurrence_removes_its_override(self):
+        from istota.skills.calendar import delete_event
+
+        client, stored = _object_client(_STANDUP_ICS)
+        delete_event(client, _SERIES_URL, "standup@example",
+                     recurrence_id=datetime(2026, 11, 16, 9, 0, tzinfo=_LA))
+        _, overrides = _components(stored.saved)
+        assert overrides == []
+        assert _occurrences(stored.saved) == [o for o in _STANDUP_BEFORE if o[0] != "Standup (moved)"]
+
+    @pytest.mark.parametrize("missing", [
+        datetime(2026, 11, 9, 9, 0, tzinfo=_LA),   # excluded by EXDATE
+        datetime(2026, 11, 3, 9, 0, tzinfo=_LA),   # a Tuesday: never in the series
+    ], ids=["excluded", "never-generated"])
+    def test_a_start_that_is_no_occurrence_is_refused(self, missing):
+        from istota.skills.calendar import RecurringEventRefused, delete_event
+
+        client, stored = _object_client(_STANDUP_ICS)
+        with pytest.raises(RecurringEventRefused) as exc:
+            delete_event(client, _SERIES_URL, "standup@example", recurrence_id=missing)
+        assert exc.value.reason == "no_such_occurrence"
+        assert stored.saved is None
+
+    def test_a_wall_time_with_no_offset_is_read_in_the_series_zone(self):
+        client, stored = _object_client(_STANDUP_ICS)
+        update_event(client, _SERIES_URL, "standup@example",
+                     recurrence_id=datetime(2026, 11, 2, 9, 0), summary="x")
+        assert ("x", self.NOV_2) in _occurrences(stored.saved)
+
+
+@pytest.mark.skipif(not _has_icalendar, reason="icalendar not installed")
+class TestAllOccurrences:
+    def test_delete_removes_the_series(self):
+        from istota.skills.calendar import delete_event
+
+        client, stored = _object_client(_STANDUP_ICS)
+        assert delete_event(client, _SERIES_URL, "standup@example", all_occurrences=True)
+        assert stored.deleted
+
+    def test_moving_the_series_keeps_its_exceptions_attached(self):
+        """The issue's corruption: a re-anchored series brought back the
+        cancelled week and showed the moved one twice."""
+        client, stored = _object_client(_STANDUP_ICS)
+        update_event(client, _SERIES_URL, "standup@example", all_occurrences=True,
+                     start=datetime(2026, 10, 19, 10, 0, tzinfo=_LA),
+                     end=datetime(2026, 10, 19, 10, 30, tzinfo=_LA))
+        master, _ = _components(stored.saved)
+        assert master[0]["dtstart"].dt == datetime(2026, 10, 19, 10, 0, tzinfo=_LA)
+        after = _occurrences(stored.saved)
+        assert len(after) == len(_STANDUP_BEFORE)
+        assert not any(start.date() == date(2026, 11, 9) for _, start in after)
+        assert [o for o in after if o[0] == "Standup (moved)"] == [
+            ("Standup (moved)", datetime(2026, 11, 16, 10, 0, tzinfo=_LA))]
+
+    def test_renaming_the_series_renames_the_master_and_occurrences_that_followed_it(self):
+        ics = _STANDUP_ICS.replace("SUMMARY:Standup (moved)", "SUMMARY:Standup")
+        client, stored = _object_client(ics)
+        update_event(client, _SERIES_URL, "standup@example", all_occurrences=True, summary="Daily")
+        assert {summary for summary, _ in _occurrences(stored.saved)} == {"Daily"}
+
+    def test_an_override_with_its_own_title_keeps_it(self):
+        client, stored = _object_client(_STANDUP_ICS)
+        update_event(client, _SERIES_URL, "standup@example", all_occurrences=True, summary="Daily")
+        assert {summary for summary, _ in _occurrences(stored.saved)} == {"Daily", "Standup (moved)"}
+
+    def test_the_edit_lands_on_the_master_when_an_override_is_stored_first(self):
+        master_part, moved = _STANDUP_ICS.split("END:VEVENT\r\n", 1)
+        master_event = master_part.split("BEGIN:VEVENT\r\n", 1)[1]
+        override_first = (
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Example//EN\r\n"
+            + moved.replace("END:VCALENDAR\r\n", "")
+            + "BEGIN:VEVENT\r\n" + master_event + "END:VEVENT\r\nEND:VCALENDAR\r\n"
+        )
+        client, stored = _object_client(override_first)
+        update_event(client, _SERIES_URL, "standup@example", all_occurrences=True,
+                     location="Room 4")
+        master, overrides = _components(stored.saved)
+        assert str(master[0]["location"]) == "Room 4"
+
+
+@pytest.mark.skipif(not _has_icalendar, reason="icalendar not installed")
+class TestTheCliScopesARecurringWrite:
+    def _run(self, monkeypatch, argv, ics=_STANDUP_ICS):
+        monkeypatch.setenv("ISTOTA_USER_ID", "alice")
+        client, stored = _object_client(ics)
+        args = build_parser().parse_args([argv[0], "--calendar", _SERIES_URL, *argv[1:]])
+        with patch("istota.skills.calendar._get_client_from_env", return_value=client), \
+             patch("istota.skills.calendar.resolve_owned_calendar", return_value=_SERIES_URL):
+            return _COMMANDS[argv[0]](args), stored
+
+    @pytest.mark.parametrize("argv", [
+        ["delete", "--uid", "standup@example"],
+        ["update", "--uid", "standup@example", "--summary", "x"],
+    ], ids=["delete", "update"])
+    def test_no_scope_is_an_error_envelope_naming_both_flags(self, monkeypatch, argv):
+        result, stored = self._run(monkeypatch, argv)
+        assert (result["status"], result["reason"]) == ("error", "recurring_event")
+        assert "--recurrence-id" in result["error"] and "--all-occurrences" in result["error"]
+        assert stored.saved is None and not stored.deleted
+
+    def test_the_recurrence_id_a_listing_gave_cancels_that_occurrence(self, monkeypatch):
+        result, stored = self._run(monkeypatch, [
+            "delete", "--uid", "standup@example", "--recurrence-id", "2026-11-02T09:00:00-08:00"])
+        assert result == {"status": "ok", "uid": "standup@example", "deleted": True,
+                          "recurrence_id": "2026-11-02T09:00:00-08:00"}
+        assert _occurrences(stored.saved) == [
+            o for o in _STANDUP_BEFORE if o[1] != datetime(2026, 11, 2, 9, 0, tzinfo=_LA)]
+
+    def test_update_of_one_occurrence_through_the_cli(self, monkeypatch):
+        result, stored = self._run(monkeypatch, [
+            "update", "--uid", "standup@example", "--recurrence-id", "2026-11-02T09:00:00-08:00",
+            "--start", "2026-11-02 10:00", "--end", "2026-11-02 10:30", "--tz", "America/Los_Angeles"])
+        assert result["status"] == "ok" and result["recurrence_id"] == "2026-11-02T09:00:00-08:00"
+        master, _ = _components(stored.saved)
+        assert master[0]["dtstart"].dt == datetime(2026, 10, 19, 9, 0, tzinfo=_LA)
+
+    def test_all_occurrences_through_the_cli(self, monkeypatch):
+        result, stored = self._run(monkeypatch, [
+            "delete", "--uid", "standup@example", "--all-occurrences"])
+        assert result["status"] == "ok" and stored.deleted
+
+    def test_the_two_scopes_cannot_be_combined(self):
+        with pytest.raises(SystemExit):
+            build_parser().parse_args([
+                "delete", "--calendar", _SERIES_URL, "--uid", "u", "--all-occurrences",
+                "--recurrence-id", "2026-11-02"])
+
+    def test_a_recurrence_id_that_is_not_a_time_is_refused(self, monkeypatch):
+        with pytest.raises(ValueError, match="recurrence-id"):
+            self._run(monkeypatch, ["delete", "--uid", "standup@example",
+                                    "--recurrence-id", "next tuesday"])
+
+    def test_istota_calendar_has_no_occurrences(self, istota_task):
+        uid = _istota(["create", "--summary", "x", "--all-day", "--start", "2026-11-02"])["uid"]
+        result = _istota(["delete", "--uid", uid, "--recurrence-id", "2026-11-02"])
+        assert (result["status"], result["reason"]) == ("error", "not_recurring")
+        assert _istota(["delete", "--uid", uid, "--all-occurrences"])["status"] == "ok"
+
+
+@pytest.mark.skipif(not _has_icalendar, reason="icalendar not installed")
+class TestAnAllDaySeries:
+    ICS = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Example//EN\r\n"
+        "BEGIN:VEVENT\r\nUID:bins@example\r\nDTSTAMP:20261001T000000Z\r\n"
+        "SUMMARY:Bins out\r\n"
+        "DTSTART;VALUE=DATE:20261102\r\nDTEND;VALUE=DATE:20261103\r\n"
+        "RRULE:FREQ=WEEKLY;COUNT=4\r\n"
+        "END:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+
+    def test_cancelling_one_day_through_the_cli(self, monkeypatch):
+        monkeypatch.setenv("ISTOTA_USER_ID", "alice")
+        client, stored = _object_client(self.ICS)
+        args = build_parser().parse_args([
+            "delete", "--calendar", _SERIES_URL, "--uid", "bins@example", "--recurrence-id", "2026-11-09"])
+        with patch("istota.skills.calendar._get_client_from_env", return_value=client), \
+             patch("istota.skills.calendar.resolve_owned_calendar", return_value=_SERIES_URL):
+            assert cmd_delete(args)["status"] == "ok"
+        assert [start for _, start in _occurrences(stored.saved, date(2026, 10, 1), date(2027, 1, 1))] == [
+            date(2026, 11, 2), date(2026, 11, 16), date(2026, 11, 23)]
+
+    def test_a_time_does_not_name_a_day_of_an_all_day_series(self):
+        from istota.skills.calendar import RecurringEventRefused, delete_event
+
+        client, stored = _object_client(self.ICS)
+        with pytest.raises(RecurringEventRefused) as exc:
+            delete_event(client, _SERIES_URL, "bins@example", recurrence_id=datetime(2026, 11, 9, 0, 0))
+        assert exc.value.reason == "no_such_occurrence"
+
+
+@pytest.mark.skipif(not _has_icalendar, reason="icalendar not installed")
+class TestASeriesMoveKeepsItsDays:
+    """Review of ISSUE-1189: a whole-series move changes the time of every
+    occurrence, never the days, since the rule decides those."""
+
+    BYDAY = _STANDUP_ICS.replace("RRULE:FREQ=WEEKLY;COUNT=10", "RRULE:FREQ=WEEKLY;BYDAY=MO;COUNT=10")
+
+    def test_a_time_move_on_a_weekday_rule_keeps_its_exceptions(self):
+        client, stored = _object_client(self.BYDAY)
+        before = _occurrences(self.BYDAY)
+        update_event(client, _SERIES_URL, "standup@example", all_occurrences=True,
+                     start=datetime(2026, 10, 19, 10, 0, tzinfo=_LA),
+                     end=datetime(2026, 10, 19, 10, 30, tzinfo=_LA))
+        after = _occurrences(stored.saved)
+        assert len(after) == len(before)
+        assert not any(start.date() == date(2026, 11, 9) for _, start in after)
+        assert all(start.weekday() == 0 for _, start in after)
+
+    @pytest.mark.parametrize("ics", [_STANDUP_ICS, BYDAY], ids=["count", "byday"])
+    def test_a_move_to_another_day_is_refused_naming_the_first_day(self, ics):
+        from istota.skills.calendar import RecurringEventRefused
+
+        client, stored = _object_client(ics)
+        with pytest.raises(RecurringEventRefused) as exc:
+            update_event(client, _SERIES_URL, "standup@example", all_occurrences=True,
+                         start=datetime(2026, 11, 2, 10, 0, tzinfo=_LA),
+                         end=datetime(2026, 11, 2, 10, 30, tzinfo=_LA))
+        assert exc.value.reason == "series_date_move"
+        assert "2026-10-19" in str(exc.value)
+        assert stored.saved is None
+
+    def test_an_end_alone_that_stretches_every_occurrence_is_refused(self):
+        from istota.skills.calendar import RecurringEventRefused
+
+        client, stored = _object_client(_STANDUP_ICS)
+        with pytest.raises(RecurringEventRefused) as exc:
+            update_event(client, _SERIES_URL, "standup@example", all_occurrences=True,
+                         end=datetime(2026, 11, 2, 9, 45, tzinfo=_LA))
+        assert exc.value.reason == "series_date_move"
+        assert stored.saved is None
+
+    def test_a_rule_that_fixes_the_hour_is_not_moved(self):
+        from istota.skills.calendar import RecurringEventRefused
+
+        ics = _STANDUP_ICS.replace("RRULE:FREQ=WEEKLY;COUNT=10", "RRULE:FREQ=WEEKLY;BYHOUR=9;COUNT=10")
+        client, stored = _object_client(ics)
+        with pytest.raises(RecurringEventRefused) as exc:
+            update_event(client, _SERIES_URL, "standup@example", all_occurrences=True,
+                         start=datetime(2026, 10, 19, 10, 0, tzinfo=_LA))
+        assert exc.value.reason == "series_rule_pinned"
+        assert stored.saved is None
+
+    def test_until_moves_with_the_series(self):
+        ics = _STANDUP_ICS.replace("RRULE:FREQ=WEEKLY;COUNT=10", "RRULE:FREQ=WEEKLY;UNTIL=20261123T170000Z")
+        client, stored = _object_client(ics)
+        before = _occurrences(ics)
+        update_event(client, _SERIES_URL, "standup@example", all_occurrences=True,
+                     start=datetime(2026, 10, 19, 10, 0, tzinfo=_LA),
+                     end=datetime(2026, 10, 19, 10, 30, tzinfo=_LA))
+        assert len(_occurrences(stored.saved)) == len(before)
+
+
+@pytest.mark.skipif(not _has_icalendar, reason="icalendar not installed")
+class TestAStartAloneKeepsTheDuration:
+    def test_one_occurrence(self):
+        client, stored = _object_client(_STANDUP_ICS)
+        update_event(client, _SERIES_URL, "standup@example",
+                     recurrence_id=datetime(2026, 11, 2, 9, 0, tzinfo=_LA),
+                     start=datetime(2026, 11, 2, 14, 0, tzinfo=_LA))
+        _, overrides = _components(stored.saved)
+        (moved,) = [o for o in overrides if o["dtstart"].dt.hour == 14]
+        assert moved["dtend"].dt == datetime(2026, 11, 2, 14, 30, tzinfo=_LA)
+
+    def test_a_single_event(self):
+        client, stored = _object_client(_make_ical_timed(
+            "one@example", "Once", datetime(2026, 11, 2, 9), datetime(2026, 11, 2, 10)))
+        update_event(client, _SERIES_URL, "one@example", start=datetime(2026, 11, 2, 14))
+        master, _ = _components(stored.saved)
+        assert master[0]["dtend"].dt == datetime(2026, 11, 2, 15)

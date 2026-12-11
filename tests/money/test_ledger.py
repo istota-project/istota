@@ -12,6 +12,7 @@ from istota.money.core.ledger import (
     run_bean_query,
     check,
     balances,
+    account_rows_for_year,
     list_open_accounts,
     query,
     report,
@@ -221,6 +222,45 @@ def _balance_sheet_ledger(tmp_path):
 
 def _amounts(result):
     return {row["account"]: row["sum(position)"].strip() for row in result["results"]}
+
+
+class TestAccountRowsForYear:
+    """The Accounts page for a year: balances at its end, income and expenses for it (ISSUE-1233)."""
+
+    def _ledger(self, tmp_path):
+        ledger = tmp_path / "main.beancount"
+        ledger.write_text(
+            '2020-01-01 open Assets:Bank USD\n'
+            '2020-01-01 open Expenses:Food USD\n'
+            '2020-01-01 open Equity:Opening USD\n\n'
+            '2025-01-02 * "Opening"\n'
+            '  Assets:Bank  100.00 USD\n'
+            '  Equity:Opening\n\n'
+            '2026-03-01 * "Lunch"\n'
+            '  Expenses:Food  10.00 USD\n'
+            '  Assets:Bank\n\n'
+            '2026-12-20 * "Scheduled"\n'
+            '  Expenses:Food  5.00 USD\n'
+            '  Assets:Bank\n'
+        )
+        return ledger
+
+    def test_current_year_balances_stop_at_today(self, tmp_path):
+        rows = account_rows_for_year(self._ledger(tmp_path), 2026, today=date(2026, 12, 11))
+        amounts = {r["account"]: r["sum(position)"].strip() for r in rows}
+        assert amounts["Assets:Bank"] == "90.00 USD"
+        assert amounts["Expenses:Food"] == "15.00 USD"
+
+    def test_past_year_balances_run_to_its_end(self, tmp_path):
+        rows = account_rows_for_year(self._ledger(tmp_path), 2026, today=date(2027, 2, 1))
+        amounts = {r["account"]: r["sum(position)"].strip() for r in rows}
+        assert amounts["Assets:Bank"] == "85.00 USD"
+
+    def test_sorted_by_account(self, tmp_path):
+        rows = account_rows_for_year(self._ledger(tmp_path), 2025, today=date(2026, 1, 5))
+        names = [r["account"] for r in rows]
+        assert names == sorted(names)
+        assert "Expenses:Food" in names
 
 
 class TestBalanceSheetThroughBeanQuery:
