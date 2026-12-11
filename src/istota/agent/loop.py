@@ -35,6 +35,8 @@ from istota.llm.types import (
     ToolCallContent,
     ToolResultMessage,
     ToolSchema,
+    decode_tool_arguments,
+    string_argument,
 )
 
 # `_missing_required` stays importable from here for its existing tests.
@@ -159,7 +161,7 @@ async def _run_loop(
             ctx.messages.append(message)
             new_messages.append(message)
 
-            if message.stop_reason in ("error", "aborted"):
+            if message.failed:
                 await emit(AgentEvent(type="turn_end", message=message, tool_results=[]))
                 await emit(
                     AgentEvent(
@@ -402,18 +404,15 @@ def _accumulate_tool_delta(acc: list[dict], event: ToolCallDelta) -> None:
 
 def _assemble_message(text_parts: list[str], tool_acc: list[dict], model: str) -> AssistantMessage:
     """Build an AssistantMessage from accumulated deltas (fallback path)."""
-    import json
-
     content: list[Any] = []
     text = "".join(text_parts)
     if text:
         content.append(TextContent(text=text))
     for entry in tool_acc:
-        try:
-            args = json.loads(entry["args"]) if entry["args"] else {}
-        except json.JSONDecodeError:
-            args = {}
-        content.append(ToolCallContent(id=entry["id"], name=entry["name"], arguments=args))
+        args, args_error = decode_tool_arguments(entry["args"])
+        content.append(ToolCallContent(
+            id=entry["id"], name=entry["name"], arguments=args, arguments_error=args_error,
+        ))
     stop_reason = "tool_use" if tool_acc else "end_turn"
     return AssistantMessage(content=content, stop_reason=stop_reason, model=model)
 
@@ -663,6 +662,14 @@ async def _prepare_tool_call(
             is_error=True,
         )
 
+    if tc.arguments_error is not None:
+        return _Prepared(
+            tool_call=tc,
+            immediate=True,
+            result=_error_result(f"{tc.name}: {tc.arguments_error}"),
+            is_error=True,
+        )
+
     # Preparation must never crash the loop or orphan the call: a raising hook
     # or a missing required argument becomes an immediate error result the
     # model sees, and the batch keeps going (NB-8).
@@ -834,7 +841,7 @@ def _has_path_overlap(tool_calls: list[ToolCallContent]) -> bool:
     """
     paths: set[str] = set()
     for tc in tool_calls:
-        path = tc.arguments.get("file_path") or tc.arguments.get("path")
+        path = string_argument(tc.arguments, "file_path", "path")
         if path:
             if path in paths:
                 return True

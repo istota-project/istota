@@ -203,5 +203,12 @@ class TestTieredPricing:
         assert price_usage(usage, self.INFO) == pytest.approx(60.0 + 200.0)
 
     def test_cached_input_counts_toward_the_threshold(self):
-        usage = Usage(input_tokens=50_000, cache_read_tokens=60_000, output_tokens=0)
+        # 110k prompt, 60k of it cache reads (priced at 0 here): over the
+        # 100k tier, and the 50k uncached part is priced at the tier rate.
+        usage = Usage(input_tokens=110_000, cache_read_tokens=60_000, output_tokens=0)
         assert price_usage(usage, self.INFO) == pytest.approx(0.5)
+
+    def test_cached_reads_are_counted_once_toward_the_threshold(self):
+        # ISSUE-1165: a 90k prompt with 60k cached is 90k, not 150k.
+        usage = Usage(input_tokens=90_000, cache_read_tokens=60_000, output_tokens=0)
+        assert price_usage(usage, self.INFO) == pytest.approx(0.03)
