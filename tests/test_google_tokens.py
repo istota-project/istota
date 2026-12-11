@@ -186,3 +186,73 @@ def test_reconnecting_clears_the_refusal_and_the_resolver_closes(tmp_path, monke
         db.delete_google_token(conn, "alice")
         assert db.google_token_state(conn, "alice") is None
         assert connected_service.RESOLVER.resolve(config, conn, row) is None
+
+
+# ISSUE-1205: a refresh writes back only onto the grant it read.
+
+OK = {"access_token": "refreshed-old", "expires_in": 3600}
+
+
+def test_a_disconnect_during_the_refresh_stays_disconnected(tmp_path, monkeypatch):
+    config = _config(tmp_path, monkeypatch)
+    with db.get_db(config.db_path) as conn:
+        db.upsert_google_token(conn, "alice", "old", "old-refresh", PAST)
+
+        def disconnect_then_answer(*args, **kwargs):
+            with db.get_db(config.db_path) as other:
+                db.delete_google_token(other, "alice")
+            return httpx.Response(200, json=OK)
+
+        with patch("httpx.post", side_effect=disconnect_then_answer):
+            assert access_token_for(conn, config, "alice") is None
+        assert db.google_token_state(conn, "alice") is None
+
+
+@pytest.mark.parametrize("rotated", [False, True])
+def test_a_reconnect_during_the_refresh_keeps_the_new_grant(tmp_path, monkeypatch, rotated):
+    config = _config(tmp_path, monkeypatch)
+    old_scopes = '["https://www.googleapis.com/auth/drive.readonly"]'
+    new_scopes = (
+        '["https://www.googleapis.com/auth/drive.readonly", '
+        '"https://www.googleapis.com/auth/gmail.modify"]'
+    )
+    body = dict(OK, refresh_token="rotated-old") if rotated else OK
+    with db.get_db(config.db_path) as conn:
+        db.upsert_google_token(conn, "alice", "old", "old-refresh", PAST, old_scopes)
+
+        def reconnect_then_answer(*args, **kwargs):
+            with db.get_db(config.db_path) as other:
+                db.upsert_google_token(
+                    other, "alice", "new", "new-refresh", "2099-01-01T00:00:00", new_scopes,
+                )
+            return httpx.Response(200, json=body)
+
+        with patch("httpx.post", side_effect=reconnect_then_answer):
+            assert access_token_for(conn, config, "alice") is None
+        row = db.get_google_token(conn, "alice")
+        assert row["access_token"] == "new"
+        assert row["refresh_token"] == "new-refresh"
+        assert row["scopes"] == new_scopes
+        assert row["token_expiry"] == "2099-01-01T00:00:00"
+
+
+def test_two_refreshes_of_the_same_grant_both_hand_out_their_token(tmp_path, monkeypatch):
+    # Two tasks refresh at once; neither rotation-free answer changes the grant,
+    # so the second write-back still lands and its caller is not refused.
+    config = _config(tmp_path, monkeypatch)
+    with db.get_db(config.db_path) as conn:
+        db.upsert_google_token(conn, "alice", "old", "old-refresh", PAST)
+
+        def other_refresh_then_answer(*args, **kwargs):
+            with db.get_db(config.db_path) as other:
+                with patch("httpx.post", return_value=httpx.Response(
+                    200, json={"access_token": "first", "expires_in": 3600},
+                )):
+                    assert access_token_for(other, config, "alice") == "first"
+            return httpx.Response(200, json={"access_token": "second", "expires_in": 3600})
+
+        with patch("httpx.post", side_effect=other_refresh_then_answer):
+            assert access_token_for(conn, config, "alice") == "second"
+        row = db.get_google_token(conn, "alice")
+        assert row["access_token"] == "second"
+        assert row["refresh_token"] == "old-refresh"

@@ -2111,6 +2111,29 @@ class TestNoWriteLockAcrossTheBrainCall:
         assert ok
         assert seen == ["acquired"]
 
+    def test_the_usage_write_after_the_call_is_committed(self, mount_config, db_path):
+        """The usage record after the call can leave a write open on the
+        caller's connection (a `shared_kv` upsert), and the curator's audit
+        writes, on connections of their own, then wait out the busy timeout
+        and are lost."""
+        from istota.brain import BrainResult
+
+        def usage_with_a_pending_write(config, conn, **kwargs):
+            db.kv_set(conn, "alice", "probe", "after", "v")
+
+        with db.get_db(db_path) as conn:
+            with patch("istota.memory.sleep_cycle.make_brain") as mock_make_brain, \
+                    patch("istota.executor.persist_brain_usage", usage_with_a_pending_write):
+                mock_make_brain.return_value.execute.return_value = BrainResult(
+                    success=True, result_text=NO_NEW_MEMORIES,
+                )
+                ok, _ = sleep_cycle_module._run_sleep_cycle_brain(
+                    mount_config, "prompt", model="", label="probe",
+                    user_id="alice", conn=conn,
+                )
+            assert ok
+            assert not conn.in_transaction
+
     def test_curation_after_fact_insert_does_not_hold_the_lock(self, mount_config, db_path):
         """The production shape: facts are inserted, then USER.md curation
         calls the brain on the same connection."""

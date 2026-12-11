@@ -6,6 +6,7 @@ is an assertion on the stub rather than on a return value.
 """
 
 import sqlite3
+import time
 
 import pytest
 
@@ -171,6 +172,15 @@ class TestTheParser:
 
     def test_a_non_string_reason_is_dropped(self):
         assert parse_decision('{"speak": true, "reason": 7}').reason is None
+
+    def test_a_backtick_run_on_the_last_line_parses_in_time(self):
+        """ISSUE-1237: the relaxed opener backtracked cubically over a long
+        run with no newline after it, holding the GIL for every thread."""
+        raw = '{"speak": false, "reason": "x"} ' + "`" * 5000
+        started = time.monotonic()
+        verdict = parse_decision(raw)
+        assert time.monotonic() - started < 2.0
+        assert verdict is not None and verdict.speak is False
 
 
     @pytest.mark.parametrize("raw, reason, logged", [

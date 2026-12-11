@@ -732,3 +732,88 @@ class TestHostClaims:
             token = self._hostless(conn)
             reply = commands._room_host(conn, token, "bob")
             assert "owner" in reply and "team" in reply
+
+
+# ---------------------------------------------------------------------------
+# Personal replies in a group room (ISSUE-1248)
+# ---------------------------------------------------------------------------
+
+
+class TestPersonalRepliesInAOneMemberGroupRoom:
+    """A group room's history is read by the group's later members, so a reply
+    about the user (a held question, notes about other rooms) is refused there
+    at any headcount, as it is in a room two people read now."""
+
+    QUESTION = "May I mail your results to clinic@example.com?"
+
+    def _world(self, make_config, *, managed=True):
+        from istota.config import UserConfig
+
+        config = make_config()
+        db.init_db(config.db_path)
+        config.users = {"alice": UserConfig(), "bob": UserConfig()}
+        with db.get_db(config.db_path) as conn:
+            db.create_group(conn, "fam", kind="family", display_name="fam",
+                            created_by="operator")
+            db.add_group_member(conn, "fam", "alice", role="owner", added_by="operator")
+            token = db.create_web_chat_room(conn, "alice", "Planning").token
+            if managed:
+                db.set_room_group(conn, token, "fam")
+                db.set_room_membership_source(conn, token, "group")
+            private = db.create_web_chat_room(conn, "alice", "Mine").token
+            task_id = db.create_task(conn, prompt="send my results", user_id="alice",
+                                     source_type="web", conversation_token=private)
+            db.set_task_confirmation(conn, task_id, self.QUESTION)
+            conn.commit()
+        return config, token
+
+    def _bodies(self, config, token):
+        with db.get_db(config.db_path) as conn:
+            return [r["body"] or "" for r in conn.execute(
+                "SELECT body FROM messages WHERE room_token = ?", (token,))]
+
+    async def test_confirm_leaves_nothing_later_members_read(self, make_config):
+        from istota import commands
+
+        config, token = self._world(make_config)
+        result = await commands.dispatch(config, "alice", token, "!confirm", surface="web")
+        assert "private chat" in result.text
+        assert not any("clinic@example.com" in b for b in self._bodies(config, token))
+        with db.get_db(config.db_path) as conn:
+            assert db.get_task(conn, 1).status == "pending_confirmation"
+
+    async def test_room_notes_are_refused(self, make_config):
+        from istota import commands
+
+        config, token = self._world(make_config)
+        result = await commands.dispatch(config, "alice", token, "!room notes", surface="web")
+        assert result.text == commands.ROOM_NOTES_REFUSAL
+
+    def test_a_bare_yes_does_not_answer_another_rooms_question(self, make_config):
+        from istota import confirmations
+
+        config, token = self._world(make_config)
+        with db.get_db(config.db_path) as conn:
+            res = confirmations.resolve(conn, "alice", conversation_token=token)
+        assert res.task is None and not res.ambiguous
+
+    @pytest.mark.parametrize("managed,parked", [(True, True), (False, False)])
+    def test_its_own_question_is_asked_privately(self, make_config, managed, parked):
+        from istota.rooms import private_replies
+
+        config, token = self._world(make_config, managed=managed)
+        with db.get_db(config.db_path) as conn:
+            task_id = db.create_task(conn, prompt="send it", user_id="alice",
+                                     source_type="web", conversation_token=token)
+            about = private_replies.park_about(conn, db.get_task(conn, task_id))
+        assert about == (token if parked else None)
+
+    async def test_control_an_ordinary_one_member_room_still_answers(self, make_config):
+        from istota import commands, confirmations
+
+        config, token = self._world(make_config, managed=False)
+        with db.get_db(config.db_path) as conn:
+            assert confirmations.resolve(conn, "alice", conversation_token=token).task is not None
+        result = await commands.dispatch(config, "alice", token, "!confirm", surface="web")
+        assert "private chat" not in result.text
+        assert any("clinic@example.com" in b for b in self._bodies(config, token))

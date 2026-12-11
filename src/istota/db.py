@@ -5650,12 +5650,48 @@ def bind_room_participant_user(
     ).rowcount
     if not bound:
         return False
-    conn.execute(
-        "UPDATE room_epochs SET person = ? WHERE room_token = ? AND person = ?",
-        (f"u:{user_id}", room_token, f"{surface}:{surface_ref}"),
+    respell_audience_person(
+        conn, room_token, old=f"{surface}:{surface_ref}", new=f"u:{user_id}",
     )
     _invalidate_room_location_shares(conn, room_token)
     return True
+
+
+def respell_audience_person(
+    conn: sqlite3.Connection, room_token: str, *, old: str, new: str,
+) -> None:
+    """A present participant's `audience_persons` spelling changed.
+
+    Every table keyed on that spelling moves with them: the epochs they started
+    (ISSUE-995) and the veto they hold (ISSUE-1147). Left on the old spelling,
+    either matches nobody present, so a vetoer still in the room reads as
+    having left. A veto row already under the new spelling is merged into, and
+    the merge stays an objection if either row was one.
+    """
+    if old == new:
+        return
+    conn.execute(
+        "UPDATE room_epochs SET person = ? WHERE room_token = ? AND person = ?",
+        (new, room_token, old),
+    )
+    conn.execute(
+        "INSERT INTO room_vetoes "
+        "(room_token, person, participant_id, vetoed_at, agreed_at) "
+        "SELECT room_token, ?, participant_id, vetoed_at, agreed_at "
+        "FROM room_vetoes WHERE room_token = ? AND person = ? "
+        "ON CONFLICT (room_token, person) DO UPDATE SET "
+        "  vetoed_at = MIN(room_vetoes.vetoed_at, excluded.vetoed_at), "
+        "  agreed_at = CASE WHEN room_vetoes.agreed_at IS NULL "
+        "    OR excluded.agreed_at IS NULL THEN NULL "
+        "    ELSE MAX(room_vetoes.agreed_at, excluded.agreed_at) END, "
+        "  participant_id = COALESCE(excluded.participant_id, "
+        "    room_vetoes.participant_id)",
+        (new, room_token, old),
+    )
+    conn.execute(
+        "DELETE FROM room_vetoes WHERE room_token = ? AND person = ?",
+        (room_token, old),
+    )
 
 
 def sync_room_roster(
@@ -7143,20 +7179,24 @@ def list_system_messages(
 
 
 def list_system_messages_in_band(
-    conn: sqlite3.Connection, room_token: str, *, lo_ts: str, hi_ts: str,
+    conn: sqlite3.Connection, room_token: str, *, lo_ts: str, hi_ts: str | None = None,
     lo_id: int | None = None, hi_id: int | None = None,
 ) -> list[Message]:
     """System messages within the half-open band ``lo_ts <= created_at < hi_ts``
-    (the web-chat older-page path — ISSUE-131). Oldest-first. ``lo_ts`` / ``hi_ts``
+    (the web-chat paging path — ISSUE-131). Oldest-first. ``lo_ts`` / ``hi_ts``
     are *raw* stored `created_at` strings (`YYYY-MM-DD HH:MM:SS`), the same format
-    the keyset cursor travels in — not the `_iso_utc` display value. Supplying
+    the keyset cursor travels in — not the `_iso_utc` display value. ``hi_ts``
+    None leaves the band open above, for the first page (ISSUE-1184). Supplying
     both ids uses tuple bounds, so a search jump can resolve a timestamp tie."""
-    if lo_id is not None and hi_id is not None:
+    if lo_id is not None and hi_id is not None and hi_ts is not None:
         band = "(created_at, id) >= (?, ?) AND (created_at, id) < (?, ?)"
         params = (lo_ts, lo_id, hi_ts, hi_id)
-    else:
+    elif hi_ts is not None:
         band = "created_at >= ? AND created_at < ?"
         params = (lo_ts, hi_ts)
+    else:
+        band = "created_at >= ?"
+        params = (lo_ts,)
     rows = conn.execute(
         "SELECT * FROM messages WHERE room_token = ? AND role = 'system' "
         f"AND {band} ORDER BY created_at DESC, id DESC",
@@ -11573,6 +11613,41 @@ def upsert_google_token(
     conn.commit()
 
 
+def store_refreshed_google_token(
+    conn: sqlite3.Connection,
+    user_id: str,
+    access_token: str,
+    token_expiry: str,
+    *,
+    sealed_refresh_token,
+    rotated_refresh_token: str | None = None,
+) -> bool:
+    """Write a refresh's result back onto the grant it refreshed (ISSUE-1205).
+
+    ``sealed_refresh_token`` is the cell the refresh read, as for
+    ``mark_google_token_refused``: a Disconnect or reconnect that landed while
+    Google was answering matches nothing and is left alone. The refresh token
+    cell is rewritten only when Google rotated it, so two refreshes of one
+    grant both land unless the first was handed a rotated token, in which
+    case the second matches nothing. True when the row was written.
+    """
+    from istota.credentials import store as secrets_store
+
+    fernet = secrets_store._get_fernet()
+    access_ct = fernet.encrypt(access_token.encode("utf-8"))
+    refresh_ct = sealed_refresh_token
+    if rotated_refresh_token is not None:
+        refresh_ct = fernet.encrypt(rotated_refresh_token.encode("utf-8"))
+    cursor = conn.execute(
+        "UPDATE google_oauth_tokens SET access_token = ?, refresh_token = ?, "
+        "token_expiry = ?, updated_at = datetime('now') "
+        "WHERE user_id = ? AND refresh_token = ?",
+        (access_ct, refresh_ct, token_expiry, user_id, sealed_refresh_token),
+    )
+    conn.commit()
+    return cursor.rowcount > 0
+
+
 def mark_google_token_refused(
     conn: sqlite3.Connection, user_id: str, reason: str, *, sealed_refresh_token,
 ) -> bool:
@@ -12505,6 +12580,18 @@ def kv_set(
     )
 
 
+def kv_insert(
+    conn: sqlite3.Connection, user_id: str, namespace: str, key: str, value: str
+) -> None:
+    """Add a new key to the KV store. Raises ``IntegrityError`` if it exists,
+    for an append-only trail where a replaced entry would be a lost one."""
+    conn.execute(
+        "INSERT INTO istota_kv (user_id, namespace, key, value, updated_at) "
+        "VALUES (?, ?, ?, ?, datetime('now'))",
+        (user_id, namespace, key, value),
+    )
+
+
 def kv_delete(
     conn: sqlite3.Connection, user_id: str, namespace: str, key: str
 ) -> bool:
@@ -12860,6 +12947,18 @@ def group_kv_set(
             written_by = excluded.written_by,
             updated_at = excluded.updated_at
         """,
+        (group_id, namespace, key, value, written_by),
+    )
+
+
+def group_kv_insert(
+    conn: sqlite3.Connection, group_id: str, namespace: str, key: str,
+    value: str, written_by: str,
+) -> None:
+    """`kv_insert` for a group's store: raises ``IntegrityError`` if the key exists."""
+    conn.execute(
+        "INSERT INTO group_kv (group_id, namespace, key, value, written_by, updated_at) "
+        "VALUES (?, ?, ?, ?, ?, datetime('now'))",
         (group_id, namespace, key, value, written_by),
     )
 

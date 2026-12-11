@@ -303,6 +303,9 @@ def claim_host(conn: sqlite3.Connection, room_token: str, user_id: str) -> str:
     return "claimed" if claimed else "held_by_another"
 
 
+NOT_A_MEMBER_REFUSAL = "Only a member of this room can change its settings."
+
+
 def settings_refusal(conn: sqlite3.Connection, room_token: str, user_id: str) -> str | None:
     """Why ``user_id`` may not change this room's standing settings, or None.
 
@@ -313,13 +316,29 @@ def settings_refusal(conn: sqlite3.Connection, room_token: str, user_id: str) ->
     Per-member choices (a colour, hiding the room) and the room's notes are not
     settings: every member has those. In a group-owned room they are the
     group's current owners', at any headcount (`groups.rooms`).
+
+    Hiding a Talk-backed room drops the hider's membership, so a room can
+    count one human while two are in it (ISSUE-1242). A room that reads as
+    private is therefore its host's while the host is present, a host who hid
+    it included (`host_present`), and otherwise its one member's; never a
+    non-member's.
     """
     room_token = db._canonical_room_token(conn, room_token, cross_surface=False)
     room = db.get_room(conn, room_token)
     if db.is_group_owned_room(room):
         return _group_owner_refusal(conn, room, user_id)
-    if room is None or not db.room_is_shared(conn, room_token):
+    if room is None:
         return None
+    if not db.room_is_shared(conn, room_token):
+        policy = get_policy(conn, room_token)
+        host = current_host(conn, policy) if policy is not None else _first_present_member(conn, room)
+        if host == user_id:
+            return None
+        if not db.is_room_member(conn, room_token, user_id):
+            return NOT_A_MEMBER_REFUSAL
+        if host is None:
+            return None
+        return _host_only_refusal(host)
     host = current_host(conn, ensure_policy(conn, room_token))
     if host == user_id:
         return None
@@ -328,6 +347,10 @@ def settings_refusal(conn: sqlite3.Connection, room_token: str, user_id: str) ->
             "This room has no host, so nobody can change its settings. A member "
             "claims it with `!room host`."
         )
+    return _host_only_refusal(host)
+
+
+def _host_only_refusal(host: str) -> str:
     return f"Only this room's host ({host}) can change its settings."
 
 

@@ -12,6 +12,12 @@ The code review engine's reads bind read-only and have no network. The worktree
 reaper and the repos migrator write, and the reaper's one fetch needs a network,
 which is what the two flags are for.
 
+The namespace clears its environment and sets only the `env` it is given
+(ISSUE-1141). A clean filter or any other program the repository manages to
+run inherits git's environment, and the caller's process environment is the
+daemon's, master key included; `--clearenv` holds that whatever the caller
+passes to the subprocess call.
+
 Where bwrap is unavailable this answers None and the caller runs git unwrapped.
 The model's own tools have the daemon's view on those shapes too, so there is no
 boundary between users to keep.
@@ -24,6 +30,7 @@ code that has to stay a leaf when it passes no scope.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import Path
 
 
@@ -32,13 +39,15 @@ def namespaced(
     root: Path,
     chdir: Path,
     *,
+    env: Mapping[str, str],
     writable: bool = False,
     network: bool = False,
 ) -> list[str] | None:
     """`argv` in a namespace holding the system and `root`, or None.
 
     None where bwrap cannot make one. `root` is bound read-only unless
-    `writable`, and the network namespace is private unless `network`.
+    `writable`, and the network namespace is private unless `network`. `env`
+    is the whole environment `argv` runs with.
     """
     from istota.executor import (
         _bwrap_available,
@@ -78,4 +87,7 @@ def namespaced(
     bind = "--bind" if writable else "--ro-bind"
     for dest in dict.fromkeys((str(root), str(root.resolve()))):
         wrapped += [bind, str(root), dest]
+    wrapped.append("--clearenv")
+    for name, value in env.items():
+        wrapped += ["--setenv", name, value]
     return [*wrapped, "--chdir", str(chdir), "--", *argv]
