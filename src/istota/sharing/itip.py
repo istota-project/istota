@@ -542,6 +542,60 @@ def apply_reply(conn: sqlite3.Connection, config, reply: ItipMessage, event: eve
 
 # --- invitations other people send -----------------------------------------
 
+def _legacy_time(value: str, all_day: bool):
+    """One of the three forms `_stored_time` writes, back as an iCalendar value; raises on any other."""
+    if all_day or value.endswith("Z"):
+        return events.ical_time(value, all_day)
+    moment = datetime.fromisoformat(value)
+    if moment.tzinfo is not None or "T" not in value:
+        raise ValueError("not a stored floating time")
+    return moment
+
+
+def legacy_calendar(row) -> bytes:
+    """A received row's flat columns as a calendar holding one master VEVENT.
+
+    For rows recorded before the ``calendar`` column: ``DTSTAMP`` is
+    ``received_at``, no ``STATUS`` is written (the row's ``status`` says it),
+    and a row with no ``dtstart`` gets a VEVENT with no times, which lists
+    nothing. Raises ``ValueError`` on a time `_stored_time` never wrote.
+    """
+    from icalendar import Calendar, Event
+
+    all_day = bool(row["all_day"])
+    item = Event()
+    item.add("uid", row["uid"])
+    item.add("sequence", int(row["sequence"] or 0))
+    item.add("dtstamp", events._stamp(row["received_at"]))
+    if row["dtstart"]:
+        item.add("dtstart", _legacy_time(row["dtstart"], all_day))
+        if row["dtend"]:
+            item.add("dtend", _legacy_time(row["dtend"], all_day))
+    for name in ("summary", "description", "location"):
+        if row[name]:
+            item.add(name, row[name])
+    cal = Calendar()
+    cal.add("prodid", "-//Istota//istota calendar//EN")
+    cal.add("version", "2.0")
+    cal.add_component(item)
+    return cal.to_ical()
+
+
+def _write_legacy_calendar(conn: sqlite3.Connection, row_id: int) -> None:
+    """Set a row's ``calendar`` from the flat columns just written, so no new row is NULL."""
+    row = conn.execute(
+        "SELECT uid, sequence, summary, description, location, dtstart, dtend, all_day,"
+        " received_at FROM received_invitations WHERE id = ?",
+        (row_id,),
+    ).fetchone()
+    try:
+        calendar = legacy_calendar(row).decode()
+    except Exception:  # noqa: BLE001 - the flat columns stand; the backfill retries it
+        logger.warning("Received invitation %d: no calendar could be built", row_id)
+        return
+    conn.execute("UPDATE received_invitations SET calendar = ? WHERE id = ?", (calendar, row_id))
+
+
 def record_invitation(conn: sqlite3.Connection, user_id: str, parsed: ItipMessage, *,
                       sender: str, message_id: str | None) -> bool:
     """Keep one ``REQUEST`` or ``CANCEL`` whose ORGANIZER is the authenticated sender.
@@ -568,12 +622,13 @@ def record_invitation(conn: sqlite3.Connection, user_id: str, parsed: ItipMessag
         if count >= MAX_RECEIVED_PER_USER:
             logger.warning("User %s has %d received invitations; a new one was not kept", user_id, count)
             return False
-        conn.execute(
+        cursor = conn.execute(
             "INSERT INTO received_invitations (user_id, uid, organizer, sequence, status, summary,"
             " description, location, dtstart, dtend, all_day, message_id)"
             " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (user_id, parsed.uid, organizer, *fields),
         )
+        _write_legacy_calendar(conn, cursor.lastrowid)
         return True
     if parsed.method == "CANCEL":
         if existing["status"] == "cancelled" or parsed.sequence < existing["sequence"]:
@@ -583,6 +638,7 @@ def record_invitation(conn: sqlite3.Connection, user_id: str, parsed: ItipMessag
             " message_id = ?, received_at = datetime('now') WHERE id = ?",
             (parsed.sequence, fields[-1], existing["id"]),
         )
+        _write_legacy_calendar(conn, existing["id"])
         return True
     if parsed.sequence <= existing["sequence"]:
         return False
@@ -592,6 +648,7 @@ def record_invitation(conn: sqlite3.Connection, user_id: str, parsed: ItipMessag
         " received_at = datetime('now') WHERE id = ?",
         (*fields, existing["id"]),
     )
+    _write_legacy_calendar(conn, existing["id"])
     return True
 
 

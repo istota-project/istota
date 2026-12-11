@@ -1443,6 +1443,7 @@ CREATE TABLE IF NOT EXISTS credential_task_grants (
     _migrate_shared_feed_cache(conn)
     _migrate_istota_events(conn)
     _migrate_received_invitations(conn)
+    _backfill_received_invitation_calendars(conn)
     _migrate_device_tokens(conn)
     _migrate_mobile_auth_requests(conn)
     _migrate_mobile_pairings(conn)
@@ -10752,9 +10753,45 @@ def _migrate_received_invitations(conn: sqlite3.Connection) -> None:
             all_day INTEGER NOT NULL DEFAULT 0,
             message_id TEXT,
             received_at TEXT NOT NULL DEFAULT (datetime('now')),
+            calendar TEXT,
             UNIQUE (user_id, uid, organizer)
         )
     """)
+    _add_columns(conn, "received_invitations", {"calendar": "TEXT"})
+
+
+def _backfill_received_invitation_calendars(conn: sqlite3.Connection) -> None:
+    """Give every received invitation with no ``calendar`` one built from its flat columns.
+
+    No marker: ``calendar IS NULL`` is the selection, so a second run changes
+    nothing and a row an older image wrote after a rollback is filled on the
+    next upgrade. A row `itip.legacy_calendar` cannot build is logged by id
+    and left NULL, which the reader takes as no events.
+    """
+    from istota.sharing import itip
+
+    cursor = conn.execute(
+        "SELECT id, uid, sequence, summary, description, location, dtstart, dtend, all_day,"
+        " received_at FROM received_invitations WHERE calendar IS NULL"
+    )
+    # By name from the cursor, so a caller's plain connection reads the same.
+    names = [d[0] for d in cursor.description]
+    rows = [dict(zip(names, values)) for values in cursor.fetchall()]
+    filled = 0
+    for row in rows:
+        try:
+            calendar = itip.legacy_calendar(row).decode()
+        except Exception:  # noqa: BLE001 - one unreadable row leaves the rest to fill
+            logger.warning("Received invitation %d: no calendar could be built from its columns", row["id"])
+            continue
+        conn.execute(
+            "UPDATE received_invitations SET calendar = ? WHERE id = ? AND calendar IS NULL",
+            (calendar, row["id"]),
+        )
+        filled += 1
+    if filled:
+        # Release the write lock before the ALTERs below, as at ISSUE-768.
+        conn.commit()
 
 
 def _migrate_device_tokens(conn: sqlite3.Connection) -> None:

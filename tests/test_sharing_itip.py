@@ -21,8 +21,10 @@ from __future__ import annotations
 
 import email as email_lib
 import email.policy
+from datetime import datetime, timezone
 from email.message import EmailMessage
 from unittest.mock import patch
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -32,7 +34,7 @@ from istota.skills.email import Email, EmailEnvelope
 
 icalendar = pytest.importorskip("icalendar")
 
-from istota.sharing import events, itip  # noqa: E402
+from istota.sharing import events, ics, itip  # noqa: E402
 
 BOT = "istota@example.org"
 OWNER = "carol"
@@ -775,6 +777,139 @@ class TestTheReceivedStore:
             conn.commit()
         (row,) = _invitations(config)
         assert len(row["summary"]) == events.SUMMARY_MAX_CHARS
+
+
+def _legacy_row(**overrides) -> dict:
+    row = {"id": 1, "uid": OTHER_UID, "sequence": 2, "summary": "Quarterly planning",
+           "description": "Bring numbers", "location": "Room 2",
+           "dtstart": "2026-11-03T10:00:00Z", "dtend": "2026-11-03T11:00:00Z", "all_day": 0,
+           "received_at": "2026-10-26 09:00:00"}
+    row.update(overrides)
+    return row
+
+
+_DAY_START = datetime(2026, 11, 3, tzinfo=timezone.utc)
+_DAY_END = datetime(2026, 11, 4, tzinfo=timezone.utc)
+
+
+class TestLegacyCalendar:
+    """A row's flat columns as one master VEVENT, listed as the old reader listed them."""
+
+    def _expand(self, row, zone=timezone.utc):
+        return ics.expand(itip.legacy_calendar(row), _DAY_START, _DAY_END, display_zone=zone)
+
+    def test_a_utc_time_lists_in_the_display_zone(self):
+        (event,), cut = self._expand(_legacy_row(), ZoneInfo("Europe/Berlin"))
+        assert not cut
+        assert (event.start, event.end) == (datetime(2026, 11, 3, 11), datetime(2026, 11, 3, 12))
+        assert event.timezone == "Europe/Berlin" and not event.all_day
+        assert (event.uid, event.summary, event.location, event.description) == (
+            OTHER_UID, "Quarterly planning", "Room 2", "Bring numbers")
+        assert not event.recurring
+
+    def test_a_utc_time_lists_in_utc_without_a_zone(self):
+        (event,), _ = self._expand(_legacy_row())
+        assert (event.start, event.end) == (datetime(2026, 11, 3, 10), datetime(2026, 11, 3, 11))
+        assert event.timezone == "UTC"
+
+    def test_a_floating_time_lists_as_written(self):
+        row = _legacy_row(dtstart="2026-11-03T10:00:00", dtend="2026-11-03T11:30:00")
+        (event,), _ = self._expand(row, ZoneInfo("Europe/Berlin"))
+        assert (event.start, event.end) == (datetime(2026, 11, 3, 10), datetime(2026, 11, 3, 11, 30))
+        assert event.timezone is None and not event.all_day
+
+    def test_an_all_day_row_lists_on_its_date(self):
+        row = _legacy_row(dtstart="2026-11-03", dtend="2026-11-04", all_day=1)
+        (event,), _ = self._expand(row, ZoneInfo("Europe/Berlin"))
+        assert event.all_day
+        assert (event.start, event.end) == (datetime(2026, 11, 3), datetime(2026, 11, 4))
+
+    def test_a_row_with_no_start_lists_nothing(self):
+        assert self._expand(_legacy_row(dtstart=None, dtend=None)) == ([], False)
+
+    def test_sequence_and_stamp_are_carried_and_no_status_is_written(self):
+        from icalendar import Calendar
+
+        calendar = Calendar.from_ical(itip.legacy_calendar(_legacy_row()))
+        (vevent,) = calendar.walk("VEVENT")
+        assert int(vevent["SEQUENCE"]) == 2
+        assert vevent["DTSTAMP"].dt == datetime(2026, 10, 26, 9, tzinfo=timezone.utc)
+        assert "STATUS" not in vevent and "RRULE" not in vevent and "ORGANIZER" not in vevent
+
+    @pytest.mark.parametrize("value", ["2026-11-03T10:00:00+02:00", "next tuesday"])
+    def test_a_value_the_store_never_wrote_raises(self, value):
+        with pytest.raises(ValueError):
+            itip.legacy_calendar(_legacy_row(dtstart=value))
+
+
+def _calendars(path):
+    with db.get_db(path) as conn:
+        return {r["uid"]: r["calendar"] for r in conn.execute(
+            "SELECT uid, calendar FROM received_invitations ORDER BY id")}
+
+
+def _insert_flat(path, uid, **overrides):
+    """A row as an image from before the `calendar` column wrote it."""
+    row = _legacy_row(uid=uid, **overrides)
+    with db.get_db(path) as conn:
+        conn.execute(
+            "INSERT INTO received_invitations (user_id, uid, organizer, sequence, summary,"
+            " description, location, dtstart, dtend, all_day, received_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (OWNER, uid, CORRESPONDENT, row["sequence"], row["summary"], row["description"],
+             row["location"], row["dtstart"], row["dtend"], row["all_day"], row["received_at"]),
+        )
+        conn.commit()
+
+
+class TestCalendarBackfill:
+    def test_init_db_fills_a_null_calendar_once_and_again_after_a_rollback(self, db_path):
+        _insert_flat(db_path, "first@example.com")
+        assert _calendars(db_path) == {"first@example.com": None}
+
+        db.init_db(db_path)
+        filled = _calendars(db_path)["first@example.com"]
+        assert filled == itip.legacy_calendar(_legacy_row(uid="first@example.com")).decode()
+
+        db.init_db(db_path)
+        assert _calendars(db_path) == {"first@example.com": filled}
+
+        _insert_flat(db_path, "after-rollback@example.com", dtstart="2026-11-05", dtend=None,
+                     all_day=1)
+        db.init_db(db_path)
+        calendars = _calendars(db_path)
+        assert calendars["first@example.com"] == filled
+        assert calendars["after-rollback@example.com"] is not None
+
+    def test_a_row_it_cannot_build_is_left_null_and_the_rest_filled(self, db_path, caplog):
+        _insert_flat(db_path, "bad@example.com", dtstart="next tuesday")
+        _insert_flat(db_path, "good@example.com")
+        db.init_db(db_path)
+        calendars = _calendars(db_path)
+        assert calendars["bad@example.com"] is None
+        assert calendars["good@example.com"] is not None
+        assert "next tuesday" not in caplog.text
+
+    def test_a_recorded_invitation_is_never_left_without_a_calendar(self, config):
+        def record(ics):
+            with db.get_db(config.db_path) as conn:
+                assert itip.record_invitation(conn, OWNER, itip.parse_itip(ics),
+                                              sender=CORRESPONDENT, message_id="<a@example.com>")
+                conn.commit()
+            return _calendars(config.db_path)[OTHER_UID]
+
+        first = record(_request_ics(sequence=1))
+        (event,), _ = ics.expand(first.encode(), _DAY_START, _DAY_END)
+        assert event.start == datetime(2026, 11, 3, 10)
+
+        moved = record(_request_ics(sequence=2, start="20261103T140000Z", end="20261103T150000Z"))
+        (event,), _ = ics.expand(moved.encode(), _DAY_START, _DAY_END)
+        assert event.start == datetime(2026, 11, 3, 14)
+
+        cancelled = record(_request_ics(method="CANCEL", sequence=3))
+        from icalendar import Calendar
+        (vevent,) = Calendar.from_ical(cancelled).walk("VEVENT")
+        assert int(vevent["SEQUENCE"]) == 3
 
 
 def test_parsing_uses_no_raw_header_text():

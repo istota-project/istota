@@ -3129,6 +3129,7 @@ CREATE TABLE IF NOT EXISTS received_invitations (
     all_day INTEGER NOT NULL DEFAULT 0,
     message_id TEXT,
     received_at TEXT NOT NULL DEFAULT (datetime('now')),
+    calendar TEXT,                     -- the series as a VCALENDAR; NULL reads as no events
     UNIQUE (user_id, uid, organizer)
 );
 
