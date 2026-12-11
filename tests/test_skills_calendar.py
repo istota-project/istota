@@ -1376,6 +1376,36 @@ class TestReceivedInvitations:
                            "--end", "2026-11-15", "--tz", "UTC")
         assert alone["event_count"] == 10 and alone["truncated_calendars"] == ["feed:invitations"]
 
+    def test_an_invitation_series_from_year_one_is_cut_and_the_others_listed(self, istota_task):
+        """#1272: a daily series from 0001-01-01 cost every listing 1.5 s before its window."""
+        _record(istota_task.db_path, _weekly_ics("REQUEST", sequence=0, uid="ancient@example.com", extra=(
+            "DTSTART:00010101T090000Z", "DTEND:00010101T093000Z", "RRULE:FREQ=DAILY")))
+        _record(istota_task.db_path, _weekly_ics("REQUEST", sequence=0, extra=(
+            "DTSTART:20261102T120000Z", "DTEND:20261102T123000Z", "RRULE:FREQ=WEEKLY")))
+        result = self._list("--calendar", "feed:invitations", "--date", "2026-11-09", "--tz", "UTC")
+        assert [e["start"] for e in result["events"]] == ["2026-11-09T12:00:00"]
+        assert result["truncated_calendars"] == ["feed:invitations"]
+
+    def test_feeds_and_invitations_share_one_walk_budget(self, istota_task, monkeypatch):
+        from istota import db
+        from istota.sharing import ics
+
+        monkeypatch.setattr(ics, "MAX_WALKED", 500)
+        body = FEED_BODY.replace(b"DTSTART:20261026T080000Z\r\nDTEND:20261026T090000Z",
+                                 b"DTSTART:20260101T080000Z\r\nDTEND:20260101T090000Z\r\n"
+                                 b"RRULE:FREQ=DAILY")
+        with db.get_db(istota_task.db_path) as conn:
+            daily_feed = f"feed:{_seed_feed(conn, key='k3', body=body)}"
+            conn.commit()
+        _record(istota_task.db_path, _weekly_ics("REQUEST", sequence=0, extra=(
+            "DTSTART:20260101T120000Z", "DTEND:20260101T123000Z", "RRULE:FREQ=DAILY")))
+
+        merged = self._list("--date", "2026-11-02", "--tz", "UTC")
+        assert daily_feed in [e["calendar"] for e in merged["events"]]
+        assert merged["truncated_calendars"] == ["feed:invitations"]
+        alone = self._list("--calendar", "feed:invitations", "--date", "2026-11-02", "--tz", "UTC")
+        assert alone["event_count"] == 1 and "truncated" not in alone
+
     def test_a_withheld_scope_reads_no_invitations(self, istota_task, monkeypatch):
         _seed_invitation(istota_task.db_path)
         from istota.skills.calendar import CalendarNotFound
