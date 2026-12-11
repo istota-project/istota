@@ -11,7 +11,7 @@
     getClients,
     getBusinessSettings,
     type InvoiceRow,
-    type InvoiceDetailItem,
+    type InvoiceDetailsResponse,
     type ClientRow,
     type EntityRow,
     type ServiceRow,
@@ -197,7 +197,7 @@
   }
 
   let expandedKeys = $state(new Set<string>());
-  let detailsCache = $state(new Map<string, InvoiceDetailItem[]>());
+  let detailsCache = $state(new Map<string, InvoiceDetailsResponse>());
   let detailsLoading = $state(new Set<string>());
 
   async function toggleExpand(inv: InvoiceRow) {
@@ -220,7 +220,7 @@
       try {
         const resp = await getInvoiceDetails(key);
         const nextCache = new Map(detailsCache);
-        nextCache.set(key, resp.items);
+        nextCache.set(key, resp);
         detailsCache = nextCache;
       } catch {
         // stay expanded but empty
@@ -422,7 +422,13 @@
             {#if detailsLoading.has(key)}
               <div class="record-detail-row"><span class="detail-desc">Loading...</span></div>
             {:else if detailsCache.has(key)}
-              {#each detailsCache.get(key) ?? [] as item}
+              {@const details = detailsCache.get(key)}
+              {#if details?.lines_at_current_rates}
+                <div class="record-detail-row">
+                  <span class="detail-desc caption">Lines at current rates; total as issued.</span>
+                </div>
+              {/if}
+              {#each details?.items ?? [] as item}
                 <div class="record-detail-row">
                   <span class="detail-desc">
                     {item.description}

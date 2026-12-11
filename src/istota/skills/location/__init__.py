@@ -483,7 +483,6 @@ def cmd_delete(args):
         _fail(err)
 
     place_name = place.name
-    location_db.nullify_place_on_pings(conn, place.id)
     location_db.delete_place_by_id(conn, place.id)
     conn.commit()
     conn.close()

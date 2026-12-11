@@ -206,13 +206,24 @@
     {#if status.connected}
       {#if status.refused}
         <Alert appearance="inline" variant="danger">
-          Google refused the stored connection: it expired or was revoked. Nothing that uses your
-          Google account works until you reconnect.
+          Google refused the stored connection: it expired, was revoked, or could not be limited to
+          what this instance allows. Nothing that uses your Google account works until you
+          reconnect.
         </Alert>
       {:else if status.missing_scopes.length > 0}
         <Alert appearance="inline" variant="warn">
           Your grant is narrower than what this instance now asks for. Reconnect to apply the
           current selection; until then some Google actions will fail.
+        </Alert>
+      {:else if status.nothing_allowed}
+        <Alert appearance="inline" variant="warn">
+          This instance no longer allows any of the access you granted, so nothing that uses your
+          Google account works. Reconnect to grant what it does allow.
+        </Alert>
+      {:else if status.withheld_scopes.length > 0}
+        <Alert appearance="inline" variant="warn">
+          This instance no longer allows some of the access you granted. The bot uses only what is
+          still allowed; reconnect to drop the rest from your grant.
         </Alert>
       {:else if status.extra_scopes.length > 0}
         <Alert appearance="inline" variant="info">

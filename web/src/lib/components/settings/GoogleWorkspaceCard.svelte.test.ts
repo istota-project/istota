@@ -38,6 +38,8 @@ function status(over: Partial<GoogleStatus> = {}): GoogleStatus {
     requested_scopes: [DRIVE_RO],
     missing_scopes: [],
     extra_scopes: [],
+    withheld_scopes: [],
+    nothing_allowed: false,
     ...over,
   };
 }
@@ -225,6 +227,19 @@ describe('GoogleWorkspaceCard', () => {
   it('reports a grant wider than the current selection', async () => {
     await mount(status({ connected: true, extra_scopes: [GMAIL_RO] }));
     expect(await screen.findByText(/wider than the current selection/i)).toBeInTheDocument();
+  });
+
+  it('says when the instance withholds part of the grant', async () => {
+    // ISSUE-1207: the operator narrowed the ceiling after the user consented.
+    await mount(status({ connected: true, withheld_scopes: [GMAIL_RO], extra_scopes: [GMAIL_RO] }));
+    expect(await screen.findByText(/no longer allows some of the access/i)).toBeInTheDocument();
+    expect(screen.queryByText(/wider than the current selection/i)).not.toBeInTheDocument();
+  });
+
+  it('says when nothing in the grant is allowed any more', async () => {
+    await mount(status({ connected: true, withheld_scopes: [GMAIL_RO], nothing_allowed: true }));
+    expect(await screen.findByText(/no longer allows any of the access/i)).toBeInTheDocument();
+    expect(screen.queryByText(/uses only what is still allowed/i)).not.toBeInTheDocument();
   });
 
   it('marks a service the instance does not offer', async () => {

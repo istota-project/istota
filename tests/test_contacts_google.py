@@ -165,6 +165,8 @@ def test_setup_and_availability_use_stored_grants(tmp_path, monkeypatch, grant, 
     monkeypatch.setenv("ISTOTA_SECRET_KEY", "deadbeef" * 8)
     cfg = Config(db_path=tmp_path / "test.db")
     cfg.google_workspace.enabled = True
+    cfg.google_workspace.scopes = [BASE_SCOPE + s for s in (
+        "contacts", "contacts.readonly", "contacts.other.readonly", "drive.readonly")]
     db.init_db(cfg.db_path)
     with db.get_db(cfg.db_path) as conn:
         db.upsert_google_token(conn, "alice", "test-token", "test-refresh", "2099-01-01T00:00:00", json.dumps([BASE_SCOPE + grant]))
@@ -181,6 +183,10 @@ def test_setup_and_availability_use_stored_grants(tmp_path, monkeypatch, grant, 
     assert ("contacts" not in effective_disabled_skills(cfg, "alice", index)) == enabled
     assert "contacts" in effective_disabled_skills(cfg, "bob", index)
     assert "contacts" in effective_disabled_skills(cfg, "alice", index, withheld_scopes={"contacts"})
+    # ISSUE-1207: a grant the ceiling no longer covers is no grant.
+    cfg.google_workspace.scopes = [BASE_SCOPE + "drive.readonly"]
+    assert contacts.setup_env(ctx) == {}
+    assert "contacts" in effective_disabled_skills(cfg, "alice", index)
     cfg.google_workspace.enabled = False
     assert contacts.setup_env(ctx) == {}
     specs = {s.var: s for s in index["contacts"].env_specs}

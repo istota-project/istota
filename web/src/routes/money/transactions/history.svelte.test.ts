@@ -104,7 +104,7 @@ describe('transaction selection history', () => {
       mount();
       await waitFor(() =>
         expect(getTransactions).toHaveBeenCalledWith(
-          expect.objectContaining({ account: 'Assets:Checking', year: year || undefined }),
+          expect.objectContaining({ exact_account: 'Assets:Checking', year: year || undefined }),
         ),
       );
     },
@@ -131,7 +131,7 @@ describe('transaction selection history', () => {
     __history.back();
     await waitFor(() =>
       expect(getTransactions).toHaveBeenCalledWith(
-        expect.objectContaining({ account: 'Assets:Checking' }),
+        expect.objectContaining({ exact_account: 'Assets:Checking' }),
       ),
     );
     __history.forward();
@@ -197,7 +197,7 @@ describe('transaction selection history', () => {
       __history.back();
       await waitFor(() =>
         expect(getTransactions).toHaveBeenCalledWith(
-          expect.objectContaining({ account: 'Assets:Checking' }),
+          expect.objectContaining({ exact_account: 'Assets:Checking' }),
         ),
       );
       expect(get(selectedAccount)).toBe('Assets:Checking');
@@ -232,7 +232,7 @@ describe('transaction selection history', () => {
     mount();
     await waitFor(() =>
       expect(getTransactions).toHaveBeenCalledWith(
-        expect.objectContaining({ account: 'Assets:Bank:Checking', year: 2024 }),
+        expect.objectContaining({ exact_account: 'Assets:Bank:Checking', year: 2024 }),
       ),
     );
     page.state = {};

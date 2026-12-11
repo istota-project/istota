@@ -64,6 +64,8 @@ The default scopes offer read-only access to Drive, Gmail, Calendar, Sheets, Doc
 
 **`scopes` is a ceiling, not a request.** Each user picks their own subset of it on the settings page, and the connect redirect asks Google only for what that user chose — so listing a service here costs nothing for the users who leave it switched off. It has to be a hard maximum rather than a suggestion: the OAuth client belongs to a Google Cloud project whose enabled APIs you control, and a scope for an API the project has not enabled fails at Google's end with an error the user can do nothing about. Enable the API first, then list its scope.
 
+Narrowing `scopes` also narrows grants users already made. Every token Istota hands to a task is limited to the granted scopes the current ceiling still covers: when a stored grant holds more, Istota asks Google for an access token without the rest, so the services still offered keep working without a reconnect. The admin Connections page lists the users whose grant is wider than the ceiling. If Google will not issue the narrower token, Istota stops using the grant and asks the user to reconnect. A grant with nothing left inside the ceiling gets no token at all.
+
 ```toml
 [google_workspace]
 enabled = true
@@ -106,11 +108,12 @@ If no services are selected, the agent gets `no_scopes` and sends the settings a
 
 ### What the card shows
 
-The card reads the granted scopes back out of the stored token, so it reports what the user consented to rather than what was asked for. Each service's row carries the whole account of that service — the level to ask for next time, what Google currently holds, and whether that grant is partial — rather than splitting it across a picker and a separate grant list; the connection state itself is a status pill beside the card title, as on every other service card. Four states are worth knowing:
+The card reads the granted scopes back out of the stored token, so it reports what the user consented to rather than what was asked for. Each service's row carries the whole account of that service — the level to ask for next time, what Google currently holds, and whether that grant is partial — rather than splitting it across a picker and a separate grant list; the connection state itself is a status pill beside the card title, as on every other service card. Five states are worth knowing:
 
-- **"Reconnect needed"** with "Google refused the stored connection" — Google answered `invalid_grant` when Istota tried to renew the access token: the user revoked access, or the seven-day limit of an app in Testing ran out. The stored grant is kept and still shown, Istota stops asking Google until the user reconnects, and the user gets one notification in the bell saying so. Network errors and Google outages change nothing.
+- **"Reconnect needed"** with "Google refused the stored connection" — Google answered `invalid_grant` when Istota tried to renew the access token: the user revoked access, or the seven-day limit of an app in Testing ran out. The same happens when Google will not issue a token limited to a narrowed ceiling. The stored grant is kept and still shown, Istota stops asking Google until the user reconnects, and the user gets one notification in the bell saying so. Network errors and Google outages change nothing.
 - **Partial** on a granted service — the consent screen's boxes were not all ticked.
 - **"Your grant is narrower than what this instance now asks for"** — the selection or the ceiling changed after the grant was made. Some commands will fail until the user reconnects. This is the state behind most "the bot can't see my calendar" reports.
+- **"This instance no longer allows some of the access you granted"** — the operator narrowed the ceiling after the grant was made. Tasks get a token without the scopes that were removed; reconnecting drops them from the grant itself. When none of the grant is still allowed, the card says so and tasks get no token at all.
 - **"Also granted, not recognised as a service"** — a scope in the token that Istota's service map does not know, usually a hand-edited `scopes` list. It is displayed verbatim rather than hidden.
 
 Changing the selection requires reconnecting: Google has to ask again. The connect flow already sets `access_type=offline` and `prompt=consent`, so a reconnect issues a fresh refresh token.
@@ -162,6 +165,8 @@ The bot invokes `istota-skill google_workspace <args>` (the skill wrapper); the 
 - The skill sends data to Google, so a scheduled job with limited network access needs a `skill:google_workspace` approval on its Network access card before it can use it (see [egress](../architecture/egress.md))
 - Disconnect removes all stored tokens immediately
 - The per-user scope selection is clamped to the instance ceiling server-side, at connect time — a client asking for more than the operator offers gets the operator's level, not its own
+- The scopes stored from a consent are clamped to the ceiling too, since the scope list travels through the browser on its way to Google; the access token from that consent is never handed out when it carries more, and the first use refreshes it down
+- Every refresh asks Google for the stored grant's scopes that the ceiling still covers, so narrowing the ceiling takes effect at the next refresh rather than at each user's next reconnect
 - The token is what Google enforces. The scope selection narrows what a user hands over; it is not a second authorization layer, and the network allowlist is not keyed on it
 
 ## Scopes reference

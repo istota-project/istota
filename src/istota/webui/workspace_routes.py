@@ -18,7 +18,7 @@ from starlette.formparsers import MultiPartException, MultiPartParser
 from istota import db
 from istota.webui import nextcloud_files, share_files
 from istota.credentials.google_scopes import levels_from_scopes
-from istota.credentials.google_tokens import access_token_for
+from istota.credentials.google_tokens import access_token_for, usable_scopes
 from istota.google import drive
 from istota.nextcloud import OcsError, shares
 from istota.webui.chat_files import servable_roots
@@ -737,7 +737,7 @@ async def api_workspace_delete(
 
 def _drive_token(config, username):
     with db.get_db(config.db_path) as conn:
-        scopes = db.get_google_scopes(conn, username)
+        scopes = usable_scopes(conn, config, username)
         if not config.google_workspace.enabled or levels_from_scopes(scopes or []).get("drive") not in {"readonly", "full"}:
             raise drive.DriveError(409, "drive_not_granted")
         token = access_token_for(conn, config, username)

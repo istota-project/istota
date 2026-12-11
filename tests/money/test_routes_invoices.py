@@ -935,6 +935,164 @@ class TestInvoiceDetails:
         resp = client.get(self.URL, params={"invoice_number": "INV-999999"})
         assert resp.status_code == 404
 
+    # ISSUE-1230: an issued invoice's lines are what it billed, not today's rates.
+
+    @staticmethod
+    def _raise_rate(cfg: Path) -> None:
+        cfg.write_text(cfg.read_text().replace("rate = 150", "rate = 175"))
+
+    def _listed_total(self, client, number: str) -> float:
+        return next(
+            i for i in client.get("/api/money/invoices").json()["invoices"]
+            if i["invoice_number"] == number
+        )["total"]
+
+    def test_created_invoice_lines_match_its_total_after_a_rate_change(
+        self, make_client, tmp_path, fake_pdf,
+    ):
+        cfg = _write_invoicing_config(tmp_path, "invoices")
+        client = make_client(cfg)
+        number = _issue(client, qty=8)
+        self._raise_rate(cfg)
+
+        data = client.get(self.URL, params={"invoice_number": number}).json()
+
+        assert self._listed_total(client, number) == 1200.0
+        assert [(i["quantity"], i["rate"], i["amount"]) for i in data["items"]] == [(8, 150, 1200.0)]
+        assert data["lines_at_current_rates"] is False
+
+    def test_generated_invoice_lines_match_its_total_after_a_rate_change(
+        self, make_client, tmp_path, fake_pdf,
+    ):
+        _add(tmp_path, "first")
+        _add(tmp_path, "second", qty=4)
+        cfg = _write_invoicing_config(tmp_path, "invoices")
+        client = make_client(cfg)
+        assert client.post("/api/money/invoices/generate", json={"dry_run": False}).status_code == 200
+        self._raise_rate(cfg)
+
+        data = client.get(self.URL, params={"invoice_number": "INV-000001"}).json()
+
+        assert [i["amount"] for i in data["items"]] == [1200.0, 600.0]
+        assert sum(i["amount"] for i in data["items"]) == self._listed_total(client, "INV-000001")
+
+    def test_hand_assigned_lines_are_stored_with_the_total(self, make_client, tmp_path):
+        from istota.money import config_store
+        from istota.money.core.invoicing import parse_invoicing_config
+        from istota.money.work import db_path_for
+
+        cfg = _write_invoicing_config(tmp_path, "invoices")
+        client = make_client(cfg)
+        db = db_path_for(tmp_path)
+        config_store.save_invoicing(db, parse_invoicing_config(cfg))
+        _seed_invoice(tmp_path)
+        self._raise_rate(cfg)
+        config_store.save_invoicing(db, parse_invoicing_config(cfg))
+
+        data = client.get(self.URL, params={"invoice_number": "INV-000001"}).json()
+
+        assert [i["rate"] for i in data["items"]] == [150, 150]
+        assert sum(i["amount"] for i in data["items"]) == self._listed_total(client, "INV-000001")
+        assert data["lines_at_current_rates"] is False
+
+    def test_the_work_page_shows_what_an_invoiced_entry_billed(
+        self, make_client, tmp_path, fake_pdf,
+    ):
+        cfg = _write_invoicing_config(tmp_path, "invoices")
+        client = make_client(cfg)
+        number = _issue(client, qty=8)
+        add_work_entry(tmp_path, "2026-03-05", "acme", "dev", qty=1, description="later")
+        self._raise_rate(cfg)
+
+        rows = {r["description"]: r for r in client.get("/api/money/work").json()["entries"]}
+
+        assert rows["work"]["invoice"] == number
+        assert rows["work"]["computed_amount"] == 1200.0
+        assert rows["work"]["amount_as_billed"] is True
+        assert rows["later"]["computed_amount"] == 175.0
+        assert rows["later"]["amount_as_billed"] is False
+
+    def test_a_line_whose_service_was_removed_is_still_listed(
+        self, make_client, tmp_path, fake_pdf,
+    ):
+        cfg = _write_invoicing_config(tmp_path, "invoices")
+        client = make_client(cfg)
+        number = _issue(client, qty=2)
+        cfg.write_text(
+            cfg.read_text().replace('[services.dev]\ndisplay_name = "Dev"\nrate = 150\n',
+                                    '[services.ops]\ndisplay_name = "Ops"\nrate = 90\n')
+        )
+
+        data = client.get(self.URL, params={"invoice_number": number}).json()
+
+        assert [(i["description"], i["amount"]) for i in data["items"]] == [("Dev", 300.0)]
+
+    def test_an_invoice_from_before_line_snapshots_is_marked(self, make_client, tmp_path):
+        from istota.money.work import create_invoice, load_work_entries, write_transaction
+
+        add_work_entry(tmp_path, "2026-03-01", "acme", "dev", qty=8, description="old")
+        uid = next(e.uid for e in load_work_entries(tmp_path) if e.description == "old")
+        cfg = _write_invoicing_config(tmp_path, "invoices")
+        client = make_client(cfg)
+        with write_transaction(tmp_path) as conn:
+            create_invoice(
+                conn, number="INV-000001", client="acme", entity="", group_name="",
+                issue_date=date(2026, 3, 2), total=1200.0, entry_uids=[uid], pdf_path="",
+            )
+        self._raise_rate(cfg)
+
+        data = client.get(self.URL, params={"invoice_number": "INV-000001"}).json()
+
+        assert [i["amount"] for i in data["items"]] == [1400.0]
+        assert data["lines_at_current_rates"] is True
+        [row] = client.get("/api/money/work").json()["entries"]
+        assert (row["computed_amount"], row["amount_as_billed"]) == (1400.0, False)
+
+    def test_an_older_line_whose_service_was_removed_is_still_marked(
+        self, make_client, tmp_path,
+    ):
+        from istota.money.work import create_invoice, load_work_entries, write_transaction
+
+        add_work_entry(tmp_path, "2026-03-01", "acme", "dev", qty=8, description="old")
+        uid = next(e.uid for e in load_work_entries(tmp_path) if e.description == "old")
+        cfg = _write_invoicing_config(tmp_path, "invoices")
+        client = make_client(cfg)
+        with write_transaction(tmp_path) as conn:
+            create_invoice(
+                conn, number="INV-000001", client="acme", entity="", group_name="",
+                issue_date=date(2026, 3, 2), total=1200.0, entry_uids=[uid], pdf_path="",
+            )
+        cfg.write_text(cfg.read_text().replace("[services.dev]", "[services.ops]"))
+
+        data = client.get(self.URL, params={"invoice_number": "INV-000001"}).json()
+
+        assert data["items"] == []
+        assert data["lines_at_current_rates"] is True
+
+    def test_hand_assignment_reprices_the_lines_with_the_total(
+        self, make_client, tmp_path, fake_pdf,
+    ):
+        from istota.money import config_store
+        from istota.money.core.invoicing import parse_invoicing_config
+        from istota.money.work import assign_invoice_number_by_uids, db_path_for
+
+        _add(tmp_path, "first")
+        cfg = _write_invoicing_config(tmp_path, "invoices")
+        client = make_client(cfg)
+        db = db_path_for(tmp_path)
+        config_store.save_invoicing(db, parse_invoicing_config(cfg))
+        assert client.post("/api/money/invoices/generate", json={"dry_run": False}).status_code == 200
+        self._raise_rate(cfg)
+        config_store.save_invoicing(db, parse_invoicing_config(cfg))
+        later = _add(tmp_path, "later", qty=1)
+        assign_invoice_number_by_uids(tmp_path, [later.uid], "INV-000001")
+
+        data = client.get(self.URL, params={"invoice_number": "INV-000001"}).json()
+
+        assert [i["amount"] for i in data["items"]] == [1400.0, 175.0]
+        assert sum(i["amount"] for i in data["items"]) == self._listed_total(client, "INV-000001")
+        assert data["lines_at_current_rates"] is False
+
 
 class TestCreateRoute:
     URL = "/api/money/invoices"

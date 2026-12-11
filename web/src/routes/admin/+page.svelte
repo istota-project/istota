@@ -126,10 +126,11 @@
    * scale on one of them guarantees they eventually will not.
    */
   function utilizationColor(
-    percent: number,
+    percent: number | null,
     warn: number | undefined,
     high: number | undefined,
   ): string {
+    if (percent === null) return '';
     if (typeof warn !== 'number' || typeof high !== 'number') return '';
     // Danger is checked first, so an inverted pair collapses the amber band into
     // danger at the lower figure: the same reading doctor's `min(warn, high)` gives.
@@ -735,13 +736,19 @@
                  window. -->
             <div class="kpi-grid card-grid">
               {#each sub.windows ?? [] as w (w.key)}
-                <StatTile
-                  label={w.label}
-                  sub={formatResetIn(w.resets_in_seconds)}
-                  valueColor={utilizationColor(w.percent, sub.warn_percent, sub.high_percent)}
-                >
-                  {formatUtilization(w.percent)}
-                </StatTile>
+                {#if w.reset_since_read}
+                  <!-- The cached percent is the window before its reset
+                       (ISSUE-1244), so there is no figure to show or tint. -->
+                  <StatTile label={w.label} sub="not read since">Reset</StatTile>
+                {:else}
+                  <StatTile
+                    label={w.label}
+                    sub={formatResetIn(w.resets_in_seconds)}
+                    valueColor={utilizationColor(w.percent, sub.warn_percent, sub.high_percent)}
+                  >
+                    {formatUtilization(w.percent)}
+                  </StatTile>
+                {/if}
               {/each}
               {#if sub.spend?.enabled}
                 <StatTile

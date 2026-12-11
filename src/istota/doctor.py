@@ -3114,8 +3114,15 @@ def check_subscription_usage(config: "Config", probe: bool) -> CheckResult:
     # Worst first, and all of them: "5-hour at 12%, weekly at 94%" and "5-hour at
     # 94%, weekly at 12%" call for different operator responses, and this one
     # line is the whole of what a terminal reader sees.
-    windows = sorted(snapshot.windows, key=lambda w: w.percent, reverse=True)
-    detail = "; ".join(_usage_window(w) for w in windows)
+    # A window that reset after the reading was taken is listed last and never
+    # judged: its percent is the old window's (ISSUE-1244).
+    judged = sorted(
+        (w for w in snapshot.windows if not w.reset_since_read),
+        key=lambda w: w.percent,
+        reverse=True,
+    )
+    reset = [w for w in snapshot.windows if w.reset_since_read]
+    detail = "; ".join(_usage_window(w) for w in judged + reset)
     if stale_note:
         # Inside `stale_after` the status is still what the numbers say — that
         # threshold is the whole point of the setting — but the line has to
@@ -3133,7 +3140,7 @@ def check_subscription_usage(config: "Config", probe: bool) -> CheckResult:
     # `high` is what turns the dashboard tile red and doctor has no third colour.
     # `min` reproduces both rows including an inverted pair, which the loader
     # corrects but which a config reaching the dataclass some other way would not.
-    if windows[0].percent >= min(warn_at, high_at):
+    if judged and judged[0].percent >= min(warn_at, high_at):
         from .brain._fallback import effective_fallback_kind
 
         fallback_kind = effective_fallback_kind(config.brain)
@@ -3160,6 +3167,8 @@ def _usage_error(snapshot: "UsageSnapshot") -> str:
 
 
 def _usage_window(window: "UsageWindow") -> str:
+    if window.reset_since_read:
+        return f"{window.label} reset, not read since"
     text = f"{window.label} at {window.percent:g}%"
     if window.resets_in_seconds is None:
         # No reset scheduled, or an unparseable one. A terminal line is better
