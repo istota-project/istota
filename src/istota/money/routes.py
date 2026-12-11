@@ -19,8 +19,7 @@ import threading
 
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, UploadFile
-from fastapi import File as FastAPIFile
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response
 from fastapi.routing import APIRoute
 
@@ -36,6 +35,7 @@ from istota.money.invoice_files import (
 )
 from istota.money.work import WorkStoreBlocked
 from istota.webui.fd_response import fd_file_response
+from istota.webui.request_guards import BodyError, read_bounded_body, read_bounded_upload
 from istota.webui.router_stubs import require_auth, verify_origin
 
 logger = logging.getLogger(__name__)
@@ -3523,6 +3523,10 @@ def _strip_none(value):
     return value
 
 
+# A money config TOML is a few kilobytes; a megabyte is generous.
+CONFIG_IMPORT_MAX_BYTES = 1024 * 1024
+
+
 @router.post("/config/import")
 async def api_config_import(
     request: Request,
@@ -3542,13 +3546,24 @@ async def api_config_import(
     text: str | None = None
     content_type = request.headers.get("content-type", "")
     if "multipart/form-data" in content_type:
-        form = await request.form()
-        f = form.get("file")
-        if f is not None:
-            text = (await f.read()).decode()
+        try:
+            upload = await read_bounded_upload(
+                request, CONFIG_IMPORT_MAX_BYTES,
+                too_large=f"config file exceeds {CONFIG_IMPORT_MAX_BYTES} bytes",
+            )
+        except BodyError as exc:
+            return _error(exc.message, exc.status)
+        try:
+            text = upload.data.decode()
+        except UnicodeDecodeError:
+            return _error("config file must be UTF-8", 400)
     if text is None:
         try:
-            body = await request.json()
+            raw_body = await read_bounded_body(request, CONFIG_IMPORT_MAX_BYTES)
+        except BodyError as exc:
+            return _error(exc.message, exc.status)
+        try:
+            body = json.loads(raw_body)
         except Exception:
             return JSONResponse({"status": "error", "error": "no payload"}, 400)
         text = body.get("text") if isinstance(body, dict) else None
@@ -3631,9 +3646,14 @@ def _portfolio_conn(user_ctx: UserContext):
     )
 
 
+# A Fidelity export is tens of kilobytes; fina's history file grows with every
+# snapshot it holds. The CLI import reads a local file and has no cap.
+PORTFOLIO_IMPORT_MAX_BYTES = 25 * 1024 * 1024
+
+
 @router.post("/portfolio/import")
 async def api_portfolio_import(
-    file: UploadFile = FastAPIFile(...),
+    request: Request,
     dry_run: int = 0,
     replace: int | None = None,
     force: int = 0,
@@ -3658,7 +3678,16 @@ async def api_portfolio_import(
     from istota.money.core.importers import parse_positions_file
     from istota.money.core.importers.positions_base import PositionParseError
 
-    raw = await file.read()
+    # Read under the cap rather than through `UploadFile`, which has the whole
+    # body parsed and spooled before the handler can refuse it (ISSUE-1259).
+    try:
+        upload = await read_bounded_upload(
+            request, PORTFOLIO_IMPORT_MAX_BYTES,
+            too_large=f"import file exceeds {PORTFOLIO_IMPORT_MAX_BYTES} bytes",
+        )
+    except BodyError as exc:
+        return _error(exc.message, exc.status)
+    raw = upload.data
     if not raw:
         return _error("empty upload", 400)
 
@@ -3671,7 +3700,7 @@ async def api_portfolio_import(
         except PositionParseError as exc:
             return _error(str(exc), 400)
 
-        source_file = file.filename or "upload.csv"
+        source_file = upload.filename or "upload.csv"
 
         if dry_run:
             return {
