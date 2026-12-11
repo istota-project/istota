@@ -24,10 +24,7 @@ from fastapi import (
     HTTPException,
     Query,
     Request,
-    UploadFile,
 )
-from fastapi import File as FastAPIFile
-from fastapi import Form
 from fastapi.responses import JSONResponse, PlainTextResponse
 
 from istota.lib.filenames import filename_parts
@@ -59,6 +56,7 @@ from istota.health.units import (
 from istota.notifications.resolvers import health_panel as notification_health_panel
 from istota.lib.timestamps import iso_now as _now
 from istota.webui.fd_response import fd_file_response
+from istota.webui.request_guards import BodyError, BoundedUpload, read_bounded_upload
 from istota.webui.router_stubs import (  # noqa: F401
     make_get_user_context,
     require_auth,  # re-exported: `webui/app.py` keys `dependency_overrides` on it
@@ -225,6 +223,28 @@ def _max_document_bytes(request: Request) -> int:
     return health_documents.max_document_bytes(
         getattr(request.app.state, "istota_config", None)
     )
+
+
+async def _read_upload(
+    request: Request, *fields: str,
+) -> tuple[BoundedUpload | None, JSONResponse | None]:
+    """The ``file`` part read under ``[health] max_document_bytes``, or the refusal.
+
+    Every upload route reads through this, so an oversized body is refused
+    while it is read rather than after it has been parsed, stored or staged
+    on the temp dir (ISSUE-1213).
+    """
+    cap = _max_document_bytes(request)
+    try:
+        upload = await read_bounded_upload(
+            request, cap or None, fields=fields,
+            too_large=f"document exceeds {cap} bytes",
+        )
+    except BodyError as e:
+        return None, JSONResponse({"error": e.message}, status_code=e.status)
+    if not upload.data:
+        return None, JSONResponse({"error": "empty upload"}, status_code=400)
+    return upload, None
 
 
 def _entity_exists(conn, entity_type: str, entity_id: int) -> bool:
@@ -832,11 +852,6 @@ async def api_list_panel_biomarkers(
 @router.post("/panels/upload")
 async def api_panel_upload(
     request: Request,
-    file: UploadFile = FastAPIFile(...),
-    drawn_at: str = Form(""),
-    lab_name: str = Form(""),
-    panel_type: str = Form(""),
-    specimen: str = Form(""),
     _csrf: None = Depends(verify_origin),
     ctx: HealthContext = Depends(get_user_context),
 ):
@@ -850,18 +865,23 @@ async def api_panel_upload(
     Returns the new panel id and a collision-info object when a panel with
     the same ``(drawn_at, lab_name)`` already exists.
     """
+    upload, refusal = await _read_upload(
+        request, "drawn_at", "lab_name", "panel_type", "specimen",
+    )
+    if refusal is not None:
+        return refusal
+    raw = upload.data
+    drawn_at = upload.fields["drawn_at"]
+    lab_name = upload.fields["lab_name"]
+    panel_type = upload.fields["panel_type"]
     if not drawn_at:
         drawn_at = datetime.now(timezone.utc).date().isoformat()
-    specimen_value, err = _specimen_from(specimen)
+    specimen_value, err = _specimen_from(upload.fields["specimen"])
     if err:
         return JSONResponse({"error": err}, status_code=400)
 
-    raw = await file.read()
-    if not raw:
-        return JSONResponse({"error": "empty upload"}, status_code=400)
-
-    mime = file.content_type or mimetypes.guess_type(file.filename or "")[0] or "application/octet-stream"
-    suffix = filename_parts(file.filename)[1] or mimetypes.guess_extension(mime) or ""
+    mime = upload.content_type or mimetypes.guess_type(upload.filename)[0] or "application/octet-stream"
+    suffix = filename_parts(upload.filename)[1] or mimetypes.guess_extension(mime) or ""
 
     def _save_and_record():
         with health_db.connect(ctx.db_path) as conn:
@@ -1344,7 +1364,6 @@ async def api_biomarker_refs(
 @router.post("/csv/import")
 async def api_csv_import(
     request: Request,
-    file: UploadFile = FastAPIFile(...),
     _csrf: None = Depends(verify_origin),
     ctx: HealthContext = Depends(get_user_context),
 ):
@@ -1361,9 +1380,10 @@ async def api_csv_import(
     """
     from istota.health.csv_io import import_csv
 
-    raw = await file.read()
-    if not raw:
-        return JSONResponse({"error": "empty upload"}, status_code=400)
+    upload, refusal = await _read_upload(request)
+    if refusal is not None:
+        return refusal
+    raw = upload.data
     try:
         csv_text = raw.decode("utf-8-sig")
     except UnicodeDecodeError:
@@ -1628,7 +1648,6 @@ async def api_create_encounter(
 @router.post("/encounters/extract", status_code=202)
 async def api_encounter_extract(
     request: Request,
-    file: UploadFile = FastAPIFile(...),
     _csrf: None = Depends(verify_origin),
     ctx: HealthContext = Depends(get_user_context),
 ):
@@ -1641,15 +1660,16 @@ async def api_encounter_extract(
     can link it to every row this import creates. A document nobody confirms
     is left linkless and collected by the orphan sweep.
     """
-    raw = await file.read()
-    if not raw:
-        return JSONResponse({"error": "empty upload"}, status_code=400)
+    upload, refusal = await _read_upload(request)
+    if refusal is not None:
+        return refusal
+    raw = upload.data
     mime = (
-        file.content_type
-        or mimetypes.guess_type(file.filename or "")[0]
+        upload.content_type
+        or mimetypes.guess_type(upload.filename)[0]
         or "application/octet-stream"
     )
-    suffix = filename_parts(file.filename)[1] or (
+    suffix = filename_parts(upload.filename)[1] or (
         mimetypes.guess_extension(mime) or ""
     )
     config = _extract_config(request)
@@ -1659,8 +1679,8 @@ async def api_encounter_extract(
         try:
             return extract_requests.request_extract(
                 config, ctx.user_id, extract_requests.ENCOUNTER,
-                staged=staged, mime=mime, filename=file.filename or "",
-                document_mime=file.content_type,
+                staged=staged, mime=mime, filename=upload.filename,
+                document_mime=upload.content_type,
             )
         except BaseException:
             extract_requests.discard_staged(config, staged)
@@ -2449,7 +2469,6 @@ async def api_immunization_parse(
 @router.post("/immunizations/extract", status_code=202)
 async def api_immunization_extract(
     request: Request,
-    file: UploadFile = FastAPIFile(...),
     _csrf: None = Depends(verify_origin),
     ctx: HealthContext = Depends(get_user_context),
 ):
@@ -2463,15 +2482,16 @@ async def api_immunization_extract(
     immunization is a document people are asked to produce, not merely a fact
     to recall.
     """
-    raw = await file.read()
-    if not raw:
-        return JSONResponse({"error": "empty upload"}, status_code=400)
+    upload, refusal = await _read_upload(request)
+    if refusal is not None:
+        return refusal
+    raw = upload.data
     mime = (
-        file.content_type
-        or mimetypes.guess_type(file.filename or "")[0]
+        upload.content_type
+        or mimetypes.guess_type(upload.filename)[0]
         or "application/octet-stream"
     )
-    suffix = filename_parts(file.filename)[1] or (
+    suffix = filename_parts(upload.filename)[1] or (
         mimetypes.guess_extension(mime) or ""
     )
     config = _extract_config(request)
@@ -2481,8 +2501,8 @@ async def api_immunization_extract(
         try:
             return extract_requests.request_extract(
                 config, ctx.user_id, extract_requests.IMMUNIZATION,
-                staged=staged, mime=mime, filename=file.filename or "",
-                document_mime=file.content_type,
+                staged=staged, mime=mime, filename=upload.filename,
+                document_mime=upload.content_type,
             )
         except BaseException:
             extract_requests.discard_staged(config, staged)
@@ -2992,17 +3012,17 @@ def _document_error_response(e: health_documents.DocumentError) -> JSONResponse:
 @router.post("/documents")
 async def api_create_document(
     request: Request,
-    file: UploadFile = FastAPIFile(...),
-    entity_type: str = Form(""),
-    entity_id: str = Form(""),
-    notes: str = Form(""),
     _csrf: None = Depends(verify_origin),
     ctx: HealthContext = Depends(get_user_context),
 ):
     """Store a document, optionally attaching it to one record."""
-    raw = await file.read()
-    if not raw:
-        return JSONResponse({"error": "empty upload"}, status_code=400)
+    upload, refusal = await _read_upload(request, "entity_type", "entity_id", "notes")
+    if refusal is not None:
+        return refusal
+    raw = upload.data
+    entity_type = upload.fields["entity_type"]
+    entity_id = upload.fields["entity_id"]
+    notes = upload.fields["notes"]
 
     target: tuple[str, int] | None = None
     if entity_type or entity_id:
@@ -3025,8 +3045,8 @@ async def api_create_document(
             if target is not None and not _entity_exists(conn, *target):
                 return "entity_missing"
             doc, created = health_documents.store_document(
-                conn, ctx, raw=raw, filename=file.filename or "",
-                mime=file.content_type, source="manual",
+                conn, ctx, raw=raw, filename=upload.filename,
+                mime=upload.content_type, source="manual",
                 notes=notes or None, max_bytes=max_bytes,
             )
             linked = False
