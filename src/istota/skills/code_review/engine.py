@@ -182,7 +182,7 @@ class Finding:
 # Re-exported here because this module's call sites and tests use the name.
 from istota.sandbox.git_hardening import (  # noqa: E402,F401 - GIT_HARDENING is re-exported
     GIT_HARDENING,
-    GIT_SUBPROCESS_ENV,
+    git_env,
 )
 
 # Flags, because a flag is the only thing that covers the per-attribute route.
@@ -252,35 +252,24 @@ GIT_TIMEOUT_SECONDS = 120
 
 
 def _git_env(root: Path) -> dict[str, str]:
-    """A minimal environment for a git subprocess.
+    """A minimal environment for a git subprocess: `git_env`, confined to `root`.
 
     Deliberately not `os.environ`. The daemon process holds `GITLAB_TOKEN`,
-    `GITHUB_TOKEN` and the brain API key, and while the hardening above is what
-    stops a repository running a command at all, an environment that carries no
-    credentials means the failure of any one of those measures is not
-    immediately a credential disclosure.
-
-    `GIT_SUBPROCESS_ENV` is the settings every daemon-side git run shares,
-    including `GIT_NO_LAZY_FETCH`: a partial clone would otherwise fetch every
-    missing blob the diff or the snapshot reads (ISSUE-615).
-    Everywhere else it is an overlay on `os.environ`; here it is a *base* for a
-    built-from-nothing environment, which is the whole difference between this
-    function and `git_hardening.run_git`, and why this is not a call to it.
+    `GITHUB_TOKEN`, the brain API key and the master key, and while the
+    hardening above is what stops a repository running a command at all, an
+    environment that carries no credentials means the failure of any one of
+    those measures is not immediately a credential disclosure. `git_env` is
+    that environment for every daemon-side git run (ISSUE-1141), including
+    `GIT_NO_LAZY_FETCH`: a partial clone would otherwise fetch every missing
+    blob the diff or the snapshot reads (ISSUE-615).
     """
-    env = {
-        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-        "HOME": os.environ.get("HOME", "/nonexistent"),
-        **GIT_SUBPROCESS_ENV,
+    return {
+        **git_env(),
         # No upward discovery past the root. This is what stops a plain
         # directory inside the root from operating on a repository above it.
         "GIT_CEILING_DIRECTORIES": str(root),
         "GIT_DISCOVERY_ACROSS_FILESYSTEM": "0",
     }
-    for name in ("LANG", "LC_ALL", "TZ"):
-        value = os.environ.get(name)
-        if value:
-            env[name] = value
-    return env
 
 
 def _repos_root() -> Path:
@@ -368,7 +357,8 @@ def _run_git(
     """The one runner behind `_git` and `_git_batch`."""
     root = _repos_root()
     argv = ["git", *GIT_HARDENING, *args]
-    wrapped = namespaced(argv, root, worktree) if in_namespace else None
+    env = _git_env(root)
+    wrapped = namespaced(argv, root, worktree, env=env) if in_namespace else None
     writer: threading.Thread | None = None
     with tempfile.TemporaryFile() as errfile:
         proc = subprocess.Popen(
@@ -377,7 +367,7 @@ def _run_git(
             stdin=subprocess.DEVNULL if stdin_bytes is None else subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=errfile,
-            env=_git_env(root),
+            env=env,
         )
         if stdin_bytes is not None:
             writer = threading.Thread(

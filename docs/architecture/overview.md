@@ -99,7 +99,7 @@ sequenceDiagram
     Sched->>Brain: create_task(source_type="subtask") → LLM task
 ```
 
-Guardrails on this path: subtask creation is **admin-only**, prompt-only (never a nested `command`), rate-limited (`max_subtasks_per_task`, `max_subtask_depth`, `max_subtask_prompt_chars`), and the child's `conversation_token` is pinned to the parent so a subtask can't redirect its own output. The same deferred-writeback rail carries the other post-success writes — knowledge-graph facts, KV entries, health ops, sent-email records — but those are terminal writes to their own stores; only the subtask arm re-enters the task queue.
+Guardrails on this path: subtask creation is **admin-only**, prompt-only (never a nested `command`), rate-limited (`max_subtasks_per_task`, `max_subtask_depth`, `max_subtask_prompt_chars`), and the child's `conversation_token` and delivery target are the parent's, so a subtask can't redirect its own output. The same deferred-writeback rail carries the other post-success writes — knowledge-graph facts, KV entries, health ops, sent-email records — but those are terminal writes to their own stores; only the subtask arm re-enters the task queue.
 
 ## Module map
 

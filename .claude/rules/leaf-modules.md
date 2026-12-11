@@ -283,6 +283,7 @@ This costs nothing new: every caller already handles the same answer from the al
 - `raw` is typed `object`, widening the spec's signature, because two callers pass a value straight off `json.loads` and both already coerced with `str()`.
 - `is_future_date` came along as a fourth duplicate. It takes `today` as a parameter so tests need no clock, and answers `False` for an unparseable string, since its job is to drop a row and "cannot parse" is not "in the future".
 - Two-digit year pivot: 70.
+- `stored_utc_bound` turns an absolute `--since` into the zero-padded `YYYY-MM-DD HH:MM:SS` that SQLite's `datetime('now')` stores, for `tasks recent`, `memory_search search` and `fact-history`, and `!search`. It returns the parse, never the input: `strptime` accepts `9:00` and `2026-1-5`, which then compare wrongly as text against the stored column (ISSUE-1193). It formats the fields itself because glibc's `%Y` does not zero-pad a year below 1000.
 
 stdlib-only leaf, never raises.
 
@@ -329,6 +330,10 @@ stdlib-only leaf, never raises.
 ## lib/url_redact.py
 
 `redact_userinfo(url, *, remove=False)`: a configured URL safe to print, with any user name or password replaced by `[redacted]` (or removed, for a surface that says separately that the value is wrong). Moved out of `doctor.py` when the servarr skill needed the same rule for the URLs its `apps` verb and its doctor check show; importing `doctor` from a skill CLI pulls in its whole graph, and a second stripper had already disagreed with this one on a password holding `/`. An `@` anywhere past the netloc returns nothing of the URL, since that is a credential that ended the netloc early. `doctor` keeps `_redact_userinfo` and `_REDACTED` as import aliases. `redact_web_addresses(text)` applies it to every `scheme://` address in running text (an address runs to the next whitespace, so a quote in a password cannot end it early) and replaces each query and fragment, and does the same for a scheme-less request target an access log writes (`/path?query`); an address `redact_userinfo` calls unparseable becomes `scheme://[redacted]`. The scheme has no word boundary in front of it (`label_https://` matches) and is at most 32 characters, and a request target is found by one scan of each word rather than a regex, so a hostile access-log line costs linear time. It splits the address before replacing the userinfo, because `[redacted]@host` does not parse again (Python's bracketed-host check). Its caller is `istota-stack logs` (`maintenance/log_redact.py`, which runs it with the VM host's python3). stdlib-only leaf, never raises.
+
+## lib/https_endpoint.py
+
+`https_host_port(url)`: `host:port` for a plain https URL (hostname lowercased, port 443 when none is given), or None for any other scheme, userinfo, a backslash, whitespace or an unparseable port. Strict because the answer decides where a credential goes, and Python's parser and libcurl read a backslash and userinfo differently. Moved out of `maintenance/worktree_reaper` (`_forge_host_of`, which decides whether `git fetch origin` reaches only a configured forge) when the devbox proxy's `git_credential` needed the same rule to match a request against `gitlab_url` / `github_url` (ISSUE-1148); the devbox importing the reaper would have run the dependency the wrong way. `executor._configured_url_hosts` builds allowlist entries from the same URLs with its own parse: `hostname:port-or-443` for any scheme, no userinfo or backslash refusal. stdlib-only leaf, never raises.
 
 ## lib/egress_log.py
 

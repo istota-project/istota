@@ -37,6 +37,7 @@ from typing import TYPE_CHECKING
 
 from istota import db, storage
 from istota.lib.sqlite_util import connect_read_only
+from istota.lib.workspace_marker import mount_problem
 from istota.lib.timestamps import iso_now
 
 if TYPE_CHECKING:
@@ -223,6 +224,22 @@ def _root_is_directory(root: Path) -> bool:
         return False
 
 
+def _workspace_mount_problem(config: "Config") -> str | None:
+    """Why a configured workspace mount cannot be written to now, or None.
+
+    A mount that went away leaves its mountpoint behind as an empty local
+    directory, which passes ``_root_is_directory`` (ISSUE-1152).
+    """
+    mount = getattr(config, "workspace_mount_path", None)
+    if mount is None:
+        return None
+    try:
+        resolved = Path(mount).resolve()
+    except (OSError, RuntimeError, ValueError):
+        resolved = Path(mount)
+    return mount_problem(resolved, bool(getattr(config, "storage_is_nextcloud", False)))
+
+
 def sync_operator_persona(config: "Config", *, dry_run: bool = False) -> SyncResult:
     """Apply the conffile rule to ``{root}/PERSONA.md`` and record the last good copy.
 
@@ -238,6 +255,10 @@ def sync_operator_persona(config: "Config", *, dry_run: bool = False) -> SyncRes
     if not _root_is_directory(root):
         logger.warning("operator_persona_sync action=root_unavailable")
         return SyncResult(ACTION_ROOT_UNAVAILABLE, f"{root} is not a directory")
+    problem = _workspace_mount_problem(config)
+    if problem is not None:
+        logger.warning("operator_persona_sync action=root_unavailable reason=mount")
+        return SyncResult(ACTION_ROOT_UNAVAILABLE, problem)
 
     try:
         shipped_text = shipped_persona_path(config).read_text(encoding="utf-8")

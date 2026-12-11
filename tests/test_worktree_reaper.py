@@ -1129,6 +1129,27 @@ class TestHardening:
 
         assert not marker.exists()
 
+    def test_a_clean_filter_gets_none_of_the_daemons_environment(
+        self, repos, tmp_path, monkeypatch
+    ):
+        """ISSUE-1141: a `.gitattributes` line and a `filter.<name>.clean` entry
+        make `git status` run a program for every tracked file whose stat data
+        went stale, and the driver name is the writer's, so no `-c` can clear
+        it. What the program must not get is the daemon's environment."""
+        repos_dir, bare, _ = repos
+        path = _worktree(bare, "project--main", "origin/main")
+        # Inside the user's subtree, which is all the namespace binds on Linux.
+        leak = path.parent / "leak"
+        _git(path, "config", "filter.x.clean", f"sh -c 'env > {leak}; cat'")
+        (path / ".gitattributes").write_text("* filter=x\n")
+        _age(path, 48)   # stale stat data is what makes status hash the files
+        monkeypatch.setenv("ISTOTA_SECRET_KEY", "probe-master-key")
+
+        reap_worktrees(repos_dir, retention_hours=24)
+
+        assert leak.exists(), "the filter never ran, so this proves nothing"
+        assert "probe-master-key" not in leak.read_text()
+
     def test_a_sweep_does_not_reset_the_idle_clock_it_reads(self, repos):
         """`GIT_OPTIONAL_LOCKS=0`, verified rather than asserted. Plain
         `git status` rewrites the worktree's index, which is one of the mtimes

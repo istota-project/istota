@@ -1075,3 +1075,104 @@ class TestTheThreadRecordsTheMail:
             token = db.resolve_room_token(conn, "email", email_conversation_token(HOST))
         (row,) = _assistant_rows(db_path, token)
         assert row["body"] == "Nothing until the evening."
+
+
+# ---------------------------------------------------------------------------
+# Read-side ownership agrees with the poll (ISSUE-1143)
+# ---------------------------------------------------------------------------
+
+
+class TestAThreadRoomsMailIsItsHosts:
+    """The skill's mailbox scope resolves the owner the poll filed it under.
+
+    A correspondent's reply on a thread room the bot has not mailed into has
+    no `sent_emails` row, so before the thread-room rung `resolve_email_owner`
+    called it nobody's, and every other user's `all` scope showed the host's
+    correspondence as shared-pool mail.
+    """
+
+    def _reply(self):
+        return Email(
+            id="9", subject="Re: Dinner plans", sender=ALICE, date="",
+            body="Thursday works for me", attachments=[],
+            message_id="<reply-1@ext.example>", references=ROOT,
+            to=(HOST_ADDR, BOT), cc=(), authentication_results=None,
+        )
+
+    def _poll_reply(self, config):
+        config.users["dora"] = UserConfig(email_addresses=["dora@test.com"])
+        _start_thread(config)
+        room = _room_token(config)
+        assert room
+        _poll(config, sender=ALICE, to=(HOST_ADDR, BOT),
+              message_id="<reply-1@ext.example>", references=ROOT,
+              body="Thursday works for me")
+        return room
+
+    def test_a_correspondents_reply_is_owned_by_the_host(self, config, db_path):
+        from istota.mail.ownership import owner_in_scope, resolve_email_owner
+
+        room = self._poll_reply(config)
+        with db.get_db(db_path) as conn:
+            row = conn.execute(
+                "SELECT user_id, thread_id FROM processed_emails "
+                "WHERE sender_email = ?", (ALICE,)).fetchone()
+            assert row["user_id"] == HOST and row["thread_id"] == room
+            owner = resolve_email_owner(config, conn, self._reply())
+        assert owner == HOST
+        assert not owner_in_scope(owner, "all", "dora")
+        assert owner_in_scope(owner, "mine", HOST)
+
+    def test_another_users_list_does_not_show_it(self, config, db_path, monkeypatch):
+        from unittest.mock import MagicMock
+
+        from istota.skills.email import cmd_list
+
+        self._poll_reply(config)
+        reply = self._reply()
+        envelope = EmailEnvelope(
+            id=reply.id, subject=reply.subject, sender=reply.sender, date="",
+            is_read=False, to=reply.to, references=reply.references,
+        )
+        monkeypatch.setattr("istota.config.load_config", lambda *a, **k: config)
+        for name, value in (("SMTP_HOST", "smtp.test"), ("IMAP_HOST", "imap.test"),
+                            ("IMAP_USER", "u"), ("IMAP_PASSWORD", "p"),
+                            ("SMTP_FROM", BOT)):
+            monkeypatch.setenv(name, value)
+        args = MagicMock(account=None, folder=None, scope="all", limit=20,
+                         since=None, from_addr=None, unread=False)
+        seen = {}
+        for user in ("dora", HOST):
+            monkeypatch.setenv("ISTOTA_USER_ID", user)
+            with patch("istota.skills.email.list_emails", return_value=[envelope]):
+                seen[user] = [e["id"] for e in cmd_list(args)["emails"]]
+        assert seen == {"dora": [], HOST: ["9"]}
+
+    def test_the_hosts_mine_prefilter_names_the_room(self, config, db_path):
+        from istota.skills.email import _mine_criteria
+
+        self._poll_reply(config)
+        # The host's private email room is bound by a token, not a Message-ID.
+        _poll(config, sender=HOST_ADDR, to=(BOT,), message_id="<p1@test.com>",
+              body="What is on today?")
+        with db.get_db(db_path) as conn:
+            host = str(_mine_criteria(config, config.email, HOST, conn))
+            dora = str(_mine_criteria(config, config.email, "dora", conn))
+        assert 'HEADER "References" "root-1@test.com"' in host
+        assert 'HEADER "In-Reply-To" "root-1@test.com"' in host
+        assert "email-" not in host
+        assert "root-1@test.com" not in dora
+
+    def test_a_busy_sender_keeps_the_room_in_one_budget(self, config, db_path):
+        """Sends and room roots share the cap, so neither crowds the other out
+        and the SEARCH stays the length the cap was chosen for."""
+        from istota.skills.email import _MINE_THREAD_MAX_IDS, _mine_criteria
+
+        self._poll_reply(config)
+        with db.get_db(db_path) as conn:
+            for i in range(_MINE_THREAD_MAX_IDS + 5):
+                db.record_sent_email(conn, user_id=HOST, message_id=f"<s{i}@test.com>",
+                                     to_addr="client@ext.example")
+            crit = str(_mine_criteria(config, config.email, HOST, conn))
+        assert 'HEADER "References" "root-1@test.com"' in crit
+        assert crit.count('HEADER "References"') == _MINE_THREAD_MAX_IDS

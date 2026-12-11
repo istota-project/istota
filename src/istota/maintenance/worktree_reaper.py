@@ -131,8 +131,8 @@ import time
 from collections.abc import Iterable
 from pathlib import Path
 from typing import NamedTuple
-from urllib.parse import urlsplit
 
+from istota.lib.https_endpoint import https_host_port
 from istota.sandbox.git_hardening import run_git
 from istota.sandbox.git_remote_scrub import find_git_dirs
 from istota.sandbox.user_scope import is_within
@@ -343,26 +343,6 @@ def parse_worktree_list(data: str) -> list[WorktreeRecord] | None:
     return records
 
 
-def _forge_host_of(url: str) -> str | None:
-    """``host:port`` for a plain https URL, or None for anything else.
-
-    Strict on purpose. Python's parser and libcurl read a backslash and userinfo
-    differently, and this answer decides where the daemon connects, so a URL they
-    could disagree about is no forge. A credential in the URL is refused too: the
-    scrub strips them from a real origin.
-    """
-    if any(c == "\\" or not c.isprintable() or c.isspace() for c in url):
-        return None
-    try:
-        parts = urlsplit(url)
-        port = parts.port
-    except ValueError:
-        return None
-    if parts.scheme != "https" or "@" in parts.netloc or not parts.hostname:
-        return None
-    return f"{parts.hostname}:{port or 443}"
-
-
 def _origin_is_a_forge(
     bare: Path, forge_hosts: Iterable[str], *, scope: Path | None = None,
 ) -> bool:
@@ -380,7 +360,7 @@ def _origin_is_a_forge(
         return False
     code, out = _git(bare, "remote", "get-url", "--all", "origin", scope=scope)
     urls = out.splitlines()
-    if code != 0 or not urls or not all(_forge_host_of(url) in allowed for url in urls):
+    if code != 0 or not urls or not all(https_host_port(url) in allowed for url in urls):
         return False
     code, _ = _git(
         bare, "config", "--get-regexp", r"^http\.(.*\.)?proxy$|^remote\.origin\.proxy$",

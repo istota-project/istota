@@ -363,12 +363,28 @@ def _process_deferred_subtasks(
                     task.id, len(prompt), max_chars,
                 )
                 continue
-            # Pin conversation_token to parent task — deferred JSON cannot
-            # override this to prevent prompt-injection-driven routing.
+            # The room and the route are the parent's (ISSUE-1140). The file
+            # is written from inside the task, so a prompt injection can write
+            # it; a target read from it could name another user's room.
             conv_token = task.conversation_token
-            output_target = entry.get("output_target")
+            output_target = task.output_target
+            # "stream" is the parent's own live view; nothing tails the child's.
+            if output_target and output_target.strip() == "stream":
+                output_target = None
             if not output_target and conv_token:
                 output_target = "talk"
+            priority = entry.get("priority", 5)
+            if (
+                isinstance(priority, bool)
+                or not isinstance(priority, int)
+                or not 1 <= priority <= 10
+            ):
+                logger.warning(
+                    "Task %d deferred subtask priority %r is not an integer "
+                    "from 1 to 10, using 5",
+                    task.id, priority,
+                )
+                priority = 5
             if dropped_model and not entry.get("model") and not drop_reported:
                 dropped_name, parent_ns, child_ns = dropped_model
                 logger.info(
@@ -391,7 +407,7 @@ def _process_deferred_subtasks(
                 is_group_chat=task.is_group_chat,
                 audience=task.audience,
                 guest_participant_id=task.guest_participant_id,
-                priority=entry.get("priority", 5),
+                priority=priority,
                 queue=task.queue,
                 output_target=output_target,
                 talk_delivery_token=task.talk_delivery_token,

@@ -76,9 +76,16 @@ def legacy_db_path(config, user_id: str, module: str) -> Path | None:
     return user_root / module / "data" / f"{module}.db"
 
 
-# schema/version bookkeeping tables carry rows even in a freshly-created DB, so
-# they must not count toward "does this DB hold real user data".
-_META_TABLES = {"schema_meta", "schema_migrations", "sqlite_sequence"}
+# Tables a fresh init_db writes rows into itself (schema and migration
+# bookkeeping), so their rows say nothing about whether a DB holds user data.
+_INIT_ROW_TABLES = {
+    "schema_meta", "schema_migrations", "sqlite_sequence",
+    "_migration_state", "profile_generation", "group_briefing_migrations",
+}
+
+# Tables init seeds, counted without the rows it seeded: a user's own rows in
+# them are data. A table from before the marking column counts whole.
+_SEEDED_ROWS = {"portfolio_classifications": ("source", "seed")}
 
 
 def _rename_aside(path: Path, suffix: str) -> None:
@@ -89,29 +96,40 @@ def _rename_aside(path: Path, suffix: str) -> None:
 
 
 def _data_row_count(path: Path) -> int:
-    """Total user-data rows across all tables, excluding schema/meta bookkeeping.
+    """Total user-data rows across all tables, not counting what init writes.
 
-    0 means "schema only, no real data" — the signature of a DB a prematurely
-    started service auto-created before relocation ran. Non-zero means the DB
-    holds data we must not clobber.
+    0 means "nothing beyond what a fresh init_db leaves" — the signature of a DB
+    a prematurely started service, or ``istota init`` over a lost file, created.
+    Non-zero means the DB holds data we must not clobber. The backup's collapse
+    guard and the restore's empty check read this too (ISSUE-1144).
     """
     conn = sqlite3.connect(path)
     try:
-        # A virtual table's rows live in its shadow tables, which are counted;
-        # counting the table itself needs its module (sqlite-vec's vec0), and a
-        # plain connection has none, so it would read as unreadable.
-        tables = [
-            r[0] for r in conn.execute(
-                "SELECT name FROM sqlite_master WHERE type='table' "
-                "AND name NOT LIKE 'sqlite_%' "
-                "AND upper(coalesce(sql, '')) NOT LIKE 'CREATE VIRTUAL TABLE%'"
-            )
-        ]
+        rows = conn.execute(
+            "SELECT name, upper(coalesce(sql, '')) FROM sqlite_master "
+            "WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+        ).fetchall()
+        virtual = [name for name, sql in rows if sql.startswith("CREATE VIRTUAL TABLE")]
         total = 0
-        for t in tables:
-            if t in _META_TABLES:
+        for name, _sql in rows:
+            if name in _INIT_ROW_TABLES or name in virtual:
                 continue
-            total += conn.execute(f'SELECT count(*) FROM "{t}"').fetchone()[0]
+            # Virtual tables and their shadow tables are skipped: every one here
+            # indexes a regular table that is counted (FTS5 external content,
+            # sqlite-vec over memory_chunks), and their shadow tables hold rows
+            # from the moment they are created. Counting a virtual table itself
+            # needs its module, which a plain connection lacks.
+            if any(name.startswith(v + "_") for v in virtual):
+                continue
+            query = f'SELECT count(*) FROM "{name}"'
+            params: tuple = ()
+            if name in _SEEDED_ROWS:
+                column, seeded = _SEEDED_ROWS[name]
+                columns = {r[1] for r in conn.execute(f'PRAGMA table_info("{name}")')}
+                if column in columns:
+                    query += f' WHERE "{column}" IS NOT ?'
+                    params = (seeded,)
+            total += conn.execute(query, params).fetchone()[0]
         return total
     except sqlite3.DatabaseError:
         # Unreadable/corrupt destination — treat as "has data" so we don't

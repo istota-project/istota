@@ -19,6 +19,7 @@ from datetime import datetime, timedelta
 from email.header import decode_header, make_header
 from email.message import EmailMessage
 from email.utils import formataddr, formatdate, getaddresses, parsedate_to_datetime
+from itertools import zip_longest
 from pathlib import Path
 
 from istota.sandbox import deferred
@@ -66,13 +67,14 @@ _MAX_DELETES_PER_SWEEP = 2000
 # about the server, so logging it per sweep would be ~1440 identical lines a day.
 _expunge_warned_hosts: set[str] = set()
 
-# How many of the caller's own sent message ids feed the thread arm of the
-# `--scope mine` prefilter (`_mine_thread_terms`). Each becomes two IMAP terms, so
-# 25 ids is a ~50-term, ~5 KB SEARCH — comfortably inside what a server accepts,
-# and each term is a header scan, so the count is a server cost as well as a
-# length one. It is a hard bound on how far back the arm reaches, measured in
-# sends rather than in days; `search` filters the whole window client-side and is
-# the way to reach a thread older than that.
+# How many message ids feed the thread arms of the `--scope mine` prefilter
+# (`_mine_thread_terms`): the caller's own sends and their thread rooms' roots,
+# one budget for both. Each becomes two IMAP terms, so 25 ids is a ~50-term,
+# ~5 KB SEARCH — comfortably inside what a server accepts, and each term is a
+# header scan, so the count is a server cost as well as a length one. It is a
+# hard bound on how far back the arms reach, measured in ids rather than in days;
+# `search` filters the whole window client-side and is the way to reach a thread
+# older than that.
 _MINE_THREAD_MAX_IDS = 25
 
 # Attachment names a verb's answer lists; the sender chooses how many parts a
@@ -2284,9 +2286,10 @@ def _exception_envelope(exc: BaseException, args) -> dict:
 # --- Read scoping ---------------------------------------------------------
 #
 # The moment the skill can list/search a shared box, an unscoped read exposes
-# every user's mail. Ownership resolution (plus-address → sender-match →
-# thread-match) is shared with the inbound poll via `email_ownership`, so both
-# agree exactly on whose mail a message is. See the spec's A.2.
+# every user's mail. Ownership resolution (thread-room → plus-address →
+# sender-match → thread-match) is shared with the inbound poll via
+# `email_ownership`, so both agree exactly on whose mail a message is. See the
+# spec's A.2.
 
 
 #: Names the source in both markers. The existing wording, deliberately: an
@@ -2450,7 +2453,7 @@ def _mine_thread_terms(conn, user_id):
     and it keeps the two sides of the arm from disagreeing about which senders
     they cover.
 
-    Bounded by ``_MINE_THREAD_MAX_IDS`` sends and nothing else. Two limits it
+    Bounded by ``_MINE_THREAD_MAX_IDS`` ids and nothing else. Two limits it
     does NOT have, because both would be false comfort: no date window (see
     ``db.list_sent_message_ids``), and no widening from the caller's ``--since``
     — a wider date only admits older ids, which sort last and are cut by the
@@ -2460,13 +2463,29 @@ def _mine_thread_terms(conn, user_id):
     encoded. ``parse_message_ids`` decodes client-side, an IMAP server matches
     raw octets, so a fully encoded References is invisible here — the In-Reply-To
     term is the fallback, and a message with both encoded needs ``search``.
+
+    The roots of the user's email thread rooms are a second list
+    (``db.list_thread_room_roots``, ISSUE-1143): a correspondent's reply on a
+    thread room is the host's mail through the room, whether or not the bot has
+    sent anything on it. One id per room, since a reply names the root first in
+    References; a client that keeps only In-Reply-To is reached through the
+    bot's own sends on the thread, or through ``search``. The two lists share
+    the one cap, taken alternately, so neither crowds the other out and the
+    SEARCH stays the length the cap was chosen for.
     """
     if conn is None:
         return []
     from ... import db
     terms = []
     try:
-        for message_id in db.list_sent_message_ids(conn, user_id, limit=_MINE_THREAD_MAX_IDS):
+        sends = db.list_sent_message_ids(conn, user_id, limit=_MINE_THREAD_MAX_IDS)
+        roots = db.list_thread_room_roots(conn, user_id, limit=_MINE_THREAD_MAX_IDS)
+        message_ids: list[str] = []
+        for pair in zip_longest(sends, roots):
+            for message_id in pair:
+                if message_id is not None and message_id not in message_ids:
+                    message_ids.append(message_id)
+        for message_id in message_ids[:_MINE_THREAD_MAX_IDS]:
             token = message_id.strip("<>")
             if not token or not _SAFE_MSG_ID_RE.fullmatch(token):
                 logger.warning("email scope: skipping unsearchable message id for %s", user_id)
@@ -2480,15 +2499,15 @@ def _mine_thread_terms(conn, user_id):
 
 
 def _mine_criteria(app_config, email_config, user_id, conn=None):
-    """Server-side criteria matching the caller's *own* mail (all three arms).
+    """Server-side criteria matching the caller's *own* mail (every arm).
 
     ``--scope mine`` is pushed down to the server so a shared box whose newest N
     messages are other users' traffic doesn't truncate the caller's mail out of
     the window before the client-side ownership filter even sees it. Each of the
-    three ownership routes gets a term: ``TO bot+<user>@…`` for the plus arm,
+    ownership routes gets a term: ``TO bot+<user>@…`` for the plus arm,
     ``FROM <each of the user's addresses>`` for the sender arm, and a capped set
-    of ``HEADER References/In-Reply-To <our message id>`` for the thread arm
-    (see ``_mine_thread_terms``). Returns None when no arm is expressible.
+    of ``HEADER References/In-Reply-To <id>`` for the thread and thread-room
+    arms (see ``_mine_thread_terms``). Returns None when no arm is expressible.
 
     The client-side ownership filter remains authoritative in every case: this
     only decides what is fetched, never what is returned. It is deliberately

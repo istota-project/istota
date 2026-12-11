@@ -11410,6 +11410,39 @@ def list_sent_message_ids(
     return [row["message_id"] for row in rows]
 
 
+def list_thread_room_roots(
+    conn: sqlite3.Connection,
+    user_id: str,
+    limit: int = 50,
+) -> list[str]:
+    """Root Message-IDs of the email thread rooms holding this user's mail.
+
+    The thread-room half of the ``--scope mine`` prefilter (ISSUE-1143): a
+    correspondent's reply on a thread room is the host's mail, routed by the
+    room rather than by a plus tag, a sender or one of our own sends. A reply
+    names the root first in References, so one id per room covers it.
+
+    Rooms are found through the mail filed under the user, the same rows the
+    poll writes, most recently active first and capped by ``limit`` for the
+    reason ``list_sent_message_ids`` gives. A private email room's ref starts
+    ``email-`` (``threads._mint`` refuses such a root) and is not a Message-ID.
+    """
+    rows = conn.execute(
+        """
+        SELECT rb.surface_ref, MAX(pe.processed_at) AS last_seen
+        FROM processed_emails pe
+        JOIN room_bindings rb
+          ON rb.room_token = pe.thread_id AND rb.surface = 'email'
+        WHERE pe.user_id = ? AND rb.surface_ref NOT LIKE 'email-%'
+        GROUP BY rb.surface_ref
+        ORDER BY last_seen DESC, rb.surface_ref DESC
+        LIMIT ?
+        """,
+        (user_id, int(limit)),
+    )
+    return [row["surface_ref"] for row in rows]
+
+
 def find_sent_email_by_references(
     conn: sqlite3.Connection,
     references: list[str],
@@ -11542,6 +11575,41 @@ def upsert_google_token(
         (user_id, access_ct, refresh_ct, token_expiry, scopes),
     )
     conn.commit()
+
+
+def store_refreshed_google_token(
+    conn: sqlite3.Connection,
+    user_id: str,
+    access_token: str,
+    token_expiry: str,
+    *,
+    sealed_refresh_token,
+    rotated_refresh_token: str | None = None,
+) -> bool:
+    """Write a refresh's result back onto the grant it refreshed (ISSUE-1205).
+
+    ``sealed_refresh_token`` is the cell the refresh read, as for
+    ``mark_google_token_refused``: a Disconnect or reconnect that landed while
+    Google was answering matches nothing and is left alone. The refresh token
+    cell is rewritten only when Google rotated it, so two refreshes of one
+    grant both land unless the first was handed a rotated token, in which
+    case the second matches nothing. True when the row was written.
+    """
+    from istota.credentials import store as secrets_store
+
+    fernet = secrets_store._get_fernet()
+    access_ct = fernet.encrypt(access_token.encode("utf-8"))
+    refresh_ct = sealed_refresh_token
+    if rotated_refresh_token is not None:
+        refresh_ct = fernet.encrypt(rotated_refresh_token.encode("utf-8"))
+    cursor = conn.execute(
+        "UPDATE google_oauth_tokens SET access_token = ?, refresh_token = ?, "
+        "token_expiry = ?, updated_at = datetime('now') "
+        "WHERE user_id = ? AND refresh_token = ?",
+        (access_ct, refresh_ct, token_expiry, user_id, sealed_refresh_token),
+    )
+    conn.commit()
+    return cursor.rowcount > 0
 
 
 def mark_google_token_refused(

@@ -2739,6 +2739,8 @@ def _run_garmin_track_import_inprocess(
             task.user_id, framework_db_path=Path(config.db_path), config=config,
             options=ImportOptions(days_back=days_back, dry_run=dry_run),
         )
+    except gm.GarminDisconnected:
+        return True, json.dumps({"status": "skipped", "reason": "not_connected"})
     except gm.GarminAuthError as exc:
         logger.warning(
             "garmin track import: tokens rejected for user=%s: %s", task.user_id, exc,

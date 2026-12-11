@@ -7390,7 +7390,7 @@ class TestDeferredOperations:
             {"prompt": "Post to room", "conversation_token": "room2"},
             # No conversation_token — inherits from parent
             {"prompt": "Inherit room"},
-            # Explicit output_target overrides default
+            # output_target in JSON is ignored too (ISSUE-1140)
             {"prompt": "Email result", "output_target": "email"},
         ]
         (user_temp / f"task_{parent_id}_subtasks.json").write_text(json.dumps(subtasks))
@@ -7409,7 +7409,7 @@ class TestDeferredOperations:
         assert subtask_list[0].conversation_token == "room1"
         assert subtask_list[1].output_target == "talk"
         assert subtask_list[1].conversation_token == "room1"
-        assert subtask_list[2].output_target == "email"  # explicit override
+        assert subtask_list[2].output_target == "talk"  # the file's target is not read
 
     def test_process_deferred_subtasks_no_output_target_without_conversation(self, db_path, tmp_path):
         """Subtasks without conversation_token should not get output_target defaulted."""

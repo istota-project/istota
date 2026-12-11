@@ -26,6 +26,7 @@ import pytest
 
 from istota.sandbox.git_hardening import (
     GIT_HARDENING,
+    GIT_INHERITED_ENV,
     GIT_SUBPROCESS_ENV,
     GIT_SUBPROCESS_ENV_UNSET,
     git_env,
@@ -175,6 +176,11 @@ class TestTheRedirectVariablesAreRemoved:
         name added to both lists would make it decide the answer."""
         assert not set(GIT_SUBPROCESS_ENV) & set(GIT_SUBPROCESS_ENV_UNSET)
 
+    def test_nothing_removed_is_also_kept(self):
+        """A name in both would be inherited and then popped, which works, but
+        says the allowlist was edited without reading what it sits beside."""
+        assert not set(GIT_INHERITED_ENV) & set(GIT_SUBPROCESS_ENV_UNSET)
+
     def test_none_of_them_reaches_the_subprocess(self, tmp_path, shim, monkeypatch):
         for name in GIT_SUBPROCESS_ENV_UNSET:
             monkeypatch.setenv(name, "/somewhere/else")
@@ -289,18 +295,33 @@ class TestTheRedirectVariablesAreRemoved:
 
         assert not marker.exists(), "GIT_EXTERNAL_DIFF ran a program of its own choosing"
 
-    def test_the_rest_of_the_environment_still_reaches_git(
+    def test_nothing_else_of_the_daemons_environment_reaches_git(
         self, tmp_path, shim, monkeypatch
     ):
-        """The control. `run_git` overlays `os.environ`; a fix that built the
-        environment from nothing instead would pass every test above and take
-        `PATH`, the proxy settings and the CA bundle with it."""
-        monkeypatch.setenv("ISTOTA_UNRELATED_MARKER", "kept")
+        """ISSUE-1141: a clean filter or any program the repository manages to
+        run inherits git's environment, so the daemon's credentials must not be
+        in it, the master key above all."""
+        monkeypatch.setenv("ISTOTA_SECRET_KEY", "probe-master-key")
+        monkeypatch.setenv("GITLAB_TOKEN", "probe-forge-token")
 
         run_git(tmp_path, "status")
 
         _, env = shim()
-        assert env.get("ISTOTA_UNRELATED_MARKER") == "kept"
+        assert "ISTOTA_SECRET_KEY" not in env
+        assert "GITLAB_TOKEN" not in env
+
+    def test_what_the_fetch_needs_still_reaches_git(self, tmp_path, shim, monkeypatch):
+        """The control for the test above: an environment built from nothing
+        must still carry `PATH`, the proxy settings and the CA bundle, or the
+        reaper's https fetch fails."""
+        monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example.invalid:3128")
+        monkeypatch.setenv("SSL_CERT_FILE", "/etc/ssl/certs/ca.pem")
+
+        run_git(tmp_path, "status")
+
+        _, env = shim()
+        assert env.get("HTTPS_PROXY") == "http://proxy.example.invalid:3128"
+        assert env.get("SSL_CERT_FILE") == "/etc/ssl/certs/ca.pem"
         assert env.get("PATH")
 
 
