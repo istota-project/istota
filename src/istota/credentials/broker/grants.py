@@ -68,6 +68,7 @@ def put_grant(conn, user_id, name, *, scope_mode="all",
     conn.executemany("INSERT INTO credential_grant_rooms VALUES (?, ?, ?)",
                      [(user_id, name, room) for room in sorted(set(rooms))])
     db.kv_set(conn, user_id, NAMESPACE, "allow_http:" + name, json.dumps(allow_http))
+    _settle_auto_grant(conn, user_id, name)
     return get_grant(conn, user_id, name)
 
 
@@ -76,6 +77,27 @@ def delete_grant(conn, user_id, name):
     db.kv_delete(conn, user_id, NAMESPACE, "allow_http:" + name)
     conn.execute("DELETE FROM credential_grant_rooms WHERE user_id=? AND name=?", (user_id, name))
     conn.execute("DELETE FROM credential_grants WHERE user_id=? AND name=?", (user_id, name))
+
+
+def revoke_grant(conn, user_id, name):
+    """The user's revoke: delete the grant and record the decision.
+
+    ``delete_grant`` alone leaves the auto-grant marker as it was, which is
+    right for the system's own deletes but lets a ``pending`` marker from an
+    older release grant the entry again on the next scoped import
+    (ISSUE-1198). Revoking an entry that has no grant changes nothing.
+    """
+    if get_grant(conn, user_id, name) is None:
+        return
+    delete_grant(conn, user_id, name)
+    _settle_auto_grant(conn, user_id, credential_name(conn, user_id, name))
+
+
+def _settle_auto_grant(conn, user_id, owner):
+    # A grant or revoke is a decision the import must not make again
+    # (ISSUE-1198). ``declined`` stays: the export's nogrant tag and doctor read it.
+    if auto_grant_marker(conn, user_id, owner) != AUTO_GRANT_DECLINED:
+        db.kv_set(conn, user_id, NAMESPACE, AUTO_GRANT_PREFIX + owner, AUTO_GRANT_DONE)
 
 
 def grant_what_exists(conn, user_id):
@@ -125,7 +147,9 @@ def auto_grant_vault_entries(conn, user_id, owners, *, declined, scoped):
     restoring it, which a task can do to the file, must not turn a grant the
     user narrowed or revoked back into a wide one. ``granted`` and
     ``preexisting`` are final; ``pending`` (no host yet, or an unscoped read)
-    and ``declined`` are decided again on every pass. Nothing is granted from
+    and ``declined`` are decided again on every pass. Every grant
+    (``put_grant``) and the user's revoke (``revoke_grant``) set any marker
+    but ``declined`` to ``granted`` (ISSUE-1198). Nothing is granted from
     an unscoped read, where the whole file stands in for the ``istota`` group.
     Caller owns the transaction. Returns how many grants were created.
     """
