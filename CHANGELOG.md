@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Replies on another user's email thread no longer show up in your bot mailbox.** A correspondent's reply on an email thread room was filed under the room's host but read as unowned mail, so every other user's `email list`, `email read` and email briefing source could show it. It is now the host's, and the host's `--scope mine` finds it.
 - **A Google connection that Google has revoked or expired no longer shows as connected.** The settings card says to reconnect, the bell tells the user once, and Istota stops retrying the dead token every few minutes. Network errors and Google outages still count as temporary.
 - **A bare YES or NO in your WhatsApp chat no longer cancels a scheduled job's question there.** It answers the chat's own question even when a job asked one later, and with only the job's question waiting it leaves it waiting and replies with the `!confirm <id> yes|no` that answers it.
 - **A turn that cannot reach your files or mail is no longer told it can.** A text, someone else's email, a guest's message and a shared briefing's research run without your files, and all but the email without mail, but their instructions still said where your files live and how to send email. Those lines now appear only on a turn that can use them.
