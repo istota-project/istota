@@ -105,9 +105,7 @@ def _list(conn, config, actor, *, admin=False):
     for group in groups:
         item = _summary(conn, group, actor, admin=admin, config=config)
         if admin:
-            members = db.group_membership_history(conn, group["group_id"])
-            item["needs_owner"] = not group["archived_at"] and not group["system_key"] and not any(
-                m["role"] == "owner" and m["ended_at"] is None for m in members)
+            item["needs_owner"] = service.needs_owner(conn, group)
         result.append(item)
     return {"groups": result}
 
@@ -143,8 +141,7 @@ def _detail(conn, config, actor, group_id, *, admin=False):
             # A file event's path is member content, which admins outside the group do not read.
             event["details"] = {} if row["event_type"] in files.FILE_EVENTS else json.loads(row["details_json"])
             result["events"].append(event)
-        result["needs_owner"] = not group["archived_at"] and not group["system_key"] and not any(
-            m["role"] == "owner" and m["ended_at"] is None for m in history)
+        result["needs_owner"] = service.needs_owner(conn, group)
     else:
         result["rooms"] = group_rooms.list_group_rooms(conn, group_id, actor)
         result["file_activity"] = _file_activity(conn, config, group_id)

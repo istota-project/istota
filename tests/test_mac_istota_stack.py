@@ -208,6 +208,9 @@ if verb in ("start", "stop"):
     save()
     sys.exit(0)
 if verb == "delete":
+    # What the VM's own host agent listened on goes with it.
+    state["port_holders"] = {port: holder for port, holder in state.get("port_holders", {}).items()
+                             if holder != f"hostagent-{argv[-1]}"}
     state["instance"] = None
     state["vm"] = {}
     # Deleting a VM frees what its disk took.
@@ -366,6 +369,9 @@ if verb == "shell":
             # The backup's host.env goes in place of the one create wrote.
             if "installed_host_env" in state:
                 vm["host_env"] = dict(state["installed_host_env"])
+            # So does its .env, with the publish nginx had on the old VM.
+            if "installed_publish" in state:
+                vm["publish"] = state["installed_publish"]
         save()
         sys.exit(rc)
     if stack[:1] == ["import-standalone"]:
@@ -2443,6 +2449,14 @@ def _back_up(mac: Mac, date: str = BACKUP_DATE) -> Path:
     return folder
 
 
+def _back_up_stack_env(mac: Mac, port: str, date: str = BACKUP_DATE) -> None:
+    """The .env copy copy_stack_env_out leaves beside the config copy, which
+    the VM's restore installs as the new VM's .env."""
+    copy = mac.home / "Istota" / "Backups" / "config" / date
+    copy.mkdir(parents=True, exist_ok=True)
+    (copy / "stack.env").write_text(f"ISTOTA_TAG=v1.2.0\nNGINX_PUBLISH=127.0.0.1:{port}:80\n")
+
+
 class TestCreateWithoutSetup:
     def test_no_setup_leaves_the_stack_unconfigured_and_stopped(self, mac):
         result = _create(mac, "--no-setup")
@@ -2561,6 +2575,85 @@ class TestRestore:
         write = vm.index(["istota-stack", "host-env", "LOCAL_FORWARD_PORT=8080"])
         assert vm.index(["istota-stack", "restore"]) < write
         assert write < vm.index(["systemctl", "enable", "--now", "istota-stack"])
+
+    def test_the_new_vm_forwards_the_port_the_backup_publishes_on(self, made):
+        """ISSUE-1223: the restored .env publishes nginx on the old VM's port,
+        and nothing on the restore path moves it, so the new VM forwards that
+        port rather than the recorded or the default one."""
+        _back_up_stack_env(made, "9191")
+        made.set(installed_publish="127.0.0.1:9191:80")
+        result = made.run("restore", stdin="istota\n")
+        assert result.returncode == 0, result.stdout + result.stderr
+        expression = _limactl_create(made)[_limactl_create(made).index("--set") + 1]
+        assert ".portForwards[0].hostPort = 9191" in expression
+        assert "PORT=9191\n" in _state_file(made)
+        assert made.state()["vm"]["host_env"]["LOCAL_FORWARD_PORT"] == "9191"
+        assert "open http://localhost:9191/istota" in result.stdout
+        status = made.run("status")
+        assert "nginx publishes on" not in status.stdout, status.stdout
+
+    def test_with_no_saved_settings_the_backups_port_is_still_forwarded(self, made):
+        """A new Mac, or ~/.config/istota-stack removed: nothing records the
+        old VM's port but the backup."""
+        _back_up_stack_env(made, "9191")
+        (made.home / ".config" / "istota-stack" / "istota.env").unlink()
+        made.set(instance=None)
+        result = made.run("restore", "--tag", "v1.2.0", "--signing-key", SIGNING_KEY, stdin="istota\n")
+        assert result.returncode == 0, result.stdout + result.stderr
+        expression = _limactl_create(made)[_limactl_create(made).index("--set") + 1]
+        assert ".portForwards[0].hostPort = 9191" in expression
+
+    def test_another_port_is_refused_before_the_old_vm_goes(self, made):
+        _back_up_stack_env(made, "9191")
+        result = made.run("restore", "--port", "8181", stdin="istota\n")
+        assert result.returncode == 78, result.stdout + result.stderr
+        assert "9191" in result.stderr and "set-port 8181" in result.stderr
+        assert not any(c[:1] in (["delete"], ["create"]) for c in made.calls("limactl"))
+
+    def test_the_backups_own_port_may_be_given(self, made):
+        _back_up_stack_env(made, "9191")
+        result = made.run("restore", "--port", "9191", stdin="istota\n")
+        assert result.returncode == 0, result.stdout + result.stderr
+        expression = _limactl_create(made)[_limactl_create(made).index("--set") + 1]
+        assert ".portForwards[0].hostPort = 9191" in expression
+
+    def test_the_port_is_read_from_the_env_copy_the_restore_installs(self, made):
+        """The set in effect on the restored config's date: the newest at or
+        before it, as workspace_restore.stack_files picks it."""
+        _back_up_stack_env(made, "9191", "2026-10-08")
+        _back_up(made, "2026-10-12")
+        _back_up_stack_env(made, "7070", "2026-10-14")
+        result = made.run("restore", "--date", BACKUP_DATE, stdin="istota\n")
+        assert result.returncode == 0, result.stdout + result.stderr
+        expression = _limactl_create(made)[_limactl_create(made).index("--set") + 1]
+        assert ".portForwards[0].hostPort = 9191" in expression
+
+    def test_without_a_date_the_env_copy_follows_the_newest_config(self, made):
+        _back_up_stack_env(made, "9191", "2026-10-08")
+        _back_up(made, "2026-10-12")
+        _back_up_stack_env(made, "7070", "2026-10-14")
+        (made.home / "Istota" / "Backups" / "config" / "2026-10-14" / "notes").write_text("x\n")
+        result = made.run("restore", stdin="istota\n")
+        assert result.returncode == 0, result.stdout + result.stderr
+        expression = _limactl_create(made)[_limactl_create(made).index("--set") + 1]
+        assert ".portForwards[0].hostPort = 9191" in expression
+
+    def test_a_running_vm_holding_the_backups_port_is_not_in_the_way(self, made):
+        """Lima forwards what the guest listens on, so a VM left in the #1223
+        state holds the backup's port itself; it goes before the new one."""
+        _back_up_stack_env(made, "9191")
+        made.set(port_holders={"9191": "hostagent-istota"})
+        result = made.run("restore", stdin="istota\n")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert ["delete", "--force", "istota"] in made.calls("limactl")
+
+    def test_the_backups_port_taken_on_the_mac_is_refused_before_the_old_vm_goes(self, made):
+        _back_up_stack_env(made, "9191")
+        made.set(instance={"name": "istota", "status": "Stopped"}, port_holders={"9191": "otherapp"})
+        result = made.run("restore", stdin="istota\n")
+        assert result.returncode == 78, result.stdout + result.stderr
+        assert "otherapp" in result.stderr
+        assert not any(c[:1] in (["delete"], ["create"]) for c in made.calls("limactl"))
 
     def test_a_port_already_right_is_not_rewritten(self, made):
         made.set(installed_host_env={"STORAGE": "host-folder", "LOCAL_FORWARD_PORT": "8080"})

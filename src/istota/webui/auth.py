@@ -328,6 +328,9 @@ def _change_credential(db_path: Path, user_id: str, *, password_hash: str | None
         if disabled is not None:
             from istota.groups.system import sync_account_membership
             sync_account_membership(conn, user_id, enabled=not disabled and _has_profile(conn, user_id))
+        if disabled and not identity.disabled:
+            from istota.groups.service import alert_if_disable_left_ownerless
+            alert_if_disable_left_ownerless(conn, user_id)
         return epoch
 
 
