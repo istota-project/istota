@@ -1,0 +1,146 @@
+"""ISSUE-1217: the images that run Node run a supported line, installed from a checked source.
+
+The daemon image installed Node 20 by piping NodeSource's `setup_20.x` into
+`bash` as root, and the WhatsApp sidecar ran on `node:20-trixie-slim`. Node 20
+reached end of life on 2026-04-30, so no security release reaches either
+container however often it is rebuilt, and the piped script was the one
+download in the daemon image that nothing pinned or checked.
+
+Both images, and the devbox, now run Node 24. The two built on Debian install
+it from NodeSource's `node_24.x` apt repository, with the signing key checked
+against a pinned SHA-256 and named by `Signed-By`, and an apt preference that
+keeps Debian's own older `nodejs` from winning. The sidecar and the web builder
+use the official `node:24` images, pinned by digest (held by
+`tests/test_docker_base_images.py`).
+
+What these tests cannot see is whether the images build; that is the image
+tier, and the sidecar's in-image Baileys import that `scripts/bump-baileys.sh`
+runs.
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parent.parent
+DOCKER = REPO / "docker"
+
+NODE_MAJOR = "24"
+
+# The two images that install Node from NodeSource's apt repository.
+APT_NODE_DOCKERFILES = {
+    "istota": DOCKER / "istota" / "Dockerfile",
+    "devbox": DOCKER / "devbox" / "Dockerfile",
+}
+
+SHIPPED_DOCKERFILES = (
+    DOCKER / "istota" / "Dockerfile",
+    DOCKER / "devbox" / "Dockerfile",
+    DOCKER / "whatsapp-baileys" / "Dockerfile",
+)
+
+
+def _instructions(dockerfile: Path) -> list[str]:
+    """Each instruction on one line, continuations joined, comments dropped."""
+    found: list[str] = []
+    current = ""
+    for line in dockerfile.read_text().splitlines():
+        if line.lstrip().startswith("#") or (not current and not line.strip()):
+            continue
+        current += line.rstrip("\\").strip() + " "
+        if not line.rstrip().endswith("\\"):
+            found.append(current.strip())
+            current = ""
+    return found
+
+
+def _build_args(dockerfile: Path) -> dict[str, str]:
+    return dict(re.findall(r"^ARG\s+([A-Z0-9_]+)=(\S+)", dockerfile.read_text(), re.M))
+
+
+def _node_run(dockerfile: Path) -> str:
+    runs = [i for i in _instructions(dockerfile)
+            if i.startswith("RUN ") and "apt-get install" in i and " nodejs" in i]
+    assert len(runs) == 1, f"{dockerfile} installs nodejs in one RUN step: {runs}"
+    return runs[0]
+
+
+@pytest.mark.parametrize("path", SHIPPED_DOCKERFILES, ids=lambda p: p.parent.name)
+def test_no_shipped_image_pipes_a_fetched_script_into_a_shell(path: Path) -> None:
+    for instruction in _instructions(path):
+        assert not re.search(r"\|\s*(sudo\s+)?(-E\s+)?(ba|da)?sh\b", instruction), (
+            f"{path.relative_to(REPO)} runs a fetched script through a shell: {instruction}"
+        )
+
+
+@pytest.mark.parametrize("name", sorted(APT_NODE_DOCKERFILES))
+def test_node_comes_from_the_pinned_nodesource_repository(name: str) -> None:
+    path = APT_NODE_DOCKERFILES[name]
+    args = _build_args(path)
+    run = _node_run(path)
+
+    assert args.get("NODE_MAJOR") == NODE_MAJOR
+    assert re.fullmatch(r"[0-9a-f]{64}", args.get("NODESOURCE_GPG_SHA256", ""))
+    assert "https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key" in run
+    assert '"${NODESOURCE_GPG_SHA256}  /etc/apt/keyrings/nodesource.asc" | sha256sum -c -' in run
+    assert "URIs: https://deb.nodesource.com/node_%s.x" in run and '"${NODE_MAJOR}"' in run
+    assert "Signed-By: /etc/apt/keyrings/nodesource.asc" in run
+    assert re.search(
+        r"printf 'Package: nodejs\\nPin: origin deb\.nodesource\.com\\nPin-Priority: (\d+)\\n' "
+        r"> /etc/apt/preferences\.d/\S+", run)
+    priority = int(re.search(r"Pin-Priority: (\d+)", run).group(1))
+    assert priority > 500, "the preference has to outrank Debian's own nodejs"
+    # Debian's nodejs is an older line; the build fails rather than ship it.
+    assert 'node --version | grep -q "^v${NODE_MAJOR}\\."' in run
+    # The key is checked before apt is told to trust it.
+    assert run.index("sha256sum -c -") < run.index("apt-get update")
+
+
+def test_the_two_apt_installs_pin_the_same_line_and_key() -> None:
+    pins = {
+        name: {key: _build_args(path)[key] for key in ("NODE_MAJOR", "NODESOURCE_GPG_SHA256")}
+        for name, path in APT_NODE_DOCKERFILES.items()
+    }
+    assert pins["istota"] == pins["devbox"], pins
+
+
+def _node_bases(path: Path) -> list[str]:
+    """Every `FROM` image that is the official node image, under any spelling."""
+    found = []
+    for line in path.read_text().splitlines():
+        match = re.match(r"^\s*FROM\s+(.+)$", line, re.IGNORECASE)
+        if not match:
+            continue
+        tokens = [t for t in match.group(1).split() if not t.startswith("--")]
+        if not tokens:
+            continue
+        image = re.sub(r"^(docker\.io/)?(library/)?", "", tokens[0])
+        if image.startswith("node:") or image.startswith("node@"):
+            found.append(image)
+    return found
+
+
+@pytest.mark.parametrize("path", SHIPPED_DOCKERFILES, ids=lambda p: p.parent.name)
+def test_every_node_base_image_is_the_supported_line(path: Path) -> None:
+    for image in _node_bases(path):
+        assert image.startswith(f"node:{NODE_MAJOR}-"), f"{path.relative_to(REPO)}: {image}"
+
+
+@pytest.mark.parametrize("rel,expected", [
+    ("istota", f"node:{NODE_MAJOR}-slim@sha256:"),
+    ("whatsapp-baileys", f"node:{NODE_MAJOR}-trixie-slim@sha256:"),
+])
+def test_the_node_bases_are_found(rel: str, expected: str) -> None:
+    """Vacuity guard for the test above: each image that has a node base is
+    seen to have it, under whatever spelling it is written."""
+    bases = _node_bases(DOCKER / rel / "Dockerfile")
+    assert len(bases) == 1 and bases[0].startswith(expected), bases
+
+
+def test_the_base_reader_sees_through_a_platform_flag_and_a_registry(tmp_path: Path) -> None:
+    path = tmp_path / "Dockerfile"
+    path.write_text("FROM --platform=$BUILDPLATFORM docker.io/library/node:20-slim AS web\n")
+    assert _node_bases(path) == ["node:20-slim"]
