@@ -94,7 +94,7 @@ def test_node_comes_from_the_pinned_nodesource_repository(name: str) -> None:
     priority = int(re.search(r"Pin-Priority: (\d+)", run).group(1))
     assert priority > 500, "the preference has to outrank Debian's own nodejs"
     # Debian's nodejs is an older line; the build fails rather than ship it.
-    assert 'node --version | grep -q "^v${NODE_MAJOR}\\."' in run
+    assert 'node --version | grep "^v${NODE_MAJOR}\\." >/dev/null' in run
     # The key is checked before apt is told to trust it.
     assert run.index("sha256sum -c -") < run.index("apt-get update")
 

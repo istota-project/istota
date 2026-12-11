@@ -53,7 +53,7 @@ RUN --mount=type=cache,id=devbox-apt-archives,target=/var/cache/apt-build,sharin
     && printf 'Types: deb\nURIs: https://deb.nodesource.com/node_%s.x\nSuites: nodistro\nComponents: main\nSigned-By: /etc/apt/keyrings/nodesource.asc\n' "${NODE_MAJOR}" > /etc/apt/sources.list.d/nodesource.sources \
     && printf 'Package: nodejs\nPin: origin deb.nodesource.com\nPin-Priority: 600\n' > /etc/apt/preferences.d/nodesource \
     && apt-get update && apt-get install -y --no-install-recommends nodejs \
-    && node --version | grep -q "^v${NODE_MAJOR}\." \
+    && node --version | grep "^v${NODE_MAJOR}\." >/dev/null \
     && rm -f /etc/apt/apt.conf.d/zz-build-cache
 
 # Layer 3: Go. Pinned to a versioned URL so rebuilds are reproducible — bump
