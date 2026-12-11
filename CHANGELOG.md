@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Listing one calendar now returns its events in time order.** An invitation stored in UTC sorted by its UTC clock time, so on a New York calendar a 10:00 invitation came after your own 11:00 event and Istota could name the wrong meeting as your first. Events from one calendar are now ordered by when they happen, as a listing of all your calendars already was.
 - **`istota money lots` and `istota money wash-sales` now run when `config.toml` enables their experimental flag.** From the operator's shell they refused as not enabled, although `istota experimental list` showed the flag as on, because the check read only a variable that tasks set and the operator's shell does not have.
 - **`istota kv set` now exits 1 when it refuses a value that is not JSON.** It printed the error and exited 0, so a script checking the exit status went on as though the value had been stored. A malformed `--value-file` is refused the same way.
 - **A group briefing's plain-text email keeps its article links.** A group briefing written from a prompt rather than blocks was mailed with every link reduced to its label, so a member with HTML email turned off, or reading in a plain-text mail app, had no way to reach a cited story. Each link now reads `Source (URL)`, as personal briefings already did.
