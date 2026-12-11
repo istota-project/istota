@@ -157,6 +157,20 @@ def end_memberships_of_removed_account(conn, user_id: str) -> list[int]:
     return pids
 
 
+def alert_if_disable_left_ownerless(conn, user_id: str) -> None:
+    """After ``user_id``'s login was disabled, in the same transaction: tell
+    the admins about each group they owned that now has no enabled owner.
+    The disable itself is never refused for it (#1191), and it ends no
+    membership, so re-enabling the login restores the ownership."""
+    rows = conn.execute(
+        "SELECT DISTINCT group_id FROM group_members "
+        "WHERE user_id = ? AND ended_at IS NULL AND role = 'owner' ORDER BY group_id",
+        (user_id,),
+    ).fetchall()
+    alert_ownerless_groups(conn, [row["group_id"] for row in rows],
+                           user_id=user_id, cause="was disabled")
+
+
 def alert_ownerless_groups(conn, group_ids, *, user_id: str, cause: str) -> None:
     """A bell row for each admin about each of ``group_ids`` that `needs_owner`.
 
@@ -277,9 +291,16 @@ def change_membership(conn, config, group_id: str, user_id: str, *, actor_id: st
             if replacement_owner == user_id or replacement_owner not in members:
                 raise GroupError(422, "invalid_replacement", "Replacement owner must be another current member")
             _enabled_user(conn, config, replacement_owner)
-        if current and current["role"] == "owner" and role != "owner":
-            other_owners = [h for uid, h in members.items() if uid != user_id and h["role"] == "owner"]
-            if len(members) > 1 and not other_owners and replacement_owner is None:
+        live_owners = db.live_group_owners(conn, group_id)
+        losing_owner = bool(current and role != "owner" and user_id in live_owners)
+        if losing_owner:
+            # Counted with the live rule (#1191): a disabled owner manages
+            # nothing, and a disabled member is nobody left to manage, nor
+            # one who could be appointed in their place. Taking out an owner
+            # who is already disabled lowers no count and is never refused.
+            other_owners = [uid for uid in live_owners if uid != user_id]
+            others = [uid for uid in members if uid != user_id and db.is_group_member(conn, group_id, uid)]
+            if others and not other_owners and replacement_owner is None:
                 raise GroupError(409, "last_owner", "Appoint a replacement before removing the last owner")
         changed = False
         if replacement_owner is not None and members[replacement_owner]["role"] != "owner":
@@ -302,6 +323,10 @@ def change_membership(conn, config, group_id: str, user_id: str, *, actor_id: st
             changed = True
         if changed:
             pids = reconcile_rooms(conn, group_id, config)
+        if losing_owner:
+            # Reached only with no enabled member left to appoint.
+            alert_ownerless_groups(conn, [group_id], user_id=user_id,
+                                   cause="left the group" if role is None else "stopped owning it")
         result = _finish(conn, group_id) if changed else group
     group_rooms.signal_stopped_tasks(pids)
     return {**result, "changed": changed}

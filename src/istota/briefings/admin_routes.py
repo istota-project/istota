@@ -98,8 +98,8 @@ def _personal_view(conn, config, briefing):
 
 
 def _group_owners(conn, group_id):
-    return [member["user_id"] for member in db.group_membership_history(conn, group_id)
-            if member["role"] == "owner" and member["ended_at"] is None]
+    # The owners who can act on it (#1191): a disabled login owns nothing.
+    return db.live_group_owners(conn, group_id)
 
 
 def _group_view(conn, config, definition, groups):

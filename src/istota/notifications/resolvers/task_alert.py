@@ -35,6 +35,7 @@ Each producer writes here under its own key:
                                      raised once
 ``group-needs-owner:{group_id}``     for each admin: a group lost its
                                      last enabled owner to a removal
+                                     or a disabled login
                                      (``groups.service``), naming the
                                      group and the account
 ===================================  ==================================

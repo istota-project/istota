@@ -332,7 +332,7 @@ istota group kv-get ID NAMESPACE KEY         # Read the group's KV store, with w
 istota group kv-list ID NAMESPACE            # List a namespace, e.g. _memory_audit
 ```
 
-Creation requires at least one existing enabled owner. Use the current revision from `show` for mutations; adding a new member requires `--acknowledge-history`. Changing an existing member's role does not create a new membership period. The last owner cannot leave other members without a replacement appointed in the same operation. `--kind` is a display label; owners can manage the group through the web.
+Creation requires at least one existing enabled owner. Use the current revision from `show` for mutations; adding a new member requires `--acknowledge-history`. Changing an existing member's role does not create a new membership period. The last enabled owner cannot leave other enabled members without a replacement appointed in the same operation; a disabled owner or member does not count. `--kind` is a display label; owners can manage the group through the web.
 
 An id is lowercase letters, digits, `.`, `_` and `-`, 2 to 64 characters, starting with a letter or digit; `none` is reserved. There is no `delete`: membership is a history and an archived group's id is not reused. A failed storage seed does not undo creation; restore storage and run `ensure-storage`. See [groups](../features/groups.md).
 
