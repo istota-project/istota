@@ -38,6 +38,7 @@ from istota.lib.llm_json import candidate_json_blocks
 from istota.health._brain_call import call_health_brain
 from istota.health import db as health_db
 from istota.health.models import HealthContext, Panel
+from istota.health.units import convert_biomarker_value, same_unit
 
 
 logger = logging.getLogger(__name__)
@@ -424,6 +425,15 @@ def _sanity_check(biomarkers: list[dict], refs_by_name: dict[str, dict]) -> list
         ref = refs_by_name.get(name)
         if ref is None:
             continue
+        # The canonical ranges are in the marker's default unit, so a value
+        # in another unit is converted first, or not checked (ISSUE-1180).
+        comparable = val
+        unit = str(b.get("unit") or "")
+        default_unit = str(ref.get("default_unit") or "")
+        if unit.strip() and default_unit.strip() and not same_unit(unit, default_unit):
+            comparable = convert_biomarker_value(name, val, unit, default_unit)
+            if comparable is None:
+                continue
         # Use the widest canonical range (unisex if present, else sex-specific
         # min/max). This is a sanity check, not the final flag computation.
         lows = [
@@ -444,12 +454,12 @@ def _sanity_check(biomarkers: list[dict], refs_by_name: dict[str, dict]) -> list
         widest_high = max(highs) if highs else None
         # 10x outside the widest canonical bound is almost certainly an
         # OCR/parsing error (decimal place lost, unit confused).
-        if widest_high is not None and val > widest_high * 10:
+        if widest_high is not None and comparable > widest_high * 10:
             warnings.append(
                 f"{name}: value {val} {b.get('unit', '')} is far above the "
                 f"expected canonical range ({widest_high}). Possible OCR error.",
             )
-        elif widest_low is not None and widest_low > 0 and val < widest_low / 10:
+        elif widest_low is not None and widest_low > 0 and comparable < widest_low / 10:
             warnings.append(
                 f"{name}: value {val} {b.get('unit', '')} is far below the "
                 f"expected canonical range ({widest_low}). Possible OCR error.",

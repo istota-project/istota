@@ -49,9 +49,12 @@ from istota.health.serialize import (
 from istota.health.units import (
     all_units_agree,
     compute_bmi,
-    compute_flag,
     finite_float,
+    flag_biomarker,
+    common_unit,
     pick_canonical_range,
+    range_in_unit,
+    same_unit,
     widest_canonical_range,
 )
 from istota.notifications.resolvers import health_panel as notification_health_panel
@@ -776,19 +779,11 @@ async def api_replace_biomarkers(
                 ref = health_db.find_biomarker_ref_by_alias(conn, str(b["name"]))
                 low = b.get("ref_range_low")
                 high = b.get("ref_range_high")
-                canonical_low = canonical_high = None
-                if ref is not None:
-                    canonical_low, canonical_high = pick_canonical_range(ref, sex)
-                # Flag against canonical ranges (preferred) when available,
-                # falling back to lab-printed range. ``C`` from the lab is
-                # preserved.
-                flag_low = canonical_low if canonical_low is not None else low
-                flag_high = canonical_high if canonical_high is not None else high
-                computed_flag = compute_flag(
-                    b["value"],
-                    low=flag_low,
-                    high=flag_high,
-                    lab_flag=b.get("flag"),
+                # ``C`` from the lab is preserved.
+                unit = "" if b["unit"] is None else str(b["unit"])
+                computed_flag = flag_biomarker(
+                    ref, sex, b["value"], unit,
+                    lab_low=low, lab_high=high, lab_flag=b.get("flag"),
                 )
                 enriched.append({
                     "name": ref.name if ref else str(b["name"]),
@@ -796,7 +791,7 @@ async def api_replace_biomarkers(
                         ref.display_name if ref else None
                     ),
                     "value": b["value"],
-                    "unit": str(b["unit"]),
+                    "unit": unit,
                     "ref_range_low": low,
                     "ref_range_high": high,
                     "flag": computed_flag,
@@ -1122,6 +1117,14 @@ async def api_biomarker_trend(
     if ref is not None:
         canonical_low, canonical_high = pick_canonical_range(ref, sex)
         canonical_unit = ref.default_unit
+        # Points all in one other unit: the band and the axis label follow
+        # them, or the chart shades 70 to 99 under points near 5 (ISSUE-1180).
+        shared = common_unit(units)
+        if shared is not None and not same_unit(shared, ref.default_unit):
+            canonical_unit = shared
+            canonical_low, canonical_high = range_in_unit(
+                ref, canonical_low, canonical_high, shared, rounded=True,
+            )
     return {
         "name": canonical_name,
         "display_name": ref.display_name if ref else canonical_name,
@@ -1214,10 +1217,11 @@ async def api_labs_matrix(
                 bs = health_db.list_biomarkers_for_panel(conn, p.id)
                 values[p.id] = {}
                 for b in bs:
-                    marker_meta.setdefault(
+                    meta = marker_meta.setdefault(
                         b.name,
-                        {"display_name": b.display_name, "unit": b.unit},
+                        {"display_name": b.display_name, "unit": b.unit, "units": {}},
                     )
+                    meta["units"].setdefault(b.unit or "", None)
                     values[p.id][b.name] = {
                         "value": b.value,
                         "unit": b.unit,
@@ -1249,11 +1253,18 @@ async def api_labs_matrix(
             cat_order.append(cat)
             cat_markers[cat] = []
         low = high = None
+        unit = (ref.default_unit if ref else None) or meta.get("unit") or ""
         if ref is not None:
             if sex:
                 low, high = pick_canonical_range(ref, sex)
             else:
                 low, high = widest_canonical_range(ref)
+            # Every value in one other unit: label the row with it and give
+            # the range in it, rather than mg/dL beside mmol/L values.
+            shared = common_unit(meta["units"])
+            if shared is not None and not same_unit(shared, ref.default_unit):
+                unit = shared
+                low, high = range_in_unit(ref, low, high, unit, rounded=True)
         cat_markers[cat].append({
             "name": name,
             "display_name": (
@@ -1261,9 +1272,7 @@ async def api_labs_matrix(
                 or meta.get("display_name")
                 or name
             ),
-            "unit": (
-                (ref.default_unit if ref else None) or meta.get("unit") or ""
-            ),
+            "unit": unit,
             "ref_range_low": low,
             "ref_range_high": high,
             "category": cat,
