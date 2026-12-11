@@ -9412,6 +9412,10 @@ def _chat_update_room(
         # in a shared room they are the host's. Colour and hiding stay per
         # member. Checked before any write, so a refused body changes nothing.
         if name is not None or any(v is not _UNSET for v in (model, effort, brain, provider)):
+            # The handle outlives membership (a hidden Talk-backed room), so
+            # ask for current membership as `push_notifications` does.
+            if not db.is_room_member(conn, room.token, username):
+                raise _RoomSettingsRefused(room_policy.NOT_A_MEMBER_REFUSAL)
             refusal = room_policy.settings_refusal(conn, room.token, username)
             if refusal:
                 raise _RoomSettingsRefused(refusal)
