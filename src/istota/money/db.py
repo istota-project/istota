@@ -133,6 +133,8 @@ CREATE TABLE IF NOT EXISTS invoice_lines (
     invoice_number TEXT NOT NULL REFERENCES invoices(number),
     entry_uid TEXT NOT NULL REFERENCES work_entries(uid),
     active INTEGER NOT NULL DEFAULT 1,
+    -- The line as issued, JSON; NULL on an invoice issued before snapshots.
+    line TEXT,
     PRIMARY KEY (invoice_number, entry_uid)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_invoice_lines_one_active
@@ -176,6 +178,7 @@ def init_db(db_path: Path | str) -> None:
         sqlite_util.add_columns(
             conn, "invoices", {"income_lines": "TEXT NOT NULL DEFAULT '{}'"}, commit=True,
         )
+        sqlite_util.add_columns(conn, "invoice_lines", {"line": "TEXT"}, commit=True)
         # Portfolio schema family (runtime import: portfolio pulls in the
         # importers package, which must not load at db-module import time).
         from istota.money import portfolio

@@ -446,7 +446,7 @@
           >
           <span
             class="work-amount num"
-            title={entry.invoice
+            title={entry.invoice && !entry.amount_as_billed
               ? 'Computed at the current rate — the invoice is the record of what was billed.'
               : undefined}
           >
