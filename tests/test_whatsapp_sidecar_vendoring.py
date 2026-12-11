@@ -2335,8 +2335,8 @@ class TestTheLoggedOutBackoff:
         )
 
     def test_the_dead_socket_is_dropped_before_the_wait(self):
-        """`send`'s `if (!this.sock)` guard is the only thing answering a send
-        with a definite `not_connected`; left in place, a send during the wait
+        """`send`'s `connected()` guard answers a send with a definite
+        `not_connected`; with the socket left in place, a send during the wait
         reaches `sendMessage` on a dead socket and settles the ledger
         `unknown`. It is also what makes `mine()` false, which is what stops a
         late `creds.update` moving the credential the wait fingerprints."""
@@ -3896,6 +3896,7 @@ class TestTheSidecarsOutboundMedia:
             "const link = {greeted: true, send: (t, f) => {"
             " answers.push(Object.assign({type: t}, f)); return true; }};"
             "const s = new m.Session(link);"
+            "s.open = true;"
             "s.sock = {sendMessage: async (to, c) => {"
             " contents.push(Object.keys(c).sort());"
             " return {key: {id: 'id' + contents.length}, message: {}}; }};"
@@ -4695,3 +4696,85 @@ class TestAMentionOrAQuoteOnMediaIsRead:
 
         assert frame["mentions_bot"] is True
         assert frame["reply_to_message_id"] == "Q1"
+
+
+class TestASendWhileTheSessionIsDownIsRefusedDefinitely:
+    """ISSUE-1227: a send during a reconnect backoff reached `sendMessage` on
+    the closed socket, Baileys threw `Connection Closed` (428) before writing
+    anything, and the catch answered `definite: false`, so the ledger read
+    "delivery unknown" for a message WhatsApp never received. `send` and
+    `react` now refuse while the session is not open, which also covers a new
+    socket that has not finished connecting. The closed socket itself is
+    kept: dropping it would also drop the paired account's ids (`botIds`)
+    and every late event `mine()` admits, for the whole backoff.
+    """
+
+    _PRELUDE = (
+        "const m = require({program});"
+        "const answers = []; global.setTimeout = () => 0;"
+        "const link = {{greeted: true, send: (t, f) => {{"
+        " answers.push(Object.assign({{type: t}}, f)); return true; }}, hold: () => true}};"
+        "const s = new m.Session(link);"
+        "const closed = new Error('Connection Closed'); closed.output = {{statusCode: 428}};"
+        "const writes = [];"
+        "const dead = {{sendMessage: async (to, c) => {{ writes.push(to); throw closed; }}}};"
+        "const live = {{sendMessage: async (to, c) => {{ writes.push(to);"
+        " return {{key: {{id: 'OUT1'}}, message: {{}}}}; }}}};"
+        "const baileys = {{DisconnectReason: {{loggedOut: 401, connectionReplaced: 440}}}};"
+        "const payload = {{request_id: 'r1', to: '1@s.whatsapp.net', text: 'hi',"
+        " kind: 'service'}};"
+    )
+
+    def _go(self, tmp_path, body):
+        session = tmp_path / "session"
+        session.mkdir(exist_ok=True)
+        script = self._PRELUDE.format(program=json.dumps(str(PROGRAM))) + body
+        return TestTheLoggedOutBackoff._run(script, session_dir=session)
+
+    @pytest.mark.parametrize("status", [428, 408, 500])
+    def test_a_send_in_the_backoff_is_a_definite_not_connected(self, tmp_path, status):
+        out = self._go(tmp_path, (
+            "dead.user = {id: '15550000000:3@s.whatsapp.net', lid: '99999:3@lid'};"
+            "s.sock = dead; s.open = true;"
+            "s.onConnection({connection: 'close',"
+            f" lastDisconnect: {{error: {{output: {{statusCode: {status}}}}}}}}}, baileys);"
+            "answers.length = 0;"
+            "s.send(payload).then(() => process.stdout.write(JSON.stringify("
+            " {answers, writes, bot: s.botIds()})));"
+        ))
+
+        # The paired account is still known, so a mention in a message
+        # already on the inbound chain still addresses the bot.
+        assert out["bot"] == ["15550000000:3@s.whatsapp.net", "99999:3@lid"]
+        assert out["writes"] == []
+        assert out["answers"] == [{
+            "type": "send_result", "request_id": "r1", "ok": False,
+            "reason": "not_connected", "definite": True,
+        }]
+
+    def test_a_socket_that_has_not_opened_yet_refuses_too(self, tmp_path):
+        out = self._go(tmp_path, (
+            "s.sock = dead;"
+            "s.send(payload).then(() => s.react({request_id: 'r2',"
+            " to: '1@s.whatsapp.net', message_id: 'IN1', reaction: 'x'}))"
+            ".then(() => process.stdout.write(JSON.stringify({answers, writes})));"
+        ))
+
+        assert out["writes"] == []
+        assert [(a["request_id"], a["reason"], a["definite"]) for a in out["answers"]] == [
+            ("r1", "not_connected", True), ("r2", "not_connected", True),
+        ]
+
+    def test_an_open_session_sends(self, tmp_path):
+        out = self._go(tmp_path, (
+            "s.sock = live;"
+            "s.onConnection({connection: 'open'}, baileys); answers.length = 0;"
+            "s.send(payload).then(() => process.stdout.write(JSON.stringify("
+            " {answers, writes})));"
+        ))
+
+        assert out["writes"] == ["1@s.whatsapp.net"]
+        assert out["answers"] == [{
+            "type": "send_result", "request_id": "r1", "ok": True,
+            "message_id": "OUT1",
+        }]

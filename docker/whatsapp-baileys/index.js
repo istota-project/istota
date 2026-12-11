@@ -2518,7 +2518,7 @@ class Session {
       // systemd restarts the unit, it reconnects, and its `ready` clears the
       // latch.
       this.stopping = true;
-      // **Dropped, not merely stopped.** `send`'s `if (!this.sock)` guard is
+      // **Dropped, not merely stopped.** `send`'s `connected()` guard is
       // the only thing that answers a send with a definite `not_connected`;
       // with the socket left in place a send reaches `sendMessage` on a dead
       // one and settles the ledger `unknown`, the one state an operator
@@ -2586,7 +2586,11 @@ class Session {
     }
     // Transient. Reconnecting is this process's job, not the daemon's: the
     // daemon's supervisor respawns a sidecar that *exits*, and exiting here
-    // would throw away a live socket and a warm session for a blip.
+    // would throw away a live socket and a warm session for a blip. The
+    // closed socket stays `this.sock` until `start()` replaces it, so its
+    // late events still pass `mine()` and `botIds()` still names the paired
+    // account; `connected()` is what refuses a send in the meantime
+    // (ISSUE-1227).
     this.transientCloses += 1;
     const delay = transientReconnectDelayMs(this.transientCloses);
     this.link.send(MSG_FATAL, {
@@ -3022,7 +3026,7 @@ class Session {
       log('warn', 'a reaction arrived with no request id');
       return;
     }
-    if (!this.sock) {
+    if (!this.connected()) {
       this.answer(requestId, { ok: false, reason: 'not_connected', definite: true });
       return;
     }
@@ -3323,6 +3327,18 @@ class Session {
     }
   }
 
+  /*
+   * Whether a send can reach WhatsApp now. A socket alone is not enough: a
+   * transient close keeps the closed one through the reconnect backoff, and
+   * one `start()` has just made is not open yet. Baileys refuses a send on
+   * either with 428 before writing anything (ISSUE-1227). Refusing here is a
+   * definite `not_connected`, which the ledger records as `failed`; the
+   * library's throw would be ambiguous and settle `unknown`.
+   */
+  connected() {
+    return Boolean(this.sock) && this.open;
+  }
+
   async send(payload) {
     const requestId = payload && payload.request_id;
     if (typeof requestId !== 'string' || !requestId) {
@@ -3337,7 +3353,7 @@ class Session {
       this.answer(requestId, { ok: false, reason: 'rejected', definite: true });
       return;
     }
-    if (!this.sock) {
+    if (!this.connected()) {
       this.answer(requestId, { ok: false, reason: 'not_connected', definite: true });
       return;
     }

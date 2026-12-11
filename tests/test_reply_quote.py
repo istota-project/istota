@@ -387,6 +387,7 @@ class TestTheBridgeQuotes:
             " answers.push(Object.assign({type: t}, f)); return true; }};"
             + remembered +
             "const s = new m.Session(link);"
+            "s.open = true;"
             "s.sock = {sendMessage: async (to, c, o) => {"
             " sends.push({keys: Object.keys(c).sort(),"
             "  quoted: o && o.quoted ? o.quoted.key.id : null,"
