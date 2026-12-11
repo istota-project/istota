@@ -1507,6 +1507,30 @@ class TestAFailedCatchUpLeavesTheRoomOwedAFetch:
         assert cursor == 182
 
     @pytest.mark.asyncio
+    async def test_a_page_talk_returned_short_does_not_strand_the_gap(self, config):
+        """ISSUE-1235: Talk drops a hidden comment from a window it read whole,
+        so the catch-up's first page came back short and the read stopped; the
+        next relayed payload then moved the cursor past the rest."""
+        from tests.support.talk_chat_paging import client_over
+
+        client = client_over(config, list(range(101, 501)), hidden={150})
+        client.get_participants = AsyncMock(return_value=[
+            {"actorId": "alice", "actorType": "users", "displayName": "Alice"},
+            {"actorId": "istota", "actorType": "users", "displayName": "Istota"},
+        ])
+        client.send_message = AsyncMock(return_value={"id": 9999})
+        sup = await self._armed(config, client)
+
+        await sup.catch_up("grp")
+        sup.mark_dirty("grp", watcher_token="grp", comments=[_comment(501)])
+        await sup._drain_once()
+
+        cursor, cached = self._cursor_and_cached(config)
+        expected = set(range(101, 502)) - {150}
+        assert expected <= cached, sorted(expected - cached)[:5]
+        assert cursor == 501
+
+    @pytest.mark.asyncio
     async def test_a_failed_catch_up_does_not_wake_the_drain(self, config):
         """Owed a fetch, not handed a hot retry against a server that just
         failed: the bit waits for the next event or reconciliation, the way a

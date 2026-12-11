@@ -39,6 +39,24 @@ def _write_data(response, what: str) -> dict:
     return data if isinstance(data, dict) else {}
 
 
+def _last_given(response) -> int | None:
+    """The last comment a chat read covered, from ``X-Chat-Last-Given``.
+
+    Talk drops expired and invisible comments from the body of a window it
+    read whole, so a page can come back short, or empty, with more after it.
+    This header names the last comment the window held, hidden or not, and is
+    the only safe place to page on (ISSUE-1235). ``None`` when it is absent.
+    """
+    raw = response.headers.get("X-Chat-Last-Given")
+    if not isinstance(raw, str):
+        return None
+    raw = raw.strip()
+    # `isdigit` alone accepts "²", which `int` then refuses.
+    if not (raw.isascii() and raw.isdigit()):
+        return None
+    return int(raw)
+
+
 def _resolve_param(key: str, param: dict, bot_username: str | None) -> str | None:
     """Render a single Nextcloud Talk rich-object param to its display form.
 
@@ -802,14 +820,21 @@ class TalkClient:
             messages = ocs_data(
                 response, f"full history {conversation_token}", default=[],
             )
-            if not messages:
-                break
-
             # API returns newest-first; collect all then reverse at end
             all_messages.extend(messages)
-            # The last item in the batch (oldest) — go further back
-            last_known_id = messages[-1]["id"]
 
+            # A short page is not the end when the header is there: only a
+            # 304 is. Without it, the oldest message returned and a short page
+            # are all there is to go on.
+            given = _last_given(response)
+            if given is not None:
+                if last_known_id is not None and given >= last_known_id:
+                    break
+                last_known_id = given
+                continue
+            if not messages:
+                break
+            last_known_id = messages[-1]["id"]
             if len(messages) < batch_size:
                 break
 
@@ -823,7 +848,12 @@ class TalkClient:
     ) -> list[dict]:
         """Fetch messages newer than since_id by paginating forward.
 
-        Returns messages in oldest-first order. ``max_pages`` and a short
+        Returns messages in oldest-first order, read until Talk answers 304,
+        which costs one request more than the pages that held messages: a
+        short page proves nothing when Talk can drop comments from the body.
+        A failure on any request, that last one included, raises and discards
+        what was read, so the caller refetches from the same cursor.
+        ``max_pages`` and a short
         ``timeout`` bound a caller that needs only the first few messages
         (the answer-quote check, ISSUE-641).
         """
@@ -857,15 +887,22 @@ class TalkClient:
                 response, f"messages since {since_id} in {conversation_token}",
                 default=[],
             )
+            all_messages.extend(messages)
+            if max_pages is not None and pages >= max_pages:
+                break
+
+            # Paged on the header, so a window Talk returned short reads on
+            # rather than leaving the rest above the cursor (ISSUE-1235).
+            given = _last_given(response)
+            if given is not None:
+                if given <= current_id:
+                    break
+                current_id = given
+                continue
             if not messages:
                 break
-
-            all_messages.extend(messages)
             current_id = messages[-1]["id"]
-
             if len(messages) < batch_size:
-                break
-            if max_pages is not None and pages >= max_pages:
                 break
 
         return all_messages

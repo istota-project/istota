@@ -13,6 +13,7 @@ from istota.nextcloud.talk import (
     truncate_message,
 )
 from istota.config import Config, NextcloudConfig
+from tests.support.talk_chat_paging import client_over
 
 
 @pytest.fixture
@@ -611,6 +612,101 @@ class TestFetchMessagesSince:
             result = await client.fetch_messages_since("room1", since_id=10, batch_size=2)
 
         assert [m["id"] for m in result] == [11, 12, 13]
+
+
+class TestPagingPastHiddenComments:
+    """A page Talk returns short is not the end of the read (ISSUE-1235)."""
+
+    @pytest.mark.asyncio
+    async def test_fetch_messages_since_reads_past_a_page_with_a_hidden_comment(self, config):
+        comments = list(range(101, 501))
+        talk = client_over(config, comments, hidden={150})
+
+        ids = [m["id"] for m in await talk.fetch_messages_since("room", since_id=100)]
+
+        assert ids == [c for c in comments if c != 150]
+
+    @pytest.mark.asyncio
+    async def test_fetch_messages_since_reads_past_a_window_with_nothing_visible(self, config):
+        comments = list(range(101, 305))
+        hidden = set(range(101, 301))
+        talk = client_over(config, comments, hidden=hidden)
+
+        ids = [m["id"] for m in await talk.fetch_messages_since("room", since_id=100)]
+
+        assert ids == [301, 302, 303, 304]
+
+    @pytest.mark.asyncio
+    async def test_fetch_full_history_reads_past_a_page_with_a_hidden_comment(self, config):
+        comments = list(range(1, 451))
+        talk = client_over(config, comments, hidden={400})
+
+        ids = [m["id"] for m in await talk.fetch_full_history("room")]
+
+        assert ids == [c for c in comments if c != 400]
+
+    @staticmethod
+    def _scripted(config, responses):
+        """A client answering `responses` in order; returns (client, requests)."""
+        import httpx
+
+        requests = []
+
+        def handler(request):
+            requests.append(dict(request.url.params))
+            return responses[len(requests) - 1]
+
+        talk = TalkClient(config)
+        talk._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        return talk, requests
+
+    @staticmethod
+    def _page(ids, last_given):
+        import httpx
+
+        body = {"ocs": {"meta": {"status": "ok", "statuscode": 200}, "data": [
+            {"id": i, "message": f"m{i}"} for i in ids
+        ]}}
+        return httpx.Response(200, json=body, headers={"X-Chat-Last-Given": last_given})
+
+    @pytest.mark.asyncio
+    async def test_a_header_that_does_not_move_forward_ends_the_read(self, config):
+        talk, requests = self._scripted(config, [self._page([], "100")])
+
+        assert await talk.fetch_messages_since("room", since_id=100) == []
+        assert len(requests) == 1
+
+    @pytest.mark.asyncio
+    async def test_a_header_that_does_not_move_back_ends_the_history_read(self, config):
+        talk, requests = self._scripted(config, [
+            self._page([12, 11], "10"), self._page([], "10"),
+        ])
+
+        ids = [m["id"] for m in await talk.fetch_full_history("room")]
+
+        assert ids == [11, 12]
+        assert len(requests) == 2
+
+    @pytest.mark.asyncio
+    async def test_max_pages_still_bounds_a_read_carrying_the_header(self, config):
+        talk, requests = self._scripted(config, [self._page([101, 103], "103")])
+
+        ids = [m["id"] for m in await talk.fetch_messages_since(
+            "room", since_id=100, max_pages=1,
+        )]
+
+        assert ids == [101, 103]
+        assert len(requests) == 1
+
+    @pytest.mark.asyncio
+    async def test_a_header_that_is_not_a_plain_number_is_ignored(self, config):
+        # Bytes, as a server sends them: httpx will not encode a non-ASCII str.
+        talk, requests = self._scripted(config, [self._page([101], "²".encode())])
+
+        ids = [m["id"] for m in await talk.fetch_messages_since("room", since_id=100)]
+
+        assert ids == [101]
+        assert len(requests) == 1
 
 
 class TestCleanMessageContent:
