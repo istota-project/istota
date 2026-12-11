@@ -167,6 +167,9 @@ MODES = {
     "local-no-port": dict(ingress="local", hostname="localhost"),
     "direct-acme": dict(ingress="direct", hostname="istota.example.com", tls_cert_source="acme"),
     "direct-files": dict(ingress="direct", hostname="istota.example.com", tls_cert_source="files"),
+    # A public port behind TLS: DOMAIN is the bare name certbot and the
+    # self-signed certificate take (#1206).
+    "direct-public-port": dict(ingress="direct", hostname="istota.example.com:8443", tls_cert_source="acme"),
     "proxied": dict(ingress="proxied", hostname="istota.example.com", upstream_proxy="192.0.2.10",
                     listen_addr="10.0.0.5", listen_port=8080, tls_cert_source=""),
     "proxied-port": dict(ingress="proxied", hostname="istota.example.com", upstream_proxy="192.0.2.0/28",
@@ -174,6 +177,8 @@ MODES = {
     "proxied-files": dict(ingress="proxied", hostname="istota.example.com", upstream_proxy="192.0.2.10",
                           listen_addr="10.0.0.5", listen_port=8443, tls_cert_source="files"),
     "proxied-self-signed": dict(ingress="proxied", hostname="istota.example.com", upstream_proxy="192.0.2.10",
+                                listen_addr="10.0.0.5", listen_port=8443, tls_cert_source="self-signed"),
+    "proxied-public-port": dict(ingress="proxied", hostname="istota.example.com:8443", upstream_proxy="192.0.2.10",
                                 listen_addr="10.0.0.5", listen_port=8443, tls_cert_source="self-signed"),
     "nextcloud-browser": dict(ingress="local", hostname="localhost:8080",
                               nextcloud_url="https://cloud.example.com", profiles=("browser", "signaling")),
