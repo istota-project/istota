@@ -47,6 +47,56 @@ class OptionShapedInput(RefusedInput):
     """
 
 
+class KeyNotSent(RuntimeError):
+    """xdotool pressed nothing: it rejected the key name, or failed outright.
+
+    For a name it does not know, xdotool prints `No such key name 'Enter'.
+    Ignoring it.` on stderr, sends nothing and exits 0; only a malformed
+    sequence such as `Ctrl-a` exits non-zero. Measured on the shipped build
+    (ISSUE-1228). So key_native() reads stderr as well as the exit status.
+    Not a RefusedInput: the value has already been handed to xdotool, and a
+    display that cannot be opened lands here too.
+    """
+
+
+#: Names a model writes for keys whose X keysym is spelled otherwise, matched
+#: case-insensitively on each `+`-separated part, plus the common keysyms
+#: themselves, since X key names are case-sensitive and `escape` is not one.
+#: Anything else goes to xdotool as given, and a name it rejects raises
+#: KeyNotSent.
+KEY_ALIASES = {
+    "return": "Return",
+    "tab": "Tab",
+    "escape": "Escape",
+    "delete": "Delete",
+    "home": "Home",
+    "end": "End",
+    "up": "Up",
+    "down": "Down",
+    "left": "Left",
+    "right": "Right",
+    "page_up": "Page_Up",
+    "page_down": "Page_Down",
+    "enter": "Return",
+    "esc": "Escape",
+    "arrowup": "Up",
+    "arrowdown": "Down",
+    "arrowleft": "Left",
+    "arrowright": "Right",
+    "pageup": "Page_Up",
+    "pagedown": "Page_Down",
+    "pgup": "Page_Up",
+    "pgdn": "Page_Down",
+    "spacebar": "space",
+    "backspace": "BackSpace",
+}
+
+
+def keysym_sequence(key):
+    """`key` with each `+`-separated part mapped through KEY_ALIASES."""
+    return "+".join(KEY_ALIASES.get(part.lower(), part) for part in key.split("+"))
+
+
 class UnsafeUrl(RefusedInput):
     """A string navigate() will not type into Chrome's address bar.
 
@@ -665,13 +715,23 @@ def key_native(key, *, display):
     because it is the one of the three that reports a *distance* moved, and
     `presses: 3` against a display we could not aim at is a claim about the
     page rather than about a keystroke.
+
+    Common names (`Enter`, `Esc`, `ArrowDown`) are mapped to their keysyms
+    first, and a name xdotool rejects raises KeyNotSent rather than passing
+    for a press. Callers that need the name actually sent use
+    keysym_sequence() on the same input.
     """
-    key = literal_arg(key, "key")
+    key = keysym_sequence(literal_arg(key, "key"))
     focused = focus_chrome(display=display)
-    subprocess.run(
+    result = subprocess.run(
         ["xdotool", "key", "--clearmodifiers", "--", key],
         env={**os.environ, "DISPLAY": display}, timeout=5, capture_output=True,
     )
+    stderr = (result.stderr or b"").decode("utf-8", "replace").strip()
+    if result.returncode != 0 or "No such key name" in stderr:
+        raise KeyNotSent(
+            f"xdotool did not press {key!r}: {stderr or f'exit {result.returncode}'}"
+        )
     return focused
 
 

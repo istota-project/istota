@@ -125,6 +125,7 @@ src/istota/
 │   ├── veto.py           # `!<bot> off|on`, the one-time announcement, and the room-notices queue → transport.md
 │   ├── private_replies.py  # What a shared room has for one member, in their own private room: resolver, delivery, linking, whispers, held posts, guest proposals, My notes → transport.md
 │   ├── lookup.py         # Finding a room a person named, among their own rooms → transport.md
+│   ├── account_removal.py  # A removed account taken out of every room: rosters, handles, host seats; no room or message deleted → transport.md
 │   ├── surfaces.py       # What role each surface plays in the room model, in one table → leaf-modules.md
 │   └── provision.py      # Default Talk rooms (general/logs/alerts) for a user → leaf-modules.md
 ├── groups/               # Human groups: policy, service (membership, roles, archive transactions), rooms (group-owned rooms), memory (the notebook), files (web file events), system (All users), routes → web-ui.md, transport.md

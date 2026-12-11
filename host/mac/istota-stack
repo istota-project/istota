@@ -2034,12 +2034,48 @@ require_backups() {
     done
 }
 
+# The port the backed-up stack's nginx published on, from the .env copy the
+# VM's restore installs: the set in effect on the restored config's day, the
+# newest at or before it, else the newest (workspace_restore.stack_files). The
+# config's day is --date, else the newest with a config copy. Prints nothing
+# without a copy, or for a publish that is not a port create would take.
+backup_publish_port() {
+    local root="$1/Backups/config" date="$2" dir day config_day="$2" chosen="" newest="" publish port
+    if [ -z "$date" ]; then
+        for dir in "$root"/[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]; do
+            [ -d "$dir" ] || continue
+            if [ -e "${dir}/config.toml" ] || [ -L "${dir}/config.toml" ] \
+                    || [ -e "${dir}/config.toml.age" ] || [ -L "${dir}/config.toml.age" ]; then
+                config_day="${dir##*/}"
+            fi
+        done
+    fi
+    for dir in "$root"/[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]; do
+        [ -d "$dir" ] || continue
+        if [ -e "${dir}/stack.env" ] || [ -L "${dir}/stack.env" ] \
+                || [ -e "${dir}/host.env" ] || [ -L "${dir}/host.env" ]; then
+            day="${dir##*/}"
+            newest="$dir"
+            if [ -n "$config_day" ] && ! [[ "$day" > "$config_day" ]]; then chosen="$dir"; fi
+        fi
+    done
+    [ -n "$chosen" ] || chosen="$newest"
+    [ -n "$chosen" ] && [ -f "${chosen}/stack.env" ] || return 0
+    publish="$(sed -n 's/^NGINX_PUBLISH=//p' "${chosen}/stack.env" 2>/dev/null | tail -n 1)"
+    case "$publish" in 127.0.0.1:*:80) ;; *) return 0 ;; esac
+    port="${publish#127.0.0.1:}"
+    port="${port%:80}"
+    valid_port "$port" && [ "$port" -ge 1024 ] || return 0
+    case " ${BROWSER_PORTS} " in *" ${port} "*) return 0 ;; esac
+    printf '%s\n' "$port"
+}
+
 # A new VM from the folder's backups: the old VM deleted (asked first), a VM
 # made without the setup questions, then in it the master key from the
 # Keychain on stdin, the config copy and the databases, and the stack started.
 # Every refusal that does not need the VM comes before the delete.
 cmd_restore() {
-    local date="" force="" no_start="" folder="" create_args=()
+    local date="" force="" no_start="" folder="" port="" backup_port="" create_args=()
     while [ "$#" -gt 0 ]; do
         case "$1" in
             --date)
@@ -2050,6 +2086,7 @@ cmd_restore() {
             --workspace|--port|--cpus|--memory|--disk|--tag|--repo|--signing-key|--appliance)
                 [ "$#" -ge 2 ] || usage_error "$1 needs a value"
                 [ "$1" != --workspace ] || folder="$2"
+                [ "$1" != --port ] || port="$2"
                 create_args+=("$1" "$2"); shift 2 ;;
             *) usage_error "restore takes no '$1'" ;;
         esac
@@ -2059,6 +2096,17 @@ cmd_restore() {
         *) usage_error "--date takes YYYY-MM-DD, not '${date}'" ;;
     esac
     [ -n "$folder" ] || folder="$(workspace_or_default)"
+    # The restored .env publishes nginx where the old VM did, and nothing on
+    # this path moves it (#1223): the new VM forwards that port.
+    backup_port="$(backup_publish_port "$folder" "$date")"
+    if [ -n "$backup_port" ]; then
+        if [ -z "$port" ]; then
+            create_args+=(--port "$backup_port")
+        elif valid_port "$port" && [ "$port" -ge 1024 ] && [ "$port" != "$backup_port" ] \
+                && case " ${BROWSER_PORTS} " in *" ${port} "*) false ;; *) true ;; esac; then
+            fail "$EX_CONFIG" "the backed-up stack serves its web page on port ${backup_port}, and a restore puts it back as it was. Restore without --port, write the stack's credentials with \`istota-stack put-files\`, then move it with \`istota-stack set-port ${port}\`. Nothing was changed."
+        fi
+    fi
     create_settings ${create_args[@]+"${create_args[@]}"} --workspace "$folder" --no-setup
 
     require_mac
@@ -2096,6 +2144,12 @@ cmd_restore() {
             1) fail "$EX_CONFIG" "the login Keychain's master key (${KEYCHAIN_SERVICE}, ${KEYCHAIN_ACCOUNT}) is not the running ${INSTANCE}'s, whose snapshots are in ${folder}: restored with it, every stored credential would be unreadable. Nothing was changed. If the Keychain's key is the right one, \`istota-stack destroy --force\` first." ;;
             2) fail "$EX_CONFIG" "could not read the running ${INSTANCE}'s master key to check that the login Keychain's copy is it. Nothing was changed. Start its stack (\`istota-stack up\`) and run this again, or \`istota-stack stop\` the VM to restore without the check." ;;
         esac
+    fi
+    # create would refuse a taken port only once the old VM is gone. A running
+    # VM may hold it itself, through Lima forwarding what its guest listens on,
+    # so it is checked here only with no VM running.
+    if [ "$status" != Running ]; then
+        require_port_free "$CREATE_PORT" "Stop that, then run this again."
     fi
     if [ -n "$status" ]; then
         log "a restore makes a new VM; ${INSTANCE} goes first, with anything it holds that is newer than the backup"

@@ -1082,9 +1082,10 @@ def delete_profile(db_path: Path, user_id: str) -> bool:
     holds (`credentials.user_removal`: the sign-in identity, the Google and
     Nextcloud OAuth tokens, mail accounts, the `secrets` rows with the vault,
     wallet cards and push devices), the managed-field record, the scheduled
-    jobs, the briefing schedules and the resources, and the account leaves the
-    system groups. The location receiver is signalled to
-    rebuild its token map.
+    jobs, the briefing schedules and the resources. The account leaves the
+    system groups, every other group (`groups.service`, never refused for a
+    last owner) and every room (`rooms.account_removal`). The location
+    receiver is signalled to rebuild its token map.
 
     The avatar delete rides this function's own connection, inside the same
     transaction. A *second* connection opened here would wait out the 30s busy
@@ -1169,9 +1170,18 @@ def delete_profile(db_path: Path, user_id: str) -> bool:
         )
         from .groups.system import sync_account_membership
         sync_account_membership(conn, user_id, enabled=False)
+        # After the profile row, so the admin alert for an ownerless group is
+        # not written to the account being removed (#1250).
+        from .groups.service import end_memberships_of_removed_account  # noqa: PLC0415
+        from .rooms.account_removal import leave_every_room  # noqa: PLC0415
+
+        stopped = end_memberships_of_removed_account(conn, user_id)
+        leave_every_room(conn, user_id)
         removed = cur.rowcount > 0
+    from istota.groups.rooms import signal_stopped_tasks  # noqa: PLC0415
     from istota.location import ingest_signal  # noqa: PLC0415
 
+    signal_stopped_tasks(stopped)
     # After the commit, so the receiver's rebuild cannot read the rows back.
     ingest_signal.signal_reload(db_path)
     return removed

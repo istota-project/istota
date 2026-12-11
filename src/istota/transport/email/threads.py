@@ -935,12 +935,19 @@ def host_asked(conn, config: "Config", room_token: str | None, task, plan) -> bo
 
 
 def find_host(conn, room_token: str) -> str | None:
-    """The room's host: the policy's, else its creator, as `find_thread_room`."""
+    """The room's host: the policy's, else its creator, as `find_thread_room`.
+
+    The creator only while still on the room's roster: a removed account is
+    taken off it (#1250), and one re-created under the id must not receive
+    the old thread's mail as its host.
+    """
     room = db.get_room(conn, room_token)
     if room is None:
         return None
     policy = room_policy.get_policy(conn, room_token)
-    return policy.host_user_id if policy and policy.host_user_id else room.user_id
+    if policy and policy.host_user_id:
+        return policy.host_user_id
+    return room.user_id if db.is_room_member(conn, room_token, room.user_id) else None
 
 
 def reply_all(
