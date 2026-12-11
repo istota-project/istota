@@ -1301,6 +1301,9 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
         """
     )
 
+    # Before anything below writes a `messages` row: those writers take their
+    # id from this counter.
+    _migrate_id_high_water(conn)
     _migrate_processed_emails_uidvalidity(conn)
     _migrate_unified_rooms(conn)
     _migrate_scheduled_transcript_cleanup(conn)
@@ -3815,8 +3818,8 @@ def _insert_recovered_message(
     task_id) unique index. Returns 1 if a row was inserted, else 0."""
     cur = conn.execute(
         "INSERT OR IGNORE INTO messages "
-        "(room_token, role, body, task_id, origin_surface, created_at) "
-        "VALUES (?, ?, ?, ?, ?, COALESCE(?, datetime('now')))",
+        "(id, room_token, role, body, task_id, origin_surface, created_at) "
+        f"VALUES ({_NEXT_MESSAGE_ID}, ?, ?, ?, ?, ?, COALESCE(?, datetime('now')))",
         (token, role, body, task_id, origin_surface, created_at),
     )
     return cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
@@ -6845,11 +6848,12 @@ def add_message(
             return int(existing["id"])
     row = conn.execute(
         "INSERT INTO messages "
-        "(room_token, role, body, title, task_id, origin_surface, external_ids, "
+        "(id, room_token, role, body, title, task_id, origin_surface, external_ids, "
         " attachments, attachment_paths, client_msg_id, reply_to_message_id, "
         " author_user_id, author_label, delivery_reference, author_participant_id, "
         " about_room_token, location_shares) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+        f"VALUES ({_NEXT_MESSAGE_ID}, "
+        "?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
         (
             room_token,
             role,
@@ -7807,8 +7811,8 @@ def delete_message(
     conn.execute("DELETE FROM message_stars WHERE message_id = ?", (message_id,))
     conn.execute("DELETE FROM messages WHERE id = ?", (message_id,))
     conn.execute(
-        "INSERT INTO message_deletions (message_id, room_token, deleted_by) "
-        "VALUES (?, ?, ?)",
+        "INSERT INTO message_deletions (id, message_id, room_token, deleted_by) "
+        f"VALUES ({_NEXT_MESSAGE_DELETION_ID}, ?, ?, ?)",
         (message_id, token, user_id),
     )
     return token
@@ -10366,6 +10370,71 @@ _BRIEFING_GENERATION_TRIGGER_DDL = tuple(
     "WHERE id = 1; END"
     for suffix, event in (("ai", "INSERT"), ("au", "UPDATE"), ("ad", "DELETE"))
 )
+
+
+#: Tables whose ids are stream cursors, so an id must never be handed out
+#: twice (ISSUE-1162). Without `AUTOINCREMENT` SQLite gives a deleted newest
+#: row's id to the next insert, and a reader holding `id > cursor` never sees
+#: it. `id_high_water` keeps the highest id each table has issued; the insert
+#: paths take the next one from it (`_NEXT_MESSAGE_ID`), and a trigger keeps it
+#: current for any writer that does not.
+_ID_HIGH_WATER_TABLES = ("messages", "message_deletions")
+
+_ID_HIGH_WATER_TABLE_DDL = """CREATE TABLE IF NOT EXISTS id_high_water (
+    name    TEXT PRIMARY KEY,
+    last_id INTEGER NOT NULL
+)"""
+
+_ID_HIGH_WATER_TRIGGER_DDL = tuple(
+    f"CREATE TRIGGER IF NOT EXISTS {table}_id_high_water AFTER INSERT ON {table}\n"
+    f"BEGIN UPDATE id_high_water SET last_id = new.id "
+    f"WHERE name = '{table}' AND last_id < new.id; END"
+    for table in _ID_HIGH_WATER_TABLES
+)
+
+_ID_HIGH_WATER_TABLE_SEEDS = tuple(
+    f"INSERT OR IGNORE INTO id_high_water (name, last_id) "
+    f"SELECT '{table}', COALESCE(MAX(id), 0) FROM {table}"
+    for table in _ID_HIGH_WATER_TABLES
+)
+
+
+def _next_id_sql(table: str) -> str:
+    # The table's own MAX(id) as well, so a counter that somehow fell behind
+    # costs nothing rather than a primary-key collision. No counter row yields
+    # NULL, which SQLite answers with its own rowid choice: the old behaviour.
+    return (
+        f"(SELECT MAX(h.last_id, (SELECT COALESCE(MAX(id), 0) FROM {table})) + 1 "
+        f"FROM id_high_water h WHERE h.name = '{table}')"
+    )
+
+
+_NEXT_MESSAGE_ID = _next_id_sql("messages")
+_NEXT_MESSAGE_DELETION_ID = _next_id_sql("message_deletions")
+
+
+def _migrate_id_high_water(conn: sqlite3.Connection) -> None:
+    """Create `id_high_water`, its triggers, and seed each row from MAX(id).
+
+    Idempotent with no marker: `CREATE ... IF NOT EXISTS` and `INSERT OR
+    IGNORE`, so an existing counter is never lowered and no other row is read
+    for anything but its MAX(id). Each trigger is created before its seed, so
+    a row another process inserts in between is in the MAX the seed reads. A
+    table not created yet is left to `schema.sql`, which carries the same DDL.
+    Errors are not swallowed: the message backfills later in the migrations
+    insert through `_NEXT_MESSAGE_ID`, and the unified-rooms fold treats a
+    "no such table" there as an absent legacy table and marks itself done.
+    """
+    conn.execute(_ID_HIGH_WATER_TABLE_DDL)
+    for table, trigger, seed in zip(
+        _ID_HIGH_WATER_TABLES, _ID_HIGH_WATER_TRIGGER_DDL, _ID_HIGH_WATER_TABLE_SEEDS,
+    ):
+        present = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table,),
+        ).fetchone()
+        if present:
+            conn.execute(trigger)
+            conn.execute(seed)
 
 
 def _migrate_profile_generation(conn: sqlite3.Connection) -> None:
