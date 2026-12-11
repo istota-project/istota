@@ -1718,7 +1718,8 @@ class TestTheMountsRemoteControl:
         bindir.mkdir()
         calls = tmp_path / "calls"
         _stub(bindir, "chown", f'echo "chown $*" >> {calls}\n')
-        _stub(bindir, "install", f'echo "install $*" >> {calls}\nmkdir -p "${{@: -1}}"\n')
+        # POSIX, not `${@: -1}`: the stub is /bin/sh, which is dash on Debian.
+        _stub(bindir, "install", f'echo "install $*" >> {calls}\nfor last; do :; done\nmkdir -p "$last"\n')
         env_file = tmp_path / "rclone-rc.env"
         if existing is not None:
             env_file.write_text(existing)

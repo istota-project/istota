@@ -358,6 +358,11 @@ def fx(tmp_path) -> Fixture:
     (bindir / "curl").write_text(CURL_STUB)
     (bindir / "curl").chmod(0o755)
     install_flock(bindir)
+    # As root (the Linux tier) the script drops to uid 10001, which cannot reach
+    # a root-owned tmp_path; run the command as the runner, as off root.
+    # test_as_root_it_drops_to_10001_first replaces this to check the flags.
+    (bindir / "setpriv").write_text('#!/bin/bash\nwhile [ "${1#--}" != "$1" ]; do shift; done\nexec "$@"\n')
+    (bindir / "setpriv").chmod(0o755)
     calls = tmp_path / "docker-calls"
     env = {
         "PATH": f"{bindir}:{os.environ['PATH']}",
@@ -5409,7 +5414,9 @@ class TestLocalizeWorkspace:
         `daemon`, the writer still has more than a pipe buffer to print and
         takes SIGPIPE, and under pipefail the match read as "no daemon"."""
         fx = mounted
-        filler = "".join(f"filler-{i:06d}\\n" for i in range(20000))
+        # 8000 lines: past a 64 KiB pipe buffer once printed, and under Linux's
+        # 128 KiB limit on one environment string (MAX_ARG_STRLEN).
+        filler = "".join(f"filler-{i:06d}\\n" for i in range(8000))
         result = fx.run("localize-workspace", STUB_SERVICES=f"daemon\\n{filler}web\\n")
         assert result.returncode == 0, result.stdout + result.stderr
         assert any(call.endswith(" stop daemon web") for call in fx.docker_calls()), fx.docker_calls()
