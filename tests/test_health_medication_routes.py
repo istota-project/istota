@@ -37,9 +37,10 @@ def _app(ctx: HealthContext, *, user_tz: str | None = None) -> FastAPI:
     app.dependency_overrides[require_auth] = lambda: {"username": "alice"}
     app.dependency_overrides[get_user_context] = lambda: ctx
     if user_tz is not None:
-        user = SimpleNamespace(timezone=user_tz)
         app.state.istota_config = SimpleNamespace(
-            get_user=lambda uid: user if uid == "alice" else None,
+            resolve_user_timezone=lambda uid, default="UTC": (
+                user_tz if uid == "alice" else default
+            ),
         )
     return app
 
