@@ -102,7 +102,7 @@ GIT_HARDENING = (
     # A challenged https fetch asks both of these, and each names a program in
     # repository config; `GIT_TERMINAL_PROMPT=0` stops neither. An empty
     # `credential.helper` clears the list, an empty `core.askPass` disables it
-    # (ISSUE-615). `GIT_ASKPASS` in the daemon's environment still outranks it.
+    # (ISSUE-615). `GIT_ASKPASS` would outrank it, and `git_env` does not keep it.
     "-c",
     "credential.helper=",
     "-c",
@@ -148,14 +148,12 @@ GIT_HARDENING = (
 #: outside the sandbox. The first makes a missing object an error instead of a
 #: fetch (git 2.44 and later; older git ignores it), the second refuses every
 #: transport but https whatever the config says, and also stands behind the
-#: first on an older git. `worktree_reaper`'s explicit `git fetch origin` is the
-#: one caller that fetches on purpose, and only an https remote can still
-#: answer it. That closes program execution. It fetches only when the origin is a
-#: configured forge (`worktree_reaper._origin_is_a_forge`); it still reads `http.*`
-#: config such as `http.cookieFile`, whose URL-scoped spelling would outrank a `-c`
-#: override, and what that sends goes to the forge.
-#: In the reaper's namespace (`run_git`'s `scope`) such a file can only be one
-#: in the same user's subtree.
+#: first on an older git. That closes program execution. No daemon-side caller
+#: fetches on purpose: `worktree_reaper` did until ISSUE-1183, and `http.*` keys
+#: in repository config (`http.curloptResolve`, `http.sslVerify`,
+#: `http.extraHeader`) chose where that request went and what it carried, which no
+#: `-c` override here can hold against a URL-scoped spelling. A namespaced call
+#: (`run_git`'s `scope`) also has no network.
 #:
 #: Half the policy: what is *set*. The other half is `GIT_SUBPROCESS_ENV_UNSET`
 #: below, and `git_env` is what applies both — reach for that rather than for
@@ -218,10 +216,9 @@ GIT_SUBPROCESS_ENV: Mapping[str, str] = MappingProxyType(
 #:   is found without walking up. Removing it would delete the one containment
 #:   lever an operator can still set from the environment — the same one
 #:   `code_review.engine._git_env` sets deliberately — and buy nothing.
-#: - `GIT_ASKPASS` names a program, but it comes from the daemon's environment
-#:   rather than the repository, and it is a deployment's legitimate way to
-#:   give the reaper's fetch an identity, from a program under `/usr` since the
-#:   fetch runs in a namespace. `GIT_SSH_COMMAND` is unreachable now that
+#: - `GIT_ASKPASS` names a program from the daemon's environment rather than the
+#:   repository. It was kept for the reaper's fetch, which ISSUE-1183 removed,
+#:   and is no longer inherited. `GIT_SSH_COMMAND` is unreachable now that
 #:   `GIT_ALLOW_PROTOCOL` refuses ssh.
 #:
 #: Since ISSUE-1141 none of these reaches git anyway, because `git_env` keeps
@@ -243,13 +240,13 @@ GIT_SUBPROCESS_ENV_UNSET: tuple[str, ...] = (
 #:
 #: Everything else is dropped, credentials above all (ISSUE-1141): a clean
 #: filter, a smudge filter or any other program the repository manages to run
-#: sees exactly this. The locale and `PATH`, then what the reaper's one https
-#: fetch needs from the operator: the askpass program (see above), a CA bundle
-#: and a proxy. `GIT_CEILING_DIRECTORIES` can only narrow discovery and is the
-#: operator's one containment lever. The `GIT_TRACE` family is not kept:
-#: `GIT_TRACE_CURL` writes request headers. A proxy URL carrying userinfo is
-#: kept as it is, so that credential does reach git's children, and bwrap's
-#: argv through `namespaced`'s `--setenv`.
+#: sees exactly this: the locale, `PATH`, `HOME`, `TZ`, and
+#: `GIT_CEILING_DIRECTORIES`, which can only narrow discovery and is the
+#: operator's one containment lever. No daemon-side caller reaches the network
+#: (the reaper's fetch went in ISSUE-1183), so the askpass program, the CA
+#: variables and the proxy variables it needed are not kept either; a proxy URL
+#: carrying userinfo reached every filter the repository ran. The `GIT_TRACE`
+#: family is not kept: `GIT_TRACE_CURL` writes request headers.
 #:
 #: Where bwrap is unavailable this bounds nothing a deliberate filter wants:
 #: it runs as the daemon user and can read the key file, or the scheduler's
@@ -261,21 +258,7 @@ GIT_INHERITED_ENV: tuple[str, ...] = (
     "LC_ALL",
     "LC_CTYPE",
     "TZ",
-    "GIT_ASKPASS",
     "GIT_CEILING_DIRECTORIES",
-    "GIT_SSL_CAINFO",
-    "GIT_SSL_CAPATH",
-    "SSL_CERT_FILE",
-    "SSL_CERT_DIR",
-    "CURL_CA_BUNDLE",
-    "HTTPS_PROXY",
-    "https_proxy",
-    "HTTP_PROXY",
-    "http_proxy",
-    "ALL_PROXY",
-    "all_proxy",
-    "NO_PROXY",
-    "no_proxy",
 )
 
 
@@ -304,7 +287,6 @@ def run_git(
     merge_stderr: bool = False,
     on_error: str | None = "",
     scope: Path | None = None,
-    network: bool = False,
 ) -> tuple[int, str]:
     """``(exit_status, output)`` from ``git`` in ``cwd``. Never raises.
 
@@ -332,9 +314,9 @@ def run_git(
 
     ``scope`` runs git in :mod:`istota.sandbox.git_namespace`, with that one
     directory bound read-write, because nothing here stops a git directory
-    pointing at another repository. ``network`` keeps the network there, for the
-    one call that fetches. A bwrap that fails to start reads as a non-zero exit,
-    which every caller already treats as unanswered.
+    pointing at another repository, and with no network. A bwrap that fails to
+    start reads as a non-zero exit, which every caller already treats as
+    unanswered.
     """
     argv = ["git", *GIT_HARDENING, "-C", str(cwd), *args]
     env = git_env()
@@ -343,9 +325,7 @@ def run_git(
         if scope is not None:
             from istota.sandbox.git_namespace import namespaced
 
-            wrapped = namespaced(
-                argv, scope, cwd, env=env, writable=True, network=network
-            )
+            wrapped = namespaced(argv, scope, cwd, env=env, writable=True)
         proc = subprocess.run(
             wrapped or argv,
             capture_output=True,
