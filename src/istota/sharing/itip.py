@@ -227,6 +227,22 @@ def _drop_unplaceable(cal) -> None:
         ]
 
 
+_SUB_DAILY = {"SECONDLY", "MINUTELY", "HOURLY"}
+
+
+def _sub_daily(vevent) -> bool:
+    """Whether an ``RRULE`` repeats more often than daily: not a meeting, and expansion walks it from ``DTSTART``."""
+    raw = vevent.get("RRULE")
+    if raw is None:
+        return False
+    for rule in raw if isinstance(raw, list) else [raw]:
+        freqs = rule.get("FREQ") or []
+        for freq in freqs if isinstance(freqs, list) else [freqs]:
+            if str(freq).strip().upper() in _SUB_DAILY:
+                return True
+    return False
+
+
 def _identity(vevent) -> tuple[str | None, bool, int, str | None]:
     """A VEVENT's recurrence key, ``RANGE=THISANDFUTURE``, ``SEQUENCE`` and UTC ``DTSTAMP``.
 
@@ -262,6 +278,8 @@ def _components(cal, method: str, uid: str, organizer: str | None,
         if str(vevent.get("UID", "") or "").strip() != uid:
             continue
         if vevent.get("ORGANIZER") is not None and _address(vevent.get("ORGANIZER")) != organizer:
+            continue
+        if _sub_daily(vevent):
             continue
         try:
             recurrence_id, this_and_future, sequence, dtstamp = _identity(vevent)

@@ -1132,6 +1132,20 @@ class TestInboundInvitations:
             row = conn.execute("SELECT status FROM received_invitations").fetchone()
         assert row["status"] == "confirmed"
 
+    @pytest.mark.parametrize("freq", ["SECONDLY", "MINUTELY", "HOURLY"])
+    def test_a_sub_daily_rule_is_not_kept(self, db_path, freq):
+        """Expansion walks from DTSTART, so a dense rule from years back stalls every listing."""
+        dense = _weekly_ics("REQUEST", sequence=0, extra=(
+            "DTSTART:20200101T000000Z", "DTEND:20200101T000500Z", f"RRULE:FREQ={freq}",
+        ))
+        assert itip.parse_itip(dense).components == ()
+        with db.get_db(db_path) as conn:
+            assert _record(conn, dense) == 0
+            assert _record(conn, _WEEKLY_SERIES.replace(b"FREQ=WEEKLY", b"FREQ=DAILY")) == 1
+            conn.commit()
+            (row,) = conn.execute("SELECT calendar FROM received_invitations").fetchall()
+        assert "RRULE:FREQ=DAILY" in row["calendar"]
+
     def test_an_override_only_request_moves_one_occurrence_and_keeps_the_master(self, db_path):
         moved = _weekly_ics("REQUEST", sequence=0, extra=(
             "RECURRENCE-ID:20261116T090000Z",

@@ -534,8 +534,10 @@ def expand(raw: bytes, start: datetime, end: datetime, *,
            display_zone: tzinfo | None = None) -> tuple[list[FeedEvent], bool]:
     """The occurrences starting before ``end`` that are under way at or after ``start``.
 
-    Recurrences are expanded lazily, so a ``FREQ=SECONDLY`` rule costs
-    ``limit`` occurrences and no more; the second value says the cut was
+    Recurrences are expanded lazily from each ``DTSTART``, so the cost is
+    the occurrences before ``start`` plus at most ``limit`` after it: a dense
+    rule that began long ago is slow however small the window, which is why
+    `itip` stores no sub-daily rule. The second value says the cut was
     reached. A body that no longer parses reads as no events. An all-day
     event is kept only on the dates the window covers, as the CalDAV path
     does, so a UTC offset cannot pull in the next day's. A ``STATUS:CANCELLED``
