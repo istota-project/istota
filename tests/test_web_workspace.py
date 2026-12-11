@@ -311,6 +311,20 @@ async def test_drive_not_granted(client, config):
     assert response.json() == {"error": "drive_not_granted"}
 
 
+async def test_drive_off_the_ceiling_reads_as_not_granted(client, config, monkeypatch):
+    # ISSUE-1207: a grant the operator's ceiling no longer covers is no grant here,
+    # rather than a token Google would refuse.
+    monkeypatch.setenv("ISTOTA_SECRET_KEY", "deadbeef" * 8)
+    config.google_workspace.enabled = True
+    config.google_workspace.scopes = ["https://www.googleapis.com/auth/calendar.readonly"]
+    with db.get_db(config.db_path) as conn:
+        db.upsert_google_token(conn, "alice", "alice-token", "refresh", "2099-01-01T00:00:00",
+                               '["https://www.googleapis.com/auth/drive.readonly"]')
+    response = await client.get("/workspace/drive/list")
+    assert response.status_code == 409
+    assert response.json() == {"error": "drive_not_granted"}
+
+
 @pytest.mark.parametrize("grant", ["off", "readonly", "full"])
 @pytest.mark.parametrize("route", ["list", "parent"])
 async def test_drive_route_uses_stored_grant_and_user(client, config, monkeypatch, grant, route):
@@ -318,6 +332,8 @@ async def test_drive_route_uses_stored_grant_and_user(client, config, monkeypatc
     from datetime import datetime, timedelta, timezone
     monkeypatch.setenv("ISTOTA_SECRET_KEY", "deadbeef" * 8)
     config.google_workspace.enabled = True
+    # The operator offers full Drive, so a full grant is inside the ceiling (ISSUE-1207).
+    config.google_workspace.scopes = ["https://www.googleapis.com/auth/drive"]
     future = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
     scopes = "[]" if grant == "off" else '["https://www.googleapis.com/auth/drive' + ('.readonly' if grant == 'readonly' else '') + '"]'
     with db.get_db(config.db_path) as conn:
