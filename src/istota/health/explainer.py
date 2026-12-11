@@ -22,9 +22,8 @@ from __future__ import annotations
 
 import json
 import logging
-import re
 
-from istota.lib.llm_json import strip_fences
+from istota.lib.llm_json import strip_fences, widest_object
 from istota.health._brain_call import call_health_brain
 from istota.health import db as health_db
 from istota.health.models import HealthContext
@@ -95,11 +94,11 @@ def _parse_response(raw: str) -> dict | None:
     try:
         parsed = json.loads(cleaned)
     except json.JSONDecodeError:
-        m = re.search(r"\{.*\}", cleaned, re.DOTALL)
-        if not m:
+        widest = widest_object(cleaned)
+        if widest is None:
             return None
         try:
-            parsed = json.loads(m.group(0))
+            parsed = json.loads(widest)
         except json.JSONDecodeError:
             return None
     if not isinstance(parsed, dict):

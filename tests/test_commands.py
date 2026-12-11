@@ -1570,10 +1570,14 @@ class TestPersonalCommandsInSharedRooms:
                 return_value=[{"token": "grp609", "type": 2, "name": "Group"}]
             )
             mock_talk.get_participants = AsyncMock(side_effect=RuntimeError("503"))
+            # Addressed: an unaddressed command in a group is not dispatched
+            # at all, roster or not (ISSUE-1234).
             mock_talk.poll_messages = AsyncMock(return_value=[{
                 "id": 101, "actorId": "alice", "actorType": "users",
-                "message": "!memory user", "messageType": "comment",
-                "messageParameters": {},
+                "message": "{mention-user0} !memory user", "messageType": "comment",
+                "messageParameters": {
+                    "mention-user0": {"type": "user", "id": "istota", "name": "Istota"},
+                },
             }])
             with db.get_db(config.db_path) as conn:
                 db.set_talk_poll_state(conn, "grp609", 50)
