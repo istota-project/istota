@@ -5,6 +5,7 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
+import pytest
 
 from istota.maintenance import db_relocate
 from istota.config import Config, UserConfig
@@ -148,3 +149,101 @@ class TestRelocateAll:
         by_module = {r["module"]: r["status"] for r in results}
         assert by_module["health"] == "migrated"
         assert by_module["feeds"] == "no_source"
+
+
+def _fresh_init_funcs() -> dict:
+    """The real init for the framework DB and every module the backup covers."""
+    import importlib
+
+    from istota import db
+    from istota.maintenance import db_backup
+
+    funcs = {"framework": db.init_db}
+    for module in db_backup.MODULES:
+        funcs[module] = importlib.import_module(f"istota.{module}.db").init_db
+    return funcs
+
+
+class TestAFreshDatabaseCountsAsEmpty:
+    """ISSUE-1144: "empty" is what a fresh init_db leaves, not zero rows."""
+
+    @pytest.mark.parametrize("name", sorted(_fresh_init_funcs()))
+    def test_fresh_init_counts_zero(self, tmp_path, name):
+        path = tmp_path / f"{name}.db"
+        _fresh_init_funcs()[name](path)
+        assert db_relocate._data_row_count(path) == 0
+
+    def test_shadow_tables_of_an_unloaded_virtual_table_do_not_count(self, tmp_path):
+        # sqlite-vec writes rows into its shadow tables when the table is made.
+        path = tmp_path / "x.db"
+        conn = sqlite3.connect(path)
+        try:
+            conn.execute("CREATE TABLE chunks_vec_info (key TEXT, value TEXT)")
+            conn.execute("INSERT INTO chunks_vec_info VALUES ('version', '1')")
+            conn.execute("PRAGMA writable_schema=ON")
+            conn.execute(
+                "INSERT INTO sqlite_master (type, name, tbl_name, rootpage, sql) VALUES "
+                "('table', 'chunks_vec', 'chunks_vec', 0, "
+                "'CREATE VIRTUAL TABLE chunks_vec USING vec0(chunk_id INTEGER PRIMARY KEY)')"
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        assert db_relocate._data_row_count(path) == 0
+
+    def test_a_user_row_still_counts(self, tmp_path):
+        from istota.feeds.db import init_db as feeds_init
+
+        path = tmp_path / "feeds.db"
+        feeds_init(path)
+        conn = sqlite3.connect(path)
+        try:
+            conn.execute(
+                "INSERT INTO feed_entries (feed_id, guid, title, content_text, fetched_at) "
+                "VALUES (1, 'g', 't', 'body', 0)"
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        assert db_relocate._data_row_count(path) == 1
+
+    def test_classifications_from_before_the_source_column_count_as_data(self, tmp_path):
+        path = tmp_path / "money.db"
+        conn = sqlite3.connect(path)
+        try:
+            conn.execute(
+                "CREATE TABLE portfolio_classifications "
+                "(symbol_norm TEXT PRIMARY KEY, asset_class TEXT NOT NULL)"
+            )
+            conn.execute("INSERT INTO portfolio_classifications VALUES ('VTI', 'equity')")
+            conn.commit()
+        finally:
+            conn.close()
+        assert db_relocate._data_row_count(path) == 1
+
+    def test_a_users_own_classification_counts(self, tmp_path):
+        from istota.money.db import init_db as money_init
+
+        path = tmp_path / "money.db"
+        money_init(path)
+        conn = sqlite3.connect(path)
+        try:
+            conn.execute(
+                "UPDATE portfolio_classifications SET source = 'user' "
+                "WHERE rowid = (SELECT min(rowid) FROM portfolio_classifications)"
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        assert db_relocate._data_row_count(path) == 1
+
+    @pytest.mark.parametrize("module", ["feeds", "money"])
+    def test_replaces_a_premature_destination_holding_only_init_rows(self, tmp_path, module):
+        cfg = _config(tmp_path)
+        _make_legacy_delete_db(cfg, "alice", module)
+        new = cfg.module_db_path("alice", module)
+        new.parent.mkdir(parents=True, exist_ok=True)
+        _fresh_init_funcs()[module](new)
+
+        r = db_relocate.relocate_module(cfg, "alice", module)
+        assert r["status"] == "migrated_over_empty", r

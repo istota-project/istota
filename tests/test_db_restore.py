@@ -164,6 +164,14 @@ class TestRestoreSafety:
         assert res["status"] == "refused_empty"
         assert not dest.exists()
 
+    def test_refuses_a_fresh_framework_snapshot(self, tmp_path):
+        # ISSUE-1144: a framework DB init just made holds init's own rows only.
+        cfg = _config(tmp_path)
+        db.init_db(cfg.db_path)
+        db_backup.backup_databases(cfg, today="2026-07-10")
+        res = db_restore.restore_database(cfg, label="framework", dry_run=True)
+        assert res["status"] == "refused_empty", res
+
     def test_force_restores_empty_snapshot(self, tmp_path):
         cfg = _config(tmp_path)
         db.init_db(cfg.db_path)

@@ -139,7 +139,9 @@ _LAST_RUN_FILENAME = ".db_backup_last_run"
 
 #: Row counts of a dated dir's good snapshots, keyed by relpath.
 MANIFEST_NAME = "manifest.json"
-_MANIFEST_FORMAT = 1
+# Format 1 counted the rows init_db writes itself (ISSUE-1144), so a DB nobody
+# used reads 0 now against 3 or 30 then; its counts are ignored, not compared.
+_MANIFEST_FORMAT = 2
 #: Local staging for snapshots before upload, beside the framework DB.
 _STAGING_DIRNAME = ".backup-staging"
 # A run directory older than this was left by a process that died mid-run.
@@ -759,6 +761,8 @@ def _read_manifest(dated_dir: Path) -> dict[str, int] | None:
 
     An unreadable or malformed manifest is None, as is an entry that is not an
     int: the caller then looks further back, and in the end reads the snapshot.
+    A manifest of another format is None too: its counts were made by another
+    definition of a row.
     """
     path = dated_dir / MANIFEST_NAME
     try:
@@ -767,6 +771,9 @@ def _read_manifest(dated_dir: Path) -> dict[str, int] | None:
         return None
     except (OSError, ValueError) as exc:
         logger.warning("db_backup_manifest_unreadable path=%s err=%s", path, exc)
+        return None
+    if isinstance(data, dict) and data.get("format") != _MANIFEST_FORMAT:
+        logger.info("db_backup_manifest_other_format path=%s format=%r", path, data.get("format"))
         return None
     rows = data.get("rows") if isinstance(data, dict) else None
     if not isinstance(rows, dict):
