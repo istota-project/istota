@@ -28,6 +28,7 @@ function entryRow(over: Record<string, unknown> = {}) {
     invoice: '',
     paid_date: null,
     computed_amount: 450,
+    amount_as_billed: false,
     editable: true,
     deletable: true,
     warnings: [],
