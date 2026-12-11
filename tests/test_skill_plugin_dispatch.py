@@ -10,6 +10,8 @@ plugin, no lookup of its variables) are Stage 3's.
 
 import base64
 import hashlib
+import importlib
+import importlib.util
 import inspect
 import json
 import logging
@@ -34,7 +36,7 @@ from istota.rooms import egress
 from istota.sandbox import skill_proxy
 from istota.sandbox.skill_proxy import SkillProxy
 from istota.skills._env import EnvContext, dispatch_setup_env_hooks
-from istota.skills._loader import load_skill_index
+from istota.skills._loader import _reset_plugin_cache, load_skill_index
 from istota.skills._types import SkillMeta
 from tests.support.plugin_fixture import SENTINEL_ENV, build_plugins
 
@@ -219,7 +221,9 @@ class TestNoCredentialChannelForAPlugin:
             _request(sock_path, {"skill": "example", "args": ["ping"]})
             _request(sock_path, {"skill": "kv", "args": ["namespaces"]})
         (plugin_cmd, plugin_call), (_, bundled_call) = calls
-        assert plugin_cmd[1:4] == ["-P", "-m", "example_plugin"]
+        assert plugin_cmd[1:7] == [
+            "-P", "-m", "istota.lib.skill_module", "run", skill_module.PLUGIN_SITE_DIR, "example_plugin",
+        ]
         assert plugin_call["pass_fds"] == ()
         assert "ISTOTA_CRED_FD" not in plugin_call["env"]
         assert plugin_call["env"]["PLUGIN_EXAMPLE_TOKEN"] == "plugin-placeholder"
@@ -317,7 +321,10 @@ class TestTheSkillTask:
                 patch("istota.scheduler.discover_calendars_for_task", return_value=[]):
             success, result = _execute_skill_task(task, config)
         assert success is True, result
-        assert captured["cmd"] == [sys.executable, "-P", "-m", plugin.package, "ping"]
+        assert captured["cmd"] == [
+            sys.executable, "-P", "-m", "istota.lib.skill_module", "run",
+            skill_module.PLUGIN_SITE_DIR, plugin.package, "ping",
+        ]
 
 
 class TestTheSkillTaskImportsNothingFromTheTempRoot:
@@ -444,6 +451,95 @@ class TestTheSetupEnvHooks:
         index = {"zz_broken": SkillMeta(name="zz_broken", description="x", skill_dir=str(tmp_path))}
         with pytest.raises(RuntimeError, match="bundled import failed"):
             dispatch_setup_env_hooks([], index, _ctx(tmp_path))
+
+
+@pytest.fixture
+def synced_tree(plugin_builder, monkeypatch, tmp_path):
+    """A plugin in a tree standing in for `PLUGIN_SITE_DIR`, on no `sys.path`.
+
+    The image puts nothing on the venv's path any more, so this is the stack's
+    shape: the tree is there and no interpreter reads it by itself (#1257).
+    """
+    tag = secrets.token_hex(4)
+    var = f"PLUGIN_EXAMPLE_TREE_{tag.upper()}_DIR"
+    plugin = plugin_builder.installed(
+        skill=f"example_tree_{tag}", activate=False,
+        env=[{"var": var, "from": "setup_env"}], setup_env={var: "from-the-tree"},
+    )
+    plugin.token_var = var
+    monkeypatch.setattr(skill_module, "PLUGIN_SITE_DIR", str(plugin.site))
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    monkeypatch.setenv("EXAMPLE_PLUGIN_SENTINEL", str(tmp_path / "imported"))
+    _reset_plugin_cache()
+    yield plugin
+    for name in list(sys.modules):
+        if name == plugin.package or name.startswith(plugin.package + "."):
+            del sys.modules[name]
+    importlib.invalidate_caches()
+    _reset_plugin_cache()
+
+
+def _discovered_index(tmp_path):
+    """The index over empty bundled and operator layers, plugins discovered rather than injected."""
+    for name in ("bundled", "operator"):
+        (tmp_path / name).mkdir(exist_ok=True)
+    return load_skill_index(tmp_path / "operator", tmp_path / "bundled")
+
+
+class TestTheTreeIsOnNoInterpretersPath:
+    """#1257: the plugins tree was on every interpreter's path through the
+    image's `istota-plugins.pth`, so a plugin package named after an optional
+    import a dependency makes when it is present (uvicorn's `uvloop` and
+    `httptools`) ran in the web process. Only what runs a plugin adds the tree."""
+
+    def test_the_index_lists_it_and_this_process_cannot_import_it(self, synced_tree, tmp_path):
+        index = _discovered_index(tmp_path)
+        assert index[synced_tree.skill].origin == "plugin"
+        assert index[synced_tree.skill].module == synced_tree.package
+        assert index[synced_tree.skill].plugin_dist == f"{synced_tree.dist_name} {synced_tree.version}"
+        assert str(synced_tree.site) not in sys.path
+        assert importlib.util.find_spec(synced_tree.package) is None
+        assert not (tmp_path / "imported").exists()
+
+    def test_a_namespace_portion_earlier_on_the_path_does_not_hide_it(self, synced_tree, tmp_path):
+        """Import lets a regular package later on the path win over namespace
+        portions, and the `run` child has the tree last, so discovery must too."""
+        portion = tmp_path / "portion"
+        (portion / synced_tree.package).mkdir(parents=True)
+        sys.path.insert(0, str(portion))
+        importlib.invalidate_caches()
+        index = _discovered_index(tmp_path)
+        assert index[synced_tree.skill].module == synced_tree.package
+
+    def test_the_unindexed_resolver_finds_it(self, synced_tree):
+        assert resolve_unindexed_skill_module(synced_tree.skill, BUNDLED) == synced_tree.package
+
+    def test_its_cli_runs_with_nothing_on_the_childs_path(self, synced_tree):
+        env = {
+            k: v for k, v in os.environ.items()
+            if not k.startswith("PYTHON") and k not in {"ISTOTA_SKILL_PROXY_SOCK", "ISTOTA_SANDBOXED"}
+        }
+        env["PYTHONPATH"] = _pythonpath()
+        plain = subprocess.run(
+            [sys.executable, "-P", "-c", f"import {synced_tree.package}"],
+            capture_output=True, text=True, env=env, cwd=REPO, timeout=60,
+        )
+        assert plain.returncode != 0, "a plain interpreter of the venv imported a plugin"
+        result = subprocess.run(
+            skill_module.skill_argv(synced_tree.package, ["ping"]),
+            capture_output=True, text=True, env=env, cwd=REPO, timeout=60,
+        )
+        assert result.returncode == 0, result.stderr
+        assert json.loads(result.stdout) == {"status": "ok", "cred_fd": False}
+
+    def test_a_bundled_skill_runs_as_it_did(self):
+        assert skill_module.skill_argv("istota.skills.kv", ["namespaces"]) == [
+            sys.executable, "-P", "-m", "istota.skills.kv", "namespaces",
+        ]
+
+    def test_the_daemons_hook_dispatch_imports_it(self, synced_tree, tmp_path):
+        index = _discovered_index(tmp_path)
+        assert dispatch_setup_env_hooks([], index, _ctx(tmp_path)) == {synced_tree.token_var: "from-the-tree"}
 
 
 def _job(conn, name, skill):
@@ -592,9 +688,9 @@ class TestTheTreeCheck:
 
     @pytest.mark.parametrize("extra", ["sitecustomize.py", "sitecustomize", "extra.pth", "example_library", "bin"])
     def test_anything_beside_the_plugin_package_is_refused(self, plugin_builder, extra):
-        """The tree is on every interpreter's path through the `.pth`, so a
-        second top-level module is code or a library the daemon did not have:
-        `sitecustomize.py` would run in the web process at every start."""
+        """The tree is on the path of every process that runs a plugin, so a
+        second top-level module is code or a library the daemon did not have,
+        answering any import of its name there."""
         plugin = plugin_builder.installed(activate=False)
         stray = plugin.site / extra
         if "." in extra:
@@ -608,9 +704,9 @@ class TestTheTreeCheck:
 
     @pytest.mark.parametrize("hook", ["sitecustomize", "usercustomize"])
     def test_a_plugin_package_named_as_a_startup_hook_is_refused(self, tmp_path, hook):
-        """`site` imports these after the `.pth` puts the tree on the path, so
-        an entry point naming one would run its package in every process, web
-        included, outside the skill dispatch path (#1238)."""
+        """`site` imports these at start, so with the tree on a path at start (as
+        the image's old `.pth` put it) an entry point naming one would run its
+        package in every process, web included (#1238)."""
         tag = secrets.token_hex(4)
         site = _dist_info(tmp_path / "site", f"example-plugin-{tag}",
                           entry_points=f"[istota.skills]\nexample_{tag} = {hook}\n")
@@ -647,9 +743,9 @@ class TestTheTreeCheck:
             unpacked / "example_plugin-0.1.0.dist-info" / "entry_points.txt").read_text()
 
     def test_the_synced_tree_the_venv_reads_is_not_the_venv(self, plugin_builder, tmp_path):
-        """A re-sync installs plugins the current `site` already holds, and that
-        tree is on `sys.path` through the `.pth` while the one-shot checks the
-        next one. Counted as the venv, every re-sync would refuse itself."""
+        """A re-sync installs plugins the current `site` already holds. Counted
+        as the venv wherever that tree is on `sys.path`, every re-sync would
+        refuse itself."""
         current = plugin_builder.installed()
         upgrade = tmp_path / "next"
         shutil.copytree(current.site, upgrade)
@@ -684,6 +780,9 @@ class TestTheTreeCheck:
         assert result.returncode == 1, result.stdout + result.stderr
         assert len(result.stderr.splitlines()) == 1, result.stderr
 
-    @pytest.mark.parametrize("args", [(), ("check-tree",), ("check", "/tmp"), ("check-tree", "a", "b")])
+    @pytest.mark.parametrize("args", [
+        (), ("check-tree",), ("check", "/tmp"), ("check-tree", "a", "b"),
+        ("run", "/tmp"), ("import", "/tmp", "a", "b"), ("run", "/tmp", "a.b"), ("import", "/tmp", "sitecustomize"),
+    ])
     def test_anything_else_is_a_usage_error(self, args):
         assert self._main(*args).returncode == 64
