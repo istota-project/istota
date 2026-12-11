@@ -2733,6 +2733,49 @@ class TestTrustCommand:
     async def test_trust_list_empty(self, make_config):
         assert "No trusted senders" in await _trust(make_config(), "")
 
+    @pytest.mark.parametrize("typed", [
+        "Bob Example <bob@example.com>", "<bob@example.com>",
+        "mailto:bob@example.com", "bob@example.com.",
+    ])
+    async def test_trust_trusts_the_address_it_says_it_trusted(self, make_config, typed):
+        config = make_config()
+        config.users["alice"] = UserConfig()
+        with db.get_db(config.db_path) as conn:
+            result = await dispatch(config, "alice", "web-room", f"!trust {typed}",
+                                    surface="web", conn=conn)
+            conn.commit()
+            assert config.is_trusted_email_sender("alice", "bob@example.com", conn)
+        assert result.text.startswith("Trusted `bob@example.com`"), result.text
+        assert "Removed" in await _trust(config, typed, cmd_untrust)
+        assert not _is_trusted(config, "bob@example.com")
+
+    async def test_a_legal_starred_local_part_is_one_address(self, make_config):
+        config = make_config()
+        assert "Trusted `a*b@example.com`" in await _trust(config, "a*b@example.com")
+        assert _is_trusted(config, "a*b@example.com")
+
+    @pytest.mark.parametrize("typed", [
+        "a@example.com, b@example.com", "*@corp.com", "bob@", "bob@example.com yes",
+    ])
+    async def test_trust_refuses_what_is_not_one_address(self, make_config, typed):
+        config = make_config()
+        assert "Usage" in await _trust(config, typed)
+        assert "Usage" in await _trust(config, typed, cmd_untrust)
+        with db.get_db(config.db_path) as conn:
+            assert db.list_trusted_senders(conn, "alice") == []
+
+    async def test_untrust_removes_an_entry_stored_as_typed(self, make_config):
+        config = make_config()
+        _add_trusted(config, "bob example <bob@example.com>")
+        _add_trusted(config, "carol@example.com")
+        listing = await _trust(config, "")
+        assert "`bob example <bob@example.com>` (matches no mail" in listing
+        assert "`carol@example.com`\n" in listing
+        assert "Removed" in await _trust(config, "Bob Example <bob@example.com>", cmd_untrust)
+        assert "Removed" in await _trust(config, "carol@example.com", cmd_untrust)
+        with db.get_db(config.db_path) as conn:
+            assert db.list_trusted_senders(conn, "alice") == []
+
 
 # =============================================================================
 # TestSenderFlagCommands
@@ -2852,12 +2895,21 @@ class TestUnflagCommand:
 
     @pytest.mark.parametrize("typed", [
         "MALLORY@Example.NET", f"Mallory Q <{_FLAGGED}>",
+        f"mailto:{_FLAGGED}", f"{_FLAGGED}.",
     ])
     async def test_case_and_display_name_are_one_key(self, make_config, typed):
         config = make_config()
         _seed_flags(config)
 
         assert "Cleared 1 flag " in await _flag_command(config, f"!unflag {typed}")
+        assert _flag_rows(config) == 0
+
+    @pytest.mark.parametrize("key", ["a*b@example.net", "bob@x..net"])
+    async def test_any_key_a_header_gave_stays_clearable(self, make_config, key):
+        config = make_config()
+        _seed_flags(config, sender=key)
+
+        assert "Cleared 1 flag " in await _flag_command(config, f"!unflag {key}")
         assert _flag_rows(config) == 0
 
     @pytest.mark.parametrize("args", [

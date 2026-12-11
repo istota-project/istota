@@ -4385,9 +4385,10 @@ async def cmd_search(ctx: CommandContext):
     weak="refused",
 )
 async def cmd_trust(ctx: CommandContext):
+    from istota.mail import sender_flags
+
     config, conn, user_id, args = ctx.config, ctx.conn, ctx.user_id, ctx.args
-    email = args.strip().lower()
-    if not email:
+    if not args.strip():
         refusal = _private_only(ctx, "your trusted senders")
         if refusal is not None:
             return refusal
@@ -4406,7 +4407,11 @@ async def cmd_trust(ctx: CommandContext):
                 lines.append(f"- `{p}` (config)")
         if db_senders:
             for s in db_senders:
-                lines.append(f"- `{s['sender_email']}`")
+                stored = s["sender_email"]
+                # A row `!trust` stored as typed before ISSUE-1247 matches no mail.
+                note = ("" if sender_flags.typed_address(stored) == stored
+                        else " (matches no mail: `!untrust` it and trust the bare address)")
+                lines.append(f"- `{stored}`{note}")
         if not config_patterns and not db_senders:
             lines.append("No trusted senders configured.")
         lines.append("")
@@ -4416,7 +4421,11 @@ async def cmd_trust(ctx: CommandContext):
         )
         return "\n".join(lines)
 
-    if "@" not in email:
+    # Stored and matched exactly, so only one bare address may be stored
+    # (ISSUE-1247): `Name <addr>` or `addr.` would be reported trusted and
+    # match nobody.
+    email = sender_flags.typed_address(args)
+    if email is None:
         return "Usage: `!trust sender@example.com` or `!trust` to list."
 
     added = db.add_trusted_sender(conn, user_id, email)
@@ -4670,9 +4679,16 @@ def release_draft_reply(config, draft_id: int, recipients: str, *, by: str) -> s
 
 @command("untrust", "Remove a trusted email sender: `!untrust sender@example.com`", weak="allowed")
 async def cmd_untrust(ctx: CommandContext):
+    from istota.mail import sender_flags
+
     conn, user_id, args = ctx.conn, ctx.user_id, ctx.args
-    email = args.strip().lower()
-    if not email or "@" not in email:
+    # An entry `!trust` stored as typed before ISSUE-1247 is removed by its
+    # listed spelling; anything else by the address it reduces to.
+    listed = args.strip().lower()
+    if listed and db.remove_trusted_sender(conn, user_id, listed):
+        return f"Removed `{listed}` from trusted senders."
+    email = sender_flags.typed_address(args)
+    if email is None:
         return "Usage: `!untrust sender@example.com`"
 
     removed = db.remove_trusted_sender(conn, user_id, email)
@@ -4730,8 +4746,10 @@ async def cmd_unflag(ctx: CommandContext):
     if refusal is not None:
         return refusal
 
-    address = sender_flags.address_key(ctx.args.strip())
-    if address is None or "@" not in address:
+    # A flag is keyed by whatever a From header held, so anything
+    # `address_key` reads stays clearable.
+    address = sender_flags.typed_address(ctx.args) or sender_flags.address_key(ctx.args.strip())
+    if address is None:
         return "Usage: `!unflag sender@example.com`"
 
     removed = sender_flags.clear(ctx.conn, ctx.user_id, address)
