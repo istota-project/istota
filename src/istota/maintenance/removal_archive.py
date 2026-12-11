@@ -12,12 +12,16 @@ account (where a moved folder would keep its shares). An archive holds:
 
 - `rows.db`: the person's rows, one table per live table, every column as
   stored plus `_rowid`, the live row's rowid.
-- `files/`: `Users/<id>/` from the workspace.
+- `files/`: `Users/<id>/` from the workspace, and the folders of the private
+  rooms the removal deleted (`Channels/<token>/`).
+- `modules/`: the per-user module databases (`{module_db_root}/<id>/`).
 - `manifest.json`: whose archive it is, what each step did, and
   `completed_at` once every step finished.
 
 Derived data is deleted rather than archived: the memory search index is
-rebuilt from what the archive holds.
+rebuilt from what the archive holds. Held outbound mail is discarded before
+it is archived. The user's private SMS, WhatsApp and email rooms are archived
+and then deleted, which leaves their derived alias a tombstone.
 
 **Safe to re-run after a partial failure.** An archive with no `completed_at`
 is resumed by the next removal of the same id rather than a second one opened.
@@ -176,6 +180,11 @@ def note(archive: Archive, step: str, value: object) -> None:
     _write_manifest(archive, manifest)
 
 
+def recorded(archive: Archive) -> dict:
+    """What the steps so far recorded in the manifest."""
+    return (_read_manifest(archive.path) or {}).get("steps", {})
+
+
 def mark_complete(archive: Archive) -> None:
     _ensure(archive)
     manifest = _read_manifest(archive.path) or {}
@@ -192,13 +201,16 @@ def _quote(name: str) -> str:
 
 def archive_rows(
     conn: sqlite3.Connection, archive: Archive, table: str, where: str, params: Iterable = (),
+    *, delete: bool = True,
 ) -> int:
     """Move the rows of ``table`` matching ``where`` into the archive.
 
     In the caller's write transaction on ``conn``: the rows are copied into
     `rows.db` and committed there, checked, and then deleted on ``conn``,
-    which the caller commits. ``table`` and ``where`` are the caller's SQL,
-    never input. Returns the number of rows moved.
+    which the caller commits. ``delete=False`` copies only, for rows a
+    module's own delete removes next (a room's) or that stay rewritten.
+    ``table`` and ``where`` are the caller's SQL, never input. Returns the
+    number of rows copied.
     """
     if not conn.in_transaction:
         raise ValueError("archive_rows requires the caller's write transaction")
@@ -238,6 +250,8 @@ def archive_rows(
         aconn.close()
     if missing:
         raise RuntimeError(f"{len(missing)} {table} rows did not reach the archive; nothing deleted")
+    if not delete:
+        return len(rows)
     rowids = [row[0] for row in rows]
     for start in range(0, len(rowids), 500):
         batch = rowids[start:start + 500]
@@ -265,6 +279,133 @@ def archive_memory(conn: sqlite3.Connection, archive: Archive, user_id: str) -> 
         "user_id = ? AND namespace IN ('_memory_audit', '_memory_curation')", (user_id,),
     )
     return moved
+
+
+#: Small per-user state, keyed on the user id alone (#1252).
+PERSONAL_TABLES = (
+    "trusted_email_senders",
+    "email_sender_flags",
+    "workspace_pins",
+    "group_briefing_preferences",
+    "group_briefing_group_preferences",
+    "heartbeat_state",
+    "reminder_state",
+)
+
+
+def archive_records(conn: sqlite3.Connection, archive: Archive, user_id: str) -> dict:
+    """The user's records outside memory (#1252), in the removal's transaction.
+
+    Held mail is discarded first (through `drafts.discard`, so its bell row
+    and card settle), since a held send must not survive the person, and the
+    rows are then archived with the rest. Every KV value is archived but the
+    `_credential_grants` revision counters, which outlive a deletion on
+    purpose (`credentials.user_removal`). Runs after the credentials, whose
+    rows are deleted rather than archived.
+    """
+    from istota.credentials.user_removal import BY
+    from istota.mail import drafts
+
+    for row in conn.execute(
+        "SELECT id FROM outbound_drafts WHERE user_id = ? AND status = ?",
+        (user_id, drafts.STATUS_PENDING),
+    ).fetchall():
+        drafts.discard(conn, row[0], by=BY)
+    moved = {"outbound_drafts": archive_rows(conn, archive, "outbound_drafts", "user_id = ?", (user_id,))}
+    moved["istota_kv"] = archive_rows(
+        conn, archive, "istota_kv",
+        "user_id = ? AND NOT (namespace = '_credential_grants' AND substr(key, 1, 9) = 'revision:')",
+        (user_id,),
+    )
+    for table in PERSONAL_TABLES:
+        moved[table] = archive_rows(conn, archive, table, "user_id = ?", (user_id,))
+    # A participant row elsewhere records who is on that surface's roster. A
+    # past one is the person's history and goes; a present one still counts
+    # as a reader of the room until the surface says they left, so it stays,
+    # as the non-user it now is (`participants.classify`'s guest).
+    moved["room_participants"] = archive_rows(
+        conn, archive, "room_participants",
+        "user_id = ? AND surface != 'web' AND left_at IS NOT NULL", (user_id,),
+    )
+    present = "user_id = ? AND surface != 'web' AND left_at IS NULL"
+    moved["room_participants"] += archive_rows(
+        conn, archive, "room_participants", present, (user_id,), delete=False,
+    )
+    conn.execute(
+        "UPDATE room_participants SET user_id = NULL, "
+        "kind = CASE WHEN kind = 'principal' THEN 'guest' ELSE kind END WHERE " + present,
+        (user_id,),
+    )
+    return moved
+
+
+def archive_private_rooms(
+    conn: sqlite3.Connection, archive: Archive, user_id: str,
+) -> tuple[list[str], list[str], list[int]]:
+    """Archive and delete the user's own SMS, WhatsApp and email rooms.
+
+    Each is found by a ref derived from the user id, so an account
+    re-created under it would text straight back into the old room. Deleting
+    the room leaves its pre-room alias in `room_token_migration` as a
+    tombstone, so the next first text mints an empty room (`db._delete_room_rows`,
+    the web delete's body). The transcript and the room's own rows are copied
+    first; the room's `channel:` index is deleted. Before `leave_every_room`,
+    which would drop the membership these are found through.
+
+    A room still holding a locked or running task is not deleted: the task's
+    worker could no longer be told to stop once its row is gone. Its queued
+    tasks are cancelled and its running ones flagged, and the room is named
+    as busy for a rerun. A room another member was added to before the web
+    refused that is deleted too: it is this person's thread with the bot,
+    and unbinding it is not enough, since the next mint resolves the alias.
+
+    Returns the refs of the deleted rooms (for their folders), the tokens of
+    the busy ones, and the worker pids to signal after the commit.
+    """
+    from istota import db
+    from istota.groups.rooms import stop_room_tasks
+    from istota.memory.search import delete_chunk_ids
+    from istota.transport.routing import PRIVATE_ROOM_SURFACES, private_phone_ref
+
+    refs_out: list[str] = []
+    busy: list[str] = []
+    pids: list[int] = []
+    for surface in PRIVATE_ROOM_SURFACES:
+        ref = private_phone_ref(surface, user_id)
+        token = db.resolve_room_token(conn, surface, ref) if ref else None
+        if not token or db.get_room(conn, token) is None:
+            continue
+        refs = db.room_ref_tokens(conn, token, include_surface_refs=False)
+        marks = ", ".join("?" for _ in refs)
+        in_room = f"(SELECT id FROM tasks WHERE conversation_token IN ({marks}))"
+        stopped = stop_room_tasks(conn, token)
+        pids.extend(stopped)
+        live = conn.execute(
+            f"SELECT COUNT(*) FROM tasks WHERE conversation_token IN ({marks}) "
+            "AND status IN ('locked', 'running')", refs,
+        ).fetchone()[0]
+        if live:
+            busy.append(token)
+            continue
+        for table, where in (
+            ("task_logs", f"task_id IN {in_room}"),
+            ("task_steers", f"task_id IN {in_room}"),
+            ("tasks", f"conversation_token IN ({marks})"),
+            ("messages", f"room_token IN ({marks})"),
+            ("web_chat_messages", f"token IN ({marks})"),
+            ("rooms", f"token IN ({marks})"),
+            ("room_bindings", f"room_token IN ({marks})"),
+            ("room_members", f"room_token IN ({marks})"),
+        ):
+            archive_rows(conn, archive, table, where, refs, delete=False)
+        chunk_ids = [r[0] for r in conn.execute(
+            f"SELECT id FROM memory_chunks WHERE user_id IN ({marks})",
+            [f"channel:{r}" for r in refs],
+        )]
+        delete_chunk_ids(conn, chunk_ids)
+        db._delete_room_rows(conn, token)
+        refs_out.extend(refs)
+    return refs_out, busy, pids
 
 
 # --- trees ------------------------------------------------------------------
@@ -347,6 +488,52 @@ def archive_tree(archive: Archive, source: Path, dest: str) -> str | None:
     return line
 
 
+def archive_databases(archive: Archive, source: Path, dest: str) -> str | None:
+    """Move a directory of SQLite databases into the archive.
+
+    One rename where the two share a filesystem, which carries each WAL file
+    with its database. Otherwise each `*.db` goes through SQLite's backup
+    API, a consistent copy of a live database that a file copy is not, is
+    checked, and only then is the source removed; anything else in the
+    directory is refused rather than lost.
+    """
+    if not os.path.lexists(source):
+        return None
+    _ensure(archive)
+    target = archive.path / dest
+    target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if os.path.islink(source) or not os.path.isdir(source):
+        raise OSError(errno.ENOTDIR, f"{source} is not a directory; left in place")
+    if not os.path.lexists(target):
+        try:
+            os.rename(source, target)
+            return f"{source} -> {target}"
+        except OSError as exc:
+            if exc.errno != errno.EXDEV:
+                raise
+    names = sorted(os.listdir(source))
+    databases = [n for n in names if n.endswith(".db") and os.path.isfile(source / n)
+                 and not os.path.islink(source / n)]
+    sidecars = {f"{n}{suffix}" for n in databases for suffix in ("-wal", "-shm", "-journal")}
+    stray = [n for n in names if n not in databases and n not in sidecars]
+    if stray:
+        raise OSError(errno.EIO, f"{source} holds more than databases ({', '.join(stray[:5])}); left in place")
+    target.mkdir(mode=0o700, exist_ok=True)
+    for name in databases:
+        src = sqlite3.connect(f"file:{source / name}?mode=ro", uri=True)
+        dst = sqlite3.connect(target / name)
+        try:
+            src.backup(dst)
+            if dst.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+                raise sqlite3.DatabaseError(f"the copy of {name} failed its check")
+        finally:
+            src.close()
+            dst.close()
+        os.chmod(target / name, 0o600)
+    shutil.rmtree(source)
+    return f"{source} -> {target} (backed up {len(databases)} databases)"
+
+
 def _workspace_problem(config: "Config") -> str | None:
     """Why the workspace cannot be trusted to show what is there, or None.
 
@@ -386,6 +573,47 @@ def _archive_user_files(config: "Config", archive: Archive, user_id: str,
         report.done.append(f"files: {moved}")
 
 
+def _archive_module_databases(config: "Config", archive: Archive, user_id: str,
+                              report: RemovalReport) -> None:
+    try:
+        source = scoped_user_dir(config.module_db_root(), user_id)
+    except ValueError as exc:
+        report.problems.append(f"module databases were left in place: {exc}")
+        return
+    if source is None:
+        return
+    try:
+        moved = archive_databases(archive, source, f"{MODULES_DIR}/{user_id}")
+    except (OSError, sqlite3.Error) as exc:
+        report.problems.append(f"module databases were left in place: {exc}")
+        return
+    if moved:
+        note(archive, "modules", moved)
+        report.done.append(f"modules: {moved}")
+
+
+def _archive_room_folders(config: "Config", archive: Archive, refs: list[str],
+                          report: RemovalReport) -> None:
+    """The `Channels/<token>/` folders of the private rooms the removal deleted."""
+    if not refs or config.workspace_path is None:
+        return
+    problem = _workspace_problem(config)
+    if problem:
+        report.problems.append(f"{problem}; the deleted rooms' folders were left in place")
+        return
+    for ref in refs:
+        source = scoped_user_dir(Path(config.workspace_path) / "Channels", ref)
+        if source is None:
+            continue
+        try:
+            moved = archive_tree(archive, source, f"{FILES_DIR}/Channels/{ref}")
+        except OSError as exc:
+            report.problems.append(f"Channels/{ref} was left in place: {exc}")
+            continue
+        if moved:
+            report.done.append(f"room folder: {moved}")
+
+
 def remove_user(config: "Config", user_id: str) -> RemovalReport:
     """Remove ``user_id`` and archive what was theirs. Safe to run again.
 
@@ -399,11 +627,18 @@ def remove_user(config: "Config", user_id: str) -> RemovalReport:
     _ensure(archive)
     removed = user_profiles.delete_profile(config.db_path, user_id, archive=archive)
     report = RemovalReport(user_id, archive.path, removed, complete=False)
-    steps = (_read_manifest(archive.path) or {}).get("steps", {})
-    for step in ("memory",):
+    steps = recorded(archive)
+    for step in ("memory", "records"):
         if steps.get(step):
             report.done.append(f"{step}: {steps[step]}")
+    for token in steps.get("private_rooms_busy") or []:
+        report.problems.append(
+            f"private room {token} still has a running task and was not deleted; "
+            "it has been told to stop"
+        )
     _archive_user_files(config, archive, user_id, report)
+    _archive_room_folders(config, archive, list(steps.get("private_room_refs") or []), report)
+    _archive_module_databases(config, archive, user_id, report)
     if not report.problems:
         mark_complete(archive)
         report.complete = True

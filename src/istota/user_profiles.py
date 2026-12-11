@@ -1170,6 +1170,20 @@ def delete_profile(db_path: Path, user_id: str, *, archive=None) -> bool:
         memory = removal_archive.archive_memory(conn, archive, user_id)
         if any(memory.values()):
             removal_archive.note(archive, "memory", memory)
+        records = removal_archive.archive_records(conn, archive, user_id)
+        if any(records.values()):
+            removal_archive.note(archive, "records", {k: v for k, v in records.items() if v})
+        # Before `leave_every_room`: they are found through the binding, and
+        # their membership would otherwise go first.
+        room_refs, busy_rooms, room_pids = removal_archive.archive_private_rooms(
+            conn, archive, user_id,
+        )
+        earlier = removal_archive.recorded(archive)
+        if room_refs:
+            refs = sorted(set(earlier.get("private_room_refs") or []) | set(room_refs))
+            removal_archive.note(archive, "private_room_refs", refs)
+        if busy_rooms or earlier.get("private_rooms_busy"):
+            removal_archive.note(archive, "private_rooms_busy", busy_rooms)
         # A re-created user starts unlocked: the next `--managed` converge
         # records what it asserts again.
         set_managed_fields(conn, user_id, ())
@@ -1199,7 +1213,7 @@ def delete_profile(db_path: Path, user_id: str, *, archive=None) -> bool:
     from istota.groups.rooms import signal_stopped_tasks  # noqa: PLC0415
     from istota.location import ingest_signal  # noqa: PLC0415
 
-    signal_stopped_tasks(stopped)
+    signal_stopped_tasks(stopped + room_pids)
     # After the commit, so the receiver's rebuild cannot read the rows back.
     ingest_signal.signal_reload(db_path)
     return removed
