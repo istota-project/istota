@@ -2,12 +2,14 @@
 
 import hashlib
 import json
+import threading
 
 import pytest
 
 from istota import db
 from istota.config import Config, NextcloudConfig
 from istota.sandbox.kv_namespaces import is_reserved_namespace
+from istota.memory.curation import audit
 from istota.memory.curation.audit import (
     AUDIT_NAMESPACE,
     CURATION_NAMESPACE,
@@ -123,6 +125,85 @@ class TestWriteAuditLog:
             db_path = None
         write_audit_log(_Shim(), "alice", applied=APPLIED, rejected=[])
         assert read_audit_entries(_Shim(), "alice") == []
+
+
+def _race(monkeypatch, key_fn_name, write):
+    """Two writers in one second, the first held after it picks its key until
+    the second has written or a second has passed (ISSUE-1256).
+
+    Without a write lock the second writer runs straight through, picks the
+    same key and writes it, and the first then overwrites it. With one, the
+    second waits on the first's transaction and the hold just times out.
+    """
+    monkeypatch.setattr(audit, "_utc_now", lambda: "2026-12-11T09:00:00Z")
+    picked = threading.Event()
+    second_done = threading.Event()
+    real = getattr(audit, key_fn_name)
+
+    def pick_then_hold(conn, owner, ts):
+        key = real(conn, owner, ts)
+        if threading.current_thread().name == "first":
+            picked.set()
+            second_done.wait(timeout=1)
+        return key
+
+    monkeypatch.setattr(audit, key_fn_name, pick_then_hold)
+
+    def second():
+        picked.wait(timeout=5)
+        write("second")
+        second_done.set()
+
+    threads = [
+        threading.Thread(target=write, args=("first",), name="first"),
+        threading.Thread(target=second, name="second"),
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=30)
+
+
+class TestConcurrentWritersKeepEveryEntry:
+    def test_two_writers_in_one_second_keep_both_entries(self, config, monkeypatch):
+        def write(label):
+            write_audit_log(
+                config, "alice", applied=[{"op": {"op": "append"}, "outcome": label}],
+                rejected=[], source="runtime",
+            )
+
+        _race(monkeypatch, "_next_audit_key", write)
+
+        entries = read_audit_entries(config, "alice")
+        assert sorted(e["applied"][0]["outcome"] for e in entries) == ["first", "second"]
+
+    def test_two_group_writers_in_one_second_keep_both_entries(self, config, monkeypatch):
+        from istota.memory.curation.audit import write_group_audit_log
+
+        def write(label):
+            write_group_audit_log(
+                config, "g1", "alice", applied=[{"op": {"op": "append"}, "outcome": label}],
+                rejected=[],
+            )
+
+        _race(monkeypatch, "_next_group_audit_key", write)
+
+        with db.get_db(config.db_path) as conn:
+            rows = db.group_kv_list(conn, "g1", AUDIT_NAMESPACE)
+        assert sorted(json.loads(r["value"])["applied"][0]["outcome"] for r in rows) == [
+            "first", "second",
+        ]
+
+    def test_a_key_collision_fails_rather_than_overwrite(self, config, monkeypatch):
+        write_audit_log(config, "alice", applied=APPLIED, rejected=[])
+        [row] = _rows(config, AUDIT_NAMESPACE)
+        monkeypatch.setattr(audit, "_next_audit_key", lambda conn, user_id, ts: row["key"])
+
+        write_audit_log(
+            config, "alice", applied=[{"op": {"op": "x"}, "outcome": "late"}], rejected=[],
+        )
+
+        assert _rows(config, AUDIT_NAMESPACE) == [row]
 
 
 class TestSourceAndEntryKind:

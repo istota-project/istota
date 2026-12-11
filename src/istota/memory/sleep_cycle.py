@@ -283,6 +283,9 @@ def _run_sleep_cycle_brain(
         model=result.model_used or req.model, stop_reason=result.stop_reason,
         success=result.success,
     )
+    # The usage record can leave a write open on `conn`, which the curator's
+    # audit writes, on connections of their own, would wait out (ISSUE-1256).
+    _release_write_lock(conn)
 
     _opened_reason = report_brain_result(
         result, config.brain, config=config, started_at=primary_started_at,

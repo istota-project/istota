@@ -12540,6 +12540,18 @@ def kv_set(
     )
 
 
+def kv_insert(
+    conn: sqlite3.Connection, user_id: str, namespace: str, key: str, value: str
+) -> None:
+    """Add a new key to the KV store. Raises ``IntegrityError`` if it exists,
+    for an append-only trail where a replaced entry would be a lost one."""
+    conn.execute(
+        "INSERT INTO istota_kv (user_id, namespace, key, value, updated_at) "
+        "VALUES (?, ?, ?, ?, datetime('now'))",
+        (user_id, namespace, key, value),
+    )
+
+
 def kv_delete(
     conn: sqlite3.Connection, user_id: str, namespace: str, key: str
 ) -> bool:
@@ -12895,6 +12907,18 @@ def group_kv_set(
             written_by = excluded.written_by,
             updated_at = excluded.updated_at
         """,
+        (group_id, namespace, key, value, written_by),
+    )
+
+
+def group_kv_insert(
+    conn: sqlite3.Connection, group_id: str, namespace: str, key: str,
+    value: str, written_by: str,
+) -> None:
+    """`kv_insert` for a group's store: raises ``IntegrityError`` if the key exists."""
+    conn.execute(
+        "INSERT INTO group_kv (group_id, namespace, key, value, written_by, updated_at) "
+        "VALUES (?, ?, ?, ?, ?, datetime('now'))",
         (group_id, namespace, key, value, written_by),
     )
 
