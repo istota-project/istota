@@ -127,7 +127,8 @@ def _detail(conn, config, actor, group_id, *, admin=False):
         raise GroupError(404, "group_not_found", "Group not found")
     history = db.group_membership_history(conn, group_id)
     result = _summary(conn, group, actor, admin=admin, config=config)
-    result["members"] = [{**_user(config, m["user_id"]), "role": m["role"]}
+    result["members"] = [{**_user(config, m["user_id"]), "role": m["role"],
+                          "disabled": not service.is_enabled_user(conn, config, m["user_id"])}
                          for m in history if m["ended_at"] is None]
     if admin:
         result["history"] = [{**_utc(m, "added_at", "ended_at"), **_user(config, m["user_id"])} for m in history]
@@ -180,8 +181,8 @@ def _user_options(conn, config, actor, group_id=None):
         require_group_member(conn, group_id, actor)
         if not group_capabilities(conn, group_id, actor, is_admin=False)["owner"]:
             raise GroupError(403, "group_forbidden", "Group owner required")
-    disabled = {row["user_id"] for row in conn.execute("SELECT user_id FROM web_auth_identities WHERE disabled = 1")}
-    return {"users": [_user(config, user_id) for user_id in sorted(config.users) if user_id not in disabled]}
+    return {"users": [_user(config, user_id) for user_id in sorted(config.users)
+                      if service.is_enabled_user(conn, config, user_id)]}
 
 
 def _update(conn, config, actor, group_id, payload, *, admin=False):
