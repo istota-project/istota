@@ -311,6 +311,7 @@ async def api_accounts(
 async def api_transactions(
     ledger: str | None = None,
     account: str | None = None,
+    exact_account: str | None = None,
     year: int | None = None,
     filter: str | None = None,
     page: int = 1,
@@ -324,7 +325,9 @@ async def api_transactions(
         return JSONResponse({"error": "ledger not found"}, status_code=404)
 
     try:
-        rows = search_transactions(ledger_path, filter, account=account, year=year)
+        rows = search_transactions(
+            ledger_path, filter, account=account, exact_account=exact_account, year=year,
+        )
         total = len(rows)
         start = (page - 1) * per_page
         end = start + per_page

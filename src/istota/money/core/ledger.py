@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import os
+import re
 import subprocess
 import sys
 from datetime import date, timedelta
@@ -134,17 +135,34 @@ def _sanitize_bql_string(value: str) -> str:
     return value.replace("'", "''")
 
 
+def exact_account_pattern(account: str) -> str:
+    """A regex for one account and its sub-accounts, the name read literally.
+
+    BQL's ``~`` searches without case, so the name is held case-sensitive
+    inside ``(?-i:...)``.
+    """
+    return f"^(?-i:{re.escape(account)})(:|$)"
+
+
 def search_transactions(
     ledger_path: Path, text: str | None = None, *, account: str | None = None,
+    exact_account: str | None = None,
     year: int | None = None, limit: int | None = None, offset: int = 0,
     timeout: float | None = None,
 ) -> list[dict]:
-    """Read the same posting rows for the transactions page and global search."""
+    """Read the same posting rows for the transactions page and global search.
+
+    ``account`` is a regular expression; ``exact_account`` is an account name
+    and matches that account and its subtree only.
+    """
     conditions = []
     if account:
         safe = _sanitize_bql_string(account)
         conditions.append(f"account ~ '{safe}'")
-    else:
+    if exact_account:
+        safe = _sanitize_bql_string(exact_account_pattern(exact_account))
+        conditions.append(f"account ~ '{safe}'")
+    if not account and not exact_account:
         conditions.append("account ~ '^(Income|Expenses):'")
     if year:
         conditions.append(f"year = {int(year)}")

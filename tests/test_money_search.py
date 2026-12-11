@@ -61,6 +61,49 @@ def test_extracted_query_preserves_route_rows(ledger, params, ids):
         assert client.get("/transactions?filter=[").status_code == 500
 
 
+def test_exact_account_matches_only_that_account_and_its_subtree(tmp_path):
+    ledger = tmp_path / "main.beancount"
+    ledger.write_text(
+        "2024-01-01 open Assets:Bank:Checking\n"
+        "2024-01-01 open Assets:Bank:Checking:Sub\n"
+        "2024-01-01 open Assets:Bank:CheckingJoint\n"
+        "2024-01-01 open Assets:Bank:CHECKING\n"
+        "2024-01-01 open Income:Consulting\n"
+        "2024-01-01 open Expenses:Taxes:Income\n\n"
+        '2024-02-01 * "Client" "Payment"\n'
+        '  id: "a"\n'
+        "  Assets:Bank:Checking   100.00 USD\n"
+        "  Income:Consulting     -100.00 USD\n\n"
+        '2024-02-02 * "Joint" "Groceries"\n'
+        '  id: "b"\n'
+        "  Assets:Bank:CheckingJoint   -30.00 USD\n"
+        "  Expenses:Taxes:Income  30.00 USD\n\n"
+        '2024-02-03 * "Move" "Sweep"\n'
+        '  id: "c"\n'
+        "  Assets:Bank:Checking:Sub   5.00 USD\n"
+        "  Assets:Bank:CHECKING   -5.00 USD\n"
+    )
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[require_auth] = lambda: {"username": "alice"}
+    app.dependency_overrides[get_user_config] = lambda: UserContext(
+        data_dir=tmp_path, ledgers=[{"name": "main", "path": ledger}],
+    )
+    with TestClient(app) as client:
+        rows = client.get("/transactions", params={"exact_account": "Assets:Bank:Checking"}).json()
+        assert {r["account"] for r in rows["transactions"]} == {
+            "Assets:Bank:Checking", "Assets:Bank:Checking:Sub",
+        }
+        rows = client.get("/transactions", params={"exact_account": "Income"}).json()
+        assert {r["account"] for r in rows["transactions"]} == {"Income:Consulting"}
+        # `account` stays a pattern for the API and the CLI.
+        rows = client.get("/transactions", params={"account": "Checking"}).json()
+        assert {r["account"] for r in rows["transactions"]} == {
+            "Assets:Bank:Checking", "Assets:Bank:Checking:Sub",
+            "Assets:Bank:CheckingJoint", "Assets:Bank:CHECKING",
+        }
+
+
 @pytest.fixture
 def config(tmp_path, ledger):
     from tests.test_web_app import _make_config

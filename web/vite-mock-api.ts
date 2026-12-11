@@ -12994,7 +12994,14 @@ const handlers: MockHandler[] = [
       if (path === '/transactions' && method === 'GET') {
         let rows = transactions;
         const account = q.get('account');
-        if (account) rows = rows.filter((t) => t.account === account);
+        if (account) {
+          const pattern = new RegExp(account, 'i');
+          rows = rows.filter((t) => pattern.test(t.account));
+        }
+        const exact = q.get('exact_account');
+        if (exact) {
+          rows = rows.filter((t) => t.account === exact || t.account.startsWith(`${exact}:`));
+        }
         const filter = q.get('filter');
         if (filter) {
           const f = filter.toLowerCase();

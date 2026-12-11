@@ -85,7 +85,10 @@ export async function getAccounts(opts?: {
 
 export async function getTransactions(opts?: {
   ledger?: string;
+  /** A regular expression matched against the account name. */
   account?: string;
+  /** One account name: that account and its sub-accounts only. */
+  exact_account?: string;
   year?: number;
   filter?: string;
   page?: number;
@@ -94,6 +97,7 @@ export async function getTransactions(opts?: {
   const params = new URLSearchParams();
   if (opts?.ledger) params.set('ledger', opts.ledger);
   if (opts?.account) params.set('account', opts.account);
+  if (opts?.exact_account) params.set('exact_account', opts.exact_account);
   if (opts?.year) params.set('year', String(opts.year));
   if (opts?.filter) params.set('filter', opts.filter);
   if (opts?.page) params.set('page', String(opts.page));
