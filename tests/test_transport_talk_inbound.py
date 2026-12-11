@@ -1197,6 +1197,10 @@ class TestPollTalkConversations:
             ])
             mock_instance.get_latest_message_id = AsyncMock(return_value=500)
             mock_instance.poll_messages = AsyncMock(return_value=[msg])
+            mock_instance.get_participants = AsyncMock(return_value=[
+                {"actorId": "alice", "displayName": "Alice"},
+                {"actorId": "istota", "displayName": "Istota"},
+            ])
 
             # No poll state -> first poll for group room
             result = await poll_talk_conversations(config)
@@ -1613,7 +1617,27 @@ class TestGetParticipantsAndMultiUser:
         client.get_participants = AsyncMock(side_effect=Exception("API error"))
         participants = await _get_participants(client, "room4", 2)
         assert participants == []
-        assert _is_multi_user(participants) is False
+        # A non-DM with no roster reads as a group (ISSUE-1234).
+        assert _talk_poller_mod._reads_as_group(participants, 2) is True
+        assert _talk_poller_mod._reads_as_group(participants, 1) is False
+
+    @pytest.mark.asyncio
+    async def test_a_failed_refresh_keeps_the_last_roster(self):
+        roster = [
+            {"actorId": "alice", "displayName": "Alice"},
+            {"actorId": "istota", "displayName": "Istota"},
+        ]
+        stale = time.monotonic() - 10_000
+        _participant_cache["room5"] = (roster, stale)
+        client = MagicMock()
+        client.get_participants = AsyncMock(side_effect=Exception("ReadTimeout"))
+
+        participants = await _get_participants(client, "room5", 2)
+
+        assert participants == roster
+        client.get_participants.assert_awaited_once()
+        # Still stale: a roster nobody fetched just now never marks anyone left.
+        assert _participant_cache["room5"][1] == stale
 
 
 # =============================================================================
@@ -1928,6 +1952,99 @@ class TestUnmentionedGroupTurnsAreRecorded:
         with db.get_db(config.db_path) as conn:
             task = db.get_task(conn, created[0])
         assert task.prompt == "hello there"
+
+
+async def _poll_group_roster_down(config, msg, *, token="group1"):
+    """One poll of a group room whose participant fetch fails (ISSUE-1234)."""
+    with patch("istota.transport.talk.inbound.get_talk_client") as MockClient:
+        client = MockClient.return_value
+        client.list_conversations = AsyncMock(return_value=[
+            {"token": token, "type": 2, "displayName": "Team"},
+        ])
+        client.poll_messages = AsyncMock(return_value=[msg])
+        client.get_participants = AsyncMock(side_effect=RuntimeError("ReadTimeout"))
+        client.send_message = AsyncMock(return_value={"id": 999})
+        client.fetch_chat_history = AsyncMock(return_value=[])
+        with db.get_db(config.db_path) as conn:
+            db.set_talk_poll_state(conn, token, 50)
+        created = await poll_talk_conversations(config)
+    return created, client
+
+
+class TestAGroupWhoseRosterFailsIsStillAGroup:
+    """ISSUE-1234: a failed participant fetch answers ``[]``, which used to read
+    as a DM, so an unaddressed turn in a new group room ran as a private chat."""
+
+    @pytest.mark.asyncio
+    async def test_an_unaddressed_turn_gets_no_task(self, make_config):
+        config = make_config()
+        config.users = {"alice": UserConfig(), "bob": UserConfig()}
+
+        created, client = await _poll_group_roster_down(
+            config, _msg(id=101, actor_id="alice", message="bob, what time is the standup"),
+        )
+
+        assert created == []
+        assert [r["task_id"] for r in _user_rows(config)] == [None]
+        client.send_message.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_mentioned_turn_runs_as_a_group_chat(self, make_config):
+        config = make_config()
+        config.users = {"alice": UserConfig(), "bob": UserConfig()}
+
+        created, _ = await _poll_group_roster_down(config, _msg(
+            id=102, actor_id="alice", message="{mention-user0} check my calendar",
+            message_params={
+                "mention-user0": {"type": "user", "id": "istota", "name": "Istota"},
+            },
+        ))
+
+        assert len(created) == 1
+        with db.get_db(config.db_path) as conn:
+            assert db.get_task(conn, created[0]).is_group_chat is True
+
+    @pytest.mark.asyncio
+    async def test_an_unaddressed_command_in_a_registered_room_is_not_dispatched(
+        self, make_config,
+    ):
+        config = make_config()
+        config.users = {"alice": UserConfig(), "bob": UserConfig()}
+        with db.get_db(config.db_path) as conn:
+            db.register_room(conn, "group1", "alice", origin="talk", name="Team")
+            db.add_room_binding(conn, "group1", "talk", "group1")
+            db.add_room_member(conn, "group1", "alice")
+            db.add_room_member(conn, "group1", "bob")
+
+        with patch("istota.commands.dispatch", new=AsyncMock()) as dispatch:
+            created, client = await _poll_group_roster_down(
+                config, _msg(id=103, actor_id="alice", message="!help"),
+            )
+
+        dispatch.assert_not_awaited()
+        assert created == []
+        client.send_message.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_private_room_keeps_its_last_roster(self, make_config):
+        """A user's own two-person room stays private when a refresh fails."""
+        config = make_config()
+        _participant_cache["group1"] = (
+            [
+                {"actorId": "alice", "displayName": "Alice"},
+                {"actorId": "istota", "displayName": "Istota"},
+            ],
+            time.monotonic() - 10_000,
+        )
+
+        created, client = await _poll_group_roster_down(
+            config, _msg(id=104, actor_id="alice", message="what is on my calendar"),
+        )
+
+        client.get_participants.assert_awaited()
+        assert len(created) == 1
+        with db.get_db(config.db_path) as conn:
+            assert db.get_task(conn, created[0]).is_group_chat is False
 
 
 class TestChannelGate:
