@@ -53,6 +53,7 @@ first.
 
 from __future__ import annotations
 
+import os
 from typing import Callable
 
 from fastapi import Depends, HTTPException, Request
@@ -141,7 +142,8 @@ def make_get_user_context(
     and caching by ``db_path`` also keeps concurrent requests from racing on the
     ``journal_mode`` transition lock. A context that has been initialised
     already still gets ``ensure_dirs()``, because the workspace can be removed
-    under a live process while the cache entry survives.
+    under a live process while the cache entry survives; a cached ``db_path``
+    whose file is gone is initialised again for the same reason.
 
     The cache is a ``set`` on ``app.state`` under ``cache_attr``, per module, so
     two modules sharing a process do not shadow each other's initialisation.
@@ -170,7 +172,9 @@ def make_get_user_context(
         if cache is None:
             cache = set()
             setattr(request.app.state, cache_attr, cache)
-        if ctx.db_path not in cache:
+        # A database removed under a live process (a user's removal archives
+        # it) is initialised again rather than opened empty.
+        if ctx.db_path not in cache or not os.path.exists(ctx.db_path):
             ensure(ctx, istota_config)
             cache.add(ctx.db_path)
         else:
