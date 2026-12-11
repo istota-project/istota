@@ -761,8 +761,12 @@ def _admin_candidates(config: "Config") -> list[str]:
     """Who may be picked as an admin: every user with a live sign-in identity,
     the rule `edits.check_admins` holds a submitted list to. Empty when the
     table cannot be read; the editor then still shows the current admins."""
+    from istota import db
     from istota.webui import auth as web_auth
 
+    # Opening a missing database creates it, and the default path is relative.
+    if not db.database_present(config.db_path):
+        return []
     try:
         identities = web_auth.list_identities(config.db_path)
     except Exception as exc:

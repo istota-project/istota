@@ -19,6 +19,14 @@ def _all_fields(payload: dict) -> dict[str, dict]:
     return {f["key"]: f for s in payload["sections"] for f in s["fields"]}
 
 
+def test_building_the_view_never_creates_a_missing_database(tmp_path):
+    cfg = Config()
+    cfg.db_path = tmp_path / "data" / "istota.db"
+    (tmp_path / "data").mkdir()
+    view.build_config_view(cfg)
+    assert not cfg.db_path.exists()
+
+
 class TestSections:
     def test_general_section_carries_top_level_scalars(self):
         cfg = Config()
