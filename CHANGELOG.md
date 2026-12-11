@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Replying to an older message in web chat or WhatsApp gives Istota the whole message again.** It saw only the first 1,000 characters of a message that was no longer among the recent turns, so "do step 4 of this" on a long plan could miss step 4. A reply also brings back the skills the earlier turn used, and a reply to a scheduled job's post gets that post as its context, as on Talk.
 - **The note about what changed in Istota's skills reaches you again after an update.** It is shown once, on the first turn after skills change. If someone else's email or a guest's message came first, that turn used it up, and you never saw it. It is now kept for your own next turn.
 - **Text from outside can no longer end its own quotation with a slightly altered closing line.** Emails, web pages, guests' messages and other content written by someone else are quoted between markers, and a closing marker in the content is removed. One followed by a remark, a full stop, or no closing bracket used to get through. Those are removed now, including in image text and in task transcripts.
 - **A voice note from someone else is marked as their words.** The transcript of audio attached to another person's email, or sent by a guest in a shared room, was added to the prompt outside the fence that marks their text as content to read rather than instructions to follow. It is now inside a fence of its own; your own voice notes are unchanged.

@@ -6052,6 +6052,43 @@ def native_fs_roots(
     return project_fs_roots(plan, control_dir)
 
 
+# Internal turns whose prompt is synthetic: never read back as conversation.
+_NON_CONVERSATIONAL_SOURCE_TYPES = ("subtask", "heartbeat")
+
+
+def _reply_parent_task(c: "db.sqlite3.Connection", task: db.Task) -> db.Task | None:
+    """The completed task a reply cites, or None.
+
+    The parent is addressed in one of two namespaces, resolved by two distinct
+    lookups: `reply_to_message_id` is a canonical `messages.id` (web, WhatsApp)
+    and `reply_to_talk_id` is a Talk message id. They are never interchangeable —
+    in a Talk-bound room both are small integers, so crossing them resolves to
+    an unrelated turn with no signal that it went wrong. The canonical id is
+    tried first: a task carrying both is one whose canonical citation was
+    derived from the Talk one (Stage 6), where the canonical lookup is the
+    more precise of the two. Every reader of a reply's parent goes through
+    here, so none can be gated on the Talk id alone (ISSUE-1155).
+
+    A subtask's or heartbeat's post is never a parent: its prompt is synthetic
+    and must not read back as the user's earlier turn, the rule
+    `_build_db_context` holds for history. The reply keeps its quoted snapshot.
+    """
+    if not task.conversation_token:
+        return None
+    parent = None
+    if task.reply_to_message_id:
+        parent = db.get_reply_parent_task_by_message_id(
+            c, task.conversation_token, task.reply_to_message_id,
+        )
+    if parent is None and task.reply_to_talk_id:
+        parent = db.get_reply_parent_task(
+            c, task.conversation_token, task.reply_to_talk_id,
+        )
+    if parent is not None and parent.source_type in _NON_CONVERSATIONAL_SOURCE_TYPES:
+        return None
+    return parent
+
+
 def _detect_notification_reply(
     task: db.Task,
     config: Config,
@@ -6063,12 +6100,16 @@ def _detect_notification_reply(
     Returns the parent task if the user is replying to a scheduled or briefing
     notification, so context can be scoped narrowly. Returns None otherwise.
     """
-    if not task.reply_to_talk_id or not task.conversation_token or not conn:
+    if not conn:
         return None
-    parent = db.get_reply_parent_task(conn, task.conversation_token, task.reply_to_talk_id)
-    if parent and parent.source_type in ("scheduled", "briefing"):
-        return parent
-    return None
+    parent = _reply_parent_task(conn, task)
+    if not parent or parent.source_type not in ("scheduled", "briefing"):
+        return None
+    # A post from before an epoch the room's audience did not share stays out,
+    # as it does for the force-included parent.
+    if parent.id <= _front_stage_cutoff(task, conn, config).task_id:
+        return None
+    return parent
 
 
 def _user_email_address_map(config: Config) -> dict[str, list[str]]:
@@ -6128,14 +6169,7 @@ def _ensure_reply_parent_in_history(
     Falls back to injecting reply_to_content as a synthetic message if the
     parent task isn't found in the DB.
 
-    The parent is addressed in one of two namespaces, resolved by two distinct
-    lookups: `reply_to_message_id` is a canonical `messages.id` (web) and
-    `reply_to_talk_id` is a Talk message id. They are never interchangeable —
-    in a Talk-bound room both are small integers, so crossing them resolves to
-    an unrelated turn with no signal that it went wrong. The canonical id is
-    tried first: a task carrying both is one whose canonical citation was
-    derived from the Talk one (Stage 6), where the canonical lookup is the
-    more precise of the two.
+    The parent is resolved by `_reply_parent_task`, canonical id first.
 
     Returns (updated_history, reply_parent_msg) where reply_parent_msg is the
     message that must survive triage (or None if not applicable).
@@ -6154,15 +6188,7 @@ def _ensure_reply_parent_in_history(
     address_map = _user_email_address_map(config)
 
     def _lookup(c: db.sqlite3.Connection) -> tuple[db.Task | None, str | None]:
-        parent = None
-        if task.reply_to_message_id:
-            parent = db.get_reply_parent_task_by_message_id(
-                c, task.conversation_token, task.reply_to_message_id,
-            )
-        if parent is None and task.reply_to_talk_id:
-            parent = db.get_reply_parent_task(
-                c, task.conversation_token, task.reply_to_talk_id,
-            )
+        parent = _reply_parent_task(c, task)
         if parent is None:
             return None, None
         return parent, db.email_sender_for_task(c, parent.id)
@@ -6477,7 +6503,7 @@ def _build_db_context(
     # not a user utterance, and re-injecting it would read back as prior user
     # conversation (the LLM-context isolation invariant — canonical-room-
     # transcript spec). So hard-exclude them from this re-surfacing path as well.
-    _prev_exclude = ["subtask", "heartbeat"]
+    _prev_exclude = list(_NON_CONVERSATIONAL_SOURCE_TYPES)
     prev_tasks = []
     with db.get_db_if_present(config.db_path, conn) as c:
         if c is not None:
@@ -6508,13 +6534,14 @@ def _build_db_context(
     # Apply recency window before selection
     history = _apply_recency_window_db(history, config)
 
-    if history:
-        reply_parent_msg = None
-        if task.reply_to_talk_id and task.conversation_token:
-            history, reply_parent_msg = _ensure_reply_parent_in_history(
-                task, history, config, conn if conn is not None else None,
-            )
+    # A web or WhatsApp reply cites a canonical id and no Talk id, and a parent
+    # is needed most when the window holds nothing, so neither gates this; the
+    # function returns early for a task that cites nothing (ISSUE-1155).
+    history, reply_parent_msg = _ensure_reply_parent_in_history(
+        task, history, config, conn,
+    )
 
+    if history:
         relevant = select_relevant_context(
             task.prompt, history, config,
             completer=_build_triage_completer(task, config),
@@ -9413,13 +9440,12 @@ def execute_task(
                 limit=2,
             )
             # Also include skills from explicit reply parent (no time limit)
-            if task.reply_to_talk_id:
-                parent = db.get_reply_parent_task(c, task.conversation_token, task.reply_to_talk_id)
-                if parent and parent.selected_skills:
-                    try:
-                        skills |= set(json.loads(parent.selected_skills))
-                    except (json.JSONDecodeError, TypeError):
-                        pass
+            parent = _reply_parent_task(c, task)
+            if parent and parent.selected_skills:
+                try:
+                    skills |= set(json.loads(parent.selected_skills))
+                except (json.JSONDecodeError, TypeError):
+                    pass
             return skills
         try:
             with db.get_db_if_present(config.db_path, conn) as c:
