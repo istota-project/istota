@@ -956,6 +956,9 @@ CREATE TABLE IF NOT EXISTS google_oauth_tokens (
     -- stays so the grant is still shown; the next connect clears both.
     refused_at TEXT,
     refused_reason TEXT,
+    -- JSON array the stored access token was minted for, when not `scopes`
+    -- (ISSUE-1207: narrowed to the operator's ceiling). NULL: it carries `scopes`.
+    access_scopes TEXT,
     created_at TEXT DEFAULT (datetime('now')),
     updated_at TEXT DEFAULT (datetime('now'))
 );

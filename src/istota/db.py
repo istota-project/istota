@@ -1353,6 +1353,9 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
     _add_columns(conn, "tasks", {"declinable": "INTEGER NOT NULL DEFAULT 0"})
     # ISSUE-1125. A row refused before this reads as connected until its next refresh.
     _add_columns(conn, "google_oauth_tokens", {"refused_at": "TEXT", "refused_reason": "TEXT"})
+    # ISSUE-1207. NULL is a token minted for the whole stored grant, which every
+    # earlier row's is.
+    _add_columns(conn, "google_oauth_tokens", {"access_scopes": "TEXT"})
 
     # Encrypt any plaintext Google OAuth tokens at rest. Idempotent --
     # rows already in Fernet form (the new write path) are detected via
@@ -11578,7 +11581,7 @@ def get_google_token(conn: sqlite3.Connection, user_id: str) -> dict | None:
     the user has to re-connect Google).
     """
     cursor = conn.execute(
-        "SELECT access_token, refresh_token, token_expiry, scopes, refused_at "
+        "SELECT access_token, refresh_token, token_expiry, scopes, access_scopes, refused_at "
         "FROM google_oauth_tokens WHERE user_id = ?",
         (user_id,),
     )
@@ -11611,6 +11614,8 @@ def get_google_token(conn: sqlite3.Connection, user_id: str) -> dict | None:
         "refresh_token": refresh_token,
         "token_expiry": row["token_expiry"],
         "scopes": row["scopes"],
+        # What the stored access token was minted for, when not `scopes`.
+        "access_scopes": row["access_scopes"],
         "refused_at": row["refused_at"],
         # The stored cell as read, for `mark_google_token_refused`: every upsert
         # encrypts afresh, so it names this grant and no later one.
@@ -11625,12 +11630,15 @@ def upsert_google_token(
     refresh_token: str,
     token_expiry: str,
     scopes: str = "[]",
+    access_scopes: str | None = None,
 ) -> None:
     """Insert or update Google OAuth tokens for a user.
 
     access_token and refresh_token are Fernet-encrypted at rest via
     $ISTOTA_SECRET_KEY. Raises if the key is unavailable -- writing plaintext
-    is exactly what this table no longer tolerates.
+    is exactly what this table no longer tolerates. ``access_scopes`` is what
+    the access token carries when that differs from ``scopes`` (ISSUE-1207: a
+    consent clamped to the ceiling); None means it carries ``scopes``.
     """
     from istota.credentials import store as secrets_store
 
@@ -11639,17 +11647,19 @@ def upsert_google_token(
     refresh_ct = fernet.encrypt(refresh_token.encode("utf-8"))
 
     conn.execute(
-        """INSERT INTO google_oauth_tokens (user_id, access_token, refresh_token, token_expiry, scopes)
-        VALUES (?, ?, ?, ?, ?)
+        """INSERT INTO google_oauth_tokens
+            (user_id, access_token, refresh_token, token_expiry, scopes, access_scopes)
+        VALUES (?, ?, ?, ?, ?, ?)
         ON CONFLICT(user_id) DO UPDATE SET
             access_token = excluded.access_token,
             refresh_token = excluded.refresh_token,
             token_expiry = excluded.token_expiry,
             scopes = excluded.scopes,
+            access_scopes = excluded.access_scopes,
             refused_at = NULL,
             refused_reason = NULL,
             updated_at = datetime('now')""",
-        (user_id, access_ct, refresh_ct, token_expiry, scopes),
+        (user_id, access_ct, refresh_ct, token_expiry, scopes, access_scopes),
     )
     conn.commit()
 
@@ -11662,8 +11672,12 @@ def store_refreshed_google_token(
     *,
     sealed_refresh_token,
     rotated_refresh_token: str | None = None,
+    access_scopes: str | None = None,
 ) -> bool:
     """Write a refresh's result back onto the grant it refreshed (ISSUE-1205).
+
+    ``access_scopes`` is the JSON list the new access token was minted for
+    (ISSUE-1207), or None for the whole stored grant.
 
     ``sealed_refresh_token`` is the cell the refresh read, as for
     ``mark_google_token_refused``: a Disconnect or reconnect that landed while
@@ -11681,9 +11695,9 @@ def store_refreshed_google_token(
         refresh_ct = fernet.encrypt(rotated_refresh_token.encode("utf-8"))
     cursor = conn.execute(
         "UPDATE google_oauth_tokens SET access_token = ?, refresh_token = ?, "
-        "token_expiry = ?, updated_at = datetime('now') "
+        "token_expiry = ?, access_scopes = ?, updated_at = datetime('now') "
         "WHERE user_id = ? AND refresh_token = ?",
-        (access_ct, refresh_ct, token_expiry, user_id, sealed_refresh_token),
+        (access_ct, refresh_ct, token_expiry, access_scopes, user_id, sealed_refresh_token),
     )
     conn.commit()
     return cursor.rowcount > 0
@@ -11851,6 +11865,18 @@ def get_google_scopes(conn: sqlite3.Connection, user_id: str) -> list[str] | Non
         )
         return []
     return [str(s) for s in parsed]
+
+
+def list_google_grants(conn: sqlite3.Connection) -> list[tuple[str, list[str]]]:
+    """Every user's stored Google grant, ``(user_id, scopes)``, by user id.
+
+    Decryption-free, like ``get_google_scopes``, whose parse rules it shares:
+    the admin card asks which grants the ceiling no longer covers (ISSUE-1207).
+    """
+    rows = conn.execute(
+        "SELECT user_id FROM google_oauth_tokens ORDER BY user_id"
+    ).fetchall()
+    return [(row["user_id"], get_google_scopes(conn, row["user_id"]) or []) for row in rows]
 
 
 # ============================================================================

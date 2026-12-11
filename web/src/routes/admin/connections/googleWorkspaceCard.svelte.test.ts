@@ -30,6 +30,7 @@ function connection(
       { service: 'chat', label: 'Chat', max_level: 'off' },
     ],
     additional_scopes: [],
+    narrowed_users: [],
     missing: [],
     status: 'configured',
     ...over,
@@ -155,6 +156,18 @@ describe('the admin Google Workspace card', () => {
     expect(q.getByText('https://www.googleapis.com/auth/drive.file')).toBeTruthy();
     expect(q.getAllByText('No access')).toHaveLength(7);
     expect(q.queryByText('No services are allowed')).toBeNull();
+  });
+
+  it('names the users whose grant the maximum narrows', async () => {
+    // ISSUE-1207
+    const q = await mount({ narrowed_users: ['carol'] });
+    expect(q.getByText('Grants wider than the maximum')).toBeTruthy();
+    expect(q.getByText('carol')).toBeTruthy();
+  });
+
+  it('says nothing about narrowed grants it could not read', async () => {
+    const q = await mount({ narrowed_users: null });
+    expect(q.queryByText('Grants wider than the maximum')).toBeNull();
   });
 
   it('places Google after Nextcloud and WhatsApp through the index page', async () => {

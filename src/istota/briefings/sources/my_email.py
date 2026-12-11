@@ -69,7 +69,7 @@ def list_accounts(app_config, conn, user_id: str) -> list[dict]:
     }]
     gw = getattr(app_config, "google_workspace", None)
     if gw is not None and gw.enabled:
-        level = _gmail_level(conn, user_id)
+        level = _gmail_level(conn, app_config, user_id)
         if level in _GMAIL_LEVELS:
             reason = ""
         elif level is None:
@@ -139,12 +139,13 @@ def account_refusal(app_config, user_id: str, account: object, *, stored: object
     return None
 
 
-def _gmail_level(conn, user_id: str) -> str | None:
-    """None when Google is not connected, else the Gmail level ('off' if none)."""
-    from istota import db
+def _gmail_level(conn, app_config, user_id: str) -> str | None:
+    """None when Google is not connected, else the Gmail level the ceiling
+    still allows ('off' if none)."""
     from istota.credentials.google_scopes import LEVEL_OFF, levels_from_scopes
+    from istota.credentials.google_tokens import usable_scopes
 
-    scopes = db.get_google_scopes(conn, user_id)
+    scopes = usable_scopes(conn, app_config, user_id)
     if scopes is None:
         return None
     return levels_from_scopes(scopes).get("gmail", LEVEL_OFF)
@@ -335,7 +336,7 @@ def _resolve_gmail(ctx: SourceContext, lookback_hours: float) -> GatheredSource:
     gw = getattr(ctx.app_config, "google_workspace", None)
     if gw is None or not gw.enabled:
         return _empty(title, "(Gmail unavailable: Google is not set up on this installation)")
-    if _gmail_level(ctx.conn, ctx.user_id) not in _GMAIL_LEVELS:
+    if _gmail_level(ctx.conn, ctx.app_config, ctx.user_id) not in _GMAIL_LEVELS:
         return _empty(title, "(Gmail unavailable: Gmail access is not granted)")
     token = google_tokens.access_token_for(ctx.conn, ctx.app_config, ctx.user_id)
     if not token:
