@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import csv
 import io
+import math
 import re
 import sqlite3
 from dataclasses import dataclass, field
@@ -173,6 +174,13 @@ def parse_csv_text(text: str) -> tuple[list[ParsedPanel], list[str]]:
                 continue
             val = _coerce_float(row[idx])
             if val is None:
+                continue
+            if not math.isfinite(val):
+                # A NaN cannot be stored and an infinity cannot be rendered
+                # (ISSUE-1182); the rest of the row still imports.
+                warnings.append(
+                    f"Row {row_no}: skipped {name} — '{row[idx].strip()}' is not a finite number.",
+                )
                 continue
             panel.biomarkers.append({
                 "raw_name": name,

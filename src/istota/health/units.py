@@ -11,6 +11,7 @@ Anything we can't convert safely stays as-is.
 
 from __future__ import annotations
 
+import math
 from typing import Iterable
 
 
@@ -50,6 +51,20 @@ _MGDL_MMOL_TAG: dict[str, str] = {
     "Triglycerides": "mmol/L_tg",
     "Glucose": "mmol/L_glucose",
 }
+
+
+def finite_float(raw) -> float:
+    """``float(raw)``, refusing NaN and infinity with ``ValueError``.
+
+    Every health value a person or a model typed is parsed through this
+    (ISSUE-1182). SQLite stores a NaN as NULL, which a ``REAL NOT NULL``
+    column refuses, and an infinity is stored but cannot be rendered as JSON,
+    so every later response carrying the row fails.
+    """
+    value = float(raw)
+    if not math.isfinite(value):
+        raise ValueError(f"not a finite number: {raw!r}")
+    return value
 
 
 def f_to_c(f: float) -> float:

@@ -50,6 +50,7 @@ from istota.health.units import (
     all_units_agree,
     compute_bmi,
     compute_flag,
+    finite_float,
     pick_canonical_range,
     widest_canonical_range,
 )
@@ -415,9 +416,9 @@ async def api_create_stat(
     if err:
         return JSONResponse({"error": err}, status_code=400)
     try:
-        value = float(body["value"])
+        value = finite_float(body["value"])
     except (KeyError, TypeError, ValueError):
-        return JSONResponse({"error": "value must be a number"}, status_code=400)
+        return JSONResponse({"error": "value must be a finite number"}, status_code=400)
     unit = body.get("unit")
     if not isinstance(unit, str) or not unit.strip():
         return JSONResponse({"error": "unit is required"}, status_code=400)
@@ -745,6 +746,20 @@ async def api_replace_biomarkers(
             return JSONResponse(
                 {"error": "name, value, unit are required"}, status_code=400,
             )
+        # Parsed here so a bad number is a 400 naming the marker, not a 500
+        # from the save; NaN and infinity are refused (ISSUE-1182).
+        try:
+            b["value"] = finite_float(b["value"])
+            for key in ("ref_range_low", "ref_range_high"):
+                if b.get(key) not in (None, ""):
+                    b[key] = finite_float(b[key])
+                else:
+                    b[key] = None
+        except (TypeError, ValueError):
+            return JSONResponse(
+                {"error": f"{b['name']}: value and range bounds must be finite numbers"},
+                status_code=400,
+            )
 
     confirm = bool(body.get("confirm"))
 
@@ -770,7 +785,7 @@ async def api_replace_biomarkers(
                 flag_low = canonical_low if canonical_low is not None else low
                 flag_high = canonical_high if canonical_high is not None else high
                 computed_flag = compute_flag(
-                    float(b["value"]),
+                    b["value"],
                     low=flag_low,
                     high=flag_high,
                     lab_flag=b.get("flag"),
@@ -780,7 +795,7 @@ async def api_replace_biomarkers(
                     "display_name": b.get("display_name") or (
                         ref.display_name if ref else None
                     ),
-                    "value": float(b["value"]),
+                    "value": b["value"],
                     "unit": str(b["unit"]),
                     "ref_range_low": low,
                     "ref_range_high": high,
@@ -1466,9 +1481,9 @@ async def api_put_settings(
                     raise ValueError("sex must be 'M', 'F', or null")
                 if k == "height_cm" and v is not None:
                     try:
-                        float(v)
+                        finite_float(v)
                     except (TypeError, ValueError):
-                        raise ValueError("height_cm must be a number")
+                        raise ValueError("height_cm must be a finite number")
                 if v in (None, ""):
                     health_db.delete_setting(conn, k)
                 else:
