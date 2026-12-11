@@ -219,3 +219,25 @@ async def test_q_with_no_terms_is_no_filter(client, loc_db):
     for q in ("", "   ", "-"):
         resp = await client.get(URL, cookies=cookies, params={"q": q})
         assert resp.json() == plain
+
+
+async def test_delete_a_visited_place_keeps_its_visit(client, loc_db):
+    """ISSUE-1177: a place with a visit was undeletable, a 500 on a foreign key."""
+    from istota.location import db as location_db
+
+    _seed(loc_db)
+    with location_db.connect(loc_db) as conn:
+        cafe = location_db.get_place_by_name(conn, "Corner Cafe")
+    cookies = await _login(client)
+
+    resp = await client.delete(
+        f"{URL}/{cafe.id}", cookies=cookies,
+        headers={"origin": "https://example.com"},
+    )
+
+    assert resp.status_code == 200
+    assert resp.json() == {"status": "ok"}
+    assert "Corner Cafe" not in _names((await client.get(URL, cookies=cookies)).json())
+    with location_db.connect(loc_db) as conn:
+        visits = location_db.get_visits(conn)
+    assert [(v.place_id, v.place_name) for v in visits] == [(None, "Corner Cafe")]

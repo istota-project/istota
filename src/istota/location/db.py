@@ -456,22 +456,69 @@ def update_place(
     return cur.rowcount > 0
 
 
-def delete_place(conn: sqlite3.Connection, name: str) -> bool:
-    cur = conn.execute("DELETE FROM places WHERE name = ?", (name,))
-    return cur.rowcount > 0
-
-
 def delete_place_by_id(conn: sqlite3.Connection, place_id: int) -> bool:
-    cur = conn.execute("DELETE FROM places WHERE id = ?", (place_id,))
-    return cur.rowcount > 0
+    """Delete a place, keeping its visit history under its name.
 
+    The one delete both surfaces call. Every reference to ``places(id)`` is
+    cleared first, since ``connect`` turns foreign keys on: the visits keep
+    ``place_name`` and lose ``place_id``, the pings lose ``place_id``, and
+    ``location_state`` forgets the place. An open visit at the place is
+    closed at the last ping recorded inside the place, because nothing would
+    close it later; the away pings the exit timer also links to it are not
+    the place.
+    """
+    if get_place_by_id(conn, place_id) is None:
+        return False
 
-def nullify_place_on_pings(conn: sqlite3.Connection, place_id: int) -> int:
-    cur = conn.execute(
+    open_visits = conn.execute(
+        "SELECT id, entered_at FROM visits WHERE place_id = ? AND exited_at IS NULL",
+        (place_id,),
+    ).fetchall()
+    for row in open_visits:
+        last_seen = conn.execute(
+            """
+            SELECT timestamp FROM location_pings
+            WHERE visit_id = ? AND place_id = ?
+            ORDER BY julianday(timestamp) DESC, id DESC
+            LIMIT 1
+            """,
+            (row["id"], place_id),
+        ).fetchone()
+        close_visit(
+            conn, row["id"],
+            last_seen["timestamp"] if last_seen else row["entered_at"],
+        )
+
+    # Conditional updates rather than a read and an upsert: the receiver
+    # writes this row from another process.
+    conn.execute(
+        """
+        UPDATE location_state
+        SET current_place_id = NULL, current_visit_id = NULL,
+            exit_started_at = NULL
+        WHERE current_place_id = ?
+           OR current_visit_id IN (SELECT id FROM visits WHERE place_id = ?)
+        """,
+        (place_id, place_id),
+    )
+    conn.execute(
+        """
+        UPDATE location_state
+        SET last_ping_place_id = NULL, consecutive_count = 0
+        WHERE last_ping_place_id = ?
+        """,
+        (place_id,),
+    )
+
+    conn.execute(
+        "UPDATE visits SET place_id = NULL WHERE place_id = ?", (place_id,),
+    )
+    conn.execute(
         "UPDATE location_pings SET place_id = NULL WHERE place_id = ?",
         (place_id,),
     )
-    return cur.rowcount or 0
+    cur = conn.execute("DELETE FROM places WHERE id = ?", (place_id,))
+    return cur.rowcount > 0
 
 
 # -- pings ------------------------------------------------------------------
@@ -875,6 +922,20 @@ def reconcile_visits(
         delete_params += (
             crossing["place_id"], crossing["first_ts"], crossing["last_ts"],
         )
+
+    # A visit with no place is a deleted place's history (ISSUE-1177). Its
+    # pings lost their place too, so nothing here would write it back; it is
+    # replaced only where a place saved since adopted those pings and a
+    # rebuilt visit covers the same time.
+    replaced_arms = ["place_id IS NOT NULL"]
+    replaced_params: tuple = ()
+    for seg in kept:
+        replaced_arms.append("(entered_at <= ? AND exited_at >= ?)")
+        replaced_params += (seg["last_ts"], seg["first_ts"])
+    delete_predicate = (
+        f"({' OR '.join(replaced_arms)}) AND ({delete_predicate})"
+    )
+    delete_params = replaced_params + delete_params
 
     # `location_pings.visit_id` and `location_state.current_visit_id`
     # both REFERENCE visits(id). With `PRAGMA foreign_keys = ON` (set by
