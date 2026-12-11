@@ -957,8 +957,9 @@ def request_next(
     """Record the wake's `next` on its row, replacing any earlier one.
 
     `mode` is `in` or `at` with `wake_at`, or `wait` with `wait`. A time is
-    clamped below by `min_wake_interval_minutes` from now and above by the
-    deadline; `clamped` says which applied. Returns the stored request.
+    clamped below by `min_wake_interval_minutes` from now and above by a
+    deadline still ahead; `clamped` says which applied. Returns the stored
+    request.
     """
     note = _text(progress, "the progress note", PROGRESS_MAX_CHARS) if progress is not None else None
     now = now or datetime.now(timezone.utc)
@@ -976,8 +977,10 @@ def request_next(
             if wake_at < floor:
                 wake_at, clamped = floor, "floor"
             if assignment.deadline:
+                # Only a deadline still ahead caps it, as `wakes._apply_next` does;
+                # a passed one would land under the floor (ISSUE-1185).
                 deadline = datetime.fromisoformat(assignment.deadline.replace("Z", "+00:00"))
-                if wake_at > deadline:
+                if now < deadline < wake_at:
                     wake_at, clamped = deadline, "deadline"
             when = charter.iso_z(wake_at)
         else:

@@ -17,6 +17,8 @@ import re
 import shlex
 from typing import Any
 
+from istota.llm.types import string_argument
+
 # The CLI tool harness's MCP server key; the CLI names its tools
 # `mcp__istota__<tool>`. `brain/_tool_harness.py` writes it into the MCP config.
 HARNESS_MCP_SERVER = "istota"
@@ -168,23 +170,23 @@ def _describe_tool_use(name: str, input_data: dict) -> str:
         desc = input_data.get("description")
         if desc:
             return f"{emoji} {desc}"
-        cmd = input_data.get("command", "")
+        cmd = string_argument(input_data, "command")
         if len(cmd) > 80:
             cmd = cmd[:77] + "..."
         return f"{emoji} {cmd}" if cmd else f"{emoji} Running command"
 
     if name == "Read":
-        path = input_data.get("file_path", "")
+        path = string_argument(input_data, "file_path")
         filename = Path(path).name if path else "file"
         return f"{READ_DESCRIPTION_PREFIX}{filename}"
 
     if name in ("Edit", "MultiEdit"):
-        path = input_data.get("file_path", "")
+        path = string_argument(input_data, "file_path")
         filename = Path(path).name if path else "file"
         return f"{emoji} Editing {filename}"
 
     if name == "Write":
-        path = input_data.get("file_path", "")
+        path = string_argument(input_data, "file_path")
         filename = Path(path).name if path else "file"
         return f"{emoji} Writing {filename}"
 

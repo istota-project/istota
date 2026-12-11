@@ -234,7 +234,13 @@ async def _get_participants(
 
     Type 1 (DM) returns empty list (no lookup needed).
     Returns cached or fresh participant list from API.
-    Falls back to empty list on API errors.
+
+    On an API error it answers the last roster it fetched, however old, and
+    leaves that entry's timestamp alone so ``_roster_just_fetched`` stays
+    False. With none it answers ``[]``, which ``_reads_as_group`` reads as a
+    group for any non-DM (ISSUE-1234). A user's own default rooms are type 2
+    with two people, so dropping a known roster on a failed refresh would
+    turn them shared for as long as Nextcloud is slow.
     """
     if conv_type == 1:
         return []
@@ -257,10 +263,12 @@ async def _get_participants(
         return participants
     except Exception as e:
         logger.warning(
-            "Error getting participants for %s (type=%s): %s: %s — treating as DM",
+            "Error getting participants for %s (type=%s): %s: %s — %s",
             conversation_token, conv_type, type(e).__name__, e,
+            "keeping the last roster" if cached is not None
+            else "a non-DM reads as a group",
         )
-        return []
+        return cached[0] if cached is not None else []
 
 
 @dataclass
@@ -388,6 +396,13 @@ def _report_poll_txn(hold: "_TxnHold", held_seconds: float) -> None:
 def _is_multi_user(participants: list[dict]) -> bool:
     """Return True if 3+ participants (an unmentioned turn is only recorded)."""
     return len(participants) >= 3
+
+
+def _reads_as_group(participants: list[dict], conv_type: int | None) -> bool:
+    """Whether the poller treats a room as a group: 3+ participants, or a
+    non-DM whose roster could not be fetched (``_get_participants`` answers
+    ``[]`` on failure), which may hold other people (ISSUE-1234)."""
+    return _is_multi_user(participants) or (conv_type != 1 and not participants)
 
 
 def _istota_members_for_conversation(
@@ -649,7 +664,7 @@ async def _fetch_room_pass(
     """
     for plan in plans:
         if plan.needs_participants:
-            # Never raises — `_get_participants` treats a failure as a DM.
+            # Never raises — `_get_participants` answers `[]` on a failure.
             plan.participants = await _get_participants(
                 client, plan.token, plan.conv_type,
             )
@@ -1180,7 +1195,7 @@ async def poll_one_conversation(
 
     **The room context is required and has no default anywhere on this path.**
     The results block reads ``conv_types.get(token, 1)``, and 1 is a DM:
-    ``_get_participants`` returns ``[]`` for type 1, ``_is_multi_user`` is then
+    ``_get_participants`` returns ``[]`` for type 1, ``_reads_as_group`` is then
     False, and every message is treated as addressed. A
     ``poll_one_conversation(config, token)`` with no listing would take that
     default and answer **every** message in every group room the bot sits in,
@@ -1727,7 +1742,9 @@ async def _classify_batch_ahead(
                 jobs.append(((conversation_token, message_id), dict(
                     surface="talk", surface_ref=conversation_token,
                     user_id=actor_id, text=text,
-                    is_group_chat=_is_multi_user(participants),
+                    is_group_chat=_reads_as_group(
+                        participants, conv_types.get(conversation_token, 1),
+                    ),
                     addressed_to_bot=False, source_type="talk",
                     earlier=tuple(earlier),
                     replied_to_bot=replies_to_bot(msg, config.talk.bot_username),
@@ -1891,7 +1908,7 @@ async def _process_poll_results(
                         conn, config, conversation_token, participants,
                         current=_roster_just_fetched(conversation_token),
                     )
-                is_multi_user = _is_multi_user(participants)
+                is_multi_user = _reads_as_group(participants, conv_type)
                 addressed = is_addressed(msg, config.talk.bot_username)
                 # An unmentioned turn in a group room is recorded and nothing
                 # else: `record_inbound` stores it and the speech gate decides
@@ -2017,11 +2034,7 @@ async def _process_poll_results(
                         dispatch_command(
                             config, actor_id, conversation_token, content,
                             surface="talk", conn=conn,
-                            # A group whose roster could not be fetched has
-                            # recorded nobody, so it must not read as private.
-                            is_group_chat=is_multi_user or (
-                                conv_type != 1 and not participants
-                            ),
+                            is_group_chat=is_multi_user,
                         ),
                     )
                     if result.handled:

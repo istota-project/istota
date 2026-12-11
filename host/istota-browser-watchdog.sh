@@ -29,6 +29,8 @@ CRASHLOOP_MAX="${ISTOTA_BROWSER_WATCHDOG_CRASHLOOP_MAX:-5}"
 CRASHLOOP_WINDOW="${ISTOTA_BROWSER_WATCHDOG_CRASHLOOP_WINDOW:-1800}"
 DAILY_RESTART_HOUR="${ISTOTA_BROWSER_DAILY_RESTART_HOUR:-5}"
 NTFY_URL="${ISTOTA_BROWSER_WATCHDOG_NTFY_URL:-}"
+# Through istota-stack, which knows the stack's compose files and settings.
+STACK_BIN="${ISTOTA_STACK_BIN:-/usr/local/sbin/istota-stack}"
 ALERT_EMAIL="${ISTOTA_BROWSER_WATCHDOG_ALERT_EMAIL:-}"
 
 UNHEALTHY_FILE="$STATE_DIR/consecutive_unhealthy"
@@ -59,10 +61,8 @@ restart_container() {
     log "Restarting $CONTAINER"
     # `--profile browser` because the service sits behind that profile, and a
     # profile service is invisible to a compose command that does not name it.
-    # Through istota-stack, which knows the stack's compose files and settings.
-    local stack="${ISTOTA_STACK_BIN:-/usr/local/sbin/istota-stack}"
-    "$stack" compose --profile browser restart browser >> "$LOG_FILE" 2>&1 \
-        || "$stack" compose --profile browser up -d browser >> "$LOG_FILE" 2>&1 \
+    "$STACK_BIN" compose --profile browser restart browser >> "$LOG_FILE" 2>&1 \
+        || "$STACK_BIN" compose --profile browser up -d browser >> "$LOG_FILE" 2>&1 \
         || log "restart command failed"
 }
 
@@ -95,6 +95,16 @@ cmd_daily_restart() {
 }
 
 cmd_check() {
+    local status
+    status=$(docker inspect --format '{{.State.Health.Status}}' "$CONTAINER" 2>/dev/null || echo "missing")
+
+    # No container is a browser somebody removed, not a wedged one: restarting
+    # it would create one, and the daily restart too.
+    if [ "$status" = "missing" ]; then
+        : > "$UNHEALTHY_FILE"
+        return 0
+    fi
+
     if daily_restart_due; then
         cmd_daily_restart
         return 0
@@ -105,9 +115,6 @@ cmd_check() {
         return 0
     fi
 
-    local status
-    status=$(docker inspect --format '{{.State.Health.Status}}' "$CONTAINER" 2>/dev/null || echo "missing")
-
     if [ "$status" = "healthy" ]; then
         : > "$UNHEALTHY_FILE"
         return 0
@@ -116,7 +123,7 @@ cmd_check() {
         return 0
     fi
 
-    # unhealthy, missing, or "<no value>" for a container with no healthcheck.
+    # unhealthy, or "<no value>" for a container with no healthcheck.
     local n
     n=$(cat "$UNHEALTHY_FILE" 2>/dev/null || echo 0); n=$((n + 1))
     echo "$n" > "$UNHEALTHY_FILE"
@@ -140,8 +147,11 @@ cmd_check() {
 
 # A stack that is not running has no browser to watch: before its first start
 # (beside a live bare-metal install, mid-migration) and after an operator stops
-# it, a restart would bring one up that nobody asked for.
+# it, a restart would bring one up that nobody asked for. The unit is a
+# RemainAfterExit oneshot that stays active across `istota-stack down` and a
+# `compose stop`, so the daemon's own container is what says the stack runs.
 systemctl is-active --quiet istota-stack.service || exit 0
+[ -n "$("$STACK_BIN" compose ps -q daemon 2>/dev/null || true)" ] || exit 0
 
 case "${1:-check}" in
     check) cmd_check ;;

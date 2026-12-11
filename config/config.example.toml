@@ -786,8 +786,8 @@ log_channel_show_skills = true
 confirmation_timeout_minutes = 120
 # Log warnings for tasks pending longer than N minutes (default: 30)
 stale_pending_warn_minutes = 30
-# Auto-fail tasks pending longer than N hours (default: 24 = 1 day)
-stale_pending_fail_hours = 24
+# Auto-fail tasks pending longer than N hours (default: 2)
+stale_pending_fail_hours = 2
 # How often a running worker pings liveness, in seconds (default: 60; 0 disables).
 # Reclaim uses this heartbeat to tell a slow-but-alive worker from a dead one.
 worker_heartbeat_seconds = 60

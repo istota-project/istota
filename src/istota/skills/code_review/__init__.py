@@ -172,6 +172,27 @@ def _db_path() -> str:
     return os.environ.get("ISTOTA_DB_PATH", "").strip()
 
 
+def _calling_assignment_id(db_path: str, task_id: int | None) -> int | None:
+    """The calling task's assignment, read off its row, so a wake's review is
+    charged to that assignment's ledger (ISSUE-1156). None outside a wake.
+
+    A read that fails is logged and costs the attribution, never the review."""
+    if task_id is None or not db_path:
+        return None
+    from istota import db
+
+    try:
+        with db.get_db(db_path) as conn:
+            task = db.get_task(conn, task_id)
+    except Exception as exc:
+        logger.error(
+            "code_review could not read task %s's assignment; its spend goes "
+            "uncharged to any assignment: %s", task_id, exc,
+        )
+        return None
+    return task.assignment_id if task is not None else None
+
+
 #: Scopes the reviewer namespace withholds when the skill index cannot be read.
 _CORE_WITHHELD_SCOPES = frozenset({"files", "memory", "developer"})
 
@@ -339,6 +360,7 @@ def cmd_run(args):
 
     task_id = _task_id()
     db_path = _db_path()
+    assignment_id = _calling_assignment_id(db_path, task_id)
     cap = review_cfg.max_calls_per_task
     calls_used = None
     # Distinct from `calls_used is not None`: this says a budget *applies*, not
@@ -531,13 +553,16 @@ def cmd_run(args):
         primary_started_monotonic = time.monotonic()
         result = brain.execute(req)
 
-        # One row per model call, with no task row behind it. A run is up to
-        # two invocations (the review and its reformat), so this is real spend.
+        # One row per model call, with no task_id: it is not one of the task's
+        # own attempts and must take no `attempt_seq`. A run is up to two
+        # invocations (the review and its reformat), so this is real spend, and
+        # a wake's goes on its assignment's ledger.
         persist_brain_usage(
             config, None, usage=result.usage, origin="code_review",
             user_id=user_id, brain_kind=result.brain_kind,
             model=result.model_used or req.model,
             stop_reason=result.stop_reason, success=result.success,
+            assignment_id=assignment_id,
         )
 
         report_brain_result(

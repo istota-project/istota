@@ -17043,7 +17043,7 @@ const handlers: MockHandler[] = [
         startsFrom === 'federal_taxable_income'
           ? Math.max(0, federalAgi - fedStdDed - qbiDeduction)
           : startsFrom === 'gross_compensation'
-            ? seAnnualized + w2Annualized
+            ? sum((e) => e.wages_annualized + Math.max(0, e.se_income_annualized))
             : federalAgi;
 
       const stateStdDed = stateAvailable

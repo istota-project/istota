@@ -1710,6 +1710,77 @@ class TestTheShippedDefaultsFitAReviewer:
         assert envelope["overhead_seconds"] > 0
 
 
+class TestAWakesReviewIsChargedToItsAssignment:
+    """A wake's review spend reaches the assignment's ledger (ISSUE-1156).
+
+    Every wake has this skill, and a review costs about what the wake does, so
+    a row with no `assignment_id` let an assignment spend well past the budget
+    its user approved."""
+
+    def _wake_task(self, review_db, monkeypatch):
+        from istota.assignments import store
+
+        with db.get_db(review_db) as conn:
+            a = store.insert_assignment(
+                conn, user_id="admin", slug="fix", title="Fix the bug", goal="Fix it",
+                budget={"max_cost_usd": 1.0, "max_wakes": 10, "per_wake_minutes": 20,
+                        "per_wake_turns": 60},
+                dir_relpath="assignments/fix", deadline=None, cadence_minutes=360,
+            )
+            store.set_state(conn, a, "active")
+            task_id = db.create_task(
+                conn, prompt="[assignment wake]", user_id="admin", source_type="assignment",
+                queue="assignment", assignment_id=a, max_attempts=1,
+            )
+            conn.execute("UPDATE tasks SET status = 'running' WHERE id = ?", (task_id,))
+            store.insert_wake(conn, a, fired_by="time", task_id=task_id)
+        monkeypatch.setenv("ISTOTA_USER_ID", "admin")
+        monkeypatch.setenv("ISTOTA_TASK_ID", str(task_id))
+        return a, task_id
+
+    def _costly_review(self, stub_brain):
+        from istota.usage.telemetry import BrainUsage
+
+        stub_brain.replies["reviewer"] = [StubResult(
+            result_text=findings_json(),
+            usage=BrainUsage(billed_input_tokens=100_000, output_tokens=5_000,
+                             cost_usd=2.50, has_totals=True),
+        )]
+
+    def test_the_spend_reaches_the_ledger_and_spends_the_budget(
+        self, capsys, monkeypatch, worktree, review_db, developer_config, stub_brain,
+    ):
+        from istota.assignments import budget, store
+
+        a, task_id = self._wake_task(review_db, monkeypatch)
+        developer_config()
+        self._costly_review(stub_brain)
+        code, envelope = drive(capsys, "run", "--worktree", str(worktree), "--base", "main")
+        assert code == 0, envelope
+
+        with db.get_db(review_db) as conn:
+            spent = budget.totals(conn, a)
+            assignment = store.get_assignment(conn, a)
+            [row] = conn.execute(
+                "SELECT origin, task_id, assignment_id FROM task_usage"
+            ).fetchall()
+        assert spent.cost_usd == pytest.approx(2.5)
+        assert budget.is_spent(assignment, spent)
+        # No task_id: the row takes no `attempt_seq` in the wake's own sequence.
+        assert (row["origin"], row["task_id"], row["assignment_id"]) == ("code_review", None, a)
+
+    def test_a_task_that_is_not_a_wake_charges_no_assignment(
+        self, capsys, worktree, review_env, developer_config, stub_brain,
+    ):
+        developer_config()
+        self._costly_review(stub_brain)
+        code, envelope = drive(capsys, "run", "--worktree", str(worktree), "--base", "main")
+        assert code == 0, envelope
+        with db.get_db(developer_config().db_path) as conn:
+            [row] = conn.execute("SELECT origin, assignment_id FROM task_usage").fetchall()
+        assert (row["origin"], row["assignment_id"]) == ("code_review", None)
+
+
 # --------------------------------------------------------------------------
 # Driver
 # --------------------------------------------------------------------------

@@ -943,6 +943,31 @@ class TestTheNextStep:
         _end(config, made)
         assert _get(config, a).state == "abandoned"
 
+    def test_a_wake_past_the_deadline_sleeps_as_long_as_it_asked(self, config):
+        """A passed deadline caps nothing (ISSUE-1185): clamping to it put the
+        request below the floor, and every wake then slept 15 minutes."""
+        passed = _iso(_now() - timedelta(hours=2))
+        a = _live(config, deadline=passed)
+        with db.get_db(config.db_path) as conn:
+            store.insert_event(conn, a, kind=wakes.DEADLINE_EVENT, actor="system", payload={"deadline": passed})
+
+        made = _start(config, a)
+        assert made.fired_by == "time"
+        request = _next(config, made, mode="in", requested="1d", wake_at=_now() + timedelta(days=1))
+        assert request["clamped"] is None
+        _end(config, made)
+
+        after = _get(config, a)
+        assert after.state == "sleeping"
+        assert 23 * 60 < _minutes_ahead(after.next_wake_at) <= 24 * 60
+
+    def test_a_deadline_still_ahead_caps_the_request(self, config):
+        ahead = _now() + timedelta(hours=3)
+        a = _live(config, deadline=_iso(ahead))
+        made = _start(config, a)
+        request = _next(config, made, mode="in", requested="1d", wake_at=_now() + timedelta(days=1))
+        assert (request["clamped"], request["wake_at"]) == ("deadline", _iso(ahead))
+
 
 class TestPauseAndResumeDuringAWake:
     def test_no_second_wake_while_the_first_is_open_and_one_after_it_ends(self, config):
@@ -1724,6 +1749,110 @@ class TestTheBudgetFloor:
         with db.get_db(config.db_path) as conn:
             lifecycle.topup(conn, config.assignments, a, user_id="alice", usd=1.0)
         assert _get(config, a).state == "sleeping"
+
+
+class TestSpendInsideAWakeWithNoTaskRow:
+    """A skill's model call inside a wake (`code_review`) is charged to the
+    assignment with no `task_id` (ISSUE-1156); the wake it ran in is the one
+    open between its start and end, since one assignment never has two."""
+
+    def _row(self, config, a, *, task_id=None, cost, has_totals=True, created_at=None):
+        with db.get_db(config.db_path) as conn:
+            row_id = db.insert_task_usage(
+                conn, usage=BrainUsage(has_totals=has_totals, cost_usd=cost), task_id=task_id,
+                origin="task" if task_id else "code_review", user_id="alice", assignment_id=a,
+            )
+            if created_at is not None:
+                conn.execute("UPDATE task_usage SET created_at = ? WHERE id = ?", (created_at, row_id))
+
+    def test_it_is_on_that_wakes_cost_and_sets_the_floor(self, config):
+        a = _live(config, budget_fields={**BUDGET, "max_cost_usd": 5.0})
+        made = _start(config, a)
+        self._row(config, a, task_id=made.task_id, cost=0.1)
+        self._row(config, a, cost=0.4)
+        wake = _end(config, made)
+        assert wake.cost_usd == pytest.approx(0.5)
+        with db.get_db(config.db_path) as conn:
+            spent = budget.totals(conn, a)
+        assert spent.cost_usd == pytest.approx(0.5)
+        assert spent.cheapest_wake_usd == pytest.approx(0.5)
+
+    def test_spend_before_the_wake_started_is_not_on_it(self, config):
+        a = _live(config, budget_fields={**BUDGET, "max_cost_usd": 5.0})
+        self._row(config, a, cost=0.4, created_at=_iso(_now() - timedelta(hours=1)))
+        made = _start(config, a)
+        self._row(config, a, task_id=made.task_id, cost=0.1)
+        wake = _end(config, made)
+        assert wake.cost_usd == pytest.approx(0.1)
+        with db.get_db(config.db_path) as conn:
+            spent = budget.totals(conn, a)
+        assert spent.cost_usd == pytest.approx(0.5)
+        assert spent.cheapest_wake_usd == pytest.approx(0.1)
+
+    def test_a_measured_review_does_not_make_an_unmeasured_wake_measured(self, config):
+        a = _live(config, budget_fields={**BUDGET, "max_cost_usd": 5.0})
+        made = _start(config, a)
+        self._row(config, a, task_id=made.task_id, cost=0.0, has_totals=False)
+        self._row(config, a, cost=0.4)
+        _end(config, made)
+        with db.get_db(config.db_path) as conn:
+            spent = budget.totals(conn, a)
+        assert spent.unmeasured_wakes == 1
+        assert spent.cheapest_wake_usd is None
+
+
+class TestATurnedAwayWakeSpendsNoWake:
+    """A wake that ended `not_active` never reached a brain (ISSUE-1146)."""
+
+    def _turn_away(self, config, a):
+        (made,) = _dispatch(config)
+        with db.get_db(config.db_path) as conn:
+            lifecycle.pause(conn, a, user_id="alice")
+            lifecycle.resume(conn, config.assignments, a, user_id="alice")
+            task = db.get_task(conn, made.task_id)
+        assert _get(config, a).state == "sleeping"
+        assert wakes.start_wake(config, task) is None
+        with db.get_db(config.db_path) as conn:
+            assert store.get_wake(conn, made.wake_id).outcome == "not_active"
+        return made
+
+    def test_it_is_not_counted_against_max_wakes(self, config):
+        a = _live(config, budget_fields={**BUDGET, "max_wakes": 2})
+        self._turn_away(config, a)
+        with db.get_db(config.db_path) as conn:
+            spent = budget.totals(conn, a)
+            assert spent.wakes == 0
+            assert budget.remaining(_get(config, a), spent)["wakes"] == 2
+
+        _start(config, a, now=_later())
+        with db.get_db(config.db_path) as conn:
+            assert budget.totals(conn, a).wakes == 1
+
+    def test_the_next_wake_runs_and_the_budget_holds_for_one_more(self, config):
+        a = _live(config, budget_fields={**BUDGET, "max_wakes": 2})
+        self._turn_away(config, a)
+        _end(config, _start(config, a, now=_later()))
+        after = _get(config, a)
+        assert (after.state, after.state_reason) == ("sleeping", None)
+
+    def test_a_one_wake_budget_can_still_be_resumed_and_run(self, config):
+        a = _live(config, budget_fields={**BUDGET, "max_wakes": 1})
+        (made,) = _dispatch(config)
+        with db.get_db(config.db_path) as conn:
+            lifecycle.pause(conn, a, user_id="alice")
+            task = db.get_task(conn, made.task_id)
+        assert wakes.start_wake(config, task) is None
+        with db.get_db(config.db_path) as conn:
+            lifecycle.resume(conn, config.assignments, a, user_id="alice")
+        assert _get(config, a).state == "sleeping"
+        assert len(_dispatch(config, _later())) == 1
+
+    def test_an_open_wake_still_counts(self, config):
+        a = _live(config, budget_fields={**BUDGET, "max_wakes": 1})
+        _dispatch(config)
+        with db.get_db(config.db_path) as conn:
+            assert budget.totals(conn, a).wakes == 1
+            assert budget.check_before_wake(conn, _get(config, a)) is False
 
 
 class TestFinishingIsSafe:
