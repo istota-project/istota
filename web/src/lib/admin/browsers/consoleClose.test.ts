@@ -14,6 +14,11 @@ describe('describeClose', () => {
     [4404, 'This browser is not running.', false],
     [4408, 'The console closed after an hour. Reconnect to keep going.', true],
     [4429, 'Too many consoles are open. Close one and try again.', true],
+    [
+      4502,
+      "The console could not sign in to this browser's VNC server. Most often the web service's copy of the VNC password is missing or does not match; the web service's log gives the reason.",
+      false,
+    ],
   ])('maps %i', (code, message, retry) => {
     expect(describeClose(code, true)).toEqual({ message, retry });
   });

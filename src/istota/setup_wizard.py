@@ -463,7 +463,7 @@ SECRET_NAMES: tuple[str, ...] = (
     # daemon and the browser, so not on web either.
     "istota_browser_api_token",
     # The browser consoles' VNC password. Compose mounts it on the browser
-    # alone (BROWSER_ONLY_SECRETS).
+    # and web, never the daemon (CONSOLE_SECRETS).
     "istota_browser_vnc_password",
 )
 
@@ -472,9 +472,10 @@ DAEMON_ONLY_SECRETS: frozenset[str] = frozenset({
     "istota_anthropic_listing_key", "istota_browser_api_token",
 })
 
-#: Secret files that compose mounts on the `browser` service and on neither
-#: `daemon` nor `web`.
-BROWSER_ONLY_SECRETS: frozenset[str] = frozenset({"istota_browser_vnc_password"})
+#: Secret files that compose mounts on `browser` and `web` and never on
+#: `daemon`: the VNC password x11vnc asks for, which the admin console's relay
+#: in `web` answers (#1268). `istota-secrets` exports none of them.
+CONSOLE_SECRETS: frozenset[str] = frozenset({"istota_browser_vnc_password"})
 
 #: Secret files no person supplies: `istota-stack` and setup generate them, and
 #: the admin page neither shows them nor takes a new value.

@@ -5,6 +5,11 @@ redeems a step-up proof and mints a ticket here; the websocket relay redeems
 the ticket, since a websocket has no request body to carry a proof, and then
 copies RFB bytes between the page and the user's x11vnc Unix socket.
 
+x11vnc asks for the install's VNC password (#1245). The relay answers it with
+the copy compose mounts on `web`, and offers the page no authentication, so the
+password never reaches the admin's browser (#1268). Both handshakes are RFB
+3.8, which x11vnc and noVNC both open with; after them the relay copies bytes.
+
 Both stores are process memory: the web service runs one uvicorn process, and
 a restart losing a 60-second ticket costs one more step-up.
 """
@@ -22,6 +27,9 @@ import threading
 import time
 from pathlib import Path
 from typing import Awaitable, Callable, NamedTuple
+
+from cryptography.hazmat.decrepit.ciphers.algorithms import TripleDES
+from cryptography.hazmat.primitives.ciphers import Cipher, modes
 
 from istota.lib.browser_console import console_socket_name
 from istota.lib.unix_connect import connect_no_follow
@@ -120,20 +128,25 @@ CLOSE_FORBIDDEN = 4403
 CLOSE_NOT_RUNNING = 4404
 CLOSE_TIME_LIMIT = 4408
 CLOSE_TOO_MANY = 4429
+CLOSE_VNC_REFUSED = 4502
 
 # The codes the relay sends. 1005 and 1006 are seen only by the page, which
 # holds the wording for every row in `web/src/lib/admin/browsers/consoleClose.ts`.
 CLOSE_CODES: dict[int, CloseCode] = {
     CLOSE_NORMAL: CloseCode("x11vnc ended the stream", retry=True),
-    CLOSE_ERROR: CloseCode("unexpected relay error, or a connect that timed out "
-                                "or met a full backlog", retry=True),
-    CLOSE_BAD_FRAME: CloseCode("no ticket text frame within 5s, or malformed", retry=True),
+    CLOSE_ERROR: CloseCode("unexpected relay error, or a connect or x11vnc handshake "
+                                "that timed out or met a full backlog", retry=True),
+    CLOSE_BAD_FRAME: CloseCode("no ticket text frame within 5s, or malformed; or a page "
+                               "handshake that is not RFB 3.8 with no authentication", retry=True),
     CLOSE_UNAUTHORIZED: CloseCode("ticket unknown, expired, used or for another session; "
                                   "or the periodic re-check failed", retry=False),
     CLOSE_FORBIDDEN: CloseCode("not signed in, not admin, or bad origin", retry=False),
     CLOSE_NOT_RUNNING: CloseCode("no socket for this user, refused, not a socket, or a symlink", retry=False),
     CLOSE_TIME_LIMIT: CloseCode("the one-hour limit", retry=True),
     CLOSE_TOO_MANY: CloseCode("relay cap reached", retry=True),
+    CLOSE_VNC_REFUSED: CloseCode("the relay could not sign in to x11vnc: no VNC password "
+                                 "to answer with, x11vnc refused it, or no security type "
+                                 "the relay speaks", retry=False),
 }
 
 
@@ -212,6 +225,161 @@ class _PageGone(Exception):
     """A send to the page failed: it closed while screen updates were going out."""
 
 
+# ---- RFB authentication ----
+#
+# The secret file compose mounts on `web`. `istota-secrets` exports none of it,
+# so the password is in no process's environment unless `.env` set one.
+VNC_PASSWORD_FILE = Path("/run/secrets/istota_browser_vnc_password")
+HANDSHAKE_SECONDS = 10.0
+RFB_VERSION = b"RFB 003.008\n"
+SECURITY_NONE = 1
+SECURITY_VNC_AUTH = 2
+MAX_REASON_LENGTH = 1024
+
+
+class _VncRefused(Exception):
+    """The relay could not sign in to x11vnc. The message is safe to log."""
+
+
+class _PageHandshakeFailed(Exception):
+    """The page did not answer RFB 3.8 with no authentication."""
+
+
+def vnc_password() -> str | None:
+    """The password x11vnc was started with, picked as the browser's entrypoint
+    picks it: `VNC_PASSWORD` when set, else the secret file. None when neither
+    holds one."""
+    from_env = os.environ.get("VNC_PASSWORD", "")
+    if from_env:
+        return from_env
+    try:
+        text = VNC_PASSWORD_FILE.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+    # The entrypoint reads it with `$(cat …)`, which drops trailing newlines alone.
+    return text.rstrip("\n") or None
+
+
+def _reverse_bits(byte: int) -> int:
+    reversed_byte = 0
+    for _ in range(8):
+        reversed_byte = (reversed_byte << 1) | (byte & 1)
+        byte >>= 1
+    return reversed_byte
+
+
+def vnc_auth_response(password: str, challenge: bytes) -> bytes:
+    """VNC authentication's answer: the 16-byte challenge under single DES,
+    keyed by the password's first eight bytes, NUL-padded, each byte's bits
+    reversed (RFC 6143 7.2.2, and the bit order every VNC server uses)."""
+    raw = password.encode("utf-8")[:8].ljust(8, b"\0")
+    key = bytes(_reverse_bits(byte) for byte in raw)
+    # TripleDES with three equal keys is single DES, which cryptography no
+    # longer offers on its own.
+    encryptor = Cipher(TripleDES(key * 3), modes.ECB()).encryptor()
+    return encryptor.update(challenge) + encryptor.finalize()
+
+
+async def _read_reason(reader: asyncio.StreamReader) -> str:
+    length = int.from_bytes(await reader.readexactly(4), "big")
+    reason = await reader.readexactly(min(length, MAX_REASON_LENGTH))
+    return reason.decode("utf-8", "replace")
+
+
+def _rfb_version(banner: bytes) -> tuple[int, int] | None:
+    if len(banner) != 12 or not banner.startswith(b"RFB ") or banner[7:8] != b"." \
+            or not banner.endswith(b"\n"):
+        return None
+    major, minor = banner[4:7], banner[8:11]
+    if not (major.isdigit() and minor.isdigit()):
+        return None
+    return int(major), int(minor)
+
+
+async def sign_in_to_vnc(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+    """RFB 3.8 as a client, up to x11vnc's SecurityResult; raises `_VncRefused`.
+
+    What x11vnc sends after it, the ServerInit onward, stays in `reader` for
+    the copy. A server offering no authentication is taken as it is: then there
+    is no password to keep from the page.
+    """
+    version = _rfb_version(await reader.readexactly(12))
+    if version is None or version < (3, 8):
+        raise _VncRefused("x11vnc does not speak RFB 3.8")
+    writer.write(RFB_VERSION)
+    await writer.drain()
+
+    count = (await reader.readexactly(1))[0]
+    if count == 0:
+        raise _VncRefused(f"x11vnc refused the connection: {await _read_reason(reader)!r}")
+    offered = await reader.readexactly(count)
+    if SECURITY_NONE in offered:
+        writer.write(bytes([SECURITY_NONE]))
+        await writer.drain()
+    elif SECURITY_VNC_AUTH in offered:
+        password = await asyncio.to_thread(vnc_password)
+        if password is None:
+            raise _VncRefused("no VNC password to answer x11vnc with")
+        writer.write(bytes([SECURITY_VNC_AUTH]))
+        await writer.drain()
+        challenge = await reader.readexactly(16)
+        writer.write(vnc_auth_response(password, challenge))
+        await writer.drain()
+    else:
+        raise _VncRefused(f"x11vnc offers no security type the relay speaks: {list(offered)}")
+
+    result = int.from_bytes(await reader.readexactly(4), "big")
+    if result != 0:
+        raise _VncRefused(f"x11vnc refused the password: {await _read_reason(reader)!r}")
+
+
+class _PageBytes:
+    """The page's binary frames as a byte stream, read by count in the handshake."""
+
+    def __init__(self, websocket):
+        self._websocket = websocket
+        self._buffer = bytearray()
+
+    async def read(self, size: int) -> bytes:
+        while len(self._buffer) < size:
+            message = await self._websocket.receive()
+            if message["type"] == "websocket.disconnect":
+                raise _ClientClosed(message.get("code") or 1005)
+            data = message.get("bytes")
+            if data:
+                self._buffer += data
+        taken = bytes(self._buffer[:size])
+        del self._buffer[:size]
+        return taken
+
+    def rest(self) -> bytes:
+        return bytes(self._buffer)
+
+
+async def offer_no_auth(websocket, page: _PageBytes) -> None:
+    """RFB 3.8 as a server to the page, offering only None; raises
+    `_PageHandshakeFailed` on any other answer."""
+    await websocket.send_bytes(RFB_VERSION)
+    if await page.read(12) != RFB_VERSION:
+        raise _PageHandshakeFailed()
+    await websocket.send_bytes(bytes([1, SECURITY_NONE]))
+    if (await page.read(1))[0] != SECURITY_NONE:
+        raise _PageHandshakeFailed()
+    await websocket.send_bytes((0).to_bytes(4, "big"))
+
+
+async def _page_handshake(websocket, writer: asyncio.StreamWriter) -> None:
+    page = _PageBytes(websocket)
+    try:
+        await asyncio.wait_for(offer_no_auth(websocket, page), HANDSHAKE_SECONDS)
+    except asyncio.TimeoutError as exc:
+        raise _PageHandshakeFailed() from exc
+    leftover = page.rest()
+    if leftover:
+        writer.write(leftover)
+        await writer.drain()
+
+
 async def _copy_to_socket(websocket, writer: asyncio.StreamWriter) -> None:
     """Page to x11vnc: binary frames only. Raises `_ClientClosed` on the page's close."""
     while True:
@@ -287,7 +455,10 @@ async def relay(websocket, admin: str, target: str, *,
     tasks: list[asyncio.Task] = []
     try:
         reader, writer = await asyncio.open_unix_connection(sock=sock)
+        # Signed in before `ok`, so a refusal closes the page before noVNC starts.
+        await asyncio.wait_for(sign_in_to_vnc(reader, writer), HANDSHAKE_SECONDS)
         await websocket.send_text("ok")
+        await _page_handshake(websocket, writer)
         logger.info("browser_console_opened admin=%r user=%r", admin, target)
         tasks = [
             asyncio.create_task(_copy_to_socket(websocket, writer)),
@@ -312,6 +483,15 @@ async def relay(websocket, admin: str, target: str, *,
                 code = CLOSE_ERROR
             else:
                 code = first.result()
+    except _VncRefused as exc:
+        logger.info("browser_console_vnc_refused admin=%r user=%r reason=%s", admin, target, exc)
+        log_refused(admin, target, CLOSE_VNC_REFUSED)
+        code = CLOSE_VNC_REFUSED
+    except _PageHandshakeFailed:
+        log_refused(admin, target, CLOSE_BAD_FRAME)
+        code = CLOSE_BAD_FRAME
+    except _ClientClosed as exc:
+        code, client_closed = exc.code, True
     except Exception as exc:
         logger.info("browser_console_error admin=%r user=%r err=%s", admin, target, type(exc).__name__)
         code = CLOSE_ERROR
