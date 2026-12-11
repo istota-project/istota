@@ -125,6 +125,25 @@ class TestNormalizeArgs:
         assert "" in flags["b"]
         assert "" in flags["c"]
 
+    def test_short_flag_with_equals_value(self):
+        """pflag reads `-X=DELETE` as the value `DELETE` (ISSUE-1154)."""
+        assert "DELETE" in _flags(["api", "-X=DELETE", "/x"])["X"]
+
+    def test_every_position_in_a_cluster_may_carry_the_rest(self):
+        flags = _flags(["api", "-iXDELETE", "/x"])
+        assert "XDELETE" in flags["i"]
+        assert "DELETE" in flags["X"]
+
+    def test_a_cluster_ending_in_a_valued_flag_takes_the_next_argument(self):
+        paths, flags = normalize_args(["api", "-iX", "DELETE", "/x"])
+        assert "DELETE" in flags["X"]
+        assert paths == [["api", "/x"], ["api", "DELETE", "/x"]]
+
+    def test_an_attached_cluster_may_swallow_the_subcommand(self):
+        """Accepted over-collection: `-Rg/p` may be a cluster ending in a
+        valued flag, so `ci` is dropped from the swallowed reading."""
+        assert _paths(["-Rg/p", "ci", "view"]) == [["view"], ["ci", "view"]]
+
     def test_valueless_long_flag(self):
         flags = _flags(["pr", "create", "--draft"])
         assert flags["draft"] == [""]
@@ -230,6 +249,13 @@ class TestDeniedReason:
         ["api", "-X", "DELETE", "/repos/o/r"],
         ["api", "-X", "delete", "/repos/o/r"],
         ["api", "-XDELETE", "/repos/o/r"],
+        # pflag's other short spellings (ISSUE-1154): `-f=v` is the value `v`,
+        # and in a cluster each flag after a boolean one may take the rest of
+        # the token, or the next argument when it ends the cluster.
+        ["api", "-X=DELETE", "/repos/o/r"],
+        ["api", "-iXDELETE", "/repos/o/r"],
+        ["api", "-iX=DELETE", "/repos/o/r"],
+        ["api", "-iX", "DELETE", "/repos/o/r"],
         ["api", "--method", "DELETE", "/repos/o/r"],
         ["api", "--method=DELETE", "/repos/o/r"],
         ["api", "--method=delete", "/repos/o/r"],
@@ -238,6 +264,12 @@ class TestDeniedReason:
     ])
     def test_api_write_methods_denied(self, args):
         """Every spelling, including the two that evaded the first design."""
+        assert denied_reason(FORGE_GITHUB, args, self._policy()) is not None
+
+    def test_an_x_inside_an_attached_value_costs_a_gets_body_waiver(self):
+        """Accepted over-collection (ISSUE-1154): with no flag table, the `X`
+        in `-HX-...` may be the method flag, so the read is refused."""
+        args = ["api", "-X", "GET", "-HX-Api-Version:1", "-f", "q=1", "/search/issues"]
         assert denied_reason(FORGE_GITHUB, args, self._policy()) is not None
 
     @pytest.mark.parametrize("args", [

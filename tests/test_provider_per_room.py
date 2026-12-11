@@ -74,8 +74,8 @@ def _config(tmp_path, *, admins=("alice",), **kwargs) -> Config:
     return config
 
 
-def _room(conn, token="room1", *, brain="native", model=None, provider=None):
-    db.register_room(conn, token, "alice", origin="web")
+def _room(conn, token="room1", *, brain="native", model=None, provider=None, owner="alice"):
+    db.register_room(conn, token, owner, origin="web")
     db.add_room_binding(conn, token, "web", token)
     db.set_room_brain(conn, token, brain)
     if model:
@@ -176,7 +176,8 @@ class TestTheModelWritersSplit:
         config.admin_users = {"carol"}
         config.models.enabled = ["local/*", "openrouter/*"]
         with db.get_db(config.db_path) as conn:
-            _room(conn)
+            # bob's own room: the refusal is the admin rule, not the room's.
+            _room(conn, owner="bob")
             out = await cmd_room(_ctx(config, conn, "model local/qwen3", user_id="bob"))
             room = db.get_room(conn, "room1")
         assert (room.model, room.provider) == (None, None)

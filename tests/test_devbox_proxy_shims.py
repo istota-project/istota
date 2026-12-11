@@ -211,6 +211,18 @@ class TestGitCredentialHelper:
         assert result.returncode == 0
         assert result.stderr == ""
 
+    def test_the_forge_over_plain_http_is_told_why(self, sock_path, daemon_factory):
+        """ISSUE-1148: git reports a refused credential only as a failed
+        login, so the helper names the cause."""
+        daemon_factory(_ctx())
+        result = _run_script(
+            "git-credential-istota", ["get"],
+            sock_path=sock_path, stdin="protocol=http\nhost=github.com\n",
+        )
+        assert result.returncode == 0
+        assert result.stdout == ""
+        assert "over https" in result.stderr
+
     def test_store_is_quiet_noop(self, sock_path, daemon_factory):
         daemon_factory(_ctx())
         stdin = "protocol=https\nhost=github.com\npassword=anything\n"

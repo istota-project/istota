@@ -207,6 +207,34 @@ class TestTheImportRunsInTheDaemon:
         _sync_all_module_jobs(conn, config)
         assert f"{MODULE_PREFIX}garmin_track_import" not in _job_names(conn)
 
+    def test_a_disconnect_during_the_import_is_a_quiet_skip(
+        self, tmp_path, fdb, monkeypatch, sent,
+    ):
+        """ISSUE-1210: the tokens went because the user disconnected, not
+        because Garmin refused them, so nothing asks for a reconnect."""
+        from istota.notifications.resolvers import connected_service
+        from istota.scheduler import _run_garmin_track_import_inprocess
+
+        raised = []
+        monkeypatch.setattr(
+            connected_service, "raise_for_service",
+            lambda cfg, uid, service, **k: raised.append((uid, service)),
+        )
+        _connect(fdb)
+
+        def disconnected(*a, **k):
+            raise gm.GarminDisconnected("disconnected mid-sync")
+
+        monkeypatch.setattr(gi, "import_tracks", disconnected)
+        ok, text = _run_garmin_track_import_inprocess(
+            _task(), _config(tmp_path, fdb), ["import-garmin-tracks"],
+        )
+        assert ok
+        assert json.loads(text) == {"status": "skipped", "reason": "not_connected"}
+        assert raised == []
+        assert gm.get_status(fdb, "alice")["error"] is None
+        assert sent == []
+
     def test_a_rate_limit_waits_for_the_next_night(self, tmp_path, fdb, monkeypatch, sent):
         """A retry at 1, 4 and 16 minutes is the wrong answer to a rate limit."""
         from istota.scheduler import _run_garmin_track_import_inprocess

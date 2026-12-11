@@ -197,3 +197,84 @@ def test_doctor_counts_neither_auto_granted_nor_opted_out_entries(tmp_path, data
     results = {r.name: r for r in doctor.check_credential_broker(config, False)}
     bindings = results["security.credential_broker.bindings"]
     assert bindings.status == doctor.OK, bindings.detail
+
+
+def _unscoped_then_scoped(tmp_path, database, decide):
+    """An entry first seen by an unscoped read, decided on, then imported scoped (ISSUE-1198)."""
+    kp, path = _new_db(tmp_path)
+    entry = kp.add_entry(kp.root_group, "nebula", "alice", "fixture-password", url="https://nebula.example")
+    kp.save()
+    _sync(database, path)
+    assert _grant(database, "nebula") is None
+    decide()
+    group = kp.add_group(kp.root_group, "istota")
+    kp.move_entry(entry, group)
+    entry.password = "rotated-password"
+    kp.save()
+    _sync(database, path)
+    return _grant(database, "nebula")
+
+
+def _settings(database, action, name="", payload=None):
+    from istota.webui import app as web
+
+    original = web._config
+    web._config = Config(db_path=database)
+    try:
+        return web._credential_settings("alice", action, name, payload)
+    finally:
+        web._config = original
+
+
+def test_a_grant_existing_grant_revoked_stays_revoked_after_a_scoped_import(tmp_path, database):
+    def decide():
+        with db.get_db(database) as conn:
+            assert grants.grant_what_exists(conn, "alice") == 1
+        with db.get_db(database) as conn:
+            grants.delete_grant(conn, "alice", "nebula")
+
+    assert _unscoped_then_scoped(tmp_path, database, decide) is None
+
+
+def test_a_settings_grant_revoked_in_settings_stays_revoked_after_a_scoped_import(tmp_path, database):
+    def decide():
+        _settings(database, "save", "nebula", {"scope_mode": "rooms", "rooms": []})
+        assert _grant(database, "nebula") is not None
+        _settings(database, "delete", "nebula")
+
+    assert _unscoped_then_scoped(tmp_path, database, decide) is None
+
+
+def test_a_settings_revoke_settles_a_grant_left_pending_by_an_older_release(tmp_path, database):
+    def decide():
+        with db.get_db(database) as conn:
+            grants.put_grant(conn, "alice", "nebula")
+            db.kv_set(conn, "alice", grants.NAMESPACE, "auto:nebula", grants.AUTO_GRANT_PENDING)
+        _settings(database, "delete", "nebula")
+
+    assert _unscoped_then_scoped(tmp_path, database, decide) is None
+
+
+def test_a_settings_revoke_of_an_ungranted_entry_decides_nothing(tmp_path, database):
+    def decide():
+        _settings(database, "delete", "nebula")
+        with db.get_db(database) as conn:
+            assert grants.auto_grant_marker(conn, "alice", "nebula") == grants.AUTO_GRANT_PENDING
+
+    assert _unscoped_then_scoped(tmp_path, database, decide) is not None
+
+
+def test_a_hand_grant_keeps_a_declined_marker_for_the_export_and_doctor(tmp_path, database):
+    kp, path, group = _vault(tmp_path)
+    entry = kp.add_entry(group, "nebula", "alice", "fixture-password", url="https://nebula.example")
+    entry.tags = ["istota:nogrant"]
+    kp.save()
+    _sync(database, path)
+    _settings(database, "save", "nebula", {"scope_mode": "rooms", "rooms": []})
+    _settings(database, "delete", "nebula")
+    with db.get_db(database) as conn:
+        assert grants.auto_grant_marker(conn, "alice", "nebula") == grants.AUTO_GRANT_DECLINED
+    entry.password = "rotated-password"
+    kp.save()
+    _sync(database, path)
+    assert _grant(database, "nebula") is None

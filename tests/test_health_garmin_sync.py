@@ -333,6 +333,24 @@ class TestSyncEngine:
         blob = gm.load_tokens(fdb, ctx.user_id)
         assert blob["oauth1_token"] == "ROTATED"
 
+    def test_a_disconnect_during_rehydrate_is_not_a_token_expiry(self, tmp_path, fdb):
+        """ISSUE-1210: the user disconnected on purpose, so the sync stops
+        without marking the tokens expired or asking for a reconnect."""
+        ctx = _ctx(tmp_path)
+        gm.store_tokens(fdb, ctx.user_id, {"oauth1_token": "OLD"})
+
+        class _Disconnecting(_FakeAdapter):
+            def load_tokens(self, tokens):
+                gm.disconnect(fdb, user_id=ctx.user_id)
+
+        gm.set_adapter_factory(_Disconnecting)
+        res = garmin_sync.sync_garmin(ctx, fdb, days_back=1, today=date(2026, 5, 15))
+        assert res.auth_error is False
+        assert res.days_processed == 0
+        assert gm.get_status(fdb, ctx.user_id) == {
+            "connected": False, "email": None, "last_sync": None, "error": None,
+        }
+
     def test_no_adapter_no_tokens_returns_auth_error(self, tmp_path, fdb):
         ctx = _ctx(tmp_path)
         gm.set_adapter_factory(lambda: _FakeAdapter())

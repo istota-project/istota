@@ -72,6 +72,15 @@ class GarminAuthError(Exception):
     callers wipe the stored tokens on it, so raise it only on evidence."""
 
 
+class GarminDisconnected(GarminAuthError):
+    """The tokens were removed while a sync was rehydrating them (ISSUE-1210).
+
+    The user disconnected on purpose, so the tokens are not dead and nothing
+    should mark them expired or ask for a reconnect; callers that do that for
+    a plain :class:`GarminAuthError` catch this first.
+    """
+
+
 class GarminNotInstalled(RuntimeError):
     """Raised when the ``garminconnect`` extra isn't installed."""
 
@@ -706,6 +715,10 @@ def load_tokens(
     raw = secrets_store.get_secret(
         db_path, user_id, SECRET_SERVICE, SECRET_KEY_BLOB, touch=touch,
     )
+    return _sdk_from_blob(raw)
+
+
+def _sdk_from_blob(raw: str | None) -> dict[str, Any] | None:
     if not raw:
         return None
     try:
@@ -771,13 +784,14 @@ def note_token_expired(
 
 @contextmanager
 def _garmin_token_lock(user_id: str):
-    """Host-local exclusive lock serialising Garmin token writes for a user.
+    """Host-local exclusive lock ordering one process's Garmin token write-backs.
 
-    Both consumers of the token blob (the health daily-sync and the
-    location track importer) run on the same host, so a host-local
-    ``fcntl.flock`` is sufficient to stop them clobbering each other's
-    rotated-token writes. Anchored in the OS temp dir (never the Nextcloud
-    FUSE mount, where flock is unreliable)."""
+    It orders the two consumers of the token blob (the health daily-sync and
+    the location track importer) within a host; it does not reach the web
+    process, so what keeps a write-back off a disconnect or a reconnect is
+    the compare in :func:`_write_back_rotation`'s transaction. Anchored in
+    the OS temp dir (never the Nextcloud FUSE mount, where flock is
+    unreliable)."""
     import fcntl
     import re
     import tempfile
@@ -796,7 +810,7 @@ def acquire_client(
     db_path: Path, user_id: str, *, persist_rotation: bool = True,
 ) -> GarminAdapter:
     """Load stored tokens, rehydrate an authenticated adapter, and persist
-    any rotated tokens back under a per-user lock.
+    any rotated tokens back over the blob that was loaded.
 
     This is the ONLY sanctioned way to obtain an authenticated Garmin
     client. Both the health daily-sync and the location track importer go
@@ -806,8 +820,10 @@ def acquire_client(
     the rotated state away, the next sync would load a now-dead blob and
     ``mark_token_error`` would wipe it ("reconnect forever").
 
-    Raises :class:`GarminAuthError` when no tokens are stored or rehydrate
-    fails — the caller surfaces this as a "reconnect" signal.
+    Raises :class:`GarminAuthError` when no tokens are stored, rehydrate
+    fails — the caller surfaces this as a "reconnect" signal — and its
+    subclass :class:`GarminDisconnected` when the tokens were removed while
+    it ran, which is not one.
 
     ``persist_rotation=False`` skips the write-back (a pure inspection path;
     note the server-side rotation still happened during login, so this is
@@ -824,8 +840,7 @@ def acquire_client(
     except (GarminUnavailable, GarminRateLimited) as exc:
         rotated = getattr(exc, "rotated_tokens", None)
         if persist_rotation and rotated:
-            with _garmin_token_lock(user_id):
-                store_tokens(db_path, user_id, rotated)
+            _write_back_rotation(db_path, user_id, tokens, rotated)
         raise
     if persist_rotation:
         try:
@@ -834,9 +849,49 @@ def acquire_client(
             logger.warning("garmin token re-serialise after rehydrate failed: %s", exc)
             rotated = None
         if rotated:
-            with _garmin_token_lock(user_id):
-                store_tokens(db_path, user_id, rotated)
+            _write_back_rotation(db_path, user_id, tokens, rotated)
     return adapter
+
+
+_DISCONNECTED_DURING_SYNC = "Garmin was disconnected while the sync was starting"
+
+
+def _write_back_rotation(
+    db_path: Path, user_id: str, loaded: dict[str, Any], rotated: dict[str, Any],
+) -> None:
+    """Store ``rotated`` only over the blob ``acquire_client`` loaded (ISSUE-1210).
+
+    The rehydrate takes seconds of requests to Garmin, and Disconnect,
+    connect and MFA run in the web process, which no flock in this one
+    reaches, so the compare and the write share one write transaction. A
+    blob that is gone was a disconnect and raises :class:`GarminDisconnected`;
+    one that changed was a reconnect or the other consumer's rotation, and
+    is left as it is.
+    """
+    from istota import db
+
+    with _garmin_token_lock(user_id), db.get_db(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        current = _sdk_from_blob(secrets_store.get_secret(
+            None, user_id, SECRET_SERVICE, SECRET_KEY_BLOB,
+            connection=conn, touch=False,
+        ))
+        if current is None:
+            raise GarminDisconnected(_DISCONNECTED_DURING_SYNC)
+        if current != loaded:
+            logger.info(
+                "garmin tokens for user=%s changed during rehydrate; "
+                "keeping the stored ones", user_id,
+            )
+            return
+        secrets_store.set_secret(
+            None, user_id, SECRET_SERVICE, SECRET_KEY_BLOB,
+            json.dumps({"sdk": dict(rotated)}), connection=conn,
+        )
+        secrets_store.delete_secret(
+            None, user_id, SECRET_SERVICE, SECRET_KEY_ERROR, connection=conn,
+        )
+    _close_reconnect_notification(db_path, user_id)
 
 
 def clear_tokens(db_path: Path, user_id: str) -> None:

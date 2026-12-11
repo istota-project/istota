@@ -185,6 +185,106 @@ class TestForceInclude:
         assert reply_parent is None
 
 
+class TestTheDbContextForceIncludesAWebReply:
+    """ISSUE-1155: `_build_db_context` called the force-include only for a
+    task with a Talk id, so a web reply's parent was never included, and not
+    at all when the history window was empty."""
+
+    def _turn(self, conn, prompt, result):
+        tid = _completed(conn, prompt, result)
+        db.add_message(conn, "room1", role="user", body=prompt,
+                       origin_surface="web", task_id=tid)
+        mid = db.add_message(conn, "room1", role="assistant", body=result,
+                             origin_surface="web", task_id=tid)
+        return tid, mid
+
+    def _context(self, tmp_path, conn, parent_msg, *, lookback=None):
+        from istota.executor import _build_db_context
+
+        db_path = conn.execute("PRAGMA database_list").fetchone()["file"]
+        config = _config(tmp_path, db_path)
+        config.conversation.use_selection = False
+        if lookback is not None:
+            config.conversation.lookback_count = lookback
+            config.conversation.previous_tasks_count = lookback
+        task = db.Task(
+            id=10_000, user_id="alice", prompt="no, the second one",
+            source_type="web", conversation_token="room1", status="running",
+            reply_to_message_id=parent_msg,
+            reply_to_content="PARENT-ANSWER " + "x" * 50,
+        )
+        return _build_db_context(task, config, conn)
+
+    def test_a_parent_outside_the_window_is_included(self, tmp_path, conn):
+        parent_id, parent_msg = self._turn(conn, "old question", "PARENT-ANSWER " + "x" * 1500)
+        lookback = _config(tmp_path, "x").conversation.lookback_count
+        for i in range(lookback + 2):
+            self._turn(conn, f"later {i}", f"answer {i}")
+
+        context, ids = self._context(tmp_path, conn, parent_msg)
+
+        assert parent_id in ids, "web reply parent outside the window was not force-included"
+        assert "x" * 1500 in context
+
+    def test_a_web_reply_to_a_scheduled_post_is_a_notification_reply(self, tmp_path, conn):
+        """The other reader gated on the Talk id: a web reply to a cron post
+        now gets the narrow notification context a Talk reply gets."""
+        from istota.executor import _detect_notification_reply
+
+        tid = db.create_task(conn, prompt="digest", user_id="alice",
+                             source_type="scheduled", conversation_token="room1")
+        db.update_task_status(conn, tid, "completed", result="the digest")
+        mid = db.add_message(conn, "room1", role="assistant", body="the digest",
+                             origin_surface="web", task_id=tid)
+        task = db.Task(
+            id=10_000, user_id="alice", prompt="thanks", source_type="web",
+            conversation_token="room1", status="running", reply_to_message_id=mid,
+        )
+        db_path = conn.execute("PRAGMA database_list").fetchone()["file"]
+        parent = _detect_notification_reply(task, _config(tmp_path, db_path), conn)
+        assert parent is not None and parent.id == tid
+
+    def test_a_notification_from_before_the_epoch_is_not_one(self, tmp_path, conn, monkeypatch):
+        from istota import executor
+
+        tid = db.create_task(conn, prompt="digest", user_id="alice",
+                             source_type="scheduled", conversation_token="room1")
+        db.update_task_status(conn, tid, "completed", result="the digest")
+        mid = db.add_message(conn, "room1", role="assistant", body="the digest",
+                             origin_surface="web", task_id=tid)
+        monkeypatch.setattr(executor, "_front_stage_cutoff",
+                            lambda *a: db.AudienceCutoff(task_id=tid))
+        task = db.Task(
+            id=10_000, user_id="alice", prompt="thanks", source_type="web",
+            conversation_token="room1", status="running", reply_to_message_id=mid,
+        )
+        db_path = conn.execute("PRAGMA database_list").fetchone()["file"]
+        assert executor._detect_notification_reply(task, _config(tmp_path, db_path), conn) is None
+
+    @pytest.mark.parametrize("source_type", ["subtask", "heartbeat"])
+    def test_an_internal_post_is_never_a_parent(self, tmp_path, conn, source_type):
+        """A subtask's or heartbeat's prompt is synthetic and must not read
+        back as the user's earlier turn."""
+        tid = db.create_task(conn, prompt="INTERNAL-PROMPT", user_id="alice",
+                             source_type=source_type, conversation_token="room1")
+        db.update_task_status(conn, tid, "completed", result="INTERNAL-RESULT")
+        mid = db.add_message(conn, "room1", role="assistant", body="INTERNAL-RESULT",
+                             origin_surface="web", task_id=tid)
+
+        context, ids = self._context(tmp_path, conn, mid)
+
+        assert tid not in ids
+        assert "INTERNAL-PROMPT" not in (context or "")
+
+    def test_an_empty_window_still_gets_the_parent(self, tmp_path, conn):
+        parent_id, parent_msg = self._turn(conn, "old question", "PARENT-ANSWER")
+
+        context, ids = self._context(tmp_path, conn, parent_msg, lookback=0)
+
+        assert parent_id in ids
+        assert "PARENT-ANSWER" in context
+
+
 class TestQuoteFrame:
     def _prompt_for(self, tmp_path, task):
         from istota.executor import build_prompt

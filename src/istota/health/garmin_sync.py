@@ -418,6 +418,9 @@ def sync_garmin(
     if adapter is None:
         try:
             adapter = gm.acquire_client(framework_db_path, ctx.user_id)
+        except gm.GarminDisconnected as exc:
+            result.errors.append(str(exc))
+            return result
         except gm.GarminAuthError as exc:
             result.auth_error = True
             result.errors.append(str(exc))
