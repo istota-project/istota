@@ -2582,9 +2582,10 @@ class TestParseSearchArgs:
         ("hello world", None, "hello world", None, False),
         ("--all some query", "all", "some query", None, False),
         ("--room abc123 some query", "abc123", "some query", None, False),
-        ("--since 2026-03-25 deployment", None, "deployment", "2026-03-25", False),
+        ("--since 2026-03-25 deployment", None, "deployment", "2026-03-25 00:00:00", False),
         ("--memories something", None, "something", None, True),
-        ("--all --since 2026-01-01 query here", "all", "query here", "2026-01-01", False),
+        ("--all --since 2026-01-01 query here", "all", "query here", "2026-01-01 00:00:00", False),
+        ("--since 2026-1-5 query", None, "query", "2026-01-05 00:00:00", False),
         ("", None, "", None, False),
         ("--since", None, "--since", None, False),
         ("--memories --all query", "all", "query", None, True),
@@ -2596,6 +2597,12 @@ class TestParseSearchArgs:
         assert result.query == query
         assert result.since == since
         assert result.memories_only is memories_only
+
+    def test_a_since_that_is_not_a_date_is_kept_for_the_refusal(self):
+        result = _parse_search_args("--since lastweek deployment")
+        assert result.since is None
+        assert result.bad_since == "lastweek"
+        assert result.query == "deployment"
 
     def test_week_flag(self):
         result = _parse_search_args("--week deployment")
@@ -2638,7 +2645,7 @@ class TestCmdSearchFiltering:
     async def test_since_passed_to_search_memory(self, make_config):
         """--since should be forwarded to _search_memory."""
         _, mock_mem, _ = await _search(make_config(), "--all --since 2026-03-01 test")
-        assert mock_mem.call_args.kwargs.get("since") == "2026-03-01"
+        assert mock_mem.call_args.kwargs.get("since") == "2026-03-01 00:00:00"
 
     async def test_since_filters_talk_results(self, make_config):
         """--since should filter out Talk API results older than the date."""
@@ -2650,6 +2657,22 @@ class TestCmdSearchFiltering:
         )
         assert "Recent result" in result
         assert "Old result" not in result
+
+    async def test_since_keeps_hits_from_that_day(self, make_config):
+        """A hit's date is a day; the bound is a time on that day (ISSUE-1193)."""
+        result, _, _ = await _search(
+            make_config(), "--all --since 2026-3-20 test", talk=[
+                _talk_hit("Same day", date="2026-03-20"),
+                _talk_hit("Day before", date="2026-03-19"),
+            ],
+        )
+        assert "Same day" in result
+        assert "Day before" not in result
+
+    async def test_a_since_that_is_not_a_date_is_refused(self, make_config):
+        result, mock_mem, _ = await _search(make_config(), "--since lastweek test")
+        mock_mem.assert_not_called()
+        assert "lastweek" in result
 
 
 # =============================================================================

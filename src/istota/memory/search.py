@@ -1075,7 +1075,11 @@ def reindex_all(
     stats = {"conversations": 0, "memory_files": 0, "chunks": 0}
 
     # Reindex completed tasks
-    since = (datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=lookback_days)).isoformat()
+    # `created_at` is `datetime('now')`'s space form; see cleanup's cutoff.
+    since = (
+        (datetime.now(timezone.utc) - timedelta(days=lookback_days))
+        .strftime("%Y-%m-%d %H:%M:%S")
+    )
     rows = conn.execute(
         "SELECT id, prompt, result FROM tasks "
         "WHERE user_id = ? AND status = 'completed' AND created_at >= ? "
