@@ -845,6 +845,10 @@ SCRIPTED_ENDPOINT_KEY = "unused-by-the-scripted-endpoint"
 #: The browser API's service token on a testbed stack, in place of a generated one.
 BROWSER_API_TOKEN = "testbed-browser-api-token"
 
+#: The consoles' VNC password on a testbed stack: eight letters and digits, as
+#: `setup_wizard.new_vnc_password` makes one.
+BROWSER_VNC_PASSWORD = "Testbd12"
+
 #: The tree's one TOML writer (`istota.lib.toml_write`), the same one `istota
 #: setup` and `istota apply` render a config with. A stdlib-only leaf that
 #: imports nothing from istota, so this package's dependency set is unchanged in
@@ -919,11 +923,14 @@ def lean_secrets() -> dict[str, str]:
     Through a file like any credential, so the daemon reads it the way an
     operator's does (`istota-secrets`), and never from a developer's exported
     `ISTOTA_BRAIN_NATIVE_API_KEY`. The browser refuses every caller without its
-    token, and the stack has no `istota-stack` to generate one.
+    token, and the stack has no `istota-stack` to generate one. Nor its VNC
+    password, which every install has, so the console relay signs in to an
+    x11vnc that asks, as on an operator's stack (#1268).
     """
     return {
         "istota_brain_native_api_key": SCRIPTED_ENDPOINT_KEY,
         "istota_browser_api_token": BROWSER_API_TOKEN,
+        "istota_browser_vnc_password": BROWSER_VNC_PASSWORD,
     }
 
 

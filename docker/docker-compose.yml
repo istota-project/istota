@@ -121,10 +121,15 @@ x-istota-secrets: &istota_secrets
   - istota_provider_anthropic_extra_headers
   - istota_provider_openrouter_api_key
   - istota_provider_openrouter_extra_headers
+  # The browser console's VNC password, which the admin console's relay
+  # answers x11vnc with (#1268). Read as a file and never exported
+  # (setup_wizard.CONSOLE_SECRETS); the daemon does not mount it.
+  - istota_browser_vnc_password
 
-# The daemon mounts every secret the web service does, plus the key used only
-# to list Anthropic's models, since discovery runs in the daemon and nowhere
-# else, and the browser API's token (setup_wizard.DAEMON_ONLY_SECRETS). YAML cannot extend an aliased list, so
+# The daemon mounts every secret the web service does but the VNC password,
+# plus the key used only to list Anthropic's models, since discovery runs in
+# the daemon and nowhere else, and the browser API's token
+# (setup_wizard.DAEMON_ONLY_SECRETS). YAML cannot extend an aliased list, so
 # the names are restated; tests/test_setup_container.py holds both lists.
 x-daemon-secrets: &daemon_secrets
   - istota_browser_api_token
@@ -326,6 +331,9 @@ services:
       # The workspace mount, as the daemon service is told it.
       ISTOTA_WORKSPACE_FSTYPE: ${ISTOTA_WORKSPACE_FSTYPE:-}
       ISTOTA_WORKSPACE_MARKER_REQUIRED: ${ISTOTA_WORKSPACE_MARKER_REQUIRED:-}
+      # A VNC password set in .env, which x11vnc takes over the generated one;
+      # the console relay answers with the same one.
+      VNC_PASSWORD: ${VNC_PASSWORD:-}
     # The web process calls a model on its own (the biomarker explainer, which
     # grants no tool) and talks to Nextcloud, so it needs the daemon's
     # credentials: the same files, read the same way.
@@ -431,7 +439,8 @@ services:
     shm_size: ${BROWSER_SHM_SIZE:-2gb}
     # The token a caller of the API must hold, and the consoles' VNC password,
     # which every install generates (#1245); entrypoint.sh reads both as root. A
-    # VNC_PASSWORD set in .env takes the generated one's place.
+    # VNC_PASSWORD set in .env takes the generated one's place. `web` mounts the
+    # password too, for the admin console's relay (#1268).
     secrets:
       - istota_browser_api_token
       - istota_browser_vnc_password

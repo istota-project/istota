@@ -710,6 +710,18 @@ class TestIstotaSecrets:
         assert "LISTING-SENTINEL" not in result.stdout
         assert "ISTOTA_NEXTCLOUD_APP_PASSWORD=pw" in result.stdout.splitlines()
 
+    def test_the_vnc_password_is_never_exported(self, tmp_path):
+        """`web` mounts it for the console relay, which reads the file; no
+        process's environment holds it (setup_wizard.CONSOLE_SECRETS, #1268)."""
+        (tmp_path / "istota_browser_vnc_password").write_text("VNC-SENTINEL")
+        (tmp_path / "istota_nextcloud_app_password").write_text("pw")
+
+        result = self._run(tmp_path)
+
+        assert result.returncode == 0, result.stderr
+        assert "VNC-SENTINEL" not in result.stdout
+        assert "ISTOTA_NEXTCLOUD_APP_PASSWORD=pw" in result.stdout.splitlines()
+
     def test_an_empty_file_exports_nothing(self, tmp_path):
         (tmp_path / "anthropic_api_key").write_text("")
 

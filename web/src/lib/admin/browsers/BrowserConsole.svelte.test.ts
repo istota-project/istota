@@ -23,7 +23,6 @@ const rfb = vi.hoisted(() => {
     resizeSession = true;
     clipViewport = true;
     focusOnClick = false;
-    sendCredentials = vi.fn();
     disconnect = vi.fn();
     constructor(
       readonly target: HTMLElement,
@@ -172,22 +171,14 @@ it('names the proxy on a 1006 before ok, and Reconnect asks again', async () => 
   await waitFor(() => expect(api.startStepUp).toHaveBeenCalledTimes(2));
 });
 
-it('asks for the VNC password and sends it', async () => {
+it('shows a relay that could not sign in to x11vnc as final, before ok', async () => {
   open();
   const socket = await relayOpen();
-  socket.deliver('ok');
-  const view = rfb.FakeRFB.instances[0];
-  view.dispatchEvent(new Event('credentialsrequired'));
-  const dialog = await screen.findByRole('dialog', { name: 'VNC password' });
-  await fireEvent.input(within(dialog).getByLabelText('Password'), {
-    target: { value: 'vnc-secret' },
-  });
-  await fireEvent.click(within(dialog).getByRole('button', { name: 'Send' }));
-  expect(view.sendCredentials).toHaveBeenCalledWith({ password: 'vnc-secret' });
-  view.dispatchEvent(
-    new CustomEvent('securityfailure', { detail: { status: 1, reason: 'Authentication failed' } }),
-  );
-  expect(await within(dialog).findByText('Authentication failed')).toBeTruthy();
+  socket.serverClose(4502);
+  expect(await screen.findByText(/could not sign in to this browser's VNC server/)).toBeTruthy();
+  expect(rfb.FakeRFB.instances).toHaveLength(0);
+  expect(screen.queryByRole('button', { name: 'Reconnect' })).toBeNull();
+  expect(screen.queryByRole('dialog', { name: 'VNC password' })).toBeNull();
 });
 
 it('sets view only on the RFB from the checkbox', async () => {
