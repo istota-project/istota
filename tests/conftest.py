@@ -312,6 +312,14 @@ def _init_db_from_a_template(tmp_path_factory):
                 conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
             template.append(built)
         shutil.copyfile(template[0], path)
+        # A real init gives every database its own creation id (ISSUE-1144);
+        # a copy of the template would share one.
+        conn = sqlite3.connect(path)
+        try:
+            conn.execute(db.RESTAMP_CREATION_ID)
+            conn.commit()
+        finally:
+            conn.close()
 
     patcher = pytest.MonkeyPatch()
     patcher.setattr(db, "init_db", init_db)

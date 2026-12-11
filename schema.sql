@@ -1825,6 +1825,19 @@ BEGIN UPDATE id_high_water SET last_id = new.id WHERE name = 'message_deletions'
 INSERT OR IGNORE INTO id_high_water (name, last_id) SELECT 'messages', COALESCE(MAX(id), 0) FROM messages;
 INSERT OR IGNORE INTO id_high_water (name, last_id) SELECT 'message_deletions', COALESCE(MAX(id), 0) FROM message_deletions;
 
+-- Which database this is: a random id stamped once, when init first runs on
+-- the file (ISSUE-1144). The backup records it beside each snapshot and
+-- quarantines a framework snapshot whose id differs from the last good one,
+-- which is how a database recreated over a lost one is told from the real
+-- one once rows have been written to it. A restore stamps and records the id
+-- it puts in place. `db.CREATION_ID_DDL` carries the same DDL.
+CREATE TABLE IF NOT EXISTS db_creation (
+    id          INTEGER PRIMARY KEY CHECK (id = 1),
+    creation_id TEXT NOT NULL,
+    stamped_at  TEXT NOT NULL DEFAULT (datetime('now'))
+);
+INSERT OR IGNORE INTO db_creation (id, creation_id) VALUES (1, lower(hex(randomblob(16))));
+
 -- One row per room that has ever needed one: who hosts it and how it treats
 -- guests (multiplayer Stage 11, D2/D9/D11/D14). Made by
 -- `room_policy.ensure_policy` the first time a room is shared or a guest

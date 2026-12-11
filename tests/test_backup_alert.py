@@ -42,6 +42,23 @@ class TestAlertBackupProblems:
         assert "location:alice" in args[2]
         assert kwargs.get("purpose") == "alert"
 
+    def test_a_recreated_framework_db_says_so_and_how_to_accept_it(self):
+        # ISSUE-1144: the operator has to choose between restoring and keeping it.
+        cfg = self._config()
+        results = [{"label": "framework", "status": "suspect", "reason": "creation_id_changed"}]
+        with patch("istota.scheduler.send_notification") as notify:
+            _alert_backup_problems(cfg, results)
+        text = notify.call_args[0][2]
+        assert "framework: suspect (another database than the last good snapshot)" in text
+        assert "--accept-new-framework" in text
+
+    def test_other_problems_do_not_offer_the_accept_command(self):
+        cfg = self._config()
+        results = [{"label": "money:alice", "status": "error", "error": "disk full"}]
+        with patch("istota.scheduler.send_notification") as notify:
+            _alert_backup_problems(cfg, results)
+        assert "--accept-new-framework" not in notify.call_args[0][2]
+
     def test_alerts_on_error(self):
         cfg = self._config()
         results = [{"label": "money:alice", "status": "error", "error": "disk full"}]

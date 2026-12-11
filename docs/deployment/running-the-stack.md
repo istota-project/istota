@@ -445,6 +445,8 @@ Istota backs up nothing but its databases. On a timer it snapshots them to `[sch
 
 Each snapshot is taken and checked on local disk first, in `.backup-staging/` beside the framework database, then copied to the destination once. The row counts of each run go in a `manifest.json` in its dated directory, and the next run compares against those instead of reading the previous snapshots back, which on the mount would download them. So the state directory needs free space for the largest database while a backup runs.
 
+A snapshot that looks wrong against the last good one is kept aside as `.suspect`, the good one is kept, and the admin gets an alert: a database that held data and is now empty, or a framework database that is a different database from the last good snapshot. The second is what a lost volume looks like: `istota init` creates a new framework database and the stack writes to it before the next backup. Each framework database carries a creation id for this, recorded in the manifest. Restoring the last good snapshot ends it (`python -m istota.maintenance.db_restore --framework`, which refuses while the scheduler runs). If the new database is the one to keep, run `istota-stack exec python -m istota.maintenance.db_backup --accept-new-framework`, which also takes a backup. Until one of the two happens, every backup quarantines it again.
+
 The workspace and the state directory as a whole are yours to back up. Either back up `/srv/app/istota/data` with whatever backs up the VM's disk, or stop the stack and archive it:
 
 ```bash
