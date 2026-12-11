@@ -221,6 +221,8 @@ There is no per-user persona: the operator's `PERSONA.md` at the file root is th
 
 Status markers: `[ ]` pending, `[~]` in progress, `[x]` completed, `[!]` failed.
 
+A `[ ]` line runs once and is then marked. To run it again, add the line again or change its marker back to `[ ]`; a line whose earlier run is still queued or in progress is not queued twice. A finished line stays as it was when the same text runs again.
+
 ### Per-skill overlays
 
 A user can customize one skill's instructions without forking the skill. Put a markdown file at `config/skills/<skill-name>.md` and its contents are appended to that skill's body every time the skill loads — both when the skill is selected eagerly and when the bot pulls it from the on-demand menu with `istota-skill skills show`.

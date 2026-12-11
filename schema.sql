@@ -39,6 +39,10 @@ CREATE TABLE IF NOT EXISTS tasks (
     whatsapp_confirmation_request_id TEXT,
     confirmation_prompt TEXT,
     confirmed_at TEXT,
+    -- Claims since the last confirmation (ISSUE-1188). The first is the
+    -- confirmed re-run, which keeps the parked attempt's deferred files; any
+    -- later one is a re-attempt and purges them.
+    confirmed_claims INTEGER NOT NULL DEFAULT 0,
 
     -- Scheduling
     scheduled_for TEXT,

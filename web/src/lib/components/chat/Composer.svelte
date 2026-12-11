@@ -77,6 +77,7 @@
     onLinkClear,
     restoreSend = null,
     mentionCandidates = [],
+    holdsContent = $bindable(false),
   }: {
     onSend: (text: string, attachments: ChatAttachment[], replyTo?: MessageReply | null) => void;
     onCancel?: () => void;
@@ -171,15 +172,25 @@
      * A send handed back to be edited and re-sent, with a counter so the same
      * text can come back twice.
      *
-     * The one case that refills the field — a citation the server refused,
-     * whose message never became a durable row and whose Retry could not work.
-     * Data rather than a callback, for the same reason `sendSettled` is: the
-     * composer is what acts on it.
+     * Two producers: a citation the server refused (`reply_target_gone`),
+     * whose message never became a durable row and whose Retry could not work,
+     * and Edit on a queued message. It is added after whatever the field
+     * already holds rather than replacing it (ISSUE-1229): the refusal lands
+     * after its POST answers, by which time the next message may be half
+     * typed. Edit reaches here only with the composer empty, since the page
+     * refuses it otherwise (`holdsContent`). Data rather than a callback, for
+     * the same reason `sendSettled` is: the composer is what acts on it.
      */
     restoreSend?: { n: number; text: string; attachments: ChatAttachment[] } | null;
     /** Who `@` offers: the open room's members and the bot, the same list the
      *  transcript styles mentions from. Empty outside a shared room. */
     mentionCandidates?: MentionCandidate[];
+    /**
+     * Whether the composer holds the start of a message: text, a chip, an
+     * upload in flight or a recording. Written here and read by the page,
+     * which refuses Edit on a queued message while it is true.
+     */
+    holdsContent?: boolean;
   } = $props();
 
   let text = $state('');
@@ -314,9 +325,13 @@
       seenRestore = r.n;
       // The message never became a durable row, so this is the only copy left.
       // The draft entry the submit wrote is cleared as a side effect of the
-      // flush below, now that the field holds the text again.
-      setText(r.text);
-      attachments = r.attachments;
+      // flush below, now that the field holds the text again. Added after what
+      // is typed rather than over it: a refusal can land after the user has
+      // started the next message, and the flush would otherwise overwrite that
+      // message's stored draft too.
+      const typed = text.trim() ? text.trimEnd() : '';
+      setText([typed, r.text].filter(Boolean).join('\n\n'));
+      attachments = [...attachments, ...r.attachments];
       if (activeDraftKey) unsettledSends.delete(activeDraftKey);
       flushDraft();
       textarea?.focus();
@@ -900,6 +915,10 @@
   }
 
   const canSend = $derived(!!text.trim() || attachments.length > 0);
+
+  $effect(() => {
+    holdsContent = canSend || uploading > 0 || recorder.recording || recorder.starting;
+  });
 
   /**
    * Whether the Stop button is on screen.

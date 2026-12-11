@@ -1,6 +1,6 @@
 # Commands
 
-Commands prefixed with `!` are intercepted before task creation and handled synchronously — no Claude Code invocation; they execute immediately. They are **surface-agnostic**: the same set works in Nextcloud Talk, web chat, SMS and WhatsApp. SMS and a one-to-one WhatsApp chat each have a room, so a command sent from either runs against that room, and its reply is recorded there beside the command. A command sent in a WhatsApp group acts on the group's room and is answered in your own chat with the bot. `commands.dispatch(...)` runs each handler over a `CommandContext` and delivers the result via the resolved transport. On a push surface (Talk) the result is delivered as a new message; on a stream surface (web) it is returned inline and rendered as a text card.
+Commands prefixed with `!` are intercepted before task creation and handled synchronously — no Claude Code invocation; they execute immediately. They are **surface-agnostic**: the same set works in Nextcloud Talk, web chat, SMS and WhatsApp. SMS and a one-to-one WhatsApp chat each have a room, so a command sent from either runs against that room, and its reply is recorded there beside the command. A command sent in a WhatsApp group acts on the group's room and is answered in your own chat with the bot. The `istota repl` terminal session takes only `!stop` and `!confirm` (with its aliases); any other line starting with `!` is sent to the model as a prompt. `commands.dispatch(...)` runs each handler over a `CommandContext` and delivers the result via the resolved transport. On a push surface (Talk) the result is delivered as a new message; on a stream surface (web) it is returned inline and rendered as a text card.
 
 ## Available commands
 
@@ -53,7 +53,7 @@ Commands prefixed with `!` are intercepted before task creation and handled sync
 
 ## Answering a held task
 
-A task held for your approval — inbound mail from an unknown sender, or a question the model asked mid-run — is answered with `!confirm`, from any surface. It replaced a Talk-only path where a plain "yes" was intercepted before task creation: typing "yes" in web chat just started a new task, so a gated email was unanswerable there.
+A task held for your approval — inbound mail from an unknown sender, or a question the model asked mid-run — is answered with `!confirm`, from any surface, the `istota repl` session included. It replaced a Talk-only path where a plain "yes" was intercepted before task creation: typing "yes" in web chat just started a new task, so a gated email was unanswerable there.
 
 `!yes` / `!no` and the rest are aliases on the same handler, so a decline is not a different command to learn. The verb can come from either half: `!no 41` and `!confirm 41 no` are the same thing.
 
@@ -68,6 +68,8 @@ A bare `!stop` is **room-scoped**: it cancels your most recent active task in th
 When nothing is active in the room, `!stop` lists your other active tasks with their ids rather than reaching for one. `!stop <task-id>` (a `#` prefix is fine) cancels that task wherever it is running, which is how you kill a runaway background job; it is your own tasks only, unless you are an admin. A non-numeric argument gets the usage line — `!stop please` cancels nothing.
 
 A task held for confirmation is **discarded** rather than flagged, since a parked task has no worker to receive a cancellation.
+
+`!stop` works in the `istota repl` session too. The session does not read a line while its own turn runs, so that turn is stopped with Ctrl-C; `!stop` there is for a held task or for one running elsewhere.
 
 ## Steering a running task
 

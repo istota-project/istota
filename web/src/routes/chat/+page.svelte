@@ -496,25 +496,49 @@
     // Only into the room it was typed in. Leaving a room is not gated on
     // `busy`, so a 404 can land after a switch — and refilling then would put
     // one room's text, and its uploaded attachments, one Enter away from being
-    // posted to another. Nothing is lost by declining: the send never acked,
-    // so the draft `submit` wrote is still stored under that room's key and
-    // comes back on the way in.
+    // posted to another. Declining is not free: for an ordinary send the
+    // stored draft holds the text but the composer will not restore it while
+    // that send is unsettled, and a drained queue entry's draft was cleared at
+    // submit, so nothing keeps a copy. A known residual (ISSUE-1229's note).
     if (r.token !== activeRoom?.token) return;
-    // The citation comes back with the text, or is cleared where there is none.
-    // `returnSend`'s own path leaves both unset — its premise is that the cited
-    // parent is gone — so that case still clears, as it always did. `editQueued`
-    // sets them, and dropping them there would quietly turn an edited reply into
-    // an ordinary message and send it without its parent.
-    stagedReplyId = r.replyToMsgId ?? r.replyTo?.msgId ?? null;
-    linkTarget =
-      r.aboutRoom && r.token
-        ? { room: r.token, about: r.aboutRoom, name: threadName(r.aboutRoom) }
-        : null;
+    // The citation comes back with the text where it has one. `editQueued` sets
+    // it, and dropping it there would quietly turn an edited reply into an
+    // ordinary message and send it without its parent. `returnSend` leaves it
+    // unset, its premise being that the cited parent is gone; what is staged
+    // now was staged after that send went (the composer clears its chip on
+    // submit), for the text the user has started since, so it stays
+    // (ISSUE-1229). The same for the thread link.
+    const returnedReply = r.replyToMsgId ?? r.replyTo?.msgId ?? null;
+    if (returnedReply != null) stagedReplyId = returnedReply;
+    if (r.aboutRoom && r.token) {
+      linkTarget = { room: r.token, about: r.aboutRoom, name: threadName(r.aboutRoom) };
+    }
     returnedSend = { n: r.n, text: r.text, attachments: r.attachments };
   });
   let returnedSend = $state<{ n: number; text: string; attachments: ChatAttachment[] } | null>(
     null,
   );
+
+  // Written by the composer: whether it holds the start of a message.
+  let composerHoldsContent = $state(false);
+
+  /**
+   * Put a queued message back in the composer, unless the composer is in use.
+   *
+   * Edit fills the composer with the queued text, its chips and its citation,
+   * so with something already there it would replace the next message with
+   * nothing on screen saying so (ISSUE-1229). Refused with the reason instead,
+   * a staged reply or thread link counting as the composer in use.
+   */
+  function editQueuedSend(cid: number) {
+    if (composerHoldsContent || stagedReplyId != null || linkTarget) {
+      notifyWarning('Send or clear what’s in the message box before editing a queued message.', {
+        key: 'chat:queue-edit-refused',
+      });
+      return;
+    }
+    session.editQueued(cid);
+  }
 
   // The email thread the next send is about, with no row to reply to: set by
   // "Discuss in private chat" on a mail card with no note (hidden email
@@ -1794,7 +1818,7 @@
                 onRetryTask={inViewMode || readOnlyPhone ? undefined : retryFailedTask}
                 retryBusy={busy}
                 onQueueSend={inViewMode ? undefined : releaseQueuedSend}
-                onQueueEdit={inViewMode ? undefined : session.editQueued}
+                onQueueEdit={inViewMode ? undefined : editQueuedSend}
                 onQueueRemove={inViewMode ? undefined : session.removeQueued}
                 onReply={inViewMode || readOnlyPhone || readOnlyThread ? undefined : stageReply}
                 onJumpToMessage={inViewMode ? undefined : jumpToCitedMessage}
@@ -1937,6 +1961,7 @@
             linkTarget={linkTarget ? { name: linkTarget.name } : null}
             onLinkClear={() => (linkTarget = null)}
             restoreSend={returnedSend}
+            bind:holdsContent={composerHoldsContent}
             mentionCandidates={mentionTargets}
           />
         {/if}

@@ -355,6 +355,135 @@ class TestATaskIsOneLine:
         assert self._prompts(db_path) == ["- [ ] email bob the invoice"]
 
 
+class TestALineAddedAgainRunsAgain:
+    """A pending line whose earlier task finished is a new request (#1174)."""
+
+    PATH = "/Users/alice/istota/config/TASKS.md"
+
+    @pytest.fixture
+    def tasks_file(self, tmp_path, make_config):
+        f = tmp_path / "mount/Users/alice/istota/config/TASKS.md"
+        f.parent.mkdir(parents=True)
+        return make_config(), f
+
+    def _run_once(self, config, f, *, success=True):
+        from istota import db
+        f.write_text("- [ ] Check the backups\n")
+        (task_id,) = poll_user_tasks_file(config, "alice", self.PATH)
+        with db.get_db(config.db_path) as conn:
+            task = db.get_task(conn, task_id)
+        handle_tasks_file_completion(config, task, success, "all good")
+        return task_id
+
+    @pytest.mark.parametrize("success", [True, False])
+    def test_a_line_added_again_after_it_ran_runs_again(self, tasks_file, success):
+        config, f = tasks_file
+        self._run_once(config, f, success=success)
+        finished = f.read_text().splitlines()[0]
+        assert finished.startswith("- [x] " if success else "- [!] ")
+
+        f.write_text(f.read_text() + "- [ ] Check the backups\n")
+        assert len(poll_user_tasks_file(config, "alice", self.PATH)) == 1
+        # The earlier line is history and keeps its own result.
+        assert f.read_text() == f"{finished}\n- [~] Check the backups...\n"
+
+    def test_a_line_unticked_runs_again(self, tasks_file):
+        config, f = tasks_file
+        self._run_once(config, f)
+        f.write_text("- [ ] Check the backups\n")
+        assert len(poll_user_tasks_file(config, "alice", self.PATH)) == 1
+        assert f.read_text() == "- [~] Check the backups...\n"
+
+    def test_the_second_run_is_written_back_to_its_own_line(self, tasks_file):
+        from istota import db
+        config, f = tasks_file
+        self._run_once(config, f)
+        finished = f.read_text().splitlines()[0]
+        f.write_text(f.read_text() + "- [ ] Check the backups\n")
+        (second,) = poll_user_tasks_file(config, "alice", self.PATH)
+        with db.get_db(config.db_path) as conn:
+            task = db.get_task(conn, second)
+        handle_tasks_file_completion(config, task, True, "still good")
+        first_line, second_line = f.read_text().splitlines()
+        assert first_line == finished
+        assert second_line.endswith("| Check the backups | Result: still good")
+
+    def test_a_line_whose_task_was_cancelled_runs_again(self, tasks_file, db_path):
+        # A cancelled task posts nothing, so its row never leaves `pending`.
+        config, f = tasks_file
+        f.write_text("- [ ] Check the backups\n")
+        (task_id,) = poll_user_tasks_file(config, "alice", self.PATH)
+        with sqlite3.connect(db_path) as conn:
+            conn.execute(
+                "UPDATE tasks SET status = 'cancelled' WHERE id = ?", (task_id,))
+        f.write_text("- [ ] Check the backups\n")
+        assert len(poll_user_tasks_file(config, "alice", self.PATH)) == 1
+
+    def test_a_line_whose_task_the_scheduler_failed_runs_again(
+        self, tasks_file, db_path,
+    ):
+        # The reapers fail a stuck task in SQL and deliver nothing, so the
+        # row stays `pending`.
+        config, f = tasks_file
+        f.write_text("- [ ] Check the backups\n")
+        (task_id,) = poll_user_tasks_file(config, "alice", self.PATH)
+        with sqlite3.connect(db_path) as conn:
+            conn.execute("UPDATE tasks SET status = 'failed' WHERE id = ?", (task_id,))
+        f.write_text("- [ ] Check the backups\n")
+        assert len(poll_user_tasks_file(config, "alice", self.PATH)) == 1
+
+    def test_a_lost_in_progress_marker_is_written_again(self, tasks_file):
+        # Both of a run's writes failing must not read as the line added again.
+        from istota import db
+        from istota import tasks_file_poller as poller
+        config, f = tasks_file
+        f.write_text("- [ ] Email bob the invoice\n")
+        with patch.object(poller, "_write_tasks_file", side_effect=OSError("mount")), \
+                patch.object(poller, "_poll_again") as poll_again:
+            (task_id,) = poll_user_tasks_file(config, "alice", self.PATH)
+        poll_again.assert_called_once_with(config, "alice")
+        assert f.read_text() == "- [ ] Email bob the invoice\n"
+
+        assert poll_user_tasks_file(config, "alice", self.PATH) == []
+        assert f.read_text() == "- [~] Email bob the invoice...\n"
+
+        with db.get_db(config.db_path) as conn:
+            task = db.get_task(conn, task_id)
+        with patch.object(poller, "_write_tasks_file", side_effect=OSError("mount")):
+            handle_tasks_file_completion(config, task, True, "sent")
+        assert poll_user_tasks_file(config, "alice", self.PATH) == []
+        assert f.read_text().startswith("- [x] ")
+
+    def test_a_line_whose_task_is_still_queued_is_not_queued_twice(
+        self, tasks_file,
+    ):
+        # The poll's `[~]` write-back failed, so the line is still open.
+        config, f = tasks_file
+        f.write_text("- [ ] Check the backups\n")
+        assert len(poll_user_tasks_file(config, "alice", self.PATH)) == 1
+        f.write_text("- [ ] Check the backups\n")
+        assert poll_user_tasks_file(config, "alice", self.PATH) == []
+
+    def test_a_stale_marker_and_a_re_added_line_each_get_their_own(
+        self, tasks_file, db_path,
+    ):
+        # The first run's completion write was lost (ISSUE-726), and the line
+        # was added again before the next poll.
+        config, f = tasks_file
+        f.write_text("- [ ] Check the backups\n")
+        (task_id,) = poll_user_tasks_file(config, "alice", self.PATH)
+        with sqlite3.connect(db_path) as conn:
+            conn.execute(
+                "UPDATE istota_file_tasks SET status = 'completed',"
+                " result_summary = 'all good', completed_at = '2026-01-02 03:04:05'"
+                " WHERE task_id = ?", (task_id,))
+        f.write_text(f.read_text() + "- [ ] Check the backups\n")
+        assert len(poll_user_tasks_file(config, "alice", self.PATH)) == 1
+        assert f.read_text() == (
+            "- [x] 2026-01-02 03:04 | Check the backups | Result: all good\n"
+            "- [~] Check the backups...\n")
+
+
 # --- TestHandleTasksFileCompletion ---
 
 

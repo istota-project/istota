@@ -158,6 +158,103 @@ class TestRunSession:
         assert val["value"] in (1, "1")
 
 
+class TestStopAndConfirmGoThroughTheCommandDispatch:
+    """`!stop` and `!confirm` are commands in the REPL too (#1266).
+
+    Before, every line that was not a `/` command became a task, so typing
+    `!confirm` sent the words to the model and left the held question open.
+    The other `!commands` stay prompts, by decision.
+    """
+
+    def _held(self, cfg, user_id="alice"):
+        with db.get_db(cfg.db_path) as conn:
+            tid = db.create_task(
+                conn, prompt="send the mail", user_id=user_id,
+                source_type="talk", conversation_token="room1",
+            )
+            db.set_task_confirmation(conn, tid, "Shall I send it?")
+        return tid
+
+    def _running(self, cfg, user_id="alice"):
+        with db.get_db(cfg.db_path) as conn:
+            tid = db.create_task(
+                conn, prompt="long job", user_id=user_id,
+                source_type="scheduled", conversation_token="",
+            )
+            db.update_task_status(conn, tid, "running")
+        return tid
+
+    def _session(self, cfg, monkeypatch, lines):
+        prompts = []
+
+        def _exec(task, config, user_resources, **kwargs):
+            prompts.append(task.prompt)
+            return (True, "model answer", None, None)
+
+        monkeypatch.setattr("istota.scheduler.execute_task", _exec)
+        out = io.StringIO()
+        run_session(cfg, user_id="alice", input_fn=_input_seq(lines), stream=out)
+        with db.get_db(cfg.db_path) as conn:
+            repl_tasks = [
+                t for t in db.list_tasks(conn, user_id="alice")
+                if t.source_type == "repl"
+            ]
+        return out.getvalue(), prompts, repl_tasks
+
+    def _task(self, cfg, tid):
+        with db.get_db(cfg.db_path) as conn:
+            return db.get_task(conn, tid)
+
+    def _cancel_requested(self, cfg, tid):
+        with db.get_db(cfg.db_path) as conn:
+            row = conn.execute(
+                "SELECT cancel_requested FROM tasks WHERE id = ?", (tid,),
+            ).fetchone()
+        return bool(row["cancel_requested"])
+
+    def test_confirm_approves_a_held_task_without_a_model_turn(self, cfg, monkeypatch):
+        tid = self._held(cfg)
+        out, prompts, repl_tasks = self._session(cfg, monkeypatch, [f"!confirm {tid}"])
+        assert prompts == [] and repl_tasks == []
+        assert f"Confirmed #{tid}" in out
+        assert self._task(cfg, tid).status == "pending"
+
+    def test_no_declines_a_held_task(self, cfg, monkeypatch):
+        tid = self._held(cfg)
+        out, prompts, _ = self._session(cfg, monkeypatch, ["!no"])
+        assert prompts == []
+        assert f"Declined #{tid}" in out
+        assert self._task(cfg, tid).status == "cancelled"
+
+    def test_stop_by_id_cancels_a_running_task(self, cfg, monkeypatch):
+        tid = self._running(cfg)
+        out, prompts, repl_tasks = self._session(cfg, monkeypatch, [f"!stop {tid}"])
+        assert prompts == [] and repl_tasks == []
+        assert f"Cancelling task #{tid}" in out
+        assert self._cancel_requested(cfg, tid)
+
+    def test_stop_keeps_the_ownership_check(self, cfg, monkeypatch):
+        """Two users and no admins file: nobody is an admin (#745)."""
+        cfg.users["bob"] = UserConfig()
+        tid = self._running(cfg, user_id="bob")
+        out, prompts, _ = self._session(cfg, monkeypatch, [f"!stop {tid}"])
+        assert prompts == []
+        assert f"Task #{tid} isn't yours to stop." in out
+        assert not self._cancel_requested(cfg, tid)
+
+    def test_bare_stop_in_an_idle_session_lists_rather_than_cancels(self, cfg, monkeypatch):
+        tid = self._running(cfg)
+        out, _, _ = self._session(cfg, monkeypatch, ["!stop"])
+        assert "No active task in this room" in out
+        assert f"#{tid}" in out
+        assert not self._cancel_requested(cfg, tid)
+
+    def test_other_commands_still_reach_the_model(self, cfg, monkeypatch):
+        _, prompts, repl_tasks = self._session(cfg, monkeypatch, ["!help"])
+        assert prompts == ["!help"]
+        assert len(repl_tasks) == 1
+
+
 class TestTheModelPinIsResolvedInTheReplLane:
     """`/model` resolves through the brain the `repl` lane routes to (ISSUE-421).
 

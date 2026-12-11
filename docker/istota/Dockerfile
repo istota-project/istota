@@ -223,12 +223,10 @@ RUN uv sync --frozen --no-dev --extra all
 COPY docker/whatsapp-baileys/package.json docker/whatsapp-baileys/package.json
 
 # Skill plugins live beside the image, never in it: istota-stack binds the VM's
-# plugins/ at /app/plugins, and this .pth puts the tree `istota-stack plugins
-# sync` builds there on every interpreter of the venv (`site` skips a path that
-# does not exist). Not PYTHONPATH, which a skill CLI's constructed env lacks.
-RUN mkdir -p /app/plugins \
-    && echo /app/plugins/installed/site \
-        > "$(/app/.venv/bin/python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')/istota-plugins.pth"
+# plugins/ at /app/plugins. Nothing puts the synced tree on the venv's path;
+# only what runs a plugin adds it (lib/skill_module.py), so the web process
+# cannot import a plugin by any name (#1257).
+RUN mkdir -p /app/plugins
 
 # Put the venv bin dir on the default PATH so the console scripts (istota,
 # istota-scheduler, istota-skill, money) resolve from any shell or subprocess

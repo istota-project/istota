@@ -107,6 +107,56 @@ async def test_in_app_notification_is_atomic_private_and_loses_access(client, co
         assert total == 0
 
 
+async def test_a_read_edition_leaves_the_bell_and_the_badge(client, configured):
+    """Reading an edition closes the reader's bell row for it, and nobody else's (ISSUE-1203)."""
+    from istota.briefings.group_delivery import queue_deliveries
+    from istota.notifications import store as notifications
+    from istota.push.preferences import push_badge_count
+    _, run = await publish(client, configured)
+    with db.get_db(configured._config.db_path) as conn:
+        queue_deliveries(conn, configured._config, now=NOW)
+        assert notifications.counts(conn, "bob")["open"] == 1
+    session(client, configured, "bob")
+    # The delivery ledger is not the edition: looking at it closes nothing.
+    assert (await client.get(ROOT + f"/daily/runs/{run['id']}/delivery")).status_code == 200
+    with db.get_db(configured._config.db_path) as conn:
+        assert notifications.counts(conn, "bob")["open"] == 1
+    response = await client.get(ROOT + f"/daily/runs/{run['id']}")
+    assert response.status_code == 200, response.text
+    assert response.json()["body_md"] == "PRIVATE EDITION"
+    with db.get_db(configured._config.db_path) as conn:
+        views, total = notifications.list_open(configured._config, conn, "bob")
+        assert total == 0
+        assert notifications.counts(conn, "bob")["open"] == 0
+        assert push_badge_count(conn, "bob") == 0
+        closed = conn.execute("SELECT state, resolved_by FROM notifications WHERE source='group_briefing' "
+                              "AND user_id='bob'").fetchone()
+        assert (closed["state"], closed["resolved_by"]) == ("resolved", "edition_read")
+        assert notifications.counts(conn, "alice")["open"] == 1
+    # A second read is a no-op, not a failure.
+    assert (await client.get(ROOT + f"/daily/runs/{run['id']}")).status_code == 200
+
+
+async def test_an_edition_read_closes_its_row_after_a_write_lands_mid_read(client, configured):
+    """The close is not lost to a write committed after the reader's snapshot began."""
+    from istota.briefings import group_service
+    from istota.briefings.group_delivery import queue_deliveries
+    from istota.notifications import store as notifications
+    _, run = await publish(client, configured)
+    path = configured._config.db_path
+    with db.get_db(path) as conn:
+        queue_deliveries(conn, configured._config, now=NOW)
+    with db.get_db(path) as conn:
+        conn.execute("BEGIN")
+        conn.execute("SELECT 1 FROM notifications").fetchall()
+        with db.get_db(path) as other:
+            other.execute("UPDATE notifications SET updated_at = updated_at WHERE user_id = 'alice'")
+        view = group_service.read_edition(conn, configured._config, "bob", "family", "daily", run["id"])
+        assert view["body_md"] == "PRIVATE EDITION"
+    with db.get_db(path) as conn:
+        assert notifications.counts(conn, "bob")["open"] == 0
+
+
 async def test_retention_prunes_terminal_ledger_but_preserves_uncertain(client, configured):
     from datetime import timedelta
     _, run = await publish(client, configured)

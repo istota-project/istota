@@ -81,7 +81,8 @@ def test_selectors_include_seeds_and_leave_other_strings_alone():
     user = {"resources": [{"type": "folder", "path": "/old/folder", "extra": {"path": "/old/extra"}}],
             "briefings": [briefing], "scheduled_jobs": [{"prompt_file": "/old/prompt", "command": "/old/cmd"}],
             "heartbeat": {"checks": [{"type": "file-watch", "path": "/old/watch"},
-                                      {"type": "shell-command", "command": "/old/shell", "path": "/old/arbitrary"}]}}
+                                      {"type": "shell-command", "command": "/old/shell", "path": "/old/arbitrary"},
+                                      {"type": "task-deadline", "path": "/old/todo"}]}}
     document = {"meta": {"source": "/old/meta"}, "users": {"alice": user}, "config": {
         "users": {"alice": user}, "default_briefings": [briefing],
         "briefing_shared_blocks": [{"sources": [source]}],
@@ -102,6 +103,7 @@ def test_selectors_include_seeds_and_leave_other_strings_alone():
         assert node["scheduled_jobs"][0] == {"prompt_file": "/new/prompt", "command": "/old/cmd"}
         assert node["heartbeat"]["checks"][0]["path"] == "/new/watch"
         assert node["heartbeat"]["checks"][1] == user["heartbeat"]["checks"][1]
+        assert node["heartbeat"]["checks"][2]["path"] == "/new/todo"
     assert changed["config"]["default_briefings"][0]["blocks"][0]["sources"][0]["config"]["path"] == "/new/notes"
     assert changed["config"]["briefing_shared_blocks"][0]["sources"][0]["config"]["path"] == "/new/notes"
     assert changed["config"]["briefings"]["shared_blocks"][0]["sources"][0]["config"]["path"] == "/new/notes"

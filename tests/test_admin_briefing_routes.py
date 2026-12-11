@@ -279,3 +279,27 @@ class TestDelete:
                                        json={"confirm": "common", "step_up": await _step_up(admin)})
         assert response.status_code == 200, response.text
         assert _notifications(configured) == []
+
+    async def test_personal_delete_cancels_a_queued_and_a_retrying_run(self, admin, configured, seeded):
+        """As a hold does; a running task finishes and other briefings are untouched (ISSUE-1265)."""
+        path = configured._config.db_path
+        user_briefings.ensure_briefing(path, user_id="alice", name="daily", cron="0 7 * * *")
+
+        def task(name, status="pending"):
+            with db.get_db(path) as conn:
+                task_id = db.create_task(conn, prompt="p", user_id="alice", source_type="briefing",
+                                         briefing_name=name)
+                conn.execute("UPDATE tasks SET status = ? WHERE id = ?", (status, task_id))
+            return task_id
+
+        queued, retrying, running, other = task("weekly"), task("weekly"), task("weekly", "running"), task("daily")
+        with db.get_db(path) as conn:
+            db.set_task_pending_retry(conn, retrying, "boom", 5)
+        response = await admin.request("DELETE", ROOT + f"/personal/{seeded['alice'].id}",
+                                       json={"confirm": "weekly", "step_up": await _step_up(admin)})
+        assert response.status_code == 200, response.text
+        with db.get_db(path) as conn:
+            status = {row["id"]: row["status"] for row in conn.execute("SELECT id, status FROM tasks")}
+        assert (status[queued], status[retrying]) == ("cancelled", "cancelled")
+        assert (status[running], status[other]) == ("running", "pending")
+        assert user_briefings.get_briefing(path, "alice", "weekly") is None

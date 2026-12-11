@@ -65,7 +65,7 @@ CHECK_TYPE_FIELDS = {
     "shell-command": {"command": str, "condition": str, "message": str, "timeout": (int, float)},
     "url-health": {"url": str, "expected_status": int, "timeout": (int, float)},
     "calendar-conflicts": {"lookahead_hours": (int, float)},
-    "task-deadline": {"warn_hours_before": (int, float)},
+    "task-deadline": {"path": str, "warn_hours_before": (int, float)},
     "self-check": {"execution_test": bool},
 }
 USER_FIELDS = {
