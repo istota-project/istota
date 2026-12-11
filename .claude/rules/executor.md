@@ -20,7 +20,7 @@ Returns `(success, result_text, actions_taken_json, execution_trace_json)`. The 
 1c. **Attachments**: `_pre_transcribe_attachments()` then `prepare_image_attachments()`, before selection and assembly so all see the same paths and OCR.
 2. **Resources**: DB + config into `db.UserResource`s.
 3. **Skills**: `select_skills()` (deterministic, the only pass) gives the **eager** set; `eligible_skill_names(exclude = selected ∪ their exclude_skills)` gives the **menu**, rendered by `build_disclosure_index` as `skills_index`. Selected means eager, else eligible means menu; no `progressive_disclosure` flag. The menu replaced LLM Pass 2. Logs `skills: eager=N menu=M`.
-4. **Skills changelog**: `_SKILLS_CHANGELOG_SOURCE_TYPES` only.
+4. **Skills changelog**: `_SKILLS_CHANGELOG_SOURCE_TYPES`, and only on the user's own turn (`Reach.author == "own"`, not `restricted`).
 5. **Context**: `_INTERACTIVE_SOURCE_TYPES` with a `conversation_token`.
 6-8. USER.md (not briefings, and not when `Reach.standing_memory_loads` is false: a guest's turn or an unasked task; a correspondent's and a weak-surface turn keep it), CHANNEL.md (with a token), CalDAV discovery. Steps 8b to 8d2 are `_skip_recalled_memory`, true whenever `memory` is withheld, so a weak (SMS) turn gets none of them (#1127; `.claude/rules/prompts.md`).
 8b. Dated memories (`auto_load_dated_days`, not briefings).
@@ -44,7 +44,7 @@ Returns `(success, result_text, actions_taken_json, execution_trace_json)`. The 
 
 `sms`/`whatsapp` joined in ISSUE-500 (before, every text was a first message), at Talk's depth with no cap of their own, since history is all that says what a push-surface conversation is about. Nothing downstream changed: `_build_db_context`'s `_exclude_types` is a denylist; `db._messages_caught_up` is scoped to `_CONVERSATIONAL_SOURCE_TYPES` (`talk`, `web`), so these fall through to the `tasks` reconstruction (the "task history" `sms.md`/`whatsapp.md` name); the reply-parent branch is inert (no webhook sets `platform_message_id`), and `_build_talk_api_context` is Talk-only. Consequence: conversation triage now runs on these surfaces past `conversation.skip_selection_threshold` (default 3). Tune the threshold, not the tuple.
 
-`_SKILLS_CHANGELOG_SOURCE_TYPES` (`talk`, `email`, `repl`, `web`) is spelled out so a new surface must decide. The changelog is spent where first shown, so an SMS segment or a 1,024-char WhatsApp body would burn it unreadably. Both sites read one local: show-without-spend repeats it, spend-without-show burns it.
+`_SKILLS_CHANGELOG_SOURCE_TYPES` (`talk`, `email`, `repl`, `web`) is spelled out so a new surface must decide. The changelog is spent where first shown, so an SMS segment or a 1,024-char WhatsApp body would burn it unreadably. Both sites read one local: show-without-spend repeats it, spend-without-show burns it. A correspondent's or guest's turn, or a restricted own task, is excluded too: it cannot reach the skills the changelog names, and it would spend the host's copy (ISSUE-1158).
 
 Other copies: `transport.routing._INTERACTIVE_SOURCE_TYPES` must stay a subset (held by a test); `webui.app._INTERACTIVE_SOURCES` is wider (adds `cli`, `istota_file`), and `memory.sleep_cycle.INTERACTIVE_SOURCE_TYPES` must equal it (held by a test, ISSUE-1011); `commands.py` has a narrower one for `!status` / `!stop`.
 

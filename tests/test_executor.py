@@ -3802,7 +3802,11 @@ class TestTheInteractiveSourceTypeSets:
         from istota.executor import execute_task
 
         src = source_of(execute_task)
-        assert "_shows_skills_changelog = task.source_type in " in src
+        assert "_shows_skills_changelog = (\n        task.source_type in " in src
+        # ISSUE-1158: and only on the user's own turn.
+        predicate = src.split("_shows_skills_changelog = (", 1)[1].split(")", 1)[0]
+        assert '_reach.author == "own"' in predicate
+        assert "not _reach.restricted" in predicate
         # Both sites, not just the write: re-gating the injection on a fresh
         # inline `task.source_type in _SKILLS_CHANGELOG_SOURCE_TYPES` would
         # keep every other assertion here green while restoring exactly the

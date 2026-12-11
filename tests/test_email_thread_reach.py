@@ -122,9 +122,9 @@ def _roomless_turn(conn) -> int:
     return task_id
 
 
-def _own_thread_turn(conn, attachments=None) -> int:
+def _own_thread_turn(conn, attachments=None, ref="<own@example.com>") -> int:
     room = db.register_bound_room(conn, "alice", origin="email", name="Dinner",
-                                  surface="email", surface_ref="<own@example.com>")
+                                  surface="email", surface_ref=ref)
     task_id = db.create_task(conn, prompt="what is on Thursday?", user_id="alice",
                              source_type="email", conversation_token=room.token,
                              is_group_chat=True, attachments=attachments)
@@ -686,3 +686,32 @@ class TestTheOfficeTurn:
         assert reply.call_args.kwargs["body"] == "We open at ten."
         with db.get_db(config.db_path) as conn:
             assert conn.execute("SELECT COUNT(*) FROM outbound_drafts").fetchone()[0] == 0
+
+
+CHANGELOG = "What's New in Skills"
+
+
+def _fingerprint(config):
+    with db.get_db(config.db_path) as conn:
+        return db.get_user_skills_fingerprint(conn, "alice")
+
+
+class TestTheSkillsChangelog:
+    """ISSUE-1158: the changelog is shown once and spent, so only the user's
+    own turn may see it; a turn somebody else wrote used to spend it."""
+
+    @pytest.mark.parametrize("make_turn", [_thread_turn, _talk_guest_turn],
+                             ids=["correspondent", "guest"])
+    def test_somebody_elses_turn_neither_sees_nor_spends_it(self, config, make_turn):
+        assert _fingerprint(config) is None
+        seen = _run(config, make_turn)
+        assert CHANGELOG not in seen["system"], "changelog shown to somebody else's turn"
+        assert _fingerprint(config) is None, "the host's changelog was spent"
+        own = _run(config, _own_thread_turn)
+        assert CHANGELOG in own["system"], "the host's own next turn never sees it"
+
+    def test_control_the_hosts_own_turn_spends_it(self, config):
+        assert CHANGELOG in _run(config, _own_thread_turn)["system"]
+        assert _fingerprint(config) is not None
+        later = _run(config, lambda conn: _own_thread_turn(conn, ref="<later@example.com>"))
+        assert CHANGELOG not in later["system"]

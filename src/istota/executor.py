@@ -9573,7 +9573,14 @@ def execute_task(
     # local deliberately — showing without spending repeats the changelog for
     # ever, spending without showing burns it invisibly.
     skills_changelog = None
-    _shows_skills_changelog = task.source_type in _SKILLS_CHANGELOG_SOURCE_TYPES
+    # The user's own turn only: a correspondent's or guest's turn cannot reach
+    # the skills it describes, answers somebody else, and would spend the
+    # host's changelog (ISSUE-1158).
+    _shows_skills_changelog = (
+        task.source_type in _SKILLS_CHANGELOG_SOURCE_TYPES
+        and _reach.author == "own"
+        and not _reach.restricted
+    )
     current_fingerprint = compute_skills_fingerprint(config.skills_dir, bundled_dir=_bundled_dir)
     if _shows_skills_changelog:
         try:
