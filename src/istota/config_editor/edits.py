@@ -419,6 +419,7 @@ def check_read_only(
     which applies the same value, so it passes; `preview` refuses any other
     change at a moved path.
     """
+    from istota.config import legacy_spellings
     from istota.config_editor import schema
 
     errors = []
@@ -432,8 +433,12 @@ def check_read_only(
             continue
         if path in moved and not secrets.lookup(new, path)[0]:
             continue
-        if _differs(new, current, path):
-            errors.append(f"{secrets.label(path)} is not edited here. {reason}")
+        # An older spelling is read as the key, though not always with the same
+        # meaning (a pre-split `nextcloud_mount_path`), so a rename is a change too.
+        for spelling in (path, *legacy_spellings(path)):
+            if _differs(new, current, spelling):
+                errors.append(f"{secrets.label(spelling)} is not edited here. {reason}")
+                break
     for path in changed_paths(current, new):
         variable = schema.env_override_for(path, environ)
         if variable:

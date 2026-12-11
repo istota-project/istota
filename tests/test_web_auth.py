@@ -10,6 +10,8 @@ from unittest.mock import patch
 import pytest
 
 from istota import db, user_profiles
+from istota.config import Config, load_config
+from istota.lib.toml_write import dumps
 from istota.webui import auth
 
 
@@ -146,6 +148,20 @@ def test_ip_budget_and_pruning(db_path, policy):
     with db.get_db(db_path) as conn:
         conn.execute("UPDATE web_auth_attempts SET at=datetime('now', '-2 days')")
     assert auth.prune_attempts(db_path, 3600) == 2
+
+
+def test_a_zero_budget_in_config_toml_still_admits_the_first_sign_in(db_path, tmp_path):
+    """ISSUE-1197: `0` read as "no limit" by an admin used to refuse every sign-in."""
+    zeroed = ["auth_throttle_max_email", "auth_throttle_max_ip", "auth_mail_link_max_email",
+              "auth_sign_in_code_ttl_minutes", "auth_step_up_ttl_minutes",
+              "auth_enrol_ttl_hours", "auth_reset_ttl_hours"]
+    path = tmp_path / "config.toml"
+    path.write_text(dumps({"web": {"auth": ["email"], **{key: 0 for key in zeroed}}}))
+    config = load_config(path)
+    defaults = Config().web
+    assert {key: getattr(config.web, key) for key in zeroed} == {key: getattr(defaults, key) for key in zeroed}
+    policy = auth.policy_from_config(config)
+    assert auth.check_and_record(db_path, policy, email="alice@example.com", ip="192.0.2.1")
 
 
 def test_reads_propagate_database_failure_and_authenticate_fails_closed(db_path, policy, caplog):
