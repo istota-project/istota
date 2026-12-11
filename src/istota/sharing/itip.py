@@ -669,7 +669,7 @@ def merge_invitation(stored: bytes | None, status: str | None, message: ItipMess
        stored master's ``SEQUENCE`` and newer than its stored copy.
     3. A ``CANCEL`` with a master cancels the series when its ``SEQUENCE`` is
        at least the row's; the calendar is kept and the row's sequence
-       becomes the cancel's.
+       becomes the cancel's. While cancelled, no message lowers it.
     4. A ``CANCEL`` of overrides only is rule 2 with every override cancelled
        (the parser marked them); the status is not changed.
 
@@ -694,9 +694,10 @@ def merge_invitation(stored: bytes | None, status: str | None, message: ItipMess
             logger.warning("Received invitation %s: the stored series does not parse", row_id)
     if unreadable and incoming_master is None:
         return None
-    before = None if stored is None or unreadable else (_serialize(master, overrides, timezones), status)
-
     row_sequence = sequence if sequence is not None else _series_sequence(master, overrides)
+    before = (None if stored is None or unreadable
+              else (_serialize(master, overrides, timezones), status, row_sequence))
+
     new_status = status if status in ("confirmed", "cancelled") else "confirmed"
     new_sequence = None
     if message.method == "CANCEL" and incoming_master is not None:
@@ -725,10 +726,13 @@ def merge_invitation(stored: bytes | None, status: str | None, message: ItipMess
         timezones = {**timezones, **dict(message.timezones)}
 
     calendar = _serialize(master, overrides, timezones)
-    if before == (calendar, new_status):
-        return None
     if new_sequence is None:
         new_sequence = _series_sequence(master, overrides)
+    if new_status == "cancelled":
+        # Rule 3's revival check reads the row's sequence, so nothing may lower it.
+        new_sequence = max(new_sequence, row_sequence)
+    if before == (calendar, new_status, new_sequence):
+        return None
     return MergeResult(calendar=calendar, status=new_status, sequence=new_sequence)
 
 

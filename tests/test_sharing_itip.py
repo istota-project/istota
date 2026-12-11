@@ -634,13 +634,17 @@ def _message(method: str, *vevents: list[str], zones=("America/New_York",)) -> i
     return parsed
 
 
-def _fold(*messages, stored=None, status=None, sequence=None):
-    """``messages`` merged in turn, as the writer would store each result."""
+def _fold_row(*messages, stored=None, status=None, sequence=None):
+    """``messages`` merged in turn, as the writer would store each result: calendar, status, sequence."""
     for message in messages:
         result = itip.merge_invitation(stored, status, message, sequence=sequence)
         if result is not None:
             stored, status, sequence = result.calendar, result.status, result.sequence
-    return stored, status
+    return stored, status, sequence
+
+
+def _fold(*messages, stored=None, status=None, sequence=None):
+    return _fold_row(*messages, stored=stored, status=status, sequence=sequence)[:2]
 
 
 def _listed(calendar: bytes) -> list[tuple[datetime, str]]:
@@ -764,10 +768,36 @@ class TestMergeInvitation:
                                        sequence=1)
         assert (result.status, result.calendar, result.sequence) == ("cancelled", stored, 4)
         assert itip.merge_invitation(result.calendar, result.status,
-                                     _message("CANCEL", _master(sequence=5)),
+                                     _message("CANCEL", _master(sequence=4)),
                                      sequence=result.sequence) is None
         assert itip.merge_invitation(stored, status, _message("CANCEL", _master(sequence=0)),
                                      sequence=1) is None
+
+    def test_rule_3_a_later_cancel_raises_a_cancelled_rows_sequence(self):
+        stored, status, sequence = _fold_row(
+            _message("REQUEST", _master(sequence=0)),
+            _message("CANCEL", _master(sequence=1)),
+            _message("CANCEL", _master(sequence=3)),
+        )
+        assert (status, sequence) == ("cancelled", 3)
+        sent_between = _message("REQUEST", _master(sequence=2))
+        assert itip.merge_invitation(stored, status, sent_between, sequence=sequence) is None
+
+    @pytest.mark.parametrize("instance", ["cancel", "request"])
+    def test_rule_3_an_instance_change_keeps_a_cancelled_rows_sequence(self, instance):
+        method = "CANCEL" if instance == "cancel" else "REQUEST"
+        stored, status, sequence = _fold_row(
+            _message("REQUEST", _master(sequence=0)),
+            _message("CANCEL", _master(sequence=2)),
+        )
+        result = itip.merge_invitation(stored, status,
+                                       _message(method, _override("20261109", sequence=0)),
+                                       sequence=sequence)
+        assert b"RECURRENCE-ID" in result.calendar
+        assert (result.status, result.sequence) == ("cancelled", 2)
+        stale = _message("REQUEST", _master(sequence=1, stamp="20261020T090000Z"))
+        assert itip.merge_invitation(result.calendar, result.status, stale,
+                                     sequence=result.sequence) is None
 
     def test_rule_3_a_cancel_with_no_row_stores_a_cancelled_series(self):
         result = itip.merge_invitation(None, None, _message("CANCEL", _master(sequence=3)))
