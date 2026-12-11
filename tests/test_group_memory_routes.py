@@ -122,7 +122,7 @@ async def test_failed_audit_still_reports_success(client, notebook, monkeypatch)
     loaded = (await client.get(URL)).json()
     def fail(*args, **kwargs):
         raise OSError("unavailable")
-    monkeypatch.setattr(audit.db, "group_kv_set", fail)
+    monkeypatch.setattr(audit.db, "group_kv_insert", fail)
     response = await client.put(URL, json={"content": "written", "revision": loaded["revision"]})
     assert response.status_code == 200 and response.json()["audit_recorded"] is False
     assert notebook.read_text() == "written"

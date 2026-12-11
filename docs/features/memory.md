@@ -28,7 +28,7 @@ Persistent per-user memory at `/Users/{user_id}/{bot_dir}/config/USER.md`. Auto-
 
 Runtime writes go through `istota-skill memory append|add-heading|remove|replace|remove-heading|remove-subheading|show|headings` — never shell redirection. `append --subheading` writes under a `### ` subsection, and `remove` and `replace` reach bullets anywhere in a section, subsections included. The skill takes a file lock and records an audit entry, which is what lets the nightly curator tell a deliberate edit from drift.
 
-USER.md is also indexed into `memory_chunks` with `source_type = "user_memory"`. Unlike conversation chunks, these are durable — they refresh on file edit (and after curation) but are never pruned by age.
+USER.md is also indexed into `memory_chunks` with `source_type = "user_memory"`. Unlike conversation chunks, these are durable: never pruned by age, and re-indexed once a day by the memory maintenance pass (and after curation), so an edit through the `memory` skill or by hand reaches search and recall within a day, and a deleted or emptied file leaves the index.
 
 ### Layer 2 — Channel memory (CHANNEL.md)
 
@@ -122,7 +122,7 @@ Where the other layers remember *facts*, playbooks remember *how*. The sleep cyc
 
 A task qualifies only if it used at least `min_tool_calls` tools — a one-shot answer has no procedure to extract. Recall injects the top `recall_limit` playbooks as a `## Learned Playbooks` section, skipped for automated and `skip_memory` tasks. In the memory size cap, playbooks are truncated *last*: an actionable procedure outranks a recalled snippet.
 
-Retention ages from last *use*, not creation, so a playbook that keeps proving useful survives while one that never gets recalled expires.
+Retention ages from last *use*, not creation, so a playbook that keeps proving useful survives while one that never gets recalled expires. The playbook files are the source of truth: once a day the memory maintenance pass re-reads them, so a playbook you correct by hand (add `pinned: true` to its frontmatter to keep the sleep cycle from overwriting it) is recalled with the new steps, and one you delete stops being recalled, within a day.
 
 Off by default. Enable with `[playbooks] enabled = true`.
 

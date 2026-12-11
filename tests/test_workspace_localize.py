@@ -428,9 +428,42 @@ class TestReindexMovedWorkspace:
         assert ("alice", f"{real}/Users/alice/memories/2026-01-01.md") in sources
         assert ("alice", f"{real}/Users/alice/{BOT_DIR}/playbooks/deploy.md") in sources
         assert ("channel:room1", f"{real}/Channels/room1/CHANNEL.md") in sources
-        # The CHANNEL.md row goes in the reindex itself, which keeps only the
-        # file it read for a room (#1061); the forget pass takes the other two.
-        assert stats["removed"] == 2
+        # The forget runs before the reindex and takes all three (#1192).
+        assert stats["removed"] == 3
+
+    def test_a_file_whose_text_did_not_change_keeps_its_rows(self, tmp_path):
+        """The old root's rows hold the same text as the files: indexing the
+        new root first inserted nothing (rows are unique per content hash),
+        and the forget after it left the files with no rows (#1192)."""
+        from istota.memory.search import chunk_text
+        from istota.memory.sleep_cycle import _playbook_indexed_text
+
+        local = tmp_path / "local"
+        playbook = "# Deploy\n\nrun the deploy script\n"
+        _put(local, f"Users/alice/{BOT_DIR}/config/USER.md", "alice likes tea\n")
+        _put(local, f"Users/alice/{BOT_DIR}/playbooks/deploy.md", playbook)
+        config = Config(
+            db_path=tmp_path / "istota.db",
+            temp_dir=tmp_path / "temp",
+            workspace_path=local,
+            nextcloud=NextcloudConfig(url="https://cloud.example.test", username="istota"),
+            users={"alice": UserConfig()},
+        )
+        conn = _init_db(config.db_path)
+        old = f"/mnt/shared/Users/alice/{BOT_DIR}"
+        _chunk(conn, "alice", "user_memory", f"{old}/config/USER.md", "alice likes tea")
+        _chunk(
+            conn, "alice", "playbook", f"{old}/playbooks/deploy.md",
+            chunk_text(_playbook_indexed_text(playbook))[0],
+        )
+        with patch("istota.memory.search.ensure_vec_table", return_value=False), \
+                patch("istota.memory.search.embed_batch", return_value=None):
+            wl.reindex_moved_workspace(conn, config, "/mnt/shared")
+        types = {source_type for _user, source_type in conn.execute(
+            "SELECT user_id, source_type FROM memory_chunks WHERE user_id = 'alice'"
+        )}
+        conn.close()
+        assert {"user_memory", "playbook"} <= types
 
     def test_an_old_root_holding_the_workspace_is_refused(self, moved):
         config, conn, local = moved

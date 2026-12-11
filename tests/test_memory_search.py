@@ -132,6 +132,42 @@ class TestEscapeFTS5Query:
     def test_prefix_empty_query(self):
         assert _escape_fts5_query("", prefix=True) == '""'
 
+    def test_an_embedded_quote_is_doubled(self):
+        assert _escape_fts5_query('30" wide') == '"30""" "wide"'
+        assert _escape_fts5_query('"falcon', prefix=True) == '"""falcon"*'
+
+    def test_a_punctuation_only_term_is_dropped(self):
+        assert _escape_fts5_query('falcon " -') == '"falcon"'
+        assert _escape_fts5_query('"') == '""'
+
+
+class TestStrayDoubleQuotes:
+    """ISSUE-1150: an odd number of `"` made the BM25 query a syntax error,
+    which `_search_bm25` swallowed as "no matches"."""
+
+    @staticmethod
+    def _seeded(tmp_path):
+        conn = _init_db(tmp_path / "test.db")
+        with patch("istota.memory.search.ensure_vec_table", return_value=False):
+            _insert_chunks(
+                conn, "alice", "memory_file", "/m.md", ["the falcon desk is 30 wide"], None,
+            )
+        return conn
+
+    def test_a_recall_prompt_with_one_double_quote_still_recalls(self, tmp_path):
+        conn = self._seeded(tmp_path)
+        with patch("istota.memory.search.enable_vec_extension", return_value=False):
+            assert len(search(conn, "alice", "falcon desk 30 wide")) == 1
+            assert len(search(conn, "alice", 'falcon desk 30" wide')) == 1
+        conn.close()
+
+    def test_an_unclosed_quote_in_web_search_finds_the_note(self, tmp_path):
+        conn = self._seeded(tmp_path)
+        with patch("istota.memory.search.enable_vec_extension", return_value=False):
+            # What search/framework.memory passes for a query typed as `"falcon`.
+            assert len(search(conn, "alice", '"falcon', prefix=True, match_mode="and")) == 1
+        conn.close()
+
 
 class TestSerializeEmbedding:
     def test_roundtrip(self):

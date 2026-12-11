@@ -122,8 +122,10 @@ def _next_key(keys, ts: str) -> str:
 
     Several entries can land in the same second — a nightly run emits
     `legacy_detected`, then `lint_candidate`, then `batch` — and the timestamp
-    has one-second resolution, so the counter is what stops the second write
-    overwriting the first through the store's upsert.
+    has one-second resolution, so the counter is what gives the second write a
+    key of its own. Concurrent writers get distinct keys only because the
+    writer picks the key and inserts it inside one ``BEGIN IMMEDIATE``, and a
+    collision that slips past fails the insert rather than replacing an entry.
 
     The maximum is taken by parsing rather than by `ORDER BY key DESC`: a
     counter past 999 would widen to four digits and sort below `999`
@@ -199,8 +201,12 @@ def write_audit_log(
                 entry[k] = v
 
     def _write(conn):
+        # Key and insert under one write lock: writers to one trail run in
+        # separate processes under different file locks, and two that pick a
+        # key at the same second would otherwise pick the same one (ISSUE-1256).
+        conn.execute("BEGIN IMMEDIATE")
         key = _next_audit_key(conn, user_id, entry["ts"])
-        db.kv_set(
+        db.kv_insert(
             conn, user_id, AUDIT_NAMESPACE, key,
             json.dumps(entry, ensure_ascii=False),
         )
@@ -244,8 +250,11 @@ def write_group_audit_log(
     }
 
     def _write(conn):
+        # As `write_audit_log`: the group-memory lock serializes today's
+        # writers, and this does not depend on it.
+        conn.execute("BEGIN IMMEDIATE")
         key = _next_group_audit_key(conn, group_id, entry["ts"])
-        db.group_kv_set(
+        db.group_kv_insert(
             conn, group_id, AUDIT_NAMESPACE, key,
             json.dumps(entry, ensure_ascii=False), user_id,
         )
@@ -446,13 +455,16 @@ def _import_audit_sidecar(config: "Config", user_id: str, path: Path) -> bool:
         )
 
     def _write_all(conn) -> int:
+        # As `write_audit_log`; a collision fails the whole import, which keeps
+        # the file for the next pass.
+        conn.execute("BEGIN IMMEDIATE")
         written = 0
         for entry in entries:
             ts = entry.get("ts")
             if not isinstance(ts, str) or not ts:
                 ts = _utc_now()
             key = _next_audit_key(conn, user_id, ts)
-            db.kv_set(
+            db.kv_insert(
                 conn, user_id, AUDIT_NAMESPACE, key,
                 json.dumps(entry, ensure_ascii=False),
             )
