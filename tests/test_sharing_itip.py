@@ -903,6 +903,26 @@ class TestMergeInvitation:
         assert len(overrides) > itip.MAX_OVERRIDES_PER_SERIES
         assert not itip.within_bounds(result)
 
+    def test_an_override_whose_recurrence_id_does_not_parse_is_dropped_not_promoted(self):
+        stored, status = _fold(_message("REQUEST", _master()))
+        broken = _override("20261116", stamp="20261029T090000Z", summary="Broken",
+                           rid="RECURRENCE-ID:junk")
+        message = _message("REQUEST", _override("20261109"), broken)
+        assert [c.recurrence_id for c in message.components] == ["2026-11-09T14:00:00Z"]
+        result = itip.merge_invitation(stored, status, message)
+        listed = _listed(result.calendar)
+        assert [start for start, _ in listed] == _MONDAYS
+        assert {summary for _, summary in listed} == {"Standup", "Moved"}
+
+    def test_a_stored_override_whose_recurrence_id_does_not_parse_is_not_the_master(self):
+        stored, status = _fold(_message("REQUEST", _master()))
+        broken = "\r\n".join(_override("20261116", stamp="20261029T090000Z",
+                                       rid="RECURRENCE-ID:junk")).encode() + b"\r\n"
+        stored = stored.replace(b"END:VCALENDAR", broken + b"END:VCALENDAR")
+        newer = _message("REQUEST", _master(stamp="20261028T090000Z", time="100000"))
+        result = itip.merge_invitation(stored, status, newer)
+        assert _starts(result.calendar) == [d.replace(hour=10) for d in _MONDAYS]
+
 
 # --- the inbound path ------------------------------------------------------
 

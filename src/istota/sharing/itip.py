@@ -213,11 +213,26 @@ def _tzids(vevent) -> set[str]:
     return found
 
 
+def _recurrence_id_unreadable(vevent) -> bool:
+    """Whether icalendar dropped a ``RECURRENCE-ID`` it could not parse, which leaves the VEVENT looking like a master."""
+    return any(name == "RECURRENCE-ID" for name, _ in getattr(vevent, "errors", None) or ())
+
+
+def _drop_unplaceable(cal) -> None:
+    """Remove every VEVENT whose ``RECURRENCE-ID`` did not parse: a broken override, never a master."""
+    for component in cal.walk():
+        component.subcomponents = [
+            c for c in component.subcomponents
+            if not (c.name == "VEVENT" and _recurrence_id_unreadable(c))
+        ]
+
+
 def _identity(vevent) -> tuple[str | None, bool, int, str | None]:
     """A VEVENT's recurrence key, ``RANGE=THISANDFUTURE``, ``SEQUENCE`` and UTC ``DTSTAMP``.
 
-    Raises ``ValueError`` for an override whose ``RECURRENCE-ID`` cannot be
-    placed, so it is never taken for the master.
+    Raises ``ValueError`` for a ``RECURRENCE-ID`` that parsed as something
+    other than a date or time. One icalendar could not parse at all is gone
+    from the VEVENT; callers drop it with `_recurrence_id_unreadable`.
     """
     raw_rid = vevent.get("RECURRENCE-ID")
     recurrence_id = None
@@ -297,6 +312,7 @@ def parse_itip(part: bytes) -> ItipMessage | None:
         method = str(cal.get("METHOD", "") or "").strip().upper()
         if method not in METHODS:
             return None
+        _drop_unplaceable(cal)
         vevents = [c for c in cal.walk("VEVENT")]
         if not vevents:
             return None
@@ -594,6 +610,8 @@ def _read_series(stored) -> tuple[InvitationComponent | None, dict[str, Invitati
     master = None
     overrides: dict[str, InvitationComponent] = {}
     for vevent in cal.walk("VEVENT"):
+        if _recurrence_id_unreadable(vevent):
+            continue
         recurrence_id, this_and_future, sequence, dtstamp = _identity(vevent)
         component = InvitationComponent(
             recurrence_id=recurrence_id, this_and_future=this_and_future, sequence=sequence,
