@@ -292,6 +292,48 @@ class TestSupersession:
             old = get_fact(conn, id1)
             assert old.valid_until is not None, f"{pred} should supersede"
 
+    @pytest.mark.parametrize("pred,old,new", [
+        ("has_role", "engineer", "senior engineer"),
+        ("lives_in", "new york", "york"),
+        ("works_at", "acme", "acme labs"),
+        ("has_role", "senior staff software engineer", "principal staff software engineer"),
+    ])
+    def test_a_changed_single_value_supersedes(self, conn, pred, old, new):
+        """ISSUE-1195: a single value that adds or drops a word replaces the old one."""
+        id1 = add_fact(conn, "alice", "alice", pred, old, valid_from="2025-01-01")
+        id2 = add_fact(conn, "alice", "alice", pred, new, valid_from="2026-11-01")
+        assert id2 is not None
+        current = [f.object for f in get_current_facts(conn, "alice", predicate=pred)]
+        assert current == [new]
+        assert get_fact(conn, id1).valid_until == "2026-11-01"
+
+    def test_a_single_value_differing_only_in_spacing_is_the_same(self, conn):
+        id1 = add_fact(conn, "alice", "alice", "works_at", "acme corp",
+                       valid_from="2025-01-01")
+        assert add_fact(conn, "alice", "alice", "works_at", "  Acme   Corp ",
+                        valid_from="2026-11-01") is None
+        assert get_fact(conn, id1).valid_until is None
+
+    def test_a_stored_value_with_inner_spacing_still_matches(self, conn):
+        """Rows written before `_normalize` collapsed whitespace are not superseded by a respacing."""
+        conn.execute(
+            "INSERT INTO knowledge_facts (user_id, subject, predicate, object) "
+            "VALUES ('alice', 'alice', 'works_at', 'acme  corp')"
+        )
+        assert add_fact(conn, "alice", "alice", "works_at", "acme corp") is None
+        current = get_current_facts(conn, "alice", predicate="works_at")
+        assert [(f.object, f.valid_until) for f in current] == [("acme  corp", None)]
+
+    def test_an_ended_single_value_with_a_shared_word_is_kept(self, conn):
+        """A past value is history, not a near-duplicate of the current one."""
+        # No start: the current row counts as current through the past period.
+        add_fact(conn, "alice", "alice", "has_role", "senior engineer")
+        old_id = add_fact(conn, "alice", "alice", "has_role", "engineer",
+                          valid_from="2020-01-01", valid_until="2024-12-31")
+        assert old_id is not None
+        current = [f.object for f in get_current_facts(conn, "alice", predicate="has_role")]
+        assert current == ["senior engineer"]
+
     def test_supersession_scoped_to_user(self, conn):
         """Supersession only affects same user's facts."""
         id1 = add_fact(conn, "user1", "bob", "works_at", "acme")
@@ -796,6 +838,9 @@ class TestNormalize:
         for pred in TEMPORARY_PREDICATES:
             assert _normalize(pred) == pred
 
+    def test_collapses_inner_whitespace(self):
+        assert _normalize("Acme  Corp\t Labs") == "acme corp labs"
+
     def test_freeform_predicates_normalized(self):
         assert _normalize("Allergic_To") == "allergic_to"
         assert _normalize("  ENJOYS  ") == "enjoys"
@@ -1053,6 +1098,20 @@ class TestFindDuplicate:
         match = find_duplicate(conn, "alice", "alice", "visiting", "lisbon")
         assert match.fact.id != dated
         assert match.fact.valid_until is None
+
+    def test_a_changed_single_value_is_no_duplicate(self, conn):
+        """The sleep cycle's lookup follows add_fact's exact rule (ISSUE-1195)."""
+        add_fact(conn, "alice", "alice", "has_role", "engineer")
+        assert find_duplicate(conn, "alice", "alice", "has_role", "senior engineer") is None
+        match = find_duplicate(conn, "alice", "alice", "has_role", "Engineer ")
+        assert match.match_type == "exact"
+
+    def test_a_temporary_single_valued_fact_still_matches_near(self, conn):
+        fid = add_fact(conn, "alice", "alice", "has_status", "on leave", temporary=True)
+        match = find_duplicate(conn, "alice", "alice", "has_status", "on leave abroad",
+                               temporary=True)
+        assert match.fact.id == fid
+        assert match.match_type == "token_subset"
 
     def test_writes_nothing(self, conn):
         add_fact(conn, "alice", "bob", "uses_tech", "python java")

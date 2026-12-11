@@ -18,10 +18,16 @@ The feed (`render_feed`) is every confirmed event of one user as a
 `sharing.feed_routes`. The token is 32 random bytes (`lib.tokens`), shown
 once and stored as its SHA-256 digest; a user has at most one, and a reset
 replaces it. The feed carries every confirmed event whatever
-`calendar_delivery` says, so a user who switches from invitations to the feed
-loses nothing. Under ``invite`` delivery `apply_ops` lists the UIDs owed an
-invitation in its report, and `sharing.itip.deliver_invitations` mails them
-after the apply commits; until then ``invite_status`` is NULL.
+`calendar_delivery` says. Under ``invite`` delivery `apply_ops` lists the UIDs
+owed an invitation in its report, and `sharing.itip.deliver_invitations` mails
+them after the apply commits; until then ``invite_status`` is NULL. An event
+whose invitation was sent (``invite_status = 'sent'``) is in the user's own
+calendar as that copy, which only a later ``REQUEST`` or ``CANCEL`` can change,
+so it stays owed its mail after a switch to the feed, and the update path
+never overwrites ``sent`` with ``feed`` (ISSUE-1167). With email off nothing
+is mailed and ``sent`` stays, so a move is caught up by the next change once
+email returns; a cancel made while email is off never is, since a cancelled
+event takes no further op.
 """
 
 from __future__ import annotations
@@ -98,8 +104,8 @@ class ApplyReport:
     applied: int = 0
     refused: list[tuple[int, str]] = field(default_factory=list)
     dropped: int = 0
-    # UIDs owed an invitation under `invite` delivery, in first-touch order,
-    # for `sharing.itip.deliver_invitations` once the apply has committed.
+    # UIDs owed an invitation (`invite` delivery, or a copy already mailed), in
+    # first-touch order, for `sharing.itip.deliver_invitations` after the commit.
     invitations: list[str] = field(default_factory=list)
 
 
@@ -199,9 +205,13 @@ def events_for_user(
     return [_from_row(row) for row in rows]
 
 
+def _email_enabled(config) -> bool:
+    return bool(getattr(getattr(config, "email", None), "enabled", False))
+
+
 def effective_delivery(config, stored: str | None) -> str:
     """How the user's events reach them now: the stored choice, or feed without email."""
-    if not getattr(getattr(config, "email", None), "enabled", False):
+    if not _email_enabled(config):
         return "feed"
     return stored if stored in DELIVERY_VALUES else "invite"
 
@@ -272,6 +282,9 @@ def _apply_one(conn, task, op, delivery: str) -> None:
     }
     merged.update(raw)
     checked = check_fields(merged)
+    if current.invite_status == "sent":
+        # The user's calendar holds the mailed copy; keep the record that it does.
+        feed_status = None
     conn.execute(
         "UPDATE istota_events SET summary = ?, description = ?, location = ?, dtstart = ?,"
         " dtend = ?, all_day = ?, sequence = sequence + 1,"
@@ -313,12 +326,15 @@ def apply_ops(conn: sqlite3.Connection, config, task, ops: list) -> ApplyReport:
                 created_here.add(op["uid"])
         finally:
             conn.execute("RELEASE istota_event")
-    if delivery == "invite":
-        for uid in dict.fromkeys(touched):
-            current = get_event(conn, task.user_id, uid)
-            # Created and cancelled in one task: the user never had it.
-            if current is None or (current.status == "cancelled" and uid in created_here):
-                continue
+    if not _email_enabled(config):
+        return report
+    for uid in dict.fromkeys(touched):
+        current = get_event(conn, task.user_id, uid)
+        # Created and cancelled in one task: the user never had it.
+        if current is None or (current.status == "cancelled" and uid in created_here):
+            continue
+        # A mailed copy is only reached by mail, whatever the delivery is now.
+        if delivery == "invite" or current.invite_status == "sent":
             report.invitations.append(uid)
     return report
 

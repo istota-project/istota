@@ -206,6 +206,12 @@ it('says invitations and the feed duplicate, and that a local name is local', ()
   expect(screen.getByText(/only calendar apps on this computer/)).toBeInTheDocument();
 });
 
+it('on the feed, says invitations already sent keep getting updates by email', () => {
+  mount(withCalendar({ delivery: 'feed', effective_delivery: 'feed' }));
+  expect(screen.getByText(/already sent as invitations keep getting/)).toBeInTheDocument();
+  expect(screen.queryByText(/each event shows twice/)).toBeNull();
+});
+
 it('without email the events go by the feed', () => {
   mount(withCalendar({ email_enabled: false, effective_delivery: 'feed' }));
   expect(screen.getByText(/sends no email/)).toBeInTheDocument();

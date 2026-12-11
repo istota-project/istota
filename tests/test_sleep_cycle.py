@@ -1705,9 +1705,10 @@ class TestEpisodeWindowFromStoredFact:
         from istota.memory.knowledge_graph import add_fact, ensure_table
         with db.get_db(db_path) as conn:
             ensure_table(conn)
-            add_fact(conn, "alice", "alice", "works_at", "acme corp")
+            # Multi-valued: a single-valued value that drops a word supersedes (ISSUE-1195).
+            add_fact(conn, "alice", "alice", "owns", "acme corp")
             rows = self._run(mock_run, mount_config, conn, "acme", {
-                "subject": "alice", "predicate": "works_at", "object": "acme",
+                "subject": "alice", "predicate": "owns", "object": "acme",
                 "valid_until": (datetime.now().date() + timedelta(days=30)).isoformat(),
             })
             assert [r[0] for r in rows] == [None]
