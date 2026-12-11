@@ -994,6 +994,25 @@ class TestImportCSV:
         backups_dir = ledger_dir / "backups"
         assert backups_dir.exists()
 
+    def test_import_a_file_saved_with_a_byte_order_mark(self, tmp_path):
+        """Excel's and Numbers' "CSV UTF-8" start the file with a BOM, which
+        read as plain UTF-8 hid the Date header from every row (ISSUE-1226)."""
+        from istota.money.core.importers import detect_source
+
+        ledger_file = tmp_path / "main.beancount"
+        ledger_file.write_text("2026-01-01 open Assets:Bank:Checking USD\n")
+        csv_file = tmp_path / "export.csv"
+        csv_file.write_bytes(
+            b"\xef\xbb\xbfDate,Merchant,Category,Account,Original Statement,Notes,Amount,Tags,Owner\n"
+            b"2026-01-15,Cafe Uno,Restaurants & Bars,Checking,CAFE UNO,,-42.00,,Alice\n"
+        )
+
+        assert detect_source(csv_file) == "monarch-csv"
+        result = import_csv(ledger_file, csv_file, "Assets:Bank:Checking")
+        assert result["status"] == "ok", result
+        assert result["transaction_count"] == 1
+        assert "Cafe Uno" in ledger_file.read_text()
+
     def test_import_file_not_found(self, tmp_path):
         ledger_file = tmp_path / "main.beancount"
         ledger_file.write_text("")
