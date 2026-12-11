@@ -499,6 +499,53 @@ class TestUpdateToTheNewestRelease:
         assert "istota-stack update <tag>" in result.stderr
         assert "v0.9.0" not in fx.env_text()
 
+    def test_a_stack_on_main_after_the_release_is_not_moved_back_to_it(self, fx):
+        """ISSUE-1175: a stack following main, on a commit after the newest
+        release, was switched back to that release by a bare update."""
+        self.release(fx, "v0.10.0", key=fx.release_key)
+        ahead = fx.commit("merged after the release")
+        assert fx.run("update", "--unsigned", "latest").returncode == 0
+        fx.calls.unlink()
+        before = fx.env_text(), fx.head()
+        result = fx.run("update")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert (fx.env_text(), fx.head()) == before
+        assert fx.head() == ahead
+        assert _builds(fx) == []
+        assert f"main-{ahead[:12]} is ahead of v0.10.0" in result.stdout
+        assert "istota-stack update --unsigned latest" in result.stdout
+        assert "istota-stack update <tag>" in result.stdout
+
+    def test_a_release_after_the_main_commit_running_is_installed(self, fx):
+        behind = fx.commit("on main before the release")
+        assert fx.run("update", "--unsigned", "latest").returncode == 0
+        assert f"ISTOTA_TAG=main-{behind[:12]}\n" in fx.env_text()
+        self.release(fx, "v0.10.0", key=fx.release_key)
+        result = fx.run("update")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "ISTOTA_TAG=v0.10.0\n" in fx.env_text()
+        assert "ISTOTA_TAG_UNSIGNED=\n" in fx.env_text()
+        assert fx.head() == _git(fx.origin, "rev-parse", "v0.10.0^{commit}", env=fx.env)
+
+    def test_a_main_commit_no_longer_on_main_does_not_hold_the_release_back(self, fx):
+        self.release(fx, "v0.10.0", key=fx.release_key)
+        fx.commit("merged, then force-pushed away")
+        assert fx.run("update", "--unsigned", "latest").returncode == 0
+        _git(fx.origin, "reset", "-q", "--hard", "v0.10.0", env=fx.env)
+        fx.commit("main rewritten")
+        result = fx.run("update")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "ISTOTA_TAG=v0.10.0\n" in fx.env_text()
+        assert "ISTOTA_TAG_UNSIGNED=\n" in fx.env_text()
+
+    def test_main_on_the_release_commit_itself_takes_the_signed_release(self, fx):
+        self.release(fx, "v0.10.0", key=fx.release_key)
+        assert fx.run("update", "--unsigned", "latest").returncode == 0
+        result = fx.run("update")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "ISTOTA_TAG=v0.10.0\n" in fx.env_text()
+        assert "ISTOTA_TAG_UNSIGNED=\n" in fx.env_text()
+
     def test_no_release_tag_changes_nothing(self, fx):
         before = fx.env_text(), fx.head()
         result = fx.run("update")

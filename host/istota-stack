@@ -3,6 +3,7 @@
 #
 #   istota-stack update         the newest signed release (vX.Y.Z), verified, built and
 #                               switched to; nothing when the stack already runs it
+#                               or a later commit
 #   istota-stack update <tag>   verify a signed release tag, build it, switch to it
 #   istota-stack update --unsigned <tag>
 #                               the same for any tag, signed or not, on request
@@ -696,6 +697,19 @@ resolve_unsigned_tag() {
     verified_git rev-parse -q --verify "${object}^{commit}" >/dev/null 2>&1 \
         || refuse_tag "${tag} does not point at a commit."
     echo "$object"
+}
+
+# Whether the deployment .env names is a later commit than the release tag
+# given: a bare `update` to that release would be a downgrade. A name that no
+# longer resolves counts as not later.
+deployed_after() {
+    local release="$1" current deployed newest
+    current="$(env_get "$ENV_FILE" ISTOTA_TAG)"
+    [ -n "$current" ] && [ "$current" != "$release" ] || return 1
+    deployed="$(resolve_unsigned_tag "$current" 2>/dev/null)" || return 1
+    deployed="$(verified_git rev-parse -q --verify "${deployed}^{commit}")" || return 1
+    newest="$(verified_git rev-parse -q --verify "refs/tags/${release}^{commit}")" || return 1
+    [ "$deployed" != "$newest" ] && verified_git merge-base --is-ancestor "$newest" "$deployed"
 }
 
 # Whether a config names a brain that runs Claude Code: config.toml, or the path
@@ -1650,6 +1664,10 @@ cmd_update() {
             || die "origin has no release tag (vX.Y.Z); \`istota-stack update <tag>\` names one. Nothing was changed."
         if [ "$tag" = "$(env_get "$ENV_FILE" ISTOTA_TAG)" ] && [ -z "$(env_get "$ENV_FILE" ISTOTA_TAG_UNSIGNED)" ]; then
             log "already on ${tag}, the newest release"
+            exit 0
+        fi
+        if deployed_after "$tag"; then
+            log "$(env_get "$ENV_FILE" ISTOTA_TAG) is ahead of ${tag}, the newest release tag; nothing was changed. \`istota-stack update --unsigned latest\` follows ${LATEST_BRANCH}, \`istota-stack update <tag>\` installs a named release."
             exit 0
         fi
         log "the newest release is ${tag}"
