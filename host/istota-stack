@@ -2090,9 +2090,9 @@ setup_server_pid=""
 setup_watchdog_paused=""
 STACK_ENV_BACKUP=""
 
-# The watchdog runs every minute and is gated only on istota-stack.service
-# being active, which it stays across a `compose stop`: it would start the
-# browser again and send alerts during the run.
+# The watchdog runs every minute and skips a minute in which the daemon is not
+# running. Paused here as well, so nothing it reads while the run brings the
+# stack back up can restart the browser or send an alert.
 pause_watchdog() {
     command -v systemctl >/dev/null 2>&1 || return 0
     if systemctl is-active --quiet "$WATCHDOG_TIMER" 2>/dev/null; then

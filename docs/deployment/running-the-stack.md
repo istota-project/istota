@@ -619,7 +619,7 @@ These settings are why the machine has to be dedicated to the install: `systempa
 
 The browser container's healthcheck probes the liveness endpoint's deep tier, which asks whether the Chrome process is alive, whether Chrome's DevTools endpoint answers, and (since ISSUE-384) whether the API process can still drive the browser it is reporting on. `restart: unless-stopped` reacts to a process exiting, not to a failing healthcheck, so compose alone leaves a wedged container running.
 
-A watchdog timer that `provision.sh` installs (`istota-browser-watchdog.timer`, enabled when `provision.sh` last ran with the `browser` profile on) reads the verdict every minute, restarts the container after a debounce, stops and alerts if the restarts start looping, and restarts it once a day. To read the verdict yourself, use `istota-stack compose ps`, or `/health` on port 9223, which reports the CDP heartbeat in `cdp_healthy` and `cdp_consecutive_failures`.
+A watchdog timer that `provision.sh` installs (`istota-browser-watchdog.timer`, enabled when `provision.sh` last ran with the `browser` profile on) reads the verdict every minute, restarts the container after a debounce, stops and alerts if the restarts start looping, and restarts it once a day. It does nothing while the stack's daemon is not running, as after `istota-stack down`, or while there is no browser container at all. To read the verdict yourself, use `istota-stack compose ps`, or `/health` on port 9223, which reports the CDP heartbeat in `cdp_healthy` and `cdp_consecutive_failures`.
 
 ## Credentials
 
