@@ -64,6 +64,21 @@ class TestEstimateContextTokens:
         assert idx == 1
         assert total == pytest.approx(5200, abs=5)  # 5100 usage + ~100 trailing
 
+    def test_cached_reads_count_once_in_the_context_size(self):
+        # ISSUE-1165: input_tokens already holds the cache reads, so a 100k
+        # prompt with 90k cached is a 100k context, not 190k.
+        msgs = [
+            _user("x" * 400),
+            _assistant(
+                "done",
+                usage=Usage(input_tokens=100_000, output_tokens=500, cache_read_tokens=90_000),
+            ),
+        ]
+        total, idx = estimate_context_tokens(msgs)
+        assert idx == 1
+        assert total == 100_500
+        assert not should_compact(total, 200_000, 16384)
+
     def test_no_usage_falls_back_to_heuristic(self):
         msgs = [_user("a" * 400), _user("b" * 400)]
         total, idx = estimate_context_tokens(msgs)

@@ -39,12 +39,17 @@ def price_usage(
     ``cache_write_multiplier``, when set, prices a cache write as that multiple
     of the input price instead of the catalog's write price.
 
+    ``usage.input_tokens`` is the whole prompt with cache reads included
+    (OpenAI-compatible ``prompt_tokens``), so only the part beyond
+    ``cache_read_tokens`` is priced as input (ISSUE-1165).
+
     When the model has price tiers, the highest tier whose threshold the
-    request's total input (cached tokens included) exceeds prices the whole
-    request.
+    request's total input (cached tokens included, once) exceeds prices the
+    whole request.
     """
     prices: ModelInfo | PriceTier = info
-    total_input = usage.input_tokens + usage.cache_read_tokens + usage.cache_write_tokens
+    uncached_input = max(0, usage.input_tokens - usage.cache_read_tokens)
+    total_input = uncached_input + usage.cache_read_tokens + usage.cache_write_tokens
     for tier in info.price_tiers:
         if total_input <= tier.input_tokens_above:
             continue
@@ -55,7 +60,7 @@ def price_usage(
     else:
         write_price = prices.input_price_per_mtok * cache_write_multiplier
     return (
-        usage.input_tokens / 1_000_000 * prices.input_price_per_mtok
+        uncached_input / 1_000_000 * prices.input_price_per_mtok
         + usage.output_tokens / 1_000_000 * prices.output_price_per_mtok
         + usage.cache_read_tokens / 1_000_000 * prices.cache_read_price_per_mtok
         + usage.cache_write_tokens / 1_000_000 * write_price

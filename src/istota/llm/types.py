@@ -68,6 +68,7 @@ Content = TextContent | ImageContent | ToolCallContent | ThinkingContent
 
 @dataclass(frozen=True)
 class Usage:
+    # The whole prompt, cache reads included (OpenAI-compatible ``prompt_tokens``).
     input_tokens: int = 0
     output_tokens: int = 0
     cache_read_tokens: int = 0
@@ -80,10 +81,10 @@ class Usage:
 
     @property
     def total_tokens(self) -> int:
+        # Cache reads are already inside input_tokens; count them once.
         return (
-            self.input_tokens
+            max(self.input_tokens, self.cache_read_tokens)
             + self.output_tokens
-            + self.cache_read_tokens
             + self.cache_write_tokens
         )
 
