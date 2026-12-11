@@ -21,7 +21,7 @@ from pathlib import Path
 
 import pytest
 
-from istota import db
+from istota import db, user_profiles
 from istota.lib import toml_write
 from istota.maintenance import bare_metal_import as bmi
 from istota.setup_wizard import SECRET_NAMES
@@ -103,6 +103,9 @@ class Host:
 
         data.mkdir()
         db.init_db(data / "istota.db")
+        # A real install has users. An init-only database reads as empty and the
+        # import refuses it (ISSUE-1144).
+        user_profiles.ensure_profile(data / "istota.db", "alice")
         (self.home / "code" / "alice" / "acme").mkdir(parents=True)
         (self.home / "code" / "alice" / "acme" / "README").write_text("x")
         (data / "whatsapp-baileys-session").mkdir()

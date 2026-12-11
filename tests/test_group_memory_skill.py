@@ -277,7 +277,7 @@ def test_cli_reports_audit_failure_without_repeating_write(env, monkeypatch, cap
     from istota.memory.curation import audit
     def fail(*args, **kwargs):
         raise OSError("unavailable")
-    monkeypatch.setattr(audit.db, "group_kv_set", fail)
+    monkeypatch.setattr(audit.db, "group_kv_insert", fail)
     memory_main(["append", "--group", "fam", "--heading", "Conventions", "--line", "new"])
     result = json.loads(capsys.readouterr().out)
     assert result["status"] == "ok" and result["audit_recorded"] is False
