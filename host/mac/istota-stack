@@ -2358,6 +2358,103 @@ copy_workspace() {
     fi
 }
 
+# The folder a made VM mounts: the WORKSPACE param in Lima's own lima.yaml,
+# which a create re-run with another --workspace does not move, else the state's.
+vm_workspace() {
+    local yaml="${LIMA_HOME:-${HOME}/.lima}/${INSTANCE}/lima.yaml" folder=""
+    if [ -f "$yaml" ]; then folder="$(lima_workspace_param "$yaml" 2>/dev/null || true)"; fi
+    [ -n "$folder" ] || folder="$(workspace_or_default)"
+    printf '%s\n' "$folder"
+}
+
+# The first forward's hostPort in a Lima instance's lima.yaml, as create's
+# `--set` and set-port's edit leave it.
+lima_forward_port() {
+    awk '
+        /^[^[:space:]#]/ { in_forwards = ($0 ~ /^portForwards:[[:space:]]*$/); next }
+        in_forwards && /^[[:space:]]*-[[:space:]]/ { item++ }
+        in_forwards && item == 1 {
+            line = $0
+            sub(/^[[:space:]]*(-[[:space:]]+)?/, "", line)
+            if (line ~ /^hostPort:/) {
+                sub(/^hostPort:[[:space:]]*/, "", line)
+                sub(/[[:space:]]*(#.*)?$/, "", line)
+                print line
+                exit
+            }
+        }
+    ' "$1"
+}
+
+# The port a made VM forwards, the same way: a create re-run with another
+# --port records it without moving the forward; only set-port moves it.
+vm_port() {
+    local yaml="${LIMA_HOME:-${HOME}/.lima}/${INSTANCE}/lima.yaml" port=""
+    if [ -f "$yaml" ]; then port="$(lima_forward_port "$yaml" 2>/dev/null || true)"; fi
+    valid_port "$port" || port="$(port_or_default)"
+    printf '%s\n' "$port"
+}
+
+# A directory option compared as the path it reaches, when it is there.
+real_dir() {
+    if [ -d "$1" ]; then (cd "$1" && pwd -P); else printf '%s\n' "$1"; fi
+}
+
+# create's options ($@, as given) against the made VM's: they reach only a new
+# VM, so one that differs is refused rather than dropped, naming the VM's.
+refuse_options_a_made_vm_ignores() {
+    local option value recorded other way
+    while [ "$#" -gt 0 ]; do
+        option="$1"
+        if [ "$option" = --adopt ]; then shift; continue; fi
+        value="$2" other="" way=""
+        shift 2
+        case "$option" in
+            --workspace)
+                value="$(resolve_dir "$value")"
+                recorded="$(resolve_dir "$(vm_workspace)")"
+                # pwd -P keeps the case typed, and a Mac volume usually ignores it.
+                if [ -d "$value" ] && [ "$value" -ef "$recorded" ]; then value="$recorded"; fi
+                way="Leave --workspace out to import into it, or \`istota-stack destroy\` it first to make a VM on another folder." ;;
+            --port)
+                recorded="$(vm_port)"
+                way="Leave --port out."
+                if valid_port "$value" && [ "$value" -ge 1024 ]; then
+                    way="Leave --port out, or move the VM with \`istota-stack set-port ${value}\` first."
+                fi ;;
+            --cpus|--memory|--disk)
+                value="${value%GiB}"
+                case "$option" in
+                    --cpus) recorded="$(state_get CPUS)" ;;
+                    --memory) recorded="$(state_get MEMORY)" ;;
+                    --disk) recorded="$(state_get DISK)" ;;
+                esac
+                way="Leave ${option} out, or change it with \`istota-stack set-size ${option} ${value}\` first." ;;
+            --tag)
+                recorded="$(state_get TAG)"
+                other="$(state_get DEPLOYED_TAG)"
+                if [ -n "$(state_get APPLIANCE)" ]; then
+                    way="Leave --tag out; \`istota-stack update --appliance $(dirname "$(state_get APPLIANCE)")/${value}\` moves the VM to another release."
+                else
+                    way="Leave --tag out; \`istota-stack update ${value}\` moves the VM to another release."
+                fi ;;
+            --repo)
+                value="$(real_dir "$value")"
+                recorded="$(state_get REPO)"
+                way="Leave --repo out; \`istota-stack update\` moves the VM to another release." ;;
+            --appliance)
+                value="$(real_dir "$value")"
+                recorded="$(state_get APPLIANCE)"
+                way="Leave --appliance out; \`istota-stack update --appliance ${value}\` moves the VM to another release." ;;
+            --signing-key)
+                recorded="$(state_get SIGNING_KEY)"
+                way="Leave --signing-key out." ;;
+        esac
+        if [ "$value" = "$recorded" ] || { [ -n "$other" ] && [ "$value" = "$other" ]; }; then continue; fi
+        fail "$EX_CONFIG" "${INSTANCE} is already made, with ${option#--} ${recorded:-(not recorded)}, and ${option} reaches only a new VM. ${way} Nothing was changed."
+    done
+}
+
 # A standalone install (~/.istota) into the local VM: refused while it runs;
 # its databases, config and transcripts staged into the VM and imported there
 # with its istota.env on stdin; its files copied into the folder; the stack
@@ -2411,7 +2508,27 @@ cmd_import_standalone() {
     fi
     command -v sqlite3 >/dev/null 2>&1 || fail "$EX_UNAVAILABLE" "no sqlite3 to back up the databases with."
     require_limactl
-    [ -z "$dry" ] || require_running
+    local status
+    status="$(instance_status)"
+    if [ -n "$status" ]; then
+        refuse_options_a_made_vm_ignores ${create_args[@]+"${create_args[@]}"}
+        folder="$(resolve_dir "$(vm_workspace)")"
+        require_running
+    elif [ -n "$dry" ]; then
+        # A plain create sets the stack up with a master key of its own, which
+        # the import is then refused against, on the Mac and in the VM.
+        local made=(create --no-setup --workspace "$folder" --port "$(port_or_default)") i=0
+        while [ "$i" -lt "${#create_args[@]}" ]; do
+            case "${create_args[$i]}" in
+                --adopt) made+=(--adopt); i=$((i + 1)); continue ;;
+                --workspace) ;;
+                --port) made[5]="${create_args[$((i + 1))]}" ;;
+                *) made+=("${create_args[$i]}" "${create_args[$((i + 1))]}") ;;
+            esac
+            i=$((i + 2))
+        done
+        fail 1 "--dry-run needs a running VM, and there is no Lima instance ${INSTANCE}. Make one without the setup questions, then run this again: istota-stack$(printf ' %q' "${made[@]}")"
+    fi
 
     local staging staged port rc=0
     IMPORT_SCRATCH="$(mktemp -d "${TMPDIR:-/tmp}/istota-standalone.XXXXXX")"
@@ -2422,14 +2539,15 @@ cmd_import_standalone() {
     mkdir -m 0700 "$staging"
     stage_standalone "$from" "$config" "$staging"
 
-    if [ -z "$dry" ]; then
-        if [ -z "$(instance_status)" ]; then
-            cmd_create ${create_args[@]+"${create_args[@]}"} --workspace "$folder" --no-setup
-        else
-            require_running
-        fi
+    if [ -z "$status" ]; then
+        cmd_create ${create_args[@]+"${create_args[@]}"} --workspace "$folder" --no-setup
     fi
     port="$(port_or_default)"
+    if [ -n "$status" ] && [ "$(vm_port)" != "$port" ]; then
+        log "${INSTANCE} forwards port $(vm_port), not the ${port} recorded; the import uses $(vm_port)."
+        port="$(vm_port)"
+        [ -n "$dry" ] || state_set "PORT=${port}"
+    fi
     stage_in_vm "$staging" --daemon >/dev/null
     staged="$STAGED_PATH"
     # The VM's import reads the staged copy throughout and may outlive an
@@ -2447,7 +2565,7 @@ cmd_import_standalone() {
     fi
 
     # The import installed the old install's host.env over the one create wrote.
-    write_forward_port
+    write_forward_port "$port"
     become_the_apps
     log "copying the files of ${from} into ${folder}"
     copy_workspace "$from" "$folder"

@@ -561,7 +561,7 @@
         description={resolved.state.starts_from === 'federal_taxable_income'
           ? 'Applied to federal taxable income, so the federal standard deduction is already inside the base.'
           : resolved.state.starts_from === 'gross_compensation'
-            ? 'Applied to gross wage and self-employment income, with no above-the-line deductions.'
+            ? "Applied to gross wage and self-employment income, with no above-the-line deductions. A business loss counts as zero: it offsets neither wages nor a spouse's income."
             : 'Applied to federal AGI, which already carries the above-the-line half-SE deduction.'}
         {taxYear}
         standardDeduction={resolved.state.standard_deduction}

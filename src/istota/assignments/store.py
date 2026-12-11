@@ -531,8 +531,12 @@ def list_wakes(conn: sqlite3.Connection, assignment_id: int, *, limit: int | Non
 
 
 def count_wakes(conn: sqlite3.Connection, assignment_id: int) -> int:
+    """Wakes that count toward `max_wakes`: every wake but one turned away at
+    pickup (`not_active`), which never reached a brain. An open wake counts."""
     row = conn.execute(
-        "SELECT COUNT(*) FROM assignment_wakes WHERE assignment_id = ?", (assignment_id,),
+        "SELECT COUNT(*) FROM assignment_wakes"
+        " WHERE assignment_id = ? AND COALESCE(outcome, '') != 'not_active'",
+        (assignment_id,),
     ).fetchone()
     return int(row[0])
 

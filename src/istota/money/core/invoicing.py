@@ -521,6 +521,8 @@ def generate_invoice(
     services: dict[str, ServiceConfig],
     invoice_number: int,
     invoice_date: date,
+    *,
+    currency: str,
 ) -> Invoice:
     """Build an Invoice from work entries for a single group."""
     items = build_line_items(entries, services)
@@ -534,7 +536,7 @@ def generate_invoice(
     return Invoice(
         number=number_str, date=invoice_date, due_date=due_date,
         client=client_config, company=company,
-        items=items, total=total, group_name=group_name,
+        items=items, total=total, group_name=group_name, currency=currency,
     )
 
 
@@ -691,6 +693,7 @@ def _generate_invoices(
                 services=config.services,
                 invoice_number=invoice_number,
                 invoice_date=invoice_date,
+                currency=resolve_currency(entity, config),
             )
 
             number_str = format_invoice_number(invoice_number)
@@ -961,6 +964,21 @@ def update_invoice_number(config_path: Path, new_number: int) -> None:
 # =============================================================================
 
 
+_CURRENCY_SYMBOLS = {"USD": "$", "EUR": "€", "GBP": "£"}
+
+
+def format_money(amount: float, currency: str) -> str:
+    """An amount as an invoice prints it: ``€1,200.00``, or ``CHF 1,200.00``.
+
+    A symbol only for the codes where it names one currency; ``$`` alone
+    would not say which dollar a CAD or AUD invoice asks for.
+    """
+    symbol = _CURRENCY_SYMBOLS.get(currency.upper())
+    if symbol is not None:
+        return f"{symbol}{amount:,.2f}"
+    return f"{currency} {amount:,.2f}"
+
+
 def _logo_image(logo_path: Path | LogoImage | None) -> LogoImage | None:
     """The logo to embed: already read, or read here from a resolved path.
 
@@ -999,6 +1017,9 @@ def generate_invoice_html(invoice: Invoice, logo_path: Path | LogoImage | None =
     group_name = esc(invoice.group_name) if invoice.group_name else ""
     number = esc(str(invoice.number))
 
+    def money(amount: float) -> str:
+        return esc(format_money(amount, invoice.currency))
+
     items_html = ""
     has_discounts = any(item.discount > 0 for item in invoice.items)
     for item in invoice.items:
@@ -1006,14 +1027,16 @@ def generate_invoice_html(invoice: Invoice, logo_path: Path | LogoImage | None =
             f"<br><span class='item-desc'>{esc(item.description)}</span>"
             if item.description else ""
         )
-        discount_cell = f'<td class="right">${item.discount:,.2f}</td>' if has_discounts else ""
+        discount_cell = (
+            f'<td class="right">{money(item.discount)}</td>' if has_discounts else ""
+        )
         items_html += f"""
         <tr>
             <td>{esc(item.display_name)}{desc_html}</td>
             <td class="right">{item.quantity:.2f}</td>
-            <td class="right">${item.rate:,.2f}</td>
+            <td class="right">{money(item.rate)}</td>
             {discount_cell}
-            <td class="right">${item.amount:,.2f}</td>
+            <td class="right">{money(item.amount)}</td>
         </tr>"""
 
     payment_html = ""
@@ -1103,11 +1126,11 @@ def generate_invoice_html(invoice: Invoice, logo_path: Path | LogoImage | None =
         <tfoot>
             <tr class="summary-row">
                 <td colspan="{total_colspan}" class="right"><strong>Net Price</strong></td>
-                <td class="right">${invoice.total:,.2f}</td>
+                <td class="right">{money(invoice.total)}</td>
             </tr>
             <tr class="summary-row">
                 <td colspan="{total_colspan}" class="right"><strong>Amount Due</strong></td>
-                <td class="right amount-due">${invoice.total:,.2f}</td>
+                <td class="right amount-due">{money(invoice.total)}</td>
             </tr>
         </tfoot>
     </table>
@@ -1589,6 +1612,7 @@ def _issue_manual_invoice(
         number=number_str, date=invoice_date, due_date=due_date,
         client=client_config, company=resolved_entity,
         items=items, total=total, group_name="",
+        currency=resolve_currency(resolved_entity, config),
     )
 
     html_text = generate_invoice_html(
