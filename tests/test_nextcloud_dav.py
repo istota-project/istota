@@ -527,7 +527,7 @@ class TestFilesCli:
         assert out["used_bytes"] == 1
 
     @patch("istota.nextcloud.dav.trash_list")
-    def test_trash_list_verb(self, mock_list, capsys):
+    def test_trash_list_verb(self, mock_list, capsys, alice_is_admin):
         mock_list.return_value = [{"name": "x"}]
         out, code = _run(capsys, ["files", "trash", "list"])
         assert code == 0
@@ -535,7 +535,7 @@ class TestFilesCli:
 
     @pytest.fixture
     def alice_is_admin(self, tmp_path, monkeypatch):
-        """Emptying the bot's shared trash bin is an admin's (#1149)."""
+        """The bot's shared trash bin is an admin's (#1149)."""
         admins = tmp_path / "admins"
         admins.write_text("alice\n")
         monkeypatch.setenv("ISTOTA_ADMINS_FILE", str(admins))

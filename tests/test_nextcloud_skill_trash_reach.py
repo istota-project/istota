@@ -1,8 +1,8 @@
-"""The nextcloud skill's trash restore and empty are an admin's (#1149).
+"""The nextcloud skill's trash verbs are an admin's (#1149).
 
 The trash bin is the bot account's, and every user's files live in the bot's
-storage, so it holds what every user deleted. Restoring or emptying it has no
-per-user form, so a non-admin's task is refused both.
+storage, so it holds what every user deleted. Listing, restoring or emptying it
+has no per-user form, so a non-admin's task is refused all three.
 """
 from unittest.mock import patch
 
@@ -33,6 +33,7 @@ def _run(capsys, argv):
 
 
 @pytest.mark.parametrize("argv", [
+    ["files", "trash", "list"],
     ["files", "trash", "empty", "--confirmed"],
     ["files", "trash", "empty"],
     ["files", "trash", "restore", "diary.pdf.d1765400000"],
@@ -51,3 +52,11 @@ def test_an_admin_restores_and_empties(capsys, monkeypatch):
     _out, code, sent = _run(capsys, ["files", "trash", "empty", "--confirmed"])
     assert code == 0
     assert sent == [("DELETE", "https://cloud.example.com/remote.php/dav/trashbin/istota/trash")]
+
+
+def test_an_admin_lists(capsys, monkeypatch):
+    monkeypatch.setenv("ISTOTA_USER_ID", "root")
+    with patch("istota.nextcloud.dav.trash_list", return_value=[{"name": "diary.pdf.d1765400000"}]):
+        main(["files", "trash", "list"])
+    out = capsys.readouterr().out
+    assert '"count": 1' in out and "diary.pdf.d1765400000" in out
