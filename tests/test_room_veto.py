@@ -916,6 +916,41 @@ class TestTheAnnouncement:
             assert room_policy.get_policy(conn, "grp").announced_at is not None
         assert [tuple(r) for r in rows] == [("system", "room-announce:grp")]
 
+    def test_rooms_that_cannot_be_announced_do_not_starve_one_that_can(self, config):
+        """ISSUE-1201: the limit counts rooms claimed, not candidates read, so
+        twenty hostless guest rooms sorting first cannot hold one back."""
+        def guest_room(conn, token, *, host_present):
+            shape = plain_talk_room(conn, "alice", token=token, name=token)
+            db.add_room_member(conn, shape.canonical, "alice")
+            db.upsert_room_participant(
+                conn, room_token=shape.canonical, surface="talk", surface_ref="alice",
+                kind="principal", user_id="alice", acknowledged=True)
+            db.upsert_room_participant(
+                conn, room_token=shape.canonical, surface="talk",
+                surface_ref="guests/max", kind="guest", display_name="Max",
+                acknowledged=True)
+            room_policy.ensure_policy(conn, shape.canonical)
+            if not host_present:
+                # The host left the conversation; nothing has read the policy since.
+                db.sync_room_roster(conn, room_token=shape.canonical, surface="talk",
+                                    present=["guests/max"])
+            return shape.canonical
+
+        with db.get_db(config.db_path) as conn:
+            for i in range(20):
+                guest_room(conn, f"aa{i:02d}", host_present=False)
+            owed = guest_room(conn, "zz00", host_present=True)
+            assert room_veto.needs_announcement(conn, owed)
+        claims = room_veto._claim_announcements(config, 20)
+        assert [c["token"] for c in claims] == [owed]
+        # The limit still bounds what one pass claims.
+        with db.get_db(config.db_path) as conn:
+            more = [guest_room(conn, f"zz{i:02d}", host_present=True)
+                    for i in range(1, 4)]
+        assert len(room_veto._claim_announcements(config, 2)) == 2
+        assert [c["token"] for c in room_veto._claim_announcements(config, 2)] == [
+            more[-1]]
+
     def test_not_in_a_room_of_members_only_nor_while_off(self, config):
         with db.get_db(config.db_path) as conn:
             shape = plain_talk_room(conn, "alice", token="pair", name="Pair")
