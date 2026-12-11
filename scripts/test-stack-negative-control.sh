@@ -9,6 +9,7 @@
 #   scripts/test-stack-negative-control.sh user-keyring
 #   scripts/test-stack-negative-control.sh bundle-skip-verify   # row M5, update --bundle
 #   scripts/test-stack-negative-control.sh images-skip-signature   # row M10, update --images
+#   scripts/test-stack-negative-control.sh rollback-without-object-pin   # rollback across a key rotation
 #   scripts/test-stack-negative-control.sh no-drop    # row 5's wrapper half, image tier
 #   scripts/test-stack-negative-control.sh rollback   # the upgrade tier's rollback case
 #   scripts/test-stack-negative-control.sh setup-web  # the five setup --web controls
@@ -430,6 +431,23 @@ mac_purge_lima_key() {
         "${MAC_PURGE}::test_the_keychain_item_another_lima_instance_shares_is_kept"
 }
 
+rollback_without_object_pin() {
+    # Rollback ignores the tag object update recorded and verifies the previous
+    # tag's signature again. Exactly two witnesses go red: the tag the rotation
+    # retired the key of is refused, and a moved ref re-signed by the trusted
+    # key is accepted. A stale pin and a tag from before the pin are verified
+    # either way.
+    local copy output="$work/rollback-without-object-pin.out"
+    copy="$(mutate rollback-without-object-pin '    pinned="$(env_get "$ENV_FILE" ISTOTA_PREVIOUS_TAG_OBJECT)"
+=>
+    pinned=""')"
+    ISTOTA_STACK_SCRIPT="$copy" uv run pytest "${STACK_TESTS}::TestRollback" -q --no-header -rfE -p no:randomly -n0 --color=no \
+        > "$output" 2>&1 || true
+    require_exactly_red rollback-without-object-pin "$output" \
+        "${STACK_TESTS}::TestRollback::test_a_rollback_across_a_rotation_follows_the_pin" \
+        "${STACK_TESTS}::TestRollback::test_a_ref_that_moved_since_install_is_refused"
+}
+
 no_drop() {
     local copy output="$work/no-drop.out"
     copy="$(mutate no-drop '${ISTOTA_STACK_EXEC} istota-drop "$@"
@@ -468,6 +486,7 @@ case "$mode" in
     user-keyring) user_keyring ;;
     bundle-skip-verify) bundle_skip_verify ;;
     images-skip-signature) images_skip_signature ;;
+    rollback-without-object-pin) rollback_without_object_pin ;;
     no-drop) no_drop ;;
     setup-web) setup_unmarked; setup_mint_in_staging; setup_no_lock; setup_no_restore; setup_server_in_foreground ;;
     setup-unmarked) setup_unmarked ;;

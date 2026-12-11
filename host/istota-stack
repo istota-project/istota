@@ -102,8 +102,10 @@
 #   release-key-history   one line per release key change: sequence (or -), the
 #                     outgoing and incoming fingerprints, a UTC time, the source
 #   .env              compose settings: the wizard's keys, ISTOTA_TAG, ISTOTA_PREVIOUS_TAG,
-#                     and ISTOTA_TAG_UNSIGNED / ISTOTA_PREVIOUS_TAG_UNSIGNED for a tag
-#                     installed with --unsigned
+#                     ISTOTA_TAG_UNSIGNED / ISTOTA_PREVIOUS_TAG_UNSIGNED for a tag
+#                     installed with --unsigned, and ISTOTA_TAG_OBJECT /
+#                     ISTOTA_PREVIOUS_TAG_OBJECT, the tag object a signed tag
+#                     was verified as
 #   host.env          host settings, read by provision.sh and the units
 #   config/           bound at /data/config, read-only to every running service
 #   compose.devbox.yml   the devbox services, rendered by `istota devbox compose-file`
@@ -134,6 +136,13 @@
 # signature check, for that run; a branch is still refused, since rollback needs
 # a name that stays put. .env marks the tag, and rollback returns to a marked tag
 # without verifying it, because the operator accepted it when installing it.
+#
+# A signed tag's object is recorded in .env when it is installed, and rollback
+# returns to the previous tag by that object without checking its signature
+# again: after a key rotation the key that signed it is no longer trusted, and
+# trusting it again for a rollback would let it sign anything. A ref that moved
+# since is refused. A tag installed before the object was recorded is verified
+# against the key trusted now.
 #
 # `update --unsigned latest` is the one way to follow main: it deploys the tip
 # of origin's main and records it as main-<first 12 hex of the commit>, which
@@ -2066,9 +2075,20 @@ cmd_update_from_checkout() {
 
 update_from_checkout() {
     local tag="$1" unsigned="$2" before="$3" current current_unsigned previous previous_unsigned up_rc=0 began
+    local object="" previous_object
     began="$(date +%s)"
     current="$(env_get "$ENV_FILE" ISTOTA_TAG)"
     current_unsigned="$(env_get "$ENV_FILE" ISTOTA_TAG_UNSIGNED)"
+    # The object rollback pins this tag by, taken from the ref here so the
+    # handoff's arguments stay what an older installed script passes.
+    if [ -z "$unsigned" ]; then
+        object="$(verified_git rev-parse -q --verify "refs/tags/${tag}" 2>/dev/null)" || object=""
+        if [ -z "$object" ] || [ "$(verified_git rev-parse -q --verify "${object}^{commit}" 2>/dev/null)" \
+                != "$(verified_git rev-parse HEAD)" ]; then
+            verified_git checkout --quiet --detach "$before" || true
+            die "refs/tags/${tag} is not the commit the update verified; .env, the checkout and the running stack are unchanged."
+        fi
+    fi
     if [ -n "$images_loaded" ]; then
         log "${tag}'s images came from its signed archive; building only the devbox images"
     else
@@ -2092,12 +2112,15 @@ update_from_checkout() {
 
     previous="$current"
     previous_unsigned="$current_unsigned"
+    previous_object="$(env_get "$ENV_FILE" ISTOTA_TAG_OBJECT)"
     if [ "$current" = "$tag" ]; then
         previous="$(env_get "$ENV_FILE" ISTOTA_PREVIOUS_TAG)"
         previous_unsigned="$(env_get "$ENV_FILE" ISTOTA_PREVIOUS_TAG_UNSIGNED)"
+        previous_object="$(env_get "$ENV_FILE" ISTOTA_PREVIOUS_TAG_OBJECT)"
     fi
-    env_set "ISTOTA_TAG=${tag}" "ISTOTA_TAG_UNSIGNED=${unsigned}" \
+    env_set "ISTOTA_TAG=${tag}" "ISTOTA_TAG_UNSIGNED=${unsigned}" "ISTOTA_TAG_OBJECT=${object}" \
         "ISTOTA_PREVIOUS_TAG=${previous}" "ISTOTA_PREVIOUS_TAG_UNSIGNED=${previous_unsigned}" \
+        "ISTOTA_PREVIOUS_TAG_OBJECT=${previous_object}" \
         "ISTOTA_IMAGE=$(image_for_switch "$tag")"
     if [ -f "${CONFIG_DIR}/config.toml" ]; then
         release_stack_up || up_rc=$?
@@ -2148,13 +2171,22 @@ provision_outdated() {
     [ -z "$digest" ] || [ "$digest" != "$(cat "${STACK}/.provisioned" 2>/dev/null || true)" ]
 }
 
+# The name in a tag object's own `tag` header, or nothing.
+tag_object_name() {
+    local body
+    body="$(verified_git cat-file tag "$1" 2>/dev/null)" || return 0
+    awk '/^tag / { print $2; exit } /^$/ { exit }' <<<"$body"
+}
+
 cmd_rollback() {
     [ "$#" -eq 0 ] || { usage >&2; exit 64; }
-    local current current_unsigned previous previous_unsigned object rc=0
+    local current current_unsigned current_object previous previous_unsigned pinned object rc=0 verified=0
     current="$(env_get "$ENV_FILE" ISTOTA_TAG)"
     current_unsigned="$(env_get "$ENV_FILE" ISTOTA_TAG_UNSIGNED)"
+    current_object="$(env_get "$ENV_FILE" ISTOTA_TAG_OBJECT)"
     previous="$(env_get "$ENV_FILE" ISTOTA_PREVIOUS_TAG)"
     previous_unsigned="$(env_get "$ENV_FILE" ISTOTA_PREVIOUS_TAG_UNSIGNED)"
+    pinned="$(env_get "$ENV_FILE" ISTOTA_PREVIOUS_TAG_OBJECT)"
     [ -n "$previous" ] || die "no previous tag in ${ENV_FILE}; nothing to roll back to."
     # A release from before the rename built its image as istota-istota. The
     # schema check below runs it under this compose file's name, and compose
@@ -2165,10 +2197,27 @@ cmd_rollback() {
     fi
     docker image inspect "${IMAGE}:${previous}" >/dev/null 2>&1 \
         || die "the image ${IMAGE}:${previous} is gone; run \`istota-stack update ${previous}\`."
+    # A release from before the pin rewrites the tags and leaves the objects,
+    # so a pin naming another tag is no pin, not a moved ref.
+    if [ -n "$pinned" ] && [ "$(tag_object_name "$pinned")" != "$previous" ]; then
+        log "the recorded tag object ${pinned:0:12} is not ${previous}'s; verifying ${previous} against ${ALLOWED_SIGNERS}"
+        pinned=""
+    fi
     if [ -n "$previous_unsigned" ]; then
         object="$(resolve_unsigned_tag "$previous")"
+    elif [ -n "$pinned" ]; then
+        check_tag_name "$previous"
+        object="$(verified_git rev-parse -q --verify "refs/tags/${previous}" 2>/dev/null)" || object=""
+        [ "$object" = "$pinned" ] \
+            || refuse_tag "refs/tags/${previous} moved since it was installed (tag object ${pinned:0:12} then, ${object:-nothing} now); ${ENV_FILE} still names ${current}."
+        log "${previous} was verified when it was installed (tag object ${pinned:0:12})"
     else
-        object="$(verify_release_tag "$previous")"
+        object="$(verify_release_tag "$previous")" || verified=$?
+        if [ "$verified" -ne 0 ]; then
+            [ "$verified" -eq "$EXIT_REFUSED_TAG" ] || exit "$verified"
+            echo "[istota-stack] ${previous} was installed before its tag object was recorded, so it is verified against the key trusted now. \`istota-stack update --unsigned ${previous}\` installs it without the check." >&2
+            exit "$EXIT_REFUSED_TAG"
+        fi
     fi
     # Ask the older image whether it can run this database before switching to
     # it: a newer release's migration may have been one-way.
@@ -2188,8 +2237,11 @@ cmd_rollback() {
         verified_git checkout --quiet --detach "$before" || true
         die "${previous}'s AppArmor profile did not load; ${ENV_FILE} still names ${current}."
     fi
-    env_set "ISTOTA_TAG=${previous}" "ISTOTA_TAG_UNSIGNED=${previous_unsigned}" \
+    # A signed tag verified just now is pinned as an update would pin it.
+    [ -z "$previous_unsigned" ] || object=""
+    env_set "ISTOTA_TAG=${previous}" "ISTOTA_TAG_UNSIGNED=${previous_unsigned}" "ISTOTA_TAG_OBJECT=${object}" \
         "ISTOTA_PREVIOUS_TAG=${current}" "ISTOTA_PREVIOUS_TAG_UNSIGNED=${current_unsigned}" \
+        "ISTOTA_PREVIOUS_TAG_OBJECT=${current_object}" \
         "ISTOTA_IMAGE=$(image_for_switch "$previous")"
     warn_unread_secrets "$previous" "$declared"
     release_pinned_browser_network
@@ -3154,7 +3206,8 @@ cmd_restore() {
     chmod 0700 "$staging"
 
     if [ -e "${staging}/stack.env" ] || [ -L "${staging}/stack.env" ]; then
-        for key in ISTOTA_TAG ISTOTA_TAG_UNSIGNED ISTOTA_PREVIOUS_TAG ISTOTA_PREVIOUS_TAG_UNSIGNED; do
+        for key in ISTOTA_TAG ISTOTA_TAG_UNSIGNED ISTOTA_TAG_OBJECT \
+                ISTOTA_PREVIOUS_TAG ISTOTA_PREVIOUS_TAG_UNSIGNED ISTOTA_PREVIOUS_TAG_OBJECT; do
             saved+=("${key}=$(env_get "$ENV_FILE" "$key")")
         done
         install_staged "${staging}/stack.env" "$ENV_FILE"

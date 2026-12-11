@@ -14,7 +14,9 @@ argv and answers the few questions the script asks.
 
 The negative controls are `scripts/test-stack-negative-control.sh`: verification
 skipped, and verification against the user's own git configuration instead of
-`allowed_signers`, each of which must turn named node ids here red. Its
+`allowed_signers`, each of which must turn named node ids here red.
+`rollback-without-object-pin` re-verifies the previous tag in place of the
+pinned tag object, which must turn exactly two `TestRollback` tests red. Its
 `setup-web` controls do the same for `setup --web`: staging installed without
 the `setup-done` marker, the code and certificate minted into staging rather
 than root's `.setup/`, and no setup lock. Each must turn exactly its named
@@ -36,7 +38,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.support import parity
+from tests.support import parity, rotation
 from tests.support.host_stubs import HeldLock, install_flock, install_nft_stub
 
 REPO = Path(__file__).resolve().parent.parent
@@ -1498,6 +1500,15 @@ class TestAnUnsignedTagOnRequest:
         _assert_unchanged(fx, result, *before)
 
 
+def _tag_object(fx: Fixture, tag: str) -> str:
+    return _git(fx.origin, "rev-parse", f"refs/tags/{tag}", env=fx.env)
+
+
+def _env_value(fx: Fixture, key: str) -> str | None:
+    values = [line.split("=", 1)[1] for line in fx.env_text().splitlines() if line.startswith(f"{key}=")]
+    return values[-1] if values else None
+
+
 class TestRollback:
     @pytest.fixture
     def updated(self, fx):
@@ -1536,6 +1547,154 @@ class TestRollback:
         tag = calls.index("image tag istota-istota:v0 istota:v0")
         check = next(i for i, call in enumerate(calls) if "--check-schema" in call)
         assert tag < check
+
+    # By tag object: `update` records the tag object it installed, and
+    # rollback returns by it rather than by a signature the key trusted now may
+    # not accept (a release key rotation). A ref that moved since is refused; a
+    # tag installed before the pin existed is verified as before.
+
+    @pytest.fixture
+    def two_releases(self, fx):
+        fx.commit("v1")
+        fx.tag("v1", key=fx.release_key)
+        assert fx.run("update", "v1").returncode == 0
+        fx.commit("v2")
+        fx.tag("v2", key=fx.release_key)
+        result = fx.run("update", "v2")
+        assert result.returncode == 0, result.stdout + result.stderr
+        fx.calls.unlink()
+        return fx
+
+    def test_an_update_records_the_tag_object_and_moves_the_old_one(self, two_releases):
+        fx = two_releases
+        assert _env_value(fx, "ISTOTA_TAG_OBJECT") == _tag_object(fx, "v2")
+        assert _env_value(fx, "ISTOTA_PREVIOUS_TAG_OBJECT") == _tag_object(fx, "v1")
+
+    def test_a_tag_from_before_the_pin_leaves_the_previous_object_empty(self, fx):
+        """The fixture's .env names v0 with no object, as an install from
+        before the spec does."""
+        fx.commit("v1")
+        fx.tag("v1", key=fx.release_key)
+        assert fx.run("update", "v1").returncode == 0
+        assert _env_value(fx, "ISTOTA_TAG_OBJECT") == _tag_object(fx, "v1")
+        assert _env_value(fx, "ISTOTA_PREVIOUS_TAG_OBJECT") == ""
+
+    def test_an_unsigned_tag_records_no_object(self, two_releases):
+        fx = two_releases
+        fx.commit("v3")
+        fx.tag("v3")
+        result = fx.run("update", "--unsigned", "v3")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert _env_value(fx, "ISTOTA_TAG_OBJECT") == ""
+        assert _env_value(fx, "ISTOTA_PREVIOUS_TAG_OBJECT") == _tag_object(fx, "v2")
+
+    def test_reinstalling_the_same_tag_keeps_the_previous_object(self, two_releases):
+        fx = two_releases
+        result = fx.run("update", "v2")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert _env_value(fx, "ISTOTA_PREVIOUS_TAG") == "v1"
+        assert _env_value(fx, "ISTOTA_PREVIOUS_TAG_OBJECT") == _tag_object(fx, "v1")
+
+    def test_a_rollback_across_a_rotation_follows_the_pin(self, fx):
+        """v1 is signed by the old key, v2 by the new one with record 1; after
+        v2 the old key is retired, and v1 would no longer verify."""
+        fx.commit("v1")
+        fx.tag("v1", key=fx.release_key)
+        assert fx.run("update", "v1").returncode == 0
+        rotation.write_record(fx.origin / "host" / "release-keys", 1, fx.release_key, fx.other_key)
+        _git(fx.origin, "add", "-A", "host/release-keys", env=fx.env)
+        fx.commit("v2")
+        fx.tag("v2", key=fx.other_key)
+        result = fx.run("update", "v2")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert rotation.pub(fx.other_key) in (fx.stack / "allowed_signers").read_text()
+
+        result = fx.run("rollback")
+        assert result.returncode == 0, result.stdout + result.stderr
+        v1 = _tag_object(fx, "v1")
+        assert f"v1 was verified when it was installed (tag object {v1[:12]})" in result.stdout
+        assert _env_value(fx, "ISTOTA_TAG") == "v1"
+        assert _env_value(fx, "ISTOTA_TAG_OBJECT") == v1
+        assert _env_value(fx, "ISTOTA_PREVIOUS_TAG") == "v2"
+        assert _env_value(fx, "ISTOTA_PREVIOUS_TAG_OBJECT") == _tag_object(fx, "v2")
+        assert fx.head() == _git(fx.origin, "rev-parse", "v1^{commit}", env=fx.env)
+        assert rotation.pub(fx.other_key) in (fx.stack / "allowed_signers").read_text()
+
+    def test_a_ref_that_moved_since_install_is_refused(self, two_releases):
+        """Re-signed by the trusted key and naming itself v1: it would verify,
+        and is still not what was installed."""
+        fx = two_releases
+        fx.commit("v1, again")
+        _git(
+            fx.origin, "-c", "gpg.format=ssh", "-c", f"user.signingkey={fx.release_key}.pub",
+            "tag", "-f", "-s", "v1", "-m", "release v1", env=fx.env,
+        )
+        _git(fx.src, "fetch", "-q", "origin", "+refs/tags/v1:refs/tags/v1", env=fx.env)
+        env_before, head_before = fx.env_text(), fx.head()
+        result = fx.run("rollback")
+        assert result.returncode == 65, result.stdout + result.stderr
+        assert "REFUSE" in result.stderr and "moved" in result.stderr
+        assert fx.env_text() == env_before
+        assert fx.head() == head_before
+        assert not any(" up " in f"{call} " or "--check-schema" in call for call in fx.docker_calls())
+
+    def test_a_tag_from_before_the_pin_is_verified_against_the_key_trusted_now(self, fx):
+        """v0 was installed with no object. After a rotation its old-key
+        signature no longer verifies, and the refusal names the explicit way."""
+        rotation.write_record(fx.origin / "host" / "release-keys", 1, fx.release_key, fx.other_key)
+        _git(fx.origin, "add", "-A", "host/release-keys", env=fx.env)
+        fx.commit("v1")
+        fx.tag("v1", key=fx.other_key)
+        assert fx.run("update", "v1").returncode == 0
+        assert _env_value(fx, "ISTOTA_PREVIOUS_TAG_OBJECT") == ""
+        env_before, head_before = fx.env_text(), fx.head()
+        result = fx.run("rollback")
+        assert result.returncode == 65, result.stdout + result.stderr
+        assert "is not signed by the key" in result.stderr
+        assert "`istota-stack update --unsigned v0`" in result.stderr
+        assert fx.env_text() == env_before
+        assert fx.head() == head_before
+
+    def test_a_tag_from_before_the_pin_still_rolls_back_on_the_same_key(self, fx):
+        fx.commit("v1")
+        fx.tag("v1", key=fx.release_key)
+        assert fx.run("update", "v1").returncode == 0
+        result = fx.run("rollback")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert _env_value(fx, "ISTOTA_TAG") == "v0"
+        assert _env_value(fx, "ISTOTA_TAG_OBJECT") == _tag_object(fx, "v0")
+        assert _env_value(fx, "ISTOTA_PREVIOUS_TAG_OBJECT") == _tag_object(fx, "v1")
+
+    def test_a_pin_for_another_tag_is_not_a_moved_ref(self, two_releases):
+        """A release from before the pin rewrites the tags and leaves the
+        objects, so the pin can name another tag. That is no pin at all: the
+        previous tag is verified as before, rather than refused as moved."""
+        fx = two_releases
+        stale = (fx.stack / ".env").read_text().replace(
+            f"ISTOTA_PREVIOUS_TAG_OBJECT={_tag_object(fx, 'v1')}",
+            f"ISTOTA_PREVIOUS_TAG_OBJECT={_tag_object(fx, 'v0')}",
+        )
+        (fx.stack / ".env").write_text(stale)
+        result = fx.run("rollback")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "moved" not in result.stderr
+        assert _env_value(fx, "ISTOTA_TAG") == "v1"
+        assert _env_value(fx, "ISTOTA_TAG_OBJECT") == _tag_object(fx, "v1")
+
+    def test_an_unsigned_previous_tag_returns_without_an_object(self, two_releases):
+        fx = two_releases
+        fx.commit("v3")
+        fx.tag("v3")
+        assert fx.run("update", "--unsigned", "v3").returncode == 0
+        fx.commit("v4")
+        fx.tag("v4", key=fx.release_key)
+        assert fx.run("update", "v4").returncode == 0
+        assert _env_value(fx, "ISTOTA_PREVIOUS_TAG_OBJECT") == ""
+        result = fx.run("rollback")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert _env_value(fx, "ISTOTA_TAG") == "v3"
+        assert _env_value(fx, "ISTOTA_TAG_OBJECT") == ""
+        assert _env_value(fx, "ISTOTA_PREVIOUS_TAG_OBJECT") == _tag_object(fx, "v4")
 
 
 class TestTheStateDirectory:
@@ -2084,13 +2243,17 @@ class TestRestore:
         result = self._restore(
             fx, STUB_STACK_DOWN="1",
             STUB_RESTORED_STACK_ENV="COMPOSE_PROFILES=browser\nNGINX_PUBLISH=127.0.0.1:8181:80\n"
-                                    "ISTOTA_TAG=v-old\nISTOTA_PREVIOUS_TAG=v-older\n",
+                                    "ISTOTA_TAG=v-old\nISTOTA_PREVIOUS_TAG=v-older\n"
+                                    "ISTOTA_TAG_OBJECT=0ld0\nISTOTA_PREVIOUS_TAG_OBJECT=0ld1\n",
             STUB_RESTORED_HOST_ENV="STORAGE=host-folder\nINGRESS=local\nHOST_LOOPBACK_ALLOW=11434\n")
         assert result.returncode == 0, result.stdout + result.stderr
         env = fx.env_text()
         assert "COMPOSE_PROFILES=browser\n" in env
         assert "NGINX_PUBLISH=127.0.0.1:8181:80\n" in env
         assert "ISTOTA_TAG=v0\n" in env and "v-old" not in env and "v-older" not in env
+        # The pins are this VM's too: a backup's copy sits in the workspace,
+        # and a pin is what lets rollback skip the signature check.
+        assert "0ld0" not in env and "0ld1" not in env
         host = (fx.stack / "host.env").read_text()
         assert host == "STORAGE=host-folder\nINGRESS=local\nHOST_LOOPBACK_ALLOW=11434\n"
         assert not list(fx.stack.glob(".restore.*")), "the staging directory was left behind"
