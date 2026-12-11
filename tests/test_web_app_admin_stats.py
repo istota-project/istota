@@ -286,6 +286,7 @@ class TestSubscriptionSection:
                     "resets_in_seconds": 3600,
                     "severity": "normal",
                     "is_active": True,
+                    "reset_since_read": False,
                 }
             ],
             "spend": {
@@ -304,6 +305,35 @@ class TestSubscriptionSection:
             "error": "",
         }
         # It rides a JSON endpoint: a tuple or a dataclass here is a 500 there.
+        json.dumps(section)
+
+    def test_a_window_that_reset_since_the_reading_carries_no_percent(
+        self, tmp_path, monkeypatch
+    ):
+        """ISSUE-1244: the cached figure is the old window's, so the card gets none.
+
+        `percent` is null rather than the old number, so a client that predates
+        `reset_since_read` draws its placeholder instead of a red 97%.
+        """
+        from istota.webui import app as web_app
+
+        _patch_snapshot(
+            monkeypatch,
+            _snapshot(
+                windows=(
+                    _window(percent=97.0, resets_in_seconds=0, reset_since_read=True),
+                    _window(key="weekly_all", label="Weekly (all models)"),
+                )
+            ),
+        )
+
+        section = web_app._admin_subscription_section(_config(tmp_path), NOW)
+
+        reset, weekly = section["windows"]
+        assert reset["percent"] is None
+        assert reset["reset_since_read"] is True
+        assert weekly["percent"] == 40.0
+        assert weekly["reset_since_read"] is False
         json.dumps(section)
 
     def test_the_operator_s_own_thresholds_reach_the_card(
@@ -538,6 +568,7 @@ class TestSubscriptionSection:
                 "resets_in_seconds": None,
                 "severity": "normal",
                 "is_active": False,
+                "reset_since_read": False,
             }
         ]
         assert section["spend"] is None

@@ -3280,6 +3280,25 @@ class TestCmdUsage:
         assert "- Nearly: [###################-] 98%" in result
         assert "- Barely: [#-------------------] 0%" in result
 
+    async def test_a_window_that_reset_since_the_reading_draws_no_bar(
+        self, make_config, db_path, monkeypatch
+    ):
+        """ISSUE-1244: the cached 97% describes the window before its reset."""
+        from dataclasses import replace
+
+        reset = replace(
+            _window(percent=97.0, resets_at="2026-08-22T09:00:00Z", resets_in=0),
+            reset_since_read=True,
+        )
+        weekly = _window(key="weekly_all", label="Weekly (all models)", percent=40.0)
+        result = await self._render(
+            make_config, db_path, monkeypatch, _snapshot([reset, weekly])
+        )
+
+        assert "- 5-hour: reset, not read since" in result
+        assert "97%" not in result
+        assert "- Weekly (all models): [########------------] 40%" in result
+
     async def test_a_window_with_no_reset_says_nothing_about_one(
         self, make_config, db_path, monkeypatch
     ):

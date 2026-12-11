@@ -197,6 +197,12 @@ class UsageWindow:
     ``"weekly_scoped:fable"``); ``label`` is display text. ``severity`` and
     ``is_active`` are the server's own — carried on the wire for a future use,
     never acted on and never filtered on here.
+
+    ``reset_since_read`` is True on a cached window whose ``resets_at`` fell
+    after the reading was taken and is now past (ISSUE-1244). Its ``percent``
+    describes the window before the reset, so no surface may show or judge it:
+    each says the window reset and has not been read since. Only the cache
+    reader sets it; a fresh fetch is the current reading whatever the clocks say.
     """
 
     key: str
@@ -206,6 +212,7 @@ class UsageWindow:
     resets_in_seconds: int | None = None
     severity: str = ""
     is_active: bool | None = None
+    reset_since_read: bool = False
 
 
 @dataclass(frozen=True)
@@ -894,7 +901,9 @@ def _snapshot_to_json(snapshot: UsageSnapshot) -> dict:
     }
 
 
-def _windows_from_json(raw: Any, now_ts: float | None) -> tuple[UsageWindow, ...]:
+def _windows_from_json(
+    raw: Any, now_ts: float | None, fetched_at: float | None = None
+) -> tuple[UsageWindow, ...]:
     """Rebuild the cached windows, recomputing the countdown against ``now_ts``.
 
     ``resets_in_seconds`` is derived, not data: it is a delta from the moment of
@@ -903,6 +912,11 @@ def _windows_from_json(raw: Any, now_ts: float | None) -> tuple[UsageWindow, ...
     stale-cache path exists to serve. It is recomputed from ``resets_at``
     whenever a clock is supplied, and the stored value is used only when there is
     no clock or no parseable ``resets_at``.
+
+    The percent is data only until the reset: a window whose reset falls after
+    ``fetched_at`` and at or before ``now_ts`` is marked ``reset_since_read``. A
+    reset at or before ``fetched_at`` is clock skew between this host and the
+    endpoint; the percent was read after it, so it stands.
     """
     if not isinstance(raw, list):
         return ()
@@ -917,6 +931,7 @@ def _windows_from_json(raw: Any, now_ts: float | None) -> tuple[UsageWindow, ...
             continue
         stored = entry.get("resets_in_seconds")
         is_active = entry.get("is_active")
+        reset_since_read = False
         if now_ts is None:
             resets_at, _ = _normalize_resets_at(entry.get("resets_at"))
             resets_in = None if isinstance(stored, bool) else _optional_int(stored)
@@ -924,6 +939,12 @@ def _windows_from_json(raw: Any, now_ts: float | None) -> tuple[UsageWindow, ...
             resets_at, resets_in = _window_times(entry.get("resets_at"), now_ts)
             if resets_in is None and not isinstance(stored, bool):
                 resets_in = _optional_int(stored)
+            _, reset_ts = _normalize_resets_at(entry.get("resets_at"))
+            reset_since_read = (
+                reset_ts is not None
+                and fetched_at is not None
+                and fetched_at < reset_ts <= now_ts
+            )
         out.append(
             UsageWindow(
                 key=key,
@@ -933,6 +954,7 @@ def _windows_from_json(raw: Any, now_ts: float | None) -> tuple[UsageWindow, ...
                 resets_in_seconds=resets_in,
                 severity=_str(entry.get("severity")),
                 is_active=is_active if isinstance(is_active, bool) else None,
+                reset_since_read=reset_since_read,
             )
         )
     return tuple(out)
@@ -995,7 +1017,7 @@ def _snapshot_from_raw(raw: dict, now_ts: float | None) -> UsageSnapshot | None:
         fetched_at = _number(raw.get("fetched_at"))
         if fetched_at is None:
             return None
-        windows = _windows_from_json(raw.get("windows"), now_ts)
+        windows = _windows_from_json(raw.get("windows"), now_ts, fetched_at)
         if not windows:
             return None
         return UsageSnapshot(

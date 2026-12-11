@@ -244,6 +244,28 @@ describe('the subscription card — populated', () => {
     expect(el.textContent).toContain('resets in 1h 04m');
   });
 
+  it('shows a window that reset since the reading as reset, untinted (ISSUE-1244)', async () => {
+    const el = card(
+      await show(
+        populated({
+          windows: [
+            window_({ percent: null, resets_in_seconds: 0, reset_since_read: true }),
+            window_({ key: 'weekly_all', label: 'Weekly (all models)', percent: 30 }),
+          ],
+          warn_percent: 80,
+          high_percent: 95,
+        }),
+      ),
+    );
+
+    const value = tileValue(el, '5-hour');
+    expect(value.textContent?.trim()).toBe('Reset');
+    expect(tileText(el, '5-hour')).toContain('not read since');
+    expect(tileText(el, '5-hour')).not.toContain('resetting now');
+    expect(value.closest('.stat-tile')?.getAttribute('style') ?? '').not.toContain('--status-');
+    expect(tileValue(el, 'Weekly (all models)').textContent?.trim()).toBe('30%');
+  });
+
   it('says so rather than going blank when a window has no reset', async () => {
     const el = card(
       await show(populated({ windows: [window_({ resets_at: null, resets_in_seconds: null })] })),
