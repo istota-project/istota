@@ -6199,9 +6199,13 @@ def check_web_auth(config: "Config", probe: bool = True) -> list[CheckResult]:
         "Public hostname configured" if hostname else "site.hostname is empty; email links cannot be built",
         "Set site.hostname to the public web hostname." if not hostname else "",
     ))
+    from .db import database_present
+
     identities = None
     profiles = None
     try:
+        if not database_present(config.db_path):
+            raise FileNotFoundError(str(config.db_path))
         identities = web_auth.list_identities(config.db_path)
         profiles = user_profiles.list_profiles(config.db_path)
     except Exception:

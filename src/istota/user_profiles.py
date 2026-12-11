@@ -672,6 +672,10 @@ def get_profile(
             (user_id,),
         ).fetchone()
         return _row_to_profile(row) if row else None
+    from istota.db import database_present  # noqa: PLC0415
+
+    if not database_present(db_path):
+        return None
     with _connect(db_path) as cm_conn:
         row = cm_conn.execute(
             "SELECT * FROM user_profiles WHERE user_id = ?",
@@ -686,7 +690,12 @@ def read_profile_generation(
     """The ``profile_generation`` counter, bumped by triggers on every write.
 
     Raises when the table is missing; the caller decides what that means.
+    A missing database has no profiles, so it reads as 0.
     """
+    from istota.db import database_present  # noqa: PLC0415
+
+    if not database_present(db_path):
+        return 0
     with _connect(db_path, busy_timeout_ms=busy_timeout_ms) as conn:
         row = conn.execute(
             "SELECT generation FROM profile_generation WHERE id = 1"
@@ -702,6 +711,11 @@ def list_profiles(
     from contextlib import nullcontext
 
     out: dict[str, UserProfile] = {}
+    if conn is None:
+        from istota.db import database_present  # noqa: PLC0415
+
+        if not database_present(db_path):
+            return out
     with nullcontext(conn) if conn is not None else _connect(db_path, busy_timeout_ms=busy_timeout_ms) as conn:
         query = "SELECT * FROM user_profiles"
         if users is not None:

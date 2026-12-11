@@ -315,17 +315,17 @@ class TestCallbackRoute:
         resp = await client.get("/istota/callback", follow_redirects=False)
         assert resp.status_code == 403
 
-    async def test_callback_falls_back_to_ocs_userinfo(self, client, app):
+    async def test_callback_falls_back_to_ocs_userinfo(self, client, app, monkeypatch):
         """When NC's OAuth2 token response omits ``user_id`` (older NC or
         custom auth backend), the callback fetches identity from the OCS
         userinfo endpoint and discards the bearer token."""
         import istota.webui.app as mod
 
         mod._oauth.nextcloud.authorize_access_token = AsyncMock(return_value={"access_token": "abc"})
-        mod._nc_oauth2_userinfo = AsyncMock(return_value={
+        monkeypatch.setattr(mod, "_nc_oauth2_userinfo", AsyncMock(return_value={
             "id": "alice",
             "displayname": "Alice",
-        })
+        }))
 
         resp = await client.get("/istota/callback", follow_redirects=False)
         assert resp.status_code == 302
@@ -3595,6 +3595,9 @@ class TestProfileEndpoints:
         # Phase 5 store needs the secret key, but profile tests don't depend on it.
         monkeypatch.setenv("ISTOTA_SECRET_KEY", "test-key" * 8)
         self._db_path = db_path
+        import istota.webui.app as mod
+        # Patched here so teardown restores it; `_login` only sets its answer.
+        monkeypatch.setattr(mod, "_nc_oauth2_userinfo", AsyncMock())
 
     def _make_test_config(self, tmp_path):
         cfg = _make_config(
@@ -3611,10 +3614,10 @@ class TestProfileEndpoints:
         OCS when the token's ``user_id`` is absent)."""
         import istota.webui.app as mod
         mod._oauth.nextcloud.authorize_access_token = AsyncMock(return_value={"access_token": "stub"})
-        mod._nc_oauth2_userinfo = AsyncMock(return_value={
+        mod._nc_oauth2_userinfo.return_value = {
             "id": username,
             "displayname": display,
-        })
+        }
         resp = await client.get("/istota/callback", follow_redirects=False)
         return resp.cookies
 

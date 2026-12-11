@@ -141,7 +141,9 @@ def list_briefings(
     busy_timeout_ms: int | None = None,
 ) -> list[UserBriefing]:
     """Return briefing rows. When ``user_id`` is set, scope to that user."""
-    if conn is None and not Path(db_path).exists():
+    from istota.db import database_present  # noqa: PLC0415
+
+    if conn is None and not database_present(db_path):
         return []
     with nullcontext(conn) if conn is not None else _connect(
         db_path, busy_timeout_ms=busy_timeout_ms,
@@ -162,6 +164,10 @@ def get_briefing(
     db_path: Path, user_id: str, name: str, *, conn: sqlite3.Connection | None = None,
 ) -> UserBriefing | None:
     """Return a single briefing or None."""
+    from istota.db import database_present  # noqa: PLC0415
+
+    if conn is None and not database_present(db_path):
+        return None
     with nullcontext(conn) if conn is not None else _connect(db_path) as conn:
         row = conn.execute(
             "SELECT * FROM briefing_configs WHERE user_id = ? AND name = ?",

@@ -286,3 +286,13 @@ def test_doctor_empty_methods_and_database_failure(auth_config):
     found = results(auth_config)
     assert found["identities"].status == doctor.FAIL
     assert found["admins"].status == doctor.FAIL
+
+
+def test_doctor_on_a_missing_database_creates_none(auth_config):
+    """#1264: the read reported FAIL, but only after opening the path created
+    an empty database where its folder existed."""
+    missing = auth_config.db_path.parent / "absent.db"
+    auth_config.db_path = missing
+    found = results(auth_config)
+    assert found["identities"].status == doctor.FAIL
+    assert not missing.exists()

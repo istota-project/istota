@@ -31,11 +31,19 @@ async def _login(client, username):  # noqa: F811
     mod._oauth.nextcloud.authorize_access_token = AsyncMock(
         return_value={"access_token": "stub"},
     )
-    mod._nc_oauth2_userinfo = AsyncMock(
-        return_value={"id": username, "displayname": username.title()},
-    )
+    # A plain assignment here outlived the test and broke test_ocs (#1260).
+    assert isinstance(mod._nc_oauth2_userinfo, AsyncMock), "use the _userinfo fixture"
+    mod._nc_oauth2_userinfo.return_value = {"id": username, "displayname": username.title()}
     resp = await client.get("/istota/callback", follow_redirects=False)
     return resp.cookies
+
+
+@pytest.fixture(autouse=True)
+def _userinfo(monkeypatch):
+    """Patched here so teardown restores it; `_login` only sets its answer."""
+    import istota.webui.app as mod
+
+    monkeypatch.setattr(mod, "_nc_oauth2_userinfo", AsyncMock())
 
 
 @pytest.fixture
