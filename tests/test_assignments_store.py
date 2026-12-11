@@ -447,6 +447,20 @@ class TestInbox:
         assert store.consume_inbox(db_conn, a, wake_id + 1) == 1
         assert [e.id for e in store.list_inbox(db_conn, a)] == [first, second, later]
 
+    def test_release_gives_back_only_that_wakes_claim(self, db_conn):
+        a = _assignment(db_conn)
+        first = store.insert_inbox_event(db_conn, a, kind="user_note", payload={"text": "a"}, trusted=True)
+        second = store.insert_inbox_event(db_conn, a, kind="handoff_done", payload={}, trusted=True)
+        failed = store.insert_wake(db_conn, a, fired_by="inbox")
+        store.consume_inbox(db_conn, a, failed)
+        kept = store.insert_inbox_event(db_conn, a, kind="user_note", payload={"text": "b"}, trusted=True)
+        store.consume_inbox(db_conn, a, failed + 1)
+
+        assert store.release_inbox(db_conn, a, failed) == [first, second]
+        assert [e.id for e in store.list_inbox(db_conn, a, unconsumed=True)] == [first, second]
+        assert [e.id for e in store.list_inbox(db_conn, a, consumed_by_wake=failed + 1)] == [kept]
+        assert store.release_inbox(db_conn, a, failed) == []
+
     def test_untrusted_is_the_default(self, db_conn):
         a = _assignment(db_conn)
         store.insert_inbox_event(db_conn, a, kind="watcher", payload={"x": 1})

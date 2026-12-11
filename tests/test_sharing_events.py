@@ -148,6 +148,53 @@ class TestApply:
         assert _rows(conn)[0].invite_status == "feed"
 
 
+class TestSwitchingToTheFeed:
+    """An event already mailed and accepted keeps getting its updates by mail (ISSUE-1167)."""
+
+    def _mailed_then_switched(self, conn, config, db_path):
+        from istota import user_profiles
+
+        config.email.enabled = True
+        task = _task(conn)
+        report = events.apply_ops(conn, config, task, [_create(UID)])
+        assert report.invitations == [UID]
+        # deliver_invitations mailed the REQUEST and the user accepted it.
+        conn.execute("UPDATE istota_events SET invite_status = 'sent', attendee_status = 'ACCEPTED'")
+        user_profiles.ensure_profile(db_path, "alice", conn=conn)
+        user_profiles.update_profile(db_path, "alice", conn=conn, calendar_delivery="feed")
+        return task
+
+    def test_a_cancel_after_switching_reaches_the_invited_copy(self, conn, config, db_path):
+        task = self._mailed_then_switched(conn, config, db_path)
+        report = events.apply_ops(conn, config, task, [events.cancel_op(UID)])
+        assert report.invitations == [UID], report
+        assert _rows(conn)[0].invite_status == "sent"
+
+    def test_a_move_after_switching_is_mailed_and_keeps_the_sent_status(self, conn, config, db_path):
+        task = self._mailed_then_switched(conn, config, db_path)
+        report = events.apply_ops(conn, config, task, [events.upsert_op(
+            UID, create=False, fields={"dtstart": "2026-10-30T13:00:00Z", "dtend": "2026-10-30T15:00:00Z"})])
+        assert report.invitations == [UID], report
+        assert _rows(conn)[0].invite_status == "sent"
+
+    def test_an_event_never_mailed_stays_on_the_feed(self, conn, config, db_path):
+        task = self._mailed_then_switched(conn, config, db_path)
+        other = "1c9e5b7a-0000-4000-8000-000000000002@bot.example.com"
+        assert events.apply_ops(conn, config, task, [_create(other)]).invitations == []
+        report = events.apply_ops(conn, config, task, [
+            events.upsert_op(other, create=False, fields={"summary": "Moved"}), events.cancel_op(other)])
+        assert report.invitations == []
+        assert events.get_event(conn, "alice", other).invite_status == "feed"
+
+    def test_with_email_off_nothing_is_mailed_and_the_sent_status_stays(self, conn, config, db_path):
+        task = self._mailed_then_switched(conn, config, db_path)
+        config.email.enabled = False
+        report = events.apply_ops(conn, config, task, [events.upsert_op(
+            UID, create=False, fields={"summary": "Moved"})])
+        assert report.invitations == []
+        assert _rows(conn)[0].invite_status == "sent"
+
+
 class TestTheDeferredHandler:
     def test_the_handler_applies_the_file_and_removes_it(self, conn, config, tmp_path):
         from istota.scheduler_deferred import _process_deferred_istota_events

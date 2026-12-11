@@ -191,11 +191,46 @@ describe('invoice amounts', () => {
       items: [
         { description: 'Work', detail: '', quantity: 1, rate: 100, discount: 10, amount: 90 },
       ],
+      lines_at_current_rates: false,
     });
     render(InvoicesPage);
     const row = (await screen.findByText('INV-000001')).closest('.record-row') as HTMLElement;
     await fireEvent.click(row);
     await waitFor(() => expect(screen.getByText('-$10.00')).toBeTruthy());
     expect(amount('-$10.00').dataset.direction).toBe('negative');
+    expect(screen.queryByText(/Lines at current rates/)).toBeNull();
+  });
+
+  it('says when an older invoice lists its lines at current rates', async () => {
+    vi.mocked(getInvoices).mockResolvedValue({
+      status: 'ok',
+      invoice_count: 1,
+      outstanding_count: 0,
+      payment_reviews: [],
+      invoices: [
+        {
+          invoice_number: 'INV-000002',
+          client: 'Example Co',
+          client_key: 'example',
+          date: '2025-03-02',
+          total: 1200,
+          status: 'outstanding',
+        },
+      ],
+    } as never);
+    vi.mocked(getInvoiceDetails).mockResolvedValue({
+      status: 'ok',
+      invoice_number: 'INV-000002',
+      items: [
+        { description: 'Dev', detail: '', quantity: 8, rate: 175, discount: 0, amount: 1400 },
+      ],
+      lines_at_current_rates: true,
+    });
+    render(InvoicesPage);
+    const row = (await screen.findByText('INV-000002')).closest('.record-row') as HTMLElement;
+    await fireEvent.click(row);
+    await waitFor(() =>
+      expect(screen.getByText('Lines at current rates; total as issued.')).toBeTruthy(),
+    );
   });
 });
