@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A skill plugin named `sitecustomize` or `usercustomize` is now refused at sync.** Python imports a package of either name by itself when any process starts, so such a plugin passed the check and then ran in the web process, the daemon and every skill command. The loader refuses the name too. An install that already synced one should remove the wheel and run `istota-stack plugins sync --force`.
 - **Resending an ordinary "yes" or "no" in web chat no longer answers a question that was asked after it.** If the first send's response was lost and a confirmation was parked before Retry or the send queue sent it again, the retry approved or declined that question. It now replays the original message.
 - **Hiding a shared room that is also in Talk no longer lets a member change its name, model or effort.** Only the host may change these, but a member who hid the room could change them and then unhide it, and the other member could change them while the host had it hidden. Hiding a room no longer changes who may edit it.
 - **Scrolling back through a web chat room no longer skips briefings, reminders and alerts.** In a room with many of them, those older than the newest fifty but newer than the oldest message on screen appeared on no page, and in a room with few an old one could appear twice. Each now shows once, in its place.
