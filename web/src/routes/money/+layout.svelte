@@ -10,6 +10,7 @@
   import { page } from '$app/state';
   import { onDestroy, onMount } from 'svelte';
   import { createDrawerClose } from '@minot/ui/ui/drawerClose';
+  import { latest } from '@minot/ui/ui/latest';
   import { Collapsible } from 'bits-ui';
   import { getLedgers, checkLedger, AuthError } from '$lib/money/api';
   import { forgetLastUserId } from '$lib/offline/lastUser';
@@ -68,12 +69,18 @@
     }
   });
 
+  const errorLoads = latest();
+  onDestroy(() => errorLoads.dispose());
+
   async function loadErrors(ledger: string) {
+    const current = errorLoads.next();
     try {
       const resp = await checkLedger({ ledger: ledger || undefined });
+      if (!current()) return;
       errorCount = resp.error_count ?? 0;
       errorMessages = resp.errors ?? [];
     } catch {
+      if (!current()) return;
       errorCount = 0;
       errorMessages = [];
     }
