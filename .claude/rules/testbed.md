@@ -221,6 +221,8 @@ The other is closed. `format_cli_skills` applied neither the capability gate nor
 
 **The synthetic catalogue carries a `rooms` skill for one reason.** The `Room:` line names `istota-skill rooms list` and emits that clause only where `rooms` is in the effective index, so without it the `room_*` goldens would snapshot the gated form and stop covering the sentence ISSUE-509 wrote them for (ISSUE-513). The gated form is covered by `tests/test_prompt_room_identity.py::TestTheRoomsCliClause` instead.
 
+It carries an admin-only `tasks` skill for the same kind of reason: rule 5a names `istota-skill tasks transcript` and is written only where `tasks` is advertised (#1168), so without it no golden would show the rule at all, and with it the narrowed cases (guest, correspondent, SMS) show it gone.
+
 ## A probe whose success is indistinguishable from a no-op
 
 The recurring failure, each time found by a control rather than by reading. The first five are this tier's; the last three are default-suite cases of the same shape:
