@@ -120,6 +120,8 @@ EOF
 Fields per subtask entry:
 - `prompt` (required): The task prompt
 - `priority` (optional): 1-10, defaults to 5
+- `model` (optional): a full model id or an alias, such as `opus` or `smart:high`; a partial name is not matched. It is checked against the brain the subtask runs on; one that brain cannot run, or one on another provider, is ignored and the subtask takes your task's model
+- `effort` (optional): `low`, `medium`, `high`, `xhigh` or `max`. Without it the subtask takes the effort in `model` (`smart:high`), else your task's; a value that is not a level is ignored
 
 Nothing else in the file is read. The scheduler takes `user_id`, `parent_task_id` and `queue` from the parent task, and always sets `source_type` to `subtask`. **`conversation_token` and the delivery target are the parent's and cannot be overridden**: this file is written from inside the task, so letting it name a room would let a prompt injection redirect the child's output somewhere the user isn't looking. A subtask's answer goes where its parent's answer goes; if the work belongs elsewhere, say so instead of routing it there.
 

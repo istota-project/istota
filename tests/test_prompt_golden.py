@@ -267,6 +267,10 @@ SKILLS: dict[str, tuple[list[str], str]] = {
     # sentence ISSUE-509 wrote them for. The gated form is covered by
     # `tests/test_prompt_room_identity.py::TestTheRoomsCliClause`.
     "rooms": ([], "ROOMS BODY"),
+    # Here for rule 5a alone, which names `istota-skill tasks transcript` and
+    # since #1168 is written only where `tasks` is advertised. Admin-only, as
+    # the real skill is, so no non-admin menu or CLI list names it.
+    "tasks": (["admin_only: true"], "TASKS BODY"),
     # The admin gate: absent for a non-admin.
     "operator": (["admin_only: true"], "OPERATOR BODY"),
     # Source-selected eager on `web`, and it drags a companion in with it.

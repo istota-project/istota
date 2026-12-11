@@ -8,9 +8,10 @@ it were this one. Those are files in a tree the model writes, so no check of the
 holds until the git process has finished. In a namespace holding the system
 directories and one user's subtree, a path out of that subtree names nothing.
 
-The code review engine's reads bind read-only and have no network. The worktree
-reaper and the repos migrator write, and the reaper's one fetch needs a network,
-which is what the two flags are for.
+The code review engine's reads bind read-only. The worktree reaper and the repos
+migrator write, which is what `writable` is for. No caller has a network: the
+reaper's fetch was removed (ISSUE-1183), because the repository's own `http.*`
+config decided where it went.
 
 The namespace clears its environment and sets only the `env` it is given
 (ISSUE-1141). A clean filter or any other program the repository manages to
@@ -41,13 +42,12 @@ def namespaced(
     *,
     env: Mapping[str, str],
     writable: bool = False,
-    network: bool = False,
 ) -> list[str] | None:
     """`argv` in a namespace holding the system and `root`, or None.
 
     None where bwrap cannot make one. `root` is bound read-only unless
-    `writable`, and the network namespace is private unless `network`. `env`
-    is the whole environment `argv` runs with.
+    `writable`, and the network namespace is always private. `env` is the
+    whole environment `argv` runs with.
     """
     from istota.executor import (
         _bwrap_available,
@@ -66,9 +66,7 @@ def namespaced(
         wrapped.append("--unshare-user")
     if disable_userns:
         wrapped.append("--disable-userns")
-    wrapped += ["--unshare-pid", "--unshare-ipc", "--unshare-uts"]
-    if not network:
-        wrapped.append("--unshare-net")
+    wrapped += ["--unshare-pid", "--unshare-ipc", "--unshare-uts", "--unshare-net"]
     wrapped += [
         "--unshare-cgroup-try", "--die-with-parent",
         "--ro-bind", "/usr", "/usr",

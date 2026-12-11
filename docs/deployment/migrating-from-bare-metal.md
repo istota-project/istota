@@ -91,7 +91,7 @@ In the written `config.toml`:
 | `scheduler.tasks_file_poll_interval = 0` | `TASKS.md` files and briefing trigger files, which queue tasks |
 | `scheduler.shared_file_check_interval = 0` | accepting and moving files shared with the bot on the Nextcloud |
 | `scheduler.push_notification_sources = []` | the ntfy push when a long task finishes |
-| `developer.worktree_reap_enabled = false` | the worktree reaper, which fetches from each repository's remote |
+| `developer.worktree_reap_enabled = false` | the worktree reaper, which removes developer worktrees whose work has landed |
 | `web.avatar_import_from_nextcloud = false` | avatar fetches from the Nextcloud |
 | `[[default_briefings]]` dropped, each shared block (`[[briefings.shared_blocks]]`, or the older `[[briefing_shared_blocks]]`) `enabled = false` | briefings and shared blocks seeded from the config at start-up |
 

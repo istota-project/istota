@@ -263,8 +263,9 @@ publish them, so it has to be in `{workspace}` or your task's temp directory.
 may also be this conversation's directory.
 
 `files trash empty` is irreversible and refuses without `--confirmed`. The trash
-bin is the bot's and holds what every user deleted, so `trash restore` and
-`trash empty` are refused to anyone but an admin (`reason: admin_only`).
+bin is the bot's and holds what every user deleted, so `trash list`,
+`trash restore` and `trash empty` are refused to anyone but an admin
+(`reason: admin_only`).
 
 ### talk: rooms and messages
 

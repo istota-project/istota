@@ -29,7 +29,10 @@ has neither of, and the route dashboard reads panel counts, settings and
 diagnosis totals the skill's ``summary`` never touches. Folding them would be
 a behaviour change, and this stage's contract is that there is none.
 
-Stdlib only — ``types``, for the coverage adapter at the bottom — and nothing
+``finite_or_none`` is the one place a stored health number is made safe for
+JSON (ISSUE-1182); the route serialisers and the skill's envelopes use it.
+
+Stdlib only — ``math``, and ``types`` for the coverage adapter at the bottom — and nothing
 from the package: a row is anything carrying the attributes, which is what
 lets a skill subprocess and a FastAPI route share one body. It sits inside
 ``health/`` rather than beside the top-level leaves because both callers are
@@ -43,7 +46,41 @@ routes pay it either way.
 
 from __future__ import annotations
 
+import math
 from types import SimpleNamespace
+
+
+def finite_or_none(value):
+    """A stored number as JSON can carry it: a NaN or infinity becomes ``None``.
+
+    Rows stored before ``units.finite_float`` refused them may hold an
+    infinity, which no JSON response can render (ISSUE-1182). The row is kept
+    for the user to correct; every health read path emits its numbers through
+    this, and the matrix, trend, summary and series skip a ``None`` reading.
+    """
+    if value is None:
+        return None
+    value = float(value)
+    return value if math.isfinite(value) else None
+
+
+def stored_height_cm(settings: dict) -> float | None:
+    """The ``height_cm`` setting as a usable number, else ``None``.
+
+    Before ISSUE-1182 the setting could be stored as JSON ``Infinity`` or as
+    an unvalidated string, and ``compute_bmi`` turns an infinite height into
+    a BMI of 0 rather than refusing it.
+    """
+    raw = settings.get("height_cm")
+    if raw is None or isinstance(raw, bool):
+        return None
+    try:
+        height = float(raw)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(height) or height <= 0:
+        return None
+    return height
 
 
 def encounter_to_dict(e, *, include_created_at: bool = False) -> dict:

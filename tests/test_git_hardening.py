@@ -310,18 +310,20 @@ class TestTheRedirectVariablesAreRemoved:
         assert "ISTOTA_SECRET_KEY" not in env
         assert "GITLAB_TOKEN" not in env
 
-    def test_what_the_fetch_needs_still_reaches_git(self, tmp_path, shim, monkeypatch):
-        """The control for the test above: an environment built from nothing
-        must still carry `PATH`, the proxy settings and the CA bundle, or the
-        reaper's https fetch fails."""
-        monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example.invalid:3128")
+    def test_no_network_settings_reach_git(self, tmp_path, shim, monkeypatch):
+        """ISSUE-1183: no daemon-side git reaches the network any more, so a
+        proxy URL's userinfo, a CA bundle and an askpass program stay out of
+        what a repository's filter sees. `PATH` is the control."""
+        monkeypatch.setenv("HTTPS_PROXY", "http://user:pw@proxy.example.invalid:3128")
         monkeypatch.setenv("SSL_CERT_FILE", "/etc/ssl/certs/ca.pem")
+        monkeypatch.setenv("GIT_ASKPASS", "/usr/bin/askpass")
 
         run_git(tmp_path, "status")
 
         _, env = shim()
-        assert env.get("HTTPS_PROXY") == "http://proxy.example.invalid:3128"
-        assert env.get("SSL_CERT_FILE") == "/etc/ssl/certs/ca.pem"
+        assert "HTTPS_PROXY" not in env
+        assert "SSL_CERT_FILE" not in env
+        assert "GIT_ASKPASS" not in env
         assert env.get("PATH")
 
 
@@ -428,9 +430,9 @@ def partial_clone(repo, tmp_path):
 class TestNothingReachesOutOfTheRepository:
     """ISSUE-615: the overrides above stop repository config running a program
     through the commands the callers name. A fetch is a second route to the
-    same place, and two callers reach it: a lazy fetch, which any object read
-    in a partial clone performs on its own, and `worktree_reaper`'s explicit
-    `git fetch origin`. Either one runs the transport the repository config
+    same place: a lazy fetch, which any object read in a partial clone
+    performs on its own (`worktree_reaper`'s explicit `git fetch origin` was the
+    second until ISSUE-1183). It runs the transport the repository config
     describes, as the daemon user, outside the sandbox and its allowlist.
     """
 

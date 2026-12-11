@@ -42,7 +42,9 @@ from istota.health.serialize import (
     coverage_to_dict,
     diagnosis_to_dict,
     encounter_to_dict,
+    finite_or_none,
     immunization_to_dict,
+    stored_height_cm,
     medication_to_dict,
     unmatched_coverage_to_dict,
 )
@@ -94,7 +96,7 @@ def _stat_to_dict(s) -> dict:
         "id": s.id,
         "measured_at": s.measured_at,
         "metric": s.metric,
-        "value": s.value,
+        "value": finite_or_none(s.value),
         "unit": s.unit,
         "source": s.source,
         "source_ref": s.source_ref,
@@ -175,10 +177,10 @@ def _biomarker_to_dict(b) -> dict:
         "panel_id": b.panel_id,
         "name": b.name,
         "display_name": b.display_name,
-        "value": b.value,
+        "value": finite_or_none(b.value),
         "unit": b.unit,
-        "ref_range_low": b.ref_range_low,
-        "ref_range_high": b.ref_range_high,
+        "ref_range_low": finite_or_none(b.ref_range_low),
+        "ref_range_high": finite_or_none(b.ref_range_high),
         "flag": b.flag,
     }
 
@@ -362,7 +364,7 @@ def _settings_with_defaults(stored: dict) -> dict:
     display = stored.get("display_units") or {}
     return {
         "dob": stored.get("dob"),
-        "height_cm": stored.get("height_cm"),
+        "height_cm": stored_height_cm(stored),
         "sex": stored.get("sex"),
         "display_units": {
             "weight": display.get("weight", "kg"),
@@ -504,8 +506,9 @@ async def api_stats_series(
     return {
         "metric": metric,
         "points": [
-            {"measured_at": r.measured_at, "value": r.value, "unit": r.unit}
+            {"measured_at": r.measured_at, "value": finite_or_none(r.value), "unit": r.unit}
             for r in rows_sorted
+            if finite_or_none(r.value) is not None
         ],
     }
 
@@ -1105,11 +1108,12 @@ async def api_biomarker_trend(
     points = [
         {
             "drawn_at": drawn_at,
-            "value": b.value,
+            "value": finite_or_none(b.value),
             "unit": b.unit,
             "flag": b.flag,
         }
         for b, drawn_at in trend
+        if finite_or_none(b.value) is not None
     ]
     units = [p["unit"] for p in points]
     canonical_low = canonical_high = None
@@ -1153,9 +1157,12 @@ async def api_biomarker_summary(
             ).fetchall()
         by_name: dict[str, list[dict]] = {}
         for r in rows:
+            value = finite_or_none(r["value"])
+            if value is None:
+                continue
             by_name.setdefault(r["name"], []).append({
                 "drawn_at": r["drawn_at"],
-                "value": float(r["value"]),
+                "value": value,
                 "unit": r["unit"],
                 "flag": r["flag"],
             })
@@ -1217,6 +1224,8 @@ async def api_labs_matrix(
                 bs = health_db.list_biomarkers_for_panel(conn, p.id)
                 values[p.id] = {}
                 for b in bs:
+                    if finite_or_none(b.value) is None:
+                        continue
                     meta = marker_meta.setdefault(
                         b.name,
                         {"display_name": b.display_name, "unit": b.unit, "units": {}},
@@ -1536,10 +1545,10 @@ async def api_dashboard(ctx: HealthContext = Depends(get_user_context)):
         # BMI is derived from latest weight + settings height.
         bmi: float | None = None
         weight = latest.get("weight")
-        height_cm = settings.get("height_cm")
+        height_cm = stored_height_cm(settings)
         if weight and height_cm:
             try:
-                bmi = compute_bmi(weight.value, float(height_cm))
+                bmi = finite_or_none(compute_bmi(weight.value, height_cm))
             except (TypeError, ValueError):
                 bmi = None
         alerts = []
@@ -3296,11 +3305,16 @@ def _framework_db_path(request: Request) -> Path:
 
 
 def _user_tz(request: Request, user_id: str) -> str | None:
+    """The user's live zone, or None when never chosen.
+
+    The live profile row, not the ``UserConfig`` loaded at web start: a zone
+    saved since then would otherwise stamp Garmin days in the old one
+    (ISSUE-1181), as the scheduler and skill paths do not.
+    """
     cfg = getattr(request.app.state, "istota_config", None)
-    if cfg is None:
+    if cfg is None or not hasattr(cfg, "resolve_user_timezone"):
         return None
-    uc = cfg.get_user(user_id) if hasattr(cfg, "get_user") else None
-    return (getattr(uc, "timezone", None) or None) if uc else None
+    return cfg.resolve_user_timezone(user_id, default="") or None
 
 
 # Garmin auth (status / connect / mfa / disconnect) moved to the

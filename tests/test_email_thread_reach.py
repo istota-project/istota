@@ -715,3 +715,59 @@ class TestTheSkillsChangelog:
         assert _fingerprint(config) is not None
         later = _run(config, lambda conn: _own_thread_turn(conn, ref="<later@example.com>"))
         assert CHANGELOG not in later["system"]
+
+
+TRANSCRIPT_RULE = "istota-skill tasks transcript"
+NO_FILE_HANDOVER_LINE = "Files cannot be handed over on this turn"
+
+
+def _shipped_guidelines(config, *names) -> None:
+    from pathlib import Path
+
+    repo = Path(__file__).resolve().parent.parent
+    guidelines = config.skills_dir.parent / "guidelines"
+    guidelines.mkdir(exist_ok=True)
+    for name in names:
+        text = (repo / "config" / "guidelines" / name).read_text(encoding="utf-8")
+        (guidelines / name).write_text(text, encoding="utf-8")
+
+
+class TestANarrowedTurnIsNotToldWhatItCannotReach:
+    """#1168: rule 5a and the guideline file-handover sections follow the reach,
+    as the workspace and tool lines already do (#1130)."""
+
+    def test_a_guest_turn_is_not_told_to_link_the_hosts_workspace(self, config):
+        _shipped_guidelines(config, "web.md")
+        system = _run(config, _talk_guest_turn)["system"]
+        assert NO_WORKSPACE_LINE in system
+        assert "## Response format (web)" in system
+        assert "%2FUsers%2Falice%2F" not in system
+        assert "## Handing over a file" not in system
+        assert "## Showing an image" not in system
+        assert system.count(NO_FILE_HANDOVER_LINE) == 1
+        assert "<!-- files -->" not in system
+
+    def test_control_the_hosts_own_web_turn_is(self, config):
+        _shipped_guidelines(config, "web.md")
+
+        def own_web_turn(conn, attachments=None) -> int:
+            room = db.create_web_chat_room(conn, "alice", "Solo")
+            return db.create_task(conn, prompt="what is on Thursday?", user_id="alice",
+                                  source_type="web", conversation_token=room.token)
+
+        system = _run(config, own_web_turn)["system"]
+        assert "%2FUsers%2Falice%2F" in system
+        assert "## Handing over a file\n" in system
+        assert "## Showing an image\n" in system
+        assert NO_FILE_HANDOVER_LINE not in system
+        assert "<!-- files -->" not in system
+
+    def test_a_correspondents_turn_is_not_told_to_read_transcripts(self, config):
+        seen = _run(config, _thread_turn)
+        assert "tasks" in seen["disabled"]
+        assert TRANSCRIPT_RULE not in seen["system"]
+
+    def test_control_the_hosts_own_turn_is(self, config):
+        seen = _run(config, _own_thread_turn)
+        assert "tasks" not in seen["disabled"]
+        assert TRANSCRIPT_RULE in seen["system"]
