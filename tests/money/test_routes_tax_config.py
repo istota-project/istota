@@ -1342,3 +1342,70 @@ class TestConfigTaxEarners:
         assert resp.status_code == 400
         assert named in resp.json()["error"]
         assert _tax_settings(ctx) == before
+
+
+_LOSS_LEDGER = '''2026-01-01 open Assets:Bank USD
+2026-01-01 open Income:Consulting USD
+2026-01-01 open Expenses:Business USD
+2026-03-10 * "Consulting"
+  Income:Consulting -5000 USD
+  Assets:Bank 5000 USD
+2026-03-11 * "Equipment"
+  Expenses:Business 25000 USD
+  Assets:Bank -25000 USD
+'''
+
+
+class TestYourOwnBusinessLoss:
+    """ISSUE-1172: a loss on your ledger reaches AGI, as a spouse's typed loss does."""
+
+    def test_query_returns_the_signed_net(self, ctx):
+        from istota.money.core.tax import query_se_income
+        ledger = ctx.data_dir / "main.beancount"
+        ledger.write_text(_LOSS_LEDGER)
+        config = TaxConfig(
+            tax_year=2026,
+            se_income_accounts=["Income:Consulting"],
+            se_expense_accounts=["Expenses:Business"],
+        )
+        assert query_se_income(ledger, config, 12) == pytest.approx(-20_000)
+
+    def test_an_expense_refund_adds_to_the_net(self, ctx):
+        # A refund larger than the spending leaves the expense account in
+        # credit, which lowers expenses rather than raising them.
+        from istota.money.core.tax import query_se_income
+        ledger = ctx.data_dir / "main.beancount"
+        ledger.write_text('''2026-01-01 open Assets:Bank USD
+2026-01-01 open Income:Consulting USD
+2026-01-01 open Expenses:Business USD
+2026-03-10 * "Consulting"
+  Income:Consulting -1000 USD
+  Assets:Bank 1000 USD
+2026-03-11 * "Refund of last year's equipment"
+  Expenses:Business -200 USD
+  Assets:Bank 200 USD
+''')
+        config = TaxConfig(
+            tax_year=2026,
+            se_income_accounts=["Income:Consulting"],
+            se_expense_accounts=["Expenses:Business"],
+        )
+        assert query_se_income(ledger, config, 12) == pytest.approx(1_200)
+
+    def test_your_business_loss_reduces_agi_like_a_spouses(self, ctx, client, monkeypatch):
+        from datetime import date
+        from istota.money import routes
+        ledger = ctx.data_dir / "main.beancount"
+        ledger.write_text(_LOSS_LEDGER)
+        monkeypatch.setattr(routes, "_resolve_user_ledger", lambda *_: ledger)
+        monkeypatch.setattr(routes, "_resolve_today", lambda *_: date(2027, 1, 10))
+        config_store.save_tax(ctx.db_path, TaxConfig(
+            tax_year=2026, filing_status="mfj",
+            spouse=EarnerInputs(wages=150_000),
+            se_income_accounts=["Income:Consulting"],
+            se_expense_accounts=["Expenses:Business"],
+        ))
+        body = client.get(f"{API}/tax/estimate?quarter=4&year=2026").json()
+        assert body["earners"]["you"]["se_income_annualized"] == pytest.approx(-20_000)
+        assert body["earners"]["you"]["se_tax"] == 0
+        assert body["federal_agi"] == pytest.approx(130_000)

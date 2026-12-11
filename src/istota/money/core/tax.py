@@ -716,7 +716,7 @@ def _earner_figures(
 ) -> dict:
     """One spouse's annualized income and their own Schedule SE.
 
-    SE income annualizes by 12 / months, keeping a negative YTD negative. W-2
+    SE income annualizes by 12 / months; a loss stays at its YTD figure. W-2
     wages and withholding project from ``months`` to the earner's own
     ``w2_months``, never below YTD. Box 3 left unset is box 1.
     """
@@ -1188,7 +1188,8 @@ def query_se_income(
     5 includes Jan–May. Callers pass the annualization span
     (``annualization_months(...)``) so the queried income period matches the
     period the estimate annualizes from. ``from_month`` is the first month to
-    include. Returns net SE income as a positive number, in USD.
+    include. Returns the signed net in USD: a loss is negative, so it reaches
+    AGI and QBI the way a spouse's typed loss does (Schedule 1, line 3).
 
     A USD posting counts as posted. Any other converts on its own date, at the
     rate the ledger records for it: its cost or ``@`` price (its weight), else
@@ -1247,9 +1248,10 @@ def query_se_income(
                 f"{TAX_CURRENCY} on or before the posting date. Add one so the "
                 f"estimate can count them."
             )
-        return abs(amount)
+        return amount
 
-    # Income accounts are negative in beancount; total() takes the magnitude.
-    revenue = total(config.se_income_accounts, "income")
+    # Income postings are credits (negative), so revenue is the negated sum. A
+    # refund leaving an expense account in credit lowers expenses.
+    revenue = -total(config.se_income_accounts, "income")
     expenses = total(config.se_expense_accounts, "expenses")
-    return float(max(Decimal(0), revenue - expenses))
+    return float(revenue - expenses)
