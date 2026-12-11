@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **An invoice PDF prints its amounts in the currency its entity bills in.** Every amount on the PDF had a `$` in front of it, so an entity set to EUR sent its clients a bill in dollars while the payment was booked in euros. EUR, GBP and USD print with their symbol, any other currency with its code (`CHF 1,200.00`).
 - **`istota-stack update` no longer moves a stack that follows main back to the last release.** With no tag it now leaves a deployment on a later commit than the newest release as it is, says so, and names `update --unsigned latest` and `update <tag>`. Before, it installed the release over every fix merged since.
 - **The browser stays down after `istota-stack down`.** The browser watchdog read the removed container as unhealthy, sent an alert and started the browser again two minutes later. It now does nothing while the stack's daemon is not running or there is no browser container.
 - **The example config states the real pending-task timeout.** `config.example.toml` called 24 hours the default for failing a task stuck in the queue and set it, while the default is 2, so a config copied from it waited a day before telling the user. It now says and sets 2.
