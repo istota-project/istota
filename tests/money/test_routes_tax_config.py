@@ -559,6 +559,31 @@ class TestPayrollOverrideCanBeCleared:
         assert payroll["ss_rate"]["value"] == 0.2
 
 
+class TestChangingTheYearLeavesPayrollOverrides:
+    """ISSUE-1153: the payroll overrides belong to the year they were entered for."""
+
+    def test_changing_the_year_does_not_carry_payroll_overrides(self, ctx, client):
+        client.put(f"{API}/config/tax", json={"tax_year": 2025})
+        assert client.put(
+            f"{API}/config/tax/years/2025", json={"ss_wage_base": 176100},
+        ).status_code == 200
+        client.put(f"{API}/config/tax", json={"tax_year": 2026})
+        rows = {r["tax_year"]: r for r in config_store.list_tax_year_rates(ctx.db_path)}
+        assert 2026 not in rows or rows[2026]["ss_wage_base"] is None, rows.get(2026)
+        assert rows[2025]["ss_wage_base"] == 176100
+        payroll = client.get(f"{API}/config/tax/resolved").json()["payroll"]
+        assert payroll["ss_wage_base"]["value"] == 184_500
+        assert payroll["ss_wage_base"]["overridden"] is False
+
+    def test_changing_the_year_does_not_overwrite_the_new_years_own_override(self, ctx, client):
+        client.put(f"{API}/config/tax", json={"tax_year": 2025})
+        client.put(f"{API}/config/tax/years/2025", json={"ss_wage_base": 176100})
+        client.put(f"{API}/config/tax/years/2026", json={"ss_rate": 0.124, "ss_wage_base": 184500})
+        client.put(f"{API}/config/tax", json={"tax_year": 2026})
+        rows = {r["tax_year"]: r for r in config_store.list_tax_year_rates(ctx.db_path)}
+        assert rows[2026]["ss_wage_base"] == 184500, rows[2026]
+
+
 class TestJurisdictionsRequiresAuth:
     def test_route_carries_the_auth_dependency(self):
         # Every other money route chains to require_auth via get_user_config;

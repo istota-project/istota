@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Changing the tax year no longer copies last year's payroll overrides onto the new year.** A Social Security wage base or payroll rate entered for one year was filed under the new year when you switched the year on the Taxes settings page, with `istota money tax set --tax-year` or by a config import, replacing any the new year already had. Overrides now stay with the year they were entered for.
 - **A loss on your own business now lowers the tax estimate.** The estimate counted a loss in your ledger as zero, while a loss typed in for a spouse was counted, so a joint return with your loss and your spouse's wages was figured on too much income. Your loss now reduces AGI and offsets a spouse's business profit, as on the return (Schedule 1, line 3).
 - **A business loss no longer lowers the Pennsylvania estimate.** Pennsylvania's starting income now counts a business loss, yours or a spouse's, as zero, since a loss offsets neither wages nor the other spouse's income there (PA-40, Line 9). Before, a spouse's $20,000 loss against $100,000 of wages put the Pennsylvania tax $614 too low.
 - **`istota-stack update` no longer moves a stack that follows main back to the last release.** With no tag it now leaves a deployment on a later commit than the newest release as it is, says so, and names `update --unsigned latest` and `update <tag>`. Before, it installed the release over every fix merged since.
