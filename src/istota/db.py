@@ -1308,12 +1308,6 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
     _migrate_web_chat_rooms_peruser(conn)
     _migrate_room_read_state_peruser(conn)
     _migrate_room_members(conn)
-    # After `_migrate_room_members`, not before: the backfill reads
-    # `default_web_room`, whose "a room somebody else reads" arm asks
-    # `list_room_members` — so running it first would see an unfolded membership
-    # table, judge a shared room private, and pin exactly the room ISSUE-473
-    # exists to keep out.
-    _migrate_default_room(conn)
     # Last of the `messages` migrations, so it does not attribute rows the
     # cleanup passes above are about to delete. Ordering only — deliberately not
     # gated on their markers: those re-arm on failure, and blocking attribution
@@ -1337,6 +1331,12 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
     _migrate_room_group(conn)
     _migrate_group_owned_rooms(conn)
     _migrate_room_incognito(conn)
+    # After every migration that shapes a room, since the backfill reads them
+    # all through `default_web_room`: membership (a shared room judged private
+    # is the one ISSUE-473 keeps out), `room_participants` and
+    # `rooms.incognito`. Run before any of them, it failed on every upgrade from
+    # before those existed and pinned a restart later (ISSUE-1254).
+    _migrate_default_room(conn)
     # ISSUE-612. Nothing to backfill: no earlier row recorded its mail.
     _add_columns(conn, "messages", {"outgoing_mail": "TEXT"})
     # Hidden email threads, stage 3. A row from before it renders the card from
@@ -4426,7 +4426,41 @@ def ensure_default_web_chat_room(
 
     A user whose only rooms are shared or machine-owned gets a private
     `general`, which is the old behaviour and the right answer for delivery.
+
+    **The ladder is read under the writer lock** (ISSUE-1255). Its reads are
+    plain SELECTs, which lock nothing, and its callers are in two processes and
+    several threads, so two first deliveries both read "create" and the user got
+    two `general` rooms. Holding the lock from the first read makes the second
+    caller wait and then read the room the first one made. On a connection not
+    already in a transaction this owns the transaction and commits it, so the
+    lock spans only this step; inside a caller's transaction it takes the lock
+    there and leaves the commit to the caller, which after an explicit `BEGIN`
+    and reads must be ready to retry on a stale snapshot. An existing handle is
+    answered before the lock: that rung writes nothing, and it is what nearly
+    every delivery gets.
     """
+    rung, found = _default_web_room_rung(conn, user_id)
+    if rung == "handle":
+        return found
+    owns_transaction = not conn.in_transaction
+    if owns_transaction:
+        conn.execute("BEGIN IMMEDIATE")
+    else:
+        conn.execute("UPDATE web_chat_rooms SET id = id WHERE 0")
+    try:
+        handle = _ensure_default_web_chat_room_locked(conn, user_id)
+    except BaseException:
+        if owns_transaction:
+            conn.rollback()
+        raise
+    if owns_transaction:
+        conn.commit()
+    return handle
+
+
+def _ensure_default_web_chat_room_locked(
+    conn: sqlite3.Connection, user_id: str,
+) -> WebChatRoom:
     # The configured room first, and *before* `default_web_room` rather than
     # through it. The lookup can only return a room the user already has a
     # usable web view of, so asking it first would let the heuristic answer over

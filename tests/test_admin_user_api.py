@@ -256,6 +256,20 @@ class TestGet:
         data = (await client.get(URL + "/bob")).json()
         assert data["whatsapp"]["status"] == "opted_out"
 
+    async def test_last_login_and_last_seen_are_utc_instants(self, client, configured):
+        # Stored naive UTC must reach the browser marked Z, or it is read as local time (#1211).
+        with db.get_db(configured._config.db_path) as conn:
+            db.set_whatsapp_binding(conn, "bob", bootstrap_phone_number="+15550100002", bsuid="US.1")
+            conn.execute("UPDATE whatsapp_user_bindings SET last_seen_at = '2026-12-11 15:00:00' WHERE user_id = 'bob'")
+            conn.execute("UPDATE web_auth_identities SET last_login_at = '2026-12-11 15:00:00.123456' "
+                         "WHERE user_id = 'bob'")
+            conn.commit()
+        listed = (await client.get(URL)).json()["users"]
+        assert next(u for u in listed if u["user_id"] == "bob")["identity"]["last_login_at"] == "2026-12-11T15:00:00Z"
+        data = (await client.get(URL + "/bob")).json()
+        assert data["identity"]["last_login_at"] == "2026-12-11T15:00:00Z"
+        assert data["whatsapp"]["last_seen_at"] == "2026-12-11T15:00:00Z"
+
 
 class TestPatch:
     async def test_partial_write_touches_only_given_keys(self, client, configured):

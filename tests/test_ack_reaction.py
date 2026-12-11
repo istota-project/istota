@@ -452,6 +452,7 @@ class TestTheSidecarReacts:
             " answers.push(Object.assign({type: t}, f)); return true; }};"
             + remembered +
             "const s = new m.Session(link);"
+            "s.open = true;"
             "s.sock = {sendMessage: async (to, c) => {"
             " sends.push({to, content: c}); return {key: {id: 'r' + sends.length}}; }};"
             f"s.react({json.dumps(payload)}).then(() =>"

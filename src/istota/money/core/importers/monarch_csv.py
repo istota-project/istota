@@ -1,4 +1,8 @@
-"""Monarch Money CSV import source."""
+"""Monarch Money CSV import source.
+
+Read as ``utf-8-sig``: an export saved again as "CSV UTF-8" from Excel or
+Numbers starts with a byte order mark, which would stick to ``Date`` (ISSUE-1226).
+"""
 
 from __future__ import annotations
 
@@ -15,7 +19,7 @@ MONARCH_CSV_COLUMNS = {"Date", "Merchant", "Category", "Account", "Amount"}
 def detect_monarch_csv(file_path: Path) -> bool:
     """Check if a CSV file has Monarch Money column headers."""
     try:
-        with open(file_path, newline="", encoding="utf-8") as f:
+        with open(file_path, newline="", encoding="utf-8-sig") as f:
             reader = csv.reader(f)
             header = next(reader, None)
             if header is None:
@@ -38,7 +42,7 @@ def parse_monarch_csv(
 
     transactions = []
 
-    with open(file_path, newline="", encoding="utf-8") as f:
+    with open(file_path, newline="", encoding="utf-8-sig") as f:
         reader = csv.DictReader(f)
         for row in reader:
             date_str = row.get("Date", "")

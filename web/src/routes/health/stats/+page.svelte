@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onDestroy, onMount, untrack } from 'svelte';
+  import { latest } from '@minot/ui/ui/latest';
   import { page } from '$app/state';
   import { createUrlSelection } from '$lib/navigation/urlSelection.svelte';
   import { theme } from '$lib/stores/theme';
@@ -140,21 +141,26 @@
     return new Date(Date.now() - days * 86400 * 1000).toISOString();
   }
 
+  const loads = latest();
+  onDestroy(() => loads.dispose());
+
   async function load() {
+    const current = loads.next();
     loading = true;
     error = '';
     try {
       const since = rangeSince(range);
-      const [latest, ss] = await Promise.all([
+      const [recent, ss] = await Promise.all([
         listHealthStats({ limit: 1000 }).then((r) => r.stats),
         settings ? Promise.resolve({ settings }) : getHealthSettings(),
       ]);
+      if (!current()) return;
       settings = ss.settings;
       // Determine which metrics have any data.
-      const seen = new Set(latest.map((s) => s.metric));
+      const seen = new Set(recent.map((s) => s.metric));
       const series: Record<string, { measured_at: string; value: number; unit: string }[]> = {};
       const latestMap: Record<string, HealthStat> = {};
-      for (const s of latest) {
+      for (const s of recent) {
         const prev = latestMap[s.metric];
         if (!prev || s.measured_at > prev.measured_at) latestMap[s.metric] = s;
       }
@@ -166,14 +172,16 @@
           return [m, resp.points] as const;
         }),
       );
+      if (!current()) return;
       for (const [m, points] of results) {
         series[m] = points;
       }
       seriesByMetric = series;
     } catch (e) {
+      if (!current()) return;
       error = e instanceof Error ? e.message : 'Failed to load stats';
     } finally {
-      loading = false;
+      if (current()) loading = false;
     }
   }
 

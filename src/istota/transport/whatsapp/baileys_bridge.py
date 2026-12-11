@@ -2429,10 +2429,10 @@ class BaileysBridge:
         # from then on every send reaches `writer.write` and settles `unknown`,
         # the one ledger state an operator cannot resolve, on a `logical_key`
         # that is UNIQUE and never deleted. The same read covers a host that
-        # has never paired: the sidecar's own `not_connected` guard does not,
-        # because `open_()` assigns `this.sock` from `makeWASocket` before the
-        # connection opens, and every answer past that guard is
-        # `definite: false`.
+        # has never paired: a sidecar older than ISSUE-1227 let a send through
+        # to a socket `open_()` had made but not opened, and every answer
+        # past that guard is `definite: false`; a current one refuses it
+        # itself, so this is the daemon's half of the same rule.
         #
         # **`session_is_registered`, not `dir_holds_a_session`, and the
         # difference is the whole of whether this works on the shape that
@@ -4701,13 +4701,13 @@ class BaileysBridge:
         # bridge a clear latch against a directory the previous process
         # emptied — the same `unknown` rows again, now for the life of the
         # deployment rather than of one process. A host that has never paired
-        # is the same state with no re-pair behind it, and the sidecar's own
-        # `not_connected` guard does not answer it: `open_()` assigns
-        # `this.sock` from `makeWASocket` before the connection opens, so the
-        # guard passes and every answer past it — a throw, a reply with no
+        # is the same state with no re-pair behind it. A sidecar older than
+        # ISSUE-1227 let a send through to a socket `open_()` had made but not
+        # opened, and every answer past that — a throw, a reply with no
         # message id, a hang the daemon ends at `send_timeout` with the write
-        # mark set — is ambiguous. `start()` therefore seeds the latch from
-        # the directory itself, which is evidence a fresh process has.
+        # mark set — is ambiguous. A current sidecar refuses it definitely;
+        # `start()` still seeds the latch from the directory itself, which is
+        # evidence a fresh process has, as the daemon's half of that rule.
         #
         # Gating on `self._status.ready` instead would cover both and is
         # deliberately not done: `_handle_fatal` states that a transient fatal
@@ -4722,10 +4722,10 @@ class BaileysBridge:
         if self._status.fatal_is_permanent or self._session_unpaired:
             return proto.local_failure(proto.REASON_SESSION_FATAL, definite=True)
         # **A latched replaced connection** (ISSUE-553). The sidecar holds no
-        # socket during the hold and answers `not_connected` itself, but a
-        # probe assigns its socket before the connection opens, and a send
-        # reaching that one is answered ambiguously and settles `unknown`. A
-        # probe that opens sends `ready`, which lifts this.
+        # socket during the hold and answers `not_connected` itself, and since
+        # ISSUE-1227 also refuses a probe's socket that has not opened; this
+        # latch is the daemon's half, for a sidecar older than that. A probe
+        # that opens sends `ready`, which lifts this.
         if self._status.connection_replaced_latched and not self._status.ready:
             return proto.local_failure(
                 proto.REASON_CONNECTION_REPLACED, definite=True,

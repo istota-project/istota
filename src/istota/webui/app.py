@@ -3445,7 +3445,7 @@ def _admin_identity_view(identity):
     if identity is None:
         return None
     return {"email": identity.email, "disabled": identity.disabled,
-            "last_login_at": identity.last_login_at}
+            "last_login_at": _iso_utc(identity.last_login_at)}
 
 
 @api_router.get("/admin/users")
@@ -3621,7 +3621,7 @@ def _whatsapp_view(binding) -> dict:
         "identity": user_profiles.mask_whatsapp_identifier(identity) if identity else None,
         # The stamp asserts nothing on a row with no identity (`WhatsAppBinding`).
         "provider": binding.provider if identity else None,
-        "last_seen_at": binding.last_seen_at if binding else None,
+        "last_seen_at": _iso_utc(binding.last_seen_at) if binding else None,
     }
 
 

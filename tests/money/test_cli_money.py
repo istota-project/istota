@@ -629,6 +629,33 @@ class TestOperationalPassthrough:
         rc = cli_money.dispatch_operational("balances", ["--account", "Foo"], object())
         assert rc == 2
 
+    @pytest.mark.parametrize("command,flag,args", [
+        ("lots", "money_tax", ["AAPL"]),
+        ("wash-sales", "money_wash_sales", []),
+    ])
+    def test_experimental_gate_reads_the_operator_config(
+        self, patched_loader, monkeypatch, tmp_path, command, flag, args,
+    ):
+        """The operator's shell has no ISTOTA_EXPERIMENTAL_FEATURES; the flag
+        in config.toml is what `istota experimental list` reports as on."""
+        from istota.config import Config, ExperimentalConfig
+
+        monkeypatch.delenv("ISTOTA_EXPERIMENTAL_FEATURES", raising=False)
+        monkeypatch.setattr("istota.money.load_user_secrets", lambda *a, **k: None)
+
+        def run(features):
+            config = Config(
+                db_path=tmp_path / "istota.db",
+                experimental=ExperimentalConfig(features=features),
+            )
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                cli_money.dispatch_operational(command, ["-u", "alice", *args], config)
+            return out.getvalue() + err.getvalue()
+
+        assert "not enabled on this instance" in run([])
+        assert "not enabled on this instance" not in run([flag])
+
     def test_is_operational(self):
         assert cli_money.is_operational("invoice")
         assert cli_money.is_operational("list")
