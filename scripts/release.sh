@@ -286,7 +286,8 @@ TITLE="Release $TAG"
 # it, verbatim cleanup does not add one back, and git appends the signature
 # straight after the message, where `git verify-tag` cannot find it.
 TAG_MSG=$(mktemp)
-trap 'rm -f "$TAG_MSG"' EXIT
+TAG_SIGNERS=$(mktemp)
+trap 'rm -f "$TAG_MSG" "$TAG_SIGNERS"' EXIT
 printf '%s\n\n%s\n' "$TITLE" "$NOTES" > "$TAG_MSG"
 git tag -s "$TAG" --cleanup=verbatim -F "$TAG_MSG"
 # Read once and tested as text: under pipefail a `cat-file | grep -q` fails
@@ -296,9 +297,24 @@ if ! grep -qx -- '-----BEGIN SSH SIGNATURE-----' <<<"$TAG_BODY"; then
   echo "the signature on $TAG is not on a line of its own; not pushing" >&2
   exit 1
 fi
-git verify-tag "$TAG" >/dev/null 2>&1 || {
-  echo "warning: git verify-tag $TAG fails locally; add your key to gpg.ssh.allowedSignersFile to check it" >&2
-}
+# Every install verifies the tag against the key it trusts, and a release moves
+# that key only through a rotation record leading to host/release-signing-key.pub
+# (host/release-keys/). A tag that does not verify against that file as it
+# stands in the tagged commit would be refused everywhere. Checked as an
+# install checks it: no global or system git config, OpenPGP and X.509 off.
+RELEASE_KEY="$(git show "${TAG}:host/release-signing-key.pub" 2>/dev/null | head -n 1)" || RELEASE_KEY=""
+printf 'releases namespaces="git,istota-images" %s\n' "$RELEASE_KEY" > "$TAG_SIGNERS"
+if [ -z "$RELEASE_KEY" ] || ! GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git \
+    -c gpg.format=ssh \
+    -c "gpg.ssh.allowedSignersFile=${TAG_SIGNERS}" \
+    -c gpg.openpgp.program=false \
+    -c gpg.x509.program=false \
+    verify-tag "$TAG" >/dev/null 2>&1; then
+  echo "$TAG does not verify against host/release-signing-key.pub in the tagged commit; not pushing." >&2
+  echo "Every install would refuse it. The commit and the tag are local: delete the tag (git tag -d $TAG)," >&2
+  echo "set user.signingkey to the key in host/release-signing-key.pub, and sign it again." >&2
+  exit 1
+fi
 git push --follow-tags
 
 echo

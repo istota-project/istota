@@ -3,12 +3,15 @@
 A record is `host/release-keys/NNNN.rotation`: four lines naming the outgoing
 key's fingerprint and the incoming key, signed by both with `ssh-keygen -Y
 sign` in the istota-key-rotation namespace. `tests/test_release_key_rotation.py`
-and the first-boot runs in `tests/test_host_units.py` both write them here.
+and the first-boot runs in `tests/test_host_units.py` both write them here;
+`chain` checks a tree's records, the project's own and the ones
+`scripts/rotate-release-key.sh` writes.
 """
 
 from __future__ import annotations
 
 import subprocess
+import tempfile
 from pathlib import Path
 
 NAMESPACE = "istota-key-rotation"
@@ -61,3 +64,53 @@ def write_record(
         if which not in unsigned:
             sign(record, key, directory / f"{name}.{which}.sig")
     return record
+
+
+def line_fp(line: str) -> str:
+    """The fingerprint of a key given as one public key line."""
+    out = subprocess.run(
+        ["ssh-keygen", "-l", "-E", "sha256", "-f", "-"],
+        input=line + "\n", capture_output=True, text=True, check=True,
+    )
+    return out.stdout.split()[1]
+
+
+def _verified(record: Path, key: str, principal: str, sig: Path) -> bool:
+    with tempfile.TemporaryDirectory() as scratch:
+        signers = Path(scratch) / "signers"
+        signers.write_text(f'{principal} namespaces="{NAMESPACE}" {key}\n')
+        with record.open("rb") as data:
+            result = subprocess.run(
+                ["ssh-keygen", "-Y", "verify", "-f", str(signers), "-I", principal,
+                 "-n", NAMESPACE, "-s", str(sig)],
+                stdin=data, capture_output=True,
+            )
+    return result.returncode == 0
+
+
+def chain(directory: Path, first_key: str) -> tuple[list[str], str]:
+    """Follow the records in `directory` (host/release-keys/) from
+    `first_key`, checking each as strictly as an install's walk: sequences
+    contiguous from 1, the exact four-line form, `from` the key before it,
+    both signatures good. Returns the `from` fingerprints in sequence order
+    and the key the chain ends at."""
+    names = sorted(p.name for p in directory.glob("[0-9][0-9][0-9][0-9].rotation")) if directory.is_dir() else []
+    froms: list[str] = []
+    current = first_key
+    for index, name in enumerate(names, start=1):
+        assert name == f"{index:04d}.rotation", names
+        record = directory / name
+        text = record.read_text()
+        lines = text.split("\n")
+        assert len(lines) == 5 and lines[4] == "", f"{name} is not four LF-terminated lines"
+        version, sequence, from_line, to_line = lines[:4]
+        assert version == "istota-release-key-rotation 1", name
+        assert sequence == f"sequence {index}", name
+        assert from_line == f"from {line_fp(current)}", f"{name} does not follow from the key before it"
+        assert to_line.startswith("to ") and to_line == to_line.rstrip(), name
+        new = to_line[3:]
+        assert _verified(record, current, "rotation-from", directory / f"{name}.from.sig"), f"{name}.from.sig"
+        assert _verified(record, new, "rotation-to", directory / f"{name}.to.sig"), f"{name}.to.sig"
+        froms.append(line_fp(current))
+        current = new
+    return froms, current

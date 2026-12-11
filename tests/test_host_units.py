@@ -2880,6 +2880,10 @@ class TestTheFirstBootFollowsARotation:
 
 RELEASE_KEY_FILE = HOST / "release-signing-key.pub"
 RELEASE_KEY_FINGERPRINT = "SHA256:msQ02X7UFfotEHfGWtElonM/WEQxCXCMBdLhBAjsX88"
+# The key v0.44.0 to v0.54.0 were signed with: host/release-keys/ starts here.
+FIRST_RELEASE_KEY = (
+    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIM8wnX7YSjgMETMV8EOf/hQ6J5HpZsw9WfY/r0Glfq4z istota-releases"
+)
 MAC_STACK = HOST / "mac" / "istota-stack"
 # The Mac's own bash is 3.2, and newest_release_tag runs there too.
 BASH = "/bin/bash" if Path("/bin/bash").exists() else "bash"
@@ -2914,7 +2918,8 @@ class TestTheProjectReleaseKey:
         text = RELEASE_KEY_FILE.read_text()
         assert text.endswith("\n") and text.count("\n") == 1
         kind, blob, comment = _release_key().split(" ")
-        assert kind == "ssh-ed25519"
+        # ed25519 signed v0.44.0 to v0.54.0; RSA-4096 is the interim key after.
+        assert kind in ("ssh-ed25519", "ssh-rsa")
         # Not the key file's own comment, an address the private-data scan reads.
         assert comment == "istota-releases"
 
@@ -2937,6 +2942,26 @@ class TestTheProjectReleaseKey:
     def test_the_management_role_defaults_to_it(self):
         defaults = yaml.safe_load((REPO / "ansible" / "defaults" / "main.yml").read_text())
         assert defaults["istota_release_signing_key"] == _release_key()
+
+    @pytest.mark.skipif(shutil.which("ssh-keygen") is None, reason="needs ssh-keygen")
+    def test_the_rotation_records_lead_from_the_first_key_to_this_one(self):
+        """Every record in host/release-keys/ follows from the key before it,
+        signed by both keys, and the last one names this key. With no records,
+        this key is still the first one."""
+        _, head = rotation.chain(HOST / "release-keys", FIRST_RELEASE_KEY)
+        assert head == _release_key()
+
+    @pytest.mark.skipif(shutil.which("ssh-keygen") is None, reason="needs ssh-keygen")
+    @pytest.mark.parametrize("script", [REPO / "install.sh", MAC_STACK])
+    def test_the_superseded_list_is_the_records_from_keys(self, script):
+        froms, _ = rotation.chain(HOST / "release-keys", FIRST_RELEASE_KEY)
+        (value,) = re.findall(r"^SUPERSEDED_SIGNING_KEYS='([^'\n]*)'$", script.read_text(), re.MULTILINE)
+        assert value == " ".join(froms)
+
+    def test_the_records_directory_says_what_it_holds(self):
+        readme = (HOST / "release-keys" / "README.md").read_text()
+        assert "docs/deployment/security.md" in readme
+        assert "scripts/rotate-release-key.sh" in readme
 
     @pytest.mark.skipif(shutil.which("ssh-keygen") is None, reason="needs ssh-keygen")
     def test_the_documented_fingerprint_command_reads_allowed_signers(self, tmp_path):
