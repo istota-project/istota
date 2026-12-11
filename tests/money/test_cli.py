@@ -1450,6 +1450,34 @@ class TestSyncMonarchInvoiceMatching:
         assert self._invoice_status(runner, tmp_path, obj) == "paid"
 
     @patch("istota.money.core.invoicing.generate_invoice_pdf")
+    def test_a_manual_item_invoice_is_settled_by_its_payment(self, mock_pdf, runner, tmp_path):
+        """ISSUE-1221: a `--item` line is a `_manual` entry, which no service
+        names, and the eligibility check dropped the whole invoice for it."""
+        obj = self._ctx(tmp_path)
+        _invoke(runner, ["invoice", "create", "acme", "-s", "dev", "-q", "4",
+                         "--item", '"March retainer" 600'],
+                tmp_path=tmp_path, obj=obj)
+        assert self._invoice_status(runner, tmp_path, obj) == "outstanding"
+
+        out = self._sync(runner, tmp_path, obj, [self._credit(1200.00)])
+        matching = out["profiles"][0]["invoice_matching"]
+        assert [m["invoice_number"] for m in matching["matched"]] == ["INV-000001"]
+        assert self._invoice_status(runner, tmp_path, obj) == "paid"
+
+    @patch("istota.money.core.invoicing.generate_invoice_pdf")
+    def test_an_invoice_with_an_unconfigured_service_is_not_matched(
+        self, mock_pdf, runner, tmp_path,
+    ):
+        obj = self._ctx(tmp_path)
+        _invoke(runner, ["invoice", "create", "acme", "-s", "dev", "-q", "8"],
+                tmp_path=tmp_path, obj=obj)
+        _set_entry(obj.data_dir, 0, service="retired")
+
+        out = self._sync(runner, tmp_path, obj, [self._credit(1200.00)])
+        assert "invoice_matching" not in out["profiles"][0]
+        assert self._invoice_status(runner, tmp_path, obj) == "outstanding"
+
+    @patch("istota.money.core.invoicing.generate_invoice_pdf")
     def test_no_ledger_posting_on_the_auto_match(self, mock_pdf, runner, tmp_path):
         """The sync already booked the income; matching must not book it again.
 

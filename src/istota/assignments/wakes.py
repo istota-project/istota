@@ -710,7 +710,7 @@ def _finish(
     # 8. End the wake row.
     store.update_wake(
         conn, wake.id, ended_at=iso_z(now), outcome=wake_outcome, summary=_summary(task),
-        progress_signals=signals, cost_usd=_wake_cost(conn, assignment.id, wake.task_id),
+        progress_signals=signals, cost_usd=budget.wake_cost(conn, wake.id),
     )
 
     if completion == "completed":
@@ -851,18 +851,6 @@ def _thrash_target(conn: sqlite3.Connection, assignment_id: int, wake_id: int) -
                 and all(attempt.outcome == "failed" for attempt in last)):
             return target
     return None
-
-
-def _wake_cost(conn: sqlite3.Connection, assignment_id: int, task_id: int | None) -> float | None:
-    """What this wake's task spent, copied onto the wake row for the timeline."""
-    if task_id is None:
-        return None
-    row = conn.execute(
-        "SELECT COUNT(*), COALESCE(SUM(cost_usd), 0.0) FROM task_usage"
-        " WHERE assignment_id = ? AND task_id = ?",
-        (assignment_id, task_id),
-    ).fetchone()
-    return float(row[1]) if row[0] else None
 
 
 def _raise_budget_low(

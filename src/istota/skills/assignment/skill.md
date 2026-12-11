@@ -94,7 +94,7 @@ istota-skill assignment report "First written quote received"
 istota-skill assignment complete --evidence "quotes.csv has three quotes with sources and dates"
 ```
 
-- `next` is a request the host applies when the wake ends. A later `next` in the same wake replaces it. A time sooner than the minimum interval is moved to it, and one past the deadline to the deadline; the answer says which (`clamped`). `--progress` is kept with the wake and is not evidence.
+- `next` is a request the host applies when the wake ends. A later `next` in the same wake replaces it. A time sooner than the minimum interval is moved to it, and one past a deadline still ahead to the deadline; the answer says which (`clamped`). `--progress` is kept with the wake and is not evidence.
 - `complete` is a proposal too: the host checks the done-when items after the wake, refuses it while a mechanical item fails, and otherwise asks the user unless the charter completes on its own.
 - `handoff` returns the hand-off's id. Quote the step as one argument.
 - `report` and `handoff` are refused once the assignment is completed or abandoned.

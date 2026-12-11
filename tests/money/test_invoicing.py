@@ -255,7 +255,8 @@ class TestGenerateInvoice:
         company = CompanyConfig(name="My Co")
         services = {"dev": ServiceConfig(key="dev", display_name="Development", rate=150)}
 
-        invoice = generate_invoice(entries, "Services", client, company, services, 1, date(2026, 3, 1))
+        invoice = generate_invoice(entries, "Services", client, company, services, 1,
+                                   date(2026, 3, 1), currency="USD")
         assert invoice.number == "INV-000001"
         assert invoice.total == 1200
         assert invoice.due_date == date(2026, 3, 31)
@@ -269,13 +270,102 @@ class TestGenerateInvoiceHtml:
         inv = Invoice(
             number="INV-000001", date=date(2026, 3, 1),
             due_date=date(2026, 3, 31), client=client, company=company,
-            items=items, total=1200,
+            items=items, total=1200, currency="USD",
         )
         html = generate_invoice_html(inv)
         assert "INVOICE" in html
         assert "INV-000001" in html
         assert "Acme Corp" in html
         assert "$1,200.00" in html
+
+
+class TestInvoiceCurrency:
+    """ISSUE-1209: the PDF printed `$` before every amount whatever currency
+    the invoice's entity bills in."""
+
+    def _setup(self, tmp_path, monkeypatch, currency_lines):
+        from istota.money.core import invoicing as invoicing_mod
+
+        config_file = tmp_path / "invoicing.toml"
+        config_file.write_text(
+            f'accounting_path = "{tmp_path}"\n'
+            'invoice_output = "invoices"\n'
+            'next_invoice_number = 1\n'
+            f'{currency_lines["default"]}\n\n'
+            f'[company]\nname = "My Co"\n{currency_lines["entity"]}\n\n'
+            '[clients.acme]\nname = "Acme GmbH"\nterms = 30\n\n'
+            '[services.dev]\ndisplay_name = "Development"\nrate = 150\ntype = "hours"\n'
+        )
+        rendered = []
+
+        def fake_pdf(html, output_path, **kwargs):
+            rendered.append(html)
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+            output_path.write_bytes(b"%PDF-1.4")
+
+        monkeypatch.setattr(invoicing_mod, "generate_invoice_pdf", fake_pdf)
+        return config_file, parse_invoicing_config(config_file), rendered
+
+    def test_a_euro_entity_invoice_is_printed_in_euros(self, tmp_path, monkeypatch):
+        from istota.money.core.invoicing import generate_invoices_for_period
+        from istota.money.work import add_work_entry
+
+        config_file, config, rendered = self._setup(
+            tmp_path, monkeypatch, {"default": "", "entity": 'currency = "EUR"'},
+        )
+        add_work_entry(tmp_path, "2026-03-10", "acme", "dev", qty=8)
+
+        generate_invoices_for_period(
+            config=config, config_path=config_file,
+            accounting_path=tmp_path, data_dir=tmp_path,
+        )
+
+        (html,) = rendered
+        assert "$" not in html
+        assert "€1,200.00" in html
+        assert "€150.00" in html
+
+    def test_a_manual_invoice_takes_the_default_currency(self, tmp_path, monkeypatch):
+        from istota.money.core.invoicing import create_manual_invoice
+
+        config_file, config, rendered = self._setup(
+            tmp_path, monkeypatch, {"default": 'currency = "GBP"', "entity": ""},
+        )
+        create_manual_invoice(
+            config=config, data_dir=tmp_path, accounting_path=tmp_path,
+            invoice_output_dir=tmp_path / "invoices", client_key="acme",
+            lines=[{"description": "Retainer", "amount": 1200}],
+            config_path=config_file,
+        )
+
+        (html,) = rendered
+        assert "$" not in html
+        assert "£1,200.00" in html
+
+    def _invoice(self, currency):
+        client = ClientConfig(key="acme", name="Acme GmbH", terms=30)
+        company = CompanyConfig(name="Alice Consulting")
+        items = [InvoiceLineItem(display_name="Dev", description="", quantity=8,
+                                 rate=150, discount=25, amount=1175)]
+        return Invoice(number="INV-000001", date=date(2026, 3, 1),
+                       due_date=date(2026, 3, 31), client=client, company=company,
+                       items=items, total=1175, currency=currency)
+
+    def test_every_amount_carries_the_currency(self):
+        html = generate_invoice_html(self._invoice("EUR"))
+        assert "$" not in html
+        for amount in ("€150.00", "€25.00", "€1,175.00"):
+            assert amount in html
+
+    def test_a_code_with_no_symbol_prints_the_code(self):
+        html = generate_invoice_html(self._invoice("CHF"))
+        assert "$" not in html
+        assert "CHF 1,175.00" in html
+
+    def test_the_code_is_escaped(self):
+        html = generate_invoice_html(self._invoice("<b>X</b>"))
+        assert "<b>X</b>" not in html
+        assert "&lt;b&gt;X&lt;/b&gt; 1,175.00" in html
 
 
 class TestIncomePosting:
@@ -2051,7 +2141,7 @@ class TestInvoiceHtmlEscaping:
         )]
         return Invoice(
             number="INV-000001", date=date(2026, 3, 1), due_date=date(2026, 3, 31),
-            client=client, company=company, items=items, total=1200,
+            client=client, company=company, items=items, total=1200, currency="USD",
             group_name=overrides.get("group_name", ""),
         )
 
@@ -2325,7 +2415,7 @@ class TestLineAmountsAreCents:
         client = ClientConfig(key="acme", name="Acme Corp", terms=30)
         invoice = generate_invoice(self._entries(), "Services", client,
                                    CompanyConfig(name="My Co"), self._services(),
-                                   1, date(2026, 12, 1))
+                                   1, date(2026, 12, 1), currency="USD")
         assert [i.amount for i in invoice.items] == [20.63, 20.63, 20.63]
         assert f"{invoice.total:.2f}" == "61.89"
         html = generate_invoice_html(invoice)
