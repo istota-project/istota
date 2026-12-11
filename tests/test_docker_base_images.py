@@ -20,9 +20,9 @@ since the onboarding refresh. This file is the guard that was missing.
 
 Two exclusions, and each is a different reason rather than a variation of one:
 
-  * `node:20-slim` (`docker/istota/Dockerfile:5`), the web builder. It **is** a
-    Debian image — node:20-slim tracks bookworm — so the exemption is not that
-    its tag names no release. It is that the stage copies static JS into the
+  * `node:24-slim` (`docker/istota/Dockerfile:9`), the web builder. It **is** a
+    Debian image — the pinned node:24-slim is bookworm — so the exemption is
+    not that its tag names no release. It is that the stage copies static JS into the
     runtime image and contributes no library to it, so its Debian release is
     coupled to nothing here, and pinning it is a decision about node's image
     with its own argument. The codename rule happens to skip it because the tag
