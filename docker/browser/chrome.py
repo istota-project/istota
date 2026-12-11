@@ -43,7 +43,8 @@ def migrate_legacy_profile(root):
         raise OSError(f"Legacy profile destination is a symlink: {parked}")
     parked.mkdir(mode=0o700, exist_ok=True)
     entries = sorted((entry for entry in root.iterdir()
-                      if entry.name not in {"ssl", "users", "legacy-profile"}),
+                      # `removed/` holds removed users' profiles (#1253).
+                      if entry.name not in {"ssl", "users", "removed", "legacy-profile"}),
                      key=lambda entry: entry.name)
     if entries:
         log.warning("Parking shared browser profile at %s; no user inherits it", parked)

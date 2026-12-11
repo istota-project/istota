@@ -18,6 +18,9 @@ account (where a moved folder would keep its shares). An archive holds:
 - `manifest.json`: whose archive it is, what each step did, and
   `completed_at` once every step finished.
 
+The browser profile is on the browser's own volume, which this process does
+not mount: the browser API moves it to `removed/<archive name>/profile` there.
+
 Derived data is deleted rather than archived: the memory search index is
 rebuilt from what the archive holds. Held outbound mail is discarded before
 it is archived. The user's private SMS, WhatsApp and email rooms are archived
@@ -614,6 +617,51 @@ def _archive_room_folders(config: "Config", archive: Archive, refs: list[str],
             report.done.append(f"room folder: {moved}")
 
 
+def _archive_browser_profile(config: "Config", archive: Archive, user_id: str,
+                             report: RemovalReport) -> None:
+    """Ask the browser to move the user's Chrome profile into its own archive (#1253).
+
+    The profile is on the browser's volume, which this process does not
+    mount, and holds every site the user signed in to. The browser API closes
+    the user's sessions, stops their Chrome and renames the profile to
+    `removed/<archive name>/profile` on that volume, a path no user id can
+    name. An unreachable browser leaves the archive open: the profile is
+    still there, and a rerun asks again.
+    """
+    if not config.browser.enabled:
+        report.done.append(
+            "browser profile: not checked, the browser is not enabled; a profile left "
+            "from when it was is still on its volume"
+        )
+        return
+    import httpx
+
+    from istota.browser import admission
+
+    try:
+        response = admission.browser_request(
+            "delete", f"{config.browser.api_url.rstrip('/')}/state",
+            db_path=config.db_path, headers={"X-Istota-User": user_id},
+            json={"all": True, "profile": True, "force": True, "archive": archive.path.name},
+            timeout=120,
+        )
+        payload = response.json() if response.status_code == 200 else None
+    except (httpx.HTTPError, ValueError, TimeoutError, RuntimeError) as exc:
+        report.problems.append(
+            f"the browser profile was not archived (the browser API did not answer: {type(exc).__name__})"
+        )
+        return
+    if not isinstance(payload, dict) or payload.get("status") != "ok" or "profile_archived" not in payload:
+        report.problems.append(
+            f"the browser profile was not archived (the browser API answered {response.status_code})"
+        )
+        return
+    if payload["profile_archived"]:
+        where = f"the browser's volume, {payload.get('archive')}"
+        note(archive, "browser_profile", where)
+        report.done.append(f"browser profile: {where}")
+
+
 def remove_user(config: "Config", user_id: str) -> RemovalReport:
     """Remove ``user_id`` and archive what was theirs. Safe to run again.
 
@@ -639,6 +687,7 @@ def remove_user(config: "Config", user_id: str) -> RemovalReport:
     _archive_user_files(config, archive, user_id, report)
     _archive_room_folders(config, archive, list(steps.get("private_room_refs") or []), report)
     _archive_module_databases(config, archive, user_id, report)
+    _archive_browser_profile(config, archive, user_id, report)
     if not report.problems:
         mark_complete(archive)
         report.complete = True

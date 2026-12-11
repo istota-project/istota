@@ -4117,6 +4117,16 @@ def forget_browser_state():
     force = body.get("force", False)
     if type(force) is not bool or (force and not (all_state is True and whole_profile is True)):
         return jsonify({"status": "error", "error": "force requires all and profile"}), 400
+    # `istota user remove` (#1253): the profile moves to `removed/<name>/profile`,
+    # a sibling of `users/` that no user id can name, rather than being deleted.
+    archive = body.get("archive")
+    archive_dir = None
+    if archive is not None:
+        removed = scoped_user_dir(pool.PROFILE_ROOT, "removed")
+        if (force is not True or type(archive) is not str or len(archive) > 255
+                or removed is None or scoped_user_dir(removed, archive) is None):
+            return jsonify({"status": "error", "error": "archive requires force and one plain name"}), 400
+        archive_dir = scoped_user_dir(removed, archive)
     origin = body.get("origin")
     if (type(all_state) is not bool or type(whole_profile) is not bool
             or (all_state and origin is not None) or (whole_profile and not all_state)):
@@ -4141,6 +4151,13 @@ def forget_browser_state():
                 "status": "error", "error": "Close your live browser sessions first, or use --force",
                 "sessions": sessions, "session_count": len(sessions),
             }), 409
+        if archive_dir is not None and os.path.lexists(archive_dir / "profile"):
+            if os.path.lexists(profile):
+                return jsonify({"status": "error", "error": "That archive already holds a profile"}), 409
+            # An earlier run of the same removal moved it, perhaps after its
+            # caller stopped waiting: say so, so the rerun can finish.
+            return jsonify({"status": "ok", "profile_archived": True, "closed_sessions": [],
+                            "archive": f"removed/{archive_dir.name}/profile"})
         closed = []
         try:
             for session in sessions:
@@ -4152,10 +4169,19 @@ def forget_browser_state():
             profile = _state_profile()
             if profile is None:
                 return jsonify({"status": "error", "error": "user_scope_required"}), 400
-            if profile.exists():
+            if archive_dir is not None:
+                archived = profile.exists()
+                if archived:
+                    archive_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+                    # One rename on the volume: nothing is copied or followed.
+                    os.rename(profile, archive_dir / "profile")
+            elif profile.exists():
                 shutil.rmtree(profile)
         except (OSError, RuntimeError):
             return jsonify({"status": "error", "error": "Could not stop browser or remove profile"}), 502
+        if archive_dir is not None:
+            return jsonify({"status": "ok", "profile_archived": archived, "closed_sessions": closed,
+                            "archive": f"removed/{archive_dir.name}/profile" if archived else None})
         return jsonify({"status": "ok", "profile_deleted": True, "closed_sessions": closed})
     if inst is None and not profile.exists():
         return jsonify({"status": "ok", "cleared": "all" if all_state else origin})
