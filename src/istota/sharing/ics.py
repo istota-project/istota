@@ -16,6 +16,8 @@ backs off with the feeds poller's own schedule; the last good body sits in
 
 `expand` turns a cached body into the occurrences in a window, recurrences
 included and capped, for the calendar skill, which fences every text field.
+A cancelled occurrence is not an occurrence. Received invitations, stored as a
+calendar body, are expanded by the same function.
 """
 
 from __future__ import annotations
@@ -24,7 +26,7 @@ import hashlib
 import logging
 import sqlite3
 from dataclasses import dataclass
-from datetime import datetime, time, timedelta, timezone
+from datetime import datetime, time, timedelta, timezone, tzinfo
 from urllib.parse import urlsplit, urlunsplit
 
 from istota.sandbox import guarded_http, net_guard
@@ -73,6 +75,7 @@ class FeedEvent:
     description: str | None
     all_day: bool
     timezone: str | None
+    recurring: bool = False
 
 
 @dataclass
@@ -451,11 +454,7 @@ def _zone_name(prop, value: datetime) -> str | None:
         return str(tzid)
     if value.tzinfo is None:
         return None
-    key = getattr(value.tzinfo, "key", None)
-    if key:
-        return key
-    name = str(value.tzinfo)
-    return "UTC" if name.upper() == "UTC" else name
+    return _display_name(value.tzinfo)
 
 
 def _text(component, name: str) -> str | None:
@@ -463,7 +462,29 @@ def _text(component, name: str) -> str | None:
     return str(value) if value is not None and str(value) else None
 
 
-def _event(component) -> FeedEvent:
+def _series_uids(calendar) -> set[str]:
+    """UIDs that are series: a rule or RDATE on the master, or any override.
+
+    Read off the body, since `recurring_ical_events` stamps RECURRENCE-ID on
+    a single event's occurrence too. The calendar skill's `_is_series` is the
+    same rule for one CalDAV object.
+    """
+    uids = set()
+    for component in calendar.walk("VEVENT"):
+        if any(name in component for name in ("RECURRENCE-ID", "RRULE", "RDATE")):
+            uids.add(str(component.get("UID", "")))
+    return uids
+
+
+def _display_name(zone: tzinfo) -> str:
+    key = getattr(zone, "key", None)
+    if key:
+        return key
+    name = str(zone)
+    return "UTC" if name.upper() == "UTC" else name
+
+
+def _event(component, *, recurring: bool = False, display_zone: tzinfo | None = None) -> FeedEvent:
     dtstart = component.get("DTSTART")
     dtend = component.get("DTEND")
     start = dtstart.dt
@@ -473,6 +494,14 @@ def _event(component) -> FeedEvent:
     if all_day:
         start = datetime.combine(start, time.min)
         end = datetime.combine(end if not isinstance(end, datetime) else end.date(), time.min)
+    elif display_zone is not None and start.tzinfo is not None:
+        zone = _display_name(display_zone)
+        start = start.astimezone(display_zone).replace(tzinfo=None)
+        if isinstance(end, datetime):
+            end = end.astimezone(display_zone).replace(tzinfo=None) if (
+                end.tzinfo is not None) else end.replace(tzinfo=None)
+        else:
+            end = datetime.combine(end, time.min)
     else:
         zone = _zone_name(dtstart, start)
         start = start.replace(tzinfo=None)
@@ -488,29 +517,49 @@ def _event(component) -> FeedEvent:
         location=_text(component, "LOCATION"),
         description=_text(component, "DESCRIPTION"),
         all_day=all_day, timezone=zone,
+        recurring=recurring,
     )
 
 
+def is_cancelled(component) -> bool:
+    return str(component.get("STATUS", "") or "").strip().upper() == "CANCELLED"
+
+
 def expand(raw: bytes, start: datetime, end: datetime, *,
-           limit: int = MAX_OCCURRENCES) -> tuple[list[FeedEvent], bool]:
+           limit: int = MAX_OCCURRENCES,
+           display_zone: tzinfo | None = None) -> tuple[list[FeedEvent], bool]:
     """The occurrences starting before ``end`` that are under way at or after ``start``.
 
-    Recurrences are expanded lazily, so a ``FREQ=SECONDLY`` rule costs
-    ``limit`` occurrences and no more; the second value says the cut was
+    Recurrences are expanded lazily from each ``DTSTART``, so the cost is
+    the occurrences before ``start`` plus at most ``limit`` after it: a dense
+    rule that began long ago is slow however small the window, which is why
+    `itip` stores no sub-daily rule. The second value says the cut was
     reached. A body that no longer parses reads as no events. An all-day
     event is kept only on the dates the window covers, as the CalDAV path
-    does, so a UTC offset cannot pull in the next day's.
+    does, so a UTC offset cannot pull in the next day's. A ``STATUS:CANCELLED``
+    occurrence is left out; past ``MAX_OCCURRENCES`` of those in a row the
+    listing ends as cut, so a dense cancelled run is bounded too.
+
+    With ``display_zone``, a timed occurrence with a zone is converted to it
+    and named by it; floating and all-day ones are left as written. The
+    conversion is here because a TZID from the sender's own VTIMEZONE is
+    not a name a zone database loads: icalendar builds its ``tzinfo`` from
+    the VTIMEZONE and caches it by TZID for the whole process, first
+    definition winning, so `itip` stores such a zone under a TZID derived
+    from its content.
     """
     try:
         calendar = _parse(raw)
         import recurring_ical_events
         query = recurring_ical_events.of(calendar, components=["VEVENT"])
+        series = _series_uids(calendar)
     except Exception:
         return [], False
     first_day = start.date()
     last_day = end.date()
     events: list[FeedEvent] = []
     truncated = False
+    skipped = 0
     try:
         for component in query.after(start):
             dtstart = component.get("DTSTART")
@@ -525,10 +574,18 @@ def expand(raw: bytes, start: datetime, end: datetime, *,
                 last = last.date() if isinstance(last, datetime) else last
                 if value >= last_day or last <= first_day:
                     continue
+            if is_cancelled(component):
+                skipped += 1
+                if skipped > MAX_OCCURRENCES:
+                    truncated = True
+                    break
+                continue
+            skipped = 0
             if len(events) >= limit:
                 truncated = True
                 break
-            events.append(_event(component))
+            uid = str(component.get("UID", ""))
+            events.append(_event(component, recurring=uid in series, display_zone=display_zone))
     except Exception as exc:  # noqa: BLE001 - a malformed rule ends the listing, not the read
         logger.info("ics_expand_stopped class=%s", type(exc).__name__)
     return events, truncated

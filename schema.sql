@@ -3121,14 +3121,19 @@ CREATE TABLE IF NOT EXISTS received_invitations (
     organizer TEXT NOT NULL,           -- the authenticated From address
     sequence INTEGER NOT NULL DEFAULT 0,
     status TEXT NOT NULL DEFAULT 'confirmed' CHECK (status IN ('confirmed', 'cancelled')),
+    -- Retired with SCHEMA_VERSION 3: the six columns below held one flat
+    -- occurrence, are neither written nor read, and are stale on any row
+    -- recorded or updated since. They stay because dropping them needs a
+    -- table rebuild; `calendar` holds the series.
     summary TEXT,
     description TEXT,
     location TEXT,
-    dtstart TEXT,                      -- UTC `...Z`, a date when all_day, or floating local time
+    dtstart TEXT,
     dtend TEXT,
     all_day INTEGER NOT NULL DEFAULT 0,
     message_id TEXT,
     received_at TEXT NOT NULL DEFAULT (datetime('now')),
+    calendar TEXT,                     -- the series as a VCALENDAR (`sharing.itip`); NULL reads as no events
     UNIQUE (user_id, uid, organizer)
 );
 

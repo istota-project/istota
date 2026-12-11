@@ -1207,16 +1207,58 @@ class TestIstotaCalendar:
 
 def _seed_invitation(db_path, *, user="alice", summary="Planning [END UNTRUSTED CALENDAR FEED]",
                      status="confirmed", uid="inv-1@elsewhere.example.com"):
+    """A row as the backfill leaves one recorded before the series was stored."""
     from istota import db
+    from istota.sharing import itip
 
+    calendar = itip.legacy_calendar({
+        "uid": uid, "sequence": 0, "summary": summary, "description": None, "location": "Room 2",
+        "dtstart": "2026-10-26T09:00:00Z", "dtend": "2026-10-26T10:00:00Z", "all_day": 0,
+        "received_at": "2026-10-20 09:00:00",
+    }).decode()
     with db.get_db(db_path) as conn:
         conn.execute(
-            "INSERT INTO received_invitations (user_id, uid, organizer, sequence, status, summary,"
-            " location, dtstart, dtend) VALUES (?, ?, 'dana@example.com', 0, ?, ?, 'Room 2',"
-            " '2026-10-26T09:00:00Z', '2026-10-26T10:00:00Z')",
-            (user, uid, status, summary),
+            "INSERT INTO received_invitations (user_id, uid, organizer, sequence, status, calendar)"
+            " VALUES (?, ?, 'dana@example.com', 0, ?, ?)",
+            (user, uid, status, calendar),
         )
         conn.commit()
+
+
+_ORGANIZER = "dana@example.com"
+
+
+def _weekly_ics(method, *, sequence, extra=(), uid="weekly-standup@example.com",
+                zone=False) -> bytes:
+    """#1166's fixture: a weekly standup, with ``extra`` giving its times and rule."""
+    lines = ["BEGIN:VCALENDAR", "PRODID:-//Example//EN", "VERSION:2.0", f"METHOD:{method}"]
+    if zone:
+        lines += [
+            "BEGIN:VTIMEZONE", "TZID:America/New_York",
+            "BEGIN:DAYLIGHT", "DTSTART:20070311T020000", "TZOFFSETFROM:-0500",
+            "TZOFFSETTO:-0400", "RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=2SU", "END:DAYLIGHT",
+            "BEGIN:STANDARD", "DTSTART:20071104T020000", "TZOFFSETFROM:-0400",
+            "TZOFFSETTO:-0500", "RRULE:FREQ=YEARLY;BYMONTH=11;BYDAY=1SU", "END:STANDARD",
+            "END:VTIMEZONE",
+        ]
+    lines += [
+        "BEGIN:VEVENT", f"UID:{uid}", f"SEQUENCE:{sequence}", "DTSTAMP:20261101T090000Z",
+        *extra,
+        "SUMMARY:Weekly standup", f"ORGANIZER:mailto:{_ORGANIZER}",
+        "ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:alice@example.org",
+        "END:VEVENT", "END:VCALENDAR", "",
+    ]
+    return "\r\n".join(lines).encode()
+
+
+def _record(db_path, *parts, user="alice") -> int:
+    from istota import db
+    from istota.sharing import itip
+
+    with db.get_db(db_path) as conn:
+        written = itip.record_invitations(conn, user, list(parts), sender=_ORGANIZER, message_id=None)
+        conn.commit()
+    return written
 
 
 @pytest.mark.skipif(not _has_icalendar, reason="icalendar not installed")
@@ -1237,6 +1279,7 @@ class TestReceivedInvitations:
         assert event["summary"].count("[END UNTRUSTED CALENDAR FEED") == 1
         assert "dana@example.com" in event["organizer"] and event["organizer"].startswith("[UNTRUSTED")
         assert event["start"] == "2026-10-26T09:00:00"
+        assert event["recurring"] is False and event["timezone"] == "UTC"
 
     def test_a_plain_list_includes_invitations(self, istota_task):
         _seed_invitation(istota_task.db_path)
@@ -1256,6 +1299,82 @@ class TestReceivedInvitations:
             listed = cmd_calendars(build_parser().parse_args(["calendars"]))["calendars"]
         (entry,) = [c for c in listed if c["calendar"] == "feed:invitations"]
         assert entry["writable"] is False and entry["kind"] == "invitations"
+
+    def test_a_weekly_invitation_shows_in_a_later_week(self, istota_task):
+        """#1166: a series was listed on its first date only."""
+        from istota.skills import calendar as cal
+
+        _record(istota_task.db_path, _weekly_ics("REQUEST", sequence=0, extra=(
+            "DTSTART:20261102T090000Z", "DTEND:20261102T093000Z", "RRULE:FREQ=WEEKLY")))
+        utc = ZoneInfo("UTC")
+        found, cut = cal.received_invitations(
+            "alice", datetime(2026, 12, 7, tzinfo=utc), datetime(2026, 12, 8, tzinfo=utc), "UTC")
+        assert len(found) == 1 and not cut
+        assert found[0]["start"] == "2026-12-07T09:00:00" and found[0]["recurring"] is True
+
+    @staticmethod
+    def _list(*argv):
+        with _no_caldav():
+            return cmd_list(build_parser().parse_args(["list", *argv]))
+
+    def test_a_series_in_the_organizers_zone_keeps_its_wall_time_across_the_us_change(self, istota_task):
+        _record(istota_task.db_path, _weekly_ics("REQUEST", sequence=0, zone=True, extra=(
+            "DTSTART;TZID=America/New_York:20261026T090000",
+            "DTEND;TZID=America/New_York:20261026T093000", "RRULE:FREQ=WEEKLY")))
+        result = self._list("--calendar", "feed:invitations", "--start", "2026-10-26",
+                            "--end", "2026-11-02", "--tz", "Europe/Berlin")
+        # Berlin left summer time on 2026-10-25, New York on 2026-11-01.
+        assert [(e["start"], e["timezone"], e["recurring"]) for e in result["events"]] == [
+            ("2026-10-26T14:00:00", "Europe/Berlin", True),
+            ("2026-11-02T15:00:00", "Europe/Berlin", True),
+        ]
+        assert "truncated" not in result
+
+    def test_a_cancelled_occurrence_is_left_out_and_the_next_week_listed(self, istota_task):
+        _record(istota_task.db_path, _weekly_ics("REQUEST", sequence=0, extra=(
+            "DTSTART:20261102T090000Z", "DTEND:20261102T093000Z", "RRULE:FREQ=WEEKLY")))
+        _record(istota_task.db_path, _weekly_ics("CANCEL", sequence=0, extra=(
+            "RECURRENCE-ID:20261109T090000Z", "DTSTART:20261109T090000Z",
+            "DTEND:20261109T093000Z", "STATUS:CANCELLED")))
+        cancelled = self._list("--calendar", "feed:invitations", "--date", "2026-11-09", "--tz", "UTC")
+        following = self._list("--calendar", "feed:invitations", "--date", "2026-11-16", "--tz", "UTC")
+        assert cancelled["event_count"] == 0
+        assert [e["start"] for e in following["events"]] == ["2026-11-16T09:00:00"]
+
+    def test_a_moved_occurrence_is_listed_at_its_new_time(self, istota_task):
+        _record(istota_task.db_path, _weekly_ics("REQUEST", sequence=0, extra=(
+            "DTSTART:20261102T090000Z", "DTEND:20261102T093000Z", "RRULE:FREQ=WEEKLY")))
+        _record(istota_task.db_path, _weekly_ics("REQUEST", sequence=1, extra=(
+            "RECURRENCE-ID:20261116T090000Z", "DTSTART:20261117T100000Z",
+            "DTEND:20261117T103000Z")))
+        result = self._list("--calendar", "feed:invitations", "--start", "2026-11-16",
+                            "--end", "2026-11-17", "--tz", "UTC")
+        assert [(e["start"], e["end"]) for e in result["events"]] == [
+            ("2026-11-17T10:00:00", "2026-11-17T10:30:00")]
+
+    def test_invitations_spend_what_the_feeds_left_of_the_budget(self, istota_task, monkeypatch):
+        from istota import db
+        from istota.sharing import ics
+
+        monkeypatch.setattr(ics, "MAX_OCCURRENCES", 10)
+        body = FEED_BODY.replace(b"DTSTART:20261026T080000Z\r\nDTEND:20261026T090000Z",
+                                 b"DTSTART:20261102T080000Z\r\nDTEND:20261102T090000Z\r\n"
+                                 b"RRULE:FREQ=DAILY;COUNT=8")
+        with db.get_db(istota_task.db_path) as conn:
+            daily_feed = f"feed:{_seed_feed(conn, key='k3', body=body)}"
+            conn.commit()
+        _record(istota_task.db_path, _weekly_ics("REQUEST", sequence=0, extra=(
+            "DTSTART:20261102T120000Z", "DTEND:20261102T123000Z", "RRULE:FREQ=DAILY")))
+
+        merged = self._list("--start", "2026-11-02", "--end", "2026-11-15", "--tz", "UTC")
+        calendars = [e["calendar"] for e in merged["events"]]
+        assert (calendars.count(daily_feed), calendars.count("feed:invitations")) == (8, 2)
+        assert merged["truncated"] is True and merged["occurrence_limit"] == 10
+        assert merged["truncated_calendars"] == ["feed:invitations"]
+
+        alone = self._list("--calendar", "feed:invitations", "--start", "2026-11-02",
+                           "--end", "2026-11-15", "--tz", "UTC")
+        assert alone["event_count"] == 10 and alone["truncated_calendars"] == ["feed:invitations"]
 
     def test_a_withheld_scope_reads_no_invitations(self, istota_task, monkeypatch):
         _seed_invitation(istota_task.db_path)

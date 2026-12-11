@@ -485,6 +485,181 @@ END:VEVENT
     def test_a_cache_that_no_longer_parses_reads_as_no_events(self):
         assert ics.expand(HTML, datetime(2026, 1, 1), datetime(2027, 1, 1)) == ([], False)
 
+    def test_a_cancelled_occurrence_is_left_out(self):
+        raw = _vcal("""
+BEGIN:VEVENT
+UID:daily@example
+DTSTAMP:20261001T000000Z
+DTSTART:20261026T100000Z
+DTEND:20261026T110000Z
+RRULE:FREQ=DAILY;COUNT=3
+SUMMARY:Sync
+END:VEVENT
+BEGIN:VEVENT
+UID:daily@example
+DTSTAMP:20261002T000000Z
+RECURRENCE-ID:20261027T100000Z
+DTSTART:20261027T100000Z
+DTEND:20261027T110000Z
+STATUS:CANCELLED
+SUMMARY:Sync
+END:VEVENT
+""")
+        events, truncated = ics.expand(raw, datetime(2026, 10, 26, tzinfo=timezone.utc),
+                                       datetime(2026, 11, 1, tzinfo=timezone.utc))
+        assert not truncated
+        assert [e.start.date() for e in events] == [date(2026, 10, 26), date(2026, 10, 28)]
+
+    def test_a_cancelled_single_event_is_left_out(self):
+        raw = _vcal("""
+BEGIN:VEVENT
+UID:off@example
+DTSTAMP:20261001T000000Z
+DTSTART:20261026T100000Z
+DTEND:20261026T110000Z
+STATUS:CANCELLED
+SUMMARY:Called off
+END:VEVENT
+""")
+        assert ics.expand(raw, datetime(2026, 10, 26, tzinfo=timezone.utc),
+                          datetime(2026, 10, 27, tzinfo=timezone.utc)) == ([], False)
+
+    def test_a_dense_cancelled_run_stops_at_the_cap(self):
+        raw = _vcal("""
+BEGIN:VEVENT
+UID:fast@example
+DTSTAMP:20261001T000000Z
+DTSTART:20261025T000000Z
+DTEND:20261025T000001Z
+RRULE:FREQ=SECONDLY
+SUMMARY:tick
+END:VEVENT
+BEGIN:VEVENT
+UID:fast@example
+DTSTAMP:20261002T000000Z
+RECURRENCE-ID;RANGE=THISANDFUTURE:20261025T000000Z
+DTSTART:20261025T000000Z
+DTEND:20261025T000001Z
+STATUS:CANCELLED
+SUMMARY:tick
+END:VEVENT
+""")
+        events, truncated = ics.expand(
+            raw, datetime(2026, 10, 25, tzinfo=timezone.utc),
+            datetime(2026, 11, 1, tzinfo=timezone.utc), limit=10,
+        )
+        assert events == [] and truncated
+
+    def test_display_zone_converts_a_zoned_occurrence(self):
+        events, _ = ics.expand(
+            FASTMAIL, datetime(2026, 10, 26, tzinfo=timezone.utc), datetime(2026, 10, 27, tzinfo=timezone.utc),
+            display_zone=ZoneInfo("Europe/Berlin"),
+        )
+        assert [(e.start, e.end, e.timezone) for e in events] == [
+            (datetime(2026, 10, 26, 14, 0), datetime(2026, 10, 26, 14, 30), "Europe/Berlin")]
+
+    def test_display_zone_leaves_all_day_and_floating_occurrences(self):
+        floating = _vcal("""
+BEGIN:VEVENT
+UID:float@example
+DTSTAMP:20261001T000000Z
+DTSTART:20261027T090000
+DTEND:20261027T100000
+SUMMARY:Wherever I am
+END:VEVENT
+""")
+        berlin = ZoneInfo("Europe/Berlin")
+        all_day, _ = ics.expand(ICLOUD, datetime(2026, 10, 27), datetime(2026, 10, 28), display_zone=berlin)
+        loose, _ = ics.expand(floating, datetime(2026, 10, 27), datetime(2026, 10, 28), display_zone=berlin)
+        assert [(e.start, e.all_day, e.timezone) for e in all_day] == [(datetime(2026, 10, 27), True, None)]
+        assert [(e.start, e.end, e.timezone) for e in loose] == [
+            (datetime(2026, 10, 27, 9), datetime(2026, 10, 27, 10), None)]
+
+    def test_a_custom_tzid_series_converts_across_a_dst_change(self):
+        # Outlook names its zones by Windows name, which no tz database loads;
+        # the VTIMEZONE carries the rules. The US leaves summer time on 1
+        # November 2026, a week after Europe, so Berlin sees 14:00 then 15:00.
+        raw = _vcal("""
+BEGIN:VTIMEZONE
+TZID:Eastern Standard Time
+BEGIN:STANDARD
+DTSTART:16010101T020000
+RRULE:FREQ=YEARLY;BYMONTH=11;BYDAY=1SU
+TZOFFSETFROM:-0400
+TZOFFSETTO:-0500
+END:STANDARD
+BEGIN:DAYLIGHT
+DTSTART:16010101T020000
+RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=2SU
+TZOFFSETFROM:-0500
+TZOFFSETTO:-0400
+END:DAYLIGHT
+END:VTIMEZONE
+BEGIN:VEVENT
+UID:outlook-1@example
+DTSTAMP:20261001T000000Z
+DTSTART;TZID=Eastern Standard Time:20261026T090000
+DTEND;TZID=Eastern Standard Time:20261026T093000
+RRULE:FREQ=WEEKLY
+SUMMARY:Standup
+END:VEVENT
+""")
+        events, _ = ics.expand(
+            raw, datetime(2026, 10, 25, tzinfo=timezone.utc), datetime(2026, 11, 10, tzinfo=timezone.utc),
+            display_zone=ZoneInfo("Europe/Berlin"),
+        )
+        assert [(e.start, e.timezone) for e in events] == [
+            (datetime(2026, 10, 26, 14, 0), "Europe/Berlin"),
+            (datetime(2026, 11, 2, 15, 0), "Europe/Berlin"),
+            (datetime(2026, 11, 9, 15, 0), "Europe/Berlin"),
+        ]
+
+    def test_without_a_display_zone_a_series_keeps_its_stored_zone(self):
+        events, _ = ics.expand(FASTMAIL, datetime(2026, 10, 26, tzinfo=timezone.utc),
+                               datetime(2026, 10, 27, tzinfo=timezone.utc))
+        assert [(e.start, e.timezone) for e in events] == [(datetime(2026, 10, 26, 9, 0), "America/New_York")]
+
+    def test_recurring_is_true_for_a_series_and_false_for_a_single_event(self):
+        both = _vcal("""
+BEGIN:VEVENT
+UID:once@example
+DTSTAMP:20261001T000000Z
+DTSTART:20261026T080000Z
+DTEND:20261026T090000Z
+SUMMARY:Once
+END:VEVENT
+BEGIN:VEVENT
+UID:weekly@example
+DTSTAMP:20261001T000000Z
+DTSTART:20261026T100000Z
+DTEND:20261026T110000Z
+RRULE:FREQ=WEEKLY
+SUMMARY:Weekly
+END:VEVENT
+BEGIN:VEVENT
+UID:instance@example
+DTSTAMP:20261001T000000Z
+RECURRENCE-ID:20261026T120000Z
+DTSTART:20261026T130000Z
+DTEND:20261026T140000Z
+SUMMARY:One instance of somebody's series
+END:VEVENT
+""")
+        events, _ = ics.expand(both, datetime(2026, 10, 26, tzinfo=timezone.utc),
+                               datetime(2026, 10, 27, tzinfo=timezone.utc))
+        assert [(e.uid, e.recurring) for e in events] == [
+            ("once@example", False), ("weekly@example", True), ("instance@example", True)]
+
+    def test_recurring_reaches_the_skill_row(self):
+        from istota.skills.calendar import _feed_event_dict
+
+        events, _ = ics.expand(FASTMAIL, datetime(2026, 10, 26, tzinfo=timezone.utc),
+                               datetime(2026, 10, 27, tzinfo=timezone.utc))
+        single, _ = ics.expand(NEXTCLOUD, datetime(2026, 10, 28, tzinfo=timezone.utc),
+                               datetime(2026, 10, 29, tzinfo=timezone.utc))
+        assert _feed_event_dict(events[0], "feed:1")["recurring"] is True
+        assert _feed_event_dict(single[0], "feed:1")["recurring"] is False
+
 
 def test_a_forged_end_marker_in_a_summary_cannot_close_the_fence():
     from istota.skills.calendar import _feed_event_dict

@@ -52,6 +52,7 @@ NEWEST_COLUMNS = [
     ("user_profiles", "weak_turn_scopes"),
     ("device_tokens", "auth_epoch"),
     ("outbound_drafts", "account_id"),
+    ("received_invitations", "calendar"),
 ]
 
 

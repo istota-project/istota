@@ -9,7 +9,9 @@ database, and written by queuing a deferred op that the scheduler applies
 once the task succeeds, at most `[sharing] events_per_task` per task.
 ``feed:invitations`` is the invitations other people mailed the user
 (`sharing.itip`, ``received_invitations``): read-only, behind the same gate,
-every text field and the organizer fenced.
+every text field and the organizer fenced. Each row's stored series is
+expanded with `sharing.ics.expand` in the display zone, sharing the feeds'
+occurrence budget.
 
 Also provides a CLI for calendar operations from Claude Code:
     python -m istota.skills.calendar list [--calendar URL|feed:ID] [--date today|tomorrow|DATE | --week | --start DATE [--end DATE]] [--tz TZ]
@@ -1234,8 +1236,18 @@ def _feed_event_dict(event, calendar: str) -> dict:
         "description": frame_untrusted(event.description, FEED_LABEL) or None,
         "all_day": event.all_day,
         "timezone": event.timezone or "floating",
+        "recurring": event.recurring,
         "read_only": True,
     }
+
+
+def _note_truncated(notes: dict, calendar: str) -> None:
+    """Record in a listing's notes that ``calendar`` was cut at the occurrence budget."""
+    from istota.sharing import ics
+
+    notes["truncated"] = True
+    notes.setdefault("truncated_calendars", []).append(calendar)
+    notes["occurrence_limit"] = ics.MAX_OCCURRENCES
 
 
 def _feed_events(feeds: list[SharedFeed], start: datetime, end: datetime) -> tuple[list[dict], dict]:
@@ -1245,7 +1257,6 @@ def _feed_events(feeds: list[SharedFeed], start: datetime, end: datetime) -> tup
     events: list[dict] = []
     notes: dict = {}
     budget = ics.MAX_OCCURRENCES
-    truncated = []
     for feed in feeds:
         if feed.state == "error" or feed.body is None:
             notes.setdefault("feed_errors", []).append({
@@ -1257,12 +1268,8 @@ def _feed_events(feeds: list[SharedFeed], start: datetime, end: datetime) -> tup
         found, cut = ics.expand(feed.body, start, end, limit=max(budget, 0))
         budget -= len(found)
         if cut:
-            truncated.append(feed.calendar)
+            _note_truncated(notes, feed.calendar)
         events.extend(_feed_event_dict(event, feed.calendar) for event in found)
-    if truncated:
-        notes["truncated"] = True
-        notes["truncated_calendars"] = truncated
-        notes["occurrence_limit"] = ics.MAX_OCCURRENCES
     return events, notes
 
 
@@ -1370,20 +1377,15 @@ def is_invitations_calendar(calendar: str | None) -> bool:
     return bool(calendar) and calendar.strip().lower() == INVITATIONS_CALENDAR
 
 
-def _shown_received_time(value: str, all_day: bool, tz: str | None) -> datetime:
-    """A received time for the listing: a date, a UTC moment in ``tz``, or floating as written."""
-    if all_day:
-        return datetime.combine(date.fromisoformat(value), datetime.min.time())
-    if value.endswith("Z"):
-        return _shown_time(value, False, tz)
-    return datetime.fromisoformat(value).replace(tzinfo=None)
+def received_invitations(user_id: str, start: datetime, end: datetime, tz: str | None, *,
+                         limit: int | None = None) -> tuple[list[dict], bool] | None:
+    """Invitations other people sent the user (`sharing.itip`), expanded in the window, fenced.
 
-
-def received_invitations(user_id: str, start: datetime, end: datetime, tz: str | None) -> list[dict] | None:
-    """Invitations other people sent the user (`sharing.itip`), in the window, fenced.
-
-    None where the calendar scope is not in reach, the gate Istota's own
-    calendar uses. Every text field and the organizer are third-party text.
+    ``(rows, cut)``, or None where the calendar scope is not in reach, the
+    gate Istota's own calendar uses. Each stored series is expanded in the
+    display zone (``tz``, else UTC), oldest row first, against one budget of
+    ``limit`` occurrences (`ics.MAX_OCCURRENCES` when None); ``cut`` says it
+    ran out. Every text field and the organizer are third-party text.
     """
     reach = _istota_reach(user_id)
     if reach is None:
@@ -1392,41 +1394,27 @@ def received_invitations(user_id: str, start: datetime, end: datetime, tz: str |
 
     from istota import db
     from istota.lib.untrusted import frame_untrusted
-    from istota.sharing import itip
+    from istota.sharing import ics, itip
 
-    def naive(moment: datetime) -> datetime:
-        if moment.tzinfo is None:
-            return moment
-        return moment.astimezone(ZoneInfo(tz) if tz else _UTC).replace(tzinfo=None)
-
-    window_start, window_end = naive(start), naive(end)
+    zone = _zone_named(tz, _UTC) or _UTC
+    window_start = start if start.tzinfo is not None else start.replace(tzinfo=zone)
+    window_end = end if end.tzinfo is not None else end.replace(tzinfo=zone)
+    budget = ics.MAX_OCCURRENCES if limit is None else limit
     with db.get_db(context.db_path) as conn:
         rows = itip.invitations_for_user(conn, user_id)
     shown = []
+    cut = False
     for row in rows:
-        if not row.dtstart:
+        if row.calendar is None:
             continue
-        try:
-            begins = _shown_received_time(row.dtstart, row.all_day, tz)
-            ends = _shown_received_time(row.dtend or row.dtstart, row.all_day, tz)
-        except ValueError:
-            continue
-        if begins >= window_end or (ends <= window_start and begins < window_start):
-            continue
-        shown.append({
-            "calendar": INVITATIONS_CALENDAR,
-            "uid": row.uid,
-            "summary": frame_untrusted(row.summary or "", FEED_LABEL),
-            "start": begins.isoformat(),
-            "end": ends.isoformat(),
-            "location": frame_untrusted(row.location, FEED_LABEL) or None,
-            "description": frame_untrusted(row.description, FEED_LABEL) or None,
-            "organizer": frame_untrusted(row.organizer, FEED_LABEL),
-            "all_day": row.all_day,
-            "timezone": "floating" if row.all_day or not row.dtstart.endswith("Z") else (tz or "UTC"),
-            "read_only": True,
-        })
-    return shown
+        found, row_cut = ics.expand(row.calendar, window_start, window_end,
+                                    limit=max(budget, 0), display_zone=zone)
+        budget -= len(found)
+        cut = cut or row_cut
+        organizer = frame_untrusted(row.organizer, FEED_LABEL)
+        shown.extend({**_feed_event_dict(event, INVITATIONS_CALENDAR), "organizer": organizer}
+                     for event in found)
+    return shown, cut
 
 
 def _op_file(context: _TaskContext):
@@ -1623,12 +1611,16 @@ def cmd_list(args) -> dict:
                 "event_count": len(found), "events": found}
 
     if args.calendar and is_invitations_calendar(args.calendar):
-        found = received_invitations(user_id, start, end, args.tz)
-        if found is None:
+        received = received_invitations(user_id, start, end, args.tz)
+        if received is None:
             raise CalendarNotFound(f"Calendar not found: {args.calendar}")
+        found, cut = received
+        notes: dict = {}
+        if cut:
+            _note_truncated(notes, INVITATIONS_CALENDAR)
         found = _sorted_rows(found, args.tz)
         return {"status": "ok", "calendar": INVITATIONS_CALENDAR, "date": label,
-                "event_count": len(found), "events": found}
+                "event_count": len(found), "events": found, **notes}
 
     if args.calendar and is_feed_calendar(args.calendar):
         wanted = args.calendar.strip().lower()
@@ -1644,15 +1636,23 @@ def cmd_list(args) -> dict:
 
     feeds = [] if args.calendar else shared_feeds(user_id)
     own = None if args.calendar else istota_events(user_id, start, end, args.tz)
-    received = None if args.calendar else received_invitations(user_id, start, end, args.tz)
+    feed_events, notes = _feed_events(feeds, start, end)
     if own is not None:
-        own = own + (received or [])
+        from istota.sharing import ics
+
+        # Invitations spend what the feeds left of the one occurrence budget.
+        remaining = max(ics.MAX_OCCURRENCES - len(feed_events), 0)
+        received = received_invitations(user_id, start, end, args.tz, limit=remaining)
+        if received is not None:
+            rows, cut = received
+            own = own + rows
+            if cut:
+                _note_truncated(notes, INVITATIONS_CALENDAR)
     if (feeds or own is not None) and not _caldav_configured():
         # No CalDAV in this task: the bot account's credential is not here,
         # and nothing here asks for it. Feeds, Istota's own calendar and the
         # invitations it was sent only.
-        events, notes = _feed_events(feeds, start, end)
-        events.extend(own or [])
+        events = feed_events + (own or [])
         events = _sorted_rows(events, args.tz)
         return {"status": "ok", "date": label, "event_count": len(events), "events": events, **notes}
 
@@ -1671,7 +1671,6 @@ def cmd_list(args) -> dict:
                 except Exception:
                     continue  # Skip calendars we can't read
 
-            feed_events, notes = _feed_events(feeds, start, end)
             all_events.extend(feed_events)
             all_events.extend(own or [])
             all_events = _sorted_rows(all_events, args.tz)
