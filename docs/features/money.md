@@ -166,6 +166,8 @@ Rates are deliberately not fetched from anywhere. The IRS publishes nothing mach
 
 The estimate projects from completed months, so income posted in the current month is left out of it. That income appears on its own line, marked as not yet in the projection.
 
+Self-employment income to date is annualized: multiplied by 12 over the months it covers, as Form 2210 Schedule AI does. A business loss is annualized the same way as a profit, for you and for your spouse, so a $6,000 loss after three months counts as a $24,000 loss for the year. That lowers the estimate, and it is the pitfall to watch: an early-year loss often turns around, and if the business recovers later in the year, the year's tax will be higher than the estimate. Where the required payment is figured from this year's tax, the installments the page asks for can then come out too low, and later ones have to make up the difference; where it is figured from last year's tax, the installments stay the same and more is due when you file. The taxes page says which whenever a loss is annualized from fewer than 12 months. If you expect the business to recover, you may want to pay more than the page shows.
+
 The accounts counted as self-employment are regular expressions anchored at the start of the account name. Edit them on the settings page, which lists what each list matches and the totals for the tax year before you save, or ask the assistant, which uses `istota-skill money tax pattern list|add|remove`.
 
 A disclaimer naming what is not modelled (local taxes, credits, AMT, itemizing, whether you qualify as head of household, and the rules that change the tax on a separate return) renders persistently on both the estimate and its settings page.

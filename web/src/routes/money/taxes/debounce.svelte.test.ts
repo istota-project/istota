@@ -408,16 +408,17 @@ describe('SE tax explainer', () => {
   it("takes the taxable base per spouse, so a spouse's loss does not lower it", async () => {
     const text = await explainer({
       filing_status: 'mfj',
-      se_income_annualized: 60_000,
+      se_income_annualized: 0,
       se_tax: 11_304.39,
       earners: {
         you: figures({
+          se_income_ytd: 20_000,
           se_income_annualized: 80_000,
           se_net_earnings: 73_880,
           se_tax: 11_304.39,
           ss_wage_base_left: 184_500,
         }),
-        spouse: figures({ se_income_ytd: -20_000, se_income_annualized: -20_000 }),
+        spouse: figures({ se_income_ytd: -20_000, se_income_annualized: -80_000 }),
       },
     });
     expect(text).toContain('The taxable base is $73,880.00.');
@@ -888,5 +889,64 @@ describe('filing status and the state safe-harbor rule', () => {
     vi.mocked(getTaxEstimate).mockResolvedValue(estimate());
     render(Page);
     expect(await screen.findByText(/Whether you qualify as head of household/)).toBeTruthy();
+  });
+});
+
+describe('an annualized business loss', () => {
+  function alertText(): string {
+    const alert = screen.getByText(/annualized like a profit/).closest('[role], .page-notice');
+    return (alert?.textContent ?? '').replace(/\s+/g, ' ');
+  }
+
+  it('names whose loss and what it counts as, for you and your spouse', async () => {
+    vi.mocked(getTaxEstimate).mockResolvedValue({
+      ...estimate(),
+      filing_status: 'mfj',
+      earners: {
+        you: figures({ se_income_ytd: -6_000, se_income_annualized: -24_000 }),
+        spouse: figures({ se_income_ytd: -1_500, se_income_annualized: -6_000 }),
+      },
+    });
+    render(Page);
+    await screen.findAllByText(/annualized like a profit/);
+    const text = alertText();
+    expect(text).toContain('Your business loss so far is annualized like a profit');
+    expect(text).toContain('counts as a $24,000.00 loss for the year');
+    expect(text).toContain("Your spouse's business loss so far");
+    expect(text).toContain('counts as a $6,000.00 loss for the year');
+    expect(text).toContain('An installment figured from this year');
+  });
+
+  it('says the installment stays put when it is figured from last year', async () => {
+    vi.mocked(getTaxEstimate).mockResolvedValue({
+      ...estimate(),
+      federal_required_annual_payment: { ...noPriorYear(), basis: 'prior_year' },
+      earners: {
+        you: figures({ se_income_ytd: -6_000, se_income_annualized: -24_000 }),
+        spouse: null,
+      },
+    });
+    render(Page);
+    await screen.findAllByText(/annualized like a profit/);
+    const text = alertText();
+    expect(text).toContain("figured from last year's tax and do not change");
+    expect(text).not.toContain('can then be too low');
+  });
+
+  it('is not shown once the whole year is counted', async () => {
+    vi.mocked(getTaxEstimate).mockResolvedValue({
+      ...estimate(),
+      quarter: 4,
+      annualization_months: 12,
+      annualization_period_months: 12,
+      se_income_through: '2026-12-31',
+      earners: {
+        you: figures({ se_income_ytd: -6_000, se_income_annualized: -6_000 }),
+        spouse: null,
+      },
+    });
+    render(Page);
+    await screen.findByText(/How income is annualized/);
+    expect(screen.queryByText(/annualized like a profit/)).toBeNull();
   });
 });
