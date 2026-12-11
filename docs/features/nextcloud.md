@@ -91,6 +91,8 @@ The response carries the whole lifecycle: `url`, `download_url`, `token`, `share
 
 `share revoke` closes the loop by id, by token, or across a path. The path form can remove several links at once, so it refuses without `--confirmed`.
 
+Every share the skill sees belongs to the bot's account, made for whichever user asked, so a share id or token can name anyone's. For a user who is not an admin, a share is theirs when the bot owns it and its path is inside their own files (and outside memory the room withholds): `share list` shows only those, and `get`, `update`, `revoke` and `delete` refuse any other id with `not_your_share`. A share the bot does not own, such as one listed by `--shared-with-me`, is an admin's.
+
 **A public link is for giving a file to someone else.** It is a bearer URL: anyone who ends up holding it can open the file, so "who did I show this to" stops being answerable. That makes it the wrong instrument for handing a user a file they already own — in web chat the assistant uses the authenticated `GET /api/chat/files?path=` download instead (see `config/guidelines/web.md`), and in Talk the file is already in the user's Nextcloud. The confirmation rule follows from that: a user *asking* for a link is itself the authorization, the assistant deciding a link would be handy for the requesting user means not creating one at all, and any other recipient is confirmed every time. `--type user|group` is the narrower instrument whenever the recipient is known — revocable, attributable, and reaching exactly one account.
 
 Expiry is computed from **UTC**, not the local clock, because Nextcloud evaluates it against its own. A caller west of the server rolls over later than the server does, so a local base makes `--days 1` land on a date the server already calls past — a several-hour window every day, and a hard failure rather than a wrong date. A server running *ahead* of UTC can still see a one-day expiry as same-day; that residual would need the date from the server itself.
@@ -108,7 +110,7 @@ What is here:
 - `versions` / `restore-version`, `trash list|restore|empty`, `favorite`, `quota`.
 - `upload` / `download` — the exception to the rule, for a large file (chunked above a threshold, plain `PUT` below, and a plain `PUT` when the server reports no `dav.chunking`), a file originating outside the mount, and rclone mode, where there is no local path at all.
 
-`files trash empty` is irreversible and refuses without `--confirmed`.
+`files trash empty` is irreversible and refuses without `--confirmed`. The trash bin is the bot account's, and every user's files live in its storage, so it holds what every user deleted: `trash restore` and `trash empty` are an admin's and refuse anyone else with `admin_only`.
 
 ## talk — a control surface, not a delivery path
 

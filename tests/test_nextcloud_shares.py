@@ -303,22 +303,30 @@ class TestShareCliVerbs:
         assert code == 0
         assert out["expires"] is not None
 
+    # The verbs naming a share by id read it first (#1145), and the caller is
+    # not an admin here, so the share has to be one of alice's.
+    ALICE_SHARE = {**FILE_SHARE, "uid_owner": "istota", "path": "/Users/alice/r.pdf"}
+
     @patch("istota.nextcloud.shares.get_share")
     def test_get_verb(self, mock_get, capsys):
-        mock_get.return_value = FILE_SHARE
+        mock_get.return_value = self.ALICE_SHARE
         out, code = _run(capsys, ["share", "get", "42"])
         assert code == 0
         assert out["id"] == 42
 
+    @patch("istota.nextcloud.shares.get_share")
     @patch("istota.nextcloud.shares.ocs_put")
-    def test_update_verb(self, mock_put, capsys):
+    def test_update_verb(self, mock_put, mock_get, capsys):
+        mock_get.return_value = self.ALICE_SHARE
         mock_put.return_value = FILE_SHARE
         out, code = _run(capsys, ["share", "update", "42", "--permissions", "1"])
         assert code == 0
         assert mock_put.call_args.kwargs["data"] == {"permissions": 1}
 
+    @patch("istota.nextcloud.shares.get_share")
     @patch("istota.nextcloud.shares.delete_share")
-    def test_revoke_by_id_verb(self, mock_delete, capsys):
+    def test_revoke_by_id_verb(self, mock_delete, mock_get, capsys):
+        mock_get.return_value = self.ALICE_SHARE
         out, code = _run(capsys, ["share", "revoke", "42"])
         assert code == 0
         assert out["revoked"] == [{"id": 42}]

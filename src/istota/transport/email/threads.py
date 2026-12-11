@@ -185,6 +185,22 @@ def find_thread_room(conn, config: "Config", email) -> ThreadRoom | None:
     return None
 
 
+def routed_thread_room(
+    conn, config: "Config", email, sender: str | None,
+) -> tuple[ThreadRoom, str] | None:
+    """The thread room a message routes into, and the user whose mail it is.
+
+    The one answer the inbound poll files a message under and
+    `mail.ownership.resolve_email_owner` scopes reads by, so the two cannot
+    disagree about whose correspondence a thread room's mail is (ISSUE-1143).
+    None when the message is on no thread room, or its host is not configured.
+    """
+    room = find_thread_room(conn, config, email)
+    if room is None or room.host not in config.users:
+        return None
+    return room, speaking_user(conn, config, room.token, sender) or room.host
+
+
 def _token_by_stored_mail(conn, message_id: str) -> str | None:
     """The thread room a message id was stored under, by us or by the bot."""
     for table, column in (("processed_emails", "thread_id"),

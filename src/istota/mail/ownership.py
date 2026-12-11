@@ -1,17 +1,20 @@
 """Shared email ownership resolution.
 
 Determines which istota user (if any) owns an inbound email, using the same
-plus-address → sender-match → thread-match precedence that ``poll_emails`` uses
-to route. Extracted here so the inbound poll (``transport/email/inbound.py``)
-and the read-side scope filter (``skills/email``) agree byte-for-byte on
+thread-room → plus-address → sender-match → thread-match precedence that
+``poll_emails`` uses to route. Extracted here so the inbound poll
+(``transport/email/inbound.py``) and the read-side scope filter
+(``skills/email``) agree byte-for-byte on
 ownership — the moment the skill can ``list``/``search`` a shared box, an
 unscoped read would otherwise hand one user's mail to another.
 
-Depends only on ``config`` (for the user table + bot address) and ``db`` (for
-the ``sent_emails`` thread lookup). It deliberately does NOT import
-``skills.email`` so it can be used from both the transport layer and the skill
-without an import cycle (``email_support`` already imports ``skills.email``,
-forming one edge of a potential loop).
+Depends on ``config`` (for the user table + bot address) and ``db`` (for
+the ``sent_emails`` thread lookup) at import time. It deliberately does NOT
+import ``skills.email`` so it can be used from both the transport layer and the
+skill without an import cycle (``email_support`` already imports
+``skills.email``, forming one edge of a potential loop). The thread-room rung
+is the poll's own function, ``transport.email.threads.routed_thread_room``,
+imported at call time because ``threads`` imports this module.
 
 The email object passed to these helpers is duck-typed: it only needs
 ``sender`` (str), ``to`` / ``cc`` (iterables of address strings), and
@@ -275,13 +278,14 @@ def thread_reply_from_correspondent(sent: "db.SentEmail | None", sender: str | N
 def resolve_email_owner(config: Config, conn, email) -> str | None:
     """Resolve the owning user_id for an inbound email, or None if unowned.
 
-    Precedence mirrors ``poll_emails``: plus-address → sender-match →
-    thread-match. ``None`` means the mail belongs to no configured user — the
-    *shared pool* (mail sent to the bare bot address by a stranger, or a plus
-    tag for a user who isn't configured).
+    Precedence mirrors ``poll_emails``: signup tags, then the thread room,
+    then plus-address → sender-match → thread-match. ``None`` means the mail
+    belongs to no configured user — the *shared pool* (mail sent to the bare
+    bot address by a stranger, or a plus tag for a user who isn't configured).
 
-    ``conn`` may be ``None`` (e.g. a caller without DB access); the thread arm
-    is skipped in that case. Never raises.
+    ``conn`` may be ``None`` (e.g. a caller without DB access); the thread-room
+    and thread arms are skipped in that case. A database error propagates: a
+    read that cannot place the mail must not call it shared.
     """
     tails = signup_recipient_tails(config, email)
     # Only an exact user ID with a plus sign may use the ordinary mailbox.
@@ -293,6 +297,12 @@ def resolve_email_owner(config: Config, conn, email) -> str | None:
             "SELECT 1 FROM signup_tags WHERE tag = ?", (tail,),
         ).fetchone() is not None:
             return _SIGNUP_PRIVATE_OWNER
+    if conn is not None:
+        from istota.transport.email.threads import routed_thread_room
+
+        routed = routed_thread_room(conn, config, email, getattr(email, "sender", None))
+        if routed is not None:
+            return routed[1]
     uid = extract_user_from_recipient(config, email)
     if uid:
         return uid

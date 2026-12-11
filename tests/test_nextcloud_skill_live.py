@@ -133,9 +133,11 @@ def untrusted(payload, key):
 def _unscoped_admin_env(monkeypatch, tmp_path):
     """Address the bot's own tree directly, with the credentials put back.
 
-    No ISTOTA_USER_ID plus the empty-admins-file back-compat rule puts the CLI
-    in unscoped-admin mode, so paths resolve at the account root instead of
-    /Users/<uid>/. The scoping tests below override this deliberately.
+    A named admin reaches absolute paths unconfined, so paths resolve at the
+    account root instead of /Users/<uid>/, and the share and trash verbs an
+    admin alone may use (#1145, #1149) run. It has to be named: with no
+    database readable an empty admins file makes nobody an admin (#745). The
+    scoping tests below override this deliberately.
 
     `run()` calls the skill's `main()` **in process**, and
     `istota/skills/nextcloud/__init__.py` reads NC_URL/NC_USER/NC_PASS out of
@@ -148,8 +150,10 @@ def _unscoped_admin_env(monkeypatch, tmp_path):
     the dependency on the page: this file needs the operator's real Nextcloud,
     which is what the `integration` marker already says.
     """
-    monkeypatch.delenv("ISTOTA_USER_ID", raising=False)
-    monkeypatch.setenv("ISTOTA_ADMINS_FILE", str(tmp_path / "no-such-admins-file"))
+    admins = tmp_path / "live-admins"
+    admins.write_text("livetestadmin\n")
+    monkeypatch.setenv("ISTOTA_ADMINS_FILE", str(admins))
+    monkeypatch.setenv("ISTOTA_USER_ID", "livetestadmin")
     monkeypatch.setenv("NC_URL", _url)
     monkeypatch.setenv("NC_USER", _user)
     monkeypatch.setenv("NC_PASS", _pass)

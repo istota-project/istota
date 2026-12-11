@@ -115,13 +115,20 @@ def access_token_for(conn, config, user_id: str) -> str | None:
         from datetime import timedelta
         new_expiry = (new_expiry + timedelta(seconds=expires_in)).isoformat()
 
-        # Google may return a new refresh token; use it if present
-        new_refresh = refreshed.get("refresh_token", token_data["refresh_token"])
+        rotated = refreshed.get("refresh_token")
+        if not isinstance(rotated, str) or rotated == token_data["refresh_token"]:
+            rotated = None
 
-        db.upsert_google_token(
-            conn, user_id, access_token, new_refresh,
-            new_expiry, token_data["scopes"],
-        )
+        if not db.store_refreshed_google_token(
+            conn, user_id, access_token, new_expiry,
+            sealed_refresh_token=token_data["sealed_refresh_token"],
+            rotated_refresh_token=rotated,
+        ):
+            logger.info(
+                "Google connection for user %s changed during the refresh; "
+                "not handing out the refreshed token", user_id,
+            )
+            return None
         logger.debug("Refreshed Google token for user %s", user_id)
 
     return access_token

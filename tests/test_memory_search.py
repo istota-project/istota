@@ -1094,6 +1094,31 @@ class TestReindexAll:
         assert stats["chunks"] >= 1
         conn.close()
 
+    def test_a_task_later_on_the_lookback_boundary_day_is_reindexed(self, tmp_path):
+        """`created_at` is `datetime('now')`, space-separated; an `isoformat()`
+        bound's `T` sorted above every row of its own day (ISSUE-1193)."""
+        from datetime import datetime, timedelta, timezone
+
+        conn = _init_db(tmp_path / "test.db")
+        boundary_day = datetime.now(timezone.utc) - timedelta(days=1)
+        created = boundary_day.replace(hour=23, minute=59, second=59)
+        conn.execute(
+            "INSERT INTO tasks (user_id, source_type, prompt, result, status, created_at) "
+            "VALUES (?, ?, ?, ?, 'completed', ?)",
+            ("alice", "talk", "What is AI?", "AI is artificial intelligence.",
+             created.strftime("%Y-%m-%d %H:%M:%S")),
+        )
+        conn.commit()
+
+        config = MagicMock()
+        config.workspace_path = None
+
+        with patch("istota.memory.search.ensure_vec_table", return_value=False):
+            stats = reindex_all(conn, config, "alice", lookback_days=1)
+
+        assert stats["conversations"] == 1
+        conn.close()
+
     def test_reindex_memory_files(self, tmp_path):
         conn = _init_db(tmp_path / "test.db")
 

@@ -999,6 +999,69 @@ class TestSubtaskAudienceInheritance:
             assert task_group_ids(conn, _subtask(db_path)) == []
 
 
+class TestSubtaskRouteIsNotTheFilesToChoose:
+    """The subtask file is written from inside the task, so a prompt injection
+    can write it (ISSUE-1140). Where the child's answer goes is the parent's,
+    like its conversation token; the file's own `output_target` is not read."""
+
+    def test_the_file_cannot_route_into_another_users_room(self, config, db_path):
+        from istota.transport.registry import make_registry
+        from istota.transport.routing import resolve_delivery_plan
+
+        config.users["bob"] = UserConfig()
+        config.talk.enabled = True
+        with db.get_db(db_path) as conn:
+            task = _parent(conn)
+        user_temp = _write_subtask_file(config, task, [
+            {"prompt": "summarise", "output_target": "talk:bob-dm-token"},
+        ])
+        assert _process_deferred_subtasks(config, task, user_temp) == 1
+
+        child = _subtask(db_path)
+        plan = resolve_delivery_plan(config, child, make_registry(config))
+        channels = {(d.surface, d.channel) for d in plan}
+        assert ("talk", "bob-dm-token") not in channels, channels
+        assert child.output_target == "talk"
+        assert child.conversation_token == "room1"
+
+    def test_the_child_takes_the_parents_own_target(self, config, db_path):
+        with db.get_db(db_path) as conn:
+            task = _parent(conn, output_target="room")
+        user_temp = _write_subtask_file(config, task, [
+            {"prompt": "follow up", "output_target": "email"},
+        ])
+        assert _process_deferred_subtasks(config, task, user_temp) == 1
+        assert _subtask(db_path).output_target == "room"
+
+    def test_a_repl_parents_stream_is_not_inherited(self, config, db_path):
+        with db.get_db(db_path) as conn:
+            task = _parent(conn, output_target="stream")
+        user_temp = _write_subtask_file(config, task, [{"prompt": "follow up"}])
+        assert _process_deferred_subtasks(config, task, user_temp) == 1
+        assert _subtask(db_path).output_target == "talk"
+
+    @pytest.mark.parametrize("priority", [0, 11, 1000, "1", 2.5, True, None])
+    def test_a_priority_outside_the_documented_range_takes_the_default(
+        self, config, db_path, priority,
+    ):
+        with db.get_db(db_path) as conn:
+            task = _parent(conn)
+        user_temp = _write_subtask_file(config, task, [
+            {"prompt": "follow up", "priority": priority},
+        ])
+        assert _process_deferred_subtasks(config, task, user_temp) == 1
+        assert _subtask(db_path).priority == 5
+
+    def test_a_priority_in_range_is_kept(self, config, db_path):
+        with db.get_db(db_path) as conn:
+            task = _parent(conn)
+        user_temp = _write_subtask_file(config, task, [
+            {"prompt": "follow up", "priority": 2},
+        ])
+        assert _process_deferred_subtasks(config, task, user_temp) == 1
+        assert _subtask(db_path).priority == 2
+
+
 # ---------------------------------------------------------------------------
 # The replay allowlist on a correspondent's turn
 # ---------------------------------------------------------------------------

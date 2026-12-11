@@ -11,7 +11,7 @@ from __future__ import annotations
 import secrets
 import string
 from datetime import date, datetime, timedelta, timezone
-from typing import Any
+from typing import Any, Callable
 
 from ..config import Config
 from ._http import (
@@ -323,16 +323,21 @@ def revoke(
     share_id: int | None = None,
     token: str | None = None,
     path: str | None = None,
+    visible: Callable[[dict], bool] | None = None,
     timeout: float = DEFAULT_TIMEOUT,
 ) -> dict[str, Any]:
-    """Revoke a share by id, by token, or every link share on a path."""
+    """Revoke a share by id, by token, or every link share on a path.
+
+    ``visible`` limits which shares a token may name; one it rejects reads as
+    not found, so a token cannot be probed.
+    """
     if share_id is not None:
         delete_share(config, share_id, timeout=timeout)
         return {"status": "ok", "revoked": [{"id": share_id}]}
 
     if token:
         for share in list_shares(config, timeout=timeout):
-            if share.get("token") == token:
+            if share.get("token") == token and (visible is None or visible(share)):
                 delete_share(config, int(share["id"]), timeout=timeout)
                 return {
                     "status": "ok",
