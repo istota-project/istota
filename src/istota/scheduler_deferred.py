@@ -32,7 +32,7 @@ from istota.sandbox import deferred
 
 from . import db
 from .config import Config
-from .brain import model_namespace_for_kind, resolve_brain_kind
+from .brain import EFFORT_LEVELS, model_namespace_for_kind, resolve_brain_kind
 from istota.sandbox.kv_namespaces import is_reserved_namespace
 from istota.sandbox.skill_proxy import _owners_own_turn
 from istota.notifications.store import deliver_pending
@@ -242,6 +242,75 @@ def _inherited_model(
     return None, (task.model, parent_ns, child_ns)
 
 
+def _file_model_selection(
+    task: db.Task, config: Config, kind: str | None, raw: Any,
+) -> tuple[str | None, str | None, str | None] | None:
+    """``(model, effort, model_namespace)`` for a subtask file's own ``model``.
+
+    Resolved on the path a ``!model`` prefix takes: ``select_for_person`` in
+    the child's brain and the parent's provider, then ``selection_for_task``
+    for what the row stores (ISSUE-1140). ``None`` means the file's name is not
+    one the child can run, and the caller falls back to the parent's. A
+    selection that moves the provider is refused too: the provider is the
+    parent's, like the brain, and it decides which key is billed. Patterns are
+    off, as for CRON.md: they are for chat commands only (D10).
+    """
+    from .brain._aliases import split_effort
+    from .brain._resolve import (
+        DEFAULT_ALIAS,
+        ResolveError,
+        describe_resolve_error,
+        select_for_person,
+        selection_for_task,
+    )
+
+    # No selection is this long; a longer one is refused before it is resolved.
+    if not isinstance(raw, str) or not raw.strip() or len(raw) > 200 or kind is None:
+        logger.warning(
+            "Task %d deferred subtask model %.80r is not one the child can run, "
+            "using the parent's",
+            task.id, raw,
+        )
+        return None
+    raw = raw.strip()
+    base, suffix_effort = split_effort(raw)
+    if base.lower() == DEFAULT_ALIAS:
+        return None, suffix_effort, None
+    picked = select_for_person(
+        raw, config, kind=kind, provider=task.provider,
+        is_admin=config.is_admin(task.user_id),
+    )
+    if isinstance(picked, ResolveError) or picked.provider_changed:
+        reason = (
+            describe_resolve_error(picked) if isinstance(picked, ResolveError)
+            else "it names another provider"
+        )
+        logger.warning(
+            "Task %d deferred subtask model %.80r refused (%.200s), using the parent's",
+            task.id, raw, reason,
+        )
+        return None
+    model, selection_effort = selection_for_task(
+        config, picked.model, kind=kind, provider=task.provider,
+    )
+    return (
+        model or None,
+        picked.effort or selection_effort,
+        model_namespace_for_kind(kind) if model else None,
+    )
+
+
+def _file_effort(task: db.Task, raw: Any) -> str | None:
+    """A subtask file's own ``effort``, or ``None`` when it is not a level."""
+    if isinstance(raw, str) and raw.strip().lower() in EFFORT_LEVELS:
+        return raw.strip().lower()
+    logger.warning(
+        "Task %d deferred subtask effort %.80r is not one of %s, using the parent's",
+        task.id, raw, ", ".join(sorted(EFFORT_LEVELS)),
+    )
+    return None
+
+
 def _process_deferred_subtasks(
     config: Config, task: db.Task, user_temp_dir: Path,
 ) -> int:
@@ -303,6 +372,13 @@ def _process_deferred_subtasks(
     # entry. The drop is reported from the loop instead, at the point a child
     # actually takes the default, and only for the first such child.
     inherited_model, dropped_model = _inherited_model(task, config)
+    inherited_namespace = task.model_namespace if inherited_model else None
+    try:
+        child_kind = resolve_brain_kind(
+            "subtask", config.brain, override=task.brain or None,
+        ).kind
+    except Exception:  # noqa: BLE001 — a routing read must not break the drain
+        child_kind = None
     drop_reported = False
     created: list[str] = []
     with db.get_db(config.db_path) as conn:
@@ -387,7 +463,27 @@ def _process_deferred_subtasks(
                     task.id, priority,
                 )
                 priority = 5
-            if dropped_model and not entry.get("model") and not drop_reported:
+            # The file's `model` and `effort` are read, validated like a
+            # `!model` prefix; what does not validate is the parent's. Unlike
+            # a prefix, a file model with no effort keeps the parent's effort,
+            # as subtasks always have.
+            model, effort, model_namespace = (
+                inherited_model, task.effort, inherited_namespace,
+            )
+            selection_effort = None
+            file_model_used = False
+            if entry.get("model") is not None:
+                selected = _file_model_selection(
+                    task, config, child_kind, entry.get("model"),
+                )
+                if selected is not None:
+                    model, selection_effort, model_namespace = selected
+                    file_model_used = True
+            if entry.get("effort") is not None:
+                effort = _file_effort(task, entry.get("effort")) or selection_effort or effort
+            elif selection_effort:
+                effort = selection_effort
+            if dropped_model and not file_model_used and not drop_reported:
                 dropped_name, parent_ns, child_ns = dropped_model
                 logger.info(
                     "Task %d subtask: not inheriting model %r across a "
@@ -413,15 +509,11 @@ def _process_deferred_subtasks(
                 queue=task.queue,
                 output_target=output_target,
                 talk_delivery_token=task.talk_delivery_token,
-                # Inherit parent's model / effort overrides — a task spawned
-                # via `!model opus-46-high` should run its children at the
-                # same level unless the deferred JSON explicitly overrides.
-                # The model only travels where the child will read it in the
-                # namespace it was written in; see `_inherited_model`. The
-                # JSON's own `model` is a raw name nobody has resolved yet, so
-                # the child's own lane is already the right place for it.
-                model=entry.get("model") or inherited_model,
-                effort=entry.get("effort") or task.effort,
+                # The parent's model and effort unless the file named valid
+                # ones; see `_inherited_model` for when the parent's model
+                # does not travel.
+                model=model,
+                effort=effort,
                 # And the parent's brain, which is not the deferred JSON's to
                 # choose. A subtask's source_type is "subtask", so without this
                 # it would take `[brain.source_type_overrides]["subtask"]` and
@@ -432,19 +524,11 @@ def _process_deferred_subtasks(
                 # inherited model is an id within it.
                 provider=task.provider,
                 # The recorded namespace travels with the model it describes
-                # and only with it (ISSUE-420), which after ISSUE-421(b) means
-                # keying on the name that actually lands rather than on the
-                # parent's. A model the deferred JSON chose was written by the
-                # model inside the sandbox in whatever vocabulary it saw, so the
-                # parent's namespace would be a guess about somebody else's
-                # string; and a parent pin `_inherited_model` *dropped* leaves
-                # no model here to describe. Both cases record nothing and let
-                # the executor infer, which is what this path did before.
-                model_namespace=(
-                    task.model_namespace
-                    if not entry.get("model") and inherited_model
-                    else None
-                ),
+                # and only with it (ISSUE-420): the parent's for an inherited
+                # model, the child's brain's for one the file named, which was
+                # resolved there; nothing for a parent pin `_inherited_model`
+                # dropped.
+                model_namespace=model_namespace,
             )
             created.append(prompt)
 

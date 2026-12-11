@@ -25,13 +25,16 @@ import pytest
 
 from istota import db
 from istota.brain import model_namespace_for_kind, resolve_brain_kind
+from istota.brain._resolve import selection_for_task
 from istota.config import (
     BrainConfig,
     Config,
     NativeBrainConfig,
     SchedulerConfig,
     UserConfig,
+    config_from_document,
 )
+from istota.llm.catalog import ModelInfo, set_discovered
 from istota.scheduler_deferred import _process_deferred_subtasks
 
 
@@ -236,13 +239,16 @@ class TestSubtaskModelInheritanceAcrossNamespaces:
         )
         assert child.model is None
 
-    def test_an_explicit_model_in_the_deferred_json_is_untouched(
+    def test_a_file_model_the_childs_brain_cannot_run_takes_the_parents(
         self, config, db_path,
     ):
-        """The JSON's own `model` is a raw name nobody has resolved yet.
+        """The file's `model` is validated in the child's own lane (ISSUE-1140).
 
-        It is written in no namespace, so the executor resolving it against the
-        child's own lane is already correct and there is nothing to drop.
+        Before, a raw name from the file was stored untouched and left for the
+        executor to read; now it goes through the `!model` prefix's resolver,
+        and a name the `subtask` lane's brain cannot resolve falls back to what
+        the child would have had without it: here nothing, since the parent's
+        pin does not cross the namespace change either.
         """
         config.brain = BrainConfig(
             kind="claude_code",
@@ -254,7 +260,150 @@ class TestSubtaskModelInheritanceAcrossNamespaces:
             parent_kwargs={"model": "claude-opus-5"},
             entries=[{"prompt": "follow up", "model": "z-ai/glm-5"}],
         )
+        assert child.model is None
+
+
+def _native_lane_config(config):
+    """`subtask` routed to native on openrouter, with `local` also listed."""
+    source = config_from_document({
+        "brain": {
+            "kind": "claude_code",
+            "source_type_overrides": {"subtask": "native"},
+            "native": {
+                "provider": "openrouter", "providers": ["local"], "model": "z-ai/glm-5",
+            },
+        },
+        "providers": {
+            "openrouter": {"api_key": "or-key"},
+            "local": {"kind": "openai_compat", "base_url": "http://192.0.2.10:8080/v1"},
+        },
+    })
+    config.brain = source.brain
+    config.providers = source.providers
+    config.models = source.models
+    return config
+
+
+@pytest.fixture
+def _catalogue():
+    set_discovered({
+        "openrouter": [ModelInfo(
+            id="z-ai/glm-5", context_window=200000, max_output_tokens=8000,
+            provider="openrouter", supports_tools=True,
+        )],
+        "local": [ModelInfo(
+            id="qwen3", context_window=32000, max_output_tokens=4000,
+            provider="local", supports_tools=True,
+        )],
+    })
+    yield
+    set_discovered(None)
+
+
+class TestSubtaskFileModelIsValidated:
+    """The file's `model` and `effort` are read, and resolved the way a
+    `!model` prefix is (ISSUE-1140). A model the child's brain cannot resolve,
+    or an effort that is not a level, falls back to the parent's."""
+
+    def _child_of(self, config, db_path, *, parent_kwargs=None, entry):
+        with db.get_db(db_path) as conn:
+            task = _parent(conn, **(parent_kwargs or {}))
+        user_temp = _write_subtask_file(config, task, [{"prompt": "follow up", **entry}])
+        assert _process_deferred_subtasks(config, task, user_temp) == 1
+        return _subtask(db_path)
+
+    def test_an_unknown_model_takes_the_parents(self, config, db_path):
+        child = self._child_of(
+            config, db_path,
+            parent_kwargs={"model": "claude-opus-5"},
+            entry={"model": "no-such-model-xyz"},
+        )
+        assert child.model == "claude-opus-5"
+
+    def test_a_model_that_is_not_text_takes_the_parents(self, config, db_path):
+        child = self._child_of(
+            config, db_path,
+            parent_kwargs={"model": "claude-opus-5"},
+            entry={"model": ["opus"]},
+        )
+        assert child.model == "claude-opus-5"
+
+    def test_an_alias_is_resolved_at_creation_like_a_prefix(self, config, db_path):
+        expected, _ = selection_for_task(config, "opus", kind="claude_code")
+        assert expected and expected != "opus"
+        child = self._child_of(config, db_path, entry={"model": "opus"})
+        assert child.model == expected
+        assert child.model_namespace == model_namespace_for_kind("claude_code")
+
+    def test_an_effort_suffix_on_the_model_is_the_childs_effort(self, config, db_path):
+        child = self._child_of(
+            config, db_path,
+            parent_kwargs={"effort": "low"},
+            entry={"model": "smart:high"},
+        )
+        assert child.effort == "high"
+
+    def test_an_unknown_effort_takes_the_parents(self, config, db_path):
+        child = self._child_of(
+            config, db_path,
+            parent_kwargs={"effort": "high"},
+            entry={"effort": "turbo"},
+        )
+        assert child.effort == "high"
+
+    def test_a_known_effort_is_kept(self, config, db_path):
+        child = self._child_of(
+            config, db_path,
+            parent_kwargs={"effort": "high"},
+            entry={"effort": "LOW"},
+        )
+        assert child.effort == "low"
+
+    def test_default_runs_the_childs_brain_default(self, config, db_path):
+        child = self._child_of(
+            config, db_path,
+            parent_kwargs={"model": "claude-opus-5"},
+            entry={"model": "default"},
+        )
+        assert child.model is None
+
+    def test_a_model_the_native_lane_runs_is_kept(self, config, db_path, _catalogue):
+        _native_lane_config(config)
+        child = self._child_of(config, db_path, entry={"model": "z-ai/glm-5"})
         assert child.model == "z-ai/glm-5"
+        assert child.model_namespace == model_namespace_for_kind("native")
+
+    def test_a_model_on_another_provider_takes_the_parents(
+        self, config, db_path, _catalogue,
+    ):
+        """The provider is the parent's, like the brain; the file cannot move it."""
+        _native_lane_config(config)
+        child = self._child_of(config, db_path, entry={"model": "local/qwen3"})
+        assert child.model is None
+
+    def test_a_partial_name_is_not_matched(self, config, db_path):
+        """Patterns are for chat commands only (D10); a file is not one."""
+        child = self._child_of(
+            config, db_path,
+            parent_kwargs={"model": "claude-opus-5"},
+            entry={"model": "son"},
+        )
+        assert child.model == "claude-opus-5"
+
+    def test_the_files_effort_beats_the_models_suffix(self, config, db_path):
+        child = self._child_of(
+            config, db_path, entry={"model": "smart:high", "effort": "low"},
+        )
+        assert child.effort == "low"
+
+    def test_a_refused_model_keeps_the_parents_namespace(self, config, db_path):
+        child = self._child_of(
+            config, db_path,
+            parent_kwargs={"model": "claude-opus-5", "model_namespace": "anthropic"},
+            entry={"model": "no-such-model-xyz"},
+        )
+        assert child.model == "claude-opus-5"
+        assert child.model_namespace == "anthropic"
 
 
 CSV = (

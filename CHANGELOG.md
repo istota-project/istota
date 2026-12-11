@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A subtask's model is checked before it runs.** A model or effort the task named for a follow-up subtask was stored as written, so a name the subtask's brain could not run reached it unchecked. It is now resolved the way `!model` resolves one, and a model or effort that does not check out gives way to the parent task's.
 - **A link in a chat notification no longer shows a stray digit.** When a reply held a web address with an escaped character or a bit of code in it, such as `report\_2026`, the iOS lock-screen preview showed a wrong address with a digit where that character belonged. The preview now shows the address as written.
 - **Joining a room with history no longer inflates the app badge.** After someone added you to a web room that already had messages, or you joined a Talk or WhatsApp group the bot was already in, the iOS app icon counted every earlier message in that room as unread until the web room list next loaded and showed them as read. Messages from before you joined now count as read from the moment you join.
 - **`install.sh --help` prints its usage on a Mac and through `curl | bash`.** It printed nothing with macOS's own `sed`, and nothing anywhere when the script was piped into bash, as the install instructions show. The usage is now part of the script itself.
