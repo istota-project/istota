@@ -658,6 +658,58 @@ def _reset_process_globals():
     _clear()
 
 
+@pytest.fixture(scope="session")
+def _real_bwrap_probes():
+    """This worker's real bwrap answers, probed before any test mocks anything."""
+    from istota import executor
+
+    executor._bwrap_available()
+    executor._bwrap_supports_disable_userns()
+    executor._bwrap_supports_remount_ro()
+    return (
+        executor._bwrap_checked,
+        executor._bwrap_needs_unshare_user,
+        dict(executor._bwrap_flag_support),
+    )
+
+
+@pytest.fixture(autouse=True)
+def _real_bwrap_probe_cache(request):
+    """On Linux, every test starts and ends with the worker's real probe answers.
+
+    ``executor`` caches each bwrap probe for the process. On Linux
+    ``_bwrap_available()`` is really True, so a test that mocks
+    ``subprocess.run`` and reaches a sandbox build ran the flag probes under
+    its mock and cached the mock's answer for the rest of the xdist worker. In
+    the Linux tier that was ``--disable-userns`` cached as supported, which the
+    container cannot honour, and every later ``git_namespace`` call in that
+    worker failed: the worktree reaper's tests on one run, the repos migrator's
+    on another. Priming the real answers keeps a mocked probe from running at
+    all, and putting them back undoes a test that cleared or seeded the cache.
+    Restoring an empty cache instead re-probed under later tests' mocks.
+    Elsewhere ``_bwrap_available()`` is False and nothing is probed, so this is
+    a no-op there.
+    """
+    import sys
+
+    if sys.platform != "linux":
+        yield
+        return
+    from istota import executor
+
+    checked, needs_unshare_user, flags = request.getfixturevalue("_real_bwrap_probes")
+
+    def _put_back():
+        executor._bwrap_checked = checked
+        executor._bwrap_needs_unshare_user = needs_unshare_user
+        executor._bwrap_flag_support.clear()
+        executor._bwrap_flag_support.update(flags)
+
+    _put_back()
+    yield
+    _put_back()
+
+
 def pytest_addoption(parser):
     """Options for the image and real-devbox tiers.
 
