@@ -943,6 +943,31 @@ class TestTheNextStep:
         _end(config, made)
         assert _get(config, a).state == "abandoned"
 
+    def test_a_wake_past_the_deadline_sleeps_as_long_as_it_asked(self, config):
+        """A passed deadline caps nothing (ISSUE-1185): clamping to it put the
+        request below the floor, and every wake then slept 15 minutes."""
+        passed = _iso(_now() - timedelta(hours=2))
+        a = _live(config, deadline=passed)
+        with db.get_db(config.db_path) as conn:
+            store.insert_event(conn, a, kind=wakes.DEADLINE_EVENT, actor="system", payload={"deadline": passed})
+
+        made = _start(config, a)
+        assert made.fired_by == "time"
+        request = _next(config, made, mode="in", requested="1d", wake_at=_now() + timedelta(days=1))
+        assert request["clamped"] is None
+        _end(config, made)
+
+        after = _get(config, a)
+        assert after.state == "sleeping"
+        assert 23 * 60 < _minutes_ahead(after.next_wake_at) <= 24 * 60
+
+    def test_a_deadline_still_ahead_caps_the_request(self, config):
+        ahead = _now() + timedelta(hours=3)
+        a = _live(config, deadline=_iso(ahead))
+        made = _start(config, a)
+        request = _next(config, made, mode="in", requested="1d", wake_at=_now() + timedelta(days=1))
+        assert (request["clamped"], request["wake_at"]) == ("deadline", _iso(ahead))
+
 
 class TestPauseAndResumeDuringAWake:
     def test_no_second_wake_while_the_first_is_open_and_one_after_it_ends(self, config):

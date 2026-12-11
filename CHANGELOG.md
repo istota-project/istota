@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **An assignment resumed past its deadline wakes when it asks to.** Each wake's request for its next wake, such as in a day, was cut to the passed deadline, so the assignment woke every 15 minutes instead, and soon paused as stalled or used up its budget. It now sleeps as long as the wake asked.
 - **An assignment's code reviews now count against its budget.** A wake that reviewed its own code before pushing spent model time that the assignment's budget never saw, so it could run well past the amount you approved without pausing. Each finished review now counts toward the assignment's spending, its low-budget warning and its pause, and shows in that wake's cost on the Assignments page.
 - **A wake turned away at pickup no longer uses up an assignment's wakes.** Pausing an assignment while its wake waited to run ended that wake without running anything, yet it still counted toward the wake budget, so the assignment paused for budget one wake early, and an assignment with one wake could not be resumed. Such a wake no longer counts, and the Assignments page and notices show the same number.
 - **`istota-stack update` no longer moves a stack that follows main back to the last release.** With no tag it now leaves a deployment on a later commit than the newest release as it is, says so, and names `update --unsigned latest` and `update <tag>`. Before, it installed the release over every fix merged since.
