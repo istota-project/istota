@@ -30,10 +30,13 @@ from pathlib import Path
 
 import pytest
 
-from istota.setup_wizard import SECRET_NAMES
+from istota.setup_wizard import BROWSER_ONLY_SECRETS, SECRET_NAMES
 from tests.support import parity
 
 from .shipped_stack import boot_shipped_stack
+
+#: What compose mounts on the daemon: every secret but the browser's own (#1245).
+DAEMON_SECRET_NAMES = tuple(name for name in SECRET_NAMES if name not in BROWSER_ONLY_SECRETS)
 
 pytestmark = pytest.mark.image
 
@@ -80,7 +83,7 @@ def secrets_boot(istota_image, tmp_path_factory) -> SecretsBoot:
         ).stdout
         modes = {
             name: run("stat", "-c", "%a", f"/run/secrets/{name}").strip()
-            for name in SECRET_NAMES
+            for name in DAEMON_SECRET_NAMES
         }
         daemon_env = run("istota-drop", "sh", "-c", "tr '\\0' '\\n' </proc/1/environ")
         config = run("istota-drop", "cat", "/data/config/config.toml")
@@ -103,7 +106,7 @@ class TestTheCredentialsAreFilesNotEnvironment:
             )
 
     def test_every_secret_file_is_mode_0400(self, secrets_boot):
-        assert secrets_boot.modes == {name: "400" for name in SECRET_NAMES}
+        assert secrets_boot.modes == {name: "400" for name in DAEMON_SECRET_NAMES}
 
     def test_the_daemon_read_them(self, secrets_boot):
         """Without this, a container that ignored its secret files entirely
