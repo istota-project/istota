@@ -535,13 +535,13 @@ class TestOverflowRecovery:
         # so this path has no honest value — null rather than a second copy of
         # `find_cut_point` free to disagree with the one that ran.
         assert compaction["cut_index"] is None
-        # Zero, and that is the honest answer rather than a broken count: this
-        # transcript is one user turn plus the assistant turn that overflowed,
-        # so `_aggressive_cut` anchors at index 0 and the recovery keeps
-        # everything, prepending a summary. The count is read back off the two
-        # lists by identity, so it reports what happened rather than what the
-        # cut rule was asked for.
-        assert compaction["messages_dropped"] == 0
+        # One: this transcript is one user turn plus the assistant turn that
+        # overflowed, so `_aggressive_cut` anchors at index 0 and keeps the
+        # user turn, and the failed turn is dropped rather than resent
+        # (ISSUE-1161). The count is read back off the two lists by identity,
+        # so it reports what happened rather than what the cut rule was asked
+        # for.
+        assert compaction["messages_dropped"] == 1
         assert compaction["image_pinned"] is False
 
     def test_both_triggers_write_the_same_keys(self, tmp_path):

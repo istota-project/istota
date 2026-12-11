@@ -177,10 +177,28 @@ class TestCmdKvSet:
     def test_set_invalid_json_errors(self, db_conn, capsys, monkeypatch):
         monkeypatch.setattr("istota.cli._get_kv_conn", _mock_get_kv_conn(db_conn))
         args = _FakeArgs(namespace="ns", key="k", value="not json", user="alice", config=None)
-        cmd_kv_set(args)
+        with pytest.raises(SystemExit) as exc:
+            cmd_kv_set(args)
+        assert exc.value.code not in (0, None)
         out = json.loads(capsys.readouterr().out)
         assert out["status"] == "error"
         assert "invalid JSON" in out["message"]
+        assert db.kv_get(db_conn, "alice", "ns", "k") is None
+
+    def test_set_invalid_json_from_value_file_exits_nonzero(
+        self, db_conn, capsys, monkeypatch, tmp_path,
+    ):
+        monkeypatch.setattr("istota.cli._get_kv_conn", _mock_get_kv_conn(db_conn))
+        payload = tmp_path / "limits.json"
+        payload.write_text('{"a": 1,}')
+        args = _FakeArgs(
+            namespace="ns", key="k", value=None, value_file=str(payload),
+            user="alice", config=None,
+        )
+        with pytest.raises(SystemExit) as exc:
+            cmd_kv_set(args)
+        assert exc.value.code not in (0, None)
+        assert json.loads(capsys.readouterr().out)["status"] == "error"
 
     def test_set_persists_value(self, db_conn, capsys, monkeypatch):
         monkeypatch.setattr("istota.cli._get_kv_conn", _mock_get_kv_conn(db_conn))

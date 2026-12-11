@@ -12,12 +12,15 @@ This module owns three things:
    gateable; ``load_config`` warns on unknown names so typos surface
    without breaking startup.
 2. ``requires_feature`` — a Click decorator for gating CLI subcommands.
-   Reads the active feature set from ``ISTOTA_EXPERIMENTAL_FEATURES``
-   (CSV) which the executor propagates to every skill subprocess. On
+   Reads the active feature set through ``enabled_features``, with the
+   loaded config the Click context carries where there is one. On
    miss, prints the same ``{"status":"error","error":"..."}`` envelope
    the scheduler's command-task path already recognises and exits 1.
-3. ``enabled_features_from_env`` — the env reader, exposed for skill
-   subprocesses and tests.
+3. ``enabled_features`` — the one rule for the active set: the
+   ``ISTOTA_EXPERIMENTAL_FEATURES`` CSV the executor propagates to every
+   skill subprocess, else the loaded config's list (the operator CLI,
+   whose shell has no such variable). ``enabled_features_from_env`` is
+   the env reader underneath it.
 
 Naming convention for flag names:
 
@@ -57,6 +60,32 @@ def enabled_features_from_env() -> frozenset[str]:
     return frozenset(part.strip() for part in raw.split(",") if part.strip())
 
 
+def enabled_features(config=None) -> frozenset[str]:
+    """The active feature set: the propagated env var, else ``config``'s list.
+
+    The variable is derived from the same config by the task paths, so the
+    two agree there; the fallback is for a caller with a loaded config and
+    no variable, such as ``istota money lots`` in the operator's shell.
+    """
+    from_env = enabled_features_from_env()
+    if from_env:
+        return from_env
+    experimental = getattr(config, "experimental", None)
+    if experimental is None:
+        return frozenset()
+    return frozenset(experimental.features)
+
+
+def _click_framework_config():
+    """The loaded istota config on the current Click context's object, if any."""
+    import click
+
+    ctx = click.get_current_context(silent=True)
+    if ctx is None:
+        return None
+    return getattr(ctx.find_root().obj, "framework_config", None)
+
+
 def requires_feature(name: str) -> Callable:
     """Click decorator: gate a CLI subcommand behind an experimental flag.
 
@@ -68,7 +97,7 @@ def requires_feature(name: str) -> Callable:
     def decorator(func: Callable) -> Callable:
         @wraps(func)
         def wrapper(*args, **kwargs):
-            if name not in enabled_features_from_env():
+            if name not in enabled_features(_click_framework_config()):
                 msg = (
                     f"feature {name!r} is experimental and not enabled on this instance"
                 )

@@ -381,11 +381,11 @@ class TestBriefingLegacyFallback:
         # No caller-supplied title: fall back to deriving one from the prompt.
         assert kwargs["subject"] == "Morning Briefing"
         assert kwargs["content_type"] == "plain"
-        # Markdown emphasis / link syntax must be stripped for plain-text email.
+        # Markdown emphasis / link syntax is flattened for plain-text email,
+        # and the link keeps its URL (ISSUE-1220).
         assert "**" not in kwargs["body"]
         assert "[link]" not in kwargs["body"]
-        assert "http://x" not in kwargs["body"]
-        assert "Markets are up. See link." in kwargs["body"]
+        assert "Markets are up. See link (http://x)." in kwargs["body"]
 
     @pytest.mark.asyncio
     async def test_supplied_subject_wins_over_the_prompt_derivation(
@@ -603,9 +603,9 @@ class TestBriefingHtmlEmail:
 
         assert ok is True
         kwargs = mock_send.call_args.kwargs
-        # Plain part: markdown flattened, URL gone (today's behaviour).
+        # Plain part: markdown flattened, each link kept as text and URL.
         assert "**" not in kwargs["body"]
-        assert "https://semafor.com" not in kwargs["body"]
+        assert "[Semafor (https://semafor.com/a/iran), NYT]" in kwargs["body"]
         # HTML part: the article link is a real anchor.
         assert '<a href="https://semafor.com/a/iran">Semafor</a>' in kwargs["html_body"]
         assert "<strong>IRAN:</strong>" in kwargs["html_body"]

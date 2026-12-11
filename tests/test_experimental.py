@@ -12,6 +12,7 @@ from click.testing import CliRunner
 from istota.config import Config, ExperimentalConfig, load_config
 from istota.experimental import (
     KNOWN_FEATURES,
+    enabled_features,
     enabled_features_from_env,
     requires_feature,
 )
@@ -125,6 +126,58 @@ class TestRequiresFeature:
         runner = CliRunner()
         result = runner.invoke(self._make_command("money_tax"))
         assert result.exit_code == 1
+
+
+class TestEnabledFeatures:
+    """One rule for the active set: the propagated variable, else the config."""
+
+    def test_config_used_when_env_unset(self, monkeypatch):
+        monkeypatch.delenv("ISTOTA_EXPERIMENTAL_FEATURES", raising=False)
+        config = Config(experimental=ExperimentalConfig(features=["money_tax"]))
+        assert enabled_features(config) == frozenset({"money_tax"})
+
+    def test_env_wins_when_set(self, monkeypatch):
+        monkeypatch.setenv("ISTOTA_EXPERIMENTAL_FEATURES", "money_wash_sales")
+        config = Config(experimental=ExperimentalConfig(features=["money_tax"]))
+        assert enabled_features(config) == frozenset({"money_wash_sales"})
+
+    def test_no_config_no_env_is_empty(self, monkeypatch):
+        monkeypatch.delenv("ISTOTA_EXPERIMENTAL_FEATURES", raising=False)
+        assert enabled_features(None) == frozenset()
+
+
+class TestRequiresFeatureReadsContextConfig:
+    """With no variable, the gate reads the config on the Click context's object."""
+
+    class _Obj:
+        def __init__(self, features):
+            self.framework_config = Config(
+                experimental=ExperimentalConfig(features=features),
+            )
+
+    def _group(self) -> click.Group:
+        @click.group()
+        def grp():
+            pass
+
+        @grp.command()
+        @requires_feature("money_tax")
+        def cmd():
+            print(json.dumps({"status": "ok"}))
+
+        return grp
+
+    def test_config_flag_lets_through(self, monkeypatch):
+        monkeypatch.delenv("ISTOTA_EXPERIMENTAL_FEATURES", raising=False)
+        result = CliRunner().invoke(self._group(), ["cmd"], obj=self._Obj(["money_tax"]))
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.output)["status"] == "ok"
+
+    def test_config_without_flag_refuses(self, monkeypatch):
+        monkeypatch.delenv("ISTOTA_EXPERIMENTAL_FEATURES", raising=False)
+        result = CliRunner().invoke(self._group(), ["cmd"], obj=self._Obj([]))
+        assert result.exit_code == 1
+        assert "money_tax" in json.loads(result.output)["error"]
 
 
 class TestRegistry:

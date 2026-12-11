@@ -5,6 +5,7 @@ from dataclasses import dataclass
 
 from . import db
 from .config import Config
+from istota.lib.filenames import numbered_name, split_extension
 from istota.nextcloud.compat import webdav_get_owner
 from istota.prompts.persona import PERSONA_FILENAME, SHIPPED_SUFFIX
 from .skills.files import list_files, path_exists, move_file
@@ -13,6 +14,8 @@ from .storage import get_user_shared_path, ensure_user_directories_v2
 logger = logging.getLogger("istota.shared_file_organizer")
 
 _WATCH_KEY = "shared-files"
+
+_MAX_NAMES = 100
 
 # Bot-managed directories at the root, skipped whoever owns them.
 _ROOT_SKIP = frozenset({"users"})
@@ -42,6 +45,24 @@ def get_file_owner(config: Config, file_path: str) -> str | None:
     Delegates to nextcloud_client.webdav_get_owner.
     """
     return webdav_get_owner(config, file_path)
+
+
+def _free_dest_path(
+    config: Config, shared_path: str, item_name: str, is_dir: bool,
+) -> str | None:
+    """The first free name for ``item_name`` in ``shared_path``, numbered from 2.
+
+    An item still at the root has not been moved, so a taken name is an earlier,
+    different share with the same name (ISSUE-1160). The move would otherwise
+    nest the item inside that one or replace it.
+    """
+    stem, ext = (item_name, "") if is_dir else split_extension(item_name)
+    for n in range(1, _MAX_NAMES + 1):
+        name = item_name if n == 1 else numbered_name(stem, ext, n)
+        dest_path = f"{shared_path}/{name}"
+        if not path_exists(config, dest_path):
+            return dest_path
+    return None
 
 
 def discover_and_organize_shared_files(config: Config) -> list[OrganizedFile]:
@@ -104,13 +125,12 @@ def discover_and_organize_shared_files(config: Config) -> list[OrganizedFile]:
             # Owner not configured, skip silently
             continue
 
-        # Destination path in user's shared folder
-        shared_path = get_user_shared_path(owner)
-        dest_path = f"{shared_path}/{item_name}"
-
-        # Check if already exists at destination (skip if so)
-        if path_exists(config, dest_path):
-            # Already organized, skip
+        dest_path = _free_dest_path(config, get_user_shared_path(owner), item_name, is_dir)
+        if dest_path is None:
+            logger.warning(
+                "No free name for %s in %s's shared folder; left at the root",
+                item_name, owner,
+            )
             continue
 
         # Ensure user directories exist (including shared/)

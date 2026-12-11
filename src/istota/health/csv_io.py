@@ -27,14 +27,15 @@ from __future__ import annotations
 
 import csv
 import io
+import math
 import re
 import sqlite3
 from dataclasses import dataclass, field
 
 from istota.health import db as health_db
 from istota.health.units import (
-    compute_flag,
-    pick_canonical_range,
+    flag_biomarker,
+    range_in_unit,
     widest_canonical_range,
 )
 
@@ -174,6 +175,13 @@ def parse_csv_text(text: str) -> tuple[list[ParsedPanel], list[str]]:
             val = _coerce_float(row[idx])
             if val is None:
                 continue
+            if not math.isfinite(val):
+                # A NaN cannot be stored and an infinity cannot be rendered
+                # (ISSUE-1182); the rest of the row still imports.
+                warnings.append(
+                    f"Row {row_no}: skipped {name} — '{row[idx].strip()}' is not a finite number.",
+                )
+                continue
             panel.biomarkers.append({
                 "raw_name": name,
                 "value": val,
@@ -236,14 +244,7 @@ def import_csv(
             canonical_name, display_name, ref = _resolve_canonical(
                 conn, b["raw_name"],
             )
-            canonical_low = canonical_high = None
-            if ref is not None:
-                canonical_low, canonical_high = pick_canonical_range(ref, sex)
-                if canonical_low is None and canonical_high is None:
-                    canonical_low, canonical_high = widest_canonical_range(ref)
-            flag = compute_flag(
-                b["value"], low=canonical_low, high=canonical_high,
-            )
+            flag = flag_biomarker(ref, sex, b["value"], b["unit"])
             enriched.append({
                 "name": canonical_name,
                 "display_name": display_name or (
@@ -419,11 +420,13 @@ def export_csv(conn: sqlite3.Connection) -> str:
 
     # Row 2: Marker (unit) headers.
     header = ["Date", "Lab"]
+    unit_by_column: dict[str, str] = {}
     for name in columns:
         unit = marker_unit.get(name, "")
         if not unit:
             ref = ref_by_name.get(name)
             unit = (ref.default_unit if ref else "")
+        unit_by_column[name] = unit
         header.append(f"{name} ({unit})" if unit else name)
     writer.writerow(header)
 
@@ -434,7 +437,10 @@ def export_csv(conn: sqlite3.Connection) -> str:
         if ref is None:
             ref_row.append("")
             continue
-        low, high = widest_canonical_range(ref)
+        # In the column's unit, which is the recorded one when there is one.
+        low, high = range_in_unit(
+            ref, *widest_canonical_range(ref), unit_by_column[name], rounded=True,
+        )
         ref_row.append(_format_range(low, high))
     writer.writerow(ref_row)
 

@@ -92,6 +92,10 @@ def cmd_entries(args):
         cli_args += ["--offset", str(args.offset)]
     if args.before is not None:
         cli_args += ["--before", str(args.before)]
+    if args.after_value is not None:
+        cli_args += ["--after-value", args.after_value]
+    if args.after_id is not None:
+        cli_args += ["--after-id", str(args.after_id)]
     if args.order:
         cli_args += ["--order", args.order]
     if args.direction:
@@ -184,6 +188,8 @@ def build_parser():
     p_ent.add_argument("--limit", type=int)
     p_ent.add_argument("--offset", type=int)
     p_ent.add_argument("--before", type=int, help="Unix ts; only entries published before this")
+    p_ent.add_argument("--after-value", help="Page from this entry: its published_at, or fetched_at for --order created_at")
+    p_ent.add_argument("--after-id", type=int, help="Page from this entry: its id (with --after-value)")
     p_ent.add_argument("--order", choices=["published_at", "created_at", "id"])
     p_ent.add_argument("--direction", choices=["asc", "desc"])
 

@@ -98,24 +98,30 @@ def event_tzinfo(event: CalendarEvent, default: tzinfo) -> tzinfo | None:
     return _zone_named(event.timezone, default)
 
 
+def _instant(wall: datetime, zone_name: str | None, default: tzinfo) -> datetime:
+    """``wall``, a time in the zone named ``zone_name``, as a UTC instant.
+
+    The sort key for events whose wall times are in different zones
+    (ISSUE-1101, ISSUE-1199). A floating time is in ``default``; one whose
+    zone cannot be read is taken as UTC.
+    """
+    utc = ZoneInfo("UTC")
+    if wall.tzinfo is None:
+        wall = wall.replace(tzinfo=_zone_named(zone_name, default) or utc)
+    return wall.astimezone(utc)
+
+
 def _sorted_rows(rows: list[dict], tz: str | None) -> list[dict]:
     """Listing rows in time order, whatever zone each row's wall time is in.
 
     CalDAV and feed rows carry the stored zone's wall time, Istota's own and
     received invitations the user's, so their strings do not sort together
-    (ISSUE-1101). Floating rows are in ``tz``; a row whose zone cannot be read
-    sorts as UTC.
+    (ISSUE-1101). Floating rows are in ``tz``.
     """
-    utc = ZoneInfo("UTC")
-    default = _zone_named(tz, None) or utc
-
-    def instant(row: dict) -> datetime:
-        wall = datetime.fromisoformat(row["start"])
-        if wall.tzinfo is None:
-            wall = wall.replace(tzinfo=_zone_named(row.get("timezone"), default) or utc)
-        return wall.astimezone(utc)
-
-    return sorted(rows, key=instant)
+    default = _zone_named(tz, None) or ZoneInfo("UTC")
+    return sorted(
+        rows, key=lambda row: _instant(datetime.fromisoformat(row["start"]), row.get("timezone"), default)
+    )
 
 
 def in_zone(event: CalendarEvent, zone: tzinfo) -> CalendarEvent:
@@ -394,8 +400,10 @@ def get_events(
                     )
                 )
 
-    # Sort by start time
-    result.sort(key=lambda e: e.start)
+    # Each start is a wall time in its own stored zone, so order by the
+    # instant; floating and all-day times are in the query's zone.
+    query_zone = getattr(start, "tzinfo", None) or ZoneInfo("UTC")
+    result.sort(key=lambda e: _instant(e.start, e.timezone, query_zone))
     return result
 
 
