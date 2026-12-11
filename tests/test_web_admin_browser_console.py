@@ -12,6 +12,7 @@ import asyncio
 import errno
 import logging
 import queue
+import secrets
 import shutil
 import socket
 import socketserver
@@ -22,6 +23,8 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from cryptography.hazmat.decrepit.ciphers.algorithms import TripleDES
+from cryptography.hazmat.primitives.ciphers import Cipher, modes
 
 pytest.importorskip("authlib")
 pytest.importorskip("fastapi")
@@ -123,8 +126,8 @@ def test_a_release_never_takes_the_count_below_zero():
 
 
 def test_the_close_codes_are_the_spec_table():
-    assert {code for code in console.CLOSE_CODES} == {1000, 1011, 4400, 4401, 4403, 4404, 4408, 4429}
-    assert [code for code, row in console.CLOSE_CODES.items() if not row.retry] == [4401, 4403, 4404]
+    assert {code for code in console.CLOSE_CODES} == {1000, 1011, 4400, 4401, 4403, 4404, 4408, 4429, 4502}
+    assert [code for code, row in console.CLOSE_CODES.items() if not row.retry] == [4401, 4403, 4404, 4502]
     assert console.CLOSE_FORBIDDEN == 4403 and console.CLOSE_TOO_MANY == 4429
 
 
@@ -336,29 +339,89 @@ async def test_a_wrong_password_is_the_step_up_refusal(alice):
 CONSOLE = "wss://example.com/istota/api/admin/browsers/console"
 BANNER = b"RFB 003.008\n"
 LOGGER = "istota.webui.admin_browser_console"
+#: The password x11vnc holds in these tests; never the account PASSWORD above.
+VNC_SECRET = "Vnc1268x"
+#: What the fake x11vnc sends once a client is signed in, standing in for screen data.
+SERVER_HELLO = b"\x00\x05hello"
+#: `vnc_auth_response("Qz7-tier", bytes(range(16)))`, as a real x11vnc accepted it.
+PINNED_RESPONSE = "37f51084b7d91345cd60bf639defa1ee"
+
+
+def _expected_response(password: str, challenge: bytes) -> bytes:
+    """VNC authentication's answer, derived apart from the relay's own code:
+    each key byte's bit string reversed as text."""
+    raw = password.encode("utf-8")[:8].ljust(8, b"\0")
+    key = bytes(int(format(byte, "08b")[::-1], 2) for byte in raw)
+    encryptor = Cipher(TripleDES(key * 3), modes.ECB()).encryptor()
+    return encryptor.update(challenge) + encryptor.finalize()
+
+
+def _recv_exact(sock, size: int) -> bytes:
+    data = b""
+    while len(data) < size:
+        chunk = sock.recv(size - len(data))
+        if not chunk:
+            raise EOFError(len(data))
+        data += chunk
+    return data
+
+
+def _with_reason(reason: bytes) -> bytes:
+    return len(reason).to_bytes(4, "big") + reason
 
 
 class _FakeVnc(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+    """x11vnc as the relay meets it: RFB 3.8, VNC authentication when it holds
+    a password, then whatever the client sends recorded in `received`."""
+
     daemon_threads = True
 
-    def __init__(self, path):
+    def __init__(self, path, password=VNC_SECRET, types=(2,), refusal=b""):
+        self.password = password
+        self.types = types
+        self.refusal = refusal
         self.received = queue.Queue()
         self.peers = queue.Queue()
+        self.choices = queue.Queue()
+        self.versions = queue.Queue()
         super().__init__(str(path), _FakeVncHandler)
 
 
 class _FakeVncHandler(socketserver.BaseRequestHandler):
     def handle(self):
-        self.server.peers.put(self.request)
-        self.request.sendall(BANNER)
+        server, sock = self.server, self.request
+        server.peers.put(sock)
+        try:
+            sock.sendall(BANNER)
+            server.versions.put(_recv_exact(sock, 12))
+            if not server.types:
+                sock.sendall(b"\x00" + _with_reason(server.refusal))
+                return
+            sock.sendall(bytes([len(server.types), *server.types]))
+            choice = _recv_exact(sock, 1)[0]
+            server.choices.put(choice)
+            if choice not in server.types:
+                return
+            if choice == 2:
+                challenge = secrets.token_bytes(16)
+                sock.sendall(challenge)
+                signed_in = _recv_exact(sock, 16) == _expected_response(server.password, challenge)
+            else:
+                signed_in = True
+            if not signed_in:
+                sock.sendall((1).to_bytes(4, "big") + _with_reason(b"Authentication failed"))
+                return
+            sock.sendall(bytes(4) + SERVER_HELLO)
+        except (OSError, EOFError):
+            return
         while True:
             try:
-                data = self.request.recv(65536)
+                data = sock.recv(65536)
             except OSError:
                 return
             if not data:
                 return
-            self.server.received.put(data)
+            server.received.put(data)
 
 
 @pytest.fixture
@@ -373,7 +436,28 @@ def console_dir(monkeypatch):
 
 
 @pytest.fixture
-def vnc(console_dir):
+def vnc_password_file(tmp_path, monkeypatch):
+    """The secret file compose mounts on `web`, as the stack writes it."""
+    path = tmp_path / "istota_browser_vnc_password"
+    path.write_text(VNC_SECRET + "\n")
+    monkeypatch.setattr(console, "VNC_PASSWORD_FILE", path)
+    monkeypatch.delenv("VNC_PASSWORD", raising=False)
+    return path
+
+
+def _serve(server):
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server
+
+
+def _stop(server):
+    server.shutdown()
+    server.server_close()
+
+
+@pytest.fixture
+def vnc(console_dir, vnc_password_file):
     server = _FakeVnc(console_dir / console_socket_name("bob"))
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -413,9 +497,20 @@ def _closed_with(ws) -> int:
         assert message.get("text") is None, message
 
 
+def _page_handshake(ws):
+    """The page's half of RFB 3.8 as noVNC speaks it, against the relay."""
+    assert ws.receive_bytes() == BANNER
+    ws.send_bytes(BANNER)
+    assert ws.receive_bytes() == bytes([1, 1])
+    ws.send_bytes(bytes([1]))
+    assert ws.receive_bytes() == bytes(4)
+
+
 def _open(ws, client):
+    """Ticket, `ok`, and the page's handshake: what reaches the page next is x11vnc's."""
     ws.send_text(_ticket(client))
     assert ws.receive_text() == "ok"
+    _page_handshake(ws)
 
 
 def _wait_released():
@@ -521,9 +616,7 @@ def test_a_valid_ticket_relays_bytes_both_ways(admin_ws, vnc, caplog):
     with caplog.at_level(logging.INFO, logger=LOGGER):
         with admin_ws.websocket_connect(CONSOLE, headers=ORIGIN) as ws:
             _open(ws, admin_ws)
-            assert ws.receive_bytes() == BANNER
-            ws.send_bytes(b"RFB 003.008\n")
-            assert vnc.received.get(timeout=5) == b"RFB 003.008\n"
+            assert ws.receive_bytes() == SERVER_HELLO
             ws.send_bytes(b"\x01\x02")
             assert vnc.received.get(timeout=5) == b"\x01\x02"
             ws.close(code=1005)
@@ -549,7 +642,7 @@ def test_the_vnc_server_ending_the_stream_closes_1000(admin_ws, vnc, caplog):
     with caplog.at_level(logging.INFO, logger=LOGGER):
         with admin_ws.websocket_connect(CONSOLE, headers=ORIGIN) as ws:
             _open(ws, admin_ws)
-            assert ws.receive_bytes() == BANNER
+            assert ws.receive_bytes() == SERVER_HELLO
             vnc.peers.get(timeout=5).shutdown(socket.SHUT_RDWR)
             assert _closed_with(ws) == 1000
         assert _wait_released()
@@ -579,7 +672,7 @@ def test_a_failing_re_check_closes_4401(admin_ws, vnc, monkeypatch, caplog):
     with caplog.at_level(logging.INFO, logger=LOGGER):
         with admin_ws.websocket_connect(CONSOLE, headers=ORIGIN) as ws:
             _open(ws, admin_ws)
-            assert ws.receive_bytes() == BANNER
+            assert ws.receive_bytes() == SERVER_HELLO
             monkeypatch.setattr(mod, "_stream_authorized", AsyncMock(return_value=False))
             assert _closed_with(ws) == 4401
         assert _wait_released()
@@ -594,7 +687,7 @@ def test_a_passing_re_check_keeps_the_relay_open(admin_ws, vnc, monkeypatch):
     monkeypatch.setattr(mod, "_stream_authorized", checks)
     with admin_ws.websocket_connect(CONSOLE, headers=ORIGIN) as ws:
         _open(ws, admin_ws)
-        assert ws.receive_bytes() == BANNER
+        assert ws.receive_bytes() == SERVER_HELLO
         time.sleep(0.3)
         ws.send_bytes(b"still here")
         assert vnc.received.get(timeout=5) == b"still here"
@@ -609,7 +702,7 @@ def test_the_lifetime_limit_closes_4408(admin_ws, vnc, monkeypatch, caplog):
     with caplog.at_level(logging.INFO, logger=LOGGER):
         with admin_ws.websocket_connect(CONSOLE, headers=ORIGIN) as ws:
             _open(ws, admin_ws)
-            assert ws.receive_bytes() == BANNER
+            assert ws.receive_bytes() == SERVER_HELLO
             assert _closed_with(ws) == 4408
         assert _wait_released()
     assert "code=4408" in caplog.text
@@ -627,6 +720,204 @@ def test_an_unexpected_relay_error_closes_1011(admin_ws, vnc, monkeypatch, caplo
         assert _wait_released()
     assert "browser_console_error admin='alice' user='bob' err=ValueError" in caplog.text
     assert "secret detail" not in caplog.text
+
+
+# ---- The relay signs in to x11vnc; the page is offered no authentication (#1268) ----
+
+
+def _closed_before_ok(ws) -> int:
+    """The close code, which has to be the first thing the page gets."""
+    message = ws.receive()
+    assert message["type"] == "websocket.close", message
+    return message.get("code", 1000)
+
+
+def _every_frame(ws) -> tuple[list[bytes], int]:
+    """Every binary frame the page is sent, and the close code."""
+    frames = []
+    while True:
+        message = ws.receive()
+        if message["type"] == "websocket.close":
+            return frames, message.get("code", 1000)
+        if message.get("bytes") is not None:
+            frames.append(message["bytes"])
+
+
+def test_the_relay_answers_the_password_challenge_and_the_page_never_sees_it(admin_ws, vnc, caplog):
+    with caplog.at_level(logging.DEBUG, logger=LOGGER):
+        with admin_ws.websocket_connect(CONSOLE, headers=ORIGIN) as ws:
+            ws.send_text(_ticket(admin_ws))
+            assert ws.receive_text() == "ok"
+            # noVNC's view of the handshake: RFB 3.8, one security type, None.
+            _page_handshake(ws)
+            assert ws.receive_bytes() == SERVER_HELLO
+            ws.send_bytes(b"\x01")
+            assert vnc.received.get(timeout=5) == b"\x01"
+            ws.close(code=1005)
+        assert _wait_released()
+    assert vnc.versions.get(timeout=5) == BANNER
+    assert vnc.choices.get(timeout=5) == 2
+    assert VNC_SECRET not in caplog.text
+
+
+def test_a_password_in_the_environment_wins_over_the_file(admin_ws, console_dir, vnc_password_file,
+                                                          monkeypatch):
+    """The browser's entrypoint prefers a `VNC_PASSWORD` set in `.env`; so does the relay."""
+    monkeypatch.setenv("VNC_PASSWORD", "FromEnv1")
+    vnc_password_file.write_text("NotThis1\n")
+    server = _serve(_FakeVnc(console_dir / console_socket_name("bob"), password="FromEnv1"))
+    try:
+        with admin_ws.websocket_connect(CONSOLE, headers=ORIGIN) as ws:
+            _open(ws, admin_ws)
+            assert ws.receive_bytes() == SERVER_HELLO
+            ws.close(code=1005)
+    finally:
+        _stop(server)
+    assert _wait_released()
+
+
+def test_an_x11vnc_with_no_password_needs_no_file(admin_ws, console_dir, vnc_password_file):
+    vnc_password_file.unlink()
+    server = _serve(_FakeVnc(console_dir / console_socket_name("bob"), types=(1,)))
+    try:
+        with admin_ws.websocket_connect(CONSOLE, headers=ORIGIN) as ws:
+            _open(ws, admin_ws)
+            assert ws.receive_bytes() == SERVER_HELLO
+            ws.close(code=1005)
+    finally:
+        _stop(server)
+    assert server.choices.get(timeout=5) == 1
+
+
+@pytest.mark.parametrize("content", [None, "", "\n"])
+def test_no_password_to_answer_with_closes_4502_before_ok(admin_ws, console_dir, vnc_password_file,
+                                                         caplog, content):
+    if content is None:
+        vnc_password_file.unlink()
+    else:
+        vnc_password_file.write_text(content)
+    server = _serve(_FakeVnc(console_dir / console_socket_name("bob")))
+    try:
+        with caplog.at_level(logging.INFO, logger=LOGGER):
+            with admin_ws.websocket_connect(CONSOLE, headers=ORIGIN) as ws:
+                ws.send_text(_ticket(admin_ws))
+                assert _closed_before_ok(ws) == 4502
+            assert _wait_released()
+    finally:
+        _stop(server)
+    # Fail closed: the relay never chose VNC authentication, nor passed it to the page.
+    assert server.choices.empty()
+    assert "browser_console_refused admin='alice' user='bob' code=4502" in caplog.text
+    assert "browser_console_opened" not in caplog.text
+
+
+def test_a_wrong_password_closes_4502_and_names_x11vncs_reason(admin_ws, console_dir, vnc_password_file,
+                                                               caplog):
+    vnc_password_file.write_text("Wrong123\n")
+    server = _serve(_FakeVnc(console_dir / console_socket_name("bob")))
+    try:
+        with caplog.at_level(logging.INFO, logger=LOGGER):
+            with admin_ws.websocket_connect(CONSOLE, headers=ORIGIN) as ws:
+                ws.send_text(_ticket(admin_ws))
+                assert _closed_before_ok(ws) == 4502
+            assert _wait_released()
+    finally:
+        _stop(server)
+    assert server.choices.get(timeout=5) == 2
+    assert "Authentication failed" in caplog.text
+    assert "Wrong123" not in caplog.text
+
+
+@pytest.mark.parametrize("types, refusal", [
+    ((), b"Too many authentication failures"),
+    ((16, 19), b""),
+])
+def test_x11vnc_refusing_or_offering_nothing_the_relay_speaks_closes_4502(
+        admin_ws, console_dir, vnc_password_file, caplog, types, refusal):
+    server = _serve(_FakeVnc(console_dir / console_socket_name("bob"), types=types, refusal=refusal))
+    try:
+        with caplog.at_level(logging.INFO, logger=LOGGER):
+            with admin_ws.websocket_connect(CONSOLE, headers=ORIGIN) as ws:
+                ws.send_text(_ticket(admin_ws))
+                assert _closed_before_ok(ws) == 4502
+            assert _wait_released()
+    finally:
+        _stop(server)
+    assert "code=4502" in caplog.text
+    if refusal:
+        assert refusal.decode() in caplog.text
+
+
+def test_x11vnc_stalling_in_the_handshake_closes_1011(admin_ws, console_dir, vnc_password_file,
+                                                     monkeypatch):
+    monkeypatch.setattr(console, "HANDSHAKE_SECONDS", 0.2)
+    path = console_dir / console_socket_name("bob")
+    listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    listener.bind(str(path))
+    listener.listen(1)
+    try:
+        with admin_ws.websocket_connect(CONSOLE, headers=ORIGIN) as ws:
+            ws.send_text(_ticket(admin_ws))
+            assert _closed_before_ok(ws) == 1011
+        assert _wait_released()
+    finally:
+        listener.close()
+
+
+@pytest.mark.parametrize("version", [b"RFB 003.003\n", b"RFB 003.007\n", b"not rfb at all"])
+def test_a_page_speaking_anything_but_rfb_3_8_closes_4400(admin_ws, vnc, version):
+    with admin_ws.websocket_connect(CONSOLE, headers=ORIGIN) as ws:
+        ws.send_text(_ticket(admin_ws))
+        assert ws.receive_text() == "ok"
+        assert ws.receive_bytes() == BANNER
+        ws.send_bytes(version)
+        frames, code = _every_frame(ws)
+        assert code == 4400
+        assert SERVER_HELLO not in b"".join(frames)
+    assert _wait_released()
+
+
+def test_a_page_choosing_vnc_authentication_closes_4400(admin_ws, vnc):
+    with admin_ws.websocket_connect(CONSOLE, headers=ORIGIN) as ws:
+        ws.send_text(_ticket(admin_ws))
+        assert ws.receive_text() == "ok"
+        assert ws.receive_bytes() == BANNER
+        ws.send_bytes(BANNER)
+        assert ws.receive_bytes() == bytes([1, 1])
+        ws.send_bytes(bytes([2]))
+        assert _every_frame(ws)[1] == 4400
+    assert _wait_released()
+
+
+def test_the_page_handshake_split_and_joined_across_frames(admin_ws, vnc):
+    """noVNC sends each step as a frame; the relay reads bytes, not frames,
+    and passes on anything the page sent past the handshake."""
+    with admin_ws.websocket_connect(CONSOLE, headers=ORIGIN) as ws:
+        ws.send_text(_ticket(admin_ws))
+        assert ws.receive_text() == "ok"
+        assert ws.receive_bytes() == BANNER
+        ws.send_bytes(BANNER[:5])
+        ws.send_bytes(BANNER[5:])
+        assert ws.receive_bytes() == bytes([1, 1])
+        ws.send_bytes(bytes([1]) + b"\x01")
+        assert ws.receive_bytes() == bytes(4)
+        assert ws.receive_bytes() == SERVER_HELLO
+        assert vnc.received.get(timeout=5) == b"\x01"
+        ws.close(code=1005)
+    assert _wait_released()
+
+
+def test_the_vnc_response_is_des_under_the_bit_reversed_password():
+    """A fixed vector. The derivation was checked once against a real x11vnc
+    0.9.17 on Debian 13 with `-passwdfile`: `sign_in_to_vnc` reached ServerInit
+    with the password, and with a password nine characters long, and was
+    refused with one character changed. The smoke tier repeats it in the stack."""
+    challenge = bytes(range(16))
+    assert console.vnc_auth_response("Qz7-tier", challenge) == _expected_response("Qz7-tier", challenge)
+    assert console.vnc_auth_response("Qz7-tier", challenge).hex() == PINNED_RESPONSE
+    # Eight bytes are read and the rest ignored; a short one is padded with NULs.
+    assert console.vnc_auth_response("Qz7-tierEXTRA", challenge) == console.vnc_auth_response("Qz7-tier", challenge)
+    assert console.vnc_auth_response("abc", challenge) == _expected_response("abc\0\0\0\0\0", challenge)
 
 
 # ---- Connect failures: not running against worth a retry ----
@@ -716,8 +1007,18 @@ class _StreamingVnc(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
 
 
 class _StreamingVncHandler(socketserver.BaseRequestHandler):
+    """Signs the relay in with no password, then streams without pause."""
+
     def handle(self):
         frame = b"\x00" * 4096
+        try:
+            self.request.sendall(BANNER)
+            _recv_exact(self.request, 12)
+            self.request.sendall(bytes([1, 1]))
+            _recv_exact(self.request, 1)
+            self.request.sendall(bytes(4))
+        except (OSError, EOFError):
+            return
         while True:
             try:
                 self.request.sendall(frame)
@@ -726,14 +1027,19 @@ class _StreamingVncHandler(socketserver.BaseRequestHandler):
 
 
 class _ClosingPage:
-    """A page that closes after three frames. A send after that fails at once,
-    and the receive side reports the close a little later, or never."""
+    """A page that completes the relay's handshake, then closes after three
+    frames of screen data. A send after that fails at once, and the receive
+    side reports the close a little later, or never."""
+
+    HANDSHAKE_SENDS = 3
 
     def __init__(self, close_code):
         self.close_code = close_code
+        self.sends = 0
         self.frames = 0
         self.gone = False
         self.close_calls = []
+        self.handshake = [BANNER, bytes([1])]
 
     async def send_text(self, text):
         pass
@@ -741,10 +1047,15 @@ class _ClosingPage:
     async def send_bytes(self, data):
         if self.gone:
             raise RuntimeError('Cannot call "send" once a close message has been sent.')
+        self.sends += 1
+        if self.sends <= self.HANDSHAKE_SENDS:
+            return
         self.frames += 1
         self.gone = self.frames >= 3
 
     async def receive(self):
+        if self.handshake:
+            return {"type": "websocket.receive", "bytes": self.handshake.pop(0)}
         while not self.gone:
             await asyncio.sleep(0.005)
         if self.close_code is None:

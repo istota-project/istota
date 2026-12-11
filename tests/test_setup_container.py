@@ -25,7 +25,7 @@ from istota import apply, setup_wizard
 from istota.config import SchedulerConfig, load_config
 from istota.lib import rclone_conf
 from istota.setup_wizard import (
-    BROWSER_ONLY_SECRETS,
+    CONSOLE_SECRETS,
     DAEMON_ONLY_SECRETS,
     SECRET_NAMES,
     ContainerAnswers,
@@ -245,11 +245,11 @@ class TestTheSecretFilesMatchCompose:
         mounted = self._compose()["services"][service].get("secrets", [])
         # The model-listing key is read by the discovery fetch, which runs in
         # the daemon alone, so `web` never mounts it. The VNC password is the
-        # browser's alone.
+        # browser's and the console relay's, in `web`, never the daemon's.
         expected = tuple(
             name for name in SECRET_NAMES
-            if name not in BROWSER_ONLY_SECRETS
-            and (service == "daemon" or name not in DAEMON_ONLY_SECRETS)
+            if (service == "daemon" and name not in CONSOLE_SECRETS)
+            or (service == "web" and name not in DAEMON_ONLY_SECRETS)
         )
         assert sorted(mounted) == sorted(expected)
 
@@ -291,7 +291,7 @@ class TestTheSecretFilesMatchCompose:
             if name == "claude_code_oauth_token":
                 continue
             # Read as a file and never as a variable.
-            if name in DAEMON_ONLY_SECRETS | BROWSER_ONLY_SECRETS:
+            if name in DAEMON_ONLY_SECRETS | CONSOLE_SECRETS:
                 continue
             if name.upper() in servarr | providers:
                 continue

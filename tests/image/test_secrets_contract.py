@@ -30,13 +30,13 @@ from pathlib import Path
 
 import pytest
 
-from istota.setup_wizard import BROWSER_ONLY_SECRETS, SECRET_NAMES
+from istota.setup_wizard import CONSOLE_SECRETS, SECRET_NAMES
 from tests.support import parity
 
 from .shipped_stack import boot_shipped_stack
 
-#: What compose mounts on the daemon: every secret but the browser's own (#1245).
-DAEMON_SECRET_NAMES = tuple(name for name in SECRET_NAMES if name not in BROWSER_ONLY_SECRETS)
+#: What compose mounts on the daemon: every secret but the consoles' VNC password (#1245, #1268).
+DAEMON_SECRET_NAMES = tuple(name for name in SECRET_NAMES if name not in CONSOLE_SECRETS)
 
 pytestmark = pytest.mark.image
 

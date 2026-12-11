@@ -11,17 +11,7 @@
     type StepUpProof,
   } from '$lib/api';
   import { isStepUpRefusal, StepUpDialog } from '$lib/components/settings';
-  import {
-    Alert,
-    BackLink,
-    Button,
-    Checkbox,
-    EmptyState,
-    Field,
-    FormModal,
-    Input,
-    StatusDot,
-  } from '@minot/ui';
+  import { Alert, BackLink, Button, Checkbox, EmptyState, StatusDot } from '@minot/ui';
   import { notifyError } from '@minot/ui/stores/notices';
   import { CLOSE_NOT_RUNNING, describeClose, type ConsoleClose } from './consoleClose';
 
@@ -53,9 +43,6 @@
   let refusal = $state('');
   let screen = $state<HTMLDivElement | undefined>();
   let viewOnly = $state(false);
-  let credentialsOpen = $state(false);
-  let password = $state('');
-  let credentialError = $state('');
 
   let rfb: RFB | null = null;
   let socket: WebSocket | null = null;
@@ -153,37 +140,18 @@
     view.clipViewport = false;
     view.focusOnClick = true;
     view.viewOnly = viewOnly;
+    // The relay signs in to x11vnc itself and offers noVNC no authentication,
+    // so the VNC password never reaches this page (#1268).
     view.addEventListener('connect', () => {
       phase = 'connected';
-      credentialsOpen = false;
-      credentialError = '';
-    });
-    view.addEventListener('credentialsrequired', () => {
-      password = '';
-      credentialsOpen = true;
-    });
-    view.addEventListener('securityfailure', (event) => {
-      const reason = (event as CustomEvent<{ reason?: string }>).detail?.reason;
-      credentialError = reason || 'The VNC password was not accepted.';
     });
     rfb = view;
   }
 
   function finish(code: number, opened: boolean) {
     if (!active) return;
-    // A refused password stays in its dialog after the socket closes.
-    if (!credentialError) credentialsOpen = false;
     closed = { code, ...describeClose(code, opened) };
     phase = 'closed';
-  }
-
-  function sendPassword() {
-    if (!rfb) return false;
-    credentialError = '';
-    rfb.sendCredentials({ password });
-    password = '';
-    // Kept open until noVNC connects or reports a security failure.
-    return false;
   }
 
   function setViewOnly(next: boolean) {
@@ -207,8 +175,6 @@
   function reconnect() {
     closed = null;
     refusal = '';
-    credentialError = '';
-    credentialsOpen = false;
     void begin();
   }
 
@@ -275,20 +241,6 @@
     onCancel={onExit}
   />
 {/if}
-
-<FormModal
-  bind:open={credentialsOpen}
-  title="VNC password"
-  description="This browser's VNC server asks for a password."
-  submitLabel="Send"
-  canSubmit={phase !== 'closed' && password.length > 0}
-  onSubmit={sendPassword}
-  onCancel={() => (credentialsOpen = false)}
->
-  <Field label="Password" error={credentialError}>
-    <Input type="password" bind:value={password} autocomplete="off" />
-  </Field>
-</FormModal>
 
 <style>
   .browser-console {

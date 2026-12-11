@@ -316,26 +316,32 @@ class TestTheBrowserStillHonoursThePassword:
 class TestEveryInstallHasAPassword:
     """#1245: on the local VM, Lima forwards the guest's loopback 6080 to the
     Mac's, so a console with no password was open to every process on the Mac.
-    Each install generates a VNC password, kept as a secret file the browser
-    alone mounts, and both the noVNC page and the admin console ask for it."""
+    Each install generates a VNC password, kept as a secret file. The browser
+    mounts it for x11vnc, and the noVNC page asks for it; `web` mounts it for
+    the admin console's relay, which answers x11vnc itself (#1268)."""
 
     NAME = "istota_browser_vnc_password"
 
     def _services(self):
         return yaml.safe_load(COMPOSE_SOURCES["docker-full"].read_text())["services"]
 
-    def test_the_browser_mounts_it_and_nothing_else_does(self):
+    def test_the_browser_and_the_console_relay_mount_it_and_the_daemon_does_not(self):
         services = self._services()
         holders = sorted(name for name, service in services.items()
                          if self.NAME in (service.get("secrets") or []))
-        assert holders == ["browser"]
+        assert holders == ["browser", "web"]
+
+    def test_a_password_set_in_env_reaches_x11vnc_and_the_relay_alike(self):
+        services = self._services()
+        for name in ("browser", "web"):
+            assert services[name]["environment"]["VNC_PASSWORD"] == "${VNC_PASSWORD:-}", name
 
     def test_it_is_generated_rather_than_asked_for(self):
         from istota import setup_wizard
 
         assert self.NAME in setup_wizard.SECRET_NAMES
         assert self.NAME in setup_wizard.GENERATED_SECRETS
-        assert self.NAME in setup_wizard.BROWSER_ONLY_SECRETS
+        assert self.NAME in setup_wizard.CONSOLE_SECRETS
 
     def test_setup_generates_one_x11vnc_takes_and_a_re_run_keeps_it(self, monkeypatch, tmp_path):
         from istota import setup_wizard

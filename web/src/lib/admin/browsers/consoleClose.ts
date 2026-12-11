@@ -27,6 +27,11 @@ const BY_CODE: Record<number, ConsoleClose> = {
   [CLOSE_NOT_RUNNING]: { message: 'This browser is not running.', retry: false },
   4408: { message: 'The console closed after an hour. Reconnect to keep going.', retry: true },
   4429: { message: 'Too many consoles are open. Close one and try again.', retry: true },
+  4502: {
+    message:
+      "The console could not sign in to this browser's VNC server. Most often the web service's copy of the VNC password is missing or does not match; the web service's log gives the reason.",
+    retry: false,
+  },
 };
 
 export function describeClose(code: number, opened: boolean): ConsoleClose {
