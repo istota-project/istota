@@ -282,6 +282,79 @@ class TestPollUserTasksFile:
         assert "- [ ]" not in written_content
 
 
+class TestATaskIsOneLine:
+    """An empty checkbox, which an editor leaves after Enter at the end of a
+    checklist item, matches nothing and takes nothing from the next line (#1173)."""
+
+    PATH = "/Users/alice/istota/config/TASKS.md"
+
+    @pytest.fixture
+    def tasks_file(self, tmp_path, make_config):
+        f = tmp_path / "mount/Users/alice/istota/config/TASKS.md"
+        f.parent.mkdir(parents=True)
+        return make_config(), f
+
+    def _prompts(self, db_path):
+        with sqlite3.connect(db_path) as conn:
+            return [r[0] for r in conn.execute("SELECT prompt FROM tasks")]
+
+    def test_an_empty_checkbox_does_not_swallow_a_finished_line(
+        self, tasks_file, db_path,
+    ):
+        config, f = tasks_file
+        f.write_text(
+            "- [ ] \n- [x] 2026-12-01 09:00 | Email bob the invoice | Result: sent\n")
+        assert poll_user_tasks_file(config, "alice", self.PATH) == []
+        assert self._prompts(db_path) == []
+
+    def test_an_empty_checkbox_does_not_hide_the_next_task(self, tasks_file, db_path):
+        config, f = tasks_file
+        f.write_text("- [ ] \n- [ ] Email bob the invoice\n")
+        poll_user_tasks_file(config, "alice", self.PATH)
+        assert self._prompts(db_path) == ["email bob the invoice"]
+        assert f.read_text() == "- [ ] \n- [~] Email bob the invoice...\n"
+
+    def test_an_empty_checkbox_at_the_end_is_no_task(self, tasks_file, db_path):
+        config, f = tasks_file
+        f.write_text("- [ ] Email bob the invoice\n- [ ] ")
+        poll_user_tasks_file(config, "alice", self.PATH)
+        assert self._prompts(db_path) == ["email bob the invoice"]
+
+    def test_a_match_never_spans_lines(self):
+        content = "intro\n\n  - [ ] indented\n-\n[ ] split\n- [\n] split too\n"
+        tasks = parse_tasks_file(content)
+        assert [t.original_line for t in tasks] == ["  - [ ] indented"]
+
+    def test_a_no_break_space_still_separates(self):
+        content = "- [ ] first\n - [ ] second\n- [ ] \r\n"
+        tasks = parse_tasks_file(content)
+        assert [t.normalized_content for t in tasks] == ["first", "second"]
+
+    def test_text_that_normalizes_to_nothing_is_no_task(self):
+        assert parse_tasks_file("- [ ] ...\n- [ ] | Result: x\n") == []
+
+    def test_a_line_the_old_pattern_already_ran_is_not_run_again(
+        self, tasks_file, db_path,
+    ):
+        # Before the fix the empty checkbox ran this line under the hash of
+        # `- [ ] Email bob the invoice` and never marked it.
+        from istota import db
+        config, f = tasks_file
+        with db.get_db(db_path) as conn:
+            task_id = db.create_task(
+                conn, prompt="- [ ] email bob the invoice", user_id="alice",
+                source_type="istota_file")
+            db.track_istota_file_task(
+                conn, user_id="alice",
+                content_hash=compute_content_hash("- [ ] Email bob the invoice"),
+                original_line="- [ ] \n- [ ] Email bob the invoice",
+                normalized_content="- [ ] email bob the invoice",
+                file_path=self.PATH, task_id=task_id)
+        f.write_text("- [ ] \n- [ ] Email bob the invoice\n")
+        assert poll_user_tasks_file(config, "alice", self.PATH) == []
+        assert self._prompts(db_path) == ["- [ ] email bob the invoice"]
+
+
 # --- TestHandleTasksFileCompletion ---
 
 
@@ -529,6 +602,83 @@ class TestTasksFileIsNotFollowed:
 # --- TestFinishedMarkerReconcile (ISSUE-726) ---
 
 
+def _host_zone(monkeypatch, name):
+    import time
+    with monkeypatch.context() as m:
+        m.setenv("TZ", name)
+        time.tzset()
+        yield
+    time.tzset()
+
+
+@pytest.fixture
+def utc_host(monkeypatch):
+    """The host's clock in UTC, as the stack's daemon has it (#1178)."""
+    yield from _host_zone(monkeypatch, "UTC")
+
+
+@pytest.fixture
+def tokyo_host(monkeypatch):
+    """A host clock that is not UTC, so a UTC stamp cannot be the host's."""
+    yield from _host_zone(monkeypatch, "Asia/Tokyo")
+
+
+class TestTheCompletionMarkerIsInTheUsersZone:
+    """A marker's stamp is the user's wall clock, not the server's (#1178)."""
+
+    PATH = "/Users/alice/istota/config/TASKS.md"
+
+    @pytest.mark.parametrize("success, marker", [(True, "x"), (False, "!")])
+    def test_the_stamp_is_in_the_users_zone(
+        self, tmp_path, make_config, db_path, utc_host, success, marker,
+    ):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+
+        from istota.db import get_db, get_task
+
+        config = make_config(users={"alice": UserConfig(timezone="Asia/Tokyo")})
+        f = tmp_path / "mount/Users/alice/istota/config/TASKS.md"
+        f.parent.mkdir(parents=True)
+        f.write_text("- [ ] Check the backups\n")
+        (task_id,) = poll_user_tasks_file(config, "alice", self.PATH)
+        with get_db(db_path) as conn:
+            task = get_task(conn, task_id)
+
+        tokyo = ZoneInfo("Asia/Tokyo")
+        before = datetime.now(tokyo).strftime("%Y-%m-%d %H:%M")
+        handle_tasks_file_completion(config, task, success, "ok")
+        after = datetime.now(tokyo).strftime("%Y-%m-%d %H:%M")
+
+        text = f.read_text()
+        assert text.startswith((f"- [{marker}] {before} |", f"- [{marker}] {after} |")), text
+
+    def _profile_zone(self, db_path, zone):
+        with sqlite3.connect(db_path) as conn:
+            conn.execute(
+                "INSERT INTO user_profiles (user_id, timezone) VALUES ('alice', ?)", (zone,))
+
+    def test_the_profile_row_names_the_zone(
+        self, tmp_path, make_config, db_path, utc_host,
+    ):
+        config, f, _ = TestFinishedMarkerReconcile()._finished(
+            tmp_path, make_config, db_path, completed_at="2026-01-02 03:04:05")
+        self._profile_zone(db_path, "Asia/Tokyo")
+        poll_user_tasks_file(config, "alice", self.PATH)
+        assert f.read_text() == "- [x] 2026-01-02 12:04 | first | Result: done\n"
+
+    def test_a_zone_name_zoneinfo_cannot_open_stamps_utc(
+        self, tmp_path, make_config, db_path, tokyo_host,
+    ):
+        # `ZoneInfo("America")` raises IsADirectoryError, not ZoneInfoNotFoundError.
+        self._profile_zone(db_path, "America")
+        config, f, _ = TestFinishedMarkerReconcile()._finished(
+            tmp_path, make_config, db_path, completed_at="2026-01-02 03:04:05")
+        assert f.read_text() == "- [~] first...\n"
+        poll_user_tasks_file(config, "alice", self.PATH)
+        assert f.read_text() == "- [x] 2026-01-02 03:04 | first | Result: done\n"
+
+
 class TestFinishedMarkerReconcile:
     """The poll writes a finished task's marker that its completion could not."""
 
@@ -549,17 +699,23 @@ class TestFinishedMarkerReconcile:
         return config, f, task_id
 
     def test_the_marker_carries_the_time_the_task_finished(
-        self, tmp_path, make_config, db_path,
+        self, tmp_path, make_config, db_path, tokyo_host,
     ):
-        from datetime import datetime, timezone
-
         config, f, _ = self._finished(
             tmp_path, make_config, db_path, completed_at="2026-01-02 03:04:05")
         poll_user_tasks_file(config, "alice", self.PATH)
 
-        local = datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc).astimezone()
-        assert f.read_text() == (
-            f"- [x] {local:%Y-%m-%d %H:%M} | first | Result: done\n")
+        # alice chose no zone, so her clock is UTC whatever the host's is.
+        assert f.read_text() == "- [x] 2026-01-02 03:04 | first | Result: done\n"
+
+    def test_the_reconciled_marker_is_in_the_users_zone(
+        self, tmp_path, make_config, db_path, utc_host,
+    ):
+        config, f, _ = self._finished(
+            tmp_path, make_config, db_path, completed_at="2026-01-02 03:04:05")
+        config.users["alice"].timezone = "America/Los_Angeles"
+        poll_user_tasks_file(config, "alice", self.PATH)
+        assert f.read_text() == "- [x] 2026-01-01 19:04 | first | Result: done\n"
 
     def test_a_task_gone_from_tasks_leaves_a_hand_typed_marker_alone(
         self, tmp_path, make_config, db_path,

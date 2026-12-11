@@ -136,14 +136,24 @@ def _coerce_value(metric: str, raw: str, unit: str | None) -> tuple[float, str]:
     """Coerce a value+unit into metric storage units.
 
     Trivial conversions only — kg/lb, cm/in, °C/°F. Unknown unit pairs
-    pass through unchanged so we never silently misrecord a value.
+    pass through unchanged so we never silently misrecord a value. A finite
+    input can still overflow in the conversion, so the result is checked too.
     """
-    from istota.health.units import convert_temperature
+    import math
+
+    value, stored_unit = _convert_value(metric, raw, unit)
+    if not math.isfinite(value):
+        _fail(f"value must be a finite number, got {raw!r}")
+    return value, stored_unit
+
+
+def _convert_value(metric: str, raw: str, unit: str | None) -> tuple[float, str]:
+    from istota.health.units import convert_temperature, finite_float
 
     try:
-        v = float(raw)
+        v = finite_float(raw)
     except (TypeError, ValueError):
-        _fail(f"value must be numeric, got {raw!r}")
+        _fail(f"value must be a finite number, got {raw!r}")
 
     u = (unit or "").strip()
     if not u:
@@ -165,37 +175,50 @@ def _coerce_value(metric: str, raw: str, unit: str | None) -> tuple[float, str]:
 
 def _parse_height(raw: str) -> float | None:
     """Parse a height value: ``178``, ``178cm``, ``5ft10in``, ``70in``, ``5'10\"``."""
+    import math
+
+    cm = _parse_height_cm(raw)
+    # `1e308in` is finite until it is multiplied by 2.54.
+    return cm if cm is None or math.isfinite(cm) else None
+
+
+def _parse_height_cm(raw: str) -> float | None:
     import re as _re
+
+    from istota.health.units import finite_float
 
     s = raw.strip().lower().replace(" ", "")
     if not s:
         return None
     # plain number → cm
     try:
-        return float(s)
+        return finite_float(s)
     except ValueError:
         pass
     # 5ft10in / 5'10" (try composite before plain ``in`` so feet+inches wins)
     m = _re.match(r"^(\d+)(?:ft|')(\d+(?:\.\d+)?)(?:in|\")?$", s)
     if m:
-        feet = float(m.group(1))
-        inches = float(m.group(2))
+        try:
+            feet = finite_float(m.group(1))
+            inches = finite_float(m.group(2))
+        except ValueError:
+            return None
         return round((feet * 12 + inches) * 2.54, 2)
     # NNcm
     if s.endswith("cm"):
         try:
-            return float(s[:-2])
+            return finite_float(s[:-2])
         except ValueError:
             return None
     # NNin or NN" → in
     if s.endswith("in"):
         try:
-            return round(float(s[:-2]) * 2.54, 2)
+            return round(finite_float(s[:-2]) * 2.54, 2)
         except ValueError:
             return None
     if s.endswith('"'):
         try:
-            return round(float(s[:-1]) * 2.54, 2)
+            return round(finite_float(s[:-1]) * 2.54, 2)
         except ValueError:
             return None
     return None
@@ -381,11 +404,20 @@ def cmd_add_biomarker(args: argparse.Namespace) -> None:
     # panel_id is an int, or a "@NAME" ref to a panel created earlier in the
     # same deferred batch (ISSUE-092). A ref only resolves at deferred-apply
     # time, so it's meaningless outside a sandboxed task.
+    from istota.health.units import finite_float
+
     is_ref = isinstance(args.panel_id, str) and args.panel_id.startswith("@")
+    try:
+        value = finite_float(args.value)
+        for bound in (args.ref_low, args.ref_high):
+            if bound is not None:
+                finite_float(bound)
+    except ValueError:
+        _fail("value, --ref-low and --ref-high must be finite numbers")
     op = {
         "op": "insert_biomarker",
         "name": args.name,
-        "value": float(args.value),
+        "value": value,
         "unit": args.unit,
         "ref_range_low": args.ref_low,
         "ref_range_high": args.ref_high,
@@ -415,7 +447,7 @@ def cmd_add_biomarker(args: argparse.Namespace) -> None:
             conn,
             panel_id=args.panel_id,
             name=args.name,
-            value=float(args.value),
+            value=value,
             unit=args.unit,
             ref_range_low=args.ref_low,
             ref_range_high=args.ref_high,
