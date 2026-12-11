@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A second share with the same name as an earlier one is now organized.** When a user shared a file or folder named like one already in their `shared/` folder, it stayed at the bot's root with no resource and no log line, so their tasks never got it and the Files page never listed it. It now moves to the next free numbered name, such as `Photos (2)`, and keeps its own name as the display name.
 - **An empty checkbox in TASKS.md no longer runs the line below it.** An empty `- [ ]` line, which most editors leave when you press Enter after a checklist item, took the next line as its task: a finished item was run again, and a pending one ran but was never marked in progress or given its result. An empty checkbox is now ignored.
 - **The time on a finished TASKS.md item is in your own timezone.** The date and time written beside a done or failed item came from the server's clock, usually UTC, so it could be hours off and show the wrong day. It now uses the timezone in your settings, or UTC if you have not set one.
 - **Istota no longer tries a labs CSV import option that was removed, and can page through feed entries as its instructions say.** Asked to replace imported lab panels, it ran a command the health tool refuses and got no answer back; its instructions now describe what an import does with a repeated panel. The feeds tool also accepts the paging options its instructions already described.
