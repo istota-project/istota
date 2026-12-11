@@ -1307,8 +1307,10 @@ def _room_token(ctx: CommandContext) -> str:
 
 
 def _in_shared_room(ctx: CommandContext) -> bool:
-    """Whether more than one person reads this command's reply.
+    """Whether anyone but the user reads this command's reply, now or later.
 
+    A group-owned room counts at any headcount: the group's later members read
+    its history (ISSUE-1248), the rule `rooms.scopes.ambient_memory_off` keeps.
     An unreadable roster reads as shared.
     """
     from istota.rooms.private_replies import is_shared_room
@@ -1317,7 +1319,10 @@ def _in_shared_room(ctx: CommandContext) -> bool:
         # A context built without a connection (CLI, REPL) names no room.
         return ctx.is_group_chat
     try:
-        return is_shared_room(ctx.conn, _room_token(ctx), is_group_chat=ctx.is_group_chat)
+        token = _room_token(ctx)
+        if db.is_group_owned_room(db.get_room(ctx.conn, token)):
+            return True
+        return is_shared_room(ctx.conn, token, is_group_chat=ctx.is_group_chat)
     except Exception:  # noqa: BLE001 — fail toward the refusal
         logger.warning("could not read the audience of %s", ctx.conversation_token, exc_info=True)
         return True
@@ -2115,8 +2120,8 @@ def _room_provider_command(ctx: CommandContext, token: str, room, value: str) ->
     return "\n".join(lines)
 
 
-#: What `!room notes` says in a shared room, whatever was asked: the request
-#: itself has been seen there, so it shows nothing and does nothing else.
+#: What `!room notes` says in a shared or incognito room, whatever was asked:
+#: it shows nothing and does nothing else.
 ROOM_NOTES_REFUSAL = "Use your private chat with me for your notes."
 
 
@@ -2124,8 +2129,9 @@ def _room_notes(ctx: CommandContext, room, query: str) -> str:
     """`!room notes [<name|n>]`: the user's own notes about a shared room (ISSUE-608).
 
     Read-only: writes go through the bot or the web pane. Refused in any room
-    that is shared, or that is not registered (nothing then says it is
-    private). In a private room, a bare call lists the user's shared rooms
+    that is shared, incognito (the notes are the user's memory, ISSUE-1243),
+    or not registered (nothing then says it is private). In a private room,
+    a bare call lists the user's shared rooms
     plus any room they have notes for, numbered; a name, token or number shows
     that room's notes.
     """
@@ -2133,7 +2139,7 @@ def _room_notes(ctx: CommandContext, room, query: str) -> str:
     from istota.rooms.lookup import Ambiguous, Found, numbered_list, resolve_room
 
     conn, user_id = ctx.conn, ctx.user_id
-    if room is None or _in_shared_room(ctx):
+    if room is None or _in_shared_room(ctx) or _in_incognito_room(ctx):
         return ROOM_NOTES_REFUSAL
     noted = storage.room_notes_tokens(ctx.config, user_id)
     match = resolve_room(conn, user_id, query, include_left_with_notes=noted,
@@ -4379,9 +4385,10 @@ async def cmd_search(ctx: CommandContext):
     weak="refused",
 )
 async def cmd_trust(ctx: CommandContext):
+    from istota.mail import sender_flags
+
     config, conn, user_id, args = ctx.config, ctx.conn, ctx.user_id, ctx.args
-    email = args.strip().lower()
-    if not email:
+    if not args.strip():
         refusal = _private_only(ctx, "your trusted senders")
         if refusal is not None:
             return refusal
@@ -4400,7 +4407,11 @@ async def cmd_trust(ctx: CommandContext):
                 lines.append(f"- `{p}` (config)")
         if db_senders:
             for s in db_senders:
-                lines.append(f"- `{s['sender_email']}`")
+                stored = s["sender_email"]
+                # A row `!trust` stored as typed before ISSUE-1247 matches no mail.
+                note = ("" if sender_flags.typed_address(stored) == stored
+                        else " (matches no mail: `!untrust` it and trust the bare address)")
+                lines.append(f"- `{stored}`{note}")
         if not config_patterns and not db_senders:
             lines.append("No trusted senders configured.")
         lines.append("")
@@ -4410,7 +4421,11 @@ async def cmd_trust(ctx: CommandContext):
         )
         return "\n".join(lines)
 
-    if "@" not in email:
+    # Stored and matched exactly, so only one bare address may be stored
+    # (ISSUE-1247): `Name <addr>` or `addr.` would be reported trusted and
+    # match nobody.
+    email = sender_flags.typed_address(args)
+    if email is None:
         return "Usage: `!trust sender@example.com` or `!trust` to list."
 
     added = db.add_trusted_sender(conn, user_id, email)
@@ -4664,9 +4679,16 @@ def release_draft_reply(config, draft_id: int, recipients: str, *, by: str) -> s
 
 @command("untrust", "Remove a trusted email sender: `!untrust sender@example.com`", weak="allowed")
 async def cmd_untrust(ctx: CommandContext):
+    from istota.mail import sender_flags
+
     conn, user_id, args = ctx.conn, ctx.user_id, ctx.args
-    email = args.strip().lower()
-    if not email or "@" not in email:
+    # An entry `!trust` stored as typed before ISSUE-1247 is removed by its
+    # listed spelling; anything else by the address it reduces to.
+    listed = args.strip().lower()
+    if listed and db.remove_trusted_sender(conn, user_id, listed):
+        return f"Removed `{listed}` from trusted senders."
+    email = sender_flags.typed_address(args)
+    if email is None:
         return "Usage: `!untrust sender@example.com`"
 
     removed = db.remove_trusted_sender(conn, user_id, email)
@@ -4724,8 +4746,10 @@ async def cmd_unflag(ctx: CommandContext):
     if refusal is not None:
         return refusal
 
-    address = sender_flags.address_key(ctx.args.strip())
-    if address is None or "@" not in address:
+    # A flag is keyed by whatever a From header held, so anything
+    # `address_key` reads stays clearable.
+    address = sender_flags.typed_address(ctx.args) or sender_flags.address_key(ctx.args.strip())
+    if address is None:
         return "Usage: `!unflag sender@example.com`"
 
     removed = sender_flags.clear(ctx.conn, ctx.user_id, address)

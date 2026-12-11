@@ -9210,6 +9210,14 @@ def _chat_answer_confirmation(
                 "user_msg_id": user_msg_id,
                 "system_msg_id": system_msg_id,
             }
+        # A key that names any other turn of this sender's here is a retry of
+        # an ordinary send ("yes" with nothing parked, ISSUE-1157): the send
+        # path replays it. Answering would approve whatever parked since. A
+        # co-member's key is given up instead, as `record_inbound` does.
+        if client_msg_id and _is_own_replay(conn, token, client_msg_id, username):
+            return None
+        if db.find_send_by_client_msg_id(conn, token, client_msg_id) is not None:
+            client_msg_id = None
 
         talk_response_id: int | None = None
         if reply_to_msg_id is not None:
@@ -9254,6 +9262,23 @@ def _chat_answer_confirmation(
             conn, token, answer_text=text, ack=ack, origin_surface="web",
             client_msg_id=client_msg_id, answered_by=username,
         )
+        if (
+            user_msg_id is None and client_msg_id
+            and db.find_send_by_client_msg_id(conn, token, client_msg_id) is not None
+        ):
+            # A concurrent send took the key between the lookups and the
+            # answer row. An approval nothing in the room records is not
+            # committed; the send path resolves the key instead.
+            conn.rollback()
+            prior = db.find_confirmation_exchange(conn, token, client_msg_id)
+            if prior is None:
+                return None
+            user_msg_id, system_msg_id, ack = prior
+            return {
+                "ack": ack,
+                "user_msg_id": user_msg_id,
+                "system_msg_id": system_msg_id,
+            }
         conn.commit()
 
     return {
@@ -9387,6 +9412,10 @@ def _chat_update_room(
         # in a shared room they are the host's. Colour and hiding stay per
         # member. Checked before any write, so a refused body changes nothing.
         if name is not None or any(v is not _UNSET for v in (model, effort, brain, provider)):
+            # The handle outlives membership (a hidden Talk-backed room), so
+            # ask for current membership as `push_notifications` does.
+            if not db.is_room_member(conn, room.token, username):
+                raise _RoomSettingsRefused(room_policy.NOT_A_MEMBER_REFUSAL)
             refusal = room_policy.settings_refusal(conn, room.token, username)
             if refusal:
                 raise _RoomSettingsRefused(refusal)
@@ -11552,10 +11581,32 @@ def _chat_room_messages(
                 (username, token, before_ts, before_id, limit * 2),
             ).fetchall()
 
+        # The first page's floor and system rows (ISSUE-1184). Its system rows
+        # are every one at or after the spine floor, so the next page's band
+        # starts exactly where this page ends. Where more of them than a page
+        # holds lie above that floor, the whole page is cut at the second of
+        # the newest `limit * 2`th instead, turns included, with the cursor id
+        # 0 so the next page reads everything older than that second: a room
+        # of alerts with one old turn still loads a bounded page.
+        first_floor: tuple[str, int] | None = None
+        first_notes: list | None = None
+        if before is None and msg_rows:
+            first_floor = (msg_rows[-1]["created_at"], msg_rows[-1]["msg_id"])
+            newest = db.list_system_messages(conn, token, limit * 2 + 1)
+            if len(newest) <= limit * 2:
+                first_notes = [n for n in newest if n.created_at >= first_floor[0]]
+            elif newest[1].created_at > first_floor[0]:
+                cut_ts = newest[1].created_at
+                msg_rows = [r for r in msg_rows if r["created_at"] >= cut_ts]
+                first_floor = (cut_ts, 0)
+                first_notes = db.list_system_messages_in_band(conn, token, lo_ts=cut_ts)
+            else:
+                first_notes = db.list_system_messages_in_band(conn, token, lo_ts=first_floor[0])
+
         # 2. Aux gap-fill (failed/cancelled answers, in-flight slots, legacy
         #    turns). The read shape depends on the page:
         if before is None:
-            if msg_rows:
+            if first_floor is not None:
                 # First load with a spine: failed/cancelled banded to >= the
                 # page's oldest spine `created_at` (so a failed turn at the
                 # window boundary isn't dropped — flaw #2), plus active/in-flight
@@ -11563,7 +11614,7 @@ def _chat_room_messages(
                 # Completed turns are NOT read here — they live wholly in the
                 # spine; pulling them by `created_at >= t1` would re-render a
                 # completed turn whose spine rows the LIMIT cut at the t1 second.
-                t1 = msg_rows[-1]["created_at"]
+                t1 = first_floor[0]
                 task_rows = conn.execute(
                     _AUX_COLUMNS
                     + "WHERE " + _AUX_ROOM_SCOPE + " AND user_id = ? "
@@ -11616,10 +11667,14 @@ def _chat_room_messages(
                 ).fetchall()
 
         # 3. Bot-delivered system messages (alerts / logs / notifications routed
-        #    to web) live in the canonical store (role='system'). First load uses
-        #    the existing most-recent window; an older page bands them into
-        #    [page_lo, before) so they ride along with their turns.
-        if before is None:
+        #    to web) live in the canonical store (role='system'). The first page
+        #    with a spine read them above, on its floor; an older page bands
+        #    them into [page_lo, before) so they ride along with their turns.
+        #    With no spine the cursor comes from the notes themselves, so that
+        #    first load keeps the newest-`limit` window.
+        if first_notes is not None:
+            notes = first_notes
+        elif before is None:
             notes = db.list_system_messages(conn, token, limit)
         elif until is not None:
             floor = (msg_rows[-1]["created_at"], msg_rows[-1]["msg_id"]) if truncated else until
@@ -11678,9 +11733,8 @@ def _chat_room_messages(
         #    has_more true until it's paged through).
         has_more = False
         oldest_cursor: dict | None = None
-        if msg_rows:
-            page_lo_ts = msg_rows[-1]["created_at"]
-            page_lo_id = msg_rows[-1]["msg_id"]
+        if first_floor is not None or msg_rows:
+            page_lo_ts, page_lo_id = first_floor or (msg_rows[-1]["created_at"], msg_rows[-1]["msg_id"])
             oldest_cursor = {"ts": page_lo_ts, "id": page_lo_id}
             spine_more = conn.execute(
                 f"SELECT 1 FROM messages m WHERE m.room_token = ? AND {_SPINE_SURFACE} "
@@ -11707,7 +11761,7 @@ def _chat_room_messages(
                 (token, token, username, page_lo_ts, page_lo_ts, page_lo_id),
             ).fetchone() is not None
 
-        if not msg_rows and not task_rows and notes:
+        if first_floor is None and not msg_rows and not task_rows and notes:
             oldest = min(notes, key=lambda n: (n.created_at, n.id))
             oldest_cursor = {"ts": oldest.created_at, "id": oldest.id}
         if oldest_cursor is not None:
@@ -17403,7 +17457,7 @@ def _credential_settings(username: str, action="list", name="", payload=None):
         if action == "existing":
             return {"ok": True, "count": grants.grant_what_exists(conn, username)}
         if action == "delete":
-            grants.delete_grant(conn, username, name)
+            grants.revoke_grant(conn, username, name)
             return {"ok": True}
         rooms = [{"token": room.token, "name": room.name or room.token}
                  for room in db.list_member_rooms(conn, username)]

@@ -5650,12 +5650,48 @@ def bind_room_participant_user(
     ).rowcount
     if not bound:
         return False
-    conn.execute(
-        "UPDATE room_epochs SET person = ? WHERE room_token = ? AND person = ?",
-        (f"u:{user_id}", room_token, f"{surface}:{surface_ref}"),
+    respell_audience_person(
+        conn, room_token, old=f"{surface}:{surface_ref}", new=f"u:{user_id}",
     )
     _invalidate_room_location_shares(conn, room_token)
     return True
+
+
+def respell_audience_person(
+    conn: sqlite3.Connection, room_token: str, *, old: str, new: str,
+) -> None:
+    """A present participant's `audience_persons` spelling changed.
+
+    Every table keyed on that spelling moves with them: the epochs they started
+    (ISSUE-995) and the veto they hold (ISSUE-1147). Left on the old spelling,
+    either matches nobody present, so a vetoer still in the room reads as
+    having left. A veto row already under the new spelling is merged into, and
+    the merge stays an objection if either row was one.
+    """
+    if old == new:
+        return
+    conn.execute(
+        "UPDATE room_epochs SET person = ? WHERE room_token = ? AND person = ?",
+        (new, room_token, old),
+    )
+    conn.execute(
+        "INSERT INTO room_vetoes "
+        "(room_token, person, participant_id, vetoed_at, agreed_at) "
+        "SELECT room_token, ?, participant_id, vetoed_at, agreed_at "
+        "FROM room_vetoes WHERE room_token = ? AND person = ? "
+        "ON CONFLICT (room_token, person) DO UPDATE SET "
+        "  vetoed_at = MIN(room_vetoes.vetoed_at, excluded.vetoed_at), "
+        "  agreed_at = CASE WHEN room_vetoes.agreed_at IS NULL "
+        "    OR excluded.agreed_at IS NULL THEN NULL "
+        "    ELSE MAX(room_vetoes.agreed_at, excluded.agreed_at) END, "
+        "  participant_id = COALESCE(excluded.participant_id, "
+        "    room_vetoes.participant_id)",
+        (new, room_token, old),
+    )
+    conn.execute(
+        "DELETE FROM room_vetoes WHERE room_token = ? AND person = ?",
+        (room_token, old),
+    )
 
 
 def sync_room_roster(
@@ -7143,20 +7179,24 @@ def list_system_messages(
 
 
 def list_system_messages_in_band(
-    conn: sqlite3.Connection, room_token: str, *, lo_ts: str, hi_ts: str,
+    conn: sqlite3.Connection, room_token: str, *, lo_ts: str, hi_ts: str | None = None,
     lo_id: int | None = None, hi_id: int | None = None,
 ) -> list[Message]:
     """System messages within the half-open band ``lo_ts <= created_at < hi_ts``
-    (the web-chat older-page path — ISSUE-131). Oldest-first. ``lo_ts`` / ``hi_ts``
+    (the web-chat paging path — ISSUE-131). Oldest-first. ``lo_ts`` / ``hi_ts``
     are *raw* stored `created_at` strings (`YYYY-MM-DD HH:MM:SS`), the same format
-    the keyset cursor travels in — not the `_iso_utc` display value. Supplying
+    the keyset cursor travels in — not the `_iso_utc` display value. ``hi_ts``
+    None leaves the band open above, for the first page (ISSUE-1184). Supplying
     both ids uses tuple bounds, so a search jump can resolve a timestamp tie."""
-    if lo_id is not None and hi_id is not None:
+    if lo_id is not None and hi_id is not None and hi_ts is not None:
         band = "(created_at, id) >= (?, ?) AND (created_at, id) < (?, ?)"
         params = (lo_ts, lo_id, hi_ts, hi_id)
-    else:
+    elif hi_ts is not None:
         band = "created_at >= ? AND created_at < ?"
         params = (lo_ts, hi_ts)
+    else:
+        band = "created_at >= ?"
+        params = (lo_ts,)
     rows = conn.execute(
         "SELECT * FROM messages WHERE room_token = ? AND role = 'system' "
         f"AND {band} ORDER BY created_at DESC, id DESC",

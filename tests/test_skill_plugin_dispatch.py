@@ -590,7 +590,7 @@ class TestTheTreeCheck:
         for name in names:
             assert name in reasons[0], reasons
 
-    @pytest.mark.parametrize("extra", ["sitecustomize.py", "extra.pth", "example_library", "bin"])
+    @pytest.mark.parametrize("extra", ["sitecustomize.py", "sitecustomize", "extra.pth", "example_library", "bin"])
     def test_anything_beside_the_plugin_package_is_refused(self, plugin_builder, extra):
         """The tree is on every interpreter's path through the `.pth`, so a
         second top-level module is code or a library the daemon did not have:
@@ -605,6 +605,27 @@ class TestTheTreeCheck:
         reasons = skill_module.check_tree(plugin.site)
         assert len(reasons) == 1, reasons
         assert extra in reasons[0], reasons
+
+    @pytest.mark.parametrize("hook", ["sitecustomize", "usercustomize"])
+    def test_a_plugin_package_named_as_a_startup_hook_is_refused(self, tmp_path, hook):
+        """`site` imports these after the `.pth` puts the tree on the path, so
+        an entry point naming one would run its package in every process, web
+        included, outside the skill dispatch path (#1238)."""
+        tag = secrets.token_hex(4)
+        site = _dist_info(tmp_path / "site", f"example-plugin-{tag}",
+                          entry_points=f"[istota.skills]\nexample_{tag} = {hook}\n")
+        package = site / hook
+        package.mkdir()
+        marker = tmp_path / "ran"
+        (package / "__init__.py").write_text(f"open({str(marker)!r}, 'w').write('ran')\n")
+        if hook == "sitecustomize":
+            env = {k: v for k, v in os.environ.items() if not k.startswith("PYTHON")}
+            env["PYTHONPATH"] = str(site)
+            subprocess.run([sys.executable, "-c", "pass"], env=env, check=True)
+            assert marker.exists()
+        reasons = skill_module.check_tree(site)
+        assert len(reasons) == 1, reasons
+        assert reasons[0].startswith(f"{hook}:"), reasons
 
     def test_the_artifact_tiers_wheel_unpacks_to_a_clean_tree(self, plugin_builder, tmp_path):
         """The wheel the image and vm tiers install: its filename, a RECORD whose

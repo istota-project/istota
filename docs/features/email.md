@@ -145,7 +145,7 @@ Trusted senders are configured at two levels:
 !trust                         # list all trusted senders
 ```
 
-Runtime trusted senders are stored in the database and checked alongside config-time patterns. `yes trust` at an inbound confirmation prompt is the same grant, given inline.
+Runtime trusted senders are stored in the database and checked alongside config-time patterns. `!trust` and `!untrust` take one exact address: a pasted `Name <address>` or `mailto:` link is reduced to the address, and anything that is not exactly one address, a pattern such as `*@company.com` included, gets the usage line. Patterns belong in the config. `yes trust` at an inbound confirmation prompt is the same grant, given inline.
 
 ### What someone else's mail can reach
 

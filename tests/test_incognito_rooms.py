@@ -415,12 +415,27 @@ class TestCommands:
         (commands.cmd_memory, "facts"),
         (commands.cmd_search, "anything"),
         (commands.cmd_status, ""),
+        (commands.cmd_room, "notes"),
     ])
     async def test_personal_replies_are_refused_inside(self, config, handler, args):
         secret, plain = _rooms(config)
         with db.get_db(config.db_path) as conn:
             answer = await handler(self._ctx(config, conn, secret, args))
             assert "private chat" in answer
+
+    async def test_room_notes_about_a_shared_room_stay_out(self, config):
+        from istota import storage
+
+        secret, plain = _rooms(config)
+        with db.get_db(config.db_path) as conn:
+            family = db.create_web_chat_room(conn, "alice", "Family").token
+            db.add_room_member(conn, family, "bob")
+        assert storage.write_room_notes(config, "alice", family, f"- {CANARY}\n")
+        with db.get_db(config.db_path) as conn:
+            inside = await commands.cmd_room(self._ctx(config, conn, secret, "notes Family"))
+            outside = await commands.cmd_room(self._ctx(config, conn, plain, "notes Family"))
+        assert CANARY not in inside, inside
+        assert CANARY in outside
 
     async def test_status_elsewhere_leaves_out_a_running_turn(self, config):
         secret, plain = _rooms(config)
