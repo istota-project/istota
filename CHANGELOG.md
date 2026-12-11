@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`!room notes` is refused in an incognito room.** It listed your shared rooms and showed your private notes about them, though an incognito room takes nothing of your memory and every other personal command already refuses there. It now answers as in a shared room: use your private chat.
 - **A `--since` time typed without leading zeros no longer skips results.** Listing recent tasks, searching memory (from a skill or with `!search`) and reading fact history with a time like `2026-12-10 9:00` or `2026-1-5` was accepted and then compared wrongly, so a task created at 15:00 that day was left out. The time is now read as the moment it names, and memory search, fact history and `!search` refuse a value that is not a date.
 - **A subtask's answer goes where its parent's would.** A subtask file a task wrote could name any room as the answer's destination, including another user's private chat, so text injected into a web page or an email could send one user's content to someone else. The file's destination is now ignored, and a priority outside 1 to 10 falls back to 5.
 - **The nextcloud skill's share verbs reach only your own shares.** Every share belongs to the bot's account, so `share list` showed every user's shares and links, and `get`, `update`, `revoke` and `delete` acted on any share id or token. A user who is not an admin now sees and changes only shares of files in their own files; shares made to the bot are an admin's.

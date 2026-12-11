@@ -2115,8 +2115,8 @@ def _room_provider_command(ctx: CommandContext, token: str, room, value: str) ->
     return "\n".join(lines)
 
 
-#: What `!room notes` says in a shared room, whatever was asked: the request
-#: itself has been seen there, so it shows nothing and does nothing else.
+#: What `!room notes` says in a shared or incognito room, whatever was asked:
+#: it shows nothing and does nothing else.
 ROOM_NOTES_REFUSAL = "Use your private chat with me for your notes."
 
 
@@ -2124,8 +2124,9 @@ def _room_notes(ctx: CommandContext, room, query: str) -> str:
     """`!room notes [<name|n>]`: the user's own notes about a shared room (ISSUE-608).
 
     Read-only: writes go through the bot or the web pane. Refused in any room
-    that is shared, or that is not registered (nothing then says it is
-    private). In a private room, a bare call lists the user's shared rooms
+    that is shared, incognito (the notes are the user's memory, ISSUE-1243),
+    or not registered (nothing then says it is private). In a private room,
+    a bare call lists the user's shared rooms
     plus any room they have notes for, numbered; a name, token or number shows
     that room's notes.
     """
@@ -2133,7 +2134,7 @@ def _room_notes(ctx: CommandContext, room, query: str) -> str:
     from istota.rooms.lookup import Ambiguous, Found, numbered_list, resolve_room
 
     conn, user_id = ctx.conn, ctx.user_id
-    if room is None or _in_shared_room(ctx):
+    if room is None or _in_shared_room(ctx) or _in_incognito_room(ctx):
         return ROOM_NOTES_REFUSAL
     noted = storage.room_notes_tokens(ctx.config, user_id)
     match = resolve_room(conn, user_id, query, include_left_with_notes=noted,
