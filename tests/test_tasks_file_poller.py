@@ -602,6 +602,83 @@ class TestTasksFileIsNotFollowed:
 # --- TestFinishedMarkerReconcile (ISSUE-726) ---
 
 
+def _host_zone(monkeypatch, name):
+    import time
+    with monkeypatch.context() as m:
+        m.setenv("TZ", name)
+        time.tzset()
+        yield
+    time.tzset()
+
+
+@pytest.fixture
+def utc_host(monkeypatch):
+    """The host's clock in UTC, as the stack's daemon has it (#1178)."""
+    yield from _host_zone(monkeypatch, "UTC")
+
+
+@pytest.fixture
+def tokyo_host(monkeypatch):
+    """A host clock that is not UTC, so a UTC stamp cannot be the host's."""
+    yield from _host_zone(monkeypatch, "Asia/Tokyo")
+
+
+class TestTheCompletionMarkerIsInTheUsersZone:
+    """A marker's stamp is the user's wall clock, not the server's (#1178)."""
+
+    PATH = "/Users/alice/istota/config/TASKS.md"
+
+    @pytest.mark.parametrize("success, marker", [(True, "x"), (False, "!")])
+    def test_the_stamp_is_in_the_users_zone(
+        self, tmp_path, make_config, db_path, utc_host, success, marker,
+    ):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+
+        from istota.db import get_db, get_task
+
+        config = make_config(users={"alice": UserConfig(timezone="Asia/Tokyo")})
+        f = tmp_path / "mount/Users/alice/istota/config/TASKS.md"
+        f.parent.mkdir(parents=True)
+        f.write_text("- [ ] Check the backups\n")
+        (task_id,) = poll_user_tasks_file(config, "alice", self.PATH)
+        with get_db(db_path) as conn:
+            task = get_task(conn, task_id)
+
+        tokyo = ZoneInfo("Asia/Tokyo")
+        before = datetime.now(tokyo).strftime("%Y-%m-%d %H:%M")
+        handle_tasks_file_completion(config, task, success, "ok")
+        after = datetime.now(tokyo).strftime("%Y-%m-%d %H:%M")
+
+        text = f.read_text()
+        assert text.startswith((f"- [{marker}] {before} |", f"- [{marker}] {after} |")), text
+
+    def _profile_zone(self, db_path, zone):
+        with sqlite3.connect(db_path) as conn:
+            conn.execute(
+                "INSERT INTO user_profiles (user_id, timezone) VALUES ('alice', ?)", (zone,))
+
+    def test_the_profile_row_names_the_zone(
+        self, tmp_path, make_config, db_path, utc_host,
+    ):
+        config, f, _ = TestFinishedMarkerReconcile()._finished(
+            tmp_path, make_config, db_path, completed_at="2026-01-02 03:04:05")
+        self._profile_zone(db_path, "Asia/Tokyo")
+        poll_user_tasks_file(config, "alice", self.PATH)
+        assert f.read_text() == "- [x] 2026-01-02 12:04 | first | Result: done\n"
+
+    def test_a_zone_name_zoneinfo_cannot_open_stamps_utc(
+        self, tmp_path, make_config, db_path, tokyo_host,
+    ):
+        # `ZoneInfo("America")` raises IsADirectoryError, not ZoneInfoNotFoundError.
+        self._profile_zone(db_path, "America")
+        config, f, _ = TestFinishedMarkerReconcile()._finished(
+            tmp_path, make_config, db_path, completed_at="2026-01-02 03:04:05")
+        assert f.read_text() == "- [~] first...\n"
+        poll_user_tasks_file(config, "alice", self.PATH)
+        assert f.read_text() == "- [x] 2026-01-02 03:04 | first | Result: done\n"
+
+
 class TestFinishedMarkerReconcile:
     """The poll writes a finished task's marker that its completion could not."""
 
@@ -622,17 +699,23 @@ class TestFinishedMarkerReconcile:
         return config, f, task_id
 
     def test_the_marker_carries_the_time_the_task_finished(
-        self, tmp_path, make_config, db_path,
+        self, tmp_path, make_config, db_path, tokyo_host,
     ):
-        from datetime import datetime, timezone
-
         config, f, _ = self._finished(
             tmp_path, make_config, db_path, completed_at="2026-01-02 03:04:05")
         poll_user_tasks_file(config, "alice", self.PATH)
 
-        local = datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc).astimezone()
-        assert f.read_text() == (
-            f"- [x] {local:%Y-%m-%d %H:%M} | first | Result: done\n")
+        # alice chose no zone, so her clock is UTC whatever the host's is.
+        assert f.read_text() == "- [x] 2026-01-02 03:04 | first | Result: done\n"
+
+    def test_the_reconciled_marker_is_in_the_users_zone(
+        self, tmp_path, make_config, db_path, utc_host,
+    ):
+        config, f, _ = self._finished(
+            tmp_path, make_config, db_path, completed_at="2026-01-02 03:04:05")
+        config.users["alice"].timezone = "America/Los_Angeles"
+        poll_user_tasks_file(config, "alice", self.PATH)
+        assert f.read_text() == "- [x] 2026-01-01 19:04 | first | Result: done\n"
 
     def test_a_task_gone_from_tasks_leaves_a_hand_typed_marker_alone(
         self, tmp_path, make_config, db_path,

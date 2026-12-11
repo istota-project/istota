@@ -29,10 +29,11 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from zoneinfo import ZoneInfo
 
 from istota import db, user_profiles
 from istota.lib.filenames import safe_filename
+from istota.lib.timezones import is_valid_timezone
 from istota.sandbox.confined import open_dir, open_regular_at, valid_part
 from istota.storage import write_regular_file
 from istota.workspace import text_files
@@ -91,10 +92,11 @@ class CreateResult:
 
 def user_zone(config: "Config", user_id: str, *, conn: sqlite3.Connection | None = None) -> ZoneInfo:
     name = config.resolve_user_timezone(user_id, conn=conn)
-    try:
-        return ZoneInfo(name)
-    except (ZoneInfoNotFoundError, ValueError):
+    # Not every writer of the profile checks the name, and `ZoneInfo` raises
+    # `OSError` for some (`America`, a 300-character value).
+    if not is_valid_timezone(name):
         return ZoneInfo("UTC")
+    return ZoneInfo(name)
 
 
 def _strip_line(line: str) -> str:
