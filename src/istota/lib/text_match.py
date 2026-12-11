@@ -17,6 +17,18 @@ class Term:
     phrase: bool = False
 
 
+def only_punctuation(value: str) -> bool:
+    """A term with nothing to match: FTS operator characters and space only."""
+    return all(c in _FTS_PUNCTUATION or c.isspace() for c in value)
+
+
+def fts5_quote(value: str) -> str:
+    """``value`` as one FTS5 string, an embedded ``"`` doubled. Without the
+    doubling, an odd number of quotes leaves the string open and ``MATCH``
+    raises a syntax error."""
+    return '"' + value.replace('"', '""') + '"'
+
+
 def parse_query(q: str, *, phrases: bool = True, max_terms: int = 8) -> list[Term]:
     query = unicodedata.normalize("NFC", q[:200])
     pattern = r'"([^"]*)"|(\S+)' if phrases else r'(\S+)'
@@ -26,7 +38,7 @@ def parse_query(q: str, *, phrases: bool = True, max_terms: int = 8) -> list[Ter
             break
         phrase = phrases and match.group(1) is not None
         value = (match.group(1) if phrase or not phrases else match.group(2)).strip()
-        if value and not all(c in _FTS_PUNCTUATION or c.isspace() for c in value):
+        if value and not only_punctuation(value):
             terms.append(Term(value, phrase))
     return terms
 
@@ -83,8 +95,7 @@ def fts5_match(terms: list[Term], mode: str) -> str:
     _check_mode(mode)
     quoted = []
     for term in terms:
-        value = term.text.replace('"', '""')
-        quoted.append('"' + value + '"' + ("" if term.phrase else "*"))
+        quoted.append(fts5_quote(term.text) + ("" if term.phrase else "*"))
     return (" " if mode == "strict" else " OR ").join(quoted) or '""'
 
 

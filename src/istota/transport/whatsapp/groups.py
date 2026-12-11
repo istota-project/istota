@@ -248,10 +248,13 @@ def _person(user_id: str | None, ref: str) -> str:
 def _relabel(conn, room_token: str, lid: str, ref: str, user_id: str | None) -> None:
     """A participant first seen by LID whose number is now known (D1).
 
-    The present row moves to the phone JID, and so does any epoch it started,
-    since `front_stage_cutoff` matches an epoch by how its joiner is spelled
-    now: left on the LID spelling, a joiner whose number appeared would stop
-    narrowing the front stage.
+    The present row moves to the phone JID, and so does any epoch it started
+    and any veto it holds, since `front_stage_cutoff` and the veto both match
+    by how the person is spelled now: left on the LID spelling, a joiner whose
+    number appeared would stop narrowing the front stage, and a vetoer would
+    read as having left (ISSUE-1147). It relies on one frame naming both the
+    LID and the number: a later frame naming the person by number alone makes
+    a second row, and the LID row then leaves with its epoch and veto.
     """
     if not lid or lid == ref:
         return
@@ -267,9 +270,8 @@ def _relabel(conn, room_token: str, lid: str, ref: str, user_id: str | None) -> 
     if moved:
         from istota.location.sharing import invalidate_room_location_shares
         invalidate_room_location_shares(conn, room_token)
-        conn.execute(
-            "UPDATE room_epochs SET person = ? WHERE room_token = ? AND person = ?",
-            (_person(user_id, ref), room_token, _person(None, lid)),
+        db.respell_audience_person(
+            conn, room_token, old=_person(None, lid), new=_person(user_id, ref),
         )
 
 

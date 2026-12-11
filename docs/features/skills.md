@@ -172,7 +172,7 @@ This is additive, and that is the difference from an operator override — an ov
 
 ## Fingerprinting
 
-Skills have a SHA-256 fingerprint (of all `skill.md` + `skill.toml` files). When the fingerprint changes between interactions, a "what's new" changelog is appended to the prompt for interactive tasks. Skill plugins are not hashed, since the changelog says nothing about them, so installing one shows no notice. Per-user overlays are deliberately not hashed: editing one must not fire a changelog notice that then says nothing about the edit that fired it.
+Skills have a SHA-256 fingerprint (of all `skill.md` + `skill.toml` files). When the fingerprint changes between interactions, a "what's new" changelog is appended to the prompt of the user's own next interactive turn; another person's email or a guest's message neither sees it nor uses it up. Skill plugins are not hashed, since the changelog says nothing about them, so installing one shows no notice. Per-user overlays are deliberately not hashed: editing one must not fire a changelog notice that then says nothing about the edit that fired it.
 
 ## Placeholder substitution
 

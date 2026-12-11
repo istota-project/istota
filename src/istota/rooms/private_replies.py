@@ -562,7 +562,9 @@ def park_about(conn, task) -> str | None:
     second member reads: the guest is the audience it must not reach (D2).
     An email thread room does too with one correspondent and the host as its
     only member, which `room_is_shared` reads as unshared: the thread's only
-    leg is the reply-all, and the correspondent reads it.
+    leg is the reply-all, and the correspondent reads it. A group-owned room
+    does too at any headcount: the group's later members read its history
+    (ISSUE-1248).
     """
     from istota.rooms.scopes import is_email_thread_room
 
@@ -572,6 +574,7 @@ def park_about(conn, task) -> str | None:
         return None
     if (getattr(task, "guest_participant_id", None) is None
             and not (task.is_group_chat or db.room_is_shared(conn, parent)
+                     or db.is_group_owned_room(room)
                      or is_email_thread_room(conn, parent))):
         return None
     return parent
