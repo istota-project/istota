@@ -2342,19 +2342,19 @@ def list_recent_tasks_for_user(
     return [dict(row) for row in conn.execute(query, params).fetchall()]
 
 
-_SUBTASK_DEPTH_HARD_CAP = 100
+SUBTASK_DEPTH_HARD_CAP = 100
 
 
 def get_subtask_depth(conn: sqlite3.Connection, task_id: int) -> int:
     """Walk parent_task_id chain and return how deep `task_id` sits.
 
     A user-initiated task (no parent) returns 0; its first child returns 1, etc.
-    Capped at _SUBTASK_DEPTH_HARD_CAP to terminate on pathological chains;
+    Capped at SUBTASK_DEPTH_HARD_CAP to terminate on pathological chains;
     callers should treat the cap as "very deep, refuse further work."
     """
     depth = 0
     current = task_id
-    while depth < _SUBTASK_DEPTH_HARD_CAP:
+    while depth < SUBTASK_DEPTH_HARD_CAP:
         row = conn.execute(
             "SELECT parent_task_id FROM tasks WHERE id = ?", (current,),
         ).fetchone()

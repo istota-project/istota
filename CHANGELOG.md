@@ -103,6 +103,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **`[scheduler] max_subtask_depth = 0` now turns subtasks off.** It used to remove the depth cap, the opposite of what the configuration reference said. A deployment that set 0 for unlimited nesting will now see every subtask refused. There is no setting for unlimited depth: the most is 100, and a larger value counts as 100.
 - **Links in the web UI are brighter in the light theme.** They were a dark brown that read close to body text; they are now orange, and still easy to read on white and on cards. The dark theme is unchanged.
 - **Mail cards in web chat are easier to scan.** The message body is set in Menlo, or the closest match on other systems. Subject, From, To and Cc sit in one striped block with their labels in a column, and a mail that was held, not sent or discarded shows that as a coloured badge in place of "Sent by email". On a narrow screen the top line wraps under itself, the actions menu stays in the top-right corner, and the collapsed form under a note stays on one line.
 - **Texts are trusted less.** A text cannot prove its sender, so it reaches a short skill list, approves only questions asked by text and runs only `!commands` that read or stop. Email and TASKS.md stay trusted. The bell answers the rest and questions in your private email room; see docs/features/sms.md.

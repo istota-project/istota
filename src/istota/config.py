@@ -852,7 +852,7 @@ class SchedulerConfig:
     # first tick. 0 = unlimited (legacy unconditional catch-up).
     cron_max_staleness_minutes: int = 60
     max_subtasks_per_task: int = 10  # cap deferred subtask creations per task (prompt-injection blast radius)
-    max_subtask_depth: int = 3  # reject deferred subtask creation when parent chain is this deep (0 = unlimited)
+    max_subtask_depth: int = 3  # reject deferred subtask creation when parent chain is this deep (0 = no subtasks)
     max_subtask_prompt_chars: int = 8000  # skip deferred subtasks whose prompt exceeds this (0 = unlimited)
     talk_cache_max_per_conversation: int = 200  # max cached talk messages per conversation
     location_ping_retention_days: int = 365  # delete location pings older than this (0 = unlimited)

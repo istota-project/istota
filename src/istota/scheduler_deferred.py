@@ -308,16 +308,18 @@ def _process_deferred_subtasks(
     with db.get_db(config.db_path) as conn:
         # Depth gate: refuse to extend a chain that's already at or past the cap.
         # parent_depth >= max_depth means a new child would land at depth+1 > max.
-        if max_depth > 0:
-            parent_depth = db.get_subtask_depth(conn, task.id)
-            if parent_depth >= max_depth:
-                logger.warning(
-                    "Task %d at subtask depth %d >= max_subtask_depth %d, "
-                    "refusing %d deferred subtask(s)",
-                    task.id, parent_depth, max_depth, len(data),
-                )
-                deferred.unlink(path)
-                return 0
+        # A cap of 0 fails closed and refuses every subtask, and a cap above
+        # the depth walk's own limit is that limit, since the walk stops
+        # counting there (ISSUE-1246).
+        parent_depth = db.get_subtask_depth(conn, task.id)
+        if parent_depth >= min(max_depth, db.SUBTASK_DEPTH_HARD_CAP):
+            logger.warning(
+                "Task %d at subtask depth %d >= max_subtask_depth %d, "
+                "refusing %d deferred subtask(s)",
+                task.id, parent_depth, max_depth, len(data),
+            )
+            deferred.unlink(path)
+            return 0
 
         for entry in data:
             if len(created) >= max_subtasks:
