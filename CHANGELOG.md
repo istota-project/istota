@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`istota money lots` and `istota money wash-sales` now run when `config.toml` enables their experimental flag.** From the operator's shell they refused as not enabled, although `istota experimental list` showed the flag as on, because the check read only a variable that tasks set and the operator's shell does not have.
 - **`istota kv set` now exits 1 when it refuses a value that is not JSON.** It printed the error and exited 0, so a script checking the exit status went on as though the value had been stored. A malformed `--value-file` is refused the same way.
 - **Istota no longer tries a labs CSV import option that was removed, and can page through feed entries as its instructions say.** Asked to replace imported lab panels, it ran a command the health tool refuses and got no answer back; its instructions now describe what an import does with a repeated panel. The feeds tool also accepts the paging options its instructions already described.
 - **Lab results in SI units are no longer flagged as out of range when they are normal.** A glucose of 5.2 mmol/L was marked low and a hemoglobin of 145 g/L high, because every value was compared with the reference range in US units. A result you save or import is now compared with the range in its own unit, or with the range the lab printed, and the trend chart band and the Labs table show the range in that unit. A panel saved earlier keeps its old flags until you save it again.
