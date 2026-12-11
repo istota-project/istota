@@ -170,8 +170,11 @@ def _is_message_index(table: str) -> bool:
 
 # Nothing chooses these, so two runs differ by construction. `applied_at` is
 # `_migration_state`'s, stamped by `db.init_db` on each database in turn — the
-# two calls land a second apart often enough to matter.
-VOLATILE_COLUMNS = frozenset({"id", "created_at", "updated_at", "applied_at"})
+# two calls land a second apart often enough to matter. `db_creation`'s two are
+# each database's own identity (ISSUE-1144), random by design.
+VOLATILE_COLUMNS = frozenset({
+    "id", "created_at", "updated_at", "applied_at", "creation_id", "stamped_at",
+})
 
 
 def _room_model(conn) -> dict[str, list[tuple]]:

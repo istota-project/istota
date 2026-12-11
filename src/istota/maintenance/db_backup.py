@@ -74,6 +74,15 @@ treated as latest-good — the same empty-shadow signal that protects relocation
 none): the framework ``tasks`` table legitimately shrinks under retention
 cleanup, so a fractional-drop guard would false-positive there.
 
+A framework DB recreated over a lost one is not empty by the time it is backed
+up: the entrypoint and the scheduler's startup write profile rows first. So the
+framework DB also carries a creation id, stamped once by ``init_db``
+(``db.CREATION_ID_DDL``), recorded per snapshot in the manifest, and a snapshot
+whose id differs from the last good one's is quarantined too (ISSUE-1144). A
+restore records the id it put in place (``record_accepted_creation_id``), and
+``--accept-new-framework`` records the live one, so the next run takes that
+change as good; the record is spent once a good snapshot carries it.
+
 Restore decompresses back beside the local path and renames it in (see
 ``db_restore``); then ``init_db`` re-flips it to WAL on next start.
 """
@@ -134,6 +143,9 @@ _FILE_MODE = 0o600
 # clock reset to "now" on every boot, and a host that deploys more than once a
 # day (auto-update cron) would defer the backup forever.
 _LAST_RUN_FILENAME = ".db_backup_last_run"
+# The framework creation id a restore put in place (ISSUE-1144).
+_ACCEPTED_ID_FILENAME = ".db_backup_accepted_id"
+FRAMEWORK_REL = "framework/istota.db"
 
 #: Row counts of a dated dir's good snapshots, keyed by relpath.
 MANIFEST_NAME = "manifest.json"
@@ -397,6 +409,68 @@ def _write_last_run(config, ts: float) -> None:
         path.write_text(str(ts))
     except OSError as exc:  # best-effort — a write failure just risks an extra backup
         logger.warning("db_backup_last_run_write_failed path=%s err=%s", path, exc)
+
+
+def _creation_id(path: Path) -> str | None:
+    """The creation id `init_db` stamped in a framework DB file, or None."""
+    from istota.db import read_creation_id
+
+    try:
+        conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+    except sqlite3.Error:
+        return None
+    try:
+        return read_creation_id(conn)
+    finally:
+        conn.close()
+
+
+def accepted_creation_id_path(config) -> Path:
+    """Where a restore, or an operator accepting a new database, records the
+    framework creation id the next backup is to take as good. Beside the
+    framework DB, so it is lost with the DB's volume and accepts nothing then."""
+    return Path(config.db_path).parent / _ACCEPTED_ID_FILENAME
+
+
+def _accepted_creation_id(config) -> str | None:
+    try:
+        return accepted_creation_id_path(config).read_text(encoding="utf-8").strip() or None
+    except OSError:
+        return None
+
+
+def record_accepted_creation_id(config, creation_id: str) -> None:
+    """Record ``creation_id`` as the framework DB the next backup takes as good
+    even though the last good snapshot holds another. Raises on a failed write:
+    a restore that cannot record its change would leave every backup after it
+    quarantined."""
+    write_text_atomic(accepted_creation_id_path(config), creation_id + "\n", mode=_FILE_MODE)
+
+
+def accept_framework_database(config) -> str | None:
+    """Accept the live framework DB as the one to back up from now on, when a
+    backup has quarantined it as a different database from the last good
+    snapshot and it is the one the operator means to keep. Returns its id, or
+    None when there is no stamped DB to accept."""
+    db_path = Path(config.db_path)
+    if not db_path.is_file():
+        return None
+    creation_id = _creation_id(db_path)
+    if creation_id is None:
+        return None
+    record_accepted_creation_id(config, creation_id)
+    return creation_id
+
+
+def _spend_accepted_creation_id(config, creation_id: str) -> None:
+    """Remove the record once a good snapshot carries the id it accepted; the
+    last good snapshot then says it, and a later DB with another id is caught."""
+    if _accepted_creation_id(config) != creation_id:
+        return
+    try:
+        accepted_creation_id_path(config).unlink(missing_ok=True)
+    except OSError as exc:
+        logger.warning("db_backup_accepted_id_unlink_failed err=%s", exc)
 
 
 def backup_destination(config) -> Path | None:
@@ -741,13 +815,12 @@ def _snapshot_one(src: Path, dest: Path, label: str) -> dict:
     return {**result, "status": "ok"}
 
 
-def _read_manifest(dated_dir: Path) -> dict[str, int] | None:
-    """The row counts a dated dir's manifest records, or None when it has none.
+def _load_manifest(dated_dir: Path) -> dict | None:
+    """A dated dir's manifest of the current format, parsed, or None.
 
-    An unreadable or malformed manifest is None, as is an entry that is not an
-    int: the caller then looks further back, and in the end reads the snapshot.
-    A manifest of another format is None too: its counts were made by another
-    definition of a row.
+    A manifest of another format is None: its counts were made by another
+    definition of a row. An unreadable one is None too, and the caller then
+    looks further back, and in the end reads the snapshot.
     """
     path = dated_dir / MANIFEST_NAME
     try:
@@ -757,12 +830,23 @@ def _read_manifest(dated_dir: Path) -> dict[str, int] | None:
     except (OSError, ValueError) as exc:
         logger.warning("db_backup_manifest_unreadable path=%s err=%s", path, exc)
         return None
-    if isinstance(data, dict) and data.get("format") != _MANIFEST_FORMAT:
+    if not isinstance(data, dict):
+        logger.warning("db_backup_manifest_malformed path=%s", path)
+        return None
+    if data.get("format") != _MANIFEST_FORMAT:
         logger.info("db_backup_manifest_other_format path=%s format=%r", path, data.get("format"))
         return None
-    rows = data.get("rows") if isinstance(data, dict) else None
+    return data
+
+
+def _manifest_rows(data: dict | None) -> dict[str, int] | None:
+    """The row counts a loaded manifest records; an entry that is not an int
+    is left out, and a manifest with no counts at all is None."""
+    if data is None:
+        return None
+    rows = data.get("rows")
     if not isinstance(rows, dict):
-        logger.warning("db_backup_manifest_malformed path=%s", path)
+        logger.warning("db_backup_manifest_malformed rows=%r", type(rows).__name__)
         return None
     return {
         rel: count for rel, count in rows.items()
@@ -770,27 +854,61 @@ def _read_manifest(dated_dir: Path) -> dict[str, int] | None:
     }
 
 
-def _write_manifest(dated_dir: Path, rows: dict[str, int]) -> None:
-    body = json.dumps({"format": _MANIFEST_FORMAT, "rows": rows}, indent=2, sort_keys=True)
+def _manifest_ids(data: dict | None) -> dict[str, str]:
+    """The creation ids a loaded manifest records (ISSUE-1144). A manifest from
+    before them records none, and a DB it has no id for is not compared."""
+    ids = data.get("ids") if data else None
+    if not isinstance(ids, dict):
+        return {}
+    return {rel: value for rel, value in ids.items() if isinstance(rel, str) and isinstance(value, str)}
+
+
+def _read_manifest(dated_dir: Path) -> dict[str, int] | None:
+    """The row counts a dated dir's manifest records, or None when it has none."""
+    return _manifest_rows(_load_manifest(dated_dir))
+
+
+def _write_manifest(dated_dir: Path, rows: dict[str, int], ids: dict[str, str]) -> None:
+    body = json.dumps({"format": _MANIFEST_FORMAT, "rows": rows, "ids": ids}, indent=2, sort_keys=True)
     try:
         write_text_atomic(dated_dir / MANIFEST_NAME, body + "\n", mode=_FILE_MODE)
     except OSError as exc:  # the next run falls back to reading the snapshot
         logger.warning("db_backup_manifest_write_failed dir=%s err=%s", dated_dir, exc)
 
 
-def _recorded_row_count(dated_dir: Path, rel: str, manifests: dict) -> int | None:
-    """The row count ``dated_dir``'s manifest records for ``rel``, or None.
-    ``manifests`` caches each dir's manifest for the run."""
+def _records_in_any_format(dated_dir: Path, rel: str) -> bool:
+    """Whether ``dated_dir`` has a manifest of any format recording ``rel``."""
+    try:
+        data = json.loads((dated_dir / MANIFEST_NAME).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    rows = data.get("rows") if isinstance(data, dict) else None
+    return isinstance(rows, dict) and rel in rows
+
+
+def _cached_manifest(dated_dir: Path, manifests: dict) -> dict | None:
+    """``dated_dir``'s loaded manifest; ``manifests`` caches each for the run."""
     if dated_dir not in manifests:
-        manifests[dated_dir] = _read_manifest(dated_dir)
-    recorded = manifests[dated_dir]
+        manifests[dated_dir] = _load_manifest(dated_dir)
+    return manifests[dated_dir]
+
+
+def _recorded_row_count(dated_dir: Path, rel: str, manifests: dict) -> int | None:
+    """The row count ``dated_dir``'s manifest records for ``rel``, or None."""
+    recorded = _manifest_rows(_cached_manifest(dated_dir, manifests))
     if recorded is not None and rel in recorded:
         return recorded[rel]
     return None
 
 
-def _copied_row_count(snapshot: Path, scratch: Path, key: str | None) -> int:
-    """Rows in ``snapshot``, counted from a copy in ``scratch`` (ISSUE-937).
+def _recorded_creation_id(dated_dir: Path, rel: str, manifests: dict) -> str | None:
+    """The creation id ``dated_dir``'s manifest records for ``rel``, or None."""
+    return _manifest_ids(_cached_manifest(dated_dir, manifests)).get(rel)
+
+
+def _copied_facts(snapshot: Path, scratch: Path, key: str | None) -> tuple[int, str | None]:
+    """Rows in ``snapshot`` and its creation id, read from a copy in
+    ``scratch`` (ISSUE-937).
 
     SQLite opened on an rclone mount reads scattered pages, which rclone turns
     into overlapping range requests, 3.8 times the framework DB's size on
@@ -799,7 +917,7 @@ def _copied_row_count(snapshot: Path, scratch: Path, key: str | None) -> int:
     """
     local = plain_copy(snapshot, scratch, suffix=".prior", key=key)
     try:
-        return _data_row_count(local)
+        return _data_row_count(local), _creation_id(local)
     finally:
         local.unlink(missing_ok=True)
 
@@ -860,12 +978,14 @@ def _sweep_upload_leftovers(root: Path) -> None:
 
 def _guard_and_upload(
     root: Path, date_str: str, rel: str, staged: Path, result: dict, manifests: dict,
-    scratch: Path, passphrase: str | None,
-) -> tuple[dict, int]:
-    """Check the staged snapshot against the prior count, then upload it: to
-    ``dest`` when it is good, to ``dest.suspect`` when a DB that held data now
-    holds none (or cannot be read). Returns the result and the staged row
-    count; the result carries the two counts only where the prior was read.
+    scratch: Path, passphrase: str | None, accepted_id: str | None = None,
+) -> tuple[dict, int, str | None]:
+    """Check the staged snapshot against the prior good one, then upload it:
+    to ``dest`` when it is good, to ``dest.suspect`` when a DB that held data
+    now holds none (or cannot be read), or when it is another database than
+    the one last snapshotted. Returns the result, the staged row count and its
+    creation id; the result carries the two counts only where the prior was
+    read.
 
     The newest older dir holding a good copy of ``rel`` decides, as the guard
     always compared against the newest good copy. Its manifest answers when it
@@ -875,6 +995,17 @@ def _guard_and_upload(
     Skipping such a dir for an older manifest would compare against a count
     from before it, which can be 0.
 
+    **The creation id** (ISSUE-1144) is the framework DB's: a recreated one has
+    rows written to it before its first backup, so the count cannot tell it
+    from the real one. A staged id that differs from the last good one is
+    quarantined, unless it is ``accepted_id``, which a restore records, and
+    today's good copy of the old database is kept with its manifest entry.
+    The last good id is today's, where this morning's run left a good copy,
+    else the prior dir's: from its manifest, or read off its snapshot when
+    no manifest records the DB at all. A manifest from before ids, or a DB from
+    before the stamp, is not compared, so the first snapshot after the
+    upgrade passes.
+
     The counting is on the plain ``staged`` file; what is uploaded is its
     compressed copy, sealed under ``passphrase`` when there is one, and every
     other form of ``rel`` an earlier run left in today's dir goes with the
@@ -883,6 +1014,7 @@ def _guard_and_upload(
     dest = Path(result["dest"])
     other_forms = [p for p in _forms(root / date_str, rel) if p != dest]
     new_rows = _data_row_count(staged)
+    new_id = _creation_id(staged)
     packed = staged.with_name(staged.name + COMPRESSED_SUFFIX)
     _compress(staged, packed)
     if passphrase is not None:
@@ -902,35 +1034,80 @@ def _guard_and_upload(
         _upload(packed, dest)
         _drop_other_forms()
 
-    dated_dir = _prior_good_dir(root, date_str, rel)
-    if dated_dir is None:
-        _upload_good()  # first-ever snapshot — nothing to compare against
-        return result, new_rows
-    prior_rows = _recorded_row_count(dated_dir, rel, manifests)
-    if prior_rows is None:
-        if new_rows > 0:
-            _upload_good()
-            return result, new_rows
-        prior_rows = _copied_row_count(snapshot_file(dated_dir, rel), scratch, passphrase)
-    result = {**result, "prior_rows": prior_rows, "new_rows": new_rows}
-    if prior_rows > 0 and new_rows <= 0:
+    def _quarantine(*, keep_good: bool) -> None:
         suspect = dest.with_name(dest.name + SUSPECT_SUFFIX)
         try:
+            _upload(packed, suspect)
+            if keep_good:
+                return
             # A good copy from earlier today, in either form, is replaced by
             # the quarantine, as when the fresh file was renamed over it.
-            _upload(packed, suspect)
             dest.unlink(missing_ok=True)
             for old_form in other_forms:
                 old_form.unlink(missing_ok=True)
         except OSError as exc:  # noqa: BLE001
             logger.error("db_backup_quarantine_failed label=%s err=%s", result["label"], exc)
+
+    dated_dir = _prior_good_dir(root, date_str, rel)
+    today = root / date_str
+    # A good copy from earlier today is the last good one for the id: a DB
+    # lost after this morning's run is recreated and backed up the same day,
+    # since its volume took the last-run clock with it.
+    today_id = (
+        _recorded_creation_id(today, rel, manifests)
+        if new_id is not None and snapshot_file(today, rel) is not None else None
+    )
+    if dated_dir is None and today_id is None:
+        _upload_good()  # first-ever snapshot — nothing to compare against
+        return result, new_rows, new_id
+    prior_rows = _recorded_row_count(dated_dir, rel, manifests) if dated_dir else None
+    prior_id = today_id
+    if prior_id is None and dated_dir is not None:
+        if prior_rows is not None:
+            # A manifest from before ids records the rows and no id.
+            prior_id = _recorded_creation_id(dated_dir, rel, manifests)
+        elif new_id is not None and not _records_in_any_format(dated_dir, rel):
+            # No manifest speaks for the prior framework snapshot (a write
+            # that failed), so read it. A format-1 one is from before ids.
+            prior_rows, prior_id = _copied_facts(snapshot_file(dated_dir, rel), scratch, passphrase)
+    if prior_id is not None and new_id is not None and new_id != prior_id:
+        if new_id != accepted_id:
+            # Another database: today's good copy of the old one stays.
+            _quarantine(keep_good=True)
+            logger.error(
+                "db_backup_suspect label=%s prior_creation_id=%s creation_id=%s — "
+                "another database than the last good snapshot; quarantined as .suspect",
+                result["label"], prior_id, new_id,
+            )
+            return {
+                **result, "status": "suspect", "reason": "creation_id_changed",
+                "prior_creation_id": prior_id, "creation_id": new_id, "new_rows": new_rows,
+            }, new_rows, new_id
+        # Another database's row count says nothing about this one.
+        logger.info(
+            "db_backup_accepted_creation_id label=%s prior_creation_id=%s creation_id=%s",
+            result["label"], prior_id, new_id,
+        )
+        _upload_good()
+        return result, new_rows, new_id
+    if dated_dir is None:
+        _upload_good()  # the same database as this morning's copy, and no older one
+        return result, new_rows, new_id
+    if prior_rows is None:
+        if new_rows > 0:
+            _upload_good()
+            return result, new_rows, new_id
+        prior_rows, _ = _copied_facts(snapshot_file(dated_dir, rel), scratch, passphrase)
+    result = {**result, "prior_rows": prior_rows, "new_rows": new_rows}
+    if prior_rows > 0 and new_rows <= 0:
+        _quarantine(keep_good=False)
         logger.error(
             "db_backup_suspect label=%s prior_rows=%d new_rows=%d — quarantined as .suspect",
             result["label"], prior_rows, new_rows,
         )
-        return {**result, "status": "suspect"}, new_rows
+        return {**result, "status": "suspect", "reason": "rows_collapsed"}, new_rows, new_id
     _upload_good()
-    return result, new_rows
+    return result, new_rows, new_id
 
 
 def _staging_parent(config) -> Path:
@@ -1067,19 +1244,28 @@ def backup_databases(
     run_dir = Path(tempfile.mkdtemp(prefix="run-", dir=staging_parent))
     passphrase, key_problem = _run_passphrase()
     try:
-        results, good_rows, suspect_rels = _snapshot_all(
+        results, good_rows, good_ids, suspect_rels = _snapshot_all(
             config, root, date_str, dated_root, run_dir, passphrase, key_problem)
     finally:
         shutil.rmtree(run_dir, ignore_errors=True)
 
     # A same-day rerun keeps the counts of what it did not retake: a DB that
     # errored this time still has this morning's file in the dir.
-    manifest_rows = _read_manifest(dated_root) or {}
+    earlier = _load_manifest(dated_root)
+    manifest_rows = _manifest_rows(earlier) or {}
+    manifest_ids = _manifest_ids(earlier)
     for rel in suspect_rels:
         manifest_rows.pop(rel, None)
+        manifest_ids.pop(rel, None)
     manifest_rows.update(good_rows)
+    for rel in good_rows:
+        manifest_ids.pop(rel, None)
+    manifest_ids.update(good_ids)
     if manifest_rows:
-        _write_manifest(dated_root, manifest_rows)
+        _write_manifest(dated_root, manifest_rows, manifest_ids)
+    framework_id = good_ids.get(FRAMEWORK_REL)
+    if framework_id is not None:
+        _spend_accepted_creation_id(config, framework_id)
 
     _prune_old_snapshots(root, getattr(config.scheduler, "db_backup_retention", 7))
     _sweep_upload_leftovers(root)
@@ -1125,14 +1311,17 @@ def _run_passphrase() -> tuple[str | None, str | None]:
 def _snapshot_all(
     config, root: Path, date_str: str, dated_root: Path, run_dir: Path,
     passphrase: str | None = None, key_problem: str | None = None,
-) -> tuple[list[dict], dict[str, int], set[str]]:
+) -> tuple[list[dict], dict[str, int], dict[str, str], set[str]]:
     """Snapshot every DB through ``run_dir``, one at a time. Returns the per-DB
-    results, the row counts of the good ones, and the relpaths quarantined.
+    results, the row counts and creation ids of the good ones, and the
+    relpaths quarantined.
     With ``key_problem`` every DB that exists fails: the key is there and
     cannot seal, and an unencrypted upload is not the fallback."""
     results: list[dict] = []
     good_rows: dict[str, int] = {}
+    good_ids: dict[str, str] = {}
     suspect_rels: set[str] = set()
+    accepted_id = _accepted_creation_id(config) if getattr(config, "db_path", None) else None
     manifests: dict[Path, dict[str, int] | None] = {}
     suffix = SEALED_SUFFIX if passphrase is not None else COMPRESSED_SUFFIX
 
@@ -1145,11 +1334,15 @@ def _snapshot_all(
             res = _snapshot_one(src, staged, label)
             res = {**res, "dest": str(dest)}
             if res["status"] == "ok":
-                res, rows = _guard_and_upload(
-                    root, date_str, rel, staged, res, manifests, run_dir, passphrase)
+                res, rows, creation_id = _guard_and_upload(
+                    root, date_str, rel, staged, res, manifests, run_dir, passphrase,
+                    accepted_id if rel == FRAMEWORK_REL else None)
                 if res["status"] == "ok":
                     good_rows[rel] = rows
-                else:
+                    if creation_id is not None:
+                        good_ids[rel] = creation_id
+                elif res.get("reason") != "creation_id_changed":
+                    # That quarantine keeps today's good copy, and its entry.
                     suspect_rels.add(rel)
             elif res["status"] == "skip_missing" and _was_recently_covered(root, date_str, rel):
                 # A DB nobody ever created is a skip; one that was being
@@ -1179,7 +1372,7 @@ def _snapshot_all(
                     logger.warning("db_backup_staging_unlink_failed path=%s err=%s", leftover, exc)
 
     if getattr(config, "db_path", None):
-        _run(Path(config.db_path), "framework/istota.db", "framework")
+        _run(Path(config.db_path), FRAMEWORK_REL, "framework")
 
     for user_id in config.users:
         for module in MODULES:
@@ -1193,7 +1386,7 @@ def _snapshot_all(
                 continue
             _run(src, f"{user_id}/{module}.db", f"{module}:{user_id}")
 
-    return results, good_rows, suspect_rels
+    return results, good_rows, good_ids, suspect_rels
 
 
 def main() -> int:
@@ -1203,9 +1396,23 @@ def main() -> int:
 
     from istota.config import load_config
 
-    argparse.ArgumentParser(prog="istota.maintenance.db_backup").parse_args()
+    parser = argparse.ArgumentParser(prog="istota.maintenance.db_backup")
+    parser.add_argument(
+        "--accept-new-framework", action="store_true",
+        help="Take the live framework database as good although it is another "
+        "database than the last good snapshot (it was quarantined as suspect). "
+        "Restore instead if the old one is the one to keep.",
+    )
+    args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     config = load_config()
+
+    if args.accept_new_framework:
+        accepted = accept_framework_database(config)
+        if accepted is None:
+            print("db_backup: no framework database with a creation id to accept", file=sys.stderr)
+            return 1
+        print(f"db_backup: accepted framework database {accepted}", file=sys.stderr)
 
     results = backup_databases(config)
     if not results:

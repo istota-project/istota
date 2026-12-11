@@ -28,6 +28,7 @@ Istota uses SQLite with WAL mode for concurrent access. The framework database i
 | `istota_kv` | Per-user key-value store for script runtime state |
 | `shared_kv` | Cross-user namespaced JSON store. Reads are open; writes are admin-only and fail closed. Substrate for curated shared briefing content |
 | `_migration_state` | Markers for one-time data migrations, so each runs exactly once |
+| `db_creation` | One row: a random `creation_id` stamped the first time `init_db` runs on the file. The backup records it with each snapshot and quarantines a framework snapshot whose id differs from the last good one, which is how a database recreated over a lost one is told apart from the real one. A restore stamps and records the id it puts in place |
 
 ### Messaging
 

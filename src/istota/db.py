@@ -10391,6 +10391,45 @@ _NEXT_MESSAGE_ID = _next_id_sql("messages")
 _NEXT_MESSAGE_DELETION_ID = _next_id_sql("message_deletions")
 
 
+#: The framework database's creation id (ISSUE-1144): a random id stamped once,
+#: never changed by init, so a database recreated over a lost one reads as a
+#: different database to the backup guard however many rows it holds.
+#: `schema.sql` runs the same statements on every init, which is what stamps
+#: an existing database the first time a release with it starts.
+CREATION_ID_DDL = (
+    """CREATE TABLE IF NOT EXISTS db_creation (
+    id          INTEGER PRIMARY KEY CHECK (id = 1),
+    creation_id TEXT NOT NULL,
+    stamped_at  TEXT NOT NULL DEFAULT (datetime('now'))
+)""",
+    "INSERT OR IGNORE INTO db_creation (id, creation_id) VALUES (1, lower(hex(randomblob(16))))",
+)
+
+#: A new id for a byte copy of another database; the test template's copies.
+RESTAMP_CREATION_ID = (
+    "UPDATE db_creation SET creation_id = lower(hex(randomblob(16))), "
+    "stamped_at = datetime('now') WHERE id = 1"
+)
+
+
+def read_creation_id(conn: sqlite3.Connection) -> str | None:
+    """The database's creation id, or None for one no release with it has
+    initialised (or that is not an istota framework database at all)."""
+    try:
+        row = conn.execute("SELECT creation_id FROM db_creation WHERE id = 1").fetchone()
+    except sqlite3.DatabaseError:
+        return None
+    return row[0] if row else None
+
+
+def stamp_creation_id(conn: sqlite3.Connection) -> str:
+    """Stamp a creation id if the database has none, and return its id.
+    The caller commits."""
+    for statement in CREATION_ID_DDL:
+        conn.execute(statement)
+    return read_creation_id(conn)
+
+
 def _migrate_id_high_water(conn: sqlite3.Connection) -> None:
     """Create `id_high_water`, its triggers, and seed each row from MAX(id).
 
