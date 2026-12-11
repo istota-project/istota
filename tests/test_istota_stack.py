@@ -4465,12 +4465,40 @@ class TestHostEnv:
         that follows reads allowed_signers, not host.env."""
         signers = fx.stack / "allowed_signers"
         signers.unlink(missing_ok=True)
-        key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHostEnvTestKeyOnly releases"
+        key = rotation.pub(fx.other_key)
         result = fx.run("host-env", f"RELEASE_SIGNING_KEY={key}")
         assert result.returncode == 0, result.stderr
         assert f"RELEASE_SIGNING_KEY={key}\n" in (fx.stack / "host.env").read_text()
         assert signers.read_text() == f'releases namespaces="git,istota-images" {key}\n'
         assert signers.stat().st_mode & 0o777 == 0o644
+
+    def test_a_new_release_key_is_recorded_in_the_history(self, fx):
+        """As trust-signer records it: the key host-env replaced is retired."""
+        result = fx.run("host-env", f"RELEASE_SIGNING_KEY={rotation.pub(fx.other_key)}")
+        assert result.returncode == 0, result.stdout + result.stderr
+        (line,) = (fx.stack / "release-key-history").read_text().splitlines()
+        assert re.fullmatch(
+            rf"- {re.escape(rotation.fp(fx.release_key))} {re.escape(rotation.fp(fx.other_key))} "
+            r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ trust-signer", line), line
+
+    def test_a_retired_release_key_is_refused_and_nothing_is_written(self, fx):
+        history = fx.stack / "release-key-history"
+        line = f"1 {rotation.fp(fx.other_key)} {rotation.fp(fx.release_key)} 2027-01-15T10:22:03Z rotation\n"
+        history.write_text(line)
+        signers = (fx.stack / "allowed_signers").read_text()
+        host_env = (fx.stack / "host.env").read_text()
+        result = fx.run("host-env", "INGRESS=direct", f"RELEASE_SIGNING_KEY={rotation.pub(fx.other_key)}")
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert rotation.fp(fx.other_key) in result.stderr and "--force" in result.stderr
+        assert (fx.stack / "allowed_signers").read_text() == signers
+        assert (fx.stack / "host.env").read_text() == host_env
+        assert history.read_text() == line
+
+    def test_the_key_already_trusted_writes_no_history_line(self, fx):
+        """provision.sh's repair writes allowed_signers' own key back."""
+        result = fx.run("host-env", f"RELEASE_SIGNING_KEY={rotation.pub(fx.release_key)}")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert not (fx.stack / "release-key-history").exists()
 
     def test_other_keys_leave_allowed_signers_alone(self, fx):
         signers = fx.stack / "allowed_signers"

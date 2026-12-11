@@ -3691,7 +3691,8 @@ cmd_put_files() {
 
 # host.env is root's and read by provision.sh and the units; the Mac CLI
 # writes the local VM's keys through this. Keys are host.env's own shape,
-# upper case; nothing here restarts anything.
+# upper case; nothing here restarts anything. RELEASE_SIGNING_KEY is
+# trust-signer's change without --force: a retired key is refused.
 cmd_host_env() {
     [ "$#" -ge 1 ] || { usage >&2; exit 64; }
     local pair key
@@ -3700,19 +3701,23 @@ cmd_host_env() {
         env_get "$HOST_ENV" "$1"
         return 0
     fi
+    local release_key="" others=()
     for pair in "$@"; do
         key="${pair%%=*}"
         [[ "$pair" == *=* ]] || { usage >&2; exit 64; }
         case "$key" in ""|*[!A-Z0-9_]*) die "'${key}' is not a host.env key" ;; esac
-    done
-    file_set "$HOST_ENV" "$@"
-    # As provision.sh writes it: the Mac's create on an existing VM builds a
-    # signed tag before provision.sh runs.
-    for pair in "$@"; do
-        if [ "${pair%%=*}" = RELEASE_SIGNING_KEY ] && [ -n "${pair#*=}" ]; then
-            write_allowed_signers "${pair#*=}"
+        if [ "$key" = RELEASE_SIGNING_KEY ] && [ -n "${pair#*=}" ]; then
+            release_key="${pair#*=}"
+        else
+            others+=("$pair")
         fi
     done
+    # trust-signer's checks, before anything is written.
+    [ -z "$release_key" ] || check_release_key_change "$release_key" ""
+    [ "${#others[@]}" -eq 0 ] || file_set "$HOST_ENV" "${others[@]}"
+    # As provision.sh writes it: the Mac's create on an existing VM builds a
+    # signed tag before provision.sh runs.
+    [ -z "$release_key" ] || replace_release_key "$release_key"
 }
 
 # allowed_signers' one line for key $1, in the form provision.sh writes.
@@ -3753,7 +3758,7 @@ retired_by() {
 # retired is refused without --force: the role or a restore holding it is the
 # usual way one comes back by mistake.
 cmd_trust_signer() {
-    local allow_retired="" key="" count=0 arg fingerprint new_fp previous previous_fp="" retired rc=0
+    local allow_retired="" key="" count=0 arg previous
     for arg in "$@"; do
         if [ "$arg" = --force ]; then
             allow_retired=1
@@ -3763,33 +3768,49 @@ cmd_trust_signer() {
         fi
     done
     [ "$count" -eq 1 ] || { usage >&2; exit 64; }
+    check_release_key_change "$key" "$allow_retired"
+    previous="$(allowed_signers_key)"
+    echo "release key: $(printf '%s\n' "$key" | ssh-keygen -l -f - 2>/dev/null)"
+    [ -z "$previous" ] || echo "replacing:   $(printf '%s\n' "$previous" | ssh-keygen -l -f - 2>/dev/null || true)"
+    replace_release_key "$key"
+    log "releases are verified against this key from now on"
+}
+
+# What trust-signer and `host-env RELEASE_SIGNING_KEY=` check before key $1
+# replaces the release key: one bare public key line ssh-keygen reads, and,
+# unless $2 is set (--force), not a retired one. Dies with nothing written.
+check_release_key_change() {
+    local key="$1" allow_retired="$2" new_fp rc=0
     check_bare_key "$key" || rc=$?
     case "$rc" in
         0) ;;
         2) die "that is not an SSH public key ssh-keygen can read; allowed_signers is unchanged." ;;
-        *) die "trust-signer takes one line of an SSH public key; allowed_signers is unchanged." ;;
+        *) die "the release key is one line of an SSH public key; allowed_signers is unchanged." ;;
     esac
-    fingerprint="$(printf '%s\n' "$key" | ssh-keygen -l -f - 2>/dev/null)" \
-        || die "that is not an SSH public key ssh-keygen can read; allowed_signers is unchanged."
     new_fp="$(key_fingerprint "$key")" \
         || die "that is not an SSH public key ssh-keygen can read; allowed_signers is unchanged."
-    retired="$(retired_fingerprints 2>/dev/null)"
-    if [ -z "$allow_retired" ] && grep -qxF -- "$new_fp" <<<"$retired"; then
+    if [ -z "$allow_retired" ] && grep -qxF -- "$new_fp" <<<"$(retired_fingerprints 2>/dev/null)"; then
         die "${new_fp} is a retired release key ($(retired_by "$new_fp")); trust-signer --force puts it back. allowed_signers is unchanged."
     fi
+}
+
+# Key $1, checked by check_release_key_change, made the release key in the
+# rotation's order: host.env, then a trust-signer history line when the key
+# changes, then allowed_signers, so a stop between two writes is one
+# provision.sh or update repairs.
+replace_release_key() {
+    local key="$1" new_fp previous previous_fp=""
+    new_fp="$(key_fingerprint "$key")"
     previous="$(allowed_signers_key)"
     if [ -n "$previous" ]; then
         previous_fp="$(key_fingerprint "$previous")" || previous_fp=""
     fi
-    echo "release key: ${fingerprint}"
-    [ -z "$previous" ] || echo "replacing:   $(printf '%s\n' "$previous" | ssh-keygen -l -f - 2>/dev/null || true)"
     file_set "$HOST_ENV" "RELEASE_SIGNING_KEY=${key}"
     if [ -n "$previous_fp" ] && [ "$previous_fp" != "$new_fp" ]; then
         record_release_key_change "$previous_fp" "$new_fp" trust-signer \
             || die "could not append to ${RELEASE_KEY_HISTORY}; host.env names the new key, and the next provision.sh writes allowed_signers from it."
     fi
     write_allowed_signers "$key"
-    log "releases are verified against this key from now on"
 }
 
 # The release key this install trusts, for the management role and the Mac
