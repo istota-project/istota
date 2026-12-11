@@ -10,7 +10,10 @@ import pytest
 
 from istota.lib import sqlite_util
 from istota.money import portfolio
-from istota.money.portfolio_autoclass import auto_classify_snapshot
+from istota.money.portfolio_autoclass import (
+    auto_classify_snapshot,
+    candidates_from_positions,
+)
 from istota.money.core.importers import IMPORT_SOURCES, detect_source, parse_positions_file
 from istota.money.core.importers.positions_base import (
     ParsedSnapshot,
@@ -942,3 +945,108 @@ class TestOptionsAreNotAWordInAName:
 
         auto_classify_snapshot(conn, parsed, fetch=fetch)
         assert sorted(calls) == ["MODG", "SMCI"]
+
+
+class TestAnOptionIsNotItsUnderlying:
+    """ISSUE-1190: the Fidelity parser stores an options row under its
+    underlying's ticker, so a held stock's classification, holding, diff and
+    history swallowed the option. An option's identity is its description."""
+
+    CALL = "MU 18JUL25 120 C"
+
+    def _stock(self, **kw):
+        return make_row(symbol="MU", description="MICRON TECHNOLOGY INC",
+                        quantity=100.0, value=12_000.0, cost_basis=10_000.0, **kw)
+
+    def _call(self, **kw):
+        # What the Fidelity parser stores for an options row.
+        return make_row(symbol="MU", description=self.CALL, quantity=2.0,
+                        value=500.0, cost_basis=400.0, security_type="Margin", **kw)
+
+    def test_option_row_is_not_folded_into_its_underlying(self, conn):
+        result = portfolio.insert_snapshot(conn, make_snapshot([self._stock(), self._call()]))
+        portfolio.set_classification(conn, "MU", asset_class="Equity", sub_class="Large Cap")
+        summary = portfolio.snapshot_summary(conn, result["snapshot_id"])
+        by_class = {g["key"]: g["value"] for g in summary["by_asset_class"]}
+        assert by_class == {"Equity": 12_000.0, "Options": 500.0}
+        holdings = {h["symbol"]: h for h in summary["holdings"]}
+        assert set(holdings) == {"MU", self.CALL}
+        assert holdings["MU"]["quantity"] == 100.0
+        assert holdings["MU"]["asset_class"] == "Equity"
+        assert holdings[self.CALL]["quantity"] == 2.0
+        assert holdings[self.CALL]["gain"] == 100.0
+        assert holdings[self.CALL]["asset_class"] == "Options"
+
+    def test_underlying_geography_still_reaches_the_option(self, conn):
+        portfolio.set_classification(conn, "MU", asset_class="Equity", geography="Asia")
+        cls = portfolio.resolve_classification(conn, "MU", self.CALL, "", "position")
+        assert cls == ("Options", "Call Options", "Asia")
+
+    @pytest.mark.parametrize("symbol, description", [
+        # An option exported with its own contract symbol.
+        ("-MU250718P120", "PUT (MU) MICRON TECHNOLOGY JUL 18 25 $120"),
+        # A fund whose name only ends like a strike.
+        ("FAFRX", "FA FREEDOM 2030 C"),
+    ])
+    def test_a_row_with_its_own_symbol_keeps_its_classification(self, conn, symbol, description):
+        portfolio.set_classification(conn, symbol, asset_class="Hedge")
+        assert portfolio.position_identity(symbol, description, "Margin") == symbol
+        cls = portfolio.resolve_classification(conn, symbol, description, "Margin", "position")
+        assert cls[0] == "Hedge"
+
+    def test_a_classification_set_for_the_contract_applies(self, conn):
+        portfolio.set_classification(conn, "mu 18jul25  120 c", asset_class="Speculation")
+        cls = portfolio.resolve_classification(conn, "MU", "MU 18JUL25  120 C", "", "position")
+        assert cls[0] == "Speculation"
+
+    def test_expiring_option_closes_rather_than_changing_the_stock(self, conn):
+        older = portfolio.insert_snapshot(
+            conn, make_snapshot([self._stock(), self._call()], exported_at=datetime(2026, 1, 1)),
+        )["snapshot_id"]
+        newer = portfolio.insert_snapshot(
+            conn, make_snapshot([self._stock()], exported_at=datetime(2026, 2, 1)),
+        )["snapshot_id"]
+        diff = portfolio.snapshot_diff(conn, older, newer)
+        assert [d["symbol"] for d in diff["closed"]] == [self.CALL]
+        assert diff["changed"] == []
+        assert diff["opened"] == []
+
+    def test_symbol_history_keeps_the_two_apart(self, conn):
+        portfolio.insert_snapshot(conn, make_snapshot([self._stock(), self._call()]))
+        stock = portfolio.symbol_history(conn, "mu")
+        assert [(p["quantity"], p["value"]) for p in stock["points"]] == [(100.0, 12_000.0)]
+        option = portfolio.symbol_history(conn, self.CALL.lower())
+        assert option["symbol"] == self.CALL
+        assert [(p["quantity"], p["value"]) for p in option["points"]] == [(2.0, 500.0)]
+
+    def test_backfill_candidates_carry_both(self, conn):
+        portfolio.insert_snapshot(conn, make_snapshot([self._stock(), self._call()]))
+        candidates = candidates_from_positions(conn)
+        assert sorted(portfolio.position_identity(*c) for c in candidates) == ["MU", self.CALL]
+
+    def test_fidelity_import_classifies_the_stock_beside_its_option(self, conn, tmp_path):
+        path = _fidelity_csv(
+            tmp_path,
+            "X1,Taxable Brokerage,,BABA 18SEP26 120 C,2,$2.685,--,"
+            "$537.00,--,--,--,--,0.87%,$430.90,--,Margin,",
+            "X1,Taxable Brokerage,BABA,ALIBABA GROUP HOLDING LTD,100,$120.00,--,"
+            "$12000.00,--,--,--,--,50.00%,$10000.00,$100.00,Margin,",
+        )
+        (parsed,) = parse_positions_file(path)
+        result = portfolio.insert_snapshot(conn, parsed)
+        assert result["unclassified_symbols"] == ["BABA"]
+
+        calls = []
+
+        def fetch(symbol):
+            calls.append(symbol)
+            return None
+
+        auto_classify_snapshot(conn, parsed, fetch=fetch)
+        assert calls == ["BABA"]
+
+        portfolio.set_classification(conn, "BABA", asset_class="Equity")
+        summary = portfolio.snapshot_summary(conn, result["snapshot_id"])
+        by_class = {g["key"]: g["value"] for g in summary["by_asset_class"]}
+        assert by_class == {"Equity": 12_000.0, "Options": 537.0}
+        assert len(summary["holdings"]) == 2

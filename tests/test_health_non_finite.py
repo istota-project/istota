@@ -184,3 +184,113 @@ def test_the_deferred_replay_skips_a_non_finite_value(ctx, tmp_path):
         panel = health_db.list_panels(conn, include_drafts=True)[0]
         assert health_db.list_biomarkers_for_panel(conn, panel.id) == []
         assert "height_cm" not in health_db.get_settings(conn)
+
+
+@pytest.fixture
+def stored_infinities(ctx):
+    """Rows stored before the parse refused them: one infinite stat and one
+    infinite biomarker beside a finite reading of each."""
+    with health_db.connect(ctx.db_path) as conn:
+        health_db.insert_stat(conn, metric="weight", value=80.0, unit="kg",
+                              measured_at="2026-03-01T08:00:00+00:00")
+        health_db.insert_stat(conn, metric="weight", value=float("inf"), unit="kg",
+                              measured_at="2026-04-01T08:00:00+00:00")
+        first = health_db.insert_panel(conn, drawn_at="2026-03-01")
+        health_db.insert_biomarker(conn, panel_id=first, name="Glucose", value=92.0, unit="mg/dL")
+        second = health_db.insert_panel(conn, drawn_at="2026-04-01")
+        health_db.insert_biomarker(conn, panel_id=second, name="Glucose", value=float("inf"),
+                                   unit="mg/dL", ref_range_high=float("-inf"), flag="H")
+        health_db.insert_biomarker(conn, panel_id=second, name="Sodium", value=140.0, unit="mmol/L")
+        conn.commit()
+    return first, second
+
+
+def test_a_stored_infinity_is_a_missing_reading_on_the_lab_pages(client, stored_infinities):
+    first, second = stored_infinities
+
+    matrix = client.get(BASE + "/labs/matrix")
+    assert matrix.status_code == 200, matrix.text
+    values = matrix.json()["values"]
+    assert values[str(first)]["Glucose"]["value"] == 92.0
+    assert "Glucose" not in values[str(second)]
+    assert values[str(second)]["Sodium"]["value"] == 140.0
+
+    trend = client.get(BASE + "/biomarkers/trend", params={"name": "Glucose"})
+    assert trend.status_code == 200, trend.text
+    assert [p["value"] for p in trend.json()["points"]] == [92.0]
+
+    summary = client.get(BASE + "/biomarkers/summary")
+    assert summary.status_code == 200, summary.text
+    glucose = next(s for s in summary.json()["summary"] if s["name"] == "Glucose")
+    assert glucose["latest"]["value"] == 92.0
+    assert glucose["sample_count"] == 1
+
+
+def test_a_stored_infinity_is_null_where_the_row_is_shown(client, stored_infinities):
+    _, second = stored_infinities
+
+    panel = client.get(f"{BASE}/panels/{second}")
+    assert panel.status_code == 200, panel.text
+    glucose = next(b for b in panel.json()["biomarkers"] if b["name"] == "Glucose")
+    assert glucose["value"] is None
+    assert glucose["ref_range_high"] is None
+
+    stats = client.get(BASE + "/stats")
+    assert stats.status_code == 200, stats.text
+    assert sorted(s["value"] is None for s in stats.json()["stats"]) == [False, True]
+
+    latest = client.get(BASE + "/stats/latest")
+    assert latest.status_code == 200, latest.text
+    assert latest.json()["stats"]["weight"]["value"] is None
+
+    series = client.get(BASE + "/stats/series", params={"metric": "weight"})
+    assert series.status_code == 200, series.text
+    assert [p["value"] for p in series.json()["points"]] == [80.0]
+
+    client.put(BASE + "/settings", json={"height_cm": 180})
+    dashboard = client.get(BASE + "/dashboard")
+    assert dashboard.status_code == 200, dashboard.text
+    assert dashboard.json()["bmi"] is None
+    assert dashboard.json()["latest_stats"]["weight"]["value"] is None
+
+
+@pytest.mark.parametrize("height", [float("inf"), "Infinity"])
+def test_a_stored_infinite_height_is_null(client, ctx, height):
+    with health_db.connect(ctx.db_path) as conn:
+        health_db.set_setting(conn, "height_cm", height)
+        health_db.insert_stat(conn, metric="weight", value=80.0, unit="kg")
+        conn.commit()
+    settings = client.get(BASE + "/settings")
+    assert settings.status_code == 200, settings.text
+    assert settings.json()["settings"]["height_cm"] is None
+    dashboard = client.get(BASE + "/dashboard")
+    assert dashboard.status_code == 200, dashboard.text
+    assert dashboard.json()["bmi"] is None
+
+
+def test_the_skill_reports_a_stored_infinity_as_null(ready):
+    c, env = ready
+    with health_db.connect(c.db_path) as conn:
+        health_db.insert_stat(conn, metric="weight", value=float("inf"), unit="kg")
+        pid = health_db.insert_panel(conn, drawn_at="2026-04-01")
+        health_db.insert_biomarker(conn, panel_id=pid, name="Glucose", value=float("inf"),
+                                   unit="mg/dL", flag="H")
+        conn.commit()
+    assert _run(["latest"], env)["stats"]["weight"]["value"] is None
+    assert _run(["stats"], env)["stats"][0]["value"] is None
+    assert _run(["panel", str(pid)], env)["biomarkers"][0]["value"] is None
+    assert _run(["trend", "Glucose"], env)["points"] == []
+    summary = _run(["summary"], env)
+    assert summary["latest_stats"]["weight"]["value"] is None
+    assert summary["alerts"][0]["value"] is None
+
+
+@pytest.mark.parametrize("height", [float("inf"), "Infinity", "tall"])
+def test_the_skill_gives_no_bmi_for_a_stored_bad_height(ready, height):
+    c, env = ready
+    with health_db.connect(c.db_path) as conn:
+        health_db.set_setting(conn, "height_cm", height)
+        health_db.insert_stat(conn, metric="weight", value=80.0, unit="kg")
+        conn.commit()
+    assert _run(["summary"], env)["bmi"] is None
+    assert _run(["settings"], env)["settings"]["height_cm"] is None

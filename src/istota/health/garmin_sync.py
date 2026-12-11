@@ -3,8 +3,8 @@
 Pulls per-day summaries (sleep, stress, body battery, steps, SpO2, HRV,
 VO2 max, respiration, resting HR, body composition) and writes them into
 the existing ``stats`` table tagged ``source='garmin'``. Dedup is
-application-layer via :func:`health_db.stat_exists_for_source` —
-duplicate ``(metric, measured_at, source)`` tuples are skipped.
+application-layer via :func:`health_db.stat_exists_for_source`, on the
+Garmin day (``source_ref``, ``YYYYMMDD``) or a row's pre-ISSUE-1181 stamp.
 
 Errors are partitioned at endpoint granularity. A missing-data day or
 500 from one endpoint doesn't stop the rest. Auth errors trip a
@@ -18,7 +18,7 @@ import logging
 import sqlite3
 import time
 from dataclasses import dataclass, field
-from datetime import date as _date, datetime, timedelta, timezone
+from datetime import date as _date, datetime, time as _time_of_day, timedelta, timezone, tzinfo
 from pathlib import Path
 from typing import Any, Callable
 
@@ -288,16 +288,64 @@ def _from_body_composition(payload: Any) -> dict[str, float | None]:
 # ---------------------------------------------------------------------------
 
 
-def _measured_at(day: _date) -> str:
-    """Canonical timestamp for a daily summary: noon UTC of the date.
+def _measured_at(day: _date, tz_name: str | None = None) -> str:
+    """Canonical timestamp for a daily summary: noon of the date in the
+    user's zone, stored in UTC.
 
-    Anchoring at noon (rather than midnight) keeps the row inside the
-    intended day in every reasonable timezone, so the dashboard's
-    ``measured_at >= today_start`` filters don't shift Garmin rows into
-    the wrong day.
+    Noon in the user's zone stays inside the day for every offset from
+    -12 to +14. Noon UTC, used before ISSUE-1181, was the next day at
+    UTC+12 and beyond.
     """
-    return datetime.combine(day, datetime.min.time(), tzinfo=timezone.utc) \
-        .replace(hour=12).isoformat()
+    local_noon = datetime.combine(day, _time_of_day(12), tzinfo=_user_zone(tz_name))
+    return local_noon.astimezone(timezone.utc).isoformat()
+
+
+def _legacy_measured_at(day: _date) -> str:
+    """The noon-UTC stamp rows were written with before ISSUE-1181."""
+    return datetime.combine(day, _time_of_day(12), tzinfo=timezone.utc).isoformat()
+
+
+def _day_key(day: _date) -> int:
+    """The Garmin day as the row's ``source_ref``: ``20260514``."""
+    return day.year * 10000 + day.month * 100 + day.day
+
+
+def _insert_day_stat(
+    conn: sqlite3.Connection,
+    *,
+    metric: str,
+    value: float,
+    unit: str,
+    measured_at: str,
+    day_key: int,
+) -> bool:
+    """Insert one Garmin day's metric; False when the day is already there.
+
+    ``idx_stats_source_unique`` refuses a second row at the same instant.
+    Usually that is a concurrent sync of the same day (H7), a skip. A zone
+    that moved by a whole day between syncs (Samoa and American Samoa) can
+    also give a different day this instant; that day goes one second later
+    rather than being lost.
+    """
+    for attempt in range(2):
+        try:
+            health_db.insert_stat(
+                conn, metric=metric, value=value, unit=unit,
+                measured_at=measured_at, source="garmin", source_ref=day_key,
+            )
+            return True
+        except sqlite3.IntegrityError:
+            row = conn.execute(
+                "SELECT source_ref FROM stats "
+                "WHERE metric = ? AND measured_at = ? AND source = 'garmin'",
+                (metric, measured_at),
+            ).fetchone()
+            if attempt or row is None or row["source_ref"] in (None, day_key):
+                return False
+            measured_at = (
+                datetime.fromisoformat(measured_at) + timedelta(seconds=1)
+            ).isoformat()
+    return False
 
 
 def _iter_dates(*, today: _date, days_back: int) -> list[_date]:
@@ -314,6 +362,17 @@ def _iter_dates(*, today: _date, days_back: int) -> list[_date]:
     return out
 
 
+def _user_zone(tz_name: str | None) -> tzinfo:
+    """The user's configured zone, or UTC when unset or unknown."""
+    if tz_name:
+        try:
+            from zoneinfo import ZoneInfo  # noqa: PLC0415
+            return ZoneInfo(tz_name)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("invalid tz %r — falling back to UTC: %s", tz_name, exc)
+    return timezone.utc
+
+
 def _user_today(tz_name: str | None) -> _date:
     """The user's "today" in their configured timezone (fixes H5).
 
@@ -322,13 +381,7 @@ def _user_today(tz_name: str | None) -> _date:
     "yesterday" for up to ~12h depending on offset. We honor the user's
     timezone when one is configured; UTC is the documented fallback.
     """
-    if tz_name:
-        try:
-            from zoneinfo import ZoneInfo  # noqa: PLC0415
-            return datetime.now(ZoneInfo(tz_name)).date()
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("invalid tz %r — falling back to UTC: %s", tz_name, exc)
-    return datetime.now(timezone.utc).date()
+    return datetime.now(_user_zone(tz_name)).date()
 
 
 def _gather_for_day(adapter: gm.GarminAdapter, day: _date) -> dict[str, float]:
@@ -467,27 +520,25 @@ def sync_garmin(
         if not metrics:
             continue
 
-        measured_at = _measured_at(day)
+        measured_at = _measured_at(day, user_tz)
+        day_key = _day_key(day)
         with health_db.connect(ctx.db_path) as conn:
             for metric, value in metrics.items():
                 unit = _unit_for(metric)
                 if health_db.stat_exists_for_source(
-                    conn, metric=metric, measured_at=measured_at, source="garmin",
+                    conn, metric=metric, source="garmin",
+                    measured_at=_legacy_measured_at(day), source_ref=day_key,
                 ):
                     result.skipped += 1
                     continue
                 try:
-                    health_db.insert_stat(
-                        conn,
-                        metric=metric, value=value, unit=unit,
-                        measured_at=measured_at, source="garmin",
-                    )
-                    result.inserted += 1
-                except sqlite3.IntegrityError:
-                    # UNIQUE constraint (H7) — a concurrent sync raced
-                    # us between the exists-check and the insert. Treat
-                    # as a skip, not an error.
-                    result.skipped += 1
+                    if _insert_day_stat(
+                        conn, metric=metric, value=value, unit=unit,
+                        measured_at=measured_at, day_key=day_key,
+                    ):
+                        result.inserted += 1
+                    else:
+                        result.skipped += 1
                 except sqlite3.Error as exc:
                     result.errored += 1
                     result.errors.append(

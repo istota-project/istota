@@ -1301,6 +1301,9 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
         """
     )
 
+    # Before anything below writes a `messages` row: those writers take their
+    # id from this counter.
+    _migrate_id_high_water(conn)
     _migrate_processed_emails_uidvalidity(conn)
     _migrate_unified_rooms(conn)
     _migrate_scheduled_transcript_cleanup(conn)
@@ -1353,6 +1356,9 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
     _add_columns(conn, "tasks", {"declinable": "INTEGER NOT NULL DEFAULT 0"})
     # ISSUE-1125. A row refused before this reads as connected until its next refresh.
     _add_columns(conn, "google_oauth_tokens", {"refused_at": "TEXT", "refused_reason": "TEXT"})
+    # ISSUE-1207. NULL is a token minted for the whole stored grant, which every
+    # earlier row's is.
+    _add_columns(conn, "google_oauth_tokens", {"access_scopes": "TEXT"})
 
     # Encrypt any plaintext Google OAuth tokens at rest. Idempotent --
     # rows already in Fernet form (the new write path) are detected via
@@ -3815,8 +3821,8 @@ def _insert_recovered_message(
     task_id) unique index. Returns 1 if a row was inserted, else 0."""
     cur = conn.execute(
         "INSERT OR IGNORE INTO messages "
-        "(room_token, role, body, task_id, origin_surface, created_at) "
-        "VALUES (?, ?, ?, ?, ?, COALESCE(?, datetime('now')))",
+        "(id, room_token, role, body, task_id, origin_surface, created_at) "
+        f"VALUES ({_NEXT_MESSAGE_ID}, ?, ?, ?, ?, ?, COALESCE(?, datetime('now')))",
         (token, role, body, task_id, origin_surface, created_at),
     )
     return cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
@@ -6845,11 +6851,12 @@ def add_message(
             return int(existing["id"])
     row = conn.execute(
         "INSERT INTO messages "
-        "(room_token, role, body, title, task_id, origin_surface, external_ids, "
+        "(id, room_token, role, body, title, task_id, origin_surface, external_ids, "
         " attachments, attachment_paths, client_msg_id, reply_to_message_id, "
         " author_user_id, author_label, delivery_reference, author_participant_id, "
         " about_room_token, location_shares) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+        f"VALUES ({_NEXT_MESSAGE_ID}, "
+        "?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
         (
             room_token,
             role,
@@ -7807,8 +7814,8 @@ def delete_message(
     conn.execute("DELETE FROM message_stars WHERE message_id = ?", (message_id,))
     conn.execute("DELETE FROM messages WHERE id = ?", (message_id,))
     conn.execute(
-        "INSERT INTO message_deletions (message_id, room_token, deleted_by) "
-        "VALUES (?, ?, ?)",
+        "INSERT INTO message_deletions (id, message_id, room_token, deleted_by) "
+        f"VALUES ({_NEXT_MESSAGE_DELETION_ID}, ?, ?, ?)",
         (message_id, token, user_id),
     )
     return token
@@ -10368,6 +10375,71 @@ _BRIEFING_GENERATION_TRIGGER_DDL = tuple(
 )
 
 
+#: Tables whose ids are stream cursors, so an id must never be handed out
+#: twice (ISSUE-1162). Without `AUTOINCREMENT` SQLite gives a deleted newest
+#: row's id to the next insert, and a reader holding `id > cursor` never sees
+#: it. `id_high_water` keeps the highest id each table has issued; the insert
+#: paths take the next one from it (`_NEXT_MESSAGE_ID`), and a trigger keeps it
+#: current for any writer that does not.
+_ID_HIGH_WATER_TABLES = ("messages", "message_deletions")
+
+_ID_HIGH_WATER_TABLE_DDL = """CREATE TABLE IF NOT EXISTS id_high_water (
+    name    TEXT PRIMARY KEY,
+    last_id INTEGER NOT NULL
+)"""
+
+_ID_HIGH_WATER_TRIGGER_DDL = tuple(
+    f"CREATE TRIGGER IF NOT EXISTS {table}_id_high_water AFTER INSERT ON {table}\n"
+    f"BEGIN UPDATE id_high_water SET last_id = new.id "
+    f"WHERE name = '{table}' AND last_id < new.id; END"
+    for table in _ID_HIGH_WATER_TABLES
+)
+
+_ID_HIGH_WATER_TABLE_SEEDS = tuple(
+    f"INSERT OR IGNORE INTO id_high_water (name, last_id) "
+    f"SELECT '{table}', COALESCE(MAX(id), 0) FROM {table}"
+    for table in _ID_HIGH_WATER_TABLES
+)
+
+
+def _next_id_sql(table: str) -> str:
+    # The table's own MAX(id) as well, so a counter that somehow fell behind
+    # costs nothing rather than a primary-key collision. No counter row yields
+    # NULL, which SQLite answers with its own rowid choice: the old behaviour.
+    return (
+        f"(SELECT MAX(h.last_id, (SELECT COALESCE(MAX(id), 0) FROM {table})) + 1 "
+        f"FROM id_high_water h WHERE h.name = '{table}')"
+    )
+
+
+_NEXT_MESSAGE_ID = _next_id_sql("messages")
+_NEXT_MESSAGE_DELETION_ID = _next_id_sql("message_deletions")
+
+
+def _migrate_id_high_water(conn: sqlite3.Connection) -> None:
+    """Create `id_high_water`, its triggers, and seed each row from MAX(id).
+
+    Idempotent with no marker: `CREATE ... IF NOT EXISTS` and `INSERT OR
+    IGNORE`, so an existing counter is never lowered and no other row is read
+    for anything but its MAX(id). Each trigger is created before its seed, so
+    a row another process inserts in between is in the MAX the seed reads. A
+    table not created yet is left to `schema.sql`, which carries the same DDL.
+    Errors are not swallowed: the message backfills later in the migrations
+    insert through `_NEXT_MESSAGE_ID`, and the unified-rooms fold treats a
+    "no such table" there as an absent legacy table and marks itself done.
+    """
+    conn.execute(_ID_HIGH_WATER_TABLE_DDL)
+    for table, trigger, seed in zip(
+        _ID_HIGH_WATER_TABLES, _ID_HIGH_WATER_TRIGGER_DDL, _ID_HIGH_WATER_TABLE_SEEDS,
+    ):
+        present = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table,),
+        ).fetchone()
+        if present:
+            conn.execute(trigger)
+            conn.execute(seed)
+
+
 def _migrate_profile_generation(conn: sqlite3.Connection) -> None:
     """Create `profile_generation` and the triggers that bump it.
 
@@ -11578,7 +11650,7 @@ def get_google_token(conn: sqlite3.Connection, user_id: str) -> dict | None:
     the user has to re-connect Google).
     """
     cursor = conn.execute(
-        "SELECT access_token, refresh_token, token_expiry, scopes, refused_at "
+        "SELECT access_token, refresh_token, token_expiry, scopes, access_scopes, refused_at "
         "FROM google_oauth_tokens WHERE user_id = ?",
         (user_id,),
     )
@@ -11611,6 +11683,8 @@ def get_google_token(conn: sqlite3.Connection, user_id: str) -> dict | None:
         "refresh_token": refresh_token,
         "token_expiry": row["token_expiry"],
         "scopes": row["scopes"],
+        # What the stored access token was minted for, when not `scopes`.
+        "access_scopes": row["access_scopes"],
         "refused_at": row["refused_at"],
         # The stored cell as read, for `mark_google_token_refused`: every upsert
         # encrypts afresh, so it names this grant and no later one.
@@ -11625,12 +11699,15 @@ def upsert_google_token(
     refresh_token: str,
     token_expiry: str,
     scopes: str = "[]",
+    access_scopes: str | None = None,
 ) -> None:
     """Insert or update Google OAuth tokens for a user.
 
     access_token and refresh_token are Fernet-encrypted at rest via
     $ISTOTA_SECRET_KEY. Raises if the key is unavailable -- writing plaintext
-    is exactly what this table no longer tolerates.
+    is exactly what this table no longer tolerates. ``access_scopes`` is what
+    the access token carries when that differs from ``scopes`` (ISSUE-1207: a
+    consent clamped to the ceiling); None means it carries ``scopes``.
     """
     from istota.credentials import store as secrets_store
 
@@ -11639,17 +11716,19 @@ def upsert_google_token(
     refresh_ct = fernet.encrypt(refresh_token.encode("utf-8"))
 
     conn.execute(
-        """INSERT INTO google_oauth_tokens (user_id, access_token, refresh_token, token_expiry, scopes)
-        VALUES (?, ?, ?, ?, ?)
+        """INSERT INTO google_oauth_tokens
+            (user_id, access_token, refresh_token, token_expiry, scopes, access_scopes)
+        VALUES (?, ?, ?, ?, ?, ?)
         ON CONFLICT(user_id) DO UPDATE SET
             access_token = excluded.access_token,
             refresh_token = excluded.refresh_token,
             token_expiry = excluded.token_expiry,
             scopes = excluded.scopes,
+            access_scopes = excluded.access_scopes,
             refused_at = NULL,
             refused_reason = NULL,
             updated_at = datetime('now')""",
-        (user_id, access_ct, refresh_ct, token_expiry, scopes),
+        (user_id, access_ct, refresh_ct, token_expiry, scopes, access_scopes),
     )
     conn.commit()
 
@@ -11662,8 +11741,12 @@ def store_refreshed_google_token(
     *,
     sealed_refresh_token,
     rotated_refresh_token: str | None = None,
+    access_scopes: str | None = None,
 ) -> bool:
     """Write a refresh's result back onto the grant it refreshed (ISSUE-1205).
+
+    ``access_scopes`` is the JSON list the new access token was minted for
+    (ISSUE-1207), or None for the whole stored grant.
 
     ``sealed_refresh_token`` is the cell the refresh read, as for
     ``mark_google_token_refused``: a Disconnect or reconnect that landed while
@@ -11681,9 +11764,9 @@ def store_refreshed_google_token(
         refresh_ct = fernet.encrypt(rotated_refresh_token.encode("utf-8"))
     cursor = conn.execute(
         "UPDATE google_oauth_tokens SET access_token = ?, refresh_token = ?, "
-        "token_expiry = ?, updated_at = datetime('now') "
+        "token_expiry = ?, access_scopes = ?, updated_at = datetime('now') "
         "WHERE user_id = ? AND refresh_token = ?",
-        (access_ct, refresh_ct, token_expiry, user_id, sealed_refresh_token),
+        (access_ct, refresh_ct, token_expiry, access_scopes, user_id, sealed_refresh_token),
     )
     conn.commit()
     return cursor.rowcount > 0
@@ -11851,6 +11934,18 @@ def get_google_scopes(conn: sqlite3.Connection, user_id: str) -> list[str] | Non
         )
         return []
     return [str(s) for s in parsed]
+
+
+def list_google_grants(conn: sqlite3.Connection) -> list[tuple[str, list[str]]]:
+    """Every user's stored Google grant, ``(user_id, scopes)``, by user id.
+
+    Decryption-free, like ``get_google_scopes``, whose parse rules it shares:
+    the admin card asks which grants the ceiling no longer covers (ISSUE-1207).
+    """
+    rows = conn.execute(
+        "SELECT user_id FROM google_oauth_tokens ORDER BY user_id"
+    ).fetchall()
+    return [(row["user_id"], get_google_scopes(conn, row["user_id"]) or []) for row in rows]
 
 
 # ============================================================================

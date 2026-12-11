@@ -125,3 +125,13 @@ export function formatStat(
   }
   return { value: Math.round(value * 100) / 100, unit: storedUnit };
 }
+
+/**
+ * A lab value as the panel save sends it. A blank field binds to null, and
+ * `Number(null)` is 0, which would be stored; null is refused by the server
+ * instead (ISSUE-1182).
+ */
+export function labValueForSave(value: number | string | null | undefined): number | null {
+  if (value == null || value === '') return null;
+  return Number(value);
+}

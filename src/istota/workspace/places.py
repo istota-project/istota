@@ -10,6 +10,7 @@ from pathlib import Path
 from istota import db
 from istota.config import Config
 from istota.credentials.google_scopes import levels_from_scopes
+from istota.credentials.google_tokens import usable_scopes
 from istota.groups.policy import is_group_admin
 from istota.groups.system import ALL_USERS
 from istota.sandbox.host_paths import linked_resource_parts
@@ -108,7 +109,7 @@ def list_places(config: Config, conn: sqlite3.Connection, user_id: str) -> list[
                                     anchor=workspace, walk=("Groups", group_id),
                                     writable=_group_writable(config, user_id, group)))
     if config.google_workspace.enabled:
-        scopes = db.get_google_scopes(conn, user_id)
+        scopes = usable_scopes(conn, config, user_id)
         if scopes is not None and levels_from_scopes(scopes).get("drive") in {"readonly", "full"}:
             places.append(Place("drive", "drive", "Google Drive", None, True, None))
     if config.nextcloud_enabled:

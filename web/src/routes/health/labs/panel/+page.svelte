@@ -32,6 +32,7 @@
   } from '@minot/ui';
   import { X } from '@lucide/svelte';
   import { formatDate } from '@minot/ui/dateFormat';
+  import { labValueForSave } from '$lib/health/units';
 
   // Read the panel id from ?id=… so the page is statically prerenderable
   // under adapter-static; the actual lookup happens client-side.
@@ -158,7 +159,7 @@
       const payload = biomarkers.map((b) => ({
         name: b.name,
         display_name: b.display_name ?? undefined,
-        value: Number(b.value),
+        value: labValueForSave(b.value),
         unit: b.unit,
         ref_range_low: b.ref_range_low ?? undefined,
         ref_range_high: b.ref_range_high ?? undefined,
