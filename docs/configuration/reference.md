@@ -336,7 +336,7 @@ One persisted, typed event stream per task (the `task_events` table) feeds Talk,
 | `max_subtask_depth` | `3` | Cap on subtask nesting depth |
 | `max_subtask_prompt_chars` | `8000` | Cap on a subtask's prompt length |
 
-Subtasks are created when an admin task writes a deferred JSON request, so these caps bound how much fan-out a single prompt-injected task can cause. With `max_subtask_depth = 3`, a chain such as talk → subtask → subtask → subtask is allowed and nothing deeper; 0 disables subtasks.
+Subtasks are created when an admin task writes a deferred JSON request, so these caps bound how much fan-out a single prompt-injected task can cause. With `max_subtask_depth = 3`, a chain such as talk → subtask → subtask → subtask is allowed and nothing deeper. Setting either `max_subtask_depth` or `max_subtasks_per_task` to 0 disables subtasks; there is no setting for unlimited depth, and a `max_subtask_depth` above 100 counts as 100.
 
 ### Database backup
 

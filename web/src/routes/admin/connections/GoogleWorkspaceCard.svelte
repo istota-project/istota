@@ -92,6 +92,21 @@
     </div>
   {/if}
 
+  {#if connection.narrowed_users && connection.narrowed_users.length > 0}
+    <div class="panel">
+      <h3 class="micro-label">Grants wider than the maximum</h3>
+      <ul class="scopes">
+        {#each connection.narrowed_users as user (user)}
+          <li>{user}</li>
+        {/each}
+      </ul>
+      <p class="caption">
+        These users granted access this instance no longer allows. Their tasks get a token limited
+        to the current maximum; a reconnect replaces the grant.
+      </p>
+    </div>
+  {/if}
+
   {#snippet meta()}
     <p class="caption">
       Each user connects their own Google account in Settings → Connections. Configuration presence

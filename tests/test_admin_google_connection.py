@@ -92,7 +92,7 @@ async def test_configured_facts_and_exact_secret_safe_shape(index):
     entry = google_entry(response)
     assert set(entry) == {
         "id", "label", "enabled", "client_id", "client_secret_set", "redirect_uri",
-        "services", "additional_scopes", "missing", "status",
+        "services", "additional_scopes", "narrowed_users", "missing", "status",
     }
     assert entry["label"] == "Google Workspace"
     assert entry["enabled"] is True
@@ -112,6 +112,18 @@ async def test_configured_facts_and_exact_secret_safe_shape(index):
         {"service": "contacts", "label": "Contacts", "max_level": "off"},
     ]
     assert entry["additional_scopes"] == []
+    assert entry["narrowed_users"] == []
+
+
+async def test_grants_the_ceiling_no_longer_covers_are_named(config, index, monkeypatch):
+    # ISSUE-1207: the operator sees who still holds what the instance stopped offering.
+    monkeypatch.setenv("ISTOTA_SECRET_KEY", "deadbeef" * 8)
+    with db.get_db(config.db_path) as conn:
+        db.upsert_google_token(conn, "bob", "a", "r", "2099-01-01T00:00:00",
+                               json.dumps([f"{SCOPE_BASE}drive.readonly"]))
+        db.upsert_google_token(conn, "carol", "a", "r", "2099-01-01T00:00:00",
+                               json.dumps([f"{SCOPE_BASE}calendar", "openid"]))
+    assert google_entry(await index())["narrowed_users"] == ["carol"]
 
 
 @pytest.mark.parametrize("enabled", [False, True])
@@ -357,6 +369,32 @@ class TestConnectingFromALink:
         again = await client.get(CALLBACK)
         assert again.status_code == 302 and again.headers["location"] == "/istota/login"
         app._oauth.google.authorize_access_token.assert_awaited_once()
+
+    async def test_a_grant_wider_than_the_ceiling_is_stored_clamped(
+            self, app, client, config):
+        # ISSUE-1207: the scope list rides in the browser's redirect, so Google
+        # can grant a service this instance does not offer.
+        from unittest.mock import patch
+
+        import httpx
+
+        from istota.credentials.google_tokens import access_token_for
+
+        calendar = f"{SCOPE_BASE}calendar"
+        app._oauth.google.authorize_access_token = AsyncMock(return_value={
+            "access_token": "wide-access", "refresh_token": "test-refresh",
+            "expires_in": 3600, "scope": f"openid {DRIVE_RO} {calendar}",
+        })
+        token, link = self._issue(config)
+        await self._post(client, token)
+        assert (await client.get(CALLBACK)).headers["location"] == CONNECTED
+        assert self._scopes(config, "alice") == ["openid", DRIVE_RO]
+
+        # The access token in hand carries Calendar, so it is never handed out.
+        answer = httpx.Response(200, json={"access_token": "narrow", "expires_in": 3600})
+        with db.get_db(config.db_path) as conn, patch("httpx.post", return_value=answer) as post:
+            assert access_token_for(conn, config, "alice") == "narrow"
+        assert post.call_args.kwargs["data"]["scope"] == f"openid {DRIVE_RO}"
 
     async def test_a_reconnect_clears_a_refused_token_and_closes_its_notice(
             self, app, client, config):

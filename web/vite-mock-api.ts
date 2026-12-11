@@ -4584,6 +4584,9 @@ function mockGoogleStatus() {
     requested_scopes: requested,
     missing_scopes: granted ? googleMissing(requested, granted) : [],
     extra_scopes: granted ? googleMissing(granted, requested) : [],
+    // The mock's grant is always inside its ceiling.
+    withheld_scopes: [],
+    nothing_allowed: false,
     refused: false,
   };
 }
@@ -5887,6 +5890,7 @@ function mockAdminConnections() {
           { service: 'contacts', label: 'Contacts', max_level: 'off' },
         ],
         additional_scopes: problems ? [] : ['https://www.googleapis.com/auth/tasks'],
+        narrowed_users: problems ? [] : ['demo'],
         missing: problems ? ['client_id', 'client_secret'] : [],
         status: problems ? 'incomplete' : 'configured',
       },

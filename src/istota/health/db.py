@@ -552,17 +552,21 @@ def stat_exists_for_source(
     metric: str,
     measured_at: str,
     source: str,
+    source_ref: int | None = None,
 ) -> bool:
-    """Has a row with this (metric, measured_at, source) already been written?
+    """Has a ``(metric, source)`` row at ``measured_at``, or with
+    ``source_ref``, already been written?
 
-    Used by source-tagged sync engines (e.g. Garmin daily summaries) to
-    dedup before insert. No unique constraint exists on these columns —
-    the check is application-layer.
+    Used by source-tagged sync engines to dedup before insert. Garmin passes
+    its day as ``source_ref`` and the day's pre-ISSUE-1181 stamp as
+    ``measured_at``, so a day is found whatever zone stamped it.
+    ``idx_stats_source_unique`` still catches a race on the same instant.
     """
     row = conn.execute(
         "SELECT 1 FROM stats "
-        "WHERE metric = ? AND measured_at = ? AND source = ? LIMIT 1",
-        (metric, measured_at, source),
+        "WHERE metric = ? AND source = ? "
+        "AND (measured_at = ? OR (? IS NOT NULL AND source_ref = ?)) LIMIT 1",
+        (metric, source, measured_at, source_ref, source_ref),
     ).fetchone()
     return row is not None
 
