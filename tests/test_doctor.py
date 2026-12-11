@@ -2925,6 +2925,58 @@ class TestSubscriptionUsage:
         if status == SKIP:
             assert not r.remedy
 
+    def _seed_reset_cache(self, config, *, weekly_percent):
+        """A reading ten minutes old whose 5-hour window (at 97%) reset a minute ago."""
+        from istota.usage import subscription as su
+
+        now = time.time()
+
+        def _iso(ts):
+            return datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        su.write_cache(
+            su.cache_path(config.db_path.parent),
+            su.UsageSnapshot(
+                fetched_at=now - 600,
+                windows=(
+                    su.UsageWindow(
+                        key="session", label="5-hour", percent=97.0, resets_at=_iso(now - 60)
+                    ),
+                    su.UsageWindow(
+                        key="weekly_all",
+                        label="Weekly (all models)",
+                        percent=float(weekly_percent),
+                        resets_at=_iso(now + 86400 * 3),
+                    ),
+                ),
+            ),
+        )
+
+    def test_a_window_that_reset_since_the_reading_is_not_judged(
+        self, make_config, monkeypatch
+    ):
+        """ISSUE-1244: the cached 97% describes the window before its reset."""
+        config = _usage_config(make_config)
+        self._seed_reset_cache(config, weekly_percent=40)
+        transport = self._drive(monkeypatch, 1)
+        r = self._result(config)
+        assert r.status == OK, r.detail
+        assert "5-hour reset, not read since" in r.detail
+        assert "97%" not in r.detail
+        assert "Weekly (all models) at 40%" in r.detail
+        assert transport.calls == []
+
+    def test_a_window_still_open_is_judged_beside_one_that_reset(
+        self, make_config, monkeypatch
+    ):
+        config = _usage_config(make_config)
+        self._seed_reset_cache(config, weekly_percent=90)
+        self._drive(monkeypatch, 1)
+        r = self._result(config)
+        assert r.status == WARN
+        assert r.detail.startswith("Weekly (all models) at 90%")
+        assert "5-hour reset, not read since" in r.detail
+
     def test_a_fresh_cache_is_served_without_a_request(self, make_config, monkeypatch):
         """The TTL is deployment-wide: doctor, the dashboard and `!usage` share it."""
         config = _usage_config(make_config, subscription_usage_cache_ttl_seconds=300)
