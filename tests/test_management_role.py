@@ -25,13 +25,18 @@ the inputs they read; and the application settings reach istota as one
 before the image check and the user settings after the stack is healthy,
 each checked through `settings_plan.role_input.convert_role_input` here.
 
+The release key is a bootstrap value: once `istota-stack release-key` can
+name the VM's key, the role compares rather than writes (`TestTheReleaseKey`).
+
 The role itself runs only in the vm tier (`tests/vm/test_management_role.py`).
 """
 
 from __future__ import annotations
 
 import json
+import os
 import re
+import subprocess
 from pathlib import Path
 
 import jinja2
@@ -1450,3 +1455,202 @@ class TestTheSkillPlugins:
         assert re.search(r"^\s+sync\) cmd_plugins_sync ", dispatch, re.M)
         sync = text.split("\ncmd_plugins_sync() {", 1)[1].split("\n}\n", 1)[0]
         assert re.search(r"^\s+--no-restart\)", sync, re.M)
+
+
+# --- the release key ------------------------------------------------------------
+# istota_release_signing_key is where a VM starts. An update following a signed
+# rotation moves the VM past it, so the role reads the key the VM trusts
+# (`istota-stack release-key --json`) and acts on the variable by the release
+# key rotation spec's three-way rule rather than writing it on every play.
+
+RELEASE_KEY_TASKS = {
+    "installed": "Is istota-stack installed",
+    "read": "Read the release key the VM trusts",
+    "fingerprint": "Fingerprint the role's release key",
+    "decide": "Decide what the role does with its release key",
+    "note": "Note a release key the VM moved past by rotation",
+    "report": "Report the release key change --check would make",
+    "trust": "Trust the role's release key",
+}
+
+ROLE_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIRoleKeyRoleKeyRoleKeyRoleKeyRoleKeyRole istota-releases"
+ROLE_FP = "SHA256:role"
+OLD_STACK_USAGE = "istota-stack: the VM's command ...\n  istota-stack trust-signer KEY\n"
+SKIPPED = {"skipped": True, "changed": False}
+
+
+def _vm_key(fingerprint: str, retired: list[str], key: str = "ssh-rsa AAAAB3Nz istota-releases") -> dict:
+    """What `release-key --json` registers, for a VM trusting `fingerprint`."""
+    document = {"key": key, "fingerprint": fingerprint, "sequence": len(retired), "retired": retired}
+    return {"rc": 0, "stdout": json.dumps(document), "stderr": ""}
+
+
+def _fingerprinted(fingerprint: str = ROLE_FP) -> dict:
+    return {"rc": 0, "stdout": f"256 {fingerprint} istota-releases (ED25519)", "stderr": ""}
+
+
+def _release_key_action(vm: dict, role_fp: dict, key: str = ROLE_KEY) -> str:
+    text_env, _ = _envs()
+    task = _tasks()[_index(RELEASE_KEY_TASKS["decide"])]
+    template = task["ansible.builtin.set_fact"]["_istota_release_key_action"]
+    context = {"istota_release_signing_key": key, "_istota_release_key": vm,
+               "_istota_role_key_fingerprint": role_fp}
+    return text_env.from_string(template).render(context).strip()
+
+
+def _host_env_keys_written(action: str, extra: dict | None = None) -> list[str]:
+    """The host.env keys the loop writes, given the decision."""
+    _, native_env = _envs()
+    native_env.filters["combine"] = lambda a, b: {**a, **b}
+    native_env.filters["dict2items"] = lambda d: [{"key": k, "value": v} for k, v in d.items()]
+    task = _tasks()[_index("host.env")]
+    context = {"istota_host_env": {"STORAGE": "local", "RELEASE_SIGNING_KEY": ROLE_KEY},
+               "istota_host_env_extra": extra or {}, "_istota_release_key_action": action}
+    for name, template in (task.get("vars") or {}).items():
+        context[name] = native_env.from_string(template).render(context)
+    return [item["key"] for item in native_env.from_string(task["loop"]).render(context)]
+
+
+class TestTheReleaseKey:
+    """The variable is a bootstrap value. The key the VM trusts wins over it,
+    a key a rotation retired is left alone with a note, and only a different,
+    current key is trusted, by `istota-stack trust-signer`, which under
+    --check is reported and not run."""
+
+    def test_the_key_stays_one_of_the_documented_host_env_keys(self):
+        assert "RELEASE_SIGNING_KEY" in _defaults()["istota_host_env"]
+        assert "RELEASE_SIGNING_KEY" in _documented_host_env_keys()
+
+    @pytest.mark.parametrize("action", ["none", "retired", "trust"])
+    def test_the_loop_leaves_the_key_out_once_the_vm_can_say_which_it_trusts(self, action):
+        assert _host_env_keys_written(action) == ["STORAGE"]
+        # Not through the extra keys either.
+        assert _host_env_keys_written(action, {"RELEASE_SIGNING_KEY": "k", "OTHER": "1"}) == ["STORAGE", "OTHER"]
+
+    def test_the_loop_writes_the_key_where_nothing_can_have_rotated(self):
+        """No istota-stack yet, or one from before release-key: as before."""
+        assert _host_env_keys_written("host.env") == ["STORAGE", "RELEASE_SIGNING_KEY"]
+
+    @pytest.mark.parametrize(("vm", "role_fp", "key", "action"), [
+        # No istota-stack yet: the loop writes the key and provision.sh trusts it.
+        (SKIPPED, SKIPPED, ROLE_KEY, "host.env"),
+        # An istota-stack from before the verb: no rotation can have happened.
+        ({"rc": 64, "stdout": "", "stderr": OLD_STACK_USAGE}, SKIPPED, ROLE_KEY, "host.env"),
+        (_vm_key(ROLE_FP, ["SHA256:older"]), _fingerprinted(), ROLE_KEY, "none"),
+        (_vm_key("SHA256:new", [ROLE_FP]), _fingerprinted(), ROLE_KEY, "retired"),
+        (_vm_key("SHA256:new", ["SHA256:older"]), _fingerprinted(), ROLE_KEY, "trust"),
+        # No allowed_signers yet: release-key prints empty values.
+        (_vm_key("", [], key=""), _fingerprinted(), ROLE_KEY, "trust"),
+        # latest mode may leave the variable empty, which clears nothing.
+        (_vm_key("SHA256:new", []), SKIPPED, "", "none"),
+    ])
+    def test_the_three_way_rule(self, vm, role_fp, key, action):
+        assert _release_key_action(vm, role_fp, key) == action
+
+    def test_the_read_tolerates_an_istota_stack_without_the_verb(self):
+        task = _tasks()[_index(RELEASE_KEY_TASKS["read"])]
+        assert _command_argv(task) == [STACK_COMMAND, "release-key", "--json"]
+        assert task.get("check_mode") is False and task.get("changed_when") is False
+        assert "_istota_stack_installed.stat.exists" in _when(task)
+        env = jinja2.Environment(undefined=jinja2.ChainableUndefined)
+        failed = env.compile_expression(str(task["failed_when"]))
+        assert not failed(_istota_release_key={"rc": 0, "stdout": "{}", "stderr": ""})
+        assert not failed(_istota_release_key={"rc": 64, "stdout": "", "stderr": OLD_STACK_USAGE})
+        assert failed(_istota_release_key={"rc": 64, "stdout": "", "stderr": "usage ... release-key [--json]"})
+        assert failed(_istota_release_key={"rc": 1, "stdout": "", "stderr": "boom"})
+
+    def test_the_fingerprint_is_taken_only_when_there_is_something_to_compare(self):
+        task = _tasks()[_index(RELEASE_KEY_TASKS["fingerprint"])]
+        assert _command_argv(task) == ["ssh-keygen", "-l", "-E", "sha256", "-f", "-"]
+        assert task["ansible.builtin.command"]["stdin"] == "{{ istota_release_signing_key }}"
+        assert task.get("check_mode") is False and task.get("changed_when") is False
+        assert _when_holds(task, {"_istota_release_key": {"rc": 0}, "istota_release_signing_key": ROLE_KEY})
+        assert not _when_holds(task, {"_istota_release_key": SKIPPED, "istota_release_signing_key": ROLE_KEY})
+        assert not _when_holds(task, {"_istota_release_key": {"rc": 64}, "istota_release_signing_key": ROLE_KEY})
+        assert not _when_holds(task, {"_istota_release_key": {"rc": 0}, "istota_release_signing_key": ""})
+
+    def test_trust_signer_runs_only_for_a_different_current_key_and_never_under_check(self):
+        task = _tasks()[_index(RELEASE_KEY_TASKS["trust"])]
+        assert _command_argv(task) == [STACK_COMMAND, "trust-signer", "{{ istota_release_signing_key }}"]
+        assert _when_holds(task, {"ansible_check_mode": False, "_istota_release_key_action": "trust"})
+        assert not _when_holds(task, {"ansible_check_mode": True, "_istota_release_key_action": "trust"})
+        for action in ("none", "retired", "host.env"):
+            assert not _when_holds(task, {"ansible_check_mode": False, "_istota_release_key_action": action})
+
+    def test_check_mode_reports_the_change_as_a_would_change(self):
+        task = _tasks()[_index(RELEASE_KEY_TASKS["report"])]
+        assert "ansible.builtin.debug" in task and task.get("changed_when") is True
+        assert _when_holds(task, {"ansible_check_mode": True, "_istota_release_key_action": "trust"})
+        assert not _when_holds(task, {"ansible_check_mode": False, "_istota_release_key_action": "trust"})
+        assert not _when_holds(task, {"ansible_check_mode": True, "_istota_release_key_action": "none"})
+
+    def test_a_retired_key_is_left_alone_with_a_note_naming_the_current_one(self):
+        task = _tasks()[_index(RELEASE_KEY_TASKS["note"])]
+        assert "ansible.builtin.debug" in task and task.get("changed_when", False) is False
+        assert _when_holds(task, {"_istota_release_key_action": "retired"})
+        assert not _when_holds(task, {"_istota_release_key_action": "trust"})
+        text_env, _ = _envs()
+        message = text_env.from_string(task["ansible.builtin.debug"]["msg"]).render(
+            _istota_release_key=_vm_key("SHA256:current", [ROLE_FP]))
+        assert "SHA256:current" in message and "istota_release_signing_key" in message
+
+    def test_the_output_is_not_hidden(self):
+        """A public key: the operator should see what was trusted and why."""
+        for key in ("read", "fingerprint", "note", "report", "trust"):
+            assert "no_log" not in _tasks()[_index(RELEASE_KEY_TASKS[key])], key
+
+    def test_the_order(self):
+        """The decision before the host.env loop it changes; trust-signer
+        before provision.sh's digest, so a changed key provisions in the same
+        play; all of it before the update verifies a tag against the key."""
+        index = {key: _index(name) for key, name in RELEASE_KEY_TASKS.items()}
+        assert index["installed"] < index["read"] < index["fingerprint"] < index["decide"] < _index("host.env")
+        assert _index("host.env") < index["trust"] < _index("What provision.sh would run with")
+        assert max(index.values()) < _index("Update to the release")
+
+    def test_both_verbs_are_istota_stacks(self):
+        called = {argv[1] for task in _tasks() if (argv := _command_argv(task)) and argv[0] == STACK_COMMAND}
+        assert {"release-key", "trust-signer"} <= called <= _stack_verbs()
+
+    def test_the_decision_reads_what_release_key_and_ssh_keygen_print(self, tmp_path):
+        """Through the real seam: istota-stack's own `release-key --json` on a
+        stack whose history retired key A for B, and the role's own ssh-keygen
+        argv, decide for A, B and a third key C."""
+        from tests.support import rotation
+
+        stack = tmp_path / "stack"
+        stack.mkdir()
+        a, b, c = (rotation.keygen(tmp_path / name) for name in ("a", "b", "c"))
+        (stack / "allowed_signers").write_text(f'releases namespaces="git,istota-images" {rotation.pub(b)}\n')
+        (stack / "release-key-history").write_text(
+            f"1 {rotation.fp(a)} {rotation.fp(b)} 2027-01-15T10:22:03Z rotation\n")
+        env = {**os.environ, "ISTOTA_STACK_DIR": str(stack), "ISTOTA_MOUNT_DIR": str(tmp_path / "mount")}
+        read = subprocess.run(["bash", str(ISTOTA_STACK), "release-key", "--json"],
+                              capture_output=True, text=True, env=env, timeout=60)
+        assert read.returncode == 0, read.stderr
+        vm = {"rc": 0, "stdout": read.stdout, "stderr": read.stderr}
+        argv = _command_argv(_tasks()[_index(RELEASE_KEY_TASKS["fingerprint"])])
+        for key, action in ((a, "retired"), (b, "none"), (c, "trust")):
+            out = subprocess.run(argv, input=rotation.pub(key) + "\n", capture_output=True, text=True, timeout=60)
+            assert out.returncode == 0, out.stderr
+            assert _release_key_action(vm, {"rc": 0, "stdout": out.stdout}, rotation.pub(key)) == action, key.name
+
+    def test_a_vm_with_no_history_still_retires_the_key_its_release_rotated_away_from(self, tmp_path):
+        """A VM restored or made on B has no history; the record A to B in the
+        release it runs is what keeps the role from trusting A again."""
+        from tests.support import rotation
+
+        stack = tmp_path / "stack"
+        stack.mkdir()
+        a, b = (rotation.keygen(tmp_path / name) for name in ("a", "b"))
+        (stack / "allowed_signers").write_text(f'releases namespaces="git,istota-images" {rotation.pub(b)}\n')
+        rotation.deployed_checkout(stack / "src", (a, b))
+        env = {**os.environ, "ISTOTA_STACK_DIR": str(stack), "ISTOTA_MOUNT_DIR": str(tmp_path / "mount")}
+        read = subprocess.run(["bash", str(ISTOTA_STACK), "release-key", "--json"],
+                              capture_output=True, text=True, env=env, timeout=60)
+        assert read.returncode == 0, read.stderr
+        vm = {"rc": 0, "stdout": read.stdout, "stderr": read.stderr}
+        argv = _command_argv(_tasks()[_index(RELEASE_KEY_TASKS["fingerprint"])])
+        out = subprocess.run(argv, input=rotation.pub(a) + "\n", capture_output=True, text=True, timeout=60)
+        assert out.returncode == 0, out.stderr
+        assert _release_key_action(vm, {"rc": 0, "stdout": out.stdout}, rotation.pub(a)) == "retired"

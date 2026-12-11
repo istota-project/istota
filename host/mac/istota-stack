@@ -87,7 +87,9 @@
 # read back from the VM after every `create` and `update`, and before a
 # release is chosen (a forwarded rollback changes it): a new VM made by a
 # later `create` or `restore` installs that, not the release it bootstraps
-# from, since an older image refuses a newer database. Not ~/.config/istota/: that is the standalone install's directory
+# from, since an older image refuses a newer database. The release key
+# (SIGNING_KEY) is read back with it: the VM follows a key rotation on its own
+# and is the authority on the key it trusts. Not ~/.config/istota/: that is the standalone install's directory
 # (config.toml, istota.env with its master key, install.json), and with the
 # default instance the state file there was its istota.env.
 #
@@ -122,6 +124,11 @@ REPO_URL="${ISTOTA_REPO_URL:-https://github.com/istota-project/istota.git}"
 # host/release-signing-key.pub, which is authoritative; tests/test_host_units.py
 # holds this copy equal to it.
 DEFAULT_SIGNING_KEY='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIM8wnX7YSjgMETMV8EOf/hQ6J5HpZsw9WfY/r0Glfq4z istota-releases'
+# The fingerprints of the keys host/release-keys/ rotated away from, in
+# sequence order, space-separated; install.sh carries the same list. A key
+# recorded here among them, with no VM to read the key from, gives way to
+# DEFAULT_SIGNING_KEY, which the rotation records lead to.
+SUPERSEDED_SIGNING_KEYS=''
 VM_STACK=/srv/app/istota
 VM_SRC="${VM_STACK}/src"
 KEYCHAIN_SERVICE=istota.local
@@ -191,13 +198,15 @@ require_running() {
 }
 
 # What the create steps ask of the VM, in one call: the deployed tag, whether
-# it was installed unsigned, whether setup has written a config, the first
-# admin, and the address nginx publishes on. Constant text, so nothing from the Mac is interpreted by the guest.
+# it was installed unsigned, the release key host.env names, whether setup
+# has written a config, the first admin, and the address nginx publishes on.
+# Constant text, so nothing from the Mac is interpreted by the guest.
 # Expanded in the VM, not here.
 # shellcheck disable=SC2016
 VM_PROBE='s=/srv/app/istota
 printf "tag=%s\n" "$(sed -n "s/^ISTOTA_TAG=//p" "$s/.env" 2>/dev/null | tail -n 1)"
 printf "unsigned=%s\n" "$(sed -n "s/^ISTOTA_TAG_UNSIGNED=//p" "$s/.env" 2>/dev/null | tail -n 1)"
+printf "key=%s\n" "$(sed -n "s/^RELEASE_SIGNING_KEY=//p" "$s/host.env" 2>/dev/null | tail -n 1)"
 printf "publish=%s\n" "$(sed -n "s/^NGINX_PUBLISH=//p" "$s/.env" 2>/dev/null | tail -n 1)"
 if [ -f "$s/config/config.toml" ]; then echo config=1; else echo config=0; fi
 printf "admin=%s\n" "$(sed -n "/^[[:space:]]*[^#[:space:]]/{s/^[[:space:]]*//;s/[[:space:]]*\$//;p;q;}" "$s/config/admins" 2>/dev/null)"'
@@ -458,25 +467,43 @@ state_set() {
     state_write ${keep[@]+"${keep[@]}"} "$@"
 }
 
+# Whether this run read a release key from a VM's host.env: the key recorded
+# then is the VM's own, never one SUPERSEDED_SIGNING_KEYS replaces.
+VM_SIGNING_KEY_READ=""
+
+# The release key the VM's probe names, into the state. 0 when the state
+# changed; a probe that names no key leaves the recorded one.
+record_signing_key() {
+    local key
+    key="$(probe_value "$1" key)"
+    [ -n "$key" ] || return 1
+    VM_SIGNING_KEY_READ=1
+    [ "$key" != "$(state_get SIGNING_KEY)" ] || return 1
+    state_set "SIGNING_KEY=${key}"
+}
+
 # What the VM's probe says is deployed, into the state. A probe that names no
 # tag leaves the recorded one.
 record_deployed() {
     local tag
+    record_signing_key "$1" || true
     tag="$(probe_value "$1" tag)"
     [ -n "$tag" ] || return 0
     state_set "DEPLOYED_TAG=${tag}" "DEPLOYED_UNSIGNED=$(probe_value "$1" unsigned)"
 }
 
-# What a running VM has deployed, into the state before a release is chosen:
-# a forwarded rollback changes it with nothing on the Mac watching. APPLIANCE
+# What a running VM has deployed and the release key it trusts, into the
+# state before a release is chosen: a forwarded rollback changes the one and
+# a rotation the other with nothing on the Mac watching. APPLIANCE
 # follows to that tag's directory beside the recorded one. 0 when the state
 # changed, else 1; a stopped VM or a failed probe changes nothing.
 sync_deployed() {
     local probe tag appliance changed=1
     [ "$(instance_status)" = Running ] || return 1
     probe="$(vm sh -c "$VM_PROBE" </dev/null 2>/dev/null)" || return 1
+    if record_signing_key "$probe"; then changed=0; fi
     tag="$(probe_value "$probe" tag)"
-    [ -n "$tag" ] || return 1
+    [ -n "$tag" ] || return "$changed"
     if [ "$tag" != "$(state_get DEPLOYED_TAG)" ]; then
         record_deployed "$probe"
         changed=0
@@ -842,6 +869,51 @@ refresh_scripts() {
     log "refreshed ${BIN_DIR}/istota-stack, ${BIN_DIR}/istota and the template from the VM's checkout"
 }
 
+# The SHA-256 fingerprint of public key $1, as `ssh-keygen -l` prints it.
+signing_key_fingerprint() {
+    local line
+    line="$(printf '%s\n' "$1" | ssh-keygen -l -E sha256 -f - 2>/dev/null)" || return 1
+    line="${line#* }"
+    printf '%s\n' "${line%% *}"
+}
+
+# Whether key $1 is one the project's releases rotated away from. No list, or
+# no ssh-keygen to fingerprint with, is no.
+superseded_signing_key() {
+    local fp
+    [ -n "$SUPERSEDED_SIGNING_KEYS" ] || return 1
+    command -v ssh-keygen >/dev/null 2>&1 || return 1
+    fp="$(signing_key_fingerprint "$1")" || return 1
+    [ -n "$fp" ] || return 1
+    case " ${SUPERSEDED_SIGNING_KEYS} " in
+        *" ${fp} "*) return 0 ;;
+    esac
+    return 1
+}
+
+# Said once per run, when the project's key takes the place of superseded key $1.
+SUPERSEDED_KEY_NOTED=""
+note_superseded_key() {
+    [ -z "$SUPERSEDED_KEY_NOTED" ] || return 0
+    SUPERSEDED_KEY_NOTED=1
+    log "the release key $(signing_key_fingerprint "$1" || true) is one the project's releases rotated away from; the VM is given the project's key, $(signing_key_fingerprint "$DEFAULT_SIGNING_KEY" || true), which the rotation records lead to."
+}
+
+# The key a new VM trusts, once any VM there was has been read: create's
+# --signing-key as given; else the key a VM's host.env named in this run;
+# else the recorded or inherited key, unless the project rotated away from it.
+settle_signing_key() {
+    [ -z "$CREATE_KEY_GIVEN" ] || return 0
+    if [ -n "$VM_SIGNING_KEY_READ" ]; then
+        CREATE_KEY="$(state_get SIGNING_KEY)"
+        return 0
+    fi
+    [ -n "$CREATE_KEY" ] && [ "$CREATE_KEY" != "$DEFAULT_SIGNING_KEY" ] || return 0
+    superseded_signing_key "$CREATE_KEY" || return 0
+    note_superseded_key "$CREATE_KEY"
+    CREATE_KEY="$DEFAULT_SIGNING_KEY"
+}
+
 keychain_has_item() {
     security find-generic-password -s "$KEYCHAIN_SERVICE" -a "$KEYCHAIN_ACCOUNT" >/dev/null 2>&1
 }
@@ -961,12 +1033,13 @@ enrolment() {
 # the VM, so `restore` asks it before the old VM goes.
 CREATE_FOLDER="" CREATE_PORT="" CREATE_CPUS="" CREATE_MEMORY="" CREATE_DISK="" CREATE_TAG="" CREATE_REPO=""
 CREATE_KEY="" CREATE_ADOPT="" CREATE_SETUP=1 CREATE_SOURCE="" CREATE_TAG_GIVEN="" CREATE_SOURCE_GIVEN=""
-CREATE_TERMINAL_SETUP="" CREATE_APPLIANCE="" CREATE_IN_APP=""
+CREATE_TERMINAL_SETUP="" CREATE_APPLIANCE="" CREATE_IN_APP="" CREATE_KEY_GIVEN=""
 
 create_settings() {
     CREATE_FOLDER="" CREATE_PORT="" CREATE_CPUS="" CREATE_MEMORY="" CREATE_DISK="" CREATE_TAG="" CREATE_REPO=""
     CREATE_KEY="${RELEASE_SIGNING_KEY:-}" CREATE_ADOPT="" CREATE_SETUP=1 CREATE_SOURCE=""
     CREATE_TAG_GIVEN="" CREATE_SOURCE_GIVEN="" CREATE_TERMINAL_SETUP="" CREATE_APPLIANCE="" CREATE_IN_APP=""
+    CREATE_KEY_GIVEN=""
     local tag_option=""
     while [ "$#" -gt 0 ]; do
         case "$1" in
@@ -980,7 +1053,7 @@ create_settings() {
                     --disk) CREATE_DISK="$2" ;;
                     --tag) CREATE_TAG="$2"; tag_option="$2"; CREATE_TAG_GIVEN=1; CREATE_SOURCE_GIVEN=1 ;;
                     --repo) CREATE_REPO="$2"; CREATE_SOURCE_GIVEN=1 ;;
-                    --signing-key) CREATE_KEY="$2" ;;
+                    --signing-key) CREATE_KEY="$2"; CREATE_KEY_GIVEN=1 ;;
                     --appliance) CREATE_APPLIANCE="$2"; CREATE_TAG_GIVEN=1; CREATE_SOURCE_GIVEN=1 ;;
                 esac
                 shift 2 ;;
@@ -1095,21 +1168,28 @@ cmd_create() {
     fi
     [ "$source" != appliance ] || refuse_older_release "$tag" "$appliance"
 
-    local status
+    local status made=""
     status="$(instance_status)"
     if [ -z "$status" ]; then
+        settle_signing_key
+        key="$CREATE_KEY"
         require_new_vm_inputs
         require_port_free "$port"
         require_room_for_a_vm
         size_new_vm
-    elif [ "$status" != Running ]; then
-        # The forward the VM was made with, which a --port now does not move.
-        require_port_free "$(port_or_default)" "Stop that, then run this again."
+    else
+        made=1
+        if [ "$status" != Running ]; then
+            # The forward the VM was made with, which a --port now does not move.
+            require_port_free "$(port_or_default)" "Stop that, then run this again."
+        fi
     fi
     prepare_folder "$folder" "$adopt"
-    # The signing key is public; kept so a re-run or a restore can make the VM again.
-    state_set "WORKSPACE=${folder}" "PORT=${port}" "TAG=${tag}" "REPO=${repo}" "SIGNING_KEY=${key}" \
-        "APPLIANCE=${appliance}"
+    # The signing key is public; kept so a re-run or a restore can make the VM
+    # again. A made VM's own key is recorded once its host.env is read.
+    local record=("WORKSPACE=${folder}" "PORT=${port}" "TAG=${tag}" "REPO=${repo}" "APPLIANCE=${appliance}")
+    [ -n "$made" ] || record+=("SIGNING_KEY=${key}")
+    state_set "${record[@]}"
 
     if [ -z "$status" ]; then
         local template expression args raw="" rc=0
@@ -1160,11 +1240,26 @@ cmd_create() {
     # and Chrome; the VM adds those as local layers rather than rebuilding.
     [ "$source" != appliance ] || host_env+=(ISTOTA_DESKTOP_APP=1)
     # Only a new VM takes the key from the template; an existing one may have
-    # none. A recorded key stays, so a VM trusting a fork's key keeps it.
+    # none. A recorded key stays, so a VM trusting a fork's key keeps it, and
+    # is the one recorded here. host-env has no retired-key check, so a key the
+    # project rotated away from never goes in through it.
     if [ "$source" = release ] || [ "$source" = appliance ]; then
         local recorded_key
         recorded_key="$(vm_stack host-env RELEASE_SIGNING_KEY </dev/null)" || fail 1 "could not read the VM's host.env."
-        [ -n "$recorded_key" ] || host_env+=("RELEASE_SIGNING_KEY=${key}")
+        if [ -n "$recorded_key" ]; then
+            if [ -n "$made" ] && [ -n "$CREATE_KEY_GIVEN" ] && [ "$key" != "$recorded_key" ] \
+                    && ! superseded_signing_key "$key"; then
+                log "${INSTANCE} trusts the release key its host.env names, $(signing_key_fingerprint "$recorded_key" || true); --signing-key reaches only a new VM."
+            fi
+            key="$recorded_key"
+        else
+            if [ -n "$made" ] && superseded_signing_key "$key"; then
+                note_superseded_key "$key"
+                key="$DEFAULT_SIGNING_KEY"
+            fi
+            host_env+=("RELEASE_SIGNING_KEY=${key}")
+        fi
+        state_set "SIGNING_KEY=${key}"
     fi
     run_step "write host.env" "istota-stack host-env ..." vm_stack host-env "${host_env[@]}"
 
@@ -2126,6 +2221,9 @@ cmd_restore() {
     if sync_deployed; then
         create_settings ${create_args[@]+"${create_args[@]}"} --workspace "$folder" --no-setup
     fi
+    # The new VM trusts what the old one did; with none to read, not a key
+    # the project rotated away from. create's own settle comes to the same.
+    settle_signing_key
     require_new_vm_inputs
     [ "$CREATE_SOURCE" != appliance ] || refuse_older_release "$CREATE_TAG" "$CREATE_APPLIANCE"
 
@@ -2502,7 +2600,10 @@ refuse_options_a_made_vm_ignores() {
                 way="Leave --appliance out; \`istota-stack update --appliance ${value}\` moves the VM to another release." ;;
             --signing-key)
                 recorded="$(state_get SIGNING_KEY)"
-                way="Leave --signing-key out." ;;
+                way="Leave --signing-key out."
+                # A key the project rotated away from is a stale copy of the
+                # one the VM followed the rotation to, not another key.
+                if superseded_signing_key "$value"; then continue; fi ;;
         esac
         if [ "$value" = "$recorded" ] || { [ -n "$other" ] && [ "$value" = "$other" ]; }; then continue; fi
         fail "$EX_CONFIG" "${INSTANCE} is already made, with ${option#--} ${recorded:-(not recorded)}, and ${option} reaches only a new VM. ${way} Nothing was changed."
@@ -2565,6 +2666,8 @@ cmd_import_standalone() {
     local status
     status="$(instance_status)"
     if [ -n "$status" ]; then
+        # Compared with what the VM runs and trusts, not what this Mac last saw.
+        sync_deployed || true
         refuse_options_a_made_vm_ignores ${create_args[@]+"${create_args[@]}"}
         folder="$(resolve_dir "$(vm_workspace)")"
         require_running

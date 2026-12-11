@@ -12,7 +12,9 @@
 # the archive as canonical JSON (sorted keys, no whitespace, no trailing
 # newline), the only form the stack accepts, and signs it with
 # `ssh-keygen -Y sign -n istota-images` into images-<tag>.json.sig. The key is
-# the release key the tags are signed with; nothing here reads git or Docker.
+# the release key the tags are signed with, and the signature is checked
+# against host/release-signing-key.pub beside this script before it is kept;
+# nothing here reads git or Docker.
 set -euo pipefail
 
 tag="" archive="" key="" appliance="" claude_code_version="" schema_version=""
@@ -86,5 +88,22 @@ PY
 mv "$tmp" "$manifest"
 rm -f "${manifest}.sig"
 ssh-keygen -q -Y sign -f "$key" -n istota-images "$manifest"
+
+# An install checks the signature against the key it trusts, which a release
+# leads to through host/release-keys/; a signature host/release-signing-key.pub
+# does not verify would be refused everywhere, so none is left behind.
+release_key_file="$(cd "$(dirname "$0")/.." && pwd)/host/release-signing-key.pub"
+signers="$(mktemp)"
+trap 'rm -f "$tmp" "$signers"' EXIT
+if [ -s "$release_key_file" ]; then
+    printf 'releases namespaces="git,istota-images" %s\n' "$(head -n 1 "$release_key_file")" > "$signers"
+fi
+if [ ! -s "$signers" ] || ! ssh-keygen -Y verify -f "$signers" -I releases -n istota-images \
+        -s "${manifest}.sig" < "$manifest" >/dev/null 2>&1; then
+    rm -f "${manifest}.sig"
+    echo "the signature on ${manifest} does not verify against ${release_key_file}; removed it." >&2
+    echo "Sign with the key in host/release-signing-key.pub." >&2
+    exit 1
+fi
 echo "$manifest"
 echo "${manifest}.sig"
