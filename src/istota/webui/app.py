@@ -4233,11 +4233,14 @@ def _admin_subscription_section(config, now: datetime) -> dict | None:
             {
                 "key": window.key,
                 "label": window.label,
-                "percent": window.percent,
+                # A window that reset since the reading has no current figure
+                # (ISSUE-1244); null keeps an older client on its placeholder.
+                "percent": None if window.reset_since_read else window.percent,
                 "resets_at": _iso_utc(window.resets_at),
                 "resets_in_seconds": window.resets_in_seconds,
                 "severity": window.severity,
                 "is_active": window.is_active,
+                "reset_since_read": window.reset_since_read,
             }
             for window in snapshot.windows
         ],

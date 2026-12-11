@@ -1323,6 +1323,88 @@ class TestSnapshotHelpers:
         assert _good_snapshot().age_seconds(NOW + 90) == 90
 
 
+class TestAWindowPastItsReset:
+    """ISSUE-1244: a cached window whose reset has passed is not at its old percent.
+
+    The cache stores each window's percent beside an absolute ``resets_at``, and
+    a reading taken before that moment describes the window that has since
+    reset. The reader marks it ``reset_since_read`` so every surface can say
+    "reset" instead of the pre-reset figure, until a fresh reading arrives.
+    """
+
+    def _window_reset(self, snap: su.UsageSnapshot, key: str) -> bool:
+        window = next(w for w in snap.windows if w.key == key)
+        # `getattr` so the pre-fix module fails on the assertion, not on a
+        # missing attribute.
+        return getattr(window, "reset_since_read", False)
+
+    def test_a_cache_hit_inside_the_ttl_marks_the_window_that_reset(self, tmp_path):
+        """The issue's probe: fetched ten minutes ago, the 5-hour window reset one minute ago."""
+        reset_ts = NOW + FIVE_HOUR_RESETS_IN
+        now = reset_ts + 60
+        su.write_cache(su.cache_path(tmp_path), replace(_good_snapshot(), fetched_at=now - 600))
+        snap = su.get_snapshot(
+            _config(tmp_path, subscription_usage_cache_ttl_seconds=1800),
+            now_ts=now,
+            transport=_stub_transport(status=500, body=b""),
+            env={"CLAUDE_CODE_OAUTH_TOKEN": "t"},
+            home=tmp_path,
+        )
+        assert snap.source == "cache", snap.error
+        assert self._window_reset(snap, "session") is True
+        session = next(w for w in snap.windows if w.key == "session")
+        assert session.resets_in_seconds == 0
+        # The weekly window has not reset; its reading still stands.
+        assert self._window_reset(snap, "weekly_all") is False
+
+    def test_the_stale_cache_fallback_marks_it_too(self, tmp_path):
+        su.write_cache(su.cache_path(tmp_path), _good_snapshot())
+        snap = su.get_snapshot(
+            _config(tmp_path),
+            now_ts=NOW + FIVE_HOUR_RESETS_IN + 1800,
+            transport=_stub_transport(status=500, body=b""),
+            env={"CLAUDE_CODE_OAUTH_TOKEN": "t"},
+            home=tmp_path,
+        )
+        assert snap.source == "stale-cache"
+        assert self._window_reset(snap, "session") is True
+        assert self._window_reset(snap, "weekly_all") is False
+
+    def test_a_window_still_counting_down_is_not_marked(self, tmp_path):
+        p = su.cache_path(tmp_path)
+        su.write_cache(p, _good_snapshot())
+        got = su.read_cache(p, 10_000, now_ts=NOW + FIVE_HOUR_RESETS_IN - 5)
+        assert got is not None
+        assert not any(w.reset_since_read for w in got.windows)
+
+    def test_a_reset_time_before_the_reading_is_not_a_reset_since_it(self, tmp_path):
+        """Clock skew: the endpoint said the window reset a moment before we fetched.
+
+        The percent was read after that reset, so it describes the current
+        window and stays.
+        """
+        p = su.cache_path(tmp_path)
+        su.write_cache(
+            p, replace(_good_snapshot(), fetched_at=NOW + FIVE_HOUR_RESETS_IN + 30)
+        )
+        got = su.read_cache(p, 3600, now_ts=NOW + FIVE_HOUR_RESETS_IN + 60)
+        assert got is not None
+        assert self._window_reset(got, "session") is False
+
+    def test_a_window_with_no_reset_time_is_never_marked(self, tmp_path):
+        p = su.cache_path(tmp_path)
+        su.write_cache(p, _good_snapshot())
+        got = su.read_cache_any_age(p, now_ts=NOW + 999_999)
+        assert got is not None
+        assert got.windows[2].resets_at is None
+        assert got.windows[2].reset_since_read is False
+
+    def test_a_fresh_fetch_is_never_marked(self, tmp_path):
+        """A window the endpoint just reported is the current reading, whatever the clocks say."""
+        windows, _ = su.parse_usage(payload(), now_ts=NOW + 999_999)
+        assert not any(w.reset_since_read for w in windows)
+
+
 # ---------------------------------------------------------------------------
 # get_snapshot
 # ---------------------------------------------------------------------------
