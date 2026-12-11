@@ -7891,6 +7891,8 @@ export interface GroupMember {
   user_id: string;
   display_name: string;
   role: 'owner' | 'member';
+  /** On a current member: the server would refuse them as an owner or a replacement owner. */
+  disabled?: boolean;
 }
 export interface GroupDisclosure {
   memory: string;

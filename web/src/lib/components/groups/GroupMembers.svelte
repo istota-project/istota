@@ -55,7 +55,7 @@
   const replacements = $derived([
     { value: '', label: 'No replacement' },
     ...group.members
-      .filter((m) => m.user_id !== userId)
+      .filter((m) => m.user_id !== userId && !m.disabled)
       .map((m) => ({ value: m.user_id, label: m.display_name })),
   ]);
   const options = $derived(
@@ -212,8 +212,11 @@
         {#if group.capabilities.manage && !group.system_key}<KebabMenu
             ariaLabel={`Actions for ${member.display_name}`}
             items={[
-              { label: 'Change role', onSelect: () => openMember(member) },
-              ...(administration && member.role !== 'owner'
+              // The server refuses any role change for a disabled member; removal still works.
+              ...(member.disabled
+                ? []
+                : [{ label: 'Change role', onSelect: () => openMember(member) }]),
+              ...(administration && member.role !== 'owner' && !member.disabled
                 ? [{ label: 'Make owner', onSelect: () => openMember(member, 'owner') }]
                 : []),
               { label: 'Remove member', danger: true, onSelect: () => openRemove(member) },

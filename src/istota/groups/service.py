@@ -48,13 +48,19 @@ def _managed_group(conn, group_id, actor_id, is_admin, is_operator):
     return group
 
 
-def _enabled_user(conn, config, user_id):
+def is_enabled_user(conn, config, user_id) -> bool:
+    """Who may be made a member, an owner or a replacement owner. The pickers
+    read this too, so they offer only what `_enabled_user` will accept."""
     # Config includes the profile overlay. Native identities carry the only
     # account-disable flag; OAuth users need not have a native identity row.
     if not isinstance(user_id, str) or user_id not in config.users:
-        raise GroupError(422, "invalid_user", "An existing enabled user is required")
+        return False
     row = conn.execute("SELECT disabled FROM web_auth_identities WHERE user_id = ?", (user_id,)).fetchone()
-    if row and row["disabled"]:
+    return not (row and row["disabled"])
+
+
+def _enabled_user(conn, config, user_id):
+    if not is_enabled_user(conn, config, user_id):
         raise GroupError(422, "invalid_user", "An existing enabled user is required")
 
 
