@@ -81,6 +81,7 @@ def legacy_db_path(config, user_id: str, module: str) -> Path | None:
 _INIT_ROW_TABLES = {
     "schema_meta", "schema_migrations", "sqlite_sequence",
     "_migration_state", "profile_generation", "group_briefing_migrations",
+    "id_high_water",
 }
 
 # Tables init seeds, counted without the rows it seeded: a user's own rows in

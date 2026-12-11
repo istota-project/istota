@@ -241,12 +241,12 @@ def main(argv=None):
 def setup_env(ctx) -> dict[str, str]:
     from istota import db
     from istota.credentials.google_scopes import levels_from_scopes
-    from istota.credentials.google_tokens import access_token_for
+    from istota.credentials.google_tokens import access_token_for, usable_scopes
 
     if not ctx.config.google_workspace.enabled:
         return {}
     with db.get_db(ctx.config.db_path) as conn:
-        scopes = db.get_google_scopes(conn, ctx.task.user_id) or []
+        scopes = usable_scopes(conn, ctx.config, ctx.task.user_id) or []
         if "contacts" not in levels_from_scopes(scopes):
             return {}
         token = access_token_for(conn, ctx.config, ctx.task.user_id)

@@ -717,6 +717,28 @@ class TestGoogleScopeSelection:
         body = (await client.get("/istota/api/google/status", cookies=cookies)).json()
         assert body["extra_scopes"] == []
         assert body["unrecognized_scopes"] == []
+        assert body["withheld_scopes"] == []
+
+    async def test_status_names_granted_scopes_the_ceiling_withholds(
+        self, tmp_path, client, app,
+    ):
+        """ISSUE-1207: a grant made before the operator narrowed the ceiling is
+        narrowed for tasks, and the card says which scopes no longer work."""
+        from istota import db
+        _patch_app(self._cfg(tmp_path, ceiling=[DRIVE_RO]))
+        cookies = await self._login(client, app)
+        with db.get_db(self._db_path) as conn:
+            db.upsert_google_token(
+                conn, "alice", "a", "r", "2099-01-01T00:00:00+00:00",
+                json.dumps([DRIVE_RO, GMAIL_RO, "openid"]),
+            )
+        body = (await client.get("/istota/api/google/status", cookies=cookies)).json()
+        assert body["withheld_scopes"] == [GMAIL_RO]
+        assert body["nothing_allowed"] is False
+
+        _patch_app(self._cfg(tmp_path, ceiling=[CAL_RO]))
+        body = (await client.get("/istota/api/google/status", cookies=cookies)).json()
+        assert body["nothing_allowed"] is True
 
     async def test_status_clamps_a_selection_the_ceiling_no_longer_allows(
         self, tmp_path, client, app,
