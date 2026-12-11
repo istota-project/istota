@@ -627,11 +627,38 @@ superseded_signing_key() {
     return 1
 }
 
+# Whether key $1 is one this host's release-key-history retired, by the
+# release tags section's rule.
+retired_on_this_host() {
+    local retired fp
+    retired="$(retired_fingerprints)"
+    [ -n "$retired" ] || return 1
+    fp="$(key_fingerprint "$1")" || return 1
+    [ -n "$fp" ] && grep -qxF -- "$fp" <<<"$retired"
+}
+
+# provision.sh's retired-key rule, applied before allowed_signers is written,
+# since provision.sh runs only after the tag verifies: a host.env key this
+# host's history retired (a restored or stale host.env) is replaced by the
+# current key allowed_signers holds, or, with none there, nothing is written.
+keep_current_release_key() {
+    local recorded current
+    recorded="$(host_env_key)"
+    [ -n "$recorded" ] && retired_on_this_host "$recorded" || return 0
+    current="$(allowed_signers_key)"
+    if [ -z "$current" ] || retired_on_this_host "$current"; then
+        die "RELEASE_SIGNING_KEY in ${HOST_ENV} is a retired key ($(key_fingerprint "$recorded")) and ${ALLOWED_SIGNERS} holds no current one; nothing was written. Run istota-stack trust-signer with the release key."
+    fi
+    set_release_key_in_host_env "$current" || die "could not write RELEASE_SIGNING_KEY into ${HOST_ENV}."
+    warn "RELEASE_SIGNING_KEY in ${HOST_ENV} is a retired key ($(key_fingerprint "$recorded")); kept $(key_fingerprint "$current") from ${ALLOWED_SIGNERS}." >&2
+}
+
 # The key every tag is verified against. host.env holds it once written, and
 # then wins over the project's; a different key given here is refused rather
-# than swapped in. The project's key given over one it rotated away from is
-# not a different key: the recorded key is kept, and the verification follows
-# the rotation records to the project's.
+# than swapped in. Two given keys are not a different key, and the recorded
+# one is kept: the project's key over one it rotated away from (the
+# verification follows the rotation records to it), and a key this host's own
+# history retired (the host moved past it, as the role and the Mac CLI treat it).
 server_signing_key() {
     local recorded
     recorded="$(host_env_key)"
@@ -639,6 +666,8 @@ server_signing_key() {
         if [ -n "$SIGNING_KEY" ] && [ "$SIGNING_KEY" != "$recorded" ]; then
             if [ "$SIGNING_KEY" = "$DEFAULT_SIGNING_KEY" ] && superseded_signing_key "$recorded"; then
                 warn "${HOST_ENV} names a release key the project has rotated away from; the verification follows the rotation to the given key." >&2
+            elif retired_on_this_host "$SIGNING_KEY"; then
+                warn "the given release key is one this host has rotated away from; ${HOST_ENV}'s key is kept." >&2
             else
                 die "${HOST_ENV} already names a different RELEASE_SIGNING_KEY; edit it there if the key changed."
             fi
@@ -649,16 +678,11 @@ server_signing_key() {
     fi
 }
 
-run_server() {
-    if [ ${#FORWARD_ARGS[@]} -gt 0 ]; then
-        die "The server install does not take ${FORWARD_ARGS[*]} (see --help)."
-    fi
-    [ "$(id -u)" -eq 0 ] || die "The server install needs root. Re-run under sudo."
-    if [ ! -r /etc/debian_version ] || ! command -v apt-get >/dev/null 2>&1; then
-        die "The server install is for Debian 13."
-    fi
-
+# host.env's key, and allowed_signers from it in the form provision.sh writes.
+# On a re-run, a retired key is never written back first.
+trust_server_release_key() {
     local recorded
+    keep_current_release_key
     recorded="$(host_env_key)"
     SIGNING_KEY="$(server_signing_key)"
     case "$SIGNING_KEY" in
@@ -670,14 +694,25 @@ run_server() {
         printf 'RELEASE_SIGNING_KEY=%s\n' "$SIGNING_KEY" >> "$HOST_ENV"
         chmod 0644 "$HOST_ENV"
     fi
+    printf 'releases namespaces="git,istota-images" %s\n' "$SIGNING_KEY" > "$ALLOWED_SIGNERS"
+    chmod 0644 "$ALLOWED_SIGNERS"
+}
+
+run_server() {
+    if [ ${#FORWARD_ARGS[@]} -gt 0 ]; then
+        die "The server install does not take ${FORWARD_ARGS[*]} (see --help)."
+    fi
+    [ "$(id -u)" -eq 0 ] || die "The server install needs root. Re-run under sudo."
+    if [ ! -r /etc/debian_version ] || ! command -v apt-get >/dev/null 2>&1; then
+        die "The server install is for Debian 13."
+    fi
+
+    trust_server_release_key
 
     info "Installing git"
     apt-get update -qq
     DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git openssh-client ca-certificates
 
-    # The file provision.sh writes from host.env, in the same form.
-    printf 'releases namespaces="git,istota-images" %s\n' "$SIGNING_KEY" > "$ALLOWED_SIGNERS"
-    chmod 0644 "$ALLOWED_SIGNERS"
     if [ -d "${SRC}/.git" ]; then
         info "Fetching tags into ${SRC}"
         verified_git fetch --quiet --tags origin || die "fetching tags into ${SRC} failed."
