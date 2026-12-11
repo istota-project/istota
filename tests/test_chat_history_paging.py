@@ -265,6 +265,65 @@ class TestAuxBands:
         assert any("old alert" in (t or "") for t in all_text)
 
 
+def _system_ids_across_pages(load):
+    out = load("u", "tok", 2)
+    ids = []
+    for page in [out, *_paginate(load, out)]:
+        # Older pages go in front, so the list reads oldest first.
+        ids = [m["msg_id"] for m in page["messages"] if m["role"] == "system"] + ids
+    return ids
+
+
+@_needs_web
+class TestSystemRowBands:
+    """ISSUE-1184: the first page read the newest `limit` system rows whatever
+    their time, while older pages band them on the spine. Rows between the two
+    were on no page, and with few system rows an old one was on two."""
+
+    def test_system_rows_inside_the_first_window_are_all_shown(self, db_path):
+        with db.get_db(db_path) as conn:
+            db.register_room(conn, "tok", "u", origin="web")
+            _turn(conn, "tok", "q0", "a0", created_at=_ts(1))
+            _turn(conn, "tok", "q1", "a1", created_at=_ts(10))
+            alerts = [_system(conn, "tok", f"alert {i}", created_at=_ts(30 + i))
+                      for i in range(5)]
+            _turn(conn, "tok", "q2", "a2", created_at=_ts(40))
+            alerts.append(_system(conn, "tok", "alert last", created_at=_ts(50)))
+        assert _system_ids_across_pages(_loader(db_path)) == alerts
+
+    def test_an_old_system_row_is_shown_once(self, db_path):
+        with db.get_db(db_path) as conn:
+            db.register_room(conn, "tok", "u", origin="web")
+            old = _system(conn, "tok", "old alert", created_at=_ts(5))
+            _turn(conn, "tok", "q0", "a0", created_at=_ts(6))
+            for i in range(1, 4):
+                _turn(conn, "tok", f"q{i}", f"a{i}", created_at=_ts(20 + i))
+        assert _system_ids_across_pages(_loader(db_path)) == [old]
+
+    def test_a_room_of_alerts_over_one_old_turn_loads_a_bounded_page(self, db_path):
+        """Banding on the spine floor alone would put every alert since the
+        room's first turn on the first page. More than a page's worth cuts the
+        page at a second instead, and the pages below still tile."""
+        with db.get_db(db_path) as conn:
+            db.register_room(conn, "tok", "u", origin="web")
+            _turn(conn, "tok", "q-old", "a-old", created_at=_ts(0))
+            alerts = [_system(conn, "tok", f"alert {i}", created_at=_ts(1 + i))
+                      for i in range(9)]
+            # Two more in the second the cut lands on.
+            alerts[6:6] = [_system(conn, "tok", f"alert 6.{j}", created_at=_ts(7))
+                           for j in range(2)]
+            _turn(conn, "tok", "q-mid", "a-mid", created_at=_ts(8))
+        load = _loader(db_path)
+        first = load("u", "tok", 2)
+        assert len([m for m in first["messages"] if m["role"] == "system"]) <= 4 + 2
+        ids, users = [], []
+        for page in [first, *_paginate(load, first)]:
+            ids = [m["msg_id"] for m in page["messages"] if m["role"] == "system"] + ids
+            users = _user_texts(page) + users
+        assert sorted(ids) == sorted(alerts) and len(ids) == len(set(ids))
+        assert users == ["q-old", "q-mid"]
+
+
 @_needs_web
 class TestTaskStampSkew:
     """A turn's `tasks` row and its spine rows are written by separate statements
@@ -514,7 +573,9 @@ def test_search_cursor_refills_a_system_note_inside_the_loaded_window(db_path):
     target = next(row for row in found if row["msg_id"] == targets[0])
     head = load("u", "tok", 50)
     assert not head["has_more"]
-    assert target["msg_id"] not in {row.get("msg_id") for row in head["messages"]}
+    # The first page used to read only the newest 50 notes and miss this one
+    # with nothing older left to page to (ISSUE-1184); the band still finds it.
+    assert set(targets) <= {row.get("msg_id") for row in head["messages"]}
     band = load("u", "tok", 50,
                 (target["created_at"], target["msg_id"] + 1),
                 (target["created_at"], target["msg_id"]))

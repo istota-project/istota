@@ -863,6 +863,119 @@ class TestWebAnswer:
             ).fetchone()[0] == 1
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("word", ["yes", "no"])
+    @pytest.mark.parametrize("parked_here", [False, True])
+    async def test_a_retried_ordinary_answer_word_replays_its_turn(
+        self, web_client, word, parked_here,
+    ):
+        """ISSUE-1157. A "yes" sent with nothing parked is an ordinary turn. If
+        its response is lost and a gate parks before the retry, the retry under
+        the same key must replay that turn, not answer the new question.
+        `find_confirmation_exchange` misses the stored turn, since it carries a
+        task id."""
+        import istota.webui.app as mod
+        cookies = await _login(web_client, "alice")
+        room = await _default_room(web_client, cookies)
+
+        body = {"text": word, "client_msg_id": "cid-ordinary-1"}
+        first = await web_client.post(
+            f"/istota/api/chat/rooms/{room['id']}/messages",
+            json=body, cookies=cookies, headers=ORIGIN,
+        )
+        assert first.status_code == 200, first.text
+        first_task = first.json()["task_id"]
+        assert first_task is not None
+
+        with db.get_db(mod._config.db_path) as conn:
+            held = _park(conn, "alice",
+                         token=room["token"] if parked_here else "a1b2c3d4e5f60718",
+                         confirmation="Send the invoice to bob@example.com?")
+            conn.commit()
+
+        second = await web_client.post(
+            f"/istota/api/chat/rooms/{room['id']}/messages",
+            json=body, cookies=cookies, headers=ORIGIN,
+        )
+        assert second.status_code == 200, second.text
+        assert second.json().get("task_id") == first_task, second.json()
+        with db.get_db(mod._config.db_path) as conn:
+            assert db.get_task(conn, held).status == "pending_confirmation"
+
+    @pytest.mark.asyncio
+    async def test_a_co_members_key_is_given_up_and_the_answer_stands(
+        self, web_client,
+    ):
+        """The key is client text and the room is shared: a key already used
+        by somebody else does not make this send a replay. The answer is given
+        and recorded without the key, as `record_inbound` gives it up."""
+        import istota.webui.app as mod
+        cookies = await _login(web_client, "alice")
+        room = await _default_room(web_client, cookies)
+
+        with db.get_db(mod._config.db_path) as conn:
+            db.add_message(
+                conn, room["token"], role="user", body="hello",
+                origin_surface="web", client_msg_id="cid-shared",
+                author_user_id="bob",
+            )
+            held = _park(conn, "alice", token="a1b2c3d4e5f60718")
+            conn.commit()
+
+        resp = await web_client.post(
+            f"/istota/api/chat/rooms/{room['id']}/messages",
+            json={"text": "yes", "client_msg_id": "cid-shared"},
+            cookies=cookies, headers=ORIGIN,
+        )
+        assert resp.json()["inline_result"] == "Confirmed."
+        assert resp.json()["command_data"]["user_msg_id"] is not None
+        with db.get_db(mod._config.db_path) as conn:
+            assert db.get_task(conn, held).status == "pending"
+
+    @pytest.mark.asyncio
+    async def test_an_answer_whose_key_was_taken_meanwhile_is_rolled_back(
+        self, web_client, monkeypatch,
+    ):
+        """A concurrent send can store a turn under the key after the lookups
+        and before the answer row. The approval must not commit with no row
+        recording it; the send replays the turn that holds the key."""
+        import istota.webui.app as mod
+        cookies = await _login(web_client, "alice")
+        room = await _default_room(web_client, cookies)
+
+        with db.get_db(mod._config.db_path) as conn:
+            held = _park(conn, "alice", token="a1b2c3d4e5f60718")
+            conn.commit()
+
+        racing = {}
+        real_resolve = confirmations.resolve
+
+        def resolve_after_a_racing_send(conn, *args, **kwargs):
+            with db.get_db(mod._config.db_path) as other:
+                task_id = db.create_task(
+                    other, prompt="yes", user_id="alice", source_type="web",
+                    conversation_token=room["token"],
+                )
+                db.add_message(
+                    other, room["token"], role="user", body="yes",
+                    origin_surface="web", client_msg_id="cid-race",
+                    task_id=task_id, author_user_id="alice",
+                )
+                other.commit()
+            racing["task_id"] = task_id
+            return real_resolve(conn, *args, **kwargs)
+
+        monkeypatch.setattr(confirmations, "resolve", resolve_after_a_racing_send)
+        resp = await web_client.post(
+            f"/istota/api/chat/rooms/{room['id']}/messages",
+            json={"text": "yes", "client_msg_id": "cid-race"},
+            cookies=cookies, headers=ORIGIN,
+        )
+        assert resp.status_code == 200, resp.text
+        assert resp.json().get("task_id") == racing["task_id"], resp.json()
+        with db.get_db(mod._config.db_path) as conn:
+            assert db.get_task(conn, held).status == "pending_confirmation"
+
+    @pytest.mark.asyncio
     async def test_an_ambiguous_answer_writes_no_transcript_rows(self, web_client):
         """It answers nothing, and it is the one branch that consumes no
         question — so recording it would let a loop append rows without bound,
