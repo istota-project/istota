@@ -165,6 +165,11 @@ def media_turn_text(
 
 
 _TEXT_TYPES = frozenset({"text"})
+
+#: A change to a message that already had its turn: recorded, answered by
+#: nothing. Cloud's normalizer and the Baileys sidecar both produce them.
+SILENT_TYPES = frozenset({"reaction", "edited", "revoked"})
+
 _CALLBACK_TYPES = frozenset({"interactive", "button"})
 
 #: Meta's status vocabulary, mapped onto the ledger's. `played` is deliberately
@@ -1141,7 +1146,7 @@ def _dispatch_inbound(
     opted_out = binding is not None and binding.opted_out_at is not None
     late = catch_up.lateness(event.sent_at, config.whatsapp.catch_up_after_seconds)
 
-    if event.message_type in ("reaction", "edited", "revoked"):
+    if event.message_type in SILENT_TYPES:
         # Acknowledged and recorded, answered by nothing. Each is a change to
         # a message that already had its turn.
         return WhatsAppEventResult(event.message_type, user_id=user_id)

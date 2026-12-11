@@ -1402,6 +1402,22 @@ class TestMediaInTheGroup:
         assert result.disposition == "group_unsupported"
         assert _user_rows(config) == []
 
+    @pytest.mark.parametrize("message_type", ["reaction", "edited", "revoked"])
+    def test_a_change_to_an_earlier_message_leaves_no_row(self, config, message_type):
+        """ISSUE-1214: the sidecar names a reaction, an edit and a deletion;
+        in a group each is claimed and neither recorded nor answered."""
+        _apply(config, _roster([ALICE_JID], added_by=ALICE_JID))
+
+        (result,) = _apply(config, proto.inbound_event({
+            "message_id": "C1", "jid": GROUP, "group": True,
+            "sender_jid": ALICE_JID, "message_type": message_type, "text": None,
+            "timestamp": int(datetime.now(timezone.utc).timestamp()),
+        }))
+
+        assert result.disposition == "group_unsupported"
+        assert result.response_text is None and result.task_id is None
+        assert _user_rows(config) == []
+
     def test_a_videos_caption_is_recorded_and_never_acted_on(self, config):
         """The direct chat reads no text on an unsupported message; nor does a
         group, so a command under a video runs nothing."""

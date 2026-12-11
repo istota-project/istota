@@ -4504,3 +4504,106 @@ class TestAClosedSessionIsReported:
         body = _js_body("async open_(")
         read = body.index("this.waVersionFor(baileys")
         assert "if (this.stopping) return;" in body[read:body.index("makeWASocket(")]
+
+
+def _handled_frames(messages, *, prepare: str = "") -> list[dict]:
+    """The `inbound` frames `Session.handleMessages` builds for `messages`.
+
+    A stand-in link captures what `hold` is given, and `prepare` runs against
+    the session `s` first: a socket naming the paired account, a stubbed
+    download, a roster already sent. No `node_modules` is needed.
+    """
+    script = (
+        f"const m = require({json.dumps(str(PROGRAM))});"
+        "const frames = [];"
+        "const link = {greeted: true, send: () => true,"
+        " hold: (t, f, delivered) => { frames.push(Object.assign({type: t}, f));"
+        "  if (delivered) delivered(); return true; }};"
+        "const s = new m.Session(link);"
+        + prepare
+        + f"s.handleMessages({{type: 'notify', messages: {json.dumps(messages)}}})"
+        ".then(() => process.stdout.write(JSON.stringify(frames)));"
+    )
+    return TestTheSidecarsInboundMedia._run(script)
+
+
+class TestAChangeToAnEarlierMessageIsSilent:
+    """ISSUE-1214: a reaction, an edit or a deletion in the private chat.
+
+    Baileys emits every decrypted stanza through `messages.upsert` before it
+    turns a reaction, an edit or a delete into its own event, so all three
+    reach `handleMessages`. The sidecar called them `unsupported`, and the
+    daemon answered each with "that WhatsApp message type is not supported
+    yet". The daemon already answers `reaction`, `edited` and `revoked` with
+    silence (the Cloud normalizer's types); the sidecar now names them, and
+    drops any other protocol message, which no person typed.
+    """
+
+    CHAT = "15551234567@s.whatsapp.net"
+
+    REACTION = {"reactionMessage": {"key": {"id": "BOT1", "fromMe": True},
+                                    "text": "\N{THUMBS UP SIGN}"}}
+    REVOKE = {"protocolMessage": {"type": 0, "key": {"id": "U1"}}}
+    EDIT = {"protocolMessage": {"type": 14, "key": {"id": "U1"},
+                                "editedMessage": {"conversation": "fixed"}}}
+    # A disappearing-messages setting changed by the contact.
+    EPHEMERAL = {"protocolMessage": {"type": 3, "ephemeralExpiration": 86400}}
+
+    def _frames(self, content, message_id="M1"):
+        return _handled_frames([{
+            "key": {"id": message_id, "remoteJid": self.CHAT},
+            "message": content,
+        }])
+
+    @pytest.mark.parametrize(
+        "content,expected",
+        [
+            (REACTION, "reaction"),
+            # A reaction removed is a reaction with empty text.
+            ({"reactionMessage": {"key": {"id": "BOT1"}, "text": ""}}, "reaction"),
+            (REVOKE, "revoked"),
+            (EDIT, "edited"),
+        ],
+    )
+    def test_the_frame_names_the_change(self, content, expected):
+        (frame,) = self._frames(content)
+
+        assert frame["message_type"] == expected
+        assert frame["text"] is None
+        assert frame["unsupported_kind"] is None
+
+    @pytest.mark.parametrize("content", [
+        EPHEMERAL,
+        {"pinInChatMessage": {"key": {"id": "U1"}, "type": 1}},
+        {"keepInChatMessage": {"key": {"id": "U1"}}},
+        {"pollUpdateMessage": {"pollCreationMessageKey": {"id": "P1"}}},
+    ])
+    def test_any_other_change_or_protocol_message_reaches_nobody(self, content):
+        assert self._frames(content) == []
+
+    def test_every_silent_type_is_one_the_daemon_answers_with_silence(self):
+        from istota.transport.whatsapp import webhook
+
+        kinds = TestTheSidecarsInboundMedia._call("m.SILENT_TYPES")
+
+        assert set(kinds) == set(webhook.SILENT_TYPES)
+
+    @pytest.mark.parametrize("content", [REACTION, REVOKE, EDIT])
+    def test_the_private_chat_answers_none_of_them(self, tmp_path, content):
+        from istota import db
+        from istota.transport.whatsapp.webhook import handle_whatsapp_batch
+
+        from . import test_whatsapp_media_precheck as staging
+
+        (frame,) = self._frames(content)
+        event = proto.inbound_event(frame)
+        config = staging._config(tmp_path)
+        staging._bind_identity(config.db_path, jid=self.CHAT)
+
+        with db.get_db(config.db_path) as conn:
+            (result,) = handle_whatsapp_batch(
+                conn, config, [event], provider="baileys",
+            )
+
+        assert result.response_text is None
+        assert result.disposition == frame["message_type"]

@@ -929,6 +929,50 @@ const CAPTIONED_UNSUPPORTED = new Set([
 ]);
 
 /*
+ * The `message_type`s of a change to a message that already had its turn,
+ * which the daemon records and answers with silence (`webhook.SILENT_TYPES`).
+ */
+const SILENT_TYPES = ['reaction', 'edited', 'revoked'];
+
+// `protocolMessage.type` values, as the decoded proto carries them.
+const PROTOCOL_TYPES = new Map([
+  [0, 'revoked'], ['REVOKE', 'revoked'],
+  [14, 'edited'], ['MESSAGE_EDIT', 'edited'],
+]);
+
+// A protocol message that is none of the above (a disappearing-messages
+// setting, a key share, a history sync notice), or a change the daemon has no
+// name for: a pin, a keep-in-chat, a poll vote. No turn, so no frame.
+const PROTOCOL_ONLY = 'protocol';
+const UNNAMED_CHANGES = ['pinInChatMessage', 'keepInChatMessage', 'pollUpdateMessage'];
+
+/*
+ * Whether a message is a change to an earlier one rather than a turn
+ * (ISSUE-1214): one of `SILENT_TYPES`, `PROTOCOL_ONLY`, or null.
+ *
+ * Baileys emits every decrypted stanza through `messages.upsert` before it
+ * turns a reaction, an edit or a delete into `messages.reaction` /
+ * `messages.update`, so all three arrive here. Called `unsupported`, each was
+ * answered "that WhatsApp message type is not supported yet". An edit can
+ * arrive wrapped in a top-level `editedMessage`, which is an edit whatever it
+ * holds.
+ */
+function messageChange(message) {
+  const content = message && message.message;
+  if (!content || typeof content !== 'object') return null;
+  const isNode = (node) => Boolean(node) && typeof node === 'object';
+  if (isNode(content.reactionMessage) || isNode(content.encReactionMessage)) {
+    return 'reaction';
+  }
+  if (isNode(content.editedMessage)) return 'edited';
+  if (isNode(content.protocolMessage)) {
+    return PROTOCOL_TYPES.get(content.protocolMessage.type) || PROTOCOL_ONLY;
+  }
+  if (UNNAMED_CHANGES.some((key) => isNode(content[key]))) return PROTOCOL_ONLY;
+  return null;
+}
+
+/*
  * What one inbound message becomes on the frame: its `message_type`, its
  * words, the media part to fetch, and for an unsupported message what it was.
  *
@@ -941,6 +985,10 @@ const CAPTIONED_UNSUPPORTED = new Set([
  * were not there.
  */
 function inboundContent(message) {
+  const change = messageChange(message);
+  if (SILENT_TYPES.includes(change)) {
+    return { messageType: change, text: null, part: null, unsupportedKind: null };
+  }
   const part = mediaPart(message);
   if (part) {
     return { messageType: part.kind, text: messageText(message), part, unsupportedKind: null };
@@ -3048,6 +3096,10 @@ class Session {
         });
         continue;
       }
+      if (messageChange(message) === PROTOCOL_ONLY) {
+        log('debug', 'inbound dropped', { why: 'protocol' });
+        continue;
+      }
       const group = isGroupJid(jid);
       const content = inboundContent(message);
       const { part, text } = content;
@@ -3580,6 +3632,8 @@ module.exports = {
   mediaPart,
   messageText,
   inboundContent,
+  messageChange,
+  SILENT_TYPES,
   UNSUPPORTED_KINDS,
   newMediaCollector,
   stagedMediaName,
