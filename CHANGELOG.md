@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`install.sh --help` prints its usage on a Mac and through `curl | bash`.** It printed nothing with macOS's own `sed`, and nothing anywhere when the script was piped into bash, as the install instructions show. The usage is now part of the script itself.
 - **The management role no longer puts a public port in the certificate's name.** Given a hostname such as `istota.example.com:8443` for a direct or proxied install, certbot refused it and a proxied install's self-signed certificate named `istota.example.com:8443`, which the upstream proxy cannot verify. The role now uses the bare name, as `istota setup` does; a certificate already made with the wrong name is kept until you delete it and run the role again, then copy the new one to the proxy.
 - **An empty checkbox in TASKS.md no longer runs the line below it.** An empty `- [ ]` line, which most editors leave when you press Enter after a checklist item, took the next line as its task: a finished item was run again, and a pending one ran but was never marked in progress or given its result. An empty checkbox is now ignored.
 - **The time on a finished TASKS.md item is in your own timezone.** The date and time written beside a done or failed item came from the server's clock, usually UTC, so it could be hours off and show the wrong day. It now uses the timezone in your settings, or UTC if you have not set one.
