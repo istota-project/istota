@@ -44,11 +44,15 @@ import json
 import os
 import shutil
 import sqlite3
+import stat
+from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Iterable
 
+from istota.lib.atomic_write import write_text_atomic
+from istota.lib.sqlite_util import add_columns, connect_read_only
 from istota.sandbox.user_scope import is_scopable_user_id, scoped_user_dir
 
 if TYPE_CHECKING:
@@ -105,7 +109,7 @@ def _recreated_since(db_path: Path | str, path: Path, user_id: str) -> bool:
     if not rows.exists():
         return False
     try:
-        with sqlite3.connect(f"file:{rows}?mode=ro", uri=True) as aconn:
+        with closing(connect_read_only(rows)) as aconn:
             archived = aconn.execute(
                 "SELECT 1 FROM user_profiles WHERE user_id = ? LIMIT 1", (user_id,),
             ).fetchone()
@@ -114,7 +118,7 @@ def _recreated_since(db_path: Path | str, path: Path, user_id: str) -> bool:
     if not archived:
         return False
     try:
-        with sqlite3.connect(f"file:{db_path}?mode=ro", uri=True) as live:
+        with closing(connect_read_only(db_path)) as live:
             return live.execute(
                 "SELECT 1 FROM user_profiles WHERE user_id = ?", (user_id,),
             ).fetchone() is not None
@@ -150,13 +154,10 @@ def open_archive(db_path: Path | str, user_id: str) -> Archive:
 
 
 def _write_manifest(archive: Archive, manifest: dict) -> None:
-    staging = archive.path / f".{MANIFEST_FILE}.tmp"
-    fd = os.open(staging, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(fd, "w") as handle:
-        json.dump(manifest, handle, indent=2, sort_keys=True)
-        handle.flush()
-        os.fsync(handle.fileno())
-    os.replace(staging, archive.path / MANIFEST_FILE)
+    write_text_atomic(
+        archive.path / MANIFEST_FILE, json.dumps(manifest, indent=2, sort_keys=True),
+        mode=0o600, fsync=True,
+    )
 
 
 def _ensure(archive: Archive) -> None:
@@ -166,7 +167,8 @@ def _ensure(archive: Archive) -> None:
     try:
         archive.path.mkdir(mode=0o700)
     except FileExistsError:
-        if archive.path.is_symlink() or not archive.path.is_dir():
+        # lstat: a link at the archive's name is not a directory.
+        if not stat.S_ISDIR(os.lstat(archive.path).st_mode):
             raise
     os.chmod(archive.path, 0o700)
     if _read_manifest(archive.path) is None:
@@ -244,9 +246,7 @@ def archive_rows(
         quoted = [_quote(c) for c in columns]
         aconn.execute(f"CREATE TABLE IF NOT EXISTS {_quote(table)} ({', '.join(quoted)})")
         present = {r[1] for r in aconn.execute(f"PRAGMA table_info({_quote(table)})")}
-        for column in columns:
-            if column not in present:
-                aconn.execute(f"ALTER TABLE {_quote(table)} ADD COLUMN {_quote(column)}")
+        add_columns(aconn, _quote(table), {_quote(c): "" for c in columns if c not in present})
         aconn.execute(
             f"CREATE INDEX IF NOT EXISTS {_quote(table + '__rowid')} ON {_quote(table)}(_rowid)"
         )
@@ -609,7 +609,7 @@ def archive_databases(archive: Archive, source: Path, dest: str) -> str | None:
         raise OSError(errno.EIO, f"{source} holds more than databases ({', '.join(stray[:5])}); left in place")
     target.mkdir(mode=0o700, exist_ok=True)
     for name in databases:
-        src = sqlite3.connect(f"file:{source / name}?mode=ro", uri=True)
+        src = connect_read_only(source / name)
         dst = sqlite3.connect(target / name)
         try:
             src.backup(dst)
