@@ -1234,6 +1234,7 @@ def _feed_event_dict(event, calendar: str) -> dict:
         "description": frame_untrusted(event.description, FEED_LABEL) or None,
         "all_day": event.all_day,
         "timezone": event.timezone or "floating",
+        "recurring": event.recurring,
         "read_only": True,
     }
 
