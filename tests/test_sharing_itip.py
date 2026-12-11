@@ -590,6 +590,273 @@ def _series_ics(*, method="REQUEST", master=True, overrides=_DEFAULT_OVERRIDES,
     return "\r\n".join(lines).encode()
 
 
+# --- merging a message into the stored series ------------------------------
+
+_NY = ZoneInfo("America/New_York")
+_WINDOW = (datetime(2026, 11, 1, tzinfo=timezone.utc), datetime(2026, 12, 15, tzinfo=timezone.utc))
+_MONDAYS = [datetime(2026, 11, d, 9) for d in (2, 9, 16, 23, 30)] + [datetime(2026, 12, 7, 9)]
+
+
+def _master(*, sequence=0, stamp="20261026T090000Z", time="090000", extra=()) -> list[str]:
+    """A weekly Monday standup in New York, six weeks from 2026-11-02."""
+    lines = ["BEGIN:VEVENT", f"UID:{OTHER_UID}", f"SEQUENCE:{sequence}"]
+    if stamp:
+        lines.append(f"DTSTAMP:{stamp}")
+    return lines + [
+        f"DTSTART;TZID=America/New_York:20261102T{time}",
+        f"DTEND;TZID=America/New_York:20261102T{time[:2]}3000",
+        "RRULE:FREQ=WEEKLY;BYDAY=MO;COUNT=6", "SUMMARY:Standup",
+        f"ORGANIZER:mailto:{CORRESPONDENT}", *extra, "END:VEVENT",
+    ]
+
+
+def _override(day: str, *, sequence=0, stamp="20261027T090000Z", start=None, summary="Moved",
+              rid=None, this_and_future=False) -> list[str]:
+    """One occurrence of `_master`, by its original New York date, moved to ``start``."""
+    if rid is None:
+        rng = ";RANGE=THISANDFUTURE" if this_and_future else ""
+        rid = f"RECURRENCE-ID{rng};TZID=America/New_York:{day}T090000"
+    start = start or f"{day}T090000"
+    return ["BEGIN:VEVENT", f"UID:{OTHER_UID}", f"SEQUENCE:{sequence}", f"DTSTAMP:{stamp}", rid,
+            f"DTSTART;TZID=America/New_York:{start}", "DURATION:PT30M",
+            f"SUMMARY:{summary}", "END:VEVENT"]
+
+
+def _message(method: str, *vevents: list[str], zones=("America/New_York",)) -> itip.ItipMessage:
+    lines = ["BEGIN:VCALENDAR", "PRODID:-//Example Corp.//Calendar Server//EN", "VERSION:2.0",
+             f"METHOD:{method}"]
+    for tzid in zones:
+        lines += _zone(tzid)
+    for vevent in vevents:
+        lines += vevent
+    parsed = itip.parse_itip("\r\n".join(lines + ["END:VCALENDAR", ""]).encode())
+    assert parsed is not None and parsed.components
+    return parsed
+
+
+def _fold(*messages, stored=None, status=None):
+    """``messages`` merged in turn, as the writer would store each result."""
+    for message in messages:
+        result = itip.merge_invitation(stored, status, message)
+        if result is not None:
+            stored, status = result.calendar, result.status
+    return stored, status
+
+
+def _listed(calendar: bytes) -> list[tuple[datetime, str]]:
+    found, cut = ics.expand(calendar, *_WINDOW, display_zone=_NY)
+    assert not cut
+    return [(event.start, event.summary) for event in found]
+
+
+def _starts(calendar: bytes) -> list[datetime]:
+    return [start for start, _ in _listed(calendar)]
+
+
+class TestMergeInvitation:
+    """`merge_invitation`: RFC 5546's bookkeeping over the stored calendar, no database."""
+
+    def test_rule_1_a_first_request_stores_the_series_and_its_zone(self):
+        result = itip.merge_invitation(None, None, _message("REQUEST", _master()))
+        assert (result.status, result.sequence) == ("confirmed", 0)
+        assert result.calendar.startswith(b"BEGIN:VCALENDAR")
+        assert b"TZID:America/New_York" in result.calendar
+        assert b"ORGANIZER" not in result.calendar
+        assert _starts(result.calendar) == _MONDAYS
+
+    def test_rule_1_a_replay_or_an_older_master_changes_nothing(self):
+        stored, status = _fold(_message("REQUEST", _master(sequence=1)))
+        assert itip.merge_invitation(stored, status, _message("REQUEST", _master(sequence=1))) is None
+        assert itip.merge_invitation(stored, status, _message("REQUEST", _master(sequence=0))) is None
+        older_stamp = _message("REQUEST", _master(sequence=1, stamp="20261020T090000Z"))
+        assert itip.merge_invitation(stored, status, older_stamp) is None
+
+    def test_rule_1_a_newer_master_replaces_the_series_and_drops_older_overrides(self):
+        stored, _ = _fold(
+            _message("REQUEST", _master(sequence=0)),
+            _message("CANCEL", _override("20261109", sequence=0)),
+            _message("REQUEST", _override("20261116", sequence=0, start="20261117T100000")),
+        )
+        assert datetime(2026, 11, 9, 9) not in _starts(stored)
+
+        update = _message("REQUEST", _master(sequence=2, time="083000",
+                                             extra=["EXDATE;TZID=America/New_York:20261109T083000"]))
+        result = itip.merge_invitation(stored, "confirmed", update)
+        assert (result.status, result.sequence) == ("confirmed", 2)
+        assert b"RECURRENCE-ID" not in result.calendar
+        assert _starts(result.calendar) == [
+            d.replace(minute=30, hour=8) for d in _MONDAYS if d.day != 9]
+
+    def test_rule_1_a_stored_override_newer_than_the_incoming_master_survives(self):
+        cancel = _message("CANCEL", _override("20261109", sequence=1, stamp="20261028T090000Z"))
+        later_request = _message("REQUEST", _master(sequence=1, stamp="20261029T090000Z"))
+        earlier_request = _message("REQUEST", _master(sequence=1, stamp="20261027T090000Z"))
+
+        out_of_order, _ = _fold(cancel, earlier_request)
+        assert _starts(out_of_order) == [d for d in _MONDAYS if d.day != 9]
+
+        superseded, _ = _fold(cancel, later_request)
+        assert _starts(superseded) == _MONDAYS
+        assert b"RECURRENCE-ID" not in superseded
+
+    def test_rule_1_a_newer_request_revives_a_cancelled_series(self):
+        stored, status = _fold(_message("REQUEST", _master(sequence=0)),
+                               _message("CANCEL", _master(sequence=0)))
+        assert status == "cancelled"
+        result = itip.merge_invitation(stored, status, _message("REQUEST", _master(sequence=1)))
+        assert (result.status, result.sequence) == ("confirmed", 1)
+
+    def test_rule_2_an_override_moves_one_occurrence_and_keeps_the_master(self):
+        stored, status = _fold(_message("REQUEST", _master(sequence=0)))
+        moved = _message("REQUEST", _override("20261116", sequence=1, start="20261117T100000"))
+        result = itip.merge_invitation(stored, status, moved)
+        assert (result.status, result.sequence) == ("confirmed", 0)
+        listed = _listed(result.calendar)
+        assert (datetime(2026, 11, 17, 10), "Moved") in listed
+        assert datetime(2026, 11, 16, 9) not in [start for start, _ in listed]
+        assert len(listed) == len(_MONDAYS)
+
+    def test_rule_2_a_stale_or_older_override_is_ignored(self):
+        stored, status = _fold(_message("REQUEST", _master(sequence=2)))
+        stale = _message("REQUEST", _override("20261116", sequence=1))
+        assert itip.merge_invitation(stored, status, stale) is None
+
+        stored, status = _fold(_message("REQUEST", _override("20261116", sequence=2, summary="new",
+                                                             stamp="20261028T090000Z")),
+                               stored=stored, status=status)
+        older = _message("REQUEST", _override("20261116", sequence=2, summary="old",
+                                              stamp="20261027T090000Z"))
+        assert itip.merge_invitation(stored, status, older) is None
+        newer = _message("REQUEST", _override("20261116", sequence=2, summary="newest",
+                                              stamp="20261029T090000Z"))
+        result = itip.merge_invitation(stored, status, newer)
+        assert result.calendar.count(b"RECURRENCE-ID") == 1
+        assert (datetime(2026, 11, 16, 9), "newest") in _listed(result.calendar)
+
+    def test_rule_2_an_invitation_to_one_instance_lists_that_instance(self):
+        result = itip.merge_invitation(None, None, _message("REQUEST", _override("20261116")))
+        assert (result.status, result.sequence) == ("confirmed", 0)
+        assert _listed(result.calendar) == [(datetime(2026, 11, 16, 9), "Moved")]
+
+    def test_rule_2_an_override_does_not_revive_a_cancelled_series(self):
+        stored, status = _fold(_message("REQUEST", _master(sequence=0)),
+                               _message("CANCEL", _master(sequence=0)))
+        result = itip.merge_invitation(stored, status, _message("REQUEST", _override("20261116")))
+        assert result.status == "cancelled"
+
+    def test_rule_3_a_whole_series_cancel_keeps_the_calendar(self):
+        stored, status = _fold(_message("REQUEST", _master(sequence=1)))
+        result = itip.merge_invitation(stored, status, _message("CANCEL", _master(sequence=1)))
+        assert (result.status, result.calendar, result.sequence) == ("cancelled", stored, 1)
+        assert itip.merge_invitation(result.calendar, result.status,
+                                     _message("CANCEL", _master(sequence=2))) is None
+        assert itip.merge_invitation(stored, status, _message("CANCEL", _master(sequence=0))) is None
+
+    def test_rule_3_a_cancel_with_no_row_stores_a_cancelled_series(self):
+        result = itip.merge_invitation(None, None, _message("CANCEL", _master(sequence=3)))
+        assert (result.status, result.sequence) == ("cancelled", 3)
+        assert itip.merge_invitation(result.calendar, result.status,
+                                     _message("REQUEST", _master(sequence=3))) is None
+
+    def test_rule_5_a_cancel_carrying_master_and_instances_is_a_whole_series_cancel(self):
+        stored, status = _fold(_message("REQUEST", _master(sequence=0)))
+        result = itip.merge_invitation(stored, status, _message(
+            "CANCEL", _master(sequence=0), _override("20261109")))
+        assert (result.status, result.calendar) == ("cancelled", stored)
+
+    def test_rule_4_an_instance_cancel_removes_that_occurrence_only(self):
+        stored, status = _fold(_message("REQUEST", _master(sequence=0)))
+        result = itip.merge_invitation(stored, status, _message("CANCEL", _override("20261109")))
+        assert (result.status, result.sequence) == ("confirmed", 0)
+        assert b"STATUS:CANCELLED" in result.calendar
+        assert _starts(result.calendar) == [d for d in _MONDAYS if d.day != 9]
+
+        cancelled_series = itip.merge_invitation(stored, "cancelled",
+                                                 _message("CANCEL", _override("20261109")))
+        assert cancelled_series.status == "cancelled"
+
+    def test_rule_4_a_this_and_future_cancel_removes_the_rest(self):
+        stored, status = _fold(_message("REQUEST", _master(sequence=0)))
+        result = itip.merge_invitation(stored, status, _message(
+            "CANCEL", _override("20261123", this_and_future=True)))
+        assert b"RANGE=THISANDFUTURE" in result.calendar
+        assert _starts(result.calendar) == _MONDAYS[:3]
+
+    def test_rule_4_an_instance_cancel_with_no_row_lists_nothing(self):
+        cancel = _message("CANCEL", _override("20261109", sequence=1, stamp="20261028T090000Z"))
+        result = itip.merge_invitation(None, None, cancel)
+        assert result.status == "confirmed" and _starts(result.calendar) == []
+        assert itip.merge_invitation(result.calendar, result.status, cancel) is None
+
+    def test_one_occurrence_spelled_two_ways_is_one_override(self):
+        stored, status = _fold(_message("REQUEST", _master()),
+                               _message("REQUEST", _override("20261109", summary="first")))
+        utc = _message("REQUEST", _override("20261109", summary="second", stamp="20261028T090000Z",
+                                            rid="RECURRENCE-ID:20261109T140000Z"))
+        result = itip.merge_invitation(stored, status, utc)
+        assert result.calendar.count(b"RECURRENCE-ID") == 1
+        assert (datetime(2026, 11, 9, 9), "second") in _listed(result.calendar)
+
+    def test_one_series_reached_two_ways_is_the_same_bytes(self):
+        master = _message("REQUEST", _master(sequence=1, stamp="20261026T090000Z"))
+        moved = _message("REQUEST", _override("20261116", sequence=1, stamp="20261028T090000Z",
+                                              start="20261117T100000"))
+        cancel = _message("CANCEL", _override("20261123", sequence=1, stamp="20261029T090000Z"))
+        in_order, _ = _fold(master, moved, cancel)
+        reversed_, _ = _fold(cancel, moved, master)
+        assert in_order == reversed_
+        both = _message("REQUEST", _master(sequence=1, stamp="20261026T090000Z"),
+                        _override("20261116", sequence=1, stamp="20261028T090000Z",
+                                  start="20261117T100000"))
+        assert _fold(both, cancel)[0] == in_order
+
+    def test_zones_follow_the_components_that_name_them(self):
+        paris = ["BEGIN:VEVENT", f"UID:{OTHER_UID}", "SEQUENCE:1", "DTSTAMP:20261028T090000Z",
+                 "DTSTART;TZID=Europe/Paris:20261102T150000",
+                 "DTEND;TZID=Europe/Paris:20261102T153000", "RRULE:FREQ=WEEKLY;COUNT=2",
+                 "SUMMARY:Standup", f"ORGANIZER:mailto:{CORRESPONDENT}", "END:VEVENT"]
+        stored, status = _fold(_message("REQUEST", _master(sequence=0)))
+        result = itip.merge_invitation(stored, status, _message("REQUEST", paris,
+                                                                zones=("Europe/Paris",)))
+        assert b"TZID:Europe/Paris" in result.calendar
+        assert b"TZID:America/New_York" not in result.calendar
+
+    def test_an_unreadable_stored_series_yields_to_a_master_only(self, caplog):
+        broken = b"not a calendar at all"
+        result = itip.merge_invitation(broken, "confirmed", _message("REQUEST", _master()))
+        assert _starts(result.calendar) == _MONDAYS
+        assert itip.merge_invitation(broken, "confirmed", _message("CANCEL", _override("20261109")),
+                                     row_id=41) is None
+        assert "41" in caplog.text and "Moved" not in caplog.text
+
+    def test_a_legacy_row_is_replaced_by_the_next_update(self):
+        stored = itip.legacy_calendar(_legacy_row(sequence=2))
+        assert itip.merge_invitation(stored, "confirmed", _message("REQUEST", _master(sequence=2))) is None
+        result = itip.merge_invitation(stored, "confirmed", _message("REQUEST", _master(sequence=3)))
+        assert _starts(result.calendar) == _MONDAYS
+
+    def test_a_reply_changes_nothing(self):
+        assert itip.merge_invitation(None, None, itip.parse_itip(_reply_ics())) is None
+
+    def test_the_bounds(self):
+        stored, status = _fold(_message("REQUEST", _master()))
+        result = itip.merge_invitation(stored, status, _message("REQUEST", _override("20261109")))
+        assert itip.within_bounds(result)
+
+        large = itip.MergeResult(calendar=b"x" * (itip.MAX_SERIES_BYTES + 1), status="confirmed",
+                                 sequence=0)
+        assert not itip.within_bounds(large)
+
+    def test_the_bound_counts_real_overrides(self):
+        overrides = [_override(f"2026{m:02d}{d:02d}", rid=f"RECURRENCE-ID:2026{m:02d}{d:02d}T140000Z")
+                     for m in range(1, 9) for d in range(1, 29)]
+        stored, status = _fold(_message("REQUEST", _master()))
+        result = itip.merge_invitation(stored, status, _message("REQUEST", *overrides))
+        assert result.calendar.count(b"BEGIN:VEVENT") == 1 + len(overrides)
+        assert len(overrides) > itip.MAX_OVERRIDES_PER_SERIES
+        assert not itip.within_bounds(result)
+
+
 # --- the inbound path ------------------------------------------------------
 
 _UIDS = [9000]

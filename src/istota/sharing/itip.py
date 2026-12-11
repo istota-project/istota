@@ -199,6 +199,31 @@ def _tzids(vevent) -> set[str]:
     return found
 
 
+def _identity(vevent) -> tuple[str | None, bool, int, str | None]:
+    """A VEVENT's recurrence key, ``RANGE=THISANDFUTURE``, ``SEQUENCE`` and UTC ``DTSTAMP``.
+
+    Raises ``ValueError`` for an override whose ``RECURRENCE-ID`` cannot be
+    placed, so it is never taken for the master.
+    """
+    raw_rid = vevent.get("RECURRENCE-ID")
+    recurrence_id = None
+    this_and_future = False
+    if raw_rid is not None:
+        recurrence_id, _ = _stored_time(raw_rid)
+        if recurrence_id is None:
+            raise ValueError("unreadable RECURRENCE-ID")
+        params = getattr(raw_rid, "params", None) or {}
+        this_and_future = str(params.get("RANGE", "") or "").strip().upper() == "THISANDFUTURE"
+    dtstamp, _ = _stored_time(vevent.get("DTSTAMP"))
+    if dtstamp is not None and not dtstamp.endswith("Z"):
+        dtstamp = None
+    return recurrence_id, this_and_future, _sequence(vevent), dtstamp
+
+
+def _status_cancelled(vevent) -> bool:
+    return str(vevent.get("STATUS", "") or "").strip().upper() == "CANCELLED"
+
+
 def _components(cal, method: str, uid: str, organizer: str | None,
                 ) -> tuple[tuple[InvitationComponent, ...], tuple[tuple[str, bytes], ...]]:
     """The message's VEVENTs for ``uid`` and ``organizer``, and the zones they name."""
@@ -210,22 +235,8 @@ def _components(cal, method: str, uid: str, organizer: str | None,
         if vevent.get("ORGANIZER") is not None and _address(vevent.get("ORGANIZER")) != organizer:
             continue
         try:
-            raw_rid = vevent.get("RECURRENCE-ID")
-            recurrence_id = None
-            this_and_future = False
-            if raw_rid is not None:
-                recurrence_id, _ = _stored_time(raw_rid)
-                if recurrence_id is None:
-                    # An override we cannot place must not be taken for the master.
-                    continue
-                params = getattr(raw_rid, "params", None) or {}
-                this_and_future = str(params.get("RANGE", "") or "").strip().upper() == "THISANDFUTURE"
-            sequence = _sequence(vevent)
-            dtstamp, _ = _stored_time(vevent.get("DTSTAMP"))
-            if dtstamp is not None and not dtstamp.endswith("Z"):
-                dtstamp = None
-            cancelled = (method == "CANCEL"
-                         or str(vevent.get("STATUS", "") or "").strip().upper() == "CANCELLED")
+            recurrence_id, this_and_future, sequence, dtstamp = _identity(vevent)
+            cancelled = method == "CANCEL" or _status_cancelled(vevent)
             component = InvitationComponent(
                 recurrence_id=recurrence_id, this_and_future=this_and_future,
                 sequence=sequence, dtstamp=dtstamp, cancelled=cancelled,
@@ -538,6 +549,170 @@ def apply_reply(conn: sqlite3.Connection, config, reply: ItipMessage, event: eve
         (partstat, event.id, event.user_id),
     )
     return "applied"
+
+
+# --- merging a message into the stored series ------------------------------
+
+MAX_OVERRIDES_PER_SERIES = 200
+MAX_SERIES_BYTES = 256 * 1024
+
+
+@dataclass(frozen=True)
+class MergeResult:
+    calendar: bytes
+    status: str        # 'confirmed' | 'cancelled'
+    sequence: int
+
+
+def _newer(a: InvitationComponent, b: InvitationComponent) -> bool:
+    """RFC 5546 section 2.1.5: ``SEQUENCE``, then ``DTSTAMP``, a missing stamp the earliest."""
+    return (a.sequence, a.dtstamp or "") > (b.sequence, b.dtstamp or "")
+
+
+def _read_series(stored) -> tuple[InvitationComponent | None, dict[str, InvitationComponent],
+                                  dict[str, bytes]]:
+    """A stored calendar as its master, its overrides by recurrence key, and its zones; raises when unreadable."""
+    from icalendar import Calendar
+
+    cal = Calendar.from_ical(stored)
+    if getattr(cal, "name", "") != "VCALENDAR":
+        raise ValueError("not a calendar")
+    master = None
+    overrides: dict[str, InvitationComponent] = {}
+    for vevent in cal.walk("VEVENT"):
+        recurrence_id, this_and_future, sequence, dtstamp = _identity(vevent)
+        component = InvitationComponent(
+            recurrence_id=recurrence_id, this_and_future=this_and_future, sequence=sequence,
+            dtstamp=dtstamp, cancelled=_status_cancelled(vevent), ical=vevent.to_ical(),
+        )
+        if recurrence_id is None:
+            master = component
+        else:
+            overrides[recurrence_id] = component
+    timezones = {str(tz.get("TZID", "")): tz.to_ical() for tz in cal.walk("VTIMEZONE")}
+    return master, overrides, timezones
+
+
+def _serialize(master: InvitationComponent | None, overrides: dict[str, InvitationComponent],
+               timezones: dict[str, bytes]) -> bytes:
+    """The series in a fixed order (zones by TZID, master, overrides by key), so equal series are equal bytes.
+
+    A zone no component names is left out.
+    """
+    from icalendar import Calendar, Component
+
+    ordered = ([master] if master is not None else []) + [overrides[key] for key in sorted(overrides)]
+    vevents = [Component.from_ical(component.ical) for component in ordered]
+    named: set[str] = set()
+    for vevent in vevents:
+        named |= _tzids(vevent)
+    cal = Calendar()
+    cal.add("prodid", "-//Istota//istota calendar//EN")
+    cal.add("version", "2.0")
+    for tzid in sorted(named & timezones.keys()):
+        cal.add_component(Component.from_ical(timezones[tzid]))
+    for vevent in vevents:
+        cal.add_component(vevent)
+    return cal.to_ical()
+
+
+def _series_sequence(master: InvitationComponent | None,
+                     overrides: dict[str, InvitationComponent]) -> int:
+    if master is not None:
+        return master.sequence
+    return max((o.sequence for o in overrides.values()), default=0)
+
+
+def _apply_overrides(master: InvitationComponent | None, overrides: dict[str, InvitationComponent],
+                     incoming: list[InvitationComponent]) -> dict[str, InvitationComponent]:
+    """Rule 2: an override applies when not older than the master's update and newer than its stored copy."""
+    merged = dict(overrides)
+    for component in incoming:
+        if master is not None and component.sequence < master.sequence:
+            continue
+        current = merged.get(component.recurrence_id)
+        if current is not None and not _newer(component, current):
+            continue
+        merged[component.recurrence_id] = component
+    return merged
+
+
+def merge_invitation(stored: bytes | None, status: str | None, message: ItipMessage, *,
+                     row_id: int | None = None) -> MergeResult | None:
+    """The series after ``message``, or None when the message changes nothing.
+
+    ``stored`` and ``status`` are the row's ``calendar`` and ``status``, both
+    None when there is no row. The RFC 5546 bookkeeping, with no database:
+
+    1. A ``REQUEST`` with a master newer than the stored one replaces the
+       series with the message's components, keeping each stored override
+       newer than the incoming master, and confirms it.
+    2. A ``REQUEST`` of overrides only applies each one not older than the
+       stored master's ``SEQUENCE`` and newer than its stored copy.
+    3. A ``CANCEL`` with a master cancels the series when its ``SEQUENCE`` is
+       at least the stored one; the calendar is kept.
+    4. A ``CANCEL`` of overrides only is rule 2 with every override cancelled
+       (the parser marked them); the status is not changed.
+
+    Does not check `MAX_OVERRIDES_PER_SERIES` or `MAX_SERIES_BYTES`; the
+    writer does, with `within_bounds`. ``row_id`` only names the row in the
+    warning for a stored calendar that no longer parses.
+    """
+    if message.method not in ("REQUEST", "CANCEL") or not message.components:
+        return None
+    incoming_master = next((c for c in message.components if c.recurrence_id is None), None)
+    incoming_overrides = [c for c in message.components if c.recurrence_id is not None]
+
+    master: InvitationComponent | None = None
+    overrides: dict[str, InvitationComponent] = {}
+    timezones: dict[str, bytes] = {}
+    unreadable = False
+    if stored is not None:
+        try:
+            master, overrides, timezones = _read_series(stored)
+        except Exception:  # noqa: BLE001 - written by this function; handled per rule below
+            unreadable = True
+            logger.warning("Received invitation %s: the stored series does not parse", row_id)
+    if unreadable and incoming_master is None:
+        return None
+    before = None if stored is None or unreadable else (_serialize(master, overrides, timezones), status)
+
+    new_status = status if status in ("confirmed", "cancelled") else "confirmed"
+    if message.method == "CANCEL" and incoming_master is not None:
+        if master is None and not overrides:
+            master, overrides = incoming_master, {c.recurrence_id: c for c in incoming_overrides}
+            timezones = dict(message.timezones)
+        elif incoming_master.sequence < _series_sequence(master, overrides):
+            return None
+        new_status = "cancelled"
+    elif incoming_master is not None:
+        if master is not None and not _newer(incoming_master, master):
+            return None
+        kept = {key: o for key, o in overrides.items() if _newer(o, incoming_master)}
+        fresh = {c.recurrence_id: c for c in incoming_overrides}
+        for key, override in kept.items():
+            if key not in fresh or _newer(override, fresh[key]):
+                fresh[key] = override
+        master, overrides = incoming_master, fresh
+        timezones = {**timezones, **dict(message.timezones)}
+        new_status = "confirmed"
+    else:
+        overrides = _apply_overrides(master, overrides, incoming_overrides)
+        timezones = {**timezones, **dict(message.timezones)}
+
+    calendar = _serialize(master, overrides, timezones)
+    if before == (calendar, new_status):
+        return None
+    return MergeResult(calendar=calendar, status=new_status,
+                       sequence=_series_sequence(master, overrides))
+
+
+def within_bounds(result: MergeResult) -> bool:
+    """Whether a merged series is small enough to store."""
+    if len(result.calendar) > MAX_SERIES_BYTES:
+        return False
+    # Our own serialization: a property name always starts a line, never a folded one.
+    return result.calendar.count(b"\nRECURRENCE-ID") <= MAX_OVERRIDES_PER_SERIES
 
 
 # --- invitations other people send -----------------------------------------
