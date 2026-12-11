@@ -37,6 +37,30 @@ def _seed_ledger_with_one_posting(path: Path) -> None:
     )
 
 
+def _seed_balances(path: Path) -> None:
+    path.write_text(
+        '2020-01-01 open Assets:Bank:Checking USD\n'
+        '2020-01-01 open Assets:Bank:Savings USD\n'
+        '2020-01-01 open Expenses:Food USD\n'
+        '2020-01-01 open Income:Salary USD\n'
+        '2020-01-01 open Equity:Opening-Balances USD\n'
+        '2027-06-01 open Assets:Bank:Later USD\n\n'
+        '2025-01-02 * "Opening"\n'
+        '  Assets:Bank:Checking  10000.00 USD\n'
+        '  Assets:Bank:Savings     500.00 USD\n'
+        '  Equity:Opening-Balances\n\n'
+        '2025-05-01 * "Salary"\n'
+        '  Assets:Bank:Checking   1.00 USD\n'
+        '  Income:Salary\n\n'
+        '2025-05-02 * "Fee"\n'
+        '  Expenses:Food   1.00 USD\n'
+        '  Assets:Bank:Checking\n\n'
+        '2026-03-01 * "Lunch"\n'
+        '  Expenses:Food  12.50 USD\n'
+        '  Assets:Bank:Checking\n'
+    )
+
+
 @pytest.fixture
 def make_client(tmp_path: Path):
     def _factory(seed_fn) -> TestClient:
@@ -81,13 +105,75 @@ class TestAccountsRoute:
         assert "Income:Salary" in rows
         assert rows["Income:Salary"] == ""
 
-    def test_year_filter_does_not_inject_unposted_accounts(self, make_client):
+    def test_year_totals_lists_only_accounts_posted_to_that_year(self, make_client):
+        # The taxes settings preview reads the year's postings alone.
         client = make_client(_seed_ledger_with_one_posting)
-        resp = client.get("/api/money/accounts?year=2024")
+        resp = client.get("/api/money/accounts?year=2024&year_totals=true")
         assert resp.status_code == 200
         rows = {r["account"]: r["sum(position)"] for r in resp.json()["accounts"]}
         assert "Expenses:Food" in rows
         assert "Income:Salary" not in rows
+
+    def test_year_lists_every_account_open_by_its_end(self, make_client):
+        client = make_client(_seed_ledger_with_one_posting)
+        resp = client.get("/api/money/accounts?year=2024")
+        assert resp.status_code == 200
+        rows = {r["account"]: r["sum(position)"] for r in resp.json()["accounts"]}
+        assert rows["Income:Salary"] == ""
+        assert "Equity:Opening-Balances" in rows
+
+    def test_year_balance_sheet_accounts_show_the_balance(self, make_client):
+        client = make_client(_seed_balances)
+        rows = {
+            r["account"]: r["sum(position)"]
+            for r in client.get("/api/money/accounts?year=2026").json()["accounts"]
+        }
+        # A balance, not the year's -12.50 of movement.
+        assert rows["Assets:Bank:Checking"].strip() == "9987.50 USD"
+        # Untouched this year, still listed with its balance.
+        assert rows["Assets:Bank:Savings"].strip() == "500.00 USD"
+        assert rows["Equity:Opening-Balances"].strip() == "-10500.00 USD"
+        # Income and expenses stay the year's total.
+        assert rows["Expenses:Food"].strip() == "12.50 USD"
+        assert rows["Income:Salary"] == ""
+        # Opened after the year: not part of it.
+        assert "Assets:Bank:Later" not in rows
+
+    def test_current_year_balance_stops_at_the_users_today(self, make_client, monkeypatch):
+        import datetime as dt
+
+        from istota.money import routes
+
+        seen = []
+
+        def users_today(request, username):
+            seen.append(username)
+            return dt.date(2026, 3, 1)
+
+        # The user's date, not the server's: by the server's clock the
+        # posting below has already happened.
+        monkeypatch.setattr(routes, "_resolve_today", users_today)
+
+        def seed(path):
+            path.write_text(
+                '2026-01-01 open Assets:Bank USD\n'
+                '2026-01-01 open Equity:Opening USD\n\n'
+                '2026-03-02 * "Scheduled"\n'
+                '  Assets:Bank  5.00 USD\n'
+                '  Equity:Opening\n'
+            )
+
+        client = make_client(seed)
+        rows = {
+            r["account"]: r["sum(position)"]
+            for r in client.get("/api/money/accounts?year=2026").json()["accounts"]
+        }
+        assert seen == ["alice"]
+        assert rows["Assets:Bank"] == ""
+
+    def test_year_out_of_range_is_refused(self, make_client):
+        client = make_client(_seed_balances)
+        assert client.get("/api/money/accounts?year=9999").status_code == 400
 
     def test_results_sorted_by_account(self, make_client):
         client = make_client(_seed_empty_ledger)

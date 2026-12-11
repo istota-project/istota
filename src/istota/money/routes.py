@@ -272,16 +272,38 @@ async def api_me(user: dict = Depends(require_auth)):
 
 @router.get("/accounts")
 async def api_accounts(
+    request: Request,
     ledger: str | None = None,
     year: int | None = None,
+    year_totals: bool = False,
+    user: dict = Depends(require_auth),
     user_ctx: UserContext = Depends(get_user_config),
 ):
-    """Return account tree with balances for the authenticated user."""
-    from istota.money.core.ledger import list_open_accounts, run_bean_query
+    """Return account tree with balances for the authenticated user.
+
+    With ``year``, balance-sheet accounts are their balance at the year's end
+    and income and expenses the year's total (ISSUE-1233). ``year_totals``
+    sums only the year's postings instead, for every account, and lists only
+    accounts posted to: what the taxes settings preview matches against.
+    """
+    from istota.money.core.ledger import (
+        YearOutOfRange, account_rows_for_year, list_open_accounts, run_bean_query,
+    )
 
     ledger_path = _resolve_user_ledger(user_ctx, ledger)
     if not ledger_path:
         return JSONResponse({"error": "ledger not found"}, status_code=404)
+
+    if year and not year_totals:
+        try:
+            rows = account_rows_for_year(
+                ledger_path, year, today=_resolve_today(request, user["username"]),
+            )
+        except YearOutOfRange as e:
+            return JSONResponse({"status": "error", "error": str(e)}, status_code=400)
+        except ValueError as e:
+            return JSONResponse({"status": "error", "error": str(e)}, status_code=500)
+        return {"status": "ok", "accounts": rows}
 
     where = f" WHERE year = {int(year)}" if year else ""
     bql = f"SELECT account, sum(position){where} GROUP BY account ORDER BY account"

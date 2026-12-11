@@ -86,7 +86,11 @@
     const current = yearTotalsLoads.next();
     let rows: AccountRow[] | null = null;
     try {
-      const response = await getAccounts({ ledger: $selectedLedger || undefined, year: taxYear });
+      const response = await getAccounts({
+        ledger: $selectedLedger || undefined,
+        year: taxYear,
+        yearTotals: true,
+      });
       rows = response.accounts;
     } catch {
       rows = null;

@@ -72,13 +72,21 @@ export interface TransactionsResponse {
   per_page: number;
 }
 
+/**
+ * Accounts with their figures. With `year`, balance-sheet accounts are their
+ * balance at the year's end (today in the current year) and income and
+ * expenses the year's total. `yearTotals` instead sums only the year's
+ * postings and lists only accounts posted to that year.
+ */
 export async function getAccounts(opts?: {
   ledger?: string;
   year?: number;
+  yearTotals?: boolean;
 }): Promise<AccountsResponse> {
   const params = new URLSearchParams();
   if (opts?.ledger) params.set('ledger', opts.ledger);
   if (opts?.year) params.set('year', String(opts.year));
+  if (opts?.yearTotals) params.set('year_totals', 'true');
   const qs = params.toString();
   return apiFetch<AccountsResponse>(`/accounts${qs ? '?' + qs : ''}`);
 }

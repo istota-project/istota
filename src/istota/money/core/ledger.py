@@ -112,13 +112,16 @@ def check(ledger_path: Path) -> dict:
         }
 
 
-def list_open_accounts(ledger_path: Path, *, strict: bool = False) -> list[str]:
+def list_open_accounts(
+    ledger_path: Path, *, strict: bool = False, opened_before: date | None = None,
+) -> list[str]:
     """Return all accounts opened in the ledger via ``open`` directives.
 
     Useful when bean-query's posting-based aggregations miss accounts that
     have been opened but not yet posted to — a freshly seeded ledger has
     open directives and zero transactions, so
     ``SELECT account, sum(position) GROUP BY account`` returns no rows.
+    ``opened_before`` leaves out accounts opened on or after that date.
     """
     from beancount.core.data import Open
 
@@ -127,7 +130,44 @@ def list_open_accounts(ledger_path: Path, *, strict: bool = False) -> list[str]:
     entries, errors, _options = load_ledger(ledger_path)
     if strict and errors:
         raise ValueError("Payment detection ledger has errors; fix the ledger before selecting an account")
-    return sorted({e.account for e in entries if isinstance(e, Open)})
+    return sorted({
+        e.account for e in entries
+        if isinstance(e, Open) and (opened_before is None or e.date < opened_before)
+    })
+
+
+class YearOutOfRange(ValueError):
+    """A year whose end no date can represent."""
+
+
+def account_rows_for_year(ledger_path: Path, year: int, *, today: date) -> list[dict]:
+    """Every account for one year, as the Accounts page shows it.
+
+    Income and expenses are the year's total. Every other account is its
+    balance at the end of the year, or at the end of ``today`` in the current
+    year. An account open by then with nothing to show is listed with an empty
+    sum. A year with no representable end is :class:`YearOutOfRange`.
+    """
+    try:
+        year_end = date(int(year) + 1, 1, 1)
+    except (ValueError, OverflowError):
+        raise YearOutOfRange(f"Year out of range: {year}") from None
+    bound = year_end
+    if int(year) == today.year:
+        bound = today + timedelta(days=1)
+    rows = run_bean_query(
+        ledger_path,
+        "SELECT account, sum(position) WHERE"
+        f" (account ~ '^(Income|Expenses):' AND year = {int(year)})"
+        f" OR (account !~ '^(Income|Expenses):' AND date < {bound.isoformat()})"
+        " GROUP BY account",
+    )
+    seen = {r["account"] for r in rows}
+    for account in list_open_accounts(ledger_path, opened_before=bound):
+        if account not in seen:
+            rows.append({"account": account, "sum(position)": ""})
+    rows.sort(key=lambda r: r["account"])
+    return rows
 
 
 def _sanitize_bql_string(value: str) -> str:
