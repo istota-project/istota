@@ -10,7 +10,8 @@ works across brains.
 unmeasured when no usage row for its task has `has_totals = 1`: either no
 row was written at all or the run ended before a result frame, which `usage.telemetry` records with `has_totals = 0`. Its cost counts
 as zero; `max_wakes` still binds, so an unmeasured brain cannot run forever. A
-wake that ended `not_active` never reached a brain and is not counted.
+wake that ended `not_active` never reached a brain and is not counted, toward
+`max_wakes` included (ISSUE-1146); an open wake is.
 
 **The floor for one more wake** (ISSUE-853). A wake may overshoot the budget,
 so starting one with less left than any wake has ever cost is certain to.

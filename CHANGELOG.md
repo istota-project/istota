@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A wake turned away at pickup no longer uses up an assignment's wakes.** Pausing an assignment while its wake waited to run ended that wake without running anything, yet it still counted toward the wake budget, so the assignment paused for budget one wake early, and an assignment with one wake could not be resumed. Such a wake no longer counts, and the Assignments page and notices show the same number.
 - **`istota-stack update` no longer moves a stack that follows main back to the last release.** With no tag it now leaves a deployment on a later commit than the newest release as it is, says so, and names `update --unsigned latest` and `update <tag>`. Before, it installed the release over every fix merged since.
 - **The browser stays down after `istota-stack down`.** The browser watchdog read the removed container as unhealthy, sent an alert and started the browser again two minutes later. It now does nothing while the stack's daemon is not running or there is no browser container.
 - **The example config states the real pending-task timeout.** `config.example.toml` called 24 hours the default for failing a task stuck in the queue and set it, while the default is 2, so a config copied from it waited a day before telling the user. It now says and sets 2.

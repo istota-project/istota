@@ -123,7 +123,7 @@ USER MEMORY: alice prefers terse answers.
 
 ## Wake
 
-Wake 2 (work), because something arrived in its inbox. Spent $0.00 of $20.00; this is wake 2 of 40. No deadline. 1 earlier wake(s) ran on a brain that reports no cost.
+Wake 2 (work), because something arrived in its inbox. Spent $0.00 of $20.00 and 2 of 40 wakes, this one included. No deadline. 1 earlier wake(s) ran on a brain that reports no cost.
 
 From the host:
 - Target "installer-c-portal" has failed 3 times in a row; do not retry it the same way. Try a different approach or hand it to the user.
