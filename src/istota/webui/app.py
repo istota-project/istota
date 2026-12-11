@@ -20869,13 +20869,9 @@ def _location_delete_place(db_path: str, place_id: int) -> bool:
     from istota.location import db as location_db
 
     with location_db.connect(db_path) as conn:
-        place = location_db.get_place_by_id(conn, place_id)
-        if not place:
-            return False
-        location_db.nullify_place_on_pings(conn, place_id)
-        location_db.delete_place_by_id(conn, place_id)
+        deleted = location_db.delete_place_by_id(conn, place_id)
         conn.commit()
-        return True
+        return deleted
 
 
 @api_router.get("/map/basemap")
