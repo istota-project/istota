@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A subtask's answer goes where its parent's would.** A subtask file a task wrote could name any room as the answer's destination, including another user's private chat, so text injected into a web page or an email could send one user's content to someone else. The file's destination is now ignored, and a priority outside 1 to 10 falls back to 5.
 - **A Google connection that Google has revoked or expired no longer shows as connected.** The settings card says to reconnect, the bell tells the user once, and Istota stops retrying the dead token every few minutes. Network errors and Google outages still count as temporary.
 - **A bare YES or NO in your WhatsApp chat no longer cancels a scheduled job's question there.** It answers the chat's own question even when a job asked one later, and with only the job's question waiting it leaves it waiting and replies with the `!confirm <id> yes|no` that answers it.
 - **A turn that cannot reach your files or mail is no longer told it can.** A text, someone else's email, a guest's message and a shared briefing's research run without your files, and all but the email without mail, but their instructions still said where your files live and how to send email. Those lines now appear only on a turn that can use them.
