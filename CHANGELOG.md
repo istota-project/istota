@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A link in a chat notification no longer shows a stray digit.** When a reply held a web address with an escaped character or a bit of code in it, such as `report\_2026`, the iOS lock-screen preview showed a wrong address with a digit where that character belonged. The preview now shows the address as written.
 - **Joining a room with history no longer inflates the app badge.** After someone added you to a web room that already had messages, or you joined a Talk or WhatsApp group the bot was already in, the iOS app icon counted every earlier message in that room as unread until the web room list next loaded and showed them as read. Messages from before you joined now count as read from the moment you join.
 - **A new user no longer gets two `general` rooms.** When two messages for someone with no web room arrived at once, such as an alert and a task's answer, or an alert while they opened chat for the first time, each made its own `general`, and later alerts went to one of them. The second now waits and uses the room the first one made.
 - **Upgrading from before v0.41 sets each user's default room on the first start.** The step that records the room you already receive alerts in failed on that start and only ran at the next restart, so it could pick a different room, or overwrite a default you had cleared in between. It now runs on the upgrade's first start.
