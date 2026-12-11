@@ -492,7 +492,9 @@ def read_entries(conn: sqlite3.Connection) -> list[WorkEntry]:
     return entries
 
 
-def _invoice_from_row(row, entry_uids: list[str]) -> InvoiceRecord:
+def _invoice_from_row(
+    row, entry_uids: list[str], issued_lines: dict[str, dict] | None = None,
+) -> InvoiceRecord:
     return InvoiceRecord(
         number=row["number"],
         client=row["client"],
@@ -511,6 +513,7 @@ def _invoice_from_row(row, entry_uids: list[str]) -> InvoiceRecord:
         created_at=row["created_at"],
         entry_uids=entry_uids,
         income_lines=json.loads(row["income_lines"] or "{}"),
+        issued_lines=dict(issued_lines or {}),
     )
 
 
@@ -522,19 +525,24 @@ def read_invoices(
 ) -> list[InvoiceRecord]:
     """Every invoice row, by number, each with all the entries it covered."""
     lines: dict[str, list[str]] = {}
+    issued: dict[str, dict[str, dict]] = {}
     for row in conn.execute(
-        "SELECT l.invoice_number, l.entry_uid FROM invoice_lines l "
+        "SELECT l.invoice_number, l.entry_uid, l.line FROM invoice_lines l "
         "JOIN work_entries e ON e.uid = l.entry_uid "
         "ORDER BY e.date, e.created_at, e.uid"
     ):
         lines.setdefault(row["invoice_number"], []).append(row["entry_uid"])
+        if row["line"] is not None:
+            issued.setdefault(row["invoice_number"], {})[row["entry_uid"]] = json.loads(row["line"])
     records = []
     for row in conn.execute("SELECT * FROM invoices ORDER BY number"):
         if client and row["client"].lower() != client.lower():
             continue
         if not include_voided and row["status"] == "voided":
             continue
-        records.append(_invoice_from_row(row, lines.get(row["number"], [])))
+        records.append(_invoice_from_row(
+            row, lines.get(row["number"], []), issued.get(row["number"], {}),
+        ))
     return records
 
 
@@ -593,12 +601,15 @@ def create_invoice(
     manual: bool = False,
     created_at: str | None = None,
     income_lines: dict[str, float] | None = None,
+    lines: dict[str, dict] | None = None,
 ) -> None:
     """Insert an open invoice and an active line per entry, on the caller's transaction.
 
     ``income_lines`` is the total split by income account
     (:func:`istota.money.core.invoicing.invoice_income_lines`), what a payment
-    posts.
+    posts. ``lines`` is each entry's line as issued, by uid
+    (:func:`istota.money.core.invoicing.line_snapshots`); an entry without one
+    is stored with no snapshot and shown at the current rates.
 
     An unknown uid is a ``ValueError``; an entry that already has an active
     line, or a number already issued, is an ``sqlite3.IntegrityError``. The
@@ -618,9 +629,11 @@ def create_invoice(
          json.dumps(income_lines or {}, sort_keys=True)),
     )
     for uid in uids:
+        line = (lines or {}).get(uid)
         conn.execute(
-            "INSERT INTO invoice_lines (invoice_number, entry_uid, active) VALUES (?, ?, 1)",
-            (number, uid),
+            "INSERT INTO invoice_lines (invoice_number, entry_uid, active, line) "
+            "VALUES (?, ?, 1, ?)",
+            (number, uid, json.dumps(line, sort_keys=True) if line is not None else None),
         )
 
 
@@ -699,6 +712,7 @@ def _attach(
     """
     from istota.money.core.invoicing import (  # noqa: PLC0415
         client_config_key, entry_entity_key, invoice_income_lines, invoice_total,
+        line_snapshots,
     )
 
     all_entries = read_entries(conn)
@@ -748,6 +762,16 @@ def _attach(
         "UPDATE invoices SET total = ?, income_lines = ? WHERE number = ?",
         (total, json.dumps(lines, sort_keys=True), number),
     )
+    # A hand assignment reprices the invoice, and its lines with the total,
+    # so they keep adding up to it (ISSUE-1230).
+    snapshots = line_snapshots(covered, services)
+    for entry in covered:
+        line = snapshots.get(entry.uid)
+        conn.execute(
+            "UPDATE invoice_lines SET line = ? "
+            "WHERE invoice_number = ? AND entry_uid = ? AND active = 1",
+            (json.dumps(line, sort_keys=True) if line is not None else None, number, entry.uid),
+        )
     return len(wanted)
 
 
@@ -924,6 +948,22 @@ def _remove(
 
 def _listed_uids(conn: sqlite3.Connection) -> set[str]:
     return {r["entry_uid"] for r in conn.execute("SELECT DISTINCT entry_uid FROM invoice_lines")}
+
+
+def billed_line_amounts(
+    data_dir: Path, *, conn: sqlite3.Connection | None = None,
+) -> dict[str, float]:
+    """What each invoiced entry billed, by uid, from its active line's snapshot.
+
+    An entry on an invoice issued before line snapshots is absent (ISSUE-1230).
+    """
+    with _reading(data_dir, conn) as c:
+        return {
+            r["entry_uid"]: float(json.loads(r["line"])["amount"])
+            for r in c.execute(
+                "SELECT entry_uid, line FROM invoice_lines WHERE active = 1 AND line IS NOT NULL"
+            )
+        }
 
 
 def listed_entry_uids(data_dir: Path, *, conn: sqlite3.Connection | None = None) -> set[str]:
@@ -1270,15 +1310,14 @@ def get_invoice(
         row = _invoice_row(c, invoice_number)
         if row is None:
             return None
-        uids = [
-            r["entry_uid"] for r in c.execute(
-                "SELECT l.entry_uid FROM invoice_lines l "
-                "JOIN work_entries e ON e.uid = l.entry_uid "
-                "WHERE l.invoice_number = ? ORDER BY e.date, e.created_at, e.uid",
-                (invoice_number,),
-            )
-        ]
-        return _invoice_from_row(row, uids)
+        rows = c.execute(
+            "SELECT l.entry_uid, l.line FROM invoice_lines l "
+            "JOIN work_entries e ON e.uid = l.entry_uid "
+            "WHERE l.invoice_number = ? ORDER BY e.date, e.created_at, e.uid",
+            (invoice_number,),
+        ).fetchall()
+        issued = {r["entry_uid"]: json.loads(r["line"]) for r in rows if r["line"] is not None}
+        return _invoice_from_row(row, [r["entry_uid"] for r in rows], issued)
 
 
 def list_invoices(
