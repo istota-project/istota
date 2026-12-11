@@ -716,12 +716,13 @@ def _earner_figures(
 ) -> dict:
     """One spouse's annualized income and their own Schedule SE.
 
-    SE income annualizes by 12 / months; a loss stays at its YTD figure. W-2
-    wages and withholding project from ``months`` to the earner's own
-    ``w2_months``, never below YTD. Box 3 left unset is box 1.
+    SE income annualizes by 12 / months, a loss the same as a profit, as Form
+    2210 Schedule AI annualizes all income (ISSUE-1258). W-2 wages and
+    withholding project from ``months`` to the earner's own ``w2_months``,
+    never below YTD. Box 3 left unset is box 1.
     """
     se_ytd = earner.se_income_ytd
-    se_annualized = max(se_ytd, se_ytd * (12 / months))
+    se_annualized = se_ytd * (12 / months)
     ss_wages_ytd = earner.wages if earner.ss_wages is None else earner.ss_wages
     wages_annualized = _project_full_year(earner.wages, months, earner.w2_months)
     ss_wages_annualized = _project_full_year(ss_wages_ytd, months, earner.w2_months)
