@@ -13384,6 +13384,11 @@ def track_istota_file_task(
     return cursor.fetchone()[0]
 
 
+def delete_istota_file_task(conn: sqlite3.Connection, istota_task_id: int) -> None:
+    """Drop a finished run's row, so the same text can be tracked again (#1174)."""
+    conn.execute("DELETE FROM istota_file_tasks WHERE id = ?", (istota_task_id,))
+
+
 def get_istota_file_task(conn: sqlite3.Connection, istota_task_id: int) -> IstotaFileTask | None:
     """Get a TASKS.md file task by its ID."""
     cursor = conn.execute(

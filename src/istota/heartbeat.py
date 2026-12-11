@@ -676,28 +676,35 @@ _DUE_MARKER = re.compile(
 
 def _check_task_deadline(check: HeartbeatCheck, config: "Config", user_id: str) -> CheckResult:
     """
-    Check for overdue tasks from TASKS.md.
+    Check a file of the user's for overdue items.
+
+    Never TASKS.md (#1176): that file is the bot's inbox, and its poller runs
+    every open line as a request within one poll.
 
     Config fields:
-        source: "file" (only supported option currently)
+        path: Nextcloud path to the file, inside ``/Users/<you>/``
         warn_hours_before: Hours before deadline to warn (default: 24)
     """
     warn_hours_before = check.config.get("warn_hours_before", CHECK_CONFIG_DEFAULTS["task-deadline"]["warn_hours_before"])
+    file_path = check.config.get("path", "")
+
+    if not file_path or not isinstance(file_path, str):
+        return CheckResult(healthy=False, message="No path configured")
 
     if not config.has_workspace:
         return CheckResult(healthy=False, message="Task deadline check requires mount")
 
+    # The rule `file-watch` and a CRON.md `prompt_file` follow (ISSUE-596), and
+    # like `file-watch` a refusal reads as not found, so it discloses nothing.
+    from .storage import read_owner_text  # noqa: PLC0415 - import cycle
 
-    # Same hardening, same directory (ISSUE-339). A refusal is reported as a
-    # failed check rather than as "no file": a planted inode at TASKS.md is a
-    # condition an operator should see, and reporting healthy would hide it.
-    from .storage import read_user_config_file  # noqa: PLC0415 - import cycle
-
-    content = read_user_config_file(config, user_id, "TASKS.md")
+    content, _refusal, _definitive = read_owner_text(config, user_id, file_path)
     if content is None:
-        return CheckResult(healthy=False, message="Error reading TASKS.md")
-    if not content:
-        return CheckResult(healthy=True, message="No TASKS.md file")
+        return CheckResult(
+            healthy=False,
+            message=f"File not found: {file_path}",
+            details={"path": file_path},
+        )
 
     # A task is due through the end of its date in the user's own zone: it
     # warns from `warn_hours_before` ahead of the date's start and turns
@@ -1146,6 +1153,24 @@ def check_heartbeats(conn, config: "Config") -> list[str]:
     return checked_users
 
 
+def inactive_reason(check_type: str, check_config: dict) -> str | None:
+    """Why the sweep skips a check without running it or alerting, else None.
+
+    A `task-deadline` check with no `path` read TASKS.md until #1176 and now
+    has nothing to read. It stays quiet rather than alerting on every cooldown
+    after an upgrade; the sweep's log and `istota apply` say so instead.
+    """
+    if check_type == "task-deadline":
+        path = check_config.get("path")
+        if not isinstance(path, str) or not path:
+            return "task-deadline has no path"
+    return None
+
+
+# (user_id, check name) pairs already reported inactive by this process.
+_reported_inactive: set[tuple[str, str]] = set()
+
+
 def _run_user_heartbeat_checks(
     conn, config: "Config", user_id: str,
     settings: HeartbeatSettings, checks: list[HeartbeatCheck],
@@ -1155,6 +1180,15 @@ def _run_user_heartbeat_checks(
     user_tz = config.resolve_user_timezone(user_id, conn=conn)
 
     for check in checks:
+        reason = inactive_reason(check.type, check.config)
+        if reason is not None:
+            if (user_id, check.name) not in _reported_inactive:
+                _reported_inactive.add((user_id, check.name))
+                logger.warning(
+                    "Heartbeat check %r for user %s is inactive: %s",
+                    check.name, user_id, reason,
+                )
+            continue
         try:
             _run_one_heartbeat_check(conn, config, user_id, check, settings, user_tz)
         except Exception:

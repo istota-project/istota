@@ -246,6 +246,7 @@ def update_task_in_file(
     result_summary: str | None = None,
     error_message: str | None = None,
     timestamp: str | None = None,
+    markers: tuple[str, ...] = (STATUS_PENDING, STATUS_IN_PROGRESS),
 ) -> str:
     """
     Update a task's status in the file content.
@@ -258,6 +259,9 @@ def update_task_in_file(
         error_message: Error message for failed tasks
         timestamp: The marker's ``YYYY-MM-DD HH:MM``, in the user's zone
             (`_user_zone`); the host's clock when not given
+        markers: The checkbox markers a line must carry to be rewritten. Only
+            open lines by default: a finished line is the record of an
+            earlier run of the same text (#1174)
 
     Returns:
         Updated file content
@@ -267,7 +271,7 @@ def update_task_in_file(
 
     for line in lines:
         match = TASK_PATTERN.match(line)
-        if match:
+        if match and match.group(2) in markers:
             indent = match.group(1)
             task_content = match.group(3).strip()
             line_hash = compute_content_hash(task_content)
@@ -363,21 +367,35 @@ def _poll_user_tasks_file_locked(config: Config, user_id: str, file_path: str) -
 
     with db.get_db(config.db_path) as conn:
         zone = _user_zone(config, user_id, conn=conn)
+        # Markers first: a pending line below may replace the row they read.
         for parsed_task in parsed_tasks:
             if parsed_task.status == 'in_progress':
                 updated_content, applied = _apply_finished_marker(
                     conn, updated_content, parsed_task, user_id, file_path, zone,
                 )
                 file_updated = file_updated or applied
-                continue
 
+        for parsed_task in parsed_tasks:
             if parsed_task.status != 'pending':
                 continue
 
-            # Check if already tracked
-            if db.is_istota_task_tracked(conn, user_id, parsed_task.content_hash):
-                continue
-            if _ran_under_the_old_pattern(conn, user_id, parsed_task):
+            tracked = db.get_istota_file_task_by_hash(
+                conn, user_id, parsed_task.content_hash,
+            )
+            if tracked is not None:
+                if not _earlier_run_finished(conn, tracked):
+                    # The `[~]` this run's poll wrote was lost: write it again,
+                    # or a lost completion write would leave the line open
+                    # under a finished row, which reads as a new request.
+                    remarked = update_task_in_file(
+                        updated_content, parsed_task.content_hash, 'in_progress',
+                    )
+                    file_updated = file_updated or remarked != updated_content
+                    updated_content = remarked
+                    continue
+                # A line added again, or unticked, after its run is a new request.
+                db.delete_istota_file_task(conn, tracked.id)
+            elif _ran_under_the_old_pattern(conn, user_id, parsed_task):
                 continue
 
             # Create the main task
@@ -417,8 +435,25 @@ def _poll_user_tasks_file_locked(config: Config, user_id: str, file_path: str) -
             logger.debug("Updated %s with %d new task(s)", file_path, len(created_task_ids))
         except Exception as e:
             logger.error("Error updating %s for %s: %s", file_path, user_id, e)
+            _poll_again(config, user_id)
 
     return created_task_ids
+
+
+def _earlier_run_finished(conn, tracked: db.IstotaFileTask) -> bool:
+    """Whether the run this row tracks is over, so its text may run again.
+
+    While its task is queued or running the row is what stops a poll whose
+    `[~]` write failed from queueing the same line twice. A cancelled task,
+    and one the scheduler's reapers failed, post nothing back, so the row
+    stays `pending`; a task gone from `tasks` finished long ago.
+    """
+    if tracked.status in ('completed', 'failed'):
+        return True
+    if tracked.task_id is None:
+        return True
+    task = db.get_task(conn, tracked.task_id)
+    return task is None or task.status in ('failed', 'cancelled')
 
 
 def _ran_under_the_old_pattern(conn, user_id: str, parsed_task: ParsedTask) -> bool:
@@ -443,9 +478,10 @@ def _apply_finished_marker(
     timeout, a refused write) is still known here, and the poll applies it
     under the lock on its next pass.
 
-    Only while the task itself is still in `tasks`: rows in `istota_file_tasks`
-    are never deleted, so without that bound a `[~]` typed by hand months later
-    over the same text would be answered with the old result.
+    Only while the task itself is still in `tasks`: a row in `istota_file_tasks`
+    is deleted only when its text runs again, so without that bound a `[~]`
+    typed by hand months later over the same text would be answered with the
+    old result.
     """
     row = db.get_istota_file_task_by_hash(conn, user_id, parsed_task.content_hash)
     if row is None or row.file_path != file_path or row.task_id is None:
@@ -455,14 +491,15 @@ def _apply_finished_marker(
     if db.get_task(conn, row.task_id) is None:
         return content, False
     stamp = _local_minute(row.completed_at, zone)
+    in_progress = (STATUS_IN_PROGRESS,)
     if row.status == 'completed':
         return update_task_in_file(
             content, row.content_hash, 'completed',
-            result_summary=row.result_summary, timestamp=stamp,
+            result_summary=row.result_summary, timestamp=stamp, markers=in_progress,
         ), True
     return update_task_in_file(
         content, row.content_hash, 'failed',
-        error_message=row.error_message, timestamp=stamp,
+        error_message=row.error_message, timestamp=stamp, markers=in_progress,
     ), True
 
 
