@@ -1,0 +1,19 @@
+# Negative control for the skill plugins' image half: the shipped image with
+# the `.pth` that put /app/plugins/installed/site on every interpreter of the
+# venv put back, which is the shape #1257 removed.
+#
+# The sync and the loading do not need it (the sync installs into a directory
+# it names, the loading adds the tree itself), so both stay green; only the two
+# witnesses that the tree is on no interpreter's path go red.
+#
+#   docker build -f docker/test/Dockerfile.plugins-pth --build-arg BASE=<image tag> \
+#       -t istota-test/plugins-pth:<suffix> docker/test
+#
+# Expected: tests/image/test_plugins.py::TestTheImage::test_no_pth_names_the_plugins_tree
+# and TestTheSyncedTreeLoads::test_a_plain_interpreter_cannot_import_the_plugin
+# fail, and nothing in TestTheSyncOneShot nor test_skills_list_shows_the_plugin does.
+ARG BASE
+FROM ${BASE}
+
+RUN echo /app/plugins/installed/site \
+        > "$(/app/.venv/bin/python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')/istota-plugins.pth"

@@ -313,6 +313,58 @@ class TestTheBrowserStillHonoursThePassword:
         assert list(tmp_path.iterdir()) == []
 
 
+class TestEveryInstallHasAPassword:
+    """#1245: on the local VM, Lima forwards the guest's loopback 6080 to the
+    Mac's, so a console with no password was open to every process on the Mac.
+    Each install generates a VNC password, kept as a secret file the browser
+    alone mounts, and both the noVNC page and the admin console ask for it."""
+
+    NAME = "istota_browser_vnc_password"
+
+    def _services(self):
+        return yaml.safe_load(COMPOSE_SOURCES["docker-full"].read_text())["services"]
+
+    def test_the_browser_mounts_it_and_nothing_else_does(self):
+        services = self._services()
+        holders = sorted(name for name, service in services.items()
+                         if self.NAME in (service.get("secrets") or []))
+        assert holders == ["browser"]
+
+    def test_it_is_generated_rather_than_asked_for(self):
+        from istota import setup_wizard
+
+        assert self.NAME in setup_wizard.SECRET_NAMES
+        assert self.NAME in setup_wizard.GENERATED_SECRETS
+        assert self.NAME in setup_wizard.BROWSER_ONLY_SECRETS
+
+    def test_setup_generates_one_x11vnc_takes_and_a_re_run_keeps_it(self, monkeypatch, tmp_path):
+        from istota import setup_wizard
+
+        answers = setup_wizard.ContainerAnswers()
+        setup_wizard._carry_forward_browser_vnc_password(answers, tmp_path)
+        password = answers.browser_vnc_password
+        # VNC authentication reads eight characters and no more.
+        assert re.fullmatch(r"[A-Za-z0-9]{8}", password), password
+        module = _load_pool(monkeypatch, tmp_path / "shm")
+        inst = module.BrowserInstance("alice", "/unused", ":100", 9300, 5900, 0)
+        module._write_vnc_password_file(inst, password)
+
+        (tmp_path / self.NAME).write_text("Kept1234\n")
+        setup_wizard._carry_forward_browser_vnc_password(answers, tmp_path)
+        assert answers.browser_vnc_password == "Kept1234"
+        assert setup_wizard.container_secret_values(answers)[self.NAME] == "Kept1234"
+
+    def test_the_entrypoint_hands_the_file_to_x11vnc_unless_the_operator_set_one(self):
+        text = ENTRYPOINT.read_text()
+        assert f"/run/secrets/{self.NAME}" in text
+        block = text[text.index(f"/run/secrets/{self.NAME}"):text.index("exec tini")]
+        assert 'if [ -z "${VNC_PASSWORD:-}" ]' in block
+        assert "export VNC_PASSWORD" in block
+        # Exported where the API token is, after websockify and the proxy started.
+        assert text.index("export VNC_PASSWORD") > text.index("websockify --web")
+        assert text.index("export VNC_PASSWORD") > text.index("egress_proxy.py")
+
+
 class TestTheseAssertionsCanFail:
     """Each check above asserts over template text, and reading one tells you
     little about whether it can go red."""

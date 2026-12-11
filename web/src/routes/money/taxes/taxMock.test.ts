@@ -293,3 +293,16 @@ it("counts a spouse's business loss as zero in Pennsylvania's starting income", 
   );
   expect(est.state_agi).toBeGreaterThan(est.se_income_annualized + est.w2_income_annualized);
 });
+
+it('annualizes a business loss like a profit, as Schedule AI does', async () => {
+  const est = await estimateWith({
+    state: '',
+    filing_status: 'mfj',
+    you: { ...NO_W2, wages: 100_000 },
+    spouse: { ...NO_W2, se_income_ytd: -6_000 },
+  });
+  // The mock's tax year is the current one, so fewer than 12 months have passed.
+  expect(est.annualization_months).toBeLessThan(12);
+  const factor = 12 / est.annualization_months;
+  expect(est.earners.spouse!.se_income_annualized).toBeCloseTo(-6_000 * factor, 6);
+});

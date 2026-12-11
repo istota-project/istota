@@ -63,20 +63,40 @@ case "$1 $2" in
 esac
 exit 0
 """
+# Each listing is `name<TAB>compose project`, as the script's --format asks for;
+# a listing asked for by name alone gets the first column.
 DOCKER = r"""#!/bin/bash
 echo "docker $*" >> "$STUB_CALLS"
+case "$1 $2" in
+  "ps -a") list=containers ;;
+  "volume ls") list=volumes ;;
+  "network ls") list=networks ;;
+  "image ls") list=images ;;
+  *) exit 0 ;;
+esac
 case "$*" in
-  "ps -a --format {{.Names}}") printf '%s\n' oldbox-browser istota-daemon-1 devbox-alice oldboxish ;;
-  "volume ls --format {{.Name}}") printf '%s\n' oldbox-devbox-home-alice oldbox_data istota_istota_data ;;
-  "network ls --format {{.Name}}") printf '%s\n' bridge oldbox_default oldbox-devbox-net istota_default ;;
-  "image ls --format {{.Repository}}:{{.Tag}}") printf '%s\n' oldbox-browser:latest istota:t1 nginx:1 ;;
+  *Label*) cat "$STUB_DOCKER/$list" ;;
+  *) cut -f1 "$STUB_DOCKER/$list" ;;
 esac
 exit 0
 """
+# The role made two compose projects: NS for the browser and NS-devbox for the
+# devboxes. oldbox-demo is a second install still running on the old role.
+DOCKER_LISTS = {
+    "containers": ["oldbox-browser\toldbox", "devbox-bob\toldbox-devbox", "istota-daemon-1\tistota",
+                   "devbox-alice\tistota", "oldboxish\t", "oldbox-demo-browser\toldbox-demo"],
+    "volumes": ["oldbox-devbox-home-bob\toldbox-devbox", "istota_istota_data\tistota",
+                "oldbox-demo_data\toldbox-demo", "oldbox-demo-devbox_devbox_home_carol\toldbox-demo-devbox"],
+    "networks": ["bridge\t", "oldbox_default\toldbox", "oldbox-devbox-net\toldbox-devbox",
+                 "istota_default\tistota", "oldbox-demo_default\toldbox-demo"],
+    "images": ["oldbox-browser:latest", "oldbox-demo-browser:latest", "istota:t1", "nginx:1"],
+}
+
 UFW = r"""#!/bin/bash
 echo "ufw $*" >> "$STUB_CALLS"
 if [ "$*" = "status numbered" ]; then
   echo "[ 1] 22/tcp                     ALLOW IN    Anywhere"
+  [ -n "${STUB_NO_UFW_RULE:-}" ] && exit 0
   echo "[ 2] Anywhere                   ALLOW IN    172.18.0.0/16              # Docker containers (oldbox)"
   echo "[ 3] 443/tcp                    ALLOW IN    192.168.100.10"
 fi
@@ -104,6 +124,10 @@ def host(tmp_path):
         (bindir / name).write_text(body)
         (bindir / name).chmod(0o755)
     install_flock(bindir)
+    docker = tmp_path / "docker"
+    docker.mkdir()
+    for name, lines in DOCKER_LISTS.items():
+        (docker / name).write_text("".join(f"{line}\n" for line in lines))
     calls = tmp_path / "calls"
     env = {
         "PATH": f"{bindir}:{os.environ['PATH']}",
@@ -111,6 +135,7 @@ def host(tmp_path):
         "ISTOTA_STACK_DIR": str(root / "srv/app/istota"),
         "ISTOTA_MOUNT_DIR": str(root / "srv/mount/nextcloud/content"),
         "STUB_CALLS": str(calls),
+        "STUB_DOCKER": str(docker),
         "LANG": "C.UTF-8",
     }
 
@@ -118,7 +143,7 @@ def host(tmp_path):
         pass
 
     h = Host()
-    h.root, h.env, h.calls = root, env, calls
+    h.root, h.env, h.calls, h.docker = root, env, calls, docker
 
     def run(*args, **extra):
         return subprocess.run(["bash", str(SCRIPT), "retire-bare-metal", *args],
@@ -157,6 +182,36 @@ class TestRefusals:
         assert not any(c.startswith(("docker", "ufw", "userdel")) and " rm" in c or c.startswith("userdel")
                        for c in host.recorded())
 
+    def test_docker_objects_named_like_it_with_no_compose_project(self, host):
+        # Nothing carries the label, and a name prefix is not trusted to say
+        # whose these are (ISSUE-1179).
+        (host.docker / "containers").write_text("oldbox-browser\t\nistota-daemon-1\tistota\n")
+        (host.docker / "volumes").write_text("oldbox_data\t\n")
+        (host.docker / "networks").write_text("bridge\t\n")
+        result = host.run("--namespace", "oldbox")
+        assert result.returncode == 1
+        assert "oldbox-browser" in result.stderr and "oldbox_data" in result.stderr
+        assert _all_present(host, ROLE_FILES) == []
+        assert [c for c in host.recorded() if c.startswith("userdel") or c.startswith("docker") and " rm " in f"{c} "] == []
+
+    def test_while_another_install_owns_the_devbox_project_name(self, host):
+        # oldbox's devbox project is oldbox-devbox, which is also the browser
+        # project of an install named oldbox-devbox.
+        unit = host.root / "etc/systemd/system/oldbox-devbox-scheduler.service"
+        unit.write_text("x\n")
+        result = host.run("--namespace", "oldbox")
+        assert result.returncode == 1
+        assert "oldbox-devbox-scheduler.service" in result.stderr
+        assert _all_present(host, ROLE_FILES) == []
+
+    def test_an_install_named_like_its_devboxes_while_that_install_is_there(self, host):
+        # Retiring oldbox-devbox would take oldbox's devboxes: same project.
+        result = host.run("--namespace", "oldbox-devbox")
+        assert result.returncode == 1
+        assert "oldbox-scheduler.service" in result.stderr
+        assert _all_present(host, ROLE_FILES) == []
+        assert not any(c.startswith("docker") and " rm " in f"{c} " for c in host.recorded())
+
     def test_a_home_outside_srv_app_namespace_is_left(self, host):
         result = host.run("--namespace", "oldbox", STUB_HOME="/srv/app/istota")
         assert result.returncode == 0, result.stderr
@@ -189,14 +244,48 @@ class TestRetiring:
         assert host.run("--namespace", "oldbox").returncode == 0
         calls = host.recorded()
         assert "docker rm -f oldbox-browser" in calls
-        assert "docker volume rm oldbox-devbox-home-alice" in calls
-        assert "docker volume rm oldbox_data" in calls
+        assert "docker rm -f devbox-bob" in calls
+        assert "docker volume rm oldbox-devbox-home-bob" in calls
         assert "docker network rm oldbox_default" in calls
         assert "docker network rm oldbox-devbox-net" in calls
         assert "docker image rm oldbox-browser:latest" in calls
-        touched = " ".join(c for c in calls if c.startswith("docker") and "rm" in c)
+        touched = " ".join(c for c in calls if c.startswith("docker") and " rm " in f"{c} ")
         for kept in ("istota", "devbox-alice", "oldboxish", "bridge", "nginx:1"):
             assert kept not in touched
+
+    def test_another_install_whose_name_starts_with_it_is_left(self, host):
+        # ISSUE-1179: a name prefix took oldbox-demo's containers, volumes,
+        # networks and images with oldbox's.
+        result = host.run("--namespace", "oldbox", STUB_ACTIVE="oldbox-demo-scheduler.service")
+        assert result.returncode == 0, result.stdout + result.stderr
+        touched = [c for c in host.recorded() if c.startswith("docker") and " rm " in f"{c} "]
+        assert [c for c in touched if "oldbox-demo" in c] == []
+        assert "oldbox-demo" not in result.stdout
+
+    def test_an_install_with_no_docker_objects_is_still_retired(self, host):
+        # The role's browser and devbox were off by default.
+        for name in ("containers", "volumes", "networks"):
+            lines = (host.docker / name).read_text().splitlines()
+            (host.docker / name).write_text("".join(
+                f"{line}\n" for line in lines if line.split("\t")[1] not in ("oldbox", "oldbox-devbox")))
+        (host.docker / "images").write_text("istota:t1\n")
+        # The role's ufw rule came with the browser or the devbox, too.
+        result = host.run("--namespace", "oldbox", STUB_NO_UFW_RULE="1")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert [rel for rel in ROLE_FILES if (host.root / rel).exists()] == []
+        calls = host.recorded()
+        assert [c for c in calls if c.startswith("docker") and " rm " in f"{c} "] == []
+        assert "no Docker container" in result.stdout
+        assert "userdel oldbox" in calls and "systemctl daemon-reload" in calls
+
+    def test_the_shared_devbox_firewall_script_stays_for_another_install(self, host):
+        other = host.root / "etc/systemd/system/oldbox-demo-devbox-iptables.service"
+        other.write_text("x\n")
+        result = host.run("--namespace", "oldbox")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert (host.root / "usr/local/sbin/istota-devbox-iptables").exists()
+        assert not (host.root / "etc/systemd/system/oldbox-devbox-iptables.service").exists()
+        assert "oldbox-demo-devbox-iptables.service" in result.stdout
 
     def test_the_roles_docker_ufw_rule_goes_and_no_other(self, host):
         assert host.run("--namespace", "oldbox").returncode == 0

@@ -96,6 +96,14 @@ if [ -s "$TOKEN_FILE" ]; then
 fi
 export ISTOTA_BROWSER_API_TOKEN="${ISTOTA_BROWSER_API_TOKEN:-$INHERITED_TOKEN}"
 
+# The consoles' VNC password, generated per install (#1245): on the local VM,
+# Lima forwards loopback 6080 to the Mac's. One set in the environment wins.
+VNC_PASSWORD_FILE=/run/secrets/istota_browser_vnc_password
+if [ -z "${VNC_PASSWORD:-}" ] && [ -s "$VNC_PASSWORD_FILE" ]; then
+    VNC_PASSWORD="$(cat "$VNC_PASSWORD_FILE")"
+    export VNC_PASSWORD
+fi
+
 # Forward Docker stop to the API only, then reap orphaned children. su kills
 # its shell after two seconds, before the API can flush every Chrome profile.
 # setpriv execs directly and preserves the configured environment without a

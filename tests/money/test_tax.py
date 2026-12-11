@@ -452,6 +452,45 @@ class TestEachSpouseHasTheirOwnScheduleSe:
         assert r.earners["spouse"] is None
 
 
+class TestALossIsAnnualizedLikeAProfit:
+    """ISSUE-1258: Form 2210 Schedule AI annualizes all income, losses included.
+
+    Before, ``max(ytd, ytd * 12 / months)`` kept a loss at its YTD figure.
+    """
+
+    def test_your_loss_after_three_months_counts_four_times(self):
+        # The issue's case: a 6,000 loss in Q1 beside 90,000 of spouse wages.
+        flat = _joint(_earner(), _earner(wages=90_000), current_quarter=1, income_months=3)
+        loss = _joint(
+            _earner(se=-6_000), _earner(wages=90_000), current_quarter=1, income_months=3,
+        )
+        assert loss.earners["you"]["se_income_ytd"] == -6_000
+        assert loss.earners["you"]["se_income_annualized"] == pytest.approx(-24_000)
+        assert loss.earners["you"]["se_tax"] == 0
+        assert loss.se_income_annualized == pytest.approx(-24_000)
+        assert loss.federal_agi == pytest.approx(flat.federal_agi - 24_000)
+
+    def test_a_spouses_loss_is_annualized_the_same(self):
+        r = _joint(
+            _earner(se=50_000), _earner(se=-10_000), current_quarter=2, income_months=5,
+        )
+        assert r.earners["spouse"]["se_income_annualized"] == pytest.approx(-24_000)
+        assert r.earners["you"]["se_income_annualized"] == pytest.approx(120_000)
+        assert r.se_income_annualized == pytest.approx(96_000)
+
+    def test_a_loss_and_a_profit_of_the_same_size_move_agi_equally(self):
+        flat = _joint(_earner(), None, status="single", current_quarter=3, income_months=8)
+        profit = _joint(_earner(se=8_000), None, status="single", current_quarter=3, income_months=8)
+        loss = _joint(_earner(se=-8_000), None, status="single", current_quarter=3, income_months=8)
+        assert profit.se_income_annualized == pytest.approx(12_000)
+        assert loss.se_income_annualized == pytest.approx(-12_000)
+        assert loss.federal_agi == pytest.approx(flat.federal_agi - 12_000)
+
+    def test_a_full_year_loss_is_its_ytd_figure(self):
+        r = _joint(_earner(se=-20_000), _earner(wages=100_000))
+        assert r.earners["you"]["se_income_annualized"] == -20_000
+
+
 class TestApplyBrackets:
     def test_zero_income(self):
         brackets = [(0, 0.10), (10000, 0.20)]

@@ -357,6 +357,8 @@ def dispatch_setup_env_hooks(
     """
     import importlib
 
+    from istota.lib.skill_module import add_plugin_path
+
     from ._loader import resolve_skill_module
 
     env = {}
@@ -369,6 +371,7 @@ def dispatch_setup_env_hooks(
         if plugin:
             if module_name in _FAILED_PLUGIN_MODULES:
                 continue
+            add_plugin_path()
             try:
                 mod = importlib.import_module(module_name)
             except Exception as e:

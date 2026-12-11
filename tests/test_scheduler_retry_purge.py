@@ -251,3 +251,114 @@ class TestRequeuePathsReachTheBackstop:
 
         assert not stale.exists()
         assert _subtask_prompts(db_path) == []
+
+
+class TestConfirmedRerunExemptionIsSpentOnItsClaim:
+    """ISSUE-1188: the exemption above covers the confirmed re-run's own claim
+    and nothing after it. ``confirmation_prompt`` stays set once a task has
+    been confirmed, so keying the exemption on it alone kept a dead re-run's
+    files for every later attempt, and the next success drained both.
+
+    The issue's probe set the row to 'running' without claiming it. The
+    exemption is spent by the claim, so these take a real one.
+    """
+
+    @patch("istota.scheduler.asyncio.run", return_value=None)
+    @patch("istota.scheduler.execute_task", return_value=(True, "done", None, None))
+    def test_recovered_confirmed_rerun_drops_the_dead_attempts_files(
+        self, mock_exec, mock_arun, db_path, tmp_path,
+    ):
+        config = _config(db_path, tmp_path)
+        with db.get_db(db_path) as conn:
+            task_id = db.create_task(
+                conn, prompt="parent", user_id="alice", source_type="cli",
+            )
+            db.set_task_confirmation(conn, task_id, "File it?")
+            db.confirm_task(conn, task_id)
+            assert db.claim_task(conn, "w1").id == task_id
+            conn.execute("UPDATE tasks SET status='running' WHERE id = ?", (task_id,))
+        # What the re-run appended before the daemon died under it.
+        stale = _write_stale_subtasks(config, "alice", task_id, "from the dead attempt")
+        with db.get_db(db_path) as conn:
+            recovered = db.recover_orphaned_tasks(conn, max_retry_age_minutes=6000)
+        assert [r["action"] for r in recovered] == ["released"]
+
+        process_one_task(config)
+
+        assert not stale.exists()
+        assert _subtask_prompts(db_path) == []
+
+    @patch("istota.scheduler.asyncio.run", return_value=None)
+    @patch("istota.scheduler.execute_task", return_value=(True, "done", None, None))
+    def test_a_dead_rerun_takes_the_parked_attempts_files_too(
+        self, mock_exec, mock_arun, db_path, tmp_path,
+    ):
+        """The decision: every claim after the first purges, the parked
+        attempt's held ops included. They are dropped, not replayed.
+        """
+        config = _config(db_path, tmp_path)
+        with db.get_db(db_path) as conn:
+            task_id = db.create_task(
+                conn, prompt="parent", user_id="alice", source_type="cli",
+            )
+            db.set_task_confirmation(conn, task_id, "File it?")
+        held = _write_stale_subtasks(config, "alice", task_id, "held child")
+        with db.get_db(db_path) as conn:
+            db.confirm_task(conn, task_id)
+            assert db.claim_task(conn, "w1").id == task_id
+            conn.execute("UPDATE tasks SET status='running' WHERE id = ?", (task_id,))
+            db.recover_orphaned_tasks(conn, max_retry_age_minutes=6000)
+
+        process_one_task(config)
+
+        assert not held.exists()
+        assert _subtask_prompts(db_path) == []
+
+    @patch("istota.scheduler.asyncio.run", return_value=None)
+    def test_a_second_question_is_held_for_its_own_rerun(
+        self, mock_arun, db_path, tmp_path,
+    ):
+        """A confirmed re-run that parks again holds what it wrote before the
+        second question; the second confirmation re-arms the exemption.
+        """
+        config = _config(db_path, tmp_path)
+        with db.get_db(db_path) as conn:
+            task_id = db.create_task(
+                conn, prompt="parent", user_id="alice", source_type="cli",
+            )
+            db.set_task_confirmation(conn, task_id, "First?")
+            db.confirm_task(conn, task_id)
+            # The re-run is claimed, writes, and asks a second question.
+            assert db.claim_task(conn, "w1").id == task_id
+        _write_stale_subtasks(config, "alice", task_id, "held twice")
+        with db.get_db(db_path) as conn:
+            db.set_task_confirmation(conn, task_id, "Second?")
+            db.confirm_task(conn, task_id)
+
+        with patch("istota.scheduler.execute_task", return_value=(True, "done", None, None)):
+            process_one_task(config)
+
+        assert _subtask_prompts(db_path) == ["held twice"]
+
+
+def test_an_upgrade_counts_the_claim_a_running_confirmed_rerun_already_took(tmp_path):
+    """The restart that applies the migration is the one that kills a running
+    re-run, so a confirmed row already locked or running starts at 1 and its
+    recovered attempt purges. A confirmed row still waiting starts at 0.
+    """
+    path = tmp_path / "upgrade.db"
+    db.init_db(path)
+    with db.get_db(path) as conn:
+        running = db.create_task(conn, prompt="a", user_id="alice", source_type="cli")
+        waiting = db.create_task(conn, prompt="b", user_id="alice", source_type="cli")
+        for task_id in (running, waiting):
+            db.set_task_confirmation(conn, task_id, "Go?")
+            db.confirm_task(conn, task_id)
+        conn.execute("UPDATE tasks SET status = 'running' WHERE id = ?", (running,))
+        conn.execute("ALTER TABLE tasks DROP COLUMN confirmed_claims")
+
+    db.init_db(path)
+
+    with db.get_db(path) as conn:
+        assert db.get_task(conn, running).confirmed_claims == 1
+        assert db.get_task(conn, waiting).confirmed_claims == 0

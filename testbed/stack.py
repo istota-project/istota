@@ -835,6 +835,7 @@ SECRET_NAMES: tuple[str, ...] = (
     "istota_provider_openrouter_extra_headers",
     "istota_anthropic_listing_key",
     "istota_browser_api_token",
+    "istota_browser_vnc_password",
 )
 
 #: What the scripted endpoint is sent as a key. Nothing in this tier can use a

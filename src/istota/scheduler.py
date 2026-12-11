@@ -3767,14 +3767,21 @@ def _process_one_task(
     # attempt's. attempt_count == 0 is left alone — a first run has no prior
     # attempt to clean up after.
     #
-    # A confirmation re-run is exempt whatever the count says. It is not a
+    # The confirmed re-run is exempt whatever the count says. It is not a
     # re-attempt: _drain_deferred_ops is skipped when a task asks for
     # confirmation, so ops written before the question sit on disk *by design*
     # until the user answers, and db.confirm_task requeues without resetting
     # attempt_count — so a task that failed once earlier arrives here carrying
     # a charged attempt and would have its held writes discarded. The narrower
     # stale-email_output cleanup just below is what that path needs instead.
-    if task.attempt_count > 0 and task.confirmation_prompt is None:
+    # The exemption is spent by that one claim (ISSUE-1188): confirmation_prompt
+    # stays set, so any later claim is a re-attempt after a dead re-run and
+    # purges, the parked attempt's files included.
+    if task.confirmation_prompt is not None:
+        purge = task.confirmed_claims > 1
+    else:
+        purge = task.attempt_count > 0
+    if purge:
         from .executor import task_deferred_dir
         _purge_deferred_files_for_retry(task, task_deferred_dir(config, task))
 
@@ -7973,7 +7980,7 @@ def _db_backup_lookback_days() -> int:
 
 def _alert_backup_problems(config: Config, results: list[dict]) -> None:
     """Fire one operator alert when a backup run reports any errored, suspect
-    (row-count collapse) or vanished DB. Best-effort — never raises into the loop.
+    (row-count collapse, or a recreated framework DB) or vanished DB. Best-effort — never raises into the loop.
 
     ``skip_missing`` is deliberately not a problem: a user who never opened a
     module has no DB for it and never will. ``vanished`` is the same absence
@@ -7986,15 +7993,27 @@ def _alert_backup_problems(config: Config, results: list[dict]) -> None:
     user = _operator_alert_user(config)
     if not user:
         return
-    lines = "\n".join(f"• {r['label']}: {r['status']}" for r in problems)
+    lines = "\n".join(
+        f"• {r['label']}: {r['status']}"
+        + (" (another database than the last good snapshot)"
+           if r.get("reason") == "creation_id_changed" else "")
+        for r in problems
+    )
     message = (
         f"⚠️ DB backup problem — {len(problems)} database(s) failed, were "
         f"quarantined, or dropped out of coverage on the latest snapshot:\n{lines}\n"
-        "A 'suspect' DB was empty/unreadable vs. the prior good snapshot and was "
+        "A 'suspect' DB was empty/unreadable vs. the prior good snapshot, or is "
+        "a different database from it (recreated over a lost one), and was "
         f"kept aside as .suspect; the prior good copy is preserved. A 'vanished' DB "
         f"had a snapshot within the last {_db_backup_lookback_days()} days and its "
         "source file is now gone. Check the live DB."
     )
+    if any(r.get("reason") == "creation_id_changed" for r in problems):
+        message += (
+            " Restore the last good framework snapshot, or, to keep the new "
+            "database instead, run `istota-stack exec python -m "
+            "istota.maintenance.db_backup --accept-new-framework`."
+        )
     _send_operator_alert(config, user, message)
 
 

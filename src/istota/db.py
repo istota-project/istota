@@ -150,6 +150,8 @@ class Task:
     briefing_name: str | None = None
     queue: str = "foreground"
     confirmed_at: str | None = None
+    # Claims since the last confirmation; 1 is the confirmed re-run's own.
+    confirmed_claims: int = 0
     selected_skills: str | None = None  # JSON array of skill names
     model: str | None = None  # Per-task model override; empty/None = use config default
     effort: str | None = None  # Per-task effort override; empty/None = use config default
@@ -1354,6 +1356,13 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
     _add_columns(conn, "tasks", {"host_absent": "INTEGER NOT NULL DEFAULT 0"})
     # #675. Nothing to backfill: no earlier task could decline.
     _add_columns(conn, "tasks", {"declinable": "INTEGER NOT NULL DEFAULT 0"})
+    # ISSUE-1188; see schema.sql. A confirmed row already locked or running
+    # has had its re-run's claim, so its next one purges.
+    if _add_columns(conn, "tasks", {"confirmed_claims": "INTEGER NOT NULL DEFAULT 0"}):
+        conn.execute(
+            "UPDATE tasks SET confirmed_claims = 1 "
+            "WHERE confirmed_at IS NOT NULL AND status IN ('locked', 'running')"
+        )
     # ISSUE-1125. A row refused before this reads as connected until its next refresh.
     _add_columns(conn, "google_oauth_tokens", {"refused_at": "TEXT", "refused_reason": "TEXT"})
     # ISSUE-1207. NULL is a token minted for the whole stored grant, which every
@@ -1900,7 +1909,7 @@ _TASK_COLUMNS = (
     "output_target, talk_message_id, talk_response_id, reply_to_talk_id, "
     "reply_to_content, reply_to_message_id, "
     "guest_participant_id, audience, about_room_token, host_absent, declinable, heartbeat_silent, skip_log_channel, scheduled_job_id, "
-    "briefing_name, queue, confirmed_at, selected_skills, model, effort, model_used, "
+    "briefing_name, queue, confirmed_at, confirmed_claims, selected_skills, model, effort, model_used, "
     "brain, provider, model_namespace, talk_delivery_token, skill, skill_args, whatsapp_confirmation_request_id, "
     "assignment_id, incognito"
 )
@@ -1954,6 +1963,7 @@ def _row_to_task(row: sqlite3.Row) -> Task:
         briefing_name=row["briefing_name"],
         queue=row["queue"],
         confirmed_at=row["confirmed_at"],
+        confirmed_claims=row["confirmed_claims"],
         selected_skills=row["selected_skills"],
         model=row["model"],
         effort=row["effort"],
@@ -2108,7 +2118,8 @@ def claim_task(
         f"""
         UPDATE tasks
         SET status = 'locked', locked_at = datetime('now'), locked_by = ?,
-            last_heartbeat = NULL, started_at = NULL
+            last_heartbeat = NULL, started_at = NULL,
+            confirmed_claims = confirmed_claims + (confirmed_at IS NOT NULL)
         WHERE id = (
             SELECT id FROM tasks
             WHERE {where_clause}
@@ -2572,6 +2583,7 @@ def confirm_task(conn: sqlite3.Connection, task_id: int) -> None:
         UPDATE tasks
         SET status = 'pending',
             confirmed_at = datetime('now'),
+            confirmed_claims = 0,
             updated_at = datetime('now')
         WHERE id = ? AND status = 'pending_confirmation'
         """,
@@ -10395,6 +10407,45 @@ def _next_id_sql(table: str) -> str:
 
 _NEXT_MESSAGE_ID = _next_id_sql("messages")
 _NEXT_MESSAGE_DELETION_ID = _next_id_sql("message_deletions")
+
+
+#: The framework database's creation id (ISSUE-1144): a random id stamped once,
+#: never changed by init, so a database recreated over a lost one reads as a
+#: different database to the backup guard however many rows it holds.
+#: `schema.sql` runs the same statements on every init, which is what stamps
+#: an existing database the first time a release with it starts.
+CREATION_ID_DDL = (
+    """CREATE TABLE IF NOT EXISTS db_creation (
+    id          INTEGER PRIMARY KEY CHECK (id = 1),
+    creation_id TEXT NOT NULL,
+    stamped_at  TEXT NOT NULL DEFAULT (datetime('now'))
+)""",
+    "INSERT OR IGNORE INTO db_creation (id, creation_id) VALUES (1, lower(hex(randomblob(16))))",
+)
+
+#: A new id for a byte copy of another database; the test template's copies.
+RESTAMP_CREATION_ID = (
+    "UPDATE db_creation SET creation_id = lower(hex(randomblob(16))), "
+    "stamped_at = datetime('now') WHERE id = 1"
+)
+
+
+def read_creation_id(conn: sqlite3.Connection) -> str | None:
+    """The database's creation id, or None for one no release with it has
+    initialised (or that is not an istota framework database at all)."""
+    try:
+        row = conn.execute("SELECT creation_id FROM db_creation WHERE id = 1").fetchone()
+    except sqlite3.DatabaseError:
+        return None
+    return row[0] if row else None
+
+
+def stamp_creation_id(conn: sqlite3.Connection) -> str:
+    """Stamp a creation id if the database has none, and return its id.
+    The caller commits."""
+    for statement in CREATION_ID_DDL:
+        conn.execute(statement)
+    return read_creation_id(conn)
 
 
 def _migrate_id_high_water(conn: sqlite3.Connection) -> None:

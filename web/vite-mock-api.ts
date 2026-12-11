@@ -16942,7 +16942,7 @@ const handlers: MockHandler[] = [
 
     // `tax._earner_figures`: one spouse's annualized income and own Schedule SE.
     function earnerFigures(earner: MockEarner, seYtd: number, months: number, payroll: any) {
-      const seAnnualized = Math.max(seYtd, seYtd * (12 / months));
+      const seAnnualized = seYtd * (12 / months);
       const ssWagesYtd = earner.ss_wages === null ? earner.wages : earner.ss_wages;
       const wagesAnnualized = projectFullYear(earner.wages, months, earner.w2_months);
       const ssWagesAnnualized = projectFullYear(ssWagesYtd, months, earner.w2_months);
