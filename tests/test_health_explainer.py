@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from unittest.mock import patch
 
 import pytest
@@ -91,6 +92,12 @@ class TestParseResponse:
 
     def test_garbage_returns_none(self):
         assert health_explainer._parse_response("not json") is None
+
+    def test_a_brace_run_with_no_closer_parses_in_time(self):
+        """ISSUE-1237: its own `\\{.*\\}` fallback was quadratic here."""
+        started = time.monotonic()
+        assert health_explainer._parse_response("{" * 150_000) is None
+        assert time.monotonic() - started < 2.0
 
 
 class TestGetOrGenerate:

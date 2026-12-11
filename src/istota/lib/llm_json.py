@@ -82,48 +82,61 @@ from typing import NamedTuple
 # and a pasted non-breaking space.
 _FENCE_INDENT = r"[^\S\n]*"
 _FENCE_TICKS = r"`{3,}"
+# An opener takes exactly three: the `[^\n]*` after it takes any more, so the
+# same lines match, and `{3,}` there backtracked against `[^\n]*` over a long
+# run with no newline after it (ISSUE-1237).
+_OPENER_TICKS = r"`{3}"
 
 # Nothing may precede either marker on its line but whitespace (and, at the
 # very start, a BOM). The opener's info string is unconstrained: a model
 # writes ```json, ``` and ```JSON interchangeably, and an unrecognised tag
 # must not turn a well-formed block into no block at all.
 FENCE_OPEN_RE = re.compile(
-    rf"^﻿?{_FENCE_INDENT}{_FENCE_TICKS}[^\n]*\n", re.MULTILINE,
+    rf"^﻿?{_FENCE_INDENT}{_OPENER_TICKS}[^\n]*\n", re.MULTILINE,
 )
 FENCE_CLOSE_RE = re.compile(
     rf"^{_FENCE_INDENT}{_FENCE_TICKS}[^\S\n]*$", re.MULTILINE,
 )
 
-# A backtick run at the very start, and one at the very end, both used only
-# by `strip_fences`'s two loose-tail branches.
+# A backtick run at the very start, used only by `strip_fences`'s
+# single-line branch.
 _LEADING_RUN_RE = re.compile(rf"\A{_FENCE_TICKS}")
-_TRAILING_RUN_RE = re.compile(rf"{_FENCE_TICKS}\Z")
-
-# The two widest-substring fallbacks, greedy on purpose: `.*` with DOTALL is
-# a single forward scan, and the point is the *outermost* pair of brackets.
-_WIDEST_OBJECT_RE = re.compile(r"\{.*\}", re.DOTALL)
-_WIDEST_ARRAY_RE = re.compile(r"\[.*\]", re.DOTALL)
-
-# The same opener with the line anchor dropped, so a marker sharing its line
-# with the prose in front of it still opens a block. Used only by
-# `candidate_json_blocks`, and only as an arm *after* the anchored one —
-# see the note on `relaxed` below for why that direction is the safe one.
-_RELAXED_OPEN_RE = re.compile(rf"{_FENCE_TICKS}[^\n]*\n")
 
 _LANG_OPENERS: dict[str, re.Pattern[str]] = {}
 
 
-def _opener_for(lang: str | None, relaxed: bool) -> re.Pattern[str]:
-    """The opener to use. ``lang`` selects an anchored, tag-filtered one.
+def _find_relaxed_opener(text: str, pos: int) -> tuple[int, int] | None:
+    """The first opener at or after ``pos`` with the line anchor dropped.
 
-    ``lang`` and ``relaxed`` do not combine, deliberately: the relaxed
-    opener exists for one caller that passes no tag, and a second untested
-    branch crossing the two is surface with no reader. A tag filter under
-    ``relaxed`` would also have to decide whether ``IGNORECASE`` applies,
-    which is a question nothing is asking.
+    ``(start, end)``, where ``end`` is past the newline ending the opener's
+    line, so a marker sharing its line with the prose in front of it still
+    opens a block. Used only by ``candidate_json_blocks``, and only as an
+    arm *after* the anchored one: see the note on ``relaxed`` in
+    :func:`iter_fenced_blocks` for why that direction is the safe one.
+
+    Two ``find`` calls rather than an expression, because an unanchored
+    expression is tried from every position: over a long backtick run with
+    no newline after it, each start rescanned the rest of the line, with the
+    GIL held throughout (ISSUE-1237). Where the first marker has no newline
+    after it no later one can, so one miss ends the search.
     """
-    if relaxed:
-        return _RELAXED_OPEN_RE
+    start = text.find("```", pos)
+    if start == -1:
+        return None
+    newline = text.find("\n", start)
+    if newline == -1:
+        return None
+    return start, newline + 1
+
+
+def _opener_for(lang: str | None) -> re.Pattern[str]:
+    """The anchored opener to use. ``lang`` selects a tag-filtered one.
+
+    A tag filter keeps ``{3,}``, since ```` ````json ```` has to match and
+    the tag must follow the run directly. That stays linear: the literal
+    after the run fails at once, so the run never trades characters with
+    ``[^\\n]*``.
+    """
     if lang is None:
         return FENCE_OPEN_RE
     key = lang.lower()
@@ -148,12 +161,19 @@ def iter_opener_delimited_blocks(text: str) -> Iterator[str]:
     restores that one shape and only for ``candidate_json_blocks``, whose
     candidates are tried and discarded rather than returned.
 
-    Linear: one ``finditer`` over a bounded expression, then consecutive
-    pairs.
+    Linear: each search resumes past the previous opener's line, then
+    consecutive pairs.
     """
-    spans = list(_RELAXED_OPEN_RE.finditer(text))
+    spans: list[tuple[int, int]] = []
+    pos = 0
+    while True:
+        span = _find_relaxed_opener(text, pos)
+        if span is None:
+            break
+        spans.append(span)
+        pos = span[1]
     for opener, following in zip(spans, spans[1:]):
-        yield text[opener.end():following.start()].strip()
+        yield text[opener[1]:following[0]].strip()
 
 
 def iter_fenced_blocks(
@@ -177,17 +197,26 @@ def iter_fenced_blocks(
     which matches a bloodwork panel's inner biomarker array and used to
     hand it back as the whole payload, losing ``drawn_at`` and ``lab_name``
     in silence (ISSUE-455; that fragment is now marked and refused).
+
+    ``lang`` and ``relaxed`` do not combine, deliberately, and ``lang`` is
+    ignored under ``relaxed``: the relaxed opener exists for one caller that
+    passes no tag, and a second untested branch crossing the two is surface
+    with no reader.
     """
-    opener_re = _opener_for(lang, relaxed)
+    opener_re = None if relaxed else _opener_for(lang)
     pos = 0
     while True:
-        opener = opener_re.search(text, pos)
-        if opener is None:
+        if opener_re is None:
+            span = _find_relaxed_opener(text, pos)
+        else:
+            match = opener_re.search(text, pos)
+            span = None if match is None else match.span()
+        if span is None:
             return
-        closer = FENCE_CLOSE_RE.search(text, opener.end())
+        closer = FENCE_CLOSE_RE.search(text, span[1])
         if closer is None:
             return
-        yield text[opener.end():closer.start()].strip()
+        yield text[span[1]:closer.start()].strip()
         pos = closer.end()
 
 
@@ -234,9 +263,12 @@ def strip_fences(text: str) -> str:
     if closer is not None:
         return body[:closer.start()].strip()
 
+    # `rstrip` rather than a `{3,}\Z` search, which was quadratic over a long
+    # run that stops short of the end (ISSUE-1237).
     trimmed = body.rstrip()
-    if _TRAILING_RUN_RE.search(trimmed):
-        trimmed = _TRAILING_RUN_RE.sub("", trimmed)
+    without_run = trimmed.rstrip("`")
+    if len(trimmed) - len(without_run) >= 3:
+        trimmed = without_run
     return trimmed.strip()
 
 
@@ -260,7 +292,34 @@ class JsonCandidate(NamedTuple):
     whole: bool
 
 
-def _scanned(text: str, match: re.Match[str], enclosing: str) -> JsonCandidate:
+def _widest_span(text: str, opener: str, closer: str) -> tuple[int, int] | None:
+    """The outermost pair: the first ``opener`` to the last ``closer`` after it.
+
+    What a greedy ``\\{.*\\}`` with ``DOTALL`` finds, without the search
+    retrying from every opener when no closer follows, which was quadratic
+    over a long run of them (ISSUE-1237).
+    """
+    start = text.find(opener)
+    end = text.rfind(closer)
+    if start == -1 or end < start:
+        return None
+    return start, end + 1
+
+
+def widest_object(text: str) -> str | None:
+    """The outermost ``{ ... }`` substring of ``text``, or ``None``.
+
+    For a caller with its own fallback after a fence, in place of a
+    ``re.search(r"\\{.*\\}", text, re.DOTALL)`` of its own, which is
+    quadratic over a run of ``{`` with no ``}`` after it.
+    """
+    span = _widest_span(text, "{", "}")
+    if span is None:
+        return None
+    return text[span[0]:span[1]]
+
+
+def _scanned(text: str, span: tuple[int, int], enclosing: str) -> JsonCandidate:
     """A bracket-scan candidate, whole unless something could enclose it.
 
     ``enclosing`` is the opener of the other kind. One outside the span is
@@ -275,8 +334,9 @@ def _scanned(text: str, match: re.Match[str], enclosing: str) -> JsonCandidate:
     array carries a brace of its own the answer is the conservative one, and
     that is the residual :func:`candidate_json_blocks` states.
     """
-    outside = text[:match.start()] + text[match.end():]
-    return JsonCandidate(match.group(0), enclosing not in outside)
+    start, end = span
+    outside = text[:start] + text[end:]
+    return JsonCandidate(text[start:end], enclosing not in outside)
 
 
 def candidate_json_blocks(text: str) -> list[JsonCandidate]:
@@ -349,10 +409,10 @@ def candidate_json_blocks(text: str) -> list[JsonCandidate]:
         for block in iter_opener_delimited_blocks(text)
     )
     candidates.append(JsonCandidate(text.strip(), True))
-    obj = _WIDEST_OBJECT_RE.search(text)
+    obj = _widest_span(text, "{", "}")
     if obj:
         candidates.append(_scanned(text, obj, "["))
-    arr = _WIDEST_ARRAY_RE.search(text)
+    arr = _widest_span(text, "[", "]")
     if arr:
         candidates.append(_scanned(text, arr, "{"))
 
