@@ -70,7 +70,8 @@ Find overlapping calendar events.
 - `lookahead_hours`: Hours to look ahead (default: 24)
 
 ### task-deadline
-Check for overdue tasks from TASKS.md.
+Check a file of the user's for overdue `- [ ]` items. Never point it at TASKS.md: that file is the bot's inbox, and every open line in it runs as a request within a minute.
+- `path`: The file, inside `/Users/<user_id>/` (required)
 - `warn_hours_before`: Hours before the start of the due date to warn (default: 24)
 
 Tasks should use deadline markers: `@due(2024-01-15)` or `(due: 2024-01-15)`. Dates are read in the user's timezone, and a task is overdue from the midnight after its date.

@@ -265,6 +265,15 @@ def test_file_watch_age_reset_schema(check):
     assert plan.users["alice"].sections["heartbeat"]["checks"] == [check]
 
 
+def test_task_deadline_takes_a_path():
+    # #1176: the check reads the file it names, never TASKS.md.
+    from istota.settings_plan import schema
+
+    check = {"name": "due", "type": "task-deadline", "path": "/Users/alice/todo.md"}
+    plan = schema.parse_plan({"users": {"alice": {"heartbeat": {"checks": [check]}}}})
+    assert plan.users["alice"].sections["heartbeat"]["checks"] == [check]
+
+
 @pytest.mark.parametrize("check", [
     {"name": "watch", "max_age_hours": 2, "reset": ["max_age_hours"]},
     {"name": "self", "type": "self-check", "reset": ["max_age_hours"]},

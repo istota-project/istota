@@ -549,6 +549,7 @@ def test_heartbeat_malformed_fence_is_refused(install, content):
     {"name": "web", "type": "url-health", "url": "https://example.com"},
     {"name": "shell", "type": "shell-command", "command": "echo ok"},
     {"name": "watch", "type": "file-watch", "path": "/Users/bob/private"},
+    {"name": "due", "type": "task-deadline", "path": "/Users/bob/todo.md"},
 ])
 def test_heartbeat_rejects_other_users_paths_and_admin_checks(install, check, monkeypatch, tmp_path):
     admins = tmp_path / "other-admins"

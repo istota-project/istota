@@ -325,7 +325,8 @@ def _validate_heartbeat_reach(config, user, definition, before=None):
                 path = [*field_path, "checks", index]
                 if check["type"] in {"shell-command", "url-health"} and not _is_admin(conn, config, user):
                     raise ExecutionError("validation_error", [*path, "type"])
-                if check["type"] == "file-watch" and owner_path_parts(check["path"], user) is None:
+                if (check["type"] in {"file-watch", "task-deadline"} and "path" in check
+                        and owner_path_parts(check["path"], user) is None):
                     raise ExecutionError("validation_error", [*path, "path"])
                 if check["channel"]:
                     validate_destination(conn, config, user, check["channel"],
