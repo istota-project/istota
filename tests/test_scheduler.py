@@ -7529,8 +7529,12 @@ class TestDeferredOperations:
         count = _process_deferred_subtasks(config, t2_task, user_temp)
         assert count == 1
 
-    def test_process_deferred_subtasks_depth_zero_means_unlimited(self, db_path, tmp_path):
-        """max_subtask_depth=0 disables the depth check."""
+    def test_process_deferred_subtasks_depth_zero_refuses_every_subtask(self, db_path, tmp_path):
+        """max_subtask_depth=0 disables subtasks, even from a root task (ISSUE-1246).
+
+        It is a bound on prompt-injected fan-out, so 0 fails closed rather than
+        removing the cap; there is no setting for unlimited depth.
+        """
         from istota.scheduler import _process_deferred_subtasks
         config = self._make_config(db_path, tmp_path)
         config = Config(**{**config.__dict__, "scheduler": SchedulerConfig(max_subtask_depth=0)})
@@ -7538,8 +7542,9 @@ class TestDeferredOperations:
         user_temp.mkdir(parents=True)
 
         with db.get_db(db_path) as conn:
-            previous = db.create_task(conn, prompt="root", user_id="alice", source_type="talk")
-            # Build a chain 6 deep — would be rejected at default depth=3
+            root = db.create_task(conn, prompt="root", user_id="alice", source_type="talk")
+            root_task = db.get_task(conn, root)
+            previous = root
             for i in range(6):
                 previous = db.create_task(
                     conn, prompt=f"d{i}", user_id="alice",
@@ -7547,12 +7552,37 @@ class TestDeferredOperations:
                 )
             deep_task = db.get_task(conn, previous)
 
-        (user_temp / f"task_{previous}_subtasks.json").write_text(
-            json.dumps([{"prompt": "deep but allowed"}])
-        )
+        for parent in (root_task, deep_task):
+            path = user_temp / f"task_{parent.id}_subtasks.json"
+            path.write_text(json.dumps([{"prompt": "should be refused"}]))
+            assert _process_deferred_subtasks(config, parent, user_temp) == 0
+            assert not path.exists()
 
-        count = _process_deferred_subtasks(config, deep_task, user_temp)
-        assert count == 1
+        with db.get_db(db_path) as conn:
+            tasks = db.list_tasks(conn, user_id="alice")
+        assert len(tasks) == 7
+
+    def test_process_deferred_subtasks_depth_above_the_walk_is_still_a_cap(self, db_path, tmp_path):
+        """A cap past the depth walk's limit is not unlimited depth (ISSUE-1246)."""
+        from istota.scheduler import _process_deferred_subtasks
+        config = self._make_config(db_path, tmp_path)
+        config = Config(**{**config.__dict__, "scheduler": SchedulerConfig(max_subtask_depth=1000)})
+        user_temp = tmp_path / "temp" / "alice"
+        user_temp.mkdir(parents=True)
+
+        with db.get_db(db_path) as conn:
+            previous = db.create_task(conn, prompt="root", user_id="alice", source_type="talk")
+            for i in range(db.SUBTASK_DEPTH_HARD_CAP + 1):
+                previous = db.create_task(
+                    conn, prompt=f"d{i}", user_id="alice",
+                    source_type="subtask", parent_task_id=previous,
+                )
+            leaf = db.get_task(conn, previous)
+
+        (user_temp / f"task_{previous}_subtasks.json").write_text(
+            json.dumps([{"prompt": "past the walk"}])
+        )
+        assert _process_deferred_subtasks(config, leaf, user_temp) == 0
 
     def test_process_deferred_subtasks_skips_oversize_prompt(self, db_path, tmp_path):
         """Oversize subtask prompts are skipped; smaller ones in the same batch still go through."""
