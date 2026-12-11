@@ -183,6 +183,33 @@ class TestStartingPoint:
         assert r.state_agi == 170_000
         assert r.state_agi > r.federal_agi
 
+    def test_pennsylvania_spouse_business_loss_does_not_offset_wages(self):
+        # A loss in the net-profits class cannot offset compensation, and one
+        # spouse's loss cannot offset the other's income (PA-40 instructions).
+        r = _estimate(
+            state="PA", tax_year=2026,
+            you=EarnerInputs(wages=100_000),
+            spouse=EarnerInputs(se_income_ytd=-20_000),
+        )
+        assert r.state_agi == pytest.approx(100_000)
+        assert r.state_tax == pytest.approx(100_000 * 0.0307)
+        assert r.federal_agi == pytest.approx(80_000)
+
+    def test_pennsylvania_spouse_loss_does_not_offset_your_profit(self):
+        r = _estimate(
+            state="PA", tax_year=2026,
+            you=EarnerInputs(se_income_ytd=100_000),
+            spouse=EarnerInputs(wages=50_000, se_income_ytd=-30_000),
+        )
+        assert r.state_agi == pytest.approx(150_000)
+
+    def test_pennsylvania_your_own_loss_does_not_offset_your_wages(self):
+        r = _estimate(
+            state="PA", tax_year=2026, filing_status="single",
+            you=EarnerInputs(wages=100_000, se_income_ytd=-20_000),
+        )
+        assert r.state_agi == pytest.approx(100_000)
+
     def test_california_starts_from_federal_agi(self):
         # CA conforms to federal AGI, which already carries the above-the-line
         # half-SE deduction. The old docstring said it allowed neither SE nor

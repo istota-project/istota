@@ -765,7 +765,8 @@ def _annual_liability(
 
     Schedule SE runs per earner; AGI, the Additional Medicare Tax (one
     combined threshold, Form 8959), QBI (one joint figure, so a loss nets
-    against a profit) and the state's starting income run over their sums.
+    against a profit) and the state's starting income run over both.
+    Pennsylvania's gross compensation counts each earner's SE loss as zero.
     """
     earners = {
         "you": _earner_figures(you, months, config, tax_year),
@@ -839,11 +840,16 @@ def _annual_liability(
     # on; California takes AGI, which already carries the half-SE deduction.
     meta = load_tax_rates().state_meta(state_code) if state_code else None
     starts_from = meta.starts_from if meta else "federal_agi"
+    # Pennsylvania's classes: PA-40 Line 9 adds no business loss, and one
+    # spouse's loss cannot offset the other's income: each earner's counts as 0.
+    gross_compensation = sum(
+        e["wages_annualized"] + max(0.0, e["se_income_annualized"]) for e in counted
+    )
     state_agi = state_starting_income(
         starts_from,
         federal_agi=federal_agi,
         federal_taxable_income=fed_taxable,
-        gross_compensation=se_annualized + wages_annualized,
+        gross_compensation=gross_compensation,
     )
     state_result = compute_state_tax(
         state_agi, state_code, filing_status, tax_year, config=config,

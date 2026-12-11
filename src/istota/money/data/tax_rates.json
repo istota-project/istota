@@ -37,7 +37,7 @@
   "starting_points": {
     "federal_agi": "Federal AGI, which already carries the above-the-line half-SE deduction. The state's own standard deduction is then subtracted.",
     "federal_taxable_income": "Federal AGI less the FEDERAL standard deduction and QBI deduction. A state on this basis normally sets its own standard_deduction to 0.",
-    "gross_compensation": "Gross wage and self-employment income with no above-the-line deductions at all. Pennsylvania's basis."
+    "gross_compensation": "Gross wage and self-employment income with no above-the-line deductions at all, each earner's business loss counted as zero (a loss offsets neither compensation nor the other spouse's income). Pennsylvania's basis."
   },
   "jurisdictions": [
     {
