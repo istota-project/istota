@@ -4011,7 +4011,7 @@ def cmd_kv_set(args):
         json.loads(args.value)
     except json.JSONDecodeError:
         print(json.dumps({"status": "error", "message": "invalid JSON value"}))
-        return
+        sys.exit(1)
     if getattr(args, "shared", False):
         if _shared_write_denied(_load_kv_config(args), args.user):
             sys.exit(1)
