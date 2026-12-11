@@ -8,8 +8,31 @@ resolves a bare surface goes through one of those two, so nothing here reaches
 past them into a per-caller rule.
 """
 
+import sqlite3
+import subprocess
+import threading
+
+import pytest
+
 from istota import db, user_profiles
 from istota.config import Config, UserConfig
+
+from .support import upgrade
+
+# The upgrade floor, and the last release before `default_room` existed.
+_OLD_RELEASES = [upgrade.read_floor(upgrade.FLOOR_FILE), "v0.40.0"]
+
+
+def _schema_at(tag: str) -> str | None:
+    """`schema.sql` as ``tag`` shipped it, or None when the tag is not in this
+    clone. Applied to an empty file it is that release's fresh database."""
+    result = subprocess.run(
+        ["git", "-C", str(upgrade.REPO), "show", f"{tag}:schema.sql"],
+        capture_output=True, text=True, timeout=60,
+    )
+    if result.returncode != 0:
+        return None
+    return result.stdout
 
 
 def _config(tmp_path) -> Config:
@@ -331,6 +354,50 @@ class TestTheBackfill:
         with db.get_db(config.db_path) as conn:
             assert db.ensure_default_web_chat_room(conn, "alice").name == "general"
 
+    @pytest.mark.parametrize("tag", _OLD_RELEASES)
+    def test_it_lands_on_the_first_boot_of_an_upgrade(self, tmp_path, caplog, tag):
+        """ISSUE-1254. The tests above start from a current schema, so they
+        cannot see an order problem in the migration chain: from a release
+        before the columns the backfill reads, it used to fail on the upgrade
+        boot and land a restart later, pinning whatever the heuristic said then."""
+        schema = _schema_at(tag)
+        if schema is None:
+            pytest.skip(f"{tag} does not resolve in this clone")
+        path = tmp_path / "istota.db"
+        conn = sqlite3.connect(path)
+        conn.executescript(schema)
+        conn.execute("INSERT INTO user_profiles (user_id) VALUES ('alice')")
+        conn.execute(
+            "INSERT INTO web_chat_rooms (user_id, token, name) "
+            "VALUES ('alice', 'room-general', 'general')"
+        )
+        conn.execute(
+            "INSERT INTO rooms (token, user_id, name, origin) "
+            "VALUES ('room-general', 'alice', 'general', 'web')"
+        )
+        conn.execute(
+            "INSERT INTO room_bindings (room_token, surface, surface_ref) "
+            "VALUES ('room-general', 'web', 'room-general')"
+        )
+        conn.execute(
+            "INSERT INTO room_members (room_token, user_id) VALUES ('room-general', 'alice')"
+        )
+        conn.commit()
+        conn.close()
+
+        db.init_db(path)
+
+        assert "default_room backfill failed" not in caplog.text
+        with db.get_db(path) as conn:
+            marker = conn.execute(
+                "SELECT 1 FROM _migration_state WHERE name = 'default_room_v1'"
+            ).fetchone()
+            pinned = conn.execute(
+                "SELECT default_room FROM user_profiles WHERE user_id = 'alice'"
+            ).fetchone()[0]
+        assert marker is not None
+        assert pinned == "room-general"
+
     def test_it_runs_once(self, tmp_path):
         config = _config(tmp_path)
         user_profiles.ensure_profile(config.db_path, "alice", display_name="Alice")
@@ -585,3 +652,82 @@ class TestTheDefaultRoomNameReadsTheSameLadder:
         _set_default_room(config, "alice", "conv-pinned")
         with db.get_db(config.db_path) as conn:
             self._assert_names_what_ensure_returns(conn, "voice")
+
+
+class TestTwoFirstDeliveriesShareOneRoom:
+    """ISSUE-1255. The ladder is plain SELECTs, which take no lock, so two
+    callers for a user with no room both read "create" and both minted a
+    `general`. The hook only lines the two up at the decision: each real call
+    waits briefly for the other to reach it too, which happens only when
+    nothing serializes them."""
+
+    def _race(self, db_path, monkeypatch, caller):
+        real = db._default_web_room_rung
+        lock = threading.Lock()
+        both_in = threading.Event()
+        entered = []
+
+        def rung_then_wait(conn, user_id):
+            answer = real(conn, user_id)
+            with lock:
+                entered.append(user_id)
+                if len(entered) == 2:
+                    both_in.set()
+            both_in.wait(timeout=1)
+            return answer
+
+        monkeypatch.setattr(db, "_default_web_room_rung", rung_then_wait)
+        tokens, errors = [], []
+
+        def deliver():
+            try:
+                tokens.append(caller())
+            except Exception as e:  # surfaced below, not lost in the thread
+                errors.append(e)
+
+        threads = [threading.Thread(target=deliver) for _ in range(2)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=30)
+        assert not any(t.is_alive() for t in threads)
+        assert not errors, errors
+        assert len(tokens) == 2
+        with db.get_db(db_path) as conn:
+            names = [r.name for r in db.list_web_chat_rooms(conn, "alice")]
+        return tokens, names
+
+    def test_two_connections_get_the_same_room(self, db_path, monkeypatch):
+        def caller():
+            with db.get_db(db_path) as conn:
+                return db.ensure_default_web_chat_room(conn, "alice").token
+
+        tokens, names = self._race(db_path, monkeypatch, caller)
+        assert len(tokens) == 2
+        assert len(set(tokens)) == 1, (tokens, names)
+        assert names == ["general"]
+
+    def test_through_the_daemons_delivery_seam(self, db_path, monkeypatch):
+        from istota.transport.web import default_web_room_token
+
+        config = Config()
+        config.db_path = db_path
+        tokens, names = self._race(
+            db_path, monkeypatch, lambda: default_web_room_token(config, "alice"),
+        )
+        assert None not in tokens
+        assert len(set(tokens)) == 1, (tokens, names)
+        assert names == ["general"]
+
+    def test_a_caller_already_in_a_transaction_keeps_its_work(self, db_path):
+        """The lock is taken without committing what the caller had pending,
+        and the caller still owns the commit."""
+        with db.get_db(db_path) as conn:
+            db.register_room(conn, "room-other", "bob", origin="web", name="other")
+            assert conn.in_transaction
+            handle = db.ensure_default_web_chat_room(conn, "alice")
+            assert conn.in_transaction
+            conn.rollback()
+        with db.get_db(db_path) as conn:
+            assert db.get_room(conn, "room-other") is None
+            assert db.get_room(conn, handle.token) is None
