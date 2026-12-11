@@ -33,10 +33,17 @@ istota_update_force: false
 # this differs from ISTOTA_TAG in .env, so an update is a deliberate change to
 # this variable.
 istota_release: ""
-# One line of an SSH public key. Every tag is verified against it (host.env's
-# RELEASE_SIGNING_KEY, written to allowed_signers by provision.sh). Required in
+# One line of an SSH public key: the release key a VM starts from. Required in
 # release mode. The default is the project's release key,
 # host/release-signing-key.pub; a fork's releases need the fork's.
+# It is a bootstrap value, and a signed key rotation can move a VM past it:
+# an update that follows a rotation record trusts the new key with no change
+# here. So it goes into host.env's RELEASE_SIGNING_KEY only until istota-stack
+# can say which key the VM trusts (`istota-stack release-key`). From then on
+# the role compares: the VM's own key changes nothing; a key a rotation
+# retired changes nothing and prints the VM's key, to copy here when
+# convenient; any other key is trusted with `istota-stack trust-signer`
+# (reported, not run, under --check).
 istota_release_signing_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIM8wnX7YSjgMETMV8EOf/hQ6J5HpZsw9WfY/r0Glfq4z istota-releases"
 
 # --- host.env ----------------------------------------------------------------
@@ -96,6 +103,7 @@ istota_host_env:
   UPSTREAM_PROXY: "{{ istota_upstream_proxy if istota_ingress == 'proxied' else '' }}"
   LISTEN_ADDR: "{{ istota_listen_addr if istota_ingress == 'proxied' else '' }}"
   LISTEN_PORT: "{{ (istota_listen_port or 8080) if istota_ingress == 'proxied' else '' }}"
+  # Written by this loop only before the VM can name its key; see istota_release_signing_key.
   RELEASE_SIGNING_KEY: "{{ istota_release_signing_key }}"
   CLAUDE_CODE_VERSION: "{{ istota_claude_code_version }}"
   APT_MIRROR: "{{ istota_apt_mirror }}"
@@ -119,8 +127,9 @@ istota_host_env_extra: {}
 # --- The stack's .env --------------------------------------------------------
 # browser, signaling, location, whatsapp-baileys
 istota_compose_profiles: []
-# The keys `istota setup` owns in .env. istota-stack owns ISTOTA_TAG and
-# ISTOTA_PREVIOUS_TAG; every other line is left as it is.
+# The keys `istota setup` owns in .env. istota-stack owns ISTOTA_TAG,
+# ISTOTA_PREVIOUS_TAG, their _UNSIGNED marks and their _OBJECT pins; every
+# other line is left as it is.
 istota_stack_env:
   COMPOSE_PROJECT_NAME: istota
   COMPOSE_PROFILES: "{{ istota_compose_profiles | join(',') }}"

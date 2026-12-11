@@ -55,6 +55,12 @@
 #   SITE_DIR             a directory of static files nginx serves read-only at /,
 #                        in place of the redirect to the web UI; istota-stack
 #                        refuses one that overlaps a directory the stack writes
+#
+# /srv/app/istota/release-key-history, beside it and never in host.env, records
+# each change of release key (istota-stack's header says how). A
+# RELEASE_SIGNING_KEY that history retired is not written to allowed_signers:
+# the key allowed_signers holds goes back into host.env instead, since a restore
+# installs a backup's host.env and a role may still hold the old key.
 set -euo pipefail
 # The checkout it clones is what the images are built from: under a hardened
 # umask (027) it would be root-only, and out of uid 10001's reach in them.
@@ -137,6 +143,47 @@ changed_file() {
     printf '%s\n' "$content" > "$path"
     chmod 0644 "$path"
     return 0
+}
+
+# allowed_signers from host.env's RELEASE_SIGNING_KEY ($1), unless the history
+# retired it. What is retired is istota-stack's rule, read through its
+# `release-key` verb from the checkout this runs from, so the rule exists once.
+# A retired key, with allowed_signers on a current one, puts that one back into
+# host.env (through `istota-stack host-env`, its writer for other scripts) and
+# sets release_key_repaired; with no current key to keep, nothing is written.
+# Otherwise the key is written, a change of key with a history line first, the
+# order an update writes them in. Without a fingerprint (no ssh-keygen) it
+# writes as before the history existed: an update's own check is the safety.
+write_release_key() {
+    local signing_key="$1" state key_fp current current_fp retired
+    state="$(ISTOTA_STACK_DIR="$STACK" bash "${HERE}/istota-stack" release-key)" || state=""
+    key_fp="$(printf '%s\n' "$signing_key" | ssh-keygen -l -E sha256 -f - 2>/dev/null | awk '{ print $2 }')" || key_fp=""
+    if [ -z "$state" ] || [ -z "$key_fp" ]; then
+        log "WARNING: could not check RELEASE_SIGNING_KEY against ${STACK}/release-key-history; writing allowed_signers from it."
+        changed_file "${STACK}/allowed_signers" "releases namespaces=\"git,istota-images\" ${signing_key}" || true
+        return 0
+    fi
+    current="$(sed -n 's/^key=//p' <<<"$state")"
+    current_fp="$(sed -n 's/^fingerprint=//p' <<<"$state")"
+    retired="$(sed -n 's/^retired=//p' <<<"$state")"
+    if grep -qxF -- "$key_fp" <<<"$retired"; then
+        if [ -n "$current" ] && [ -n "$current_fp" ] && ! grep -qxF -- "$current_fp" <<<"$retired"; then
+            if ISTOTA_STACK_DIR="$STACK" bash "${HERE}/istota-stack" host-env "RELEASE_SIGNING_KEY=${current}" >/dev/null; then
+                release_key_repaired=1
+                log "RELEASE_SIGNING_KEY in host.env is a retired key (${key_fp}); kept ${current_fp} from allowed_signers"
+            else
+                log "WARNING: RELEASE_SIGNING_KEY in host.env is a retired key (${key_fp}), and putting ${current_fp} back into ${HOST_ENV} failed; allowed_signers is unchanged."
+            fi
+        else
+            log "WARNING: RELEASE_SIGNING_KEY in host.env is a retired key (${key_fp}) and allowed_signers holds no current one; nothing written. Run istota-stack trust-signer with the release key."
+        fi
+        return 0
+    fi
+    if [ -n "$current_fp" ] && [ "$current_fp" != "$key_fp" ]; then
+        printf -- '- %s %s %s provision\n' "$current_fp" "$key_fp" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "${STACK}/release-key-history"
+        chmod 0644 "${STACK}/release-key-history"
+    fi
+    changed_file "${STACK}/allowed_signers" "releases namespaces=\"git,istota-images\" ${signing_key}" || true
 }
 
 # An install the old Ansible role converged has its own mount-nextcloud.service,
@@ -572,8 +619,11 @@ fi
 # The release key. `istota-stack update` verifies every tag against this file
 # and nothing else.
 signing_key="$(host_env RELEASE_SIGNING_KEY)"
+release_key_repaired=""
 if [ -n "$signing_key" ]; then
-    changed_file "${STACK}/allowed_signers" "releases namespaces=\"git,istota-images\" ${signing_key}" || true
+    write_release_key "$signing_key"
+    # host.env changed under this run: record what it now holds.
+    [ -z "$release_key_repaired" ] || digest="$(inputs_digest)"
 elif [ ! -s "${STACK}/allowed_signers" ]; then
     log "no RELEASE_SIGNING_KEY in ${HOST_ENV} yet: istota-stack update refuses every tag until there is one, except with --unsigned."
 fi

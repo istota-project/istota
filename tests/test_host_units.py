@@ -24,7 +24,8 @@ import yaml
 
 from istota.config import DevboxConfig
 from istota.lib.rclone_conf import render_webdav_remote
-from tests.support.host_stubs import install_nft_stub
+from tests.support import rotation
+from tests.support.host_stubs import install_flock, install_nft_stub
 
 REPO = Path(__file__).resolve().parent.parent
 HOST = REPO / "host"
@@ -1114,6 +1115,159 @@ def _provision_function(name: str) -> str:
     return match.group(0)
 
 
+class TestProvisionNeverWritesARetiredKey:
+    """provision.sh writes allowed_signers from host.env's RELEASE_SIGNING_KEY,
+    unless release-key-history retired that key: a restore installs a backup's
+    host.env and a stale role writes its own, and neither may put a retired key
+    back. What is retired is istota-stack's rule, asked through `release-key`;
+    these run provision.sh's own function against a stub stack directory, with
+    the repository's istota-stack and real keys."""
+
+    def _stack(self, tmp_path: Path, *, host_key: Path, allowed: Path | None, history: list[str]) -> Path:
+        stack = tmp_path / "srv"
+        stack.mkdir()
+        (stack / "host.env").write_text(f"INGRESS=local\nRELEASE_SIGNING_KEY={rotation.pub(host_key)}\nZRAM_ENABLED=0\n")
+        if allowed is not None:
+            (stack / "allowed_signers").write_text(f'releases namespaces="git,istota-images" {rotation.pub(allowed)}\n')
+        if history:
+            (stack / "release-key-history").write_text("".join(f"{line}\n" for line in history))
+        return stack
+
+    def _run(self, tmp_path: Path, stack: Path, *, stubs: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+        bindir = tmp_path / "bin"
+        bindir.mkdir(exist_ok=True)
+        install_flock(bindir)
+        for name, body in (stubs or {}).items():
+            _stub(bindir, name, body)
+        script = (
+            "set -euo pipefail\n"
+            'log() { echo "[provision] $*"; }\n'
+            'host_env() { awk -F= -v k="$1" \'$1 == k { sub(/^[^=]*=/, ""); v = $0 } END { if (v != "") print v }\' "$HOST_ENV"; }\n'
+            f"{_provision_function('changed_file')}\n"
+            f"{_provision_function('write_release_key')}\n"
+            'release_key_repaired=""\n'
+            'write_release_key "$(host_env RELEASE_SIGNING_KEY)"\n'
+            'echo "repaired=${release_key_repaired}"\n'
+        )
+        env = {"PATH": f"{bindir}:{os.environ['PATH']}", "HOME": str(tmp_path), "LANG": "C.UTF-8",
+               "STACK": str(stack), "HOST_ENV": str(stack / "host.env"), "HERE": str(HOST),
+               "ISTOTA_STACK_LOCK_WAIT": "5", "ISTOTA_MOUNT_DIR": str(tmp_path / "mount")}
+        return subprocess.run(["bash", "-c", f'STACK="$STACK"; HOST_ENV="$HOST_ENV"; HERE="$HERE"\n{script}'],
+                              env=env, capture_output=True, text=True, timeout=60)
+
+    @staticmethod
+    def _signers(key: Path) -> str:
+        return f'releases namespaces="git,istota-images" {rotation.pub(key)}\n'
+
+    @staticmethod
+    def _host_env_key(stack: Path) -> str:
+        return re.search(r"^RELEASE_SIGNING_KEY=(.*)$", (stack / "host.env").read_text(), re.M).group(1)
+
+    def test_a_retired_key_in_host_env_is_replaced_by_the_current_one(self, tmp_path):
+        a = rotation.keygen(tmp_path / "key_a")
+        b = rotation.keygen(tmp_path / "key_b")
+        history = [f"1 {rotation.fp(a)} {rotation.fp(b)} 2027-01-15T10:22:03Z rotation"]
+        stack = self._stack(tmp_path, host_key=a, allowed=b, history=history)
+        result = self._run(tmp_path, stack)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert (stack / "allowed_signers").read_text() == self._signers(b)
+        assert self._host_env_key(stack) == rotation.pub(b)
+        assert "INGRESS=local" in (stack / "host.env").read_text() and "ZRAM_ENABLED=0" in (stack / "host.env").read_text()
+        assert f"RELEASE_SIGNING_KEY in host.env is a retired key ({rotation.fp(a)}); kept {rotation.fp(b)} from allowed_signers" in result.stdout
+        assert (stack / "release-key-history").read_text().splitlines() == history
+        assert "repaired=1" in result.stdout
+
+    def test_a_restore_onto_a_vm_with_no_history_keeps_the_current_key(self, tmp_path):
+        """The Mac's restore: a new VM trusting B, with no history, takes a
+        backup's host.env naming A. The record in the release the VM runs
+        retires A, so B is kept and no line moves the VM back to A."""
+        a = rotation.keygen(tmp_path / "key_a")
+        b = rotation.keygen(tmp_path / "key_b")
+        stack = self._stack(tmp_path, host_key=a, allowed=b, history=[])
+        rotation.deployed_checkout(stack / "src", (a, b))
+        result = self._run(tmp_path, stack)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert (stack / "allowed_signers").read_text() == self._signers(b)
+        assert self._host_env_key(stack) == rotation.pub(b)
+        assert f"retired key ({rotation.fp(a)}); kept {rotation.fp(b)}" in result.stdout
+        assert not (stack / "release-key-history").exists()
+        assert "repaired=1" in result.stdout
+
+    @pytest.mark.parametrize("allowed", ["retired", "missing"])
+    def test_with_no_current_key_to_keep_nothing_is_written(self, tmp_path, allowed):
+        a = rotation.keygen(tmp_path / "key_a")
+        b = rotation.keygen(tmp_path / "key_b")
+        history = [f"1 {rotation.fp(a)} {rotation.fp(b)} 2027-01-15T10:22:03Z rotation"]
+        stack = self._stack(tmp_path, host_key=a, allowed=a if allowed == "retired" else None, history=history)
+        host_env = (stack / "host.env").read_text()
+        result = self._run(tmp_path, stack)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "WARNING" in result.stdout and "istota-stack trust-signer" in result.stdout
+        assert (stack / "host.env").read_text() == host_env
+        if allowed == "retired":
+            assert (stack / "allowed_signers").read_text() == self._signers(a)
+        else:
+            assert not (stack / "allowed_signers").exists()
+        assert (stack / "release-key-history").read_text().splitlines() == history
+        assert "repaired=\n" in result.stdout
+
+    def test_a_new_key_is_written_with_a_provision_line(self, tmp_path):
+        a = rotation.keygen(tmp_path / "key_a")
+        b = rotation.keygen(tmp_path / "key_b")
+        stack = self._stack(tmp_path, host_key=b, allowed=a, history=[])
+        result = self._run(tmp_path, stack)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert (stack / "allowed_signers").read_text() == self._signers(b)
+        (line,) = (stack / "release-key-history").read_text().splitlines()
+        assert re.fullmatch(
+            rf"- {re.escape(rotation.fp(a))} {re.escape(rotation.fp(b))} "
+            r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ provision", line), line
+        # istota-stack's own reader takes the line provision.sh wrote.
+        read = subprocess.run(["bash", str(HOST / "istota-stack"), "release-key"], capture_output=True, text=True,
+                              env={**os.environ, "ISTOTA_STACK_DIR": str(stack),
+                                   "ISTOTA_MOUNT_DIR": str(tmp_path / "mount")}, timeout=60)
+        assert f"retired={rotation.fp(a)}" in read.stdout.splitlines(), read.stdout + read.stderr
+
+    def test_the_same_key_writes_no_line(self, tmp_path):
+        a = rotation.keygen(tmp_path / "key_a")
+        stack = self._stack(tmp_path, host_key=a, allowed=a, history=[])
+        result = self._run(tmp_path, stack)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert (stack / "allowed_signers").read_text() == self._signers(a)
+        assert not (stack / "release-key-history").exists()
+
+    def test_a_key_brought_back_by_trust_signer_is_written(self, tmp_path):
+        """A line moving back to a key makes it current again."""
+        a = rotation.keygen(tmp_path / "key_a")
+        b = rotation.keygen(tmp_path / "key_b")
+        history = [f"1 {rotation.fp(a)} {rotation.fp(b)} 2027-01-15T10:22:03Z rotation",
+                   f"- {rotation.fp(b)} {rotation.fp(a)} 2027-03-02T08:00:11Z trust-signer"]
+        stack = self._stack(tmp_path, host_key=a, allowed=a, history=history)
+        result = self._run(tmp_path, stack)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "retired" not in result.stdout
+        assert (stack / "allowed_signers").read_text() == self._signers(a)
+
+    def test_without_a_fingerprint_it_writes_as_before(self, tmp_path):
+        """ssh-keygen missing or failing: the walk is the safety, not provision."""
+        a = rotation.keygen(tmp_path / "key_a")
+        b = rotation.keygen(tmp_path / "key_b")
+        history = [f"1 {rotation.fp(a)} {rotation.fp(b)} 2027-01-15T10:22:03Z rotation"]
+        stack = self._stack(tmp_path, host_key=a, allowed=b, history=history)
+        result = self._run(tmp_path, stack, stubs={"ssh-keygen": "exit 127\n"})
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "WARNING" in result.stdout
+        assert (stack / "allowed_signers").read_text() == self._signers(a)
+
+    def test_provision_writes_the_key_through_it(self):
+        text = PROVISION.read_text()
+        assert 'write_release_key "$signing_key"' in text
+        call = text.index('write_release_key "$signing_key"')
+        assert text.index('[ -z "$release_key_repaired" ] || digest="$(inputs_digest)"') > call
+        header = text.split("set -euo pipefail", 1)[0]
+        assert "release-key-history" in header
+
+
 class TestTheOfflineRule:
     """apt-get update runs only when a package the run installs is missing (the
     Mac app spec, Stage 2). The appliance disk has every package already, so its
@@ -2104,6 +2258,16 @@ def _run_installer_offline(*args: str) -> subprocess.CompletedProcess:
         )
 
 
+def _first_boot_script(copy: str) -> str:
+    """The text of one of the three scripts that carry the release tags section."""
+    if copy == "cloud-init":
+        return _bootstrap_script()
+    if copy == "install.sh":
+        return INSTALL_SH.read_text()
+    (entry,) = yaml.safe_load((HOST / "lima" / "istota.yaml").read_text())["provision"]
+    return entry["script"]
+
+
 class TestBootstrapFiles:
     def test_cloud_init_verifies_the_tag_before_running_anything(self):
         doc = yaml.safe_load((HOST / "cloud-init.yaml").read_text())
@@ -2128,9 +2292,41 @@ class TestBootstrapFiles:
         script = next(f["content"] for f in doc["write_files"] if f["path"] == "/root/istota-bootstrap.sh")
 
         assert section in script
-        assert 'object="$(verify_release_tag "$TAG")"' in script
+        assert 'object="$(verify_and_rotate_release_tag "$TAG")"' in script
         assert 'checkout --quiet --detach "${object}^{commit}"' in script
-        assert script.index("verify_release_tag \"$TAG\"") < script.index("host/provision.sh")
+        assert script.index('verify_and_rotate_release_tag "$TAG"') < script.index('"${SRC}/host/provision.sh"')
+
+    @pytest.mark.parametrize("copy", ["cloud-init", "install.sh", "lima"])
+    def test_each_copy_follows_a_rotation_before_provision_runs(self, copy):
+        """Every first-boot copy verifies through the rotation walk, so an old
+        installer or cloud-init file still installs a release signed by the
+        key its own key rotated to, and provision.sh then reads the adopted
+        key from host.env. The section is the only place left that calls
+        verify_release_tag."""
+        stack = (HOST / "istota-stack").read_text()
+        section = stack[stack.index("# --- release tags ---"):stack.index("# --- builds and images ---")].rstrip() + "\n"
+        script = _first_boot_script(copy)
+        assert section in script
+        caller = script.replace(section, "")
+        assert "verify_release_tag" not in caller
+        if copy == "install.sh":
+            caller = caller[caller.index("run_server() {"):]
+        call = caller.index("verify_and_rotate_release_tag")
+        assert call < caller.index('"${SRC}/host/provision.sh"')
+
+    @pytest.mark.parametrize("copy", ["cloud-init", "install.sh", "lima"])
+    def test_each_copy_names_the_files_the_rotation_writes(self, copy):
+        """The section writes host.env, the history and allowed_signers, and
+        runs under `set -u`: the caller names all three, at the stack's paths,
+        before the section is defined."""
+        script = _first_boot_script(copy)
+        before = script[:script.index("# --- release tags ---")]
+        for name, file in (("ALLOWED_SIGNERS", "allowed_signers"), ("HOST_ENV", "host.env"),
+                           ("RELEASE_KEY_HISTORY", "release-key-history")):
+            assigned = re.findall(rf"^\s*{name}=(.*)$", before, re.MULTILINE)
+            assert assigned in ([f"/srv/app/istota/{file}"], [f'"${{STACK}}/{file}"']), (name, assigned)
+            if assigned[0].startswith('"${STACK}'):
+                assert re.search(r"^\s*STACK=/srv/app/istota$", before, re.MULTILINE)
 
     def test_the_root_installer_verifies_the_tag_with_istota_stacks_own_code(self):
         """`install.sh --server` is the same bootstrap run by hand, so it
@@ -2144,7 +2340,7 @@ class TestBootstrapFiles:
         run_server = script[script.index("run_server() {"):]
 
         assert section in script
-        verify = run_server.index('object="$(verify_release_tag "$RELEASE_TAG")"')
+        verify = run_server.index('object="$(verify_and_rotate_release_tag "$RELEASE_TAG")"')
         checkout = run_server.index('checkout --quiet --detach "${object}^{commit}"')
         assert verify < checkout < run_server.index("host/provision.sh")
         assert run_server.index("host/provision.sh") < run_server.index("istota-stack update")
@@ -2366,7 +2562,7 @@ class TestTheLimaTemplate:
         assert 'verified_git fetch --quiet "$bundle" "refs/tags/${TAG}:refs/tags/${TAG}"' in appliance
         assert "origin" not in appliance and "clone" not in appliance
         fetch = script.index('verified_git fetch --quiet "$bundle"')
-        assert fetch < script.index('object="$(verify_release_tag "$TAG")"') < script.index('"${SRC}/host/provision.sh"')
+        assert fetch < script.index('object="$(verify_and_rotate_release_tag "$TAG")"') < script.index('"${SRC}/host/provision.sh"')
 
     def test_an_appliance_asks_apt_for_nothing(self, doc):
         """The disk already has git; `apt-get update` offline spends minutes
@@ -2404,7 +2600,7 @@ class TestTheLimaTemplate:
         script = self._script(doc)
 
         assert section in script
-        verify = script.index('object="$(verify_release_tag "$TAG")"')
+        verify = script.index('object="$(verify_and_rotate_release_tag "$TAG")"')
         checkout = script.index('verified_git checkout --quiet --detach "${object}^{commit}"')
         provision = script.index('"${SRC}/host/provision.sh"')
         assert script.index("git clone --quiet --no-checkout") < verify < checkout < provision
@@ -2450,13 +2646,16 @@ class TestTheTemplatesApplianceProvision:
         subprocess.run(["git", "-c", "init.defaultBranch=main", *args], cwd=cwd, env=env,
                        check=True, capture_output=True)
 
-    def _world(self, tmp_path: Path, signing_key: Path) -> dict:
+    def _world(self, tmp_path: Path, signing_key: Path,
+               record: tuple[Path, Path] | None = None) -> dict:
         origin = tmp_path / "origin"
         (origin / "host").mkdir(parents=True)
         self._git(origin, "init", "-q")
         provision = origin / "host" / "provision.sh"
         provision.write_text('#!/bin/bash\necho "provision ran from $(git -C "$(dirname "$0")" describe --tags)" > "$PROVISION_MARK"\n')
         provision.chmod(0o755)
+        if record is not None:
+            rotation.write_record(origin / "host" / "release-keys", 1, *record)
         self._git(origin, "add", "-A")
         self._git(origin, "commit", "-q", "-m", "release")
         stack = tmp_path / "srv"
@@ -2524,9 +2723,280 @@ class TestTheTemplatesApplianceProvision:
         assert result.returncode != 0
         assert not world["mark"].exists()
 
+    def _rotated(self, tmp_path: Path) -> tuple[dict, Path, Path]:
+        """A VM made with key A, from a release signed by B that carries the
+        record A to B."""
+        old = rotation.keygen(tmp_path / "old_key")
+        new = rotation.keygen(tmp_path / "new_key")
+        return self._world(tmp_path, new, record=(old, new)), old, new
+
+    def test_a_release_signed_by_the_rotated_key_is_provisioned(self, tmp_path):
+        world, old, new = self._rotated(tmp_path)
+        result = self._run(tmp_path, world, rotation.pub(old))
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert world["mark"].read_text() == f"provision ran from {self.TAG}\n"
+        assert f"RELEASE_SIGNING_KEY={rotation.pub(new)}\n" in (world["stack"] / "host.env").read_text()
+        assert (world["stack"] / "allowed_signers").read_text() == (
+            f'releases namespaces="git,istota-images" {rotation.pub(new)}\n')
+        (line,) = (world["stack"] / "release-key-history").read_text().splitlines()
+        assert line.startswith(f"1 {rotation.fp(old)} {rotation.fp(new)} ") and line.endswith(" rotation")
+
+    def test_a_rerun_after_the_rotation_keeps_the_new_key(self, tmp_path):
+        """The provision script runs at every boot until it has finished once.
+        A run that adopted the new key and then failed is run again with the
+        same RELEASE_SIGNING_KEY param, the key the history retired: that is
+        not a different key to refuse, and the VM stays on the new one."""
+        world, old, new = self._rotated(tmp_path)
+        assert self._run(tmp_path, world, rotation.pub(old)).returncode == 0
+        (world["stack"] / ".lima-bootstrapped").unlink()
+        world["mark"].unlink()
+        history = (world["stack"] / "release-key-history").read_text()
+
+        result = self._run(tmp_path, world, rotation.pub(old))
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert world["mark"].read_text() == f"provision ran from {self.TAG}\n"
+        assert f"RELEASE_SIGNING_KEY={rotation.pub(new)}\n" in (world["stack"] / "host.env").read_text()
+        assert (world["stack"] / "allowed_signers").read_text() == (
+            f'releases namespaces="git,istota-images" {rotation.pub(new)}\n')
+        assert (world["stack"] / "release-key-history").read_text() == history
+
+    def test_a_rerun_after_a_stop_before_the_history_keeps_the_new_key(self, tmp_path):
+        """Adoption wrote host.env and stopped before the history line: the
+        param key A is in no history, but the record in the checkout retires
+        it, so the boot keeps host.env's B rather than exiting 78 on every
+        boot after."""
+        world, old, new = self._rotated(tmp_path)
+        (world["stack"] / "host.env").write_text(f"RELEASE_SIGNING_KEY={rotation.pub(new)}\n")
+        (world["stack"] / "allowed_signers").write_text(
+            f'releases namespaces="git,istota-images" {rotation.pub(old)}\n')
+
+        result = self._run(tmp_path, world, rotation.pub(old))
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert world["mark"].read_text() == f"provision ran from {self.TAG}\n"
+        assert (world["stack"] / "host.env").read_text() == f"RELEASE_SIGNING_KEY={rotation.pub(new)}\n"
+        assert (world["stack"] / "allowed_signers").read_text() == (
+            f'releases namespaces="git,istota-images" {rotation.pub(new)}\n')
+
+    def test_a_key_the_history_never_retired_is_still_refused(self, tmp_path):
+        world, old, new = self._rotated(tmp_path)
+        assert self._run(tmp_path, world, rotation.pub(old)).returncode == 0
+        (world["stack"] / ".lima-bootstrapped").unlink()
+        other = rotation.keygen(tmp_path / "other_key")
+        result = self._run(tmp_path, world, rotation.pub(other))
+        assert result.returncode == 78, result.stdout + result.stderr
+        assert "already names a different RELEASE_SIGNING_KEY" in result.stderr
+
+
+@pytest.mark.skipif(shutil.which("ssh-keygen") is None, reason="needs ssh-keygen")
+class TestTheFirstBootFollowsARotation:
+    """cloud-init's bootstrap and `install.sh --server`'s copy of the release
+    tags section, run against a real repository whose newest release is signed
+    by key B and carries the record A to B, on a machine trusting A."""
+
+    OLD_TAG, NEW_TAG = "v1.0.0", "v1.1.0"
+
+    @staticmethod
+    def _git(cwd: Path, *args: str) -> None:
+        TestTheTemplatesApplianceProvision._git(cwd, *args)
+
+    def _origin(self, tmp_path: Path, old: Path, new: Path, *, new_tag_key: Path | None = None) -> Path:
+        """v1.0.0 signed by A, then v1.1.0 carrying the record and signed by B
+        (or by `new_tag_key`). provision.sh records the host.env it was run with."""
+        origin = tmp_path / "origin"
+        (origin / "host").mkdir(parents=True)
+        self._git(origin, "init", "-q")
+        provision = origin / "host" / "provision.sh"
+        provision.write_text('#!/bin/bash\n{ git -C "$(dirname "$0")" describe --tags; cat "$STACK_HOST_ENV"; } > "$PROVISION_MARK"\n')
+        provision.chmod(0o755)
+        self._git(origin, "add", "-A")
+        self._git(origin, "commit", "-q", "-m", "first")
+        self._git(origin, "-c", "gpg.format=ssh", "-c", f"user.signingkey={old}",
+                  "tag", "-s", "-m", self.OLD_TAG, self.OLD_TAG)
+        rotation.write_record(origin / "host" / "release-keys", 1, old, new)
+        self._git(origin, "add", "-A")
+        self._git(origin, "commit", "-q", "-m", "rotate")
+        self._git(origin, "-c", "gpg.format=ssh", "-c", f"user.signingkey={new_tag_key or new}",
+                  "tag", "-s", "-m", self.NEW_TAG, self.NEW_TAG)
+        return origin
+
+    def _env(self, tmp_path: Path, stack: Path, bindir: Path) -> dict:
+        return {"PATH": f"{bindir}:{os.environ['PATH']}", "HOME": str(tmp_path),
+                "GIT_CONFIG_NOSYSTEM": "1", "PROVISION_MARK": str(tmp_path / "provisioned"),
+                "STACK_HOST_ENV": str(stack / "host.env")}
+
+    def _bootstrap(self, tmp_path: Path, origin: Path, old: Path) -> tuple[subprocess.CompletedProcess, Path]:
+        """The bootstrap as cloud-init writes and runs it: host.env from
+        write_files with key A filled in, then the script, with apt-get,
+        systemctl, sleep and the installed istota-stack as recording stubs."""
+        stack = tmp_path / "srv"
+        stack.mkdir()
+        doc = yaml.safe_load((HOST / "cloud-init.yaml").read_text())
+        host_env = next(f["content"] for f in doc["write_files"] if f["path"] == "/srv/app/istota/host.env")
+        (stack / "host.env").write_text(
+            re.sub(r"^RELEASE_SIGNING_KEY=.*$", f"RELEASE_SIGNING_KEY={rotation.pub(old)}", host_env, flags=re.MULTILINE))
+        bindir = tmp_path / "bin"
+        bindir.mkdir()
+        calls = tmp_path / "calls"
+        for name in ("apt-get", "systemctl", "sleep", "istota-stack"):
+            _stub(bindir, name, f'echo "{name} $*" >> "{calls}"\nexit 0\n')
+        script = (_bootstrap_script()
+                  .replace('REPO_URL="https://github.com/istota-project/istota.git"', f'REPO_URL="{origin}"')
+                  .replace("/usr/local/sbin/istota-stack", str(bindir / "istota-stack"))
+                  .replace("/srv/app/istota", str(stack)))
+        path = tmp_path / "istota-bootstrap.sh"
+        path.write_text(script)
+        result = subprocess.run(["bash", str(path)], env=self._env(tmp_path, stack, bindir),
+                                capture_output=True, text=True, timeout=60)
+        return result, stack
+
+    def test_cloud_init_installs_the_newest_release_on_the_rotated_key(self, tmp_path):
+        old = rotation.keygen(tmp_path / "old_key")
+        new = rotation.keygen(tmp_path / "new_key")
+        origin = self._origin(tmp_path, old, new)
+        result, stack = self._bootstrap(tmp_path, origin, old)
+
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert f"release key rotated: {rotation.fp(old)} -> {rotation.fp(new)} (record 1)" in result.stderr
+        # provision.sh ran from the new release and read the adopted key.
+        provisioned = (tmp_path / "provisioned").read_text().splitlines()
+        assert provisioned[0] == self.NEW_TAG
+        assert f"RELEASE_SIGNING_KEY={rotation.pub(new)}" in provisioned
+        assert f"RELEASE_SIGNING_KEY={rotation.pub(old)}" not in provisioned
+        assert (stack / "allowed_signers").read_text() == f'releases namespaces="git,istota-images" {rotation.pub(new)}\n'
+        (line,) = (stack / "release-key-history").read_text().splitlines()
+        assert re.fullmatch(rf"1 {re.escape(rotation.fp(old))} {re.escape(rotation.fp(new))} \S+Z rotation", line)
+        assert f"istota-stack update {self.NEW_TAG}\n" in (tmp_path / "calls").read_text()
+
+    def test_cloud_init_refuses_a_release_signed_by_a_third_key(self, tmp_path):
+        old = rotation.keygen(tmp_path / "old_key")
+        new = rotation.keygen(tmp_path / "new_key")
+        third = rotation.keygen(tmp_path / "third_key")
+        origin = self._origin(tmp_path, old, new, new_tag_key=third)
+        result, stack = self._bootstrap(tmp_path, origin, old)
+
+        assert result.returncode == 65, result.stdout + result.stderr
+        assert f"not signed by the key in {stack}/allowed_signers" in result.stderr
+        assert not (tmp_path / "provisioned").exists()
+        assert f"RELEASE_SIGNING_KEY={rotation.pub(old)}\n" in (stack / "host.env").read_text()
+        assert (stack / "allowed_signers").read_text() == f'releases namespaces="git,istota-images" {rotation.pub(old)}\n'
+        assert not (stack / "release-key-history").exists()
+        assert "istota-stack update" not in (tmp_path / "calls").read_text()
+
+    def test_the_root_installers_copy_runs_with_its_own_variables(self, tmp_path):
+        """install.sh's variables, helpers and section under `set -euo
+        pipefail`, as run_server reaches the verification. The rest of
+        run_server needs root on Debian; this is the part the walk reads."""
+        old = rotation.keygen(tmp_path / "old_key")
+        new = rotation.keygen(tmp_path / "new_key")
+        origin = self._origin(tmp_path, old, new)
+        stack = tmp_path / "srv"
+        script = INSTALL_SH.read_text()
+        variables = script[script.index("STACK=/srv/app/istota\n"):script.index("\n_BOLD=")]
+        section = script[script.index("# --- release tags ---"):script.index("\n# --- ", script.index("# --- release tags ---") + 1)]
+        program = "\n".join([
+            "set -euo pipefail",
+            variables.replace("/srv/app/istota", str(stack)),
+            _install_helpers(script),
+            section,
+            'mkdir -p "$STACK"',
+            f'printf "RELEASE_SIGNING_KEY=%s\\n" "{rotation.pub(old)}" > "$HOST_ENV"',
+            f"printf 'releases namespaces=\"git,istota-images\" %s\\n' \"{rotation.pub(old)}\" > \"$ALLOWED_SIGNERS\"",
+            f'git clone --quiet --no-checkout "{origin}" "$SRC"',
+            f'verify_and_rotate_release_tag "{self.NEW_TAG}"',
+        ])
+        result = subprocess.run([BASH, "-c", program], env=self._env(tmp_path, stack, tmp_path),
+                                capture_output=True, text=True, timeout=60)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert (stack / "host.env").read_text() == f"RELEASE_SIGNING_KEY={rotation.pub(new)}\n"
+        assert (stack / "allowed_signers").read_text() == f'releases namespaces="git,istota-images" {rotation.pub(new)}\n'
+        assert len((stack / "release-key-history").read_text().splitlines()) == 1
+
+    def _rerun(self, tmp_path: Path, *, host_env: Path, allowed: Path, given: str = "") -> tuple[subprocess.CompletedProcess, Path, Path]:
+        """`install.sh --server` run again on a host that already followed
+        the rotation A to B: the history says so, host.env names `host_env`
+        and allowed_signers `allowed`. run_server's key step, then the
+        verification, as run_server reaches it; the rest needs root on Debian."""
+        old, new = tmp_path / "old_key", tmp_path / "new_key"
+        origin = self._origin(tmp_path, old, new)
+        stack = tmp_path / "srv"
+        stack.mkdir()
+        (stack / "host.env").write_text(f"INGRESS=local\nRELEASE_SIGNING_KEY={rotation.pub(host_env)}\n")
+        (stack / "allowed_signers").write_text(f'releases namespaces="git,istota-images" {rotation.pub(allowed)}\n')
+        (stack / "release-key-history").write_text(
+            f"1 {rotation.fp(old)} {rotation.fp(new)} 2027-01-15T10:22:03Z rotation\n")
+        script = INSTALL_SH.read_text()
+        variables = script[script.index("STACK=/srv/app/istota\n"):script.index("\n_BOLD=")]
+        section = script[script.index("# --- release tags ---"):script.index("\n# --- ", script.index("# --- release tags ---") + 1)]
+        key_step = script[script.index("# --- end server setup ---"):script.index("\nrun_server() {")]
+        program = "\n".join([
+            "set -euo pipefail",
+            variables.replace("/srv/app/istota", str(stack)),
+            re.search(r"^DEFAULT_SIGNING_KEY=.*$", script, re.MULTILINE).group(0),
+            re.search(r"^SUPERSEDED_SIGNING_KEYS=.*$", script, re.MULTILINE).group(0),
+            _install_helpers(script),
+            section,
+            key_step,
+            f'SIGNING_KEY="{given}"',
+            "trust_server_release_key",
+            f'git clone --quiet --no-checkout "{origin}" "$SRC"',
+            f'verify_and_rotate_release_tag "{self.NEW_TAG}"',
+        ])
+        result = subprocess.run([BASH, "-c", program], env=self._env(tmp_path, stack, tmp_path),
+                                capture_output=True, text=True, timeout=60)
+        return result, stack, origin
+
+    @staticmethod
+    def _keys(tmp_path: Path) -> tuple[Path, Path]:
+        return rotation.keygen(tmp_path / "old_key"), rotation.keygen(tmp_path / "new_key")
+
+    def test_a_rerun_over_a_retired_key_in_host_env_keeps_the_current_one(self, tmp_path):
+        """A restored or stale host.env naming A, with allowed_signers on B:
+        the re-run keeps B, puts it back into host.env, and the B-signed tag
+        verifies. Before, allowed_signers was rewritten to A and the tag
+        refused with 65."""
+        old, new = self._keys(tmp_path)
+        result, stack, _ = self._rerun(tmp_path, host_env=old, allowed=new)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert (stack / "allowed_signers").read_text() == f'releases namespaces="git,istota-images" {rotation.pub(new)}\n'
+        assert (stack / "host.env").read_text() == f"INGRESS=local\nRELEASE_SIGNING_KEY={rotation.pub(new)}\n"
+        assert f"retired key ({rotation.fp(old)})" in result.stdout + result.stderr
+        assert len((stack / "release-key-history").read_text().splitlines()) == 1
+
+    def test_a_rerun_given_the_retired_key_keeps_the_current_one(self, tmp_path):
+        """`--signing-key A` on a host that rotated from A to B is no change,
+        as the role and the Mac CLI treat it, rather than a different key."""
+        old, new = self._keys(tmp_path)
+        result, stack, _ = self._rerun(tmp_path, host_env=new, allowed=new, given=rotation.pub(old))
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert (stack / "allowed_signers").read_text() == f'releases namespaces="git,istota-images" {rotation.pub(new)}\n'
+        assert (stack / "host.env").read_text() == f"INGRESS=local\nRELEASE_SIGNING_KEY={rotation.pub(new)}\n"
+        assert "rotated away from" in result.stderr
+
+    def test_a_rerun_given_a_key_never_trusted_here_is_still_refused(self, tmp_path):
+        old, new = self._keys(tmp_path)
+        stranger = rotation.keygen(tmp_path / "stranger")
+        result, stack, _ = self._rerun(tmp_path, host_env=new, allowed=new, given=rotation.pub(stranger))
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert "already names a different RELEASE_SIGNING_KEY" in result.stderr
+        assert (stack / "allowed_signers").read_text() == f'releases namespaces="git,istota-images" {rotation.pub(new)}\n'
+
+    def test_a_rerun_with_no_current_key_anywhere_writes_nothing(self, tmp_path):
+        """host.env and allowed_signers both on the retired A: nothing is
+        written, and the message names trust-signer, as provision.sh's does."""
+        old, _ = self._keys(tmp_path)
+        result, stack, _ = self._rerun(tmp_path, host_env=old, allowed=old)
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert "trust-signer" in result.stderr
+        assert (stack / "allowed_signers").read_text() == f'releases namespaces="git,istota-images" {rotation.pub(old)}\n'
+        assert (stack / "host.env").read_text() == f"INGRESS=local\nRELEASE_SIGNING_KEY={rotation.pub(old)}\n"
+
 
 RELEASE_KEY_FILE = HOST / "release-signing-key.pub"
 RELEASE_KEY_FINGERPRINT = "SHA256:msQ02X7UFfotEHfGWtElonM/WEQxCXCMBdLhBAjsX88"
+# The key v0.44.0 to v0.54.0 were signed with: host/release-keys/ starts here.
+FIRST_RELEASE_KEY = (
+    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIM8wnX7YSjgMETMV8EOf/hQ6J5HpZsw9WfY/r0Glfq4z istota-releases"
+)
 MAC_STACK = HOST / "mac" / "istota-stack"
 # The Mac's own bash is 3.2, and newest_release_tag runs there too.
 BASH = "/bin/bash" if Path("/bin/bash").exists() else "bash"
@@ -2561,7 +3031,8 @@ class TestTheProjectReleaseKey:
         text = RELEASE_KEY_FILE.read_text()
         assert text.endswith("\n") and text.count("\n") == 1
         kind, blob, comment = _release_key().split(" ")
-        assert kind == "ssh-ed25519"
+        # ed25519 signed v0.44.0 to v0.54.0; RSA-4096 is the interim key after.
+        assert kind in ("ssh-ed25519", "ssh-rsa")
         # Not the key file's own comment, an address the private-data scan reads.
         assert comment == "istota-releases"
 
@@ -2586,6 +3057,26 @@ class TestTheProjectReleaseKey:
         assert defaults["istota_release_signing_key"] == _release_key()
 
     @pytest.mark.skipif(shutil.which("ssh-keygen") is None, reason="needs ssh-keygen")
+    def test_the_rotation_records_lead_from_the_first_key_to_this_one(self):
+        """Every record in host/release-keys/ follows from the key before it,
+        signed by both keys, and the last one names this key. With no records,
+        this key is still the first one."""
+        _, head = rotation.chain(HOST / "release-keys", FIRST_RELEASE_KEY)
+        assert head == _release_key()
+
+    @pytest.mark.skipif(shutil.which("ssh-keygen") is None, reason="needs ssh-keygen")
+    @pytest.mark.parametrize("script", [REPO / "install.sh", MAC_STACK])
+    def test_the_superseded_list_is_the_records_from_keys(self, script):
+        froms, _ = rotation.chain(HOST / "release-keys", FIRST_RELEASE_KEY)
+        (value,) = re.findall(r"^SUPERSEDED_SIGNING_KEYS='([^'\n]*)'$", script.read_text(), re.MULTILINE)
+        assert value == " ".join(froms)
+
+    def test_the_records_directory_says_what_it_holds(self):
+        readme = (HOST / "release-keys" / "README.md").read_text()
+        assert "docs/deployment/security.md" in readme
+        assert "scripts/rotate-release-key.sh" in readme
+
+    @pytest.mark.skipif(shutil.which("ssh-keygen") is None, reason="needs ssh-keygen")
     def test_the_documented_fingerprint_command_reads_allowed_signers(self, tmp_path):
         """`ssh-keygen -lf` refuses an allowed_signers line; the docs give a
         command that takes the key out of it first."""
@@ -2603,21 +3094,31 @@ class TestEveryAllowedSignersWriterTrustsTheKeyForImages:
     verify -n istota-images` against the same allowed_signers line tags are
     verified with, so every writer of that line names both namespaces, in the
     same bytes. provision.sh writes through `changed_file`, so a host's
-    `namespaces="git"` line is replaced on its next provision."""
+    `namespaces="git"` line is replaced on its next provision. An update that
+    follows a key rotation writes it too (`adopt_release_key`), and so does
+    the tag check's temporary file for the key the walk reached."""
 
-    WRITERS = {
-        "host/provision.sh": 'changed_file "${STACK}/allowed_signers" "releases namespaces=\\"git,istota-images\\" ${signing_key}"',
-        "host/istota-stack": "printf 'releases namespaces=\"git,istota-images\" %s\\n' \"${pair#*=}\" > \"$ALLOWED_SIGNERS\"",
-        "host/lima/istota.yaml": "printf 'releases namespaces=\"git,istota-images\" %s\\n' \"$SIGNING_KEY\" > \"$ALLOWED_SIGNERS\"",
-        "host/cloud-init.yaml": "printf 'releases namespaces=\"git,istota-images\" %s\\n' \"$key\" > \"$ALLOWED_SIGNERS\"",
-        "install.sh": "printf 'releases namespaces=\"git,istota-images\" %s\\n' \"$SIGNING_KEY\" > \"$ALLOWED_SIGNERS\"",
-    }
+    WRITERS = [
+        ("host/provision.sh", 'changed_file "${STACK}/allowed_signers" "releases namespaces=\\"git,istota-images\\" ${signing_key}"'),
+        ("host/istota-stack", "printf 'releases namespaces=\"git,istota-images\" %s\\n' \"$1\" > \"$ALLOWED_SIGNERS\""),
+        ("host/istota-stack", "printf 'releases namespaces=\"git,istota-images\" %s\\n' \"$head\" > \"$tmp\""),
+        ("host/istota-stack", "printf 'releases namespaces=\"git,istota-images\" %s\\n' \"$head\" > \"${scratch}/allowed_signers\""),
+        ("host/lima/istota.yaml", "printf 'releases namespaces=\"git,istota-images\" %s\\n' \"$SIGNING_KEY\" > \"$ALLOWED_SIGNERS\""),
+        ("host/cloud-init.yaml", "printf 'releases namespaces=\"git,istota-images\" %s\\n' \"$key\" > \"$ALLOWED_SIGNERS\""),
+        ("install.sh", "printf 'releases namespaces=\"git,istota-images\" %s\\n' \"$SIGNING_KEY\" > \"$ALLOWED_SIGNERS\""),
+    ]
 
-    @pytest.mark.parametrize("path", sorted(WRITERS))
-    def test_the_writer_names_both_namespaces(self, path):
+    @pytest.mark.parametrize(("path", "writer"), WRITERS)
+    def test_the_writer_names_both_namespaces(self, path, writer):
         text = (REPO / path).read_text()
-        assert self.WRITERS[path] in text
+        assert writer in text
         assert 'namespaces=\\"git\\"' not in text and "namespaces=\"git\" " not in text
+
+    def test_every_writer_in_istota_stack_is_listed(self):
+        """A new allowed_signers writer in istota-stack joins the list above."""
+        text = (REPO / "host" / "istota-stack").read_text()
+        listed = [writer for path, writer in self.WRITERS if path == "host/istota-stack"]
+        assert text.count("printf 'releases namespaces=") == len(listed)
 
 
 class TestNewestReleaseTag:
@@ -2669,17 +3170,60 @@ class TestInstallingTheNewestRelease:
         default = re.search(r"^DEFAULT_SIGNING_KEY=.*$", script, re.MULTILINE).group(0)
         return "\n".join(["set -euo pipefail", helpers, default, *parts])
 
-    def signing_key(self, tmp_path, given: str = "", recorded: str | None = None):
+    def signing_key(self, tmp_path, given: str = "", recorded: str | None = None,
+                    superseded: str | None = None):
         host_env = tmp_path / "host.env"
         if recorded is not None:
             host_env.write_text(f"INGRESS=local\nRELEASE_SIGNING_KEY={recorded}\n")
+        script = INSTALL_SH.read_text()
+        listed = re.search(r"^SUPERSEDED_SIGNING_KEYS=.*$", script, re.MULTILINE).group(0)
+        section = script[script.index("# --- release tags ---"):script.index("\n# --- ", script.index("# --- release tags ---") + 1)]
         program = self.program(
             f'HOST_ENV="{host_env}"; SIGNING_KEY="{given}"',
+            f'RELEASE_KEY_HISTORY="{tmp_path / "release-key-history"}"',
+            listed if superseded is None else f"SUPERSEDED_SIGNING_KEYS='{superseded}'",
+            section,
             _install_function("host_env_key"),
+            _install_function("superseded_signing_key"),
+            _install_function("retired_on_this_host"),
             _install_function("server_signing_key"),
             "server_signing_key",
         )
         return subprocess.run([BASH, "-c", program], capture_output=True, text=True, timeout=30)
+
+    def test_the_superseded_list_holds_fingerprints(self):
+        (value,) = re.findall(r"^SUPERSEDED_SIGNING_KEYS='([^'\n]*)'$", INSTALL_SH.read_text(), re.MULTILINE)
+        assert all(re.fullmatch(r"SHA256:[A-Za-z0-9+/]+", fp) for fp in value.split())
+
+    @pytest.mark.skipif(shutil.which("ssh-keygen") is None, reason="needs ssh-keygen")
+    def test_the_projects_key_over_a_superseded_recorded_key_keeps_the_recorded_one(self, tmp_path):
+        """A host installed before a rotation records the old key; the newer
+        installer's own default is then not a different key. The recorded
+        key stays, and the first verification walks the records to the new one."""
+        old = rotation.keygen(tmp_path / "old_key")
+        result = self.signing_key(tmp_path, given=_release_key(), recorded=rotation.pub(old),
+                                  superseded=f"SHA256:AAAAunrelated {rotation.fp(old)}")
+        assert result.returncode == 0, result.stderr
+        assert result.stdout == f"{rotation.pub(old)}\n"
+        assert "rotated away from" in result.stderr
+
+    @pytest.mark.skipif(shutil.which("ssh-keygen") is None, reason="needs ssh-keygen")
+    def test_another_key_over_a_superseded_recorded_key_is_still_refused(self, tmp_path):
+        old = rotation.keygen(tmp_path / "old_key")
+        fork = rotation.keygen(tmp_path / "fork_key")
+        result = self.signing_key(tmp_path, given=rotation.pub(fork), recorded=rotation.pub(old),
+                                  superseded=rotation.fp(old))
+        assert result.returncode == 1
+        assert result.stdout == ""
+        assert "already names a different RELEASE_SIGNING_KEY" in result.stderr
+
+    @pytest.mark.skipif(shutil.which("ssh-keygen") is None, reason="needs ssh-keygen")
+    def test_the_projects_key_over_a_recorded_key_not_superseded_is_still_refused(self, tmp_path):
+        fork = rotation.keygen(tmp_path / "fork_key")
+        result = self.signing_key(tmp_path, given=_release_key(), recorded=rotation.pub(fork),
+                                  superseded="SHA256:AAAAunrelated")
+        assert result.returncode == 1
+        assert "already names a different RELEASE_SIGNING_KEY" in result.stderr
 
     def test_with_no_key_anywhere_it_is_the_projects(self, tmp_path):
         result = self.signing_key(tmp_path)
@@ -2712,16 +3256,18 @@ class TestInstallingTheNewestRelease:
         run_server = _install_function("run_server")
         clone = run_server.index('git clone --quiet --no-checkout "$REPO_URL" "$SRC"')
         newest = run_server.index("newest_release_tag")
-        verify = run_server.index('object="$(verify_release_tag "$RELEASE_TAG")"')
+        verify = run_server.index('object="$(verify_and_rotate_release_tag "$RELEASE_TAG")"')
         assert clone < newest < verify
         # Named only once it is known, and nothing refuses a missing --tag first.
         assert newest < run_server.index('section "Server install: ${RELEASE_TAG}"')
         assert "Name the release" not in run_server[:newest]
-        assert run_server.index('SIGNING_KEY="$(server_signing_key)"') < clone
+        # The key, and allowed_signers from it, are settled before anything is fetched.
+        assert run_server.index("trust_server_release_key") < clone
+        assert 'SIGNING_KEY="$(server_signing_key)"' in _install_function("trust_server_release_key")
 
     def test_a_newest_tag_that_fails_verification_is_refused_not_replaced(self):
         run_server = _install_function("run_server")
-        verify = run_server[run_server.index('if ! object="$(verify_release_tag "$RELEASE_TAG")"'):]
+        verify = run_server[run_server.index('if ! object="$(verify_and_rotate_release_tag "$RELEASE_TAG")"'):]
         refusal = verify[:verify.index("\n    fi\n")]
         assert "--tag" in refusal and "exit 65" in refusal
 
@@ -2766,7 +3312,7 @@ class TestInstallingTheNewestRelease:
         assert 'TAG=""' in script
         clone = script.index('git clone --quiet --no-checkout "$REPO_URL" "$SRC"')
         newest = script.index('TAG="$(verified_git tag --list | newest_release_tag)"')
-        assert clone < newest < script.index('object="$(verify_release_tag "$TAG")"')
+        assert clone < newest < script.index('object="$(verify_and_rotate_release_tag "$TAG")"')
 
 
 class TestTheProvisionDigest:

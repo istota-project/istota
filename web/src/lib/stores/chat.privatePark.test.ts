@@ -78,7 +78,8 @@ describe('chat store — a private park card', () => {
     await vi.waitFor(() => expect(card(s)?.confirmation).toBe(true));
 
     await s.confirm(card(s)!.cid, 31);
-    expect(api.confirmChatTask).toHaveBeenCalledWith(31, 't1');
+    // No preview digest on this row, so it takes the plain route with the room.
+    expect(api.confirmChatTask).toHaveBeenCalledWith(31, 't1', undefined);
     expect(card(s)!.confirmation).toBe(false);
     // No stream for another room's task, so the room is still free to send.
     expect(api.getTaskEvents).not.toHaveBeenCalled();
@@ -86,6 +87,22 @@ describe('chat store — a private park card', () => {
     api.sendChatMessage.mockResolvedValue({ ok: true, task_id: 50 });
     await s.send('next thing');
     expect(api.sendChatMessage).toHaveBeenCalled();
+    s.teardown();
+  });
+
+  it("forwards a held preview's digest with the confirm", async () => {
+    api.getRoomMessages.mockResolvedValue({
+      messages: [{ ...PARKED_ROW, confirm_digest: 'abc123' }],
+      active_task: null,
+      active_tasks: [],
+    });
+    const s = await freshSession();
+    await s.init();
+    await vi.waitFor(() => expect(card(s)?.confirmation).toBe(true));
+
+    await s.confirm(card(s)!.cid, 31);
+    expect(api.confirmChatTask).toHaveBeenCalledWith(31, 't1', 'abc123');
+    expect(card(s)!.confirmation).toBe(false);
     s.teardown();
   });
 

@@ -9,6 +9,10 @@
 #   scripts/test-stack-negative-control.sh user-keyring
 #   scripts/test-stack-negative-control.sh bundle-skip-verify   # row M5, update --bundle
 #   scripts/test-stack-negative-control.sh images-skip-signature   # row M10, update --images
+#   scripts/test-stack-negative-control.sh rotation   # the three release key rotation controls
+#   scripts/test-stack-negative-control.sh rotation-without-to-signature
+#   scripts/test-stack-negative-control.sh rotation-adopted-before-tag-verifies
+#   scripts/test-stack-negative-control.sh rollback-without-object-pin   # rollback across a key rotation
 #   scripts/test-stack-negative-control.sh no-drop    # row 5's wrapper half, image tier
 #   scripts/test-stack-negative-control.sh rollback   # the upgrade tier's rollback case
 #   scripts/test-stack-negative-control.sh setup-web  # the five setup --web controls
@@ -58,6 +62,7 @@ BUNDLE_TESTS=tests/test_istota_stack_bundle.py
 IMAGES_TESTS=tests/test_istota_stack_images.py
 IMAGES_M10="${IMAGES_TESTS}::TestOnlyImagesTheSignedManifestNamesLoad"
 STACK_TESTS=tests/test_istota_stack.py
+ROTATION_TESTS=tests/test_release_key_rotation.py
 MAC_SCRIPT=host/mac/istota-stack
 MAC_PURGE=tests/test_mac_istota_stack.py::TestDestroyPurge
 SETUP_WEB=(
@@ -163,7 +168,7 @@ user_keyring() {
     local copy
     copy="$(mutate user-keyring 'GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -C "$SRC" \
         -c gpg.format=ssh \
-        -c "gpg.ssh.allowedSignersFile=${ALLOWED_SIGNERS}" \
+        -c "gpg.ssh.allowedSignersFile=${RELEASE_TAG_SIGNERS:-$ALLOWED_SIGNERS}" \
 =>
 git -C "$SRC" \
         -c gpg.format=ssh \')"
@@ -430,6 +435,73 @@ mac_purge_lima_key() {
         "${MAC_PURGE}::test_the_keychain_item_another_lima_instance_shares_is_kept"
 }
 
+rollback_without_object_pin() {
+    # Rollback ignores the tag object update recorded and verifies the previous
+    # tag's signature again. Exactly two witnesses go red: the tag the rotation
+    # retired the key of is refused, and a moved ref re-signed by the trusted
+    # key is accepted. A stale pin and a tag from before the pin are verified
+    # either way.
+    local copy output="$work/rollback-without-object-pin.out"
+    copy="$(mutate rollback-without-object-pin '    pinned="$(env_get "$ENV_FILE" ISTOTA_PREVIOUS_TAG_OBJECT)"
+=>
+    pinned=""')"
+    ISTOTA_STACK_SCRIPT="$copy" uv run pytest "${STACK_TESTS}::TestRollback" -q --no-header -rfE -p no:randomly -n0 --color=no \
+        > "$output" 2>&1 || true
+    require_exactly_red rollback-without-object-pin "$output" \
+        "${STACK_TESTS}::TestRollback::test_a_rollback_across_a_rotation_follows_the_pin" \
+        "${STACK_TESTS}::TestRollback::test_a_ref_that_moved_since_install_is_refused"
+}
+
+run_rotation() {
+    local label="$1" copy="$2"
+    local output="$work/${label}.out"
+    shift 2
+    ISTOTA_STACK_SCRIPT="$copy" uv run pytest "$ROTATION_TESTS" -q --no-header -rfE -p no:randomly -n0 --color=no \
+        > "$output" 2>&1 || true
+    require_exactly_red "$label" "$output" "$@"
+}
+
+rotation_without_to_signature() {
+    # The walk no longer checks that the incoming key signed the record, so a
+    # record whose to line names a key nobody signed with moves the install.
+    # A missing .to.sig still stops the walk, at the blob read, so the one
+    # witness is a .to.sig made by another key.
+    local copy
+    copy="$(mutate rotation-without-to-signature '        if ! rotation_signed rotation-to "$to" "${scratch}/${name}.to.sig"; then
+            reason="host/release-keys/${name}.to.sig is not a good signature by the key it names"; break
+        fi
+=>
+')"
+    run_rotation rotation-without-to-signature "$copy" \
+        "${ROTATION_TESTS}::TestARefusedRotationChangesNothing::test_a_to_signature_by_another_key"
+}
+
+rotation_adopted_before_tag_verifies() {
+    # The walk's head key is adopted before the tag is checked against it, so
+    # a tag the head key did not sign still moves host.env, the history and
+    # allowed_signers before the refusal. Exactly the three refusals that
+    # follow a good record go red; every other refusal stops the walk before
+    # it reaches a new key, so there is nothing to adopt.
+    local copy
+    copy="$(mutate rotation-adopted-before-tag-verifies '    object="$(RELEASE_TAG_SIGNERS="${scratch}/allowed_signers" verify_release_tag "$tag")" || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        [ -z "$stopped" ] || rotation_log "the release key did not move: ${stopped}"
+        exit "$rc"
+    fi
+    adopt_release_key "$head" "$followed"
+=>
+    adopt_release_key "$head" "$followed"
+    object="$(RELEASE_TAG_SIGNERS="${scratch}/allowed_signers" verify_release_tag "$tag")" || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        [ -z "$stopped" ] || rotation_log "the release key did not move: ${stopped}"
+        exit "$rc"
+    fi')"
+    run_rotation rotation-adopted-before-tag-verifies "$copy" \
+        "${ROTATION_TESTS}::TestARefusedRotationChangesNothing::test_a_sequence_gap" \
+        "${ROTATION_TESTS}::TestARefusedRotationChangesNothing::test_a_tag_signed_by_a_third_key" \
+        "${ROTATION_TESTS}::TestARefusedRotationChangesNothing::test_a_tag_signed_by_the_old_key_carrying_a_record_to_the_new"
+}
+
 no_drop() {
     local copy output="$work/no-drop.out"
     copy="$(mutate no-drop '${ISTOTA_STACK_EXEC} istota-drop "$@"
@@ -468,6 +540,10 @@ case "$mode" in
     user-keyring) user_keyring ;;
     bundle-skip-verify) bundle_skip_verify ;;
     images-skip-signature) images_skip_signature ;;
+    rollback-without-object-pin) rollback_without_object_pin ;;
+    rotation-without-to-signature) rotation_without_to_signature ;;
+    rotation-adopted-before-tag-verifies) rotation_adopted_before_tag_verifies ;;
+    rotation) rotation_without_to_signature; rotation_adopted_before_tag_verifies; rollback_without_object_pin ;;
     no-drop) no_drop ;;
     setup-web) setup_unmarked; setup_mint_in_staging; setup_no_lock; setup_no_restore; setup_server_in_foreground ;;
     setup-unmarked) setup_unmarked ;;

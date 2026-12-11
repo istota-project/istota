@@ -226,6 +226,9 @@ class Release:
     repo: Path
     tag: str
     signing_key: str  # the public key, one line
+    #: The key a rotation moves the VM to (`rotated_ref`), RSA-4096 as the
+    #: project's own move is; the public key, one line.
+    next_signing_key: str = ""
 
 
 def _git(repo: Path, *args: str, work_tree: Path | None = None, timeout: int = 300,
@@ -240,14 +243,29 @@ def _git(repo: Path, *args: str, work_tree: Path | None = None, timeout: int = 3
                      env={"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", **(env or {})})
 
 
+def _signing_key(name: str, *keygen_args: str) -> Path:
+    """A private key under the tier's work directory, made on first use."""
+    key = _workdir() / "signing" / name
+    if not key.exists():
+        key.parent.mkdir(parents=True, exist_ok=True)
+        _run_host(["ssh-keygen", "-q", *keygen_args, "-N", "", "-C", f"istota-vmtier-{name}", "-f", str(key)])
+    return key
+
+
+def _release_key() -> Path:
+    return _signing_key("release", "-t", "ed25519")
+
+
+def _next_release_key() -> Path:
+    return _signing_key("release-next", "-t", "rsa", "-b", "4096")
+
+
 def snapshot_release() -> Release:
     """Commit this checkout's working tree into the tier's repository, signed."""
     workdir = _workdir()
-    key = workdir / "signing" / "release"
-    if not key.exists():
-        key.parent.mkdir(parents=True, exist_ok=True)
-        _run_host(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "istota-vmtier-release", "-f", str(key)])
-    public = (key.parent / "release.pub").read_text().strip()
+    key = _release_key()
+    public = key.with_suffix(".pub").read_text().strip()
+    next_public = _next_release_key().with_suffix(".pub").read_text().strip()
 
     repo = workdir / "repo"
     if not (repo / ".git").is_dir():
@@ -268,7 +286,7 @@ def snapshot_release() -> Release:
     # The repository's own files are what Lima mounts and provision.sh runs.
     _git(repo, "reset", "-q", "--hard", "HEAD")
     _git(repo, "clean", "-fdqx")
-    return Release(repo=repo, tag=tag, signing_key=public)
+    return Release(repo=repo, tag=tag, signing_key=public, next_signing_key=next_public)
 
 
 #: The line the second ref appends to host/istota-stack, followed by its tag.
@@ -303,6 +321,39 @@ def next_ref(release: Release) -> str:
     commit = _git(repo, "commit-tree", tree, "-p", base, "-m", f"vm tier second ref over {release.tag}").stdout.strip()
     _git(repo, "tag", tag, commit)
     return tag
+
+
+def rotated_ref(release: Release) -> tuple[str, int]:
+    """A release that moves the VM to `release.next_signing_key`.
+
+    The release's tree plus the next `host/release-keys/NNNN.rotation`, from
+    the release key to the next one and signed by both, committed beside the
+    branch as `next_ref` does and tagged with a tag signed by the next key, so
+    only an install that follows the record accepts it. Returns the tag and the
+    record's sequence, which follows any records the checkout already carries.
+    """
+    from tests.support import rotation
+
+    repo = release.repo
+    tag = f"{release.tag}-rotated"
+    base = _git(repo, "rev-parse", f"{release.tag}^{{commit}}").stdout.strip()
+    listing = _git(repo, "ls-tree", "--name-only", f"{base}:host/release-keys", check=False).stdout.split()
+    seq = sum(1 for name in listing if re.fullmatch(r"[0-9]{4}\.rotation", name)) + 1
+    if _git(repo, "rev-parse", "-q", "--verify", f"refs/tags/{tag}", check=False).returncode == 0:
+        return tag, seq
+    scratch = _workdir() / "rotated-ref"
+    shutil.rmtree(scratch, ignore_errors=True)
+    record = rotation.write_record(scratch / "release-keys", seq, _release_key(), _next_release_key())
+    index = {"GIT_INDEX_FILE": str(scratch / "index")}
+    _git(repo, "read-tree", f"{base}^{{tree}}", env=index)
+    for path in (record, *sorted(record.parent.glob(f"{record.name}.*.sig"))):
+        blob = _git(repo, "hash-object", "-w", str(path)).stdout.strip()
+        _git(repo, "update-index", "--add", "--cacheinfo", f"100644,{blob},host/release-keys/{path.name}", env=index)
+    tree = _git(repo, "write-tree", env=index).stdout.strip()
+    commit = _git(repo, "commit-tree", tree, "-p", base, "-m", f"vm tier rotation over {release.tag}").stdout.strip()
+    _git(repo, "-c", "gpg.format=ssh", "-c", f"user.signingkey={_next_release_key()}",
+         "tag", "-s", "-m", f"vm tier release {tag}", tag, commit)
+    return tag, seq
 
 
 # --- creating and provisioning the VM -------------------------------------------

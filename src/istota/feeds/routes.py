@@ -15,8 +15,7 @@ import asyncio
 import logging
 import sqlite3
 
-from fastapi import APIRouter, Depends, Query, Request, UploadFile
-from fastapi import File as FastAPIFile
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse, PlainTextResponse
 
 from istota.feeds import db as feeds_db
@@ -38,6 +37,7 @@ from istota.feeds.models import (
 )
 from istota.feeds.retention import resolve_max_entries_per_feed
 from istota.feeds.sanitize import image_identity, sanitize_html
+from istota.webui.request_guards import BodyError, read_bounded_upload
 from istota.webui.router_stubs import (  # noqa: F401
     make_get_user_context,
     require_auth,  # re-exported: `webui/app.py` keys `dependency_overrides` on it
@@ -581,19 +581,29 @@ async def api_refresh(
     return {"status": "queued", "feeds_queued": queued}
 
 
+OPML_IMPORT_MAX_BYTES = 5 * 1024 * 1024
+
+
 @router.post("/import-opml")
 async def api_import_opml(
+    request: Request,
     _csrf: None = Depends(verify_origin),
     ctx: FeedsContext = Depends(get_user_context),
-    file: UploadFile = FastAPIFile(...),
 ):
     from istota.feeds.opml import import_opml
 
-    raw = await file.read()
+    # Read under the cap rather than through `UploadFile`, which has the whole
+    # body parsed and spooled before the handler can refuse it (ISSUE-1259).
+    try:
+        upload = await read_bounded_upload(
+            request, OPML_IMPORT_MAX_BYTES,
+            too_large=f"OPML too large (>{OPML_IMPORT_MAX_BYTES // (1024 * 1024)}MB)",
+        )
+    except BodyError as e:
+        return JSONResponse({"error": e.message}, status_code=e.status)
+    raw = upload.data
     if not raw:
         return JSONResponse({"error": "empty upload"}, status_code=400)
-    if len(raw) > 5 * 1024 * 1024:
-        return JSONResponse({"error": "OPML too large (>5MB)"}, status_code=413)
 
     try:
         text = raw.decode("utf-8")

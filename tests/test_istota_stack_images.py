@@ -380,15 +380,36 @@ class TestUpdateFromTheImagesArchive:
 class TestTheSigningHelper:
     """`scripts/sign-images-manifest.sh` writes what `update --images` reads."""
 
-    def _sign(self, fx, tag: str, *pairs: str, key: Path | None = None) -> subprocess.CompletedProcess:
+    def _sign(self, fx, tag: str, *pairs: str, key: Path | None = None,
+              tree_key: Path | None = None) -> subprocess.CompletedProcess:
+        """The helper run from a copy of the tree whose
+        host/release-signing-key.pub is `tree_key`'s (the signing key's by
+        default), which it checks its own signature against."""
         directory = fx.root / "built" / tag
         directory.mkdir(parents=True, exist_ok=True)
         (directory / f"images-{tag}.tar").write_bytes(ARCHIVE)
+        tree = fx.root / "tree"
+        (tree / "scripts").mkdir(parents=True, exist_ok=True)
+        (tree / "host").mkdir(exist_ok=True)
+        shutil.copy(SIGNER, tree / "scripts" / SIGNER.name)
+        public = (tree_key or key or fx.release_key).with_suffix(".pub").read_text()
+        (tree / "host" / "release-signing-key.pub").write_text(public)
         return subprocess.run(
-            ["bash", str(SIGNER), "--tag", tag, "--archive", str(directory / f"images-{tag}.tar"),
+            ["bash", str(tree / "scripts" / SIGNER.name), "--tag", tag,
+             "--archive", str(directory / f"images-{tag}.tar"),
              "--key", str(key or fx.release_key), *pairs],
             capture_output=True, text=True, env=fx.env, timeout=60,
         )
+
+    def test_a_signature_the_trees_key_does_not_verify_is_not_left(self, fx):
+        """Signed with a key that is not host/release-signing-key.pub: every
+        install would refuse the manifest, so the helper fails and leaves no
+        signature to publish."""
+        pairs = [f"{e['ref']}={e['id']}" for e in _images("v1")]
+        result = self._sign(fx, "v1", *pairs, key=fx.other_key, tree_key=fx.release_key)
+        assert result.returncode != 0, result.stdout + result.stderr
+        assert "host/release-signing-key.pub" in result.stderr
+        assert not (fx.root / "built" / "v1" / "images-v1.json.sig").exists()
 
     def test_its_manifest_is_canonical_and_installs(self, fx):
         bundle = _signed_release(fx)
