@@ -180,6 +180,50 @@ describe('composer restoreSend', () => {
     expect(textarea.value).toBe('yes, do that');
   });
 
+  it('adds a handed-back send after what is already typed (ISSUE-1229)', async () => {
+    // A send refused with `reply_target_gone` answers after its POST, so the
+    // user may have started the next message meanwhile. Replacing the field
+    // lost that text, and the flush then wrote the returned text over the
+    // stored draft, so a reload did not bring it back either.
+    const { textarea, rerender } = mount({ restoreSend: null, draftKey: 'carol:room:t1' });
+    await type(textarea, 'the second thought, half written');
+    await rerender({
+      onSend: vi.fn(),
+      draftKey: 'carol:room:t1',
+      restoreSend: { n: 1, text: 'the returned message', attachments: [] },
+    });
+    await tick();
+    expect(textarea.value).toBe('the second thought, half written\n\nthe returned message');
+    cleanup();
+    expect(readDraft('carol:room:t1')).toBe(
+      'the second thought, half written\n\nthe returned message',
+    );
+  });
+
+  it('keeps the attachments already in the composer beside the returned ones', async () => {
+    const mine = { path: 'inbox/mine.pdf', name: 'mine.pdf', size: 3 };
+    const returned = { path: 'inbox/back.txt', name: 'back.txt', size: 3 };
+    const { container, rerender } = mount({ restoreSend: null });
+    await rerender({ onSend: vi.fn(), restoreSend: { n: 1, text: 'one', attachments: [mine] } });
+    await tick();
+    await rerender({
+      onSend: vi.fn(),
+      restoreSend: { n: 2, text: 'two', attachments: [returned] },
+    });
+    await tick();
+    const names = [...container.querySelectorAll('.attach-name')].map((el) => el.textContent);
+    expect(names).toEqual(['mine.pdf', 'back.txt']);
+  });
+
+  it('an attachment-only hand-back leaves the typed text as it was', async () => {
+    const back = { path: 'inbox/back.txt', name: 'back.txt', size: 3 };
+    const { textarea, rerender } = mount({ restoreSend: null });
+    await type(textarea, 'still typing');
+    await rerender({ onSend: vi.fn(), restoreSend: { n: 1, text: '', attachments: [back] } });
+    await tick();
+    expect(textarea.value).toBe('still typing');
+  });
+
   it('does not refill on the counter it was mounted with', async () => {
     // A remount inherits whatever the page last emitted; treating that as a
     // hand-back would put an already-recovered message back in the field.
