@@ -305,6 +305,16 @@ class TestTheBriefingTriggers:
 
 
 class TestTheCallers:
+    @pytest.fixture(autouse=True)
+    def _reset_shutdown_flag(self):
+        """The loop tests stop the daemon with `request_shutdown`. Left set,
+        the flag makes every later `UserWorker` in this process exit at once."""
+        import istota.scheduler as sched
+
+        sched._shutdown_requested = False
+        yield
+        sched._shutdown_requested = False
+
     def test_the_web_auth_dependency_refreshes_first(self, db_path, monkeypatch):
         """`_require_api_auth` checks before the session read, so even a
         request it then refuses has brought the snapshot up to date."""
