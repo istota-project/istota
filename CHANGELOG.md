@@ -14,6 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Resending an ordinary "yes" or "no" in web chat no longer answers a question that was asked after it.** If the first send's response was lost and a confirmation was parked before Retry or the send queue sent it again, the retry approved or declined that question. It now replays the original message.
+- **Hiding a shared room that is also in Talk no longer lets a member change its name, model or effort.** Only the host may change these, but a member who hid the room could change them and then unhide it, and the other member could change them while the host had it hidden. Hiding a room no longer changes who may edit it.
+- **Scrolling back through a web chat room no longer skips briefings, reminders and alerts.** In a room with many of them, those older than the newest fifty but newer than the oldest message on screen appeared on no page, and in a room with few an old one could appear twice. Each now shows once, in its place.
 - **A devbox no longer hands a self-hosted forge token to gitlab.com or github.com, or sends it over plain http.** Git inside a devbox now gets the token only for the forge address the operator configured, over https and on the same port. An http forge address gets no git credential.
 - **The `gh` and `glab` wrappers now refuse a write through `api` however the method flag is spelled.** Spellings such as `-X=DELETE` and `-iXDELETE` slipped past the check, so a task or a devbox command could delete a repository through the raw API, which `repo delete` refuses.
 - **The nightly cleanup of developer worktrees no longer runs a repository's filter program with the server's secrets.** A filter a task had configured in a checkout could run during the cleanup's status check with the server's full environment, master key included. Git now runs there with only the locale, path, proxy and certificate settings.

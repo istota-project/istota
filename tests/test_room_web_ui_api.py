@@ -513,6 +513,68 @@ def _talk_room_with_guest(db_path, ref="talkref1"):
     return ref
 
 
+class TestAHiddenMemberIsNotTheHost:
+    """ISSUE-1242. Hiding a Talk-backed room drops the member's membership, so
+    the room counts one human and read as private, where `settings_refusal`
+    let anyone through. Only the room's current member, or its host, may
+    change a room that reads as private."""
+
+    async def _patch(self, client, cookies, room_id, body):
+        return await client.patch(f"/istota/api/chat/rooms/{room_id}", json=body,
+                                  cookies=cookies, headers=ORIGIN)
+
+    def _talk_backed_shared_room(self, db_path):
+        room = _shared_room(db_path)
+        with db.get_db(db_path) as conn:
+            assert db.add_room_binding(conn, room.token, "talk", "talkconv1")
+        return room
+
+    async def test_hiding_does_not_unlock_the_hosts_settings(self, client, db_path):
+        room = self._talk_backed_shared_room(db_path)
+        bob = await _login(client, "bob")
+        room_id = (await _listed(client, bob, room.token))["id"]
+        resp = await self._patch(client, bob, room_id, {"name": "bobs now"})
+        assert resp.status_code == 403
+        resp = await self._patch(client, bob, room_id, {"archived": True})
+        assert resp.status_code == 200
+        resp = await self._patch(client, bob, room_id,
+                                 {"name": "bobs now", "effort": "max"})
+        await self._patch(client, bob, room_id, {"archived": False})
+        with db.get_db(db_path) as conn:
+            reg = db.get_room(conn, room.token)
+            member = db.is_room_member(conn, room.token, "bob")
+        assert resp.status_code == 403, (resp.status_code, reg.name, reg.effort)
+        assert reg.name == "plans" and not reg.effort
+        assert member
+
+    def test_the_rule_refuses_a_hidden_member(self, db_path):
+        room = self._talk_backed_shared_room(db_path)
+        with db.get_db(db_path) as conn:
+            db.remove_room_member(conn, room.token, "bob")
+            db.dismiss_room(conn, room.token, "bob")
+            assert not db.room_is_shared(conn, room.token)
+            assert room_policy.settings_refusal(conn, room.token, "bob")
+            assert room_policy.settings_refusal(conn, room.token, "alice") is None
+
+    def test_the_host_hiding_does_not_hand_the_settings_over(self, db_path):
+        """The same hole the other way round: a host who hid the room is
+        still in it (`host_present`), so the member left reading it does not
+        take its settings."""
+        room = self._talk_backed_shared_room(db_path)
+        with db.get_db(db_path) as conn:
+            db.remove_room_member(conn, room.token, "alice")
+            db.dismiss_room(conn, room.token, "alice")
+            assert not db.room_is_shared(conn, room.token)
+            assert "alice" in room_policy.settings_refusal(conn, room.token, "bob")
+            assert room_policy.settings_refusal(conn, room.token, "alice") is None
+
+    def test_a_private_room_is_its_one_members_and_nobody_elses(self, db_path):
+        room = _private_room(db_path)
+        with db.get_db(db_path) as conn:
+            assert room_policy.settings_refusal(conn, room.token, "alice") is None
+            assert room_policy.settings_refusal(conn, room.token, "carol")
+
+
 class TestSettingsRefuseASharedRoom:
     @pytest.fixture(autouse=True)
     def _config(self, db_path, tmp_path):
