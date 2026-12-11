@@ -1579,8 +1579,9 @@ def _migrate_messages_fts(conn: sqlite3.Connection) -> None:
 #: that adds a migration an older release cannot run against: a rollback's older
 #: image then refuses the database rather than running its own migrations over a
 #: schema it does not know. An additive column an older reader ignores does not
-#: need a bump.
-SCHEMA_VERSION = 2
+#: need a bump. 3: received invitations are read from `calendar` only, and
+#: the flat columns an older image lists from are no longer written.
+SCHEMA_VERSION = 3
 
 
 class SchemaTooNew(Exception):

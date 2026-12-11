@@ -23,6 +23,19 @@ was admitted without a hold and authenticated, and only where the
 authenticated From is the ``ORGANIZER``; rows are keyed on that sender, so a
 sender reaches only rows for events it organizes. Nothing is ever sent back.
 
+Series. A row is one series, ``(user_id, uid, organizer)``, and its
+``calendar`` column holds it as a ``VCALENDAR``: the organizer's
+``VTIMEZONE``s, at most one master VEVENT (``RRULE``, ``RDATE``, ``EXDATE`` as
+sent) and its overrides by ``RECURRENCE-ID``, each an allowlisted copy
+(`_component_copy`). `merge_invitation` applies RFC 5546's ordering
+(``SEQUENCE``, then ``DTSTAMP``): a master ``REQUEST`` replaces the series,
+an override-only ``REQUEST`` or a ``CANCEL`` with ``RECURRENCE-ID`` changes
+that occurrence only, and only a ``CANCEL`` of the master cancels the row.
+The calendar skill expands the stored series with `ics.expand`. Rows from
+before the column were given `legacy_calendar` by a backfill; their
+``summary``, ``dtstart`` and the other flat columns are no longer written or
+read.
+
 Every text field read here is third-party text. It is bounded on the way in
 and fenced by its reader (the calendar skill), never interpolated into a
 prompt's system half or a push.
@@ -30,6 +43,7 @@ prompt's system half or a push.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
 import sqlite3
@@ -767,40 +781,32 @@ def legacy_calendar(row) -> bytes:
     return cal.to_ical()
 
 
-def _write_legacy_calendar(conn: sqlite3.Connection, row_id: int) -> None:
-    """Set a row's ``calendar`` from the flat columns just written, so no new row is NULL."""
-    row = conn.execute(
-        "SELECT uid, sequence, summary, description, location, dtstart, dtend, all_day,"
-        " received_at FROM received_invitations WHERE id = ?",
-        (row_id,),
-    ).fetchone()
-    try:
-        calendar = legacy_calendar(row).decode()
-    except Exception:  # noqa: BLE001 - the flat columns stand; the backfill retries it
-        logger.warning("Received invitation %d: no calendar could be built", row_id)
-        return
-    conn.execute("UPDATE received_invitations SET calendar = ? WHERE id = ?", (calendar, row_id))
+def _stored_bytes(value) -> bytes | None:
+    """The ``calendar`` column as bytes; it is written as TEXT."""
+    if value is None:
+        return None
+    return value.encode() if isinstance(value, str) else bytes(value)
 
 
 def record_invitation(conn: sqlite3.Connection, user_id: str, parsed: ItipMessage, *,
                       sender: str, message_id: str | None) -> bool:
-    """Keep one ``REQUEST`` or ``CANCEL`` whose ORGANIZER is the authenticated sender.
+    """Merge one ``REQUEST`` or ``CANCEL`` whose ORGANIZER is the authenticated sender.
 
-    A higher ``SEQUENCE`` replaces the row; an equal or lower one is ignored,
-    and a ``CANCEL`` at or above the row's sequence cancels it. True when a
-    row was written. The caller decides admission and authentication.
+    The row's series goes through `merge_invitation`; a result past
+    `within_bounds` is not applied and the row keeps its previous series.
+    Writes ``calendar``, ``status``, ``sequence``, ``message_id`` and
+    ``received_at``; the six flat columns from before the series are no longer
+    written. True when a row was written. The caller decides admission and
+    authentication.
     """
     organizer = (sender or "").strip().lower()
     if parsed.method not in ("REQUEST", "CANCEL") or not organizer or parsed.organizer != organizer:
         return False
     existing = conn.execute(
-        "SELECT id, sequence, status FROM received_invitations"
+        "SELECT id, sequence, status, calendar FROM received_invitations"
         " WHERE user_id = ? AND uid = ? AND organizer = ?",
         (user_id, parsed.uid, organizer),
     ).fetchone()
-    status = "cancelled" if parsed.method == "CANCEL" else "confirmed"
-    fields = (parsed.sequence, status, parsed.summary, parsed.description, parsed.location,
-              parsed.dtstart, parsed.dtend, int(parsed.all_day), (message_id or "")[:998] or None)
     if existing is None:
         count = conn.execute(
             "SELECT COUNT(*) FROM received_invitations WHERE user_id = ?", (user_id,),
@@ -808,49 +814,56 @@ def record_invitation(conn: sqlite3.Connection, user_id: str, parsed: ItipMessag
         if count >= MAX_RECEIVED_PER_USER:
             logger.warning("User %s has %d received invitations; a new one was not kept", user_id, count)
             return False
-        cursor = conn.execute(
-            "INSERT INTO received_invitations (user_id, uid, organizer, sequence, status, summary,"
-            " description, location, dtstart, dtend, all_day, message_id)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        result = merge_invitation(None, None, parsed)
+    else:
+        stored = _stored_bytes(existing["calendar"])
+        result = merge_invitation(stored, existing["status"], parsed,
+                                  sequence=existing["sequence"], row_id=existing["id"])
+    if result is None:
+        return False
+    if not within_bounds(result):
+        logger.warning(
+            "Received invitation for user %s, row %s: the merged series passes its bounds;"
+            " not applied", user_id, existing["id"] if existing is not None else "new",
+        )
+        return False
+    fields = (result.calendar.decode(), result.status, result.sequence,
+              (message_id or "")[:998] or None)
+    if existing is None:
+        conn.execute(
+            "INSERT INTO received_invitations (user_id, uid, organizer, calendar, status, sequence,"
+            " message_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
             (user_id, parsed.uid, organizer, *fields),
         )
-        _write_legacy_calendar(conn, cursor.lastrowid)
-        return True
-    if parsed.method == "CANCEL":
-        if existing["status"] == "cancelled" or parsed.sequence < existing["sequence"]:
-            return False
+    else:
         conn.execute(
-            "UPDATE received_invitations SET status = 'cancelled', sequence = ?,"
+            "UPDATE received_invitations SET calendar = ?, status = ?, sequence = ?,"
             " message_id = ?, received_at = datetime('now') WHERE id = ?",
-            (parsed.sequence, fields[-1], existing["id"]),
+            (*fields, existing["id"]),
         )
-        _write_legacy_calendar(conn, existing["id"])
-        return True
-    if parsed.sequence <= existing["sequence"]:
-        return False
-    conn.execute(
-        "UPDATE received_invitations SET sequence = ?, status = ?, summary = ?, description = ?,"
-        " location = ?, dtstart = ?, dtend = ?, all_day = ?, message_id = ?,"
-        " received_at = datetime('now') WHERE id = ?",
-        (*fields, existing["id"]),
-    )
-    _write_legacy_calendar(conn, existing["id"])
     return True
 
 
 def record_invitations(conn: sqlite3.Connection, user_id: str, parts, *, sender: str,
                        message_id: str | None) -> int:
-    """Every invitation among ``parts`` `record_invitation` keeps; the count written."""
+    """Every invitation among ``parts`` `record_invitation` keeps; the count written.
+
+    A part is applied once per message by the digest of its bytes, so the
+    inline copy and the attached ``invite.ics`` of one mail count once, while
+    two different overrides at one ``SEQUENCE`` are both applied.
+    """
     written = 0
-    seen: set[tuple[str, str, int]] = set()
+    seen: set[str] = set()
     for part in parts or ():
+        if not isinstance(part, (bytes, bytearray)):
+            continue
+        digest = hashlib.sha256(bytes(part)).hexdigest()
+        if digest in seen:
+            continue
+        seen.add(digest)
         parsed = parse_itip(part)
         if parsed is None:
             continue
-        key = (parsed.method, parsed.uid, parsed.sequence)
-        if key in seen:
-            continue
-        seen.add(key)
         if record_invitation(conn, user_id, parsed, sender=sender, message_id=message_id):
             written += 1
     return written
@@ -860,28 +873,20 @@ def record_invitations(conn: sqlite3.Connection, user_id: str, parts, *, sender:
 class ReceivedInvitation:
     uid: str
     organizer: str
-    sequence: int
-    summary: str | None
-    description: str | None
-    location: str | None
-    dtstart: str | None
-    dtend: str | None
-    all_day: bool
+    calendar: bytes | None   # the stored series; None reads as no events
 
 
 def invitations_for_user(conn: sqlite3.Connection, user_id: str) -> list[ReceivedInvitation]:
-    """The user's confirmed received invitations, earliest start first."""
+    """The user's confirmed received invitations, oldest row first."""
     rows = conn.execute(
-        "SELECT uid, organizer, sequence, summary, description, location, dtstart, dtend, all_day"
-        " FROM received_invitations WHERE user_id = ? AND status = 'confirmed'"
-        " ORDER BY dtstart, id",
+        "SELECT uid, organizer, calendar FROM received_invitations"
+        " WHERE user_id = ? AND status = 'confirmed' ORDER BY id",
         (user_id,),
     ).fetchall()
     return [
         ReceivedInvitation(
-            uid=r["uid"], organizer=r["organizer"], sequence=r["sequence"], summary=r["summary"],
-            description=r["description"], location=r["location"], dtstart=r["dtstart"],
-            dtend=r["dtend"], all_day=bool(r["all_day"]),
+            uid=r["uid"], organizer=r["organizer"],
+            calendar=_stored_bytes(r["calendar"]),
         )
         for r in rows
     ]

@@ -984,10 +984,47 @@ class TestTheReplyIntercept:
 
 
 def _invitations(config, user=OWNER):
+    """Each row, with the summary and start of its stored series' first VEVENT."""
+    from icalendar import Calendar
+
     with db.get_db(config.db_path) as conn:
-        return [dict(r) for r in conn.execute(
-            "SELECT uid, organizer, sequence, status, summary, dtstart FROM received_invitations"
+        rows = [dict(r) for r in conn.execute(
+            "SELECT uid, organizer, sequence, status, calendar FROM received_invitations"
             " WHERE user_id = ? ORDER BY id", (user,)).fetchall()]
+    for row in rows:
+        (first, *_) = Calendar.from_ical(row.pop("calendar")).walk("VEVENT")
+        row["summary"] = str(first["SUMMARY"]) if "SUMMARY" in first else None
+        row["dtstart"] = itip._stored_time(first.get("DTSTART"))[0]
+    return rows
+
+
+_WEEKLY_UID = "weekly-standup@example.com"
+
+
+def _weekly_ics(method, *, sequence, extra=()) -> bytes:
+    """#1166's fixture: a weekly standup from Monday 2026-11-02, in UTC."""
+    lines = [
+        "BEGIN:VCALENDAR", "PRODID:-//Example//EN", "VERSION:2.0", f"METHOD:{method}",
+        "BEGIN:VEVENT", f"UID:{_WEEKLY_UID}", f"SEQUENCE:{sequence}", "DTSTAMP:20261101T090000Z",
+        *extra,
+        "SUMMARY:Weekly standup", f"ORGANIZER:mailto:{CORRESPONDENT}",
+        f"ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:{OWNER_ADDR}",
+        "END:VEVENT", "END:VCALENDAR", "",
+    ]
+    return "\r\n".join(lines).encode()
+
+
+_WEEKLY_SERIES = _weekly_ics("REQUEST", sequence=0, extra=(
+    "DTSTART:20261102T090000Z", "DTEND:20261102T093000Z", "RRULE:FREQ=WEEKLY",
+))
+_ONE_INSTANCE_CANCEL = _weekly_ics("CANCEL", sequence=0, extra=(
+    "RECURRENCE-ID:20261109T090000Z",
+    "DTSTART:20261109T090000Z", "DTEND:20261109T093000Z", "STATUS:CANCELLED",
+))
+
+
+def _record(conn, *parts, sender=CORRESPONDENT) -> int:
+    return itip.record_invitations(conn, OWNER, list(parts), sender=sender, message_id=None)
 
 
 class TestInboundInvitations:
@@ -1033,6 +1070,93 @@ class TestInboundInvitations:
         assert [(r["sequence"], r["summary"]) for r in _invitations(config)] == [(3, "Planning v3")]
         send(method="CANCEL", sequence=4)
         assert [(r["sequence"], r["status"]) for r in _invitations(config)] == [(4, "cancelled")]
+
+    def test_cancelling_one_occurrence_keeps_the_series(self, db_path):
+        """#1166: a CANCEL carrying RECURRENCE-ID cancelled the whole series."""
+        with db.get_db(db_path) as conn:
+            assert itip.record_invitations(conn, OWNER, [_WEEKLY_SERIES], sender=CORRESPONDENT,
+                                           message_id=None) == 1
+            itip.record_invitations(conn, OWNER, [_ONE_INSTANCE_CANCEL], sender=CORRESPONDENT,
+                                    message_id=None)
+            conn.commit()
+            row = conn.execute("SELECT status FROM received_invitations").fetchone()
+        assert row["status"] == "confirmed"
+
+    def test_an_override_only_request_moves_one_occurrence_and_keeps_the_master(self, db_path):
+        moved = _weekly_ics("REQUEST", sequence=0, extra=(
+            "RECURRENCE-ID:20261116T090000Z",
+            "DTSTART:20261117T100000Z", "DTEND:20261117T103000Z",
+        ))
+        with db.get_db(db_path) as conn:
+            assert _record(conn, _WEEKLY_SERIES) == 1
+            assert _record(conn, moved) == 1
+            conn.commit()
+            row = conn.execute("SELECT status, sequence, calendar FROM received_invitations").fetchone()
+        assert (row["status"], row["sequence"]) == ("confirmed", 0)
+        found, _ = ics.expand(row["calendar"].encode(), datetime(2026, 11, 9, tzinfo=timezone.utc),
+                              datetime(2026, 11, 30, tzinfo=timezone.utc))
+        assert [e.start for e in found] == [
+            datetime(2026, 11, 9, 9), datetime(2026, 11, 17, 10), datetime(2026, 11, 23, 9)]
+
+    def test_a_whole_series_cancel_cancels_and_only_a_later_request_revives(self, db_path):
+        def status():
+            return tuple(conn.execute(
+                "SELECT status, sequence FROM received_invitations").fetchone())
+
+        with db.get_db(db_path) as conn:
+            _record(conn, _WEEKLY_SERIES)
+            assert _record(conn, _weekly_ics("CANCEL", sequence=1, extra=(
+                "DTSTART:20261102T090000Z", "STATUS:CANCELLED"))) == 1
+            assert status() == ("cancelled", 1)
+            stale = _weekly_ics("REQUEST", sequence=1, extra=(
+                "DTSTART:20261102T090000Z", "DTEND:20261102T093000Z", "RRULE:FREQ=WEEKLY"))
+            assert _record(conn, stale) == 0 and status() == ("cancelled", 1)
+            later = _weekly_ics("REQUEST", sequence=2, extra=(
+                "DTSTART:20261102T090000Z", "DTEND:20261102T093000Z", "RRULE:FREQ=WEEKLY"))
+            assert _record(conn, later) == 1 and status() == ("confirmed", 2)
+
+    def test_one_part_inline_and_attached_is_applied_once(self, db_path):
+        with db.get_db(db_path) as conn, \
+                patch.object(itip, "record_invitation", wraps=itip.record_invitation) as record:
+            assert _record(conn, _WEEKLY_SERIES, _WEEKLY_SERIES) == 1
+        assert record.call_count == 1
+
+    def test_two_overrides_at_one_sequence_both_apply(self, db_path):
+        def moved(day):
+            return _weekly_ics("REQUEST", sequence=0, extra=(
+                f"RECURRENCE-ID:202611{day}T090000Z",
+                f"DTSTART:202611{day}T110000Z", f"DTEND:202611{day}T113000Z"))
+
+        with db.get_db(db_path) as conn:
+            _record(conn, _WEEKLY_SERIES)
+            assert _record(conn, moved("16"), moved("23")) == 2
+            calendar = conn.execute("SELECT calendar FROM received_invitations").fetchone()[0]
+        assert calendar.count("RECURRENCE-ID") == 2
+
+    def test_the_flat_columns_are_no_longer_written(self, db_path):
+        with db.get_db(db_path) as conn:
+            _record(conn, _request_ics(), sender=CORRESPONDENT)
+            _record(conn, _request_ics(sequence=1, summary="Planning v2"), sender=CORRESPONDENT)
+            row = conn.execute(
+                "SELECT summary, description, location, dtstart, dtend, all_day, calendar"
+                " FROM received_invitations").fetchone()
+        assert tuple(row)[:6] == (None, None, None, None, None, 0)
+        assert "Planning v2" in row["calendar"]
+
+    def test_a_series_past_its_bounds_is_not_applied(self, db_path, monkeypatch, caplog):
+        with db.get_db(db_path) as conn:
+            _record(conn, _WEEKLY_SERIES)
+            before = conn.execute("SELECT id, calendar FROM received_invitations").fetchone()
+            monkeypatch.setattr(itip, "MAX_SERIES_BYTES", 64)
+            later = _weekly_ics("REQUEST", sequence=1, extra=(
+                "DTSTART:20261102T100000Z", "DTEND:20261102T103000Z", "RRULE:FREQ=WEEKLY"))
+            with caplog.at_level("WARNING", logger="istota.sharing.itip"):
+                assert _record(conn, later) == 0
+            after = conn.execute("SELECT calendar FROM received_invitations").fetchone()[0]
+        assert after == before["calendar"]
+        (message,) = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+        assert OWNER in message and f"row {before['id']}" in message
+        assert "standup" not in message.lower()
 
     def test_a_sender_cannot_replace_another_organizers_row(self, config):
         _poll(config, sender=CORRESPONDENT, to=("istota+carol@example.org",),
@@ -1190,10 +1314,8 @@ class TestCalendarBackfill:
         (event,), _ = ics.expand(moved.encode(), _DAY_START, _DAY_END)
         assert event.start == datetime(2026, 11, 3, 14)
 
-        cancelled = record(_request_ics(method="CANCEL", sequence=3))
-        from icalendar import Calendar
-        (vevent,) = Calendar.from_ical(cancelled).walk("VEVENT")
-        assert int(vevent["SEQUENCE"]) == 3
+        assert record(_request_ics(method="CANCEL", sequence=3)) == moved
+        assert [(r["sequence"], r["status"]) for r in _invitations(config)] == [(3, "cancelled")]
 
 
 def test_parsing_uses_no_raw_header_text():
