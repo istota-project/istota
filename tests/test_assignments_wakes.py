@@ -1886,6 +1886,135 @@ class TestFinishingIsSafe:
         assert (after.state, after.state_reason) == ("paused", "failures")
 
 
+def _next_wake_prompt(config, a, now: datetime) -> str:
+    made = [c for c in _dispatch(config, now) if c.assignment_id == a]
+    assert len(made) == 1, made
+    with db.get_db(config.db_path) as conn:
+        task = db.get_task(conn, made[0].task_id)
+    started = wakes.start_wake(config, task)
+    assert started is not None
+    return started.prompt.user
+
+
+def _unconsumed(config, a) -> list[str]:
+    with db.get_db(config.db_path) as conn:
+        return [e.kind for e in store.list_inbox(conn, a, unconsumed=True)]
+
+
+class TestAFailedWakeHandsItsInboxOn:
+    """ISSUE-1170: a wake that ends failed or cancelled gives back the inbox
+    events it claimed, timeouts included; only a completed wake keeps them."""
+
+    @pytest.mark.parametrize("status,error", [
+        ("failed", "API Error: 529 overloaded"),
+        ("failed", "Task timed out after 20 minutes"),
+        ("cancelled", "Cancelled by user"),
+    ])
+    def test_a_note_claimed_by_a_wake_that_did_not_complete_reaches_the_next_one(
+        self, config, status, error,
+    ):
+        a = _live(config)
+        with db.get_db(config.db_path) as conn:
+            lifecycle.add_note(conn, a, user_id="alice", text="Use the second supplier, not the first.")
+
+        first = _start(config, a)
+        _end(config, first, status=status, result=None, error=error)
+
+        assert _unconsumed(config, a) == ["user_note"]
+        assert "second supplier" in _next_wake_prompt(config, a, _later())
+
+    def test_a_failed_wake_after_a_note_does_not_close_a_stall_run(self, config):
+        """The release comes after the signals, so the note still counts as
+        progress for the wake that failed and one 529 does not pause it."""
+        a = _live(config)
+        for _ in range(config.assignments.stall_wakes - 1):
+            _end(config, _start(config, a, now=_later()))
+        with db.get_db(config.db_path) as conn:
+            lifecycle.add_note(conn, a, user_id="alice", text="Try the other supplier.")
+
+        made = _start(config, a, now=_later())
+        wake = _end(config, made, status="failed", result=None, error="API Error: 529 overloaded")
+
+        assert "user_input" in wake.progress_signals
+        assert _get(config, a).state == "sleeping"
+        assert _unconsumed(config, a) == ["user_note"]
+
+    def test_a_handoff_report_comes_back_and_pulls_the_next_wake_forward(self, config):
+        a = _live(config)
+        made = _start(config, a)
+        with db.get_db(config.db_path) as conn:
+            action = lifecycle.add_handoff(
+                conn, a, user_id="alice", wake_id=made.wake_id, task_id=made.task_id,
+                step="ask the second supplier for a quote", report="their price",
+            )
+        _next(config, made, mode="wait", requested="user", wait="user")
+        _end(config, made)
+        with db.get_db(config.db_path) as conn:
+            lifecycle.complete_handoff(
+                conn, a, user_id="alice", action_id=action.id, report="the second supplier quoted 4,200",
+            )
+
+        second = _start(config, a)
+        _end(config, second, status="failed", result=None, error="API Error: 529 overloaded")
+
+        floor = config.assignments.min_wake_interval_minutes
+        made = [c for c in _dispatch(config, _now() + timedelta(minutes=floor + 1)) if c.assignment_id == a]
+        assert [c.fired_by for c in made] == ["inbox"]
+        with db.get_db(config.db_path) as conn:
+            task = db.get_task(conn, made[0].task_id)
+        started = wakes.start_wake(config, task)
+        assert "quoted 4,200" in started.prompt.user
+        third = _end(config, made[0])
+        assert "user_input" in third.progress_signals
+
+    def test_a_completed_wake_keeps_its_claim(self, config):
+        a = _live(config)
+        with db.get_db(config.db_path) as conn:
+            lifecycle.add_note(conn, a, user_id="alice", text="Use the second supplier, not the first.")
+        _end(config, _start(config, a))
+
+        assert _unconsumed(config, a) == []
+        assert "second supplier" not in _next_wake_prompt(config, a, _later())
+
+    def test_the_release_is_recorded(self, config):
+        a = _live(config)
+        with db.get_db(config.db_path) as conn:
+            lifecycle.add_note(conn, a, user_id="alice", text="Use the second supplier.")
+            [note] = store.list_inbox(conn, a)
+        made = _start(config, a)
+        _end(config, made, status="failed", result=None, error="boom")
+
+        with db.get_db(config.db_path) as conn:
+            [event] = [e for e in store.list_events(conn, a) if e.kind == "inbox_released"]
+        assert (event.wake_id, event.actor, event.payload) == (
+            made.wake_id, "system", {"event_ids": [note.id]},
+        )
+
+    def test_a_finish_that_throws_hands_the_inbox_on(self, config):
+        a = _live(config)
+        with db.get_db(config.db_path) as conn:
+            lifecycle.add_note(conn, a, user_id="alice", text="Use the second supplier.")
+        made = _start(config, a)
+        with db.get_db(config.db_path) as conn:
+            task = db.get_task(conn, made.task_id)
+        with patch.object(wakes, "_progress_signals", side_effect=RuntimeError("broken")):
+            assert wakes.finish_wake(config, task, "completed") is False
+
+        assert _unconsumed(config, a) == ["user_note"]
+
+    def test_a_started_wake_turned_away_on_its_rerun_hands_the_inbox_on(self, config):
+        a = _live(config)
+        with db.get_db(config.db_path) as conn:
+            lifecycle.add_note(conn, a, user_id="alice", text="Use the second supplier.")
+        made = _start(config, a)
+        with db.get_db(config.db_path) as conn:
+            lifecycle.pause(conn, a, user_id="alice")
+            task = db.get_task(conn, made.task_id)
+
+        assert wakes.start_wake(config, task) is None
+        assert _unconsumed(config, a) == ["user_note"]
+
+
 # ---------------------------------------------------------------------------
 # The loop, through process_one_task
 # ---------------------------------------------------------------------------

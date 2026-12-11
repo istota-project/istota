@@ -652,6 +652,7 @@ def _finish(
         store.update_wake(conn, wake.id, ended_at=iso_z(now), outcome=_WAKE_OUTCOMES.get(outcome, "failed"),
                           summary=_summary(task) if outcome != "not_active" else None)
         if assignment is not None:
+            _release_inbox(conn, assignment.id, wake.id)
             lifecycle.wake_ended(conn, assignment.id, wake_id=wake.id, next_wake_at=iso_z(now))
         return Finished(wake.id, wake.assignment_id, _WAKE_OUTCOMES.get(outcome, "failed"), [],
                         None, [])
@@ -675,6 +676,12 @@ def _finish(
 
     # 3. Progress signals.
     signals = _progress_signals(conn, assignment, wake, items, newly_passing, files.digests)
+
+    # A wake that did not complete hands its claimed inbox to the next wake
+    # (ISSUE-1170). After the signals: the user's input still breaks a stall run
+    # here, so one failed wake after a note does not pause it `stalled`.
+    if task_outcome != "completed":
+        _release_inbox(conn, assignment.id, wake.id)
 
     # 4. Attempts: the thrash check.
     thrash_target = _thrash_target(conn, assignment.id, wake.id)
@@ -751,6 +758,18 @@ def _finish(
     return Finished(
         wake.id, assignment.id, wake_outcome, signals, state, notices, tuple(sends), rewrite,
     )
+
+
+def _release_inbox(conn: sqlite3.Connection, assignment_id: int, wake_id: int) -> None:
+    """Hand the events a wake claimed on to the next wake, recorded as an
+    `inbox_released` event. A note the model may have read is seen twice
+    rather than lost (decided 2026-12-11)."""
+    released = store.release_inbox(conn, assignment_id, wake_id)
+    if released:
+        store.insert_event(
+            conn, assignment_id, kind="inbox_released", actor="system", wake_id=wake_id,
+            payload={"event_ids": released},
+        )
 
 
 def _record_validators(
@@ -992,6 +1011,7 @@ def _record_finish_failed(config: "Config", *, wake_id: int | None, task: db.Tas
                 if wake is None or wake.ended_at is not None:
                     return
                 store.update_wake(conn, wake.id, ended_at=db.iso_utc_now(), outcome="failed")
+                _release_inbox(conn, wake.assignment_id, wake.id)
                 store.insert_event(
                     conn, wake.assignment_id, kind="finish_failed", actor="system", wake_id=wake.id,
                 )
