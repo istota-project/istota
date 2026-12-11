@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **An administrator's delete stops a briefing's queued run.** Deleting a personal briefing from Admin, Briefings left a run that was already queued, or waiting to retry after a failure, to generate and deliver after the briefing was gone. The delete now cancels it, as a pause does; a run already in progress still finishes.
 - **Reading a group briefing clears its notification.** Each in-app group edition left a notification in the bell that reading the edition did not close, so the bell count and the app badge grew by one per edition until each was dismissed by hand or 90 days passed. Opening the edition now closes your own notification for it.
 - **Switching Istota's calendar to the feed no longer leaves accepted invitations stale.** An event already sent as an invitation lives in your calendar as that copy, and after a switch to the feed its moves and cancellations were no longer mailed, so a cancelled appointment stayed in your calendar. Such events now keep getting their updates by email whatever the delivery setting, and the Sharing card says so.
 - **A place you have visited can be deleted.** Deleting a saved place that had ever recorded a visit failed with an error, from the Location page and from chat, so the place stayed and kept recording new visits. It now deletes, and its past visits stay in your history under the place's name. If you are at the place when you delete it, the current visit ends at the last point recorded there.
