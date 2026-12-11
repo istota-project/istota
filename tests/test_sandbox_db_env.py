@@ -95,8 +95,11 @@ def _run_task(config, admin_users=None):
     (config.temp_dir / "alice").mkdir(parents=True, exist_ok=True)
     db.init_db(config.db_path)
 
+    # The flag probes run under this mock too; a fresh cache keeps its answer
+    # from outliving the task (a cached --disable-userns broke later bwraps).
     with patch("istota.executor.subprocess.run") as mock_run, \
-            patch("istota.sandbox.skill_proxy.SkillProxy") as mock_proxy:
+            patch("istota.sandbox.skill_proxy.SkillProxy") as mock_proxy, \
+            patch.dict("istota.executor._bwrap_flag_support", clear=True):
         mock_run.return_value = MagicMock(returncode=0, stdout="ok", stderr="")
         mock_proxy.return_value.__enter__ = lambda s: s
         mock_proxy.return_value.__exit__ = lambda s, *a: False
