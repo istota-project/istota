@@ -182,7 +182,7 @@ The account registry and symbol classifications are per-user data, auto-populate
 istota-skill money portfolio <import|snapshots|summary|history|diff|accounts|classify>
 ```
 
-The web tab is **Overview | History | Import**: allocation charts, holdings, value over time, and snapshot diffs.
+The web tab is **Overview | History | Import**: allocation charts, holdings, value over time, and snapshot diffs. A file imported from the web page may be up to 25 MiB; a larger one is refused before it is read, and `istota money portfolio import` takes a local file with no limit.
 
 ## Experimental
 

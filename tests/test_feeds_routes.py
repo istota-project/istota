@@ -822,6 +822,40 @@ class TestOpml:
         )
         assert resp.status_code == 413
 
+    def test_import_declared_over_the_cap_is_refused_unread(self, client):
+        # The cap is the read's bound (ISSUE-1259): a body declaring more than
+        # it is refused on the header, before any of it is parsed.
+        resp = client.post(
+            "/istota/api/feeds/import-opml",
+            content=b"--b\r\n" + b"x" * 16,
+            headers={
+                "content-type": "multipart/form-data; boundary=b",
+                "content-length": str(routes.OPML_IMPORT_MAX_BYTES * 2),
+            },
+        )
+        assert resp.status_code == 413, resp.text
+        assert "OPML too large" in resp.json()["error"]
+
+    def test_import_over_a_lowered_cap_is_refused_before_import(
+        self, ctx, client, monkeypatch,
+    ):
+        monkeypatch.setattr(routes, "OPML_IMPORT_MAX_BYTES", 64)
+        resp = client.post(
+            "/istota/api/feeds/import-opml",
+            files={"file": ("export.opml", _SAMPLE_OPML, "text/x-opml")},
+        )
+        assert resp.status_code == 413, resp.text
+        with feeds_db.connect(ctx.db_path) as conn:
+            assert conn.execute("SELECT COUNT(*) FROM feeds").fetchone()[0] == 0
+
+    def test_import_with_a_part_not_named_file_is_400(self, client):
+        resp = client.post(
+            "/istota/api/feeds/import-opml",
+            files={"attachment": ("export.opml", _SAMPLE_OPML, "text/x-opml")},
+        )
+        assert resp.status_code == 400, resp.text
+        assert "attachment" in resp.json()["error"]
+
     def test_import_rejects_malformed_xml(self, client):
         resp = client.post(
             "/istota/api/feeds/import-opml",

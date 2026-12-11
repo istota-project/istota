@@ -126,6 +126,46 @@ class TestImportRoute:
         assert "Unknown import source" in resp.json()["error"]
 
 
+class TestImportSizeLimit:
+    """The import reads its body under a byte cap (ISSUE-1259).
+
+    It used to take ``UploadFile`` and apply no limit, so any size was read
+    and parsed before anything could refuse it.
+    """
+
+    def test_declared_length_over_the_cap_is_refused_unread(self, client):
+        from istota.money import routes
+
+        resp = client.post(
+            "/api/money/portfolio/import",
+            content=b"--b\r\n" + b"x" * 16,
+            headers={
+                "content-type": "multipart/form-data; boundary=b",
+                "content-length": str(routes.PORTFOLIO_IMPORT_MAX_BYTES * 2),
+            },
+        )
+        assert resp.status_code == 413, resp.text
+        assert resp.json()["status"] == "error"
+
+    def test_upload_over_a_lowered_cap_writes_nothing(self, client, monkeypatch):
+        from istota.money import routes
+
+        monkeypatch.setattr(routes, "PORTFOLIO_IMPORT_MAX_BYTES", 256)
+        resp = _upload(client, CSV_2025)
+        assert resp.status_code == 413, resp.text
+        assert "256 bytes" in resp.json()["error"]
+        snaps = client.get("/api/money/portfolio/snapshots").json()["snapshots"]
+        assert snaps == []
+
+    def test_a_part_not_named_file_is_400(self, client):
+        resp = client.post(
+            "/api/money/portfolio/import",
+            files={"attachment": ("positions.csv", b"a,b\n", "text/csv")},
+        )
+        assert resp.status_code == 400, resp.text
+        assert "attachment" in resp.json()["error"]
+
+
 class TestReadRoutes:
     def test_snapshots_and_detail(self, client):
         _upload(client, CSV_2025)
