@@ -336,7 +336,7 @@ One persisted, typed event stream per task (the `task_events` table) feeds Talk,
 | `max_subtask_depth` | `3` | Cap on subtask nesting depth |
 | `max_subtask_prompt_chars` | `8000` | Cap on a subtask's prompt length |
 
-Subtasks are created when an admin task writes a deferred JSON request, so these caps bound how much fan-out a single prompt-injected task can cause. With `max_subtask_depth = 3`, a chain such as talk → subtask → subtask → subtask is allowed and nothing deeper; 0 disables subtasks.
+Subtasks are created when an admin task writes a deferred JSON request, so these caps bound how much fan-out a single prompt-injected task can cause. With `max_subtask_depth = 3`, a chain such as talk → subtask → subtask → subtask is allowed and nothing deeper. Setting either `max_subtask_depth` or `max_subtasks_per_task` to 0 disables subtasks; there is no setting for unlimited depth, and a `max_subtask_depth` above 100 counts as 100.
 
 ### Database backup
 
@@ -643,7 +643,7 @@ Deprecated migration input, with the old personal `name`/`cron`/`output`/`blocks
 | `devbox_proxy_enabled` | `true` | Run the devbox credential proxy, which hands forge tokens to the users in `[devbox] forge_users` |
 | `devbox_proxy_socket_dir` | `"/var/run/istota"` | Where the per-user devbox proxy sockets live |
 | `devbox_proxy_audit_log` | `""` | Optional path for a devbox proxy audit log |
-| `worktree_reap_enabled` | `true` | Remove a task worktree under `repos_dir` once every commit on it is upstream (squash- and rebase-merged branches included), the checkout is clean (untracked and gitignored files included), it is unlocked, and it has been idle for the retention window (ISSUE-288). Everything else is kept and counted. To keep one indefinitely, `git worktree lock` it rather than turning the sweep off. The sweep runs on `[scheduler] worktree_reap_interval` |
+| `worktree_reap_enabled` | `true` | Remove a task worktree under `repos_dir` once every commit on it is upstream (squash- and rebase-merged branches included), the checkout is clean (untracked and gitignored files included), it is unlocked, and it has been idle for the retention window (ISSUE-288). Upstream is the repository's own `origin/HEAD` as the last developer task's fetch left it; the sweep fetches nothing, so a worktree merged since then waits for the next task on that repository. Everything else is kept and counted. To keep one indefinitely, `git worktree lock` it rather than turning the sweep off. The sweep runs on `[scheduler] worktree_reap_interval` |
 | `worktree_retention_hours` | `24.0` | Idle hours before a worktree is a reap candidate. This is what protects a task running right now, not just a stale checkout: the sweep knows nothing about the worker pool, so recent activity is the only evidence a checkout is in use. Clamped to a one-hour floor — a worktree seconds old is clean and has nothing that is not upstream, so anything shorter reaps a worktree a task is still setting up |
 
 How the wrapper behind `gh_bin_path` / `glab_bin_path` actually works — where it takes its policy and trust anchors from, and why it refuses rather than falling back to a public host — is written out under [`[devbox]`](#devbox), since one file serves both the sandbox and the container.

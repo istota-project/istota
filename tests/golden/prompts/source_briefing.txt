@@ -42,7 +42,7 @@ Your workspace is at Users/alice/, containing shared/, inbox/, memories/, and yo
 BRIEFING GUIDELINES for alice.
 
 
-## Skills Reference (v: f8da2d8f3811)
+## Skills Reference (v: 556cd2a64d9d)
 
 ### Digest
 

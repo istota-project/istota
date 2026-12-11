@@ -227,7 +227,7 @@ The second linking route (`.claude/rules/transport.md`, "Private replies", which
 
 ### Live room-event stream
 
-- `GET /chat/stream`: one session-lived connection tailing `messages` for every member room. An unsettled streamed `user` row opens a task stream. Cursor is `messages.id`.
+- `GET /chat/stream`: one session-lived connection tailing `messages` for every member room. An unsettled streamed `user` row opens a task stream. Cursor is `messages.id`, which is never reused: without `AUTOINCREMENT` SQLite would hand a deleted newest row's id to the next insert, so the writers take the next id from `id_high_water` (`db._NEXT_MESSAGE_ID`, ISSUE-1162). `message_deletions.id` is held the same way. A new writer into either table takes its id the same way; the triggers only keep the counter current.
 - Server polls ~1s (`id > :cursor` behind a `MAX(id)` gate). `db.list_room_events_since` shares SQL fragments with `db.list_messages_across_rooms` and emits `_cross_room_message_dict`.
 - `message` and `gap` carry `id:`; `room`, `message_deleted` and `: ping` must not.
 - Gap: server on cost (`room_stream_max_batch`, `room_stream_max_bytes`), client on ~60s silence. Recovery reloads rooms and the open room, adopts the max scanned cursor, re-applies buffered frames.

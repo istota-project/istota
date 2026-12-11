@@ -956,6 +956,9 @@ CREATE TABLE IF NOT EXISTS google_oauth_tokens (
     -- stays so the grant is still shown; the next connect clears both.
     refused_at TEXT,
     refused_reason TEXT,
+    -- JSON array the stored access token was minted for, when not `scopes`
+    -- (ISSUE-1207: narrowed to the operator's ceiling). NULL: it carries `scopes`.
+    access_scopes TEXT,
     created_at TEXT DEFAULT (datetime('now')),
     updated_at TEXT DEFAULT (datetime('now'))
 );
@@ -1800,6 +1803,23 @@ CREATE TABLE IF NOT EXISTS message_deletions (
     deleted_by  TEXT NOT NULL DEFAULT '',
     deleted_at  TEXT NOT NULL DEFAULT (datetime('now'))
 );
+
+-- The highest id `messages` and `message_deletions` have each ever issued
+-- (ISSUE-1162). Both ids are stream cursors, and without AUTOINCREMENT SQLite
+-- hands a deleted newest row's id to the next insert, which no reader past it
+-- would ever see. The insert paths take the next id from here
+-- (`db._NEXT_MESSAGE_ID`); the triggers keep it current for any writer that
+-- does not. `db._migrate_id_high_water` carries the same DDL.
+CREATE TABLE IF NOT EXISTS id_high_water (
+    name    TEXT PRIMARY KEY,
+    last_id INTEGER NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS messages_id_high_water AFTER INSERT ON messages
+BEGIN UPDATE id_high_water SET last_id = new.id WHERE name = 'messages' AND last_id < new.id; END;
+CREATE TRIGGER IF NOT EXISTS message_deletions_id_high_water AFTER INSERT ON message_deletions
+BEGIN UPDATE id_high_water SET last_id = new.id WHERE name = 'message_deletions' AND last_id < new.id; END;
+INSERT OR IGNORE INTO id_high_water (name, last_id) SELECT 'messages', COALESCE(MAX(id), 0) FROM messages;
+INSERT OR IGNORE INTO id_high_water (name, last_id) SELECT 'message_deletions', COALESCE(MAX(id), 0) FROM message_deletions;
 
 -- One row per room that has ever needed one: who hosts it and how it treats
 -- guests (multiplayer Stage 11, D2/D9/D11/D14). Made by

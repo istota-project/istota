@@ -27,6 +27,7 @@
     Spinner,
   } from '@minot/ui';
   import { localDateISO } from '@minot/ui/dateFormat';
+  import { labValueForSave } from '$lib/health/units';
 
   const flagOptions = [
     { value: '', label: '—' },
@@ -103,7 +104,7 @@
         panel_id: panelId!,
         name: b.name || '',
         display_name: b.display_name ?? null,
-        value: Number(b.value ?? 0),
+        value: labValueForSave(b.value),
         unit: b.unit || '',
         ref_range_low: b.ref_range_low ?? null,
         ref_range_high: b.ref_range_high ?? null,
@@ -164,7 +165,7 @@
         extracted.map((b) => ({
           name: b.name!,
           display_name: b.display_name ?? undefined,
-          value: Number(b.value),
+          value: labValueForSave(b.value),
           unit: b.unit!,
           ref_range_low: b.ref_range_low ?? undefined,
           ref_range_high: b.ref_range_high ?? undefined,

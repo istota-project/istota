@@ -1464,6 +1464,9 @@ export interface AdminGoogleWorkspaceConnection {
   redirect_uri: string | null;
   services: GoogleOfferedService[];
   additional_scopes: string[];
+  /** Users whose grant holds scopes the ceiling no longer covers; their tasks
+   *  get tokens narrowed to the rest. Null when the grants could not be read. */
+  narrowed_users: string[] | null;
   missing: ('client_id' | 'client_secret' | 'site_hostname' | 'scopes')[];
   status: 'disabled' | 'incomplete' | 'configured';
 }
@@ -2195,6 +2198,10 @@ export interface GoogleStatus {
   missing_scopes: string[];
   /** Granted but no longer requested: the grant outlived a narrowing. */
   extra_scopes: string[];
+  /** Granted but outside the instance ceiling: tasks get a token without them. */
+  withheld_scopes: string[];
+  /** Nothing in the grant is inside the ceiling, so tasks get no token at all. */
+  nothing_allowed: boolean;
 }
 
 export interface GoogleScopesSaveResponse {
@@ -2818,7 +2825,8 @@ export interface HealthStat {
   id: number;
   measured_at: string;
   metric: string;
-  value: number;
+  /** Null for a NaN or infinity stored before the server refused them (ISSUE-1182). */
+  value: number | null;
   unit: string;
   source: string;
   source_ref?: number | null;
@@ -2852,7 +2860,8 @@ export interface Biomarker {
   panel_id: number;
   name: string;
   display_name: string | null;
-  value: number;
+  /** Null for a NaN or infinity stored before the server refused them (ISSUE-1182). */
+  value: number | null;
   unit: string;
   ref_range_low: number | null;
   ref_range_high: number | null;

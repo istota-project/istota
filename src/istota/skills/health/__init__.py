@@ -260,6 +260,7 @@ def cmd_log(args: argparse.Namespace) -> None:
 
 def cmd_stats(args: argparse.Namespace) -> None:
     from istota.health import db as health_db
+    from istota.health.serialize import finite_or_none
 
     conn = _connect()
     try:
@@ -277,7 +278,7 @@ def cmd_stats(args: argparse.Namespace) -> None:
             {
                 "id": r.id,
                 "metric": r.metric,
-                "value": r.value,
+                "value": finite_or_none(r.value),
                 "unit": r.unit,
                 "measured_at": r.measured_at,
                 "source": r.source,
@@ -290,6 +291,7 @@ def cmd_stats(args: argparse.Namespace) -> None:
 
 def cmd_latest(args: argparse.Namespace) -> None:
     from istota.health import db as health_db
+    from istota.health.serialize import finite_or_none
 
     conn = _connect()
     try:
@@ -299,7 +301,7 @@ def cmd_latest(args: argparse.Namespace) -> None:
     _emit({
         "stats": {
             metric: {
-                "value": s.value,
+                "value": finite_or_none(s.value),
                 "unit": s.unit,
                 "measured_at": s.measured_at,
                 "source": s.source,
@@ -338,6 +340,7 @@ def cmd_panels(args: argparse.Namespace) -> None:
 
 def cmd_panel(args: argparse.Namespace) -> None:
     from istota.health import db as health_db
+    from istota.health.serialize import finite_or_none
 
     conn = _connect()
     try:
@@ -360,9 +363,9 @@ def cmd_panel(args: argparse.Namespace) -> None:
         "biomarkers": [
             {
                 "id": b.id, "name": b.name, "display_name": b.display_name,
-                "value": b.value, "unit": b.unit,
-                "ref_range_low": b.ref_range_low,
-                "ref_range_high": b.ref_range_high,
+                "value": finite_or_none(b.value), "unit": b.unit,
+                "ref_range_low": finite_or_none(b.ref_range_low),
+                "ref_range_high": finite_or_none(b.ref_range_high),
                 "flag": b.flag,
             }
             for b in biomarkers
@@ -461,6 +464,7 @@ def cmd_add_biomarker(args: argparse.Namespace) -> None:
 
 def cmd_trend(args: argparse.Namespace) -> None:
     from istota.health import db as health_db
+    from istota.health.serialize import finite_or_none
 
     conn = _connect()
     try:
@@ -475,9 +479,10 @@ def cmd_trend(args: argparse.Namespace) -> None:
         "name": canonical,
         "points": [
             {
-                "drawn_at": d, "value": b.value, "unit": b.unit, "flag": b.flag,
+                "drawn_at": d, "value": finite_or_none(b.value), "unit": b.unit, "flag": b.flag,
             }
             for b, d in trend
+            if finite_or_none(b.value) is not None
         ],
     })
 
@@ -886,6 +891,7 @@ def cmd_export_csv(args: argparse.Namespace) -> None:
 
 def cmd_summary(args: argparse.Namespace) -> None:
     from istota.health import db as health_db
+    from istota.health.serialize import finite_or_none, stored_height_cm
     from istota.health.units import compute_bmi
 
     conn = _connect()
@@ -898,15 +904,15 @@ def cmd_summary(args: argparse.Namespace) -> None:
         conn.close()
     bmi = None
     weight = latest.get("weight")
-    height_cm = settings.get("height_cm")
+    height_cm = stored_height_cm(settings)
     if weight and height_cm:
         try:
-            bmi = compute_bmi(weight.value, float(height_cm))
+            bmi = finite_or_none(compute_bmi(weight.value, height_cm))
         except (TypeError, ValueError):
             bmi = None
     _emit({
         "latest_stats": {
-            m: {"value": s.value, "unit": s.unit, "measured_at": s.measured_at}
+            m: {"value": finite_or_none(s.value), "unit": s.unit, "measured_at": s.measured_at}
             for m, s in latest.items()
         },
         "bmi": bmi,
@@ -916,7 +922,7 @@ def cmd_summary(args: argparse.Namespace) -> None:
         ],
         "alerts": [
             {
-                "name": b.name, "value": b.value, "unit": b.unit, "flag": b.flag,
+                "name": b.name, "value": finite_or_none(b.value), "unit": b.unit, "flag": b.flag,
                 "panel_id": p.id, "drawn_at": p.drawn_at, "lab_name": p.lab_name,
             }
             for b, p in alerts_rows
@@ -2089,12 +2095,15 @@ def cmd_explain_immunization(args: argparse.Namespace) -> None:
 
 def cmd_settings(args: argparse.Namespace) -> None:
     from istota.health import db as health_db
+    from istota.health.serialize import stored_height_cm
 
     conn = _connect()
     try:
         s = health_db.get_settings(conn)
     finally:
         conn.close()
+    if "height_cm" in s:
+        s["height_cm"] = stored_height_cm(s)
     _emit({"settings": s})
 
 

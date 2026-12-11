@@ -159,6 +159,8 @@ class TestGeneratedDefaults:
 # in it has none, which is what a builder builds.
 NOT_THE_ROOM_MODEL = frozenset({
     "messages", "tasks", "speech_gate_decisions", "room_participants",
+    # The highest id `messages` has issued, so it moves with the turn above.
+    "id_high_water",
 })
 
 # `messages_fts` and its shadow tables are an index over `messages`, kept by
