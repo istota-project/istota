@@ -130,10 +130,13 @@
     if (saveDisabled || saving || !loaded || loadedKey !== fileKey) return;
     saving = true;
     clearStatus();
+    // The box stays editable during the save, so what was written is the text
+    // as sent; anything typed since must still read as unsaved.
+    const sent = text;
     try {
-      const res = await saveFile(loadedKey, text, revision);
+      const res = await saveFile(loadedKey, sent, revision);
       revision = res.revision;
-      loaded = { ...loaded, content: text, exists: text.trim().length > 0 };
+      loaded = { ...loaded, content: sent, exists: sent.trim().length > 0 };
       savedNote = res.note || 'Saved.';
     } catch (e) {
       const own = describeError?.(e) ?? null;
