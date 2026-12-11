@@ -76,7 +76,7 @@ Filters that apply before indexing:
 4. Runs a privileged text-only model call through the **configured brain** (`make_brain(config.brain).execute(BrainRequest(...))`) — no streaming, no sandbox, no task queue. The sleep cycle is privileged orchestration: it goes through the brain abstraction (so a `native` deployment extracts with its own provider) but skips the isolation pipeline user-initiated tasks run through. Per-feature model overrides come from `[sleep_cycle]` (`extraction_model`, `curation_model`). The call's tokens are recorded in `task_usage` with `origin = "sleep_cycle"` and no task id.
 5. `_parse_structured_extraction()` extracts `MEMORIES:` (bullets), `FACTS:` (JSON triples), `TOPICS:` (JSON map), and `PLAYBOOKS:` (distilled procedures). Missing or malformed sections degrade gracefully.
 6. Writes the bullets only to `memories/YYYY-MM-DD.md`, appending when the day's file already exists. The date is the lookback window's day in the user's timezone, not the clock's: the run fires at 02:00, so the clock would name a day the window barely reaches (ISSUE-470).
-7. Inserts each fact via `add_fact()` (fuzzy-deduped, single-valued predicates auto-supersede), and records each episodic fact's close date against the task it came from.
+7. Inserts each fact via `add_fact()` (fuzzy-deduped, except that a permanent single-valued fact is compared exactly and a differing value supersedes), and records each episodic fact's close date against the task it came from.
 8. Indexes the dated file via `index_file(..., source_type="memory_file")` with a topic and an episode window per chunk: each bullet's `ref:N` marker maps to a topic from the TOPICS map and to its fact's `valid_until`, and a chunk takes those of its first ref. A chunk with no ref has a NULL topic and no window.
 9. Writes and indexes the learned playbooks (Part B) under `source_type="playbook"`.
 10. Advances the watermark to the last task the gather returned, not to whatever completed by now: a task that finishes during the brain call, or a lower id that finishes after a higher one, is read next time (ISSUE-1077). A refused write or a failed brain call stamps `last_run_at` and leaves the watermark (ISSUE-1078).
@@ -182,7 +182,7 @@ SQLite tables (`schema.sql`):
    - **Auto-expiring** (`interested_in`, `completed`, `acquired`, `disposed_of`, `traveled_to`) — when the caller supplies no `valid_until`, a default `DEFAULT_EPHEMERAL_TTL_DAYS` (90) window is stamped so the event ages out of the always-current view (ISSUE-109 lever 1). `decided` is deliberately excluded — durable decisions persist.
    - Everything else is multi-valued and coexists.
 
-   Word-level Jaccard similarity on the object string (threshold 0.6, `FUZZY_DEDUP_THRESHOLD`), compared only after a predicate-equality gate, catches near-duplicates.
+   Word-level Jaccard similarity on the object string (threshold 0.6, `FUZZY_DEDUP_THRESHOLD`), compared only after a predicate-equality gate, catches near-duplicates. A permanent single-valued fact is compared exactly instead (lowercased, whitespace collapsed), so a value that adds or drops a word supersedes the old one.
 2. **Executor read path.** `select_relevant_facts()` filters by relevance to the prompt and `format_facts_for_prompt()` renders them into the prompt's "Known facts" section.
 3. **Curation prompt.** `_load_kg_facts_text()` includes current facts in the USER.md curation prompt so Sonnet doesn't duplicate structured knowledge as bullets in USER.md.
 

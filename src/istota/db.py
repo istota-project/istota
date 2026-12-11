@@ -1301,6 +1301,9 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
         """
     )
 
+    # Before anything below writes a `messages` row: those writers take their
+    # id from this counter.
+    _migrate_id_high_water(conn)
     _migrate_processed_emails_uidvalidity(conn)
     _migrate_unified_rooms(conn)
     _migrate_scheduled_transcript_cleanup(conn)
@@ -1353,6 +1356,9 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
     _add_columns(conn, "tasks", {"declinable": "INTEGER NOT NULL DEFAULT 0"})
     # ISSUE-1125. A row refused before this reads as connected until its next refresh.
     _add_columns(conn, "google_oauth_tokens", {"refused_at": "TEXT", "refused_reason": "TEXT"})
+    # ISSUE-1207. NULL is a token minted for the whole stored grant, which every
+    # earlier row's is.
+    _add_columns(conn, "google_oauth_tokens", {"access_scopes": "TEXT"})
 
     # Encrypt any plaintext Google OAuth tokens at rest. Idempotent --
     # rows already in Fernet form (the new write path) are detected via
@@ -1462,6 +1468,7 @@ CREATE TABLE IF NOT EXISTS credential_task_grants (
     _migrate_egress_retire_subjects(conn)
     _migrate_departed_room_members(conn)
     _migrate_assignment_home_room(conn)
+    _migrate_task_completed_at(conn)
     # And then the inbox's one-shot seed, which needs that table to exist. It
     # takes a transaction of its own, so it commits whatever the migrations
     # above left open first (ISSUE-261); nothing after it depends on the
@@ -2059,74 +2066,13 @@ def claim_task(
             heartbeat — how long last_heartbeat may go silent before the worker is
             presumed dead. Small (a few missed pings); independent of the timeout.
     """
-    # First, fail old stale locks (created too long ago to be worth retrying)
-    conn.execute(
-        """
-        UPDATE tasks
-        SET status = 'failed', error = 'Task too old to retry (stale lock)',
-            locked_at = NULL, locked_by = NULL
-        WHERE status = 'locked'
-        AND locked_at < datetime('now', '-30 minutes')
-        AND created_at < datetime('now', ? || ' minutes')
-        """,
-        (f"-{max_retry_age_minutes}",),
-    )
-
-    # Release recent stale locks (younger tasks get retried)
-    conn.execute(
-        """
-        UPDATE tasks
-        SET status = 'pending', locked_at = NULL, locked_by = NULL
-        WHERE status = 'locked'
-        AND locked_at < datetime('now', '-30 minutes')
-        AND created_at >= datetime('now', ? || ' minutes')
-        """,
-        (f"-{max_retry_age_minutes}",),
-    )
-
-    # Fail old stuck 'running' tasks (too old to be worth retrying)
-    conn.execute(
-        f"""
-        UPDATE tasks
-        SET status = 'failed', error = 'Task too old to retry (stuck running)',
-            worker_pid = NULL
-        WHERE status = 'running'
-        AND {_STUCK_RUNNING_PREDICATE}
-        AND created_at < datetime('now', ? || ' minutes')
-        """,
-        (*_stuck_running_params(heartbeat_stuck_minutes, stuck_running_minutes),
-         f"-{max_retry_age_minutes}"),
-    )
-
-    # Release recent stuck 'running' tasks for retry. Clear last_heartbeat too:
-    # leaving the dead worker's stale heartbeat on the row would keep the
-    # _STUCK_RUNNING_PREDICATE firing after the next worker re-claims and re-runs
-    # it, letting a second concurrent claimer re-steal it (duplicate execution).
-    conn.execute(
-        f"""
-        UPDATE tasks
-        SET status = 'pending', started_at = NULL, locked_at = NULL, locked_by = NULL,
-            last_heartbeat = NULL, worker_pid = NULL, attempt_count = attempt_count + 1
-        WHERE status = 'running'
-        AND {_STUCK_RUNNING_PREDICATE}
-        AND created_at >= datetime('now', ? || ' minutes')
-        AND attempt_count < max_attempts
-        """,
-        (*_stuck_running_params(heartbeat_stuck_minutes, stuck_running_minutes),
-         f"-{max_retry_age_minutes}"),
-    )
-
-    # Mark stuck 'running' tasks as failed if they've exhausted retries
-    conn.execute(
-        f"""
-        UPDATE tasks
-        SET status = 'failed', error = 'Task stuck in running state - worker may have crashed',
-            worker_pid = NULL
-        WHERE status = 'running'
-        AND {_STUCK_RUNNING_PREDICATE}
-        AND attempt_count >= max_attempts
-        """,
-        _stuck_running_params(heartbeat_stuck_minutes, stuck_running_minutes),
+    # The same recovery the scheduler runs on its own, so a claim never fails a
+    # row differently from it: one copy left `completed_at` NULL, and retention
+    # never reaped what it failed (ISSUE-1171).
+    fail_stuck_locked_running_tasks(
+        conn, max_retry_age_minutes,
+        stuck_running_minutes=stuck_running_minutes,
+        heartbeat_stuck_minutes=heartbeat_stuck_minutes,
     )
 
     # Atomically claim a task (optionally filtered by user_id and/or queue).
@@ -2342,19 +2288,19 @@ def list_recent_tasks_for_user(
     return [dict(row) for row in conn.execute(query, params).fetchall()]
 
 
-_SUBTASK_DEPTH_HARD_CAP = 100
+SUBTASK_DEPTH_HARD_CAP = 100
 
 
 def get_subtask_depth(conn: sqlite3.Connection, task_id: int) -> int:
     """Walk parent_task_id chain and return how deep `task_id` sits.
 
     A user-initiated task (no parent) returns 0; its first child returns 1, etc.
-    Capped at _SUBTASK_DEPTH_HARD_CAP to terminate on pathological chains;
+    Capped at SUBTASK_DEPTH_HARD_CAP to terminate on pathological chains;
     callers should treat the cap as "very deep, refuse further work."
     """
     depth = 0
     current = task_id
-    while depth < _SUBTASK_DEPTH_HARD_CAP:
+    while depth < SUBTASK_DEPTH_HARD_CAP:
         row = conn.execute(
             "SELECT parent_task_id FROM tasks WHERE id = ?", (current,),
         ).fetchone()
@@ -2641,6 +2587,7 @@ def cancel_task(conn: sqlite3.Connection, task_id: int) -> None:
         """
         UPDATE tasks
         SET status = 'cancelled',
+            completed_at = datetime('now'),
             updated_at = datetime('now')
         WHERE id = ?
         """,
@@ -2670,7 +2617,8 @@ def cancel_pending_confirmations(
         for row in held:
             close_task_questions(conn, row[0])
             conn.execute(
-                "UPDATE tasks SET status = 'cancelled', updated_at = datetime('now') "
+                "UPDATE tasks SET status = 'cancelled', completed_at = datetime('now'), "
+                "updated_at = datetime('now') "
                 "WHERE id = ? AND status = 'pending_confirmation'", (row[0],),
             )
         return len(held)
@@ -3815,8 +3763,8 @@ def _insert_recovered_message(
     task_id) unique index. Returns 1 if a row was inserted, else 0."""
     cur = conn.execute(
         "INSERT OR IGNORE INTO messages "
-        "(room_token, role, body, task_id, origin_surface, created_at) "
-        "VALUES (?, ?, ?, ?, ?, COALESCE(?, datetime('now')))",
+        "(id, room_token, role, body, task_id, origin_surface, created_at) "
+        f"VALUES ({_NEXT_MESSAGE_ID}, ?, ?, ?, ?, ?, COALESCE(?, datetime('now')))",
         (token, role, body, task_id, origin_surface, created_at),
     )
     return cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
@@ -6845,11 +6793,12 @@ def add_message(
             return int(existing["id"])
     row = conn.execute(
         "INSERT INTO messages "
-        "(room_token, role, body, title, task_id, origin_surface, external_ids, "
+        "(id, room_token, role, body, title, task_id, origin_surface, external_ids, "
         " attachments, attachment_paths, client_msg_id, reply_to_message_id, "
         " author_user_id, author_label, delivery_reference, author_participant_id, "
         " about_room_token, location_shares) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+        f"VALUES ({_NEXT_MESSAGE_ID}, "
+        "?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
         (
             room_token,
             role,
@@ -7807,8 +7756,8 @@ def delete_message(
     conn.execute("DELETE FROM message_stars WHERE message_id = ?", (message_id,))
     conn.execute("DELETE FROM messages WHERE id = ?", (message_id,))
     conn.execute(
-        "INSERT INTO message_deletions (message_id, room_token, deleted_by) "
-        "VALUES (?, ?, ?)",
+        "INSERT INTO message_deletions (id, message_id, room_token, deleted_by) "
+        f"VALUES ({_NEXT_MESSAGE_DELETION_ID}, ?, ?, ?)",
         (message_id, token, user_id),
     )
     return token
@@ -9297,6 +9246,39 @@ def _migrate_assignment_home_room(conn: sqlite3.Connection) -> None:
     )
 
 
+def _migrate_task_completed_at(conn: sqlite3.Connection) -> None:
+    """Give a terminal task stranded with no `completed_at` the migration time.
+
+    Cancels, expired confirmations and claim-time failures were written without
+    it, and `cleanup_old_tasks` never matches a NULL, so those rows were kept
+    forever (ISSUE-1171). The migration time, not `updated_at`, so they age out
+    on the normal retention schedule from the upgrade rather than all at once
+    on the next cleanup. Sets only NULLs and deletes nothing. Once, under
+    `task_completed_at_v1`.
+    """
+    try:
+        if conn.execute(
+            "SELECT 1 FROM _migration_state WHERE name = 'task_completed_at_v1'"
+        ).fetchone():
+            return
+    except sqlite3.OperationalError:
+        return
+
+    has_tasks = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'tasks'"
+    ).fetchone()
+    if has_tasks:
+        conn.execute(
+            "UPDATE tasks SET completed_at = datetime('now') "
+            "WHERE completed_at IS NULL AND status IN ('completed', 'failed', 'cancelled')"
+        )
+    # No tasks table: a fresh install, created by schema.sql with no rows.
+
+    conn.execute(
+        "INSERT OR IGNORE INTO _migration_state (name) VALUES ('task_completed_at_v1')"
+    )
+
+
 def _whatsapp_former_host(conn: sqlite3.Connection, room_token: str, user_id: str) -> bool:
     """A D14 room keeps its host's membership: the host left, the room archived."""
     room = get_room(conn, room_token)
@@ -10366,6 +10348,71 @@ _BRIEFING_GENERATION_TRIGGER_DDL = tuple(
     "WHERE id = 1; END"
     for suffix, event in (("ai", "INSERT"), ("au", "UPDATE"), ("ad", "DELETE"))
 )
+
+
+#: Tables whose ids are stream cursors, so an id must never be handed out
+#: twice (ISSUE-1162). Without `AUTOINCREMENT` SQLite gives a deleted newest
+#: row's id to the next insert, and a reader holding `id > cursor` never sees
+#: it. `id_high_water` keeps the highest id each table has issued; the insert
+#: paths take the next one from it (`_NEXT_MESSAGE_ID`), and a trigger keeps it
+#: current for any writer that does not.
+_ID_HIGH_WATER_TABLES = ("messages", "message_deletions")
+
+_ID_HIGH_WATER_TABLE_DDL = """CREATE TABLE IF NOT EXISTS id_high_water (
+    name    TEXT PRIMARY KEY,
+    last_id INTEGER NOT NULL
+)"""
+
+_ID_HIGH_WATER_TRIGGER_DDL = tuple(
+    f"CREATE TRIGGER IF NOT EXISTS {table}_id_high_water AFTER INSERT ON {table}\n"
+    f"BEGIN UPDATE id_high_water SET last_id = new.id "
+    f"WHERE name = '{table}' AND last_id < new.id; END"
+    for table in _ID_HIGH_WATER_TABLES
+)
+
+_ID_HIGH_WATER_TABLE_SEEDS = tuple(
+    f"INSERT OR IGNORE INTO id_high_water (name, last_id) "
+    f"SELECT '{table}', COALESCE(MAX(id), 0) FROM {table}"
+    for table in _ID_HIGH_WATER_TABLES
+)
+
+
+def _next_id_sql(table: str) -> str:
+    # The table's own MAX(id) as well, so a counter that somehow fell behind
+    # costs nothing rather than a primary-key collision. No counter row yields
+    # NULL, which SQLite answers with its own rowid choice: the old behaviour.
+    return (
+        f"(SELECT MAX(h.last_id, (SELECT COALESCE(MAX(id), 0) FROM {table})) + 1 "
+        f"FROM id_high_water h WHERE h.name = '{table}')"
+    )
+
+
+_NEXT_MESSAGE_ID = _next_id_sql("messages")
+_NEXT_MESSAGE_DELETION_ID = _next_id_sql("message_deletions")
+
+
+def _migrate_id_high_water(conn: sqlite3.Connection) -> None:
+    """Create `id_high_water`, its triggers, and seed each row from MAX(id).
+
+    Idempotent with no marker: `CREATE ... IF NOT EXISTS` and `INSERT OR
+    IGNORE`, so an existing counter is never lowered and no other row is read
+    for anything but its MAX(id). Each trigger is created before its seed, so
+    a row another process inserts in between is in the MAX the seed reads. A
+    table not created yet is left to `schema.sql`, which carries the same DDL.
+    Errors are not swallowed: the message backfills later in the migrations
+    insert through `_NEXT_MESSAGE_ID`, and the unified-rooms fold treats a
+    "no such table" there as an absent legacy table and marks itself done.
+    """
+    conn.execute(_ID_HIGH_WATER_TABLE_DDL)
+    for table, trigger, seed in zip(
+        _ID_HIGH_WATER_TABLES, _ID_HIGH_WATER_TRIGGER_DDL, _ID_HIGH_WATER_TABLE_SEEDS,
+    ):
+        present = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table,),
+        ).fetchone()
+        if present:
+            conn.execute(trigger)
+            conn.execute(seed)
 
 
 def _migrate_profile_generation(conn: sqlite3.Connection) -> None:
@@ -11578,7 +11625,7 @@ def get_google_token(conn: sqlite3.Connection, user_id: str) -> dict | None:
     the user has to re-connect Google).
     """
     cursor = conn.execute(
-        "SELECT access_token, refresh_token, token_expiry, scopes, refused_at "
+        "SELECT access_token, refresh_token, token_expiry, scopes, access_scopes, refused_at "
         "FROM google_oauth_tokens WHERE user_id = ?",
         (user_id,),
     )
@@ -11611,6 +11658,8 @@ def get_google_token(conn: sqlite3.Connection, user_id: str) -> dict | None:
         "refresh_token": refresh_token,
         "token_expiry": row["token_expiry"],
         "scopes": row["scopes"],
+        # What the stored access token was minted for, when not `scopes`.
+        "access_scopes": row["access_scopes"],
         "refused_at": row["refused_at"],
         # The stored cell as read, for `mark_google_token_refused`: every upsert
         # encrypts afresh, so it names this grant and no later one.
@@ -11625,12 +11674,15 @@ def upsert_google_token(
     refresh_token: str,
     token_expiry: str,
     scopes: str = "[]",
+    access_scopes: str | None = None,
 ) -> None:
     """Insert or update Google OAuth tokens for a user.
 
     access_token and refresh_token are Fernet-encrypted at rest via
     $ISTOTA_SECRET_KEY. Raises if the key is unavailable -- writing plaintext
-    is exactly what this table no longer tolerates.
+    is exactly what this table no longer tolerates. ``access_scopes`` is what
+    the access token carries when that differs from ``scopes`` (ISSUE-1207: a
+    consent clamped to the ceiling); None means it carries ``scopes``.
     """
     from istota.credentials import store as secrets_store
 
@@ -11639,17 +11691,19 @@ def upsert_google_token(
     refresh_ct = fernet.encrypt(refresh_token.encode("utf-8"))
 
     conn.execute(
-        """INSERT INTO google_oauth_tokens (user_id, access_token, refresh_token, token_expiry, scopes)
-        VALUES (?, ?, ?, ?, ?)
+        """INSERT INTO google_oauth_tokens
+            (user_id, access_token, refresh_token, token_expiry, scopes, access_scopes)
+        VALUES (?, ?, ?, ?, ?, ?)
         ON CONFLICT(user_id) DO UPDATE SET
             access_token = excluded.access_token,
             refresh_token = excluded.refresh_token,
             token_expiry = excluded.token_expiry,
             scopes = excluded.scopes,
+            access_scopes = excluded.access_scopes,
             refused_at = NULL,
             refused_reason = NULL,
             updated_at = datetime('now')""",
-        (user_id, access_ct, refresh_ct, token_expiry, scopes),
+        (user_id, access_ct, refresh_ct, token_expiry, scopes, access_scopes),
     )
     conn.commit()
 
@@ -11662,8 +11716,12 @@ def store_refreshed_google_token(
     *,
     sealed_refresh_token,
     rotated_refresh_token: str | None = None,
+    access_scopes: str | None = None,
 ) -> bool:
     """Write a refresh's result back onto the grant it refreshed (ISSUE-1205).
+
+    ``access_scopes`` is the JSON list the new access token was minted for
+    (ISSUE-1207), or None for the whole stored grant.
 
     ``sealed_refresh_token`` is the cell the refresh read, as for
     ``mark_google_token_refused``: a Disconnect or reconnect that landed while
@@ -11681,9 +11739,9 @@ def store_refreshed_google_token(
         refresh_ct = fernet.encrypt(rotated_refresh_token.encode("utf-8"))
     cursor = conn.execute(
         "UPDATE google_oauth_tokens SET access_token = ?, refresh_token = ?, "
-        "token_expiry = ?, updated_at = datetime('now') "
+        "token_expiry = ?, access_scopes = ?, updated_at = datetime('now') "
         "WHERE user_id = ? AND refresh_token = ?",
-        (access_ct, refresh_ct, token_expiry, user_id, sealed_refresh_token),
+        (access_ct, refresh_ct, token_expiry, access_scopes, user_id, sealed_refresh_token),
     )
     conn.commit()
     return cursor.rowcount > 0
@@ -11851,6 +11909,18 @@ def get_google_scopes(conn: sqlite3.Connection, user_id: str) -> list[str] | Non
         )
         return []
     return [str(s) for s in parsed]
+
+
+def list_google_grants(conn: sqlite3.Connection) -> list[tuple[str, list[str]]]:
+    """Every user's stored Google grant, ``(user_id, scopes)``, by user id.
+
+    Decryption-free, like ``get_google_scopes``, whose parse rules it shares:
+    the admin card asks which grants the ceiling no longer covers (ISSUE-1207).
+    """
+    rows = conn.execute(
+        "SELECT user_id FROM google_oauth_tokens ORDER BY user_id"
+    ).fetchall()
+    return [(row["user_id"], get_google_scopes(conn, row["user_id"]) or []) for row in rows]
 
 
 # ============================================================================
@@ -12175,6 +12245,7 @@ def expire_stale_confirmations(conn: sqlite3.Connection, timeout_minutes: int) -
         UPDATE tasks
         SET status = 'cancelled',
             error = 'Confirmation request timed out',
+            completed_at = datetime('now'),
             updated_at = datetime('now')
         WHERE status = 'pending_confirmation'
         AND updated_at < datetime('now', '-' || ? || ' minutes')
@@ -12255,8 +12326,8 @@ def fail_stuck_locked_running_tasks(
 ) -> list[dict]:
     """Fail or release tasks stuck in 'locked' or 'running' state.
 
-    This mirrors the recovery logic in claim_task() but runs independently
-    so stuck tasks are cleaned up even when no new tasks are being claimed.
+    claim_task() runs this before every claim, and the scheduler runs it on
+    its own so stuck tasks are cleaned up even when nothing is being claimed.
     See claim_task() for ``stuck_running_minutes`` / ``heartbeat_stuck_minutes``
     (ISSUE-112).
 
@@ -12389,7 +12460,8 @@ def recover_orphaned_tasks(
         """
         UPDATE tasks
         SET status = 'cancelled', error = 'Cancelled by user',
-            worker_pid = NULL, updated_at = datetime('now')
+            worker_pid = NULL, completed_at = datetime('now'),
+            updated_at = datetime('now')
         WHERE status IN ('running', 'locked') AND cancel_requested = 1
         RETURNING id, user_id, conversation_token, source_type
         """

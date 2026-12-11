@@ -530,7 +530,7 @@ istota money tax schedule list -u USER
 istota repl [-u USER] [-t TOKEN] [--workspace cwd|standard|PATH] [--model ALIAS] [--effort LEVEL]
 ```
 
-A streamed, full-stack terminal assistant. Each line becomes a `source_type="repl"` task with `output_target="stream"`, run inline (no daemon needed); `task_events` stream back to the terminal. Without `-t` the session mints a token of its own; a `-t` token may hold only letters, digits, `-` and `_`, and the REPL exits on any other. `--workspace` selects the working directory: `cwd` (default), `standard` (the per-user temp dir the daemon sandboxes), or an explicit path. On the Claude Code brains a repository's own `CLAUDE.md` and `.claude/` settings in that directory are not loaded; ask for the file to be read if you want its conventions applied.
+A streamed, full-stack terminal assistant. Each line becomes a `source_type="repl"` task with `output_target="stream"`, run inline (no daemon needed); `task_events` stream back to the terminal. Without `-t` the session mints a token of its own; a `-t` token may hold only letters, digits, `-` and `_`, and the REPL exits on any other. `--workspace` selects the working directory: `cwd` (default), `standard` (the per-user temp dir the daemon sandboxes), or an explicit path. On the Claude Code brains a repository's own `CLAUDE.md` and `.claude/` settings in that directory are not loaded; ask for the file to be read if you want its conventions applied. `!stop` and `!confirm` (with `!yes`, `!no` and the other aliases) run as [commands](commands.md) with the same checks as on the other surfaces; every other `!` line is a prompt. `/help` lists the session's own `/` commands.
 
 ### Setup, serve and update
 

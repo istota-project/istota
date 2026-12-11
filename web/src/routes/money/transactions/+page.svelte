@@ -153,7 +153,7 @@
     try {
       const resp = await getTransactions({
         ledger: opts.ledger || undefined,
-        account: opts.account || undefined,
+        exact_account: opts.account || undefined,
         year: opts.year || undefined,
         filter: opts.filter || undefined,
         page: opts.page,

@@ -392,6 +392,41 @@ def build_line_items(
     return items
 
 
+def line_view(item: InvoiceLineItem) -> dict:
+    """One line as the invoice details show it, and as an issued line is stored."""
+    return {
+        "description": item.display_name,
+        "detail": item.description,
+        "quantity": item.quantity,
+        "rate": round(item.rate, 2),
+        "discount": round(item.discount, 2),
+        "amount": round(item.amount, 2),
+    }
+
+
+def line_snapshots(
+    entries: list[WorkEntry], services: dict[str, ServiceConfig],
+) -> dict[str, dict]:
+    """Each entry's line as it bills now, by uid, to store on the invoice (ISSUE-1230).
+
+    Taken with the total in the same transaction, so the lines an invoice
+    lists add up to what it billed after a rate changes. An entry whose
+    service is not configured bills nothing and gets no line, as in
+    :func:`build_line_items`.
+    """
+    lines: dict[str, dict] = {}
+    for entry in entries:
+        if entry.service == "_manual":
+            item = manual_line_item(entry)
+        else:
+            svc = services.get(entry.service)
+            if svc is None:
+                continue
+            item = entry_line_item(entry, svc)
+        lines[entry.uid] = line_view(item)
+    return lines
+
+
 def invoice_total(
     entries: list[WorkEntry],
     services: dict[str, ServiceConfig],
@@ -736,6 +771,7 @@ def _generate_invoices(
                             income_lines=invoice_income_lines(
                                 billable_entries, config.services, invoice.total,
                             ),
+                            lines=line_snapshots(billable_entries, config.services),
                         )
                         if record_schedule and client_config.schedule == "monthly":
                             set_invoice_schedule_generation(conn, client_key)
@@ -1637,6 +1673,7 @@ def _issue_manual_invoice(
                 entry_uids=[e.uid for e in inv_entries], pdf_path=str(pdf_path),
                 manual=True,
                 income_lines=invoice_income_lines(inv_entries, config.services, total),
+                lines=line_snapshots(inv_entries, config.services),
             )
     except Exception as exc:
         # Never leave a PDF behind for an invoice that was not recorded, and

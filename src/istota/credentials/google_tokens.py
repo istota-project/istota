@@ -1,6 +1,7 @@
 """Google OAuth token access shared by skills and the web UI."""
+import json
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from istota import db
 
@@ -30,23 +31,36 @@ class RefreshRefused(Exception):
         self.reason = reason
 
 
-def _refresh_token(refresh_token: str, client_id: str, client_secret: str) -> dict | None:
+#: The reason a user is told when Google would not issue a token limited to the
+#: scopes this server still allows, so the only way on is a fresh consent.
+NARROWING_REFUSED = (
+    "Google would not issue a token limited to the access this server now allows."
+)
+
+
+def _refresh_token(
+    refresh_token: str, client_id: str, client_secret: str, scopes: list[str] | None = None,
+) -> dict | None:
     """Refresh a Google OAuth access token.
 
     Returns dict with access_token, expires_in on success, None on a transient
-    failure. Raises :class:`RefreshRefused` on ``invalid_grant``.
+    failure. Raises :class:`RefreshRefused` on ``invalid_grant``, and on
+    ``invalid_scope`` when ``scopes`` asked for a narrower token (ISSUE-1207).
     """
     import httpx
 
+    data = {
+        "grant_type": "refresh_token",
+        "refresh_token": refresh_token,
+        "client_id": client_id,
+        "client_secret": client_secret,
+    }
+    if scopes:
+        data["scope"] = " ".join(scopes)
     try:
         resp = httpx.post(
             "https://oauth2.googleapis.com/token",
-            data={
-                "grant_type": "refresh_token",
-                "refresh_token": refresh_token,
-                "client_id": client_id,
-                "client_secret": client_secret,
-            },
+            data=data,
             timeout=10.0,
         )
     except Exception as e:
@@ -61,6 +75,8 @@ def _refresh_token(refresh_token: str, client_id: str, client_secret: str) -> di
         if isinstance(body, dict) and body.get("error") == "invalid_grant":
             description = body.get("error_description")
             raise RefreshRefused(description if isinstance(description, str) else "")
+        if scopes and isinstance(body, dict) and body.get("error") == "invalid_scope":
+            raise RefreshRefused(NARROWING_REFUSED)
         return None
     try:
         return resp.json()
@@ -83,7 +99,36 @@ def _note_refused(conn, config, user_id: str, reason: str, sealed_refresh_token)
     connected_service.raise_for_service(config, user_id, "google", reason)
 
 
+def _scope_list(raw) -> list[str] | None:
+    """A stored JSON scope list, or None when absent or unreadable."""
+    if not raw:
+        return None
+    try:
+        parsed = json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(parsed, list):
+        return None
+    return [str(s) for s in parsed]
+
+
 def access_token_for(conn, config, user_id: str) -> str | None:
+    """The user's access token, limited to what the ceiling still allows (ISSUE-1207).
+
+    ``[google_workspace] scopes`` is a ceiling, and an operator may narrow it
+    after a user consented. So every refresh asks Google for the granted scopes
+    the ceiling still covers (``google_scopes.within_ceiling``), and a stored
+    access token is handed out only while what it was minted for
+    (``access_scopes``, else the grant) stays inside the ceiling. A grant with
+    nothing left inside the ceiling gets no token. If Google will not narrow,
+    or answers with more than the ceiling allows, the row is marked refused and the
+    user is asked to reconnect, as for a dead refresh token.
+
+    A row whose grant was never recorded (``scopes`` empty) has nothing to
+    narrow and is refreshed as it always was.
+    """
+    from istota.credentials import google_scopes
+
     gw_config = getattr(config, "google_workspace", None)
     if not gw_config or not gw_config.enabled:
         return None
@@ -91,47 +136,93 @@ def access_token_for(conn, config, user_id: str) -> str | None:
     if not token_data or token_data["refused_at"]:
         return None
 
-    access_token = token_data["access_token"]
-
-    if _is_expired(token_data["token_expiry"]):
-        try:
-            refreshed = _refresh_token(
-                token_data["refresh_token"],
-                gw_config.client_id,
-                gw_config.client_secret,
-            )
-        except RefreshRefused as refused:
-            _note_refused(
-                conn, config, user_id, refused.reason, token_data["sealed_refresh_token"],
-            )
-            return None
-        if not refreshed or "access_token" not in refreshed:
-            logger.warning("Could not refresh Google token for user %s", user_id)
-            return None
-
-        access_token = refreshed["access_token"]
-        expires_in = refreshed.get("expires_in", 3600)
-        new_expiry = datetime.now(timezone.utc).replace(microsecond=0)
-        from datetime import timedelta
-        new_expiry = (new_expiry + timedelta(seconds=expires_in)).isoformat()
-
-        rotated = refreshed.get("refresh_token")
-        if not isinstance(rotated, str) or rotated == token_data["refresh_token"]:
-            rotated = None
-
-        if not db.store_refreshed_google_token(
-            conn, user_id, access_token, new_expiry,
-            sealed_refresh_token=token_data["sealed_refresh_token"],
-            rotated_refresh_token=rotated,
-        ):
+    granted = _scope_list(token_data["scopes"]) or []
+    allowed: list[str] | None = None
+    if granted:
+        allowed = google_scopes.within_ceiling(granted, gw_config.scopes)
+        if all(s in google_scopes.BOILERPLATE_SCOPES for s in allowed):
             logger.info(
-                "Google connection for user %s changed during the refresh; "
-                "not handing out the refreshed token", user_id,
+                "Google grant for user %s holds nothing the scope ceiling still "
+                "allows; no token handed out", user_id,
             )
             return None
-        logger.debug("Refreshed Google token for user %s", user_id)
 
+    access_token = token_data["access_token"]
+    stored_covers = _scope_list(token_data["access_scopes"]) or granted
+    within = not google_scopes.outside_ceiling(stored_covers, gw_config.scopes)
+
+    if within and not _is_expired(token_data["token_expiry"]):
+        return access_token
+
+    try:
+        refreshed = _refresh_token(
+            token_data["refresh_token"],
+            gw_config.client_id,
+            gw_config.client_secret,
+            allowed,
+        )
+    except RefreshRefused as refused:
+        _note_refused(
+            conn, config, user_id, refused.reason, token_data["sealed_refresh_token"],
+        )
+        return None
+    if not refreshed or "access_token" not in refreshed:
+        logger.warning("Could not refresh Google token for user %s", user_id)
+        return None
+
+    minted_for = None
+    if allowed is not None:
+        answered = refreshed.get("scope")
+        minted_for = answered.split() if isinstance(answered, str) and answered else allowed
+        wider = google_scopes.outside_ceiling(minted_for, gw_config.scopes)
+        if wider:
+            logger.warning(
+                "Google answered user %s's narrowed refresh with %d scope(s) the "
+                "ceiling does not allow; withholding the token", user_id, len(wider),
+            )
+            _note_refused(
+                conn, config, user_id, NARROWING_REFUSED, token_data["sealed_refresh_token"],
+            )
+            return None
+
+    access_token = refreshed["access_token"]
+    expires_in = refreshed.get("expires_in", 3600)
+    new_expiry = datetime.now(timezone.utc).replace(microsecond=0)
+    new_expiry = (new_expiry + timedelta(seconds=expires_in)).isoformat()
+
+    rotated = refreshed.get("refresh_token")
+    if not isinstance(rotated, str) or rotated == token_data["refresh_token"]:
+        rotated = None
+
+    if not db.store_refreshed_google_token(
+        conn, user_id, access_token, new_expiry,
+        sealed_refresh_token=token_data["sealed_refresh_token"],
+        rotated_refresh_token=rotated,
+        access_scopes=json.dumps(minted_for) if minted_for is not None else None,
+    ):
+        logger.info(
+            "Google connection for user %s changed during the refresh; "
+            "not handing out the refreshed token", user_id,
+        )
+        return None
+    logger.debug("Refreshed Google token for user %s", user_id)
     return access_token
+
+
+def usable_scopes(conn, config, user_id: str) -> list[str] | None:
+    """The stored grant cut to the ceiling: what a token for this user may carry.
+
+    None with no row. The gate every caller of `access_token_for` asks before
+    it, so a service the ceiling withholds reads as not granted rather than as
+    a Google error (ISSUE-1207).
+    """
+    from istota.credentials import google_scopes
+
+    granted = db.get_google_scopes(conn, user_id)
+    if granted is None:
+        return None
+    gw_config = getattr(config, "google_workspace", None)
+    return google_scopes.within_ceiling(granted, gw_config.scopes if gw_config else [])
 
 
 def scope_selection(config, user_id: str) -> dict[str, str]:

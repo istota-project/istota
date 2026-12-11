@@ -346,6 +346,22 @@ class TestTheSendOnApply:
             _apply_file(config, [_create_op()])
         assert sent == [] and _event(config).invite_status == "feed"
 
+    def test_after_switching_to_the_feed_an_invited_event_still_gets_its_mail(self, config):
+        from istota import user_profiles
+
+        sent, smtp = _sent_messages()
+        with smtp:
+            _apply_file(config, [_create_op()])
+            user_profiles.ensure_profile(config.db_path, OWNER)
+            user_profiles.update_profile(config.db_path, OWNER, calendar_delivery="feed")
+            _apply_file(config, [_create_op("after-1@istota.example.org")])
+            _apply_file(config, [events.upsert_op(UID, create=False, fields={"summary": "Moved"})])
+            _apply_file(config, [events.cancel_op(UID)])
+        methods = [_body_method(_calendar_part(msg)) for msg in sent]
+        assert methods == ["REQUEST", "REQUEST", "CANCEL"]
+        assert _event(config).invite_status == "sent"
+        assert _event(config, "after-1@istota.example.org").invite_status == "feed"
+
     def test_create_then_cancel_in_one_task_sends_nothing(self, config):
         sent, smtp = _sent_messages()
         with smtp:

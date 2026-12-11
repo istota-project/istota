@@ -256,3 +256,123 @@ def test_two_refreshes_of_the_same_grant_both_hand_out_their_token(tmp_path, mon
         row = db.get_google_token(conn, "alice")
         assert row["access_token"] == "second"
         assert row["refresh_token"] == "old-refresh"
+
+
+# ISSUE-1207: a grant wider than the operator's ceiling is narrowed at refresh.
+
+GMAIL = "https://www.googleapis.com/auth/gmail.modify"
+DRIVE_RO = "https://www.googleapis.com/auth/drive.readonly"
+FUTURE = "2099-01-01T00:00:00"
+WIDE = f'["{GMAIL}", "{DRIVE_RO}"]'
+
+
+class _Task:
+    user_id = "alice"
+
+
+class _Ctx:
+    def __init__(self, config):
+        self.config = config
+        self.task = _Task()
+
+
+def _sent_scope(post):
+    return post.call_args.kwargs["data"].get("scope")
+
+
+def test_a_service_off_the_ceiling_is_narrowed_out_of_the_task_token(tmp_path, monkeypatch):
+    from istota.skills.google_workspace import setup_env
+
+    config = _config(tmp_path, monkeypatch)
+    with db.get_db(config.db_path) as conn:
+        # Connected while the ceiling offered Gmail with send rights.
+        db.upsert_google_token(conn, "alice", "wide-token", "ref", FUTURE, WIDE)
+    # The operator then narrows the ceiling to read-only Drive.
+    config.google_workspace.scopes = [DRIVE_RO]
+    with patch("httpx.post", return_value=httpx.Response(
+        200, json={"access_token": "drive-only", "expires_in": 3600, "scope": DRIVE_RO},
+    )) as post:
+        env = setup_env(_Ctx(config))
+    assert env == {"GOOGLE_WORKSPACE_CLI_TOKEN": "drive-only"}
+    assert _sent_scope(post) == DRIVE_RO
+
+    # The narrowed token is kept and handed out again without another refresh.
+    with patch("httpx.post") as unused:
+        assert setup_env(_Ctx(config)) == {"GOOGLE_WORKSPACE_CLI_TOKEN": "drive-only"}
+        unused.assert_not_called()
+    with db.get_db(config.db_path) as conn:
+        # The grant itself is left as Google made it.
+        assert db.get_google_scopes(conn, "alice") == [GMAIL, DRIVE_RO]
+
+
+def test_a_grant_inside_the_ceiling_reuses_its_token(tmp_path, monkeypatch):
+    config = _config(tmp_path, monkeypatch)
+    config.google_workspace.scopes = [GMAIL, DRIVE_RO]
+    with db.get_db(config.db_path) as conn:
+        db.upsert_google_token(conn, "alice", "wide-token", "ref", FUTURE, WIDE)
+        with patch("httpx.post") as unused:
+            assert access_token_for(conn, config, "alice") == "wide-token"
+            unused.assert_not_called()
+
+
+def test_every_refresh_asks_for_the_granted_scopes_within_the_ceiling(tmp_path, monkeypatch):
+    config = _config(tmp_path, monkeypatch)
+    config.google_workspace.scopes = [GMAIL, DRIVE_RO]
+    with db.get_db(config.db_path) as conn:
+        db.upsert_google_token(conn, "alice", "old", "ref", PAST, f'["openid", "{DRIVE_RO}"]')
+        with patch("httpx.post", return_value=httpx.Response(200, json=OK)) as post:
+            assert access_token_for(conn, config, "alice") == "refreshed-old"
+        # Google's own boilerplate stays; it names no service.
+        assert _sent_scope(post) == f"openid {DRIVE_RO}"
+
+
+def test_nothing_left_in_the_ceiling_withholds_the_token(tmp_path, monkeypatch):
+    config = _config(tmp_path, monkeypatch)
+    config.google_workspace.scopes = ["https://www.googleapis.com/auth/calendar.readonly"]
+    with db.get_db(config.db_path) as conn:
+        db.upsert_google_token(conn, "alice", "wide-token", "ref", FUTURE, WIDE)
+        with patch("httpx.post") as unused:
+            assert access_token_for(conn, config, "alice") is None
+            unused.assert_not_called()
+        assert db.google_token_state(conn, "alice") == "connected"
+
+
+@pytest.mark.parametrize("response", [
+    httpx.Response(400, json={"error": "invalid_scope", "error_description": "Bad scope."}),
+    # Google answered, but with more than was asked for.
+    httpx.Response(200, json={"access_token": "still-wide", "expires_in": 3600,
+                              "scope": f"{GMAIL} {DRIVE_RO}"}),
+])
+def test_a_refused_narrowing_withholds_and_asks_for_a_reconnect(tmp_path, monkeypatch, response):
+    config = _config(tmp_path, monkeypatch)
+    config.google_workspace.scopes = [DRIVE_RO]
+    with db.get_db(config.db_path) as conn:
+        db.upsert_google_token(conn, "alice", "wide-token", "ref", FUTURE, WIDE)
+        with patch("httpx.post", return_value=response) as post:
+            assert access_token_for(conn, config, "alice") is None
+            assert access_token_for(conn, config, "alice") is None
+        post.assert_called_once()
+        assert db.google_token_state(conn, "alice") == "refused"
+        rows = _google_rows(conn)
+        assert len(rows) == 1
+        assert rows[0]["title"] == "Google Workspace needs to be reconnected"
+
+
+def test_a_widened_ceiling_refreshes_a_narrowed_token_at_expiry(tmp_path, monkeypatch):
+    config = _config(tmp_path, monkeypatch)
+    config.google_workspace.scopes = [DRIVE_RO]
+    with db.get_db(config.db_path) as conn:
+        db.upsert_google_token(conn, "alice", "wide-token", "ref", PAST, WIDE)
+        with patch("httpx.post", return_value=httpx.Response(200, json=OK)) as post:
+            assert access_token_for(conn, config, "alice") == "refreshed-old"
+        assert _sent_scope(post) == DRIVE_RO
+        assert db.get_google_token(conn, "alice")["access_scopes"] == f'["{DRIVE_RO}"]'
+
+        config.google_workspace.scopes = [GMAIL, DRIVE_RO]
+        conn.execute("UPDATE google_oauth_tokens SET token_expiry = ?", (PAST,))
+        conn.commit()
+        with patch("httpx.post", return_value=httpx.Response(
+            200, json={"access_token": "both", "expires_in": 3600},
+        )) as post:
+            assert access_token_for(conn, config, "alice") == "both"
+        assert _sent_scope(post) == f"{GMAIL} {DRIVE_RO}"

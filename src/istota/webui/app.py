@@ -2937,8 +2937,21 @@ async def google_callback(request: Request):
         return await failed()
 
     import json
+    from istota.credentials import google_scopes
     expiry = (datetime.now(timezone.utc) + timedelta(seconds=expires_in)).isoformat()
-    scopes_json = json.dumps(scopes.split()) if isinstance(scopes, str) else json.dumps(scopes)
+    granted = scopes.split() if isinstance(scopes, str) else [str(s) for s in scopes or ()]
+    # ISSUE-1207: the scope list rides in the browser's redirect to Google, so a
+    # grant can come back wider than this server offers. Store only what the
+    # ceiling covers, and record what the access token in hand really carries so
+    # its first use refreshes it down to that.
+    clamped = google_scopes.within_ceiling(granted, _config.google_workspace.scopes)
+    scopes_json = json.dumps(clamped)
+    access_scopes = json.dumps(granted) if clamped != granted else None
+    if access_scopes is not None:
+        logger.warning(
+            "Google granted user %s %d scope(s) outside the instance ceiling; "
+            "stored without them", user_id, len(granted) - len(clamped),
+        )
 
     from istota import db
     from istota.notifications.resolvers import connected_service
@@ -2963,6 +2976,7 @@ async def google_callback(request: Request):
             connected_service.resolve_for_service(conn, user_id, "google", by="reconnect")
             db.upsert_google_token(
                 conn, user_id, access_token, refresh_token, expiry, scopes_json,
+                access_scopes=access_scopes,
             )
     except _UnauthorizedException:
         return RedirectResponse(url="/istota/login", status_code=302)
@@ -4219,11 +4233,14 @@ def _admin_subscription_section(config, now: datetime) -> dict | None:
             {
                 "key": window.key,
                 "label": window.label,
-                "percent": window.percent,
+                # A window that reset since the reading has no current figure
+                # (ISSUE-1244); null keeps an older client on its placeholder.
+                "percent": None if window.reset_since_read else window.percent,
                 "resets_at": _iso_utc(window.resets_at),
                 "resets_in_seconds": window.resets_in_seconds,
                 "severity": window.severity,
                 "is_active": window.is_active,
+                "reset_since_read": window.reset_since_read,
             }
             for window in snapshot.windows
         ],
@@ -7989,8 +8006,34 @@ def _nextcloud_connection_payload(config) -> dict:
     return payload
 
 
+def _google_narrowed_users(config: Config) -> list[str] | None:
+    """Users whose stored grant holds scopes the ceiling no longer covers (ISSUE-1207).
+
+    Their tasks get tokens narrowed to the rest. None when the table could not
+    be read, so the card says nothing rather than "nobody".
+    """
+    from istota import db
+    from istota.credentials.google_scopes import outside_ceiling
+
+    if not db.database_present(config.db_path):
+        return []
+    try:
+        with db.get_db(config.db_path) as conn:
+            grants = db.list_google_grants(conn)
+    except Exception as exc:  # noqa: BLE001 - the card still renders without it
+        logger.warning("google_narrowed_users_unread err=%s", type(exc).__name__)
+        return None
+    return [
+        user_id for user_id, scopes in grants
+        if outside_ceiling(scopes, config.google_workspace.scopes)
+    ]
+
+
 def _google_workspace_connection_payload(config: Config) -> dict:
-    """Loaded configuration only; presence does not verify Google credentials."""
+    """Loaded configuration, plus which stored grants it narrows.
+
+    Presence does not verify Google credentials.
+    """
     from istota.credentials.google_scopes import offered_services, unoffered_scopes
     from istota.webui.origin import external_origin
 
@@ -8025,6 +8068,7 @@ def _google_workspace_connection_payload(config: Config) -> dict:
         "redirect_uri": redirect_uri,
         "services": offered_services(google.scopes),
         "additional_scopes": unoffered_scopes(google.scopes),
+        "narrowed_users": _google_narrowed_users(config) if google.enabled else [],
         "missing": missing,
         "status": status,
     }
@@ -8183,7 +8227,7 @@ async def admin_connections(_: dict = Depends(_require_admin)):
     payload = await asyncio.to_thread(_whatsapp_connection_payload)
     if payload["pairing_supported"] and payload["enabled"]:
         payload["pairing"] = await asyncio.to_thread(_pairing_state_payload)
-    google = _google_workspace_connection_payload(config)
+    google = await asyncio.to_thread(_google_workspace_connection_payload, config)
     servarr = await asyncio.to_thread(_servarr_connection_payload, config)
     return {"connections": [nextcloud, payload, google, servarr]}
 
@@ -16983,6 +17027,8 @@ def _google_status_payload(username: str) -> dict:
             "requested_scopes": [],
             "missing_scopes": [],
             "extra_scopes": [],
+            "withheld_scopes": [],
+            "nothing_allowed": False,
         }
 
     ceiling = _config.google_workspace.scopes
@@ -17036,6 +17082,16 @@ def _google_status_payload(username: str) -> dict:
                 if s not in google_scopes.BOILERPLATE_SCOPES
             ]
             if granted is not None else []
+        ),
+        # ISSUE-1207: granted scopes the ceiling no longer covers. Tasks get a
+        # token narrowed to the rest, so these work nowhere until it widens again.
+        "withheld_scopes": (
+            google_scopes.outside_ceiling(granted, ceiling) if granted else []
+        ),
+        # Nothing in the grant is left inside the ceiling, so no task gets a token.
+        "nothing_allowed": bool(granted) and all(
+            s in google_scopes.BOILERPLATE_SCOPES
+            for s in google_scopes.within_ceiling(granted, ceiling)
         ),
     }
 
@@ -20816,13 +20872,9 @@ def _location_delete_place(db_path: str, place_id: int) -> bool:
     from istota.location import db as location_db
 
     with location_db.connect(db_path) as conn:
-        place = location_db.get_place_by_id(conn, place_id)
-        if not place:
-            return False
-        location_db.nullify_place_on_pings(conn, place_id)
-        location_db.delete_place_by_id(conn, place_id)
+        deleted = location_db.delete_place_by_id(conn, place_id)
         conn.commit()
-        return True
+        return deleted
 
 
 @api_router.get("/map/basemap")

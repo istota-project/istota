@@ -148,7 +148,11 @@ def _close_relay(conn: sqlite3.Connection, relay_id: str, *, state: str, reason:
         )
         conn.execute(
             """UPDATE tasks SET whatsapp_confirmation_request_id=NULL,
-               status=CASE WHEN status='pending_confirmation' THEN 'cancelled' ELSE status END
+               status=CASE WHEN status='pending_confirmation' THEN 'cancelled' ELSE status END,
+               completed_at=CASE WHEN status='pending_confirmation' THEN datetime('now')
+                                 ELSE completed_at END,
+               updated_at=CASE WHEN status='pending_confirmation' THEN datetime('now')
+                               ELSE updated_at END
                WHERE whatsapp_confirmation_request_id IN
                (SELECT id FROM whatsapp_skill_requests WHERE relay_id=?)""", (relay_id,),
         )
@@ -345,7 +349,11 @@ def close_task_questions(conn, task_id: int, *, reason: str = "cancelled") -> No
             )
             conn.execute(
                 """UPDATE tasks SET whatsapp_confirmation_request_id=NULL,
-                   status=CASE WHEN status='pending_confirmation' THEN 'cancelled' ELSE status END
+                   status=CASE WHEN status='pending_confirmation' THEN 'cancelled' ELSE status END,
+                   completed_at=CASE WHEN status='pending_confirmation' THEN datetime('now')
+                                     ELSE completed_at END,
+                   updated_at=CASE WHEN status='pending_confirmation' THEN datetime('now')
+                                   ELSE updated_at END
                    WHERE whatsapp_confirmation_request_id=?""", (row["id"],),
             )
 

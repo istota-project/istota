@@ -435,8 +435,12 @@ def auto_classify_symbols(
     attempted = 0
     failed = 0
     for symbol, description, security_type in candidates:
-        norm = normalize_symbol(symbol)
-        if not norm or norm in seen:
+        if not normalize_symbol(symbol):
+            continue
+        # An option row carries its underlying's ticker; keyed by symbol, an
+        # option seen first hid the stock from this pass (ISSUE-1190).
+        norm = portfolio.position_identity(symbol, description, security_type)
+        if norm in seen:
             continue
         seen.add(norm)
         try:
@@ -593,27 +597,32 @@ def apply_auto_results(results: list[dict], auto: dict) -> None:
 
 
 def candidates_from_positions(conn: sqlite3.Connection) -> list[tuple[str, str, str]]:
-    """Distinct position symbols across all snapshots, newest row each —
-    the backfill path's candidate set.
+    """Distinct positions across all snapshots, newest row each — the
+    backfill path's candidate set.
+
+    Distinct by :func:`portfolio.position_identity`, not ``symbol_norm``: an
+    option row is stored under its underlying's ticker, and one row per
+    ticker could hand the backfill the option and never the stock
+    (ISSUE-1190). The identity is decided in Python, so the rows are read
+    newest first and the first row per identity kept.
 
     The description and security type come from one row, picked by the
     snapshot's ``exported_at`` rather than its insertion order (importing an
     older export after a newer one would otherwise hand the backfill a stale
     description) and tie-broken by row id, since one symbol can appear in
     several accounts within a snapshot. Independent ``MAX()`` aggregates —
-    the earlier shape — can draw the two columns from different rows.
+    an earlier shape — can draw the two columns from different rows.
     """
     rows = conn.execute(
         "SELECT p.symbol_norm, p.description, p.security_type "
         "FROM portfolio_positions p "
-        "WHERE p.id = ("
-        "  SELECT q.id FROM portfolio_positions q "
-        "  JOIN portfolio_snapshots s ON s.id = q.snapshot_id "
-        "  WHERE q.symbol_norm = p.symbol_norm "
-        "    AND q.row_type = 'position' AND q.symbol_norm != '' "
-        "  ORDER BY s.exported_at DESC, q.id DESC LIMIT 1"
-        ") "
-        "AND p.row_type = 'position' AND p.symbol_norm != '' "
-        "ORDER BY p.symbol_norm"
+        "JOIN portfolio_snapshots s ON s.id = p.snapshot_id "
+        "WHERE p.row_type = 'position' AND p.symbol_norm != '' "
+        "ORDER BY s.exported_at DESC, p.id DESC"
     ).fetchall()
-    return [(r[0], r[1] or "", r[2] or "") for r in rows]
+    newest: dict[str, tuple[str, str, str]] = {}
+    for symbol_norm, description, security_type in rows:
+        candidate = (symbol_norm, description or "", security_type or "")
+        identity = portfolio.position_identity(*candidate)
+        newest.setdefault(identity, candidate)
+    return [newest[identity] for identity in sorted(newest)]

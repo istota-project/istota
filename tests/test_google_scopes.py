@@ -400,3 +400,27 @@ def test_documented_default_ceiling_matches_runtime():
 def test_contacts_selection_respects_each_ceiling_scope(ceiling, selection):
     expected = CONTACTS_RO if ceiling == CONTACTS_FULL and selection == {"contacts": "readonly"} else ceiling
     assert gs.resolve_selection(selection, [ceiling]) == [expected]
+
+
+class TestWithinCeiling:
+    """ISSUE-1207: what a token for an older grant may still carry."""
+
+    def test_a_scope_off_the_ceiling_is_dropped_in_grant_order(self):
+        granted = [GMAIL_FULL, DRIVE_RO, CAL_RO]
+        assert gs.within_ceiling(granted, [DRIVE_RO, CAL_FULL]) == [DRIVE_RO, CAL_RO]
+        assert gs.outside_ceiling(granted, [DRIVE_RO, CAL_FULL]) == [GMAIL_FULL]
+
+    def test_a_full_grant_is_not_kept_under_a_readonly_ceiling(self):
+        # Google cannot be asked for a scope that was never granted, so it goes.
+        assert gs.within_ceiling([GMAIL_FULL], [GMAIL_RO]) == []
+
+    def test_boilerplate_and_unknown_scopes(self):
+        other = "https://www.googleapis.com/auth/drive.file"
+        granted = ["openid", other]
+        assert gs.within_ceiling(granted, [DRIVE_RO]) == ["openid"]
+        assert gs.within_ceiling(granted, [other]) == granted
+
+    def test_contacts_other_needs_its_own_ceiling_entry(self):
+        assert gs.within_ceiling([CONTACTS_FULL, CONTACTS_OTHER_RO], [CONTACTS_FULL]) == [
+            CONTACTS_FULL,
+        ]

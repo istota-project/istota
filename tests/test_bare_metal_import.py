@@ -856,6 +856,10 @@ class TestARehearsalIsNotASecondLiveBot:
             (10, "cancelled"), (11, "cancelled"), (12, "cancelled"),
             (13, "cancelled"), (14, "failed"),
         ]
+        # Retention reaps on `completed_at`; a cancel without it is kept forever (ISSUE-1171).
+        assert imported.rows(
+            "SELECT id FROM tasks WHERE status = 'cancelled' AND completed_at IS NULL"
+        ) == []
         assert imported.rows("SELECT status FROM tasks WHERE id = 1") == [("completed",)]
 
     def test_the_report_names_what_was_switched_off(self, tmp_path, target, capsys):

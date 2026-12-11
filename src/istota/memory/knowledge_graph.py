@@ -120,8 +120,8 @@ class KnowledgeFact:
 
 
 def _normalize(text: str) -> str:
-    """Normalize entity/predicate text: lowercase, stripped."""
-    return text.strip().lower()
+    """Normalize fact text: lowercase, runs of whitespace collapsed to one space."""
+    return " ".join(text.lower().split())
 
 
 def _fact_similarity(text_a: str, text_b: str) -> float:
@@ -351,9 +351,15 @@ def _find_duplicate(
     object_val: str,
     valid_from: str | None,
     valid_until: str | None,
+    temporary: bool,
     today: str,
 ) -> DuplicateMatch | None:
-    """`add_fact`'s dedup rule, over normalized text and the effective end."""
+    """`add_fact`'s dedup rule, over normalized text and the effective lifetime.
+
+    A permanent single-valued fact matches only its own value: any other
+    value is a replacement, so the fuzzy rules would drop exactly the updates
+    that add or drop a word (ISSUE-1195).
+    """
     is_history = not _open_on(valid_until, today)
     current_rows = conn.execute(
         "SELECT * FROM knowledge_facts "
@@ -369,7 +375,8 @@ def _find_duplicate(
         ]
 
     # Of several current rows with the same object, the longest-lived is the match.
-    exact = [r for r in current_rows if r["object"] == object_val]
+    # Normalized again for rows stored before `_normalize` collapsed whitespace.
+    exact = [r for r in current_rows if _normalize(r["object"]) == object_val]
     if exact:
         row = max(exact, key=lambda r: (r["valid_until"] is None, r["valid_until"] or ""))
         return DuplicateMatch(_row_to_fact(row), "exact", is_history)
@@ -384,6 +391,8 @@ def _find_duplicate(
         if row is not None:
             return DuplicateMatch(_row_to_fact(row), "history", True)
 
+    if predicate in SINGLE_VALUED_PREDICATES and not temporary:
+        return None
     for row in current_rows:
         kind = _near_duplicate_kind(object_val, row["object"])
         if kind is not None:
@@ -409,12 +418,12 @@ def find_duplicate(
     subject = _normalize(subject)
     predicate = _normalize(predicate)
     object_val = _normalize(object_val)
-    valid_until, _ = _lifetime(predicate, valid_from, valid_until, temporary)
+    valid_until, temporary = _lifetime(predicate, valid_from, valid_until, temporary)
     if _ends_before_start(valid_from, valid_until):
         return None
     return _find_duplicate(
         conn, user_id, subject, predicate, object_val, valid_from, valid_until,
-        date.today().isoformat(),
+        temporary, date.today().isoformat(),
     )
 
 
@@ -438,7 +447,8 @@ def add_fact(
 
     Dedup rules:
     - Same (user_id, subject, predicate, object), or a near-duplicate
-      object, still current → skip. For a fact that has already ended, only
+      object, still current → skip. A permanent single-valued fact takes
+      the exact rule only; a differing value goes on to supersession. For a fact that has already ended, only
       a current row that began by the time it ended counts.
     - A fact that has already ended: the identical row, with the same
       valid_from and valid_until → skip
@@ -462,7 +472,8 @@ def add_fact(
     today = date.today().isoformat()
     is_history = not _open_on(valid_until, today)
     match = _find_duplicate(
-        conn, user_id, subject, predicate, object_val, valid_from, valid_until, today,
+        conn, user_id, subject, predicate, object_val, valid_from, valid_until,
+        temporary, today,
     )
     if match is not None:
         if match.match_type in FUZZY_MATCH_TYPES:

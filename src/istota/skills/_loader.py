@@ -747,11 +747,12 @@ def effective_disabled_skills(
     if "contacts" in skill_index and not config.carddav_url:
         from istota import db
         from istota.credentials.google_scopes import levels_from_scopes
+        from istota.credentials.google_tokens import usable_scopes
 
         contacts_granted = False
         if config.google_workspace.enabled and config.db_path.exists():
             with db.get_db(config.db_path) as conn:
-                contacts_granted = "contacts" in levels_from_scopes(db.get_google_scopes(conn, user_id) or [])
+                contacts_granted = "contacts" in levels_from_scopes(usable_scopes(conn, config, user_id) or [])
         if not contacts_granted:
             disabled.add("contacts")
     disabled |= set(withheld_scopes) & set(skill_index)

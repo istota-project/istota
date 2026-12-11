@@ -348,6 +348,33 @@ def summarize_granted(granted_scopes: Sequence[str]) -> dict:
     return {"services": rows, "unrecognized": unrecognized}
 
 
+def within_ceiling(
+    granted: Sequence[str],
+    ceiling_scopes: Sequence[str],
+) -> list[str]:
+    """Granted scopes the ceiling still covers, in ``granted`` order (ISSUE-1207).
+
+    What a token for this grant may carry now. Coverage is
+    :func:`missing_scopes`'s: a ``drive.readonly`` grant stays under a ``drive``
+    ceiling. Google's OIDC boilerplate always stays, since it names no service
+    and Google adds it to a grant whatever was asked for.
+    """
+    ceiling = list(ceiling_scopes or ())
+    return [
+        s for s in granted or ()
+        if s in BOILERPLATE_SCOPES or not missing_scopes([s], ceiling)
+    ]
+
+
+def outside_ceiling(
+    granted: Sequence[str],
+    ceiling_scopes: Sequence[str],
+) -> list[str]:
+    """Granted scopes the ceiling no longer covers: what a task does not get."""
+    kept = set(within_ceiling(granted, ceiling_scopes))
+    return [s for s in granted or () if s not in kept]
+
+
 def missing_scopes(
     requested: Sequence[str],
     granted: Sequence[str],
