@@ -4607,3 +4607,91 @@ class TestAChangeToAnEarlierMessageIsSilent:
 
         assert result.response_text is None
         assert result.disposition == frame["message_type"]
+
+
+class TestAMentionOrAQuoteOnMediaIsRead:
+    """ISSUE-1222: WhatsApp carries a message's mentions and its quote in
+    `contextInfo` on whichever node holds the content, and the sidecar read
+    only `extendedTextMessage`'s. A photo, a GIF or a voice note that named
+    the bot or quoted it crossed with `mentions_bot: false`, no mentions and
+    no quote, so the group's speech gate never saw it addressed."""
+
+    GROUP = "120363000000000001@g.us"
+    MEMBER = "15551234567@s.whatsapp.net"
+    CHAT = "15551234567@s.whatsapp.net"
+    # The paired account, as Baileys names it on the socket.
+    PREPARE = (
+        "s.sock = {user: {id: '15550000000:3@s.whatsapp.net', lid: '99999:3@lid'}};"
+        f"s.groupRosters.set({json.dumps(GROUP)}, new Map());"
+        "s.downloadMedia = async () => ({media_name: 'aa.jpg',"
+        " media_mime: 'image/jpeg', media_bytes: 3, media_error: null});"
+    )
+
+    def _frame(self, content, *, group=True):
+        key = ({"id": "G1", "remoteJid": self.GROUP, "participant": self.MEMBER}
+               if group else {"id": "D1", "remoteJid": self.CHAT})
+        (frame,) = _handled_frames(
+            [{"key": key, "message": content}], prepare=self.PREPARE,
+        )
+        return frame
+
+    @pytest.mark.parametrize("content", [
+        {"imageMessage": {"mimetype": "image/jpeg",
+                          "caption": "@99999 what plant is this?",
+                          "contextInfo": {"mentionedJid": ["99999@lid"]}}},
+        {"videoMessage": {"mimetype": "video/mp4", "gifPlayback": True,
+                          "caption": "@99999 lol",
+                          "contextInfo": {"mentionedJid": ["99999@lid"]}}},
+    ])
+    def test_a_mention_of_the_bot_on_a_caption_addresses_it(self, content):
+        frame = self._frame(content)
+
+        assert frame["mentions_bot"] is True
+        assert frame["mentions"] == [
+            {"token": "@99999", "jid": "", "lid": "", "bot": True},
+        ]
+        event = proto.inbound_event(frame)
+        assert event.group.mentions_bot is True
+
+    def test_a_voice_note_quoting_the_bot_carries_the_quote(self):
+        frame = self._frame({"audioMessage": {
+            "mimetype": "audio/ogg; codecs=opus", "ptt": True,
+            "contextInfo": {"stanzaId": "BOTMSG1", "participant": "99999@lid"},
+        }})
+
+        assert frame["reply_to_message_id"] == "BOTMSG1"
+        assert proto.inbound_event(frame).reply_to_message_id == "BOTMSG1"
+
+    def test_a_photo_sent_as_a_reply_in_the_private_chat_carries_the_quote(self):
+        frame = self._frame({"imageMessage": {
+            "mimetype": "image/jpeg",
+            "contextInfo": {"stanzaId": "BOTMSG2"},
+        }}, group=False)
+
+        assert frame["reply_to_message_id"] == "BOTMSG2"
+
+    @pytest.mark.parametrize("content", [
+        {"videoMessage": {"mimetype": "video/mp4", "caption": "look @88888",
+                          "contextInfo": {"mentionedJid": ["88888@lid"]}}},
+        # The document sits one level down, and so does its context.
+        {"documentWithCaptionMessage": {"message": {"documentMessage": {
+            "caption": "look @88888",
+            "contextInfo": {"mentionedJid": ["88888@lid"]}}}}},
+    ])
+    def test_a_mention_in_an_unsupported_files_caption_is_listed(self, content):
+        """An unsupported file's caption is recorded beside its stand-in, so
+        its tokens need the names the daemon rewrites them to (ISSUE-601)."""
+        frame = self._frame(content)
+
+        assert frame["mentions"] == [
+            {"token": "@88888", "jid": "", "lid": "88888@lid", "bot": False},
+        ]
+
+    def test_a_text_message_is_read_as_before(self):
+        frame = self._frame({"extendedTextMessage": {
+            "text": "@99999 hi",
+            "contextInfo": {"mentionedJid": ["99999@lid"], "stanzaId": "Q1"},
+        }})
+
+        assert frame["mentions_bot"] is True
+        assert frame["reply_to_message_id"] == "Q1"

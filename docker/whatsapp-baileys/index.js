@@ -694,9 +694,7 @@ function groupSender(key, lidToPn) {
 }
 
 function mentionedJids(message) {
-  const content = message && message.message;
-  const context = content && content.extendedTextMessage &&
-    content.extendedTextMessage.contextInfo;
+  const context = contentContext(message);
   const mentioned = context && context.mentionedJid;
   return Array.isArray(mentioned) ? mentioned : [];
 }
@@ -729,7 +727,9 @@ const MAX_MENTIONS = 32;
  * token the body does not carry is left out.
  */
 function groupMentions(message, botIds, lidToPn) {
-  const text = messageText(message);
+  // The frame's words, an unsupported file's caption included: it is
+  // recorded beside its stand-in and its tokens need names too.
+  const text = inboundContent(message).text;
   if (typeof text !== 'string') return [];
   const mine = new Set((botIds || []).map(bareJid).filter(Boolean));
   const seen = new Set();
@@ -1019,6 +1019,37 @@ function inboundContent(message) {
 }
 
 /*
+ * The `contextInfo` of the node a message's content was read from, or null
+ * (ISSUE-1222). WhatsApp carries mentions and the quoted stanza there, on
+ * whichever node holds the content: `extendedTextMessage` for text, but
+ * `imageMessage`, `audioMessage` or `videoMessage` for a photo, a voice note
+ * or a GIF, and an unsupported type's own node for its caption. Reading only
+ * the text node left every captioned photo that named the bot, and every
+ * voice note sent as a reply, unaddressed.
+ */
+function contentContext(message) {
+  const content = message && message.message;
+  if (!content || typeof content !== 'object') return null;
+  const isNode = (node) => Boolean(node) && typeof node === 'object';
+  let node = null;
+  const part = mediaPart(message);
+  if (part) {
+    node = part.node;
+  } else if (isNode(content.extendedTextMessage)) {
+    node = content.extendedTextMessage;
+  } else {
+    for (const [key] of UNSUPPORTED_KINDS) {
+      if (!isNode(content[key])) continue;
+      node = key === 'documentWithCaptionMessage'
+        ? content[key].message && content[key].message.documentMessage
+        : content[key];
+      break;
+    }
+  }
+  return isNode(node) && isNode(node.contextInfo) ? node.contextInfo : null;
+}
+
+/*
  * A bounded, advisory suffix for a declared mimetype.
  *
  * The parameters after `;` are dropped and the lookup is exact, so nothing a
@@ -1160,11 +1191,7 @@ function messageShape(message) {
 }
 
 function quotedId(message) {
-  const context =
-    message &&
-    message.message &&
-    message.message.extendedTextMessage &&
-    message.message.extendedTextMessage.contextInfo;
+  const context = contentContext(message);
   return context && typeof context.stanzaId === 'string' ? context.stanzaId : null;
 }
 
@@ -3632,6 +3659,7 @@ module.exports = {
   mediaPart,
   messageText,
   inboundContent,
+  contentContext,
   messageChange,
   SILENT_TYPES,
   UNSUPPORTED_KINDS,
