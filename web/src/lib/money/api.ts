@@ -515,7 +515,10 @@ export interface InvoiceDetailItem {
 export interface InvoiceDetailsResponse {
   status: string;
   invoice_number: string;
+  /** Each line as issued, or recomputed for an invoice issued before lines were stored. */
   items: InvoiceDetailItem[];
+  /** Some lines are at today's rates, so they may not add up to the total as issued. */
+  lines_at_current_rates: boolean;
 }
 
 export async function getInvoiceDetails(invoice_number: string): Promise<InvoiceDetailsResponse> {
@@ -695,8 +698,13 @@ export interface WorkEntryRow {
   separate: boolean;
   invoice: string;
   paid_date: string | null;
-  /** What this entry will bill for, using the same rate rules the invoice uses. */
+  /**
+   * What this entry will bill for, using the same rate rules the invoice uses,
+   * or, once invoiced, what its invoice line billed (`amount_as_billed`).
+   */
   computed_amount: number | null;
+  /** `computed_amount` is the invoiced line as issued, not today's rate. */
+  amount_as_billed: boolean;
   editable: boolean;
   /** False while any invoice lists the entry, a voided one included. */
   deletable: boolean;

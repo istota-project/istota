@@ -804,3 +804,30 @@ def test_an_invoices_table_without_income_lines_gains_the_column(tmp_path):
     with get_db(path) as conn:
         row = conn.execute("SELECT income_lines FROM invoices").fetchone()
     assert row["income_lines"] == "{}"
+
+
+def test_invoice_lines_without_a_line_column_gain_it(tmp_path):
+    """An invoice issued before line snapshots keeps its line, with no snapshot (ISSUE-1230)."""
+    import sqlite3
+
+    path = tmp_path / "money.db"
+    init_db(path)
+    conn = sqlite3.connect(path)
+    conn.execute("PRAGMA foreign_keys = OFF")
+    conn.execute("DROP TABLE invoice_lines")
+    conn.execute(
+        "CREATE TABLE invoice_lines (invoice_number TEXT NOT NULL REFERENCES invoices(number), "
+        "entry_uid TEXT NOT NULL REFERENCES work_entries(uid), "
+        "active INTEGER NOT NULL DEFAULT 1, PRIMARY KEY (invoice_number, entry_uid))"
+    )
+    conn.execute(
+        "INSERT INTO invoice_lines (invoice_number, entry_uid, active) VALUES ('INV-000001', 'u1', 1)"
+    )
+    conn.commit()
+    conn.close()
+
+    init_db(path)
+
+    with get_db(path) as conn:
+        row = conn.execute("SELECT entry_uid, line FROM invoice_lines").fetchone()
+    assert (row["entry_uid"], row["line"]) == ("u1", None)
