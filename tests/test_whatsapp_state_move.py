@@ -214,29 +214,29 @@ class TestAMoveThatCannotFinish:
     ):
         config = _config(tmp_path)
         old = _old_layout(config)
-        real_copy = state_move.shutil.copy2
+        real_copy = state_move.shutil.copyfileobj
         calls = {"n": 0}
 
-        def failing_copy(src, dst, **kwargs):
+        def failing_copy(fsrc, fdst, *args, **kwargs):
             calls["n"] += 1
             if calls["n"] == 2:
-                Path(dst).write_bytes(b"half")
+                fdst.write(b"half")
                 raise OSError(28, "No space left on device")
-            return real_copy(src, dst, **kwargs)
+            return real_copy(fsrc, fdst, *args, **kwargs)
 
-        monkeypatch.setattr(state_move.shutil, "copy2", failing_copy)
+        monkeypatch.setattr(state_move.shutil, "copyfileobj", failing_copy)
         assert state_move.settle(config) is False
         for path in old.values():
             assert path.is_dir(), path
         assert (old["session"] / "creds.json").read_text() == '{"me": "paired"}'
         assert not (wa_state.state_dir(config) / wa_state.MOVED_MARKER).exists()
 
-        monkeypatch.setattr(state_move.shutil, "copy2", real_copy)
+        monkeypatch.setattr(state_move.shutil, "copyfileobj", real_copy)
         assert state_move.settle(config) is True
         session = wa_state.state_dir(config) / baileys_bridge.SESSION_DIR_NAME
         assert (session / "creds.json").read_text() == '{"me": "paired"}'
         assert (session / "pre-key-1.json").read_text() == '{"k": 1}'
-        assert not list(wa_state.state_dir(config).rglob("*" + state_move.PARTIAL_SUFFIX))
+        assert sorted(p.name for p in session.iterdir()) == ["creds.json", "pre-key-1.json"]
         for path in old.values():
             assert not path.exists(), path
 
