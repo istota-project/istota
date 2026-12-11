@@ -8,8 +8,8 @@ works across brains.
 **What "unmeasured" means here.** `task_usage.cost_usd` is `NOT NULL DEFAULT
 0.0`, so an unmeasured run cannot be told apart by its cost. A finished wake is
 unmeasured when no usage row for its task has `has_totals = 1`: either no
-row was written at all or the run ended before a result frame, which `usage.telemetry` records with `has_totals = 0`. Its cost counts
-as zero; `max_wakes` still binds, so an unmeasured brain cannot run forever. A
+row was written at all or the run ended before a result frame, which `usage.telemetry` records with `has_totals = 0`. Its own brain's cost counts
+as zero (a skill's rows written during it still count, see `_WAKE_ROWS`); `max_wakes` still binds, so an unmeasured brain cannot run forever. A
 wake that ended `not_active` never reached a brain and is not counted, toward
 `max_wakes` included (ISSUE-1146); an open wake is.
 
@@ -40,6 +40,18 @@ if TYPE_CHECKING:
 
 #: States that hold one of the user's `max_active_per_user` places.
 COUNTED_STATES = ("sleeping", "active", "waiting", "paused")
+
+#: The usage rows `u` that belong to wake `w`: its task's own, and a row with
+#: no task (a skill's model call, `code_review`) written while it was open.
+#: One assignment never has two wakes open, so the window names one wake.
+_WAKE_ROWS = """
+    u.assignment_id = w.assignment_id AND (
+        u.task_id = w.task_id
+        OR (u.task_id IS NULL AND w.started_at IS NOT NULL
+            AND u.created_at >= w.started_at
+            AND (w.ended_at IS NULL OR u.created_at <= w.ended_at))
+    )
+"""
 
 
 @dataclass(frozen=True)
@@ -81,14 +93,16 @@ def totals(conn: sqlite3.Connection, assignment_id: int) -> Totals:
     # after-wake check counts the wake being finished, whose row is not yet
     # written. A running wake has no measured row and is left out, and so is a
     # zero sum, which a measured row can carry when the brain reported no cost.
+    # "Measured" is the wake's own brain row; a skill's row does not make it so.
     cheapest = conn.execute(
-        """
+        f"""
         SELECT MIN(cost) FROM (
             SELECT SUM(u.cost_usd) AS cost FROM assignment_wakes w
-            JOIN task_usage u ON u.assignment_id = w.assignment_id AND u.task_id = w.task_id
+            JOIN task_usage u ON {_WAKE_ROWS}
             WHERE w.assignment_id = ? AND COALESCE(w.outcome, '') != 'not_active'
             GROUP BY w.id
-            HAVING MAX(u.has_totals) = 1 AND SUM(u.cost_usd) > 0
+            HAVING MAX(CASE WHEN u.task_id = w.task_id THEN u.has_totals ELSE 0 END) = 1
+               AND SUM(u.cost_usd) > 0
         )
         """,
         (assignment_id,),
@@ -101,6 +115,19 @@ def totals(conn: sqlite3.Connection, assignment_id: int) -> Totals:
         output_tokens=int(usage["output"]),
         cheapest_wake_usd=float(cheapest[0]) if cheapest[0] is not None else None,
     )
+
+
+def wake_cost(conn: sqlite3.Connection, wake_id: int) -> float | None:
+    """What one wake spent, its skills' model calls included; None with no row."""
+    row = conn.execute(
+        f"""
+        SELECT COUNT(u.id), COALESCE(SUM(u.cost_usd), 0.0) FROM assignment_wakes w
+        JOIN task_usage u ON {_WAKE_ROWS}
+        WHERE w.id = ?
+        """,
+        (wake_id,),
+    ).fetchone()
+    return float(row[1]) if row[0] else None
 
 
 def remaining(assignment: store.Assignment, spent: Totals) -> dict[str, Any]:

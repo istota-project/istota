@@ -1726,6 +1726,56 @@ class TestTheBudgetFloor:
         assert _get(config, a).state == "sleeping"
 
 
+class TestSpendInsideAWakeWithNoTaskRow:
+    """A skill's model call inside a wake (`code_review`) is charged to the
+    assignment with no `task_id` (ISSUE-1156); the wake it ran in is the one
+    open between its start and end, since one assignment never has two."""
+
+    def _row(self, config, a, *, task_id=None, cost, has_totals=True, created_at=None):
+        with db.get_db(config.db_path) as conn:
+            row_id = db.insert_task_usage(
+                conn, usage=BrainUsage(has_totals=has_totals, cost_usd=cost), task_id=task_id,
+                origin="task" if task_id else "code_review", user_id="alice", assignment_id=a,
+            )
+            if created_at is not None:
+                conn.execute("UPDATE task_usage SET created_at = ? WHERE id = ?", (created_at, row_id))
+
+    def test_it_is_on_that_wakes_cost_and_sets_the_floor(self, config):
+        a = _live(config, budget_fields={**BUDGET, "max_cost_usd": 5.0})
+        made = _start(config, a)
+        self._row(config, a, task_id=made.task_id, cost=0.1)
+        self._row(config, a, cost=0.4)
+        wake = _end(config, made)
+        assert wake.cost_usd == pytest.approx(0.5)
+        with db.get_db(config.db_path) as conn:
+            spent = budget.totals(conn, a)
+        assert spent.cost_usd == pytest.approx(0.5)
+        assert spent.cheapest_wake_usd == pytest.approx(0.5)
+
+    def test_spend_before_the_wake_started_is_not_on_it(self, config):
+        a = _live(config, budget_fields={**BUDGET, "max_cost_usd": 5.0})
+        self._row(config, a, cost=0.4, created_at=_iso(_now() - timedelta(hours=1)))
+        made = _start(config, a)
+        self._row(config, a, task_id=made.task_id, cost=0.1)
+        wake = _end(config, made)
+        assert wake.cost_usd == pytest.approx(0.1)
+        with db.get_db(config.db_path) as conn:
+            spent = budget.totals(conn, a)
+        assert spent.cost_usd == pytest.approx(0.5)
+        assert spent.cheapest_wake_usd == pytest.approx(0.1)
+
+    def test_a_measured_review_does_not_make_an_unmeasured_wake_measured(self, config):
+        a = _live(config, budget_fields={**BUDGET, "max_cost_usd": 5.0})
+        made = _start(config, a)
+        self._row(config, a, task_id=made.task_id, cost=0.0, has_totals=False)
+        self._row(config, a, cost=0.4)
+        _end(config, made)
+        with db.get_db(config.db_path) as conn:
+            spent = budget.totals(conn, a)
+        assert spent.unmeasured_wakes == 1
+        assert spent.cheapest_wake_usd is None
+
+
 class TestATurnedAwayWakeSpendsNoWake:
     """A wake that ended `not_active` never reached a brain (ISSUE-1146)."""
 
