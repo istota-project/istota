@@ -3045,6 +3045,116 @@ class TestImportStandalone:
         assert not any(c[:1] == ["create"] for c in mac.calls("limactl"))
 
 
+class TestImportStandaloneOntoAMadeVm:
+    """With a VM already made (the documented path, since `--dry-run` needs
+    one), create's options reach nothing: the files go into the folder the VM
+    mounts, and an option that differs from what the VM was made with is
+    refused before anything is staged rather than dropped (#1231)."""
+
+    @pytest.fixture
+    def made(self, mac, standalone):
+        assert _create(mac, "--no-setup").returncode == 0
+        assert _import(mac, "--dry-run").returncode == 0
+        mac.calls_path.unlink()
+        return mac
+
+    def _nothing_staged(self, mac):
+        assert not any(c[:1] == ["copy"] for c in mac.calls("limactl"))
+        assert not any(c[:1] in (["stage"], ["import-standalone"]) for c in mac.stack_calls())
+        assert list(mac.root.glob("istota-standalone.*")) == []
+
+    def test_another_workspace_is_refused_naming_the_vms(self, made):
+        other = made.home / "Bot"
+        result = _import(made, "--workspace", str(other))
+        assert result.returncode == 78, result.stdout + result.stderr
+        assert _resolved(made.home / "Istota") in result.stderr
+        self._nothing_staged(made)
+        assert not (other / "Users").exists()
+        assert not (made.home / "Istota" / "Users").exists()
+
+    def test_another_port_is_refused_naming_set_port(self, made):
+        result = _import(made, "--port", "8181")
+        assert result.returncode == 78, result.stdout + result.stderr
+        assert "8080" in result.stderr and "set-port" in result.stderr
+        self._nothing_staged(made)
+
+    @pytest.mark.parametrize("args", [("--cpus", "2"), ("--memory", "6"), ("--disk", "60")])
+    def test_another_size_is_refused_naming_set_size(self, made, args):
+        result = _import(made, *args)
+        assert result.returncode == 78, result.stdout + result.stderr
+        assert "set-size" in result.stderr
+        self._nothing_staged(made)
+
+    def test_another_release_is_refused(self, made):
+        result = made.run("import-standalone", "--tag", "v1.3.0", "--signing-key", SIGNING_KEY)
+        assert result.returncode == 78, result.stdout + result.stderr
+        assert "v1.2.0" in result.stderr
+        self._nothing_staged(made)
+
+    def test_the_options_it_was_made_with_are_accepted(self, made):
+        result = _import(made, "--workspace", str(made.home / "Istota"), "--port", "8080", "--cpus", "4")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert (made.home / "Istota" / "Users" / "alice" / "inbox" / "a.txt").exists()
+
+    @staticmethod
+    def _lima_yaml(mac, workspace, port):
+        """The instance's lima.yaml as Lima writes it back: what the VM mounts
+        and forwards, which a create re-run on a made VM does not change."""
+        instance = mac.home / ".lima" / "istota"
+        instance.mkdir(parents=True, exist_ok=True)
+        (instance / "lima.yaml").write_text(
+            f'param:\n  WORKSPACE: "{workspace}"\nmounts: []\n'
+            "portForwards:\n  - guestIP: 127.0.0.1\n    # the web port\n"
+            f"    guestPort: {port}\n    hostIP: 127.0.0.1\n    hostPort: {port}\n"
+            "  - guestPort: 6080\n    hostPort: 6080\n"
+        )
+
+    def test_the_files_go_to_the_folder_the_vm_mounts(self, made):
+        """Lima's own record of the mount wins over a state file that drifted."""
+        bot = made.home / "Bot"
+        bot.mkdir()
+        (bot / ".istota-workspace").write_text("")
+        self._lima_yaml(made, bot, 8080)
+        result = _import(made)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert (bot / "Users" / "alice" / "inbox" / "a.txt").exists()
+        assert not (made.home / "Istota" / "Users").exists()
+
+    def test_a_port_a_create_rerun_recorded_is_not_the_forward(self, made):
+        """`create --port` on a made VM records the port without moving
+        Lima's forward; the import checks against the forward."""
+        self._lima_yaml(made, made.home / "Istota", 8080)
+        assert _create(made, "--no-setup", "--port", "9090").returncode == 0
+        result = _import(made, "--port", "9090")
+        assert result.returncode == 78, result.stdout + result.stderr
+        assert "port 8080" in result.stderr
+        self._nothing_staged(made)
+
+    def test_the_import_uses_the_port_the_vm_forwards(self, made):
+        self._lima_yaml(made, made.home / "Istota", 8080)
+        assert _create(made, "--no-setup", "--port", "9090").returncode == 0
+        result = _import(made)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert ["import-standalone", STAGED, "--hostname", "localhost:8080"] in made.stack_calls()
+        assert made.state()["vm"]["host_env"]["LOCAL_FORWARD_PORT"] == "8080"
+        assert "PORT=8080\n" in (made.home / ".config" / "istota-stack" / "istota.env").read_text()
+
+    def test_a_workspace_differing_only_in_case_is_the_same_folder(self, made):
+        if not (made.home / "ISTOTA").exists():
+            pytest.skip("a case-sensitive filesystem")
+        result = _import(made, "--workspace", str(made.home / "istota"))
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert (made.home / "Istota" / "Users" / "alice" / "inbox" / "a.txt").exists()
+
+    def test_a_dry_run_with_no_vm_names_create_no_setup_with_the_options(self, mac, standalone):
+        bot = mac.home / "Bot"
+        result = _import(mac, "--dry-run", "--workspace", str(bot), "--port", "8181")
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert "create --no-setup" in result.stderr
+        assert f"--workspace {_resolved(bot)}" in result.stderr and "--port 8181" in result.stderr
+        assert not any(c[:1] == ["create"] for c in mac.calls("limactl"))
+
+
 class TestTheStandaloneConfigIsNeverWritten:
     """`~/.config/istota/` is the standalone install's: `config.toml`,
     `istota.env` (the master key and every credential) and `install.json`. The
