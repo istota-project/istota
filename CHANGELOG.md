@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A bare YES or NO in your WhatsApp chat no longer cancels a scheduled job's question there.** It answers the chat's own question even when a job asked one later, and with only the job's question waiting it leaves it waiting and replies with the `!confirm <id> yes|no` that answers it.
 - **A turn that cannot reach your files or mail is no longer told it can.** A text, someone else's email, a guest's message and a shared briefing's research run without your files, and all but the email without mail, but their instructions still said where your files live and how to send email. Those lines now appear only on a turn that can use them.
 - **An ordinary WhatsApp reconnect over Baileys no longer logs an ERROR.** A close that reconnects within seconds is now a WARNING, and the line names WhatsApp's close code. A refused client version and a session that stays down are still logged as errors.
+- **A Talk group room is still a group when Nextcloud will not list who is in it.** A failed or timed-out participant lookup made the room read as a private chat, so a message nobody addressed to the bot got an answer in the room, with the sender's private memory loaded, and chatter starting with `!` ran as a command. The room now waits for a mention, as a group does. A room whose members Istota listed earlier keeps that list while the lookup fails, so your own rooms stay private; one it has never listed since starting waits for a mention until the lookup works.
 
 ### Changed
 
