@@ -65,11 +65,12 @@ write_files:
       # tests/test_host_units.py holds the copy byte for byte equal to the original.
       # --- release tags ------------------------------------------------------------
 
-      # git against the checkout, reading no configuration but this.
+      # git against the checkout, reading no configuration but this. The tags are
+      # verified against RELEASE_TAG_SIGNERS when the rotation walk sets it.
       verified_git() {
           GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -C "$SRC" \
               -c gpg.format=ssh \
-              -c "gpg.ssh.allowedSignersFile=${ALLOWED_SIGNERS}" \
+              -c "gpg.ssh.allowedSignersFile=${RELEASE_TAG_SIGNERS:-$ALLOWED_SIGNERS}" \
               -c gpg.openpgp.program=false \
               -c gpg.x509.program=false \
               "$@"
@@ -102,7 +103,7 @@ write_files:
           if ! grep -qx -- '-----BEGIN SSH SIGNATURE-----' <<<"$body"; then
               refuse_tag "${tag} carries no SSH signature."
           fi
-          if [ ! -s "$ALLOWED_SIGNERS" ]; then
+          if [ ! -s "${RELEASE_TAG_SIGNERS:-$ALLOWED_SIGNERS}" ]; then
               refuse_tag "${ALLOWED_SIGNERS} is missing or empty; provision.sh writes it from RELEASE_SIGNING_KEY."
           fi
           if ! verified_git verify-tag "$object" >/dev/null 2>&1; then
@@ -110,6 +111,305 @@ write_files:
           fi
           echo "$object"
       }
+
+      # A release key rotation is host/release-keys/NNNN.rotation in a release's
+      # tree: four lines naming the outgoing key's fingerprint and the incoming key,
+      # signed by both in the istota-key-rotation namespace (NNNN.rotation.from.sig,
+      # NNNN.rotation.to.sig). The walk follows the records signed by the key this
+      # install holds; the tag is then verified against the key it reached, and only
+      # a tag that verifies moves the install. The caller sets HOST_ENV,
+      # ALLOWED_SIGNERS and RELEASE_KEY_HISTORY; messages go to stderr, since
+      # verify_and_rotate_release_tag's stdout is the tag object.
+      ROTATION_NAMESPACE=istota-key-rotation
+      ROTATION_MAX_RECORDS=100
+      ROTATION_MAX_BYTES=16384
+
+      rotation_log() { echo "[release-key] $*" >&2; }
+
+      # Whether $1 is one bare line of an SSH public key that ssh-keygen reads:
+      # 1 when its shape is wrong, 2 when ssh-keygen cannot read it. A leading
+      # option (cert-authority, namespaces=...) would widen what a signers file
+      # trusts. bash's =~ has no REG_NEWLINE, so a line break is refused before the
+      # match, and the comment takes no control character or backslash.
+      check_bare_key() {
+          local key="$1"
+          local bare_key='^(ssh-[a-z0-9-]+|ecdsa-sha2-[a-z0-9-]+|sk-[a-z0-9@.-]+) [A-Za-z0-9+/]+=*( [^"\\[:cntrl:]]*)?$'
+          case "$key" in
+              *$'\n'*|*$'\r'*) return 1 ;;
+          esac
+          [[ "$key" =~ $bare_key ]] || return 1
+          printf '%s\n' "$key" | ssh-keygen -l -f - >/dev/null 2>&1 || return 2
+      }
+
+      # The SHA-256 fingerprint of a key line, as `ssh-keygen -l -E sha256` prints it.
+      key_fingerprint() {
+          local line
+          line="$(printf '%s\n' "$1" | ssh-keygen -l -E sha256 -f - 2>/dev/null)" || return 1
+          line="${line#* }"
+          printf '%s\n' "${line%% *}"
+      }
+
+      # The key on allowed_signers' one line, without its principal and options;
+      # nothing when the file is missing, holds another line, or the key is not bare.
+      allowed_signers_key() {
+          local line key
+          [ -s "$ALLOWED_SIGNERS" ] || return 0
+          [ "$(grep -c . "$ALLOWED_SIGNERS")" = 1 ] || return 0
+          line="$(grep . "$ALLOWED_SIGNERS")"
+          key="${line#* }"
+          case "$key" in
+              namespaces=\"*\"\ *) key="${key#namespaces=\"*\" }" ;;
+          esac
+          check_bare_key "$key" || return 0
+          printf '%s\n' "$key"
+      }
+
+      # host.env's RELEASE_SIGNING_KEY, when it is a bare key.
+      host_env_release_key() {
+          local key
+          [ -f "$HOST_ENV" ] || return 0
+          key="$(sed -n 's/^RELEASE_SIGNING_KEY=//p' "$HOST_ENV" | tail -n 1)"
+          [ -n "$key" ] && check_bare_key "$key" || return 0
+          printf '%s\n' "$key"
+      }
+
+      # The history's lines that parse: "<sequence or -> <from fp> <to fp> <UTC
+      # time> <rotation|trust-signer|provision>". Any other line is skipped with a
+      # warning and does not count.
+      release_key_history_lines() {
+          [ -f "$RELEASE_KEY_HISTORY" ] || return 0
+          awk -v file="$RELEASE_KEY_HISTORY" '
+              /^$/ { next }
+              NF == 5 && ($1 == "-" || $1 ~ /^[1-9][0-9]*$/) \
+                  && $2 ~ /^SHA256:[A-Za-z0-9+\/]+$/ && $3 ~ /^SHA256:[A-Za-z0-9+\/]+$/ \
+                  && $4 ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z$/ \
+                  && ($5 == "rotation" || $5 == "trust-signer" || $5 == "provision") { print; next }
+              { print "[release-key] WARNING: " file " line " NR " does not parse; it is ignored." > "/dev/stderr" }
+          ' "$RELEASE_KEY_HISTORY"
+      }
+
+      # The highest sequence the history records as adopted, 0 for none.
+      last_rotation_sequence() {
+          release_key_history_lines | awk '$1 != "-" && $1 + 0 > max { max = $1 + 0 } END { print max + 0 }'
+      }
+
+      # Fingerprints that some history line moved away from and no later line moved
+      # back to, one per line, in history order.
+      retired_fingerprints() {
+          release_key_history_lines | awk '
+              { from[NR] = $2; to[NR] = $3; n = NR }
+              END {
+                  for (i = 1; i <= n; i++) {
+                      if (from[i] in done) continue
+                      back = 0
+                      for (j = i + 1; j <= n; j++) if (to[j] == from[i]) back = 1
+                      last = 1
+                      for (j = i + 1; j <= n; j++) if (from[j] == from[i]) last = 0
+                      if (!back && last) { print from[i]; done[from[i]] = 1 }
+                  }
+              }'
+      }
+
+      # The fingerprint a retired fingerprint was replaced by, on the last line that
+      # moved away from it.
+      successor_fingerprint() {
+          release_key_history_lines | awk -v fp="$1" '$2 == fp { next_fp = $3 } END { if (next_fp != "") print next_fp }'
+      }
+
+      # walk_release_key OBJECT KEY LAST_SEQ: follow the rotation records in
+      # OBJECT's tree from KEY, skipping sequences up to LAST_SEQ. Prints one
+      # "followed <seq> <from fp> <to fp>" line per record followed, "stopped
+      # <reason>" when a record stopped the walk, and last "head <key>". A subshell,
+      # so its scratch directory goes with it.
+      walk_release_key() (
+          local object="$1" current="$2" last_seq="$3"
+          local scratch listing names name num expected=1 count=0 reason="" record
+          local first version seq from to current_fp
+          scratch="$(mktemp -d)" || { echo "stopped no scratch directory for the walk"; echo "head ${current}"; exit 0; }
+          trap 'rm -rf "$scratch"' EXIT
+          rotation_blob() {
+              local entry mode type id size
+              entry="$(awk -F '\t' -v n="$1" '$2 == n { print $1; exit }' <<<"$listing")"
+              if [ -z "$entry" ]; then reason="host/release-keys/$1 is missing"; return 1; fi
+              read -r mode type id <<<"$entry"
+              if [ "$type" != blob ] || { [ "$mode" != 100644 ] && [ "$mode" != 100755 ]; }; then
+                  reason="host/release-keys/$1 is not a regular file"; return 1
+              fi
+              if [ "$(verified_git cat-file -t "$id" 2>/dev/null)" != blob ]; then
+                  reason="host/release-keys/$1 is not a blob"; return 1
+              fi
+              size="$(verified_git cat-file -s "$id" 2>/dev/null)" || size=""
+              if [ -z "$size" ] || [ "$size" -gt "$ROTATION_MAX_BYTES" ]; then
+                  reason="host/release-keys/$1 is larger than ${ROTATION_MAX_BYTES} bytes"; return 1
+              fi
+              if ! verified_git cat-file blob "$id" > "${scratch}/$1"; then
+                  reason="host/release-keys/$1 could not be read"; return 1
+              fi
+          }
+          rotation_signed() {
+              local principal="$1" key="$2" sig="$3"
+              printf '%s namespaces="%s" %s\n' "$principal" "$ROTATION_NAMESPACE" "$key" > "${scratch}/signers"
+              ssh-keygen -Y verify -f "${scratch}/signers" -I "$principal" -n "$ROTATION_NAMESPACE" \
+                  -s "$sig" < "$record" >/dev/null 2>&1
+          }
+          if listing="$(verified_git ls-tree "${object}:host/release-keys" 2>/dev/null)"; then
+              names="$(awk -F '\t' '{ print $2 }' <<<"$listing" | grep -E '^[0-9]{4}\.rotation$' || true)"
+          else
+              names=""
+          fi
+          while IFS= read -r name; do
+              [ -n "$name" ] || continue
+              count=$((count + 1))
+              if [ "$count" -gt "$ROTATION_MAX_RECORDS" ]; then
+                  reason="more than ${ROTATION_MAX_RECORDS} rotation records"; break
+              fi
+              num=$((10#${name%%.*}))
+              if [ "$num" -ne "$expected" ]; then
+                  reason="host/release-keys/${name} follows a gap: record ${expected} is missing"; break
+              fi
+              expected=$((expected + 1))
+              rotation_blob "$name" && rotation_blob "${name}.from.sig" && rotation_blob "${name}.to.sig" || break
+              [ "$num" -gt "$last_seq" ] || continue
+              record="${scratch}/${name}"
+              first="$(head -n 1 "$record")"
+              if [[ "$first" =~ ^istota-release-key-rotation\ ([0-9]+)$ ]]; then
+                  version="${BASH_REMATCH[1]}"
+              else
+                  version=""
+              fi
+              if [ "$version" != 1 ]; then
+                  reason="host/release-keys/${name} is not a version 1 record: this release's key rotation needs a newer istota-stack"
+                  break
+              fi
+              seq="$(sed -n '2s/^sequence //p' "$record")"
+              from="$(sed -n '3s/^from //p' "$record")"
+              to="$(sed -n '4s/^to //p' "$record")"
+              # Byte for byte the record these fields make: four lines, each
+              # LF-terminated, no blank line, no trailing space, no other byte.
+              printf 'istota-release-key-rotation 1\nsequence %s\nfrom %s\nto %s\n' "$seq" "$from" "$to" > "${scratch}/expected"
+              if ! [[ "$seq" =~ ^[1-9][0-9]*$ ]] || [ "$seq" != "$num" ] \
+                      || ! [[ "$from" =~ ^SHA256:[A-Za-z0-9+/]+$ ]] \
+                      || [[ "$to" == *[[:space:]] ]] \
+                      || ! cmp -s "$record" "${scratch}/expected"; then
+                  reason="host/release-keys/${name} does not parse: this release's key rotation needs a newer istota-stack"
+                  break
+              fi
+              current_fp="$(key_fingerprint "$current")" || { reason="the current key has no fingerprint"; break; }
+              # Another key's rotation: an install already past it, or on a fork's key.
+              [ "$from" = "$current_fp" ] || continue
+              if ! check_bare_key "$to"; then
+                  reason="host/release-keys/${name} names a key that is not one bare public key line"; break
+              fi
+              if ! rotation_signed rotation-from "$current" "${scratch}/${name}.from.sig"; then
+                  reason="host/release-keys/${name}.from.sig is not a good signature by ${current_fp}"; break
+              fi
+              if ! rotation_signed rotation-to "$to" "${scratch}/${name}.to.sig"; then
+                  reason="host/release-keys/${name}.to.sig is not a good signature by the key it names"; break
+              fi
+              echo "followed ${num} ${current_fp} $(key_fingerprint "$to")"
+              current="$to"
+          done <<<"$names"
+          [ -z "$reason" ] || echo "stopped ${reason}"
+          echo "head ${current}"
+      )
+
+      # host.env's RELEASE_SIGNING_KEY set to $1, every other line kept, through a
+      # rename. file_set is istota-stack's general host.env writer; this one exists
+      # because this section also runs in the first-boot copies, which have none.
+      set_release_key_in_host_env() {
+          local key="$1" tmp
+          case "$key" in *$'\n'*|*$'\r'*) return 1 ;; esac
+          if [ -L "$HOST_ENV" ] || { [ -e "$HOST_ENV" ] && [ ! -f "$HOST_ENV" ]; }; then
+              return 1
+          fi
+          tmp="$(mktemp "${HOST_ENV}.XXXXXX")" || return 1
+          if ! { [ ! -f "$HOST_ENV" ] || cat "$HOST_ENV"; } | RELEASE_KEY_VALUE="$key" awk -F= '
+                  BEGIN { v = ENVIRON["RELEASE_KEY_VALUE"] }
+                  $1 == "RELEASE_SIGNING_KEY" { if (!done) { print "RELEASE_SIGNING_KEY=" v; done = 1 }; next }
+                  { print }
+                  END { if (!done) print "RELEASE_SIGNING_KEY=" v }' > "$tmp"; then
+              rm -f "$tmp"; return 1
+          fi
+          chmod 0644 "$tmp" && mv "$tmp" "$HOST_ENV" || { rm -f "$tmp"; return 1; }
+      }
+
+      # adopt_release_key HEAD_KEY FOLLOWED_LINES: host.env first, since provision.sh
+      # rewrites allowed_signers from it; the history second, so whatever key
+      # allowed_signers holds, the history already says how it got there;
+      # allowed_signers last. A stop between two writes is completed by the next
+      # update's walk.
+      adopt_release_key() {
+          local head="$1" followed="$2" lines="" now seq from to tmp
+          set_release_key_in_host_env "$head" \
+              || { rotation_log "could not write RELEASE_SIGNING_KEY into ${HOST_ENV}; nothing else was changed."; exit 1; }
+          now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          while read -r _ seq from to; do
+              [ -n "$seq" ] || continue
+              lines+="${seq} ${from} ${to} ${now} rotation"$'\n'
+          done <<<"$followed"
+          if [ -n "$lines" ]; then
+              if ! printf '%s' "$lines" >> "$RELEASE_KEY_HISTORY" || ! chmod 0644 "$RELEASE_KEY_HISTORY"; then
+                  rotation_log "could not append to ${RELEASE_KEY_HISTORY}; ${HOST_ENV} names the new key, and the next update finishes the rotation."
+                  exit 1
+              fi
+          fi
+          tmp="$(mktemp "${ALLOWED_SIGNERS}.XXXXXX")" \
+              || { rotation_log "could not write ${ALLOWED_SIGNERS}; the next update finishes the rotation."; exit 1; }
+          if ! printf 'releases namespaces="git,istota-images" %s\n' "$head" > "$tmp" \
+                  || ! chmod 0644 "$tmp" || ! mv "$tmp" "$ALLOWED_SIGNERS"; then
+              rm -f "$tmp"
+              rotation_log "could not write ${ALLOWED_SIGNERS}; the next update finishes the rotation."
+              exit 1
+          fi
+          while read -r _ seq from to; do
+              [ -n "$seq" ] || continue
+              rotation_log "release key rotated: ${from} -> ${to} (record ${seq})"
+          done <<<"$followed"
+      }
+
+      # verify_release_tag after following the rotation records the tag carries:
+      # prints the tag object, or refuses with nothing written. The walk starts from
+      # allowed_signers' key, or from host.env's when allowed_signers holds a key the
+      # history retired in favour of it (a stop after the history line). A subshell,
+      # so a refusal or a failed write ends only this call.
+      verify_and_rotate_release_tag() (
+          local tag="$1" object start allowed host_key allowed_fp walk head followed stopped scratch rc=0
+          check_tag_name "$tag"
+          allowed="$(allowed_signers_key)"
+          object="$(verified_git rev-parse -q --verify "refs/tags/${tag}" 2>/dev/null)" || object=""
+          if [ -z "$allowed" ] || [ -z "$object" ]; then
+              verify_release_tag "$tag"
+              exit $?
+          fi
+          start="$allowed"
+          allowed_fp="$(key_fingerprint "$allowed")" || allowed_fp=""
+          host_key="$(host_env_release_key)"
+          if [ -n "$allowed_fp" ] && [ -n "$host_key" ] && [ "$host_key" != "$allowed" ] \
+                  && grep -qxF -- "$allowed_fp" <<<"$(retired_fingerprints)" \
+                  && [ "$(successor_fingerprint "$allowed_fp")" = "$(key_fingerprint "$host_key")" ]; then
+              start="$host_key"
+          fi
+          walk="$(walk_release_key "$object" "$start" "$(last_rotation_sequence)")"
+          head="$(sed -n 's/^head //p' <<<"$walk")"
+          followed="$(grep '^followed ' <<<"$walk" || true)"
+          stopped="$(sed -n 's/^stopped //p' <<<"$walk")"
+          [ -n "$head" ] || head="$start"
+          [ -z "$stopped" ] || rotation_log "the key rotation walk stopped: ${stopped}"
+          if [ "$head" = "$allowed" ] && [ -z "$followed" ]; then
+              verify_release_tag "$tag"
+              exit $?
+          fi
+          scratch="$(mktemp -d)" || { rotation_log "no scratch directory to verify ${tag}"; exit 1; }
+          trap 'rm -rf "$scratch"' EXIT
+          printf 'releases namespaces="git,istota-images" %s\n' "$head" > "${scratch}/allowed_signers"
+          object="$(RELEASE_TAG_SIGNERS="${scratch}/allowed_signers" verify_release_tag "$tag")" || rc=$?
+          if [ "$rc" -ne 0 ]; then
+              [ -z "$stopped" ] || rotation_log "the release key did not move: ${stopped}"
+              exit "$rc"
+          fi
+          adopt_release_key "$head" "$followed"
+          echo "$object"
+      )
 
       apt-get update -qq
       DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git openssh-client ca-certificates

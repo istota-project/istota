@@ -2602,21 +2602,31 @@ class TestEveryAllowedSignersWriterTrustsTheKeyForImages:
     verify -n istota-images` against the same allowed_signers line tags are
     verified with, so every writer of that line names both namespaces, in the
     same bytes. provision.sh writes through `changed_file`, so a host's
-    `namespaces="git"` line is replaced on its next provision."""
+    `namespaces="git"` line is replaced on its next provision. An update that
+    follows a key rotation writes it too (`adopt_release_key`), and so does
+    the tag check's temporary file for the key the walk reached."""
 
-    WRITERS = {
-        "host/provision.sh": 'changed_file "${STACK}/allowed_signers" "releases namespaces=\\"git,istota-images\\" ${signing_key}"',
-        "host/istota-stack": "printf 'releases namespaces=\"git,istota-images\" %s\\n' \"${pair#*=}\" > \"$ALLOWED_SIGNERS\"",
-        "host/lima/istota.yaml": "printf 'releases namespaces=\"git,istota-images\" %s\\n' \"$SIGNING_KEY\" > \"$ALLOWED_SIGNERS\"",
-        "host/cloud-init.yaml": "printf 'releases namespaces=\"git,istota-images\" %s\\n' \"$key\" > \"$ALLOWED_SIGNERS\"",
-        "install.sh": "printf 'releases namespaces=\"git,istota-images\" %s\\n' \"$SIGNING_KEY\" > \"$ALLOWED_SIGNERS\"",
-    }
+    WRITERS = [
+        ("host/provision.sh", 'changed_file "${STACK}/allowed_signers" "releases namespaces=\\"git,istota-images\\" ${signing_key}"'),
+        ("host/istota-stack", "printf 'releases namespaces=\"git,istota-images\" %s\\n' \"${pair#*=}\" > \"$ALLOWED_SIGNERS\""),
+        ("host/istota-stack", "printf 'releases namespaces=\"git,istota-images\" %s\\n' \"$head\" > \"$tmp\""),
+        ("host/istota-stack", "printf 'releases namespaces=\"git,istota-images\" %s\\n' \"$head\" > \"${scratch}/allowed_signers\""),
+        ("host/lima/istota.yaml", "printf 'releases namespaces=\"git,istota-images\" %s\\n' \"$SIGNING_KEY\" > \"$ALLOWED_SIGNERS\""),
+        ("host/cloud-init.yaml", "printf 'releases namespaces=\"git,istota-images\" %s\\n' \"$key\" > \"$ALLOWED_SIGNERS\""),
+        ("install.sh", "printf 'releases namespaces=\"git,istota-images\" %s\\n' \"$SIGNING_KEY\" > \"$ALLOWED_SIGNERS\""),
+    ]
 
-    @pytest.mark.parametrize("path", sorted(WRITERS))
-    def test_the_writer_names_both_namespaces(self, path):
+    @pytest.mark.parametrize(("path", "writer"), WRITERS)
+    def test_the_writer_names_both_namespaces(self, path, writer):
         text = (REPO / path).read_text()
-        assert self.WRITERS[path] in text
+        assert writer in text
         assert 'namespaces=\\"git\\"' not in text and "namespaces=\"git\" " not in text
+
+    def test_every_writer_in_istota_stack_is_listed(self):
+        """A new allowed_signers writer in istota-stack joins the list above."""
+        text = (REPO / "host" / "istota-stack").read_text()
+        listed = [writer for path, writer in self.WRITERS if path == "host/istota-stack"]
+        assert text.count("printf 'releases namespaces=") == len(listed)
 
 
 class TestNewestReleaseTag:

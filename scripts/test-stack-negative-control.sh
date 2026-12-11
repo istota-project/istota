@@ -163,7 +163,7 @@ user_keyring() {
     local copy
     copy="$(mutate user-keyring 'GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -C "$SRC" \
         -c gpg.format=ssh \
-        -c "gpg.ssh.allowedSignersFile=${ALLOWED_SIGNERS}" \
+        -c "gpg.ssh.allowedSignersFile=${RELEASE_TAG_SIGNERS:-$ALLOWED_SIGNERS}" \
 =>
 git -C "$SRC" \
         -c gpg.format=ssh \')"
