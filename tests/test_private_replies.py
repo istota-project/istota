@@ -42,6 +42,17 @@ CAPS = WhatsAppProviderCaps(
 )
 
 
+def _forget_the_high_water(conn):
+    """Rewind `id_high_water` to the table's MAX(id), as a writer from before
+    ISSUE-1162 (an older release after a rollback) would choose its rowid.
+    That is the one way an id is still handed out twice, and what the
+    reused-rowid checks below are for."""
+    conn.execute(
+        "UPDATE id_high_water SET last_id = "
+        "(SELECT COALESCE(MAX(id), 0) FROM messages) WHERE name = 'messages'"
+    )
+
+
 def _config(tmp_path):
     path = tmp_path / "state.db"
     db.init_db(path)
@@ -1185,6 +1196,7 @@ class TestWhatsAppQuoteLinking:
         delivery, provider_id = self._sent_note(config, sent, group)
         with db.get_db(config.db_path) as conn:
             conn.execute("DELETE FROM messages WHERE id = ?", (delivery.message_id,))
+            _forget_the_high_water(conn)
             reused = db.add_message(conn, mine, role="assistant", body="unrelated",
                                     origin_surface="whatsapp")
         assert reused == delivery.message_id
@@ -1196,10 +1208,12 @@ class TestWhatsAppQuoteLinking:
 
     def _reused_note(self, config, sent, group):
         """A second note written into the first one's rowid, after the user
-        deleted the first (the newest row) in web."""
+        deleted the first (the newest row) in web and a writer without the
+        high-water counter took the next id."""
         first, first_provider_id = self._sent_note(config, sent, group)
         with db.get_db(config.db_path) as conn:
             db.delete_message(conn, first.message_id, "alice")
+            _forget_the_high_water(conn)
         second = _deliver(config, group, kind="whisper", reference="room-whisper:r2",
                           body="Dinner is at eight.")
         assert second.message_id == first.message_id  # the rowid was reused
