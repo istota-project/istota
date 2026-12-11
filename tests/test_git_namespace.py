@@ -39,11 +39,12 @@ class TestTheArgv:
         assert argv[at + 1] == str(tmp_path)
         assert str(tmp_path) not in argv[:at]
 
-    def test_network_leaves_the_network_namespace_alone(self, tmp_path, bwrap_on):
-        argv = namespaced(["git", "fetch"], tmp_path, tmp_path, network=True, env={})
+    def test_the_network_namespace_is_always_private(self, tmp_path, bwrap_on):
+        """ISSUE-1183: no daemon-side git call reaches the network, writable or not."""
+        for writable in (False, True):
+            argv = namespaced(["git", "status"], tmp_path, tmp_path, writable=writable, env={})
 
-        assert "--unshare-net" not in argv
-        assert "--unshare-pid" in argv
+            assert "--unshare-net" in argv
 
     def test_nothing_above_the_root_is_bound(self, tmp_path, bwrap_on):
         root = tmp_path / "repos" / "alice"
@@ -144,22 +145,10 @@ def _record_calls(module, monkeypatch) -> list:
 
     def recording(cwd, *args, **kwargs):
         calls.append((Path(cwd), args, kwargs))
-        # The forge these tests name does not exist, so the fetch stops here.
-        if args[0] == "fetch":
-            return 1, ""
         return real(cwd, *args, **kwargs)
 
     monkeypatch.setattr(module, "run_git", recording)
     return calls
-
-
-FORGE_URL = "https://forge.example.com/ns/project.git"
-FORGE_HOSTS = ("forge.example.com:443",)
-
-
-def _aim_at_the_forge(clones) -> None:
-    for bare in clones.values():
-        _git(bare, "config", "remote.origin.url", FORGE_URL)
 
 
 class TestTheReapersScope:
@@ -167,27 +156,16 @@ class TestTheReapersScope:
         root, clones = two_users
         for bare in clones.values():
             _age(_worktree(bare, "wt", "origin/main"), 48)
-        _aim_at_the_forge(clones)
         calls = _record_calls(worktree_reaper, monkeypatch)
 
-        outcomes = reap_worktrees(root, retention_hours=24, forge_hosts=FORGE_HOSTS)
+        outcomes = reap_worktrees(root, retention_hours=24)
 
         assert sum(o.removed for o in outcomes) == 2
-        assert {"worktree", "remote", "config", "fetch", "status", "merge-base", "rev-parse"} <= {
+        assert {"worktree", "status", "merge-base", "rev-parse"} <= {
             args[0] for _, args, _ in calls
         }
         for cwd, args, kwargs in calls:
             assert kwargs.get("scope") == root / cwd.relative_to(root).parts[0], args
-
-    def test_only_the_fetch_has_a_network(self, two_users, monkeypatch):
-        root, clones = two_users
-        _aim_at_the_forge(clones)
-        calls = _record_calls(worktree_reaper, monkeypatch)
-
-        reap_worktrees(root, retention_hours=24, forge_hosts=FORGE_HOSTS)
-
-        networked = [args[0] for _, args, kwargs in calls if kwargs.get("network")]
-        assert networked == ["fetch"] * len(clones)
 
     def test_a_record_naming_another_users_worktree_is_out_of_scope(self, two_users):
         root, clones = two_users
