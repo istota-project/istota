@@ -11573,6 +11573,41 @@ def upsert_google_token(
     conn.commit()
 
 
+def store_refreshed_google_token(
+    conn: sqlite3.Connection,
+    user_id: str,
+    access_token: str,
+    token_expiry: str,
+    *,
+    sealed_refresh_token,
+    rotated_refresh_token: str | None = None,
+) -> bool:
+    """Write a refresh's result back onto the grant it refreshed (ISSUE-1205).
+
+    ``sealed_refresh_token`` is the cell the refresh read, as for
+    ``mark_google_token_refused``: a Disconnect or reconnect that landed while
+    Google was answering matches nothing and is left alone. The refresh token
+    cell is rewritten only when Google rotated it, so two refreshes of one
+    grant both land unless the first was handed a rotated token, in which
+    case the second matches nothing. True when the row was written.
+    """
+    from istota.credentials import store as secrets_store
+
+    fernet = secrets_store._get_fernet()
+    access_ct = fernet.encrypt(access_token.encode("utf-8"))
+    refresh_ct = sealed_refresh_token
+    if rotated_refresh_token is not None:
+        refresh_ct = fernet.encrypt(rotated_refresh_token.encode("utf-8"))
+    cursor = conn.execute(
+        "UPDATE google_oauth_tokens SET access_token = ?, refresh_token = ?, "
+        "token_expiry = ?, updated_at = datetime('now') "
+        "WHERE user_id = ? AND refresh_token = ?",
+        (access_ct, refresh_ct, token_expiry, user_id, sealed_refresh_token),
+    )
+    conn.commit()
+    return cursor.rowcount > 0
+
+
 def mark_google_token_refused(
     conn: sqlite3.Connection, user_id: str, reason: str, *, sealed_refresh_token,
 ) -> bool:

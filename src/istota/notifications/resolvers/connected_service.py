@@ -323,8 +323,9 @@ def resolve_for_service(
 def close_for_service(db_path: "Path", user_id: str, service: str, *, by: str) -> None:
     """`resolve_for_service` for a caller that holds no connection at all.
 
-    The two close sites are `garmin.store_tokens` and `garmin.clear_tokens`,
-    which reach the framework DB only through `secrets_store` — see
+    The close sites are `garmin.store_tokens`, `garmin.clear_tokens` and
+    `garmin._write_back_rotation`, which reach the framework DB only through
+    `secrets_store` or after their own transaction has closed — see
     :func:`raise_for_service` for why opening a connection there is safe. Never
     raises: closing an inbox row must not be able to fail a reconnect. Losing the
     short lock budget below is the expected half of that and stays a warning;
@@ -333,12 +334,12 @@ def close_for_service(db_path: "Path", user_id: str, service: str, *, by: str) -
     try:
         from istota import db
 
-        # A short lock budget rather than `get_db`'s 30-second default. This runs
-        # from `store_tokens`, which `acquire_client` calls while holding a
-        # host-local exclusive flock, so a close that queued behind an unrelated
-        # writer would hold that lock for half a minute. Losing the race is the
-        # case the resolver backstop covers: the row goes `stale` on the next
-        # panel read instead of `resolved` now.
+        # A short lock budget rather than `get_db`'s 30-second default: this runs
+        # inline in a Garmin sync's token write-back and in the settings page's
+        # connect, and a close queued behind an unrelated writer would stall
+        # either for half a minute. Losing the race is the case the resolver
+        # backstop covers: the row goes `stale` on the next panel read instead
+        # of `resolved` now.
         with db.get_db(db_path, busy_timeout_ms=_CLOSE_BUSY_TIMEOUT_MS) as conn:
             resolve_for_service(conn, user_id, service, by=by)
     except Exception as exc:
