@@ -27,7 +27,9 @@
  *      both on /dev/null, because Baileys' own logger is chatty about JIDs and
  *      message bodies and the daemon's stdout is the journal and the rotating
  *      log the admin Logs pane reads back. Diagnostics go to a file inside the
- *      0700 session directory, where the credential already is.
+ *      0700 session directory, where the credential already is. The one
+ *      exception is `refuseUnmovedState`'s fixed line, written before that
+ *      directory may exist.
  *   2. **A line is a line.** `JSON.stringify` escapes an embedded newline, and
  *      every frame is capped at MAX_LINE_BYTES on this side as well as on the
  *      reader's — a cap only on the reader lets a writer build a frame it can
@@ -268,6 +270,11 @@ const SESSION_DIR = process.env.ISTOTA_BAILEYS_SESSION_DIR || '';
 // The fixed name `media.MEDIA_DIR_NAME` carries on the daemon's side.
 const MEDIA_DIR_NAME = 'whatsapp-media';
 
+// The fixed name `state_dir.MOVED_MARKER` carries on the daemon's side: the
+// daemon writes it beside the socket once an older install's session and
+// media have been moved into this directory, or there was nothing to move.
+const STATE_MOVED_MARKER = '.moved-from-state-root';
+
 /*
  * Where a staged image goes when nobody said, derived from where the session
  * lives.
@@ -277,9 +284,10 @@ const MEDIA_DIR_NAME = 'whatsapp-media';
  * directory are genuinely the daemon's to choose — each has a config override
  * and no sibling to compute from — so for those the rule stands: the daemon
  * resolves it and hands it over. The media directory has neither. It is
- * `media.default_media_dir`, which is `{db_path.parent}/whatsapp-media`, and
- * the session directory's own default is `{db_path.parent}/whatsapp-baileys-session`,
- * so the second names the first outright.
+ * `media.default_media_dir`, which is `{db_path.parent}/whatsapp/whatsapp-media`,
+ * and the session directory's own default is
+ * `{db_path.parent}/whatsapp/whatsapp-baileys-session`, so the second names the
+ * first outright.
  *
  * Requiring it anyway cost a whole-surface outage. The two-minute update cron
  * ships `docker/whatsapp-baileys/` and restarts this unit, but it is a shell
@@ -3514,6 +3522,28 @@ function applyPrivateUmask() {
   process.umask(0o077);
 }
 
+/*
+ * Exit before touching anything when the daemon has not yet moved the old
+ * state into this directory (ISSUE-1216). Started first, this program would
+ * create an empty session directory and pair into it, and the daemon's move
+ * would then refuse over it, leaving the real session behind.
+ *
+ * **The one write to a standard stream in this file.** Rule 1 keeps Baileys'
+ * output out of the journal; this line carries no payload, and at this point
+ * the session directory, where the log goes, must not be created. On compose
+ * `docker logs` is then the only place an operator can read why the
+ * container keeps restarting, which it does until the marker appears.
+ */
+function refuseUnmovedState() {
+  process.stderr.write(
+    `whatsapp-baileys: not starting: ${STATE_MOVED_MARKER} is missing in ` +
+    `${path.dirname(SOCKET_PATH)}; the istota daemon writes it once the ` +
+    'WhatsApp session has been moved there, and logs ' +
+    'whatsapp.state_move_failed when it cannot\n',
+  );
+  process.exit(4);
+}
+
 function main() {
   applyPrivateUmask();
   if (!SOCKET_PATH || !SESSION_DIR) {
@@ -3522,6 +3552,9 @@ function main() {
     // supervisor reports it as a spawn that did not stay up.
     //
     process.exit(2);
+  }
+  if (!fs.existsSync(path.join(path.dirname(SOCKET_PATH), STATE_MOVED_MARKER))) {
+    refuseUnmovedState();
   }
   if (!MEDIA_DIR) {
     // **Not the refusal ISSUE-508 removed, and the difference is what it is

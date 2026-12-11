@@ -247,9 +247,9 @@ Pass `-o` only for the picture you are going to show them at the end, and name i
 
 **Coordinates are in the delivered picture's pixel space**: the numbers you read off the image you were just shown, with the origin at its top left. Nothing asks you to scale, offset or convert anything: `capture.image` says what that picture measured, and the conversion to the page and to the pointer happens below you.
 
-`--drag-at X1,Y1 X2,Y2` drags from the first point to the second with the left mouse button held. Use it for sliders, map panning, canvas selection or reordering. Both points come from the same delivered screenshot and are checked before the pointer moves. Each drag keeps its place among the other actions, so `--drag-at 120,250 480,250 --press Enter` drags before pressing Enter. The drag pauses briefly at its destination before releasing. Take a fresh screenshot after a drag before choosing another point; the page may have moved. This needs a rebuilt browser image.
+`--drag-at X1,Y1 X2,Y2` drags from the first point to the second with the left mouse button held. Use it for sliders, map panning, canvas selection or reordering. Both points come from the same delivered screenshot and are checked before the pointer moves. Each drag keeps its place among the other actions, so `--drag-at 120,250 480,250 --press Return` drags before pressing Return. The drag pauses briefly at its destination before releasing. Take a fresh screenshot after a drag before choosing another point; the page may have moved. This needs a rebuilt browser image.
 
-`--press` and `--type` act on whatever has focus, so they need no picture and no point. `--type` takes plain text; use `--fill-credential` with a selector for anything secret, because a coordinate click that missed types the value into whatever was focused instead, and that failure has no signal.
+`--press` and `--type` act on whatever has focus, so they need no picture and no point. `--press` takes an X key name: `Return` (not `Enter`), `Escape`, `Tab`, `Up`, `Page_Down`, `BackSpace`, or a combination such as `ctrl+a`. The common other spellings (`Enter`, `Esc`, `ArrowDown`, `PgDn`) are translated, and the result's `key` says what was sent. `--type` takes plain text; use `--fill-credential` with a selector for anything secret, because a coordinate click that missed types the value into whatever was focused instead, and that failure has no signal.
 
 One `--type` is bounded at a bit over a thousand characters (the container reports the exact number in the refusal) because it is derived from how fast the keys are paced rather than chosen. Send a longer body as several `--type` actions; the field keeps what the earlier ones typed. Neither `--type` nor `--press` takes a value beginning with `-`: xdotool would read it as an option rather than as input, so it is refused. Lead with a space if a page genuinely needs one.
 
@@ -272,6 +272,7 @@ One `--type` is bounded at a bit over a thousand characters (the container repor
 | `unknown_modifier` | A scroll asked to hold a key the container will not hold | Use `--scroll-zoom`, which is the one gesture there is |
 | `text_too_long` | The `--type` text is past what one action can deliver | Send it in chunks |
 | `option_shaped_input` | The text or key begins with `-`, which xdotool reads as an option | Lead with a space, or use `--fill` with a selector |
+| `key_not_sent` | Nothing was pressed: the `--press` key name is not one the browser knows, or (on `--press` or `--scroll`) the display could not be reached | For a name, use an X key name such as `Return`, `Escape` or `Page_Down`. Otherwise retry, and if it persists the browser is dead |
 | `tab_not_foreground` | Another session's tab is in front and would have taken the input | Nothing happened. Retry, and if it persists drop the other session |
 | `tab_unavailable` | This session's tab would not come to the front | Nothing happened. The session is probably dead; start a new one |
 

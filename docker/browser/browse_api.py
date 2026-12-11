@@ -2771,9 +2771,17 @@ def _coordinate_action(session, page, action, others=(), owned=()):
                 "action": "key", "ok": False,
                 "error": "option_shaped_input", "detail": str(e),
             }
+        except xdotool.KeyNotSent as e:
+            return {
+                "action": "key", "ok": False,
+                "error": "key_not_sent", "detail": str(e),
+            }
         _settle(page, 300)
+        # The keysym sent, which differs from the request for an alias such
+        # as `Enter`.
         return _with_foreground(
-            {"action": "key", "key": key, "ok": True}, verdict)
+            {"action": "key", "key": xdotool.keysym_sequence(key), "ok": True},
+            verdict)
 
     if action_type == "type":
         text = action.get("text", "")
@@ -2845,7 +2853,14 @@ def _coordinate_action(session, page, action, others=(), owned=()):
         # should be indistinguishable from hardware. It also needs no window
         # id, so it has one fewer way to do nothing quietly.
         for _ in range(presses):
-            if not xdotool.key_native(key, display=_request_instance().display):
+            try:
+                focused = xdotool.key_native(key, display=_request_instance().display)
+            except xdotool.KeyNotSent as e:
+                return {
+                    "action": "scroll", "ok": False,
+                    "error": "key_not_sent", "detail": str(e),
+                }
+            if not focused:
                 return {
                     "action": "scroll", "ok": False,
                     "error": "window_not_focused",
@@ -3452,6 +3467,13 @@ def _fill_through_keyboard(page, action, target, element, verdict):
     except xdotool.OptionShapedInput as e:
         return {"action": "fill", "selector": selector, "ok": False,
                 "error": "option_shaped_input", "detail": str(e)}
+    except xdotool.KeyNotSent as e:
+        # Raised by the clear, before anything was typed. Its keys are valid
+        # keysyms, so this is the display failing, and CDP does not need it.
+        return _cdp_selector_action(
+            page, action, "cdp_fallback",
+            f"the field could not be cleared through X11: {e}",
+        )
 
     # `xdotool type` on an unusual character set or a non-US layout can
     # mistype where Input.insertText is exact. The field is asked what it
@@ -4117,6 +4139,16 @@ def forget_browser_state():
     force = body.get("force", False)
     if type(force) is not bool or (force and not (all_state is True and whole_profile is True)):
         return jsonify({"status": "error", "error": "force requires all and profile"}), 400
+    # `istota user remove` (#1253): the profile moves to `removed/<name>/profile`,
+    # a sibling of `users/` that no user id can name, rather than being deleted.
+    archive = body.get("archive")
+    archive_dir = None
+    if archive is not None:
+        removed = scoped_user_dir(pool.PROFILE_ROOT, "removed")
+        if (force is not True or type(archive) is not str or len(archive) > 255
+                or removed is None or scoped_user_dir(removed, archive) is None):
+            return jsonify({"status": "error", "error": "archive requires force and one plain name"}), 400
+        archive_dir = scoped_user_dir(removed, archive)
     origin = body.get("origin")
     if (type(all_state) is not bool or type(whole_profile) is not bool
             or (all_state and origin is not None) or (whole_profile and not all_state)):
@@ -4141,6 +4173,13 @@ def forget_browser_state():
                 "status": "error", "error": "Close your live browser sessions first, or use --force",
                 "sessions": sessions, "session_count": len(sessions),
             }), 409
+        if archive_dir is not None and os.path.lexists(archive_dir / "profile"):
+            if os.path.lexists(profile):
+                return jsonify({"status": "error", "error": "That archive already holds a profile"}), 409
+            # An earlier run of the same removal moved it, perhaps after its
+            # caller stopped waiting: say so, so the rerun can finish.
+            return jsonify({"status": "ok", "profile_archived": True, "closed_sessions": [],
+                            "archive": f"removed/{archive_dir.name}/profile"})
         closed = []
         try:
             for session in sessions:
@@ -4152,10 +4191,19 @@ def forget_browser_state():
             profile = _state_profile()
             if profile is None:
                 return jsonify({"status": "error", "error": "user_scope_required"}), 400
-            if profile.exists():
+            if archive_dir is not None:
+                archived = profile.exists()
+                if archived:
+                    archive_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+                    # One rename on the volume: nothing is copied or followed.
+                    os.rename(profile, archive_dir / "profile")
+            elif profile.exists():
                 shutil.rmtree(profile)
         except (OSError, RuntimeError):
             return jsonify({"status": "error", "error": "Could not stop browser or remove profile"}), 502
+        if archive_dir is not None:
+            return jsonify({"status": "ok", "profile_archived": archived, "closed_sessions": closed,
+                            "archive": f"removed/{archive_dir.name}/profile" if archived else None})
         return jsonify({"status": "ok", "profile_deleted": True, "closed_sessions": closed})
     if inst is None and not profile.exists():
         return jsonify({"status": "ok", "cleared": "all" if all_state else origin})

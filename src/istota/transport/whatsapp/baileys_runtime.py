@@ -49,7 +49,7 @@ import sqlite3
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from . import baileys_bridge, pairing_relay
+from . import baileys_bridge, pairing_relay, state_move
 
 if TYPE_CHECKING:
     from ...config import Config
@@ -162,6 +162,11 @@ def start_baileys_bridge(config: "Config") -> bool:
     with no bridge at all is a definite local failure and a clean ledger row.
     """
     if not baileys_bridge_wanted(config):
+        return False
+    # Before the bridge makes anything under the state directory: a failed
+    # move leaves no bridge and no socket, and the sidecar refuses to start
+    # without the marker the move writes (ISSUE-1216).
+    if not state_move.settle(config):
         return False
     from ...async_runtime import get_async_runtime, run_coro  # noqa: PLC0415
 

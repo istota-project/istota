@@ -329,11 +329,11 @@ class TestTheSessionDirectory:
         finally:
             await instance.stop()
 
-    def test_the_default_sits_beside_the_database_and_the_config_wins(
+    def test_the_default_is_in_the_state_directory_and_the_config_wins(
         self, config, tmp_path
     ):
         assert bridge_module.default_session_dir(config) == (
-            tmp_path / bridge_module.SESSION_DIR_NAME
+            Path(config.db_path).parent / "whatsapp" / bridge_module.SESSION_DIR_NAME
         )
         config.whatsapp.baileys.session_dir = str(tmp_path / "elsewhere")
         assert bridge_module.default_session_dir(config) == tmp_path / "elsewhere"

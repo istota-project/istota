@@ -327,6 +327,41 @@ class TestImport:
         )
         assert resp.status_code == 400
 
+    def test_multipart_upload_applies(self, ctx, client):
+        resp = client.post(
+            "/istota/api/money/config/import?section=invoicing",
+            files={"file": ("money.toml", b'[clients.foo]\nname = "Foo"\n', "text/plain")},
+        )
+        assert resp.status_code == 200, resp.text
+        assert "foo" in config_store.load_invoicing(ctx.db_path).clients
+
+    def test_multipart_declared_over_the_cap_is_refused_unread(self, client):
+        # ISSUE-1259: the multipart branch read the form with no bound.
+        from istota.money import routes
+
+        resp = client.post(
+            "/istota/api/money/config/import?section=invoicing",
+            content=b"--b\r\n" + b"x" * 16,
+            headers={
+                "content-type": "multipart/form-data; boundary=b",
+                "content-length": str(routes.CONFIG_IMPORT_MAX_BYTES * 2),
+            },
+        )
+        assert resp.status_code == 413, resp.text
+        assert resp.json()["status"] == "error"
+
+    def test_json_body_over_the_cap_is_refused(self, client):
+        from istota.money import routes
+
+        big = b'{"text": "' + b"x" * (routes.CONFIG_IMPORT_MAX_BYTES + 1) + b'"}'
+        resp = client.post(
+            "/istota/api/money/config/import?section=invoicing",
+            content=big,
+            headers={"content-type": "application/json"},
+        )
+        assert resp.status_code == 413, resp.text
+        assert resp.json()["status"] == "error"
+
 
 # =============================================================================
 # Collection CRUD hardening (money-config-editing spec, Stage 2)

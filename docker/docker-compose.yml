@@ -40,6 +40,15 @@ x-workspace-mount: &workspace_mount
 # between a bind and a volume.
 x-data-mount: &data_mount ${ISTOTA_DATA_DIR:-data}:/data
 
+# The WhatsApp state directory, `{db_path.parent}/whatsapp` for the db_path
+# `istota setup` writes: the Baileys sidecar's socket, session and media
+# staging, shared by the daemon, web and the sidecar, which mounts this and
+# nothing else (ISSUE-1216). Listed after *data_mount wherever both appear,
+# since it is mounted inside it. The daemon's root phase hands the volume's
+# root to uid 10001 on every start, as it does every writable mount under
+# /data, and the daemon moves an older install's copies in from /data/db.
+x-whatsapp-mount: &whatsapp_mount whatsapp:/data/db/whatsapp
+
 x-config-mount: &config_mount
   type: bind
   source: ${ISTOTA_CONFIG_DIR:-./config}
@@ -231,6 +240,7 @@ services:
       start_period: 30s
     volumes:
       - *data_mount
+      - *whatsapp_mount
       - *config_mount
       - *workspace_mount
     # The ingress mode and the public name, for the entrypoint's check that
@@ -286,6 +296,8 @@ services:
         condition: service_healthy
     volumes:
       - *data_mount
+      # The Cloud receiver stages inbound media here.
+      - *whatsapp_mount
       - *config_mount
       - *workspace_mount
       # x11vnc's Unix sockets, for the admin browser console's relay. Shared
@@ -603,6 +615,17 @@ services:
     # The daemon's uid: Baileys rewrites the session files and creates the
     # media directory, and as root it left them unreadable to the daemon.
     user: "10001:10001"
+    # Not *dropped_service: that keeps the three capabilities istota-drop
+    # needs, and this starts as 10001 and never drops. It is the stack's
+    # least-trusted long-running process (Node, Baileys and its dependencies,
+    # parsing traffic from anyone who can message the number), so it gets no
+    # capability and a read-only root; it writes only to its volume and /tmp.
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    read_only: true
+    tmpfs:
+      - /tmp
     # Its own profile, and not `whatsapp`, because the two adapters need
     # opposite things: Cloud needs the webhook receiver and no sidecar, Baileys
     # needs the sidecar and no receiver. A compose profile cannot read
@@ -617,15 +640,14 @@ services:
       daemon:
         condition: service_started
     volumes:
-      # The whole state directory, for one directory and one socket in it. Both
-      # live beside db_path, which `istota setup` writes as
-      # /data/db/istota.db, and both are the daemon's to create — the sidecar
-      # dials the socket and Baileys writes the session files, so this
-      # container must see the same inodes rather than a copy.
-      - *data_mount
+      # The WhatsApp volume alone, never the state directory: that holds the
+      # master key, the web token key and every database (ISSUE-1216). The
+      # daemon mounts the same volume at the same path, so the two see one
+      # socket and one set of session and media files rather than copies.
+      - *whatsapp_mount
     environment:
-      # Derived from db_path above rather than configured: the socket name has
-      # no config override at all, and session_dir is left unset in the config
+      # Derived from db_path rather than configured: the socket name has no
+      # config override at all, and session_dir is left unset in the config
       # so it resolves to exactly this path. The media directory is the same
       # kind of value — where an inbound photo is staged between this
       # container's download and the daemon's copy into the sender's workspace
@@ -635,10 +657,11 @@ services:
       # two; the media directory is an override it derives from the session
       # directory when absent (ISSUE-508), and the literal is pinned against
       # that derivation rather than being what the program cannot start
-      # without.
-      ISTOTA_BAILEYS_SOCKET: /data/db/whatsapp-baileys.sock
-      ISTOTA_BAILEYS_SESSION_DIR: /data/db/whatsapp-baileys-session
-      ISTOTA_BAILEYS_MEDIA_DIR: /data/db/whatsapp-media
+      # without. The program also exits 4, with one line in `docker logs`,
+      # until the daemon has written its moved marker in this directory.
+      ISTOTA_BAILEYS_SOCKET: /data/db/whatsapp/whatsapp-baileys.sock
+      ISTOTA_BAILEYS_SESSION_DIR: /data/db/whatsapp/whatsapp-baileys-session
+      ISTOTA_BAILEYS_MEDIA_DIR: /data/db/whatsapp/whatsapp-media
       ISTOTA_BAILEYS_LOG_LEVEL: ${ISTOTA_BAILEYS_LOG_LEVEL:-info}
     # No ports and no expose: it speaks to the daemon over the volume's socket
     # and to WhatsApp outbound, and nothing ever dials it.
@@ -736,3 +759,9 @@ volumes:
   data:
   browser_profile:
   browser-console:
+  # The WhatsApp state directory (src/istota/transport/whatsapp/state_dir.py):
+  # the Baileys sidecar's socket, its session and the media staging
+  # directory, and nothing else. A named volume on every shape, the VM
+  # included, so the sidecar is never given a host path under the state
+  # directory.
+  whatsapp:

@@ -5,7 +5,7 @@ import type { ExecSyncOptionsWithStringEncoding } from 'node:child_process';
 export type Exec = (command: string, options: ExecSyncOptionsWithStringEncoding) => string;
 
 // stderr is dropped rather than inherited: the catch below already owns the
-// outcome, and a build with no repository in it — `node:20-slim` carries no
+// outcome, and a build with no repository in it — `node:24-slim` carries no
 // git, and the web build stage's context excludes `.git` — otherwise prints
 // the shell's own `git: not found` twice per build, once per vite environment,
 // which reads as a build failure in the log.

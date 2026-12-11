@@ -61,6 +61,7 @@ from istota.lib import image_sniff
 from istota.lib import video_sniff
 from . import message_fingerprint
 from ._types import MediaKind
+from .state_dir import state_dir
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     import sqlite3
@@ -286,24 +287,20 @@ component this module is willing to join under the staging root.
 
 
 def default_media_dir(config: "Config") -> Path:
-    """`{db_path.parent}/whatsapp-media`, and no operator override.
+    """`{db_path.parent}/whatsapp/whatsapp-media`, and no operator override.
 
     `baileys_bridge.default_session_dir`'s location with its configured-path
     arm deliberately absent: the directory is a property of the surface rather
     than of one adapter, so an override would be `[whatsapp] media_dir` rather
     than a Baileys key, and none ships.
 
-    Three independent things make this the location. The Ansible unit runs
-    under `ProtectSystem=strict` with `ReadWritePaths={istota_home}/data`, so
-    the sidecar can write here and cannot write under `temp_dir` — and
-    widening the unit would hand it every user's task temp directory. It is
-    that write path doing the refusing rather than the unit's `PrivateTmp`,
-    which the first version of this paragraph credited: the role renders
-    `temp_dir` as `{istota_home}/tmp`, so a private `/tmp` never reaches it. The compose stack already
-    mounts the same state at `/data` into both containers, so they see one inode set
-    with no new volume. And `build_bwrap_cmd` masks `db_path.parent` with an
-    empty read-only tmpfs after every other mount, so on both shapes this
-    directory is bound into no sandbox at any path.
+    It is in `state_dir.state_dir`, beside the socket and the session, because
+    the sidecar writes a photo here and the daemon reads it back: on the
+    compose stack that directory is the `whatsapp` volume, the one thing the
+    sidecar mounts (ISSUE-1216), and the web process mounts it too, since the
+    Cloud receiver stages here. It is also under `db_path.parent`, which
+    `build_bwrap_cmd` masks with an empty read-only tmpfs after every other
+    mount, so this directory is bound into no sandbox at any path.
 
     One residual is stated rather than hidden: a config may put `db_path`,
     `workspace_path` and `temp_dir` in one directory, where
@@ -314,7 +311,7 @@ def default_media_dir(config: "Config") -> Path:
     milliseconds between the write and the inbox copy, and carries no
     credential.
     """
-    return Path(config.db_path).parent / MEDIA_DIR_NAME
+    return state_dir(config) / MEDIA_DIR_NAME
 
 
 def ensure_media_dir(path: Path) -> Path:

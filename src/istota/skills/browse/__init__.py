@@ -1076,8 +1076,9 @@ def _scroll_at_action(spec):
 
 
 def _press_action(key):
-    # The container hands the name to xdotool, which refuses one it does not
-    # know; nothing here tries to keep a second copy of that key table.
+    # The container maps the common names (`Enter`, `Esc`, arrows) to X
+    # keysyms and fails the action on a name xdotool rejects, so nothing
+    # here keeps a second copy of that table.
     return {"type": "key", "key": key}
 
 
@@ -2004,7 +2005,10 @@ def build_parser():
     )
     p_int.add_argument(
         "--press", action=OrderedAppend, metavar="KEY",
-        help="Press a key (Tab, Enter, Escape, ctrl+a) at whatever has focus.",
+        help=(
+            "Press a key at whatever has focus, by its X key name: Return, "
+            "Tab, Escape, Up, Page_Down, ctrl+a."
+        ),
     )
     p_int.add_argument(
         "--type", action=OrderedAppend, metavar="TEXT",

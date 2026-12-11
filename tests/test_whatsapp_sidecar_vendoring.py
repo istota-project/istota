@@ -55,6 +55,7 @@ import pytest
 from istota.lib import audio_sniff, image_sniff, video_sniff
 from istota.transport.whatsapp import baileys_protocol as proto
 from istota.transport.whatsapp import identity, media
+from istota.transport.whatsapp import state_dir as wa_state
 
 REPO = Path(__file__).resolve().parents[1]
 SIDECAR_DIR = REPO / "docker" / "whatsapp-baileys"
@@ -280,13 +281,20 @@ class TestTheSidecarSpeaksTheSameProtocol:
         journal and the admin Logs pane.
 
         `process.exit` is exempt and is the one channel left when there is no
-        session directory to log into.
+        session directory to log into. So is the one fixed line
+        `refuseUnmovedState` writes before anything else runs (ISSUE-1216): it
+        carries no payload, and at that point the session directory must not
+        be created, so there is nowhere else to say it.
         """
         source = PROGRAM.read_text()
+        start = source.index("function refuseUnmovedState(")
+        end = source.index("\n}\n", start)
+        rest = source[:start] + source[end:]
         offenders = re.findall(r"(?:console\.\w+|process\.std(?:out|err)\.write)",
-                               source)
+                               rest)
 
         assert offenders == [], offenders
+        assert source[start:end].count("process.stderr.write") == 1
 
 
 def _js_method(name: str) -> str:
@@ -1540,6 +1548,7 @@ class TestTheSidecarsControlFlow:
         # unit's own session literal resolves to.
         state = tmp_path / "data"
         state.mkdir()
+        (state / wa_state.MOVED_MARKER).write_text("")
         env = dict(os.environ)
         env["ISTOTA_BAILEYS_SOCKET"] = str(state / "whatsapp-baileys.sock")
         env["ISTOTA_BAILEYS_SESSION_DIR"] = str(state / "whatsapp-baileys-session")
@@ -1590,6 +1599,41 @@ class TestTheSidecarsControlFlow:
         # _stream` cannot see a warning node itself emits, and this is the
         # only case in the file that runs the whole program.
         assert out == "" and err == ""
+
+    def test_it_refuses_to_start_before_the_daemon_has_moved_the_state(
+        self, tmp_path,
+    ):
+        """ISSUE-1216. Until the daemon has moved an old install's session
+        into the WhatsApp volume, a sidecar that started would pair a fresh
+        session there and the move would then refuse over it. So it exits
+        first, creating nothing, with one line for `docker logs`, the only
+        place an operator can read it before the session directory exists.
+        """
+        node = shutil.which("node")
+        if node is None:
+            pytest.skip("node is not installed")
+        state = tmp_path / "whatsapp"
+        state.mkdir()
+        env = dict(os.environ)
+        env["ISTOTA_BAILEYS_SOCKET"] = str(state / "whatsapp-baileys.sock")
+        env["ISTOTA_BAILEYS_SESSION_DIR"] = str(state / "whatsapp-baileys-session")
+        env.pop("ISTOTA_BAILEYS_MEDIA_DIR", None)
+
+        result = subprocess.run(
+            [node, str(PROGRAM)], capture_output=True, text=True, env=env,
+            timeout=30,
+        )
+
+        assert result.returncode == 4, result.stderr
+        assert result.stdout == ""
+        assert wa_state.MOVED_MARKER in result.stderr
+        assert len(result.stderr.strip().splitlines()) == 1
+        assert list(state.iterdir()) == []
+
+    def test_the_marker_it_waits_for_is_the_one_the_daemon_writes(self):
+        source = PROGRAM.read_text()
+
+        assert f"const STATE_MOVED_MARKER = '{wa_state.MOVED_MARKER}';" in source
 
     def test_the_socket_is_given_a_way_to_answer_a_retry(self):
         """The cache is inert unless Baileys is handed it. `getMessage`
@@ -2664,6 +2708,8 @@ class TestALostCredentialIsAFatalOfItsOwn:
         import tempfile
         sock_dir = Path(tempfile.mkdtemp(prefix="wa-"))
         sock_path = sock_dir / "s"
+        # The daemon's move is done (ISSUE-1216), or the program refuses.
+        (sock_dir / wa_state.MOVED_MARKER).write_text("")
         session = tmp_path / "session"
         session.mkdir()
         if creds is not None:

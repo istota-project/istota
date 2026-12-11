@@ -35,18 +35,25 @@ ENV LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8
 # Layer 2: Node 24 via NodeSource. Kept on its own layer so apt cache
 # changes here don't bust the heavier base layer above.
 #
-# 24 is the active LTS line. Node 26 has been out since April and does not
-# become LTS until October, and this is a box people build releases on.
-#
-# Note that docker/istota/Dockerfile and the Ansible role still install Node 20
-# — that is the runtime the shipped web bundle is built and served with, and
-# moving it is a change to the deployed artifact rather than to this box.
+# 24 matches the daemon image, whose comment says why 24 and how to check a
+# new key file. Installed the way docker/istota/Dockerfile installs it, with
+# the same line and key (tests/test_docker_node.py holds the two equal): the
+# signing key is checked against a pinned SHA-256 rather than running
+# NodeSource's setup script, and the version check fails the build if
+# trixie's nodejs won.
+ARG NODE_MAJOR=24
+ARG NODESOURCE_GPG_SHA256=b42e0321dabdc24e892115da705cf061167eac12a317f23d329862d0aa0a271d
 RUN --mount=type=cache,id=devbox-apt-archives,target=/var/cache/apt-build,sharing=locked \
     --mount=type=cache,id=devbox-apt-lists,target=/var/lib/apt/lists,sharing=locked \
     mkdir -p /var/cache/apt-build/partial \
     && echo 'Dir::Cache::Archives "/var/cache/apt-build";' > /etc/apt/apt.conf.d/zz-build-cache \
-    && curl -fsSL https://deb.nodesource.com/setup_24.x | bash - \
+    && install -d -m 0755 /etc/apt/keyrings \
+    && curl -fsSL -o /etc/apt/keyrings/nodesource.asc https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key \
+    && echo "${NODESOURCE_GPG_SHA256}  /etc/apt/keyrings/nodesource.asc" | sha256sum -c - \
+    && printf 'Types: deb\nURIs: https://deb.nodesource.com/node_%s.x\nSuites: nodistro\nComponents: main\nSigned-By: /etc/apt/keyrings/nodesource.asc\n' "${NODE_MAJOR}" > /etc/apt/sources.list.d/nodesource.sources \
+    && printf 'Package: nodejs\nPin: origin deb.nodesource.com\nPin-Priority: 600\n' > /etc/apt/preferences.d/nodesource \
     && apt-get update && apt-get install -y --no-install-recommends nodejs \
+    && node --version | grep -q "^v${NODE_MAJOR}\." \
     && rm -f /etc/apt/apt.conf.d/zz-build-cache
 
 # Layer 3: Go. Pinned to a versioned URL so rebuilds are reproducible — bump

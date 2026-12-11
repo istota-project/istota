@@ -72,6 +72,7 @@ from pathlib import Path
 
 from istota.lib import du
 from ...config import Config
+from .state_dir import state_dir
 from . import (
     baileys_protocol as proto,
     inbound_spool,
@@ -89,10 +90,10 @@ from ._types import (
 
 logger = logging.getLogger(__name__)
 
-#: The socket the sidecar dials, under the daemon's own state directory. It is
-#: a sibling of `istota.db` for the reason the session directory is: both are
-#: runtime state of this deployment, and `db_path.parent` is the one directory
-#: every shape already gives the daemon write access to.
+#: The socket the sidecar dials and the session it holds, both in
+#: `state_dir.state_dir`, under the daemon's own state directory: runtime state
+#: of this deployment, beside the media staging directory and nothing else, so
+#: the compose stack can give the sidecar that one directory (ISSUE-1216).
 SOCKET_NAME = "whatsapp-baileys.sock"
 SESSION_DIR_NAME = "whatsapp-baileys-session"
 
@@ -316,7 +317,7 @@ ENV_SESSION_DIR = "ISTOTA_BAILEYS_SESSION_DIR"
 #:
 #: **An override, not a requirement** (ISSUE-508). Absent, the sidecar derives
 #: the same path from `ISTOTA_BAILEYS_SESSION_DIR` beside it — the two are
-#: fixed names under `db_path.parent`, so one names the other. It was required,
+#: fixed names in the WhatsApp state directory, so one names the other. It was required,
 #: and that took the whole WhatsApp surface down on the deploy that introduced
 #: it: the update cron ships `docker/whatsapp-baileys/` and cannot re-render
 #: the unit, so the new program met a unit that predated the variable and
@@ -410,11 +411,11 @@ def default_session_dir(config: Config) -> Path:
     configured = (config.whatsapp.baileys.session_dir or "").strip()
     if configured:
         return Path(configured).expanduser()
-    return Path(config.db_path).parent / SESSION_DIR_NAME
+    return state_dir(config) / SESSION_DIR_NAME
 
 
 def default_socket_path(config: Config) -> Path:
-    return Path(config.db_path).parent / SOCKET_NAME
+    return state_dir(config) / SOCKET_NAME
 
 
 def sidecar_return_timeout(restart_interval_seconds) -> float:
@@ -494,9 +495,10 @@ def default_pairing_relay_path(config: Config) -> Path:
     absolute path is what to write.
 
     `{db_path.parent}` on both server shapes: the deployment's state root,
-    which the socket and — unless the operator pointed `session_dir`
-    elsewhere — the paired session itself already sit in, and which the
-    sandbox binds at no path.
+    which holds the WhatsApp state directory the socket and the paired
+    session sit in, and which the sandbox binds at no path. Not that
+    directory itself: the sidecar mounts it, and the relay is the daemon's
+    and the web process's alone.
 
     **A config with the database in the workspace is the exception and the
     path moves off the state root there.** With `db_path` at
@@ -656,6 +658,25 @@ def shipped_library_version() -> str:
 def ensure_session_dir(path: Path) -> Path:
     """Create or tighten the session directory, and return it.
 
+    `_ensure_private_dir` does the work; `ensure_state_dir` is the same rule
+    for the directory the session sits in.
+    """
+    return _ensure_private_dir(path, "session")
+
+
+def ensure_state_dir(path: Path) -> Path:
+    """Create or tighten the WhatsApp state directory, and return it.
+
+    It holds the session, so it is held to the session's rule: 0700 and this
+    process's own. On the compose stack it is a volume's root, which the
+    daemon's root phase hands to uid 10001 and Docker made 0755.
+    """
+    return _ensure_private_dir(path, "state")
+
+
+def _ensure_private_dir(path: Path, what: str) -> Path:
+    """Create or tighten a private directory, and return it.
+
     `setup_wizard._write_private`'s rule, applied to a directory: the mode
     passed to `mkdir` applies **only to a directory the call creates**, and
     re-running against one that already exists is the whole case this has to
@@ -675,14 +696,14 @@ def ensure_session_dir(path: Path) -> Path:
     except FileExistsError:
         # `exist_ok=True` still raises this for a non-directory at the name.
         raise NotADirectoryError(
-            f"whatsapp baileys session path is not a directory: {path}"
+            f"whatsapp baileys {what} path is not a directory: {path}"
         ) from None
     fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         info = os.fstat(fd)
         if not stat.S_ISDIR(info.st_mode):  # pragma: no cover - O_DIRECTORY covers it
             raise NotADirectoryError(
-                f"whatsapp baileys session path is not a directory: {path}"
+                f"whatsapp baileys {what} path is not a directory: {path}"
             )
         # **Ours, not merely private.** A directory already at 0700 skips the
         # `fchmod`, and with it the `EPERM` that would otherwise be the only
@@ -695,7 +716,7 @@ def ensure_session_dir(path: Path) -> Path:
         # a type check says the path is a directory, not that it is ours.
         if info.st_uid != os.geteuid():
             raise PermissionError(
-                f"whatsapp baileys session directory belongs to uid "
+                f"whatsapp baileys {what} directory belongs to uid "
                 f"{info.st_uid}, not to this process: {path}"
             )
         if stat.S_IMODE(info.st_mode) != 0o700:

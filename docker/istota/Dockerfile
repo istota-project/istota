@@ -6,7 +6,7 @@
 # each VM builds this image from a signed tag, so the tag has to name the
 # bytes it builds from as far as a Dockerfile can. Debian packages still
 # resolve at build time. tests/test_docker_base_images.py requires the pins.
-FROM node:20-slim@sha256:2cf067cfed83d5ea958367df9f966191a942351a2df77d6f0193e162b5febfc0 AS web-builder
+FROM node:24-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS web-builder
 
 WORKDIR /app/web
 
@@ -50,13 +50,31 @@ RUN --mount=type=cache,id=istota-apt-archives,target=/var/cache/apt-build,sharin
     poppler-utils \
     && rm -f /etc/apt/apt.conf.d/zz-build-cache
 
-# Node.js 20 (for Claude Code)
+# Node.js (for Claude Code), from NodeSource's apt repository for one major
+# line. The signing key is checked against a pinned SHA-256 before apt trusts
+# it, rather than running NodeSource's setup script (ISSUE-1217). The line is
+# pinned and the version is not, so a rebuild picks up the line's security
+# releases. The apt preference keeps trixie's own older nodejs from winning,
+# and the version check fails the build if it did anyway. Same line and key as
+# docker/devbox/Dockerfile; tests/test_docker_node.py holds the two equal.
+# 24 rather than 26: 24 is supported to April 2028 and is the line the devbox
+# was already on. The checksum is of the armored file, which NodeSource has
+# re-signed before without changing the key; when it moves, take the new file
+# only if `gpg --show-keys` on it shows fingerprint
+# 6F71F525282841EEDAF851B42F59B5F99B1BE0B4, and bump both Dockerfiles.
+ARG NODE_MAJOR=24
+ARG NODESOURCE_GPG_SHA256=b42e0321dabdc24e892115da705cf061167eac12a317f23d329862d0aa0a271d
 RUN --mount=type=cache,id=istota-apt-archives,target=/var/cache/apt-build,sharing=locked \
     --mount=type=cache,id=istota-apt-lists,target=/var/lib/apt/lists,sharing=locked \
     mkdir -p /var/cache/apt-build/partial \
     && echo 'Dir::Cache::Archives "/var/cache/apt-build";' > /etc/apt/apt.conf.d/zz-build-cache \
-    && curl -fsSL https://deb.nodesource.com/setup_20.x | bash - \
-    && apt-get install -y --no-install-recommends nodejs \
+    && install -d -m 0755 /etc/apt/keyrings \
+    && curl -fsSL -o /etc/apt/keyrings/nodesource.asc https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key \
+    && echo "${NODESOURCE_GPG_SHA256}  /etc/apt/keyrings/nodesource.asc" | sha256sum -c - \
+    && printf 'Types: deb\nURIs: https://deb.nodesource.com/node_%s.x\nSuites: nodistro\nComponents: main\nSigned-By: /etc/apt/keyrings/nodesource.asc\n' "${NODE_MAJOR}" > /etc/apt/sources.list.d/nodesource.sources \
+    && printf 'Package: nodejs\nPin: origin deb.nodesource.com\nPin-Priority: 600\n' > /etc/apt/preferences.d/nodesource \
+    && apt-get update && apt-get install -y --no-install-recommends nodejs \
+    && node --version | grep -q "^v${NODE_MAJOR}\." \
     && rm -f /etc/apt/apt.conf.d/zz-build-cache
 
 # Claude Code, for the claude_code brain only, at a pinned

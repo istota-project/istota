@@ -27,6 +27,8 @@ COMPOSE = REPO / "docker" / "docker-compose.yml"
 SIDECAR = REPO / "docker" / "whatsapp-baileys" / "index.js"
 #: The shipped file's state mount at /data, a host directory or a volume.
 DATA_MOUNT = "${ISTOTA_DATA_DIR:-data}:/data"
+#: The volume holding only what the Baileys sidecar shares with the daemon.
+WHATSAPP_VOLUME = "whatsapp"
 
 
 def derive_media_dir(session_dir: str) -> str:
@@ -169,37 +171,63 @@ class TestTheBaileysSidecarService:
             environment["ISTOTA_BAILEYS_MEDIA_DIR"]
         )
 
-    def test_the_media_directory_is_inside_the_volume_both_containers_share(
-        self, tmp_path,
-    ):
-        """The staging directory's second reason, asserted rather than assumed.
-
-        A photo is written by this container and read by the daemon in the
-        other one, so the two must see the same inodes. The state at `/data` is
-        already mounted for the socket and the session directory; this asserts
-        that the media directory falls inside it rather than needing a volume
-        of its own, which is the property that let the directory be added with
-        no compose change beyond one line.
-        """
-        from istota.transport.whatsapp.media import default_media_dir
+    def test_it_mounts_only_the_whatsapp_volume(self, tmp_path):
+        """ISSUE-1216. The whole state directory holds the master key, the
+        web token key and every database, and this is the stack's
+        least-trusted long-running process: Node and Baileys parsing traffic
+        from anyone who can message the number."""
+        from istota.transport.whatsapp.state_dir import state_dir
 
         config = _container_config(tmp_path)
+        compose = yaml.safe_load(COMPOSE.read_text())
         service = self._service()
 
-        istota = yaml.safe_load(COMPOSE.read_text())["services"]["daemon"]
+        assert service["volumes"] == [f"{WHATSAPP_VOLUME}:{state_dir(config)}"]
+        assert WHATSAPP_VOLUME in compose["volumes"]
 
-        assert DATA_MOUNT in service["volumes"]
-        # **Both sides, because the property is that they see one inode set.**
-        # This container writes the file and the daemon in the istota
-        # container reads it back and copies it out, so asserting the
-        # sidecar's mount alone names a two-sided property and checks one.
-        assert DATA_MOUNT in istota["volumes"]
-        assert str(default_media_dir(config)).startswith("/data/")
+    def test_every_process_that_reads_the_directory_mounts_the_same_volume(
+        self, tmp_path,
+    ):
+        """One inode set, or a photo the sidecar staged is not where the
+        daemon looks. The daemon reads the media and owns the socket; the web
+        process stages Cloud media into the same directory."""
+        from istota.transport.whatsapp.state_dir import state_dir
 
-    def test_it_shares_the_data_volume_and_publishes_nothing(self):
+        config = _container_config(tmp_path)
+        services = yaml.safe_load(COMPOSE.read_text())["services"]
+        mount = f"{WHATSAPP_VOLUME}:{state_dir(config)}"
+
+        for name in ("daemon", "web"):
+            assert mount in services[name]["volumes"], name
+            # After the state mount, or the volume would be under it.
+            volumes = services[name]["volumes"]
+            assert volumes.index(DATA_MOUNT) < volumes.index(mount), name
+
+    def test_the_paths_it_is_given_are_inside_its_volume(self, tmp_path):
+        from istota.transport.whatsapp.state_dir import state_dir
+
+        root = str(state_dir(_container_config(tmp_path)))
+        environment = self._service()["environment"]
+
+        for name in (
+            "ISTOTA_BAILEYS_SOCKET", "ISTOTA_BAILEYS_SESSION_DIR",
+            "ISTOTA_BAILEYS_MEDIA_DIR",
+        ):
+            assert str(Path(environment[name]).parent) == root, name
+
+    def test_it_runs_with_no_capabilities_and_a_read_only_root(self):
         service = self._service()
 
-        assert DATA_MOUNT in service["volumes"]
+        assert service["user"] == "10001:10001"
+        assert service["cap_drop"] == ["ALL"]
+        assert "cap_add" not in service
+        assert "no-new-privileges:true" in service["security_opt"]
+        assert service["read_only"] is True
+        assert "/tmp" in service["tmpfs"]
+
+    def test_it_publishes_nothing(self):
+        service = self._service()
+
         # Nothing ever dials it: it speaks to the daemon over the volume's
         # socket and to WhatsApp outbound.
         assert "ports" not in service

@@ -90,9 +90,9 @@ class Profile:
 
     browser_image: str = ""
     """A prebuilt browser image tag, for a profile that starts the `browser`
-    compose profile. Filled in by the fixture that builds it (the amd64 Chrome
-    image takes long enough under emulation that compose's own build would run
-    past `up`'s timeout), the way `no-forge`'s image is."""
+    compose profile. Filled in by the fixture that builds it (the Chrome image
+    takes long enough that compose's own build would run past `up`'s timeout),
+    the way `no-forge`'s image is."""
 
     plugins_dir: str = ""
     """A host `plugins/` directory laid out as `istota-stack` keeps it, with

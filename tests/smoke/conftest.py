@@ -160,7 +160,7 @@ def testbed_browser_image(pytestconfig) -> str:
         return preexisting
     dockerfile = REPO / "docker" / "browser" / "Dockerfile"
     return image_support.build_image(
-        dockerfile, dockerfile.parent, platform="linux/amd64", prefix="browser",
+        dockerfile, dockerfile.parent, platform=resolve_platform(pytestconfig), prefix="browser",
     ).tag
 
 

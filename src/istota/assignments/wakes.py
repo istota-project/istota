@@ -275,13 +275,17 @@ def dispatch_due(
     """Create a wake for every assignment that is due. Returns what was created.
 
     One transaction per assignment, committed before the next; a failure is
-    logged, rolled back and skipped.
+    logged, rolled back and skipped. An assignment whose owner is not in
+    `config.users` is skipped and left as it is, as `check_scheduled_jobs`
+    skips a job: the owner may have been removed (#1251), or the registry may
+    have failed to load, and a row changed for the second would stay changed.
     """
     moment = now or datetime.now(timezone.utc)
     candidates = [
         row[0] for row in conn.execute(
-            "SELECT id FROM assignments WHERE state IN ('sleeping', 'waiting') ORDER BY id",
+            "SELECT id, user_id FROM assignments WHERE state IN ('sleeping', 'waiting') ORDER BY id",
         ).fetchall()
+        if row[1] in config.users
     ]
     created: list[CreatedWake] = []
     for assignment_id in candidates:
