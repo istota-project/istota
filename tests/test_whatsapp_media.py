@@ -215,12 +215,14 @@ class TestTheStagedWriteDoesNotFollowASymlink:
 
 
 class TestTheStagingDirectory:
-    def test_the_path_is_beside_the_database_with_no_override(self, tmp_path):
+    def test_the_path_is_in_the_state_directory_with_no_override(self, tmp_path):
         """`default_session_dir`'s location, and deliberately not its
         configured-path arm: the directory is a property of the surface rather
         than of one adapter, so no override ships."""
         config = _config(tmp_path)
-        assert media.default_media_dir(config) == tmp_path / "db" / "whatsapp-media"
+        assert media.default_media_dir(config) == (
+            tmp_path / "db" / "whatsapp" / "whatsapp-media"
+        )
 
     def test_a_fresh_directory_is_private(self, tmp_path):
         path = media.ensure_media_dir(tmp_path / "whatsapp-media")

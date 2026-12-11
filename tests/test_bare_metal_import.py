@@ -672,6 +672,23 @@ class TestARehearsalReachesNobody:
         assert bmi.main(target.args(source)) == bmi.EXIT_OK
         assert (target.data / "db" / "whatsapp-baileys-session" / "creds.json").exists()
 
+    def test_a_session_goes_into_the_volume_once_the_daemon_has_moved_it(
+        self, tmp_path, target,
+    ):
+        """ISSUE-1216. The daemon's move runs once, so a session imported
+        beside the database after it would never be found."""
+        from istota.transport.whatsapp.state_dir import MOVED_MARKER
+
+        state = target.data / "db" / "whatsapp"
+        state.mkdir(parents=True)
+        (state / MOVED_MARKER).write_text("")
+        source = self._with_session(tmp_path)
+
+        assert bmi.main(target.args(source)) == bmi.EXIT_OK
+
+        assert (state / "whatsapp-baileys-session" / "creds.json").exists()
+        assert not (target.data / "db" / "whatsapp-baileys-session").exists()
+
     def test_an_online_export_is_refused_without_rehearsal(self, tmp_path, target, capsys):
         source = self._with_session(tmp_path, mode="online")
         before = target.snapshot()

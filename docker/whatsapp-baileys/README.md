@@ -35,10 +35,16 @@ set by the unit or the compose service otherwise. `ISTOTA_BAILEYS_LOG_LEVEL`
 
 ```
 npm ci
-ISTOTA_BAILEYS_SOCKET=/srv/app/istota/data/whatsapp-baileys.sock \
-ISTOTA_BAILEYS_SESSION_DIR=/srv/app/istota/data/whatsapp-baileys-session \
+ISTOTA_BAILEYS_SOCKET=/srv/app/istota/data/whatsapp/whatsapp-baileys.sock \
+ISTOTA_BAILEYS_SESSION_DIR=/srv/app/istota/data/whatsapp/whatsapp-baileys-session \
   node index.js
 ```
+
+The program exits 4, with one line on stderr, until the directory the socket
+is in holds `.moved-from-state-root`. The daemon writes it when it starts the
+bridge, once it has moved an older install's session and media there from
+beside the database, or found nothing to move. Until then a sidecar would pair
+a fresh session at the new path and the move would refuse over it.
 
 Pairing is `istota whatsapp pair`, which starts a sidecar of its own and
 renders the QR. Do not run two sidecars against one session directory: two
@@ -91,9 +97,10 @@ It costs one thing at setup time, on the compose shape only. `istota whatsapp
 pair` spawns a sidecar of its own, and the istota image ships neither this
 program nor its dependencies — so **pairing is not reachable from inside that
 stack**. Pair from a checkout with node (a developer machine) and move the
-session directory into the state directory (`/srv/app/istota/data` on the VM) at
-`/data/db/whatsapp-baileys-session`, 0700 and owned by the uid the containers
-run as. A listen-only mode for `pair`, which would let the compose sidecar
+session directory into the `whatsapp` volume, which the containers mount at
+`/data/db/whatsapp`, as `whatsapp-baileys-session`, 0700 and owned by the uid
+the containers run as. That volume is all this container mounts: not the state
+directory, which holds the master key and the databases. A listen-only mode for `pair`, which would let the compose sidecar
 supply the QR to a daemon-side listener, is the real fix and is not built.
 
 ## What is not tested here

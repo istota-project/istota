@@ -3460,6 +3460,18 @@ def cmd_whatsapp_pair(args):
     if _whatsapp_socket_is_live(socket_path):
         return _whatsapp_pair_attached(config, socket_path, reset=args.reset)
 
+    # The sidecar this spawns refuses to start until an older install's
+    # session has been moved into the state directory (ISSUE-1216).
+    from .transport.whatsapp import state_move
+    if not state_move.settle(config):
+        print(
+            "The WhatsApp session could not be moved into "
+            f"{socket_path.parent}; the reason is in the log line "
+            "`whatsapp.state_move_failed`. The old files are left in place.",
+            file=sys.stderr,
+        )
+        return 1
+
     # The configured command first, then the program in this checkout. The
     # daemon takes only the first — an in-tree fallback there would spawn a
     # second sidecar beside a unit-run one on the Ansible shape, which is two

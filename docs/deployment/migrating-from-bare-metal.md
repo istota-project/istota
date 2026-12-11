@@ -19,7 +19,7 @@ On an install whose workspace is an external Nextcloud the workspace does not mo
 | Admins | `/etc/<ns>/admins` | `/srv/app/istota/config/admins` | copied |
 | Secrets | `/etc/<ns>/secrets.env`, `web-secrets.env` | `/srv/app/istota/secrets/*`, `/data/.secret_key`, `/data/.web_token_key` | one file per credential; the master key and the web token key byte for byte |
 | Developer repositories | `developer.repos_dir` | `/data/repos` | copied, then `git worktree repair` per repository |
-| Baileys session | `<data>/whatsapp-baileys-session` | `/data/db/whatsapp-baileys-session` | copied, except by a rehearsal |
+| Baileys session | `<data>/whatsapp-baileys-session` | `/data/db/whatsapp/whatsapp-baileys-session`, in the `whatsapp` volume | copied, except by a rehearsal; beside the database, from where the daemon's first start moves it into the volume, or into the volume directly once that move has run |
 | Session transcripts | `<data>/logs` | `/data/db/logs` | copied |
 | Browser profile | `<data>/browser-profile` | the `browser_profile` volume | optional, by hand (below) |
 | Devbox homes | per-user Docker volumes | per-user Docker volumes | optional, by hand (below) |

@@ -10762,6 +10762,28 @@ def check_whatsapp_baileys_session(config: "Config", probe: bool) -> CheckResult
     from .transport.whatsapp.baileys_bridge import (
         default_session_dir, session_archives,
     )
+    from .transport.whatsapp import state_move
+    from .transport.whatsapp.state_dir import state_dir
+
+    # Ahead of the live pass, whose answer for the empty new path is "pair the
+    # number": with the move pending that remedy would pair over the session
+    # still sitting beside the database (ISSUE-1216).
+    unmoved = state_move.unmoved_old_layout(config)
+    if unmoved:
+        return CheckResult(
+            name, FAIL,
+            f"the WhatsApp session and media are still beside the database "
+            f"({', '.join(str(p) for p in unmoved)}), not in "
+            f"{state_dir(config)}; the Baileys bridge and the sidecar do not "
+            "start until they are moved",
+            remedy=(
+                "Read the daemon's `whatsapp.state_move_failed` log line for "
+                "the reason, fix it, and restart the daemon: the move runs when "
+                "the bridge starts. Do not pair again; the old files are kept "
+                "until the move is verified."
+            ),
+            scope=DEPLOYMENT,
+        )
 
     try:
         path = default_session_dir(config)
