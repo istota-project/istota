@@ -148,10 +148,12 @@ class TestTheSearchIsLinear:
     256 KB**. The health modules feed it whole OCR responses, so the input
     size is the model's to choose.
 
-    The threshold is 2.0s rather than something tighter because the
-    assertion has to be non-flaky on a loaded box; 26.5s against 2.0s is a
-    wide enough margin that the loose threshold still discriminates, which
-    is the thing a wall-clock assertion usually gets wrong.
+    The bound is CPU time (``process_time``), not wall time: in a full
+    Linux-tier run a worker waited long enough for a core that the 0.03s
+    call took 2.8s on the clock. The threshold is 2.0s rather than something
+    tighter because the assertion has to be non-flaky on a loaded box; 26.5s
+    against 2.0s is a wide enough margin that the loose threshold still
+    discriminates, which is the thing a timing assertion usually gets wrong.
 
     **The fixture is every line an anchored opener, and that is a
     correction.** The first version was ``"```json\\nx" * N``, which holds
@@ -181,26 +183,26 @@ class TestTheSearchIsLinear:
 
     def test_find_returns_quickly(self):
         assert len(self.UNCLOSED_256K) > 256 * 1000
-        started = time.monotonic()
+        started = time.process_time()
         assert find_fenced_block(self.UNCLOSED_256K) is None
-        assert time.monotonic() - started < 2.0
+        assert time.process_time() - started < 2.0
 
     def test_iterating_every_block_returns_quickly(self):
-        started = time.monotonic()
+        started = time.process_time()
         assert list(iter_fenced_blocks(self.UNCLOSED_256K)) == []
-        assert time.monotonic() - started < 2.0
+        assert time.process_time() - started < 2.0
 
     def test_the_health_entry_point_returns_quickly(self):
         """``candidate_json_blocks`` is the one the OCR modules call."""
-        started = time.monotonic()
+        started = time.process_time()
         candidate_json_blocks(self.UNCLOSED_256K)
-        assert time.monotonic() - started < 2.0
+        assert time.process_time() - started < 2.0
 
     def test_many_closed_blocks_are_also_linear(self):
         text = '```json\n{"a": 1}\n```\n' * 20000
-        started = time.monotonic()
+        started = time.process_time()
         assert len(list(iter_fenced_blocks(text))) == 20000
-        assert time.monotonic() - started < 2.0
+        assert time.process_time() - started < 2.0
 
 
 class TestOneLongRun:
@@ -214,39 +216,39 @@ class TestOneLongRun:
         """Cubic before: the relaxed opener's ``{3,}`` and ``[^\\n]*``
         traded characters from every start position inside the run."""
         text = '{"a": 1} ' + "`" * 5000
-        started = time.monotonic()
+        started = time.process_time()
         got = candidate_json_blocks(text)
-        assert time.monotonic() - started < 2.0
+        assert time.process_time() - started < 2.0
         assert JsonCandidate('{"a": 1}', True) in got
 
     def test_the_two_relaxed_walks_on_their_own(self):
         text = "x " + "`" * 5000
-        started = time.monotonic()
+        started = time.process_time()
         assert list(iter_fenced_blocks(text, relaxed=True)) == []
         assert list(iter_opener_delimited_blocks(text)) == []
-        assert time.monotonic() - started < 2.0
+        assert time.process_time() - started < 2.0
 
     def test_a_backtick_run_at_a_line_start(self):
         """Quadratic before, in the anchored opener, on the same trade."""
         text = "`" * 150_000
-        started = time.monotonic()
+        started = time.process_time()
         assert list(iter_fenced_blocks(text)) == []
-        assert time.monotonic() - started < 2.0
+        assert time.process_time() - started < 2.0
 
     def test_strip_fences_with_a_run_inside_an_unclosed_body(self):
         """Quadratic before, in the trailing-run search."""
         text = "```\n" + "`" * 80_000 + "x"
-        started = time.monotonic()
+        started = time.process_time()
         assert strip_fences(text) == "`" * 80_000 + "x"
-        assert time.monotonic() - started < 2.0
+        assert time.process_time() - started < 2.0
 
     @pytest.mark.parametrize("bracket", ["{", "["])
     def test_a_bracket_run_with_no_closer(self, bracket):
         """Quadratic before, in the widest-substring arms."""
         text = bracket * 150_000
-        started = time.monotonic()
+        started = time.process_time()
         assert candidate_json_blocks(text) == [JsonCandidate(text, True)]
-        assert time.monotonic() - started < 2.0
+        assert time.process_time() - started < 2.0
 
 
 class TestIterFencedBlocks:
@@ -511,11 +513,11 @@ class TestCandidateJsonBlocks:
         assert JsonCandidate(raw, False) not in got
 
     def test_the_relaxed_walk_is_linear_too(self):
-        started = time.monotonic()
+        started = time.process_time()
         assert list(
             iter_fenced_blocks(TestTheSearchIsLinear.UNCLOSED_256K, relaxed=True)
         ) == []
-        assert time.monotonic() - started < 2.0
+        assert time.process_time() - started < 2.0
 
 
 class TestThereIsOneCopy:
