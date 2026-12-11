@@ -17457,7 +17457,7 @@ def _credential_settings(username: str, action="list", name="", payload=None):
         if action == "existing":
             return {"ok": True, "count": grants.grant_what_exists(conn, username)}
         if action == "delete":
-            grants.delete_grant(conn, username, name)
+            grants.revoke_grant(conn, username, name)
             return {"ok": True}
         rooms = [{"token": room.token, "name": room.name or room.token}
                  for room in db.list_member_rooms(conn, username)]

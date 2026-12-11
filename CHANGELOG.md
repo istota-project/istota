@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A credential access you revoked in Settings, Credentials no longer comes back on the next KeePass import.** An entry first imported from a file with no `istota` group, then granted by hand or by "grant existing" and revoked, was granted again to every room and to scheduled jobs once a later import put it inside `istota`. A grant or a revoke is now final for the import, unless the entry carries `istota:nogrant` and you later remove the tag.
 - **Resending an ordinary "yes" or "no" in web chat no longer answers a question that was asked after it.** If the first send's response was lost and a confirmation was parked before Retry or the send queue sent it again, the retry approved or declined that question. It now replays the original message.
 - **Hiding a shared room that is also in Talk no longer lets a member change its name, model or effort.** Only the host may change these, but a member who hid the room could change them and then unhide it, and the other member could change them while the host had it hidden. Hiding a room no longer changes who may edit it.
 - **Scrolling back through a web chat room no longer skips briefings, reminders and alerts.** In a room with many of them, those older than the newest fifty but newer than the oldest message on screen appeared on no page, and in a room with few an old one could appear twice. Each now shows once, in its place.
