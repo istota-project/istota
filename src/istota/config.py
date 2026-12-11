@@ -2493,7 +2493,8 @@ class HealthModuleConfig:
     """Module-level config for the health module (``[health]``).
 
     ``max_document_bytes`` caps a single stored document (scan, discharge
-    summary, vaccination card). ``0`` means unlimited — the documented
+    summary, vaccination card) and every upload the health routes read
+    (lab reports, imports, labs CSVs). ``0`` means unlimited — the documented
     escape hatch for a user whose scanner produces genuinely large files.
     """
     max_document_bytes: int = 25 * 1024 * 1024
@@ -3164,8 +3165,8 @@ class Config:
 
         Default on — the point of the feature is clickable article links, and
         the plain-text part is always present so nothing is lost for a
-        plain-only client. Off restores the pre-feature single-part plain
-        delivery. Unknown users default on (matches the docker auto-seed path,
+        plain-only client. Off sends the plain part alone, links kept as
+        ``Label (URL)``. Unknown users default on (matches the docker auto-seed path,
         as with :meth:`is_module_enabled`).
         """
         user = self.users.get(user_id)

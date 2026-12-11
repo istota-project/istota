@@ -24,10 +24,7 @@ from fastapi import (
     HTTPException,
     Query,
     Request,
-    UploadFile,
 )
-from fastapi import File as FastAPIFile
-from fastapi import Form
 from fastapi.responses import JSONResponse, PlainTextResponse
 
 from istota.lib.filenames import filename_parts
@@ -52,13 +49,18 @@ from istota.health.serialize import (
 from istota.health.units import (
     all_units_agree,
     compute_bmi,
-    compute_flag,
+    finite_float,
+    flag_biomarker,
+    common_unit,
     pick_canonical_range,
+    range_in_unit,
+    same_unit,
     widest_canonical_range,
 )
 from istota.notifications.resolvers import health_panel as notification_health_panel
 from istota.lib.timestamps import iso_now as _now
 from istota.webui.fd_response import fd_file_response
+from istota.webui.request_guards import BodyError, BoundedUpload, read_bounded_upload
 from istota.webui.router_stubs import (  # noqa: F401
     make_get_user_context,
     require_auth,  # re-exported: `webui/app.py` keys `dependency_overrides` on it
@@ -225,6 +227,28 @@ def _max_document_bytes(request: Request) -> int:
     return health_documents.max_document_bytes(
         getattr(request.app.state, "istota_config", None)
     )
+
+
+async def _read_upload(
+    request: Request, *fields: str,
+) -> tuple[BoundedUpload | None, JSONResponse | None]:
+    """The ``file`` part read under ``[health] max_document_bytes``, or the refusal.
+
+    Every upload route reads through this, so an oversized body is refused
+    while it is read rather than after it has been parsed, stored or staged
+    on the temp dir (ISSUE-1213).
+    """
+    cap = _max_document_bytes(request)
+    try:
+        upload = await read_bounded_upload(
+            request, cap or None, fields=fields,
+            too_large=f"document exceeds {cap} bytes",
+        )
+    except BodyError as e:
+        return None, JSONResponse({"error": e.message}, status_code=e.status)
+    if not upload.data:
+        return None, JSONResponse({"error": "empty upload"}, status_code=400)
+    return upload, None
 
 
 def _entity_exists(conn, entity_type: str, entity_id: int) -> bool:
@@ -395,9 +419,9 @@ async def api_create_stat(
     if err:
         return JSONResponse({"error": err}, status_code=400)
     try:
-        value = float(body["value"])
+        value = finite_float(body["value"])
     except (KeyError, TypeError, ValueError):
-        return JSONResponse({"error": "value must be a number"}, status_code=400)
+        return JSONResponse({"error": "value must be a finite number"}, status_code=400)
     unit = body.get("unit")
     if not isinstance(unit, str) or not unit.strip():
         return JSONResponse({"error": "unit is required"}, status_code=400)
@@ -725,6 +749,20 @@ async def api_replace_biomarkers(
             return JSONResponse(
                 {"error": "name, value, unit are required"}, status_code=400,
             )
+        # Parsed here so a bad number is a 400 naming the marker, not a 500
+        # from the save; NaN and infinity are refused (ISSUE-1182).
+        try:
+            b["value"] = finite_float(b["value"])
+            for key in ("ref_range_low", "ref_range_high"):
+                if b.get(key) not in (None, ""):
+                    b[key] = finite_float(b[key])
+                else:
+                    b[key] = None
+        except (TypeError, ValueError):
+            return JSONResponse(
+                {"error": f"{b['name']}: value and range bounds must be finite numbers"},
+                status_code=400,
+            )
 
     confirm = bool(body.get("confirm"))
 
@@ -741,27 +779,19 @@ async def api_replace_biomarkers(
                 ref = health_db.find_biomarker_ref_by_alias(conn, str(b["name"]))
                 low = b.get("ref_range_low")
                 high = b.get("ref_range_high")
-                canonical_low = canonical_high = None
-                if ref is not None:
-                    canonical_low, canonical_high = pick_canonical_range(ref, sex)
-                # Flag against canonical ranges (preferred) when available,
-                # falling back to lab-printed range. ``C`` from the lab is
-                # preserved.
-                flag_low = canonical_low if canonical_low is not None else low
-                flag_high = canonical_high if canonical_high is not None else high
-                computed_flag = compute_flag(
-                    float(b["value"]),
-                    low=flag_low,
-                    high=flag_high,
-                    lab_flag=b.get("flag"),
+                # ``C`` from the lab is preserved.
+                unit = "" if b["unit"] is None else str(b["unit"])
+                computed_flag = flag_biomarker(
+                    ref, sex, b["value"], unit,
+                    lab_low=low, lab_high=high, lab_flag=b.get("flag"),
                 )
                 enriched.append({
                     "name": ref.name if ref else str(b["name"]),
                     "display_name": b.get("display_name") or (
                         ref.display_name if ref else None
                     ),
-                    "value": float(b["value"]),
-                    "unit": str(b["unit"]),
+                    "value": b["value"],
+                    "unit": unit,
                     "ref_range_low": low,
                     "ref_range_high": high,
                     "flag": computed_flag,
@@ -832,11 +862,6 @@ async def api_list_panel_biomarkers(
 @router.post("/panels/upload")
 async def api_panel_upload(
     request: Request,
-    file: UploadFile = FastAPIFile(...),
-    drawn_at: str = Form(""),
-    lab_name: str = Form(""),
-    panel_type: str = Form(""),
-    specimen: str = Form(""),
     _csrf: None = Depends(verify_origin),
     ctx: HealthContext = Depends(get_user_context),
 ):
@@ -850,18 +875,23 @@ async def api_panel_upload(
     Returns the new panel id and a collision-info object when a panel with
     the same ``(drawn_at, lab_name)`` already exists.
     """
+    upload, refusal = await _read_upload(
+        request, "drawn_at", "lab_name", "panel_type", "specimen",
+    )
+    if refusal is not None:
+        return refusal
+    raw = upload.data
+    drawn_at = upload.fields["drawn_at"]
+    lab_name = upload.fields["lab_name"]
+    panel_type = upload.fields["panel_type"]
     if not drawn_at:
         drawn_at = datetime.now(timezone.utc).date().isoformat()
-    specimen_value, err = _specimen_from(specimen)
+    specimen_value, err = _specimen_from(upload.fields["specimen"])
     if err:
         return JSONResponse({"error": err}, status_code=400)
 
-    raw = await file.read()
-    if not raw:
-        return JSONResponse({"error": "empty upload"}, status_code=400)
-
-    mime = file.content_type or mimetypes.guess_type(file.filename or "")[0] or "application/octet-stream"
-    suffix = filename_parts(file.filename)[1] or mimetypes.guess_extension(mime) or ""
+    mime = upload.content_type or mimetypes.guess_type(upload.filename)[0] or "application/octet-stream"
+    suffix = filename_parts(upload.filename)[1] or mimetypes.guess_extension(mime) or ""
 
     def _save_and_record():
         with health_db.connect(ctx.db_path) as conn:
@@ -1087,6 +1117,14 @@ async def api_biomarker_trend(
     if ref is not None:
         canonical_low, canonical_high = pick_canonical_range(ref, sex)
         canonical_unit = ref.default_unit
+        # Points all in one other unit: the band and the axis label follow
+        # them, or the chart shades 70 to 99 under points near 5 (ISSUE-1180).
+        shared = common_unit(units)
+        if shared is not None and not same_unit(shared, ref.default_unit):
+            canonical_unit = shared
+            canonical_low, canonical_high = range_in_unit(
+                ref, canonical_low, canonical_high, shared, rounded=True,
+            )
     return {
         "name": canonical_name,
         "display_name": ref.display_name if ref else canonical_name,
@@ -1179,10 +1217,11 @@ async def api_labs_matrix(
                 bs = health_db.list_biomarkers_for_panel(conn, p.id)
                 values[p.id] = {}
                 for b in bs:
-                    marker_meta.setdefault(
+                    meta = marker_meta.setdefault(
                         b.name,
-                        {"display_name": b.display_name, "unit": b.unit},
+                        {"display_name": b.display_name, "unit": b.unit, "units": {}},
                     )
+                    meta["units"].setdefault(b.unit or "", None)
                     values[p.id][b.name] = {
                         "value": b.value,
                         "unit": b.unit,
@@ -1214,11 +1253,18 @@ async def api_labs_matrix(
             cat_order.append(cat)
             cat_markers[cat] = []
         low = high = None
+        unit = (ref.default_unit if ref else None) or meta.get("unit") or ""
         if ref is not None:
             if sex:
                 low, high = pick_canonical_range(ref, sex)
             else:
                 low, high = widest_canonical_range(ref)
+            # Every value in one other unit: label the row with it and give
+            # the range in it, rather than mg/dL beside mmol/L values.
+            shared = common_unit(meta["units"])
+            if shared is not None and not same_unit(shared, ref.default_unit):
+                unit = shared
+                low, high = range_in_unit(ref, low, high, unit, rounded=True)
         cat_markers[cat].append({
             "name": name,
             "display_name": (
@@ -1226,9 +1272,7 @@ async def api_labs_matrix(
                 or meta.get("display_name")
                 or name
             ),
-            "unit": (
-                (ref.default_unit if ref else None) or meta.get("unit") or ""
-            ),
+            "unit": unit,
             "ref_range_low": low,
             "ref_range_high": high,
             "category": cat,
@@ -1344,7 +1388,6 @@ async def api_biomarker_refs(
 @router.post("/csv/import")
 async def api_csv_import(
     request: Request,
-    file: UploadFile = FastAPIFile(...),
     _csrf: None = Depends(verify_origin),
     ctx: HealthContext = Depends(get_user_context),
 ):
@@ -1361,9 +1404,10 @@ async def api_csv_import(
     """
     from istota.health.csv_io import import_csv
 
-    raw = await file.read()
-    if not raw:
-        return JSONResponse({"error": "empty upload"}, status_code=400)
+    upload, refusal = await _read_upload(request)
+    if refusal is not None:
+        return refusal
+    raw = upload.data
     try:
         csv_text = raw.decode("utf-8-sig")
     except UnicodeDecodeError:
@@ -1446,9 +1490,9 @@ async def api_put_settings(
                     raise ValueError("sex must be 'M', 'F', or null")
                 if k == "height_cm" and v is not None:
                     try:
-                        float(v)
+                        finite_float(v)
                     except (TypeError, ValueError):
-                        raise ValueError("height_cm must be a number")
+                        raise ValueError("height_cm must be a finite number")
                 if v in (None, ""):
                     health_db.delete_setting(conn, k)
                 else:
@@ -1628,7 +1672,6 @@ async def api_create_encounter(
 @router.post("/encounters/extract", status_code=202)
 async def api_encounter_extract(
     request: Request,
-    file: UploadFile = FastAPIFile(...),
     _csrf: None = Depends(verify_origin),
     ctx: HealthContext = Depends(get_user_context),
 ):
@@ -1641,15 +1684,16 @@ async def api_encounter_extract(
     can link it to every row this import creates. A document nobody confirms
     is left linkless and collected by the orphan sweep.
     """
-    raw = await file.read()
-    if not raw:
-        return JSONResponse({"error": "empty upload"}, status_code=400)
+    upload, refusal = await _read_upload(request)
+    if refusal is not None:
+        return refusal
+    raw = upload.data
     mime = (
-        file.content_type
-        or mimetypes.guess_type(file.filename or "")[0]
+        upload.content_type
+        or mimetypes.guess_type(upload.filename)[0]
         or "application/octet-stream"
     )
-    suffix = filename_parts(file.filename)[1] or (
+    suffix = filename_parts(upload.filename)[1] or (
         mimetypes.guess_extension(mime) or ""
     )
     config = _extract_config(request)
@@ -1659,8 +1703,8 @@ async def api_encounter_extract(
         try:
             return extract_requests.request_extract(
                 config, ctx.user_id, extract_requests.ENCOUNTER,
-                staged=staged, mime=mime, filename=file.filename or "",
-                document_mime=file.content_type,
+                staged=staged, mime=mime, filename=upload.filename,
+                document_mime=upload.content_type,
             )
         except BaseException:
             extract_requests.discard_staged(config, staged)
@@ -2449,7 +2493,6 @@ async def api_immunization_parse(
 @router.post("/immunizations/extract", status_code=202)
 async def api_immunization_extract(
     request: Request,
-    file: UploadFile = FastAPIFile(...),
     _csrf: None = Depends(verify_origin),
     ctx: HealthContext = Depends(get_user_context),
 ):
@@ -2463,15 +2506,16 @@ async def api_immunization_extract(
     immunization is a document people are asked to produce, not merely a fact
     to recall.
     """
-    raw = await file.read()
-    if not raw:
-        return JSONResponse({"error": "empty upload"}, status_code=400)
+    upload, refusal = await _read_upload(request)
+    if refusal is not None:
+        return refusal
+    raw = upload.data
     mime = (
-        file.content_type
-        or mimetypes.guess_type(file.filename or "")[0]
+        upload.content_type
+        or mimetypes.guess_type(upload.filename)[0]
         or "application/octet-stream"
     )
-    suffix = filename_parts(file.filename)[1] or (
+    suffix = filename_parts(upload.filename)[1] or (
         mimetypes.guess_extension(mime) or ""
     )
     config = _extract_config(request)
@@ -2481,8 +2525,8 @@ async def api_immunization_extract(
         try:
             return extract_requests.request_extract(
                 config, ctx.user_id, extract_requests.IMMUNIZATION,
-                staged=staged, mime=mime, filename=file.filename or "",
-                document_mime=file.content_type,
+                staged=staged, mime=mime, filename=upload.filename,
+                document_mime=upload.content_type,
             )
         except BaseException:
             extract_requests.discard_staged(config, staged)
@@ -2992,17 +3036,17 @@ def _document_error_response(e: health_documents.DocumentError) -> JSONResponse:
 @router.post("/documents")
 async def api_create_document(
     request: Request,
-    file: UploadFile = FastAPIFile(...),
-    entity_type: str = Form(""),
-    entity_id: str = Form(""),
-    notes: str = Form(""),
     _csrf: None = Depends(verify_origin),
     ctx: HealthContext = Depends(get_user_context),
 ):
     """Store a document, optionally attaching it to one record."""
-    raw = await file.read()
-    if not raw:
-        return JSONResponse({"error": "empty upload"}, status_code=400)
+    upload, refusal = await _read_upload(request, "entity_type", "entity_id", "notes")
+    if refusal is not None:
+        return refusal
+    raw = upload.data
+    entity_type = upload.fields["entity_type"]
+    entity_id = upload.fields["entity_id"]
+    notes = upload.fields["notes"]
 
     target: tuple[str, int] | None = None
     if entity_type or entity_id:
@@ -3025,8 +3069,8 @@ async def api_create_document(
             if target is not None and not _entity_exists(conn, *target):
                 return "entity_missing"
             doc, created = health_documents.store_document(
-                conn, ctx, raw=raw, filename=file.filename or "",
-                mime=file.content_type, source="manual",
+                conn, ctx, raw=raw, filename=upload.filename,
+                mime=upload.content_type, source="manual",
                 notes=notes or None, max_bytes=max_bytes,
             )
             linked = False

@@ -2335,8 +2335,8 @@ class TestTheLoggedOutBackoff:
         )
 
     def test_the_dead_socket_is_dropped_before_the_wait(self):
-        """`send`'s `if (!this.sock)` guard is the only thing answering a send
-        with a definite `not_connected`; left in place, a send during the wait
+        """`send`'s `connected()` guard answers a send with a definite
+        `not_connected`; with the socket left in place, a send during the wait
         reaches `sendMessage` on a dead socket and settles the ledger
         `unknown`. It is also what makes `mine()` false, which is what stops a
         late `creds.update` moving the credential the wait fingerprints."""
@@ -3896,6 +3896,7 @@ class TestTheSidecarsOutboundMedia:
             "const link = {greeted: true, send: (t, f) => {"
             " answers.push(Object.assign({type: t}, f)); return true; }};"
             "const s = new m.Session(link);"
+            "s.open = true;"
             "s.sock = {sendMessage: async (to, c) => {"
             " contents.push(Object.keys(c).sort());"
             " return {key: {id: 'id' + contents.length}, message: {}}; }};"
@@ -4504,3 +4505,276 @@ class TestAClosedSessionIsReported:
         body = _js_body("async open_(")
         read = body.index("this.waVersionFor(baileys")
         assert "if (this.stopping) return;" in body[read:body.index("makeWASocket(")]
+
+
+def _handled_frames(messages, *, prepare: str = "") -> list[dict]:
+    """The `inbound` frames `Session.handleMessages` builds for `messages`.
+
+    A stand-in link captures what `hold` is given, and `prepare` runs against
+    the session `s` first: a socket naming the paired account, a stubbed
+    download, a roster already sent. No `node_modules` is needed.
+    """
+    script = (
+        f"const m = require({json.dumps(str(PROGRAM))});"
+        "const frames = [];"
+        "const link = {greeted: true, send: () => true,"
+        " hold: (t, f, delivered) => { frames.push(Object.assign({type: t}, f));"
+        "  if (delivered) delivered(); return true; }};"
+        "const s = new m.Session(link);"
+        + prepare
+        + f"s.handleMessages({{type: 'notify', messages: {json.dumps(messages)}}})"
+        ".then(() => process.stdout.write(JSON.stringify(frames)));"
+    )
+    return TestTheSidecarsInboundMedia._run(script)
+
+
+class TestAChangeToAnEarlierMessageIsSilent:
+    """ISSUE-1214: a reaction, an edit or a deletion in the private chat.
+
+    Baileys emits every decrypted stanza through `messages.upsert` before it
+    turns a reaction, an edit or a delete into its own event, so all three
+    reach `handleMessages`. The sidecar called them `unsupported`, and the
+    daemon answered each with "that WhatsApp message type is not supported
+    yet". The daemon already answers `reaction`, `edited` and `revoked` with
+    silence (the Cloud normalizer's types); the sidecar now names them, and
+    drops any other protocol message, which no person typed.
+    """
+
+    CHAT = "15551234567@s.whatsapp.net"
+
+    REACTION = {"reactionMessage": {"key": {"id": "BOT1", "fromMe": True},
+                                    "text": "\N{THUMBS UP SIGN}"}}
+    REVOKE = {"protocolMessage": {"type": 0, "key": {"id": "U1"}}}
+    EDIT = {"protocolMessage": {"type": 14, "key": {"id": "U1"},
+                                "editedMessage": {"conversation": "fixed"}}}
+    # A disappearing-messages setting changed by the contact.
+    EPHEMERAL = {"protocolMessage": {"type": 3, "ephemeralExpiration": 86400}}
+
+    def _frames(self, content, message_id="M1"):
+        return _handled_frames([{
+            "key": {"id": message_id, "remoteJid": self.CHAT},
+            "message": content,
+        }])
+
+    @pytest.mark.parametrize(
+        "content,expected",
+        [
+            (REACTION, "reaction"),
+            # A reaction removed is a reaction with empty text.
+            ({"reactionMessage": {"key": {"id": "BOT1"}, "text": ""}}, "reaction"),
+            (REVOKE, "revoked"),
+            (EDIT, "edited"),
+        ],
+    )
+    def test_the_frame_names_the_change(self, content, expected):
+        (frame,) = self._frames(content)
+
+        assert frame["message_type"] == expected
+        assert frame["text"] is None
+        assert frame["unsupported_kind"] is None
+
+    @pytest.mark.parametrize("content", [
+        EPHEMERAL,
+        {"pinInChatMessage": {"key": {"id": "U1"}, "type": 1}},
+        {"keepInChatMessage": {"key": {"id": "U1"}}},
+        {"pollUpdateMessage": {"pollCreationMessageKey": {"id": "P1"}}},
+    ])
+    def test_any_other_change_or_protocol_message_reaches_nobody(self, content):
+        assert self._frames(content) == []
+
+    def test_every_silent_type_is_one_the_daemon_answers_with_silence(self):
+        from istota.transport.whatsapp import webhook
+
+        kinds = TestTheSidecarsInboundMedia._call("m.SILENT_TYPES")
+
+        assert set(kinds) == set(webhook.SILENT_TYPES)
+
+    @pytest.mark.parametrize("content", [REACTION, REVOKE, EDIT])
+    def test_the_private_chat_answers_none_of_them(self, tmp_path, content):
+        from istota import db
+        from istota.transport.whatsapp.webhook import handle_whatsapp_batch
+
+        from . import test_whatsapp_media_precheck as staging
+
+        (frame,) = self._frames(content)
+        event = proto.inbound_event(frame)
+        config = staging._config(tmp_path)
+        staging._bind_identity(config.db_path, jid=self.CHAT)
+
+        with db.get_db(config.db_path) as conn:
+            (result,) = handle_whatsapp_batch(
+                conn, config, [event], provider="baileys",
+            )
+
+        assert result.response_text is None
+        assert result.disposition == frame["message_type"]
+
+
+class TestAMentionOrAQuoteOnMediaIsRead:
+    """ISSUE-1222: WhatsApp carries a message's mentions and its quote in
+    `contextInfo` on whichever node holds the content, and the sidecar read
+    only `extendedTextMessage`'s. A photo, a GIF or a voice note that named
+    the bot or quoted it crossed with `mentions_bot: false`, no mentions and
+    no quote, so the group's speech gate never saw it addressed."""
+
+    GROUP = "120363000000000001@g.us"
+    MEMBER = "15551234567@s.whatsapp.net"
+    CHAT = "15551234567@s.whatsapp.net"
+    # The paired account, as Baileys names it on the socket.
+    PREPARE = (
+        "s.sock = {user: {id: '15550000000:3@s.whatsapp.net', lid: '99999:3@lid'}};"
+        f"s.groupRosters.set({json.dumps(GROUP)}, new Map());"
+        "s.downloadMedia = async () => ({media_name: 'aa.jpg',"
+        " media_mime: 'image/jpeg', media_bytes: 3, media_error: null});"
+    )
+
+    def _frame(self, content, *, group=True):
+        key = ({"id": "G1", "remoteJid": self.GROUP, "participant": self.MEMBER}
+               if group else {"id": "D1", "remoteJid": self.CHAT})
+        (frame,) = _handled_frames(
+            [{"key": key, "message": content}], prepare=self.PREPARE,
+        )
+        return frame
+
+    @pytest.mark.parametrize("content", [
+        {"imageMessage": {"mimetype": "image/jpeg",
+                          "caption": "@99999 what plant is this?",
+                          "contextInfo": {"mentionedJid": ["99999@lid"]}}},
+        {"videoMessage": {"mimetype": "video/mp4", "gifPlayback": True,
+                          "caption": "@99999 lol",
+                          "contextInfo": {"mentionedJid": ["99999@lid"]}}},
+    ])
+    def test_a_mention_of_the_bot_on_a_caption_addresses_it(self, content):
+        frame = self._frame(content)
+
+        assert frame["mentions_bot"] is True
+        assert frame["mentions"] == [
+            {"token": "@99999", "jid": "", "lid": "", "bot": True},
+        ]
+        event = proto.inbound_event(frame)
+        assert event.group.mentions_bot is True
+
+    def test_a_voice_note_quoting_the_bot_carries_the_quote(self):
+        frame = self._frame({"audioMessage": {
+            "mimetype": "audio/ogg; codecs=opus", "ptt": True,
+            "contextInfo": {"stanzaId": "BOTMSG1", "participant": "99999@lid"},
+        }})
+
+        assert frame["reply_to_message_id"] == "BOTMSG1"
+        assert proto.inbound_event(frame).reply_to_message_id == "BOTMSG1"
+
+    def test_a_photo_sent_as_a_reply_in_the_private_chat_carries_the_quote(self):
+        frame = self._frame({"imageMessage": {
+            "mimetype": "image/jpeg",
+            "contextInfo": {"stanzaId": "BOTMSG2"},
+        }}, group=False)
+
+        assert frame["reply_to_message_id"] == "BOTMSG2"
+
+    @pytest.mark.parametrize("content", [
+        {"videoMessage": {"mimetype": "video/mp4", "caption": "look @88888",
+                          "contextInfo": {"mentionedJid": ["88888@lid"]}}},
+        # The document sits one level down, and so does its context.
+        {"documentWithCaptionMessage": {"message": {"documentMessage": {
+            "caption": "look @88888",
+            "contextInfo": {"mentionedJid": ["88888@lid"]}}}}},
+    ])
+    def test_a_mention_in_an_unsupported_files_caption_is_listed(self, content):
+        """An unsupported file's caption is recorded beside its stand-in, so
+        its tokens need the names the daemon rewrites them to (ISSUE-601)."""
+        frame = self._frame(content)
+
+        assert frame["mentions"] == [
+            {"token": "@88888", "jid": "", "lid": "88888@lid", "bot": False},
+        ]
+
+    def test_a_text_message_is_read_as_before(self):
+        frame = self._frame({"extendedTextMessage": {
+            "text": "@99999 hi",
+            "contextInfo": {"mentionedJid": ["99999@lid"], "stanzaId": "Q1"},
+        }})
+
+        assert frame["mentions_bot"] is True
+        assert frame["reply_to_message_id"] == "Q1"
+
+
+class TestASendWhileTheSessionIsDownIsRefusedDefinitely:
+    """ISSUE-1227: a send during a reconnect backoff reached `sendMessage` on
+    the closed socket, Baileys threw `Connection Closed` (428) before writing
+    anything, and the catch answered `definite: false`, so the ledger read
+    "delivery unknown" for a message WhatsApp never received. `send` and
+    `react` now refuse while the session is not open, which also covers a new
+    socket that has not finished connecting. The closed socket itself is
+    kept: dropping it would also drop the paired account's ids (`botIds`)
+    and every late event `mine()` admits, for the whole backoff.
+    """
+
+    _PRELUDE = (
+        "const m = require({program});"
+        "const answers = []; global.setTimeout = () => 0;"
+        "const link = {{greeted: true, send: (t, f) => {{"
+        " answers.push(Object.assign({{type: t}}, f)); return true; }}, hold: () => true}};"
+        "const s = new m.Session(link);"
+        "const closed = new Error('Connection Closed'); closed.output = {{statusCode: 428}};"
+        "const writes = [];"
+        "const dead = {{sendMessage: async (to, c) => {{ writes.push(to); throw closed; }}}};"
+        "const live = {{sendMessage: async (to, c) => {{ writes.push(to);"
+        " return {{key: {{id: 'OUT1'}}, message: {{}}}}; }}}};"
+        "const baileys = {{DisconnectReason: {{loggedOut: 401, connectionReplaced: 440}}}};"
+        "const payload = {{request_id: 'r1', to: '1@s.whatsapp.net', text: 'hi',"
+        " kind: 'service'}};"
+    )
+
+    def _go(self, tmp_path, body):
+        session = tmp_path / "session"
+        session.mkdir(exist_ok=True)
+        script = self._PRELUDE.format(program=json.dumps(str(PROGRAM))) + body
+        return TestTheLoggedOutBackoff._run(script, session_dir=session)
+
+    @pytest.mark.parametrize("status", [428, 408, 500])
+    def test_a_send_in_the_backoff_is_a_definite_not_connected(self, tmp_path, status):
+        out = self._go(tmp_path, (
+            "dead.user = {id: '15550000000:3@s.whatsapp.net', lid: '99999:3@lid'};"
+            "s.sock = dead; s.open = true;"
+            "s.onConnection({connection: 'close',"
+            f" lastDisconnect: {{error: {{output: {{statusCode: {status}}}}}}}}}, baileys);"
+            "answers.length = 0;"
+            "s.send(payload).then(() => process.stdout.write(JSON.stringify("
+            " {answers, writes, bot: s.botIds()})));"
+        ))
+
+        # The paired account is still known, so a mention in a message
+        # already on the inbound chain still addresses the bot.
+        assert out["bot"] == ["15550000000:3@s.whatsapp.net", "99999:3@lid"]
+        assert out["writes"] == []
+        assert out["answers"] == [{
+            "type": "send_result", "request_id": "r1", "ok": False,
+            "reason": "not_connected", "definite": True,
+        }]
+
+    def test_a_socket_that_has_not_opened_yet_refuses_too(self, tmp_path):
+        out = self._go(tmp_path, (
+            "s.sock = dead;"
+            "s.send(payload).then(() => s.react({request_id: 'r2',"
+            " to: '1@s.whatsapp.net', message_id: 'IN1', reaction: 'x'}))"
+            ".then(() => process.stdout.write(JSON.stringify({answers, writes})));"
+        ))
+
+        assert out["writes"] == []
+        assert [(a["request_id"], a["reason"], a["definite"]) for a in out["answers"]] == [
+            ("r1", "not_connected", True), ("r2", "not_connected", True),
+        ]
+
+    def test_an_open_session_sends(self, tmp_path):
+        out = self._go(tmp_path, (
+            "s.sock = live;"
+            "s.onConnection({connection: 'open'}, baileys); answers.length = 0;"
+            "s.send(payload).then(() => process.stdout.write(JSON.stringify("
+            " {answers, writes})));"
+        ))
+
+        assert out["writes"] == ["1@s.whatsapp.net"]
+        assert out["answers"] == [{
+            "type": "send_result", "request_id": "r1", "ok": True,
+            "message_id": "OUT1",
+        }]

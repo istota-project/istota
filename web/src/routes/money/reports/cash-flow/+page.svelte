@@ -19,6 +19,7 @@
   import { selectedYear, transactionsUrl } from '$lib/money/stores/transactions';
   import { parseAmount, formatAmount } from '$lib/money/utils/accounts';
   import { onDestroy, untrack } from 'svelte';
+  import { latest } from '@minot/ui/ui/latest';
   import { theme } from '$lib/stores/theme';
   import { chartChrome } from '$lib/chartTheme';
 
@@ -159,18 +160,24 @@
     return `${((amount / total) * 100).toFixed(1)}%`;
   }
 
+  const loads = latest();
+  onDestroy(() => loads.dispose());
+
   async function loadReport(ledger: string | undefined, year: number | undefined) {
+    const current = loads.next();
     loading = true;
     error = '';
     try {
       const resp = await getCashFlow({ ledger, year });
+      if (!current()) return;
       rows = resp.results;
       selectedMonthIndex = -1;
     } catch (e) {
+      if (!current()) return;
       if (e instanceof Error) error = e.message;
       else error = 'Failed to load report';
     } finally {
-      loading = false;
+      if (current()) loading = false;
     }
   }
 

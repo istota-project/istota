@@ -65,7 +65,7 @@ def skill_context(
     `_load_context` reaches it from a CLI's environment; a `!command`, which a
     user typed in their own turn, reaches it with nothing withheld.
     """
-    from istota.experimental import enabled_features_from_env
+    from istota.experimental import enabled_features
     from istota.skills._loader import effective_disabled_skills
 
     # Instance + per-user disabled, plus the capability gate (browse→browser,
@@ -78,11 +78,7 @@ def skill_context(
 
     is_admin = config.is_admin(user_id)
 
-    # The propagated env var is authoritative for the subprocess; fall back to
-    # the loaded config for the direct (proxy-off) path where it may be unset.
-    enabled_features = enabled_features_from_env()
-    if not enabled_features and config.experimental.features:
-        enabled_features = frozenset(config.experimental.features)
+    features = enabled_features(config)
 
     return {
         "config": config,
@@ -96,7 +92,7 @@ def skill_context(
         "weak": weak,
         "overlays_load": "memory" not in withheld if overlays_load is None else overlays_load,
         "is_admin": is_admin,
-        "enabled_features": enabled_features,
+        "enabled_features": features,
     }
 
 

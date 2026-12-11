@@ -1843,24 +1843,28 @@ def save_tax(
     cfg: TaxConfig,
     *,
     replace_collections: bool = True,
-    write_schedules: bool = False,
+    write_overrides: bool = False,
 ) -> None:
     """Save :class:`TaxConfig` to the DB.
 
-    ``write_schedules`` is off by default, and that default is load-bearing.
+    ``write_overrides`` is off by default, and that default is load-bearing.
     Bracket and standard-deduction overrides are keyed on
-    ``(tax_year, jurisdiction, filing_status)``, but a ``TaxConfig`` carries
-    only one set of them with no record of which coordinates they were read
-    under — so a load-modify-save that changes the year, the state or the
-    filing status would file the *old* coordinates' values under the new ones.
-    That is the very defect the status dimension was added to fix: an override
-    entered while filing jointly reappearing after switching to single.
+    ``(tax_year, jurisdiction, filing_status)`` and the payroll scalars on
+    ``tax_year``, but a ``TaxConfig`` carries only one set of them with no
+    record of which coordinates they were read under — so a load-modify-save
+    that changes the year, the state or the filing status would file the *old*
+    coordinates' values under the new ones. That is the very defect the status
+    dimension was added to fix: an override entered while filing jointly
+    reappearing after switching to single, or last year's Social Security wage
+    base becoming this year's (ISSUE-1153).
 
     Every load-modify-save caller (``PUT /config/tax``, ``istota money tax
     set``) therefore leaves it off and edits overrides through
-    :func:`upsert_tax_schedule` / :func:`delete_tax_schedule`, which name their
-    coordinates explicitly. Only the importers pass True, where the values
-    genuinely are the user's own rates for the config's own year and status.
+    :func:`upsert_tax_schedule` / :func:`delete_tax_schedule` and
+    :func:`upsert_tax_year_rates`, which name their coordinates explicitly.
+    Only the importers pass True, where the values genuinely are the user's
+    own rates for the config's own year and status. Even then a None leaves
+    the stored override alone rather than clearing it.
     """
     init_db(db_path)
     with _connect(db_path) as conn:
@@ -1885,15 +1889,10 @@ def save_tax(
                 ("se_expense", p),
             )
 
-        # Payroll scalars stay year-keyed; brackets and deductions go to the
-        # (year, jurisdiction, filing_status) table.
-        if any(v is not None for v in (
-            cfg.ss_wage_base, cfg.ss_rate, cfg.medicare_rate,
-            cfg.se_taxable_fraction,
-        )):
-            _upsert_year_rates(conn, cfg.tax_year, cfg)
-
-        if write_schedules:
+        if write_overrides:
+            # Payroll scalars stay year-keyed; brackets and deductions go to
+            # the (year, jurisdiction, filing_status) table.
+            _merge_year_rates(conn, cfg.tax_year, cfg)
             _merge_schedule(
                 conn, cfg.tax_year, FEDERAL_JURISDICTION, cfg.filing_status,
                 cfg.federal_brackets, cfg.federal_standard_deduction,
@@ -2411,25 +2410,34 @@ def _tax_scalar(cfg: TaxConfig, key: str) -> Any:
     return None
 
 
-def _upsert_year_rates(
+def _merge_year_rates(
     conn: sqlite3.Connection, year: int, cfg: TaxConfig,
 ) -> None:
-    """Write the payroll scalars for a year.
+    """Set whichever payroll scalars are present; never clear one that is None.
 
-    Deliberately does not touch the legacy bracket/deduction columns — those
-    are read once by `migrate_tax_schedules` and never written again, since
-    they lack the filing-status dimension the values actually have.
+    The year-keyed counterpart of :func:`_merge_schedule`, for the importers:
+    a TOML naming one payroll figure leaves the year's other overrides alone.
+    Clearing one is :func:`upsert_tax_year_rates`' job. Deliberately does not
+    touch the legacy bracket/deduction columns — those are read once by
+    `migrate_tax_schedules` and never written again, since they lack the
+    filing-status dimension the values actually have.
     """
+    if all(v is None for v in (
+        cfg.ss_wage_base, cfg.ss_rate, cfg.medicare_rate, cfg.se_taxable_fraction,
+    )):
+        return
     conn.execute(
         """
         INSERT INTO tax_year_rates(
             tax_year, ss_wage_base, ss_rate, medicare_rate, se_taxable_fraction
         ) VALUES (?, ?, ?, ?, ?)
         ON CONFLICT(tax_year) DO UPDATE SET
-            ss_wage_base = excluded.ss_wage_base,
-            ss_rate = excluded.ss_rate,
-            medicare_rate = excluded.medicare_rate,
-            se_taxable_fraction = excluded.se_taxable_fraction
+            ss_wage_base = COALESCE(excluded.ss_wage_base, ss_wage_base),
+            ss_rate = COALESCE(excluded.ss_rate, ss_rate),
+            medicare_rate = COALESCE(excluded.medicare_rate, medicare_rate),
+            se_taxable_fraction = COALESCE(
+                excluded.se_taxable_fraction, se_taxable_fraction
+            )
         """,
         (year, cfg.ss_wage_base, cfg.ss_rate, cfg.medicare_rate,
          cfg.se_taxable_fraction),

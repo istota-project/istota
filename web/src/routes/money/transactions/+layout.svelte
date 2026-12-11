@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy, onMount, untrack } from 'svelte';
   import { createDrawerClose } from '@minot/ui/ui/drawerClose';
+  import { latest } from '@minot/ui/ui/latest';
   import { page } from '$app/state';
   import { createUrlSelection } from '$lib/navigation/urlSelection.svelte';
   import { getAccounts, type AccountRow } from '$lib/money/api';
@@ -106,9 +107,14 @@
     navigateToAccount($selectedAccount === fullName ? '' : fullName);
   }
 
+  const accountLoads = latest();
+  onDestroy(() => accountLoads.dispose());
+
   async function loadAccounts(ledger: string) {
+    const current = accountLoads.next();
     try {
       const resp = await getAccounts({ ledger: ledger || undefined });
+      if (!current()) return;
       accounts = resp.accounts;
     } catch {
       // page handles its own loading/error

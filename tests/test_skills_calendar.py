@@ -1346,3 +1346,52 @@ class TestEventZones:
         assert [r["uid"] for r in _sorted_rows(rows, "America/New_York")] == [
             "all-day", "caldav", "floating", "istota",
         ]
+
+
+def _timed_ics(uid: str, summary: str, dtstart: str, dtend: str) -> str:
+    return (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Example//EN\r\nBEGIN:VEVENT\r\n"
+        f"UID:{uid}\r\nDTSTAMP:20261201T000000Z\r\nSUMMARY:{summary}\r\n"
+        f"{dtstart}\r\n{dtend}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+
+
+@pytest.mark.skipif(not _has_icalendar, reason="icalendar not installed")
+class TestOneCalendarInTimeOrder:
+    """ISSUE-1199: one CalDAV calendar holds the user's own events, stored
+    with their TZID, beside invitations stored in UTC. Sorting the stored wall
+    times put an 11:00 New York event ahead of a 10:00 one stored as 15:00Z.
+    `cmd_list` returns `get_events`' order, whose query zone is the `--tz` one."""
+
+    URL = "https://cloud.example.com/remote.php/dav/calendars/alice/personal/"
+    OBJECTS = {
+        "invite.ics": _timed_ics("invite@example", "Invite",
+                                 "DTSTART:20261215T150000Z", "DTEND:20261215T160000Z"),
+        "local.ics": _timed_ics("local@example", "Local",
+                                "DTSTART;TZID=America/New_York:20261215T110000",
+                                "DTEND;TZID=America/New_York:20261215T113000"),
+        "floating.ics": _timed_ics("floating@example", "Floating",
+                                   "DTSTART:20261215T103000", "DTEND:20261215T104500"),
+    }
+
+    def _client(self):
+        import caldav
+
+        client = caldav.DAVClient(url="https://cloud.example.com/remote.php/dav/")
+        client.report, _ = _calendar_query_server(self.OBJECTS)
+        return client
+
+    def test_get_events_orders_by_the_instant_with_floating_in_the_query_zone(self):
+        ny = ZoneInfo("America/New_York")
+        events = get_events(self._client(), self.URL,
+                            datetime(2026, 12, 15, tzinfo=ny), datetime(2026, 12, 16, tzinfo=ny))
+        assert [e.summary for e in events] == ["Invite", "Floating", "Local"]
+
+    def test_list_with_one_calendar_comes_back_in_time_order(self, monkeypatch):
+        monkeypatch.setenv("ISTOTA_USER_ID", "alice")
+        args = SimpleNamespace(calendar=self.URL, date="2026-12-15", week=False, start=None,
+                               end=None, tz="America/New_York")
+        with patch("istota.skills.calendar._get_client_from_env", return_value=self._client()), \
+             patch("istota.skills.calendar.resolve_owned_calendar", return_value=self.URL):
+            out = cmd_list(args)
+        assert [e["summary"] for e in out["events"]] == ["Invite", "Floating", "Local"], out["events"]

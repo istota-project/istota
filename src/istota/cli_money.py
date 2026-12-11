@@ -643,6 +643,7 @@ def _compute_section_diff(
             cfg_new.federal_brackets, cfg_new.state_brackets,
             cfg_new.federal_standard_deduction, cfg_new.state_standard_deduction,
             cfg_new.ss_wage_base, cfg_new.ss_rate,
+            cfg_new.medicare_rate, cfg_new.se_taxable_fraction,
         )):
             out.append(("updated", f"year_rates year={cfg_new.tax_year}"))
         for p in cfg_new.se_income_accounts:
@@ -729,11 +730,11 @@ def _apply_section_import(ctx, section: str, data: dict, replace: bool) -> None:
         if replace:
             cfg = _tax_config_for_import(data)
             config_store.save_tax(ctx.db_path, cfg, replace_collections=True,
-                                  write_schedules=True)
+                                  write_overrides=True)
         else:
             cfg = _merge_tax(ctx.db_path, data)
             config_store.save_tax(ctx.db_path, cfg, replace_collections=False,
-                                  write_schedules=True)
+                                  write_overrides=True)
     elif section == "monarch":
         if replace:
             cfg = config_store.monarch_config_from_toml_dict(data)
@@ -853,7 +854,7 @@ def _merge_tax(db_path, data: dict):
     # Coordinates the schedule overrides on `existing` were loaded under. If
     # the incoming TOML moves any of them, those values belong to the *old*
     # coordinates and must not be carried across — `config import` is the one
-    # path that opts into `write_schedules=True`, so carrying them is exactly
+    # path that opts into `write_overrides=True`, so carrying them is exactly
     # the copy-forward this table's filing-status dimension exists to prevent.
     coordinates_moved = (
         existing.tax_year != loaded_year
@@ -865,6 +866,12 @@ def _merge_tax(db_path, data: dict):
         existing.federal_standard_deduction = None
         existing.state_brackets = None
         existing.state_standard_deduction = None
+    # The payroll scalars are keyed on the year alone (ISSUE-1153).
+    if existing.tax_year != loaded_year:
+        existing.ss_wage_base = None
+        existing.ss_rate = None
+        existing.medicare_rate = None
+        existing.se_taxable_fraction = None
 
     for toml_key, attr in rate_field_map.items():
         if toml_key in rates:

@@ -28,6 +28,7 @@ from .dedup import (
     compute_transaction_hash,
     is_sync_correction,
     ledger_transaction_counts,
+    narration_end,
     payee_spellings,
 )
 from .ids import new_txn_id
@@ -988,8 +989,9 @@ def _ledger_has_posting(ledger_path: Path, synced_txn, expected_account: str) ->
             continue
         if target_merchant not in {p.strip() for p in payee_spellings(m.group(2))}:
             continue
-        # Posting block runs until the next blank line or next transaction.
-        body = text[m.end():].split("\n\n", 1)[0]
+        # Posting block runs until the next blank line or next transaction,
+        # counted from past the narration, which can hold a blank line itself.
+        body = text[narration_end(text, m.end()):].split("\n\n", 1)[0]
         for line in body.splitlines():
             stripped = line.strip()
             if not stripped or stripped.startswith(";"):

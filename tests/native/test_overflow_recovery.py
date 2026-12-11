@@ -56,11 +56,13 @@ class _ScriptedProvider:
         self.behaviors = list(behaviors)
         self.calls = 0
         self.prompts: list[str] = []
+        self.requests: list[list] = []
 
     async def stream(
         self, system_prompt, messages, tools, *, model="", max_tokens=16384, **kw
     ) -> AsyncIterator:
         self.calls += 1
+        self.requests.append(list(messages))
         # Record the last user message text (the compaction summary call passes
         # the whole serialized conversation as one user message).
         try:
@@ -135,6 +137,27 @@ class TestRecoveryEndToEnd:
         assert spy["continue"] == 1  # recovery entered exactly once
         # usage spans the recovered segment
         assert result.usage.billed_input_tokens > 0
+
+    def test_the_recovery_request_carries_no_contentless_assistant_turn(self, tmp_path):
+        # ISSUE-1161: the failed turn has no content and no tool calls, and
+        # went on the wire as {"role": "assistant", "content": null}.
+        from istota.llm.openai_compat import OpenAICompatibleProvider
+
+        provider = _ScriptedProvider(
+            [_OVERFLOW, ("done", "SUMMARY"), ("done", "Recovered answer.")]
+        )
+        result = _brain(provider).execute(_req("hi", tmp_path))
+        assert result.success, result.result_text
+        continue_request = provider.requests[-1]
+        wire = [OpenAICompatibleProvider._message_to_wire(m) for m in continue_request]
+        empty = [
+            w for w in wire
+            if w["role"] == "assistant" and not w.get("content") and not w.get("tool_calls")
+        ]
+        assert empty == []
+        # The nudge is not appended after the user's own request.
+        assert [w["role"] for w in wire] == ["user", "user"]
+        assert "hi" in str(wire[-1]["content"])
 
     def test_budget_exhausted_returns_error(self, tmp_path, monkeypatch):
         spy = {"continue": 0}
@@ -317,7 +340,7 @@ class TestBuildRecoveryContext:
     async def test_nudge_appended_when_tail_ends_on_assistant(self, tmp_path):
         transcript = [
             UserMessage(content=[TextContent(text="hi")]),
-            AssistantMessage(content=[TextContent(text="")], stop_reason="error"),
+            AssistantMessage(content=[TextContent(text="partial")], stop_reason="end_turn"),
         ]
         ctx, _outcome = await _build_recovery_context(
             transcript, "sys", None, None, None, _SummaryProvider(), "m", _convert
@@ -337,6 +360,51 @@ class TestBuildRecoveryContext:
             _loop_config(_SummaryProvider(), _convert),
             _sink,
         )
+
+    async def test_the_failed_turn_is_dropped_and_needs_no_nudge(self, tmp_path):
+        # ISSUE-1161: the errored turn is not kept, so the tail ends on the
+        # user's request and continues from it.
+        failed = AssistantMessage(content=[], stop_reason="error", error_message="overflow")
+        transcript = [UserMessage(content=[TextContent(text="hi")]), failed]
+        ctx, _outcome = await _build_recovery_context(
+            transcript, "sys", None, None, None, _SummaryProvider(), "m", _convert
+        )
+        assert failed not in ctx.messages
+        last = ctx.messages[-1]
+        assert isinstance(last, UserMessage)
+        assert last.content[0].text == "hi"
+
+    async def test_a_tail_left_empty_still_ends_on_the_nudge(self, tmp_path):
+        # A large tool result puts the cut past it, onto the failed turn; with
+        # that turn dropped the tail is empty and the summary alone would be
+        # sent with nothing asking the model to go on.
+        from istota.brain.native import _RECOVERY_NUDGE
+        from istota.session.messages import CompactionSummaryMessage
+
+        transcript = [
+            UserMessage(content=[TextContent(text="read the log")]),
+            AssistantMessage(content=[ToolCallContent(id="c", name="Read")], stop_reason="tool_use"),
+            ToolResultMessage(tool_call_id="c", content=[TextContent(text="x" * 200_000)]),
+            AssistantMessage(content=[], stop_reason="error", error_message="overflow"),
+        ]
+        ctx, _outcome = await _build_recovery_context(
+            transcript, "sys", None, None, None, _SummaryProvider(), "m", _convert,
+            keep_recent_tokens=20_000,
+        )
+        assert isinstance(ctx.messages[-2], CompactionSummaryMessage)
+        assert ctx.messages[-1].content[0].text == _RECOVERY_NUDGE
+
+    def test_conversion_drops_errored_and_aborted_turns(self):
+        brain = _brain(_SummaryProvider())
+        kept = AssistantMessage(content=[TextContent(text="ok")], stop_reason="end_turn")
+        msgs = [
+            UserMessage(content=[TextContent(text="hi")]),
+            kept,
+            AssistantMessage(content=[], stop_reason="error", error_message="boom"),
+            AssistantMessage(content=[TextContent(text="half")], stop_reason="aborted"),
+        ]
+        wire = brain._convert_to_llm(msgs)
+        assert [m for m in wire if isinstance(m, AssistantMessage)] == [kept]
 
     async def test_cut_zero_uses_aggressive_fallback(self, tmp_path):
         # Small messages → find_cut_point returns 0 → aggressive fallback. The

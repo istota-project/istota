@@ -148,6 +148,25 @@ def test_numbered_name(stem, ext, n, expected):
     assert numbered_name(stem, ext, n) == expected
 
 
+def test_numbered_name_ends_when_the_extension_alone_is_over_the_budget():
+    from istota.lib.filenames import numbered_name
+    assert numbered_name("a", "." + "x" * 130, 2) == " (2)." + "x" * 130
+
+
+@pytest.mark.parametrize("name,expected", [
+    ("report.pdf", ("report", ".pdf")),
+    ("archive.tar.gz", ("archive.tar", ".gz")),
+    ("Report v1.2 final", ("Report v1.2 final", "")),
+    ("Dr. " + "x" * 130, ("Dr. " + "x" * 130, "")),
+    (".bashrc", (".bashrc", "")),
+    ("Photos", ("Photos", "")),
+    ("a:b.pdf", ("a:b", ".pdf")),
+])
+def test_split_extension_keeps_the_name_and_takes_only_a_real_extension(name, expected):
+    from istota.lib.filenames import split_extension
+    assert split_extension(name) == expected
+
+
 def test_numbered_name_preserves_marker_with_long_unicode_stem():
     from istota.lib.filenames import numbered_name, MAX_NAME_BYTES
     name = numbered_name("界" * 120, ".txt", 100)

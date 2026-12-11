@@ -716,7 +716,7 @@ def _earner_figures(
 ) -> dict:
     """One spouse's annualized income and their own Schedule SE.
 
-    SE income annualizes by 12 / months, keeping a negative YTD negative. W-2
+    SE income annualizes by 12 / months; a loss stays at its YTD figure. W-2
     wages and withholding project from ``months`` to the earner's own
     ``w2_months``, never below YTD. Box 3 left unset is box 1.
     """
@@ -765,7 +765,8 @@ def _annual_liability(
 
     Schedule SE runs per earner; AGI, the Additional Medicare Tax (one
     combined threshold, Form 8959), QBI (one joint figure, so a loss nets
-    against a profit) and the state's starting income run over their sums.
+    against a profit) and the state's starting income run over both.
+    Pennsylvania's gross compensation counts each earner's SE loss as zero.
     """
     earners = {
         "you": _earner_figures(you, months, config, tax_year),
@@ -839,11 +840,16 @@ def _annual_liability(
     # on; California takes AGI, which already carries the half-SE deduction.
     meta = load_tax_rates().state_meta(state_code) if state_code else None
     starts_from = meta.starts_from if meta else "federal_agi"
+    # Pennsylvania's classes: PA-40 Line 9 adds no business loss, and one
+    # spouse's loss cannot offset the other's income: each earner's counts as 0.
+    gross_compensation = sum(
+        e["wages_annualized"] + max(0.0, e["se_income_annualized"]) for e in counted
+    )
     state_agi = state_starting_income(
         starts_from,
         federal_agi=federal_agi,
         federal_taxable_income=fed_taxable,
-        gross_compensation=se_annualized + wages_annualized,
+        gross_compensation=gross_compensation,
     )
     state_result = compute_state_tax(
         state_agi, state_code, filing_status, tax_year, config=config,
@@ -1182,7 +1188,8 @@ def query_se_income(
     5 includes Jan–May. Callers pass the annualization span
     (``annualization_months(...)``) so the queried income period matches the
     period the estimate annualizes from. ``from_month`` is the first month to
-    include. Returns net SE income as a positive number, in USD.
+    include. Returns the signed net in USD: a loss is negative, so it reaches
+    AGI and QBI the way a spouse's typed loss does (Schedule 1, line 3).
 
     A USD posting counts as posted. Any other converts on its own date, at the
     rate the ledger records for it: its cost or ``@`` price (its weight), else
@@ -1241,9 +1248,10 @@ def query_se_income(
                 f"{TAX_CURRENCY} on or before the posting date. Add one so the "
                 f"estimate can count them."
             )
-        return abs(amount)
+        return amount
 
-    # Income accounts are negative in beancount; total() takes the magnitude.
-    revenue = total(config.se_income_accounts, "income")
+    # Income postings are credits (negative), so revenue is the negated sum. A
+    # refund leaving an expense account in credit lowers expenses.
+    revenue = -total(config.se_income_accounts, "income")
     expenses = total(config.se_expense_accounts, "expenses")
-    return float(max(Decimal(0), revenue - expenses))
+    return float(revenue - expenses)
