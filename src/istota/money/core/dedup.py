@@ -96,6 +96,17 @@ def is_sync_correction(content: str, header_end: int) -> bool:
     return unescape_string(narration.group(1)) in SYNC_CORRECTION_NARRATIONS
 
 
+def narration_end(content: str, header_end: int) -> int:
+    """Where the narration of the `LEDGER_HEADER_RE` match ending at ``header_end`` ends.
+
+    A Monarch note can hold a line break, even a blank line, so a reader
+    looking for the postings starts past it (ISSUE-1225). A header with no
+    second string ends where the match does.
+    """
+    narration = _NARRATION_RE.match(content, header_end)
+    return narration.end() if narration else header_end
+
+
 def _first_posting_amount(content: str, header_end: int) -> float | None:
     """The absolute amount of an entry's first posting that names one.
 
@@ -103,11 +114,7 @@ def _first_posting_amount(content: str, header_end: int) -> float | None:
     header line is the narration, and "Order 12 ABC widgets" there read as
     an account, an amount and a currency (ISSUE-1033).
     """
-    # Past the narration first: a note can hold a newline, and its next line
-    # is neither the end of the header nor a posting.
-    narration = _NARRATION_RE.match(content, header_end)
-    if narration:
-        header_end = narration.end()
+    header_end = narration_end(content, header_end)
     line_end = content.find("\n", header_end)
     if line_end == -1:
         return None
