@@ -1308,12 +1308,6 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
     _migrate_web_chat_rooms_peruser(conn)
     _migrate_room_read_state_peruser(conn)
     _migrate_room_members(conn)
-    # After `_migrate_room_members`, not before: the backfill reads
-    # `default_web_room`, whose "a room somebody else reads" arm asks
-    # `list_room_members` — so running it first would see an unfolded membership
-    # table, judge a shared room private, and pin exactly the room ISSUE-473
-    # exists to keep out.
-    _migrate_default_room(conn)
     # Last of the `messages` migrations, so it does not attribute rows the
     # cleanup passes above are about to delete. Ordering only — deliberately not
     # gated on their markers: those re-arm on failure, and blocking attribution
@@ -1337,6 +1331,12 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
     _migrate_room_group(conn)
     _migrate_group_owned_rooms(conn)
     _migrate_room_incognito(conn)
+    # After every migration that shapes a room, since the backfill reads them
+    # all through `default_web_room`: membership (a shared room judged private
+    # is the one ISSUE-473 keeps out), `room_participants` and
+    # `rooms.incognito`. Run before any of them, it failed on every upgrade from
+    # before those existed and pinned a restart later (ISSUE-1254).
+    _migrate_default_room(conn)
     # ISSUE-612. Nothing to backfill: no earlier row recorded its mail.
     _add_columns(conn, "messages", {"outgoing_mail": "TEXT"})
     # Hidden email threads, stage 3. A row from before it renders the card from

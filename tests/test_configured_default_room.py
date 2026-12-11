@@ -8,8 +8,30 @@ resolves a bare surface goes through one of those two, so nothing here reaches
 past them into a per-caller rule.
 """
 
+import sqlite3
+import subprocess
+
+import pytest
+
 from istota import db, user_profiles
 from istota.config import Config, UserConfig
+
+from .support import upgrade
+
+# The upgrade floor, and the last release before `default_room` existed.
+_OLD_RELEASES = [upgrade.read_floor(upgrade.FLOOR_FILE), "v0.40.0"]
+
+
+def _schema_at(tag: str) -> str | None:
+    """`schema.sql` as ``tag`` shipped it, or None when the tag is not in this
+    clone. Applied to an empty file it is that release's fresh database."""
+    result = subprocess.run(
+        ["git", "-C", str(upgrade.REPO), "show", f"{tag}:schema.sql"],
+        capture_output=True, text=True, timeout=60,
+    )
+    if result.returncode != 0:
+        return None
+    return result.stdout
 
 
 def _config(tmp_path) -> Config:
@@ -330,6 +352,50 @@ class TestTheBackfill:
         # And the provisioning path is untouched.
         with db.get_db(config.db_path) as conn:
             assert db.ensure_default_web_chat_room(conn, "alice").name == "general"
+
+    @pytest.mark.parametrize("tag", _OLD_RELEASES)
+    def test_it_lands_on_the_first_boot_of_an_upgrade(self, tmp_path, caplog, tag):
+        """ISSUE-1254. The tests above start from a current schema, so they
+        cannot see an order problem in the migration chain: from a release
+        before the columns the backfill reads, it used to fail on the upgrade
+        boot and land a restart later, pinning whatever the heuristic said then."""
+        schema = _schema_at(tag)
+        if schema is None:
+            pytest.skip(f"{tag} does not resolve in this clone")
+        path = tmp_path / "istota.db"
+        conn = sqlite3.connect(path)
+        conn.executescript(schema)
+        conn.execute("INSERT INTO user_profiles (user_id) VALUES ('alice')")
+        conn.execute(
+            "INSERT INTO web_chat_rooms (user_id, token, name) "
+            "VALUES ('alice', 'room-general', 'general')"
+        )
+        conn.execute(
+            "INSERT INTO rooms (token, user_id, name, origin) "
+            "VALUES ('room-general', 'alice', 'general', 'web')"
+        )
+        conn.execute(
+            "INSERT INTO room_bindings (room_token, surface, surface_ref) "
+            "VALUES ('room-general', 'web', 'room-general')"
+        )
+        conn.execute(
+            "INSERT INTO room_members (room_token, user_id) VALUES ('room-general', 'alice')"
+        )
+        conn.commit()
+        conn.close()
+
+        db.init_db(path)
+
+        assert "default_room backfill failed" not in caplog.text
+        with db.get_db(path) as conn:
+            marker = conn.execute(
+                "SELECT 1 FROM _migration_state WHERE name = 'default_room_v1'"
+            ).fetchone()
+            pinned = conn.execute(
+                "SELECT default_room FROM user_profiles WHERE user_id = 'alice'"
+            ).fetchone()[0]
+        assert marker is not None
+        assert pinned == "room-general"
 
     def test_it_runs_once(self, tmp_path):
         config = _config(tmp_path)
