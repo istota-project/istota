@@ -101,6 +101,18 @@ def sandbox():
         proc.wait(timeout=10)
 
 
+def _host_tmp_used() -> int:
+    return sum(
+        m.used_bytes for m in host_pressure.read_tmpfs_usage() if m.mount_point == "/tmp"
+    )
+
+
+@pytest.fixture
+def host_tmp_before() -> int:
+    """The host `/tmp`'s usage before the sandbox starts; name it before `sandbox`."""
+    return _host_tmp_used()
+
+
 class TestAgainstARealSandbox:
     def test_the_recorded_pid_is_not_the_one_holding_the_tmpfs(self, sandbox):
         """The assumption the fixture-tree tests cannot check, asserted directly.
@@ -136,17 +148,20 @@ class TestAgainstARealSandbox:
         assert row.name == "309264"
         assert row.used_bytes >= PAYLOAD_MB * 1024 * 1024
 
-    def test_that_usage_is_invisible_to_the_host_mount_table(self, sandbox):
+    def test_that_usage_is_invisible_to_the_host_mount_table(self, host_tmp_before, sandbox):
         """The other half of the diagnosis: this is memory no amount of reading
         the daemon's own mounts would have found, which is why it landed in the
-        residue with nothing to name it."""
-        host_tmpfs = host_pressure.read_tmpfs_usage()
+        residue with nothing to name it.
+
+        Measured as growth, not as a total: the Linux tier's own `/tmp` is a
+        tmpfs holding every worker's `tmp_path`, which passes the payload's size
+        in a full run with no sandbox involved."""
+        grown = _host_tmp_used() - host_tmp_before
 
         payload_bytes = PAYLOAD_MB * 1024 * 1024
-        assert not any(
-            m.mount_point == "/tmp" and m.used_bytes >= payload_bytes
-            for m in host_tmpfs
-        ), "the sandbox payload showed up in the host mount table; fixture is not isolating"
+        assert grown < payload_bytes, (
+            "the sandbox payload showed up in the host mount table; fixture is not isolating"
+        )
 
     def test_the_snapshot_names_the_task(self, sandbox):
         text = host_pressure.snapshot(task_pids=[(309264, sandbox.pid)], containers=[])
