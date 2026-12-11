@@ -127,8 +127,9 @@ istota_host_env_extra: {}
 # --- The stack's .env --------------------------------------------------------
 # browser, signaling, location, whatsapp-baileys
 istota_compose_profiles: []
-# The keys `istota setup` owns in .env. istota-stack owns ISTOTA_TAG and
-# ISTOTA_PREVIOUS_TAG; every other line is left as it is.
+# The keys `istota setup` owns in .env. istota-stack owns ISTOTA_TAG,
+# ISTOTA_PREVIOUS_TAG, their _UNSIGNED marks and their _OBJECT pins; every
+# other line is left as it is.
 istota_stack_env:
   COMPOSE_PROJECT_NAME: istota
   COMPOSE_PROFILES: "{{ istota_compose_profiles | join(',') }}"

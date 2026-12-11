@@ -18,7 +18,7 @@ As root, on the machine:
 curl -fsSL https://raw.githubusercontent.com/istota-project/istota/main/install.sh | sudo bash -s -- --server
 ```
 
-This installs the newest release: the highest `vX.Y.Z` tag in the repository. The installer checks the tag's signature against the project's release signing key, which it carries (`host/release-signing-key.pub`), and refuses a branch, an unsigned tag or a tag signed by another key. If the newest tag fails that check, it stops and installs nothing; it never falls back to an older one. Two flags override the defaults: `--tag vX.Y.Z` installs a specific release, and `--signing-key 'ssh-ed25519 AAAA...'` names another key, for a fork's releases. The key is written to `/srv/app/istota/host.env` on the first run, and every later update is checked against that key.
+This installs the newest release: the highest `vX.Y.Z` tag in the repository. The installer checks the tag's signature against the project's release signing key, which it carries (`host/release-signing-key.pub`), and refuses a branch, an unsigned tag or a tag signed by another key. If the newest tag fails that check, it stops and installs nothing; it never falls back to an older one. Two flags override the defaults: `--tag vX.Y.Z` installs a specific release, and `--signing-key 'ssh-ed25519 AAAA...'` names another key, for a fork's releases. The key is written to `/srv/app/istota/host.env` on the first run, and every later update is checked against that key, or against the key a signed release key rotation moves it to.
 
 Read the installer before piping it into a shell:
 
@@ -42,7 +42,7 @@ The key's fingerprint is `SHA256:msQ02X7UFfotEHfGWtElonM/WEQxCXCMBdLhBAjsX88`. T
 awk '{print $3, $4}' /srv/app/istota/allowed_signers | ssh-keygen -lf -
 ```
 
-`ssh-keygen -lf` cannot read `allowed_signers` itself, so the command takes the key out of it first. [Security](../deployment/security.md#release-signing) says what the key protects.
+`ssh-keygen -lf` cannot read `allowed_signers` itself, so the command takes the key out of it first. `istota-stack release-key` prints the fingerprint too. [Security](../deployment/security.md#release-signing) says what the key protects.
 
 ## What the wizard asks
 

@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Assignments can be steered from your own WhatsApp chat, and paused by SMS.** Your private WhatsApp chat can do everything your private web or Talk chat can. By SMS you can pause an assignment and read it, since a text message's sender can be faked; anything else by SMS is refused with a pointer to web, Talk or WhatsApp. Each assignment also has a home room, the private chat you approved it in, which you can change from chat or from the picker on the Assignments page. A reply there, such as "done", is told which assignment has a notice open in that room, or which notice it quotes, so the bot no longer has to guess. Its notices are posted there in full, the bell keeps a copy, and Open in chat and the Assignments page point to it.
 - **Admins can set what a user's texts may use.** The user editor on Admin, Users has an "Also available to text messages" picker under the SMS number, like the one for mail from others. It names what every text keeps, offers the same skills as the user's own Text messages card, and never lists a skill a text may not have.
+- **A release can move installs to a new release key on its own.** When the key a machine trusts signs off on its successor, `istota-stack update` trusts the new key once the release verifies against it. `rollback` still returns to releases signed by the old key, and no restore, role run or reinstall puts a retired key back. See docs/deployment/security.md.
 
 ### Fixed
 

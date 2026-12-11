@@ -4,7 +4,7 @@
 
 The role is thin. It writes the inputs `host/provision.sh` and `istota-stack` read, then calls them:
 
-- `host.env`, the stack's `.env` keys that `istota setup` owns, and `rclone.conf` for full Nextcloud integration
+- `host.env`, the stack's `.env` keys that `istota setup` owns, and `rclone.conf` for full Nextcloud integration. `RELEASE_SIGNING_KEY` is the exception: the role writes it only before the VM can answer `istota-stack release-key`, since a release key rotation can move a VM past `istota_release_signing_key`. After that, the VM's own key or a key it retired changes nothing, and any other key is trusted with `istota-stack trust-signer` (see `ansible/README.md`)
 - `provision.sh`, when what it acts on (`host.env`, `rclone.conf`, `.env`'s `COMPOSE_PROFILES`, the checkout's commit) differs from what its last successful run recorded, so a play that died partway still provisions on the next
 - one file per deployment secret, and the admins file, written as uid 10001 through `istota-stack put-files`
 - the update: with `istota_update_mode: release` (the default), `istota-stack update <tag>` only when `istota_release` differs from the deployed tag; with `istota_update_mode: latest`, `istota-stack update --unsigned latest` only when `istota-stack latest-tag` names a different `main-<hex>` than the one deployed. `latest` verifies nothing and needs no signing key. `--tags istota_update` runs only the update and waits for the stack to be healthy, and `-e istota_update_force=true` runs it even when nothing moved
