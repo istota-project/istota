@@ -479,12 +479,17 @@ def _claim_announcements(config, limit: int) -> list[dict]:
             " AND rp.host_user_id IS NOT NULL)) "
             "AND NOT EXISTS (SELECT 1 FROM room_bindings b WHERE "
             "b.room_token = p.room_token AND b.surface = 'email') "
-            "ORDER BY p.room_token LIMIT ?",
-            (limit,),
+            "ORDER BY p.room_token",
         ).fetchall()]
-        # A room that cannot be announced yet (no host present) is skipped on
-        # a read, so it costs no write lock each tick.
-        for token in [t for t in due if needs_announcement(conn, t)]:
+        # The query is looser than `needs_announcement`, so `limit` counts
+        # claims, not candidates: rooms that cannot be announced yet (no host
+        # present) would otherwise fill it every tick (ISSUE-1201). They are
+        # skipped on a read, so they cost no write lock.
+        for token in due:
+            if len(claims) >= limit:
+                break
+            if not needs_announcement(conn, token):
+                continue
             with write_transaction(conn):
                 if not needs_announcement(conn, token):
                     continue
