@@ -445,6 +445,148 @@ class TestParseItip:
     def test_garbage_is_none(self, raw):
         assert itip.parse_itip(raw) is None
 
+    def test_a_reply_parses_to_its_scalar_fields_and_no_components(self):
+        assert itip.parse_itip(_reply_ics()) == itip.ItipMessage(
+            method="REPLY", uid=UID, sequence=0, organizer=BOT,
+            attendees=((OWNER_ADDR, "ACCEPTED"),), summary="Tax review",
+            dtstart="2026-10-29T13:00:00Z", dtend="2026-10-29T15:00:00Z",
+        )
+
+    def test_a_series_yields_every_component_as_an_allowlisted_copy(self):
+        parsed = itip.parse_itip(_series_ics())
+        assert parsed.method == "REQUEST" and parsed.uid == OTHER_UID
+        assert parsed.dtstart == "2026-11-02T14:00:00Z"
+        keys = [c.recurrence_id for c in parsed.components]
+        assert keys == [None, "2026-11-09T14:00:00Z", "2026-11-16T15:00:00Z"]
+        master = parsed.components[0]
+        assert (master.sequence, master.dtstamp, master.cancelled, master.this_and_future) == (
+            2, "2026-10-26T09:00:00Z", False, False)
+        text = master.ical.decode()
+        assert "RRULE:FREQ=WEEKLY" in text and "RDATE" in text and "EXDATE" in text
+        assert "DTSTART;TZID=America/New_York:20261102T090000" in text
+        for component in parsed.components:
+            ics = component.ical.decode()
+            assert ics.startswith("BEGIN:VEVENT")
+            for absent in ("ATTENDEE", "ORGANIZER", "VALARM", "X-SECRET", "CONTACT"):
+                assert absent not in ics
+            assert f"UID:{OTHER_UID}" in ics
+
+    def test_another_uid_or_organizer_is_dropped_and_a_missing_organizer_kept(self):
+        parsed = itip.parse_itip(_series_ics(overrides=[
+            {"rid": "RECURRENCE-ID:20261109T140000Z", "uid": "someone-else@example.com"},
+            {"rid": "RECURRENCE-ID:20261116T140000Z", "organizer": STRANGER},
+            {"rid": "RECURRENCE-ID:20261123T140000Z", "organizer": None},
+        ]))
+        assert [c.recurrence_id for c in parsed.components] == [None, "2026-11-23T14:00:00Z"]
+
+    def test_this_and_future_is_read(self):
+        parsed = itip.parse_itip(_series_ics(overrides=[
+            {"rid": "RECURRENCE-ID;RANGE=THISANDFUTURE;TZID=America/New_York:20261116T090000"},
+        ]))
+        (override,) = [c for c in parsed.components if c.recurrence_id]
+        assert override.this_and_future and override.recurrence_id == "2026-11-16T14:00:00Z"
+        assert "RANGE=THISANDFUTURE" in override.ical.decode()
+
+    def test_one_occurrence_spelled_two_ways_keeps_the_later(self):
+        parsed = itip.parse_itip(_series_ics(overrides=[
+            {"rid": "RECURRENCE-ID;TZID=America/New_York:20261109T090000", "summary": "first"},
+            {"rid": "RECURRENCE-ID:20261109T140000Z", "summary": "second"},
+        ]))
+        (override,) = [c for c in parsed.components if c.recurrence_id]
+        assert "SUMMARY:second" in override.ical.decode()
+
+    def test_every_component_of_a_cancel_is_cancelled(self):
+        parsed = itip.parse_itip(_series_ics(method="CANCEL", master=False, overrides=[
+            {"rid": "RECURRENCE-ID;TZID=America/New_York:20261109T090000"},
+        ]))
+        assert parsed.method == "CANCEL"
+        (override,) = parsed.components
+        assert override.cancelled and override.recurrence_id == "2026-11-09T14:00:00Z"
+        assert "STATUS:CANCELLED" in override.ical.decode()
+        request = itip.parse_itip(_series_ics())
+        assert not any(c.cancelled for c in request.components)
+
+    def test_only_named_timezones_are_kept(self):
+        parsed = itip.parse_itip(_series_ics(extra_zones=("Europe/Paris",)))
+        assert [tzid for tzid, _ in parsed.timezones] == ["America/New_York"]
+        assert parsed.timezones[0][1].startswith(b"BEGIN:VTIMEZONE")
+        exdate_only = itip.parse_itip(_series_ics(
+            tzid_start=False, extra_zones=("Europe/Paris",), overrides=(),
+            exdate="EXDATE;TZID=Europe/Paris:20261109T150000"))
+        assert [tzid for tzid, _ in exdate_only.timezones] == ["Europe/Paris"]
+
+    def test_component_text_is_bounded(self):
+        parsed = itip.parse_itip(_series_ics(summary="x" * 5000 + "\x07"))
+        vevent = icalendar.Event.from_ical(parsed.components[0].ical)
+        assert len(str(vevent["SUMMARY"])) == events.SUMMARY_MAX_CHARS
+        assert set(str(vevent["SUMMARY"])) == {"x"}
+
+
+_NEW_YORK = [
+    "BEGIN:VTIMEZONE", "TZID:America/New_York",
+    "BEGIN:DAYLIGHT", "DTSTART:20070311T020000", "TZOFFSETFROM:-0500", "TZOFFSETTO:-0400",
+    "RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=2SU", "TZNAME:EDT", "END:DAYLIGHT",
+    "BEGIN:STANDARD", "DTSTART:20071104T020000", "TZOFFSETFROM:-0400", "TZOFFSETTO:-0500",
+    "RRULE:FREQ=YEARLY;BYMONTH=11;BYDAY=1SU", "TZNAME:EST", "END:STANDARD",
+    "END:VTIMEZONE",
+]
+
+
+def _zone(tzid: str) -> list[str]:
+    if tzid == "America/New_York":
+        return list(_NEW_YORK)
+    return [
+        "BEGIN:VTIMEZONE", f"TZID:{tzid}",
+        "BEGIN:STANDARD", "DTSTART:19701025T030000", "TZOFFSETFROM:+0200", "TZOFFSETTO:+0100",
+        "RRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU", "END:STANDARD",
+        "END:VTIMEZONE",
+    ]
+
+
+_DEFAULT_OVERRIDES = (
+    {"rid": "RECURRENCE-ID;TZID=America/New_York:20261109T090000"},
+    {"rid": "RECURRENCE-ID:20261116T150000Z", "organizer": None},
+)
+
+
+def _series_ics(*, method="REQUEST", master=True, overrides=_DEFAULT_OVERRIDES,
+                summary="Standup", tzid_start=True, extra_zones=(),
+                exdate="EXDATE;TZID=America/New_York:20261123T090000") -> bytes:
+    """A weekly series as RFC 5546 section 4.4 shapes one: master, overrides, its zone."""
+    lines = ["BEGIN:VCALENDAR", "PRODID:-//Example Corp.//Calendar Server//EN", "VERSION:2.0",
+             f"METHOD:{method}"]
+    lines += _zone("America/New_York")
+    for tzid in extra_zones:
+        lines += _zone(tzid)
+    if master:
+        start = ("DTSTART;TZID=America/New_York:20261102T090000" if tzid_start
+                 else "DTSTART:20261102T140000Z")
+        end = ("DTEND;TZID=America/New_York:20261102T093000" if tzid_start
+               else "DTEND:20261102T143000Z")
+        lines += [
+            "BEGIN:VEVENT", f"UID:{OTHER_UID}", "SEQUENCE:2", "DTSTAMP:20261026T090000Z",
+            start, end, "RRULE:FREQ=WEEKLY;BYDAY=MO", "RDATE:20261205T150000Z", exdate,
+            f"SUMMARY:{summary}", "LOCATION:Room 2", "STATUS:CONFIRMED",
+            f"ORGANIZER;CN=Dana:mailto:{CORRESPONDENT}",
+            f"ATTENDEE;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:{OWNER_ADDR}",
+            "ATTENDEE;PARTSTAT=ACCEPTED:mailto:erin@example.com",
+            "CONTACT:Dana, +1-555-0100", "X-SECRET:internal",
+            "BEGIN:VALARM", "ACTION:DISPLAY", "TRIGGER:-PT15M", "DESCRIPTION:Reminder",
+            "END:VALARM",
+            "END:VEVENT",
+        ]
+    for override in overrides:
+        organizer = override.get("organizer", CORRESPONDENT)
+        lines += ["BEGIN:VEVENT", f"UID:{override.get('uid', OTHER_UID)}", "SEQUENCE:2",
+                  "DTSTAMP:20261027T090000Z", override["rid"],
+                  "DTSTART:20261110T150000Z", "DTEND:20261110T153000Z",
+                  f"SUMMARY:{override.get('summary', 'Standup (moved)')}"]
+        if organizer:
+            lines.append(f"ORGANIZER:mailto:{organizer}")
+        lines += [f"ATTENDEE:mailto:{OWNER_ADDR}", "END:VEVENT"]
+    lines += ["END:VCALENDAR", ""]
+    return "\r\n".join(lines).encode()
+
 
 # --- the inbound path ------------------------------------------------------
 

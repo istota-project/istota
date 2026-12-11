@@ -56,6 +56,23 @@ _UID_MAX_CHARS = 255
 _CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f\u0085\u2028\u2029]")
 
 
+_MAX_TIMEZONES = 8
+_STATUSES = ("TENTATIVE", "CONFIRMED", "CANCELLED")
+_ZONED_PROPERTIES = ("DTSTART", "DTEND", "RECURRENCE-ID", "RDATE", "EXDATE")
+
+
+@dataclass(frozen=True)
+class InvitationComponent:
+    """One VEVENT of a ``REQUEST`` or ``CANCEL``: the master or one override."""
+
+    recurrence_id: str | None   # `_stored_time` form: UTC ``...Z``, a date, or floating; None for the master
+    this_and_future: bool       # RECURRENCE-ID;RANGE=THISANDFUTURE
+    sequence: int
+    dtstamp: str | None         # UTC ``...Z``, None when absent or unreadable
+    cancelled: bool             # STATUS:CANCELLED, or any component of a CANCEL
+    ical: bytes                 # the allowlisted VEVENT, serialized
+
+
 @dataclass(frozen=True)
 class ItipMessage:
     method: str
@@ -69,6 +86,8 @@ class ItipMessage:
     dtstart: str | None = None
     dtend: str | None = None
     all_day: bool = False
+    components: tuple[InvitationComponent, ...] = ()
+    timezones: tuple[tuple[str, bytes], ...] = ()   # (TZID, serialized VTIMEZONE)
 
 
 # --- parsing ---------------------------------------------------------------
@@ -128,11 +147,119 @@ def _attendees(vevent) -> tuple[tuple[str, str | None], ...]:
     return tuple(found)
 
 
+def _sequence(vevent) -> int:
+    try:
+        return max(0, min(int(str(vevent.get("SEQUENCE", 0))), 2**31 - 1))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _component_copy(vevent, *, uid: str, sequence: int, cancelled: bool) -> bytes:
+    """The allowlisted copy of one VEVENT that the store keeps.
+
+    ``ORGANIZER`` (the row's sender says it), ``ATTENDEE`` lists, ``VALARM``s
+    and every property not named here are left behind.
+    """
+    from icalendar import Event
+
+    copy = Event()
+    copy.add("uid", uid)
+    copy.add("sequence", sequence)
+    for name in ("DTSTAMP", "DTSTART", "DTEND", "DURATION", "RRULE", "RDATE", "EXDATE",
+                 "RECURRENCE-ID"):
+        if name in vevent:
+            copy[name] = vevent[name]
+    status = str(vevent.get("STATUS", "") or "").strip().upper()
+    if cancelled:
+        status = "CANCELLED"
+    if status in _STATUSES:
+        copy.add("status", status)
+    for name, limit, multiline in (
+        ("SUMMARY", events.SUMMARY_MAX_CHARS, False),
+        ("DESCRIPTION", events.DESCRIPTION_MAX_CHARS, True),
+        ("LOCATION", events.LOCATION_MAX_CHARS, False),
+    ):
+        text = _text(vevent.get(name), limit, multiline=multiline)
+        if text is not None:
+            copy.add(name.lower(), text)
+    return copy.to_ical()
+
+
+def _tzids(vevent) -> set[str]:
+    """Every ``TZID`` a component's times name."""
+    found = set()
+    for name in _ZONED_PROPERTIES:
+        raw = vevent.get(name)
+        if raw is None:
+            continue
+        for item in raw if isinstance(raw, list) else [raw]:
+            tzid = (getattr(item, "params", None) or {}).get("TZID")
+            if tzid:
+                found.add(str(tzid))
+    return found
+
+
+def _components(cal, method: str, uid: str, organizer: str | None,
+                ) -> tuple[tuple[InvitationComponent, ...], tuple[tuple[str, bytes], ...]]:
+    """The message's VEVENTs for ``uid`` and ``organizer``, and the zones they name."""
+    kept: dict[str | None, InvitationComponent] = {}
+    named: set[str] = set()
+    for vevent in cal.walk("VEVENT"):
+        if str(vevent.get("UID", "") or "").strip() != uid:
+            continue
+        if vevent.get("ORGANIZER") is not None and _address(vevent.get("ORGANIZER")) != organizer:
+            continue
+        try:
+            raw_rid = vevent.get("RECURRENCE-ID")
+            recurrence_id = None
+            this_and_future = False
+            if raw_rid is not None:
+                recurrence_id, _ = _stored_time(raw_rid)
+                if recurrence_id is None:
+                    # An override we cannot place must not be taken for the master.
+                    continue
+                params = getattr(raw_rid, "params", None) or {}
+                this_and_future = str(params.get("RANGE", "") or "").strip().upper() == "THISANDFUTURE"
+            sequence = _sequence(vevent)
+            dtstamp, _ = _stored_time(vevent.get("DTSTAMP"))
+            if dtstamp is not None and not dtstamp.endswith("Z"):
+                dtstamp = None
+            cancelled = (method == "CANCEL"
+                         or str(vevent.get("STATUS", "") or "").strip().upper() == "CANCELLED")
+            component = InvitationComponent(
+                recurrence_id=recurrence_id, this_and_future=this_and_future,
+                sequence=sequence, dtstamp=dtstamp, cancelled=cancelled,
+                ical=_component_copy(vevent, uid=uid, sequence=sequence, cancelled=cancelled),
+            )
+            zones = _tzids(vevent)
+        except Exception:  # noqa: BLE001 - one unreadable VEVENT leaves the rest standing
+            continue
+        # The later of two spellings of one occurrence wins.
+        kept.pop(recurrence_id, None)
+        kept[recurrence_id] = component
+        named |= zones
+
+    timezones: dict[str, bytes] = {}
+    for vtimezone in cal.walk("VTIMEZONE"):
+        tzid = str(vtimezone.get("TZID", "") or "").strip()
+        if (not tzid or tzid not in named or len(tzid) > _UID_MAX_CHARS
+                or _CONTROL_RE.search(tzid)):
+            continue
+        if tzid not in timezones and len(timezones) >= _MAX_TIMEZONES:
+            continue
+        timezones[tzid] = vtimezone.to_ical()
+    master = [kept.pop(None)] if None in kept else []
+    return tuple(master + list(kept.values())), tuple(timezones.items())
+
+
 def parse_itip(part: bytes) -> ItipMessage | None:
     """One calendar part as an iTIP message, or None when it is not one we read.
 
     Only ``REQUEST``, ``REPLY`` and ``CANCEL`` with a ``VEVENT`` carrying a
-    ``UID``. A recurring series' master is preferred over an override. Never raises.
+    ``UID``. The scalar fields are a recurring series' master's, else the first
+    override's. A ``REQUEST`` or ``CANCEL`` also carries every VEVENT with that
+    UID and organizer as an allowlisted `InvitationComponent`, and the
+    ``VTIMEZONE``s they name. Never raises.
     """
     if not isinstance(part, (bytes, bytearray)) or not part or len(part) > MAX_PART_BYTES:
         return None
@@ -153,21 +280,23 @@ def parse_itip(part: bytes) -> ItipMessage | None:
         uid = str(vevent.get("UID", "") or "").strip()
         if not uid or len(uid) > _UID_MAX_CHARS or _CONTROL_RE.search(uid) or "\n" in uid:
             return None
-        try:
-            sequence = max(0, min(int(str(vevent.get("SEQUENCE", 0))), 2**31 - 1))
-        except (TypeError, ValueError):
-            sequence = 0
+        sequence = _sequence(vevent)
         dtstart, all_day = _stored_time(vevent.get("DTSTART"))
         dtend, _ = _stored_time(vevent.get("DTEND"))
+        organizer = _address(vevent.get("ORGANIZER"))
+        components, timezones = ((), ())
+        if method != "REPLY":
+            components, timezones = _components(cal, method, uid, organizer)
         return ItipMessage(
             method=method, uid=uid, sequence=sequence,
-            organizer=_address(vevent.get("ORGANIZER")),
+            organizer=organizer,
             attendees=_attendees(vevent),
             summary=_text(vevent.get("SUMMARY"), events.SUMMARY_MAX_CHARS),
             description=_text(vevent.get("DESCRIPTION"), events.DESCRIPTION_MAX_CHARS,
                               multiline=True),
             location=_text(vevent.get("LOCATION"), events.LOCATION_MAX_CHARS),
             dtstart=dtstart, dtend=dtend, all_day=all_day,
+            components=components, timezones=timezones,
         )
     except Exception:  # noqa: BLE001 - third-party bytes; anything unreadable is not iTIP
         return None
