@@ -335,6 +335,9 @@ CREATE INDEX IF NOT EXISTS idx_processed_emails_task_id ON processed_emails(task
 -- was stood up. Without this the steady-state no-op prune is a full scan a
 -- minute, under a write transaction on the DB the dispatch loop shares.
 CREATE INDEX IF NOT EXISTS idx_processed_emails_processed_at ON processed_emails(processed_at);
+-- The thread-room rung looks a message's ids up here (`threads._token_by_stored_mail`),
+-- for every polled mail and, since ISSUE-1143, every message a mailbox read scopes.
+CREATE INDEX IF NOT EXISTS idx_processed_emails_message_id ON processed_emails(message_id);
 
 -- Inbound email poll cursor, one row per polled folder (ISSUE-250). The poll
 -- used to fetch the newest 50 messages in the folder and dedupe afterwards,
