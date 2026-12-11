@@ -384,6 +384,90 @@ class TestSplitMessage:
         )
 
 
+_CODE = "\n".join(f"line_{i} = compute({i})" for i in range(400))
+_SCRIPT = "Here is the script:\n\n```python\n" + _CODE + "\n```\n\nRun it with `python x.py`."
+
+
+def _fences(part: str) -> int:
+    return sum(1 for line in part.splitlines() if line.lstrip().startswith("```"))
+
+
+class TestSplitInsideACodeBlock:
+    """ISSUE-1236: a cut inside a fenced block left each part unbalanced."""
+
+    def test_every_part_is_balanced(self):
+        parts = split_message(_SCRIPT, 4000)
+        assert len(parts) > 1
+        assert [_fences(p) % 2 for p in parts] == [0] * len(parts)
+
+    def test_the_cut_closes_and_reopens_the_fence(self):
+        parts = split_message(_SCRIPT, 4000)
+        first, second = parts[0].splitlines(), parts[1].splitlines()
+        # The page marker sits after the closing fence, on its own line.
+        assert first[-2:] == ["```", f"(1/{len(parts)})"]
+        assert second[0] == "```python"
+
+    def test_the_code_survives_the_split(self):
+        parts = split_message(_SCRIPT, 4000)
+        code = [
+            line for p in parts for line in p.splitlines()
+            if line.startswith("line_")
+        ]
+        assert code == _CODE.splitlines()
+
+    def test_every_part_fits(self):
+        for p in split_message(_SCRIPT, 4000):
+            assert len(p) <= 4000
+
+    def test_a_block_starting_late_moves_to_the_next_part(self):
+        prose = " ".join(f"Sentence number {i} is here." for i in range(110))
+        # One newline before the fence: no paragraph break to cut on.
+        text = prose + "\n```python\n" + "\n".join(_CODE.splitlines()[:150]) + "\n```"
+        parts = split_message(text, 4000)
+        assert "```" not in parts[0]
+        assert parts[1].startswith("```python")
+
+    def test_a_part_ending_on_a_fence_keeps_the_marker_off_it(self):
+        block = "```\n" + "x = 1\n" * 300 + "```"
+        text = block + "\n\n" + "after " * 400
+        parts = split_message(text, 2000)
+        assert len(parts) > 1
+        fence_lines = [
+            line for p in parts for line in p.splitlines() if line.startswith("```")
+        ]
+        assert fence_lines and all(line == "```" for line in fence_lines), fence_lines
+
+    def test_a_mid_line_cut_before_a_trailing_fence_run_is_not_a_closer(self):
+        # A hard cut lands just before the ``` that ends a long code line.
+        text = "```\n" + "a" * 982 + "```" + "\nmore code\n```\n\nafter prose"
+        parts = split_message(text, 1000)
+        assert [_fences(p) % 2 for p in parts] == [0] * len(parts)
+        assert "more code" in parts[-1]
+        assert parts[-1].splitlines()[0] == "```"
+
+    def test_the_closing_line_is_inside_the_budget(self):
+        # A newline at 98 leaves no room for "\n```" under a budget of 100.
+        text = "```\n" + "x" * 94 + "\n" + "\n".join(["y" * 9] * 30) + "\n```"
+        parts = split_message(text, 110)
+        assert [_fences(p) % 2 for p in parts] == [0] * len(parts)
+        for p in parts:
+            body = p.rsplit("\n", 1)[0] if p.endswith(")") and "\n(" in p else p
+            assert len(body) <= 100, body
+
+    @pytest.mark.parametrize("limit", [1, 5, 10, 20, 30, 40])
+    def test_a_tiny_limit_with_a_fence_terminates(self, limit):
+        parts = split_message("```python\nprint(1)\nprint(2)\n```\ndone.", max_length=limit)
+        assert parts
+        assert "" not in parts
+
+
+class TestSplitTail:
+    def test_the_last_part_fits_with_its_marker(self):
+        # The tail used to be kept whole up to max_length, then marked past it.
+        for p in split_message("x" * 7985, 4000):
+            assert len(p) <= 4000
+
+
 class TestSendMessageReferenceId:
     @pytest.mark.asyncio
     async def test_reference_id_included_in_body(self, client):

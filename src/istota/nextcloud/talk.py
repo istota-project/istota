@@ -945,12 +945,110 @@ async def transient_client(config: Config):
         await client.aclose()
 
 
+_FENCE_LINE = re.compile(r"^( {0,3})(`{3,}|~{3,})(.*)$")
+
+
+def _cut_point(text: str, limit: int) -> int:
+    """Where to cut ``text`` so the part before it fits in ``limit``.
+
+    A paragraph break, then a newline, then a sentence end, each only in the
+    second half of the chunk, and a hard cut as the last resort.
+    """
+    chunk = text[:limit]
+    split_pos = chunk.rfind("\n\n")
+
+    if split_pos < limit // 2:
+        split_pos = chunk.rfind("\n")
+
+    if split_pos < limit // 2:
+        for sep in (". ", "! ", "? "):
+            pos = chunk.rfind(sep)
+            if pos >= limit // 2:
+                split_pos = pos + len(sep) - 1  # include the punctuation
+                break
+
+    if split_pos < limit // 2:
+        split_pos = limit
+
+    # Never zero, whatever the branches above decided. Only reachable once
+    # `limit` is 1 or less, the degenerate regime `split_message` floors; the
+    # two together are what stop a small `max_length` hanging the caller
+    # rather than splitting badly.
+    return max(split_pos, 1)
+
+
+def _open_fence(text: str) -> tuple[int, str, str] | None:
+    """The code fence still open at the end of ``text``, or None.
+
+    Returns the offset of its opening line, that line, and the line that
+    closes it. Pairing follows CommonMark: the closer uses the opener's
+    character, is at least as long, and carries no info string, and a
+    backtick fence's info string holds no backtick. Two other copies of the
+    pairing serve other purposes: ``lib.markdown_headings.closed_fence_lines``
+    ignores an unclosed fence by design, and ``lib.markdown_plain`` strips
+    fences; neither applies the backtick rule. An unclosed fence counts here,
+    because Talk renders it as code to the end of the part.
+    """
+    open_at: int | None = None
+    opener_line = closer = ""
+    offset = 0
+    for line in text.splitlines(keepends=True):
+        m = _FENCE_LINE.match(line.rstrip("\n"))
+        if m is not None:
+            indent, run, rest = m.groups()
+            if open_at is None:
+                # A backtick fence's info string may not hold a backtick.
+                if not (run[0] == "`" and "`" in rest):
+                    open_at, opener_line, closer = offset, line.rstrip("\n"), indent + run
+            elif run[0] == closer.lstrip()[0] and len(run) >= len(closer.lstrip()) \
+                    and not rest.strip():
+                open_at = None
+        offset += len(line)
+    if open_at is None:
+        return None
+    return open_at, opener_line, closer
+
+
+def _closes(line: str, closer: str) -> bool:
+    m = _FENCE_LINE.match(line)
+    return (
+        m is not None
+        and m.group(2)[0] == closer.lstrip()[0]
+        and len(m.group(2)) >= len(closer.lstrip())
+        and not m.group(3).strip()
+    )
+
+
+def _at_line_break(text: str, pos: int) -> bool:
+    return "\n" in text[max(pos - 1, 0):pos + 1]
+
+
+def _off_a_fence_run(text: str, pos: int) -> int:
+    """Move a mid-line cut back until the rest of its line is not a fence.
+
+    The text after a cut starts a line of its own in the next part, so a hard
+    cut just before the ``` that ends a long code line would turn it into a
+    closing fence.
+    """
+    while (
+        pos > 1
+        and not _at_line_break(text, pos)
+        and _FENCE_LINE.match(text[pos:].split("\n", 1)[0])
+    ):
+        pos -= 1
+    return pos
+
+
 def split_message(message: str, max_length: int = 4000) -> list[str]:
     """Split a message into chunks that fit Talk's character limit.
 
-    Splits intelligently on paragraph boundaries (double newline), then single
-    newlines, then sentence endings. Each part except the last gets a page
-    indicator like "(1/3)".
+    Splits on paragraph boundaries (double newline), then single newlines,
+    then sentence endings. Every part gets a page indicator like "(1/3)".
+
+    A cut inside a fenced code block closes the fence at the end of the part
+    and reopens it, info string and all, at the start of the next, so each
+    part renders on its own (ISSUE-1236). A block that opens in the second
+    half of the chunk moves to the next part whole instead.
     """
     if len(message) <= max_length:
         return [message]
@@ -958,50 +1056,57 @@ def split_message(message: str, max_length: int = 4000) -> list[str]:
     parts = []
     remaining = message
 
+    # Reserve space for page indicator suffix like " (1/3)"
+    # Use conservative estimate — 10 chars covers up to " (99/99)"
+    # Floored at 1: at `max_length <= 10` the reservation took the whole
+    # budget, so every branch below landed on 0 and the loop appended an
+    # empty part and re-examined the same text for ever.
+    effective_max = max(1, max_length - 10)
+
     while remaining:
-        if len(remaining) <= max_length:
+        # The last part gets a marker too, so it fits the same budget.
+        if len(remaining) <= effective_max:
             parts.append(remaining)
             break
 
-        # Reserve space for page indicator suffix like " (1/3)"
-        # Use conservative estimate — 10 chars covers up to " (99/99)"
-        # Floored at 1: at `max_length <= 10` the reservation took the whole
-        # budget, so every branch below landed on 0 and the loop appended an
-        # empty part and re-examined the same text for ever.
-        effective_max = max(1, max_length - 10)
+        split_pos = _cut_point(remaining, effective_max)
+        split_pos = _off_a_fence_run(remaining, split_pos)
+        fence = _open_fence(remaining[:split_pos])
+        if fence is not None and 0 < fence[0] and fence[0] >= effective_max // 2:
+            split_pos, fence = fence[0], None
+        elif fence is not None:
+            # Room for the closing line, and enough left over that reopening
+            # the fence in the next part still makes progress.
+            overhead = len(fence[2]) + 1
+            if len(fence[1]) + overhead >= effective_max // 2:
+                fence = None
+            elif len(remaining[:split_pos].rstrip()) + overhead > effective_max:
+                split_pos = _cut_point(remaining, effective_max - overhead)
+                split_pos = _off_a_fence_run(remaining, split_pos)
+                fence = _open_fence(remaining[:split_pos])
 
-        # Try splitting at paragraph boundary (double newline)
-        chunk = remaining[:effective_max]
-        split_pos = chunk.rfind("\n\n")
-
-        # Try single newline if no paragraph break found
-        if split_pos < effective_max // 2:
-            split_pos = chunk.rfind("\n")
-
-        # Try sentence boundary (. ! ?) followed by space or newline
-        if split_pos < effective_max // 2:
-            for sep in (". ", "! ", "? "):
-                pos = chunk.rfind(sep)
-                if pos >= effective_max // 2:
-                    split_pos = pos + len(sep) - 1  # include the punctuation
-                    break
-
-        # Hard split as last resort
-        if split_pos < effective_max // 2:
-            split_pos = effective_max
-
-        # Never zero, whatever the branches above decided. Only reachable once
-        # `effective_max` is 1 or less, i.e. in the same degenerate regime the
-        # floor above covers; the two together are what stop a small
-        # `max_length` hanging the caller rather than splitting badly.
-        split_pos = max(split_pos, 1)
-
-        parts.append(remaining[:split_pos].rstrip())
+        part = remaining[:split_pos].rstrip()
         remaining = remaining[split_pos:].lstrip("\n")
+        if fence is not None:
+            _, opener_line, closer = fence
+            part = f"{part}\n{closer}"
+            first, _, after = remaining.partition("\n")
+            if _closes(first, closer):
+                # The cut fell just before the block's own closing line.
+                remaining = after.lstrip("\n")
+            else:
+                remaining = f"{opener_line}\n{remaining}"
+        parts.append(part)
 
     if len(parts) > 1:
         total = len(parts)
-        parts = [f"{part} ({i + 1}/{total})" for i, part in enumerate(parts)]
+        marked = []
+        for i, part in enumerate(parts):
+            last_line = part.rsplit("\n", 1)[-1]
+            # A fence line with anything after it is no longer a fence line.
+            sep = "\n" if _FENCE_LINE.match(last_line) else " "
+            marked.append(f"{part}{sep}({i + 1}/{total})")
+        parts = marked
 
     return parts
 
