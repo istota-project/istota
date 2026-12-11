@@ -560,6 +560,20 @@ def test_heartbeat_rejects_other_users_paths_and_admin_checks(install, check, mo
     assert not install[2].with_name("HEARTBEAT.md").exists()
 
 
+def test_heartbeat_warns_once_about_a_task_deadline_with_no_path(install):
+    # #1176: the check no longer reads TASKS.md, so without a path it is
+    # inactive; apply says so rather than refusing the plan.
+    context, operations = heartbeat_preview(install, {"checks": [
+        {"name": "due", "type": "task-deadline"},
+        {"name": "due2", "type": "task-deadline"},
+        {"name": "named", "type": "task-deadline", "path": "/Users/alice/todo.md"},
+    ]})
+    assert engine.execute_plan(operations, context).exit_code in (0, 2)
+    inactive = [w for w in context.warnings if "no path is inactive" in w]
+    assert inactive == ["users.alice.heartbeat: a task-deadline check with no path"
+                        " is inactive; give it a path in the user's folder"]
+
+
 def test_heartbeat_defaults_match_handler_configuration(install):
     from istota.settings_plan.files import snapshot_heartbeat
 

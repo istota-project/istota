@@ -2264,6 +2264,33 @@ class TestTaskDeadlineDoesNotReadTasksMd:
         r = _check_task_deadline(check, config, "alice")
         assert r.message.startswith("Overdue tasks: Renew the passport"), r.message
 
+    @patch("istota.heartbeat.send_heartbeat_alert")
+    def test_a_check_with_no_path_is_inactive_and_reported_once(
+        self, mock_alert, tmp_path, monkeypatch, caplog,
+    ):
+        # An upgrade must not page on every cooldown for a check that read
+        # TASKS.md until now; the log says so once instead.
+        from istota import heartbeat
+        from istota.heartbeat import check_heartbeats
+        monkeypatch.setattr(heartbeat, "_reported_inactive", set())
+        config = self._config(tmp_path)
+        d = tmp_path / "mount/Users/alice/istota/config"
+        d.mkdir(parents=True)
+        (d / "HEARTBEAT.md").write_text(
+            '```toml\n[[checks]]\nname = "due"\ntype = "task-deadline"\n'
+            'cooldown_minutes = 0\n```\n')
+
+        with caplog.at_level("WARNING", logger="istota.heartbeat"):
+            for _ in range(2):
+                with db.get_db(config.db_path) as conn:
+                    check_heartbeats(conn, config)
+        mock_alert.assert_not_called()
+        with db.get_db(config.db_path) as conn:
+            assert db.get_heartbeat_state(conn, "alice", "due") is None
+        inactive = [r for r in caplog.records if "is inactive" in r.getMessage()]
+        assert len(inactive) == 1
+        assert "task-deadline has no path" in inactive[0].getMessage()
+
     def test_a_path_outside_the_users_folder_reads_as_not_found(self, tmp_path):
         from istota.heartbeat import _check_task_deadline
         config = self._config(tmp_path)

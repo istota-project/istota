@@ -1153,6 +1153,24 @@ def check_heartbeats(conn, config: "Config") -> list[str]:
     return checked_users
 
 
+def inactive_reason(check_type: str, check_config: dict) -> str | None:
+    """Why the sweep skips a check without running it or alerting, else None.
+
+    A `task-deadline` check with no `path` read TASKS.md until #1176 and now
+    has nothing to read. It stays quiet rather than alerting on every cooldown
+    after an upgrade; the sweep's log and `istota apply` say so instead.
+    """
+    if check_type == "task-deadline":
+        path = check_config.get("path")
+        if not isinstance(path, str) or not path:
+            return "task-deadline has no path"
+    return None
+
+
+# (user_id, check name) pairs already reported inactive by this process.
+_reported_inactive: set[tuple[str, str]] = set()
+
+
 def _run_user_heartbeat_checks(
     conn, config: "Config", user_id: str,
     settings: HeartbeatSettings, checks: list[HeartbeatCheck],
@@ -1162,6 +1180,15 @@ def _run_user_heartbeat_checks(
     user_tz = config.resolve_user_timezone(user_id, conn=conn)
 
     for check in checks:
+        reason = inactive_reason(check.type, check.config)
+        if reason is not None:
+            if (user_id, check.name) not in _reported_inactive:
+                _reported_inactive.add((user_id, check.name))
+                logger.warning(
+                    "Heartbeat check %r for user %s is inactive: %s",
+                    check.name, user_id, reason,
+                )
+            continue
         try:
             _run_one_heartbeat_check(conn, config, user_id, check, settings, user_tz)
         except Exception:

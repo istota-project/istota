@@ -359,6 +359,10 @@ def plan_heartbeat(plan, user, context, options):
     candidate = "```toml\n" + toml_write.dumps({"settings": settings, "checks": list(desired.values())}) + "```\n"
     _, _, after = _heartbeat_document(candidate, user)
     _validate_heartbeat_reach(config, user, after, before)
+    if any(heartbeat.inactive_reason(check["type"], check) for check in after["checks"]):
+        context.warnings.append(
+            f"users.{user}.heartbeat: a task-deadline check with no path is inactive;"
+            " give it a path in the user's folder")
     operations = []
     if before["settings"] != after["settings"]:
         changes = [{"path": [name], "before": before["settings"][name], "after": value}
