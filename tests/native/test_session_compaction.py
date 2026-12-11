@@ -346,6 +346,23 @@ class TestCompactMessages:
         assert "/b.py" in details.modified_files
 
     @pytest.mark.asyncio
+    async def test_a_path_that_is_not_a_string_is_left_out(self):
+        # ISSUE-1163: arguments are recorded as the model sent them.
+        msgs = [
+            AssistantMessage(
+                content=[
+                    ToolCallContent(id="r", name="Read", arguments={"file_path": ["/a.py"]}),
+                    ToolCallContent(id="w", name="Write", arguments={"file_path": "/b.py"}),
+                ],
+                stop_reason="tool_use",
+            ),
+        ]
+        outcome = await compact_messages(msgs, None, None, _SummaryProvider("s"), "m", _to_llm)
+        assert outcome.ok
+        assert outcome.details.read_files == []
+        assert outcome.details.modified_files == ["/b.py"]
+
+    @pytest.mark.asyncio
     async def test_failure_returns_previous_summary_and_is_not_ok(self):
         class _BoomProvider:
             async def stream(self, *a, **k):

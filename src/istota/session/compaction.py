@@ -49,6 +49,7 @@ from istota.llm.types import (
     ToolResultMessage,
     Usage,
     UserMessage,
+    string_argument,
 )
 
 from .messages import CompactionDetails, CompactionSummaryMessage
@@ -216,7 +217,7 @@ def _extract_file_operations(messages: list) -> dict[str, list[str]]:
         if not isinstance(msg, AssistantMessage):
             continue
         for call in msg.tool_calls:
-            path = call.arguments.get("file_path") or call.arguments.get("path")
+            path = string_argument(call.arguments, "file_path", "path")
             if not path:
                 continue
             if call.name in ("Write", "Edit", "MultiEdit"):

@@ -29,6 +29,7 @@ from istota.llm.types import (
     TextContent,
     ThinkingContent,
     ToolCallContent,
+    ToolResultMessage,
     Usage,
 )
 
@@ -510,6 +511,129 @@ class TestToolUse:
         _brain(provider).execute(req)
         tool_names = {t.name for t in provider.calls[0]["tools"]}
         assert tool_names == {"Read"}
+
+
+class TestArgumentsThatAreNotAnObject:
+    """ISSUE-1163: a call whose arguments decode to a string, null or a list
+    gives the model an error result; it must not end the attempt."""
+
+    class _RecordingServer:
+        failure = None
+        tools: list[str] = []
+
+        def __init__(self):
+            self.calls = []
+
+        async def aclose(self):
+            return None
+
+        async def call(self, name, call_id, args, on_update, abort):
+            from istota.agent.tools import ToolResult
+
+            self.calls.append((name, args))
+            return ToolResult(content=[TextContent(text="ok")])
+
+    class _SseProvider:
+        """Turn 1 goes through openai_compat's real SSE parser; turn 2 is text."""
+
+        def __init__(self, args_text, tool):
+            from istota.llm.openai_compat import OpenAICompatibleProvider
+
+            self.parser = OpenAICompatibleProvider(api_key="k", base_url="http://x")
+            chunk = {"choices": [{"delta": {"tool_calls": [{
+                "index": 0, "id": "call_1", "type": "function",
+                "function": {"name": tool, "arguments": args_text},
+            }]}, "finish_reason": None}]}
+            end = {"choices": [{"delta": {}, "finish_reason": "tool_calls"}],
+                   "usage": {"prompt_tokens": 10, "completion_tokens": 5}}
+            self.lines = [f"data: {json.dumps(chunk)}", f"data: {json.dumps(end)}", "data: [DONE]"]
+            self.requests = []
+
+        async def stream(self, system_prompt, messages, tools, *, model="", **kw):
+            self.requests.append(list(messages))
+            if len(self.requests) == 1:
+                async def _lines():
+                    for line in self.lines:
+                        yield line
+
+                async for ev in self.parser._parse_sse_lines(_lines(), model):
+                    yield ev
+                return
+            yield StreamDone(message=AssistantMessage(
+                content=[TextContent(text="done")], usage=Usage(input_tokens=1, output_tokens=1)))
+
+    @pytest.mark.parametrize("tool", ["Read", "Bash"])
+    @pytest.mark.parametrize(
+        "args_text",
+        [
+            json.dumps(json.dumps({"file_path": "a.txt", "command": "ls"})),
+            "null",
+            '["a.txt"]',
+        ],
+        ids=["double-encoded", "null", "list"],
+    )
+    def test_the_model_gets_an_error_result(self, tmp_path, monkeypatch, tool, args_text):
+        server = self._RecordingServer()
+
+        async def _fake_start(self, req, abort):
+            return server
+
+        monkeypatch.setattr(NativeBrain, "_start_tool_server", _fake_start)
+        provider = self._SseProvider(args_text, tool)
+        req = _req("hi", tmp_path, tools=["Read", "Grep", "Bash"])
+        result = _brain(provider).execute(req)
+
+        assert result.success, result.result_text
+        assert result.result_text == "done"
+        assert server.calls == []
+        results = [m for m in provider.requests[1] if isinstance(m, ToolResultMessage)]
+        assert len(results) == 1
+        assert results[0].is_error
+        assert results[0].content[0].text == f"{tool}: arguments must be an object"
+
+    def _run(self, tmp_path, monkeypatch, args_text, tool):
+        server = self._RecordingServer()
+
+        async def _fake_start(self, req, abort):
+            return server
+
+        monkeypatch.setattr(NativeBrain, "_start_tool_server", _fake_start)
+        provider = self._SseProvider(args_text, tool)
+        req = _req("hi", tmp_path, tools=["Read", "Write", "Grep", "Bash"])
+        result = _brain(provider).execute(req)
+        results = [m for m in provider.requests[-1] if isinstance(m, ToolResultMessage)]
+        return result, server, results
+
+    def test_invalid_json_is_reported_not_run(self, tmp_path, monkeypatch):
+        result, server, results = self._run(tmp_path, monkeypatch, '{"file_path": ', "Read")
+        assert result.success, result.result_text
+        assert server.calls == []
+        assert results[0].content[0].text == "Read: arguments are not valid JSON"
+
+    def test_deeply_nested_json_is_reported_not_run(self, tmp_path, monkeypatch):
+        args_text = '{"x": ' + "[" * 20_000 + "]" * 20_000 + "}"
+        result, server, results = self._run(tmp_path, monkeypatch, args_text, "Read")
+        assert result.success, result.result_text
+        assert server.calls == []
+        assert results[0].content[0].text == "Read: arguments are not valid JSON"
+
+    @pytest.mark.parametrize(
+        "tool,args_text",
+        [
+            ("Read", '{"file_path": ["a.txt"]}'),
+            ("Write", '{"file_path": ["a.txt"], "content": "x"}'),
+            ("Read", '{"file_path": {"p": "a.txt"}}'),
+            ("Bash", '{"command": 5}'),
+        ],
+    )
+    def test_a_path_or_command_of_the_wrong_type_does_not_end_the_attempt(
+        self, tmp_path, monkeypatch, tool, args_text
+    ):
+        # The progress label and the parallel-batch overlap check read the
+        # arguments as sent, before preparation; a list path used to raise there.
+        result, _server, results = self._run(tmp_path, monkeypatch, args_text, tool)
+        assert result.success, result.result_text
+        assert len(results) == 1
 
 
 class TestProviderLifecycle:
