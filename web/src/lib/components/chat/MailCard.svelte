@@ -325,6 +325,7 @@
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .mail-collapsed > .mail-subject-inline {
     flex-grow: 1;
