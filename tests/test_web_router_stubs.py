@@ -136,6 +136,11 @@ class _NotFound(Exception):
     pass
 
 
+def _create(db_path: str) -> None:
+    """What a module's ``ensure_initialised`` leaves behind: the file."""
+    open(db_path, "a").close()
+
+
 def _app_with(dep, cache_attr):
     app = FastAPI()
 
@@ -149,13 +154,14 @@ def _app_with(dep, cache_attr):
 
 
 class TestTheFactoryKeepsTheBehaviourItReplaced:
-    def test_initialisation_runs_once_per_db_path_then_ensure_dirs(self):
-        ctx = _Ctx("/tmp/alice.db")
+    def test_initialisation_runs_once_per_db_path_then_ensure_dirs(self, tmp_path):
+        db_path = str(tmp_path / "alice.db")
+        ctx = _Ctx(db_path)
         ensured: list = []
         dep = web_router_stubs.make_get_user_context(
             cache_attr="probe_initialised_dbs",
             resolve=lambda uid, cfg: ctx,
-            ensure=lambda c, cfg: ensured.append((c, cfg)),
+            ensure=lambda c, cfg: (ensured.append((c, cfg)), _create(c.db_path)),
             not_found=_NotFound,
         )
         app = _app_with(dep, "probe_initialised_dbs")
@@ -166,21 +172,40 @@ class TestTheFactoryKeepsTheBehaviourItReplaced:
         assert len(ensured) == 1, "ensure_initialised must not run per request"
         assert ensured[0][1] is app.state.istota_config
         assert second.json()["dirs_ensured"] == 1
-        assert app.state.probe_initialised_dbs == {"/tmp/alice.db"}
+        assert app.state.probe_initialised_dbs == {db_path}
 
-    def test_a_second_db_path_initialises_again(self):
+    def test_a_second_db_path_initialises_again(self, tmp_path):
         seen = []
-        contexts = iter([_Ctx("/tmp/a.db"), _Ctx("/tmp/b.db")])
+        contexts = iter([_Ctx(str(tmp_path / "a.db")), _Ctx(str(tmp_path / "b.db"))])
         dep = web_router_stubs.make_get_user_context(
             cache_attr="probe_initialised_dbs",
             resolve=lambda uid, cfg: next(contexts),
-            ensure=lambda c, cfg: seen.append(c.db_path),
+            ensure=lambda c, cfg: (seen.append(c.db_path), _create(c.db_path)),
             not_found=_NotFound,
         )
         with TestClient(_app_with(dep, "probe_initialised_dbs")) as client:
             client.get("/probe")
             client.get("/probe")
-        assert seen == ["/tmp/a.db", "/tmp/b.db"]
+        assert seen == [str(tmp_path / "a.db"), str(tmp_path / "b.db")]
+
+    def test_a_database_removed_since_is_initialised_again(self, tmp_path):
+        """A user's removal archives their module databases while the web
+        process runs; the cache entry must not make the next one open empty."""
+        db_path = tmp_path / "alice.db"
+        ctx = _Ctx(str(db_path))
+        ensured: list = []
+        dep = web_router_stubs.make_get_user_context(
+            cache_attr="probe_initialised_dbs",
+            resolve=lambda uid, cfg: ctx,
+            ensure=lambda c, cfg: (ensured.append(c.db_path), _create(c.db_path)),
+            not_found=_NotFound,
+        )
+        with TestClient(_app_with(dep, "probe_initialised_dbs")) as client:
+            client.get("/probe")
+            db_path.unlink()
+            client.get("/probe")
+        assert ensured == [str(db_path), str(db_path)]
+        assert db_path.exists()
 
     def test_the_modules_own_not_found_becomes_a_404_carrying_its_text(self):
         def resolve(uid, cfg):

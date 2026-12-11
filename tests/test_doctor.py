@@ -6546,6 +6546,9 @@ class TestSandboxMasksUsesTheNativeProfile:
             return _Result()
 
         monkeypatch.setattr(doctor.subprocess, "run", _capture)
+        # That is the subprocess module itself, so executor's flag probes answer
+        # from _capture too; a fresh cache keeps that answer in this test.
+        monkeypatch.setattr("istota.executor._bwrap_flag_support", {})
         # The database in a directory of its own: beside the mount a mask is
         # refused, which would make every assertion about the refusal.
         config = make_config(db_path=tmp_path / "data" / "istota.db")

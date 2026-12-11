@@ -4,7 +4,7 @@ import time
 
 import pytest
 
-from istota.lib.markdown_plain import to_plain_text
+from istota.lib.markdown_plain import outside_urls, to_plain_text
 from istota.push.delivery import _sanitize
 
 
@@ -86,3 +86,12 @@ def test_long_pathological_lines_stay_linear(line):
 def test_tables_lose_separators_and_pipes():
     text = "| Name | Size |\n|:-----|-----:|\n| **a** | 1 |\n| b | 2 |"
     assert to_plain_text(text) == "Name · Size\na · 1\nb · 2"
+
+
+def test_outside_urls_rewrites_only_the_text_around_a_link():
+    rewrite = lambda text: text.replace("__", "_")  # noqa: E731
+    line = "__a__ https://x.example/p__q?t=r__s and __b__"
+
+    assert outside_urls(line, rewrite) == (
+        "_a_ https://x.example/p__q?t=r__s and _b_"
+    )

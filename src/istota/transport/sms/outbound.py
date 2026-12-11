@@ -11,6 +11,7 @@ import sqlite3
 
 from ... import db
 from ...config import Config
+from istota.lib.markdown_plain import outside_urls
 from istota.lib.timestamps import iso_now as _now
 from ._types import RenderedSms, SmsDeliveryRecord
 from .providers._types import (
@@ -52,6 +53,11 @@ _TASK_LOG_MESSAGES = {
 }
 
 
+def _strip_inline_markers(text: str) -> str:
+    text = text.replace("**", "").replace("__", "")
+    return text.replace("`", "").replace("*", "")
+
+
 def _clean_text(text: str) -> str:
     safe = "".join(
         "�" if ch == "\x00" or 0xD800 <= ord(ch) <= 0xDFFF else ch
@@ -64,9 +70,7 @@ def _clean_text(text: str) -> str:
         if re.fullmatch(r"\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*", line):
             continue
         line = re.sub(r"^\s{0,3}#{1,6}\s+", "", line)
-        line = line.replace("**", "").replace("__", "")
-        line = line.replace("`", "").replace("*", "")
-        lines.append(line)
+        lines.append(outside_urls(line, _strip_inline_markers))
     return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
 
 

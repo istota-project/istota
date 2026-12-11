@@ -41,6 +41,10 @@ _EMPHASIS = (
     re.compile(r"\*(?=\S)([^*]+?)(?<=\S)\*"),
     re.compile(r"(?<!\w)_(?=\S)([^_]+?)(?<=\S)_(?!\w)"),
 )
+# For a marker rewrite that must leave links alone (the phone renderers): a
+# URL's `__` or `_` is part of it, and a secret link's token can hold either.
+# Stops at `*` and a backtick, so emphasis wrapped round a link still pairs.
+_URL_IN_TEXT = re.compile(r"https?://[^\s*`<>]+")
 _MARK = "\x00"
 _KEPT = re.compile(_MARK + r"(\d+)" + _MARK)
 
@@ -116,3 +120,15 @@ def to_plain_text(text: str) -> str:
             line = _TASK_BOX.sub("", _LIST.sub("", line))
         lines.append(_inline(line))
     return "\n".join(lines).strip()
+
+
+def outside_urls(line: str, rewrite) -> str:
+    """``rewrite`` applied to ``line`` everywhere but inside a URL."""
+    parts: list[str] = []
+    start = 0
+    for match in _URL_IN_TEXT.finditer(line):
+        parts.append(rewrite(line[start:match.start()]))
+        parts.append(match.group(0))
+        start = match.end()
+    parts.append(rewrite(line[start:]))
+    return "".join(parts)

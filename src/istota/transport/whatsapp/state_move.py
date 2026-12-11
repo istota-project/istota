@@ -14,8 +14,8 @@ only then delete:
   stack's first start after the update, the previous release's sidecar can
   still be running against them; it appends to `sidecar.log` every two
   seconds while it has no daemon, so a quiet tree is one nothing holds.
-- Each file is copied to a `PARTIAL_SUFFIX` name, flushed, and renamed into
-  place, so a file at its final name is always a complete copy.
+- Each file is written through `atomic_writer` (a staging name, flushed, and
+  renamed into place), so a file at its final name is always a complete copy.
 - Before the first copy, anything at a new path that is not a copy of the old
   refuses the move: a session assembled from two sources is worse than either.
   Staged media is the exception, since a Cloud install stages photos there
@@ -54,6 +54,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from ...lib.atomic_write import atomic_writer
 from . import baileys_bridge, media
 from .state_dir import MOVED_MARKER, state_dir
 
@@ -61,9 +62,6 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
     from ...config import Config
 
 logger = logging.getLogger(__name__)
-
-#: The name a file is copied under before it is renamed into place.
-PARTIAL_SUFFIX = ".istota-moving"
 
 #: Written in the state directory before the first copy, removed after the
 #: marker: the new tree is this module's own while it exists.
@@ -238,8 +236,6 @@ def _refuse_foreign(source: Path, dest: Path, strict: bool) -> None:
     if not stat.S_ISDIR(os.lstat(dest).st_mode):
         raise _Refused(f"{dest} exists and is not a directory")
     for name in sorted(os.listdir(dest)):
-        if name.endswith(PARTIAL_SUFFIX):
-            continue
         src, dst = source / name, dest / name
         if not os.path.lexists(src):
             if strict:
@@ -266,10 +262,10 @@ def _copy_tree(source: Path, dest: Path, *, strict: bool, resync: bool) -> None:
     with os.scandir(source) as listing:
         entries = sorted(listing, key=lambda e: e.name)
     names = {entry.name for entry in entries}
-    for name in sorted(os.listdir(dest)):
-        stale = name.endswith(PARTIAL_SUFFIX) or (resync and strict and name not in names)
-        if stale:
-            _remove(dest / name)
+    if resync and strict:
+        for name in sorted(os.listdir(dest)):
+            if name not in names:
+                _remove(dest / name)
     for entry in entries:
         src = Path(entry.path)
         dst = dest / entry.name
@@ -290,18 +286,14 @@ def _copy_file(src: Path, dst: Path, *, resync: bool) -> None:
             return
         if not resync:
             raise _Refused(f"{dst} already exists and differs from {src}")
-    partial = dst.with_name(dst.name + PARTIAL_SUFFIX)
-    if os.path.lexists(partial):
-        os.unlink(partial)
-    shutil.copy2(src, partial, follow_symlinks=False)
-    fd = os.open(partial, os.O_RDONLY | os.O_NOFOLLOW)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
     if os.path.lexists(dst) and stat.S_ISDIR(os.lstat(dst).st_mode):
         shutil.rmtree(dst)
-    os.replace(partial, dst)
+    fd = os.open(src, os.O_RDONLY | os.O_NOFOLLOW)
+    with os.fdopen(fd, "rb") as source:
+        mode = stat.S_IMODE(os.fstat(source.fileno()).st_mode)
+        with atomic_writer(dst, mode=mode, fsync=True) as handle:
+            shutil.copyfileobj(source, handle)
+    shutil.copystat(src, dst, follow_symlinks=False)
 
 
 def _remove(path: Path) -> None:

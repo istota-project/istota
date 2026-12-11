@@ -108,6 +108,7 @@ from datetime import timedelta
 from pathlib import Path
 
 from istota.lib.atomic_write import atomic_writer, write_bytes_atomic, write_text_atomic
+from istota.lib.sqlite_util import connect_read_only
 from istota.lib.workspace_marker import mount_problem
 from istota.maintenance import age_worker
 from istota.modules import MODULE_NAMES
@@ -416,7 +417,7 @@ def _creation_id(path: Path) -> str | None:
     from istota.db import read_creation_id
 
     try:
-        conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+        conn = connect_read_only(path)
     except sqlite3.Error:
         return None
     try:

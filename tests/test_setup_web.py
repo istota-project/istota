@@ -1079,9 +1079,10 @@ def _written(root):
 
 @pytest.fixture
 def pinned(monkeypatch):
-    """The two random choices the writer makes, and managed.json's clock,
+    """The three random choices the writer makes, and managed.json's clock,
     fixed so two runs compare."""
     monkeypatch.setattr(setup_wizard.secrets, "token_hex", lambda n: "k" * (2 * n))
+    monkeypatch.setattr(setup_wizard, "new_vnc_password", lambda: "Vnc12345")
     monkeypatch.setattr(rclone_conf, "_new_iv", lambda: b"i" * 16)
     monkeypatch.setattr(apply, "_utc_now", lambda: datetime(2026, 10, 12, tzinfo=timezone.utc))
 

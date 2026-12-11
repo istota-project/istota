@@ -344,10 +344,17 @@ def _pump(sock: socket.socket, leftover: bytes, path: str) -> _Reply:
     pending = leftover
     while True:
         for stream, payload in decoder.feed(pending):
-            if stream == proto.STREAM_STDOUT:
-                reply.stdout.extend(payload)
-            elif stream == proto.STREAM_STDERR:
-                reply.stderr.extend(payload)
+            if stream in (proto.STREAM_STDOUT, proto.STREAM_STDERR):
+                (reply.stdout if stream == proto.STREAM_STDOUT else reply.stderr).extend(payload)
+                # Per frame, not per read: one read can carry the overflow and
+                # the terminal frame together, and the terminal must not win.
+                if len(reply.stdout) + len(reply.stderr) > MAX_BUFFERED_OUTPUT_BYTES:
+                    raise _Refused(
+                        f"{path}: the command produced more than "
+                        f"{MAX_BUFFERED_OUTPUT_BYTES // (1024 * 1024)} MiB of output, "
+                        f"which is more than this process will hold; the connection was "
+                        f"dropped and the command killed with it, so its fate is unknown"
+                    )
             elif stream == proto.STREAM_CONTROL:
                 body = proto.decode_control(payload)
                 if proto.is_terminal(body):
@@ -359,13 +366,6 @@ def _pump(sock: socket.socket, leftover: bytes, path: str) -> _Reply:
                     f"{path}: the server sent stream {stream}, which travels "
                     "the other way"
                 )
-        if len(reply.stdout) + len(reply.stderr) > MAX_BUFFERED_OUTPUT_BYTES:
-            raise _Refused(
-                f"{path}: the command produced more than "
-                f"{MAX_BUFFERED_OUTPUT_BYTES // (1024 * 1024)} MiB of output, "
-                f"which is more than this process will hold; the connection was "
-                f"dropped and the command killed with it, so its fate is unknown"
-            )
         pending = sock.recv(proto.CHUNK_BYTES)
         if not pending:
             # The one case with no exit status at all, and it is not

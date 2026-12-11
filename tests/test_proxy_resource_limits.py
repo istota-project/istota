@@ -84,7 +84,9 @@ def fake_skill(tmp_path, monkeypatch):
         script = tmp_path / "fake-skill"
         script.write_text("#!/bin/sh\n" + body + "\n")
         script.chmod(0o755)
-        monkeypatch.setattr(skill_proxy_module.sys, "executable", str(script))
+        monkeypatch.setattr(
+            skill_proxy_module, "skill_argv", lambda module, args: [str(script), *args],
+        )
     return install
 
 
