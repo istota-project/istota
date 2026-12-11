@@ -5650,12 +5650,48 @@ def bind_room_participant_user(
     ).rowcount
     if not bound:
         return False
-    conn.execute(
-        "UPDATE room_epochs SET person = ? WHERE room_token = ? AND person = ?",
-        (f"u:{user_id}", room_token, f"{surface}:{surface_ref}"),
+    respell_audience_person(
+        conn, room_token, old=f"{surface}:{surface_ref}", new=f"u:{user_id}",
     )
     _invalidate_room_location_shares(conn, room_token)
     return True
+
+
+def respell_audience_person(
+    conn: sqlite3.Connection, room_token: str, *, old: str, new: str,
+) -> None:
+    """A present participant's `audience_persons` spelling changed.
+
+    Every table keyed on that spelling moves with them: the epochs they started
+    (ISSUE-995) and the veto they hold (ISSUE-1147). Left on the old spelling,
+    either matches nobody present, so a vetoer still in the room reads as
+    having left. A veto row already under the new spelling is merged into, and
+    the merge stays an objection if either row was one.
+    """
+    if old == new:
+        return
+    conn.execute(
+        "UPDATE room_epochs SET person = ? WHERE room_token = ? AND person = ?",
+        (new, room_token, old),
+    )
+    conn.execute(
+        "INSERT INTO room_vetoes "
+        "(room_token, person, participant_id, vetoed_at, agreed_at) "
+        "SELECT room_token, ?, participant_id, vetoed_at, agreed_at "
+        "FROM room_vetoes WHERE room_token = ? AND person = ? "
+        "ON CONFLICT (room_token, person) DO UPDATE SET "
+        "  vetoed_at = MIN(room_vetoes.vetoed_at, excluded.vetoed_at), "
+        "  agreed_at = CASE WHEN room_vetoes.agreed_at IS NULL "
+        "    OR excluded.agreed_at IS NULL THEN NULL "
+        "    ELSE MAX(room_vetoes.agreed_at, excluded.agreed_at) END, "
+        "  participant_id = COALESCE(excluded.participant_id, "
+        "    room_vetoes.participant_id)",
+        (new, room_token, old),
+    )
+    conn.execute(
+        "DELETE FROM room_vetoes WHERE room_token = ? AND person = ?",
+        (room_token, old),
+    )
 
 
 def sync_room_roster(
@@ -12544,6 +12580,18 @@ def kv_set(
     )
 
 
+def kv_insert(
+    conn: sqlite3.Connection, user_id: str, namespace: str, key: str, value: str
+) -> None:
+    """Add a new key to the KV store. Raises ``IntegrityError`` if it exists,
+    for an append-only trail where a replaced entry would be a lost one."""
+    conn.execute(
+        "INSERT INTO istota_kv (user_id, namespace, key, value, updated_at) "
+        "VALUES (?, ?, ?, ?, datetime('now'))",
+        (user_id, namespace, key, value),
+    )
+
+
 def kv_delete(
     conn: sqlite3.Connection, user_id: str, namespace: str, key: str
 ) -> bool:
@@ -12899,6 +12947,18 @@ def group_kv_set(
             written_by = excluded.written_by,
             updated_at = excluded.updated_at
         """,
+        (group_id, namespace, key, value, written_by),
+    )
+
+
+def group_kv_insert(
+    conn: sqlite3.Connection, group_id: str, namespace: str, key: str,
+    value: str, written_by: str,
+) -> None:
+    """`kv_insert` for a group's store: raises ``IntegrityError`` if the key exists."""
+    conn.execute(
+        "INSERT INTO group_kv (group_id, namespace, key, value, written_by, updated_at) "
+        "VALUES (?, ?, ?, ?, ?, datetime('now'))",
         (group_id, namespace, key, value, written_by),
     )
 

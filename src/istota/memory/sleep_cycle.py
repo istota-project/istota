@@ -283,6 +283,9 @@ def _run_sleep_cycle_brain(
         model=result.model_used or req.model, stop_reason=result.stop_reason,
         success=result.success,
     )
+    # The usage record can leave a write open on `conn`, which the curator's
+    # audit writes, on connections of their own, would wait out (ISSUE-1256).
+    _release_write_lock(conn)
 
     _opened_reason = report_brain_result(
         result, config.brain, config=config, started_at=primary_started_at,
@@ -2128,6 +2131,41 @@ def _playbook_searchable_body(text: str) -> str:
     return after_open[m.end():].strip()
 
 
+_PLAYBOOK_TITLE_RE = re.compile(r"^title:[ \t]*(.*?)[ \t]*$", re.MULTILINE)
+_PLAYBOOK_TRIGGERS_RE = re.compile(r"^triggers:[ \t]*\[(.*)\][ \t]*$", re.MULTILINE)
+
+
+def _playbook_indexed_text(text: str) -> str:
+    """What a playbook file is indexed as: title, triggers and steps, the shape
+    `_render_playbook` gives the sleep cycle's own write, read back from the
+    file. A generated file reads back to exactly the text it was indexed with,
+    so the daily pass leaves it alone; `_playbook_searchable_body` alone would
+    drop the triggers recall matches on (ISSUE-1192).
+    """
+    body = _playbook_searchable_body(text)
+    front = ""
+    stripped = text.lstrip("\ufeff").lstrip()
+    if stripped.startswith("---"):
+        m = re.search(r"\n---[ \t]*(?:\n|$)", stripped[3:])
+        if m is not None:
+            front = stripped[3:][: m.start()]
+    title_m = _PLAYBOOK_TITLE_RE.search(front)
+    title = title_m.group(1) if title_m else ""
+    triggers_m = _PLAYBOOK_TRIGGERS_RE.search(front)
+    triggers = (
+        [t.strip() for t in triggers_m.group(1).split(",") if t.strip()]
+        if triggers_m else []
+    )
+    steps = body
+    first, _, rest = body.partition("\n")
+    if first.startswith("# "):
+        title = title or first[2:].strip()
+        steps = rest.strip()
+    if not title:
+        return body
+    return f"{title}\n{' '.join(triggers)}\n\n{steps}"
+
+
 def _process_extracted_playbooks(
     config: Config,
     conn: "db.sqlite3.Connection",
@@ -2191,7 +2229,7 @@ def _write_playbooks(
             if index_enabled:
                 try:
                     from .search import index_file as _index_file
-                    body = _playbook_searchable_body(current)
+                    body = _playbook_indexed_text(current)
                     _index_file(conn, user_id, str(pb_path), body, "playbook")
                 except Exception as e:
                     logger.debug("Pinned playbook reindex failed for %s: %s", pb_path.name, e)
@@ -2209,6 +2247,128 @@ def _write_playbooks(
                 _index_file(conn, user_id, str(pb_path), searchable, "playbook")
             except Exception as e:
                 logger.debug("Playbook indexing failed for %s: %s", pb_path.name, e)
+
+
+def _playbook_dir_walk(
+    config: Config, user_id: str,
+) -> tuple[Path, Path, tuple[str, ...]] | None:
+    """``(pb_dir, root, parts)`` for walking ``playbooks/`` from the user's
+    root with no link followed, or None when it is not below that root."""
+    from ..sandbox.confined import parts_below  # noqa: PLC0415
+
+    pb_dir = _get_mount_path(config, get_user_playbooks_path(user_id, config.bot_dir_name))
+    root = config.workspace_root(user_id)
+    parts = parts_below(pb_dir, root) if root is not None else None
+    if not parts:
+        return None
+    return pb_dir, root, parts
+
+
+def reindex_playbook_files(
+    config: Config, conn: "db.sqlite3.Connection", user_id: str, *,
+    index: bool = True,
+) -> int:
+    """Bring the ``playbook`` rows in line with the files. Returns chunks indexed.
+
+    Recall serves ``memory_chunks``, not the files, and the nightly write
+    indexes only the slugs that night derived, so a playbook deleted or
+    corrected by hand kept its old rows for good (ISSUE-1192). This deletes the
+    rows of every indexed source that is no longer a regular file here, then,
+    with ``index``, re-indexes each file whose indexed text differs from its
+    rows, the way `reindex_skill_overlays` keeps overlays.
+
+    Deletes go first: rows are unique per ``content_hash``, so a moved or
+    renamed file indexed while its old source still held the same text would
+    insert nothing, and the delete after it would leave it with no rows. Two
+    files with identical text share one set of rows, so one of them is
+    re-indexed on every pass; that costs an embedding, never a row.
+
+    A file that cannot be stat'd or read keeps its rows, and a pass that cannot
+    open the folder deletes nothing; a ``playbooks/`` folder gone from a bot
+    folder that is there is an established absence and clears them.
+    """
+    if not config.has_workspace:
+        return 0
+    from ..sandbox.confined import open_dir  # noqa: PLC0415
+    from .search import _delete_source_chunks, chunk_text, index_file, source_path
+
+    walk = _playbook_dir_walk(config, user_id)
+    if walk is None:
+        return 0
+    pb_dir, root, parts = walk
+    # Taken before the listing, so a playbook the sleep cycle writes and
+    # indexes while this pass runs is not in it and cannot be taken for stale.
+    indexed_sources = {
+        r[0] for r in conn.execute(
+            "SELECT DISTINCT source_id FROM memory_chunks "
+            "WHERE user_id = ? AND source_type = 'playbook'",
+            (user_id,),
+        )
+    }
+    try:
+        pb_fd = open_dir(root, *parts, raise_errors=True)
+    except FileNotFoundError:
+        parent_fd = open_dir(root, *parts[:-1])
+        if parent_fd is None:
+            return 0
+        os.close(parent_fd)
+        pb_fd = None
+    except OSError:
+        return 0
+
+    live: set[str] = set()
+    work: list[tuple[str, Path, str]] = []
+    if pb_fd is not None:
+        try:
+            with os.scandir(pb_fd) as entries:
+                listed = sorted(e.name for e in entries if e.name.endswith(".md"))
+            for name in listed:
+                path = pb_dir / name
+                try:
+                    st = os.stat(name, dir_fd=pb_fd, follow_symlinks=False)
+                except FileNotFoundError:
+                    continue
+                except OSError:
+                    live.add(source_path(path))
+                    continue
+                if not stat.S_ISREG(st.st_mode):
+                    continue
+                key = source_path(path)
+                text, refusal = read_regular_file(Path(name), dir_fd=pb_fd)
+                if refusal is not None:
+                    live.add(key)
+                    continue
+                indexed_text = _playbook_indexed_text(text or "")
+                if not indexed_text.strip():
+                    continue
+                live.add(key)
+                work.append((key, path, indexed_text))
+        except OSError as e:
+            logger.warning("playbook reindex skipped for %s: %s", user_id, e)
+            return 0
+        finally:
+            os.close(pb_fd)
+
+    stale = sorted(indexed_sources - live)
+    for source_id in stale:
+        _delete_source_chunks(conn, user_id, "playbook", source_id)
+    if stale:
+        conn.commit()
+        logger.info("Dropped %d playbook source(s) gone from disk for %s", len(stale), user_id)
+    if not index:
+        return 0
+
+    chunks = 0
+    for key, path, indexed_text in work:
+        indexed = [r[0] for r in conn.execute(
+            "SELECT content FROM memory_chunks WHERE user_id = ? "
+            "AND source_type = 'playbook' AND source_id = ? ORDER BY chunk_index",
+            (user_id, key),
+        )]
+        if indexed == chunk_text(indexed_text):
+            continue
+        chunks += index_file(conn, user_id, str(path), indexed_text, "playbook")
+    return chunks
 
 
 _RETENTION_SENTINEL = ".retention_initialized"
@@ -2244,14 +2404,13 @@ def cleanup_old_playbooks(
     if not config.has_workspace:
         return 0
 
-    from ..sandbox.confined import open_dir, parts_below  # noqa: PLC0415
+    from ..sandbox.confined import open_dir  # noqa: PLC0415
 
-    pb_dir = _get_mount_path(config, get_user_playbooks_path(user_id, config.bot_dir_name))
-    root = config.workspace_root(user_id)
-    parts = parts_below(pb_dir, root) if root is not None else None
-    if parts is None:
+    walk = _playbook_dir_walk(config, user_id)
+    if walk is None:
         logger.warning("playbook_retention_refused user=%s reason=outside_user_tree", user_id)
         return 0
+    pb_dir, root, parts = walk
     # This path touches and deletes files, so `playbooks/` is walked from the
     # user's root with no link followed and every touch, read and unlink goes
     # through that descriptor: a check of the path and an unlink by name let a
@@ -2483,11 +2642,30 @@ def check_sleep_cycles(conn: "db.sqlite3.Connection", config: Config) -> list[st
 # reindex does (ISSUE-343).
 
 
+def _reindex_user_durable(
+    config: Config, conn: "db.sqlite3.Connection", user_id: str,
+) -> None:
+    """Re-index USER.md, the user twin of `_reindex_channel_durable`: the
+    memory CLI and a hand edit touch no index (ISSUE-1186)."""
+    if not (config.memory_search.enabled and config.memory_search.auto_index_memory_files):
+        return
+    if not config.has_workspace:
+        return
+    try:
+        from .search import reindex_user_memory
+        reindex_user_memory(conn, config, user_id)
+    except Exception as e:
+        logger.warning("USER.md durable indexing failed for %s: %s", user_id, e)
+
+
 def maintain_user_memory(
     config: Config, conn: "db.sqlite3.Connection", user_id: str,
 ) -> None:
-    """One user's memory retention, whatever the night's extraction did."""
+    """One user's memory retention, whatever the night's extraction did, and
+    the re-index of USER.md, which no extraction reaches with curation off."""
     sleep_config = config.sleep_cycle
+
+    _reindex_user_durable(config, conn, user_id)
 
     cleanup_old_memory_files(config, user_id, sleep_config.memory_retention_days)
 
@@ -2495,6 +2673,16 @@ def maintain_user_memory(
     # memory_chunks go with its file (ISSUE-174).
     if config.playbooks.enabled:
         cleanup_old_playbooks(config, user_id, config.playbooks.retention_days, conn=conn)
+        # Recall reads the rows whatever the index settings, so a deleted
+        # file's rows go even when nothing is re-indexed.
+        try:
+            reindex_playbook_files(
+                config, conn, user_id,
+                index=config.memory_search.enabled
+                and config.memory_search.auto_index_memory_files,
+            )
+        except Exception as e:
+            logger.warning("playbook reindex failed for %s: %s", user_id, e)
 
     # The ephemeral memory_chunks, on the same knob as the dated files so users
     # have one.

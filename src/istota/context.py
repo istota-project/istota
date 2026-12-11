@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 
 from .config import Config
 from .db import ConversationMessage, TalkMessage
-from istota.lib.llm_json import find_fenced_block
+from istota.lib.llm_json import find_fenced_block, widest_object
 from istota.lib.untrusted import frame_untrusted
 from istota.nextcloud.talk import clean_message_content
 from istota.rooms.private_replies import (
@@ -366,9 +366,9 @@ def _parse_relevant_ids(raw: str | None, n: int) -> list[int] | None:
     if fenced:
         output = fenced
     else:
-        json_match = re.search(r"\{.*\}", output, re.DOTALL)
-        if json_match:
-            output = json_match.group(0)
+        widest = widest_object(output)
+        if widest:
+            output = widest
 
     try:
         data = json.loads(output)

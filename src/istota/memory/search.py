@@ -15,6 +15,8 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
 
+from istota.lib.text_match import fts5_quote, only_punctuation
+
 logger = logging.getLogger("istota.memory_search")
 
 # Lazy-loaded embedding model singleton, and the lock that keeps concurrent
@@ -1050,6 +1052,23 @@ def reindex_channel_memory(conn: sqlite3.Connection, user_id: str, channel_md: P
     )
 
 
+def reindex_user_memory(conn: sqlite3.Connection, config, user_id: str) -> int:
+    """Re-index one user's USER.md under ``user_memory``, as `reindex_all` and
+    the daily `maintain_user_memory` pass do. Returns the chunks indexed.
+
+    The memory CLI and a hand edit write the file and touch no index, and
+    nothing ages a durable type out, so this is what takes a removed line out
+    of search (ISSUE-1186).
+    """
+    from istota.storage import read_user_config_text  # noqa: PLC0415 - import cycle
+
+    user_md = config.workspace_path / f"Users/{user_id}/{config.bot_dir_name}/config/USER.md"
+    content, reason = read_user_config_text(config, user_id, "USER.md")
+    return reindex_durable_file(
+        conn, user_id, str(user_md), "user_memory", content, reason,
+    )
+
+
 def reindex_all(
     conn: sqlite3.Connection,
     config,
@@ -1109,7 +1128,6 @@ def reindex_all(
             dated_memory_names,
             open_walked_dir,
             read_regular_file,
-            read_user_config_text,
         )
 
         from istota.sandbox.user_scope import scoped_user_dir  # noqa: PLC0415
@@ -1129,12 +1147,7 @@ def reindex_all(
             finally:
                 os.close(dir_fd)
 
-        # Index USER.md
-        user_md = config.workspace_path / f"Users/{user_id}/{config.bot_dir_name}/config/USER.md"
-        content, reason = read_user_config_text(config, user_id, "USER.md")
-        stats["chunks"] += reindex_durable_file(
-            conn, user_id, str(user_md), "user_memory", content, reason,
-        )
+        stats["chunks"] += reindex_user_memory(conn, config, user_id)
 
         n_files, n_chunks = reindex_skill_overlays(conn, config, user_id)
         stats["skill_overlays"] = n_files
@@ -1190,19 +1203,21 @@ def reindex_all(
 def _escape_fts5_query(query: str, *, prefix: bool = False, match_mode: str = "and") -> str:
     """Escape a user query for safe FTS5 MATCH usage.
 
-    Quotes each term to neutralize FTS5 operators (AND, OR, NOT, NEAR, etc.).
+    Quotes each term to neutralize FTS5 operators (AND, OR, NOT, NEAR, etc.),
+    with `text_match`'s quoting rule, so a stray ``"`` in a prompt or a query
+    still being typed cannot make the whole query a syntax error (ISSUE-1150).
+    A term that is only punctuation is dropped, as `parse_query` drops one.
 
     ``prefix`` appends ``*`` to each quoted term (``"falcon"*``) so a term
     matches longer words (``falcon`` → ``falcons``). ``match_mode`` joins the
     terms as an implicit AND (default — every term must match) or an explicit
     ``OR`` (any term matches, the interactive-search forgiveness path).
     """
-    # Split into words and quote each one
-    terms = query.split()
+    terms = [t for t in query.split() if not only_punctuation(t)]
     if not terms:
         return '""'
     suffix = "*" if prefix else ""
-    quoted = [f'"{t}"{suffix}' for t in terms]
+    quoted = [fts5_quote(t) + suffix for t in terms]
     joiner = " OR " if match_mode == "or" else " "
     return joiner.join(quoted)
 
