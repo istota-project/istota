@@ -692,6 +692,27 @@ class TestOutputIsBoundedInThisProcess:
         assert "exit_code" not in result, result
         assert "fate is unknown" in result["error"], result
 
+    def test_an_overflow_read_together_with_the_status_is_still_an_error(
+        self, scripted, monkeypatch
+    ):
+        """One read carrying the frame past the cap and the terminal frame: the
+        terminal used to be returned before the cap was checked."""
+        monkeypatch.setattr(devbox, "MAX_BUFFERED_OUTPUT_BYTES", 100)
+
+        def handler(server, conn, request, rest):
+            conn.sendall(
+                _ack_ok()
+                + proto.pack_frame(proto.STREAM_STDOUT, b"x" * 200)
+                + proto.encode_control({"exit_code": 0})
+            )
+
+        scripted(handler)
+
+        result = _exec("yes")
+
+        assert result["status"] == "error", result
+        assert "exit_code" not in result, result
+
 
 class TestTheBackendMustBeDevbox:
     """The refusal has to name a switch, not blame the container.
