@@ -1,6 +1,7 @@
 <script lang="ts">
   import { base } from '$app/paths';
   import { onDestroy, untrack } from 'svelte';
+  import { latest } from '@minot/ui/ui/latest';
   import { Chart, DoughnutController, ArcElement, Tooltip, Legend } from 'chart.js';
   import {
     getPortfolioSummary,
@@ -19,13 +20,16 @@
   let loading = $state(true);
   let error = $state('');
   let summary = $state<PortfolioSummary | null>(null);
+  // The group `summary` was loaded for: the filter changes before its answer
+  // arrives, so the filter alone does not say whether by_group is narrowed.
+  let summaryGroup = $state('');
   // The group filter Select lives in the section header (rendered by the
   // portfolio layout); this page feeds it the known groups and reads the
   // chosen value back. The filtered view narrows by_group to one slice, so
   // the option list is pinned from the unfiltered load and only extended,
   // never shrunk.
   $effect(() => {
-    if (!$portfolioGroup && summary) {
+    if (!$portfolioGroup && !summaryGroup && summary) {
       portfolioKnownGroups.set(
         (summary.by_group ?? []).map((g) => g.key).filter((k) => k !== 'Ungrouped'),
       );
@@ -36,16 +40,23 @@
     (summary?.holdings ?? []).filter((h) => h.asset_class === 'Unclassified').map((h) => h.symbol),
   );
 
+  const loads = latest();
+  onDestroy(() => loads.dispose());
+
   async function load(forGroup: string) {
+    const current = loads.next();
     loading = summary === null;
     error = '';
     try {
       const resp = await getPortfolioSummary(forGroup ? { group: forGroup } : undefined);
+      if (!current()) return;
       summary = resp.summary;
+      summaryGroup = forGroup;
     } catch (e) {
+      if (!current()) return;
       error = e instanceof Error ? e.message : 'Failed to load portfolio';
     } finally {
-      loading = false;
+      if (current()) loading = false;
     }
   }
 

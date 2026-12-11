@@ -1,5 +1,7 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte';
   import { goto } from '$app/navigation';
+  import { latest } from '@minot/ui/ui/latest';
   import { ChevronRight } from '@lucide/svelte';
   import { EmptyState, Icon, LoadState } from '@minot/ui';
   import { getAccounts, type AccountRow } from '$lib/money/api';
@@ -57,7 +59,11 @@
 
   let visibleNodes = $derived(flattenVisible(tree));
 
+  const loads = latest();
+  onDestroy(() => loads.dispose());
+
   async function loadAccounts() {
+    const current = loads.next();
     loading = true;
     error = '';
     expandedSet = new Set<string>();
@@ -66,13 +72,15 @@
         ledger: $selectedLedger || undefined,
         year: $selectedYear || undefined,
       });
+      if (!current()) return;
       accounts = resp.accounts;
       tree = buildTree(accounts, expandedSet);
     } catch (e) {
+      if (!current()) return;
       if (e instanceof Error) error = e.message;
       else error = 'Failed to load accounts';
     } finally {
-      loading = false;
+      if (current()) loading = false;
     }
   }
 

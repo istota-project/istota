@@ -1,5 +1,7 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte';
   import { LoadState, Disclosure, SignedValue } from '@minot/ui';
+  import { latest } from '@minot/ui/ui/latest';
   import { signedDirection } from '@minot/ui/ui/signed';
   import { goto } from '$app/navigation';
   import { getReport, type AccountRow } from '$lib/money/api';
@@ -69,13 +71,18 @@
     };
   });
 
+  const loads = latest();
+  onDestroy(() => loads.dispose());
+
   async function loadReport() {
+    const current = loads.next();
     loading = true;
     error = '';
     try {
       const resp = await getReport('balance-sheet', {
         ledger: $selectedLedger || undefined,
       });
+      if (!current()) return;
       assetRows = resp.results.filter((r) => r.account.startsWith('Assets:'));
       liabilityRows = resp.results.filter((r) => r.account.startsWith('Liabilities:'));
       equityRows = resp.results.filter((r) => r.account.startsWith('Equity:'));
@@ -83,10 +90,11 @@
       liabilityTree = buildTree(liabilityRows);
       equityTree = buildTree(equityRows);
     } catch (e) {
+      if (!current()) return;
       if (e instanceof Error) error = e.message;
       else error = 'Failed to load report';
     } finally {
-      loading = false;
+      if (current()) loading = false;
     }
   }
 
