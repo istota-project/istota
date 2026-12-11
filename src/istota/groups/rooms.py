@@ -78,8 +78,26 @@ def stop_room_tasks(
     if user_id is not None:
         sql += " AND user_id = ?"
         params.append(user_id)
+    return _stop_rows(conn, conn.execute(sql, params).fetchall())
+
+
+def stop_user_tasks(conn: sqlite3.Connection, user_id: str) -> list[int]:
+    """Stop every unfinished task of ``user_id``, in any room or none.
+
+    `stop_room_tasks` for a removed account (#1251), in the caller's
+    transaction, with the same two paths. Returns the pids to signal.
+    """
+    rows = conn.execute(
+        f"SELECT id, status, worker_pid FROM tasks WHERE user_id = ? "
+        f"AND status IN ({', '.join('?' for _ in _STOPPABLE)})",
+        (user_id, *_STOPPABLE),
+    ).fetchall()
+    return _stop_rows(conn, rows)
+
+
+def _stop_rows(conn: sqlite3.Connection, rows) -> list[int]:
     pids = []
-    for row in conn.execute(sql, params).fetchall():
+    for row in rows:
         if row["status"] in ("pending", "pending_confirmation"):
             db.cancel_task(conn, row["id"])
             continue

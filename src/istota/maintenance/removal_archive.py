@@ -188,6 +188,18 @@ def recorded(archive: Archive) -> dict:
     return (_read_manifest(archive.path) or {}).get("steps", {})
 
 
+def note_counts(archive: Archive, step: str, counts: dict) -> None:
+    """Add ``counts`` to what ``step`` recorded, so a resumed archive's manifest
+    counts every run."""
+    counts = {key: value for key, value in counts.items() if value}
+    if not counts:
+        return
+    total = dict(recorded(archive).get(step) or {})
+    for key, value in counts.items():
+        total[key] = total.get(key, 0) + value
+    note(archive, step, total)
+
+
 def mark_complete(archive: Archive) -> None:
     _ensure(archive)
     manifest = _read_manifest(archive.path) or {}
@@ -409,6 +421,80 @@ def archive_private_rooms(
         db._delete_room_rows(conn, token)
         refs_out.extend(refs)
     return refs_out, busy, pids
+
+
+#: An assignment's own tables, keyed on its id (`schema.sql`).
+ASSIGNMENT_TABLES = (
+    "assignment_items",
+    "assignment_frozen",
+    "assignment_wakes",
+    "assignment_snapshots",
+    "assignment_inbox",
+    "assignment_actions",
+    "assignment_attempts",
+    "assignment_events",
+)
+
+
+def archive_assignments(conn: sqlite3.Connection, archive: Archive, user_id: str) -> int:
+    """Abandon the user's live assignments, archive every one, and remove them (#1251).
+
+    Abandoned through `lifecycle`, the one writer of the state, so a held
+    activation closes with the task parked on it and the archived row reads
+    `abandoned` with its event (the user's notices are already deleted, so
+    settling them finds nothing); then the assignment and its own tables are archived and leave the live tables, so
+    a re-created account lists none of them. Their wake tasks are the user's
+    tasks, stopped and archived by `archive_tasks`.
+    """
+    from istota.assignments import lifecycle, store
+
+    ids = [row[0] for row in conn.execute(
+        "SELECT id FROM assignments WHERE user_id = ? ORDER BY id", (user_id,))]
+    if not ids:
+        return 0
+    for assignment_id in ids:
+        assignment = store.get_assignment(conn, assignment_id)
+        if assignment is None or assignment.state in lifecycle.TERMINAL_STATES:
+            continue
+        lifecycle.cancel_held_activation(conn, assignment_id, reason="user_removed")
+        lifecycle.abandon(conn, assignment_id, user_id=user_id, reason="account removed")
+    marks = ", ".join("?" for _ in ids)
+    for table in ASSIGNMENT_TABLES:
+        archive_rows(conn, archive, table, f"assignment_id IN ({marks})", ids)
+    return archive_rows(conn, archive, "assignments", "user_id = ?", (user_id,))
+
+
+def archive_tasks(
+    conn: sqlite3.Connection, archive: Archive, user_id: str,
+) -> tuple[int, list[int], list[int]]:
+    """Stop the user's unfinished tasks and archive their finished ones (#1251).
+
+    A queued or parked task is cancelled outright, a claimed or running one
+    is flagged (`groups.rooms.stop_user_tasks`, the path a removed group
+    member's tasks take). Every task then in a final state is archived with
+    its logs and steers and leaves the live table, with its event stream and
+    grants, so the sleep cycle and every task listing find nothing of the
+    previous person's under the id. A flagged task stays with its worker; a
+    rerun of the removal archives it once it has stopped, so its id is
+    returned among the busy ones, which keep the archive open. Returns the
+    count archived, the busy task ids and the worker pids to signal after
+    the commit.
+    """
+    from istota.groups.rooms import stop_user_tasks
+
+    pids = stop_user_tasks(conn, user_id)
+    final = "user_id = ? AND status IN ('completed', 'failed', 'cancelled')"
+    ids = f"(SELECT id FROM tasks WHERE {final})"
+    for table in ("task_logs", "task_steers"):
+        archive_rows(conn, archive, table, f"task_id IN {ids}", (user_id,))
+    for table in ("task_events", "credential_task_grants"):
+        conn.execute(f"DELETE FROM {table} WHERE task_id IN {ids}", (user_id,))
+    moved = archive_rows(conn, archive, "tasks", final, (user_id,))
+    busy = [row[0] for row in conn.execute(
+        "SELECT id FROM tasks WHERE user_id = ? AND status IN ('locked', 'running') ORDER BY id",
+        (user_id,),
+    )]
+    return moved, busy, pids
 
 
 # --- trees ------------------------------------------------------------------
@@ -676,9 +762,14 @@ def remove_user(config: "Config", user_id: str) -> RemovalReport:
     removed = user_profiles.delete_profile(config.db_path, user_id, archive=archive)
     report = RemovalReport(user_id, archive.path, removed, complete=False)
     steps = recorded(archive)
-    for step in ("memory", "records"):
+    for step in ("memory", "records", "work"):
         if steps.get(step):
             report.done.append(f"{step}: {steps[step]}")
+    for task_id in steps.get("tasks_busy") or []:
+        report.problems.append(
+            f"task {task_id} was still running and has been told to stop; run the "
+            "removal again once it has, to archive it"
+        )
     for token in steps.get("private_rooms_busy") or []:
         report.problems.append(
             f"private room {token} still has a running task and was not deleted; "
