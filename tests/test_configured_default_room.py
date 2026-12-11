@@ -10,6 +10,7 @@ past them into a per-caller rule.
 
 import sqlite3
 import subprocess
+import threading
 
 import pytest
 
@@ -651,3 +652,82 @@ class TestTheDefaultRoomNameReadsTheSameLadder:
         _set_default_room(config, "alice", "conv-pinned")
         with db.get_db(config.db_path) as conn:
             self._assert_names_what_ensure_returns(conn, "voice")
+
+
+class TestTwoFirstDeliveriesShareOneRoom:
+    """ISSUE-1255. The ladder is plain SELECTs, which take no lock, so two
+    callers for a user with no room both read "create" and both minted a
+    `general`. The hook only lines the two up at the decision: each real call
+    waits briefly for the other to reach it too, which happens only when
+    nothing serializes them."""
+
+    def _race(self, db_path, monkeypatch, caller):
+        real = db._default_web_room_rung
+        lock = threading.Lock()
+        both_in = threading.Event()
+        entered = []
+
+        def rung_then_wait(conn, user_id):
+            answer = real(conn, user_id)
+            with lock:
+                entered.append(user_id)
+                if len(entered) == 2:
+                    both_in.set()
+            both_in.wait(timeout=1)
+            return answer
+
+        monkeypatch.setattr(db, "_default_web_room_rung", rung_then_wait)
+        tokens, errors = [], []
+
+        def deliver():
+            try:
+                tokens.append(caller())
+            except Exception as e:  # surfaced below, not lost in the thread
+                errors.append(e)
+
+        threads = [threading.Thread(target=deliver) for _ in range(2)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=30)
+        assert not any(t.is_alive() for t in threads)
+        assert not errors, errors
+        assert len(tokens) == 2
+        with db.get_db(db_path) as conn:
+            names = [r.name for r in db.list_web_chat_rooms(conn, "alice")]
+        return tokens, names
+
+    def test_two_connections_get_the_same_room(self, db_path, monkeypatch):
+        def caller():
+            with db.get_db(db_path) as conn:
+                return db.ensure_default_web_chat_room(conn, "alice").token
+
+        tokens, names = self._race(db_path, monkeypatch, caller)
+        assert len(tokens) == 2
+        assert len(set(tokens)) == 1, (tokens, names)
+        assert names == ["general"]
+
+    def test_through_the_daemons_delivery_seam(self, db_path, monkeypatch):
+        from istota.transport.web import default_web_room_token
+
+        config = Config()
+        config.db_path = db_path
+        tokens, names = self._race(
+            db_path, monkeypatch, lambda: default_web_room_token(config, "alice"),
+        )
+        assert None not in tokens
+        assert len(set(tokens)) == 1, (tokens, names)
+        assert names == ["general"]
+
+    def test_a_caller_already_in_a_transaction_keeps_its_work(self, db_path):
+        """The lock is taken without committing what the caller had pending,
+        and the caller still owns the commit."""
+        with db.get_db(db_path) as conn:
+            db.register_room(conn, "room-other", "bob", origin="web", name="other")
+            assert conn.in_transaction
+            handle = db.ensure_default_web_chat_room(conn, "alice")
+            assert conn.in_transaction
+            conn.rollback()
+        with db.get_db(db_path) as conn:
+            assert db.get_room(conn, "room-other") is None
+            assert db.get_room(conn, handle.token) is None

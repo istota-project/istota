@@ -4426,7 +4426,41 @@ def ensure_default_web_chat_room(
 
     A user whose only rooms are shared or machine-owned gets a private
     `general`, which is the old behaviour and the right answer for delivery.
+
+    **The ladder is read under the writer lock** (ISSUE-1255). Its reads are
+    plain SELECTs, which lock nothing, and its callers are in two processes and
+    several threads, so two first deliveries both read "create" and the user got
+    two `general` rooms. Holding the lock from the first read makes the second
+    caller wait and then read the room the first one made. On a connection not
+    already in a transaction this owns the transaction and commits it, so the
+    lock spans only this step; inside a caller's transaction it takes the lock
+    there and leaves the commit to the caller, which after an explicit `BEGIN`
+    and reads must be ready to retry on a stale snapshot. An existing handle is
+    answered before the lock: that rung writes nothing, and it is what nearly
+    every delivery gets.
     """
+    rung, found = _default_web_room_rung(conn, user_id)
+    if rung == "handle":
+        return found
+    owns_transaction = not conn.in_transaction
+    if owns_transaction:
+        conn.execute("BEGIN IMMEDIATE")
+    else:
+        conn.execute("UPDATE web_chat_rooms SET id = id WHERE 0")
+    try:
+        handle = _ensure_default_web_chat_room_locked(conn, user_id)
+    except BaseException:
+        if owns_transaction:
+            conn.rollback()
+        raise
+    if owns_transaction:
+        conn.commit()
+    return handle
+
+
+def _ensure_default_web_chat_room_locked(
+    conn: sqlite3.Connection, user_id: str,
+) -> WebChatRoom:
     # The configured room first, and *before* `default_web_room` rather than
     # through it. The lookup can only return a room the user already has a
     # usable web view of, so asking it first would let the heuristic answer over
