@@ -26,6 +26,7 @@ import pytest
 
 from tests import test_istota_stack as stack_tests
 from tests import test_istota_stack_images as images_tests
+from tests.support import rotation
 
 fx = stack_tests.fx
 Fixture = stack_tests.Fixture
@@ -36,7 +37,6 @@ pytestmark = pytest.mark.skipif(
     reason="needs ssh-keygen and git",
 )
 
-NAMESPACE = "istota-key-rotation"
 FILES = ("allowed_signers", "host.env", "release-key-history")
 STAMP = r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z"
 
@@ -52,26 +52,8 @@ def rsa_key(tmp_path_factory) -> Path:
     return path
 
 
-def _pub(key: Path) -> str:
-    return key.with_suffix(".pub").read_text().strip()
-
-
-def _fp(key: Path) -> str:
-    out = subprocess.run(
-        ["ssh-keygen", "-l", "-E", "sha256", "-f", str(key.with_suffix(".pub"))],
-        capture_output=True, text=True, check=True,
-    )
-    return out.stdout.split()[1]
-
-
-def _sign(path: Path, key: Path, target: Path) -> None:
-    sig = path.with_name(path.name + ".sig")
-    sig.unlink(missing_ok=True)
-    subprocess.run(
-        ["ssh-keygen", "-q", "-Y", "sign", "-f", str(key), "-n", NAMESPACE, str(path)],
-        check=True, capture_output=True,
-    )
-    sig.rename(target)
+_pub = rotation.pub
+_fp = rotation.fp
 
 
 def _record(
@@ -79,17 +61,10 @@ def _record(
     sign_from: Path | None = None, sign_to: Path | None = None, unsigned: tuple[str, ...] = (),
 ) -> Path:
     """Stage NNNN.rotation and its two signatures in origin's next commit."""
-    directory = fx.origin / "host" / "release-keys"
-    directory.mkdir(parents=True, exist_ok=True)
-    name = f"{seq:04d}.rotation"
-    record = directory / name
-    record.write_text(
-        text if text is not None
-        else f"istota-release-key-rotation 1\nsequence {seq}\nfrom {_fp(from_key)}\nto {_pub(to_key)}\n"
+    record = rotation.write_record(
+        fx.origin / "host" / "release-keys", seq, from_key, to_key, text=text,
+        sign_from=sign_from, sign_to=sign_to, unsigned=unsigned,
     )
-    for which, key in (("from", sign_from or from_key), ("to", sign_to or to_key)):
-        if which not in unsigned:
-            _sign(record, key, directory / f"{name}.{which}.sig")
     _git(fx.origin, "add", "-A", "host/release-keys", env=fx.env)
     return record
 
