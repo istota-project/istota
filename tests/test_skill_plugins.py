@@ -83,7 +83,8 @@ class TestTheLeaf:
     def test_values(self):
         assert valid_plugin_value("example_plugin")
         assert valid_plugin_value("ExamplePlugin")
-        for bad in ("pkg:attr", "pkg.sub", "pkg-x", "", " pkg", "pkg\n", "pkg [extra]"):
+        for bad in ("pkg:attr", "pkg.sub", "pkg-x", "", " pkg", "pkg\n", "pkg [extra]",
+                    "sitecustomize", "usercustomize"):
             assert not valid_plugin_value(bad), bad
 
     def test_the_reserved_set_covers_every_scope_token_it_copies(self):

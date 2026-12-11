@@ -430,6 +430,71 @@ class TestAcquireClient:
         assert gm.load_tokens(fdb, "alice") == {"tokenstore": "OLD"}
 
 
+class _DisconnectingAdapter(_RotatingFakeAdapter):
+    """Rehydrate during which the user's Settings page changes the connection."""
+
+    def __init__(self, rotated, during) -> None:
+        super().__init__(rotated)
+        self._during = during
+
+    def load_tokens(self, tokens):
+        super().load_tokens(tokens)
+        self._during()
+
+
+class TestAConnectionChangedDuringRehydrate:
+    """ISSUE-1210: the write-back lands only on the blob acquire_client loaded."""
+
+    def setup_method(self) -> None:
+        gm.set_adapter_factory(None)
+
+    def teardown_method(self) -> None:
+        gm.set_adapter_factory(None)
+
+    def test_a_disconnect_during_rehydrate_stays_disconnected(self, fdb):
+        gm.store_tokens(fdb, "alice", {"tokenstore": "OLD"}, email="alice@example.com")
+        gm.set_adapter_factory(lambda: _DisconnectingAdapter(
+            {"tokenstore": "ROTATED"}, lambda: gm.disconnect(fdb, user_id="alice"),
+        ))
+        with pytest.raises(gm.GarminDisconnected):
+            gm.acquire_client(fdb, "alice")
+        status = gm.get_status(fdb, "alice")
+        assert status["connected"] is False
+        assert status["error"] is None
+
+    def test_a_reconnect_during_rehydrate_keeps_the_new_tokens(self, fdb):
+        gm.store_tokens(fdb, "alice", {"tokenstore": "OLD"})
+        adapter = _DisconnectingAdapter(
+            {"tokenstore": "ROTATED"},
+            lambda: gm.store_tokens(fdb, "alice", {"tokenstore": "NEW"}),
+        )
+        gm.set_adapter_factory(lambda: adapter)
+        assert gm.acquire_client(fdb, "alice") is adapter
+        assert gm.load_tokens(fdb, "alice") == {"tokenstore": "NEW"}
+
+    @pytest.mark.parametrize("make_exc", [
+        lambda: gm.GarminUnavailable("garmin is down"),
+        lambda: gm.GarminRateLimited(60),
+    ])
+    def test_a_disconnect_during_a_failed_rehydrate_stays_disconnected(self, fdb, make_exc):
+        gm.store_tokens(fdb, "alice", {"tokenstore": "OLD"})
+
+        class _Failing:
+            def load_tokens(self, tokens):
+                gm.disconnect(fdb, user_id="alice")
+                exc = make_exc()
+                exc.rotated_tokens = {"tokenstore": "ROTATED"}
+                raise exc
+
+            def serialize_tokens(self):
+                raise AssertionError("not reached")
+
+        gm.set_adapter_factory(_Failing)
+        with pytest.raises(gm.GarminDisconnected):
+            gm.acquire_client(fdb, "alice")
+        assert gm.get_status(fdb, "alice")["connected"] is False
+
+
 class TestActivitySurface:
     """The adapter exposes GPS-activity endpoints (used by the track
     importer) through the same _call_optional wrapper the daily summaries

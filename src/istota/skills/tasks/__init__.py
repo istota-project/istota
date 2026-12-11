@@ -30,6 +30,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from istota.lib.date_parse import stored_utc_bound
 from istota.lib.duration_parse import DurationTooLong, parse_duration
 from istota.lib.untrusted import redact_markers
 from istota.skills._cli import fail as _fail, parse_and_resolve, run_skill_cli
@@ -57,7 +58,6 @@ TASK_STATUSES = (
 # The largest relative window worth honouring. `timedelta` accepts far more
 # than SQLite will ever hold.
 _MAX_SINCE_DAYS = 3650
-_ABSOLUTE_FORMATS = ("%Y-%m-%d", "%Y-%m-%d %H:%M", "%Y-%m-%d %H:%M:%S")
 
 # --- transcript ------------------------------------------------------------
 #
@@ -208,6 +208,7 @@ def parse_since(value: str) -> str:
     The absolute form is parsed, not pattern-matched: ``2026-13-45`` satisfies
     any plausible regex and then compares as a plain string against
     ``created_at``, matching nothing at all and reporting it as "no tasks yet".
+    And the parse is what is returned, zero-padded, never the input.
     """
     value = (value or "").strip()
     try:
@@ -223,13 +224,9 @@ def parse_since(value: str) -> str:
             )
         return (datetime.now(timezone.utc) - delta).strftime("%Y-%m-%d %H:%M:%S")
 
-    normalized = value.replace("T", " ", 1)
-    for fmt in _ABSOLUTE_FORMATS:
-        try:
-            datetime.strptime(normalized, fmt)
-        except ValueError:
-            continue
-        return normalized
+    bound = stored_utc_bound(value)
+    if bound is not None:
+        return bound
 
     raise ValueError(
         f"--since {value!r} is not a relative window (30m, 2h, 7d) "

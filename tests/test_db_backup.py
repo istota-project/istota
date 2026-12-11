@@ -310,6 +310,44 @@ class TestCollapseGuard:
         loc = next(r for r in results if r["label"] == "location:alice")
         assert loc["status"] == "ok"
 
+    def test_a_fresh_framework_db_over_a_real_one_is_quarantined(self, tmp_path):
+        # ISSUE-1144: the live DB is lost and init recreates it; the fresh one
+        # carries only init's own rows and must not be recorded as good.
+        cfg = _config(tmp_path)
+        db.init_db(cfg.db_path)
+        with db.get_db(cfg.db_path) as conn:
+            for i in range(5):
+                db.create_task(conn, prompt=f"t{i}", user_id="alice")
+        db_backup.backup_databases(cfg, today="2026-07-10")
+
+        for p in tmp_path.glob("istota.db*"):
+            p.unlink()
+        db.init_db(cfg.db_path)
+
+        results = db_backup.backup_databases(cfg, today="2026-07-11")
+        framework = next(r for r in results if r["label"] == "framework")
+        assert framework["status"] == "suspect", framework
+        assert framework["new_rows"] == 0
+
+    def test_an_unused_module_db_is_not_suspect_against_a_format_1_manifest(self, tmp_path):
+        # Format 1 recorded init's own rows, 3 for an untouched feeds.db; the
+        # same DB counts 0 now and must not read as a collapse every day.
+        cfg = _config(tmp_path)
+        db.init_db(cfg.db_path)
+        from istota.feeds.db import init_db as feeds_init
+
+        feeds_init(cfg.module_db_path("alice", "feeds"))
+        db_backup.backup_databases(cfg, today="2026-07-10")
+        manifest = _root(tmp_path) / "2026-07-10" / "manifest.json"
+        data = json.loads(manifest.read_text())
+        data["format"] = 1
+        data["rows"]["alice/feeds.db"] = 3
+        manifest.write_text(json.dumps(data))
+
+        results = db_backup.backup_databases(cfg, today="2026-07-11")
+        feeds = next(r for r in results if r["label"] == "feeds:alice")
+        assert feeds["status"] == "ok", feeds
+
 
 def _empty_places(path: Path) -> None:
     conn = sqlite3.connect(path)
@@ -326,6 +364,10 @@ class TestStagedSnapshotAndManifest:
     def _seeded(self, tmp_path):
         cfg = _config(tmp_path)
         db.init_db(cfg.db_path)
+        # The framework DB holds data too, so its snapshot is never empty and
+        # only the location DB's prior is ever read.
+        with db.get_db(cfg.db_path) as conn:
+            db.create_task(conn, prompt="hi", user_id="alice")
         path = _seed_module_db(cfg, "alice", "location")
         _add_place(path)
         return cfg, path

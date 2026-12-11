@@ -42,6 +42,9 @@ ALL_ACTIONS: frozenset[str] = frozenset({
 
 ERR_NO_TOKEN = "no_token"
 ERR_FORGE_NOT_GRANTED = "forge_not_granted"
+# The forge's own host name, asked over another scheme or port (ISSUE-1148).
+# The credential helper prints this one, since the cause is not visible to git.
+ERR_FORGE_TRANSPORT = "forge_transport"
 ERR_UNKNOWN_ACTION = "unknown_action"
 ERR_BAD_REQUEST = "bad_request"
 ERR_UNKNOWN_PROVIDER = "unknown_provider"

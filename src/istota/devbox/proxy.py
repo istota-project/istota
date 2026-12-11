@@ -60,6 +60,7 @@ from istota.devbox.proxy_protocol import (
     ACTION_PING,
     ERR_BAD_REQUEST,
     ERR_FORGE_NOT_GRANTED,
+    ERR_FORGE_TRANSPORT,
     ERR_INTERNAL,
     ERR_NO_TOKEN,
     ERR_UNKNOWN_ACTION,
@@ -70,6 +71,7 @@ from istota.devbox.proxy_protocol import (
     encode_error,
     encode_response,
 )
+from istota.lib.https_endpoint import https_host_port
 
 logger = logging.getLogger("istota.devbox.proxy")
 audit_logger = logging.getLogger("istota.devbox.proxy.audit")
@@ -227,23 +229,38 @@ def _parse_git_credential_input(raw: str) -> dict[str, str]:
     return out
 
 
-def _provider_for_host(host: str, ctx: DevboxProxyContext) -> str | None:
-    """Map a hostname to ``"github"`` / ``"gitlab"`` / ``None``.
+def _provider_for(protocol: str, host: str, ctx: DevboxProxyContext) -> str | None:
+    """``"github"`` / ``"gitlab"`` for a request to that forge's configured URL.
 
-    Comparison is case-insensitive and strips any ``:port`` suffix —
-    git can send mixed case (``GitHub.com``) and some setups append
-    ports to the host field.
+    The request matches only the configured URL itself: https, the same host,
+    the same port (443 when none is given). git asks this helper for every
+    host, so a public fallback would hand a self-hosted token to
+    ``gitlab.com``, and an ``http`` request would put it on the wire in the
+    clear (ISSUE-1148). The defaults of ``gitlab_url`` and ``github_url``
+    already name the public hosts. Host case is ignored.
     """
-    if not host:
+    if protocol != "https" or not host or any(c in host for c in "/?#@\\"):
         return None
-    host = host.strip().lower().split(":", 1)[0]
-    gh_host = (urllib.parse.urlparse(ctx.github_url).hostname or "github.com").lower()
-    gl_host = (urllib.parse.urlparse(ctx.gitlab_url).hostname or "gitlab.com").lower()
-    if host == gh_host or host == "github.com":
+    wanted = https_host_port(f"https://{host}")
+    if wanted is None:
+        return None
+    if wanted == https_host_port(ctx.github_url):
         return "github"
-    if host == gl_host or host == "gitlab.com":
+    if wanted == https_host_port(ctx.gitlab_url):
         return "gitlab"
     return None
+
+
+def _names_a_configured_forge(host: str, ctx: DevboxProxyContext) -> bool:
+    """Whether ``host``'s name, port aside, is a configured forge's host name."""
+    try:
+        name = urllib.parse.urlsplit(f"//{host}").hostname
+        forges = {
+            urllib.parse.urlsplit(url).hostname for url in (ctx.github_url, ctx.gitlab_url)
+        }
+    except ValueError:
+        return False
+    return name is not None and name in forges
 
 
 def _no_token_error(provider: str, ctx: DevboxProxyContext) -> str:
@@ -298,9 +315,9 @@ async def handle_git_credential(request: dict, ctx: DevboxProxyContext) -> str:
     raw_input = request.get("input", "") or ""
     fields = _parse_git_credential_input(raw_input)
     host = fields.get("host", "")
-    protocol = fields.get("protocol", "https")
+    protocol = fields.get("protocol", "")
 
-    provider = _provider_for_host(host, ctx)
+    provider = _provider_for(protocol, host, ctx)
     if provider == "github":
         token = ctx.github_token
     elif provider == "gitlab":
@@ -309,10 +326,21 @@ async def handle_git_credential(request: dict, ctx: DevboxProxyContext) -> str:
         # Q2 resolution (2026-05-15): cross-host attempts emit a
         # no_token audit line — it's the only signal we have that the
         # agent reached for a third-party host.
+        if _names_a_configured_forge(host, ctx):
+            _audit(
+                user_id=ctx.user_id, action=ACTION_GIT_CREDENTIAL,
+                result="forge_transport", dur_ms=_elapsed_ms(start),
+                op="get", host=host, protocol=protocol,
+            )
+            return encode_error(
+                ERR_FORGE_TRANSPORT,
+                f"no token for {protocol or '?'}://{host}: a forge token goes "
+                "only to its configured URL, over https and on the same port",
+            )
         _audit(
             user_id=ctx.user_id, action=ACTION_GIT_CREDENTIAL,
             result="no_token", dur_ms=_elapsed_ms(start),
-            op="get", host=host,
+            op="get", host=host, protocol=protocol,
         )
         return encode_error(
             ERR_NO_TOKEN,
