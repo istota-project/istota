@@ -924,6 +924,62 @@ class TestMergeInvitation:
         assert _starts(result.calendar) == [d.replace(hour=10) for d in _MONDAYS]
 
 
+_CUSTOM_TZID = "Customized Time Zone (itip test)"
+
+
+def _custom_series(offset: str, *, organizer: str, uid: str) -> itip.ItipMessage:
+    """A weekly series in an Outlook-style zone whose TZID no zone database knows."""
+    lines = [
+        "BEGIN:VCALENDAR", "PRODID:-//Example Corp.//Calendar Server//EN", "VERSION:2.0",
+        "METHOD:REQUEST",
+        "BEGIN:VTIMEZONE", f"TZID:{_CUSTOM_TZID}", "BEGIN:STANDARD", "DTSTART:16010101T000000",
+        f"TZOFFSETFROM:{offset}", f"TZOFFSETTO:{offset}", "END:STANDARD", "END:VTIMEZONE",
+        "BEGIN:VEVENT", f"UID:{uid}", "SEQUENCE:0", "DTSTAMP:20261026T090000Z",
+        f"DTSTART;TZID={_CUSTOM_TZID}:20261102T090000", "DURATION:PT30M",
+        "RRULE:FREQ=WEEKLY;COUNT=3", f"EXDATE;TZID={_CUSTOM_TZID}:20261116T090000",
+        "SUMMARY:Standup", f"ORGANIZER:mailto:{organizer}", "END:VEVENT",
+        "BEGIN:VEVENT", f"UID:{uid}", "SEQUENCE:0", "DTSTAMP:20261027T090000Z",
+        f"RECURRENCE-ID;TZID={_CUSTOM_TZID}:20261109T090000",
+        f"DTSTART;TZID={_CUSTOM_TZID}:20261109T100000", "DURATION:PT30M",
+        "SUMMARY:Moved", "END:VEVENT",
+        "END:VCALENDAR", "",
+    ]
+    parsed = itip.parse_itip("\r\n".join(lines).encode())
+    assert parsed is not None and parsed.components
+    return parsed
+
+
+class TestPrivateZones:
+    """icalendar caches a VTIMEZONE by TZID process-wide, so two senders' custom zones must not share a name."""
+
+    def test_two_organizers_with_one_custom_tzid_keep_their_own_offsets(self):
+        utc = ZoneInfo("UTC")
+        found = {}
+        for offset, organizer, uid in (("+0100", CORRESPONDENT, "berlin@example.com"),
+                                       ("-0800", STRANGER, "seattle@example.com")):
+            message = _custom_series(offset, organizer=organizer, uid=uid)
+            result = itip.merge_invitation(None, None, message)
+            assert itip.merge_invitation(result.calendar, result.status, message) is None
+            listed, _ = ics.expand(result.calendar, *_WINDOW, display_zone=utc)
+            found[offset] = ([e.start for e in listed],
+                             [c.recurrence_id for c in message.components])
+        assert found["+0100"] == (
+            [datetime(2026, 11, 2, 8), datetime(2026, 11, 9, 9)],
+            [None, "2026-11-09T08:00:00Z"])
+        assert found["-0800"] == (
+            [datetime(2026, 11, 2, 17), datetime(2026, 11, 9, 18)],
+            [None, "2026-11-09T17:00:00Z"])
+
+    def test_one_zone_sent_twice_is_one_name_and_a_public_zone_keeps_its_own(self):
+        first = _custom_series("+0100", organizer=CORRESPONDENT, uid="berlin@example.com")
+        again = _custom_series("+0100", organizer=CORRESPONDENT, uid="berlin@example.com")
+        assert first.timezones == again.timezones
+        ((tzid, _),) = first.timezones
+        assert tzid.startswith(f"{_CUSTOM_TZID}-") and tzid != _CUSTOM_TZID
+        assert f"TZID={tzid}".encode() in first.components[0].ical
+        assert [t for t, _ in _message("REQUEST", _master()).timezones] == ["America/New_York"]
+
+
 # --- the inbound path ------------------------------------------------------
 
 _UIDS = [9000]

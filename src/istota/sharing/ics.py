@@ -547,7 +547,10 @@ def expand(raw: bytes, start: datetime, end: datetime, *,
     With ``display_zone``, a timed occurrence with a zone is converted to it
     and named by it; floating and all-day ones are left as written. The
     conversion is here because a TZID from the sender's own VTIMEZONE is
-    only a ``tzinfo`` inside the parsed body, not a name a zone database loads.
+    not a name a zone database loads: icalendar builds its ``tzinfo`` from
+    the VTIMEZONE and caches it by TZID for the whole process, first
+    definition winning, so `itip` stores such a zone under a TZID derived
+    from its content.
     """
     try:
         calendar = _parse(raw)

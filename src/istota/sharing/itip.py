@@ -243,6 +243,49 @@ def _sub_daily(vevent) -> bool:
     return False
 
 
+def _public_zone(tzid: str) -> bool:
+    """Whether icalendar resolves ``tzid`` from a zone database rather than the sender's VTIMEZONE."""
+    from icalendar.timezone.windows_to_olson import WINDOWS_TO_OLSON
+
+    from istota.lib.timezones import is_valid_timezone
+
+    clean = tzid.strip("/")
+    return is_valid_timezone(clean) or is_valid_timezone(tzid) or clean in WINDOWS_TO_OLSON
+
+
+def _private_zones(cal):
+    """``cal`` with each sender-defined VTIMEZONE renamed by its content, re-parsed.
+
+    icalendar caches a VTIMEZONE by TZID for the whole process, first
+    definition winning, so two senders' "Customized Time Zone" would share
+    one offset. A content-derived TZID keeps them apart and stays the same
+    for the same zone sent again.
+    """
+    from icalendar import Calendar
+
+    renamed: dict[str, str] = {}
+    for vtimezone in cal.walk("VTIMEZONE"):
+        tzid = str(vtimezone.get("TZID", "") or "")
+        if not tzid or tzid in renamed or _public_zone(tzid):
+            continue
+        digest = hashlib.sha256(vtimezone.to_ical()).hexdigest()[:12]
+        renamed[tzid] = f"{tzid}-{digest}"
+    if not renamed:
+        return cal
+    for vtimezone in cal.walk("VTIMEZONE"):
+        tzid = str(vtimezone.get("TZID", "") or "")
+        if tzid in renamed:
+            vtimezone["TZID"] = renamed[tzid]
+    for vevent in cal.walk("VEVENT"):
+        for name in _ZONED_PROPERTIES:
+            raw = vevent.get(name)
+            for item in raw if isinstance(raw, list) else [raw]:
+                params = getattr(item, "params", None)
+                if params and str(params.get("TZID", "")) in renamed:
+                    params["TZID"] = renamed[str(params["TZID"])]
+    return Calendar.from_ical(cal.to_ical())
+
+
 def _identity(vevent) -> tuple[str | None, bool, int, str | None]:
     """A VEVENT's recurrence key, ``RANGE=THISANDFUTURE``, ``SEQUENCE`` and UTC ``DTSTAMP``.
 
@@ -331,6 +374,7 @@ def parse_itip(part: bytes) -> ItipMessage | None:
         if method not in METHODS:
             return None
         _drop_unplaceable(cal)
+        cal = _private_zones(cal)
         vevents = [c for c in cal.walk("VEVENT")]
         if not vevents:
             return None
