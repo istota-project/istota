@@ -5898,8 +5898,17 @@ _CONFIG_HOOKS: dict[str, Hook] = {
     "developer.review": _review_section,
     # Zero files would make the reviewer text-only by configuration.
     "developer.review.file_budget": _positive_int,
+    # Zero here is not "no limit": every budget refuses its first request and
+    # every lifetime is refused at issue, so the web sign-in locks everyone out.
     "web.auth_step_up_mail_max": _positive_int,
-    # Same reason: a zero cap writes an empty tree for a reviewer with tools.
+    "web.auth_throttle_max_email": _positive_int,
+    "web.auth_throttle_max_ip": _positive_int,
+    "web.auth_mail_link_max_email": _positive_int,
+    "web.auth_sign_in_code_ttl_minutes": _positive_int,
+    "web.auth_step_up_ttl_minutes": _positive_int,
+    "web.auth_enrol_ttl_hours": _positive_int,
+    "web.auth_reset_ttl_hours": _positive_int,
+    # Same reason as the review budgets: a zero cap writes an empty tree for a reviewer with tools.
     "developer.review.snapshot_max_bytes": _positive_int,
     "developer.review.snapshot_max_file_bytes": _positive_int,
     # An empty string means "unset" here, not a relative path of `.`.
