@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A subtask's model is checked before it runs.** A model or effort the task named for a follow-up subtask was stored as written, so a name the subtask's brain could not run reached it unchecked. It is now resolved the way `!model` resolves one, and a model or effort that does not check out gives way to the parent task's.
 - **The developer worktree cleanup no longer fetches from the daemon's network.** A task could write git settings into its own repository that sent the cleanup's `git fetch` to any address, carrying a header of its choosing, past the task's own network limits. The cleanup now decides from the branches the developer skill's own fetches left, so a merged worktree goes after the next task on that repository fetches, not straight after the merge.
 - **A guest's, correspondent's or SMS turn is no longer told to hand over files it cannot reach.** The web, Talk and WhatsApp response guidelines told every turn to save a file in your workspace and link it, which on these turns failed or gave the reader a link they cannot open, and an admin's turn was offered the task transcript command even where it was refused. Those sections now say files cannot be handed over on this turn, and the transcript rule appears only where the command is available.
 - **A link in a chat notification no longer shows a stray digit.** When a reply held a web address with an escaped character or a bit of code in it, such as `report\_2026`, the iOS lock-screen preview showed a wrong address with a digit where that character belonged. The preview now shows the address as written.
@@ -105,6 +106,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **`[scheduler] max_subtask_depth = 0` now turns subtasks off.** It used to remove the depth cap, the opposite of what the configuration reference said. A deployment that set 0 for unlimited nesting will now see every subtask refused. There is no setting for unlimited depth: the most is 100, and a larger value counts as 100.
 - **Links in the web UI are brighter in the light theme.** They were a dark brown that read close to body text; they are now orange, and still easy to read on white and on cards. The dark theme is unchanged.
 - **Mail cards in web chat are easier to scan.** The message body is set in Menlo, or the closest match on other systems. Subject, From, To and Cc sit in one striped block with their labels in a column, and a mail that was held, not sent or discarded shows that as a coloured badge in place of "Sent by email". On a narrow screen the top line wraps under itself, the actions menu stays in the top-right corner, and the collapsed form under a note stays on one line.
 - **Texts are trusted less.** A text cannot prove its sender, so it reaches a short skill list, approves only questions asked by text and runs only `!commands` that read or stop. Email and TASKS.md stay trusted. The bell answers the rest and questions in your private email room; see docs/features/sms.md.
