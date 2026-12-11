@@ -280,6 +280,43 @@ class TestBackOn:
             assert outcome.state == "waiting"
             assert room_veto.is_vetoed(conn, "grp")
 
+    def test_a_guest_veto_outlives_the_guest_being_bound_to_a_user(self, config):
+        """ISSUE-1147: once a present guest's ref maps to a user, the audience
+        spells them `u:<user>`; their veto has to move with them, or it reads
+        as theirs having left and a member alone switches the room back on."""
+        with db.get_db(config.db_path) as conn:
+            self._off(conn, config)
+            assert db.bind_room_participant_user(
+                conn, "grp", surface="talk", surface_ref="guests/max", user_id="bob",
+            )
+            assert room_veto.apply(conn, config, room_token="grp", author=_alice(),
+                                   verb="on").state == "waiting"
+            assert room_veto.is_vetoed(conn, "grp")
+            bob = ParticipantRef(surface="talk", surface_ref="guests/max",
+                                 user_id="bob")
+            assert room_veto.apply(conn, config, room_token="grp", author=bob,
+                                   verb="on").state == "on"
+
+    def test_a_respelled_veto_meets_an_older_row_under_the_new_spelling(self, config):
+        """A person who vetoed as `u:bob`, agreed, and vetoed again as a guest
+        ref keeps the newer objection when the two spellings merge."""
+        with db.get_db(config.db_path) as conn:
+            _group(conn)
+            room_veto.apply(conn, config, room_token="grp", author=_max(), verb="off")
+            conn.execute(
+                "INSERT INTO room_vetoes (room_token, person, agreed_at) "
+                "VALUES ('grp', 'u:bob', datetime('now'))"
+            )
+            db.bind_room_participant_user(
+                conn, "grp", surface="talk", surface_ref="guests/max", user_id="bob",
+            )
+            rows = conn.execute(
+                "SELECT person, agreed_at FROM room_vetoes WHERE room_token = 'grp'"
+            ).fetchall()
+            assert [(r["person"], r["agreed_at"]) for r in rows] == [("u:bob", None)]
+            assert room_veto.apply(conn, config, room_token="grp", author=_alice(),
+                                   verb="on").state == "waiting"
+
     def test_on_in_a_room_that_is_on_says_so(self, config):
         with db.get_db(config.db_path) as conn:
             _group(conn)
@@ -553,10 +590,32 @@ class TestOnWhatsApp:
         with db.get_db(wa.db_path) as conn:
             assert not room_veto.is_vetoed(conn, _wa_room(wa))
 
+    def test_a_guest_veto_outlives_the_guests_number_becoming_known(self, wa):
+        """ISSUE-1147: a roster that carries a LID-only guest's number moves
+        their row to the phone JID; the veto they sent by LID moves with it."""
+        self._apply(wa, _wa_roster_refs([(ALICE_JID, ""), ("", GUEST_LID)],
+                                        added_by=ALICE_JID))
+        (off,) = self._apply(wa, _wa_message("!zorg off", sender="",
+                                              sender_lid=GUEST_LID))
+        assert off.disposition == "room_veto"
+        with db.get_db(wa.db_path) as conn:
+            assert room_veto.is_vetoed(conn, _wa_room(wa))
+        self._apply(wa, _wa_roster_refs([(ALICE_JID, ""), (GUEST_JID, GUEST_LID)]))
+        (on,) = self._apply(wa, _wa_message("!zorg on", sender=ALICE_JID,
+                                             message_id="M2"))
+        assert on.disposition == "room_veto"
+        with db.get_db(wa.db_path) as conn:
+            assert room_veto.is_vetoed(conn, _wa_room(wa)), on.response_text
+        # Her own `on`, now under her number, is the agreement that counts.
+        self._apply(wa, _wa_message("!zorg on", sender=GUEST_JID, message_id="M3"))
+        with db.get_db(wa.db_path) as conn:
+            assert not room_veto.is_vetoed(conn, _wa_room(wa))
+
 
 WA_GROUP = "120363000000000001@g.us"
 ALICE_JID = "15551234567@s.whatsapp.net"
 GUEST_JID = "15559990000@s.whatsapp.net"
+GUEST_LID = "998877665544@lid"
 
 
 def _wa_room(wa):
@@ -574,14 +633,25 @@ def _wa_roster(members, *, added_by="", bot_present=True):
     })
 
 
-def _wa_message(text, *, sender, message_id="M1", mentions_bot=False):
+def _wa_roster_refs(members, *, added_by=""):
+    """A roster of ``(jid, lid)`` pairs, for a guest WhatsApp shows by LID."""
+    from istota.transport.whatsapp import baileys_protocol as proto
+
+    return proto.group_roster({
+        "group_jid": WA_GROUP, "subject": "Family", "added_by": added_by,
+        "bot_present": True,
+        "participants": [{"jid": jid, "lid": lid} for jid, lid in members],
+    })
+
+
+def _wa_message(text, *, sender, sender_lid="", message_id="M1", mentions_bot=False):
     from datetime import datetime, timezone
 
     from istota.transport.whatsapp import baileys_protocol as proto
 
     return proto.inbound_event({
         "message_id": message_id, "jid": WA_GROUP, "group": True,
-        "sender_jid": sender, "sender_lid": "", "mentions_bot": mentions_bot,
+        "sender_jid": sender, "sender_lid": sender_lid, "mentions_bot": mentions_bot,
         "message_type": "text", "text": text, "username": "Someone",
         "reply_to_message_id": None,
         "timestamp": int(datetime.now(timezone.utc).timestamp()),
