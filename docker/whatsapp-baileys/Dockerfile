@@ -11,12 +11,14 @@
 # The build context is this directory, not the repository root: the program is
 # three files and needs nothing from the tree, and the root context is large
 # enough that using it would dominate the build.
-# `node:20-trixie-slim` rather than `node:20-slim`, which tracks bookworm: this
-# is a runtime image whose Debian release is this repository's decision, and
-# every other image it owns is on trixie. The web builder in
-# docker/istota/Dockerfile stays on the untagged variant because it copies
-# static JS out and contributes no library to the runtime.
-FROM node:20-trixie-slim@sha256:abfbe12cc943141a0c9e8c0a57d710df1dadd95d35e8662cc02958b284d1f35b
+# `node:24-trixie-slim` rather than `node:24-slim`, whose Debian release moves
+# with the node image: this is a runtime image whose Debian release is this
+# repository's decision, and every other image it owns is on trixie. The web
+# builder in docker/istota/Dockerfile stays on the untagged variant because it
+# copies static JS out and contributes no library to the runtime. Node 24, the
+# line the daemon image installs; Node 20 reached end of life in April 2026
+# (ISSUE-1217), and its OpenSSL 3.0 could not negotiate a hybrid key exchange.
+FROM node:24-trixie-slim@sha256:dba4ec110a0d6a2f5c030319586a231e634325e344b80577e25f9cbf303aa6f7
 
 WORKDIR /app
 

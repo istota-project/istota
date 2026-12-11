@@ -42,6 +42,13 @@ from .support.drift import source_of
 from .support.whatsapp_config import build_whatsapp_config
 
 
+def _state(tmp_path):
+    """The WhatsApp state directory `_config`'s database implies (ISSUE-1216)."""
+    path = tmp_path / "whatsapp"
+    path.mkdir(exist_ok=True)
+    return path
+
+
 def _config(tmp_path, *, provider="baileys", enabled=True, **extra) -> Config:
     return Config(
         db_path=tmp_path / "istota.db",
@@ -396,7 +403,7 @@ class TestTheBridgeCheck:
 
 class TestTheSessionCheck:
     def _paired(self, tmp_path, mode=0o700):
-        path = tmp_path / "whatsapp-baileys-session"
+        path = _state(tmp_path) / "whatsapp-baileys-session"
         path.mkdir(mode=mode)
         (path / "creds.json").write_text("{}")
         os.chmod(path / "creds.json", 0o600)
@@ -436,7 +443,7 @@ class TestTheSessionCheck:
         while the link itself is what the bridge opens."""
         elsewhere = tmp_path / "elsewhere"
         elsewhere.mkdir(mode=0o700)
-        (tmp_path / "whatsapp-baileys-session").symlink_to(elsewhere)
+        (_state(tmp_path) / "whatsapp-baileys-session").symlink_to(elsewhere)
 
         result = _run(_config(tmp_path), "whatsapp.baileys_session")
 
@@ -499,7 +506,7 @@ class TestTheSessionCheck:
         `OK` about a deployment that has never paired."""
         _run(_config(tmp_path), "whatsapp.baileys_session")
 
-        assert not (tmp_path / "whatsapp-baileys-session").exists()
+        assert not (_state(tmp_path) / "whatsapp-baileys-session").exists()
 
     def test_running_as_root_does_not_fail_a_daemon_owned_directory(
         self, tmp_path, monkeypatch,
@@ -861,7 +868,7 @@ class TestTheSessionArchives:
     """
 
     def _paired(self, tmp_path, mode=0o700):
-        path = tmp_path / "whatsapp-baileys-session"
+        path = _state(tmp_path) / "whatsapp-baileys-session"
         path.mkdir(mode=mode)
         (path / "creds.json").write_text("{}")
         os.chmod(path / "creds.json", 0o600)
@@ -882,7 +889,7 @@ class TestTheSessionArchives:
         os.chmod(exposed, mode)
         bridge = baileys_bridge.BaileysBridge(
             cfg,
-            socket_path=tmp_path / "whatsapp-baileys.sock",
+            socket_path=_state(tmp_path) / "whatsapp-baileys.sock",
             session_dir=session,
         )
         destination = bridge._reset_destination()
@@ -896,7 +903,7 @@ class TestTheSessionArchives:
         than that two spellings happen to agree today."""
         cfg = _config(tmp_path)
         archive = self._archive(tmp_path, cfg)
-        session = tmp_path / "whatsapp-baileys-session"
+        session = _state(tmp_path) / "whatsapp-baileys-session"
 
         found = baileys_bridge.session_archives(session)
 
@@ -1000,11 +1007,11 @@ class TestTheSessionArchives:
         cfg = _config(tmp_path)
         archive = self._archive(tmp_path, cfg)
         self._paired(tmp_path)
-        (tmp_path / "whatsapp-baileys-session.json").write_text("{}")
-        (tmp_path / "whatsapp-baileys-session.notastamp").mkdir()
+        (_state(tmp_path) / "whatsapp-baileys-session.json").write_text("{}")
+        (_state(tmp_path) / "whatsapp-baileys-session.notastamp").mkdir()
         elsewhere = tmp_path / "elsewhere"
         elsewhere.mkdir(mode=0o700)
-        (tmp_path / f"{archive.name}-9").symlink_to(elsewhere)
+        (_state(tmp_path) / f"{archive.name}-9").symlink_to(elsewhere)
 
         result = _run(cfg, "whatsapp.baileys_session")
 
@@ -1033,7 +1040,7 @@ class TestTheSessionArchives:
             for day in (1, 2)
         ]
         earlier, later = (
-            tmp_path / f"whatsapp-baileys-session.{stamp}" for stamp in stamps
+            _state(tmp_path) / f"whatsapp-baileys-session.{stamp}" for stamp in stamps
         )
         for archive in (earlier, later):
             archive.mkdir(mode=0o700)
@@ -1047,7 +1054,7 @@ class TestTheSessionArchives:
         result = _run(cfg, "whatsapp.baileys_session")
 
         assert baileys_bridge.session_archives(
-            tmp_path / "whatsapp-baileys-session",
+            _state(tmp_path) / "whatsapp-baileys-session",
         ) == [earlier, later]
         assert result.status == doctor.FAIL
         assert "2 archived" in result.detail
@@ -1435,12 +1442,12 @@ class TestTheNeverRaisesContract:
         """Clock skew, and the reason the age goes through `_duration`, which
         clamps. A host whose archive is stamped ahead of `now` must not render
         a negative duration into the boot log."""
-        session = tmp_path / "whatsapp-baileys-session"
+        session = _state(tmp_path) / "whatsapp-baileys-session"
         session.mkdir(mode=0o700)
         (session / "creds.json").write_text("{}")
         os.chmod(session / "creds.json", 0o600)
         ahead = datetime.now(timezone.utc) + timedelta(days=2)
-        archive = tmp_path / (
+        archive = _state(tmp_path) / (
             "whatsapp-baileys-session."
             + ahead.strftime(baileys_bridge.ARCHIVE_STAMP_FORMAT)
         )
@@ -1461,14 +1468,14 @@ class TestWhatTheReviewFound:
     """
 
     def _paired(self, tmp_path, mode=0o700):
-        path = tmp_path / "whatsapp-baileys-session"
+        path = _state(tmp_path) / "whatsapp-baileys-session"
         path.mkdir(mode=mode)
         (path / "creds.json").write_text("{}")
         os.chmod(path / "creds.json", 0o600)
         return path
 
     def _archive(self, tmp_path, *, dir_mode=0o700, file_mode=0o600):
-        archive = tmp_path / (
+        archive = _state(tmp_path) / (
             "whatsapp-baileys-session."
             + datetime(2026, 1, 1, tzinfo=timezone.utc).strftime(
                 baileys_bridge.ARCHIVE_STAMP_FORMAT,
@@ -1636,9 +1643,9 @@ class TestWhatTheReviewFound:
         counting the archive."""
         cfg = _config(tmp_path)
         self._paired(tmp_path)
-        (tmp_path / "whatsapp-baileys-session.00000000T000000Z").mkdir(mode=0o700)
+        (_state(tmp_path) / "whatsapp-baileys-session.00000000T000000Z").mkdir(mode=0o700)
         real = datetime.now(timezone.utc) - timedelta(days=3)
-        (tmp_path / (
+        (_state(tmp_path) / (
             "whatsapp-baileys-session."
             + real.strftime(baileys_bridge.ARCHIVE_STAMP_FORMAT)
         )).mkdir(mode=0o700)

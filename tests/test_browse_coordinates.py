@@ -845,7 +845,7 @@ def xdo_argv():
     """
     with mock.patch.object(browse_api.xdotool.subprocess, "run") as run, \
          mock.patch.object(browse_api.xdotool, "focus_chrome"):
-        run.return_value = None
+        run.return_value = subprocess.CompletedProcess([], 0, b"", b"")
         yield run
 
 
@@ -918,6 +918,132 @@ class TestTheOptionShapedRefusal:
         assert result["ok"] is False
         assert result["error"] == "option_shaped_input"
         assert xdo_argv.call_args_list == []
+
+
+class TestTheKeyName:
+    """ISSUE-1228: a key xdotool does not know is pressed by nobody.
+
+    `Enter` is not an X keysym (the key is `Return`). Measured on the shipped
+    build: `xdotool key --clearmodifiers -- Enter` prints `(symbol) No such
+    key name 'Enter'. Ignoring it.` on stderr, sends nothing and exits 0,
+    while a malformed sequence such as `Ctrl-a` exits 2. The action used to
+    answer `ok: true` for both, so the common names a model writes are mapped
+    to keysyms first and a name xdotool still rejects fails the action.
+    """
+
+    @pytest.mark.parametrize("asked,sent", [
+        ("Enter", "Return"),
+        ("enter", "Return"),
+        ("Esc", "Escape"),
+        ("ArrowDown", "Down"),
+        ("ArrowLeft", "Left"),
+        ("PageDown", "Page_Down"),
+        ("PgUp", "Page_Up"),
+        ("Spacebar", "space"),
+        ("ctrl+Enter", "ctrl+Return"),
+        ("shift+ArrowUp", "shift+Up"),
+        ("Return", "Return"),
+        ("Tab", "Tab"),
+        ("escape", "Escape"),
+        ("tab", "Tab"),
+        ("KP_Enter", "KP_Enter"),
+        ("ctrl+a", "ctrl+a"),
+    ])
+    def test_a_common_name_reaches_xdotool_as_its_keysym(self, xdo_argv, asked, sent):
+        result = browse_api._coordinate_action(
+            {"capture": None, "tab_index": 0}, _SettlePage(),
+            {"type": "key", "key": asked},
+        )
+
+        assert result["ok"] is True
+        assert result["key"] == sent
+        assert xdo_argv.call_args[0][0][-2:] == ["--", sent]
+
+    def test_a_name_xdotool_ignores_fails_the_action(self, xdo_argv):
+        """The reported shape: exit 0, a warning on stderr, nothing sent."""
+        xdo_argv.return_value = subprocess.CompletedProcess(
+            [], 0, b"", b"(symbol) No such key name 'Bogus'. Ignoring it.\n",
+        )
+
+        result = browse_api._coordinate_action(
+            {"capture": None, "tab_index": 0}, _SettlePage(),
+            {"type": "key", "key": "Bogus"},
+        )
+
+        assert result["ok"] is False
+        assert result["error"] == "key_not_sent"
+        assert "Bogus" in result["detail"]
+
+    def test_a_sequence_xdotool_refuses_fails_the_action(self, xdo_argv):
+        xdo_argv.return_value = subprocess.CompletedProcess(
+            [], 2, b"", b"Invalid key sequence 'Ctrl-a'\n",
+        )
+
+        result = browse_api._coordinate_action(
+            {"capture": None, "tab_index": 0}, _SettlePage(),
+            {"type": "key", "key": "Ctrl-a"},
+        )
+
+        assert result["ok"] is False
+        assert result["error"] == "key_not_sent"
+
+    def test_the_refusal_is_a_result_and_the_list_carries_on(self, xdo_argv):
+        session = {"capture": None, "tab_index": 0}
+        page = _SettlePage()
+        xdo_argv.return_value = subprocess.CompletedProcess(
+            [], 0, b"", b"(symbol) No such key name 'Bogus'. Ignoring it.\n",
+        )
+        refused = browse_api._coordinate_action(session, page, {"type": "key", "key": "Bogus"})
+        xdo_argv.return_value = subprocess.CompletedProcess([], 0, b"", b"")
+        after = browse_api._coordinate_action(session, page, {"type": "key", "key": "Tab"})
+
+        assert refused["ok"] is False
+        assert after["ok"] is True
+
+    def test_a_keyless_scroll_whose_key_is_rejected_is_not_reported_as_moved(
+        self, xdo_argv,
+    ):
+        """The scroll's own names are valid keysyms, so this is a display
+        xdotool could not reach; the scroll is refused as a result rather
+        than raised out of the action list."""
+        xdo_argv.return_value = subprocess.CompletedProcess(
+            [], 1, b"", b"Error: Can't open display\n",
+        )
+
+        result = browse_api._coordinate_action(
+            {"capture": None, "tab_index": 0}, _SettlePage(),
+            {"type": "scroll", "direction": "down", "presses": 3},
+        )
+
+        assert result["ok"] is False
+        assert result["error"] == "key_not_sent"
+        assert xdo_argv.call_count == 1
+
+    def test_a_fill_whose_clear_fails_falls_back_to_cdp(self, xdo_argv):
+        """The clear's keys are valid, so a failure is the display's, and the
+        fill goes the way its other X-side failures go rather than giving up
+        or typing beside an uncleared value."""
+        xdo_argv.return_value = subprocess.CompletedProcess(
+            [], 1, b"", b"Error: Can't open display\n",
+        )
+        target = types.SimpleNamespace(
+            screen_x=10, screen_y=20,
+            handle=mock.Mock(evaluate=mock.Mock(return_value=True)),
+        )
+        action = {"type": "fill", "selector": "#q", "value": "report"}
+
+        with mock.patch.object(browse_api.browsing, "human_click_at", return_value=True), \
+             mock.patch.object(browse_api, "_cdp_selector_action") as cdp, \
+             mock.patch.object(browse_api.xdotool, "type_native") as typed:
+            cdp.return_value = {"action": "fill", "ok": True, "path": "cdp_fallback"}
+            result = browse_api._fill_through_keyboard(
+                _SettlePage(), action, target, {}, None,
+            )
+
+        assert result == cdp.return_value
+        assert cdp.call_args[0][2] == "cdp_fallback"
+        assert "could not be cleared" in cdp.call_args[0][3]
+        typed.assert_not_called()
 
 
 class TestTheForegroundGuard:

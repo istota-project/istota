@@ -81,6 +81,13 @@ except BaseException:
 """
 
 
+def _state(sockets) -> Path:
+    """The WhatsApp state directory under the config's database (ISSUE-1216)."""
+    path = sockets.path / "whatsapp"
+    path.mkdir(exist_ok=True)
+    return path
+
+
 @pytest.fixture
 def sockets():
     """A short directory under /tmp.
@@ -101,7 +108,7 @@ def _write_sidecar(sockets, *, qr=None, fatal=False, fatal_marker=None):
     # `except` can write the traceback, and with its stderr on /dev/null,
     # which is exactly the diagnostic-free failure this log file exists for.
     path.write_text(_SIDECAR_TEMPLATE.format(config=repr({
-        "socket": str(sockets.path / "whatsapp-baileys.sock"),
+        "socket": str(_state(sockets) / "whatsapp-baileys.sock"),
         "qr": qr,
         "fatal": fatal,
         "fatal_marker": fatal_marker,
@@ -201,7 +208,7 @@ def _live_bridge_socket(sockets):
     `_unlink_stale` cleans up.
     """
     listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    listener.bind(str(sockets.path / "whatsapp-baileys.sock"))
+    listener.bind(str(_state(sockets) / "whatsapp-baileys.sock"))
     listener.listen(1)
     try:
         yield listener
@@ -278,7 +285,7 @@ class TestTheRefusals:
         could produce.
         """
         path = _config_file(tmp_path, sockets)
-        socket_path = sockets.path / "whatsapp-baileys.sock"
+        socket_path = _state(sockets) / "whatsapp-baileys.sock"
         listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         listener.bind(str(socket_path))
         listener.close()
@@ -338,7 +345,7 @@ class TestTheRefusals:
         # Reaches the wait rather than the refusal, which is the discriminating
         # answer: `/bin/true` exits at once and nobody scans.
         assert cli.cmd_whatsapp_pair(_args(path)) == 1
-        assert not (sockets.path / "whatsapp-baileys.sock").exists()
+        assert not (_state(sockets) / "whatsapp-baileys.sock").exists()
 
 
 class TestPairingAgainstARealSidecar:
@@ -369,7 +376,7 @@ class TestPairingAgainstARealSidecar:
 
         assert cli.cmd_whatsapp_pair(_args(path)) == 0
 
-        session = sockets.path / "whatsapp-baileys-session"
+        session = _state(sockets) / "whatsapp-baileys-session"
         assert stat.S_IMODE(session.stat().st_mode) == 0o700
 
     def test_a_code_reaches_the_terminal(
@@ -413,7 +420,7 @@ class TestPairingAgainstARealSidecar:
         assert cli.cmd_whatsapp_pair(_args(path)) == 1
 
         assert "Timed out" in capsys.readouterr().err
-        assert not (sockets.path / "whatsapp-baileys.sock").exists()
+        assert not (_state(sockets) / "whatsapp-baileys.sock").exists()
 
 
 class TestTheCodeIsNeverWrittenDown:
@@ -515,7 +522,7 @@ class TestTheResetFlag:
         the sidecar finding no marker, pairing on its first run, and the case
         passing while asserting nothing about a reset.
         """
-        return sockets.path / baileys_bridge.SESSION_DIR_NAME
+        return _state(sockets) / baileys_bridge.SESSION_DIR_NAME
 
     def _seed_dead_session(self, sockets):
         session = self._session(sockets)
@@ -555,7 +562,7 @@ class TestTheResetFlag:
 
         session = self._session(sockets)
         moved = [
-            entry for entry in sockets.path.iterdir()
+            entry for entry in session.parent.iterdir()
             if entry.name.startswith(session.name + ".")
         ]
         assert len(moved) == 1
@@ -602,7 +609,7 @@ class TestTheResetFlag:
         session = self._session(sockets)
         assert (session / "creds.json").read_text() == '{"me":"unlinked"}'
         assert not [
-            entry for entry in sockets.path.iterdir()
+            entry for entry in session.parent.iterdir()
             if entry.name.startswith(session.name + ".")
         ]
         # The request is what it did instead, and it carries the confirmation.
@@ -671,7 +678,7 @@ class TestTheModeSelector:
         assert "listening" in out
         assert "Requested" in out
         # Nothing in this process touched the credential's directory.
-        assert not (sockets.path / baileys_bridge.SESSION_DIR_NAME).exists()
+        assert not (_state(sockets) / baileys_bridge.SESSION_DIR_NAME).exists()
 
     def test_a_dead_socket_pairs_itself_and_writes_no_request(
         self, tmp_path, sockets, capsys, monkeypatch,
@@ -1660,7 +1667,7 @@ class TestRestoreSession:
     CREDS = '{"me": {"id": "1@s.whatsapp.net"}}'
 
     def _session_dir(self, sockets) -> Path:
-        return sockets.path / baileys_bridge.SESSION_DIR_NAME
+        return _state(sockets) / baileys_bridge.SESSION_DIR_NAME
 
     def _archive(self, sockets, stamp, *, creds=True) -> Path:
         path = self._session_dir(sockets).with_name(

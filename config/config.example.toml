@@ -588,7 +588,7 @@ language = "en_US"
 
 # The Baileys adapter. The paired session on disk is its credential.
 [whatsapp.baileys]
-session_dir = ""                # "" = beside the database
+session_dir = ""                # "" = in whatsapp/ beside the database
 library_version = ""            # "" = what the shipped sidecar pins
 # Command the daemon runs for the Node sidecar. Empty spawns nothing, for a
 # sidecar run as its own unit or compose service.

@@ -1778,7 +1778,7 @@ class WhatsAppBaileysConfig:
     """``[whatsapp.baileys]`` — the little a paired WhatsApp Web session needs.
 
     Every field defaults to empty and is resolved at use rather than here:
-    ``session_dir`` to ``{db_path.parent}/whatsapp-baileys-session``,
+    ``session_dir`` to ``{db_path.parent}/whatsapp/whatsapp-baileys-session``,
     ``library_version`` to whatever the shipped sidecar pins, and
     ``sidecar_command`` to the shipped Node program if this install can find
     one. **None is a credential and none belongs in**

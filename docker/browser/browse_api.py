@@ -2771,9 +2771,17 @@ def _coordinate_action(session, page, action, others=(), owned=()):
                 "action": "key", "ok": False,
                 "error": "option_shaped_input", "detail": str(e),
             }
+        except xdotool.KeyNotSent as e:
+            return {
+                "action": "key", "ok": False,
+                "error": "key_not_sent", "detail": str(e),
+            }
         _settle(page, 300)
+        # The keysym sent, which differs from the request for an alias such
+        # as `Enter`.
         return _with_foreground(
-            {"action": "key", "key": key, "ok": True}, verdict)
+            {"action": "key", "key": xdotool.keysym_sequence(key), "ok": True},
+            verdict)
 
     if action_type == "type":
         text = action.get("text", "")
@@ -2845,7 +2853,14 @@ def _coordinate_action(session, page, action, others=(), owned=()):
         # should be indistinguishable from hardware. It also needs no window
         # id, so it has one fewer way to do nothing quietly.
         for _ in range(presses):
-            if not xdotool.key_native(key, display=_request_instance().display):
+            try:
+                focused = xdotool.key_native(key, display=_request_instance().display)
+            except xdotool.KeyNotSent as e:
+                return {
+                    "action": "scroll", "ok": False,
+                    "error": "key_not_sent", "detail": str(e),
+                }
+            if not focused:
                 return {
                     "action": "scroll", "ok": False,
                     "error": "window_not_focused",
@@ -3452,6 +3467,13 @@ def _fill_through_keyboard(page, action, target, element, verdict):
     except xdotool.OptionShapedInput as e:
         return {"action": "fill", "selector": selector, "ok": False,
                 "error": "option_shaped_input", "detail": str(e)}
+    except xdotool.KeyNotSent as e:
+        # Raised by the clear, before anything was typed. Its keys are valid
+        # keysyms, so this is the display failing, and CDP does not need it.
+        return _cdp_selector_action(
+            page, action, "cdp_fallback",
+            f"the field could not be cleared through X11: {e}",
+        )
 
     # `xdotool type` on an unusual character set or a non-US layout can
     # mistype where Input.insertText is exact. The field is asked what it
