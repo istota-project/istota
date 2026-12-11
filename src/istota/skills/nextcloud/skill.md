@@ -185,7 +185,13 @@ istota-skill nextcloud share update 42 --expire 2026-09-01 --permissions 1
 
 `share revoke --path` can remove several links at once, so it refuses without
 `--confirmed` and returns `needs_confirmation: true`. Ask the user, then re-run.
-`share list --shared-with-me` shows what others shared with this account.
+`share list --shared-with-me` shows what others shared with this account, to an
+admin only.
+
+Every share belongs to the bot's account, so the share verbs reach only the
+user's own: a share of a file in their files. `share list` leaves the rest out,
+`get`, `update`, `revoke` and `delete` refuse any other share id
+(`reason: not_your_share`), and a `--token` naming one reads as not found.
 
 #### Permissions
 

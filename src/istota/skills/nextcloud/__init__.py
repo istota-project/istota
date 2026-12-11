@@ -311,6 +311,48 @@ def cmd_group_members(args):
 # --- share ---
 
 
+def _share_reachable(config: Config, share, *, admin: bool) -> bool:
+    """Whether the caller may see or change a share the server returned (#1145).
+
+    Every share here is the bot account's, made for whichever user asked, so a
+    share id or token names anyone's. A share is the caller's when the bot owns
+    it and its path passes the scope `share create` applies to a new one; one
+    the bot does not own (a share made to it, a reshare) no rule can attribute
+    to a user, so it is an admin's, as #1111 treats the bot's share notices.
+    """
+    if not isinstance(share, dict):
+        return False
+    path = share.get("path")
+    if share.get("uid_owner") != config.nextcloud.username or not isinstance(path, str) or not path:
+        return admin
+    user_id = _caller()
+    try:
+        scoped = "/" + resolve_scoped_path(path, user_id, is_admin=admin).lstrip("/")
+        _refuse_withheld_path(scoped, user_id, whole_tree=True)
+    except PathScopeError:
+        return False
+    return True
+
+
+def _not_your_share(share_id):
+    return error_envelope(
+        f"share {share_id} is not one of yours, so this task cannot read or change it",
+        reason="not_your_share", share_id=share_id,
+    )
+
+
+def _share_refusal(config: Config, share_id) -> dict | None:
+    """The refusal for a verb that names a share by id, or None to go ahead."""
+    admin = _caller_is_admin(config, _caller())
+    # An admin is refused only a share inside memory the room withholds, so
+    # with nothing withheld there is nothing to read first.
+    if admin and not _withheld_memory_dirs(_caller()):
+        return None
+    if _share_reachable(config, shares_mod.get_share(config, share_id), admin=admin):
+        return None
+    return _not_your_share(share_id)
+
+
 def cmd_share_list(args):
     config = _config_from_env()
     path = _scoped(config, args.path) if args.path else None
@@ -318,24 +360,29 @@ def cmd_share_list(args):
     if getattr(args, "reshares", False) or getattr(args, "subfiles", False) or getattr(
         args, "shared_with_me", False
     ):
-        return shares_mod.list_shares(
+        shares = shares_mod.list_shares(
             config,
             path=path,
             reshares=bool(getattr(args, "reshares", False)),
             subfiles=bool(getattr(args, "subfiles", False)),
             shared_with_me=bool(getattr(args, "shared_with_me", False)),
         )
-
-    shares = ocs_list_shares(config, path=path)
-    if shares is None:
-        raise OcsError(
-            "Failed to list shares", None, None, "/apps/files_sharing/api/v1/shares"
-        )
-    return shares
+    else:
+        shares = ocs_list_shares(config, path=path)
+        if shares is None:
+            raise OcsError(
+                "Failed to list shares", None, None, "/apps/files_sharing/api/v1/shares"
+            )
+    admin = _caller_is_admin(config, _caller())
+    return [s for s in shares if _share_reachable(config, s, admin=admin)]
 
 
 def cmd_share_get(args):
-    return shares_mod.get_share(_config_from_env(), args.share_id)
+    config = _config_from_env()
+    share = shares_mod.get_share(config, args.share_id)
+    if not _share_reachable(config, share, admin=_caller_is_admin(config, _caller())):
+        return _not_your_share(args.share_id)
+    return share
 
 
 def cmd_share_create(args):
@@ -405,8 +452,12 @@ def cmd_share_create(args):
 
 
 def cmd_share_update(args):
+    config = _config_from_env()
+    refusal = _share_refusal(config, args.share_id)
+    if refusal is not None:
+        return refusal
     return shares_mod.update_share(
-        _config_from_env(),
+        config,
         args.share_id,
         permissions=args.permissions,
         password=args.password,
@@ -466,9 +517,16 @@ def cmd_share_revoke(args):
         return shares_mod.revoke(config, path=_scoped(config, args.path))
 
     if args.token:
-        return shares_mod.revoke(config, token=args.token)
+        admin = _caller_is_admin(config, _caller())
+        return shares_mod.revoke(
+            config, token=args.token,
+            visible=lambda share: _share_reachable(config, share, admin=admin),
+        )
 
     if args.share_id is not None:
+        refusal = _share_refusal(config, args.share_id)
+        if refusal is not None:
+            return refusal
         return shares_mod.revoke(config, share_id=args.share_id)
 
     raise ValueError("Pass a share id, --token TOKEN, or --path PATH")
@@ -476,6 +534,9 @@ def cmd_share_revoke(args):
 
 def cmd_share_delete(args):
     config = _config_from_env()
+    refusal = _share_refusal(config, args.share_id)
+    if refusal is not None:
+        return refusal
     if not ocs_delete_share(config, args.share_id):
         raise OcsError(
             f"Failed to delete share {args.share_id}",
