@@ -1021,6 +1021,8 @@ def _import_side_trees(source: Source, target: Target, out, *, rehearsal: bool) 
             out(f"  {name}/: withheld for the rehearsal; pair the rehearsal with another number if it needs WhatsApp")
             continue
         dst = db_dir / name
+        if name == BAILEYS_SESSION:
+            dst = _baileys_session_destination(db_dir)
         if dst.exists():
             out(f"  {name}/: {dst} exists; left as it is")
             continue
@@ -1031,6 +1033,21 @@ def _import_side_trees(source: Source, target: Target, out, *, rehearsal: bool) 
             "  browser-profile/: not placed; the browser service's volume is not "
             "mounted here (see the runbook)"
         )
+
+
+def _baileys_session_destination(db_dir: Path) -> Path:
+    """Where an imported session goes so the daemon finds it (ISSUE-1216).
+
+    Beside the database while the daemon has not yet moved the WhatsApp
+    state, since its one-time move carries it from there; inside the state
+    directory once it has, since the move never runs again.
+    """
+    from istota.transport.whatsapp.state_dir import MOVED_MARKER, STATE_DIR_NAME
+
+    state = db_dir / STATE_DIR_NAME
+    if (state / MOVED_MARKER).exists():
+        return state / BAILEYS_SESSION
+    return db_dir / BAILEYS_SESSION
 
 
 def _record(source: Source, rehearsal: bool, prefixes: list[tuple[str, str]] = ()) -> str:
