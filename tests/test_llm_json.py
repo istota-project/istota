@@ -203,6 +203,52 @@ class TestTheSearchIsLinear:
         assert time.monotonic() - started < 2.0
 
 
+class TestOneLongRun:
+    """ISSUE-1237: one long run of a marker character, the shape the
+    many-openers fixture above cannot see, since each of its lines ends in a
+    newline. Every case here took seconds to minutes before the fix, and
+    each is sized to clear the bar by several times on the old code.
+    """
+
+    def test_a_backtick_run_with_no_newline_after_it(self):
+        """Cubic before: the relaxed opener's ``{3,}`` and ``[^\\n]*``
+        traded characters from every start position inside the run."""
+        text = '{"a": 1} ' + "`" * 5000
+        started = time.monotonic()
+        got = candidate_json_blocks(text)
+        assert time.monotonic() - started < 2.0
+        assert JsonCandidate('{"a": 1}', True) in got
+
+    def test_the_two_relaxed_walks_on_their_own(self):
+        text = "x " + "`" * 5000
+        started = time.monotonic()
+        assert list(iter_fenced_blocks(text, relaxed=True)) == []
+        assert list(iter_opener_delimited_blocks(text)) == []
+        assert time.monotonic() - started < 2.0
+
+    def test_a_backtick_run_at_a_line_start(self):
+        """Quadratic before, in the anchored opener, on the same trade."""
+        text = "`" * 150_000
+        started = time.monotonic()
+        assert list(iter_fenced_blocks(text)) == []
+        assert time.monotonic() - started < 2.0
+
+    def test_strip_fences_with_a_run_inside_an_unclosed_body(self):
+        """Quadratic before, in the trailing-run search."""
+        text = "```\n" + "`" * 80_000 + "x"
+        started = time.monotonic()
+        assert strip_fences(text) == "`" * 80_000 + "x"
+        assert time.monotonic() - started < 2.0
+
+    @pytest.mark.parametrize("bracket", ["{", "["])
+    def test_a_bracket_run_with_no_closer(self, bracket):
+        """Quadratic before, in the widest-substring arms."""
+        text = bracket * 150_000
+        started = time.monotonic()
+        assert candidate_json_blocks(text) == [JsonCandidate(text, True)]
+        assert time.monotonic() - started < 2.0
+
+
 class TestIterFencedBlocks:
     def test_blocks_come_back_in_document_order(self):
         text = "```\nfirst\n```\nprose\n```json\nsecond\n```\n"

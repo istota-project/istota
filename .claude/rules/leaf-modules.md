@@ -323,7 +323,7 @@ The strict arm is not redundant and the order matters: a backtick run mentioned 
 
 `session/result._CODE_FENCE_PATTERN` is not converted: it removes every fenced block to find leaked tool-call XML, and line-anchoring would flag an inline ```` ```<invoke``` ```` as malformed. It is not quadratic; its comment says both.
 
-Test traps: a fence case whose caller has a `{...}` fallback cannot fail, since the fallback rescues a well-formed fence, so each has a sibling whose prose carries a bracket. The timing fixture is `"```json\n" * N` (many openers, no closer); `"```json\nx" * N` holds one anchored opener and lets a quadratic expression pass.
+Test traps: a fence case whose caller has a `{...}` fallback cannot fail, since the fallback rescues a well-formed fence, so each has a sibling whose prose carries a bracket. The timing fixture is `"```json\n" * N` (many openers, no closer); `"```json\nx" * N` holds one anchored opener and lets a quadratic expression pass. That fixture cannot see one long run of a marker character, since every line ends in a newline: a backtick run with no newline after it was cubic in the unanchored opener and quadratic in the anchored one, and a run of `{` with no `}` quadratic in the widest-substring arm (ISSUE-1237), so `TestOneLongRun` times those beside it. The relaxed opener and the widest pair are `str.find` walks rather than expressions for that reason, and the anchored opener takes exactly three backticks, since `[^\n]*` takes any more.
 
 stdlib-only leaf, never raises.
 
