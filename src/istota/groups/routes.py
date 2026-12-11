@@ -15,6 +15,7 @@ from istota.groups.policy import (
     GroupError, group_capabilities, is_group_admin, payload_problem, require_group_member,
 )
 from istota.groups.policy import user_label as _user
+from istota.lib.date_parse import iso_utc
 from istota.webui.request_guards import BodyError, read_bounded_body
 from istota.webui.router_stubs import require_auth, verify_origin
 
@@ -80,11 +81,20 @@ async def _run(request, user, operation, *args, read=False, **kwargs):
     return result
 
 
+def _utc(row, *fields):
+    """``row`` with ``fields`` sent as UTC instants; stored values stay naive for string comparison."""
+    return {**row, **{field: iso_utc(row[field]) for field in fields}}
+
+
+def _group_times(group):
+    return _utc(group, "created_at", "archived_at")
+
+
 def _summary(conn, group, actor, *, admin=False, config=None):
     is_admin = admin or bool(config and is_group_admin(config, actor))
     capabilities = group_capabilities(conn, group["group_id"], actor, is_admin=is_admin)
     role = "owner" if capabilities["owner"] else "member" if capabilities["member"] else None
-    metadata = group if admin else {field: group[field] for field in ("group_id", "display_name", "kind", "revision", "system_key")}
+    metadata = _group_times(group) if admin else {field: group[field] for field in ("group_id", "display_name", "kind", "revision", "system_key")}
     return {**metadata, "role": role, "capabilities": capabilities}
 
 
@@ -108,7 +118,7 @@ def _file_activity(conn, config, group_id):
     except sqlite3.Error:
         logger.warning("group_file_activity_failed group=%s", group_id)
         return []
-    return [{**event, **_user(config, event["actor_id"])} for event in events]
+    return [{**_utc(event, "created_at"), **_user(config, event["actor_id"])} for event in events]
 
 
 def _detail(conn, config, actor, group_id, *, admin=False):
@@ -122,13 +132,13 @@ def _detail(conn, config, actor, group_id, *, admin=False):
     result["members"] = [{**_user(config, m["user_id"]), "role": m["role"]}
                          for m in history if m["ended_at"] is None]
     if admin:
-        result["history"] = [{**m, **_user(config, m["user_id"])} for m in history]
+        result["history"] = [{**_utc(m, "added_at", "ended_at"), **_user(config, m["user_id"])} for m in history]
         rows = conn.execute("SELECT id, actor_id, event_type, subject_user_id, details_json, created_at "
                             "FROM group_events WHERE group_id = ? ORDER BY id DESC LIMIT ?",
                             (group_id, ADMIN_EVENT_LIMIT)).fetchall()
         result["events"] = []
         for row in reversed(rows):
-            event = dict(row)
+            event = _utc(dict(row), "created_at")
             del event["details_json"]
             # A file event's path is member content, which admins outside the group do not read.
             event["details"] = {} if row["event_type"] in files.FILE_EVENTS else json.loads(row["details_json"])
@@ -180,8 +190,9 @@ def _user_options(conn, config, actor, group_id=None):
 def _update(conn, config, actor, group_id, payload, *, admin=False):
     revision = payload.pop("revision")
     if "user_id" in payload:
-        return service.change_membership(conn, config, group_id, payload.pop("user_id"),
-                                         actor_id=actor, expected_revision=revision, is_admin=admin, **payload)
+        return _group_times(service.change_membership(conn, config, group_id, payload.pop("user_id"),
+                                                      actor_id=actor, expected_revision=revision,
+                                                      is_admin=admin, **payload))
     result = service.update_group(conn, group_id, actor_id=actor, expected_revision=revision,
                                   is_admin=admin, **payload)
     return _summary(conn, result, actor, admin=admin)
@@ -194,13 +205,13 @@ def _membership(conn, config, actor, group_id, user_id, payload):
 
 
 def _create(conn, config, actor, payload):
-    return service.create_group(conn, config, payload.pop("group_id"), actor_id=actor, is_admin=True,
-                                expected_revision=payload.pop("revision"), **payload)
+    return _group_times(service.create_group(conn, config, payload.pop("group_id"), actor_id=actor, is_admin=True,
+                                             expected_revision=payload.pop("revision"), **payload))
 
 
 def _archive(conn, config, actor, group_id, payload):
-    return service.archive_group(conn, group_id, actor_id=actor, is_admin=True,
-                                 expected_revision=payload.pop("revision"), **payload)
+    return _group_times(service.archive_group(conn, group_id, actor_id=actor, is_admin=True,
+                                              expected_revision=payload.pop("revision"), **payload))
 
 
 METADATA_FIELDS = {"revision": (int,), "display_name": (str,), "kind": (str,)}

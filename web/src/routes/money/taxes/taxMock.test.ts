@@ -277,3 +277,19 @@ it('drops the state safe harbor where there is no state tax', async () => {
   expect(est.state_available).toBe(false);
   expect(est.state_safe_harbor).toBeNull();
 });
+
+it("counts a spouse's business loss as zero in Pennsylvania's starting income", async () => {
+  const est = await estimateWith({
+    state: 'PA',
+    filing_status: 'mfj',
+    you: { ...NO_W2, wages: 100_000 },
+    spouse: { ...NO_W2, se_income_ytd: -20_000 },
+  });
+  const { you, spouse } = est.earners;
+  expect(spouse!.se_income_annualized).toBeLessThan(0);
+  expect(est.state_agi).toBeCloseTo(
+    you.wages_annualized + Math.max(0, you.se_income_annualized) + spouse!.wages_annualized,
+    6,
+  );
+  expect(est.state_agi).toBeGreaterThan(est.se_income_annualized + est.w2_income_annualized);
+});

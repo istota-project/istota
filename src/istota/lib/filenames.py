@@ -145,14 +145,27 @@ def safe_filename(
     return fb_stem + (suffix or (f".{fb_ext}" if fb_ext else ""))
 
 
+def split_extension(name: str) -> tuple[str, str]:
+    """``(stem, suffix)`` of a name kept as it is, by the extension rule above.
+
+    For a name that is already a valid filename and must not be sanitised (a
+    share Nextcloud placed), so `numbered_name` can number it.
+    """
+    stem, dot, ext = name.rpartition(".")
+    if dot and stem.strip(" ._") and _EXTENSION.fullmatch(ext):
+        return stem, f".{ext}"
+    return name, ""
+
+
 def numbered_name(stem: str, ext: str, n: int) -> str:
     """Keep the collision marker intact within the email filename budget."""
     if n == 1:
         return stem + ext
     marker = f" ({n}){ext}"
     base = stem
-    while len(base + marker) > DEFAULT_MAX_STEM or len(
-        (base + marker).encode("utf-8")
-    ) > MAX_NAME_BYTES - 16:
+    while base and (
+        len(base + marker) > DEFAULT_MAX_STEM
+        or len((base + marker).encode("utf-8")) > MAX_NAME_BYTES - 16
+    ):
         base = base[:-1]
     return f"{base.rstrip(' .')}{marker}"

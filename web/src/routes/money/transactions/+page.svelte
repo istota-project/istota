@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte';
+  import { latest } from '@minot/ui/ui/latest';
   import {
     getTransactions,
     getPostings,
@@ -98,6 +100,9 @@
     expandedKeys = nextExpanded;
 
     if (!postingsCache.has(key)) {
+      // A reload clears the cache, and keys carry no ledger, so an answer for
+      // the list that was replaced must not land in the new one.
+      const current = loads.peek();
       const nextLoading = new Set(postingsLoading);
       nextLoading.add(key);
       postingsLoading = nextLoading;
@@ -110,18 +115,30 @@
           account: txn.account,
           position: txn.position,
         });
+        if (!current()) return;
         const nextCache = new Map(postingsCache);
         nextCache.set(key, resp.postings);
         postingsCache = nextCache;
       } catch {
         // Silently fail — row stays expanded but empty
       } finally {
-        const nl = new Set(postingsLoading);
-        nl.delete(key);
-        postingsLoading = nl;
+        if (current()) {
+          const nl = new Set(postingsLoading);
+          nl.delete(key);
+          postingsLoading = nl;
+        }
       }
     }
   }
+
+  // An all-years query is slower than one year, so a filter change routinely
+  // overtakes the load before it; only the newest answer may land.
+  const loads = latest();
+  const accountNameLoads = latest();
+  onDestroy(() => {
+    loads.dispose();
+    accountNameLoads.dispose();
+  });
 
   async function load(opts: {
     ledger: string;
@@ -130,6 +147,7 @@
     filter: string;
     page: number;
   }) {
+    const current = loads.next();
     loading = true;
     error = '';
     try {
@@ -141,16 +159,19 @@
         page: opts.page,
         per_page: perPage,
       });
+      if (!current()) return;
       transactions = resp.transactions;
       total = resp.total;
       // Clear expand state on reload
       expandedKeys = new Set();
       postingsCache = new Map();
+      postingsLoading = new Set();
     } catch (e) {
+      if (!current()) return;
       if (e instanceof Error) error = e.message;
       else error = 'Failed to load transactions';
     } finally {
-      loading = false;
+      if (current()) loading = false;
     }
   }
 
@@ -174,12 +195,13 @@
   // Keep an account-name list for the edit form's dropdown.
   $effect(() => {
     const ledger = $selectedLedger;
+    const current = accountNameLoads.next();
     getAccounts({ ledger: ledger || undefined })
       .then((resp) => {
-        accountNames = resp.accounts.map((a) => a.account);
+        if (current()) accountNames = resp.accounts.map((a) => a.account);
       })
       .catch(() => {
-        accountNames = [];
+        if (current()) accountNames = [];
       });
   });
 

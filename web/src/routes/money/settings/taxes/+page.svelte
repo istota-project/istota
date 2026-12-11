@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
+  import { latest } from '@minot/ui/ui/latest';
   import { X } from '@lucide/svelte';
   import {
     Input,
@@ -53,7 +54,8 @@
   const patterns = createDraft<TaxPatterns>({ se_income: [], se_expense: [] });
   let accounts = $state<string[]>([]);
   let yearTotals = $state<AccountRow[] | null>(null);
-  let yearTotalsRequest = 0;
+  const yearTotalsLoads = latest();
+  onDestroy(() => yearTotalsLoads.dispose());
   const PATTERN_KINDS = [
     { kind: 'se_income', label: 'SE income', root: 'Income:' },
     { kind: 'se_expense', label: 'SE expense', root: 'Expenses:' },
@@ -81,7 +83,7 @@
 
   /** The preview is optional; a ledger read must not block editing settings. */
   async function loadYearTotals() {
-    const request = ++yearTotalsRequest;
+    const current = yearTotalsLoads.next();
     let rows: AccountRow[] | null = null;
     try {
       const response = await getAccounts({ ledger: $selectedLedger || undefined, year: taxYear });
@@ -90,7 +92,7 @@
       rows = null;
     }
     // The year field fires on each keystroke, so an older reply can land last.
-    if (request === yearTotalsRequest) yearTotals = rows;
+    if (current()) yearTotals = rows;
   }
 
   // Only an edited list blocks Save: a ledger with no patterns stored must
@@ -561,7 +563,7 @@
         description={resolved.state.starts_from === 'federal_taxable_income'
           ? 'Applied to federal taxable income, so the federal standard deduction is already inside the base.'
           : resolved.state.starts_from === 'gross_compensation'
-            ? 'Applied to gross wage and self-employment income, with no above-the-line deductions.'
+            ? "Applied to gross wage and self-employment income, with no above-the-line deductions. A business loss counts as zero: it offsets neither wages nor a spouse's income."
             : 'Applied to federal AGI, which already carries the above-the-line half-SE deduction.'}
         {taxYear}
         standardDeduction={resolved.state.standard_deduction}

@@ -49,6 +49,7 @@ from istota.llm.types import (
     ToolResultMessage,
     Usage,
     UserMessage,
+    string_argument,
 )
 
 from .messages import CompactionDetails, CompactionSummaryMessage
@@ -145,8 +146,8 @@ def estimate_context_tokens(messages: list) -> tuple[int, int | None]:
 
     for i in range(len(messages) - 1, -1, -1):
         msg = messages[i]
-        if hasattr(msg, "usage") and hasattr(msg, "stop_reason"):
-            if msg.stop_reason not in ("error", "aborted") and msg.usage.total_tokens > 0:
+        if isinstance(msg, AssistantMessage):
+            if not msg.failed and msg.usage.total_tokens > 0:
                 last_usage_idx = i
                 last_usage_tokens = msg.usage.total_tokens
                 break
@@ -216,7 +217,7 @@ def _extract_file_operations(messages: list) -> dict[str, list[str]]:
         if not isinstance(msg, AssistantMessage):
             continue
         for call in msg.tool_calls:
-            path = call.arguments.get("file_path") or call.arguments.get("path")
+            path = string_argument(call.arguments, "file_path", "path")
             if not path:
                 continue
             if call.name in ("Write", "Edit", "MultiEdit"):

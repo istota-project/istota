@@ -994,6 +994,25 @@ class TestImportCSV:
         backups_dir = ledger_dir / "backups"
         assert backups_dir.exists()
 
+    def test_import_a_file_saved_with_a_byte_order_mark(self, tmp_path):
+        """Excel's and Numbers' "CSV UTF-8" start the file with a BOM, which
+        read as plain UTF-8 hid the Date header from every row (ISSUE-1226)."""
+        from istota.money.core.importers import detect_source
+
+        ledger_file = tmp_path / "main.beancount"
+        ledger_file.write_text("2026-01-01 open Assets:Bank:Checking USD\n")
+        csv_file = tmp_path / "export.csv"
+        csv_file.write_bytes(
+            b"\xef\xbb\xbfDate,Merchant,Category,Account,Original Statement,Notes,Amount,Tags,Owner\n"
+            b"2026-01-15,Cafe Uno,Restaurants & Bars,Checking,CAFE UNO,,-42.00,,Alice\n"
+        )
+
+        assert detect_source(csv_file) == "monarch-csv"
+        result = import_csv(ledger_file, csv_file, "Assets:Bank:Checking")
+        assert result["status"] == "ok", result
+        assert result["transaction_count"] == 1
+        assert "Cafe Uno" in ledger_file.read_text()
+
     def test_import_file_not_found(self, tmp_path):
         ledger_file = tmp_path / "main.beancount"
         ledger_file.write_text("")
@@ -1330,6 +1349,18 @@ class TestLedgerHasPosting:
         )
         synced = self._txn()
         assert _ledger_has_posting(ledger, synced, "Income:Consulting") is False
+
+    def test_a_note_with_a_blank_line_is_read_past(self, tmp_path):
+        """A Monarch note with a paragraph break is a narration holding a
+        blank line; the postings are below it (ISSUE-1225)."""
+        ledger = tmp_path / "main.beancount"
+        ledger.write_text(
+            '2026-05-01 * "Apple" "App Store\n\nannual plan"\n'
+            '  Assets:Bank:Checking          13.99 USD\n'
+            '  Income:Consulting            -13.99 USD\n'
+        )
+        synced = self._txn()
+        assert _ledger_has_posting(ledger, synced, "Income:Consulting") is True
 
     def test_missing_ledger_falls_back_to_true(self, tmp_path):
         """Conservative: emit the change rather than silently swallow it."""

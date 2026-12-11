@@ -183,6 +183,33 @@ class TestStartingPoint:
         assert r.state_agi == 170_000
         assert r.state_agi > r.federal_agi
 
+    def test_pennsylvania_spouse_business_loss_does_not_offset_wages(self):
+        # A loss in the net-profits class cannot offset compensation, and one
+        # spouse's loss cannot offset the other's income (PA-40 instructions).
+        r = _estimate(
+            state="PA", tax_year=2026,
+            you=EarnerInputs(wages=100_000),
+            spouse=EarnerInputs(se_income_ytd=-20_000),
+        )
+        assert r.state_agi == pytest.approx(100_000)
+        assert r.state_tax == pytest.approx(100_000 * 0.0307)
+        assert r.federal_agi == pytest.approx(80_000)
+
+    def test_pennsylvania_spouse_loss_does_not_offset_your_profit(self):
+        r = _estimate(
+            state="PA", tax_year=2026,
+            you=EarnerInputs(se_income_ytd=100_000),
+            spouse=EarnerInputs(wages=50_000, se_income_ytd=-30_000),
+        )
+        assert r.state_agi == pytest.approx(150_000)
+
+    def test_pennsylvania_your_own_loss_does_not_offset_your_wages(self):
+        r = _estimate(
+            state="PA", tax_year=2026, filing_status="single",
+            you=EarnerInputs(wages=100_000, se_income_ytd=-20_000),
+        )
+        assert r.state_agi == pytest.approx(100_000)
+
     def test_california_starts_from_federal_agi(self):
         # CA conforms to federal AGI, which already carries the above-the-line
         # half-SE deduction. The old docstring said it allowed neither SE nor
@@ -527,6 +554,19 @@ class TestSaveTaxDoesNotDestroyOverrides:
         }
         assert config_store.get_tax_schedule(db, 2025, "CA", "single") is None
 
+    def test_switching_year_does_not_copy_payroll_overrides(self, db):
+        # ISSUE-1153: `tax set --tax-year` is this load-modify-save.
+        config_store.save_tax(db, TaxConfig(filing_status="mfj", tax_year=2025))
+        config_store.upsert_tax_year_rates(db, 2025, ss_wage_base=176_100, ss_rate=0.12)
+        cfg = config_store.load_tax(db)
+        cfg.tax_year = 2026
+        config_store.save_tax(db, cfg)
+
+        rows = {r["tax_year"]: r for r in config_store.list_tax_year_rates(db)}
+        assert 2026 not in rows
+        assert rows[2025]["ss_wage_base"] == 176_100
+        assert config_store.load_tax(db).ss_wage_base is None
+
     def test_switching_year_neither_clears_nor_copies(self, db):
         config_store.save_tax(db, TaxConfig(filing_status="mfj", tax_year=2025))
         config_store.upsert_tax_schedule(
@@ -556,14 +596,14 @@ class TestSaveTaxDoesNotDestroyOverrides:
             "brackets": None, "standard_deduction": 10_800,
         }
 
-    def test_an_importer_may_write_schedules_explicitly(self, db):
+    def test_an_importer_may_write_overrides_explicitly(self, db):
         """The TOML import path genuinely does carry the user's own rates."""
         cfg = TaxConfig(
             filing_status="mfj", tax_year=2025, state="CA",
             federal_standard_deduction=31_000,
             state_brackets=[[0, 0.011]],
         )
-        config_store.save_tax(db, cfg, write_schedules=True)
+        config_store.save_tax(db, cfg, write_overrides=True)
         assert config_store.get_tax_schedule(db, 2025, "federal", "mfj") == {
             "brackets": None, "standard_deduction": 31_000,
         }
@@ -582,7 +622,7 @@ class TestSaveTaxDoesNotDestroyOverrides:
             db,
             TaxConfig(filing_status="mfj", tax_year=2025, state="CA",
                       state_standard_deduction=99),
-            write_schedules=True,
+            write_overrides=True,
         )
         assert config_store.get_tax_schedule(db, 2025, "CA", "mfj") == {
             "brackets": [[0, 0.011]], "standard_deduction": 99,
@@ -717,7 +757,7 @@ class TestImportDoesNotCopyOverridesForward:
     """`config import` is the one path that opts back into writing schedules.
 
     It loads the existing config — schedules read under the *old* coordinates —
-    overlays the TOML keys present, and saves with `write_schedules=True`. So a
+    overlays the TOML keys present, and saves with `write_overrides=True`. So a
     TOML naming only a new `tax_year` re-filed the previous year's overrides
     under it: the copy-forward defect, on the one path allowed to write.
     """
@@ -767,6 +807,60 @@ class TestImportDoesNotCopyOverridesForward:
                      "rates": {"federal_standard_deduction": 33_000}}},
         )
         assert merged.federal_standard_deduction == 33_000
+
+    def test_changing_the_year_does_not_carry_the_old_years_payroll(self, db):
+        from istota.cli_money import _merge_tax
+
+        config_store.save_tax(db, TaxConfig(filing_status="mfj", tax_year=2025))
+        config_store.upsert_tax_year_rates(db, 2025, ss_wage_base=176_100)
+        merged = _merge_tax(db, {"tax": {"tax_year": 2026}})
+        assert merged.ss_wage_base is None
+
+    def test_an_import_keeps_the_new_years_own_payroll(self, db):
+        # The TOML sets one payroll figure for the year it moves to; the
+        # year's other stored override stays.
+        from istota.cli_money import _merge_tax
+
+        config_store.save_tax(db, TaxConfig(filing_status="mfj", tax_year=2025))
+        config_store.upsert_tax_year_rates(db, 2025, ss_wage_base=176_100)
+        config_store.upsert_tax_year_rates(db, 2026, ss_rate=0.12)
+        merged = _merge_tax(
+            db, {"tax": {"tax_year": 2026, "rates": {"ss_wage_base": 190_000}}},
+        )
+        config_store.save_tax(db, merged, replace_collections=False, write_overrides=True)
+        rows = {r["tax_year"]: r for r in config_store.list_tax_year_rates(db)}
+        assert rows[2026]["ss_wage_base"] == 190_000
+        assert rows[2026]["ss_rate"] == 0.12
+        assert rows[2025]["ss_wage_base"] == 176_100
+
+    def test_a_replace_import_never_clears_a_payroll_override(self, db):
+        # TOML has no null, so a replace import cannot mean to clear one;
+        # clearing is the year endpoint's and `tax rates set`'s job.
+        from types import SimpleNamespace
+
+        from istota.cli_money import _apply_section_import
+
+        config_store.upsert_tax_year_rates(db, 2026, ss_rate=0.12)
+        _apply_section_import(
+            SimpleNamespace(db_path=db), "tax",
+            {"tax": {"tax_year": 2026, "rates": {"ss_wage_base": 190_000}}},
+            replace=True,
+        )
+        rows = {r["tax_year"]: r for r in config_store.list_tax_year_rates(db)}
+        assert rows[2026]["ss_wage_base"] == 190_000
+        assert rows[2026]["ss_rate"] == 0.12
+
+    def test_the_dry_run_names_every_payroll_figure(self, db):
+        from types import SimpleNamespace
+
+        from istota.cli_money import _compute_section_diff
+
+        for field, value in (("medicare_rate", 0.03), ("se_taxable_fraction", 0.92)):
+            diff = _compute_section_diff(
+                SimpleNamespace(db_path=db), "tax",
+                {"tax": {"tax_year": 2026, "rates": {field: value}}}, replace=False,
+            )
+            assert ("updated", "year_rates year=2026") in diff, field
 
     def test_unchanged_coordinates_keep_the_existing_overrides(self, db):
         from istota.cli_money import _merge_tax
