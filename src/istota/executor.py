@@ -285,6 +285,9 @@ from .lib.audio_sniff import VOICE_TRANSCRIPT_LABEL  # noqa: E402
 # only bound there is.
 _PRE_TRANSCRIBE_TOTAL_TIMEOUT_SECONDS = 900.0
 
+#: The fence label around a transcript of audio somebody else sent.
+VOICE_TRANSCRIPT_FENCE = "VOICE TRANSCRIPT"
+
 # Inbound image preparation — extension screening, the pre-decode gates,
 # normalization, the two renditions and automatic OCR — lives in
 # `image_attachments`, which owns the limits and the model-facing notices and
@@ -404,6 +407,7 @@ def _pre_transcribe_attachments(
     temp_dir: "str | Path | None" = None,
     control_dir: "str | Path | None" = None,
     transcribed: dict[str, str] | None = None,
+    untrusted: bool = False,
 ) -> str:
     """Pre-transcribe audio attachments so skill selection sees real text.
 
@@ -448,6 +452,12 @@ def _pre_transcribe_attachments(
     line below. `_audio_in_reach` is the other half: the identity says who is
     asking, and two of the shapes a Talk attachment arrives in are still
     outside every root it names.
+
+    `untrusted` is for a turn somebody other than the user wrote (a
+    correspondent's mail, a guest's message): the transcript is then fenced
+    with `frame_untrusted`, as their typed text already is, rather than
+    appended after the fence as if the daemon had added it (ISSUE-1212).
+    `transcribed` keeps the bare text either way.
     """
     if not attachments:
         return prompt
@@ -525,10 +535,12 @@ def _pre_transcribe_attachments(
 
     transcribed_text = " ".join(transcribed_parts)
     filenames = ", ".join(Path(p).name for p in audio_paths)
-    block = (
-        f"{VOICE_TRANSCRIPT_LABEL}{transcribed_text}\n\n"
-        f"(Original audio: {filenames})"
-    )
+    if untrusted:
+        fenced = frame_untrusted(transcribed_text, VOICE_TRANSCRIPT_FENCE)
+        transcript = f"{VOICE_TRANSCRIPT_LABEL.rstrip()}\n{fenced}"
+    else:
+        transcript = f"{VOICE_TRANSCRIPT_LABEL}{transcribed_text}"
+    block = f"{transcript}\n\n(Original audio: {filenames})"
     return block if not prompt.strip() else f"{prompt}\n\n{block}"
 
 
@@ -9294,6 +9306,9 @@ def execute_task(
         deferred_dir=user_temp_dir,
         temp_dir=config.temp_dir,
         control_dir=control_dir,
+        # Recall never runs on these turns (`memory` is withheld and refused
+        # to every allowance), so the fence cannot reach a retrieval query.
+        untrusted=_reach.author != "own",
     )
     task.transcribed_audio = transcribed_audio
     if enriched_prompt != task.prompt:

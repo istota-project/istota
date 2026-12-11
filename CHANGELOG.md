@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A voice note from someone else is marked as their words.** The transcript of audio attached to another person's email, or sent by a guest in a shared room, was added to the prompt outside the fence that marks their text as content to read rather than instructions to follow. It is now inside a fence of its own; your own voice notes are unchanged.
 - **The nextcloud skill's share verbs reach only your own shares.** Every share belongs to the bot's account, so `share list` showed every user's shares and links, and `get`, `update`, `revoke` and `delete` acted on any share id or token. A user who is not an admin now sees and changes only shares of files in their own files; shares made to the bot are an admin's.
 - **Only an admin can restore from or empty the bot's trash bin through the nextcloud skill.** The bin holds what every user deleted, so any user's task could restore another user's file or permanently delete everyone's trash.
 - **Replies on another user's email thread no longer show up in your bot mailbox.** A correspondent's reply on an email thread room was filed under the room's host but read as unowned mail, so every other user's `email list`, `email read` and email briefing source could show it. It is now the host's, and the host's `--scope mine` finds it.
