@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { fillApiDouble, type ApiDouble } from '$lib/test/apiDouble';
 
@@ -7,10 +7,10 @@ vi.mock('$lib/api', () => api);
 await fillApiDouble(api);
 
 vi.mock('$lib/components/location/LocationMap.svelte', () => ({
-  default: () => ({}),
+  default: () => ({ refit: () => {}, flyTo: () => {} }),
 }));
 
-import { getDaySummary, getLocationPings } from '$lib/api';
+import { getDaySummary, getLocationPings, type LocationPing } from '$lib/api';
 import { __history } from '../../../../vitest-stubs/app-navigation';
 import Page from './+page.svelte';
 
@@ -67,4 +67,39 @@ it('keeps an explicit range from a link', async () => {
   expect(getDaySummary).not.toHaveBeenCalled();
   expect(screen.getByLabelText('From date')).toHaveValue('2025-12-20');
   expect(screen.getByLabelText('To date')).toHaveValue('2025-12-25');
+});
+
+function ping(n: number): LocationPing {
+  return {
+    timestamp: `2025-12-31T0${n}:00:00Z`,
+    lat: 40 + n / 100,
+    lon: -74,
+    altitude: null,
+    accuracy: 10,
+    place: null,
+    speed: null,
+    battery: null,
+    activity_type: null,
+  };
+}
+
+// ISSUE-1215: only the answer for the range on screen may land.
+it('a slow answer for the old range does not replace the new range', async () => {
+  let releaseSlow: (v: { pings: LocationPing[]; count: number }) => void = () => {};
+  vi.mocked(getLocationPings)
+    .mockImplementationOnce(() => new Promise((r) => (releaseSlow = r)))
+    .mockResolvedValue({ pings: [ping(1)], count: 1 });
+  render(Page);
+  await waitFor(() => expect(getLocationPings).toHaveBeenCalledTimes(1));
+  const from = screen.getByLabelText('From date');
+  await fireEvent.input(from, { target: { value: '2025-12-20' } });
+  await fireEvent.change(from);
+  await waitFor(() => expect(getLocationPings).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(screen.getByText('1 pings')).toBeInTheDocument());
+
+  releaseSlow({ pings: [ping(1), ping(2), ping(3)], count: 3 });
+  await new Promise((r) => setTimeout(r, 20));
+  expect(screen.getByLabelText('From date')).toHaveValue('2025-12-20');
+  expect(screen.queryByText('3 pings')).toBeNull();
+  expect(screen.getByText('1 pings')).toBeInTheDocument();
 });
