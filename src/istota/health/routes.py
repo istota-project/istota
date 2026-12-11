@@ -3305,11 +3305,16 @@ def _framework_db_path(request: Request) -> Path:
 
 
 def _user_tz(request: Request, user_id: str) -> str | None:
+    """The user's live zone, or None when never chosen.
+
+    The live profile row, not the ``UserConfig`` loaded at web start: a zone
+    saved since then would otherwise stamp Garmin days in the old one
+    (ISSUE-1181), as the scheduler and skill paths do not.
+    """
     cfg = getattr(request.app.state, "istota_config", None)
-    if cfg is None:
+    if cfg is None or not hasattr(cfg, "resolve_user_timezone"):
         return None
-    uc = cfg.get_user(user_id) if hasattr(cfg, "get_user") else None
-    return (getattr(uc, "timezone", None) or None) if uc else None
+    return cfg.resolve_user_timezone(user_id, default="") or None
 
 
 # Garmin auth (status / connect / mfa / disconnect) moved to the
