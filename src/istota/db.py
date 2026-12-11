@@ -5362,6 +5362,11 @@ def add_room_member(
 
     A member reads the room, so a new one grows its audience and starts an
     epoch unless `acknowledged` — see `note_audience_join`.
+
+    A joiner's web cursor is seeded at the room's history, the rule the sidebar
+    applies on first listing, so the push badge agrees with it before any
+    listing (ISSUE-1204). An empty room seeds nothing: no row is cursor 0
+    anyway, and the listing's seed still covers a backlog mirrored in later.
     """
     room_token = _canonical_room_token(conn, room_token, cross_surface=False)
     joining = not _on_room_roster(conn, room_token, user_id)
@@ -5371,6 +5376,8 @@ def add_room_member(
         (room_token, user_id),
     )
     if joining:
+        if room_max_message_id(conn, room_token):
+            initialize_room_read_state(conn, room_token, "web", user_id)
         _invalidate_room_location_shares(conn, room_token)
         note_audience_join(
             conn, room_token, f"u:{user_id}", audience,

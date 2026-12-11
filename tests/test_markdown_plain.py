@@ -5,6 +5,7 @@ import time
 import pytest
 
 from istota.lib.markdown_plain import to_plain_text
+from istota.push.delivery import _sanitize
 
 
 @pytest.mark.parametrize("markdown, plain", [
@@ -42,6 +43,20 @@ def test_inline_and_line_constructs(markdown, plain):
 def test_snake_case_and_underscored_urls_survive():
     text = "call snake_case_name at https://example.com/_private_/a_b"
     assert to_plain_text(text) == text
+
+
+@pytest.mark.parametrize("markdown, plain", [
+    ("Docs at https://example.com/a\\_b today", "Docs at https://example.com/a_b today"),
+    ("Go to <https://example.com/a\\_b>", "Go to https://example.com/a_b"),
+    ("See https://example.com/`x` now", "See https://example.com/x now"),
+    ("See <https://example.com/`x`>", "See https://example.com/x"),
+])
+def test_an_escape_or_code_span_inside_a_url_survives(markdown, plain):
+    # ISSUE-1241: a URL kept around an earlier placeholder came back holding it
+    # raw, and the push preview showed its index digit in place of the character.
+    body = to_plain_text(markdown)
+    assert body == plain
+    assert _sanitize(body, 180) == plain
 
 
 def test_horizontal_rules_are_dropped():

@@ -161,6 +161,22 @@ def test_read_archived_dismissed_hidden_and_own_turns_do_not_alert(setup):
     assert sent[0][3] == {"collapse_id": "badge", "priority": 5, "expiration": 0}
 
 
+def test_a_room_joined_with_history_does_not_inflate_the_badge(setup):
+    # ISSUE-1204: the badge counted a joined room's backlog the sidebar shows as read.
+    config, now, sent = setup
+    with db.get_db(config.db_path) as conn:
+        register(conn)
+        shared = db.create_web_chat_room(conn, "bob", "Book club")
+        for i in range(30):
+            message(conn, shared, now[0] - 3600 + i, f"old answer {i}")
+        db.add_web_room_member(conn, shared.token, "alice")
+    dispatch.run_push_dispatch(config)
+    with db.get_db(config.db_path) as conn:
+        sidebar = db.count_user_web_unread_messages(conn, "alice")
+    assert sidebar == 0
+    assert [(user, p) for user, _, p, _ in sent] == [("alice", {"aps": {"badge": 0}})]
+
+
 @pytest.mark.parametrize("setting,expected", [("badge", 2), ("off", 1)])
 def test_chat_preferences_preserve_inbox_alerts(setup, setting, expected):
     config, now, sent = setup

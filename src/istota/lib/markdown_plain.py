@@ -48,8 +48,13 @@ _KEPT = re.compile(_MARK + r"(\d+)" + _MARK)
 def _inline(line: str) -> str:
     kept: list[str] = []
 
+    def restore(text: str) -> str:
+        return _KEPT.sub(lambda m: kept[int(m.group(1))], text)
+
     def keep(value: str) -> str:
-        kept.append(value)
+        # A URL can be kept around an earlier step's placeholder (`a\_b`), so a
+        # value is stored restored and the single pass at the end is complete.
+        kept.append(restore(value))
         return f"{_MARK}{len(kept) - 1}{_MARK}"
 
     line = _CODE_SPAN.sub(lambda m: keep(m.group(2).strip()), line)
@@ -63,7 +68,7 @@ def _inline(line: str) -> str:
     line = _HTML_TAG.sub("", line)
     for pattern in _EMPHASIS:
         line = pattern.sub(r"\1", line)
-    return _KEPT.sub(lambda m: kept[int(m.group(1))], line)
+    return restore(line)
 
 
 def _strip_closing_hashes(line: str) -> str:
