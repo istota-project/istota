@@ -10765,9 +10765,8 @@ def _backfill_received_invitation_calendars(conn: sqlite3.Connection) -> None:
     """Give every received invitation with no ``calendar`` one built from its flat columns.
 
     No marker: ``calendar IS NULL`` is the selection, so a second run changes
-    nothing and a row an older image wrote after a rollback is filled on the
-    next upgrade. A row `itip.legacy_calendar` cannot build is logged by id
-    and left NULL, which the reader takes as no events.
+    nothing. A row `itip.legacy_calendar` cannot build is logged by id and
+    left NULL, which the reader takes as no events.
     """
     from istota.sharing import itip
 
