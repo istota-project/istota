@@ -10,11 +10,21 @@ the model can write — `worktree_reaper` and `repos_relocate` under
 
 Two callers here deliberately do not go through `run_git` and each says why at
 its own definition: `git_remote_scrub._git_config`, which names a file rather
-than a repository and must keep raising, and which takes `git_env`; and
-`code_review.engine._git_env`, which builds an environment from nothing rather
-than overlaying `os.environ` and so takes `GIT_SUBPROCESS_ENV` alone — it has
-nothing inherited to remove, which is what made it the one caller immune to the
-redirection `GIT_SUBPROCESS_ENV_UNSET` now closes for the others.
+than a repository and must keep raising, and `code_review.engine._run_git`,
+which streams bounded output. Both take `git_env`.
+
+## The environment
+
+Built from nothing, never `os.environ` (ISSUE-1141). No `-c` list closes every
+route to a program: a `.gitattributes` line `* filter=x` plus a repo-local
+`filter.x.clean` runs a command whenever `git status` hashes a file with stale
+stat data, and the driver name is the writer's, so no override can name it.
+Whatever such a program runs with, it gets the daemon's environment unless the
+environment is built here, and on the stack that environment holds
+`ISTOTA_SECRET_KEY`, the master key every user's stored credentials are
+encrypted under. So `git_env` keeps a short list of named variables
+(`GIT_INHERITED_ENV`) and nothing else, and `git_namespace.namespaced` passes
+`--clearenv` with the same list.
 
 ## The `-c` overrides
 
@@ -27,7 +37,10 @@ checkout there executes whatever `core.fsmonitor` names, as the daemon user,
 with the daemon's environment (forge tokens included).
 
 These are `-c` overrides rather than environment settings for that reason: a
-later `-c` beats the repository's own value.
+later `-c` beats the repository's own value. Per-attribute drivers (a clean or
+smudge filter, a diff driver's `command` or `textconv`) are not here, because
+their names are chosen by the writer; the environment above is what bounds
+them.
 
 Every entry but the first is a config key that either runs a command or
 reshapes output a caller parses; `--no-replace-objects` leads the list and says
@@ -104,7 +117,7 @@ GIT_HARDENING = (
     "core.quotePath=false",
 )
 
-#: Environment overlay for a daemon-side `git`, applied over `os.environ`.
+#: Settings for a daemon-side `git`, applied over what `GIT_INHERITED_ENV` keeps.
 #:
 #: The pair with the `-c` list above, not a substitute for it: these cover the
 #: system and user config, the credential prompt, the optional index lock and
@@ -205,15 +218,15 @@ GIT_SUBPROCESS_ENV: Mapping[str, str] = MappingProxyType(
 #:   is found without walking up. Removing it would delete the one containment
 #:   lever an operator can still set from the environment — the same one
 #:   `code_review.engine._git_env` sets deliberately — and buy nothing.
-#: - `GIT_TRACE` and the `GIT_TRACE2*` family write to stderr only, so they
-#:   reach no caller that parses stdout. They would land in `repos_relocate`'s
-#:   `merge_stderr=True` text, which goes to an operator rather than a parser,
-#:   and they are that operator's way of debugging a failing sweep.
 #: - `GIT_ASKPASS` names a program, but it comes from the daemon's environment
 #:   rather than the repository, and it is a deployment's legitimate way to
 #:   give the reaper's fetch an identity, from a program under `/usr` since the
 #:   fetch runs in a namespace. `GIT_SSH_COMMAND` is unreachable now that
 #:   `GIT_ALLOW_PROTOCOL` refuses ssh.
+#:
+#: Since ISSUE-1141 none of these reaches git anyway, because `git_env` keeps
+#: only `GIT_INHERITED_ENV`. The removal stays as the guard for a name ever
+#: added to that list by mistake.
 GIT_SUBPROCESS_ENV_UNSET: tuple[str, ...] = (
     "GIT_DIR",
     "GIT_WORK_TREE",
@@ -226,17 +239,58 @@ GIT_SUBPROCESS_ENV_UNSET: tuple[str, ...] = (
 )
 
 
-def git_env() -> dict[str, str]:
-    """The environment for a daemon-side `git`: `os.environ`, both halves applied.
+#: What a daemon-side `git` keeps of the daemon's environment, by name.
+#:
+#: Everything else is dropped, credentials above all (ISSUE-1141): a clean
+#: filter, a smudge filter or any other program the repository manages to run
+#: sees exactly this. The locale and `PATH`, then what the reaper's one https
+#: fetch needs from the operator: the askpass program (see above), a CA bundle
+#: and a proxy. `GIT_CEILING_DIRECTORIES` can only narrow discovery and is the
+#: operator's one containment lever. The `GIT_TRACE` family is not kept:
+#: `GIT_TRACE_CURL` writes request headers. A proxy URL carrying userinfo is
+#: kept as it is, so that credential does reach git's children, and bwrap's
+#: argv through `namespaced`'s `--setenv`.
+#:
+#: Where bwrap is unavailable this bounds nothing a deliberate filter wants:
+#: it runs as the daemon user and can read the key file, or the scheduler's
+#: `/proc/<pid>/environ`, the same as the model's own tools on that shape.
+GIT_INHERITED_ENV: tuple[str, ...] = (
+    "PATH",
+    "HOME",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "TZ",
+    "GIT_ASKPASS",
+    "GIT_CEILING_DIRECTORIES",
+    "GIT_SSL_CAINFO",
+    "GIT_SSL_CAPATH",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "CURL_CA_BUNDLE",
+    "HTTPS_PROXY",
+    "https_proxy",
+    "HTTP_PROXY",
+    "http_proxy",
+    "ALL_PROXY",
+    "all_proxy",
+    "NO_PROXY",
+    "no_proxy",
+)
 
-    A fresh dict every call, never `os.environ` itself, so a caller adding a
+
+def git_env() -> dict[str, str]:
+    """The environment for a daemon-side `git`, built from nothing.
+
+    `GIT_INHERITED_ENV` from the daemon's environment, both halves of the git
+    policy applied on top. A fresh dict every call, so a caller adding a
     variable of its own cannot edit the daemon's environment.
 
     Removals happen before the overlay rather than after, which matters only if
     a name ever appears in both — the overlay would then win, which is the
     reading a caller expects of something called an overlay.
     """
-    env = dict(os.environ)
+    env = {name: os.environ[name] for name in GIT_INHERITED_ENV if name in os.environ}
     for name in GIT_SUBPROCESS_ENV_UNSET:
         env.pop(name, None)
     env.update(GIT_SUBPROCESS_ENV)
@@ -257,9 +311,10 @@ def run_git(
     ``GIT_HARDENING`` first, before ``-C``: the repository this runs against is
     model-writable, and a plain ``git`` there executes ``core.fsmonitor``,
     ``diff.external``, a ``gpg.*`` program or a credential program of the
-    writer's choosing, as the
-    daemon user, inheriting the daemon's environment. A later ``-c`` beats the
-    repository's own value, which is why the overrides lead.
+    writer's choosing, as the daemon user. A later ``-c`` beats the
+    repository's own value, which is why the overrides lead. What the
+    overrides cannot name, a clean filter, runs with :func:`git_env` and so
+    with none of the daemon's credentials.
 
     Bytes are decoded, never rejected. ``text=True`` would raise
     ``UnicodeDecodeError`` — a ``ValueError``, caught by neither ``OSError`` nor
@@ -282,17 +337,20 @@ def run_git(
     which every caller already treats as unanswered.
     """
     argv = ["git", *GIT_HARDENING, "-C", str(cwd), *args]
+    env = git_env()
     try:
         wrapped = None
         if scope is not None:
             from istota.sandbox.git_namespace import namespaced
 
-            wrapped = namespaced(argv, scope, cwd, writable=True, network=network)
+            wrapped = namespaced(
+                argv, scope, cwd, env=env, writable=True, network=network
+            )
         proc = subprocess.run(
             wrapped or argv,
             capture_output=True,
             timeout=timeout,
-            env=git_env(),
+            env=env,
         )
     except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
         return 1, str(exc) if on_error is None else on_error

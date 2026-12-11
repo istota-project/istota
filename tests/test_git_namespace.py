@@ -33,14 +33,14 @@ def bwrap_on(monkeypatch):
 
 class TestTheArgv:
     def test_writable_binds_the_root_read_write(self, tmp_path, bwrap_on):
-        argv = namespaced(["git", "status"], tmp_path, tmp_path, writable=True)
+        argv = namespaced(["git", "status"], tmp_path, tmp_path, writable=True, env={})
 
         at = argv.index("--bind")
         assert argv[at + 1] == str(tmp_path)
         assert str(tmp_path) not in argv[:at]
 
     def test_network_leaves_the_network_namespace_alone(self, tmp_path, bwrap_on):
-        argv = namespaced(["git", "fetch"], tmp_path, tmp_path, network=True)
+        argv = namespaced(["git", "fetch"], tmp_path, tmp_path, network=True, env={})
 
         assert "--unshare-net" not in argv
         assert "--unshare-pid" in argv
@@ -49,15 +49,27 @@ class TestTheArgv:
         root = tmp_path / "repos" / "alice"
         root.mkdir(parents=True)
 
-        argv = namespaced(["git", "status"], root, root, writable=True)
+        argv = namespaced(["git", "status"], root, root, writable=True, env={})
 
         assert str(root.parent) not in argv
         assert str(tmp_path) not in argv
 
+    def test_the_environment_is_cleared_and_only_env_is_set(self, tmp_path, bwrap_on):
+        """ISSUE-1141: a clean filter inherits git's environment, and the
+        process running bwrap is the daemon's."""
+        argv = namespaced(["git", "status"], tmp_path, tmp_path, env={"PATH": "/usr/bin"})
+
+        head = argv[: argv.index("--")]
+        assert "--clearenv" in head
+        at = head.index("--setenv")
+        assert at > head.index("--clearenv")
+        assert head[at : at + 3] == ["--setenv", "PATH", "/usr/bin"]
+        assert head.count("--setenv") == 1
+
     def test_none_where_bwrap_cannot_make_one(self, tmp_path, monkeypatch):
         monkeypatch.setattr(executor, "_bwrap_available", lambda: False)
 
-        assert namespaced(["git", "status"], tmp_path, tmp_path) is None
+        assert namespaced(["git", "status"], tmp_path, tmp_path, env={}) is None
 
 
 class TestRunGit:
@@ -74,6 +86,27 @@ class TestRunGit:
         assert seen["argv"][0] == "/usr/bin/bwrap"
         assert "--bind" in seen["argv"]
         assert "--unshare-net" in seen["argv"]
+
+    def test_a_scope_sets_the_same_environment_it_passes(
+        self, tmp_path, monkeypatch, bwrap_on
+    ):
+        seen = {}
+
+        def fake_run(argv, **kwargs):
+            seen["argv"], seen["env"] = argv, kwargs["env"]
+            raise OSError("not run")
+
+        monkeypatch.setattr("istota.sandbox.git_hardening.subprocess.run", fake_run)
+        monkeypatch.setenv("ISTOTA_SECRET_KEY", "probe-master-key")
+
+        run_git(tmp_path, "status", scope=tmp_path)
+
+        argv = seen["argv"]
+        set_in_namespace = {
+            argv[i + 1]: argv[i + 2] for i, a in enumerate(argv) if a == "--setenv"
+        }
+        assert set_in_namespace == seen["env"]
+        assert "probe-master-key" not in argv
 
     def test_no_scope_stays_plain_git(self, tmp_path, monkeypatch, bwrap_on):
         seen = {}

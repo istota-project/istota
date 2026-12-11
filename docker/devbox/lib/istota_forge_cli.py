@@ -447,7 +447,13 @@ def normalize_args(args: list[str]) -> tuple[list[list[str]], dict[str, list[str
 
     Flags are a multimap because a short token is ambiguous the same way:
     ``-XDELETE`` is recorded both as ``X -> "DELETE"`` and as the cluster
-    ``X``/``D``/``E``/… with empty values.
+    ``X``/``D``/``E``/… with empty values, and each position after the first
+    may take the rest too (``-iXDELETE`` gives ``X -> "DELETE"``). ``-X=v`` is
+    the value ``v``, and a cluster's last flag may take the next argument
+    (``-iX DELETE``), which is the swallowed reading's to drop. Both cost a
+    rare read, accepted: an ``X`` inside an attached value (``-HX-Api:1``)
+    counts as a declared method and loses a GET's body-flag waiver, and an
+    attached form before the subcommand (``-Rg/p config``) may swallow it.
 
     Empty argv entries are dropped, matching cobra's own ``stripFlags``; left
     in, one shifts every path index by one and unmatches every rule.
@@ -490,20 +496,25 @@ def normalize_args(args: list[str]) -> tuple[list[list[str]], dict[str, list[str
             i += 1
             continue
         if tok.startswith("-") and len(tok) > 1:
+            # pflag reads a short token one flag at a time: a boolean, or a
+            # flag taking the rest of the token (after one `=`), or, at the
+            # end of the token, the next argument. Arity is unknown here, so
+            # every position gets every reading (ISSUE-1154).
             body = tok[1:]
-            if len(body) > 1:
-                _record(body[0], body[1:])          # attached-value reading
-                for ch in body:
-                    _record(ch, "")                 # cluster reading
-                i += 1
-                continue
-            nxt = _takes_next(i)
+            equals = body.find("=")
+            names = body if equals < 0 else body[:equals]
+            for k, ch in enumerate(names[:-1] if equals < 0 else names):
+                rest = body[k + 1:]
+                _record(ch, rest[1:] if rest.startswith("=") else rest)
+                _record(ch, "")
+            nxt = _takes_next(i) if equals < 0 and names else None
             if nxt is not None:
-                _record(body, nxt)
+                _record(names[-1], nxt)
                 unswallowed.append(nxt)
                 i += 2
                 continue
-            _record(body, "")
+            if equals < 0 and names:
+                _record(names[-1], "")
             i += 1
             continue
         swallowed.append(tok)

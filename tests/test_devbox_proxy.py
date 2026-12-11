@@ -189,6 +189,44 @@ class TestGitCredential:
         assert "password=GL-TOKEN" in resp["stdout"]
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("credential_input", [
+        # ISSUE-1148: the public host is not the configured self-hosted one.
+        "protocol=https\nhost=gitlab.com\n",
+        # Plain http would put the token on the wire in the clear.
+        "protocol=http\nhost=gitlab.example.com\n",
+        # Another port on the same name is another service.
+        "protocol=https\nhost=gitlab.example.com:8443\n",
+        "host=gitlab.example.com\n",
+    ])
+    async def test_a_self_hosted_token_goes_only_to_its_configured_url(
+        self, credential_input
+    ):
+        ctx = _ctx(gitlab_url="https://gitlab.example.com", gitlab_token="SELF-HOSTED-GL-TOKEN")
+        req = {"action": "git_credential", "op": "get", "input": credential_input}
+
+        resp = decode_response(await handle_git_credential(req, ctx))
+
+        assert resp["ok"] is False
+        assert "SELF-HOSTED-GL-TOKEN" not in json.dumps(resp)
+        # The configured host on the wrong transport says so; another host
+        # is the ordinary silent no_token.
+        expected = "no_token" if "gitlab.com" in credential_input else "forge_transport"
+        assert resp["error"] == expected
+
+    @pytest.mark.asyncio
+    async def test_a_github_enterprise_token_is_not_sent_to_github_com(self):
+        ctx = _ctx(github_url="https://ghe.example.com", github_token="GHE-TOKEN")
+        req = {
+            "action": "git_credential", "op": "get",
+            "input": "protocol=https\nhost=github.com\n",
+        }
+
+        resp = decode_response(await handle_git_credential(req, ctx))
+
+        assert resp["ok"] is False
+        assert "GHE-TOKEN" not in json.dumps(resp)
+
+    @pytest.mark.asyncio
     async def test_get_unknown_host_returns_no_token(self):
         ctx = _ctx()
         req = {
@@ -684,29 +722,49 @@ class TestEndToEnd:
 
 
 class TestHostNormalization:
-    """``_provider_for_host`` must accept mixed case and ``host:port``."""
+    """``_provider_for`` ignores host case and fills the default port, and
+    matches nothing but the configured URL (ISSUE-1148)."""
 
     @pytest.mark.parametrize("host", [
-        "github.com", "GitHub.com", "GITHUB.COM",
-        "github.com:443", "github.com:80",
+        "github.com", "GitHub.com", "GITHUB.COM", "github.com:443",
     ])
-    @pytest.mark.asyncio
-    async def test_github_host_variants_resolve(self, host):
-        from istota.devbox.proxy import _provider_for_host
+    def test_github_host_variants_resolve(self, host):
+        from istota.devbox.proxy import _provider_for
 
-        ctx = _ctx()
-        assert _provider_for_host(host, ctx) == "github"
+        assert _provider_for("https", host, _ctx()) == "github"
 
     @pytest.mark.parametrize("host", [
-        "gitlab.com", "GitLab.com", "GITLAB.COM",
-        "gitlab.com:443",
+        "gitlab.com", "GitLab.com", "GITLAB.COM", "gitlab.com:443",
     ])
-    @pytest.mark.asyncio
-    async def test_gitlab_host_variants_resolve(self, host):
-        from istota.devbox.proxy import _provider_for_host
+    def test_gitlab_host_variants_resolve(self, host):
+        from istota.devbox.proxy import _provider_for
 
-        ctx = _ctx()
-        assert _provider_for_host(host, ctx) == "gitlab"
+        assert _provider_for("https", host, _ctx()) == "gitlab"
+
+    def test_a_configured_port_must_be_asked_for(self):
+        from istota.devbox.proxy import _provider_for
+
+        ctx = _ctx(gitlab_url="https://gitlab.example.com:8443")
+        assert _provider_for("https", "gitlab.example.com:8443", ctx) == "gitlab"
+        assert _provider_for("https", "gitlab.example.com", ctx) is None
+
+    @pytest.mark.parametrize("protocol,host", [
+        ("https", "github.com:80"),
+        ("http", "github.com"),
+        ("", "github.com"),
+        ("https", "user@github.com"),
+        ("https", "github.com/x"),
+    ])
+    def test_anything_else_resolves_to_nothing(self, protocol, host):
+        from istota.devbox.proxy import _provider_for
+
+        assert _provider_for(protocol, host, _ctx()) is None
+
+    def test_an_http_forge_url_gets_no_token(self):
+        from istota.devbox.proxy import _provider_for
+
+        ctx = _ctx(gitlab_url="http://gitlab.example.com")
+        assert _provider_for("http", "gitlab.example.com", ctx) is None
 
 
 # ---- Malformed + oversized requests ------------------------------
