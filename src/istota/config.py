@@ -4699,6 +4699,8 @@ def legacy_spellings(path: tuple[str, ...]) -> list[tuple[str, ...]]:
         and path[2] in _LEGACY_FLAT_WHATSAPP_KEYS
     ):
         return [("whatsapp", path[2])]
+    if path == ("workspace_mount_path",):
+        return [("nextcloud_mount_path",)]
     return [old for old, new in _MOVED_KEYS.items() if new == path]
 
 

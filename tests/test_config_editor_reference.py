@@ -86,12 +86,9 @@ def test_credential_files_is_every_credential_and_its_secrets_file():
     }
 
 
-def test_setup_paths_are_the_container_layout():
-    assert reference.setup_paths() == {
-        "db_path": "/data/db/istota.db",
-        "workspace_path": "/data/workspace",
-        "temp_dir": "/data/tmp",
-    }
+def test_setup_paths_are_the_container_layout_in_every_storage_mode():
+    # workspace_mount_path is written for a host folder and the Nextcloud mount only (ISSUE-1151).
+    assert reference.setup_paths() == ("db_path", "temp_dir", "workspace_mount_path", "workspace_path")
 
 
 def _resolves(path: tuple[str, ...]) -> bool:
