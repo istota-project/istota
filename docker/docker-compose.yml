@@ -417,9 +417,12 @@ services:
       - "${BROWSER_API_BIND:-127.0.0.1}:${BROWSER_API_PORT:-9223}:9223"
       - "${BROWSER_VNC_BIND:-127.0.0.1}:${BROWSER_VNC_PORT:-6080}:6080"
     shm_size: ${BROWSER_SHM_SIZE:-2gb}
-    # The token a caller of the API must hold; entrypoint.sh reads it as root.
+    # The token a caller of the API must hold, and the consoles' VNC password,
+    # which every install generates (#1245); entrypoint.sh reads both as root. A
+    # VNC_PASSWORD set in .env takes the generated one's place.
     secrets:
       - istota_browser_api_token
+      - istota_browser_vnc_password
     environment:
       VNC_PASSWORD: ${VNC_PASSWORD:-}
       BROWSER_VNC_URL: ${ISTOTA_BROWSER_VNC_URL:-}
@@ -664,6 +667,8 @@ networks:
 secrets:
   istota_browser_api_token:
     file: ${ISTOTA_SECRETS_DIR:-./secrets}/istota_browser_api_token
+  istota_browser_vnc_password:
+    file: ${ISTOTA_SECRETS_DIR:-./secrets}/istota_browser_vnc_password
   anthropic_api_key:
     file: ${ISTOTA_SECRETS_DIR:-./secrets}/anthropic_api_key
   claude_code_oauth_token:

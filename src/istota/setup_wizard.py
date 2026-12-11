@@ -462,6 +462,9 @@ SECRET_NAMES: tuple[str, ...] = (
     # What a caller of the browser API must hold. Compose mounts it on the
     # daemon and the browser, so not on web either.
     "istota_browser_api_token",
+    # The browser consoles' VNC password. Compose mounts it on the browser
+    # alone (BROWSER_ONLY_SECRETS).
+    "istota_browser_vnc_password",
 )
 
 #: Secret files that compose mounts on the `daemon` service and not on `web`.
@@ -469,9 +472,15 @@ DAEMON_ONLY_SECRETS: frozenset[str] = frozenset({
     "istota_anthropic_listing_key", "istota_browser_api_token",
 })
 
+#: Secret files that compose mounts on the `browser` service and on neither
+#: `daemon` nor `web`.
+BROWSER_ONLY_SECRETS: frozenset[str] = frozenset({"istota_browser_vnc_password"})
+
 #: Secret files no person supplies: `istota-stack` and setup generate them, and
 #: the admin page neither shows them nor takes a new value.
-GENERATED_SECRETS: frozenset[str] = frozenset({"istota_browser_api_token"})
+GENERATED_SECRETS: frozenset[str] = frozenset({
+    "istota_browser_api_token", "istota_browser_vnc_password",
+})
 
 #: Ingress modes, as `host.env`'s INGRESS names them, mapped to the hop count the
 #: web app subtracts from X-Forwarded-For: one for the compose nginx, plus one
@@ -571,6 +580,7 @@ class ContainerAnswers:
     # Generated, and carried forward on a re-run.
     session_secret: str = ""
     browser_api_token: str = ""
+    browser_vnc_password: str = ""
     #: The host port Lima forwards to this VM (host.env's LOCAL_FORWARD_PORT,
     #: which only the Mac writes), 0 off the local VM. Read, never asked, and
     #: written nowhere: it only holds a `local` hostname to that port.
@@ -744,6 +754,7 @@ def container_secret_values(a: ContainerAnswers) -> dict[str, str]:
         "istota_provider_openrouter_extra_headers": "",
         "istota_anthropic_listing_key": a.anthropic_listing_key,
         "istota_browser_api_token": a.browser_api_token,
+        "istota_browser_vnc_password": a.browser_vnc_password,
     }
     assert tuple(values) == SECRET_NAMES
     return values
@@ -2224,6 +2235,25 @@ def _carry_forward_browser_api_token(a: ContainerAnswers, secrets_dir: Path | No
     a.browser_api_token = prior.strip() or secrets.token_hex(32)
 
 
+#: VNC authentication reads a password's first eight characters. Letters and
+#: digits leave nothing x11vnc's password file reads as other than a password
+#: (a leading `#`, its `__SKIP__`-style markers). `host/istota-stack`'s
+#: `generated_secret_value` makes the same shape; tests hold both.
+VNC_PASSWORD_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+
+
+def new_vnc_password() -> str:
+    return "".join(secrets.choice(VNC_PASSWORD_ALPHABET) for _ in range(8))
+
+
+def _carry_forward_browser_vnc_password(a: ContainerAnswers, secrets_dir: Path | None) -> None:
+    """A re-run keeps the password, which whoever opens a console types (#1245)."""
+    prior = ""
+    if secrets_dir is not None:
+        prior = _read_secret_file(secrets_dir / "istota_browser_vnc_password")
+    a.browser_vnc_password = prior.strip() or new_vnc_password()
+
+
 def run_container_setup(args, *, input_fn, out, getpass_fn) -> int:
     """The container half. Returns a process exit code."""
     data_dir = Path(getattr(args, "data_dir", None) or CONTAINER_DATA_DIR)
@@ -2329,6 +2359,7 @@ def write_container_setup(
     secrets_dir = vm_dir / "secrets" if vm_dir is not None else None
     _carry_forward_session_secret(a, config_path, secrets_dir)
     _carry_forward_browser_api_token(a, secrets_dir)
+    _carry_forward_browser_vnc_password(a, secrets_dir)
 
     config_path.parent.mkdir(parents=True, exist_ok=True)
     inline = secrets_dir is None

@@ -288,15 +288,22 @@ def native_browser_image(pytestconfig):
 
 
 @contextmanager
-def _browser_service(image: str, env: dict[str, str] | None = None):
+def _browser_service(image: str, env: dict[str, str] | None = None, vnc_password: str = ""):
+    """``vnc_password`` goes in the secret file the stack generates (#1245)."""
     volume = f"istota-test-browser-secret-{uuid.uuid4().hex[:10]}"
     env_flags = [flag for name, value in (env or {}).items() for flag in ("-e", f"{name}={value}")]
-    secret = f"{SECRETS_DIR}/istota_browser_api_token"
+    files = {"istota_browser_api_token": API_TOKEN}
+    if vnc_password:
+        files["istota_browser_vnc_password"] = vnc_password
+    seed = " && ".join(
+        f"printf %s {value} > {SECRETS_DIR}/{name} && chown 10001:10001 {SECRETS_DIR}/{name}"
+        f" && chmod 0400 {SECRETS_DIR}/{name}"
+        for name, value in files.items()
+    )
     assert _docker("volume", "create", volume).returncode == 0
     seeded = _docker(
         "run", "--rm", "--entrypoint", "sh", "-v", f"{volume}:{SECRETS_DIR}", image,
-        "-c", f"printf %s {API_TOKEN} > {secret} && chown 10001:10001 {secret} && chmod 0400 {secret}",
-        timeout=120,
+        "-c", seed, timeout=120,
     )
     assert seeded.returncode == 0, seeded.stderr
     started = _docker(
@@ -498,11 +505,12 @@ def _console_probe(container: str, password: str = "") -> dict:
 
 @pytest.fixture(scope="module")
 def console_report(native_browser_image):
-    """One service with a password, probed, then planted with the old certificate
-    directory and restarted, then probed again; and one without a password, whose
-    x11vnc offering no authentication is what shows the auth probe can tell."""
+    """One service with a password in the secret file the stack generates, probed,
+    then planted with the old certificate directory and restarted, then probed
+    again; and one without a password, whose x11vnc offering no authentication is
+    what shows the auth probe can tell."""
     report = {}
-    with _browser_service(native_browser_image.tag, {"VNC_PASSWORD": VNC_PASSWORD}) as container:
+    with _browser_service(native_browser_image.tag, vnc_password=VNC_PASSWORD) as container:
         _browse(container, "console-witness")
         report["first"] = _console_probe(container, VNC_PASSWORD)
         planted = _docker(
