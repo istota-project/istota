@@ -638,19 +638,24 @@ def _apply_overrides(master: InvitationComponent | None, overrides: dict[str, In
 
 
 def merge_invitation(stored: bytes | None, status: str | None, message: ItipMessage, *,
-                     row_id: int | None = None) -> MergeResult | None:
+                     sequence: int | None = None, row_id: int | None = None) -> MergeResult | None:
     """The series after ``message``, or None when the message changes nothing.
 
-    ``stored`` and ``status`` are the row's ``calendar`` and ``status``, both
-    None when there is no row. The RFC 5546 bookkeeping, with no database:
+    ``stored``, ``status`` and ``sequence`` are the row's ``calendar``,
+    ``status`` and ``sequence``, all None when there is no row (a None
+    ``sequence`` reads as the stored series'). The RFC 5546 bookkeeping, with
+    no database:
 
     1. A ``REQUEST`` with a master newer than the stored one replaces the
        series with the message's components, keeping each stored override
-       newer than the incoming master, and confirms it.
+       newer than the incoming master, and confirms it. While the row is
+       cancelled its ``SEQUENCE`` must also be above the row's, which a
+       whole-series cancel set to its own.
     2. A ``REQUEST`` of overrides only applies each one not older than the
        stored master's ``SEQUENCE`` and newer than its stored copy.
     3. A ``CANCEL`` with a master cancels the series when its ``SEQUENCE`` is
-       at least the stored one; the calendar is kept.
+       at least the row's; the calendar is kept and the row's sequence
+       becomes the cancel's.
     4. A ``CANCEL`` of overrides only is rule 2 with every override cancelled
        (the parser marked them); the status is not changed.
 
@@ -677,16 +682,21 @@ def merge_invitation(stored: bytes | None, status: str | None, message: ItipMess
         return None
     before = None if stored is None or unreadable else (_serialize(master, overrides, timezones), status)
 
+    row_sequence = sequence if sequence is not None else _series_sequence(master, overrides)
     new_status = status if status in ("confirmed", "cancelled") else "confirmed"
+    new_sequence = None
     if message.method == "CANCEL" and incoming_master is not None:
         if master is None and not overrides:
             master, overrides = incoming_master, {c.recurrence_id: c for c in incoming_overrides}
             timezones = dict(message.timezones)
-        elif incoming_master.sequence < _series_sequence(master, overrides):
+        elif incoming_master.sequence < row_sequence:
             return None
         new_status = "cancelled"
+        new_sequence = incoming_master.sequence
     elif incoming_master is not None:
         if master is not None and not _newer(incoming_master, master):
+            return None
+        if status == "cancelled" and incoming_master.sequence <= row_sequence:
             return None
         kept = {key: o for key, o in overrides.items() if _newer(o, incoming_master)}
         fresh = {c.recurrence_id: c for c in incoming_overrides}
@@ -703,8 +713,9 @@ def merge_invitation(stored: bytes | None, status: str | None, message: ItipMess
     calendar = _serialize(master, overrides, timezones)
     if before == (calendar, new_status):
         return None
-    return MergeResult(calendar=calendar, status=new_status,
-                       sequence=_series_sequence(master, overrides))
+    if new_sequence is None:
+        new_sequence = _series_sequence(master, overrides)
+    return MergeResult(calendar=calendar, status=new_status, sequence=new_sequence)
 
 
 def within_bounds(result: MergeResult) -> bool:

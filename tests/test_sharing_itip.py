@@ -634,12 +634,12 @@ def _message(method: str, *vevents: list[str], zones=("America/New_York",)) -> i
     return parsed
 
 
-def _fold(*messages, stored=None, status=None):
+def _fold(*messages, stored=None, status=None, sequence=None):
     """``messages`` merged in turn, as the writer would store each result."""
     for message in messages:
-        result = itip.merge_invitation(stored, status, message)
+        result = itip.merge_invitation(stored, status, message, sequence=sequence)
         if result is not None:
-            stored, status = result.calendar, result.status
+            stored, status, sequence = result.calendar, result.status, result.sequence
     return stored, status
 
 
@@ -706,6 +706,20 @@ class TestMergeInvitation:
         result = itip.merge_invitation(stored, status, _message("REQUEST", _master(sequence=1)))
         assert (result.status, result.sequence) == ("confirmed", 1)
 
+    def test_rule_1_a_request_not_above_the_cancels_sequence_does_not_revive(self):
+        stored, status = _fold(_message("REQUEST", _master(sequence=0)))
+        cancel = itip.merge_invitation(stored, status, _message("CANCEL", _master(sequence=1)),
+                                       sequence=0)
+        assert (cancel.status, cancel.sequence) == ("cancelled", 1)
+        stale = _message("REQUEST", _master(sequence=1, stamp="20261027T090000Z"))
+        assert itip.merge_invitation(cancel.calendar, cancel.status, stale,
+                                     sequence=cancel.sequence) is None
+        revived = itip.merge_invitation(cancel.calendar, cancel.status,
+                                        _message("REQUEST", _master(sequence=2)),
+                                        sequence=cancel.sequence)
+        assert (revived.status, revived.sequence) == ("confirmed", 2)
+        assert _starts(revived.calendar) == _MONDAYS
+
     def test_rule_2_an_override_moves_one_occurrence_and_keeps_the_master(self):
         stored, status = _fold(_message("REQUEST", _master(sequence=0)))
         moved = _message("REQUEST", _override("20261116", sequence=1, start="20261117T100000"))
@@ -746,11 +760,14 @@ class TestMergeInvitation:
 
     def test_rule_3_a_whole_series_cancel_keeps_the_calendar(self):
         stored, status = _fold(_message("REQUEST", _master(sequence=1)))
-        result = itip.merge_invitation(stored, status, _message("CANCEL", _master(sequence=1)))
-        assert (result.status, result.calendar, result.sequence) == ("cancelled", stored, 1)
+        result = itip.merge_invitation(stored, status, _message("CANCEL", _master(sequence=4)),
+                                       sequence=1)
+        assert (result.status, result.calendar, result.sequence) == ("cancelled", stored, 4)
         assert itip.merge_invitation(result.calendar, result.status,
-                                     _message("CANCEL", _master(sequence=2))) is None
-        assert itip.merge_invitation(stored, status, _message("CANCEL", _master(sequence=0))) is None
+                                     _message("CANCEL", _master(sequence=5)),
+                                     sequence=result.sequence) is None
+        assert itip.merge_invitation(stored, status, _message("CANCEL", _master(sequence=0)),
+                                     sequence=1) is None
 
     def test_rule_3_a_cancel_with_no_row_stores_a_cancelled_series(self):
         result = itip.merge_invitation(None, None, _message("CANCEL", _master(sequence=3)))
