@@ -3,7 +3,13 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { get } from 'svelte/store';
 import { tick } from 'svelte';
-import { selectedFeedId, markReadDelay, showUnseen } from '$lib/stores/feeds';
+import {
+  selectedFeedId,
+  selectedCategoryId,
+  markReadDelay,
+  showStarred,
+  showUnseen,
+} from '$lib/stores/feeds';
 import { fillApiDouble, type ApiDouble } from '$lib/test/apiDouble';
 import { clearNotices, currentNotice } from '@minot/ui/stores/notices';
 import Page from './+page.svelte';
@@ -19,6 +25,8 @@ beforeEach(() => {
   vi.clearAllMocks();
   __history.reset('/istota/feeds/');
   selectedFeedId.set(0);
+  selectedCategoryId.set(0);
+  showStarred.set(false);
   clearNotices();
   vi.stubGlobal(
     'IntersectionObserver',
@@ -216,6 +224,36 @@ it.each([false, true])(
     expect(invalidateNavUnreadCounts).toHaveBeenCalledTimes(fails ? 0 : 1);
   },
 );
+
+it('Shift+A in a category view marks only that category', async () => {
+  api.markAsRead.mockResolvedValue({ status: 'ok', updated: 1 } as never);
+  selectedCategoryId.set(7);
+  render(Page);
+  await screen.findByText('Gallery body');
+  await fireEvent.keyDown(window, { key: 'A', shiftKey: true });
+  expect(api.markAsRead).toHaveBeenCalledWith('category', { id: 7, before_id: 1 });
+});
+
+it('Shift+A in the Starred view marks only the unread entries on screen', async () => {
+  const first = (await api.getFeeds()).entries[0];
+  api.getFeeds.mockClear();
+  api.getFeeds.mockResolvedValue({
+    entries: [
+      { ...first, id: 40, starred: true },
+      { ...first, id: 12, starred: true, status: 'read', content: '<p>Read body</p>' },
+      { ...first, id: 9, starred: true, content: '<p>Older body</p>' },
+    ],
+    total: 3,
+  } as never);
+  showStarred.set(true);
+  render(Page);
+  await screen.findByText('Older body');
+  invalidateNavUnreadCounts.mockClear();
+  await fireEvent.keyDown(window, { key: 'A', shiftKey: true });
+  expect(api.markAsRead).not.toHaveBeenCalled();
+  expect(api.updateEntriesStatus).toHaveBeenCalledWith([40, 9], 'read');
+  await waitFor(() => expect(invalidateNavUnreadCounts).toHaveBeenCalledTimes(1));
+});
 
 it.each([false, true])(
   'invalidates the persisted visible-entry batch, failure=%s',
