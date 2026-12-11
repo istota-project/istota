@@ -1074,6 +1074,24 @@ class TestSkillOverlays:
 
         assert "#### Big Rules" in result
 
+    @pytest.mark.parametrize("body, heading", [
+        ("**My rules**\n------------\n- Always x.\n", "#### **My rules**"),
+        # Not first: the loader strips the body, which would take the indent.
+        ("- First.\n\n  My rules\n===\n- Always x.\n", "#### My rules"),
+    ])
+    def test_a_bold_or_indented_setext_title_is_demoted(
+        self, tmp_path, body, heading
+    ):
+        """ISSUE-1240: a bold title underlined with dashes is the commonest way
+        to head a hand-written block, and an indented title line is still a
+        paragraph; both stayed shallow headings in the prompt."""
+        skills_dir, overlays, bundled = self._dirs(tmp_path)
+        (overlays / "developer.md").write_text(body)
+
+        result = self._load(skills_dir, bundled, overlays)
+
+        assert heading in result
+
     def test_a_thematic_break_after_a_list_item_is_not_a_setext_heading(
         self, tmp_path
     ):
@@ -2904,6 +2922,7 @@ class TestInspectOverlay:
             "# Escapes harder\n- a rule\n",
             "   ## indented but still a heading\n",
             "My Rules\n---\n- a rule\n",
+            "**My Rules**\n---\n- a rule\n",
         ],
     )
     def test_a_shallow_heading_binds_but_warns(self, tmp_path, body):

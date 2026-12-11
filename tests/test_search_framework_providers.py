@@ -50,6 +50,18 @@ def test_memory_alias_scope_and_vector_disabled(ctx):
     assert [h.id for h in memory(ctx, parse_query("falcon"), "strict", 20, 0).hits] == [f"memory:{own}"]
 
 
+def test_memory_finds_a_query_with_an_unclosed_quote(ctx):
+    """ISSUE-1150: `parse_query` keeps an unclosed quote in the term, and the
+    memory index quoted it raw, so FTS5 refused the query and the group was
+    empty while the Chats group answered."""
+    from istota.search.framework import memory
+    with db.get_db(ctx.config.db_path) as conn:
+        own = chunk(conn, "alice", "memory_file", "the falcon desk")
+    terms = parse_query('"falcon')
+    assert [t.text for t in terms] == ['"falcon']
+    assert [h.id for h in memory(ctx, terms, "strict", 20, 0).hits] == [f"memory:{own}"]
+
+
 def test_rooms_display_name_and_facts_current_only(ctx):
     from istota.search.framework import facts, rooms
     with db.get_db(ctx.config.db_path) as conn:
