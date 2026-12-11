@@ -5,7 +5,7 @@ import os
 import pytest
 
 from istota import user_profiles
-from tests.test_settings_profile_uniqueness import ORIGIN, URL, _login
+from tests.test_settings_profile_uniqueness import ORIGIN, URL, _login, _userinfo  # noqa: F401
 from tests.test_web_app import (  # noqa: F401 -- shared web fixtures
     _needs_web_deps,
     _patch_app,
@@ -14,7 +14,7 @@ from tests.test_web_app import (  # noqa: F401 -- shared web fixtures
     config,
 )
 
-pytestmark = _needs_web_deps
+pytestmark = [_needs_web_deps, pytest.mark.usefixtures("_userinfo")]
 
 
 @pytest.fixture
