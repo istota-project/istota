@@ -81,10 +81,15 @@ SIGNING_KEY="${RELEASE_SIGNING_KEY:-}"
 # host/release-signing-key.pub, which is authoritative; tests/test_host_units.py
 # holds this copy equal to it.
 DEFAULT_SIGNING_KEY='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIM8wnX7YSjgMETMV8EOf/hQ6J5HpZsw9WfY/r0Glfq4z istota-releases'
+# The fingerprints of the keys host/release-keys/ rotated away from, in
+# sequence order, space-separated: a host recording one of them reaches
+# DEFAULT_SIGNING_KEY by following the records.
+SUPERSEDED_SIGNING_KEYS=''
 
 STACK=/srv/app/istota
 SRC="${STACK}/src"
 ALLOWED_SIGNERS="${STACK}/allowed_signers"
+RELEASE_KEY_HISTORY="${STACK}/release-key-history"
 HOST_ENV="${STACK}/host.env"
 
 _BOLD="\033[1m"; _BLUE="\033[1;34m"; _GREEN="\033[1;32m"
@@ -611,15 +616,32 @@ host_env_key() {
     sed -n 's/^RELEASE_SIGNING_KEY=//p' "$HOST_ENV" | tail -n 1
 }
 
+# Whether key $1 is one a release rotated away from.
+superseded_signing_key() {
+    local fp
+    fp="$(key_fingerprint "$1")" || return 1
+    [ -n "$fp" ] || return 1
+    case " ${SUPERSEDED_SIGNING_KEYS} " in
+        *" ${fp} "*) return 0 ;;
+    esac
+    return 1
+}
+
 # The key every tag is verified against. host.env holds it once written, and
 # then wins over the project's; a different key given here is refused rather
-# than swapped in.
+# than swapped in. The project's key given over one it rotated away from is
+# not a different key: the recorded key is kept, and the verification follows
+# the rotation records to the project's.
 server_signing_key() {
     local recorded
     recorded="$(host_env_key)"
     if [ -n "$recorded" ]; then
         if [ -n "$SIGNING_KEY" ] && [ "$SIGNING_KEY" != "$recorded" ]; then
-            die "${HOST_ENV} already names a different RELEASE_SIGNING_KEY; edit it there if the key changed."
+            if [ "$SIGNING_KEY" = "$DEFAULT_SIGNING_KEY" ] && superseded_signing_key "$recorded"; then
+                warn "${HOST_ENV} names a release key the project has rotated away from; the verification follows the rotation to the given key." >&2
+            else
+                die "${HOST_ENV} already names a different RELEASE_SIGNING_KEY; edit it there if the key changed."
+            fi
         fi
         echo "$recorded"
     else
@@ -669,7 +691,9 @@ run_server() {
     fi
     section "Server install: ${RELEASE_TAG}"
     local object
-    if ! object="$(verify_release_tag "$RELEASE_TAG")"; then
+    # A rotation the release carries moves host.env's key before
+    # provision.sh reads it.
+    if ! object="$(verify_and_rotate_release_tag "$RELEASE_TAG")"; then
         error "nothing was installed. --tag picks another release."
         exit 65
     fi

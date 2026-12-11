@@ -5,8 +5,9 @@
 # repository and release key.
 #
 # What it does: clones the repository, picks the newest release tag (vX.Y.Z)
-# unless TAG names one, verifies its signature against the key below before
-# running anything from it, checks the tag out, runs host/provision.sh from
+# unless TAG names one, verifies its signature against the key below (or the
+# key a signed rotation in the release moves it to) before running anything
+# from it, checks the tag out, runs host/provision.sh from
 # that checkout, builds the images from the tag
 # (`istota-stack update <tag>`), and starts the setup in a browser
 # (`systemctl start istota-setup`). The address to open and the setup code are
@@ -44,6 +45,8 @@ write_files:
 
       SRC=/srv/app/istota/src
       ALLOWED_SIGNERS=/srv/app/istota/allowed_signers
+      HOST_ENV=/srv/app/istota/host.env
+      RELEASE_KEY_HISTORY=/srv/app/istota/release-key-history
       refuse_tag() { echo "[istota-bootstrap] REFUSE: $*" >&2; exit 65; }
 
       # --- newest release ---
@@ -413,7 +416,7 @@ write_files:
 
       apt-get update -qq
       DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git openssh-client ca-certificates
-      key="$(sed -n 's/^RELEASE_SIGNING_KEY=//p' /srv/app/istota/host.env)"
+      key="$(sed -n 's/^RELEASE_SIGNING_KEY=//p' "$HOST_ENV" | tail -n 1)"
       # The file provision.sh writes from host.env, in the same form.
       printf 'releases namespaces="git,istota-images" %s\n' "$key" > "$ALLOWED_SIGNERS"
       chmod 0644 "$ALLOWED_SIGNERS"
@@ -422,7 +425,9 @@ write_files:
           TAG="$(verified_git tag --list | newest_release_tag)" \
               || refuse_tag "${REPO_URL} has no release tag (vX.Y.Z); set TAG to the release to install."
       fi
-      if ! object="$(verify_release_tag "$TAG")"; then
+      # A rotation the release carries moves host.env's key before
+      # provision.sh reads it.
+      if ! object="$(verify_and_rotate_release_tag "$TAG")"; then
           echo "[istota-bootstrap] nothing was installed; set TAG to install another release." >&2
           exit 65
       fi

@@ -151,6 +151,7 @@ provision:
       STACK=/srv/app/istota
       SRC="${STACK}/src"
       ALLOWED_SIGNERS="${STACK}/allowed_signers"
+      RELEASE_KEY_HISTORY="${STACK}/release-key-history"
       HOST_ENV="${STACK}/host.env"
       TAG="${PARAM_ISTOTA_TAG:-}"
       REPO_URL="${PARAM_ISTOTA_REPO_URL:-}"
@@ -530,7 +531,9 @@ provision:
       esac
       install -d -m 0755 "$STACK"
       # host.env keeps the key provision.sh and `istota-stack update` read; a
-      # different one already there is not swapped out from under them.
+      # different one already there is not swapped out from under them. A run
+      # after one that followed a rotation and then failed still has the old
+      # key as its param: the history retired it, so host.env's key is kept.
       recorded=""
       if [ -f "$HOST_ENV" ]; then
           recorded="$(sed -n 's/^RELEASE_SIGNING_KEY=//p' "$HOST_ENV" | tail -n 1)"
@@ -539,8 +542,13 @@ provision:
           printf 'RELEASE_SIGNING_KEY=%s\n' "$SIGNING_KEY" >> "$HOST_ENV"
           chmod 0644 "$HOST_ENV"
       elif [ "$recorded" != "$SIGNING_KEY" ]; then
-          echo "[istota-lima] ${HOST_ENV} already names a different RELEASE_SIGNING_KEY" >&2
-          exit 78
+          param_fp="$(key_fingerprint "$SIGNING_KEY")" || param_fp=""
+          if [ -n "$param_fp" ] && grep -qxF -- "$param_fp" <<<"$(retired_fingerprints)"; then
+              SIGNING_KEY="$recorded"
+          else
+              echo "[istota-lima] ${HOST_ENV} already names a different RELEASE_SIGNING_KEY" >&2
+              exit 78
+          fi
       fi
 
       # The appliance has git already, and no network to ask for it.
@@ -565,7 +573,9 @@ provision:
       else
           git clone --quiet --no-checkout "$REPO_URL" "$SRC"
       fi
-      object="$(verify_release_tag "$TAG")"
+      # A rotation the release carries moves host.env's key before
+      # provision.sh reads it.
+      object="$(verify_and_rotate_release_tag "$TAG")"
       verified_git checkout --quiet --detach "${object}^{commit}"
       ISTOTA_REPO_URL="$REPO_URL" "${SRC}/host/provision.sh"
       touch "${STACK}/.lima-bootstrapped"
