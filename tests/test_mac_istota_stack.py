@@ -265,6 +265,7 @@ if verb == "shell":
         if state.get("probe_rc"):
             sys.exit(state["probe_rc"])
         out(f"tag={vm.get('tag', '')}\nunsigned={vm.get('unsigned', '')}\n"
+            f"key={vm.get('host_env', {}).get('RELEASE_SIGNING_KEY', '')}\n"
             f"publish={vm.get('publish', '')}\n"
             f"config={1 if vm.get('config') else 0}\nadmin={vm.get('admin', '')}\n")
         sys.exit(0)
@@ -302,6 +303,9 @@ if verb == "shell":
                 vm["previous"], vm["previous_unsigned"] = vm["tag"], vm.get("unsigned", "")
             vm["tag"] = words[-1] if words else stack[-1]
             vm["unsigned"] = "1" if "--unsigned" in stack else ""
+            # The tag carried a rotation record the VM followed.
+            if state.get("update_key"):
+                vm.setdefault("host_env", {})["RELEASE_SIGNING_KEY"] = state["update_key"]
         save()
         sys.exit(rc)
     if stack == ["rollback"] and not state.get("forward_rc") and vm.get("previous"):
@@ -1902,6 +1906,16 @@ class TestTheProbe:
         probe = _vm_probe_text().replace("s=/srv/app/istota", f"s={tmp_path}")
         result = subprocess.run(["sh", "-c", probe], capture_output=True, text=True, timeout=30)
         assert "publish=" in result.stdout.splitlines()
+        assert "key=" in result.stdout.splitlines()
+
+    def test_it_reports_the_release_key_host_env_names(self, tmp_path):
+        """The last line wins, as the Lima template and install.sh read it."""
+        (tmp_path / "host.env").write_text(
+            f"RELEASE_SIGNING_KEY={PROJECT_KEY}\nINGRESS=local\nRELEASE_SIGNING_KEY={SIGNING_KEY}\n")
+        probe = _vm_probe_text().replace("s=/srv/app/istota", f"s={tmp_path}")
+        result = subprocess.run(["sh", "-c", probe], capture_output=True, text=True, timeout=30)
+        assert result.returncode == 0, result.stderr
+        assert f"key={SIGNING_KEY}" in result.stdout.splitlines()
 
 
 def _run_in_terminal(mac: Mac, *args: str, timeout: float = 60, **extra_env: str) -> tuple[int, str]:
@@ -3847,3 +3861,226 @@ class TestTheStateDirectoryFollowsXdg:
         assert result.returncode == 0, result.stdout + result.stderr
         assert "PORT=9090\n" in (app_config / "istota-stack" / "istota.env").read_text()
         assert not (mac.home / ".config" / "istota-stack").exists()
+
+
+def _public_key(directory: Path, name: str) -> str:
+    directory.mkdir(parents=True, exist_ok=True)
+    key = directory / name
+    _ssh_keygen("-t", "ed25519", "-N", "", "-C", "istota-releases", "-f", str(key))
+    return Path(f"{key}.pub").read_text().strip()
+
+
+def _fingerprint(public: str) -> str:
+    listing = subprocess.run(["ssh-keygen", "-l", "-E", "sha256", "-f", "-"], input=public + "\n",
+                             capture_output=True, text=True, check=True, timeout=30).stdout
+    return listing.split()[1]
+
+
+@dataclass
+class Rotation:
+    """A Mac CLI from a release that rotated the project's key from `old` to
+    `new`: `new` is its DEFAULT_SIGNING_KEY and `old`'s fingerprint its
+    SUPERSEDED_SIGNING_KEYS, as a rotation writes them."""
+
+    script: Path
+    old: str
+    new: str
+
+
+def _rotated_cli(directory: Path, old: str, new: str) -> Rotation:
+    import re
+
+    text = MAC_CLI.read_text()
+    text, defaults = re.subn(r"^DEFAULT_SIGNING_KEY='[^']*'$", lambda _: f"DEFAULT_SIGNING_KEY='{new}'",
+                             text, flags=re.M)
+    text, lists = re.subn(r"^SUPERSEDED_SIGNING_KEYS='[^']*'$",
+                          lambda _: f"SUPERSEDED_SIGNING_KEYS='{_fingerprint(old)}'", text, flags=re.M)
+    assert (defaults, lists) == (1, 1)
+    script = directory / "rotated-istota-stack"
+    script.write_text(text)
+    return Rotation(script, old, new)
+
+
+@pytest.fixture
+def rotation(mac, tmp_path) -> Rotation:
+    keys = tmp_path / "rotation"
+    # The copy is not beside a template; the checkout's is the one it would find.
+    mac.env["ISTOTA_LIMA_TEMPLATE"] = str(TEMPLATE)
+    return _rotated_cli(keys, _public_key(keys, "old"), _public_key(keys, "new"))
+
+
+def _set_recorded_key(mac: Mac, key: str) -> None:
+    """A state file from before the read-back: it names the key create was
+    given, whatever the VM moved to since."""
+    path = mac.home / ".config" / "istota-stack" / "istota.env"
+    lines = [line for line in path.read_text().splitlines() if not line.startswith("SIGNING_KEY=")]
+    path.write_text("\n".join([*lines, f"SIGNING_KEY={key}"]) + "\n")
+
+
+def _recorded_key(mac: Mac) -> str:
+    return next(line.split("=", 1)[1] for line in _state_text(mac).splitlines()
+                if line.startswith("SIGNING_KEY="))
+
+
+def _host_env_writes(mac: Mac) -> list[list[str]]:
+    return [c for c in mac.stack_calls() if c[:1] == ["host-env"] and len(c) > 2]
+
+
+class TestTheReleaseKeyIsReadBack:
+    """The VM follows a key rotation on its own during `update`, so the key
+    it trusts is read back with the deployed tag: a later `restore` or
+    `create` of a new VM trusts the key the VM moved to, not the one this Mac
+    was first given (release-key-rotation, Stage 6)."""
+
+    def test_an_update_that_rotated_the_key_records_the_new_one(self, mac):
+        assert _create(mac).returncode == 0
+        mac.set(update_key=PROJECT_KEY)
+        result = mac.run("update", "v1.3.0")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert _recorded_key(mac) == PROJECT_KEY
+
+    def test_create_records_the_key_the_vm_holds(self, mac):
+        mac.set(instance={"name": "istota", "status": "Running"},
+                vm={"tag": "v1.2.0", "host_env": {"RELEASE_SIGNING_KEY": PROJECT_KEY}})
+        result = mac.run("create", "--tag", "v1.2.0", "--signing-key", SIGNING_KEY, "--no-setup")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert _recorded_key(mac) == PROJECT_KEY
+        assert not any("RELEASE_SIGNING_KEY" in " ".join(c) for c in _host_env_writes(mac))
+        assert "--signing-key reaches only a new VM" in result.stdout
+
+    def test_a_rotation_nothing_on_the_mac_watched_is_read_before_a_restore(self, mac):
+        """The role, or an update run in the VM, moved the key: restore reads
+        it back before the old VM goes, and the new VM trusts it."""
+        assert _create(mac).returncode == 0
+        _back_up(mac)
+        state = mac.state()
+        state["vm"]["host_env"]["RELEASE_SIGNING_KEY"] = PROJECT_KEY
+        mac.set(vm=state["vm"])
+        mac.calls_path.unlink()
+        result = mac.run("restore", stdin="istota\n")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert f"--param=RELEASE_SIGNING_KEY={PROJECT_KEY}" in _limactl_create(mac)
+        assert _recorded_key(mac) == PROJECT_KEY
+
+    def test_a_stopped_vm_keeps_the_recorded_key(self, mac):
+        """Nothing to read: the recorded key stands, as it always did."""
+        assert _create(mac).returncode == 0
+        state = mac.state()
+        state["vm"]["host_env"]["RELEASE_SIGNING_KEY"] = PROJECT_KEY
+        mac.set(vm=state["vm"], instance={"name": "istota", "status": "Stopped"})
+        _back_up(mac)
+        mac.calls_path.unlink()
+        result = mac.run("restore", stdin="istota\n")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert f"--param=RELEASE_SIGNING_KEY={SIGNING_KEY}" in _limactl_create(mac)
+
+
+class TestASupersededKey:
+    """A key the project's releases rotated away from, recorded here or
+    inherited from RELEASE_SIGNING_KEY, gives way to the project's key when
+    no VM can be read; a VM that can be read is the authority instead."""
+
+    def test_create_of_a_gone_vm_takes_the_projects_key_and_says_so(self, mac, rotation):
+        result = mac.run("create", "--tag", "v1.2.0", "--signing-key", rotation.old, "--no-setup",
+                         script=rotation.script)
+        assert result.returncode == 0, result.stdout + result.stderr
+        # Given on the command line to a new VM, it is used as given.
+        assert f"--param=RELEASE_SIGNING_KEY={rotation.old}" in _limactl_create(mac)
+        mac.set(instance=None, vm={})
+        mac.calls_path.unlink()
+        result = mac.run("create", "--no-setup", script=rotation.script)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert f"--param=RELEASE_SIGNING_KEY={rotation.new}" in _limactl_create(mac)
+        assert _fingerprint(rotation.old) in result.stdout and "rotated away from" in result.stdout
+        assert _recorded_key(mac) == rotation.new
+
+    def test_an_inherited_key_is_held_to_the_same_rule(self, mac, rotation):
+        result = mac.run("create", "--tag", "v1.2.0", "--no-setup", script=rotation.script,
+                         RELEASE_SIGNING_KEY=rotation.old)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert f"--param=RELEASE_SIGNING_KEY={rotation.new}" in _limactl_create(mac)
+
+    def test_restore_of_a_gone_vm_takes_the_projects_key(self, mac, rotation):
+        assert mac.run("create", "--tag", "v1.2.0", "--signing-key", rotation.old,
+                       script=rotation.script).returncode == 0
+        _back_up(mac)
+        mac.set(instance=None, vm={})
+        mac.calls_path.unlink()
+        result = mac.run("restore", stdin="istota\n", script=rotation.script)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert f"--param=RELEASE_SIGNING_KEY={rotation.new}" in _limactl_create(mac)
+        assert result.stdout.count("rotated away from") == 1
+
+    def test_restore_of_a_running_vm_keeps_the_key_it_trusts(self, mac, rotation):
+        """A VM still on the old key runs a release that key signed; the new
+        VM installs that release, so it trusts the same key, and its first
+        update follows the rotation."""
+        assert mac.run("create", "--tag", "v1.2.0", "--signing-key", rotation.old,
+                       script=rotation.script).returncode == 0
+        _back_up(mac)
+        mac.calls_path.unlink()
+        result = mac.run("restore", stdin="istota\n", script=rotation.script)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert f"--param=RELEASE_SIGNING_KEY={rotation.old}" in _limactl_create(mac)
+        assert "rotated away from" not in result.stdout
+
+    def test_it_never_goes_into_a_made_vms_host_env(self, mac, rotation):
+        """host-env has no retired-key check: a made VM with no key (one made
+        from a checkout) is given the project's key, not the superseded one."""
+        assert mac.run("create", "--repo", str(REPO), "--no-setup", script=rotation.script).returncode == 0
+        _set_recorded_key(mac, rotation.old)
+        for given in ((), ("--signing-key", rotation.old)):
+            mac.calls_path.unlink()
+            result = mac.run("create", "--tag", "v1.3.0", "--no-setup", *given, script=rotation.script)
+            assert result.returncode == 0, result.stdout + result.stderr
+            write = _host_env_writes(mac)[0]
+            assert f"RELEASE_SIGNING_KEY={rotation.new}" in write
+            assert not any(rotation.old in arg for c in mac.stack_calls() for arg in c)
+            state = mac.state()
+            state["vm"]["host_env"].pop("RELEASE_SIGNING_KEY")
+            mac.set(vm=state["vm"])
+
+    def test_a_stale_signing_key_on_a_made_vm_is_no_change(self, mac, rotation):
+        mac.set(instance={"name": "istota", "status": "Running"},
+                vm={"tag": "v1.2.0", "host_env": {"RELEASE_SIGNING_KEY": rotation.new}})
+        result = mac.run("create", "--tag", "v1.2.0", "--signing-key", rotation.old, "--no-setup",
+                         script=rotation.script)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "reaches only a new VM" not in result.stdout
+        assert not any(rotation.old in arg for c in mac.stack_calls() for arg in c)
+        assert _recorded_key(mac) == rotation.new
+
+    def test_import_onto_a_made_vm_accepts_a_stale_signing_key(self, mac, standalone, rotation):
+        mac.set(instance={"name": "istota", "status": "Running"},
+                vm={"tag": "v1.2.0", "host_env": {"RELEASE_SIGNING_KEY": rotation.new}})
+        assert mac.run("create", "--tag", "v1.2.0", "--no-setup", script=rotation.script).returncode == 0
+        _set_recorded_key(mac, rotation.old)
+        for key in (rotation.old, rotation.new):
+            result = mac.run("import-standalone", "--tag", "v1.2.0", "--signing-key", key, "--dry-run",
+                             script=rotation.script)
+            assert result.returncode == 0, result.stdout + result.stderr
+        result = mac.run("import-standalone", "--tag", "v1.2.0", "--signing-key", SIGNING_KEY, "--dry-run",
+                         script=rotation.script)
+        assert result.returncode == 78, result.stdout + result.stderr
+        assert "signing-key" in result.stderr
+
+
+class TestTheApplianceIsVerifiedWithTheChosenKey:
+    def test_a_superseded_recorded_key_verifies_against_the_projects(self, mac, release, tmp_path):
+        """The release directory is signed by the key the project rotated to;
+        the state still names the old one and there is no VM to ask."""
+        old = _public_key(tmp_path / "rotation", "old")
+        rotated = _rotated_cli(tmp_path / "rotation", old, release.public)
+        mac.env["ISTOTA_LIMA_TEMPLATE"] = str(TEMPLATE)
+        assert _appliance_create(mac, release, "--no-setup").returncode == 0
+        _set_recorded_key(mac, old)
+        mac.set(instance=None, vm={})
+
+        unrotated = mac.run("create", "--no-setup")
+        assert unrotated.returncode == 65, unrotated.stdout + unrotated.stderr
+
+        mac.calls_path.unlink()
+        result = mac.run("create", "--no-setup", script=rotated.script)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "signed by the release key" in result.stdout
+        assert f"--param=RELEASE_SIGNING_KEY={release.public}" in _limactl_create(mac)
