@@ -110,6 +110,14 @@ class TestStripMarkdown:
         assert strip_markdown("**bold** and *italic* and _under_") == "bold and italic and under"
         assert strip_markdown("[text](https://x.com)") == "text"
 
+    def test_link_url_with_parentheses_matches_the_html_part(self):
+        # ISSUE-1218: the same balanced destination the HTML part takes.
+        url = "https://en.wikipedia.org/wiki/Mercury_(planet)"
+        md = f"[[Wikipedia]({url})]"
+        assert strip_markdown(md) == "[Wikipedia]"
+        # A bare URL as its own label prints once; a cut URL no longer equals it.
+        assert strip_markdown(f"[{url}]({url})", preserve_links=True) == url
+
     def test_keeps_underscores_inside_words(self):
         assert strip_markdown("call snake_case_name and _this_") == "call snake_case_name and this"
 
@@ -535,6 +543,16 @@ class TestRenderBriefingHtml:
         out = bare(render_briefing_html("[AP](https://apnews.com/a_b_c)"))
         assert '<a href="https://apnews.com/a_b_c">AP</a>' in out
         assert "<em>" not in out
+
+    def test_link_url_with_parentheses_keeps_its_whole_url(self):
+        """ISSUE-1218: a balanced `(...)` in the destination is part of the URL."""
+        from istota.skills.briefing import render_briefing_html
+        md = "Story text. [[Wikipedia](https://en.wikipedia.org/wiki/Mercury_(planet))]"
+        out = bare(render_briefing_html(md))
+        assert (
+            '[<a href="https://en.wikipedia.org/wiki/Mercury_(planet)">Wikipedia</a>]'
+            in out
+        ), out
 
     def test_horizontal_rule(self):
         from istota.skills.briefing import render_briefing_html

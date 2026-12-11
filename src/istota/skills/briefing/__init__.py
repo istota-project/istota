@@ -115,7 +115,7 @@ def strip_markdown(text: str, *, preserve_links: bool = False) -> str:
     text = re.sub(r"\*(.+?)\*", r"\1", text)       # *italic*
     text = _HTML_UNDER_ITALIC_RE.sub(r"\1", text)   # _italic_, not snake_case
     text = re.sub(r"==(.+?)==", r"\1", text)         # ==highlight==
-    text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)  # [text](url)
+    text = _HTML_LINK_RE.sub(r"\1", text)  # [text](url)
     if preserve_links:
         for index, link in enumerate(links):
             text = text.replace(f"{marker}{index}{marker}", link)
@@ -140,7 +140,9 @@ def strip_markdown(text: str, *, preserve_links: bool = False) -> str:
 # The document and each block tag's style come from `mail.html_template`, the
 # one HTML mail template; this module only decides which tags a line becomes.
 
-_HTML_LINK_RE = re.compile(r"\[([^\[\]]+)\]\(([^)\s]*)\)")
+# The destination may hold one level of balanced parentheses, as CommonMark
+# allows (`/wiki/Mercury_(planet)`); the web reader's renderer keeps them too.
+_HTML_LINK_RE = re.compile(r"\[([^\[\]]+)\]\(((?:[^()\s]|\([^()\s]*\))*)\)")
 _HTML_SAFE_SCHEME_RE = re.compile(r"(?:https?|mailto):", re.IGNORECASE)
 _HTML_BOLD_RE = re.compile(r"\*\*(.+?)\*\*")
 _HTML_STAR_ITALIC_RE = re.compile(r"\*([^*\n]+)\*")
