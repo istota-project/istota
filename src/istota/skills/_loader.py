@@ -19,8 +19,6 @@ import copy
 import errno
 import hashlib
 import importlib
-import importlib.metadata
-import importlib.util
 import json
 import logging
 import os
@@ -33,10 +31,11 @@ from pathlib import Path
 
 from istota.lib.markdown_headings import demote_headings
 from istota.lib.skill_module import (
-    PLUGIN_GROUP,
     PLUGIN_SECRET_KEY_RE,
     PLUGIN_SERVICE_RE,
     bundled_skill_module,
+    find_plugin_spec,
+    plugin_entry_points,
     plugin_name_problem,
     same_dir,
     valid_plugin_value,
@@ -426,14 +425,15 @@ def _editable_project(dist) -> Path | None:  # noqa: ANN001
 def _load_plugin(ep) -> tuple[SkillMeta | None, str | None]:  # noqa: ANN001
     """One validly named entry point: its meta, or the reason it has none.
 
-    Locates the package without importing it. For a top-level name
-    `find_spec` executes nothing; a dotted value never gets this far.
+    Locates the package without importing it, on ``sys.path`` and then in the
+    synced tree, which is on no path in this process (#1257). For a top-level
+    name `find_spec` executes nothing; a dotted value never gets this far.
     """
     value = ep.value
     if not valid_plugin_value(value):
         return None, "bad_value"
     try:
-        spec = importlib.util.find_spec(value)
+        spec = find_plugin_spec(value)
     except Exception:
         return None, "module_not_found"
     if spec is None:
@@ -556,7 +556,7 @@ def discover_plugin_skills(
         return _discover_plugins(entry_points)
     cached = _PLUGIN_DISCOVERY
     if cached is None:
-        cached = _discover_plugins(importlib.metadata.entry_points(group=PLUGIN_GROUP))
+        cached = _discover_plugins(plugin_entry_points())
         _PLUGIN_DISCOVERY = cached
     plugins, problems = cached
     return copy.deepcopy(plugins), list(problems)

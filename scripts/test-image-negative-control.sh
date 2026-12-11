@@ -83,7 +83,8 @@
 # whose x11vnc has no `-unixsock` (needs the tier's browser image built). The
 # twelfth, `browser-uid`, runs #902's witnesses against the native browser image
 # with those changes taken back. The thirteenth, `plugins`, runs the skill
-# plugins' image witnesses against an image without the plugins `.pth`. The
+# plugins' image witnesses against an image with the old plugins `.pth` put
+# back. The
 # fourteenth, `tls-groups`, runs the nginx key exchange witnesses against a
 # tls.conf whose groups are classical X25519 alone.
 #
@@ -846,9 +847,10 @@ print(_tag_for(ISTOTA_DOCKERFILE, "", "istota"))
 }
 
 # --------------------------------------------------------------------------
-# Skill plugins. The control image has no `.pth`, so the synced tree is not on
-# the venv's path: `skills list` must go red, and the sync one-shot must stay
-# green, which tells that red from a tree that was never built.
+# Skill plugins. The control image puts the old `.pth` back, so the synced tree
+# is on every interpreter's path (#1257): the two absence witnesses must go red,
+# and the sync one-shot and `skills list` must stay green, which tells that red
+# from a tree that was never built or a plugin that never loaded.
 
 PLUGINS_TESTS="tests/image/test_plugins.py"
 
@@ -856,30 +858,36 @@ plugins_half() {
     plugins_base="$(tier_istota_tag)"
     require_tier_istota_image "$plugins_base"
     echo
-    echo "[control] plugins: an image without the plugins .pth (base ${plugins_base})"
-    plugins_tag="istota-test/no-plugins-pth:${plugins_base##*:}"
-    docker build -q -f docker/test/Dockerfile.no-plugins-pth \
+    echo "[control] plugins: an image with the plugins .pth put back (base ${plugins_base})"
+    plugins_tag="istota-test/plugins-pth:${plugins_base##*:}"
+    docker build -q -f docker/test/Dockerfile.plugins-pth \
         --build-arg "BASE=$plugins_base" -t "$plugins_tag" docker/test >/dev/null
     plugins_out="$(mktemp)"
     set +e
     ISTOTA_IMAGE_TAG="$plugins_tag" \
         uv run pytest -m image -n0 -q --no-header -rfE -p no:randomly "$PLUGINS_TESTS" 2>&1 | tee "$plugins_out"
     set -e
-    plugins_node="${PLUGINS_TESTS}::TestTheSyncedTreeLoads::test_skills_list_shows_the_plugin"
-    if ! grep -Fq "FAILED ${plugins_node}" "$plugins_out"; then
-        rm -f "$plugins_out"
-        echo "[control] FAILED: plugins did not turn ${plugins_node} red."
-        exit 1
-    fi
+    for plugins_node in \
+            "${PLUGINS_TESTS}::TestTheImage::test_no_pth_names_the_plugins_tree" \
+            "${PLUGINS_TESTS}::TestTheSyncedTreeLoads::test_a_plain_interpreter_cannot_import_the_plugin"; do
+        if ! grep -Fq "FAILED ${plugins_node}" "$plugins_out"; then
+            rm -f "$plugins_out"
+            echo "[control] FAILED: plugins did not turn ${plugins_node} red."
+            exit 1
+        fi
+    done
+    plugins_list="${PLUGINS_TESTS}::TestTheSyncedTreeLoads::test_skills_list_shows_the_plugin"
     if grep -Fq "FAILED ${PLUGINS_TESTS}::TestTheSyncOneShot" "$plugins_out" \
-            || grep -Fq "ERROR ${PLUGINS_TESTS}::TestTheSyncOneShot" "$plugins_out"; then
+            || grep -Fq "ERROR ${PLUGINS_TESTS}::TestTheSyncOneShot" "$plugins_out" \
+            || grep -Fq "FAILED ${plugins_list}" "$plugins_out" \
+            || grep -Fq "ERROR ${plugins_list}" "$plugins_out"; then
         rm -f "$plugins_out"
-        echo "[control] FAILED: plugins broke the sync rather than the path;"
-        echo "[control]   TestTheSyncOneShot should still pass."
+        echo "[control] FAILED: plugins broke the sync or the loading rather than the path;"
+        echo "[control]   TestTheSyncOneShot and ${plugins_list} should still pass."
         exit 1
     fi
     rm -f "$plugins_out"
-    echo "[control] OK: plugins turned the skills list witness red and the sync still ran."
+    echo "[control] OK: plugins turned both absence witnesses red and the sync and loading still ran."
 }
 
 NGINX_TESTS="tests/image/test_nginx_ingress.py"

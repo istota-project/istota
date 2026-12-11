@@ -298,9 +298,10 @@ type StreamTerminal = 'done' | 'error' | 'cancelled';
 /**
  * A send handed back to the composer, with the room it was typed in.
  *
- * Only `reply_target_gone` produces one — see `returnSend`. The attachments
- * travel because they are already uploaded: re-picking them would orphan the
- * first copies server-side and cost the user the work twice.
+ * Two producers: `returnSend` (`reply_target_gone`) and `editQueued`. The
+ * composer adds it after whatever it already holds (ISSUE-1229). The
+ * attachments travel because they are already uploaded: re-picking them would
+ * orphan the first copies server-side and cost the user the work twice.
  */
 export interface SendReturn {
   n: number;
@@ -5479,9 +5480,10 @@ function createSession(): ChatSession {
       // *citation*, so re-POSTing the same dead parent id fails identically.
       // The row is removed and the text handed back to the composer instead,
       // which contradicts the ISSUE-200 rule that a failed send never
-      // repopulates the box — narrowly, and it earns it: this is a synchronous
-      // pre-flight refusal, no time has passed in which anything else could
-      // have been typed, and the alternative is a permanently un-retryable row.
+      // repopulates the box — narrowly, and it earns it: the alternative is a
+      // permanently un-retryable row. The refusal arrives after the POST, so
+      // the user may have typed since; the composer adds the returned text
+      // after theirs rather than over it (ISSUE-1229).
       if (res.failure === 'reply_target_gone') {
         returnSend(userCid, phCid, roomId, trimmed, attachments);
         return;
