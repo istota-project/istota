@@ -137,6 +137,36 @@ def check_or_restore(
     return ok, errors
 
 
+# DOTALL so an escaped character before a line break still continues the string.
+_QUOTED_RE = _re.compile(QUOTED_STRING, _re.DOTALL)
+# A header runs to the first line break or `;` outside a string literal.
+_HEADER_RE = _re.compile(r"(?:" + QUOTED_STRING + r'|[^"\n;])*', _re.DOTALL)
+
+
+def _split_lines(text: str) -> list[str]:
+    """``text`` as lines with their endings, broken at ``\n`` only.
+
+    ``str.splitlines`` also breaks at ``\r``, ``\u2028`` and other separators
+    a note can hold, which would put every later line out of step with the
+    ``lineno`` beancount counts.
+    """
+    parts = text.split("\n")
+    lines = [part + "\n" for part in parts[:-1]]
+    if parts[-1]:
+        lines.append(parts[-1])
+    return lines
+
+
+def _header_line_count(text: str, start: int) -> int:
+    """How many lines the transaction header beginning at ``start`` spans.
+
+    One, unless a string in it holds a line break: the Monarch sync writes a
+    note typed on two lines as a narration that spans two lines (ISSUE-1225).
+    """
+    end = _HEADER_RE.match(text, start).end()
+    return text.count("\n", start, end) + 1
+
+
 def backfill_ledger_ids(ledger_path: Path) -> dict:
     """Stamp an ``id:`` metadata line on every transaction that lacks one.
 
@@ -195,13 +225,19 @@ def backfill_ledger_ids(ledger_path: Path) -> dict:
             for fn, linenos in targets.items():
                 p = Path(fn)
                 snapshots[p] = p.read_bytes()
-                original = p.read_text(encoding="utf-8")
+                # Not read_text: its newline translation would turn a `\r` in a
+                # note into a line beancount does not count.
+                original = snapshots[p].decode("utf-8")
                 backup_ledger(p)  # audit trail
 
-                lines = original.splitlines(keepends=True)
+                lines = _split_lines(original)
+                offsets = [0]
+                for line in lines:
+                    offsets.append(offsets[-1] + len(line))
                 # Descending so earlier insertions don't shift later linenos.
                 for ln in sorted(linenos, reverse=True):
-                    lines.insert(ln, f'  id: "{new_txn_id()}"\n')
+                    header_lines = _header_line_count(original, offsets[ln - 1])
+                    lines.insert(ln - 1 + header_lines, f'  id: "{new_txn_id()}"\n')
                     stamped += 1
                 _atomic_write(p, "".join(lines))
         except BaseException:
@@ -221,9 +257,6 @@ def backfill_ledger_ids(ledger_path: Path) -> dict:
             "stamped": stamped,
             "files": [str(p) for p in snapshots],
         }
-
-
-_QUOTED_RE = _re.compile(QUOTED_STRING)
 
 
 def _rewrite_header(
@@ -459,13 +492,20 @@ def _edit_transaction_locked(
 
     file_path = Path(filename)
     # UTF-8 both ways — see `_atomic_write`; beancount files are UTF-8 and
-    # an implicit reader would decode them with the locale's encoding.
+    # an implicit reader would decode them with the locale's encoding. Decoded
+    # from the bytes, since read_text's newline translation would turn a `\r`
+    # in a note into a line beancount does not count.
     snapshot = file_path.read_bytes()
-    original = file_path.read_text(encoding="utf-8")
-    lines = original.splitlines(keepends=True)
+    original = snapshot.decode("utf-8")
+    lines = _split_lines(original)
     header_idx = int(lineno) - 1
     if header_idx < 0 or header_idx >= len(lines):
         return {"status": "error", "error": f"Bad source line for {txn_id}"}
+    # A header spanning several lines becomes one element, so the postings
+    # and the `edited:` stamp below start after the whole of it.
+    header_start = sum(len(line) for line in lines[:header_idx])
+    header_end = header_idx + _header_line_count(original, header_start)
+    lines[header_idx:header_end] = ["".join(lines[header_idx:header_end])]
 
     # Block body: indented lines following the header, up to a blank line / EOF.
     body_start = header_idx + 1

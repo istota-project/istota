@@ -3165,8 +3165,8 @@ class Config:
 
         Default on — the point of the feature is clickable article links, and
         the plain-text part is always present so nothing is lost for a
-        plain-only client. Off restores the pre-feature single-part plain
-        delivery. Unknown users default on (matches the docker auto-seed path,
+        plain-only client. Off sends the plain part alone, links kept as
+        ``Label (URL)``. Unknown users default on (matches the docker auto-seed path,
         as with :meth:`is_module_enabled`).
         """
         user = self.users.get(user_id)

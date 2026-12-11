@@ -647,8 +647,8 @@ def _briefing_email_bodies(
     """Resolve plain and optional HTML alternatives at the one mail-body seam.
 
     A validated edition supplies complete ordered sections in both formats.
-    Body-only briefings retain their existing Markdown/HTML conversion. HTML
-    opt-out or an empty render sends only plain text; other task types pass
+    Body-only briefings flatten Markdown with link destinations kept, and
+    render HTML from it when wanted. HTML opt-out or an empty render sends only plain text; other task types pass
     through unchanged.
     """
     from ...skills.briefing import (
@@ -675,7 +675,9 @@ def _briefing_email_bodies(
             return body, None, "html"
         return plain_part(body, content_type="html"), body, "plain"
 
-    plain = strip_markdown(body)
+    # Keep each URL, as the document path does: for a member with HTML off,
+    # or a plain-only client, the plain part is the whole message.
+    plain = strip_markdown(body, preserve_links=True)
     if not want_html:
         return plain, None, "plain"
     return plain, render_briefing_html(body) or None, "plain"

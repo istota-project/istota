@@ -110,6 +110,14 @@ class TestStripMarkdown:
         assert strip_markdown("**bold** and *italic* and _under_") == "bold and italic and under"
         assert strip_markdown("[text](https://x.com)") == "text"
 
+    def test_link_url_with_parentheses_matches_the_html_part(self):
+        # ISSUE-1218: the same balanced destination the HTML part takes.
+        url = "https://en.wikipedia.org/wiki/Mercury_(planet)"
+        md = f"[[Wikipedia]({url})]"
+        assert strip_markdown(md) == "[Wikipedia]"
+        # A bare URL as its own label prints once; a cut URL no longer equals it.
+        assert strip_markdown(f"[{url}]({url})", preserve_links=True) == url
+
     def test_keeps_underscores_inside_words(self):
         assert strip_markdown("call snake_case_name and _this_") == "call snake_case_name and this"
 
@@ -536,6 +544,34 @@ class TestRenderBriefingHtml:
         assert '<a href="https://apnews.com/a_b_c">AP</a>' in out
         assert "<em>" not in out
 
+    def test_link_url_with_parentheses_keeps_its_whole_url(self):
+        """ISSUE-1218: a balanced `(...)` in the destination is part of the URL."""
+        from istota.skills.briefing import render_briefing_html
+        md = "Story text. [[Wikipedia](https://en.wikipedia.org/wiki/Mercury_(planet))]"
+        out = bare(render_briefing_html(md))
+        assert (
+            '[<a href="https://en.wikipedia.org/wiki/Mercury_(planet)">Wikipedia</a>]'
+            in out
+        ), out
+
+    def test_bold_around_a_link_is_bold_not_literal_asterisks(self):
+        """ISSUE-1219: emphasis enclosing a link wraps the anchor."""
+        from istota.skills.briefing import render_briefing_html
+        md = "**[Fed holds rates](https://example.com/fed)** The Fed held rates."
+        out = bare(render_briefing_html(md))
+        assert (
+            '<strong><a href="https://example.com/fed">Fed holds rates</a></strong>'
+            " The Fed held rates." in out
+        ), out
+        out = bare(render_briefing_html("*see [AP](https://apnews.com/a_b_c) too*"))
+        assert '<em>see <a href="https://apnews.com/a_b_c">AP</a> too</em>' in out, out
+
+    def test_stray_asterisks_either_side_of_a_link_stay_literal(self):
+        """A `*` beside a space is not emphasis, so these two do not pair."""
+        from istota.skills.briefing import render_briefing_html
+        out = bare(render_briefing_html("2 * 3 [l](https://x.com) and 4 * 5"))
+        assert '2 * 3 <a href="https://x.com">l</a> and 4 * 5' in out, out
+
     def test_horizontal_rule(self):
         from istota.skills.briefing import render_briefing_html
         out = bare(render_briefing_html("before\n\n---\n\nafter"))
@@ -651,7 +687,7 @@ class TestDocumentEmailRendering:
         assert strip_markdown(md, preserve_links=True) == (
             f"- Story ({url})\n- {url}\n- Last item"
         )
-        # The opt-in does not change the existing body-only conversion.
+        # Without the opt-in, destinations are dropped (the archive preview line).
         assert strip_markdown("[Story](https://example.com/story)") == "Story"
 
     def test_document_titles_are_literal_in_both_formats(self):
