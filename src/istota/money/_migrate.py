@@ -228,7 +228,7 @@ def _import_tax(db_path: Path, data: dict) -> dict:
     # Legacy TOML import: these really are the user's own rates for
     # this config's own year and filing status.
     config_store.save_tax(db_path, cfg, replace_collections=True,
-                          write_schedules=True)
+                          write_overrides=True)
     return {
         "tax_year": cfg.tax_year,
         "patterns": len(cfg.se_income_accounts) + len(cfg.se_expense_accounts),

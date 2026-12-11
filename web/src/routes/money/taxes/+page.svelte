@@ -871,7 +871,8 @@
                     of its own.
                   {:else if data.state_starts_from === 'gross_compensation'}
                     {data.state_name} taxes gross wage and self-employment income under its own rules:
-                    no standard deduction, no personal exemption, and no above-the-line deductions.
+                    no standard deduction, no personal exemption, and no above-the-line deductions. A
+                    business loss counts as zero: it offsets neither wages nor a spouse's income.
                   {:else if data.state_personal_exemption > 0}
                     {data.state_name} uses its own rate and a personal exemption of {fmtDollar(
                       data.state_personal_exemption,
