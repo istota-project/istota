@@ -454,11 +454,7 @@ def _zone_name(prop, value: datetime) -> str | None:
         return str(tzid)
     if value.tzinfo is None:
         return None
-    key = getattr(value.tzinfo, "key", None)
-    if key:
-        return key
-    name = str(value.tzinfo)
-    return "UTC" if name.upper() == "UTC" else name
+    return _display_name(value.tzinfo)
 
 
 def _text(component, name: str) -> str | None:
@@ -525,8 +521,8 @@ def _event(component, *, recurring: bool = False, display_zone: tzinfo | None = 
     )
 
 
-def _cancelled(component) -> bool:
-    return str(component.get("STATUS", "")).strip().upper() == "CANCELLED"
+def is_cancelled(component) -> bool:
+    return str(component.get("STATUS", "") or "").strip().upper() == "CANCELLED"
 
 
 def expand(raw: bytes, start: datetime, end: datetime, *,
@@ -578,7 +574,7 @@ def expand(raw: bytes, start: datetime, end: datetime, *,
                 last = last.date() if isinstance(last, datetime) else last
                 if value >= last_day or last <= first_day:
                     continue
-            if _cancelled(component):
+            if is_cancelled(component):
                 skipped += 1
                 if skipped > MAX_OCCURRENCES:
                     truncated = True

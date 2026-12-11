@@ -50,7 +50,7 @@ import sqlite3
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 
-from istota.sharing import events
+from istota.sharing import events, ics
 
 logger = logging.getLogger("istota.sharing.itip")
 
@@ -308,10 +308,6 @@ def _identity(vevent) -> tuple[str | None, bool, int, str | None]:
     return recurrence_id, this_and_future, _sequence(vevent), dtstamp
 
 
-def _status_cancelled(vevent) -> bool:
-    return str(vevent.get("STATUS", "") or "").strip().upper() == "CANCELLED"
-
-
 def _components(cal, method: str, uid: str, organizer: str | None,
                 ) -> tuple[tuple[InvitationComponent, ...], tuple[tuple[str, bytes], ...]]:
     """The message's VEVENTs for ``uid`` and ``organizer``, and the zones they name."""
@@ -326,7 +322,7 @@ def _components(cal, method: str, uid: str, organizer: str | None,
             continue
         try:
             recurrence_id, this_and_future, sequence, dtstamp = _identity(vevent)
-            cancelled = method == "CANCEL" or _status_cancelled(vevent)
+            cancelled = method == "CANCEL" or ics.is_cancelled(vevent)
             component = InvitationComponent(
                 recurrence_id=recurrence_id, this_and_future=this_and_future,
                 sequence=sequence, dtstamp=dtstamp, cancelled=cancelled,
@@ -677,7 +673,7 @@ def _read_series(stored) -> tuple[InvitationComponent | None, dict[str, Invitati
         recurrence_id, this_and_future, sequence, dtstamp = _identity(vevent)
         component = InvitationComponent(
             recurrence_id=recurrence_id, this_and_future=this_and_future, sequence=sequence,
-            dtstamp=dtstamp, cancelled=_status_cancelled(vevent), ical=vevent.to_ical(),
+            dtstamp=dtstamp, cancelled=ics.is_cancelled(vevent), ical=vevent.to_ical(),
         )
         if recurrence_id is None:
             master = component
