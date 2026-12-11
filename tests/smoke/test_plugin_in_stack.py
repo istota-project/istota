@@ -18,8 +18,8 @@ Three witnesses:
   by the skill proxy, and `cred_fd: false` says the proxy opened no private
   credential channel for it.
 - From the same sandbox `/app/plugins` does not exist and the plugin's package
-  cannot be imported, while `/app/.venv`, the sibling the sandbox does bind and
-  whose `.pth` names the tree, is present. An absence that the probe could also
+  cannot be imported, while `/app/.venv`, the sibling the sandbox does bind, is
+  present. An absence that the probe could also
   report for a path it cannot see at all would prove nothing: the sibling and
   the daemon-side control are what let it fail.
 """

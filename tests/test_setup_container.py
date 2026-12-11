@@ -25,6 +25,7 @@ from istota import apply, setup_wizard
 from istota.config import SchedulerConfig, load_config
 from istota.lib import rclone_conf
 from istota.setup_wizard import (
+    BROWSER_ONLY_SECRETS,
     DAEMON_ONLY_SECRETS,
     SECRET_NAMES,
     ContainerAnswers,
@@ -243,9 +244,12 @@ class TestTheSecretFilesMatchCompose:
     def test_every_istota_image_service_mounts_every_secret(self, service):
         mounted = self._compose()["services"][service].get("secrets", [])
         # The model-listing key is read by the discovery fetch, which runs in
-        # the daemon alone, so `web` never mounts it.
-        expected = SECRET_NAMES if service == "daemon" else tuple(
-            name for name in SECRET_NAMES if name not in DAEMON_ONLY_SECRETS
+        # the daemon alone, so `web` never mounts it. The VNC password is the
+        # browser's alone.
+        expected = tuple(
+            name for name in SECRET_NAMES
+            if name not in BROWSER_ONLY_SECRETS
+            and (service == "daemon" or name not in DAEMON_ONLY_SECRETS)
         )
         assert sorted(mounted) == sorted(expected)
 
@@ -287,7 +291,7 @@ class TestTheSecretFilesMatchCompose:
             if name == "claude_code_oauth_token":
                 continue
             # Read as a file and never as a variable.
-            if name in DAEMON_ONLY_SECRETS:
+            if name in DAEMON_ONLY_SECRETS | BROWSER_ONLY_SECRETS:
                 continue
             if name.upper() in servarr | providers:
                 continue
@@ -1399,6 +1403,7 @@ class TestOneWriterForBothFrontEnds:
         # The session key, the master key and rclone.conf's IV are the generated
         # values, and managed.json's stamp the clock's.
         monkeypatch.setattr(setup_wizard.secrets, "token_hex", lambda n: "k" * (2 * n))
+        monkeypatch.setattr(setup_wizard, "new_vnc_password", lambda: "v" * 8)
         monkeypatch.setattr(rclone_conf, "_new_iv", lambda: b"i" * 16)
         monkeypatch.setattr(apply, "_utc_now", lambda: datetime(2026, 10, 12, tzinfo=timezone.utc))
         for name, value in env.items():

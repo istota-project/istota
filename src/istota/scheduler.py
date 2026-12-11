@@ -3767,14 +3767,21 @@ def _process_one_task(
     # attempt's. attempt_count == 0 is left alone — a first run has no prior
     # attempt to clean up after.
     #
-    # A confirmation re-run is exempt whatever the count says. It is not a
+    # The confirmed re-run is exempt whatever the count says. It is not a
     # re-attempt: _drain_deferred_ops is skipped when a task asks for
     # confirmation, so ops written before the question sit on disk *by design*
     # until the user answers, and db.confirm_task requeues without resetting
     # attempt_count — so a task that failed once earlier arrives here carrying
     # a charged attempt and would have its held writes discarded. The narrower
     # stale-email_output cleanup just below is what that path needs instead.
-    if task.attempt_count > 0 and task.confirmation_prompt is None:
+    # The exemption is spent by that one claim (ISSUE-1188): confirmation_prompt
+    # stays set, so any later claim is a re-attempt after a dead re-run and
+    # purges, the parked attempt's files included.
+    if task.confirmation_prompt is not None:
+        purge = task.confirmed_claims > 1
+    else:
+        purge = task.attempt_count > 0
+    if purge:
         from .executor import task_deferred_dir
         _purge_deferred_files_for_retry(task, task_deferred_dir(config, task))
 

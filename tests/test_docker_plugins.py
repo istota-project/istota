@@ -1,16 +1,16 @@
-"""Skill plugins beside the image: the mount point, the `.pth` and the overlay.
+"""Skill plugins beside the image: the mount point, no `.pth`, and the overlay.
 
 Spec: external-skill-packages, Stage 5. A plugin never goes into the image.
-The image's venv reads one extra `sys.path` entry, `/app/plugins/installed/site`,
-through `istota-plugins.pth`, and `docker/docker-compose.plugins.yml` binds the
-stack's `plugins/` directory at `/app/plugins`, read-only, into the two
-services that load the skill index. These are text pins: no default-suite tier
-builds the image, and the image tier (Stage 7) is what runs it.
+`docker/docker-compose.plugins.yml` binds the stack's `plugins/` directory at
+`/app/plugins`, read-only, into the two services that load the skill index,
+and nothing in the image puts the synced tree on the venv's path (#1257).
+These are text pins: no default-suite tier builds the image, and the image
+tier (Stage 7) is what runs it.
 
-The paths are named in four places that must agree: the Dockerfile's `.pth`
-line, the overlay's bind target, `lib/skill_module.PLUGIN_SITE_DIR` (what
-`check_tree` leaves out of the venv) and `doctor.PLUGIN_WHEEL_DIR` (the wheels
-doctor compares with what loaded). `istota-stack plugins sync` names the wheel
+The paths are named in three places that must agree: the overlay's bind
+target, `lib/skill_module.PLUGIN_SITE_DIR` (the tree discovery reads and the
+plugin launchers add) and `doctor.PLUGIN_WHEEL_DIR` (the wheels doctor
+compares with what loaded). `istota-stack plugins sync` names the wheel
 directory as the one-shot sees it, held here too.
 """
 
@@ -37,7 +37,7 @@ def _dockerfile_instructions() -> list[str]:
 
 
 def _plugins_run() -> str:
-    runs = [i for i in _dockerfile_instructions() if i.startswith("RUN ") and "istota-plugins.pth" in i]
+    runs = [i for i in _dockerfile_instructions() if i.startswith("RUN ") and "/app/plugins" in i]
     assert len(runs) == 1, runs
     return runs[0]
 
@@ -46,22 +46,13 @@ class TestTheImage:
     def test_it_makes_the_mount_point_on_the_read_only_root(self):
         assert re.search(r"\bmkdir -p /app/plugins\b", _plugins_run())
 
-    def test_the_pth_names_the_synced_tree_and_nothing_else(self):
-        run = _plugins_run()
-        assert f"echo {skill_module.PLUGIN_SITE_DIR} >" in run
-        assert run.count("/app/plugins/installed") == 1, run
-
-    def test_the_pth_goes_into_the_venvs_purelib(self):
-        run = _plugins_run()
-        assert "/app/.venv/bin/python" in run
-        assert 'sysconfig.get_path("purelib")' in run
-        assert run.rstrip('"').endswith("/istota-plugins.pth")
-
-    def test_it_comes_after_the_last_project_install(self):
-        """A later `uv sync` owns site-packages and could drop a file it did not install."""
-        instructions = _dockerfile_instructions()
-        last_sync = max(i for i, line in enumerate(instructions) if line.startswith("RUN uv sync"))
-        assert instructions.index(_plugins_run()) > last_sync
+    def test_nothing_puts_the_plugins_tree_on_the_venvs_path(self):
+        """#1257: a `.pth` naming the tree put it on every interpreter's path,
+        so the web process imported a plugin named after a dependency's
+        optional import. Only what runs a plugin adds the tree now."""
+        dockerfile = "\n".join(_dockerfile_instructions())
+        assert ".pth" not in dockerfile
+        assert "/app/plugins/installed" not in dockerfile
 
     def test_the_venv_reads_no_plugin_path_from_the_environment(self):
         assert not [i for i in _dockerfile_instructions() if "PYTHONPATH" in i]

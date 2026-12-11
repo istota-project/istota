@@ -769,10 +769,43 @@ class TestASignedTagIsDeployed:
             "  new_one:\n    file: ${ISTOTA_SECRETS_DIR:-./secrets}/new_one\n"
             "  istota_browser_api_token:\n"
             "    file: ${ISTOTA_SECRETS_DIR:-./secrets}/istota_browser_api_token\n"
+            "  istota_browser_vnc_password:\n"
+            "    file: ${ISTOTA_SECRETS_DIR:-./secrets}/istota_browser_vnc_password\n"
         )
         _git(fx.origin, "add", "docker/docker-compose.yml", env=fx.env)
         fx.commit("v1")
         fx.tag("v1", key=fx.release_key)
+
+    def test_an_update_generates_the_vnc_password_once(self, fx):
+        """#1245: an install that predates the console's password gets one, eight
+        characters (all VNC reads) that x11vnc's password file takes as they are."""
+        self._generated_secret_release(fx)
+
+        result = fx.run("update", "v1")
+
+        assert result.returncode == 0, result.stdout + result.stderr
+        path = fx.stack / "secrets" / "istota_browser_vnc_password"
+        password = path.read_text()
+        assert re.fullmatch(r"[A-Za-z0-9]{8}", password), password
+        assert stat.S_IMODE(path.stat().st_mode) == 0o400
+        assert password not in result.stdout + result.stderr
+        assert password not in fx.calls.read_text()
+        assert (fx.stack / "secrets" / "istota_browser_api_token").read_text() != password
+
+        again = fx.run("up")
+        assert again.returncode == 0, again.stdout + again.stderr
+        assert path.read_text() == password
+
+    def test_the_generated_names_are_setups(self):
+        """The script's list and `setup_wizard.GENERATED_SECRETS` are one list in
+        two languages: a name in one only is either offered on the admin page or
+        left empty by every update."""
+        from istota import setup_wizard
+
+        text = (REPO / "host" / "istota-stack").read_text(encoding="utf-8")
+        found = re.findall(r'^GENERATED_SECRETS="([^"]*)"$', text, re.M)
+        assert len(found) == 1
+        assert set(found[0].split()) == setup_wizard.GENERATED_SECRETS
 
     def test_an_update_generates_the_browser_api_token_once(self, fx):
         """#884: an install that predates the token gets one from its first
@@ -1234,6 +1267,35 @@ class TestARollbackPastASecretFile:
         assert result.returncode == 0, result.stdout + result.stderr
         assert "WARNING" not in result.stderr
         assert (fx.stack / "secrets" / "istota_browser_api_token").read_text() == "generated"
+
+    def test_a_rollback_past_the_vnc_password_says_the_console_has_none(self, fx):
+        """#1245: the older browser starts x11vnc with no password, which on the
+        local VM is the Mac's localhost:6080, so this one is named."""
+        compose = fx.origin / "docker" / "docker-compose.yml"
+        compose.parent.mkdir(parents=True)
+        old = "secrets:\n  old_one:\n    file: ${ISTOTA_SECRETS_DIR:-./secrets}/old_one\n"
+        compose.write_text(old)
+        _git(fx.origin, "add", "docker/docker-compose.yml", env=fx.env)
+        fx.commit("v1")
+        fx.tag("v1", key=fx.release_key)
+        compose.write_text(
+            old + "  istota_browser_vnc_password:\n"
+            "    file: ${ISTOTA_SECRETS_DIR:-./secrets}/istota_browser_vnc_password\n"
+        )
+        _git(fx.origin, "add", "docker/docker-compose.yml", env=fx.env)
+        fx.commit("v2")
+        fx.tag("v2", key=fx.release_key)
+        assert fx.run("update", "v1").returncode == 0
+        assert fx.run("update", "v2").returncode == 0
+        password = (fx.stack / "secrets" / "istota_browser_vnc_password").read_text()
+
+        result = fx.run("rollback")
+
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "WARNING: v1 does not read the secret files istota_browser_vnc_password." in result.stderr
+        assert "browser console (port 6080) asks for no password" in result.stderr
+        assert password not in result.stdout + result.stderr
+        assert (fx.stack / "secrets" / "istota_browser_vnc_password").read_text() == password
 
     def test_an_empty_secret_file_is_not_named(self, rolled_forward):
         result = rolled_forward.run("rollback")

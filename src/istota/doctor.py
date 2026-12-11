@@ -8280,8 +8280,8 @@ def check_skill_plugins(
     something the operator installed is not running.
 
     **The wheel comparison covers what discovery cannot see.**
-    ``importlib.metadata`` returns only the first distribution of a name on
-    ``sys.path``, and the plugins directory comes last, so a plugin whose
+    Discovery keeps only the first distribution of a name across
+    ``sys.path`` and then the plugins directory, so a plugin whose
     distribution the image's venv already has is invisible: no entry point
     and no problem. A wheel in ``wheel_dir`` (default ``PLUGIN_WHEEL_DIR``)
     whose distribution produced neither is a FAIL. No result when the
@@ -8366,7 +8366,8 @@ def check_skill_plugin_imports(config: "Config", probe: bool) -> CheckResult | l
     Discovery locates a plugin without importing it, so a missing dependency
     (a wheel is installed ``--no-deps``) or an ``__init__`` that raises shows
     first when a task spawns the CLI. This imports each one with
-    ``sys.executable -P -c "import <module>"`` under ``PLUGIN_IMPORT_TIMEOUT``,
+    ``lib/skill_module.plugin_import_argv``, the synced tree on the child's
+    path as a CLI run has it, under ``PLUGIN_IMPORT_TIMEOUT``,
     with an environment of ``PLUGIN_IMPORT_ENV`` alone, because the child runs
     the plugin's top-level code and the daemon's environment holds the master
     key. ``-P`` keeps the working directory off ``sys.path``.
@@ -8376,7 +8377,7 @@ def check_skill_plugin_imports(config: "Config", probe: bool) -> CheckResult | l
     the plugin is loaded and its CLI will fail with the same error, which the
     proxy returns to the task.
     """
-    from .lib.skill_module import valid_plugin_value  # noqa: PLC0415
+    from .lib.skill_module import plugin_import_argv, valid_plugin_value  # noqa: PLC0415
 
     name = "skills.plugin_imports"
     if not probe:
@@ -8397,7 +8398,7 @@ def check_skill_plugin_imports(config: "Config", probe: bool) -> CheckResult | l
         if not valid_plugin_value(module):
             results.append(CheckResult(result_name, SKIP, "not a single package name; not imported"))
             continue
-        ran = _run([sys.executable, "-P", "-c", f"import {module}"],
+        ran = _run(plugin_import_argv(module),
                    timeout=PLUGIN_IMPORT_TIMEOUT, env=env)
         if ran is None:
             results.append(CheckResult(
