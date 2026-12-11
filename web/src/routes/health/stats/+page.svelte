@@ -362,7 +362,7 @@
 
   function formatLatestValue(metric: string): { value: number; unit: string } | null {
     const stat = latestByMetric[metric];
-    if (!stat || !settings) return null;
+    if (!stat || stat.value == null || !settings) return null;
     return formatStat(metric, stat.value, stat.unit, settings.display_units);
   }
 
@@ -370,7 +370,7 @@
     const s = latestByMetric.blood_pressure_systolic;
     const d = latestByMetric.blood_pressure_diastolic;
     if (!s && !d) return null;
-    return `${s ? Math.round(s.value) : '—'}/${d ? Math.round(d.value) : '—'}`;
+    return `${s?.value != null ? Math.round(s.value) : '—'}/${d?.value != null ? Math.round(d.value) : '—'}`;
   }
 
   function bpLatestDate(): string | null {
@@ -403,7 +403,7 @@
 
   function bmi(): number | null {
     const w = latestByMetric.weight;
-    if (!w || !settings?.height_cm) return null;
+    if (w?.value == null || !settings?.height_cm) return null;
     const h = settings.height_cm / 100;
     return Math.round((w.value / (h * h)) * 10) / 10;
   }
