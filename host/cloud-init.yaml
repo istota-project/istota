@@ -4,6 +4,10 @@
 # change the values under "Fill in" first: a specific release, or a fork's
 # repository and release key.
 #
+# This file is about 25 KB. A provider that caps user data at 16 KB (EC2, for
+# one) takes it gzipped: `gzip -9 cloud-init.yaml` gives about 8 KB, and
+# cloud-init unpacks a gzipped file itself. Pass the .gz as binary user data.
+#
 # What it does: clones the repository, picks the newest release tag (vX.Y.Z)
 # unless TAG names one, verifies its signature against the key below (or the
 # key a signed rotation in the release moves it to) before running anything

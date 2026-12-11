@@ -32,7 +32,7 @@ It clones the repository into `/srv/app/istota/src`, picks the newest release ta
 
 To set up in the terminal instead, add `--terminal-setup`. The installer then runs the setup wizard with `istota-stack setup`, rebuilds the images when `istota-stack check-image` reports the new config needs Claude Code (the first build ran before the config existed), runs `provision.sh` again for the wizard's host settings, and starts `istota-stack.service`. Without a terminal that path stops after the build and prints the rest.
 
-For a cloud VM, `host/cloud-init.yaml` does the same as user data, as it is: it carries the project's key and installs the newest release. Set `TAG` in it for a specific release, or the repository and the key for a fork. It prints the setup's address, code and fingerprint to the console, which a VPS provider's web console shows.
+For a cloud VM, `host/cloud-init.yaml` does the same as user data, as it is: it carries the project's key and installs the newest release. Set `TAG` in it for a specific release, or the repository and the key for a fork. It prints the setup's address, code and fingerprint to the console, which a VPS provider's web console shows. The file is about 25 KB; a provider that caps user data at 16 KB (EC2, for one) takes it gzipped (`gzip -9 cloud-init.yaml`, about 8 KB), since cloud-init unpacks gzipped user data itself.
 
 ### Checking the release key
 
