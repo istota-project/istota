@@ -229,6 +229,23 @@ async def test_new_profile_and_disabled_membership_target_are_live(client, confi
     assert (await client.put(BASE + "/groups/family/members/carol", json=payload)).status_code == 422
 
 
+async def test_member_detail_marks_the_members_the_server_will_not_appoint(client, configured):
+    # #1269: the replacement-owner picker filters on this flag, so it must be
+    # the rule `change_membership` applies to a replacement owner.
+    with db.get_db(configured._config.db_path) as conn:
+        db.add_group_member(conn, "family", "disabled", added_by="alice")
+    flags = {m["user_id"]: m["disabled"] for m in (await client.get(BASE + "/groups/family")).json()["members"]}
+    assert flags == {"alice": False, "bob": False, "disabled": True}
+    session(client, configured, "admin")
+    admin = (await client.get(BASE + "/admin/groups/family")).json()["members"]
+    assert {m["user_id"]: m["disabled"] for m in admin} == flags
+    session(client, configured, "alice")
+    url = BASE + "/groups/family/members/alice"
+    refused = await client.request("DELETE", url, json={"revision": 0, "replacement_owner": "disabled"})
+    assert refused.status_code == 422 and refused.json()["error"] == "invalid_user"
+    assert (await client.request("DELETE", url, json={"revision": 0, "replacement_owner": "bob"})).status_code == 200
+
+
 async def test_admin_patch_rejects_mixed_operations_without_partial_edit(client, configured):
     session(client, configured, "admin")
     response = await client.patch(BASE + "/admin/groups/family", json={

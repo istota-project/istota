@@ -380,6 +380,46 @@ it('offers replacement ownership and reports the backend last-owner refusal in p
     }),
   );
 });
+it('leaves disabled members out of the replacement-owner picker', async () => {
+  __history.reset('/istota/groups/?group=team');
+  api.getGroup.mockResolvedValue({
+    ...group,
+    capabilities: { ...group.capabilities, manage: true },
+    members: [
+      ...group.members,
+      { user_id: 'carol', display_name: 'Carol', role: 'member', disabled: true },
+    ],
+  });
+  render(Groups);
+  await fireEvent.keyDown(await screen.findByRole('button', { name: 'Actions for Bob' }), {
+    key: 'Enter',
+  });
+  await fireEvent.click(await screen.findByRole('menuitem', { name: 'Remove member' }));
+  const dialog = await screen.findByRole('dialog', { name: 'Remove member' });
+  const select = within(dialog).getByRole('button', { name: /^Replacement owner(?: |$)/ });
+  await fireEvent.pointerDown(select, { pointerType: 'mouse', button: 0 });
+  await fireEvent.pointerUp(select, { pointerType: 'mouse', button: 0 });
+  await fireEvent.click(select);
+  await screen.findByRole('option', { name: 'Alice' });
+  expect(screen.queryByRole('option', { name: 'Carol' })).toBeNull();
+});
+it('offers a disabled member removal but no role change', async () => {
+  __history.reset('/istota/groups/?group=team');
+  api.getGroup.mockResolvedValue({
+    ...group,
+    capabilities: { ...group.capabilities, manage: true },
+    members: [
+      ...group.members,
+      { user_id: 'carol', display_name: 'Carol', role: 'member', disabled: true },
+    ],
+  });
+  render(Groups);
+  await fireEvent.keyDown(await screen.findByRole('button', { name: 'Actions for Carol' }), {
+    key: 'Enter',
+  });
+  await screen.findByRole('menuitem', { name: 'Remove member' });
+  expect(screen.queryByRole('menuitem', { name: 'Change role' })).toBeNull();
+});
 it('shows the large warning and lets only an admin retry storage', async () => {
   api.getGroupMemory.mockResolvedValue({ ...notebook, large: true });
   const first = render(Groups);
