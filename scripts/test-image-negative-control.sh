@@ -999,11 +999,14 @@ BROWSER_CONSOLE_NODE="${DOCUMENT_RENDER_TESTS}::test_the_web_uid_reads_x11vnc_th
 # The browser image with x11vnc's `-unixsock` argument removed: the instance
 # starts, the console directory is there, and the socket never appears.
 browser_console_half() {
-    browser_base="$(uv run python -c '
+    browser_base="$(ISTOTA_TEST_PLATFORM="$platform" uv run python -c '
+import os
 import sys
 sys.path.insert(0, ".")
 from tests.image.conftest import REPO, _tag_for
-print(_tag_for(REPO / "docker" / "browser" / "Dockerfile", "linux/amd64", "browser"))
+raw = os.environ.get("ISTOTA_TEST_PLATFORM", "").strip()
+platform = raw if not raw or "/" in raw else f"linux/{raw}"
+print(_tag_for(REPO / "docker" / "browser" / "Dockerfile", platform, "browser"))
 ')"
     if ! docker image inspect "$browser_base" >/dev/null 2>&1; then
         echo "[control] not built yet — run \`uv run pytest -m image -n0 ${BROWSER_CONSOLE_NODE}\` first." >&2
@@ -1012,11 +1015,12 @@ print(_tag_for(REPO / "docker" / "browser" / "Dockerfile", "linux/amd64", "brows
     echo
     echo "[control] browser-console: x11vnc without -unixsock (base ${browser_base})"
     browser_console_tag="istota-test/browser-no-console-socket:${browser_base##*:}"
-    docker build -q --platform linux/amd64 -f docker/test/Dockerfile.browser-no-console-socket \
+    # `FROM ${BASE}` inherits the base image's architecture, so no `--platform`.
+    docker build -q -f docker/test/Dockerfile.browser-no-console-socket \
         --build-arg "BASE=$browser_base" -t "$browser_console_tag" docker/test >/dev/null
     browser_console_out="$(mktemp)"
     set +e
-    ISTOTA_BROWSER_IMAGE_TAG="$browser_console_tag" \
+    ISTOTA_BROWSER_IMAGE_TAG="$browser_console_tag" ISTOTA_TEST_PLATFORM="$platform" \
         uv run pytest -m image -n0 -q --no-header -p no:randomly \
         "$BROWSER_CONSOLE_NODE" 2>&1 | tee "$browser_console_out"
     set -e

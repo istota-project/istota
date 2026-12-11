@@ -22,16 +22,17 @@ pytestmark = pytest.mark.image
 
 
 @pytest.fixture(scope="session")
-def browser_image(pytestconfig):
+def browser_image(pytestconfig, platform):
     _require_no_xdist(pytestconfig)
     dockerfile = REPO / "docker" / "browser" / "Dockerfile"
     tag = os.environ.get("ISTOTA_BROWSER_IMAGE_TAG")
     if tag:
         require_docker()
-        return BuiltImage(tag, dockerfile, "linux/amd64")
-    # The shipped Dockerfile installs Google's amd64 Chrome package.
+        return BuiltImage(tag, dockerfile, platform)
+    # Native by default, like the other images: the Dockerfile installs Chrome
+    # for `dpkg --print-architecture`, and the Mac app ships the arm64 build.
     return build_image(dockerfile, dockerfile.parent,
-                       platform="linux/amd64", prefix="browser")
+                       platform=platform, prefix="browser")
 
 
 @pytest.fixture(scope="session")
@@ -277,7 +278,8 @@ def _wait_live(container: str) -> None:
 
 @pytest.fixture(scope="session")
 def native_browser_image(pytestconfig):
-    """Native, not `browser_image`'s amd64: emulation has no say in what a sandbox can do."""
+    """Always native, whatever `--platform` asks of `browser_image`: emulation has
+    no say in what a sandbox can do."""
     _require_no_xdist(pytestconfig)
     dockerfile = REPO / "docker" / "browser" / "Dockerfile"
     tag = os.environ.get("ISTOTA_BROWSER_NATIVE_IMAGE_TAG")
