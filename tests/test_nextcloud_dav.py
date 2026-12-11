@@ -533,13 +533,20 @@ class TestFilesCli:
         assert code == 0
         assert out["count"] == 1
 
-    def test_trash_empty_refuses_without_confirmed(self, capsys):
+    @pytest.fixture
+    def alice_is_admin(self, tmp_path, monkeypatch):
+        """Emptying the bot's shared trash bin is an admin's (#1149)."""
+        admins = tmp_path / "admins"
+        admins.write_text("alice\n")
+        monkeypatch.setenv("ISTOTA_ADMINS_FILE", str(admins))
+
+    def test_trash_empty_refuses_without_confirmed(self, capsys, alice_is_admin):
         out, code = _run(capsys, ["files", "trash", "empty"])
         assert code == 1
         assert out["needs_confirmation"] is True
 
     @patch("istota.nextcloud.dav.trash_empty")
-    def test_trash_empty_with_confirmed(self, mock_empty, capsys):
+    def test_trash_empty_with_confirmed(self, mock_empty, capsys, alice_is_admin):
         mock_empty.return_value = {"status": "ok", "emptied": True}
         out, code = _run(capsys, ["files", "trash", "empty", "--confirmed"])
         assert code == 0

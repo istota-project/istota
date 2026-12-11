@@ -2119,17 +2119,14 @@ def poll_emails(config: Config) -> list[int]:
                     #    the recipient line says: a member speaks as
                     #    themselves, anyone else as a guest of the host.
                     #    Read-only here; the writes come after the gate.
-                    thread_room = email_threads.find_thread_room(conn, config, email)
-                    if thread_room is not None and thread_room.host in config.users:
-                        user_id = (
-                            email_threads.speaking_user(
-                                conn, config, thread_room.token, envelope.sender,
-                            )
-                            or thread_room.host
-                        )
+                    #    `resolve_email_owner` reads the same function.
+                    thread_room = None
+                    routed = email_threads.routed_thread_room(
+                        conn, config, email, envelope.sender,
+                    )
+                    if routed is not None:
+                        thread_room, user_id = routed
                         routing_method = "thread_room"
-                    else:
-                        thread_room = None
 
                     # 0b. The veto (multiplayer D8, D12). `!<bot> off|on` as a
                     #     mail's first line, from one of the thread's people,

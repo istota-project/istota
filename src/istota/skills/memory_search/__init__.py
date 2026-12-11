@@ -17,6 +17,7 @@ import sqlite3
 import sys
 from pathlib import Path
 
+from istota.lib.date_parse import stored_utc_bound
 from istota.sandbox import deferred
 from istota.sandbox.host_paths import read_resolved_text
 from istota.skills._cli import fail, parse_and_resolve, run_skill_cli
@@ -76,6 +77,10 @@ def cmd_search(args) -> dict:
     since = getattr(args, "since", None)
     if not isinstance(since, str):
         since = None
+    if since:
+        since = stored_utc_bound(since)
+        if since is None:
+            return _since_error(args.since)
     topics = [args.topic] if getattr(args, "topic", None) else None
     entities_arg = getattr(args, "entity", None)
     entities = [entities_arg] if entities_arg else None
@@ -508,17 +513,29 @@ def cmd_delete_fact(args) -> dict:
     return {"status": "ok", "fact_id": args.fact_id}
 
 
+def _since_error(value) -> dict:
+    return {
+        "status": "error",
+        "error": f"--since {value!r} is not a UTC timestamp (YYYY-MM-DD[ HH:MM[:SS]])",
+    }
+
+
 def cmd_fact_history(args) -> dict:
     """Show audit history for knowledge graph mutations."""
     from istota.memory.knowledge_graph import ensure_table, get_fact_history
 
+    since = None
+    if args.since:
+        since = stored_utc_bound(args.since)
+        if since is None:
+            return _since_error(args.since)
     user_id = os.environ.get("ISTOTA_USER_ID", "default")
     conn = _get_conn()
     ensure_table(conn)
     rows = get_fact_history(
         conn, user_id,
         entity=args.entity,
-        since=args.since,
+        since=since,
         limit=args.limit,
     )
     conn.close()
@@ -554,7 +571,7 @@ def build_parser() -> argparse.ArgumentParser:
     search_p.add_argument("query", help="Search query")
     search_p.add_argument("--limit", type=int, default=10, help="Max results (default: 10)")
     search_p.add_argument("--source-type", help="Filter by source type")
-    search_p.add_argument("--since", help="Only results on or after this date (YYYY-MM-DD)")
+    search_p.add_argument("--since", help="Only results on or after this UTC date or time (YYYY-MM-DD[ HH:MM[:SS]])")
     search_p.add_argument("--topic", help="Filter by topic (work, tech, personal, finance, admin, learning, meta)")
     search_p.add_argument("--entity", help="Filter by entity name")
 
@@ -611,7 +628,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--entity",
         help="Filter rows whose snapshot mentions this entity (subject or object)",
     )
-    hist_p.add_argument("--since", help="ISO date/datetime; rows on or after this ts")
+    hist_p.add_argument("--since", help="UTC date or time (YYYY-MM-DD[ HH:MM[:SS]]); rows on or after it")
     hist_p.add_argument("--limit", type=int, default=50, help="Max rows (default: 50)")
 
     return parser

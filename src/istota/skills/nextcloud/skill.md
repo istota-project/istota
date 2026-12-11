@@ -185,7 +185,13 @@ istota-skill nextcloud share update 42 --expire 2026-09-01 --permissions 1
 
 `share revoke --path` can remove several links at once, so it refuses without
 `--confirmed` and returns `needs_confirmation: true`. Ask the user, then re-run.
-`share list --shared-with-me` shows what others shared with this account.
+`share list --shared-with-me` shows what others shared with this account, to an
+admin only.
+
+Every share belongs to the bot's account, so the share verbs reach only the
+user's own: a share of a file in their files. `share list` leaves the rest out,
+`get`, `update`, `revoke` and `delete` refuse any other share id
+(`reason: not_your_share`), and a `--token` naming one reads as not found.
 
 #### Permissions
 
@@ -256,7 +262,9 @@ publish them, so it has to be in `{workspace}` or your task's temp directory.
 `download`'s LOCAL is a destination whose content stays in front of you, so it
 may also be this conversation's directory.
 
-`files trash empty` is irreversible and refuses without `--confirmed`.
+`files trash empty` is irreversible and refuses without `--confirmed`. The trash
+bin is the bot's and holds what every user deleted, so `trash restore` and
+`trash empty` are refused to anyone but an admin (`reason: admin_only`).
 
 ### talk: rooms and messages
 

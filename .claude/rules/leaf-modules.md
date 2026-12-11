@@ -283,6 +283,7 @@ This costs nothing new: every caller already handles the same answer from the al
 - `raw` is typed `object`, widening the spec's signature, because two callers pass a value straight off `json.loads` and both already coerced with `str()`.
 - `is_future_date` came along as a fourth duplicate. It takes `today` as a parameter so tests need no clock, and answers `False` for an unparseable string, since its job is to drop a row and "cannot parse" is not "in the future".
 - Two-digit year pivot: 70.
+- `stored_utc_bound` turns an absolute `--since` into the zero-padded `YYYY-MM-DD HH:MM:SS` that SQLite's `datetime('now')` stores, for `tasks recent`, `memory_search search` and `fact-history`, and `!search`. It returns the parse, never the input: `strptime` accepts `9:00` and `2026-1-5`, which then compare wrongly as text against the stored column (ISSUE-1193). It formats the fields itself because glibc's `%Y` does not zero-pad a year below 1000.
 
 stdlib-only leaf, never raises.
 

@@ -106,7 +106,7 @@ The `case` matches the task's own `status` field, which is nested under `task`; 
 
 ## Queueing a subtask
 
-Subtasks are fire-and-forget. The file below is read *after your task finishes*, the child runs later, and its output goes to a room, never back to you. Don't queue one and then wait for it in the same turn; nothing you can do will see it.
+Subtasks are fire-and-forget. The file below is read *after your task finishes*, the child runs later, and its output goes where your answer goes, never back to you. Don't queue one and then wait for it in the same turn; nothing you can do will see it.
 
 ```bash
 cat > "$ISTOTA_DEFERRED_DIR/task_${ISTOTA_TASK_ID}_subtasks.json" << 'EOF'
@@ -121,7 +121,7 @@ Fields per subtask entry:
 - `prompt` (required): The task prompt
 - `priority` (optional): 1-10, defaults to 5
 
-Nothing else in the file is read. The scheduler takes `user_id`, `parent_task_id` and `queue` from the parent task, and always sets `source_type` to `subtask`. **`conversation_token` is pinned to the parent's and cannot be overridden**: this file is written from inside the task, so letting it name a room would let a prompt injection redirect the child's output somewhere the user isn't looking. A subtask answers into the room its parent came from; if the work belongs elsewhere, say so instead of routing it there.
+Nothing else in the file is read. The scheduler takes `user_id`, `parent_task_id` and `queue` from the parent task, and always sets `source_type` to `subtask`. **`conversation_token` and the delivery target are the parent's and cannot be overridden**: this file is written from inside the task, so letting it name a room would let a prompt injection redirect the child's output somewhere the user isn't looking. A subtask's answer goes where its parent's answer goes; if the work belongs elsewhere, say so instead of routing it there.
 
 Use `tasks recent --parent $ISTOTA_TASK_ID` in a *later* turn to see how they went.
 

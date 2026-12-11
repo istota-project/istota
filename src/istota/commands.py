@@ -29,6 +29,7 @@ from .brain import (
     room_selectable_kinds,
 )
 from .brain._aliases import split_effort
+from .lib.date_parse import stored_utc_bound
 from .memory import search as memory_search_mod
 from istota.sandbox.process_group import signal_task_worker
 from .config import Config
@@ -4101,8 +4102,9 @@ def _talk_hit_visible(conn, user_id: str, here: str | None, token: str | None) -
 class SearchArgs:
     scope: str | None  # None=current room, "all", or a conversation token
     query: str
-    since: str | None = None  # ISO date, e.g. "2026-03-25"
+    since: str | None = None  # "YYYY-MM-DD HH:MM:SS", or a date from --week
     memories_only: bool = False
+    bad_since: str | None = None  # a --since value that is not a date
 
 
 def _parse_search_args(args_str: str) -> SearchArgs:
@@ -4121,6 +4123,7 @@ def _parse_search_args(args_str: str) -> SearchArgs:
 
     scope: str | None = None
     since: str | None = None
+    bad_since: str | None = None
     memories_only = False
     query_parts: list[str] = []
 
@@ -4134,7 +4137,9 @@ def _parse_search_args(args_str: str) -> SearchArgs:
             scope = parts[i].lstrip("#")
         elif token == "--since" and i + 1 < len(parts):
             i += 1
-            since = parts[i]
+            since = stored_utc_bound(parts[i])
+            if since is None:
+                bad_since = parts[i]
         elif token == "--week":
             since = (date.today() - timedelta(days=7)).isoformat()
         elif token == "--memories":
@@ -4150,7 +4155,10 @@ def _parse_search_args(args_str: str) -> SearchArgs:
     if not query and not any(p.startswith("--") for p in parts if p in ("--all", "--week", "--memories")) and since is None:
         query = args_str.strip()
 
-    return SearchArgs(scope=scope, query=query, since=since, memories_only=memories_only)
+    return SearchArgs(
+        scope=scope, query=query, since=since, memories_only=memories_only,
+        bad_since=bad_since,
+    )
 
 
 async def _resolve_room_names(
@@ -4250,6 +4258,8 @@ async def cmd_search(ctx: CommandContext):
     if refusal is not None:
         return refusal
     parsed = _parse_search_args(args)
+    if parsed.bad_since is not None:
+        return f"`--since {parsed.bad_since}` is not a date. Use `--since YYYY-MM-DD`."
     if not parsed.query:
         return (
             "Usage: `!search <query>`, `!search --all <query>`, "
@@ -4296,7 +4306,9 @@ async def cmd_search(ctx: CommandContext):
             merged.append(r)
 
         if parsed.since and talk_results:
-            merged = [r for r in merged if not r.get("date") or r["date"] >= parsed.since]
+            # A hit's date is a day, so compare on the bound's day.
+            since_day = parsed.since[:10]
+            merged = [r for r in merged if not r.get("date") or r["date"] >= since_day]
 
         # Apply room scoping. Only the conversation/Talk axis is room-bound;
         # memory rows (personal + current-channel memory) are never discarded in
