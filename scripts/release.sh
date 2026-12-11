@@ -53,6 +53,13 @@ if ! git diff-index --quiet HEAD --; then
   echo "working tree dirty — commit or stash first" >&2
   exit 1
 fi
+# The check above passes an untracked file. A rotation record left out of the
+# tagged commit is missing from the release, and every install then refuses a
+# tag signed by the new key.
+if [ -n "$(git status --porcelain --untracked-files=all -- host/release-keys host/release-signing-key.pub)" ]; then
+  echo "host/release-keys/ or host/release-signing-key.pub has changes that are not committed; commit them first" >&2
+  exit 1
+fi
 if git rev-parse "$TAG" >/dev/null 2>&1; then
   echo "tag $TAG already exists" >&2
   exit 1
@@ -287,7 +294,8 @@ TITLE="Release $TAG"
 # straight after the message, where `git verify-tag` cannot find it.
 TAG_MSG=$(mktemp)
 TAG_SIGNERS=$(mktemp)
-trap 'rm -f "$TAG_MSG" "$TAG_SIGNERS"' EXIT
+WALK_SECTION=$(mktemp)
+trap 'rm -f "$TAG_MSG" "$TAG_SIGNERS" "$WALK_SECTION"' EXIT
 printf '%s\n\n%s\n' "$TITLE" "$NOTES" > "$TAG_MSG"
 git tag -s "$TAG" --cleanup=verbatim -F "$TAG_MSG"
 # Read once and tested as text: under pipefail a `cat-file | grep -q` fails
@@ -314,6 +322,48 @@ if [ -z "$RELEASE_KEY" ] || ! GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 
   echo "Every install would refuse it. The commit and the tag are local: delete the tag (git tag -d $TAG)," >&2
   echo "set user.signingkey to the key in host/release-signing-key.pub, and sign it again." >&2
   exit 1
+fi
+# An install trusting the previous release's key reaches the tagged key only
+# through the records in the tagged tree. Followed with the tagged
+# istota-stack's own walk, its release tags section run against this checkout.
+PREVIOUS_TAG="$(git describe --tags --abbrev=0 --match 'v[0-9]*' "${TAG}^" 2>/dev/null)" || PREVIOUS_TAG=""
+PREVIOUS_KEY=""
+if [ -n "$PREVIOUS_TAG" ]; then
+  PREVIOUS_KEY="$(git show "${PREVIOUS_TAG}:host/release-signing-key.pub" 2>/dev/null | head -n 1)" || PREVIOUS_KEY=""
+fi
+if [ -n "$PREVIOUS_KEY" ] && [ "$PREVIOUS_KEY" != "$RELEASE_KEY" ]; then
+  git show "${TAG}:host/istota-stack" 2>/dev/null \
+    | sed -n '/^# --- release tags ---/,/^# --- builds and images ---/p' > "$WALK_SECTION" || true
+  if ! CHAIN_STOP="$(
+    set +e
+    # Read by the sourced section: the checkout it runs git in, and the
+    # signers file it names, which the walk never verifies against.
+    # shellcheck disable=SC2034
+    SRC="$(git rev-parse --show-toplevel)"
+    # shellcheck disable=SC2034
+    ALLOWED_SIGNERS=/dev/null
+    # shellcheck source=/dev/null
+    . "$WALK_SECTION"
+    if ! declare -F walk_release_key >/dev/null; then
+      echo "the tagged host/istota-stack has no rotation walk"
+      exit 1
+    fi
+    walk="$(walk_release_key "$TAG" "$PREVIOUS_KEY" 0)"
+    reached="$(sed -n 's/^head //p' <<<"$walk")"
+    reached_fp="$(key_fingerprint "$reached")"
+    tagged_fp="$(key_fingerprint "$RELEASE_KEY")"
+    if [ -n "$reached_fp" ] && [ "$reached_fp" = "$tagged_fp" ]; then
+      exit 0
+    fi
+    stopped="$(sed -n 's/^stopped //p' <<<"$walk")"
+    echo "${stopped:-no record leads from it to the tagged key}"
+    exit 1
+  )"; then
+    echo "$TAG changes the release key from ${PREVIOUS_TAG}'s, but host/release-keys/ in the tagged commit does not chain from that key to host/release-signing-key.pub: ${CHAIN_STOP}; not pushing." >&2
+    echo "Every install would refuse it. The commit and the tag are local: delete the tag (git tag -d $TAG)," >&2
+    echo "commit the rotation record scripts/rotate-release-key.sh wrote, and cut again." >&2
+    exit 1
+  fi
 fi
 git push --follow-tags
 

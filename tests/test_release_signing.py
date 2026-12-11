@@ -140,7 +140,12 @@ class TestReleaseShVerifiesBeforeItPushes:
     `host/release-signing-key.pub` in the tagged commit would be refused by
     every install, so it is not pushed."""
 
-    def _cut(self, tmp_path: Path, *, sign_with: Path, tree_key: Path) -> tuple[subprocess.CompletedProcess, Path, dict]:
+    def _cut(self, tmp_path: Path, *, sign_with: Path, tree_key: Path, previous_key: Path | None = None,
+             record: str = "") -> tuple[subprocess.CompletedProcess, Path, dict]:
+        """With `previous_key`, the release before (v9.9.8) carries that key
+        and a later commit moves host/release-signing-key.pub to `tree_key`;
+        `record` is how the rotation record goes with it: "committed",
+        "untracked" or "" for none."""
         bindir = tmp_path / "bin"
         bindir.mkdir()
         # `uv lock` reconciles a real pyproject; this one has nothing to lock.
@@ -166,7 +171,8 @@ class TestReleaseShVerifiesBeforeItPushes:
         (work / "scripts").mkdir()
         shutil.copy(REPO / "scripts" / "release.sh", work / "scripts" / "release.sh")
         (work / "host").mkdir()
-        (work / "host" / "release-signing-key.pub").write_text(rotation.pub(tree_key) + "\n")
+        shutil.copy(REPO / "host" / "istota-stack", work / "host" / "istota-stack")
+        (work / "host" / "release-signing-key.pub").write_text(rotation.pub(previous_key or tree_key) + "\n")
         (work / "pyproject.toml").write_text('[project]\nname = "x"\nversion = "9.9.8"\n')
         (work / "CHANGELOG.md").write_text(
             "# Changelog\n\n## [Unreleased]\n\n### Fixed\n\n- A fix.\n\n"
@@ -177,6 +183,15 @@ class TestReleaseShVerifiesBeforeItPushes:
             git("config", key, value)
         git("add", "-A")
         git("commit", "-q", "-m", "start")
+        if previous_key is not None:
+            git("tag", "-a", "v9.9.8", "-m", "release v9.9.8")
+            (work / "host" / "release-signing-key.pub").write_text(rotation.pub(tree_key) + "\n")
+            if record:
+                rotation.write_record(work / "host" / "release-keys", 1, previous_key, tree_key)
+            git("add", "host/release-signing-key.pub")
+            if record == "committed":
+                git("add", "host/release-keys")
+            git("commit", "-q", "-m", "rotate")
         git("remote", "add", "origin", str(origin))
         git("push", "-q", "-u", "origin", "main")
         result = subprocess.run(
@@ -208,8 +223,41 @@ class TestReleaseShVerifiesBeforeItPushes:
         assert self._origin(origin, env, "tag", "--list") == [""]
         assert self._origin(origin, env, "log", "--format=%s", "main")[0] == "start"
 
+    @needs_ssh_keygen
+    def test_a_new_key_with_no_rotation_record_is_not_pushed(self, tmp_path):
+        """The tag verifies against the tagged .pub, but no record in the
+        tagged tree leads there from the previous release's key, so every
+        install would refuse it."""
+        a = rotation.keygen(tmp_path / "key_a")
+        b = rotation.keygen(tmp_path / "key_b")
+        result, origin, env = self._cut(tmp_path, sign_with=b, tree_key=b, previous_key=a)
+        assert result.returncode != 0, result.stdout + result.stderr
+        assert "v9.9.8" in result.stderr and "host/release-keys" in result.stderr
+        assert "not pushing" in result.stderr
+        assert self._origin(origin, env, "tag", "--list") == [""]
 
-ROTATE = REPO / "scripts" / "rotate-release-key.sh"
+    @needs_ssh_keygen
+    def test_a_new_key_with_its_rotation_record_is_pushed(self, tmp_path):
+        a = rotation.keygen(tmp_path / "key_a")
+        b = rotation.keygen(tmp_path / "key_b")
+        result, origin, env = self._cut(tmp_path, sign_with=b, tree_key=b, previous_key=a, record="committed")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert self._origin(origin, env, "tag", "--list") == ["v9.9.8", "v9.9.9", ""]
+
+    @needs_ssh_keygen
+    def test_an_untracked_rotation_record_is_refused_before_anything_is_committed(self, tmp_path):
+        a = rotation.keygen(tmp_path / "key_a")
+        b = rotation.keygen(tmp_path / "key_b")
+        result, origin, env = self._cut(tmp_path, sign_with=b, tree_key=b, previous_key=a, record="untracked")
+        assert result.returncode != 0, result.stdout + result.stderr
+        assert "host/release-keys" in result.stderr
+        log = subprocess.run(["git", "-C", str(tmp_path / "work"), "log", "-1", "--format=%s"],
+                             env=env, capture_output=True, text=True, check=True).stdout.strip()
+        assert log == "rotate"
+        assert self._origin(origin, env, "tag", "--list") == [""]
+
+
+ROTATE =REPO / "scripts" / "rotate-release-key.sh"
 # The five copies of host/release-signing-key.pub a rotation rewrites, and the
 # two that carry SUPERSEDED_SIGNING_KEYS.
 KEY_COPIES = (
