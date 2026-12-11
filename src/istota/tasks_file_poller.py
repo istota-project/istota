@@ -5,7 +5,7 @@ import hashlib
 import logging
 import re
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timezone, tzinfo
 
 from . import db
 from .config import Config
@@ -29,9 +29,11 @@ class ParsedTask:
     status: str  # 'pending', 'in_progress', 'completed', 'failed'
 
 
-# Regex patterns for task lines
+# One task is one line: `\s` would run past a newline, so an empty checkbox
+# took the next line as its text, which `update_task_in_file` never finds (#1173).
+# `[^\S\n]` is `\s` without the newline, so a no-break space still separates.
 TASK_PATTERN = re.compile(
-    r'^(\s*)-\s*\[(.)\]\s*(.+)$',
+    r'^([^\S\n]*)-[^\S\n]*\[(.)\][^\S\n]*(\S.*)$',
     re.MULTILINE
 )
 
@@ -223,6 +225,8 @@ def parse_tasks_file(content: str) -> list[ParsedTask]:
             continue
 
         normalized = normalize_task_content(task_content)
+        if not normalized:
+            continue
         content_hash = compute_content_hash(task_content)
 
         tasks.append(ParsedTask(
@@ -252,7 +256,8 @@ def update_task_in_file(
         new_status: New status ('in_progress', 'completed', 'failed')
         result_summary: Summary for completed tasks
         error_message: Error message for failed tasks
-        timestamp: The marker's ``YYYY-MM-DD HH:MM``; now when not given
+        timestamp: The marker's ``YYYY-MM-DD HH:MM``, in the user's zone
+            (`_user_zone`); the host's clock when not given
 
     Returns:
         Updated file content
@@ -357,10 +362,11 @@ def _poll_user_tasks_file_locked(config: Config, user_id: str, file_path: str) -
     updated_content = file_content
 
     with db.get_db(config.db_path) as conn:
+        zone = _user_zone(config, user_id, conn=conn)
         for parsed_task in parsed_tasks:
             if parsed_task.status == 'in_progress':
                 updated_content, applied = _apply_finished_marker(
-                    conn, updated_content, parsed_task, user_id, file_path,
+                    conn, updated_content, parsed_task, user_id, file_path, zone,
                 )
                 file_updated = file_updated or applied
                 continue
@@ -370,6 +376,8 @@ def _poll_user_tasks_file_locked(config: Config, user_id: str, file_path: str) -
 
             # Check if already tracked
             if db.is_istota_task_tracked(conn, user_id, parsed_task.content_hash):
+                continue
+            if _ran_under_the_old_pattern(conn, user_id, parsed_task):
                 continue
 
             # Create the main task
@@ -413,8 +421,20 @@ def _poll_user_tasks_file_locked(config: Config, user_id: str, file_path: str) -
     return created_task_ids
 
 
+def _ran_under_the_old_pattern(conn, user_id: str, parsed_task: ParsedTask) -> bool:
+    """Whether this line already ran as the text of an empty checkbox above it.
+
+    Before #1173 an empty `- [ ]` took the next line whole as its task text, so
+    that line ran under the hash of `- [ ] <text>` and was never marked. Running
+    it again under its own hash would repeat whatever it did.
+    """
+    legacy_hash = compute_content_hash(parsed_task.original_line.strip())
+    return db.is_istota_task_tracked(conn, user_id, legacy_hash)
+
+
 def _apply_finished_marker(
     conn, content: str, parsed_task: ParsedTask, user_id: str, file_path: str,
+    zone: tzinfo,
 ) -> tuple[str, bool]:
     """Write the completion marker a finished task's file write missed (ISSUE-726).
 
@@ -434,7 +454,7 @@ def _apply_finished_marker(
         return content, False
     if db.get_task(conn, row.task_id) is None:
         return content, False
-    stamp = _local_minute(row.completed_at)
+    stamp = _local_minute(row.completed_at, zone)
     if row.status == 'completed':
         return update_task_in_file(
             content, row.content_hash, 'completed',
@@ -446,15 +466,25 @@ def _apply_finished_marker(
     ), True
 
 
-def _local_minute(utc_text: str | None) -> str | None:
-    """SQLite's UTC ``datetime('now')`` as the local ``YYYY-MM-DD HH:MM`` a marker shows."""
+def _user_zone(config: Config, user_id: str, *, conn=None) -> tzinfo:
+    """The user's zone, which every marker's stamp is written in (#1178).
+
+    Lazy: `quick_notes` pulls in modules the poller's import does not need.
+    """
+    from .workspace.quick_notes import user_zone
+
+    return user_zone(config, user_id, conn=conn)
+
+
+def _local_minute(utc_text: str | None, zone: tzinfo) -> str | None:
+    """SQLite's UTC ``datetime('now')`` as the ``YYYY-MM-DD HH:MM`` a marker shows in ``zone``."""
     if not utc_text:
         return None
     try:
         utc = datetime.strptime(utc_text, '%Y-%m-%d %H:%M:%S').replace(tzinfo=timezone.utc)
     except ValueError:
         return None
-    return utc.astimezone().strftime('%Y-%m-%d %H:%M')
+    return utc.astimezone(zone).strftime('%Y-%m-%d %H:%M')
 
 
 def poll_all_tasks_files(config: Config) -> list[int]:
@@ -558,6 +588,8 @@ def handle_tasks_file_completion(
                 error_message=result_summary,
             )
 
+    stamp = datetime.now(_user_zone(config, task.user_id)).strftime('%Y-%m-%d %H:%M')
+
     # Update the file (using file_path from DB, mount-aware)
     try:
         with _tasks_file_lock(config, istota_task.file_path, user_id=task.user_id):
@@ -571,6 +603,7 @@ def handle_tasks_file_completion(
                 'completed' if success else 'failed',
                 result_summary=result_summary if success else None,
                 error_message=result_summary if not success else None,
+                timestamp=stamp,
             )
 
             _write_tasks_file(

@@ -141,6 +141,18 @@ def test_html_preference_preserves_common_content(env, clock, mail):
     assert all(r["state"] == "sent" for r in legs(env, run).values())
 
 
+def test_a_prompt_mode_edition_keeps_its_links_for_a_plain_text_reader(env, clock, mail):
+    # ISSUE-1220: prompt mode publishes no document, so the body-only plain
+    # part is the whole message for a member with HTML email off.
+    env.users["bob"].briefing_email_html = False
+    published(env)
+    deliver(env)
+    bob = next(m for m in mail if m["To"] == "bob@example.com")
+    assert bob.get_content() == "Same news article (https://example.com/article)\n"
+    alice = next(m for m in mail if m["To"] == "alice@example.com")
+    assert "https://example.com/article" in alice.get_body(preferencelist=("plain",)).get_content()
+
+
 def test_claim_restart_and_stale_worker_are_held(env, clock, mail):
     run = published(env)
     with db.get_db(env.db_path) as conn:

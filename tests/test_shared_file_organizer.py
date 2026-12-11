@@ -203,17 +203,57 @@ class TestDiscoverAndOrganize:
         result = discover_and_organize_shared_files(config)
         assert len(result) == 0
 
-    @patch("istota.shared_file_organizer.path_exists", return_value=True)
+    @patch("istota.shared_file_organizer.ensure_user_directories_v2")
     @patch("istota.shared_file_organizer.get_file_owner", return_value="alice")
-    @patch("istota.shared_file_organizer.list_files")
-    def test_skips_already_organized(self, mock_list, mock_owner, mock_exists, make_config):
+    def test_a_second_share_with_a_taken_name_gets_the_next_numbered_name(
+        self, mock_owner, mock_ensure, make_config, tmp_path,
+    ):
+        """An item still at the root has not been moved, so a taken destination
+        is an earlier, different share with the same name (ISSUE-1160)."""
+        from istota.nextcloud import tree_watch
+
         config = make_config()
-        mock_list.return_value = [
-            {"name": "old_file.txt", "is_dir": False, "size": 100}
-        ]
+        mount = tmp_path / "mount"
+        shared = mount / "Users" / "alice" / "shared"
+        (shared / "Photos").mkdir(parents=True)
+        (shared / "Photos" / "home.jpg").write_bytes(b"h")
+        (shared / "Photos (2)").mkdir()
+        (shared / "report.pdf").write_bytes(b"first")
+        (mount / "Photos").mkdir()
+        (mount / "Photos" / "work.jpg").write_bytes(b"w")
+        (mount / "report.pdf").write_bytes(b"second")
+        long_name = "Dr. " + "x" * 130
+        (shared / long_name).write_bytes(b"first")
+        (mount / long_name).write_bytes(b"second")
+        tree_watch.reset()
 
         result = discover_and_organize_shared_files(config)
-        assert len(result) == 0
+
+        numbered_long = ("Dr. " + "x" * 130)[:116] + " (2)"
+        assert sorted(r.new_path for r in result) == [
+            f"/Users/alice/shared/{numbered_long}",
+            "/Users/alice/shared/Photos (3)",
+            "/Users/alice/shared/report (2).pdf",
+        ]
+        assert (shared / numbered_long).read_bytes() == b"second"
+        assert not (mount / "Photos").exists()
+        assert not (mount / "report.pdf").exists()
+        assert (shared / "Photos (3)" / "work.jpg").read_bytes() == b"w"
+        assert sorted(p.name for p in (shared / "Photos").iterdir()) == ["home.jpg"]
+        assert (shared / "report.pdf").read_bytes() == b"first"
+        assert (shared / "report (2).pdf").read_bytes() == b"second"
+
+        with db.get_db(config.db_path) as conn:
+            rows = conn.execute(
+                "SELECT resource_type, resource_path, display_name"
+                " FROM user_resources WHERE user_id = ? ORDER BY resource_path",
+                ("alice",),
+            ).fetchall()
+        assert [tuple(r) for r in rows] == [
+            ("shared_file", f"/Users/alice/shared/{numbered_long}", "Dr. " + "x" * 130),
+            ("folder", "/Users/alice/shared/Photos (3)", "Photos"),
+            ("shared_file", "/Users/alice/shared/report (2).pdf", "report.pdf"),
+        ]
 
     @patch("istota.shared_file_organizer.ensure_user_directories_v2")
     @patch("istota.shared_file_organizer.move_file", return_value=False)
