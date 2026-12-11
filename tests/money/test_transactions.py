@@ -1331,6 +1331,18 @@ class TestLedgerHasPosting:
         synced = self._txn()
         assert _ledger_has_posting(ledger, synced, "Income:Consulting") is False
 
+    def test_a_note_with_a_blank_line_is_read_past(self, tmp_path):
+        """A Monarch note with a paragraph break is a narration holding a
+        blank line; the postings are below it (ISSUE-1225)."""
+        ledger = tmp_path / "main.beancount"
+        ledger.write_text(
+            '2026-05-01 * "Apple" "App Store\n\nannual plan"\n'
+            '  Assets:Bank:Checking          13.99 USD\n'
+            '  Income:Consulting            -13.99 USD\n'
+        )
+        synced = self._txn()
+        assert _ledger_has_posting(ledger, synced, "Income:Consulting") is True
+
     def test_missing_ledger_falls_back_to_true(self, tmp_path):
         """Conservative: emit the change rather than silently swallow it."""
         synced = self._txn()

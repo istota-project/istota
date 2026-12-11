@@ -1039,3 +1039,109 @@ class TestTagRemovalRespectsEdits:
         balances = self._balances(ledger)
         assert balances["Expenses:Shopping"] == pytest.approx(0.0)
         assert balances["Expenses:Personal-Expense"] == pytest.approx(50.0)
+
+
+class TestMultilineNote:
+    """A Monarch note with a line break is a narration spanning two lines of
+    the file (ISSUE-1225). The header ends where its last string closes."""
+
+    def _ledger(self, tmp_path: Path) -> Path:
+        entry = format_beancount_transaction(
+            txn_date=date(2026, 11, 3), payee="Cafe Uno",
+            narration='Team lunch\nwith the "Acme" folks',
+            posting_account="Expenses:Food", contra_account="Assets:Bank:Checking",
+            amount=-42.0, metadata={"id": "t1", "monarch-id": "m1"},
+        )
+        ledger = tmp_path / "main.beancount"
+        ledger.write_text(
+            "2024-01-01 open Assets:Bank:Checking\n"
+            "2024-01-01 open Expenses:Food\n"
+            "2024-01-01 open Expenses:Meals\n\n" + entry + "\n"
+        )
+        return ledger
+
+    def _txn(self, ledger: Path):
+        from beancount.core.data import Transaction
+
+        entries, errors, _ = load_ledger(ledger)
+        assert not errors, errors
+        txns = [e for e in entries if isinstance(e, Transaction)]
+        assert len(txns) == 1
+        return txns[0]
+
+    def test_narration_edit(self, tmp_path):
+        from istota.money.core.edit import edit_transaction
+
+        ledger = self._ledger(tmp_path)
+        result = edit_transaction(
+            ledger, "t1", new_narration="Team lunch", new_date="2026-11-04",
+        )
+        assert result["status"] == "ok", result
+        txn = self._txn(ledger)
+        assert txn.narration == "Team lunch"
+        assert str(txn.date) == "2026-11-04"
+        assert txn.meta.get("edited")
+        assert txn.meta["id"] == "t1"
+
+    def test_account_edit_keeps_the_note(self, tmp_path):
+        from istota.money.core.edit import edit_transaction
+
+        ledger = self._ledger(tmp_path)
+        result = edit_transaction(
+            ledger, "t1", old_account="Expenses:Food", old_position="42.00 USD",
+            new_account="Expenses:Meals",
+        )
+        assert result["status"] == "ok", result
+        txn = self._txn(ledger)
+        assert txn.narration == 'Team lunch\nwith the "Acme" folks'
+        assert {p.account for p in txn.postings} == {
+            "Expenses:Meals", "Assets:Bank:Checking",
+        }
+        assert txn.meta.get("edited")
+
+    def test_backfill(self, tmp_path):
+        ledger = tmp_path / "main.beancount"
+        ledger.write_text(
+            "2024-01-01 open Assets:Bank:Checking\n"
+            "2024-01-01 open Expenses:Food\n\n"
+            '2026-11-03 * "Cafe Uno" "Team lunch\nwith the Acme folks" #work\n'
+            "  Expenses:Food  42.00 USD\n"
+            "  Assets:Bank:Checking\n\n"
+            '2026-11-04 * "Bakery" "Bread"\n'
+            "  Expenses:Food  4.00 USD\n"
+            "  Assets:Bank:Checking\n"
+        )
+        result = backfill_ledger_ids(ledger)
+        assert result["status"] == "ok", result
+        assert result["stamped"] == 2
+        ids = _txn_ids(ledger)
+        assert ids[("Cafe Uno", "Team lunch\nwith the Acme folks")]
+        assert ids[("Bakery", "Bread")]
+
+    def test_carriage_returns_in_notes_are_kept(self, tmp_path):
+        from istota.money.core.edit import edit_transaction
+
+        ledger = tmp_path / "main.beancount"
+        ledger.write_bytes(
+            b"2024-01-01 open Assets:Bank:Checking\n"
+            b"2024-01-01 open Expenses:Food\n"
+            b"2024-01-01 open Expenses:Meals\n\n"
+            b'2026-11-02 * "Diner" "late\rshift"\n'
+            b"  Expenses:Food  9.00 USD\n"
+            b"  Assets:Bank:Checking\n\n"
+            b'2026-11-03 * "Cafe Uno" "Team lunch\r\nwith the Acme folks"\n'
+            b"  Expenses:Food  42.00 USD\n"
+            b"  Assets:Bank:Checking\n"
+        )
+        assert backfill_ledger_ids(ledger)["status"] == "ok"
+        ids = _txn_ids(ledger)
+        txn_id = ids[("Cafe Uno", "Team lunch\r\nwith the Acme folks")]
+        assert ids[("Diner", "late\rshift")]
+
+        result = edit_transaction(
+            ledger, txn_id, old_account="Expenses:Food", old_position="42.00 USD",
+            new_account="Expenses:Meals",
+        )
+        assert result["status"] == "ok", result
+        assert b'"Team lunch\r\nwith the Acme folks"\n  edited:' in ledger.read_bytes()
+        assert b'"late\rshift"\n  id:' in ledger.read_bytes()
