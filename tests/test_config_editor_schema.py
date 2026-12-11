@@ -35,6 +35,7 @@ class TestReadOnly:
         "browser.api_url", "talk.signaling.enabled", "talk.signaling.url",
         "whatsapp.enabled", "whatsapp.provider", "web.session_secret_key",
         "db_path", "workspace_path", "config_path", "users", "admin_users",
+        "workspace_mount_path", "nextcloud.dav_prefix",
     ])
     def test_the_spec_list_is_read_only_with_a_reason(self, dotted):
         reason = schema.READ_ONLY[tuple(dotted.split("."))]

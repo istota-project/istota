@@ -3,10 +3,15 @@
 import json
 import os
 import subprocess
+import time
 from unittest.mock import patch
 
 from istota.config import Config, ConversationConfig
-from istota.context import format_context_for_prompt, select_relevant_context
+from istota.context import (
+    _parse_relevant_ids,
+    format_context_for_prompt,
+    select_relevant_context,
+)
 from istota.db import ConversationMessage
 
 
@@ -543,3 +548,9 @@ class TestFormatContextForPrompt:
         assert "[2026-04-25 22:36]" in pt_result
         assert "[2026-04-26" not in pt_result
 
+
+def test_a_brace_run_with_no_closer_fails_open_in_time():
+    """ISSUE-1237: the triage's own `\\{.*\\}` fallback was quadratic here."""
+    started = time.monotonic()
+    assert _parse_relevant_ids("{" * 150_000, 5) is None
+    assert time.monotonic() - started < 2.0

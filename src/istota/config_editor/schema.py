@@ -57,6 +57,11 @@ def _read_only() -> dict[tuple[str, ...], str]:
             "The container layout `istota setup` writes. Changing it would move the "
             f"stack onto an empty database. {_ON_THE_HOST}"
         )
+    found[("workspace_mount_path",)] = (
+        "The storage `istota setup` chose: the stack refuses to start when it disagrees "
+        "with the mount the host provides. Change storage on the host with "
+        "`istota-stack setup --force`, or `istota-stack localize-workspace` to move to local disk."
+    )
     found[("site", "hostname")] = (
         "Its name must equal host.env's DOMAIN, or the stack refuses to start. Change it on "
         "the host: host.env and `provision.sh`, then `istota-stack setup --force`."
@@ -68,6 +73,7 @@ def _read_only() -> dict[tuple[str, ...], str]:
     found[("nextcloud", "url")] = mount
     found[("nextcloud", "username")] = mount
     found[("nextcloud", "app_password")] = mount
+    found[("nextcloud", "dav_prefix")] = mount
     found[("devbox", "network_subnet")] = (
         f"Must match the VM's egress unit, which the host renders. {_ON_THE_HOST}"
     )

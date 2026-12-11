@@ -357,7 +357,8 @@
     void refreshFeedCounts();
   }
 
-  // Keyboard shortcut: A marks every visible entry read (scope-aware).
+  // Keyboard shortcut: A marks every visible entry read, in the scope the list
+  // was loaded with (feed, category, Starred, else all).
   // f toggles star on the focused entry — left to Tranche B's full
   // shortcut layer; for now A is the highest-leverage one.
   async function handleKeydown(e: KeyboardEvent) {
@@ -366,13 +367,22 @@
     if (e.key === 'A' && e.shiftKey) {
       e.preventDefault();
       if (entries.length === 0) return;
-      const maxId = Math.max(...entries.map((x) => x.id));
-      const scope = $selectedFeedId ? 'feed' : 'all';
-      const opts = $selectedFeedId
-        ? { id: $selectedFeedId, before_id: maxId }
-        : { before_id: maxId };
       try {
-        await markAsRead(scope, opts);
+        if ($showStarred) {
+          // mark-as-read has no starred scope, and `all` below the newest
+          // starred id would reach every feed, so send the cards on screen.
+          const ids = entries.filter((x) => x.status !== 'read').map((x) => x.id);
+          if (ids.length === 0) return;
+          await updateEntriesStatus(ids, 'read');
+        } else {
+          const maxId = Math.max(...entries.map((x) => x.id));
+          const scopeId = $selectedFeedId || $selectedCategoryId;
+          const scope = $selectedFeedId ? 'feed' : $selectedCategoryId ? 'category' : 'all';
+          await markAsRead(
+            scope,
+            scopeId ? { id: scopeId, before_id: maxId } : { before_id: maxId },
+          );
+        }
         invalidateNavUnreadCounts();
         void refreshFeedCounts();
         feedsRefreshNonce.update((n) => n + 1);

@@ -3,6 +3,7 @@
 #
 #   istota-stack update         the newest signed release (vX.Y.Z), verified, built and
 #                               switched to; nothing when the stack already runs it
+#                               or a later commit
 #   istota-stack update <tag>   verify a signed release tag, build it, switch to it
 #   istota-stack update --unsigned <tag>
 #                               the same for any tag, signed or not, on request
@@ -696,6 +697,19 @@ resolve_unsigned_tag() {
     verified_git rev-parse -q --verify "${object}^{commit}" >/dev/null 2>&1 \
         || refuse_tag "${tag} does not point at a commit."
     echo "$object"
+}
+
+# Whether the deployment .env names is a later commit than the release tag
+# given: a bare `update` to that release would be a downgrade. A name that no
+# longer resolves counts as not later.
+deployed_after() {
+    local release="$1" current deployed newest
+    current="$(env_get "$ENV_FILE" ISTOTA_TAG)"
+    [ -n "$current" ] && [ "$current" != "$release" ] || return 1
+    deployed="$(resolve_unsigned_tag "$current" 2>/dev/null)" || return 1
+    deployed="$(verified_git rev-parse -q --verify "${deployed}^{commit}")" || return 1
+    newest="$(verified_git rev-parse -q --verify "refs/tags/${release}^{commit}")" || return 1
+    [ "$deployed" != "$newest" ] && verified_git merge-base --is-ancestor "$newest" "$deployed"
 }
 
 # Whether a config names a brain that runs Claude Code: config.toml, or the path
@@ -1652,6 +1666,10 @@ cmd_update() {
             log "already on ${tag}, the newest release"
             exit 0
         fi
+        if deployed_after "$tag"; then
+            log "$(env_get "$ENV_FILE" ISTOTA_TAG) is ahead of ${tag}, the newest release tag; nothing was changed. \`istota-stack update --unsigned latest\` follows ${LATEST_BRANCH}, \`istota-stack update <tag>\` installs a named release."
+            exit 0
+        fi
         log "the newest release is ${tag}"
     elif [ "$tag" = latest ]; then
         [ -n "$unsigned" ] || refuse_tag "latest follows ${LATEST_BRANCH}, which is never signed: \`istota-stack update --unsigned latest\`."
@@ -2072,9 +2090,9 @@ setup_server_pid=""
 setup_watchdog_paused=""
 STACK_ENV_BACKUP=""
 
-# The watchdog runs every minute and is gated only on istota-stack.service
-# being active, which it stays across a `compose stop`: it would start the
-# browser again and send alerts during the run.
+# The watchdog runs every minute and skips a minute in which the daemon is not
+# running. Paused here as well, so nothing it reads while the run brings the
+# stack back up can restart the browser or send an alert.
 pause_watchdog() {
     command -v systemctl >/dev/null 2>&1 || return 0
     if systemctl is-active --quiet "$WATCHDOG_TIMER" 2>/dev/null; then

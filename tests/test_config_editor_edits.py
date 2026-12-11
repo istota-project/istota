@@ -33,6 +33,12 @@ class TestApplyOps:
         ])
         assert new == {"email": {"imap_host": "h"}}
 
+    def test_unsetting_the_mount_path_removes_its_old_spelling_too(self):
+        new = edits.apply_ops(
+            {"nextcloud_mount_path": "/mnt/shared"}, [{"op": "unset", "path": ["workspace_mount_path"]}],
+        )
+        assert new == {}
+
     def test_unset_of_a_missing_key_is_nothing(self):
         assert edits.apply_ops({"a": 1}, [{"op": "unset", "path": ["b", "c"]}]) == {"a": 1}
 
@@ -594,6 +600,59 @@ class TestMoveToFile:
         text = CURRENT + '\n[web]\noauth2_client_secret = "inline-client-secret"\n'
         found, _ = _preview(text, {"move_to_file": ["web.oauth2_client_secret"]})
         assert found.risky_keys == ["web.oauth2_client_secret"]
+
+
+class TestTheStorageLayoutIsReadOnly:
+    """ISSUE-1151: the entrypoint refuses a mount path that disagrees with the
+    storage the host provides, so a change from the page stops the stack."""
+
+    MOUNTED = (
+        'workspace_path = "/mnt/shared"\n'
+        'workspace_mount_path = "/mnt/shared"\n\n'
+        '[nextcloud]\nurl = "https://cloud.example.com"\n'
+    )
+    LEGACY = (
+        'workspace_path = "/mnt/shared"\n'
+        'nextcloud_mount_path = "/mnt/shared"\n\n'
+        '[nextcloud]\nurl = "https://cloud.example.com"\n'
+    )
+    LOCAL = 'workspace_path = "/data/workspace"\n'
+
+    def test_unsetting_the_mount_path_on_a_mounted_stack_is_refused(self):
+        found, _ = _preview(self.MOUNTED, {"ops": [{"op": "unset", "path": ["workspace_mount_path"]}]})
+        assert found.changed
+        assert any(error.startswith("workspace_mount_path is not edited here.") for error in found.errors)
+
+    def test_setting_a_mount_path_on_a_local_stack_is_refused(self):
+        found, _ = _preview(self.LOCAL, {
+            "ops": [{"op": "set", "path": ["workspace_mount_path"], "value": "/data/workspace"}],
+        })
+        assert found.changed
+        assert any(error.startswith("workspace_mount_path is not edited here.") for error in found.errors)
+
+    def test_the_old_spelling_is_refused_too(self):
+        found, _ = _preview(self.LOCAL, {"raw": self.LOCAL + 'nextcloud_mount_path = "/data/workspace"\n'})
+        assert found.changed
+        assert any(error.startswith("nextcloud_mount_path is not edited here.") for error in found.errors)
+
+    def test_unsetting_the_old_spelling_is_refused(self):
+        found, _ = _preview(self.LEGACY, {"raw": 'workspace_path = "/mnt/shared"\n\n[nextcloud]\nurl = "https://cloud.example.com"\n'})
+        assert found.changed
+        assert any(error.startswith("nextcloud_mount_path is not edited here.") for error in found.errors)
+
+    def test_renaming_the_old_spelling_is_refused(self):
+        # Without workspace_path the loader reads the old spelling as the workspace
+        # root, not a mount, so the rename would change the storage mode.
+        found, _ = _preview('nextcloud_mount_path = "/data/host"\n', {"raw": 'workspace_mount_path = "/data/host"\n'})
+        assert found.changed
+        assert any(error.startswith("workspace_mount_path is not edited here.") for error in found.errors)
+
+    def test_the_dav_prefix_is_refused(self):
+        found, _ = _preview(self.MOUNTED, {
+            "ops": [{"op": "set", "path": ["nextcloud", "dav_prefix"], "value": "Shared"}],
+        })
+        assert found.changed
+        assert any(error.startswith("nextcloud.dav_prefix is not edited here.") for error in found.errors)
 
 
 class TestMovingAReadOnlyCredential:

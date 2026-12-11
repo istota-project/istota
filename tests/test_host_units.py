@@ -257,16 +257,27 @@ class TestTheEgressHold:
         assert stack["Service"]["Environment"] == "ISTOTA_STACK_UNIT=1"
 
 
+def _browser_actions(calls: str) -> list[str]:
+    """The compose calls that restart or start the browser; the paths in a
+    call can hold the word "restart" through the test's own name."""
+    return [line for line in calls.splitlines()
+            if line.endswith(("--profile browser restart browser", "--profile browser up -d browser"))]
+
+
 class TestTheBrowserWatchdog:
     def _run(self, tmp_path: Path, statuses: list[str], *, stack_active: bool = True,
-             daily_hour: str = "99") -> str:
+             daemon_running: bool = True, daily_hour: str = "99") -> str:
         bindir = tmp_path / "bin"
         bindir.mkdir()
         calls = tmp_path / "docker-calls"
         status = tmp_path / "status"
+        # `compose ps -q daemon` prints the running daemon's id, or nothing.
+        daemon = tmp_path / "daemon-ps"
+        daemon.write_text("0123456789ab\n" if daemon_running else "")
         _stub(bindir, "docker",
               f'echo "$@" >> {calls}\n'
-              f'if [ "$1" = inspect ]; then cat {status}; fi\nexit 0\n')
+              f'if [ "$1" = inspect ]; then cat {status}; fi\n'
+              f'case " $* " in *" ps -q daemon "*) cat {daemon} ;; esac\nexit 0\n')
         _stub(bindir, "curl", "exit 0\n")
         _stub(bindir, "systemctl", f"exit {0 if stack_active else 3}\n")
         stack = tmp_path / "stack"
@@ -309,6 +320,37 @@ class TestTheBrowserWatchdog:
         a restart would bring up a browser nobody asked for."""
         calls = self._run(tmp_path, ["missing", "missing", "missing"], stack_active=False)
         assert "restart" not in calls and " up " not in calls, calls
+
+    def test_a_stack_brought_down_leaves_the_browser_down(self, tmp_path):
+        """ISSUE-1200: `istota-stack down` leaves istota-stack.service active,
+        and the watchdog read the removed browser as unhealthy, alerted and
+        started it again two minutes later."""
+        calls = self._run(tmp_path, ["missing", "missing", "missing"], daemon_running=False)
+        assert _browser_actions(calls) == [], calls
+        log = tmp_path / "log" / "health.log"
+        assert "ALERT" not in (log.read_text() if log.exists() else "")
+
+    def test_a_stopped_stack_is_left_alone_whatever_the_browser_last_read(self, tmp_path):
+        """A `compose stop` keeps the container, and its last health status,
+        with the unit still active: only the daemon gate stops a restart."""
+        calls = self._run(tmp_path, ["unhealthy", "unhealthy", "unhealthy"], daemon_running=False)
+        assert _browser_actions(calls) == [], calls
+        log = tmp_path / "log" / "health.log"
+        assert "ALERT" not in (log.read_text() if log.exists() else "")
+
+    def test_the_daily_restart_waits_for_the_daemon(self, tmp_path):
+        calls = self._run(tmp_path, ["healthy"], daemon_running=False, daily_hour="0")
+        assert _browser_actions(calls) == [], calls
+
+    def test_a_missing_browser_is_stopped_not_unhealthy(self, tmp_path):
+        calls = self._run(tmp_path, ["missing", "missing", "missing"])
+        assert _browser_actions(calls) == [], calls
+        log = tmp_path / "log" / "health.log"
+        assert "ALERT" not in (log.read_text() if log.exists() else "")
+
+    def test_the_daily_restart_does_not_bring_up_a_missing_browser(self, tmp_path):
+        calls = self._run(tmp_path, ["missing"], daily_hour="0")
+        assert _browser_actions(calls) == [], calls
 
     def test_the_daily_restart_waits_for_a_running_stack(self, tmp_path):
         calls = self._run(tmp_path, ["healthy"], stack_active=False, daily_hour="0")

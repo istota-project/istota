@@ -663,7 +663,7 @@ Tasks on every brain use it inside the sandbox to invoke skill CLIs with credent
 `host/provision.sh` installs `istota-stack`, the VM's one command for the stack. Run it as root. It works on `/srv/app/istota` and runs the compose file from the deployed checkout, `/srv/app/istota/src`.
 
 ```bash
-istota-stack update                          # the newest signed release (vX.Y.Z); nothing when already on it
+istota-stack update                          # the newest signed release (vX.Y.Z); nothing when already on it or a later commit
 istota-stack update TAG                      # verify a signed release tag, build it, switch to it
 istota-stack update --unsigned TAG           # any tag, without the signature check, for this run
 istota-stack update --unsigned latest        # the tip of main, recorded as main-<12 hex>
