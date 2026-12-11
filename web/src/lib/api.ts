@@ -369,14 +369,16 @@ export interface AdminSubscriptionWindow {
   /** Stable id — `session`, `weekly_all`, `weekly_scoped:fable`. */
   key: string;
   label: string;
-  /** 0–100, clamped server-side. */
-  percent: number;
+  /** 0–100, clamped server-side. Null when the window reset since the reading. */
+  percent: number | null;
   resets_at: string | null;
   /** Floored at 0; null when the window has no scheduled reset. */
   resets_in_seconds: number | null;
   /** The server's own severity scale. Carried, never acted on — see the card. */
   severity: string;
   is_active: boolean | null;
+  /** The cached reading predates this window's reset, so its percent is gone. */
+  reset_since_read?: boolean;
 }
 
 /** Pay-as-you-go credits beyond the plan, in minor units with a currency. */

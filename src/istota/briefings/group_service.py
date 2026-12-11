@@ -219,7 +219,14 @@ def read_edition(conn, config, actor, group_id, name, run_id, *, delivery=False,
                 **({"reasons": reasons} if caps["author_briefings"] else {}), "recipients": [
             {**user_label(config, r["user_id"]), **{k: r[k] for k in ("channel", "state", "attempts", "error_code")}}
             for r in rows if caps["author_briefings"] or r["user_id"] == actor]}
-    return edition_view(run, body=True)
+    view = edition_view(run, body=True)
+    if run["state"] == "published":
+        from istota.notifications.resolvers.group_briefing import close_edition
+        # End the caller's read snapshot first: a write upgrading a stale WAL
+        # snapshot fails at once, with no busy wait, and the close would be lost.
+        conn.commit()
+        close_edition(conn, actor, run_id)
+    return view
 
 
 def preferences(conn, config, actor, group_id, name=None, *, payload=None):

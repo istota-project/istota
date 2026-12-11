@@ -1434,3 +1434,25 @@ class TestYourOwnBusinessLoss:
         assert body["earners"]["you"]["se_income_annualized"] == pytest.approx(-20_000)
         assert body["earners"]["you"]["se_tax"] == 0
         assert body["federal_agi"] == pytest.approx(130_000)
+
+    def test_your_loss_is_annualized_before_q4(self, ctx, client, monkeypatch):
+        # ISSUE-1258: Form 2210 Schedule AI annualizes a loss like a profit.
+        from datetime import date
+        from istota.money import routes
+        ledger = ctx.data_dir / "main.beancount"
+        ledger.write_text(_LOSS_LEDGER)
+        monkeypatch.setattr(routes, "_resolve_user_ledger", lambda *_: ledger)
+        monkeypatch.setattr(routes, "_resolve_today", lambda *_: date(2026, 4, 10))
+        config_store.save_tax(ctx.db_path, TaxConfig(
+            tax_year=2026, filing_status="mfj",
+            spouse=EarnerInputs(wages=150_000),
+            se_income_accounts=["Income:Consulting"],
+            se_expense_accounts=["Expenses:Business"],
+        ))
+        body = client.get(f"{API}/tax/estimate?quarter=1&year=2026").json()
+        assert body["annualization_months"] == 3
+        you = body["earners"]["you"]
+        assert you["se_income_ytd"] == pytest.approx(-20_000)
+        assert you["se_income_annualized"] == pytest.approx(-80_000)
+        spouse_wages = body["earners"]["spouse"]["wages_annualized"]
+        assert body["federal_agi"] == pytest.approx(spouse_wages - 80_000)

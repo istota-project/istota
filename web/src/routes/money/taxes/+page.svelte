@@ -212,6 +212,28 @@
     !!data && !!spouseFigures && data.earners.you.se_tax > 0 && spouseFigures.se_tax > 0,
   );
   let showSpouseSeIncome = $derived(!!spouseFigures && spouseFigures.se_income_ytd !== 0);
+
+  // Schedule AI annualizes a loss like a profit, so before the year is over a
+  // loss that later turns around makes the estimate too low.
+  let annualizedLosses = $derived.by(() => {
+    if (!data || data.annualization_months >= 12) return [];
+    const losses: { whose: string; annualized: number }[] = [];
+    const you = data.earners.you;
+    if (you.se_income_ytd < 0) {
+      losses.push({ whose: 'Your', annualized: you.se_income_annualized });
+    }
+    if (spouseFigures && spouseFigures.se_income_ytd < 0) {
+      losses.push({ whose: "Your spouse's", annualized: spouseFigures.se_income_annualized });
+    }
+    return losses;
+  });
+  // A recovery raises an installment only where it is figured from this year's
+  // tax; one figured from last year's stays put and the balance at filing grows.
+  let installmentFollowsThisYear = $derived(
+    !!data &&
+      (data.federal_required_annual_payment.basis === 'current_year' ||
+        (data.state_available && data.state_required_annual_payment.basis === 'current_year')),
+  );
   let underSeFloor = $derived(
     !!data &&
       [data.earners.you, spouseFigures].some(
@@ -548,6 +570,23 @@
         </Alert>
       {/if}
 
+      {#if annualizedLosses.length > 0}
+        <Alert appearance="inline" variant="warn" class="page-notice">
+          {#each annualizedLosses as loss (loss.whose)}
+            {loss.whose} business loss so far is annualized like a profit, as Form 2210 Schedule AI does,
+            and counts as a {fmtDollar(-loss.annualized)} loss for the year.
+          {/each}
+          If the rest of the year goes better, the year's tax will be higher than this estimate.
+          {#if installmentFollowsThisYear}
+            An installment figured from this year's tax can then be too low, and later ones would
+            have to make up the difference. You may want to pay more than shown.
+          {:else}
+            The installments shown are figured from last year's tax and do not change, but more will
+            be due when you file.
+          {/if}
+        </Alert>
+      {/if}
+
       <div class="tax-layout">
         <!-- Inputs -->
         <section class="input-section">
@@ -724,7 +763,7 @@
                 For Q{data.quarter}, the IRS period is the first {data.annualization_period_months} months
                 of the year (Form 2210). Net SE income is revenue minus the configured SE expenses, through
                 <Timestamp value={data.se_income_through} title={false} />. It is multiplied by 12/{data.annualization_months}
-                to project a full year.
+                to project a full year. A loss is multiplied the same way, as Schedule AI does.
                 {#if data.annualization_months < data.annualization_period_months}
                   This projection uses a shorter span than the IRS period. It uses completed months
                   where available, with January as the minimum span, so an incomplete month is not

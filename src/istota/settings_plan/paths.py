@@ -77,7 +77,7 @@ def _selected(document, path, value):
         case ("users", str(), "scheduled_jobs", int(), "prompt_file"):
             return True
         case ("users", str(), "heartbeat", "checks", int(), "path"):
-            return _at(document, (*path[:-1], "type")) == "file-watch"
+            return _at(document, (*path[:-1], "type")) in ("file-watch", "task-deadline")
         case ("users", str(), "briefings", int(), "blocks", int(), "sources", int(), "config", "path"):
             pass
         case ("default_briefings", int(), "blocks", int(), "sources", int(), "config", "path") if path[0] == "config":

@@ -172,6 +172,7 @@ lookahead_hours = 24
 [[checks]]
 name = "overdue-tasks"
 type = "task-deadline"
+path = "/Users/alice/notes/todo.md"         # Never TASKS.md: the bot runs every open line there
 warn_hours_before = 24
 
 [[checks]]
@@ -188,7 +189,7 @@ execution_test = true                  # Test actual Claude CLI invocation
 - **shell-command** — Run command, evaluate condition (`command`, `condition`, `message`, `timeout`)
 - **url-health** — HTTP health check, admin-only, to a host with a `heartbeat` grant in the operator's `[private_hosts]` (`url`, `expected_status`, `timeout`)
 - **calendar-conflicts** — Find overlapping events (`lookahead_hours`)
-- **task-deadline** — Check for overdue tasks (`warn_hours_before`)
+- **task-deadline** — Overdue or soon-due `- [ ]` items in a file of yours (`path` inside `/Users/<your id>/`, never TASKS.md; `warn_hours_before`)
 - **self-check** — System health diagnostics: Claude binary, bwrap, DB, failure rate, execution test (`execution_test`)
 
 ## Per-Check Fields
