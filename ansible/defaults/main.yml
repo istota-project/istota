@@ -48,7 +48,9 @@ istota_storage: local
 # local | proxied | direct
 istota_ingress: local
 # The public name: nginx's server_name and [site] hostname in the config. In
-# local ingress its port is the one nginx publishes on the VM's loopback.
+# local ingress its port is the one nginx publishes on the VM's loopback. In
+# direct and proxied a public port is dropped from DOMAIN, as `istota setup`
+# drops it: certbot and the self-signed certificate take a bare name.
 istota_domain: "localhost:8080"
 # direct: acme | files. proxied: files, or "" for plain HTTP from the upstream.
 istota_tls_cert_source: acme
@@ -89,7 +91,7 @@ istota_browser_subnet: ""
 istota_host_env:
   STORAGE: "{{ istota_storage }}"
   INGRESS: "{{ istota_ingress }}"
-  DOMAIN: "{{ istota_domain }}"
+  DOMAIN: "{{ istota_domain if istota_ingress == 'local' else (istota_domain.rpartition(':')[0] if istota_domain.rpartition(':')[1] and istota_domain.rpartition(':')[2].isdigit() else istota_domain) }}"
   TLS_CERT_SOURCE: "{{ istota_tls_cert_source if istota_ingress == 'direct' else (istota_tls_cert_source if istota_ingress == 'proxied' and istota_tls_cert_source in ['self-signed', 'files'] else '') }}"
   UPSTREAM_PROXY: "{{ istota_upstream_proxy if istota_ingress == 'proxied' else '' }}"
   LISTEN_ADDR: "{{ istota_listen_addr if istota_ingress == 'proxied' else '' }}"
@@ -122,7 +124,7 @@ istota_compose_profiles: []
 istota_stack_env:
   COMPOSE_PROJECT_NAME: istota
   COMPOSE_PROFILES: "{{ istota_compose_profiles | join(',') }}"
-  DOMAIN: "{{ istota_domain }}"
+  DOMAIN: "{{ istota_domain if istota_ingress == 'local' else (istota_domain.rpartition(':')[0] if istota_domain.rpartition(':')[1] and istota_domain.rpartition(':')[2].isdigit() else istota_domain) }}"
   ISTOTA_SECRETS_DIR: ./secrets
   NGINX_PUBLISH: "{{ '80:80' if istota_ingress == 'direct' else (('127.0.0.1::80' if istota_tls_cert_source in ['self-signed', 'files'] else istota_listen_addr ~ ':' ~ (istota_listen_port or 8080) ~ ':80') if istota_ingress == 'proxied' else '127.0.0.1:' ~ (istota_domain.rpartition(':')[2] if istota_domain.rpartition(':')[2].isdigit() else '8080') ~ ':80') }}"
   NGINX_PUBLISH_TLS: "{{ '443:443' if istota_ingress == 'direct' else (istota_listen_addr ~ ':' ~ (istota_listen_port or 8080) ~ ':443' if istota_ingress == 'proxied' and istota_tls_cert_source in ['self-signed', 'files'] else '127.0.0.1::443') }}"

@@ -2033,6 +2033,11 @@ class TestCertbot:
 INSTALL_SH = REPO / "install.sh"
 
 
+def _install_helpers(script: str) -> str:
+    """install.sh's output helpers (info, die, section, ...), up to its flag parsing."""
+    return script[script.index("_BOLD="):script.index('\nMODE="server"\n')]
+
+
 def _install_function(name: str) -> str:
     script = INSTALL_SH.read_text()
     start = script.index(f"\n{name}() {{\n") + 1
@@ -2046,7 +2051,7 @@ def _run_server_setup(tmp_path: Path, *, terminal: bool, setup_code_fails: int =
     `systemctl`, `istota-stack` and `sleep`. The rest of `run_server` needs
     root and Debian; this is the part that decides which setup runs."""
     script = INSTALL_SH.read_text()
-    helpers = script[script.index("_BOLD="):script.index("show_help() {")]
+    helpers = _install_helpers(script)
     setup = script[script.index("# --- server setup ---"):script.index("# --- end server setup ---")]
     stack = tmp_path / "stack"
     (stack / "config").mkdir(parents=True)
@@ -2234,6 +2239,29 @@ class TestBootstrapFiles:
         script = (REPO / "install.sh").read_text()
         for gone in ("uv tool install", "install.json", "build-web-static"):
             assert gone not in script, gone
+
+    @pytest.mark.parametrize("how", ["file", "pipe"])
+    def test_help_prints_the_usage_from_a_file_and_through_the_curl_pipe(self, how):
+        """#1202: the usage came from `sed ... "$0"` with GNU-only `\\?`, so
+        macOS's sed printed nothing, and through `curl | bash -s --` `$0` was
+        the shell rather than the script. The text is in the script itself.
+        `file` can fail only with a BSD sed (the Mac); `pipe` fails anywhere."""
+        with tempfile.TemporaryDirectory() as home:
+            env = {"HOME": home, "PATH": "/usr/bin:/bin"}
+            if how == "file":
+                result = subprocess.run(
+                    ["bash", str(INSTALL_SH), "--help"], capture_output=True, text=True,
+                    timeout=30, stdin=subprocess.DEVNULL, env=env, start_new_session=True,
+                )
+            else:
+                result = subprocess.run(
+                    ["bash", "-s", "--", "--help"], input=INSTALL_SH.read_text(),
+                    capture_output=True, text=True, timeout=30, env=env, start_new_session=True,
+                )
+        assert result.returncode == 0, result.stderr
+        for flag in ("--server", "--local", "--tag TAG", "--signing-key KEY", "--terminal-setup"):
+            assert flag in result.stdout, (flag, result.stdout)
+        assert "\n# " not in result.stdout
 
     def test_the_root_installer_has_no_bare_metal_or_docker_arm(self):
         """The old --bare arm ran the deleted deploy/install.sh; --docker printed
@@ -2636,7 +2664,7 @@ class TestInstallingTheNewestRelease:
     @staticmethod
     def program(*parts: str) -> str:
         script = INSTALL_SH.read_text()
-        helpers = script[script.index("_BOLD="):script.index("show_help() {")]
+        helpers = _install_helpers(script)
         default = re.search(r"^DEFAULT_SIGNING_KEY=.*$", script, re.MULTILINE).group(0)
         return "\n".join(["set -euo pipefail", helpers, default, *parts])
 

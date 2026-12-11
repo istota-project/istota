@@ -1,69 +1,76 @@
 #!/bin/bash
-# Istota installer
-#
-#   Server      One istota install on a Debian 13 machine of its own (a VM, a
-#               VPS or a bare-metal box): the Docker stack, with per-user
-#               bubblewrap isolation, set up by host/provision.sh and run by
-#               istota-stack. Needs root.
-#
-#   Local       Istota in a Lima VM on your Apple silicon Mac: the same stack as a
-#               server, with a folder in your home (~/Istota) as its workspace.
-#               Installs the Mac's istota-stack and istota into ~/.local/bin and
-#               runs `istota-stack create`. Needs Lima (brew install lima); no root.
-#
-#   The standalone install (--standalone) was removed. An existing one moves
-#   into the local VM with `istota-stack import-standalone`.
-#
-# Server (as root, on the machine that will run it):
-#   curl -fsSL https://raw.githubusercontent.com/istota-project/istota/main/install.sh | sudo bash -s -- --server
-#
-# Local (WITHOUT sudo, on the Mac):
-#   curl -fsSL https://raw.githubusercontent.com/istota-project/istota/main/install.sh | bash -s -- --local
-#
-# Both install the newest signed release (the highest vX.Y.Z tag), verified
-# against the project's release key (host/release-signing-key.pub). --tag and
-# --signing-key override them, for a specific release or a fork's releases.
-#
-# Usage:
-#   install.sh [--server | --local] [other flags...]
-#     --server             Server install (needs root, Debian 13)
-#       --tag TAG          the signed release tag to install (or ISTOTA_RELEASE_TAG);
-#                          default: the newest release
-#       --signing-key KEY  the release signing key, one line of an SSH public key
-#                          (or RELEASE_SIGNING_KEY); default: the one host.env
-#                          records, else the project's
-#       --terminal-setup   set up in the terminal (`istota-stack setup`) rather
-#                          than in a browser
-#     --local              Local VM install on an Apple silicon Mac (no root); takes
-#                          --tag and --signing-key too, with the same defaults, and
-#                          forwards every other flag to `istota-stack create`
-#                          (--workspace, --port, --cpus, ...); sets up in a
-#                          browser, or with --terminal-setup in the terminal
-#     --help               Show this help
-#   With no mode flag on a terminal you are asked to choose; with no mode flag
-#   and no terminal, --server is used.
-#
-# The server path does what host/cloud-init.yaml does: clones the repository
-# into /srv/app/istota/src, picks the newest release tag unless --tag names one,
-# verifies its signature against the key before running anything from it,
-# runs host/provision.sh, then `istota-stack update <tag>` (builds the
-# images), and starts the setup in a browser (`systemctl start
-# istota-setup`). It prints the address to open, the one-use setup code and
-# the certificate fingerprint, and `istota-stack setup-code` prints them
-# again. The setup installs the config, builds what it needs, provisions again
-# and starts the stack.
-#
-# With --terminal-setup it runs `istota-stack setup` (the wizard) instead, then
-# rebuilds if the config needs it, runs provision.sh again for host.env, and
-# `systemctl enable --now istota-stack`. Without a terminal that path stops
-# after the build and prints the rest.
-#
-# Environment overrides:
-#   ISTOTA_REPO_URL     Repo to clone (default: https://github.com/istota-project/istota.git)
-#   ISTOTA_REPO_BRANCH  Branch --local fetches the Mac scripts from when not run
-#                       from a checkout (default: main)
-#   ISTOTA_RAW_URL      Where --local fetches the Mac scripts when not run from a
-#                       checkout (default: raw.githubusercontent.com, this branch)
+# Istota installer. The usage is show_help's heredoc, not a comment: through
+# `curl | bash -s --`, $0 is the shell, so a comment cannot be read back.
+
+show_help() {
+    cat <<'EOF'
+Istota installer
+
+  Server      One istota install on a Debian 13 machine of its own (a VM, a
+              VPS or a bare-metal box): the Docker stack, with per-user
+              bubblewrap isolation, set up by host/provision.sh and run by
+              istota-stack. Needs root.
+
+  Local       Istota in a Lima VM on your Apple silicon Mac: the same stack as a
+              server, with a folder in your home (~/Istota) as its workspace.
+              Installs the Mac's istota-stack and istota into ~/.local/bin and
+              runs `istota-stack create`. Needs Lima (brew install lima); no root.
+
+  The standalone install (--standalone) was removed. An existing one moves
+  into the local VM with `istota-stack import-standalone`.
+
+Server (as root, on the machine that will run it):
+  curl -fsSL https://raw.githubusercontent.com/istota-project/istota/main/install.sh | sudo bash -s -- --server
+
+Local (WITHOUT sudo, on the Mac):
+  curl -fsSL https://raw.githubusercontent.com/istota-project/istota/main/install.sh | bash -s -- --local
+
+Both install the newest signed release (the highest vX.Y.Z tag), verified
+against the project's release key (host/release-signing-key.pub). --tag and
+--signing-key override them, for a specific release or a fork's releases.
+
+Usage:
+  install.sh [--server | --local] [other flags...]
+    --server             Server install (needs root, Debian 13)
+      --tag TAG          the signed release tag to install (or ISTOTA_RELEASE_TAG);
+                         default: the newest release
+      --signing-key KEY  the release signing key, one line of an SSH public key
+                         (or RELEASE_SIGNING_KEY); default: the one host.env
+                         records, else the project's
+      --terminal-setup   set up in the terminal (`istota-stack setup`) rather
+                         than in a browser
+    --local              Local VM install on an Apple silicon Mac (no root); takes
+                         --tag and --signing-key too, with the same defaults, and
+                         forwards every other flag to `istota-stack create`
+                         (--workspace, --port, --cpus, ...); sets up in a
+                         browser, or with --terminal-setup in the terminal
+    --help               Show this help
+  With no mode flag on a terminal you are asked to choose; with no mode flag
+  and no terminal, --server is used.
+
+The server path does what host/cloud-init.yaml does: clones the repository
+into /srv/app/istota/src, picks the newest release tag unless --tag names one,
+verifies its signature against the key before running anything from it,
+runs host/provision.sh, then `istota-stack update <tag>` (builds the
+images), and starts the setup in a browser (`systemctl start
+istota-setup`). It prints the address to open, the one-use setup code and
+the certificate fingerprint, and `istota-stack setup-code` prints them
+again. The setup installs the config, builds what it needs, provisions again
+and starts the stack.
+
+With --terminal-setup it runs `istota-stack setup` (the wizard) instead, then
+rebuilds if the config needs it, runs provision.sh again for host.env, and
+`systemctl enable --now istota-stack`. Without a terminal that path stops
+after the build and prints the rest.
+
+Environment overrides:
+  ISTOTA_REPO_URL     Repo to clone (default: https://github.com/istota-project/istota.git)
+  ISTOTA_REPO_BRANCH  Branch --local fetches the Mac scripts from when not run
+                      from a checkout (default: main)
+  ISTOTA_RAW_URL      Where --local fetches the Mac scripts when not run from a
+                      checkout (default: raw.githubusercontent.com, this branch)
+EOF
+}
 
 set -euo pipefail
 
@@ -89,10 +96,6 @@ error()   { echo -e "${_RED}ERROR:${_RESET} $*" >&2; }
 die()     { error "$@"; exit 1; }
 refuse_tag() { error "REFUSE: $*"; exit 65; }
 section() { echo; echo -e "${_BOLD}━━━ $* ━━━${_RESET}"; echo; }
-
-show_help() {
-    sed -n '2,/^$/s/^# \?//p' "$0"
-}
 
 # Parse only the flags this script cares about; everything else forwards to
 # `istota-stack create` on the local path.
