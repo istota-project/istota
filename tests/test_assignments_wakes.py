@@ -411,11 +411,17 @@ class TestOverlappingTicks:
 
 class TestOneFailingAssignmentDoesNotStopTheOthers:
     def test_a_bad_row_is_logged_and_skipped(self, config, caplog):
-        # An owner that cannot name a directory: `create_task` refuses it.
-        broken = _assignment(config, user_id="", next_wake_at=_iso(_now()), slug="broken")
+        broken = _assignment(config, next_wake_at=_iso(_now()), slug="broken")
         fine = _assignment(config, next_wake_at=_iso(_now()), slug="fine")
+        real = wakes._dispatch_one
 
-        created = _dispatch(config)
+        def dispatch_one(conn, cfg, assignment_id, *args):
+            if assignment_id == broken:
+                raise sqlite3.IntegrityError("a row that cannot be dispatched")
+            return real(conn, cfg, assignment_id, *args)
+
+        with patch.object(wakes, "_dispatch_one", dispatch_one):
+            created = _dispatch(config)
 
         assert [c.assignment_id for c in created] == [fine]
         assert _get(config, broken).state == "sleeping"

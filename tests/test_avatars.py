@@ -790,4 +790,6 @@ class TestDeleteProfile:
         user_profiles.delete_profile(db_path, "alice")
         monkeypatch.undo()
 
-        assert len(opened) == 1, f"delete_profile opened {len(opened)} connections"
+        # The removal archive's `rows.db` is another file, with no lock to wait on.
+        framework = [path for path in opened if Path(path).name == Path(db_path).name]
+        assert len(framework) == 1, f"delete_profile opened {len(framework)} connections"
