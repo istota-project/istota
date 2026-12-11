@@ -261,8 +261,9 @@ class TestSyncEngine:
         # Insert one row directly, then run sync — engine sees no row in
         # its check, but UNIQUE on (metric, measured_at, source) blocks
         # the second insert. Use the same measured_at the engine would
-        # produce (noon UTC of the date).
-        measured_at = garmin_sync._measured_at(date(2026, 5, 14))
+        # produce, with no day key and off the legacy noon-UTC stamp, so
+        # the dedup check misses it.
+        measured_at = garmin_sync._measured_at(date(2026, 5, 14), "America/New_York")
         with health_db.connect(ctx.db_path) as conn:
             health_db.insert_stat(
                 conn, metric="steps", value=9000.0, unit="steps",
@@ -273,6 +274,7 @@ class TestSyncEngine:
         adapter = _FakeAdapter(per_day={"2026-05-14": {"steps": {"totalSteps": 9000}}})
         res = garmin_sync.sync_garmin(
             ctx, fdb, days_back=1, today=date(2026, 5, 15), adapter=adapter,
+            user_tz="America/New_York",
         )
         assert res.inserted == 0
         assert res.skipped == 1
@@ -385,3 +387,105 @@ class TestSyncEngine:
         parsed = datetime.fromisoformat(row["measured_at"])
         assert parsed.date() == date(2026, 5, 14)
         assert parsed.hour == 12
+
+
+class TestLocalDayStamp:
+    """A Garmin day is stamped at noon in the user's zone (ISSUE-1181).
+
+    Noon UTC is the next day east of UTC+12, so Auckland saw every Garmin day
+    on the following date. Dedup is on the Garmin day, kept in ``source_ref``,
+    or the old noon-UTC stamp for rows written before.
+    """
+
+    @staticmethod
+    def _sync(ctx, fdb, user_tz, days_back=1):
+        adapter = _FakeAdapter(per_day={
+            "2026-05-13": {"steps": {"totalSteps": 8000}},
+            "2026-05-14": {"steps": {"totalSteps": 9000}},
+        })
+        return garmin_sync.sync_garmin(
+            ctx, fdb, days_back=days_back, today=date(2026, 5, 15),
+            adapter=adapter, user_tz=user_tz,
+        )
+
+    @pytest.mark.parametrize("zone", [
+        "Pacific/Auckland", "Pacific/Kiritimati", "Pacific/Pago_Pago", "UTC",
+    ])
+    def test_a_garmin_day_lands_on_its_own_local_date(self, tmp_path, fdb, zone):
+        from zoneinfo import ZoneInfo
+
+        ctx = _ctx(tmp_path)
+        gm.store_tokens(fdb, ctx.user_id, {"oauth1_token": "abc"})
+        self._sync(ctx, fdb, zone)
+        with health_db.connect(ctx.db_path) as conn:
+            (measured_at,) = conn.execute(
+                "SELECT measured_at FROM stats WHERE metric = 'steps'"
+            ).fetchone()
+        parsed = datetime.fromisoformat(measured_at)
+        assert parsed.utcoffset().total_seconds() == 0, measured_at
+        assert parsed.astimezone(ZoneInfo(zone)).date() == date(2026, 5, 14), measured_at
+
+    def test_a_resync_after_a_zone_change_adds_nothing(self, tmp_path, fdb):
+        ctx = _ctx(tmp_path)
+        gm.store_tokens(fdb, ctx.user_id, {"oauth1_token": "abc"})
+        self._sync(ctx, fdb, "Pacific/Auckland")
+        res = self._sync(ctx, fdb, "America/Los_Angeles")
+        assert (res.inserted, res.skipped) == (0, 1)
+
+    def test_a_row_stamped_before_the_fix_is_not_duplicated(self, tmp_path, fdb):
+        ctx = _ctx(tmp_path)
+        with health_db.connect(ctx.db_path) as conn:
+            for day, steps in (("2026-05-13", 8000.0), ("2026-05-14", 9000.0)):
+                health_db.insert_stat(
+                    conn, metric="steps", value=steps, unit="steps",
+                    measured_at=f"{day}T12:00:00+00:00", source="garmin",
+                )
+            conn.commit()
+        gm.store_tokens(fdb, ctx.user_id, {"oauth1_token": "abc"})
+        res = self._sync(ctx, fdb, "Pacific/Auckland", days_back=2)
+        assert (res.inserted, res.skipped) == (0, 2)
+        with health_db.connect(ctx.db_path) as conn:
+            rows = conn.execute(
+                "SELECT measured_at FROM stats ORDER BY measured_at"
+            ).fetchall()
+        assert [r["measured_at"] for r in rows] == [
+            "2026-05-13T12:00:00+00:00", "2026-05-14T12:00:00+00:00",
+        ]
+
+    def test_a_day_sharing_an_instant_with_another_day_is_kept(self, tmp_path, fdb):
+        """Apia and Pago Pago are a day apart, so 14 May at noon in one is
+        13 May at noon in the other: the same UTC instant."""
+        ctx = _ctx(tmp_path)
+        gm.store_tokens(fdb, ctx.user_id, {"oauth1_token": "abc"})
+        garmin_sync.sync_garmin(
+            ctx, fdb, days_back=1, today=date(2026, 5, 15), user_tz="Pacific/Apia",
+            adapter=_FakeAdapter(per_day={"2026-05-14": {"steps": {"totalSteps": 9000}}}),
+        )
+        res = garmin_sync.sync_garmin(
+            ctx, fdb, days_back=2, today=date(2026, 5, 15), user_tz="Pacific/Pago_Pago",
+            adapter=_FakeAdapter(per_day={"2026-05-13": {"steps": {"totalSteps": 8000}}}),
+        )
+        assert (res.inserted, res.errored) == (1, 0)
+        with health_db.connect(ctx.db_path) as conn:
+            rows = conn.execute(
+                "SELECT source_ref, value FROM stats ORDER BY source_ref"
+            ).fetchall()
+        assert [(r["source_ref"], r["value"]) for r in rows] == [
+            (20260513, 8000.0), (20260514, 9000.0),
+        ]
+
+
+class TestWebSyncZone:
+    def test_the_web_sync_reads_the_live_profile_zone(self, fdb):
+        """A zone saved after the web process loaded its config (ISSUE-1181)."""
+        from types import SimpleNamespace
+
+        from istota import user_profiles
+        from istota.config import Config, UserConfig
+        from istota.health.routes import _user_tz
+
+        config = Config(db_path=fdb, users={"alice": UserConfig(timezone="")})
+        user_profiles.ensure_profile(fdb, "alice", timezone="Pacific/Auckland")
+        request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(istota_config=config)))
+        assert _user_tz(request, "alice") == "Pacific/Auckland"
+        assert _user_tz(request, "bob") is None

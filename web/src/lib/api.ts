@@ -2818,7 +2818,8 @@ export interface HealthStat {
   id: number;
   measured_at: string;
   metric: string;
-  value: number;
+  /** Null for a NaN or infinity stored before the server refused them (ISSUE-1182). */
+  value: number | null;
   unit: string;
   source: string;
   source_ref?: number | null;
@@ -2852,7 +2853,8 @@ export interface Biomarker {
   panel_id: number;
   name: string;
   display_name: string | null;
-  value: number;
+  /** Null for a NaN or infinity stored before the server refused them (ISSUE-1182). */
+  value: number | null;
   unit: string;
   ref_range_low: number | null;
   ref_range_high: number | null;
