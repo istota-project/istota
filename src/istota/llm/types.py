@@ -114,6 +114,11 @@ class AssistantMessage:
     def text(self) -> str:
         return "\n".join(c.text for c in self.content if isinstance(c, TextContent))
 
+    @property
+    def failed(self) -> bool:
+        """An errored or aborted turn: a record of the failure, never sent back to a model."""
+        return self.stop_reason in ("error", "aborted")
+
 
 @dataclass
 class ToolResultMessage:

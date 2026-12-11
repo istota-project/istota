@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A native task that outgrows its context window recovers instead of failing.** After compacting, the native brain resent the failed turn as an empty assistant message, which model endpoints reject, so the task failed after paying for the summary. The failed turn is now left out.
 - **The native brain's estimated cost no longer counts cached prompt tokens twice.** Where the endpoint reports cache reads but no cost of its own (OpenAI, or a local server with configured prices), each cache read was priced at the full input rate and again at the cache-read rate, and could push a request onto a higher price tier. A task with a high cache hit rate showed several times its real cost, and an assignment's cost budget ran out early. The same double count made a long cached task compact its context well before the window was full.
 - **`istota-stack update` no longer moves a stack that follows main back to the last release.** With no tag it now leaves a deployment on a later commit than the newest release as it is, says so, and names `update --unsigned latest` and `update <tag>`. Before, it installed the release over every fix merged since.
 - **The browser stays down after `istota-stack down`.** The browser watchdog read the removed container as unhealthy, sent an alert and started the browser again two minutes later. It now does nothing while the stack's daemon is not running or there is no browser container.

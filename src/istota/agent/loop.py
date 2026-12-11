@@ -159,7 +159,7 @@ async def _run_loop(
             ctx.messages.append(message)
             new_messages.append(message)
 
-            if message.stop_reason in ("error", "aborted"):
+            if message.failed:
                 await emit(AgentEvent(type="turn_end", message=message, tool_results=[]))
                 await emit(
                     AgentEvent(

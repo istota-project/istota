@@ -145,8 +145,8 @@ def estimate_context_tokens(messages: list) -> tuple[int, int | None]:
 
     for i in range(len(messages) - 1, -1, -1):
         msg = messages[i]
-        if hasattr(msg, "usage") and hasattr(msg, "stop_reason"):
-            if msg.stop_reason not in ("error", "aborted") and msg.usage.total_tokens > 0:
+        if isinstance(msg, AssistantMessage):
+            if not msg.failed and msg.usage.total_tokens > 0:
                 last_usage_idx = i
                 last_usage_tokens = msg.usage.total_tokens
                 break
