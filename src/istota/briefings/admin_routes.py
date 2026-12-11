@@ -168,8 +168,10 @@ def _personal_delete_check(conn, config, actor, briefing_id, confirm):
 
 def _personal_delete(conn, config, actor, briefing_id):
     briefing = _personal(conn, briefing_id)
-    # The owner's own delete, so blocks, sources and the archive go the same way.
-    if not user_briefings.delete_briefing_by_id(config.db_path, briefing.user_id, briefing_id):
+    # The owner's own delete, so blocks, sources and the archive go the same way,
+    # plus the hold's cancelling of queued and retrying runs.
+    if not user_briefings.delete_briefing_by_id(config.db_path, briefing.user_id, briefing_id,
+                                                cancel_queued=True):
         raise _not_found()
     _log("delete", "personal", briefing_id, briefing.user_id, actor)
     _notify(conn, config, actor, [briefing.user_id], action="delete", kind="personal",

@@ -2,9 +2,8 @@
 
 Three halves, each against the image as built:
 
-- **The image** carries the mount point `/app/plugins` and the `.pth` that puts
-  `/app/plugins/installed/site` on the venv's path, and with nothing bound the
-  path is absent from `sys.path`.
+- **The image** carries the mount point `/app/plugins` and no `.pth` naming the
+  tree, so `/app/plugins/installed/site` is on no interpreter's path (#1257).
 - **The sync one-shot** is `host/istota-stack`'s `PLUGINS_SYNC_SH`, read out of
   the script by bash rather than retyped here, so the two cannot drift. It runs
   as `plugins sync` runs it: through `istota-drop`, `ISTOTA_SECRETS_DIR` set to
@@ -12,15 +11,16 @@ Three halves, each against the image as built:
   writable at `/plugins-out`, and the wheel as its argument. On top of that the
   root is read-only with `/tmp` the only scratch space and there is no network,
   which is the question this file settles for `uv pip install --target`. It is
-  run twice, because a re-sync runs with the live tree on `sys.path` and
+  run twice, because a re-sync installs what the live tree holds and
   `check-tree` must not read that tree as a shadow of the one it checks.
 - **The synced tree loads**: bound read-only at `/app/plugins`, `istota-skill
   skills list` shows the plugin with `origin: "plugin"`, doctor's
-  `skills.plugins` lists it, and its CLI answers.
+  `skills.plugins` lists it, and its CLI answers, while a plain interpreter of
+  the venv, which is what the web process is, cannot import its package.
 
 Negative control: `scripts/test-image-negative-control.sh plugins` builds the
-image without the `.pth` and requires the loading half red and the sync half
-green.
+image with the old `.pth` put back and requires the two absence witnesses red
+and the sync and loading witnesses green.
 """
 
 from __future__ import annotations
@@ -54,7 +54,6 @@ pytestmark = pytest.mark.image
 # Literals, not imported from the code under test.
 PLUGINS = "/app/plugins"
 SITE = "/app/plugins/installed/site"
-PTH = "istota-plugins.pth"
 CONFIG = "/tmp/data/config/config.toml"
 SETUP = "istota setup --yes --data-dir /tmp/data --user testuser >/tmp/setup.log 2>&1 || { cat /tmp/setup.log; exit 1; }"
 
@@ -95,13 +94,14 @@ class TestTheImage:
         out = assert_ok(sh(istota_image, f"test -d {PLUGINS} && ls -A {PLUGINS}"), f"ls {PLUGINS}")
         assert out.strip() == ""
 
-    def test_the_pth_names_the_synced_tree_alone(self, istota_image):
+    def test_no_pth_names_the_plugins_tree(self, istota_image):
         out = assert_ok(
-            sh(istota_image, "cat \"$(/app/.venv/bin/python -c "
-                             "'import sysconfig; print(sysconfig.get_path(\"purelib\"))')\"/" + PTH),
-            f"cat {PTH}",
+            sh(istota_image, "purelib=\"$(/app/.venv/bin/python -c "
+                             "'import sysconfig; print(sysconfig.get_path(\"purelib\"))')\"; "
+                             f"grep -l {PLUGINS} \"$purelib\"/*.pth || true"),
+            "grep the venv's .pth files",
         )
-        assert out.splitlines() == [SITE]
+        assert out.strip() == ""
 
     def test_with_nothing_bound_the_path_is_not_on_sys_path(self, istota_image):
         out = assert_ok(
@@ -136,7 +136,7 @@ class TestTheSyncOneShot:
         assert out.strip() == "", f"writable by others in the synced tree:\n{out}"
 
     def test_a_second_sync_with_the_tree_live_succeeds(self, istota_image, synced):
-        """The live `site` is on `sys.path` in the one-shot; check-tree must leave it out."""
+        """A re-sync installs what the live `site` holds; check-tree must not count it as the venv."""
         again = run_plugins_sync(istota_image, synced)
         assert_ok(again, "the second plugins sync one-shot")
         assert sorted(p.name for p in (synced / "installed").iterdir()) == ["site"]
@@ -176,6 +176,19 @@ class TestTheSyncedTreeLoads:
         )
         assert results["skills.plugins.wheels"]["status"] == "ok", results
         assert all(result["status"] == "ok" for result in results.values()), results
+
+    def test_a_plain_interpreter_cannot_import_the_plugin(self, istota_image, synced):
+        """#1257: the web process is a plain interpreter of the venv, and a plugin
+        named after one of its dependencies' optional imports ran in it."""
+        out = assert_ok(
+            with_plugins(
+                istota_image, synced,
+                f"test -d {SITE}/{WHEEL_PACKAGE} && "
+                f"/app/.venv/bin/python -P -c 'import {WHEEL_PACKAGE}' 2>&1 | tail -n 1",
+            ),
+            "import the plugin in a plain interpreter",
+        )
+        assert out.strip() == f"ModuleNotFoundError: No module named '{WHEEL_PACKAGE}'"
 
     def test_its_cli_runs_as_a_direct_run(self, istota_image, synced):
         out = assert_ok(

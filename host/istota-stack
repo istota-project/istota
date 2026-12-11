@@ -1881,8 +1881,25 @@ cmd_rollback() {
 
 # Every credential file compose declares, empty where it does not exist yet:
 # compose refuses to start a service whose secret file is missing, before
-# anything in a container could write one.
-GENERATED_SECRET=istota_browser_api_token
+# anything in a container could write one. These are the ones no person
+# supplies (setup_wizard.GENERATED_SECRETS).
+GENERATED_SECRETS="istota_browser_api_token istota_browser_vnc_password"
+
+is_generated_secret() {
+    case " ${GENERATED_SECRETS} " in *" $1 "*) return 0 ;; esac
+    return 1
+}
+
+# A new value for a generated secret, on stdout. The VNC password is eight
+# letters and digits, all VNC reads, as setup_wizard.new_vnc_password makes it.
+generated_secret_value() {
+    case "$1" in
+        istota_browser_vnc_password)
+            python3 -I -c 'import secrets, string; a = string.ascii_letters + string.digits; print("".join(secrets.choice(a) for _ in range(8)))' ;;
+        *)
+            python3 -I -c 'import secrets; print(secrets.token_hex(32))' ;;
+    esac
+}
 
 secret_names() {
     # Names are [a-z0-9_] only; the single quotes are sed's, not the shell's.
@@ -1898,13 +1915,19 @@ warn_unread_secrets() {
     now=" $( (secret_names 2>/dev/null || true) | tr '\n' ' ') "
     for name in $declared; do
         case "$now" in *" ${name} "*) continue ;; esac
-        [ "$name" = "$GENERATED_SECRET" ] && continue
+        # Nobody chose the token and an older release runs without one. The VNC
+        # password is named: without it the console on 6080 has none (#1245).
+        [ "$name" = istota_browser_api_token ] && continue
         if [ -n "$(find -P "${SECRETS_DIR}/${name}" -maxdepth 0 -type f -size +0 2>/dev/null)" ]; then
             unread="${unread} ${name}"
         fi
     done
     [ -z "$unread" ] && return 0
     echo "[istota-stack] WARNING: ${release} does not read the secret files${unread}. Their values are kept, but nothing uses them until an update past ${release}." >&2
+    case " ${unread} " in
+        *" istota_browser_vnc_password "*)
+            echo "[istota-stack] WARNING: under ${release} the browser console (port 6080) asks for no password unless .env sets VNC_PASSWORD." >&2 ;;
+    esac
 }
 
 ensure_secret_files() {
@@ -1916,11 +1939,11 @@ ensure_secret_files() {
     request='{"secrets": {'
     for name in $(secret_names); do
         value=null
-        # The one no person supplies. The value stays on the stdin below, out of
+        # The ones no person supplies. The value stays on the stdin below, out of
         # every argv. A new one reaches a running stack when the stack restarts.
-        if [ "$name" = "$GENERATED_SECRET" ] \
+        if is_generated_secret "$name" \
             && [ -z "$(find -P "${SECRETS_DIR}/${name}" -maxdepth 0 -type f -size +0 2>/dev/null)" ]; then
-            value="\"$(python3 -I -c 'import secrets; print(secrets.token_hex(32))')\"" || return 1
+            value="\"$(generated_secret_value "$name")\"" || return 1
         fi
         request="${request}\"${name}\": ${value}, "
     done

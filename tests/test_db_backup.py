@@ -445,8 +445,10 @@ class TestStagedSnapshotAndManifest:
 
         results = db_backup.backup_databases(cfg, today="2026-07-12")
         assert next(r for r in results if r["label"] == "location:alice")["status"] == "ok"
-        assert copied == []
+        # The framework snapshot is read for its creation id (ISSUE-1144).
+        assert [p.name for p in copied] == ["istota.db.gz"]
         assert not [p for p in opened if p.is_relative_to(root)]
+        copied.clear()
 
         _empty_places(path)
         results = db_backup.backup_databases(cfg, today="2026-07-13")
@@ -470,7 +472,11 @@ class TestStagedSnapshotAndManifest:
         loc = next(r for r in results if r["label"] == "location:alice")
         assert loc["status"] == "suspect"
         assert loc["prior_rows"] == 1
-        assert copied == [root / "2026-07-11" / "alice" / "location.db.gz"]
+        # The framework snapshot too, read for its creation id (ISSUE-1144).
+        assert copied == [
+            root / "2026-07-11" / "framework" / "istota.db.gz",
+            root / "2026-07-11" / "alice" / "location.db.gz",
+        ]
         assert not [p for p in opened if p.is_relative_to(root)]
 
     def test_a_user_named_like_the_copy_does_not_collide(self, tmp_path, monkeypatch):

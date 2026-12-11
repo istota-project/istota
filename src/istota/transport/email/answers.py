@@ -111,7 +111,8 @@ def read_answer(conn, user_id: str, email) -> MailAnswer | DraftsAnswer | None:
     is something anyone can write.
     """
     from istota.commands import (
-        _COMMAND_ALIASES, parse_command, parse_confirm_words, parse_drafts_words,
+        canonical_command_name, parse_command, parse_confirm_words,
+        parse_drafts_words,
     )
 
     text = email_threads.new_text(email.body)
@@ -125,7 +126,7 @@ def read_answer(conn, user_id: str, email) -> MailAnswer | DraftsAnswer | None:
     command = parse_command(first)
     if command is not None:
         name, args = command
-        canonical = _COMMAND_ALIASES.get(name, name)
+        canonical = canonical_command_name(first)
         if canonical == "drafts":
             parsed = parse_drafts_words(args)
             if isinstance(parsed, str):

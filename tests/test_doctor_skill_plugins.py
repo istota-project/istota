@@ -29,6 +29,7 @@ from istota.doctor import (
     check_skill_plugins,
     run_checks,
 )
+from istota.lib import skill_module
 from istota.lib.skill_module import normalize_dist_name, wheel_dist_name
 from tests.support.plugin_fixture import build_plugins
 
@@ -208,13 +209,27 @@ class TestTheImportProbe:
 
         assert result.status == OK
         argv, kwargs = seen[0]
-        assert argv == [sys.executable, "-P", "-c", f"import {plugin.package}"]
+        assert argv == [
+            sys.executable, "-P", "-m", "istota.lib.skill_module", "import",
+            skill_module.PLUGIN_SITE_DIR, plugin.package,
+        ]
         assert kwargs["timeout"] == doctor.PLUGIN_IMPORT_TIMEOUT
         env = kwargs["env"]
         assert set(env) <= set(PLUGIN_IMPORT_ENV)
         assert "ISTOTA_SECRET_KEY" not in env
         assert env["PYTHONPATH"] == str(plugin.site)
         assert env["PATH"] == "/usr/bin:/bin"
+
+    def test_it_imports_from_the_synced_tree_on_no_path(self, plugin_builder, monkeypatch):
+        """#1257: the tree is on no interpreter's path, so the child adds it."""
+        from istota.skills._loader import _reset_plugin_cache
+
+        plugin = plugin_builder.installed(activate=False)
+        monkeypatch.setattr(skill_module, "PLUGIN_SITE_DIR", str(plugin.site))
+        monkeypatch.delenv("PYTHONPATH", raising=False)
+        _reset_plugin_cache()
+        results = _by_name(check_skill_plugin_imports(Config(), True))
+        assert results[f"skills.plugin_imports.{plugin.skill}"].status == OK, results
 
     def test_probe_off_spawns_nothing(self, plugin_builder, monkeypatch):
         plugin_builder.installed()

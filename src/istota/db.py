@@ -150,6 +150,8 @@ class Task:
     briefing_name: str | None = None
     queue: str = "foreground"
     confirmed_at: str | None = None
+    # Claims since the last confirmation; 1 is the confirmed re-run's own.
+    confirmed_claims: int = 0
     selected_skills: str | None = None  # JSON array of skill names
     model: str | None = None  # Per-task model override; empty/None = use config default
     effort: str | None = None  # Per-task effort override; empty/None = use config default
@@ -1354,6 +1356,13 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
     _add_columns(conn, "tasks", {"host_absent": "INTEGER NOT NULL DEFAULT 0"})
     # #675. Nothing to backfill: no earlier task could decline.
     _add_columns(conn, "tasks", {"declinable": "INTEGER NOT NULL DEFAULT 0"})
+    # ISSUE-1188; see schema.sql. A confirmed row already locked or running
+    # has had its re-run's claim, so its next one purges.
+    if _add_columns(conn, "tasks", {"confirmed_claims": "INTEGER NOT NULL DEFAULT 0"}):
+        conn.execute(
+            "UPDATE tasks SET confirmed_claims = 1 "
+            "WHERE confirmed_at IS NOT NULL AND status IN ('locked', 'running')"
+        )
     # ISSUE-1125. A row refused before this reads as connected until its next refresh.
     _add_columns(conn, "google_oauth_tokens", {"refused_at": "TEXT", "refused_reason": "TEXT"})
     # ISSUE-1207. NULL is a token minted for the whole stored grant, which every
@@ -1468,6 +1477,7 @@ CREATE TABLE IF NOT EXISTS credential_task_grants (
     _migrate_egress_retire_subjects(conn)
     _migrate_departed_room_members(conn)
     _migrate_assignment_home_room(conn)
+    _migrate_task_completed_at(conn)
     # And then the inbox's one-shot seed, which needs that table to exist. It
     # takes a transaction of its own, so it commits whatever the migrations
     # above left open first (ISSUE-261); nothing after it depends on the
@@ -1899,7 +1909,7 @@ _TASK_COLUMNS = (
     "output_target, talk_message_id, talk_response_id, reply_to_talk_id, "
     "reply_to_content, reply_to_message_id, "
     "guest_participant_id, audience, about_room_token, host_absent, declinable, heartbeat_silent, skip_log_channel, scheduled_job_id, "
-    "briefing_name, queue, confirmed_at, selected_skills, model, effort, model_used, "
+    "briefing_name, queue, confirmed_at, confirmed_claims, selected_skills, model, effort, model_used, "
     "brain, provider, model_namespace, talk_delivery_token, skill, skill_args, whatsapp_confirmation_request_id, "
     "assignment_id, incognito"
 )
@@ -1953,6 +1963,7 @@ def _row_to_task(row: sqlite3.Row) -> Task:
         briefing_name=row["briefing_name"],
         queue=row["queue"],
         confirmed_at=row["confirmed_at"],
+        confirmed_claims=row["confirmed_claims"],
         selected_skills=row["selected_skills"],
         model=row["model"],
         effort=row["effort"],
@@ -2065,74 +2076,13 @@ def claim_task(
             heartbeat — how long last_heartbeat may go silent before the worker is
             presumed dead. Small (a few missed pings); independent of the timeout.
     """
-    # First, fail old stale locks (created too long ago to be worth retrying)
-    conn.execute(
-        """
-        UPDATE tasks
-        SET status = 'failed', error = 'Task too old to retry (stale lock)',
-            locked_at = NULL, locked_by = NULL
-        WHERE status = 'locked'
-        AND locked_at < datetime('now', '-30 minutes')
-        AND created_at < datetime('now', ? || ' minutes')
-        """,
-        (f"-{max_retry_age_minutes}",),
-    )
-
-    # Release recent stale locks (younger tasks get retried)
-    conn.execute(
-        """
-        UPDATE tasks
-        SET status = 'pending', locked_at = NULL, locked_by = NULL
-        WHERE status = 'locked'
-        AND locked_at < datetime('now', '-30 minutes')
-        AND created_at >= datetime('now', ? || ' minutes')
-        """,
-        (f"-{max_retry_age_minutes}",),
-    )
-
-    # Fail old stuck 'running' tasks (too old to be worth retrying)
-    conn.execute(
-        f"""
-        UPDATE tasks
-        SET status = 'failed', error = 'Task too old to retry (stuck running)',
-            worker_pid = NULL
-        WHERE status = 'running'
-        AND {_STUCK_RUNNING_PREDICATE}
-        AND created_at < datetime('now', ? || ' minutes')
-        """,
-        (*_stuck_running_params(heartbeat_stuck_minutes, stuck_running_minutes),
-         f"-{max_retry_age_minutes}"),
-    )
-
-    # Release recent stuck 'running' tasks for retry. Clear last_heartbeat too:
-    # leaving the dead worker's stale heartbeat on the row would keep the
-    # _STUCK_RUNNING_PREDICATE firing after the next worker re-claims and re-runs
-    # it, letting a second concurrent claimer re-steal it (duplicate execution).
-    conn.execute(
-        f"""
-        UPDATE tasks
-        SET status = 'pending', started_at = NULL, locked_at = NULL, locked_by = NULL,
-            last_heartbeat = NULL, worker_pid = NULL, attempt_count = attempt_count + 1
-        WHERE status = 'running'
-        AND {_STUCK_RUNNING_PREDICATE}
-        AND created_at >= datetime('now', ? || ' minutes')
-        AND attempt_count < max_attempts
-        """,
-        (*_stuck_running_params(heartbeat_stuck_minutes, stuck_running_minutes),
-         f"-{max_retry_age_minutes}"),
-    )
-
-    # Mark stuck 'running' tasks as failed if they've exhausted retries
-    conn.execute(
-        f"""
-        UPDATE tasks
-        SET status = 'failed', error = 'Task stuck in running state - worker may have crashed',
-            worker_pid = NULL
-        WHERE status = 'running'
-        AND {_STUCK_RUNNING_PREDICATE}
-        AND attempt_count >= max_attempts
-        """,
-        _stuck_running_params(heartbeat_stuck_minutes, stuck_running_minutes),
+    # The same recovery the scheduler runs on its own, so a claim never fails a
+    # row differently from it: one copy left `completed_at` NULL, and retention
+    # never reaped what it failed (ISSUE-1171).
+    fail_stuck_locked_running_tasks(
+        conn, max_retry_age_minutes,
+        stuck_running_minutes=stuck_running_minutes,
+        heartbeat_stuck_minutes=heartbeat_stuck_minutes,
     )
 
     # Atomically claim a task (optionally filtered by user_id and/or queue).
@@ -2168,7 +2118,8 @@ def claim_task(
         f"""
         UPDATE tasks
         SET status = 'locked', locked_at = datetime('now'), locked_by = ?,
-            last_heartbeat = NULL, started_at = NULL
+            last_heartbeat = NULL, started_at = NULL,
+            confirmed_claims = confirmed_claims + (confirmed_at IS NOT NULL)
         WHERE id = (
             SELECT id FROM tasks
             WHERE {where_clause}
@@ -2632,6 +2583,7 @@ def confirm_task(conn: sqlite3.Connection, task_id: int) -> None:
         UPDATE tasks
         SET status = 'pending',
             confirmed_at = datetime('now'),
+            confirmed_claims = 0,
             updated_at = datetime('now')
         WHERE id = ? AND status = 'pending_confirmation'
         """,
@@ -2647,6 +2599,7 @@ def cancel_task(conn: sqlite3.Connection, task_id: int) -> None:
         """
         UPDATE tasks
         SET status = 'cancelled',
+            completed_at = datetime('now'),
             updated_at = datetime('now')
         WHERE id = ?
         """,
@@ -2676,7 +2629,8 @@ def cancel_pending_confirmations(
         for row in held:
             close_task_questions(conn, row[0])
             conn.execute(
-                "UPDATE tasks SET status = 'cancelled', updated_at = datetime('now') "
+                "UPDATE tasks SET status = 'cancelled', completed_at = datetime('now'), "
+                "updated_at = datetime('now') "
                 "WHERE id = ? AND status = 'pending_confirmation'", (row[0],),
             )
         return len(held)
@@ -9304,6 +9258,39 @@ def _migrate_assignment_home_room(conn: sqlite3.Connection) -> None:
     )
 
 
+def _migrate_task_completed_at(conn: sqlite3.Connection) -> None:
+    """Give a terminal task stranded with no `completed_at` the migration time.
+
+    Cancels, expired confirmations and claim-time failures were written without
+    it, and `cleanup_old_tasks` never matches a NULL, so those rows were kept
+    forever (ISSUE-1171). The migration time, not `updated_at`, so they age out
+    on the normal retention schedule from the upgrade rather than all at once
+    on the next cleanup. Sets only NULLs and deletes nothing. Once, under
+    `task_completed_at_v1`.
+    """
+    try:
+        if conn.execute(
+            "SELECT 1 FROM _migration_state WHERE name = 'task_completed_at_v1'"
+        ).fetchone():
+            return
+    except sqlite3.OperationalError:
+        return
+
+    has_tasks = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'tasks'"
+    ).fetchone()
+    if has_tasks:
+        conn.execute(
+            "UPDATE tasks SET completed_at = datetime('now') "
+            "WHERE completed_at IS NULL AND status IN ('completed', 'failed', 'cancelled')"
+        )
+    # No tasks table: a fresh install, created by schema.sql with no rows.
+
+    conn.execute(
+        "INSERT OR IGNORE INTO _migration_state (name) VALUES ('task_completed_at_v1')"
+    )
+
+
 def _whatsapp_former_host(conn: sqlite3.Connection, room_token: str, user_id: str) -> bool:
     """A D14 room keeps its host's membership: the host left, the room archived."""
     room = get_room(conn, room_token)
@@ -10414,6 +10401,45 @@ def _next_id_sql(table: str) -> str:
 
 _NEXT_MESSAGE_ID = _next_id_sql("messages")
 _NEXT_MESSAGE_DELETION_ID = _next_id_sql("message_deletions")
+
+
+#: The framework database's creation id (ISSUE-1144): a random id stamped once,
+#: never changed by init, so a database recreated over a lost one reads as a
+#: different database to the backup guard however many rows it holds.
+#: `schema.sql` runs the same statements on every init, which is what stamps
+#: an existing database the first time a release with it starts.
+CREATION_ID_DDL = (
+    """CREATE TABLE IF NOT EXISTS db_creation (
+    id          INTEGER PRIMARY KEY CHECK (id = 1),
+    creation_id TEXT NOT NULL,
+    stamped_at  TEXT NOT NULL DEFAULT (datetime('now'))
+)""",
+    "INSERT OR IGNORE INTO db_creation (id, creation_id) VALUES (1, lower(hex(randomblob(16))))",
+)
+
+#: A new id for a byte copy of another database; the test template's copies.
+RESTAMP_CREATION_ID = (
+    "UPDATE db_creation SET creation_id = lower(hex(randomblob(16))), "
+    "stamped_at = datetime('now') WHERE id = 1"
+)
+
+
+def read_creation_id(conn: sqlite3.Connection) -> str | None:
+    """The database's creation id, or None for one no release with it has
+    initialised (or that is not an istota framework database at all)."""
+    try:
+        row = conn.execute("SELECT creation_id FROM db_creation WHERE id = 1").fetchone()
+    except sqlite3.DatabaseError:
+        return None
+    return row[0] if row else None
+
+
+def stamp_creation_id(conn: sqlite3.Connection) -> str:
+    """Stamp a creation id if the database has none, and return its id.
+    The caller commits."""
+    for statement in CREATION_ID_DDL:
+        conn.execute(statement)
+    return read_creation_id(conn)
 
 
 def _migrate_id_high_water(conn: sqlite3.Connection) -> None:
@@ -12270,6 +12296,7 @@ def expire_stale_confirmations(conn: sqlite3.Connection, timeout_minutes: int) -
         UPDATE tasks
         SET status = 'cancelled',
             error = 'Confirmation request timed out',
+            completed_at = datetime('now'),
             updated_at = datetime('now')
         WHERE status = 'pending_confirmation'
         AND updated_at < datetime('now', '-' || ? || ' minutes')
@@ -12350,8 +12377,8 @@ def fail_stuck_locked_running_tasks(
 ) -> list[dict]:
     """Fail or release tasks stuck in 'locked' or 'running' state.
 
-    This mirrors the recovery logic in claim_task() but runs independently
-    so stuck tasks are cleaned up even when no new tasks are being claimed.
+    claim_task() runs this before every claim, and the scheduler runs it on
+    its own so stuck tasks are cleaned up even when nothing is being claimed.
     See claim_task() for ``stuck_running_minutes`` / ``heartbeat_stuck_minutes``
     (ISSUE-112).
 
@@ -12484,7 +12511,8 @@ def recover_orphaned_tasks(
         """
         UPDATE tasks
         SET status = 'cancelled', error = 'Cancelled by user',
-            worker_pid = NULL, updated_at = datetime('now')
+            worker_pid = NULL, completed_at = datetime('now'),
+            updated_at = datetime('now')
         WHERE status IN ('running', 'locked') AND cancel_requested = 1
         RETURNING id, user_id, conversation_token, source_type
         """
@@ -13405,6 +13433,11 @@ def track_istota_file_task(
         (user_id, content_hash, original_line, normalized_content, file_path, task_id),
     )
     return cursor.fetchone()[0]
+
+
+def delete_istota_file_task(conn: sqlite3.Connection, istota_task_id: int) -> None:
+    """Drop a finished run's row, so the same text can be tracked again (#1174)."""
+    conn.execute("DELETE FROM istota_file_tasks WHERE id = ?", (istota_task_id,))
 
 
 def get_istota_file_task(conn: sqlite3.Connection, istota_task_id: int) -> IstotaFileTask | None:

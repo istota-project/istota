@@ -3114,8 +3114,15 @@ def check_subscription_usage(config: "Config", probe: bool) -> CheckResult:
     # Worst first, and all of them: "5-hour at 12%, weekly at 94%" and "5-hour at
     # 94%, weekly at 12%" call for different operator responses, and this one
     # line is the whole of what a terminal reader sees.
-    windows = sorted(snapshot.windows, key=lambda w: w.percent, reverse=True)
-    detail = "; ".join(_usage_window(w) for w in windows)
+    # A window that reset after the reading was taken is listed last and never
+    # judged: its percent is the old window's (ISSUE-1244).
+    judged = sorted(
+        (w for w in snapshot.windows if not w.reset_since_read),
+        key=lambda w: w.percent,
+        reverse=True,
+    )
+    reset = [w for w in snapshot.windows if w.reset_since_read]
+    detail = "; ".join(_usage_window(w) for w in judged + reset)
     if stale_note:
         # Inside `stale_after` the status is still what the numbers say — that
         # threshold is the whole point of the setting — but the line has to
@@ -3133,7 +3140,7 @@ def check_subscription_usage(config: "Config", probe: bool) -> CheckResult:
     # `high` is what turns the dashboard tile red and doctor has no third colour.
     # `min` reproduces both rows including an inverted pair, which the loader
     # corrects but which a config reaching the dataclass some other way would not.
-    if windows[0].percent >= min(warn_at, high_at):
+    if judged and judged[0].percent >= min(warn_at, high_at):
         from .brain._fallback import effective_fallback_kind
 
         fallback_kind = effective_fallback_kind(config.brain)
@@ -3160,6 +3167,8 @@ def _usage_error(snapshot: "UsageSnapshot") -> str:
 
 
 def _usage_window(window: "UsageWindow") -> str:
+    if window.reset_since_read:
+        return f"{window.label} reset, not read since"
     text = f"{window.label} at {window.percent:g}%"
     if window.resets_in_seconds is None:
         # No reset scheduled, or an unparseable one. A terminal line is better
@@ -8271,8 +8280,8 @@ def check_skill_plugins(
     something the operator installed is not running.
 
     **The wheel comparison covers what discovery cannot see.**
-    ``importlib.metadata`` returns only the first distribution of a name on
-    ``sys.path``, and the plugins directory comes last, so a plugin whose
+    Discovery keeps only the first distribution of a name across
+    ``sys.path`` and then the plugins directory, so a plugin whose
     distribution the image's venv already has is invisible: no entry point
     and no problem. A wheel in ``wheel_dir`` (default ``PLUGIN_WHEEL_DIR``)
     whose distribution produced neither is a FAIL. No result when the
@@ -8357,7 +8366,8 @@ def check_skill_plugin_imports(config: "Config", probe: bool) -> CheckResult | l
     Discovery locates a plugin without importing it, so a missing dependency
     (a wheel is installed ``--no-deps``) or an ``__init__`` that raises shows
     first when a task spawns the CLI. This imports each one with
-    ``sys.executable -P -c "import <module>"`` under ``PLUGIN_IMPORT_TIMEOUT``,
+    ``lib/skill_module.plugin_import_argv``, the synced tree on the child's
+    path as a CLI run has it, under ``PLUGIN_IMPORT_TIMEOUT``,
     with an environment of ``PLUGIN_IMPORT_ENV`` alone, because the child runs
     the plugin's top-level code and the daemon's environment holds the master
     key. ``-P`` keeps the working directory off ``sys.path``.
@@ -8367,7 +8377,7 @@ def check_skill_plugin_imports(config: "Config", probe: bool) -> CheckResult | l
     the plugin is loaded and its CLI will fail with the same error, which the
     proxy returns to the task.
     """
-    from .lib.skill_module import valid_plugin_value  # noqa: PLC0415
+    from .lib.skill_module import plugin_import_argv, valid_plugin_value  # noqa: PLC0415
 
     name = "skills.plugin_imports"
     if not probe:
@@ -8388,7 +8398,7 @@ def check_skill_plugin_imports(config: "Config", probe: bool) -> CheckResult | l
         if not valid_plugin_value(module):
             results.append(CheckResult(result_name, SKIP, "not a single package name; not imported"))
             continue
-        ran = _run([sys.executable, "-P", "-c", f"import {module}"],
+        ran = _run(plugin_import_argv(module),
                    timeout=PLUGIN_IMPORT_TIMEOUT, env=env)
         if ran is None:
             results.append(CheckResult(

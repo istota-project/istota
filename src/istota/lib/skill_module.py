@@ -19,13 +19,24 @@ would take the ``Channels/<token>`` bind with it.
 
 :func:`check_tree` and ``python -m istota.lib.skill_module check-tree DIR`` are
 what ``istota-stack plugins sync`` runs, in its one-shot, on the tree it has
-just installed and before that tree becomes the one the venv reads.
+just installed and before that tree becomes the synced one.
+
+**The synced tree is on no interpreter's path** (#1257). Discovery reads it by
+name (:func:`plugin_entry_points`, :func:`find_plugin_spec`), and only what
+runs a plugin adds it to ``sys.path``: a plugin's CLI through the ``run`` verb
+:func:`skill_argv` builds, the daemon's hook dispatch through
+:func:`add_plugin_path`, and doctor's import probe through ``import``. The web
+process loads the skill index and so cannot import a plugin by any name, an
+optional import of one of its dependencies included.
 """
 
+import importlib
 import importlib.machinery
 import importlib.metadata
+import importlib.util
 import os
 import re
+import runpy
 import sys
 from collections.abc import Iterable
 from pathlib import Path
@@ -33,8 +44,11 @@ from pathlib import Path
 #: The entry-point group a plugin registers in.
 PLUGIN_GROUP = "istota.skills"
 
-#: Where the image's venv finds the synced plugins: the one line of the
-#: `istota-plugins.pth` the Dockerfile writes, held equal by tests/test_docker_plugins.py.
+#: This module, as the ``run`` and ``import`` verbs are reached.
+_SELF = "istota.lib.skill_module"
+
+#: Where the synced plugins are in the image: `docker-compose.plugins.yml` binds
+#: the stack's `plugins/` at `/app/plugins`, held equal by tests/test_docker_plugins.py.
 PLUGIN_SITE_DIR = "/app/plugins/installed/site"
 
 #: A skill name: what `cron_loader` accepts in `command: istota-skill <name>`.
@@ -71,9 +85,9 @@ def plugin_name_problem(name: object) -> str | None:
     return None
 
 
-#: What `site` imports by itself at interpreter start, after the `.pth` has put
-#: the plugins tree on the path: a package of either name would run in every
-#: process, web included (#1238).
+#: What `site` imports by itself at interpreter start. The tree is on no path
+#: at start any more (#1257), but a package of either name would run in every
+#: process that had it there, web included (#1238), so the names stay refused.
 STARTUP_HOOK_MODULES = frozenset({"sitecustomize", "usercustomize"})
 
 
@@ -112,6 +126,66 @@ def bundled_skill_module(name: str) -> str:
     return f"istota.skills.{name}"
 
 
+def _is_istota_module(module: str) -> bool:
+    return module.split(".", 1)[0] == "istota"
+
+
+def add_plugin_path(site_dir: str | None = None) -> None:
+    """Append the synced tree to this process's ``sys.path``, once.
+
+    Only for a process that runs plugin code: last, as the `.pth` that used
+    to put it on every interpreter's path did, so the venv's modules win.
+    """
+    path = PLUGIN_SITE_DIR if site_dir is None else site_dir
+    if path not in sys.path:
+        sys.path.append(path)
+
+
+def plugin_search_path() -> list[str]:
+    """``sys.path`` with the synced tree last, for reading plugins without importing one."""
+    if PLUGIN_SITE_DIR in sys.path:
+        return list(sys.path)
+    return [*sys.path, PLUGIN_SITE_DIR]
+
+
+def plugin_entry_points() -> list[importlib.metadata.EntryPoint]:
+    """The ``istota.skills`` entry points on ``sys.path`` and in the synced tree.
+
+    The first distribution of a normalized name wins, as with
+    ``importlib.metadata.entry_points``, so a plugin whose distribution the
+    venv already has stays invisible (doctor's wheel comparison reports it).
+    Raises when a distribution's metadata cannot be read.
+    """
+    seen: set[str] = set()
+    found = []
+    for dist in importlib.metadata.distributions(path=plugin_search_path()):
+        # The stdlib's own key, from the folder name: reading every METADATA
+        # made each direct `istota-skill` run several times slower.
+        name = getattr(dist, "_normalized_name", None) or dist.metadata.get("Name")
+        if name:
+            key = normalize_dist_name(name)
+            if key in seen:
+                continue
+            seen.add(key)
+        found.extend(dist.entry_points.select(group=PLUGIN_GROUP))
+    return found
+
+
+def find_plugin_spec(name: str):  # noqa: ANN201 - a ModuleSpec or None
+    """Where ``import name`` would find a plugin's package, the synced tree last.
+
+    A regular package in the tree wins over namespace portions earlier on the
+    path, as it does for the ``run`` child, which has the tree last. For a
+    top-level name nothing is executed. May raise what ``find_spec`` raises.
+    """
+    spec = importlib.util.find_spec(name)
+    if (spec is None or spec.origin is None) and PLUGIN_SITE_DIR not in sys.path:
+        in_tree = importlib.machinery.PathFinder.find_spec(name, [PLUGIN_SITE_DIR])
+        if in_tree is not None and in_tree.origin is not None:
+            return in_tree
+    return spec
+
+
 def skill_argv(module: str, args: Iterable[str]) -> list[str]:
     """The argv a host-side launcher runs a skill CLI with.
 
@@ -119,9 +193,17 @@ def skill_argv(module: str, args: Iterable[str]) -> list[str]:
     skill job in the temp root, whose entries are per-user directories each
     user's sandbox writes, so a user named after a module could plant it
     (#1063). The proxy and the direct client use it too, so no launcher
-    depends on its cwd.
+    depends on its cwd. A plugin's package runs through this module's ``run``
+    verb, which puts the synced tree on the child's path first (#1257).
     """
-    return [sys.executable, "-P", "-m", module, *args]
+    if _is_istota_module(module):
+        return [sys.executable, "-P", "-m", module, *args]
+    return [sys.executable, "-P", "-m", _SELF, "run", PLUGIN_SITE_DIR, module, *args]
+
+
+def plugin_import_argv(module: str) -> list[str]:
+    """The argv that imports a plugin's package with the synced tree on the path, and nothing else."""
+    return [sys.executable, "-P", "-m", _SELF, "import", PLUGIN_SITE_DIR, module]
 
 
 def resolve_unindexed_skill_module(name: str, bundled_dir: Path) -> str:
@@ -143,7 +225,7 @@ def resolve_unindexed_skill_module(name: str, bundled_dir: Path) -> str:
     if name in RESERVED_SKILL_NAMES:
         return default
     try:
-        matches = [ep for ep in importlib.metadata.entry_points(group=PLUGIN_GROUP) if ep.name == name]
+        matches = [ep for ep in plugin_entry_points() if ep.name == name]
     except Exception:
         return default
     # Two distributions claiming one name: picking one would depend on sys.path order.
@@ -155,8 +237,8 @@ def resolve_unindexed_skill_module(name: str, bundled_dir: Path) -> str:
 def _venv_path(site_dir: Path, ignore: Iterable[str]) -> list[str]:
     """``sys.path`` without the tree being checked and the plugin trees in ``ignore``.
 
-    The synced tree is on the path through the `.pth` while the next one is
-    checked, and a re-sync installs what it already holds; it is not the venv.
+    A re-sync installs what the synced tree already holds, and that tree is not
+    the venv, wherever it is on the path.
     """
     skip = [str(path) for path in (site_dir, *ignore)]
     return [
@@ -208,8 +290,8 @@ def check_tree(site_dir: Path, *, ignore: Iterable[str] = (PLUGIN_SITE_DIR,)) ->
     so in the last two the venv's copy wins and discovery cannot see the
     plugin at all. Also refused: any top-level entry that is neither a
     ``.dist-info`` directory nor a package an entry point names, since the tree
-    is on every interpreter's path and a ``sitecustomize.py`` there would run
-    in the web process, which otherwise imports no plugin code. Never raises.
+    is on the path of every process that runs a plugin, and a second module
+    there would answer any import of its name in the daemon. Never raises.
     """
     site_dir = Path(site_dir)
     if not site_dir.is_dir():
@@ -265,14 +347,34 @@ def check_tree(site_dir: Path, *, ignore: Iterable[str] = (PLUGIN_SITE_DIR,)) ->
     return reasons
 
 
+_USAGE = (
+    "usage: python -m istota.lib.skill_module check-tree DIR\n"
+    "       python -m istota.lib.skill_module run SITE_DIR MODULE [ARG...]\n"
+    "       python -m istota.lib.skill_module import SITE_DIR MODULE"
+)
+
+
 def main(argv: list[str]) -> int:
-    if len(argv) != 2 or argv[0] != "check-tree":
-        print("usage: python -m istota.lib.skill_module check-tree DIR", file=sys.stderr)
-        return 64
-    reasons = check_tree(Path(argv[1]))
-    for reason in reasons:
-        print(reason, file=sys.stderr)
-    return 1 if reasons else 0
+    verb = argv[0] if argv else ""
+    if verb == "check-tree" and len(argv) == 2:
+        reasons = check_tree(Path(argv[1]))
+        for reason in reasons:
+            print(reason, file=sys.stderr)
+        return 1 if reasons else 0
+    if verb in ("run", "import") and len(argv) >= 3 and (verb == "run" or len(argv) == 3):
+        module = argv[2]
+        if not valid_plugin_value(module):
+            print(f"{module!r} is not one top-level package name", file=sys.stderr)
+            return 64
+        add_plugin_path(argv[1])
+        if verb == "import":
+            importlib.import_module(module)
+            return 0
+        sys.argv = [module, *argv[3:]]
+        runpy.run_module(module, run_name="__main__", alter_sys=True)
+        return 0
+    print(_USAGE, file=sys.stderr)
+    return 64
 
 
 if __name__ == "__main__":

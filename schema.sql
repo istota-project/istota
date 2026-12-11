@@ -39,6 +39,10 @@ CREATE TABLE IF NOT EXISTS tasks (
     whatsapp_confirmation_request_id TEXT,
     confirmation_prompt TEXT,
     confirmed_at TEXT,
+    -- Claims since the last confirmation (ISSUE-1188). The first is the
+    -- confirmed re-run, which keeps the parked attempt's deferred files; any
+    -- later one is a re-attempt and purges them.
+    confirmed_claims INTEGER NOT NULL DEFAULT 0,
 
     -- Scheduling
     scheduled_for TEXT,
@@ -1820,6 +1824,19 @@ CREATE TRIGGER IF NOT EXISTS message_deletions_id_high_water AFTER INSERT ON mes
 BEGIN UPDATE id_high_water SET last_id = new.id WHERE name = 'message_deletions' AND last_id < new.id; END;
 INSERT OR IGNORE INTO id_high_water (name, last_id) SELECT 'messages', COALESCE(MAX(id), 0) FROM messages;
 INSERT OR IGNORE INTO id_high_water (name, last_id) SELECT 'message_deletions', COALESCE(MAX(id), 0) FROM message_deletions;
+
+-- Which database this is: a random id stamped once, when init first runs on
+-- the file (ISSUE-1144). The backup records it beside each snapshot and
+-- quarantines a framework snapshot whose id differs from the last good one,
+-- which is how a database recreated over a lost one is told from the real
+-- one once rows have been written to it. A restore stamps and records the id
+-- it puts in place. `db.CREATION_ID_DDL` carries the same DDL.
+CREATE TABLE IF NOT EXISTS db_creation (
+    id          INTEGER PRIMARY KEY CHECK (id = 1),
+    creation_id TEXT NOT NULL,
+    stamped_at  TEXT NOT NULL DEFAULT (datetime('now'))
+);
+INSERT OR IGNORE INTO db_creation (id, creation_id) VALUES (1, lower(hex(randomblob(16))));
 
 -- One row per room that has ever needed one: who hosts it and how it treats
 -- guests (multiplayer Stage 11, D2/D9/D11/D14). Made by

@@ -96,12 +96,9 @@ def stale_answer_reply(late: timedelta) -> str:
 
 def is_confirmation_command(text: str) -> bool:
     """Whether ``text`` is a `!confirm` command or one of its aliases."""
-    from istota.commands import _COMMAND_ALIASES, parse_command
+    from istota.commands import canonical_command_name
 
-    parsed = parse_command(text)
-    if parsed is None:
-        return False
-    return _COMMAND_ALIASES.get(parsed[0], parsed[0]) == "confirm"
+    return canonical_command_name(text) == "confirm"
 
 
 def _entry(text: str, late: timedelta | None) -> str:

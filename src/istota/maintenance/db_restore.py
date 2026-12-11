@@ -10,7 +10,10 @@ re-flip it to WAL on the next service start — exactly what ``db_relocate``
 does. A row-count sanity check refuses to restore an empty snapshot over a
 live path unless ``--force`` is given, so a restore drill can't quietly wipe
 data with a bad backup, and a snapshot that does not decompress leaves the
-live path as it was. Without ``--date`` a snapshot that will not decrypt or
+live path as it was. A framework restore records the restored database's
+creation id beside it (stamping one into a snapshot from before the id), so
+the backup takes the change from the last good snapshot as the restore's
+rather than as a recreated database (ISSUE-1144). Without ``--date`` a snapshot that will not decrypt or
 decompress (a rotated master key, a truncated upload) is skipped and named, and
 the next older one is tried; with ``--date`` it is an error.
 
@@ -35,10 +38,12 @@ from __future__ import annotations
 import fcntl
 import logging
 import os
+import sqlite3
 import sys
 from pathlib import Path
 
 from .db_backup import (
+    FRAMEWORK_REL,
     MODULES,
     SnapshotUnreadable,
     _dated_dirs,
@@ -47,6 +52,7 @@ from .db_backup import (
     backup_destination,
     backup_passphrase,
     plain_copy,
+    record_accepted_creation_id,
     snapshot_file,
 )
 
@@ -88,6 +94,26 @@ def _clear_wal_sidecars(dest: Path) -> None:
             logger.warning("db_restore_sidecar_unlink_failed path=%s err=%s", sidecar, exc)
 
 
+def _stamp_creation_id(path: Path) -> str | None:
+    """The restored copy's creation id, stamping one into a snapshot from
+    before the id so the next ``init_db`` does not give it another one
+    (ISSUE-1144). None for a copy SQLite cannot write, which only ``--force``
+    lets this far."""
+    from istota.db import stamp_creation_id
+
+    try:
+        conn = sqlite3.connect(path)
+        try:
+            creation_id = stamp_creation_id(conn)
+            conn.commit()
+        finally:
+            conn.close()
+    except sqlite3.Error as exc:
+        logger.warning("db_restore_creation_id_failed path=%s err=%s", path, exc)
+        return None
+    return creation_id
+
+
 def list_snapshots(config) -> list[dict]:
     """Available dated snapshot dirs, newest first."""
     root = backup_destination(config)
@@ -120,7 +146,7 @@ def _newest_snapshot(root: Path, rel: str, date: str | None) -> tuple[str, Path]
 def _target(config, *, label: str | None, user: str | None, module: str | None):
     """Map a restore request to (label, rel_path, dest_path)."""
     if label == "framework" or (user is None and module is None):
-        return "framework", "framework/istota.db", Path(config.db_path)
+        return "framework", FRAMEWORK_REL, Path(config.db_path)
     if not (user and module):
         raise ValueError("restore needs either --framework or both --user and --module")
     dest = config.module_db_path(user, module)
@@ -194,6 +220,12 @@ def restore_database(
             return {**result, "status": "refused_empty"}
         if dry_run:
             return {**result, "status": "would_restore"}
+        creation_id = _stamp_creation_id(local) if rel == FRAMEWORK_REL else None
+        if creation_id is not None:
+            # Before the rename: a backup after a restore whose record was
+            # never written would quarantine the restored DB, every run.
+            record_accepted_creation_id(config, creation_id)
+            result = {**result, "creation_id": creation_id}
         os.replace(local, dest)
         local = None
         _clear_wal_sidecars(dest)
