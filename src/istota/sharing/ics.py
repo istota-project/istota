@@ -31,6 +31,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, time, timedelta, timezone, tzinfo
 from urllib.parse import urlsplit, urlunsplit
 
+from istota.lib.timezones import is_valid_timezone, offset_name
 from istota.sandbox import guarded_http, net_guard
 from istota.sharing import sources
 
@@ -169,6 +170,65 @@ def _parse(raw: bytes):
     if getattr(calendar, "name", "") != "VCALENDAR":
         raise ValueError("not a calendar")
     return calendar
+
+
+ZONED_PROPERTIES = ("DTSTART", "DTEND", "RECURRENCE-ID", "RDATE", "EXDATE")
+
+
+def recurrence_id_unreadable(vevent) -> bool:
+    """Whether icalendar dropped a ``RECURRENCE-ID`` it could not parse, which leaves the VEVENT looking like a master."""
+    return any(name == "RECURRENCE-ID" for name, _ in getattr(vevent, "errors", None) or ())
+
+
+def drop_unplaceable(calendar) -> None:
+    """Remove every VEVENT whose ``RECURRENCE-ID`` did not parse: a broken override, never a master."""
+    for component in calendar.walk():
+        component.subcomponents = [
+            c for c in component.subcomponents
+            if not (c.name == "VEVENT" and recurrence_id_unreadable(c))
+        ]
+
+
+def _public_zone(tzid: str) -> bool:
+    """Whether icalendar resolves ``tzid`` from a zone database rather than the sender's VTIMEZONE."""
+    from icalendar.timezone.windows_to_olson import WINDOWS_TO_OLSON
+
+    clean = tzid.strip("/")
+    return is_valid_timezone(clean) or is_valid_timezone(tzid) or clean in WINDOWS_TO_OLSON
+
+
+def private_zones(calendar):
+    """``calendar`` with each sender-defined VTIMEZONE renamed by its content, re-parsed; itself when it has none.
+
+    icalendar caches a VTIMEZONE by TZID for the whole process, first
+    definition winning, so two senders' "Customized Time Zone" would share
+    one offset. A content-derived TZID keeps them apart and stays the same
+    for the same zone sent again. `itip` stores invitations under it, and
+    `expand` applies it to every body it reads, feeds included.
+    """
+    from icalendar import Calendar
+
+    renamed: dict[str, str] = {}
+    for vtimezone in calendar.walk("VTIMEZONE"):
+        tzid = str(vtimezone.get("TZID", "") or "")
+        if not tzid or tzid in renamed or _public_zone(tzid):
+            continue
+        digest = hashlib.sha256(vtimezone.to_ical()).hexdigest()[:12]
+        renamed[tzid] = f"{tzid}-{digest}"
+    if not renamed:
+        return calendar
+    for vtimezone in calendar.walk("VTIMEZONE"):
+        tzid = str(vtimezone.get("TZID", "") or "")
+        if tzid in renamed:
+            vtimezone["TZID"] = renamed[tzid]
+    for vevent in calendar.walk("VEVENT"):
+        for name in ZONED_PROPERTIES:
+            raw = vevent.get(name)
+            for item in raw if isinstance(raw, list) else [raw]:
+                params = getattr(item, "params", None)
+                if params and str(params.get("TZID", "")) in renamed:
+                    params["TZID"] = renamed[str(params["TZID"])]
+    return Calendar.from_ical(calendar.to_ical())
 
 
 def validate_feed(raw: bytes) -> FeedInfo:
@@ -465,12 +525,19 @@ def _as_reference(value, reference: datetime) -> datetime:
 
 
 def _zone_name(prop, value: datetime) -> str | None:
+    """The zone a timed occurrence is named by: its TZID where a zone database loads it, else its offset.
+
+    A sender-defined zone (an Outlook "Customized Time Zone", or one
+    `private_zones` renamed) loads nowhere else, so its offset at this
+    occurrence is the name the calendar skill can read, as on the CalDAV path.
+    """
     tzid = prop.params.get("TZID") if hasattr(prop, "params") else None
-    if tzid:
-        return str(tzid)
     if value.tzinfo is None:
-        return None
-    return _display_name(value.tzinfo)
+        return str(tzid) if tzid else None
+    name = str(tzid) if tzid else _display_name(value.tzinfo)
+    if not is_valid_timezone(name) and value.utcoffset() is not None:
+        return offset_name(value.utcoffset())
+    return name
 
 
 def _text(component, name: str) -> str | None:
@@ -703,18 +770,23 @@ def expand(raw: bytes, start: datetime, end: datetime, *,
     occurrence is left out; past ``MAX_OCCURRENCES`` of those in a row the
     listing ends as cut, so a dense cancelled run is bounded too.
 
+    Every body gets the invitation path's guards first: a VEVENT whose
+    RECURRENCE-ID did not parse is dropped (`drop_unplaceable`), and a
+    sender-defined VTIMEZONE is renamed by its content (`private_zones`),
+    since icalendar caches zones by TZID for the whole process, first
+    definition winning. A sub-daily rule is kept, unlike `itip`'s: a feed is
+    the user's choice, and `_plan` bounds what it costs.
+
     With ``display_zone``, a timed occurrence with a zone is converted to it
-    and named by it; floating and all-day ones are left as written. The
-    conversion is here because a TZID from the sender's own VTIMEZONE is
-    not a name a zone database loads: icalendar builds its ``tzinfo`` from
-    the VTIMEZONE and caches it by TZID for the whole process, first
-    definition winning, so `itip` stores such a zone under a TZID derived
-    from its content.
+    and named by it; floating and all-day ones are left as written. Without
+    it, a zone no database loads is named by its offset (`_zone_name`).
     """
     if walk is None:
         walk = WalkBudget()
     try:
         calendar = _parse(raw)
+        drop_unplaceable(calendar)
+        calendar = private_zones(calendar)
         series = _series_uids(calendar)
         stop, truncated = _plan(calendar, start, end, walk, limit + MAX_OCCURRENCES + 1)
         import recurring_ical_events

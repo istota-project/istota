@@ -32,6 +32,7 @@ from urllib.parse import unquote, urlsplit
 from zoneinfo import ZoneInfo
 
 from istota.lib.dav_xml import principal_beside, principal_user
+from istota.lib.timezones import offset_name
 from istota.skills._cli import parse_and_resolve, run_skill_cli
 
 try:
@@ -85,14 +86,6 @@ def _zone_named(name: str | None, default: tzinfo | None) -> tzinfo | None:
         return datetime.fromisoformat("2000-01-01T00:00:00" + name.removeprefix("UTC")).tzinfo
     except (ValueError, TypeError):
         return None
-
-
-def _offset_name(offset: timedelta) -> str:
-    """``UTC+HH:MM`` for an offset, the form :func:`_zone_named` reads back."""
-    minutes = int(offset.total_seconds() // 60)
-    sign = "-" if minutes < 0 else "+"
-    hours, minutes = divmod(abs(minutes), 60)
-    return f"UTC{sign}{hours:02d}:{minutes:02d}"
 
 
 def event_tzinfo(event: CalendarEvent, default: tzinfo) -> tzinfo | None:
@@ -171,7 +164,7 @@ def _stored_zone_name(dtstart, start_dt) -> str | None:
     else:
         name = str(start_dt.tzinfo)
     if _zone_named(name, None) is None and start_dt.utcoffset() is not None:
-        return _offset_name(start_dt.utcoffset())
+        return offset_name(start_dt.utcoffset())
     return name
 
 
@@ -351,9 +344,13 @@ def get_events(
     local_start_date = start.date() if isinstance(start, datetime) else start
     local_end_date = end.date() if isinstance(end, datetime) else end
 
+    from istota.sharing.ics import private_zones
+
     result = []
     for event in events:
-        ical = Calendar.from_ical(event.data)
+        # Read only: a sender-defined zone renamed by its content, as feeds
+        # are, so one cached earlier under the same TZID cannot move it (#1271).
+        ical = private_zones(Calendar.from_ical(event.data))
         series = _is_series(*_series_parts(ical))
         for component in recurring_ical_events.of(ical).between(start, end):
             if component.name == "VEVENT":

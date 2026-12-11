@@ -836,3 +836,109 @@ END:VEVENT
     assert summary.count("[END UNTRUSTED CALENDAR FEED]") == 1
     assert summary.endswith("[END UNTRUSTED CALENDAR FEED]")
     assert MARKER_REDACTION in summary
+
+
+FEED_TZID = "Customized Time Zone (feed test)"
+
+
+def custom_zone_feed(offset: str, uid: str) -> bytes:
+    """An Outlook-style feed whose zone TZID no zone database knows, at ``offset``."""
+    return _vcal(f"""
+BEGIN:VTIMEZONE
+TZID:{FEED_TZID}
+BEGIN:STANDARD
+DTSTART:16010101T000000
+TZOFFSETFROM:{offset}
+TZOFFSETTO:{offset}
+END:STANDARD
+END:VTIMEZONE
+BEGIN:VEVENT
+UID:{uid}
+DTSTAMP:20261001T000000Z
+DTSTART;TZID={FEED_TZID}:20261207T090000
+DTEND;TZID={FEED_TZID}:20261207T093000
+RRULE:FREQ=WEEKLY
+SUMMARY:Standup
+END:VEVENT
+""")
+
+
+class TestFeedGuards:
+    """#1271: the invitation path's guards, applied to every body `expand` reads."""
+
+    DAY = (datetime(2026, 12, 14, tzinfo=timezone.utc), datetime(2026, 12, 15, tzinfo=timezone.utc))
+
+    def test_an_override_whose_recurrence_id_does_not_parse_is_dropped(self):
+        raw = _vcal("""
+BEGIN:VEVENT
+UID:weekly@example
+DTSTAMP:20261001T000000Z
+DTSTART:20261207T090000Z
+DTEND:20261207T093000Z
+RRULE:FREQ=WEEKLY
+SUMMARY:Standup
+END:VEVENT
+BEGIN:VEVENT
+UID:weekly@example
+DTSTAMP:20261002T000000Z
+SEQUENCE:1
+RECURRENCE-ID:junk
+DTSTART:20261214T150000Z
+DTEND:20261214T153000Z
+SUMMARY:Moved
+END:VEVENT
+""")
+        events, _ = ics.expand(raw, *self.DAY)
+        assert [(e.start, e.summary) for e in events] == [(datetime(2026, 12, 14, 9, 0), "Standup")]
+
+    def test_two_feeds_with_one_custom_tzid_list_at_their_own_times(self):
+        utc = ZoneInfo("UTC")
+        listed = {}
+        for offset in ("+0100", "-0800", "+0100"):
+            events, _ = ics.expand(custom_zone_feed(offset, f"{offset}@example"), *self.DAY, display_zone=utc)
+            listed.setdefault(offset, []).append([e.start for e in events])
+        assert listed == {"+0100": [[datetime(2026, 12, 14, 8, 0)]] * 2,
+                          "-0800": [[datetime(2026, 12, 14, 17, 0)]]}
+
+    def test_a_custom_zone_is_named_by_its_offset(self):
+        berlin, _ = ics.expand(custom_zone_feed("+0100", "a@example"), *self.DAY)
+        seattle, _ = ics.expand(custom_zone_feed("-0800", "b@example"), *self.DAY)
+        assert [(e.start, e.timezone) for e in berlin + seattle] == [
+            (datetime(2026, 12, 14, 9, 0), "UTC+01:00"), (datetime(2026, 12, 14, 9, 0), "UTC-08:00")]
+
+    def test_a_calendar_with_only_public_zones_is_not_parsed_again(self):
+        calendar = ics._parse(FASTMAIL)
+        assert ics.private_zones(calendar) is calendar
+
+    def test_a_sub_daily_feed_rule_is_kept(self):
+        raw = _vcal("""
+BEGIN:VEVENT
+UID:hourly@example
+DTSTAMP:20261001T000000Z
+DTSTART:20261214T000000Z
+DURATION:PT5M
+RRULE:FREQ=HOURLY
+SUMMARY:Ping
+END:VEVENT
+""")
+        events, truncated = ics.expand(raw, *self.DAY)
+        assert len(events) == 24 and not truncated
+
+    @pytest.mark.parametrize("freq", ["MINUTELY", "SECONDLY"])
+    def test_a_dense_feed_rule_from_years_back_ends_the_listing_promptly(self, freq):
+        """It took 9 s (MINUTELY) and did not finish in 90 s (SECONDLY) during #1166's review."""
+        import time
+
+        raw = _vcal(f"""
+BEGIN:VEVENT
+UID:dense@example
+DTSTAMP:20261001T000000Z
+DTSTART:20200101T000000Z
+DURATION:PT1S
+RRULE:FREQ={freq}
+SUMMARY:tick
+END:VEVENT
+""")
+        began = time.monotonic()
+        assert ics.expand(raw, *self.DAY) == ([], True)
+        assert time.monotonic() - began < 4

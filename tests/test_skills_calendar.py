@@ -1025,6 +1025,22 @@ class TestSharedFeeds:
             result = cmd_list(build_parser().parse_args(["list", "--date", "2026-10-26"]))
         assert [e["calendar"] for e in result["events"]] == ["Alice", feed_task.feed]
 
+    def test_two_feeds_sharing_a_custom_tzid_list_at_their_own_times(self, feed_task):
+        """#1271: icalendar caches a VTIMEZONE by TZID process-wide; the second feed listed nine hours off."""
+        from istota import db
+        from tests.test_sharing_ics import custom_zone_feed
+
+        with db.get_db(feed_task.db_path) as conn:
+            seattle = f"feed:{_seed_feed(conn, key='k-sea', body=custom_zone_feed('-0800', 'sea@example'))}"
+            berlin = f"feed:{_seed_feed(conn, key='k-ber', body=custom_zone_feed('+0100', 'ber@example'))}"
+            conn.commit()
+        with _no_caldav():
+            result = cmd_list(build_parser().parse_args(["list", "--date", "2026-12-14", "--tz", "UTC"]))
+        assert [(e["calendar"], e["start"], e["timezone"]) for e in result["events"]] == [
+            (berlin, "2026-12-14T09:00:00", "UTC+01:00"),
+            (seattle, "2026-12-14T09:00:00", "UTC-08:00"),
+        ]
+
     def test_another_users_feed_is_refused_like_a_missing_one(self, feed_task):
         answers = []
         for calendar in (feed_task.bob_feed, "feed:99999"):
@@ -1481,6 +1497,27 @@ class TestEventZones:
                               _dt(2026, 12, 8, tzinfo=ny))
         assert event.timezone == "UTC+01:00"
         assert in_zone(event, ny).start == _dt(2026, 12, 7, 10, 0)
+
+    def test_a_feed_with_the_same_custom_tzid_does_not_move_a_caldav_event(self):
+        """#1271: a feed listed first cached its zone under the TZID the user's own event uses."""
+        from datetime import datetime as _dt
+        from datetime import timezone as _tz
+
+        from istota.sharing import ics
+        from istota.skills.calendar import in_zone
+        from tests.test_sharing_ics import FEED_TZID, custom_zone_feed
+
+        ics.expand(custom_zone_feed("-0800", "feed@example"), _dt(2026, 12, 14, tzinfo=_tz.utc),
+                   _dt(2026, 12, 15, tzinfo=_tz.utc))
+        own = custom_zone_feed("+0100", "own@example").decode()
+        client = MagicMock()
+        client.calendar.return_value.search.return_value = [_mock_caldav_event(own)]
+        utc = ZoneInfo("UTC")
+        (event,) = get_events(client, "https://cal/a/", _dt(2026, 12, 14, tzinfo=utc),
+                              _dt(2026, 12, 15, tzinfo=utc))
+        assert FEED_TZID in own
+        assert (event.start, event.timezone) == (_dt(2026, 12, 14, 9, 0), "UTC+01:00")
+        assert in_zone(event, utc).start == _dt(2026, 12, 14, 8, 0)
 
     def test_the_merged_listing_sorts_by_the_real_instant(self):
         """Review of ISSUE-1101: CalDAV rows carry the stored zone's wall time

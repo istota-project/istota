@@ -72,7 +72,6 @@ _CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f\u0085\u2028\u2029]")
 
 _MAX_TIMEZONES = 8
 _STATUSES = ("TENTATIVE", "CONFIRMED", "CANCELLED")
-_ZONED_PROPERTIES = ("DTSTART", "DTEND", "RECURRENCE-ID", "RDATE", "EXDATE")
 
 
 @dataclass(frozen=True)
@@ -202,7 +201,7 @@ def _component_copy(vevent, *, uid: str, sequence: int, cancelled: bool) -> byte
 def _tzids(vevent) -> set[str]:
     """Every ``TZID`` a component's times name."""
     found = set()
-    for name in _ZONED_PROPERTIES:
+    for name in ics.ZONED_PROPERTIES:
         raw = vevent.get(name)
         if raw is None:
             continue
@@ -211,20 +210,6 @@ def _tzids(vevent) -> set[str]:
             if tzid:
                 found.add(str(tzid))
     return found
-
-
-def _recurrence_id_unreadable(vevent) -> bool:
-    """Whether icalendar dropped a ``RECURRENCE-ID`` it could not parse, which leaves the VEVENT looking like a master."""
-    return any(name == "RECURRENCE-ID" for name, _ in getattr(vevent, "errors", None) or ())
-
-
-def _drop_unplaceable(cal) -> None:
-    """Remove every VEVENT whose ``RECURRENCE-ID`` did not parse: a broken override, never a master."""
-    for component in cal.walk():
-        component.subcomponents = [
-            c for c in component.subcomponents
-            if not (c.name == "VEVENT" and _recurrence_id_unreadable(c))
-        ]
 
 
 _SUB_DAILY = {"SECONDLY", "MINUTELY", "HOURLY"}
@@ -243,55 +228,12 @@ def _sub_daily(vevent) -> bool:
     return False
 
 
-def _public_zone(tzid: str) -> bool:
-    """Whether icalendar resolves ``tzid`` from a zone database rather than the sender's VTIMEZONE."""
-    from icalendar.timezone.windows_to_olson import WINDOWS_TO_OLSON
-
-    from istota.lib.timezones import is_valid_timezone
-
-    clean = tzid.strip("/")
-    return is_valid_timezone(clean) or is_valid_timezone(tzid) or clean in WINDOWS_TO_OLSON
-
-
-def _private_zones(cal):
-    """``cal`` with each sender-defined VTIMEZONE renamed by its content, re-parsed.
-
-    icalendar caches a VTIMEZONE by TZID for the whole process, first
-    definition winning, so two senders' "Customized Time Zone" would share
-    one offset. A content-derived TZID keeps them apart and stays the same
-    for the same zone sent again.
-    """
-    from icalendar import Calendar
-
-    renamed: dict[str, str] = {}
-    for vtimezone in cal.walk("VTIMEZONE"):
-        tzid = str(vtimezone.get("TZID", "") or "")
-        if not tzid or tzid in renamed or _public_zone(tzid):
-            continue
-        digest = hashlib.sha256(vtimezone.to_ical()).hexdigest()[:12]
-        renamed[tzid] = f"{tzid}-{digest}"
-    if not renamed:
-        return cal
-    for vtimezone in cal.walk("VTIMEZONE"):
-        tzid = str(vtimezone.get("TZID", "") or "")
-        if tzid in renamed:
-            vtimezone["TZID"] = renamed[tzid]
-    for vevent in cal.walk("VEVENT"):
-        for name in _ZONED_PROPERTIES:
-            raw = vevent.get(name)
-            for item in raw if isinstance(raw, list) else [raw]:
-                params = getattr(item, "params", None)
-                if params and str(params.get("TZID", "")) in renamed:
-                    params["TZID"] = renamed[str(params["TZID"])]
-    return Calendar.from_ical(cal.to_ical())
-
-
 def _identity(vevent) -> tuple[str | None, bool, int, str | None]:
     """A VEVENT's recurrence key, ``RANGE=THISANDFUTURE``, ``SEQUENCE`` and UTC ``DTSTAMP``.
 
     Raises ``ValueError`` for a ``RECURRENCE-ID`` that parsed as something
     other than a date or time. One icalendar could not parse at all is gone
-    from the VEVENT; callers drop it with `_recurrence_id_unreadable`.
+    from the VEVENT; callers drop it with `ics.recurrence_id_unreadable`.
     """
     raw_rid = vevent.get("RECURRENCE-ID")
     recurrence_id = None
@@ -369,8 +311,8 @@ def parse_itip(part: bytes) -> ItipMessage | None:
         method = str(cal.get("METHOD", "") or "").strip().upper()
         if method not in METHODS:
             return None
-        _drop_unplaceable(cal)
-        cal = _private_zones(cal)
+        ics.drop_unplaceable(cal)
+        cal = ics.private_zones(cal)
         vevents = [c for c in cal.walk("VEVENT")]
         if not vevents:
             return None
@@ -668,7 +610,7 @@ def _read_series(stored) -> tuple[InvitationComponent | None, dict[str, Invitati
     master = None
     overrides: dict[str, InvitationComponent] = {}
     for vevent in cal.walk("VEVENT"):
-        if _recurrence_id_unreadable(vevent):
+        if ics.recurrence_id_unreadable(vevent):
             continue
         recurrence_id, this_and_future, sequence, dtstamp = _identity(vevent)
         component = InvitationComponent(
