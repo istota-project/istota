@@ -783,6 +783,7 @@ def _sync_monarch_ledgers(ctx, dry_run: bool, ledger: str | None) -> dict:
         annotate_rule_drops,
         load_import_rules,
         load_import_rules_for_ledgers,
+        load_monarch_cutover,
         sync_all_profiles,
         sync_monarch as core_sync,
     )
@@ -810,6 +811,7 @@ def _sync_monarch_ledgers(ctx, dry_run: bool, ledger: str | None) -> dict:
                 rules_by_ledger = load_import_rules_for_ledgers(
                     ctx.db_path, [p.ledger for p in matching], "monarch-api",
                 )
+                cutover = load_monarch_cutover(ctx.db_path)
                 results = []
                 for profile in matching:
                     profile_config = MC(
@@ -824,7 +826,7 @@ def _sync_monarch_ledgers(ctx, dry_run: bool, ledger: str | None) -> dict:
                         core_sync(
                             ledger_path, profile_config, db_conn=db_conn,
                             dry_run=dry_run, transactions=txns,
-                            profile=profile.name, rules=rules,
+                            profile=profile.name, rules=rules, cutover=cutover,
                         ),
                         dropped,
                     )
@@ -844,7 +846,7 @@ def _sync_monarch_ledgers(ctx, dry_run: bool, ledger: str | None) -> dict:
                 result = annotate_rule_drops(
                     core_sync(
                         ledger_path, config, db_conn=db_conn, dry_run=dry_run,
-                        rules=rules,
+                        rules=rules, cutover=load_monarch_cutover(ctx.db_path),
                     ),
                     dropped,
                 )

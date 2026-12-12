@@ -498,6 +498,19 @@ def load_import_rules_for_ledgers(db_path, ledger_names, source: str) -> dict:
     return loaded
 
 
+def load_monarch_cutover(db_path) -> dict[str, str]:
+    """The cutover `sync_monarch` takes, or none without a money DB.
+
+    Load it before the sync's own connection writes, for the reason
+    `load_import_rules` gives.
+    """
+    from istota.money import config_store
+
+    if db_path is None:
+        return {}
+    return config_store.monarch_cutovers(db_path)
+
+
 def annotate_rule_drops(result: dict, dropped: list[int]) -> dict:
     """Put a compile drop on an import result, in place.
 
@@ -1282,6 +1295,7 @@ def sync_monarch(
     transactions: list[dict] | None = None,
     profile: str = "",
     rules=None,
+    cutover: dict[str, str] | None = None,
 ) -> dict:
     """Sync transactions from Monarch Money API and reconcile tag changes.
 
@@ -1293,6 +1307,13 @@ def sync_monarch(
         transactions: Pre-fetched transactions list. If None, fetches from API.
         profile: Profile name for DB tracking (empty string for no profile).
         rules: Compiled transaction rules in evaluation order, or ``None``.
+        cutover: Monarch account display name -> ISO start date of the import
+            account that replaced it (`config_store.monarch_cutovers`).
+
+    A row on a cut-over account dated on or after its start date is not
+    booked or tracked, and is counted in ``cutover_skipped``: the file import
+    books that account from then on. Reconciliation of rows already synced is
+    unchanged.
 
     ``rules=None`` is the compatibility contract, and it is not the same as
     ``rules=[]``. ``None`` means *no rule store was consulted*, and the
@@ -1344,12 +1365,21 @@ def sync_monarch(
     v2 = rules if isinstance(rules, ImportRulesV2) else None
     pending_skipped_count = 0
     rule_skipped_count = 0
+    cutover_skipped = 0
     # Each kept row with its v2 booking, or None on the v1 and dict paths.
     filtered_transactions: list[tuple[dict, Booking | None]] = []
     for txn in transactions:
         if txn.get("pending"):
             pending_skipped_count += 1
             continue
+        if cutover:
+            account_name = (txn.get("account") or {}).get("displayName") or ""
+            starts_on = cutover.get(account_name)
+            # ISO dates compare as strings; an empty date never skips here
+            # and is dropped later as unparseable.
+            if starts_on is not None and (txn.get("date") or "")[:10] >= starts_on:
+                cutover_skipped += 1
+                continue
         txn_tags = [t.get("name", "") for t in txn.get("tags", [])]
         if not filter_by_tags(
             txn_tags,
@@ -1668,6 +1698,7 @@ def sync_monarch(
         "skipped_count": skipped_count,
         "content_skipped_count": content_skipped_count,
         "pending_skipped_count": pending_skipped_count,
+        "cutover_skipped": cutover_skipped,
         "recategorized_count": len(recategorized_entries),
         "recat_skipped_legacy_count": len(recat_skipped_legacy),
         "category_changed_count": len(category_change_entries),
@@ -1785,6 +1816,10 @@ def sync_monarch(
         messages.append(
             f"Skipped {pending_skipped_count} pending (not yet settled)"
         )
+    if cutover_skipped:
+        messages.append(
+            f"Skipped {cutover_skipped} on accounts now imported from a file"
+        )
 
     result["message"] = ". ".join(messages)
     return result
@@ -1823,7 +1858,7 @@ def sync_all_profiles(
         result = annotate_rule_drops(
             sync_monarch(
                 ledgers[0]["path"], config, db_conn=db_conn, dry_run=dry_run,
-                rules=rules,
+                rules=rules, cutover=load_monarch_cutover(db_path),
             ),
             dropped,
         )
@@ -1847,6 +1882,7 @@ def sync_all_profiles(
     rules_by_ledger = load_import_rules_for_ledgers(
         db_path, [p.ledger for p in config.profiles], "monarch-api",
     )
+    cutover = load_monarch_cutover(db_path)  # ahead of the loop, as the rules are
 
     profile_results = []
     for profile in config.profiles:
@@ -1878,6 +1914,7 @@ def sync_all_profiles(
                 transactions=all_transactions,
                 profile=profile.name,
                 rules=rules,
+                cutover=cutover,
             ),
             dropped,
         )
