@@ -153,11 +153,17 @@ def _content_hash_counts(content: str) -> Counter[str]:
 def ledger_transaction_counts(ledger_path: Path) -> Counter[str]:
     """How many ledger entries carry each (date, amount, payee) content hash.
 
-    The staging files in ``imports/`` are read too. They are audit copies of
-    what was appended, so a booked entry is usually in both places: each hash
-    counts the larger of the ledger's and the staging files' totals, not the
-    sum. A count rather than a set is what lets the Monarch sync tell a
-    second real charge from the same charge seen again (ISSUE-1034).
+    The ledger's own staging files in ``imports/<stem>/`` are read too. They
+    are audit copies of what was appended, so a booked entry is usually in
+    both places: each hash counts the larger of the ledger's and the staging
+    files' totals, not the sum. A count rather than a set is what lets the
+    Monarch sync tell a second real charge from the same charge seen again
+    (ISSUE-1034).
+
+    Another ledger's folder is not read: a transaction booked into both a
+    household and a business ledger would otherwise read as already booked
+    in the second (ISSUE-1282). Copies written before that, loose in
+    ``imports/``, name no ledger and are still read by every ledger.
     """
     if not ledger_path.exists():
         return Counter()
@@ -166,8 +172,10 @@ def ledger_transaction_counts(ledger_path: Path) -> Counter[str]:
 
     staged: Counter[str] = Counter()
     imports_dir = ledger_path.parent / "imports"
-    if imports_dir.is_dir():
-        for f in imports_dir.glob("*.beancount"):
+    for folder in (imports_dir, imports_dir / ledger_path.stem):
+        if not folder.is_dir():
+            continue
+        for f in folder.glob("*.beancount"):
             staged.update(_content_hash_counts(f.read_text(encoding="utf-8")))
 
     return counts | staged

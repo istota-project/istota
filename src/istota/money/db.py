@@ -796,15 +796,22 @@ def get_active_monarch_synced_transactions(
 def mark_monarch_transaction_recategorized(
     conn: sqlite3.Connection,
     monarch_transaction_id: str,
+    *,
+    profile: str,
 ) -> bool:
-    """Mark a synced transaction as recategorized (business tag removed)."""
+    """Mark ``profile``'s row for a synced transaction as recategorized.
+
+    One Monarch transaction can have a row per profile, booked into different
+    ledgers; the business tag leaving it reverses only the profile that
+    included it (ISSUE-1282).
+    """
     cursor = conn.execute(
         """
         UPDATE monarch_synced_transactions
         SET recategorized_at = datetime('now')
-        WHERE monarch_transaction_id = ? AND recategorized_at IS NULL
+        WHERE monarch_transaction_id = ? AND profile = ? AND recategorized_at IS NULL
         """,
-        (monarch_transaction_id,),
+        (monarch_transaction_id, profile),
     )
     return cursor.rowcount > 0
 
@@ -822,15 +829,18 @@ def update_monarch_transaction_posted_account(
     conn: sqlite3.Connection,
     monarch_transaction_id: str,
     new_posted_account: str,
+    *,
+    profile: str,
 ) -> bool:
-    """Update the posted_account for a synced transaction after category change."""
+    """Update ``profile``'s posted_account for a synced transaction after a
+    category change; each profile's row holds its own ledger's account."""
     cursor = conn.execute(
         """
         UPDATE monarch_synced_transactions
         SET posted_account = ?
-        WHERE monarch_transaction_id = ? AND recategorized_at IS NULL
+        WHERE monarch_transaction_id = ? AND profile = ? AND recategorized_at IS NULL
         """,
-        (new_posted_account, monarch_transaction_id),
+        (new_posted_account, monarch_transaction_id, profile),
     )
     return cursor.rowcount > 0
 

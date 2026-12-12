@@ -18,6 +18,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Section bars in the web UI are tighter.** The links in a section's bar (Money, Health, Location) sat 1.5rem apart and read as scattered words; they are now 1rem apart. The dropdown that replaces the bar on a phone is unchanged.
 
+### Fixed
+
+- **A Monarch transaction booked into two ledgers now books correctly in both.** With a household profile taking everything and a business profile taking a tag, the business ledger skipped the transaction as already booked, because it read the household ledger's audit copy. Category changes and tag removals also wrote over the other profile's record. Audit copies now go in `imports/<ledger>/`, which only that ledger reads, and each profile updates only its own record. The next sync moves older copies into their ledger's folder, so a transaction the business ledger skipped is booked then, as long as it is still inside the profile's lookback window.
+
 ## [0.55.0] - 2026-12-12
 
 You can sign in to the Istota iPhone app by scanning a code from Settings, Devices. Assignments can be steered from your private WhatsApp chat and paused by text, each one posts its notices to a home room you choose, and a reply there knows which assignment it answers. Replies lead with the answer and drop more of the habits that read as machine-written, and every briefing now loads a new writing skill. Recurring meetings you are invited to by mail list on every date, and cancelling one occurrence no longer cancels the series.

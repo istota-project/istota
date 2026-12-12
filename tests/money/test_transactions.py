@@ -1906,6 +1906,198 @@ class TestSyncCorrectionsInTheLedger:
         assert result["transaction_count"] == 1
 
 
+class TestOneTransactionInTwoLedgers:
+    """ISSUE-1282: a household profile that takes everything and a business
+    profile with an include tag, so one Monarch transaction is booked twice.
+
+    Both ledgers sit in one folder and the profiles run in sequence on one
+    connection, as `sync_all_profiles` does, household first.
+    """
+
+    @pytest.fixture
+    def conn(self, tmp_path):
+        import sqlite3
+
+        from istota.money.db import init_db
+
+        db_path = tmp_path / "money.db"
+        init_db(db_path)
+        conn = sqlite3.connect(str(db_path))
+        conn.row_factory = sqlite3.Row
+        try:
+            yield conn
+        finally:
+            conn.close()
+
+    @pytest.fixture
+    def ledgers(self, tmp_path):
+        folder = tmp_path / "ledgers"
+        folder.mkdir()
+        out = []
+        for name in ("household", "business"):
+            path = folder / f"{name}.beancount"
+            path.write_text("")
+            out.append({"name": name, "path": path})
+        return out
+
+    def _config(self):
+        def profile(name, include, default, prefix):
+            return MonarchProfile(
+                name=name, ledger=name,
+                sync=MonarchSyncSettings(
+                    default_account=default,
+                    recategorize_account="Expenses:Personal-Expense",
+                ),
+                accounts={},
+                categories={
+                    "Software": f"Expenses:{prefix}Software",
+                    "Tools": f"Expenses:{prefix}Tools",
+                },
+                tags=MonarchTagFilters(include=include),
+            )
+
+        return MonarchConfig(
+            credentials=MonarchCredentials(session_id="s", csrftoken="c"),
+            sync=MonarchSyncSettings(), accounts={}, categories={},
+            tags=MonarchTagFilters(),
+            profiles=[
+                profile("household", [], "Liabilities:Card", ""),
+                profile("business", ["business"], "Equity:Owner-Contributions", "Business:"),
+            ],
+        )
+
+    def _txn(self, category="Software", tags=("business",)):
+        from datetime import timedelta
+
+        return {
+            "id": "m-1", "date": (date.today() - timedelta(days=14)).isoformat(),
+            "merchant": {"name": "GitHub"},
+            "category": {"name": category},
+            "account": {"displayName": "Card"},
+            "amount": -21.00, "notes": "", "tags": [{"name": t} for t in tags],
+        }
+
+    def _sync(self, ledgers, conn, txn):
+        with patch("istota.money.core.transactions.fetch_monarch_transactions") as fetch:
+            fetch.return_value = [txn]
+            result = sync_all_profiles(self._config(), ledgers, db_conn=conn)
+        conn.commit()
+        by_name = {p["name"]: p for p in result["profiles"]}
+        for p in by_name.values():
+            assert p["status"] == "ok", p
+        return by_name
+
+    def _rows(self, conn):
+        return {
+            row["profile"]: row
+            for row in conn.execute(
+                "SELECT profile, posted_account, recategorized_at "
+                "FROM monarch_synced_transactions WHERE monarch_transaction_id = 'm-1'",
+            )
+        }
+
+    def test_both_ledgers_book_it(self, ledgers, conn):
+        result = self._sync(ledgers, conn, self._txn())
+
+        assert result["household"]["transaction_count"] == 1
+        assert result["business"]["transaction_count"] == 1
+        assert result["business"]["content_skipped_count"] == 0
+        assert _ledger_balances(ledgers[0]["path"])["Expenses:Software"] == pytest.approx(21.0)
+        assert _ledger_balances(ledgers[1]["path"])["Expenses:Business:Software"] == pytest.approx(21.0)
+
+    def test_a_category_change_is_booked_in_both(self, ledgers, conn):
+        self._sync(ledgers, conn, self._txn())
+
+        result = self._sync(ledgers, conn, self._txn("Tools"))
+
+        assert result["household"]["category_changed_count"] == 1
+        assert result["business"]["category_changed_count"] == 1
+        household = _ledger_balances(ledgers[0]["path"])
+        business = _ledger_balances(ledgers[1]["path"])
+        assert household["Expenses:Tools"] == pytest.approx(21.0)
+        assert household["Expenses:Software"] == pytest.approx(0.0)
+        assert business["Expenses:Business:Tools"] == pytest.approx(21.0)
+        assert business["Expenses:Business:Software"] == pytest.approx(0.0)
+        rows = self._rows(conn)
+        assert rows["household"]["posted_account"] == "Expenses:Tools"
+        assert rows["business"]["posted_account"] == "Expenses:Business:Tools"
+
+        settled = self._sync(ledgers, conn, self._txn("Tools"))
+
+        for name in ("household", "business"):
+            assert settled[name]["category_changed_count"] == 0
+            assert settled[name].get("phantom_change_skipped_count", 0) == 0
+
+    def test_removing_the_tag_recategorizes_only_the_business_row(self, ledgers, conn):
+        self._sync(ledgers, conn, self._txn())
+
+        removed = self._sync(ledgers, conn, self._txn(tags=()))
+
+        assert removed["business"]["recategorized_count"] == 1
+        assert removed["household"]["recategorized_count"] == 0
+        rows = self._rows(conn)
+        assert rows["business"]["recategorized_at"] is not None
+        assert rows["household"]["recategorized_at"] is None
+
+        changed = self._sync(ledgers, conn, self._txn("Tools", tags=()))
+
+        assert changed["household"]["category_changed_count"] == 1
+        assert _ledger_balances(ledgers[0]["path"])["Expenses:Tools"] == pytest.approx(21.0)
+
+    def test_a_transaction_the_old_layout_skipped_books_on_the_next_sync(self, ledgers, conn):
+        """Before the fix the household copy sat loose in `imports/`, the
+        business ledger read it and skipped m-1, and kept skipping it."""
+        import shutil
+
+        self._sync(ledgers, conn, self._txn())
+        folder = ledgers[0]["path"].parent
+        imports = folder / "imports"
+        ledgers[1]["path"].write_text("")
+        conn.execute("DELETE FROM monarch_synced_transactions WHERE profile = 'business'")
+        conn.commit()
+        shutil.rmtree(imports / "business")
+        (copy,) = (imports / "household").iterdir()
+        copy.rename(imports / copy.name)
+
+        result = self._sync(ledgers, conn, self._txn())
+
+        assert result["business"]["transaction_count"] == 1
+        assert result["household"]["transaction_count"] == 0
+        assert (imports / "household" / copy.name).is_file()
+        assert not (imports / copy.name).exists()
+        assert _ledger_balances(ledgers[1]["path"])["Expenses:Business:Software"] == pytest.approx(21.0)
+
+
+class TestAdoptLooseAuditCopies:
+    ENTRY = (
+        '2026-02-01 * "Shop" "Shopping"\n'
+        '  id: "{id}"\n'
+        '  Expenses:Shopping  4.00 USD\n'
+        '  Assets:Bank:Checking\n'
+    )
+
+    def test_only_a_copy_naming_one_ledger_moves(self, tmp_path):
+        from istota.money.core.transactions import adopt_loose_audit_copies
+
+        (tmp_path / "household.beancount").write_text(self.ENTRY.format(id="a"))
+        (tmp_path / "business.beancount").write_text(self.ENTRY.format(id="b"))
+        imports = tmp_path / "imports"
+        imports.mkdir()
+        (imports / "mine.beancount").write_text(self.ENTRY.format(id="a"))
+        (imports / "both.beancount").write_text(
+            self.ENTRY.format(id="a") + "\n" + self.ENTRY.format(id="b"),
+        )
+        (imports / "unknown.beancount").write_text(self.ENTRY.format(id="z"))
+        (imports / "no_ids.beancount").write_text('2026-02-01 * "Shop" "x"\n')
+
+        assert adopt_loose_audit_copies(tmp_path) == 1
+
+        assert (imports / "household" / "mine.beancount").is_file()
+        assert sorted(p.name for p in imports.glob("*.beancount")) == [
+            "both.beancount", "no_ids.beancount", "unknown.beancount",
+        ]
+
+
 class TestSyncMonarchNullAccountName:
     """A Monarch row whose account carries an explicit JSON null.
 
@@ -3050,9 +3242,9 @@ class TestImportTransactionsWithRules:
         assert "Expenses:Food:Groceries" not in text
 
     def test_rules_none_leaves_the_category_map_path_alone(self, tmp_path):
-        # Separate directories: ``parse_ledger_transactions`` also scans the
-        # sibling ``imports/`` staging files, so two ledgers under one parent
-        # would dedup against each other.
+        # Separate directories: both ledgers are ``main``, and a ledger's
+        # dedup reads ``imports/<stem>/``, so two of them under one parent
+        # would read each other's staging files.
         (tmp_path / "a").mkdir()
         (tmp_path / "b").mkdir()
         ledger_a = tmp_path / "a" / "main.beancount"

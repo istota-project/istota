@@ -78,6 +78,37 @@ class TestParseLedgerTransactions:
         hashes = parse_ledger_transactions(ledger)
         assert len(hashes) == 1
 
+    def test_reads_its_own_folder_and_not_another_ledgers(self, tmp_path):
+        """ISSUE-1282: ledgers share `imports/`, so each reads only its own copies."""
+        entry = (
+            '2026-02-01 * "{payee}" "Shopping"\n'
+            '  Expenses:Shopping  42.99 USD\n'
+            '  Assets:Bank:Checking\n'
+        )
+        household = tmp_path / "household.beancount"
+        household.write_text("")
+        (tmp_path / "business.beancount").write_text("")
+        imports = tmp_path / "imports"
+        (imports / "household").mkdir(parents=True)
+        (imports / "business").mkdir()
+        (imports / "household" / "own.beancount").write_text(entry.format(payee="Own"))
+        (imports / "business" / "other.beancount").write_text(entry.format(payee="Other"))
+
+        hashes = parse_ledger_transactions(household)
+
+        assert hashes == {compute_transaction_hash("2026-02-01", 42.99, "Own")}
+
+    def test_the_audit_copy_lands_in_the_ledgers_own_folder(self, tmp_path):
+        from istota.money.core.transactions import write_import_file
+
+        ledger = tmp_path / "business.beancount"
+        ledger.write_text("")
+
+        path = write_import_file(ledger, "monarch_sync_1.beancount", "; staged\n")
+
+        assert path == tmp_path / "imports" / "business" / "monarch_sync_1.beancount"
+        assert path.read_text() == "; staged\n"
+
 
 class TestEscapedPayees:
     """A payee holding a backslash or a quote dedups however it was written (ISSUE-1031)."""
