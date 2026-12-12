@@ -628,7 +628,7 @@ def get_untraced_synced_count(
     return row["n"] if row else 0
 
 
-def get_recent_source_rows(conn: sqlite3.Connection, *, limit: int = 500) -> list:
+def get_recent_source_rows(conn: sqlite3.Connection, *, limit: int | None = 500) -> list:
     """Recent synced rows rebuilt as `NormalizedTransaction`s, newest first.
 
     The rule editor's preview runs an unsaved rule over these, so only what
@@ -642,22 +642,30 @@ def get_recent_source_rows(conn: sqlite3.Connection, *, limit: int = 500) -> lis
     Rows with neither a source category nor a source account are left out, as
     the coverage card leaves out untraced rows, and so are recategorized rows
     and any row whose date or amount does not read back.
+
+    `limit=None` reads every row, for the category conversion's check, which
+    has to see the whole history rather than the preview's sample; `raw`
+    also carries the row's `profile` for it.
     """
     from datetime import date
 
     from istota.money.core.importers.base import NormalizedTransaction
 
-    try:
-        limit = int(limit)
-    except (TypeError, ValueError):
-        raise ValueError("limit must be an integer") from None
-    limit = max(1, min(limit, 5000))
+    if limit is None:
+        limit = -1
+    else:
+        try:
+            limit = int(limit)
+        except (TypeError, ValueError):
+            raise ValueError("limit must be an integer") from None
+        limit = max(1, min(limit, 5000))
 
+    # SQLite reads a negative LIMIT as no limit.
     rows = conn.execute(
         """
         SELECT monarch_transaction_id, tags_json, amount, merchant,
                posted_account, txn_date, src_category, src_account, src_source,
-               src_payee, src_description
+               src_payee, src_description, profile
         FROM monarch_synced_transactions
         WHERE recategorized_at IS NULL
           AND (src_category IS NOT NULL OR src_account IS NOT NULL)
@@ -694,6 +702,7 @@ def get_recent_source_rows(conn: sqlite3.Connection, *, limit: int = 500) -> lis
             raw={
                 "posted_account": row["posted_account"],
                 "source": row["src_source"] or "",
+                "profile": row["profile"] or "",
             },
             description=description,
         ))

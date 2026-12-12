@@ -861,6 +861,29 @@ class TestMonarchCategoryMap:
         assert code == 1
         assert body["status"] == "error"
 
+    def test_set_refuses_once_the_monarch_rules_are_categories(self, ctx, run):
+        from istota.money import config_store
+
+        config_store.upsert_monarch_profile(ctx.db_path, "studio", ledger="studio")
+        config_store.create_transaction_rule(
+            ctx.db_path, source="monarch-api", origin="migrated",
+            conditions=[{"field": "category", "op": "iexact", "value": "Studio Rent"}],
+            actions=[{"type": "book", "ledger": "studio", "slot": "posting",
+                      "account": "Expenses:Rent"}],
+        )
+        plan = config_store.convert_monarch_category_rules(ctx.db_path)
+        config_store.convert_monarch_category_rules(ctx.db_path, plan=plan, apply=True)
+
+        body, code = run([
+            "monarch-category-map", "set", "--profile", "studio",
+            "--category", "Hobbies", "--account", "Expenses:Hobbies",
+        ])
+        assert code == 1
+        assert body["status"] == "error"
+        assert "Categories" in body["error"]
+        body, _ = run(["monarch-category-map", "list", "--profile", "studio"])
+        assert body["mapping"] == {}
+
     def test_a_scope_is_required(self, run):
         with pytest.raises(SystemExit) as exc:
             run(["monarch-category-map", "list"])

@@ -2483,3 +2483,94 @@ def test_every_ledger_mutation_requires_the_origin_check(ctx, real_ledgers):
     assert not (ctx.data_dir / "ledgers" / "aside.beancount").exists()
     assert config_store.list_ledger_settings(ctx.db_path) == []
     assert blocked.get(LEDGERS).status_code == 200
+
+
+CONVERT = "/istota/api/money/config/categories/convert-monarch"
+CATEGORY_MAP = "/istota/api/money/config/monarch/category-map?profile=studio"
+
+
+class TestCategoryConversionRoutes:
+    def _rule(self, ctx, name, account):
+        return config_store.create_transaction_rule(
+            ctx.db_path, source="monarch-api", origin="migrated",
+            conditions=[{"field": "category", "op": "iexact", "value": name}],
+            actions=[{"type": "book", "ledger": "studio", "slot": "posting",
+                      "account": account}],
+        )
+
+    @pytest.fixture
+    def rule(self, ctx):
+        config_store.upsert_monarch_profile(ctx.db_path, "studio", ledger="studio")
+        return self._rule(ctx, "Studio Rent", "Expenses:Rent")
+
+    def test_proposal_check_then_apply(self, ctx, client, rule):
+        resp = client.get(CONVERT)
+        assert resp.status_code == 200
+        plan = resp.json()["proposal"]
+        assert [e["monarch_names"] for e in plan["entries"]] == [["Studio Rent"]]
+
+        resp = client.post(CONVERT, json={"plan": plan, "check": True})
+        assert resp.status_code == 200, resp.json()
+        assert resp.json()["result"]["checked"] is True
+        assert config_store.get_transaction_rule(ctx.db_path, rule["id"])["actions"] == (
+            rule["actions"]
+        )
+
+        resp = client.post(CONVERT, json={"plan": plan})
+        assert resp.status_code == 200, resp.json()
+        assert resp.json()["result"]["converted"] == 1
+        assert config_store.get_transaction_rule(
+            ctx.db_path, rule["id"],
+        )["actions"][0]["type"] == "category"
+
+    def test_a_stale_plan_is_a_409_naming_the_rule(self, ctx, client, rule):
+        plan = client.get(CONVERT).json()["proposal"]
+        config_store.update_transaction_rule(
+            ctx.db_path, rule["id"], source="monarch-api", origin="migrated",
+            priority=120, conditions=rule["conditions"], actions=rule["actions"],
+        )
+        resp = client.post(CONVERT, json={"plan": plan})
+        assert resp.status_code == 409
+        assert resp.json()["rule_id"] == rule["id"]
+
+    def test_a_refused_check_is_a_400_with_the_cases(self, ctx, client, rule):
+        self._rule(ctx, "Studio Rent and Utilities", "Expenses:Utilities")
+        plan = client.get(CONVERT).json()["proposal"]
+        keep, drop = plan["entries"]
+        keep["monarch_names"] += drop["monarch_names"]
+        keep["rule_ids"] += drop["rule_ids"]
+        plan["entries"] = [keep]
+        resp = client.post(CONVERT, json={"plan": plan})
+        assert resp.status_code == 400
+        assert resp.json()["cases"]
+        assert config_store.get_meta(ctx.db_path, config_store._CONVERSION_SENTINEL) is None
+
+    def test_a_bad_plan_is_a_400_with_a_field(self, client, rule):
+        plan = client.get(CONVERT).json()["proposal"]
+        plan["entries"][0]["account"] = "nope"
+        resp = client.post(CONVERT, json={"plan": plan})
+        assert resp.status_code == 400
+        assert resp.json()["field"].startswith("entries[0]")
+        assert client.post(CONVERT, json={"plan": plan, "extra": 1}).status_code == 400
+        assert client.post(CONVERT, json={}).status_code == 400
+
+    def test_the_category_map_put_refuses_after_conversion(self, ctx, client, rule):
+        assert client.put(CATEGORY_MAP, json={"Hobbies": "Expenses:Hobbies"}).status_code == 200
+        plan = client.get(CONVERT).json()["proposal"]
+        assert client.post(CONVERT, json={"plan": plan}).status_code == 200
+        resp = client.put(CATEGORY_MAP, json={"Crafts": "Expenses:Crafts"})
+        assert resp.status_code == 409
+        assert "Categories" in resp.json()["error"]
+        # Both map rules were converted, so the dict view no longer holds them.
+        assert client.get(CATEGORY_MAP).json()["mapping"] == {}
+
+    def test_the_apply_needs_the_origin_check_and_the_proposal_does_not(
+        self, ctx, client, rule,
+    ):
+        blocked = TestLedgerRouteAndImportAccountMutationsRequireCsrf._blocked(None, ctx)
+        plan = client.get(CONVERT).json()["proposal"]
+        assert blocked.post(CONVERT, json={"plan": plan}).status_code == 403
+        assert blocked.get(CONVERT).status_code == 200
+        assert config_store.get_transaction_rule(ctx.db_path, rule["id"])["actions"] == (
+            rule["actions"]
+        )

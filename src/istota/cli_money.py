@@ -1923,6 +1923,20 @@ def _add_categories(sub) -> None:
     imp.add_argument("--account", action="append", required=True, dest="accounts",
                      help="An account open in that ledger, repeatable")
 
+    conv = s.add_parser(
+        "convert-monarch",
+        help="Turn the Monarch category map rules into categories with an account "
+             "per ledger; with no flag, print the proposal",
+    )
+    conv.add_argument("--user", "-u", required=True)
+    mode = conv.add_mutually_exclusive_group()
+    mode.add_argument("--check", metavar="PLAN.json",
+                      help="Run the checks over an edited proposal, writing nothing")
+    mode.add_argument("--apply", metavar="PLAN.json",
+                      help="Check an edited proposal and apply it")
+    mode.add_argument("--revert", action="store_true",
+                      help="Put back every rule the conversion rewrote")
+
 
 def _add_ledger_account_flag(p: argparse.ArgumentParser) -> None:
     p.add_argument("--ledger-account", action="append", default=[],
@@ -2009,7 +2023,50 @@ def _categories_dispatch(args, istota_config) -> int:
             print(json.dumps(row, ensure_ascii=False))
         return 0
 
+    if a == "convert-monarch":
+        return _convert_monarch(ctx, args)
+
     return _print_error(f"unknown categories action: {a}")
+
+
+def _read_plan(path: str) -> Any:
+    try:
+        return json.loads(Path(path).read_text(encoding="utf-8"))
+    except OSError as exc:
+        raise ValueError(f"cannot read the plan: {exc.strerror or exc}") from None
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"the plan is not JSON: line {exc.lineno}") from None
+
+
+def _convert_monarch(ctx, args) -> int:
+    if args.revert:
+        result = config_store.revert_monarch_category_conversion(ctx.db_path)
+        _print_state("updated", f"restored {result['restored']} rules")
+        return 0
+    if not (args.check or args.apply):
+        proposal = config_store.convert_monarch_category_rules(ctx.db_path)
+        print(json.dumps(proposal, indent=2, ensure_ascii=False))
+        return 0
+    plan = _read_plan(args.check or args.apply)
+    try:
+        result = config_store.convert_monarch_category_rules(
+            ctx.db_path, plan=plan, apply=bool(args.apply),
+        )
+    except config_store.ConversionRefused as exc:
+        print("error: the conversion would change how Monarch rows book:", file=sys.stderr)
+        for case in exc.cases:
+            print(f"  {config_store._case_line(case)}", file=sys.stderr)
+        return 2
+    if args.check:
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+        return 0
+    _print_state(
+        "updated",
+        f"converted {result['converted']} rules, created "
+        f"{len(result['categories_created'])} categories, re-pointed "
+        f"{result['fidelity_repointed']} Fidelity rules",
+    )
+    return 0
 
 
 def _add_tags(sub) -> None:

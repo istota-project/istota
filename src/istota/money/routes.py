@@ -3050,6 +3050,8 @@ async def api_config_monarch_category_map_put(
         )
     try:
         config_store.replace_category_map(user_ctx.db_path, p, body)
+    except config_store.CategoryMapConvertedError as exc:
+        return _error(str(exc), 409)
     except ValueError as exc:
         return JSONResponse({"status": "error", "error": str(exc)}, 400)
     return {"status": "ok"}
@@ -3535,6 +3537,68 @@ async def api_categories_import_accounts(
     except ValueError as exc:
         return _validation_error(exc)
     return {"status": "ok", "created": created, "skipped": skipped}
+
+
+def _conversion_error(exc: ValueError) -> JSONResponse:
+    from istota.money import config_store
+
+    if isinstance(exc, config_store.ConversionConflict):
+        return _error(str(exc), 409, rule_id=exc.rule_id)
+    if isinstance(exc, config_store.RulesNotMigratedError):
+        return _error(str(exc), 409)
+    if isinstance(exc, config_store.ConversionRefused):
+        return _error(str(exc), 400, cases=exc.cases)
+    return _validation_error(exc)
+
+
+@router.get("/config/categories/convert-monarch")
+async def api_categories_convert_monarch_proposal(
+    user_ctx: UserContext = Depends(get_user_config),
+):
+    """The proposal: one entry per Monarch name group, and the rules left as they are."""
+    from istota.money import config_store
+
+    try:
+        proposal = await asyncio.to_thread(
+            config_store.convert_monarch_category_rules, user_ctx.db_path,
+        )
+    except ValueError as exc:
+        return _conversion_error(exc)
+    return {"status": "ok", "proposal": proposal}
+
+
+@router.post("/config/categories/convert-monarch")
+async def api_categories_convert_monarch(
+    request: Request,
+    user_ctx: UserContext = Depends(get_user_config),
+    _csrf: None = Depends(verify_origin),
+):
+    """`{plan}` applies an edited proposal; `{plan, check: true}` only checks it.
+
+    409 for a rule changed since the proposal, 400 with `cases` for a case
+    that would book differently, 400 with `field` for a malformed plan.
+    """
+    from istota.money import config_store
+
+    body = await _read_body(request)
+    if body is _BODY_INVALID:
+        return _bad_body()
+    unknown = sorted(set(body) - {"plan", "check"})
+    if unknown:
+        return _error(f"unknown keys: {unknown}", 400)
+    if "plan" not in body:
+        return _error("plan is required", 400, field="plan")
+    check = body.get("check", False)
+    if not isinstance(check, bool):
+        return _error("check must be a boolean", 400, field="check")
+    try:
+        result = await asyncio.to_thread(
+            config_store.convert_monarch_category_rules, user_ctx.db_path,
+            plan=body["plan"], apply=not check,
+        )
+    except ValueError as exc:
+        return _conversion_error(exc)
+    return {"status": "ok", "result": result}
 
 
 @router.get("/config/tags")

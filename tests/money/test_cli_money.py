@@ -2262,3 +2262,137 @@ class TestLedgerRoutesVerbs:
         ])
         assert rc == 2
         assert config_store.list_ledger_routes(import_ctx.db_path) == []
+
+
+class TestCategoriesConvertMonarch:
+    """``istota money categories convert-monarch``: proposal, check, apply, revert."""
+
+    def _rule(self, ctx, name, account):
+        return config_store.create_transaction_rule(
+            ctx.db_path, source="monarch-api", origin="migrated",
+            conditions=[{"field": "category", "op": "iexact", "value": name}],
+            actions=[{"type": "book", "ledger": "studio", "slot": "posting",
+                      "account": account}],
+        )
+
+    def _setup(self, ctx):
+        config_store.upsert_monarch_profile(ctx.db_path, "studio", ledger="studio")
+        return self._rule(ctx, "Studio Rent", "Expenses:Rent")
+
+    def _proposal(self):
+        rc, out, err = _run(["money", "categories", "convert-monarch", "--user", "u1"])
+        assert rc == 0, err
+        return json.loads(out)
+
+    def test_proposal_check_apply_and_revert(self, patched_loader, tmp_path):
+        rule = self._setup(patched_loader)
+        plan = self._proposal()
+        assert [e["monarch_names"] for e in plan["entries"]] == [["Studio Rent"]]
+        plan_path = tmp_path / "plan.json"
+        plan_path.write_text(json.dumps(plan))
+
+        rc, out, err = _run([
+            "money", "categories", "convert-monarch", "--user", "u1",
+            "--check", str(plan_path),
+        ])
+        assert rc == 0, err
+        assert json.loads(out)["checked"] is True
+        assert config_store.get_transaction_rule(
+            patched_loader.db_path, rule["id"],
+        )["actions"] == rule["actions"]
+
+        rc, out, err = _run([
+            "money", "categories", "convert-monarch", "--user", "u1",
+            "--apply", str(plan_path),
+        ])
+        assert rc == 0, err
+        assert "STATE: updated" in out and "1 rules" in out
+        converted = config_store.get_transaction_rule(patched_loader.db_path, rule["id"])
+        assert converted["actions"][0]["type"] == "category"
+
+        rc, out, err = _run([
+            "money", "categories", "convert-monarch", "--user", "u1", "--revert",
+        ])
+        assert rc == 0, err
+        assert "STATE: updated" in out
+        assert config_store.get_transaction_rule(
+            patched_loader.db_path, rule["id"],
+        )["actions"] == rule["actions"]
+
+    def test_a_stale_plan_is_refused_naming_the_rule(self, patched_loader, tmp_path):
+        rule = self._setup(patched_loader)
+        plan_path = tmp_path / "plan.json"
+        plan_path.write_text(json.dumps(self._proposal()))
+        config_store.update_transaction_rule(
+            patched_loader.db_path, rule["id"], source="monarch-api", origin="migrated",
+            priority=120, conditions=rule["conditions"], actions=rule["actions"],
+        )
+        rc, _, err = _run([
+            "money", "categories", "convert-monarch", "--user", "u1",
+            "--apply", str(plan_path),
+        ])
+        assert rc == 2
+        assert f"rule {rule['id']}" in err
+
+    def test_a_refused_check_prints_each_case(self, patched_loader, tmp_path):
+        self._setup(patched_loader)
+        self._rule(patched_loader, "Studio Rent and Utilities", "Expenses:Utilities")
+        plan = self._proposal()
+        keep, drop = plan["entries"]
+        keep["monarch_names"] += drop["monarch_names"]
+        keep["rule_ids"] += drop["rule_ids"]
+        plan["entries"] = [keep]
+        plan_path = tmp_path / "plan.json"
+        plan_path.write_text(json.dumps(plan))
+        rc, _, err = _run([
+            "money", "categories", "convert-monarch", "--user", "u1",
+            "--check", str(plan_path),
+        ])
+        assert rc == 2
+        assert "Studio Rent and Utilities" in err
+
+    def test_an_unreadable_plan_is_an_error(self, patched_loader, tmp_path):
+        self._setup(patched_loader)
+        plan_path = tmp_path / "plan.json"
+        plan_path.write_text("{not json")
+        rc, _, err = _run([
+            "money", "categories", "convert-monarch", "--user", "u1",
+            "--apply", str(plan_path),
+        ])
+        assert rc == 2
+        assert "plan" in err
+
+    def test_category_map_verbs_and_import_refuse_after_conversion(
+        self, patched_loader, tmp_path,
+    ):
+        self._setup(patched_loader)
+        plan_path = tmp_path / "plan.json"
+        plan_path.write_text(json.dumps(self._proposal()))
+        assert _run([
+            "money", "categories", "convert-monarch", "--user", "u1",
+            "--apply", str(plan_path),
+        ])[0] == 0
+
+        for argv in (
+            ["set", "--category", "Hobbies", "--account", "Expenses:Hobbies"],
+            ["unset", "--category", "Hobbies"],
+        ):
+            rc, _, err = _run([
+                "money", "monarch", "category-map", argv[0], "--user", "u1",
+                "--profile", "studio", *argv[1:],
+            ])
+            assert rc == 2
+            assert "Categories" in err
+
+        toml_path = tmp_path / "monarch.toml"
+        toml_path.write_text(
+            '[monarch.profiles.studio]\nledger = "studio"\n'
+            '[monarch.profiles.studio.categories]\n"Studio Rent" = "Expenses:Rent"\n',
+        )
+        rc, _, err = _run([
+            "money", "config", "import", "--user", "u1",
+            "--file", str(toml_path), "--section", "monarch",
+        ])
+        assert rc == 2
+        assert "Categories" in err
+        assert config_store.get_category_map(patched_loader.db_path, "studio") == {}

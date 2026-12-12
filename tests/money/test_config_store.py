@@ -4731,3 +4731,467 @@ class TestFidelityCategorySeed:
         monkeypatch.undo()
         cs.init_db(db_path)
         assert len(self._fidelity_rules(db_path)) == len(cs.fidelity_category_pairs())
+
+
+# =============================================================================
+# The Monarch category conversion
+# =============================================================================
+
+
+def monarch_book_rule(db_path, name, account, *, ledger="studio", **fields):
+    """A migrated Monarch map rule: `category iexact <name>` books `ledger`'s posting."""
+    return cs.create_transaction_rule(
+        db_path, source="monarch-api", origin="migrated",
+        conditions=[{"field": "category", "op": "iexact", "value": name}],
+        actions=[{"type": "book", "ledger": ledger, "slot": "posting", "account": account}],
+        **fields,
+    )
+
+
+def conversion_db(tmp_path):
+    db_path = routes_db(tmp_path)
+    cs.upsert_monarch_profile(db_path, "studio", ledger="studio")
+    return db_path
+
+
+def seed_category_for(db_path, monarch_name):
+    rule = next(
+        r for r in cs.list_transaction_rules(db_path, origin="seed")
+        if r["source"] == "" and r["conditions"][0]["value"] == monarch_name
+    )
+    return rule["actions"][0]["category_id"]
+
+
+def entry_named(proposal, name):
+    return next(e for e in proposal["entries"] if name in e["monarch_names"])
+
+
+def monarch_posting(db_path, category, *, ledger="studio", payee="Example Payee"):
+    """The posting a legacy Monarch sync would book for one row, through the
+    same loader and booker it uses."""
+    from istota.money.core.transactions import _classify_and_book, load_import_rules
+
+    loaded, dropped = load_import_rules(db_path, ledger, "monarch-api")
+    assert dropped == []
+    txn = NormalizedTransaction(
+        date=date(2026, 12, 1), amount=-10.0, payee=payee, category=category,
+    )
+    return _classify_and_book(
+        txn, loaded.rules, loaded.categories, ledger, "Assets:Example:Checking",
+    ).posting
+
+
+def track_synced(db_path, rows, *, profile="studio"):
+    from istota.money import db as money_db
+
+    money_db.init_db(db_path)
+    with money_db.get_db(db_path) as conn:
+        money_db.track_monarch_transactions_batch(conn, [
+            {"txn_date": "2026-11-01", "amount": -10.0, "src_source": "monarch-api",
+             **row}
+            for row in rows
+        ], profile=profile)
+
+
+class TestMonarchCategoryConversionProposal:
+    def test_names_differing_only_in_spelling_collapse_when_accounts_agree(self, tmp_path):
+        db_path = conversion_db(tmp_path)
+        monarch_book_rule(db_path, "Postage & Delivery", "Expenses:Postage")
+        monarch_book_rule(db_path, "Postage and Delivery", "Expenses:Postage")
+        monarch_book_rule(db_path, "Gifts & Donations", "Expenses:Gifts")
+        monarch_book_rule(db_path, "Gifts and Donations", "Expenses:Donations")
+        proposal = cs.convert_monarch_category_rules(db_path)
+        postage = entry_named(proposal, "Postage & Delivery")
+        assert sorted(postage["monarch_names"]) == ["Postage & Delivery", "Postage and Delivery"]
+        assert len(postage["rule_ids"]) == 2
+        assert entry_named(proposal, "Gifts and Donations")["monarch_names"] == [
+            "Gifts and Donations",
+        ]
+        assert entry_named(proposal, "Gifts & Donations")["monarch_names"] == [
+            "Gifts & Donations",
+        ]
+
+    def test_a_seed_name_resolves_to_its_seed_category_and_keeps_its_default(self, tmp_path):
+        db_path = conversion_db(tmp_path)
+        rule = monarch_book_rule(db_path, "Groceries", "Expenses:Personal-Expense")
+        proposal = cs.convert_monarch_category_rules(db_path)
+        entry = entry_named(proposal, "Groceries")
+        assert entry["category"]["id"] == seed_category_for(db_path, "Groceries")
+        assert entry["account"] == "Expenses:Food:Groceries"
+        assert entry["ledger_accounts"] == {"studio": "Expenses:Personal-Expense"}
+        assert entry["rule_ids"] == [{"id": rule["id"], "updated_at": rule["updated_at"]}]
+
+    def test_a_second_name_on_one_seed_category_with_other_accounts_gets_a_new_one(
+        self, tmp_path,
+    ):
+        db_path = conversion_db(tmp_path)
+        monarch_book_rule(db_path, "Income", "Income:Consulting")
+        monarch_book_rule(db_path, "Paycheck", "Income:Wages")
+        proposal = cs.convert_monarch_category_rules(db_path)
+        salary = seed_category_for(db_path, "Income")
+        assert entry_named(proposal, "Income")["category"]["id"] == salary
+        paycheck = entry_named(proposal, "Paycheck")
+        assert paycheck["category"]["id"] is None
+        assert (paycheck["category"]["name"], paycheck["category"]["kind"]) == (
+            "Paycheck", "income",
+        )
+        # Suggested from the category, never copied from the studio account.
+        assert paycheck["account"] == "Income:Paycheck"
+        assert paycheck["ledger_accounts"] == {"studio": "Income:Wages"}
+
+    def test_a_new_category_takes_its_kind_from_the_account_root(self, tmp_path):
+        db_path = conversion_db(tmp_path)
+        monarch_book_rule(db_path, "Owner Draw", "Equity:Owner-Draws")
+        monarch_book_rule(db_path, "Studio Rent", "Expenses:Rent")
+        proposal = cs.convert_monarch_category_rules(db_path)
+        draw = entry_named(proposal, "Owner Draw")
+        assert draw["category"]["kind"] == "transfer"
+        assert cs._is_account(draw["account"])
+        assert draw["account"] != "Equity:Owner-Draws"
+        rent = entry_named(proposal, "Studio Rent")
+        assert (rent["category"]["kind"], rent["account"]) == ("expense", "Expenses:StudioRent")
+
+    def test_an_existing_category_of_the_same_name_is_reused(self, tmp_path):
+        """The Fidelity seed made `Software` from its account; the conversion
+        takes it rather than making a second one."""
+        db_path = conversion_db(tmp_path)
+        monarch_book_rule(db_path, "Software", "Expenses:Software")
+        proposal = cs.convert_monarch_category_rules(db_path)
+        existing = next(
+            c for c in cs.list_categories(db_path)
+            if (c["group_name"], c["name"]) == ("", "Software")
+        )
+        assert entry_named(proposal, "Software")["category"]["id"] == existing["id"]
+
+    def test_a_seed_category_another_rule_books_through_is_not_moved(self, tmp_path):
+        """Pointing the studio account at Groceries would move what the user's
+        own rule books there, so the proposal makes a new category."""
+        db_path = conversion_db(tmp_path)
+        cs.create_transaction_rule(
+            db_path, source="monarch-api",
+            conditions=[{"field": "payee", "op": "contains", "value": "Market"}],
+            actions=[{"type": "category",
+                      "category_id": seed_category_for(db_path, "Groceries")}],
+        )
+        monarch_book_rule(db_path, "Groceries", "Expenses:Personal-Expense")
+        entry = entry_named(cs.convert_monarch_category_rules(db_path), "Groceries")
+        assert entry["category"]["id"] is None
+        assert entry["category"]["name"] == "Groceries"
+
+    def test_rules_it_cannot_convert_are_listed_with_the_reason(self, tmp_path):
+        db_path = conversion_db(tmp_path)
+        disabled = monarch_book_rule(db_path, "Hobbies", "Expenses:Hobbies", enabled=False)
+        two = cs.create_transaction_rule(
+            db_path, source="monarch-api",
+            conditions=[{"field": "category", "op": "iexact", "value": "Travel"},
+                        {"field": "payee", "op": "contains", "value": "Air"}],
+            actions=[{"type": "book", "ledger": "studio", "slot": "posting",
+                      "account": "Expenses:Travel"}],
+        )
+        tagged = cs.create_transaction_rule(
+            db_path, source="monarch-api",
+            conditions=[{"field": "category", "op": "iexact", "value": "Meals"}],
+            actions=[{"type": "book", "ledger": "studio", "slot": "posting",
+                      "account": "Expenses:Meals"},
+                     {"type": "tags", "add": ["business"]}],
+        )
+        ledgerless = cs.create_transaction_rule(
+            db_path, source="monarch-api",
+            conditions=[{"field": "category", "op": "iexact", "value": "Fees"}],
+            actions=[{"type": "book", "slot": "posting", "account": "Expenses:Fees"}],
+        )
+        contra = cs.create_transaction_rule(
+            db_path, source="monarch-api",
+            conditions=[{"field": "account", "op": "iexact", "value": "Checking"}],
+            actions=[{"type": "book", "ledger": "studio", "slot": "contra",
+                      "account": "Assets:Checking"}],
+        )
+        proposal = cs.convert_monarch_category_rules(db_path)
+        assert proposal["entries"] == []
+        reasons = {row["id"]: row["reason"] for row in proposal["not_converted"]}
+        assert reasons == {
+            disabled["id"]: "disabled",
+            two["id"]: "conditions",
+            tagged["id"]: "actions",
+            ledgerless["id"]: "no_ledger",
+        }
+        assert contra["id"] not in reasons
+
+
+def apply_proposal(db_path, plan=None):
+    if plan is None:
+        plan = cs.convert_monarch_category_rules(db_path)
+    return cs.convert_monarch_category_rules(db_path, plan=plan, apply=True)
+
+
+class TestMonarchCategoryConversionApply:
+    def test_apply_rewrites_the_rules_in_place_and_books_as_before(self, tmp_path):
+        db_path = conversion_db(tmp_path)
+        groceries = monarch_book_rule(db_path, "Groceries", "Expenses:Personal-Expense")
+        studio_rent = monarch_book_rule(db_path, "Studio Rent", "Expenses:Rent")
+        before = {
+            name: monarch_posting(db_path, name)
+            for name in ("Groceries", "Studio Rent", "Coffee Shops")
+        }
+        result = apply_proposal(db_path)
+        assert result["converted"] == 2
+        assert cs.get_meta(db_path, cs._CONVERSION_SENTINEL) is not None
+
+        rewritten = cs.get_transaction_rule(db_path, groceries["id"])
+        assert rewritten["conditions"] == groceries["conditions"]
+        assert rewritten["priority"] == groceries["priority"]
+        assert rewritten["source"] == "monarch-api"
+        assert rewritten["actions"] == [
+            {"type": "category", "category_id": seed_category_for(db_path, "Groceries")},
+        ]
+        rent_id = cs.get_transaction_rule(db_path, studio_rent["id"])["actions"][0]["category_id"]
+        rent = cs.get_category(db_path, rent_id)
+        assert (rent["name"], rent["account"], rent["ledger_accounts"]) == (
+            "Studio Rent", "Expenses:StudioRent", {"studio": "Expenses:Rent"},
+        )
+        assert {name: monarch_posting(db_path, name) for name in before} == before
+
+        backup = json.loads(cs.get_meta(db_path, cs._CONVERSION_BACKUP))
+        assert backup[str(groceries["id"])]["actions"] == groceries["actions"]
+
+    def test_an_edited_default_account_is_written(self, tmp_path):
+        db_path = conversion_db(tmp_path)
+        monarch_book_rule(db_path, "Studio Rent", "Expenses:Rent")
+        plan = cs.convert_monarch_category_rules(db_path)
+        entry_named(plan, "Studio Rent")["account"] = "Expenses:Home:Rent"
+        entry_named(plan, "Studio Rent")["category"]["group_name"] = "Home"
+        apply_proposal(db_path, plan)
+        rent = next(c for c in cs.list_categories(db_path) if c["name"] == "Studio Rent")
+        assert (rent["group_name"], rent["account"]) == ("Home", "Expenses:Home:Rent")
+        assert monarch_posting(db_path, "Studio Rent") == "Expenses:Rent"
+
+    def test_a_rule_edited_after_the_proposal_refuses_and_writes_nothing(self, tmp_path):
+        db_path = conversion_db(tmp_path)
+        rule = monarch_book_rule(db_path, "Studio Rent", "Expenses:Rent")
+        plan = cs.convert_monarch_category_rules(db_path)
+        cs.update_transaction_rule(
+            db_path, rule["id"], source="monarch-api", origin="migrated",
+            priority=120, conditions=rule["conditions"], actions=rule["actions"],
+        )
+        categories = len(cs.list_categories(db_path))
+        with pytest.raises(cs.ConversionConflict) as exc:
+            apply_proposal(db_path, plan)
+        assert exc.value.rule_id == rule["id"]
+        assert str(rule["id"]) in str(exc.value)
+        assert cs.get_transaction_rule(db_path, rule["id"])["actions"] == rule["actions"]
+        assert cs.get_meta(db_path, cs._CONVERSION_SENTINEL) is None
+        assert len(cs.list_categories(db_path)) == categories
+
+    def test_revert_restores_the_rules_and_keeps_the_categories(self, tmp_path):
+        db_path = conversion_db(tmp_path)
+        rule = monarch_book_rule(db_path, "Studio Rent", "Expenses:Rent")
+        apply_proposal(db_path)
+        categories = len(cs.list_categories(db_path))
+        result = cs.revert_monarch_category_conversion(db_path)
+        assert result["restored"] == 1
+        assert cs.get_transaction_rule(db_path, rule["id"])["actions"] == rule["actions"]
+        assert cs.get_meta(db_path, cs._CONVERSION_SENTINEL) is None
+        assert cs.get_meta(db_path, cs._CONVERSION_BACKUP) is None
+        assert len(cs.list_categories(db_path)) == categories
+        with pytest.raises(ValueError):
+            cs.revert_monarch_category_conversion(db_path)
+
+    def test_revert_refuses_a_rule_edited_since_the_conversion(self, tmp_path):
+        db_path = conversion_db(tmp_path)
+        rule = monarch_book_rule(db_path, "Studio Rent", "Expenses:Rent")
+        other = monarch_book_rule(db_path, "Studio Supplies", "Expenses:Supplies")
+        apply_proposal(db_path)
+        converted = cs.get_transaction_rule(db_path, rule["id"])
+        cs.update_transaction_rule(
+            db_path, rule["id"], source="monarch-api", origin="migrated",
+            priority=150, conditions=converted["conditions"],
+            actions=converted["actions"],
+        )
+        with pytest.raises(cs.ConversionConflict) as exc:
+            cs.revert_monarch_category_conversion(db_path)
+        assert exc.value.rule_id == rule["id"]
+        assert cs.get_meta(db_path, cs._CONVERSION_SENTINEL) is not None
+        assert cs.get_transaction_rule(db_path, other["id"])["actions"][0]["type"] == "category"
+
+    def test_a_second_conversion_keeps_the_first_ones_backup(self, tmp_path):
+        db_path = conversion_db(tmp_path)
+        first = monarch_book_rule(db_path, "Studio Rent", "Expenses:Rent")
+        apply_proposal(db_path)
+        second = monarch_book_rule(db_path, "Studio Supplies", "Expenses:Supplies")
+        apply_proposal(db_path)
+        cs.revert_monarch_category_conversion(db_path)
+        assert cs.get_transaction_rule(db_path, first["id"])["actions"] == first["actions"]
+        assert cs.get_transaction_rule(db_path, second["id"])["actions"] == second["actions"]
+
+    def test_the_plan_is_validated_before_anything_is_checked(self, tmp_path):
+        db_path = conversion_db(tmp_path)
+        monarch_book_rule(db_path, "Studio Rent", "Expenses:Rent")
+        plan = cs.convert_monarch_category_rules(db_path)
+        plan["entries"][0]["account"] = "not an account"
+        with pytest.raises(ValueError) as exc:
+            apply_proposal(db_path, plan)
+        assert getattr(exc.value, "field", "").startswith("entries[0]")
+        assert cs.get_meta(db_path, cs._CONVERSION_SENTINEL) is None
+
+
+class TestMonarchCategoryConversionChecks:
+    def test_a_check_without_apply_passes_and_writes_nothing(self, tmp_path):
+        db_path = conversion_db(tmp_path)
+        rule = monarch_book_rule(db_path, "Groceries", "Expenses:Personal-Expense")
+        track_synced(db_path, [{"id": "t1", "src_category": "Groceries",
+                                "src_payee": "Example Market"}])
+        plan = cs.convert_monarch_category_rules(db_path)
+        result = cs.convert_monarch_category_rules(db_path, plan=plan)
+        assert result["checked"] is True
+        assert result["rows_checked"] == 1
+        assert cs.get_transaction_rule(db_path, rule["id"])["actions"] == rule["actions"]
+        assert cs.get_meta(db_path, cs._CONVERSION_SENTINEL) is None
+
+    def test_a_merge_whose_accounts_disagree_is_refused(self, tmp_path):
+        db_path = conversion_db(tmp_path)
+        monarch_book_rule(db_path, "Gifts & Donations", "Expenses:Gifts")
+        monarch_book_rule(db_path, "Gifts and Donations", "Expenses:Donations")
+        plan = cs.convert_monarch_category_rules(db_path)
+        keep, drop = plan["entries"]
+        keep["monarch_names"] += drop["monarch_names"]
+        keep["rule_ids"] += drop["rule_ids"]
+        plan["entries"] = [keep]
+        with pytest.raises(cs.ConversionRefused) as exc:
+            apply_proposal(db_path, plan)
+        assert exc.value.cases
+        assert cs.get_meta(db_path, cs._CONVERSION_SENTINEL) is None
+
+    def test_an_earlier_rule_filling_the_category_is_refused(self, tmp_path):
+        db_path = conversion_db(tmp_path)
+        tools = cs.create_category(
+            db_path, name="Tools", kind="expense", account="Expenses:Tools",
+        )
+        cs.create_transaction_rule(
+            db_path, source="monarch-api", priority=10,
+            conditions=[{"field": "category", "op": "exact", "value": "Software"}],
+            actions=[{"type": "category", "category_id": tools["id"]}],
+        )
+        monarch_book_rule(db_path, "Software", "Expenses:Software")
+        with pytest.raises(cs.ConversionRefused) as exc:
+            apply_proposal(db_path)
+        assert "Software" in str(exc.value)
+        assert cs.get_meta(db_path, cs._CONVERSION_SENTINEL) is None
+
+    def test_a_category_another_rule_books_through_is_refused(self, tmp_path):
+        db_path = conversion_db(tmp_path)
+        groceries = seed_category_for(db_path, "Groceries")
+        cs.create_transaction_rule(
+            db_path, source="monarch-api",
+            conditions=[{"field": "payee", "op": "contains", "value": "Market"}],
+            actions=[{"type": "category", "category_id": groceries}],
+        )
+        monarch_book_rule(db_path, "Groceries", "Expenses:Personal-Expense")
+        plan = cs.convert_monarch_category_rules(db_path)
+        entry_named(plan, "Groceries")["category"] = {"id": groceries}
+        with pytest.raises(cs.ConversionRefused):
+            apply_proposal(db_path, plan)
+
+    def test_the_row_check_catches_what_the_structure_cannot_see(self, tmp_path):
+        """An earlier payee rule only fires on real rows: the synced row shows
+        the studio account would move, and the refusal names the category and
+        both accounts, never the payee or the amount."""
+        db_path = conversion_db(tmp_path)
+        tools = cs.create_category(
+            db_path, name="Tools", kind="expense", account="Expenses:Tools",
+        )
+        cs.create_transaction_rule(
+            db_path, source="monarch-api", priority=10,
+            conditions=[{"field": "payee", "op": "contains", "value": "Acme"}],
+            actions=[{"type": "category", "category_id": tools["id"]}],
+        )
+        monarch_book_rule(db_path, "Software", "Expenses:Software")
+        track_synced(db_path, [
+            {"id": "t1", "src_category": "Software", "src_payee": "ACME CLOUD EXAMPLE",
+             "amount": -29.99},
+        ])
+        plan = cs.convert_monarch_category_rules(db_path)
+        with pytest.raises(cs.ConversionRefused) as exc:
+            apply_proposal(db_path, plan)
+        message = str(exc.value)
+        assert "Software" in message
+        assert "Expenses:Software" in message and "Expenses:Tools" in message
+        assert "ACME" not in message and "29.99" not in message
+        (case,) = exc.value.cases
+        assert case["ledger"] == "studio" and case["rows"] == 1
+        assert cs.get_meta(db_path, cs._CONVERSION_SENTINEL) is None
+
+
+class TestCategoryMapWritesAfterConversion:
+    def _converted(self, tmp_path):
+        db_path = conversion_db(tmp_path)
+        monarch_book_rule(db_path, "Studio Rent", "Expenses:Rent")
+        apply_proposal(db_path)
+        return db_path
+
+    def test_every_category_map_writer_refuses(self, tmp_path):
+        db_path = self._converted(tmp_path)
+        with pytest.raises(cs.CategoryMapConvertedError):
+            cs.set_category_map_entry(db_path, "studio", "Hobbies", "Expenses:Hobbies")
+        with pytest.raises(cs.CategoryMapConvertedError):
+            cs.unset_category_map_entry(db_path, "studio", "Hobbies")
+        with pytest.raises(cs.CategoryMapConvertedError):
+            cs.replace_category_map(db_path, "studio", {"Hobbies": "Expenses:Hobbies"})
+        assert cs.get_category_map(db_path, "studio") == {}
+        assert "Categories" in str(cs.CategoryMapConvertedError())
+
+    def test_a_writer_works_before_the_conversion(self, tmp_path):
+        db_path = conversion_db(tmp_path)
+        assert cs.set_category_map_entry(
+            db_path, "studio", "Hobbies", "Expenses:Hobbies",
+        ) == "created"
+
+    def test_a_config_import_naming_a_converted_name_refuses(self, tmp_path):
+        db_path = self._converted(tmp_path)
+        cfg = cs.load_monarch(db_path)
+        cfg.profiles[0].categories = {"studio rent": "Expenses:Rent"}
+        with pytest.raises(cs.CategoryMapConvertedError):
+            cs.save_monarch(db_path, cfg, replace_collections=False)
+        assert cs.get_category_map(db_path, "studio") == {}
+
+    def test_a_config_import_of_other_names_still_saves(self, tmp_path):
+        db_path = self._converted(tmp_path)
+        cfg = cs.load_monarch(db_path)
+        cfg.profiles[0].categories = {"Hobbies": "Expenses:Hobbies"}
+        cs.save_monarch(db_path, cfg, replace_collections=True)
+        assert cs.get_category_map(db_path, "studio") == {"Hobbies": "Expenses:Hobbies"}
+
+
+class TestFidelityRepointAfterConversion:
+    def _fidelity_rule(self, db_path, category, subcategory):
+        return next(
+            r for r in cs.list_transaction_rules(db_path)
+            if r["source"] == cs.FIDELITY_SOURCE
+            and [c["value"] for c in r["conditions"]] == [category, subcategory]
+        )
+
+    def test_an_untouched_seed_rule_follows_the_converted_category(self, tmp_path):
+        db_path = conversion_db(tmp_path)
+        monarch_book_rule(db_path, "Groceries", "Expenses:Personal-Expense")
+        monarch_book_rule(db_path, "Rent", "Expenses:Rent")
+        coffee = self._fidelity_rule(db_path, "Food", "Restaurants, convenience & coffee")
+        mortgage = self._fidelity_rule(db_path, "Home", "Mortgage & Rent")
+        cs.update_transaction_rule(
+            db_path, mortgage["id"], source=cs.FIDELITY_SOURCE,
+            conditions=mortgage["conditions"], actions=mortgage["actions"],
+            note="mine",
+        )
+        result = apply_proposal(db_path)
+        assert result["fidelity_repointed"] == 1
+
+        groceries = self._fidelity_rule(db_path, "Food", "Groceries")
+        assert groceries["actions"] == [
+            {"type": "category", "category_id": seed_category_for(db_path, "Groceries")},
+        ]
+        assert groceries["origin"] == "migrated"
+        # A pair whose Monarch name was not converted stays seeded.
+        assert self._fidelity_rule(
+            db_path, "Food", "Restaurants, convenience & coffee",
+        ) == coffee
+        # An edited seed rule is the user's, and is left alone.
+        kept = self._fidelity_rule(db_path, "Home", "Mortgage & Rent")
+        assert (kept["origin"], kept["actions"]) == ("seed", mortgage["actions"])
