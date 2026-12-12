@@ -26,6 +26,7 @@ import hashlib
 import heapq
 import itertools
 import logging
+import math
 import sqlite3
 from dataclasses import dataclass, field
 from datetime import datetime, time, timedelta, timezone, tzinfo
@@ -51,6 +52,13 @@ MAX_OCCURRENCES = 2000
 # series that began centuries ago does not cut the rest.
 MAX_WALKED_PER_SERIES = 50_000
 MAX_WALKED = 200_000
+# Proving that a rule matches no date walks it over one repetition of its
+# pattern (`_matches_some_date`), up to 0.3 s for a daily one, so a listing
+# finds at most this many and cuts every series with a rule after that.
+MAX_BARREN_RULES = 4
+# Units of each frequency in 400 Gregorian years, after which dates and
+# weekdays repeat exactly (146,097 days is 20,871 weeks).
+_CYCLE_UNITS = (400, 4800, 20871, 146097, 146097 * 24, 146097 * 1440, 146097 * 86400)
 # The longest an erroring feed waits between tries: a provider that is down
 # for a week is asked once a day, not every quarter hour.
 MAX_BACKOFF_MINUTES = 24 * 60
@@ -90,9 +98,10 @@ class FeedEvent:
 
 @dataclass
 class WalkBudget:
-    """What is left of `MAX_WALKED` for one listing; pass one to every `expand` call it makes."""
+    """What is left of `MAX_WALKED` and `MAX_BARREN_RULES` for one listing; pass one to every `expand` call it makes."""
 
     remaining: int = field(default_factory=lambda: MAX_WALKED)
+    barren_left: int = field(default_factory=lambda: MAX_BARREN_RULES)
 
 
 @dataclass
@@ -160,13 +169,72 @@ def remote_host(normalized_url: str) -> str:
 
 # ----------------------------------------------------------------- validation
 
-def _parse(raw: bytes):
-    from icalendar import Calendar
+# The components a feed or invitation reader uses, by the component they sit in.
+_READ_COMPONENTS = {
+    None: frozenset({"VCALENDAR"}),
+    "VCALENDAR": frozenset({"VEVENT", "VTIMEZONE"}),
+    "VTIMEZONE": frozenset({"STANDARD", "DAYLIGHT"}),
+}
 
+
+def _unread_components_removed(text: str) -> str:
+    """``text`` without the components no reader here uses, alarms and to-dos among them.
+
+    icalendar drops an unreadable property of a VEVENT but raises for one in
+    any other component, so one bad ``TRIGGER`` made a whole body unreadable
+    (#1275). Folded lines are unfolded first, so a folded ``BEGIN`` is seen.
+    """
+    from icalendar.parser import Contentlines
+
+    kept = []
+    open_names: list[str] = []
+    skipping = 0
+    for line in Contentlines.from_ical(text):
+        if not line:
+            continue
+        name, colon, value = line.partition(":")
+        key = name.split(";", 1)[0].strip().upper() if colon else ""
+        if skipping:
+            if key == "BEGIN":
+                skipping += 1
+            elif key == "END":
+                skipping -= 1
+            continue
+        if key == "BEGIN":
+            component = value.strip().upper()
+            if component not in _READ_COMPONENTS.get(open_names[-1] if open_names else None, ()):
+                skipping = 1
+                continue
+            open_names.append(component)
+        elif key == "END" and open_names:
+            open_names.pop()
+        kept.append(line)
+    return "\r\n".join(kept) + "\r\n"
+
+
+def parse_calendar(raw: bytes | str):
+    """A feed's or a mailed part's VCALENDAR; raises if it does not parse.
+
+    A body that fails is parsed again without the components no reader
+    uses (`_unread_components_removed`), so a bad alarm or to-do costs the
+    events nothing. The filter runs only then: it adds about a quarter to
+    the parse of a large feed.
+    """
+    from icalendar import Calendar
+    from icalendar.parser_tools import to_unicode
+
+    text = to_unicode(bytes(raw) if isinstance(raw, bytearray) else raw)
+    try:
+        return Calendar.from_ical(text)
+    except Exception:  # noqa: BLE001 - icalendar's failures are not one type; the retry raises its own
+        return Calendar.from_ical(_unread_components_removed(text))
+
+
+def _parse(raw: bytes):
     text = raw.decode("utf-8", errors="replace").lstrip("﻿").lstrip()
     if not text[:15].upper().startswith("BEGIN:VCALENDAR"):
         raise ValueError("not a calendar")
-    calendar = Calendar.from_ical(text)
+    calendar = parse_calendar(text)
     if getattr(calendar, "name", "") != "VCALENDAR":
         raise ValueError("not a calendar")
     return calendar
@@ -186,6 +254,19 @@ def drop_unplaceable(calendar) -> None:
         component.subcomponents = [
             c for c in component.subcomponents
             if not (c.name == "VEVENT" and recurrence_id_unreadable(c))
+        ]
+
+
+def _drop_timeless(calendar) -> None:
+    """Remove every VEVENT with no ``DTSTART``, which lists nothing and makes the expansion library refuse the body.
+
+    icalendar drops a ``DTSTART`` it cannot parse, so one typo emptied a
+    whole feed. Not for `itip`: a ``REPLY`` may carry no ``DTSTART``.
+    """
+    for component in calendar.walk():
+        component.subcomponents = [
+            c for c in component.subcomponents
+            if not (c.name == "VEVENT" and c.get("DTSTART") is None)
         ]
 
 
@@ -651,13 +732,51 @@ def _masters(calendar) -> list:
     return list(chosen.values())
 
 
-def _walk_to(master, start: datetime, cap: int) -> tuple[int, list, list]:
+def _matches_some_date(rule, first: datetime) -> bool:
+    """Whether ``rule`` from ``first`` ever yields, decided without walking it from ``first``.
+
+    dateutil looks for a rule's next occurrence period by period up to year
+    9999 and stops early only on an occurrence, ``UNTIL`` and ``COUNT``
+    included, so a rule that matches no date (``BYMONTH=2;BYMONTHDAY=30``)
+    is walked to 9999 without returning control (#1274). Dates and weekdays
+    repeat every 400 years, so the rule moved forward by whole such cycles
+    yields the same occurrences moved; walked near 9999 over one repetition
+    of its pattern, with no ``UNTIL`` or ``COUNT``, it yields at once or
+    never. A walk that fails at the calendar's end has found nothing.
+
+    A sub-daily rule whose every ``BYSETPOS`` lies past the candidates one
+    period holds (``FREQ=HOURLY;BYSETPOS=2``) is decided without a walk:
+    dateutil cannot skip such periods, and 400 years of hours took 13 s.
+    """
+    from dateutil.rrule import HOURLY, MINUTELY
+
+    try:
+        freq, interval = int(rule._freq), max(int(rule._interval), 1)
+        if freq >= HOURLY and rule._bysetpos:
+            per_period = 1
+            if freq <= MINUTELY:
+                per_period = len(rule._bysecond or (0,))
+            if freq == HOURLY:
+                per_period *= len(rule._byminute or (0,))
+            if all(abs(int(p)) > per_period for p in rule._bysetpos):
+                return False
+        repetition = 400 * (interval // math.gcd(interval, _CYCLE_UNITS[freq]))
+        cycles = max((9999 - repetition - first.year) // 400, 0)
+        moved = rule.replace(dtstart=first.replace(year=first.year + 400 * cycles), until=None, count=None)
+        return next(iter(moved), None) is not None
+    except (ValueError, TypeError, OverflowError, IndexError, AttributeError):
+        return False
+
+
+def _walk_to(master, start: datetime, cap: int, walk: WalkBudget) -> tuple[int, list, list]:
     """Walk ``master``'s rules to ``start`` with dateutil, counting no further than ``cap + 1``.
 
-    Returns the count, the rules that make no occurrence at all and have no
-    UNTIL, and one iterator per rule positioned at its first occurrence at
-    or after ``start``, as `_instant` points. RDATEs are not counted: there
-    are only as many as the body holds.
+    Returns the count, the rules that make no occurrence at all, and one
+    iterator per rule positioned at its first occurrence at or after
+    ``start``, as `_instant` points. A rule is checked for a date first, and
+    one with none is taken from ``walk.barren_left`` rather than walked;
+    with none of those left, no rule is checked and the count reads as over.
+    RDATEs are not counted: there are only as many as the body holds.
     """
     dtstart = master.get("DTSTART")
     if dtstart is None:
@@ -674,25 +793,47 @@ def _walk_to(master, start: datetime, cap: int) -> tuple[int, list, list]:
         rule = _rule(recur.to_ical().decode(), first)
         if rule is None:
             continue
+        if walk.barren_left <= 0:
+            walked = cap + 1
+            break
+        if not _matches_some_date(rule, first):
+            walk.barren_left -= 1
+            barren.append(recur)
+            continue
         occurrences = iter(rule)
-        made = 0
         try:
             for occurrence in occurrences:
                 if occurrence >= reference:
                     heads.append(_instant(o, start) for o in itertools.chain([occurrence], occurrences))
                     break
                 walked += 1
-                made += 1
                 if walked > cap:
                     break
-            else:
-                if not made and "UNTIL" not in recur:
-                    barren.append(recur)
         except (ValueError, TypeError, OverflowError):
             continue
         if walked > cap:
             break
     return walked, barren, heads
+
+
+def drop_barren_rules(vevent) -> int | None:
+    """Remove ``vevent``'s rules that match no date; how many, or None past `MAX_BARREN_RULES` of them.
+
+    The invitation path's check at storage, so a stored series never holds
+    one (`_matches_some_date`).
+    """
+    dtstart = vevent.get("DTSTART")
+    if dtstart is None or "RRULE" not in vevent:
+        return 0
+    first = dtstart.dt
+    if not isinstance(first, datetime):
+        first = datetime.combine(first, time.min)
+    walked, barren, _ = _walk_to(vevent, first, MAX_WALKED_PER_SERIES, WalkBudget())
+    if walked > MAX_WALKED_PER_SERIES:
+        return None
+    if barren:
+        _drop_rules(vevent, barren)
+    return len(barren)
 
 
 def _drop_rules(component, rules: list) -> None:
@@ -712,21 +853,22 @@ def _plan(calendar, start: datetime, end: datetime, walk: WalkBudget, room: int)
     charged what counting it walked. The stop is ``end``, or the start of
     the occurrence after the first ``room`` in the window, so a dense rule
     over a long window is never built whole. A rule matching no date at
-    all (``BYMONTH=2;BYMONTHDAY=30``) makes dateutil walk to year 9999
-    without yielding, which nothing here can stop; it is dropped once
-    counted, so it is walked once rather than twice.
+    all (``BYMONTH=2;BYMONTHDAY=30``) is dropped and never walked from its
+    ``DTSTART`` (`_matches_some_date`); past `MAX_BARREN_RULES` of those,
+    every series with a rule is left out as cut.
     """
     over: set[str] = set()
     heads = []
     for master in _masters(calendar):
         cap = min(walk.remaining, MAX_WALKED_PER_SERIES)
-        walked, barren, positioned = _walk_to(master, start, cap)
+        walked, barren, positioned = _walk_to(master, start, cap, walk)
         walk.remaining = max(walk.remaining - walked, 0)
         if walked > cap:
             over.add(str(master.get("UID", "")))
             continue
         if barren:
             _drop_rules(master, barren)
+            logger.info("ics_rules_dropped reason=no_date count=%d", len(barren))
         heads.extend(positioned)
     if over:
         for holder in calendar.walk():
@@ -764,14 +906,17 @@ def expand(raw: bytes, start: datetime, end: datetime, *,
     library's ``after()`` walks a rule's history again for every step it
     takes. A series cut, or a window shortened, reads as cut, and so does
     reaching ``limit``: the second value says a cut was reached. A body
-    that no longer parses reads as no events. An all-day
+    that does not parse reads as no events and cut, since something was
+    left out; one that fails only on an alarm, a to-do or another component
+    no reader uses is read without it (`parse_calendar`). An all-day
     event is kept only on the dates the window covers, as the CalDAV path
     does, so a UTC offset cannot pull in the next day's. A ``STATUS:CANCELLED``
     occurrence is left out; past ``MAX_OCCURRENCES`` of those in a row the
     listing ends as cut, so a dense cancelled run is bounded too.
 
     Every body gets the invitation path's guards first: a VEVENT whose
-    RECURRENCE-ID did not parse is dropped (`drop_unplaceable`), and a
+    RECURRENCE-ID did not parse is dropped (`drop_unplaceable`), as is one
+    with no DTSTART (`_drop_timeless`), and a
     sender-defined VTIMEZONE is renamed by its content (`private_zones`),
     since icalendar caches zones by TZID for the whole process, first
     definition winning. A sub-daily rule is kept, unlike `itip`'s: a feed is
@@ -786,13 +931,15 @@ def expand(raw: bytes, start: datetime, end: datetime, *,
     try:
         calendar = _parse(raw)
         drop_unplaceable(calendar)
+        _drop_timeless(calendar)
         calendar = private_zones(calendar)
         series = _series_uids(calendar)
         stop, truncated = _plan(calendar, start, end, walk, limit + MAX_OCCURRENCES + 1)
         import recurring_ical_events
         query = recurring_ical_events.of(calendar, components=["VEVENT"])
-    except Exception:
-        return [], False
+    except Exception as exc:  # noqa: BLE001 - third-party bytes; the listing says it left them out
+        logger.info("ics_expand_unreadable class=%s", type(exc).__name__)
+        return [], True
     if stop < _instant(end, start):
         truncated = True
     first_day = start.date()

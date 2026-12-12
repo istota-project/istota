@@ -1202,6 +1202,64 @@ class TestInboundInvitations:
             (row,) = conn.execute("SELECT calendar FROM received_invitations").fetchall()
         assert "RRULE:FREQ=DAILY" in row["calendar"]
 
+    def test_a_rule_matching_no_date_is_dropped_at_storage(self, db_path, caplog):
+        """#1274: every listing walked it to year 9999, 2 to 4 s each."""
+        never = _weekly_ics("REQUEST", sequence=0, extra=(
+            "DTSTART:20200101T090000Z", "DTEND:20200101T093000Z",
+            "RRULE:FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=30",
+        ))
+        with caplog.at_level("INFO", logger="istota.sharing.itip"), db.get_db(db_path) as conn:
+            assert _record(conn, never) == 1
+            conn.commit()
+            (row,) = conn.execute("SELECT calendar FROM received_invitations").fetchall()
+        assert "RRULE" not in row["calendar"] and "DTSTART:20200101T090000Z" in row["calendar"]
+        assert OWNER in caplog.text and "match no date" in caplog.text
+
+    def test_a_master_with_more_such_rules_than_a_listing_checks_is_not_kept(self, db_path):
+        never = _weekly_ics("REQUEST", sequence=0, extra=(
+            "DTSTART:20200101T090000Z", "DTEND:20200101T093000Z",
+            *[f"RRULE:FREQ=YEARLY;BYMONTH=2;BYMONTHDAY={day}" for day in (30, 31, 30, 31, 30)],
+        ))
+        assert itip.parse_itip(never).components == ()
+        with db.get_db(db_path) as conn:
+            assert _record(conn, never) == 0
+
+    def test_the_reply_intercept_checks_no_rule(self, monkeypatch):
+        """It runs on every calendar part of every mail, before any sender or DMARC check."""
+        checks = []
+        monkeypatch.setattr(ics, "_matches_some_date", lambda *a: checks.append(1) or False)
+        assert itip.parse_itip(_WEEKLY_SERIES, components=False).components == ()
+        assert checks == []
+
+    def test_duplicate_masters_in_one_part_check_only_the_one_kept(self, db_path, monkeypatch):
+        """Each copy cost up to four checks, about a second each, linear in a 256 KiB part."""
+        real = ics._matches_some_date
+        checks = []
+        monkeypatch.setattr(ics, "_matches_some_date", lambda *a: checks.append(1) or real(*a))
+        master = "\r\n".join([
+            "BEGIN:VEVENT", f"UID:{_WEEKLY_UID}", "SEQUENCE:0", "DTSTAMP:20261101T090000Z",
+            "DTSTART:20200101T090000Z", "DTEND:20200101T093000Z",
+            *[f"RRULE:FREQ=YEARLY;BYMONTH={m};BYMONTHDAY=31" for m in (2, 4, 6, 9)],
+            "SUMMARY:Weekly standup", f"ORGANIZER:mailto:{CORRESPONDENT}", "END:VEVENT",
+        ])
+        part = _WEEKLY_SERIES.replace(
+            f"BEGIN:VEVENT\r\nUID:{_WEEKLY_UID}".encode(),
+            ("\r\n".join([master] * 30) + f"\r\nBEGIN:VEVENT\r\nUID:{_WEEKLY_UID}").encode(), 1)
+        parsed = itip.parse_itip(part)
+        assert len(checks) <= ics.MAX_BARREN_RULES
+        assert parsed.dropped_rules == 0 and "RRULE:FREQ=WEEKLY" in parsed.components[0].ical.decode()
+
+    def test_an_alarm_with_an_unreadable_trigger_does_not_lose_the_invitation(self, db_path):
+        """#1275: icalendar raised for the whole part, so the invitation was silently not recorded."""
+        alarmed = _WEEKLY_SERIES.replace(
+            b"END:VEVENT", b"BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:junk\r\nEND:VALARM\r\nEND:VEVENT")
+        assert b"TRIGGER:junk" in alarmed
+        with db.get_db(db_path) as conn:
+            assert _record(conn, alarmed) == 1
+            conn.commit()
+            (row,) = conn.execute("SELECT calendar FROM received_invitations").fetchall()
+        assert "RRULE:FREQ=WEEKLY" in row["calendar"] and "VALARM" not in row["calendar"]
+
     def test_an_override_only_request_moves_one_occurrence_and_keeps_the_master(self, db_path):
         moved = _weekly_ics("REQUEST", sequence=0, extra=(
             "RECURRENCE-ID:20261116T090000Z",

@@ -287,6 +287,14 @@ class TestGetEventsThroughCaldav:
             ("Standup (moved)", datetime(2026, 11, 16, 10, 0)),
         ]
 
+    def test_an_alarm_with_an_unreadable_trigger_fails_nothing(self):
+        """#1275: icalendar raises for a bad VALARM, which failed the whole listing."""
+        alarmed = _HOLIDAY_ICS.replace(
+            "END:VEVENT", "BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:junk\r\nEND:VALARM\r\nEND:VEVENT")
+        assert "TRIGGER:junk" in alarmed
+        events, _ = self._events({"standup.ics": _STANDUP_ICS, "holiday.ics": alarmed})
+        assert [e.summary for e in events] == ["Standup", "Holiday", "Standup (moved)"]
+
     def test_one_query_for_events_and_no_server_expansion(self):
         _, sent = self._events({"holiday.ics": _HOLIDAY_ICS})
         assert len(sent) == 1
