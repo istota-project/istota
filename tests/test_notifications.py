@@ -48,6 +48,17 @@ class TestResolveConversationToken:
         })
         assert resolve_conversation_token(config, "alice") == "room2"
 
+    def test_a_missing_database_is_not_created(self, tmp_path):
+        db_path = tmp_path / "data" / "istota.db"
+        (tmp_path / "data").mkdir()
+        config = Config(db_path=db_path, users={
+            "alice": UserConfig(
+                briefings=[BriefingConfig(name="morning", cron="0 6 * * *", conversation_token="room2")],
+            ),
+        })
+        assert resolve_conversation_token(config, "alice") == "room2"
+        assert not db_path.exists()
+
     def test_returns_none_for_unknown_user(self):
         config = Config()
         assert resolve_conversation_token(config, "unknown") is None

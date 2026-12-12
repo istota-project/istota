@@ -235,11 +235,13 @@ def resolve_conversation_token(
     if config.db_path:
         try:
             from istota import db
-            if conn is not None:
-                token = db.configured_delivery_room(conn, user_id, "talk")
-            else:
-                with db.get_db(config.db_path) as own:
-                    token = db.configured_delivery_room(own, user_id, "talk")
+            # get_db would create a missing database (the relative default path
+            # included); with no database there is no configured room to read.
+            with db.get_db_if_present(config.db_path, conn) as reader:
+                token = (
+                    db.configured_delivery_room(reader, user_id, "talk")
+                    if reader is not None else None
+                )
             if token:
                 return token
         except Exception as e:
