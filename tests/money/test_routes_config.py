@@ -2231,6 +2231,35 @@ class TestImportAccountRoutes:
             f"{IMPORT_ACCOUNTS}/{account['id']}",
         ).json()["removed"] is False
 
+    def test_replaces_business_and_the_overlap_notice(self, ctx, client):
+        monarch = client.post(IMPORT_ACCOUNTS, json={
+            "source": "monarch-api", "source_account": "160000000000000101",
+            "label": "Everyday Card", "ledgers": {"Household": "Liabilities:Example:Everyday"},
+        }).json()["import_account"]
+        fidelity = {**EVERYDAY, "monarch_account": "", "starts_on": None, "business": True}
+        resp = client.post(IMPORT_ACCOUNTS, json=fidelity)
+        assert resp.status_code == 200, resp.text
+        created = resp.json()["import_account"]
+        assert created["business"] is True
+        listed = client.get(IMPORT_ACCOUNTS).json()
+        (notice,) = listed["overlaps"]
+        assert [side["id"] for side in notice["import_accounts"]] == [monarch["id"], created["id"]]
+        # The notice covers every source even when the list is filtered.
+        filtered = client.get(f"{IMPORT_ACCOUNTS}?source=monarch-api").json()
+        assert [a["id"] for a in filtered["import_accounts"]] == [monarch["id"]]
+        assert filtered["overlaps"] == listed["overlaps"]
+
+        resp = client.put(f"{IMPORT_ACCOUNTS}/{created['id']}", json={
+            "starts_on": "2026-06-01", "replaces": monarch["id"],
+        })
+        assert resp.status_code == 200, resp.text
+        assert config_store.get_import_account(ctx.db_path, monarch["id"])["ends_on"] == "2026-06-01"
+        assert client.get(IMPORT_ACCOUNTS).json()["overlaps"] == []
+
+        resp = client.put(f"{IMPORT_ACCOUNTS}/{created['id']}", json={"replaces": 999})
+        assert resp.status_code == 400
+        assert resp.json()["field"] == "replaces"
+
     def test_a_ledger_that_went_away_is_listed(self, ctx, client):
         config_store.create_import_account(
             ctx.db_path, **{**EVERYDAY, "ledgers": {"oldbiz": "Equity:Owner"}},

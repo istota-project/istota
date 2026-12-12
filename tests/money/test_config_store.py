@@ -4243,8 +4243,10 @@ class TestImportAccounts:
             "source_account": CARD,
             "label": "Everyday card",
             "starts_on": "2026-12-01",
+            "ends_on": None,
             "monarch_account": "Everyday Card",
             "enabled": True,
+            "business": False,
             "ledgers": {"household": "Liabilities:Example:Everyday"},
         }
         assert cs.get_import_account(db_path, created["id"]) == created
@@ -4396,6 +4398,204 @@ class TestImportAccounts:
             source_account="Studio Card (Other Bank)", starts_on="2026-10-01",
         ))
         assert cs.monarch_cutovers(db_path) == {"Everyday Card": "2026-12-01"}
+
+
+class TestImportAccountEndsOn:
+    def test_ends_on_round_trips_and_defaults_to_none(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        created = cs.create_import_account(db_path, **import_account())
+        assert created["ends_on"] is None
+        updated = cs.update_import_account(
+            db_path, created["id"], starts_on="2026-01-01", ends_on="2026-07-01",
+        )
+        assert (updated["starts_on"], updated["ends_on"]) == ("2026-01-01", "2026-07-01")
+        assert cs.get_import_account(db_path, created["id"]) == updated
+        cleared = cs.update_import_account(db_path, created["id"], ends_on=None)
+        assert cleared["ends_on"] is None
+
+    def test_an_end_alone_is_allowed(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        created = cs.create_import_account(db_path, **import_account(ends_on="2026-07-01"))
+        assert (created["starts_on"], created["ends_on"]) == (None, "2026-07-01")
+
+    @pytest.mark.parametrize("fields", [
+        {"ends_on": "07/01/2026"},
+        {"ends_on": "2026-02-30"},
+        {"starts_on": "2026-07-01", "ends_on": "2026-07-01"},
+        {"starts_on": "2026-07-02", "ends_on": "2026-07-01"},
+    ])
+    def test_a_bad_or_empty_range_is_refused_on_ends_on(self, tmp_path, fields):
+        db_path = routes_db(tmp_path)
+        with pytest.raises(ValueError) as exc:
+            cs.create_import_account(db_path, **import_account(**fields))
+        assert exc.value.field == "ends_on"
+        assert cs.list_import_accounts(db_path) == []
+
+    def test_an_update_moving_the_start_past_the_end_is_refused(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        created = cs.create_import_account(db_path, **import_account(ends_on="2026-07-01"))
+        with pytest.raises(ValueError) as exc:
+            cs.update_import_account(db_path, created["id"], starts_on="2026-08-01")
+        assert exc.value.field == "ends_on"
+        assert cs.get_import_account(db_path, created["id"])["starts_on"] is None
+
+    def test_an_older_database_gains_the_column(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        with sqlite3.connect(db_path) as conn:
+            conn.execute("ALTER TABLE import_accounts DROP COLUMN ends_on")
+        cs._INITIALISED.clear()
+        cs.init_db(db_path)
+        with sqlite3.connect(db_path) as conn:
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(import_accounts)")}
+        assert "ends_on" in columns
+
+
+MONARCH_CARD_ID = "160000000000000101"
+
+
+class TestImportAccountReplaces:
+    def _monarch(self, db_path, **fields):
+        return cs.create_import_account(db_path, **import_account(
+            source="monarch-api", source_account=MONARCH_CARD_ID, label="Everyday Card",
+            **fields,
+        ))
+
+    def test_a_new_account_replacing_an_old_one_sets_both_dates_in_one_write(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        old = self._monarch(db_path)
+        new = cs.create_import_account(
+            db_path, **import_account(starts_on="2026-06-01"), replaces=old["id"],
+        )
+        assert new["starts_on"] == "2026-06-01"
+        assert cs.get_import_account(db_path, old["id"])["ends_on"] == "2026-06-01"
+
+    def test_an_update_can_replace_too(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        old = self._monarch(db_path, starts_on="2025-01-01", ends_on="2027-01-01")
+        new = cs.create_import_account(db_path, **import_account())
+        updated = cs.update_import_account(
+            db_path, new["id"], starts_on="2026-06-01", replaces=old["id"],
+        )
+        assert updated["starts_on"] == "2026-06-01"
+        assert cs.get_import_account(db_path, old["id"])["ends_on"] == "2026-06-01"
+
+    @pytest.mark.parametrize("case", ["no_start", "unknown", "starts_later", "not_an_id"])
+    def test_a_refusal_writes_neither_side(self, tmp_path, case):
+        db_path = routes_db(tmp_path)
+        old = self._monarch(db_path, starts_on="2026-01-01")
+        fields = import_account(starts_on="2026-06-01")
+        replaces: object = old["id"]
+        if case == "no_start":
+            fields.pop("starts_on")
+        elif case == "unknown":
+            replaces = old["id"] + 100
+        elif case == "starts_later":
+            fields["starts_on"] = "2026-01-01"
+        else:
+            replaces = "one"
+        with pytest.raises(ValueError) as exc:
+            cs.create_import_account(db_path, **fields, replaces=replaces)
+        assert exc.value.field == "replaces"
+        assert [a["id"] for a in cs.list_import_accounts(db_path)] == [old["id"]]
+        assert cs.get_import_account(db_path, old["id"])["ends_on"] is None
+
+    def test_an_account_cannot_replace_itself(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        account = cs.create_import_account(db_path, **import_account())
+        with pytest.raises(ValueError) as exc:
+            cs.update_import_account(
+                db_path, account["id"], starts_on="2026-06-01", replaces=account["id"],
+            )
+        assert exc.value.field == "replaces"
+        assert cs.get_import_account(db_path, account["id"])["starts_on"] is None
+
+
+def business_rules(db_path, source_account=CARD):
+    return [
+        r for r in cs.list_transaction_rules(db_path, include_disabled=True)
+        if any(c["field"] == "account" and c["value"] == source_account
+               for c in r["conditions"])
+    ]
+
+
+class TestImportAccountBusinessSwitch:
+    def test_on_writes_an_ordinary_rule_and_off_deletes_it(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        account = cs.create_import_account(db_path, **import_account(), business=True)
+        assert account["business"] is True
+        (rule,) = business_rules(db_path)
+        assert rule["source"] == "fidelity-fullview-csv"
+        assert rule["origin"] == "user"
+        assert rule["name"] == "Everyday card"
+        assert rule["conditions"] == [{"field": "account", "op": "exact", "value": CARD}]
+        assert rule["actions"] == [{"type": "tags", "add": ["business"]}]
+        assert cs.list_import_accounts(db_path)[0]["business"] is True
+
+        again = cs.update_import_account(db_path, account["id"], business=True)
+        assert again["business"] is True
+        assert len(business_rules(db_path)) == 1
+
+        off = cs.update_import_account(db_path, account["id"], business=False)
+        assert off["business"] is False
+        assert business_rules(db_path) == []
+
+    def test_an_account_without_the_rule_is_not_business(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        account = cs.create_import_account(db_path, **import_account())
+        assert account["business"] is False
+        # The same account string under another source is another account's rule.
+        cs.create_transaction_rule(
+            db_path, source="monarch-api",
+            conditions=[{"field": "account", "op": "exact", "value": CARD}],
+            actions=[{"type": "tags", "add": ["business"]}],
+        )
+        assert cs.get_import_account(db_path, account["id"])["business"] is False
+
+    def test_a_rule_already_on_the_account_takes_the_tag_and_keeps_its_actions(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        existing = cs.create_transaction_rule(
+            db_path, source="fidelity-fullview-csv", name="Card notes",
+            conditions=[{"field": "account", "op": "exact", "value": CARD}],
+            actions=[{"type": "notes", "notes": "Card spend"}],
+        )
+        account = cs.create_import_account(db_path, **import_account())
+        on = cs.update_import_account(db_path, account["id"], business=True)
+        assert on["business"] is True
+        (rule,) = business_rules(db_path)
+        assert rule["id"] == existing["id"]
+        assert rule["name"] == "Card notes"
+        assert rule["actions"] == [
+            {"type": "notes", "notes": "Card spend"},
+            {"type": "tags", "add": ["business"]},
+        ]
+
+        cs.update_import_account(db_path, account["id"], business=False)
+        (rule,) = business_rules(db_path)
+        assert rule["actions"] == [{"type": "notes", "notes": "Card spend"}]
+
+    def test_renaming_the_source_account_moves_the_rule(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        account = cs.create_import_account(db_path, **import_account(), business=True)
+        renamed = cs.update_import_account(
+            db_path, account["id"], source_account="Everyday Card (New Number)",
+        )
+        assert renamed["business"] is True
+        assert business_rules(db_path) == []
+        assert len(business_rules(db_path, "Everyday Card (New Number)")) == 1
+
+    def test_a_refused_account_write_leaves_no_rule(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        with pytest.raises(ValueError):
+            cs.create_import_account(
+                db_path, **import_account(starts_on="bad"), business=True,
+            )
+        assert business_rules(db_path) == []
+
+    def test_business_must_be_a_bool(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        with pytest.raises(ValueError) as exc:
+            cs.create_import_account(db_path, **import_account(), business="yes")
+        assert exc.value.field == "business"
 
 
 class TestFidelityCategorySeed:

@@ -3901,15 +3901,21 @@ async def api_import_accounts(
 ):
     from istota.money import config_store
 
+    from istota.money.core import intake
+
     known = set(_ledger_keys(user_ctx))
+    accounts = config_store.list_import_accounts(user_ctx.db_path)
     return {
         "status": "ok",
         "import_accounts": [
             _import_account_view(account, known)
-            for account in config_store.list_import_accounts(
-                user_ctx.db_path, source=source,
-            )
+            for account in accounts
+            if source is None or account["source"] == source
         ],
+        # Over every account, whatever `source` filters: an overlap is two sources.
+        "overlaps": intake.source_overlaps(
+            accounts, config_store.list_ledger_settings(user_ctx.db_path), user_ctx.ledgers,
+        ),
     }
 
 
@@ -3924,7 +3930,9 @@ async def api_import_accounts_create(
     body = await _read_body(request)
     if body is _BODY_INVALID:
         return _bad_body()
-    refused = _reject_unknown_rule_keys(body, config_store.IMPORT_ACCOUNT_FIELDS)
+    refused = _reject_unknown_rule_keys(
+        body, config_store.IMPORT_ACCOUNT_FIELDS + config_store.IMPORT_ACCOUNT_WRITE_OPTIONS,
+    )
     if refused is not None:
         return refused
     known = _ledger_keys(user_ctx)
@@ -3947,13 +3955,19 @@ async def api_import_accounts_update(
     user_ctx: UserContext = Depends(get_user_config),
     _csrf: None = Depends(verify_origin),
 ):
-    """Merge a change onto an import account. ``ledgers`` replaces the whole map."""
+    """Merge a change onto an import account. ``ledgers`` replaces the whole map.
+
+    ``replaces`` (an import account id) ends that account on this one's
+    ``starts_on`` in the same write; ``business`` sets the business switch.
+    """
     from istota.money import config_store
 
     body = await _read_body(request)
     if body is _BODY_INVALID:
         return _bad_body()
-    refused = _reject_unknown_rule_keys(body, config_store.IMPORT_ACCOUNT_FIELDS)
+    refused = _reject_unknown_rule_keys(
+        body, config_store.IMPORT_ACCOUNT_FIELDS + config_store.IMPORT_ACCOUNT_WRITE_OPTIONS,
+    )
     if refused is not None:
         return refused
     known = _ledger_keys(user_ctx)

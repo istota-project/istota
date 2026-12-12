@@ -415,9 +415,10 @@ class TestDuplicateCheck:
         assert result.counts["possible_duplicate"] == 0
         assert result.counts["new"] == 1
 
-    def test_a_monarch_booking_on_the_household_contra_is_a_possible_duplicate(
-        self, db_path, tmp_path,
-    ):
+    def test_a_legacy_monarch_booking_is_not_checked_here(self, db_path, tmp_path):
+        # The legacy check belongs to the ledger that adopts the profile, not
+        # to the store's duplicate check: a synced row on the same contra,
+        # amount and date no longer holds a file row.
         map_account(db_path, EVERYDAY, contra="Liabilities:Example:Everyday")
         with get_db(db_path) as conn:
             track_monarch_transactions_batch(conn, [{
@@ -426,68 +427,9 @@ class TestDuplicateCheck:
                 "contra_account": "Liabilities:Example:Everyday",
                 "txn_date": "2026-12-01",
             }], profile="household")
-            monarch_row_id = conn.execute(
-                "SELECT id FROM monarch_synced_transactions"
-            ).fetchone()[0]
-        result = preview(db_path, stage(db_path, export(tmp_path, [coffee()])).batch_id)
-        assert result.counts["possible_duplicate"] == 1
-        assert result.rows[0]["duplicate_of"] == {"kind": "monarch", "id": monarch_row_id}
-
-    def test_the_household_contra_follows_the_route_that_takes_everything(
-        self, db_path, tmp_path,
-    ):
-        business_tag(db_path)
-        config_store.replace_ledger_routes(db_path, [
-            {"ledger": "studio", "takes": "tagged", "tag": "business",
-             "default_contra": "Equity:Owner-Contributions"},
-            {"ledger": "household", "takes": "all",
-             "default_contra": "Liabilities:Example:Fallback"},
-        ], known_ledgers=LEDGERS)
-        # No household account on the import account: the route's default contra.
-        config_store.create_import_account(
-            db_path, source=SOURCE, source_account=EVERYDAY,
-            ledgers={"studio": "Liabilities:Example:Studio"},
-        )
-        with get_db(db_path) as conn:
-            track_monarch_transactions_batch(conn, [{
-                "id": "m-1", "amount": 4.5, "merchant": "Riverside",
-                "contra_account": "Liabilities:Example:Fallback",
-                "txn_date": "2026-12-04",
-            }, {
-                "id": "m-2", "amount": 4.5, "merchant": "Riverside",
-                "contra_account": "Liabilities:Example:Studio",
-                "txn_date": "2026-12-02",
-            }], profile="p")
-        result = preview(db_path, stage(db_path, export(tmp_path, [coffee()])).batch_id)
-        assert result.counts["possible_duplicate"] == 1
-        with get_db(db_path) as conn:
-            fallback_id = conn.execute(
-                "SELECT id FROM monarch_synced_transactions WHERE monarch_transaction_id = 'm-1'"
-            ).fetchone()[0]
-        assert result.rows[0]["duplicate_of"] == {"kind": "monarch", "id": fallback_id}
-
-    @pytest.mark.parametrize("change", [
-        {"contra_account": "Liabilities:Example:Other"},
-        {"amount": -4.6},
-        {"txn_date": "2026-11-28"},
-        {"recategorized": True},
-    ])
-    def test_monarch_rows_that_do_not_match_are_ignored(self, db_path, tmp_path, change):
-        map_account(db_path, EVERYDAY, contra="Liabilities:Example:Everyday")
-        monarch = {
-            "id": "m-1", "amount": -4.5, "merchant": "Riverside",
-            "contra_account": "Liabilities:Example:Everyday", "txn_date": "2026-12-01",
-        }
-        recategorized = change.pop("recategorized", False)
-        monarch.update(change)
-        with get_db(db_path) as conn:
-            track_monarch_transactions_batch(conn, [monarch], profile="household")
-            if recategorized:
-                conn.execute(
-                    "UPDATE monarch_synced_transactions SET recategorized_at = datetime('now')"
-                )
         result = preview(db_path, stage(db_path, export(tmp_path, [coffee()])).batch_id)
         assert result.counts["possible_duplicate"] == 0
+        assert result.counts["new"] == 1
 
     def test_rows_in_one_file_are_checked_against_the_store_before_the_commit(
         self, db_path, tmp_path,
@@ -521,7 +463,7 @@ class TestDuplicateCheck:
             hit = intake.find_near_duplicate(
                 conn, source=SOURCE, source_account=EVERYDAY,
                 txn_date=second["txn_date"], amount=second["amount"],
-                fingerprint=second["fingerprint"], contra=None,
+                fingerprint=second["fingerprint"],
             )
         assert hit == {"kind": "import", "id": first["id"]}
 
@@ -2007,3 +1949,217 @@ class TestIngestRows:
         assert (stored_row["src_notes"], stored_row["src_tags_json"], stored_row["source_id"]) == (
             "", "[]", "",
         )
+
+
+class TestAccountRange:
+    def test_rows_on_or_after_ends_on_are_after_end_and_counted_per_account(
+        self, db_path, tmp_path,
+    ):
+        map_account(db_path, EVERYDAY, starts_on="2026-12-02", ends_on="2026-12-04")
+        rows = [
+            coffee(date="Dec-01-2026"), coffee(date="Dec-02-2026"),
+            coffee(date="Dec-03-2026"), coffee(date="Dec-04-2026"),
+            coffee(date="Dec-09-2026"),
+        ]
+        batch = stage(db_path, export(tmp_path, rows))
+        result = preview(db_path, batch.batch_id)
+        assert (result.counts["before_start"], result.counts["after_end"],
+                result.counts["new"]) == (1, 2, 2)
+        assert result.out_of_range == [{
+            "source_account": EVERYDAY, "label": "", "before_start": 1, "after_end": 2,
+        }]
+        committed = commit(db_path, batch.batch_id)
+        assert (committed.inserted, committed.before_start, committed.after_end) == (2, 1, 2)
+        assert committed.out_of_range == result.out_of_range
+        assert sorted(r["txn_date"] for r in stored(db_path)) == ["2026-12-02", "2026-12-03"]
+        counts = json.loads(batches(db_path)[0]["counts_json"])
+        assert (counts["before_start"], counts["after_end"]) == (1, 2)
+
+    def test_an_api_sync_drops_rows_after_the_end_too(self, db_path):
+        account = map_monarch(db_path)
+        config_store.update_import_account(db_path, account["id"], ends_on="2026-12-03")
+        result = ingest(db_path, monarch_rows(
+            monarch_payload("m-1", date="2026-12-02"), monarch_payload("m-2", date="2026-12-03"),
+        ))
+        assert (result.inserted, result.after_end) == (1, 1)
+        assert [r["source_id"] for r in stored(db_path)] == ["m-1"]
+        assert result.out_of_range == [{
+            "source_account": CARD_ID, "label": "Everyday Card",
+            "before_start": 0, "after_end": 1,
+        }]
+
+    def test_a_replaced_account_hands_over_on_the_date(self, db_path, tmp_path):
+        old = map_monarch(db_path)
+        config_store.create_import_account(
+            db_path, source=SOURCE, source_account=EVERYDAY, starts_on="2026-12-03",
+            ledgers={"household": HOUSEHOLD_CONTRA}, replaces=old["id"],
+        )
+        synced = ingest(db_path, monarch_rows(
+            monarch_payload("m-1", date="2026-12-02"), monarch_payload("m-2", date="2026-12-03"),
+        ))
+        assert (synced.inserted, synced.after_end) == (1, 1)
+        imported = import_rows(db_path, tmp_path, [
+            coffee(date="Dec-02-2026", amount="-7.00"), coffee(date="Dec-03-2026", amount="-8.00"),
+        ])
+        assert (imported.inserted, imported.before_start) == (1, 1)
+        assert [(r["source"], r["txn_date"]) for r in stored(db_path)] == [
+            (MONARCH, "2026-12-02"), (SOURCE, "2026-12-03"),
+        ]
+
+
+def overlap_accounts(db_path):
+    monarch = map_monarch(db_path)
+    fidelity = map_account(db_path, EVERYDAY, contra=HOUSEHOLD_CONTRA, label="Everyday")
+    return monarch, fidelity
+
+
+def overlaps(db_path, **overrides):
+    config = {**booking_config(db_path), **overrides}
+    return intake.source_overlaps(config["accounts"], config["routes"], config["ledgers"])
+
+
+class TestSourceOverlaps:
+    def test_two_sources_on_one_household_account_overlap(self, db_path):
+        monarch, fidelity = overlap_accounts(db_path)
+        config_store.update_import_account(db_path, monarch["id"], starts_on="2026-01-01")
+        config_store.update_import_account(db_path, fidelity["id"], ends_on="2026-09-01")
+        assert overlaps(db_path) == [{
+            "ledger": "household", "account": HOUSEHOLD_CONTRA,
+            "from": "2026-01-01", "until": "2026-09-01",
+            "import_accounts": [
+                {"id": monarch["id"], "source": MONARCH, "source_account": CARD_ID,
+                 "label": "Everyday Card", "starts_on": "2026-01-01", "ends_on": None},
+                {"id": fidelity["id"], "source": SOURCE, "source_account": EVERYDAY,
+                 "label": "Everyday", "starts_on": None, "ends_on": "2026-09-01"},
+            ],
+        }]
+
+    def test_a_replacement_date_ends_the_overlap(self, db_path):
+        monarch, fidelity = overlap_accounts(db_path)
+        config_store.update_import_account(
+            db_path, fidelity["id"], starts_on="2026-06-01", replaces=monarch["id"],
+        )
+        assert overlaps(db_path) == []
+
+    @pytest.mark.parametrize("case", ["disabled", "same_source", "other_account", "default_contra"])
+    def test_what_is_not_an_overlap(self, db_path, case):
+        monarch, fidelity = overlap_accounts(db_path)
+        if case == "disabled":
+            config_store.update_import_account(db_path, fidelity["id"], enabled=False)
+        elif case == "same_source":
+            config_store.delete_import_account(db_path, fidelity["id"])
+            map_monarch(db_path, OTHER_CARD_ID, label="Other Card")
+        elif case == "other_account":
+            config_store.update_import_account(
+                db_path, fidelity["id"], ledgers={"household": "Liabilities:Example:Other"},
+            )
+        else:
+            # Two accounts falling back to the route's default contra are not
+            # mapped to one account: that fallback must not collide.
+            config_store.replace_ledger_routes(db_path, [
+                {"ledger": "household", "takes": "all",
+                 "default_contra": "Liabilities:Example:Fallback"},
+            ], known_ledgers=LEDGERS)
+            for account in (monarch, fidelity):
+                config_store.update_import_account(db_path, account["id"], ledgers={})
+        assert overlaps(db_path) == []
+
+    def test_the_preview_and_the_commit_carry_the_overlaps_their_accounts_are_in(
+        self, db_path, tmp_path,
+    ):
+        overlap_accounts(db_path)
+        map_account(db_path, STUDIO_CARD, contra="Liabilities:Example:Studio")
+        studio_only = stage(db_path, export(tmp_path, [coffee(account=STUDIO_CARD)], name="s.csv"))
+        assert preview(db_path, studio_only.batch_id).overlaps == []
+        batch = stage(db_path, export(tmp_path, [coffee()], name="e.csv"))
+        (notice,) = preview(db_path, batch.batch_id).overlaps
+        assert notice["account"] == HOUSEHOLD_CONTRA
+        assert commit(db_path, batch.batch_id).overlaps == [notice]
+        synced = ingest(db_path, monarch_rows(monarch_payload("m-1", date="2026-11-01")))
+        assert synced.overlaps == [notice]
+
+
+class TestCrossSourceDuplicate:
+    def test_a_file_row_near_a_stored_monarch_row_on_the_same_household_account(
+        self, db_path, tmp_path,
+    ):
+        overlap_accounts(db_path)
+        ingest(db_path, monarch_rows(monarch_payload("m-1", date="2026-12-01")))
+        (monarch_row,) = stored(db_path)
+        result = preview(db_path, stage(db_path, export(tmp_path, [coffee()])).batch_id)
+        assert result.counts["possible_duplicate"] == 1
+        assert result.rows[0]["duplicate_of"] == {"kind": "import", "id": monarch_row["id"]}
+
+    def test_a_monarch_row_near_a_stored_file_row(self, db_path, tmp_path):
+        overlap_accounts(db_path)
+        import_rows(db_path, tmp_path, [coffee()])
+        result = ingest(db_path, monarch_rows(monarch_payload("m-1", date="2026-12-04")))
+        assert (result.inserted, result.possible_duplicates) == (1, 1)
+        file_row, monarch_row = stored(db_path)
+        assert "possible_duplicate" in json.loads(monarch_row["review_flags_json"])
+        with get_db(db_path) as conn:
+            view = intake.get_imported(conn, monarch_row["id"], **booking_config(db_path))
+        assert view["duplicate_of"]["kind"] == "import"
+        assert view["duplicate_of"]["id"] == file_row["id"]
+
+    @pytest.mark.parametrize("change", [
+        {"date": "2026-12-06"},
+        {"amount": -4.6},
+        {"household": "Liabilities:Example:Other"},
+        {"household": None},
+    ])
+    def test_rows_that_do_not_match_are_new(self, db_path, tmp_path, change):
+        monarch, _fidelity = overlap_accounts(db_path)
+        if "household" in change:
+            ledgers = {"household": change["household"]} if change["household"] else {}
+            config_store.update_import_account(db_path, monarch["id"], ledgers=ledgers)
+        payload = {k: v for k, v in change.items() if k in ("date", "amount")}
+        ingest(db_path, monarch_rows(monarch_payload("m-1", **payload)))
+        result = preview(db_path, stage(db_path, export(tmp_path, [coffee()])).batch_id)
+        assert result.counts["possible_duplicate"] == 0
+
+    @pytest.mark.parametrize("monarch_first", [True, False])
+    def test_one_purchase_from_both_sources_books_once(self, db_path, tmp_path, monarch_first):
+        overlap_accounts(db_path)
+        if monarch_first:
+            ingest(db_path, monarch_rows(monarch_payload("m-1")))
+            import_rows(db_path, tmp_path, [coffee()])
+        else:
+            import_rows(db_path, tmp_path, [coffee()])
+            ingest(db_path, monarch_rows(monarch_payload("m-1")))
+        first, second = stored(db_path)
+        assert json.loads(first["review_flags_json"]) == []
+        assert "possible_duplicate" in json.loads(second["review_flags_json"])
+        assert set(bookings(db_path, first["id"])) == {"household"}
+        assert bookings(db_path, second["id"]) == {}
+        entries = imported_entries(db_path, "household")
+        assert sum(len(found) for found in entries.values()) == 1
+        check_clean(db_path, "household")
+
+
+class TestApplyAccountMappingsReplaces:
+    def test_a_commit_mapping_can_replace_a_monarch_account(self, db_path):
+        from types import SimpleNamespace
+
+        from istota.money import intake_ops
+
+        old = map_monarch(db_path)
+        ctx = SimpleNamespace(db_path=db_path, ledgers=ledger_files(db_path))
+        (written,) = intake_ops.apply_account_mappings(ctx, SOURCE, [{
+            "source_account": EVERYDAY, "ledgers": {"household": HOUSEHOLD_CONTRA},
+            "starts_on": "2026-06-01", "replaces": old["id"],
+        }])
+        assert written["starts_on"] == "2026-06-01"
+        assert config_store.get_import_account(db_path, old["id"])["ends_on"] == "2026-06-01"
+
+    def test_a_bad_replacement_names_its_mapping(self, db_path):
+        from types import SimpleNamespace
+
+        from istota.money import intake_ops
+
+        ctx = SimpleNamespace(db_path=db_path, ledgers=ledger_files(db_path))
+        with pytest.raises(ValueError) as exc:
+            intake_ops.apply_account_mappings(ctx, SOURCE, [{
+                "source_account": EVERYDAY, "starts_on": "2026-06-01", "replaces": 999,
+            }])
+        assert exc.value.field == "account_mappings[0].replaces"

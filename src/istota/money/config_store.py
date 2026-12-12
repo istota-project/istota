@@ -302,9 +302,10 @@ CREATE TABLE IF NOT EXISTS ledger_routes (
 );
 
 -- One source account (an `Account` string from a file, matched exactly) and
--- its contra account per ledger. `starts_on` and `monarch_account` are the
--- cutover: rows before the date are not imported, and Monarch stops booking
--- the named account from it.
+-- its contra account per ledger. `starts_on` and `ends_on` (exclusive, added
+-- by `init_db`) are the range of dates it imports. `monarch_account` is the
+-- legacy sync's cutover: Monarch stops booking the named account from
+-- `starts_on`.
 CREATE TABLE IF NOT EXISTS import_accounts (
     id               INTEGER PRIMARY KEY AUTOINCREMENT,
     source           TEXT NOT NULL,
@@ -403,6 +404,7 @@ def init_db(db_path: Path | str) -> None:
             "payment_detection_income_account": "TEXT NOT NULL DEFAULT ''",
         })
         sqlite_util.add_columns(conn, "ledger_routes", {"archived_at": "TEXT"})
+        sqlite_util.add_columns(conn, "import_accounts", {"ends_on": "TEXT"})
         conn.execute(
             "INSERT OR IGNORE INTO schema_meta(key, value) VALUES (?, ?)",
             ("schema_version", SCHEMA_VERSION),
@@ -5985,9 +5987,16 @@ ROUTE_TAKES = ("all", "tagged", "none")
 ROUTING_TAKES = ("all", "tagged")
 LEDGER_ROUTE_FIELDS = ("ledger", "takes", "tag", "default_contra", "hold_model_routing")
 IMPORT_ACCOUNT_FIELDS = (
-    "source", "source_account", "label", "starts_on", "monarch_account",
+    "source", "source_account", "label", "starts_on", "ends_on", "monarch_account",
     "enabled", "ledgers",
 )
+# What a write may carry beside the fields, never stored as such: `replaces`
+# (another import account's id, ended on this one's `starts_on`) and
+# `business` (the switch behind the account's business rule).
+IMPORT_ACCOUNT_WRITE_OPTIONS = ("replaces", "business")
+# The tag the business switch's rule adds; a `tagged` route on it books the
+# account's rows into the business ledger.
+BUSINESS_TAG = "business"
 MAX_LEDGER_ROUTES = 50
 _MAX_SOURCE_ACCOUNT_CHARS = 200
 _ISO_DATE_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
@@ -6598,16 +6607,16 @@ def _source_account(value: Any) -> str:
     return value
 
 
-def _starts_on(value: Any) -> str | None:
+def _account_date(value: Any, field: str) -> str | None:
     if value in (None, ""):
         return None
-    message = "starts_on is a date like 2026-12-01"
+    message = f"{field} is a date like 2026-12-01"
     if not isinstance(value, str) or not _ISO_DATE_RE.fullmatch(value):
-        raise category_model.with_field(ValueError(message), "starts_on")
+        raise category_model.with_field(ValueError(message), field)
     try:
         datetime.date.fromisoformat(value)
     except ValueError:
-        raise category_model.with_field(ValueError(message), "starts_on") from None
+        raise category_model.with_field(ValueError(message), field) from None
     return value
 
 
@@ -6658,7 +6667,8 @@ def validate_import_account(
             fields.get("label", ""), "label", required=False,
             limit=category_model.MAX_NAME_CHARS,
         ),
-        "starts_on": _starts_on(fields.get("starts_on")),
+        "starts_on": _account_date(fields.get("starts_on"), "starts_on"),
+        "ends_on": _account_date(fields.get("ends_on"), "ends_on"),
         "monarch_account": category_model._single_line(
             fields.get("monarch_account", ""), "monarch_account", required=False,
             limit=_MAX_SOURCE_ACCOUNT_CHARS,
@@ -6673,6 +6683,11 @@ def validate_import_account(
         raise category_model.with_field(
             ValueError("replacing a Monarch account needs a start date"),
             "monarch_account",
+        )
+    if (clean["starts_on"] is not None and clean["ends_on"] is not None
+            and clean["ends_on"] <= clean["starts_on"]):
+        raise category_model.with_field(
+            ValueError("ends_on must be after starts_on"), "ends_on",
         )
     return clean
 
@@ -6691,15 +6706,19 @@ def _import_account_ledger_map(
     return out
 
 
-def _import_account_dict(row: sqlite3.Row, ledgers: dict[int, dict[str, str]]) -> dict:
+def _import_account_dict(
+    row: sqlite3.Row, ledgers: dict[int, dict[str, str]], business: bool,
+) -> dict:
     return {
         "id": row["id"],
         "source": row["source"],
         "source_account": row["source_account"],
         "label": row["label"],
         "starts_on": row["starts_on"],
+        "ends_on": row["ends_on"],
         "monarch_account": row["monarch_account"],
         "enabled": bool(row["enabled"]),
+        "business": business,
         "ledgers": dict(ledgers.get(row["id"], {})),
     }
 
@@ -6710,7 +6729,188 @@ def _fetch_import_account(conn: sqlite3.Connection, account_id: int) -> dict | N
     ).fetchone()
     if row is None:
         return None
-    return _import_account_dict(row, _import_account_ledger_map(conn, account_id))
+    return _import_account_dict(
+        row, _import_account_ledger_map(conn, account_id),
+        _is_business(conn, row["source"], row["source_account"]),
+    )
+
+
+# --- The business switch -------------------------------------------------------
+#
+# An import account is a business account while an enabled rule in its source,
+# with the one condition `account exact <source_account>`, adds the business
+# tag. The switch writes and removes that rule; it stays an ordinary rule,
+# shown and editable in the Rules card. A rule already holding that condition
+# takes the tag as one more action rather than getting a second rule beside
+# it, which the store's key refusal would not allow anyway.
+
+
+def _business_conditions(source_account: str) -> list[dict]:
+    return [{"field": "account", "op": "exact", "value": source_account}]
+
+
+def _adds_business(actions: list) -> bool:
+    return any(
+        isinstance(action, dict) and action.get("type") == "tags"
+        and BUSINESS_TAG in (action.get("add") or [])
+        for action in actions
+    )
+
+
+def _with_business(actions: list[dict]) -> list[dict]:
+    out = [dict(action) for action in actions]
+    for action in out:
+        if action.get("type") == "tags":
+            action["add"] = [*action.get("add", []), BUSINESS_TAG]
+            return out
+    return [*out, {"type": "tags", "add": [BUSINESS_TAG]}]
+
+
+def _without_business(actions: list[dict]) -> list[dict]:
+    out: list[dict] = []
+    for action in actions:
+        if action.get("type") == "tags":
+            add = [name for name in action.get("add", []) if name != BUSINESS_TAG]
+            if not add:
+                continue
+            action = {**action, "add": add}
+        out.append(action)
+    return out
+
+
+def _account_key_rules(
+    conn: sqlite3.Connection, source: str, source_account: str,
+) -> list[sqlite3.Row]:
+    if not _rules_v2_migrated(conn):
+        return []
+    return conn.execute(
+        "SELECT * FROM transaction_rules_v2 WHERE source = ? AND conditions_key = ? "
+        "ORDER BY id",
+        (source, rule_engine.conditions_key(_business_conditions(source_account))),
+    ).fetchall()
+
+
+def _is_business(conn: sqlite3.Connection, source: str, source_account: str) -> bool:
+    return any(
+        row["enabled"] and _adds_business(_json_list(row["actions_json"]))
+        for row in _account_key_rules(conn, source, source_account)
+    )
+
+
+def _rewrite_rule_actions(
+    conn: sqlite3.Connection, row: sqlite3.Row, actions: list[dict], *, enable: bool = False,
+) -> None:
+    rule = _rule_v2_dict(row)
+    fields = {key: rule[key] for key in rule_engine.RULE_V2_FIELDS}
+    fields["actions"] = actions
+    if enable:
+        fields["enabled"] = True
+    clean = rule_engine.validate_rule_v2(fields, category_ids=_category_ids(conn))
+    conn.execute(
+        "UPDATE transaction_rules_v2 SET enabled = ?, actions_json = ?, updated_at = ? "
+        "WHERE id = ?",
+        (int(clean["enabled"]), json.dumps(clean["actions"], ensure_ascii=False),
+         _iso_now(), row["id"]),
+    )
+
+
+def _set_business(conn: sqlite3.Connection, account: dict, on: bool) -> None:
+    """Write or remove an account's business rule, inside the caller's transaction."""
+    if not _rules_v2_migrated(conn):
+        raise RulesNotMigratedError()
+    rows = _account_key_rules(conn, account["source"], account["source_account"])
+    if not on:
+        for row in rows:
+            actions = _json_list(row["actions_json"])
+            if not _adds_business(actions):
+                continue
+            remaining = _without_business(actions)
+            if remaining:
+                _rewrite_rule_actions(conn, row, remaining)
+            else:
+                conn.execute("DELETE FROM transaction_rules_v2 WHERE id = ?", (row["id"],))
+        return
+
+    _ensure_tag_rows(conn, [BUSINESS_TAG])
+    holding = [row for row in rows if _adds_business(_json_list(row["actions_json"]))]
+    if any(row["enabled"] for row in holding):
+        return
+    if holding:
+        target = holding[0]
+        actions = _json_list(target["actions_json"])
+    elif rows:
+        target = rows[0]
+        actions = _with_business(_json_list(target["actions_json"]))
+    else:
+        name = account["label"] or account["source_account"]
+        clean = rule_engine.validate_rule_v2({
+            "name": name[:rule_engine.MAX_RULE_NAME_CHARS].strip(),
+            "source": account["source"],
+            "origin": _USER_ORIGIN,
+            "conditions": _business_conditions(account["source_account"]),
+            "actions": [{"type": "tags", "add": [BUSINESS_TAG]}],
+        }, category_ids=_category_ids(conn))
+        _insert_rule_v2(conn, clean)
+        return
+    if not target["enabled"] and _without_business(actions):
+        # Turning the switch on must not switch on the rule's other actions.
+        raise category_model.with_field(
+            ValueError(
+                f"a disabled rule already matches this account (id {target['id']}): "
+                "enable or edit it in Rules",
+            ),
+            "business",
+        )
+    _rewrite_rule_actions(conn, target, actions, enable=True)
+
+
+# --- Replacing an import account -----------------------------------------------
+
+
+def _replaced_account(
+    conn: sqlite3.Connection, replaces: Any, account_id: int | None, starts_on: str | None,
+) -> int | None:
+    """The id an account write replaces, checked; the caller ends it on `starts_on`."""
+    if replaces is None:
+        return None
+    if isinstance(replaces, bool) or not isinstance(replaces, int):
+        raise category_model.with_field(
+            ValueError("replaces is the id of an import account"), "replaces",
+        )
+    if starts_on is None:
+        raise category_model.with_field(
+            ValueError("replacing an import account needs a start date"), "replaces",
+        )
+    if replaces == account_id:
+        raise category_model.with_field(
+            ValueError("an import account cannot replace itself"), "replaces",
+        )
+    old = conn.execute(
+        "SELECT starts_on FROM import_accounts WHERE id = ?", (replaces,),
+    ).fetchone()
+    if old is None:
+        raise category_model.with_field(
+            ValueError(f"no import account has id {replaces}"), "replaces",
+        )
+    if old["starts_on"] is not None and old["starts_on"] >= starts_on:
+        raise category_model.with_field(
+            ValueError("the replaced import account starts on or after this date"),
+            "replaces",
+        )
+    return replaces
+
+
+def _end_replaced(conn: sqlite3.Connection, replaced: int | None, starts_on: str | None) -> None:
+    if replaced is not None:
+        conn.execute(
+            "UPDATE import_accounts SET ends_on = ? WHERE id = ?", (starts_on, replaced),
+        )
+
+
+def _business_option(business: Any) -> bool | None:
+    if business is None:
+        return None
+    return category_model._strict_bool(business, "business")
 
 
 def _check_import_account_unique(
@@ -6767,7 +6967,9 @@ def list_import_accounts(
     with _connect(db_path) as conn:
         ledgers = _import_account_ledger_map(conn)
         return [
-            _import_account_dict(row, ledgers)
+            _import_account_dict(
+                row, ledgers, _is_business(conn, row["source"], row["source_account"]),
+            )
             for row in conn.execute(
                 sql + " ORDER BY source, lower(label), source_account, id", params,
             ).fetchall()
@@ -6781,34 +6983,50 @@ def get_import_account(db_path: Path | str, account_id: int) -> dict | None:
 
 
 def create_import_account(
-    db_path: Path | str, *, known_ledgers=None, **fields: Any,
+    db_path: Path | str, *, known_ledgers=None, replaces: Any = None, business: Any = None,
+    **fields: Any,
 ) -> dict:
+    """Store an import account, all in one write.
+
+    `replaces` names an import account this one takes over from: it is ended
+    on this one's `starts_on`. `business` turns the business switch on or off.
+    """
     clean = validate_import_account(fields, known_ledgers=known_ledgers)
+    business = _business_option(business)
     init_db(db_path)
     with _connect(db_path) as conn:
         conn.execute("BEGIN IMMEDIATE")
         _check_import_account_unique(conn, clean, None)
+        replaced = _replaced_account(conn, replaces, None, clean["starts_on"])
         cur = conn.execute(
             "INSERT INTO import_accounts(source, source_account, label, starts_on, "
-            "monarch_account, enabled) VALUES (?, ?, ?, ?, ?, ?)",
+            "ends_on, monarch_account, enabled) VALUES (?, ?, ?, ?, ?, ?, ?)",
             (clean["source"], clean["source_account"], clean["label"],
-             clean["starts_on"], clean["monarch_account"], int(clean["enabled"])),
+             clean["starts_on"], clean["ends_on"], clean["monarch_account"],
+             int(clean["enabled"])),
         )
         _write_import_account_ledgers(conn, cur.lastrowid, clean["ledgers"])
+        _end_replaced(conn, replaced, clean["starts_on"])
+        if business is not None:
+            _set_business(conn, clean, business)
         return _fetch_import_account(conn, cur.lastrowid)
 
 
 def update_import_account(
-    db_path: Path | str, account_id: int, *, known_ledgers=None, **fields: Any,
+    db_path: Path | str, account_id: int, *, known_ledgers=None, replaces: Any = None,
+    business: Any = None, **fields: Any,
 ) -> dict | None:
     """Merge a change onto a stored import account and validate the whole.
 
-    ``ledgers``, when given, replaces the account's whole map. `None` back
-    means no such account.
+    ``ledgers``, when given, replaces the account's whole map. `replaces` and
+    `business` are as for `create_import_account`. A business account whose
+    source account is renamed keeps its switch: the rule moves with it.
+    `None` back means no such account.
     """
     unknown = sorted(str(key) for key in set(fields) - set(IMPORT_ACCOUNT_FIELDS))
     if unknown:
         raise ValueError("unknown import account field(s): " + ", ".join(unknown))
+    business = _business_option(business)
     init_db(db_path)
     with _connect(db_path) as conn:
         conn.execute("BEGIN IMMEDIATE")
@@ -6823,19 +7041,31 @@ def update_import_account(
             stored_ledgers=current["ledgers"],
         )
         _check_import_account_unique(conn, clean, account_id)
+        replaced = _replaced_account(conn, replaces, account_id, clean["starts_on"])
         conn.execute(
             "UPDATE import_accounts SET source = ?, source_account = ?, label = ?, "
-            "starts_on = ?, monarch_account = ?, enabled = ? WHERE id = ?",
+            "starts_on = ?, ends_on = ?, monarch_account = ?, enabled = ? WHERE id = ?",
             (clean["source"], clean["source_account"], clean["label"],
-             clean["starts_on"], clean["monarch_account"], int(clean["enabled"]),
-             account_id),
+             clean["starts_on"], clean["ends_on"], clean["monarch_account"],
+             int(clean["enabled"]), account_id),
         )
         if "ledgers" in fields:
             _write_import_account_ledgers(conn, account_id, clean["ledgers"])
+        _end_replaced(conn, replaced, clean["starts_on"])
+        moved = (clean["source"], clean["source_account"]) != (
+            current["source"], current["source_account"],
+        )
+        if moved and current["business"]:
+            _set_business(conn, current, False)
+            if business is None:
+                business = True
+        if business is not None:
+            _set_business(conn, clean, business)
         return _fetch_import_account(conn, account_id)
 
 
 def delete_import_account(db_path: Path | str, account_id: int) -> bool:
+    """Delete an import account. Its business rule, an ordinary rule, stays."""
     init_db(db_path)
     with _connect(db_path) as conn:
         conn.execute(

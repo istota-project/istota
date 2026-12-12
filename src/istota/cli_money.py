@@ -2369,8 +2369,18 @@ def _add_import_accounts(sub) -> None:
                  "on update the list replaces the stored one",
         )
         a.add_argument("--starts-on", help="YYYY-MM-DD; rows before it are not imported")
+        a.add_argument("--ends-on",
+                       help="YYYY-MM-DD; rows on or after it are not imported")
+        a.add_argument("--replaces", type=int, metavar="ID",
+                       help="The import account this one takes over from --starts-on; "
+                            "that account's --ends-on is set to the same date")
         a.add_argument("--monarch-account",
                        help="The Monarch account this replaces from --starts-on")
+        business = a.add_mutually_exclusive_group()
+        business.add_argument("--business", dest="business", action="store_true", default=None,
+                              help="Tag every row from this account business, with a rule")
+        business.add_argument("--not-business", dest="business", action="store_false",
+                              help="Remove this account's business rule")
         enabled = a.add_mutually_exclusive_group()
         enabled.add_argument("--enabled", dest="enabled", action="store_true", default=None)
         enabled.add_argument("--disabled", dest="enabled", action="store_false",
@@ -2383,7 +2393,8 @@ def _add_import_accounts(sub) -> None:
 
 def _import_account_fields(args) -> dict[str, Any]:
     fields: dict[str, Any] = {}
-    for key in ("source", "source_account", "label", "starts_on", "monarch_account", "enabled"):
+    for key in ("source", "source_account", "label", "starts_on", "ends_on", "monarch_account",
+                "enabled", "replaces", "business"):
         value = getattr(args, key, None)
         if value is not None:
             fields[key] = value

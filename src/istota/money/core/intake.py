@@ -17,9 +17,11 @@ A row's state, decided in this order:
   while any row is unmapped.
 - ``not_imported``: its import account is disabled. Dropped.
 - ``before_start``: dated before its import account's ``starts_on``. Dropped.
+- ``after_end``: dated on or after its import account's ``ends_on``. Dropped.
 - ``already_imported``: its ``(fingerprint, occurrence)`` is stored, or for a
   row carrying the source's own id (``source_id``), that id is. Dropped.
-- ``possible_duplicate``: near a stored row or a Monarch booking (see
+- ``possible_duplicate``: near a stored row of its own account or of another
+  source's account on the same household account (see
   ``find_near_duplicate``). Stored with the ``possible_duplicate`` flag.
 - ``new``: stored.
 
@@ -66,7 +68,7 @@ STAGED_BATCH_MAX_AGE = timedelta(hours=24)
 DUPLICATE_WINDOW_DAYS = 3
 
 ROW_STATES = (
-    "unmapped", "not_imported", "before_start", "already_imported",
+    "unmapped", "not_imported", "before_start", "after_end", "already_imported",
     "possible_duplicate", "new",
 )
 _STORED_STATES = ("possible_duplicate", "new")
@@ -151,6 +153,10 @@ class Preview:
     not_imported: list[dict]
     parse_errors: list[dict]
     notices: list[str]
+    # Per import account, the rows its date range dropped.
+    out_of_range: list[dict] = field(default_factory=list)
+    # The `source_overlaps` notices naming an account this file's rows are on.
+    overlaps: list[dict] = field(default_factory=list)
 
 
 @dataclass
@@ -187,6 +193,7 @@ class CommitResult:
     inserted: int = 0
     already_imported: int = 0
     before_start: int = 0
+    after_end: int = 0
     not_imported: int = 0
     possible_duplicates: int = 0
     uncategorized: int = 0
@@ -195,6 +202,8 @@ class CommitResult:
     by_method: dict[str, int] = field(default_factory=dict)
     parse_errors: int = 0
     booking: BookingResult = field(default_factory=BookingResult)
+    out_of_range: list[dict] = field(default_factory=list)
+    overlaps: list[dict] = field(default_factory=list)
 
 
 # -----------------------------------------------------------------------------
@@ -298,12 +307,80 @@ def household_ledger(routes: Sequence[dict], ledgers: Iterable[Any]) -> str | No
     return str(route["ledger"]).lower() if route is not None else None
 
 
-def _household_contra(account: dict | None, route: dict | None) -> str | None:
-    if account is None or route is None:
+def _explicit_household_account(account: Mapping | None, household: str | None) -> str | None:
+    """The account an import account names for the household ledger, or None.
+
+    Only an explicit mapping: two accounts falling back to the route's
+    `default_contra` are not on one account for the overlap notice or the
+    cross-source duplicate check.
+    """
+    if account is None or household is None:
         return None
-    ledger = str(route["ledger"]).lower()
-    contra = (account.get("ledgers") or {}).get(ledger) or route.get("default_contra")
-    return contra or None
+    return (account.get("ledgers") or {}).get(household) or None
+
+
+def _cross_source_peers(
+    account: Mapping | None, source: str, accounts: Sequence[dict], household: str | None,
+) -> list[tuple[str, str]]:
+    """`(source, source_account)` of every other source's import account
+    mapped to the same explicit household account as `account`."""
+    target = _explicit_household_account(account, household)
+    if target is None:
+        return []
+    return [
+        (other["source"], other["source_account"])
+        for other in accounts
+        if other.get("source") != source
+        and _explicit_household_account(other, household) == target
+    ]
+
+
+def _overlap_side(account: Mapping) -> dict:
+    return {
+        key: account.get(key)
+        for key in ("id", "source", "source_account", "label", "starts_on", "ends_on")
+    }
+
+
+def source_overlaps(
+    accounts: Sequence[dict], routes: Sequence[dict], ledgers: Iterable[Any],
+) -> list[dict]:
+    """Pairs of enabled import accounts of two sources whose date ranges
+    overlap on one explicit household account.
+
+    Each is `{"ledger", "account", "from", "until", "import_accounts"}`, the
+    overlap's bounds None where it is open, and the pair in id order. A
+    notice, not a refusal: two cards may post to one liability account, and
+    rows in an overlap are caught by the cross-source duplicate check.
+    """
+    household = household_ledger(routes, ledgers)
+    if household is None:
+        return []
+    mapped = [
+        (account, _explicit_household_account(account, household))
+        for account in sorted(accounts, key=lambda a: a.get("id") or 0)
+        if account.get("enabled", True)
+    ]
+    mapped = [(account, target) for account, target in mapped if target]
+    out: list[dict] = []
+    for i, (first, target) in enumerate(mapped):
+        for second, other in mapped[i + 1:]:
+            if other != target or first.get("source") == second.get("source"):
+                continue
+            starts = [a["starts_on"] for a in (first, second) if a.get("starts_on")]
+            ends = [a["ends_on"] for a in (first, second) if a.get("ends_on")]
+            start = max(starts) if starts else None
+            end = min(ends) if ends else None
+            if start is not None and end is not None and start >= end:
+                continue
+            out.append({
+                "ledger": household, "account": target, "from": start, "until": end,
+                "import_accounts": [_overlap_side(first), _overlap_side(second)],
+            })
+    out.sort(key=lambda notice: (
+        notice["account"], [side["id"] or 0 for side in notice["import_accounts"]],
+    ))
+    return out
 
 
 # -----------------------------------------------------------------------------
@@ -319,19 +396,20 @@ def find_near_duplicate(
     txn_date: str,
     amount: str,
     fingerprint: str,
-    contra: str | None,
     source_id: str = "",
+    peers: Sequence[tuple[str, str]] = (),
 ) -> dict | None:
-    """What a row may duplicate: ``{"kind": "import" | "monarch", "id": n}`` or None.
+    """What a row may duplicate: ``{"kind": "import", "id": n}`` or None.
 
-    Against the store: a row from the same source account with the same
+    Same source: a stored row from the same source account with the same
     amount, dated within three days, under a different fingerprint (a
     description the source changed). Not for a row carrying the source's own
     id, which is authoritative: on a card that half would hold every pair of
-    same-amount charges a few days apart. Against Monarch: an active synced row
-    booked to ``contra`` (the row's household contra account) for the same
-    absolute amount within three days, the overlap while an account cuts over.
-    The nearest date wins, then the lowest id.
+    same-amount charges a few days apart. Other sources: a stored row on one
+    of ``peers`` (another source's import accounts mapped to the same explicit
+    household account) for the same absolute amount within three days, which
+    is one purchase seen by two sources. The nearest date wins, then the
+    lowest id.
     """
     window = (f"-{DUPLICATE_WINDOW_DAYS} days", f"+{DUPLICATE_WINDOW_DAYS} days")
     if not source_id:
@@ -345,20 +423,20 @@ def find_near_duplicate(
         ).fetchone()
         if row is not None:
             return {"kind": "import", "id": row[0]}
-    if not contra:
+    if not peers:
         return None
+    clauses = " OR ".join("(source = ? AND source_account = ?)" for _ in peers)
+    pairs = [value for pair in peers for value in pair]
     absolute = float(abs(Decimal(str(amount))))
     row = conn.execute(
-        "SELECT id FROM monarch_synced_transactions "
-        "WHERE recategorized_at IS NULL AND contra_account = ? "
-        "AND amount IS NOT NULL AND abs(abs(amount) - ?) < 0.005 "
-        "AND txn_date IS NOT NULL "
-        "AND date(txn_date) BETWEEN date(?, ?) AND date(?, ?) "
-        "ORDER BY abs(julianday(date(txn_date)) - julianday(?)), id LIMIT 1",
-        (contra, absolute, txn_date, window[0], txn_date, window[1], txn_date),
+        f"SELECT id FROM money_transactions WHERE ({clauses}) "
+        "AND abs(abs(CAST(amount AS REAL)) - ?) < 0.005 "
+        "AND txn_date BETWEEN date(?, ?) AND date(?, ?) "
+        "ORDER BY abs(julianday(txn_date) - julianday(?)), id LIMIT 1",
+        (*pairs, absolute, txn_date, window[0], txn_date, window[1], txn_date),
     ).fetchone()
     if row is not None:
-        return {"kind": "monarch", "id": row[0]}
+        return {"kind": "import", "id": row[0]}
     return None
 
 
@@ -600,7 +678,7 @@ def plan_rows(
     fingerprints = [fingerprint(txn, source) for txn in rows]
     file_occurrences = number_occurrences(fingerprints)
     by_account = {a["source_account"]: a for a in accounts if a.get("source") == source}
-    household = _household_route(routes, list(ledgers))
+    household = household_ledger(routes, list(ledgers))
     scoped = rule_engine.rules_v2_in_scope(rules, source)
     origins = {compiled.id: compiled.rule.origin for compiled in scoped}
     seen_ids: set[str] = set()
@@ -618,6 +696,8 @@ def plan_rows(
             row.state = "not_imported"
         elif account.get("starts_on") and txn_date < account["starts_on"]:
             row.state = "before_start"
+        elif account.get("ends_on") and txn_date >= account["ends_on"]:
+            row.state = "after_end"
         elif source_id and (source_id in seen_ids or conn.execute(
             "SELECT 1 FROM money_transactions WHERE source = ? AND source_id = ?",
             (source, source_id),
@@ -631,8 +711,8 @@ def plan_rows(
         else:
             row.duplicate_of = find_near_duplicate(
                 conn, source=source, source_account=txn.account_name,
-                txn_date=txn_date, amount=txn.amount, fingerprint=fp,
-                contra=_household_contra(account, household), source_id=source_id,
+                txn_date=txn_date, amount=txn.amount, fingerprint=fp, source_id=source_id,
+                peers=_cross_source_peers(account, source, accounts, household),
             )
             if row.duplicate_of is not None:
                 row.state = "possible_duplicate"
@@ -685,6 +765,34 @@ def _not_imported(plan: Sequence[_PlannedRow]) -> list[dict]:
             })
             entry["rows"] += 1
     return [grouped[name] for name in sorted(grouped)]
+
+
+def _out_of_range(plan: Sequence[_PlannedRow]) -> list[dict]:
+    grouped: dict[str, dict] = {}
+    for row in plan:
+        if row.state in ("before_start", "after_end"):
+            entry = grouped.setdefault(row.txn.account_name, {
+                "source_account": row.txn.account_name,
+                "label": (row.account or {}).get("label", ""),
+                "before_start": 0,
+                "after_end": 0,
+            })
+            entry[row.state] += 1
+    return [grouped[name] for name in sorted(grouped)]
+
+
+def _plan_overlaps(
+    plan: Sequence[_PlannedRow],
+    accounts: Sequence[dict],
+    routes: Sequence[dict],
+    ledgers: Iterable[Any],
+) -> list[dict]:
+    """The overlap notices naming an import account one of the plan's rows is on."""
+    ids = {row.account.get("id") for row in plan if row.account is not None}
+    return [
+        notice for notice in source_overlaps(accounts, routes, ledgers)
+        if any(side["id"] in ids for side in notice["import_accounts"])
+    ]
 
 
 def _classification_view(
@@ -783,6 +891,8 @@ def preview(
         not_imported=_not_imported(plan),
         parse_errors=parse_errors,
         notices=notices,
+        out_of_range=_out_of_range(plan),
+        overlaps=_plan_overlaps(plan, accounts, routes, ledgers),
     )
 
 
@@ -856,6 +966,8 @@ def _store_plan(
             result.unmapped += 1
         elif row.state == "before_start":
             result.before_start += 1
+        elif row.state == "after_end":
+            result.after_end += 1
         elif row.state == "not_imported":
             result.not_imported += 1
         elif row.state == "already_imported":
@@ -873,6 +985,7 @@ def _store_plan(
             if _is_uncategorized(row.cls):
                 result.uncategorized += 1
     result.by_method = dict(methods)
+    result.out_of_range = _out_of_range(plan)
     return inserted_ids
 
 
@@ -882,6 +995,7 @@ def _result_counts(result: CommitResult) -> dict:
         "inserted": result.inserted,
         "already_imported": result.already_imported,
         "before_start": result.before_start,
+        "after_end": result.after_end,
         "not_imported": result.not_imported,
         "possible_duplicates": result.possible_duplicates,
         "uncategorized": result.uncategorized,
@@ -926,6 +1040,7 @@ def commit_batch(
         result = CommitResult(
             batch_id=batch_id,
             parse_errors=len(batch["counts"].get("parse_errors") or []),
+            overlaps=_plan_overlaps(plan, accounts, routes, ledgers),
         )
         now = _now()
         inserted_ids = _store_plan(conn, batch, plan, result, now, model_pass=model_pass)
@@ -994,6 +1109,7 @@ def ingest_rows(
         plan = plan_rows(
             conn, source, rows, ledgers=ledgers, routes=routes, accounts=accounts, rules=rules,
         )
+        result.overlaps = _plan_overlaps(plan, accounts, routes, ledgers)
         now = _now()
         batch = None
         if any(row.state in _STORED_STATES for row in plan):
@@ -2119,36 +2235,26 @@ def _duplicate_view(
     *,
     ledgers: Sequence[Any],
     routes: Sequence[dict],
-    account: dict | None,
+    accounts: Mapping[tuple, dict],
 ) -> dict | None:
     """What a stored possible duplicate may duplicate, worked out as staging did."""
+    account = accounts.get((row["source"], row["source_account"]))
     found = find_near_duplicate(
         conn, source=row["source"], source_account=row["source_account"],
         txn_date=row["txn_date"], amount=row["amount"], fingerprint=row["fingerprint"],
-        contra=_household_contra(account, _household_route(routes, ledgers)),
         source_id=row["source_id"],
+        peers=_cross_source_peers(
+            account, row["source"], list(accounts.values()), household_ledger(routes, ledgers),
+        ),
     )
     if found is None:
         return None
-    if found["kind"] == "import":
-        other = conn.execute(
-            "SELECT txn_date, description, amount FROM money_transactions WHERE id = ?",
-            (found["id"],),
-        ).fetchone()
-        if other is not None:
-            found.update(date=other[0], description=other[1], amount=other[2])
-    else:
-        other = conn.execute(
-            "SELECT txn_date, merchant, amount, posted_account "
-            "FROM monarch_synced_transactions WHERE id = ?",
-            (found["id"],),
-        ).fetchone()
-        if other is not None:
-            found.update(
-                date=other[0], description=other[1],
-                amount=None if other[2] is None else _amount_text(other[2]),
-                posted_account=other[3],
-            )
+    other = conn.execute(
+        "SELECT source, txn_date, description, amount FROM money_transactions WHERE id = ?",
+        (found["id"],),
+    ).fetchone()
+    if other is not None:
+        found.update(source=other[0], date=other[1], description=other[2], amount=other[3])
     return found
 
 
@@ -2195,7 +2301,7 @@ def _row_view(
         "updated_at": row["updated_at"],
         "bookings": _booking_views(bookings),
         "duplicate_of": (
-            _duplicate_view(conn, row, ledgers=ledgers, routes=routes, account=account)
+            _duplicate_view(conn, row, ledgers=ledgers, routes=routes, accounts=accounts)
             if "possible_duplicate" in flags else None
         ),
     }

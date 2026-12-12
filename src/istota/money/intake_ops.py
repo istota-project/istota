@@ -31,7 +31,10 @@ from istota.money.db import get_db
 logger = logging.getLogger(__name__)
 
 DEFAULT_SOURCE = "fidelity-fullview-csv"
-MAPPING_FIELDS = ("source_account", "label", "starts_on", "monarch_account", "enabled", "ledgers")
+MAPPING_FIELDS = (
+    "source_account", "label", "starts_on", "ends_on", "monarch_account", "enabled", "ledgers",
+    "replaces",
+)
 
 
 class ImportBusy(RuntimeError):
@@ -120,7 +123,7 @@ def preview_view(preview: intake.Preview) -> dict:
 
 _SUMMARY_KEYS = (
     "batch_id", "source", "filename", "title", "previously_imported_at", "counts",
-    "unmapped_accounts", "not_imported", "parse_errors", "notices",
+    "unmapped_accounts", "not_imported", "out_of_range", "overlaps", "parse_errors", "notices",
 )
 
 
@@ -167,7 +170,9 @@ def stage(ctx, path: Path | str, *, source: str | None = None, filename: str | N
 def apply_account_mappings(ctx, source: str, mappings: Any) -> list[dict]:
     """Create or update the import accounts a commit maps, before it runs.
 
-    Each mapping is an import account without `source` (the batch's).
+    Each mapping is an import account without `source` (the batch's), and
+    may carry `replaces`, the id of an import account it takes over from its
+    `starts_on` (a Fidelity card replacing a Monarch account, say).
     Raises `ValueError` with `field` as `account_mappings[i].<field>`.
     """
     if mappings is None:
