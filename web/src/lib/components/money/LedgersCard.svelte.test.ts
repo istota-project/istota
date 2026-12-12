@@ -146,16 +146,19 @@ async function menuItem(ledger: string, label: string) {
 }
 
 describe('LedgersCard', () => {
-  it('shows the default ledger taking everything by default, and what uses it', async () => {
+  it('shows one line per ledger: what it takes, its file and what it booked', async () => {
     await mount();
     const main = screen.getByRole('heading', { name: 'main' }).closest('li')!;
     expect(within(main).getByText('Default')).toBeTruthy();
-    expect(within(main).getByText('Everything (default)')).toBeTruthy();
+    expect(within(main).getByText('Everything')).toBeTruthy();
     expect(within(main).getByText('main.beancount')).toBeTruthy();
-    expect(within(main).getByRole('link', { name: '2 import accounts' }).getAttribute('href')).toBe(
-      '#import-accounts',
-    );
-    expect(within(main).getByText('12 booked')).toBeTruthy();
+    expect(
+      within(main)
+        .getByText(/12 booked/)
+        .textContent?.trim(),
+    ).toBe('main.beancount · 12 booked');
+    // What uses it is on the ledger's own page now.
+    expect(within(main).queryByRole('link', { name: '2 import accounts' })).toBeNull();
     const studio = screen.getByRole('heading', { name: 'studio' }).closest('li')!;
     expect(within(studio).getByText('Nothing')).toBeTruthy();
     expect(await within(studio).findByText('2 errors')).toBeTruthy();
@@ -201,7 +204,7 @@ describe('LedgersCard', () => {
     ]);
   });
 
-  it('links each ledger to its own page and shows a cutover and the profile it adopts', async () => {
+  it('links each ledger to its own page and says what it takes from its cutover', async () => {
     vi.mocked(getLedgerSettings).mockResolvedValue({
       status: 'ok',
       ledgers: [
@@ -237,8 +240,8 @@ describe('LedgersCard', () => {
     expect(within(studio).getByRole('link', { name: 'studio' }).getAttribute('href')).toBe(
       '/istota/money/settings/ledgers/ledger?name=studio',
     );
-    expect(within(studio).getByText('2026-12-01')).toBeTruthy();
-    expect(within(studio).getByText(/studio-monarch/)).toBeTruthy();
+    expect(within(studio).getByText('Tagged #business from 2026-12-01')).toBeTruthy();
+    expect(within(studio).queryByText(/studio-monarch/)).toBeNull();
 
     await fireEvent.click(await menuItem('studio', 'Edit'));
     const dialog = await screen.findByRole('dialog', { name: 'Edit studio' });

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
-import MonarchIntakeCard from './MonarchIntakeCard.svelte';
+import MonarchSwitch from './MonarchSwitch.svelte';
 import {
   ApiError,
   applyMonarchSwitch,
@@ -145,11 +145,11 @@ afterEach(async () => {
 });
 
 async function mount() {
-  render(MonarchIntakeCard);
-  await screen.findByText('Monarch profiles');
+  render(MonarchSwitch);
+  await screen.findByRole('button', { name: 'Dry run' });
 }
 
-describe('MonarchIntakeCard', () => {
+describe('MonarchSwitch', () => {
   it('shows the legacy path, what is left to convert, and links to the conversion', async () => {
     await mount();
     expect(screen.getByText(/3 to convert/)).toBeTruthy();
@@ -174,7 +174,10 @@ describe('MonarchIntakeCard', () => {
     await fireEvent.input(screen.getByLabelText(/Cutover/), { target: { value: '2026-12-10' } });
     await fireEvent.click(screen.getByRole('button', { name: 'Dry run' }));
     await waitFor(() => expect(planMonarchSwitch).toHaveBeenCalledWith({ cutover: '2026-12-10' }));
-    expect(await screen.findByText(/convert the Monarch category rules first/)).toBeTruthy();
+    // The server writes it lowercase-first; shown alone, it starts a sentence.
+    expect(
+      await screen.findByText('Convert the Monarch category rules first (3 to convert)'),
+    ).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Switch to the store' })).toHaveProperty(
       'disabled',
       true,
@@ -209,7 +212,7 @@ describe('MonarchIntakeCard', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Switch to the store' }));
     const dialog = await screen.findByRole('dialog', { name: 'Switch Monarch to the store' });
     await fireEvent.click(within(dialog).getByRole('button', { name: 'Switch' }));
-    expect(await screen.findByText('map each Monarch account first')).toBeTruthy();
+    expect(await within(dialog).findByText('Map each Monarch account first')).toBeTruthy();
   });
 
   it('maps an unmapped Monarch account to a new import account', async () => {
@@ -252,16 +255,20 @@ describe('MonarchIntakeCard', () => {
     expect(await screen.findByText(/run the dry run again/i)).toBeTruthy();
   });
 
-  it('shows the store path with no switch once switched', async () => {
+  it('has no switch before a dry run', async () => {
+    await mount();
+    expect(screen.queryByRole('button', { name: 'Switch to the store' })).toBeNull();
+  });
+
+  it('says the switch is done once Monarch syncs into the store', async () => {
     vi.mocked(getMonarchIntake).mockResolvedValue({
       ...LEGACY,
       intake_mode: 'store',
       conversion: { applied: true, convertible: 0 },
       backfill_through: '2025-06-30',
     });
-    render(MonarchIntakeCard);
-    expect(await screen.findByText('Transaction store')).toBeTruthy();
-    expect(screen.getByText('2025-06-30')).toBeTruthy();
+    render(MonarchSwitch);
+    expect(await screen.findByText('Monarch syncs into the store')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Dry run' })).toBeNull();
   });
 });

@@ -135,7 +135,11 @@ afterEach(async () => {
 
 async function mount() {
   render(ImportAccountsCard);
-  await screen.findByRole('heading', { name: 'Travel card' });
+  await screen.findByText('Travel card');
+}
+
+function rowOf(name: string): HTMLElement {
+  return screen.getByText(name, { selector: '.title-card' }).closest('tr')!;
 }
 
 async function pick(container: HTMLElement, label: RegExp, optionName: string) {
@@ -155,19 +159,23 @@ async function menuItem(name: string, label: string) {
 }
 
 describe('ImportAccountsCard', () => {
-  it('lists each account with its per-ledger accounts and cutover', async () => {
+  it('lists each account in a row, with a column per ledger and its dates', async () => {
     await mount();
-    const card = screen.getByRole('heading', { name: 'Travel card' }).closest('li')!;
-    expect(within(card).getByText('Travel Card (Example Bank)')).toBeTruthy();
-    expect(within(card).getByText('Liabilities:Card:Travel')).toBeTruthy();
-    expect(within(card).getByText('2026-12-01')).toBeTruthy();
-    expect(within(card).getByText('Example Travel Card')).toBeTruthy();
-    expect(within(card).getByText('No such ledger')).toBeTruthy();
+    expect(screen.getByRole('columnheader', { name: 'main' })).toBeTruthy();
+    expect(screen.getByRole('columnheader', { name: 'studio' })).toBeTruthy();
+    const cells = within(rowOf('Travel card')).getAllByRole('cell');
+    expect(cells[0].textContent).toMatch(/Fidelity Full View · Travel Card \(Example Bank\)/);
+    expect(within(cells[0]).getByText('No such ledger: gone')).toBeTruthy();
+    expect(within(cells[1]).getByText('Liabilities:Card:Travel')).toBeTruthy();
+    // No account in studio: it books that ledger's default contra.
+    expect(within(cells[2]).getByText('default contra')).toBeTruthy();
+    expect(within(cells[3]).getByText('from 2026-12-01')).toBeTruthy();
+    expect(within(cells[3]).getByText('replaces Example Travel Card in Monarch')).toBeTruthy();
     // No label: the source account names it, and it is marked as skipped.
-    const skipped = screen
-      .getByRole('heading', { name: 'Old Savings (Example Bank)' })
-      .closest('li')!;
+    const skipped = rowOf('Old Savings (Example Bank)');
     expect(within(skipped).getByText('Not imported')).toBeTruthy();
+    // Every date: the dates cell says nothing.
+    expect(within(skipped).getAllByRole('cell')[3].textContent?.trim()).toBe('');
   });
 
   it('sends only what an edit changed, and the whole ledger map when it moved', async () => {
@@ -222,10 +230,10 @@ describe('ImportAccountsCard', () => {
       overlaps: [],
     });
     await mount();
-    const monarch = screen.getByRole('heading', { name: 'Travel card in Monarch' }).closest('li')!;
-    expect(within(monarch).getByText('2027-01-01')).toBeTruthy();
+    const monarch = rowOf('Travel card in Monarch');
+    expect(within(monarch).getByText('until 2027-01-01')).toBeTruthy();
     expect(within(monarch).getByText('Business')).toBeTruthy();
-    expect(within(monarch).getByText('Monarch')).toBeTruthy();
+    expect(within(monarch).getAllByRole('cell')[0].textContent).toMatch(/Monarch · acc-77/);
   });
 
   it('sends an end date, a replacement and the business switch it changed', async () => {

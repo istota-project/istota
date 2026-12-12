@@ -98,6 +98,33 @@
     return 'Everything';
   }
 
+  function plural(n: number, one: string, many: string): string {
+    return `${n} ${n === 1 ? one : many}`;
+  }
+
+  /** What points at the ledger, each with where it is edited ('' for nowhere). */
+  function usage(row: LedgerSettingsRow): { text: string; href: string }[] {
+    const c = row.counts;
+    const ledgersPage = `${base}/money/settings/ledgers`;
+    const parts = [
+      c.monarch_profiles > 0 && {
+        text: plural(c.monarch_profiles, 'Monarch profile', 'Monarch profiles'),
+        href: `${ledgersPage}#monarch`,
+      },
+      c.import_accounts > 0 && {
+        text: plural(c.import_accounts, 'import account', 'import accounts'),
+        href: `${ledgersPage}#import-accounts`,
+      },
+      c.category_overrides > 0 && {
+        text: plural(c.category_overrides, 'category override', 'category overrides'),
+        href: `${base}/money/settings/categories`,
+      },
+      c.bookings.booked > 0 && { text: `${c.bookings.booked} booked`, href: '' },
+      c.bookings.held > 0 && { text: `${c.bookings.held} held`, href: '' },
+    ];
+    return parts.filter((p) => !!p);
+  }
+
   // ----- what it takes -----
 
   let editingRoute = $state(false);
@@ -249,6 +276,17 @@
             {ledger.hold_model_routing
               ? 'Held for review until you accept them'
               : 'Booked when the classifier adds the tag'}
+          </dd>
+        {/if}
+        {#if usage(ledger).length > 0}
+          <dt>Used by</dt>
+          <dd>
+            {#each usage(ledger) as part, i (part.text)}
+              {#if i > 0}<span class="muted"> · </span>{/if}
+              {#if part.href}<a class="link-quiet" href={part.href}>{part.text}</a>{:else}<span
+                  >{part.text}</span
+                >{/if}
+            {/each}
           </dd>
         {/if}
       </dl>

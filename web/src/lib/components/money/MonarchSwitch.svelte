@@ -34,14 +34,14 @@
   import { fieldError } from '$lib/money/categories';
 
   /**
-   * Which path the Monarch sync takes, and the switch from the legacy
-   * profiles to the transaction store.
+   * The switch of the Monarch sync from the legacy profiles to the
+   * transaction store, the body of its own settings page.
    *
    * The switch is a dry run first: the server plans it from a live Monarch
    * fetch and lists every check that failed. Each Monarch account the plan
    * finds unmapped can be mapped here, which makes the plan stale, so the
    * page asks for a new dry run. The apply sends the cutover the dry run
-   * used. It is one way; nothing on this card goes back.
+   * used. It is one way; nothing here goes back.
    */
 
   const NOTICE = { key: 'money:monarch-intake' };
@@ -110,6 +110,11 @@
     } finally {
       planning = false;
     }
+  }
+
+  /** The server writes its messages lowercase-first, to be joined; shown alone, they start a sentence. */
+  function sentence(message: string): string {
+    return message.charAt(0).toUpperCase() + message.slice(1);
   }
 
   function routeText(route: SwitchRoute): string {
@@ -202,172 +207,151 @@
   }
 </script>
 
-<Card
-  title="Monarch"
-  description="Whether Monarch syncs through its profiles, each writing its own ledger, or into the transaction store like a file import, classified once and booked into every ledger that takes it."
->
-  <LoadState scope="card" loading={!loaded} error={loadError} onRetry={load}>
-    {#if intake}
-      <dl class="kv intake-facts">
-        <dt>Sync</dt>
-        <dd>{intake.intake_mode === 'store' ? 'Transaction store' : 'Monarch profiles'}</dd>
+<LoadState loading={!loaded} error={loadError} onRetry={load}>
+  {#if intake?.intake_mode === 'store'}
+    <Alert variant="success" title="Monarch syncs into the store">
+      The switch is done. Older history comes in with
+      <code>istota money monarch backfill --since YYYY-MM-DD</code>, from the command line.
+    </Alert>
+  {:else if intake}
+    <Card
+      title="Dry run"
+      description="A dry run reads Monarch and checks everything the switch needs, without writing anything."
+    >
+      <dl class="kv switch-facts">
         <dt>Categories</dt>
         <dd>
           {#if intake.conversion.applied}
             Converted
           {:else if intake.conversion.convertible > 0}
-            Not converted, {intake.conversion.convertible} to convert
+            {intake.conversion.convertible} to convert ·
+            <a class="link-quiet" href="{base}/money/settings/ledgers/convert">Convert categories</a
+            >
           {:else}
             Nothing to convert
           {/if}
-          {#if !intake.conversion.applied && intake.conversion.convertible > 0}
-            · <a class="link-quiet" href="{base}/money/settings/ledgers/convert"
-              >Convert categories</a
-            >
-          {/if}
         </dd>
-        {#if intake.intake_mode === 'store'}
-          <dt>Backfill</dt>
-          <dd>
-            {#if intake.backfill_through}
-              Stored through <span>{intake.backfill_through}</span>
-            {:else}
-              <span class="muted">Not run</span>
-            {/if}
-          </dd>
-        {/if}
       </dl>
+      <div class="switch-form control-row">
+        <Field label="Cutover" error={cutoverError} layout="compact">
+          <Input type="date" bind:value={cutover} max={localToday()} invalid={!!cutoverError} />
+        </Field>
+        <Field label="Household ledger" layout="compact">
+          <Select bind:value={household} options={householdOptions} fullWidth />
+        </Field>
+        <Button variant="secondary" onclick={dryRun} loading={planning} loadingLabel="Running…"
+          >Dry run</Button
+        >
+      </div>
+      <p class="caption switch-note">
+        The cutover is today or earlier. The business ledger keeps what Monarch booked before it and
+        books from it on.
+      </p>
+      {#if planError}
+        <Alert appearance="inline" variant="danger">{planError}</Alert>
+      {/if}
+    </Card>
 
-      {#if intake.intake_mode === 'store'}
-        <p class="caption intake-note">
-          The switch is one way. Older history comes in with
-          <code>istota money monarch backfill --since YYYY-MM-DD</code>, from the command line.
-        </p>
-      {:else}
-        <div class="switch-form control-row">
-          <Field label="Cutover" error={cutoverError} layout="compact">
-            <Input type="date" bind:value={cutover} max={localToday()} invalid={!!cutoverError} />
-          </Field>
-          <Field label="Household ledger" layout="compact">
-            <Select bind:value={household} options={householdOptions} fullWidth />
-          </Field>
-          <Button variant="secondary" onclick={dryRun} loading={planning} loadingLabel="Running…"
-            >Dry run</Button
-          >
-        </div>
-        <p class="caption intake-note">
-          The business ledger keeps what Monarch booked before the cutover and books from it on. The
-          cutover is today or earlier.
-        </p>
-
-        {#if planError}
-          <Alert appearance="inline" variant="danger">{planError}</Alert>
-        {/if}
-
+    {#if plan}
+      <Card title="Dry run result">
         {#if stale}
           <Alert appearance="inline" variant="info">
             An account was mapped since this dry run. Run the dry run again before switching.
           </Alert>
         {/if}
-
-        {#if plan}
-          <div class="plan vstack">
-            {#if plan.problems.length > 0}
-              <Alert appearance="inline" variant="danger" title="Not ready to switch">
-                <ul class="list-reset">
-                  {#each plan.problems as problem, i (i)}<li>{problem.message}</li>{/each}
-                </ul>
-              </Alert>
-            {/if}
-            {#if plan.notices.length > 0}
-              <Alert appearance="inline" variant="info">
-                <ul class="list-reset">
-                  {#each plan.notices as notice, i (i)}<li>{notice.message}</li>{/each}
-                </ul>
-              </Alert>
-            {/if}
-
-            <h3>What the switch writes</h3>
-            <dl class="kv intake-facts">
-              {#each plan.routes as route (route.ledger)}
-                <dt>{route.ledger}</dt>
-                <dd>{routeText(route)}</dd>
-              {/each}
-              {#if plan.include_rules.length > 0}
-                <dt>Business tag</dt>
-                <dd class="hstack wrap">
-                  {#each plan.include_rules as rule (rule.tag)}<code class="code-chip"
-                      >#{rule.tag}</code
-                    >{/each}
-                  <span class="muted">adds #business</span>
-                </dd>
-              {/if}
-              {#if plan.rescope.length > 0}
-                <dt>Rules scoped</dt>
-                <dd>
-                  {#each plan.rescope as rule, i (rule.id)}{#if i > 0},
-                    {/if}{rule.name || `Rule ${rule.id}`} to {rule.ledger}{/each}
-                </dd>
-              {/if}
-            </dl>
-            <p class="caption intake-note">
-              The first sync would read {plan.first_sync.fetched} transactions from Monarch, and {plan
-                .resync.rows} stored transactions would be booked again under the new routes.
-            </p>
-
-            {#if plan.accounts.length > 0}
-              <h3>Monarch accounts</h3>
-              <ul class="divided-list">
-                {#each plan.accounts as account, i (account.source_account ?? `name-${i}`)}
-                  <li class="account-row">
-                    <div class="vstack account-text" style:--vstack-gap="0">
-                      <span class="hstack wrap">
-                        <span class="title-card">{account.label || account.source_account}</span>
-                        {#if account.ready}
-                          <Badge size="sm" variant="success">Mapped</Badge>
-                        {:else if account.seen}
-                          <Badge size="sm" variant="warn">Not mapped</Badge>
-                        {:else}
-                          <Badge size="sm" variant="neutral">Not seen</Badge>
-                        {/if}
-                      </span>
-                      {#each Object.entries(account.ledgers) as [ledger, contra] (ledger)}
-                        <span class="caption"
-                          >{ledger}: <code>{contra}</code>{account.suggested.includes(ledger)
-                            ? ' (suggested)'
-                            : ''}</span
-                        >
-                      {/each}
-                    </div>
-                    {#if account.source_account && !account.ready}
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        onclick={() => startMap(account)}
-                        ariaLabel="Map {account.label || account.source_account}">Map</Button
-                      >
-                    {/if}
-                  </li>
-                {/each}
-              </ul>
-            {/if}
-          </div>
+        {#if plan.problems.length > 0}
+          <Alert appearance="inline" variant="danger" title="Not ready to switch">
+            <ul class="list-reset">
+              {#each plan.problems as problem, i (i)}<li>{sentence(problem.message)}</li>{/each}
+            </ul>
+          </Alert>
+        {/if}
+        {#if plan.notices.length > 0}
+          <Alert appearance="inline" variant="info">
+            <ul class="list-reset">
+              {#each plan.notices as notice, i (i)}<li>{sentence(notice.message)}</li>{/each}
+            </ul>
+          </Alert>
         {/if}
 
-        <div class="form-actions">
+        <h3>What the switch writes</h3>
+        <dl class="kv switch-facts">
+          {#each plan.routes as route (route.ledger)}
+            <dt>{route.ledger}</dt>
+            <dd>{routeText(route)}</dd>
+          {/each}
+          {#if plan.include_rules.length > 0}
+            <dt>Business tag</dt>
+            <dd class="hstack wrap">
+              {#each plan.include_rules as rule (rule.tag)}<code class="code-chip">#{rule.tag}</code
+                >{/each}
+              <span class="muted">adds #business</span>
+            </dd>
+          {/if}
+          {#if plan.rescope.length > 0}
+            <dt>Rules scoped</dt>
+            <dd>
+              {#each plan.rescope as rule, i (rule.id)}{#if i > 0},
+                {/if}{rule.name || `Rule ${rule.id}`} to {rule.ledger}{/each}
+            </dd>
+          {/if}
+        </dl>
+        <p class="caption switch-note">
+          The first sync would read {plan.first_sync.fetched} transactions from Monarch, and {plan
+            .resync.rows} stored transactions would be booked again under the new routes.
+        </p>
+
+        {#if plan.accounts.length > 0}
+          <h3>Monarch accounts</h3>
+          <ul class="divided-list">
+            {#each plan.accounts as account, i (account.source_account ?? `name-${i}`)}
+              <li class="account-row">
+                <div class="vstack account-text" style:--vstack-gap="0">
+                  <span class="hstack wrap">
+                    <span class="title-card">{account.label || account.source_account}</span>
+                    {#if account.ready}
+                      <Badge size="sm" variant="success">Mapped</Badge>
+                    {:else if account.seen}
+                      <Badge size="sm" variant="warn">Not mapped</Badge>
+                    {:else}
+                      <Badge size="sm" variant="neutral">Not seen</Badge>
+                    {/if}
+                  </span>
+                  {#each Object.entries(account.ledgers) as [ledger, contra] (ledger)}
+                    <span class="caption"
+                      >{ledger}: <code>{contra}</code>{account.suggested.includes(ledger)
+                        ? ' (suggested)'
+                        : ''}</span
+                    >
+                  {/each}
+                </div>
+                {#if account.source_account && !account.ready}
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onclick={() => startMap(account)}
+                    ariaLabel="Map {account.label || account.source_account}">Map</Button
+                  >
+                {/if}
+              </li>
+            {/each}
+          </ul>
+        {/if}
+
+        {#snippet footer()}
           <Button
             variant="primary"
             onclick={() => {
               applyProblems = [];
               confirmOpen = true;
             }}
-            disabled={!plan || !plan.ready || stale}>Switch to the store</Button
+            disabled={!plan?.ready || stale}>Switch to the store</Button
           >
-        </div>
-      {/if}
+        {/snippet}
+      </Card>
     {/if}
-  </LoadState>
-</Card>
+  {/if}
+</LoadState>
 
 <ConfirmDialog
   bind:open={confirmOpen}
@@ -379,7 +363,7 @@
     {#if applyProblems.length > 0}
       <Alert appearance="inline" variant="danger" title="The switch was refused">
         <ul class="list-reset">
-          {#each applyProblems as problem, i (i)}<li>{problem.message}</li>{/each}
+          {#each applyProblems as problem, i (i)}<li>{sentence(problem.message)}</li>{/each}
         </ul>
       </Alert>
     {:else}
@@ -426,11 +410,11 @@
 {/if}
 
 <style>
-  .intake-facts {
+  .switch-facts {
     font-size: var(--text-sm);
   }
 
-  .intake-note,
+  .switch-note,
   .confirm-text,
   .map-error {
     margin: 0;

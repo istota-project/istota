@@ -246,6 +246,33 @@ describe('LedgerDetail', () => {
     expect(within(takes).getByText('Equity:Owner-Contributions')).toBeTruthy();
   });
 
+  it('says what uses the ledger, linking to where each is set', async () => {
+    vi.mocked(getLedgerSettings).mockResolvedValue({
+      status: 'ok',
+      ledgers: [
+        LEDGERS[0],
+        {
+          ...LEDGERS[1],
+          counts: {
+            ...COUNTS,
+            monarch_profiles: 1,
+            import_accounts: 2,
+            bookings: { ...COUNTS.bookings, booked: 12 },
+          },
+        },
+      ],
+    });
+    await mount();
+    const used = screen.getByText('Used by', { selector: 'dt' }).nextElementSibling as HTMLElement;
+    expect(within(used).getByRole('link', { name: '1 Monarch profile' }).getAttribute('href')).toBe(
+      '/istota/money/settings/ledgers#monarch',
+    );
+    expect(within(used).getByRole('link', { name: '2 import accounts' }).getAttribute('href')).toBe(
+      '/istota/money/settings/ledgers#import-accounts',
+    );
+    expect(within(used).getByText('12 booked')).toBeTruthy();
+  });
+
   it('lists every category with its account in this ledger, marking the defaults', async () => {
     await mount();
     const mapping = section('Account mapping');

@@ -5,6 +5,7 @@
     Button,
     Card,
     ConfirmDialog,
+    Disclosure,
     EmptyState,
     Field,
     FormModal,
@@ -23,18 +24,24 @@
     createMonarchProfile,
     deleteMonarchProfile,
     getLedgers,
+    getMonarchIntake,
     getMonarchProfiles,
     getMonarchTagFilters,
     replaceMonarchTagFilters,
     updateMonarchProfile,
+    type MonarchIntakeState,
     type MonarchProfile,
     type MonarchProfileInput,
   } from '$lib/money/api';
   import { fieldError } from '$lib/money/categories';
 
   /**
-   * The Monarch sync profiles: which ledger each one books into, how far back
-   * it looks, its two accounts and the tags that select what it syncs.
+   * The Monarch sync, on whichever path it takes now (`intake_mode`).
+   *
+   * On the profiles path, each profile books into one ledger: one line each
+   * here, its lookback, accounts and include tags in the edit dialog. The
+   * switch to the store has its own page. On the store path the profiles no
+   * longer sync and are kept under a collapsed Old profiles.
    *
    * A profile's exclude tags are skip rules and are edited as rules, so this
    * card leaves them out and links to the rule list on Settings, Transactions,
@@ -50,6 +57,7 @@
     exclude: string[];
   }
 
+  let intake = $state<MonarchIntakeState | null>(null);
   let profiles: MonarchProfile[] = $state([]);
   let filters: Record<string, Filters> = $state({});
   let ledgers: string[] = $state([]);
@@ -72,12 +80,13 @@
 
   async function load() {
     try {
-      const resp = await getMonarchProfiles();
+      const [current, resp] = await Promise.all([getMonarchIntake(), getMonarchProfiles()]);
       const entries = await Promise.all(
         resp.profiles.map(
           async (p) => [p.name, (await getMonarchTagFilters(p.name)).tags] as const,
         ),
       );
+      intake = current;
       profiles = resp.profiles;
       filters = Object.fromEntries(entries);
       loadError = '';
@@ -259,86 +268,86 @@
     await load();
   }
 
-  function inherited(value: string | null): string {
-    return value ? value : '';
+  const inStore = $derived(intake?.intake_mode === 'store');
+
+  function takesText(profile: MonarchProfile): string {
+    const include = filters[profile.name]?.include ?? [];
+    if (include.length === 0) return `Books into ${profile.ledger}: every transaction`;
+    const tags = include.map((t) => `#${t}`).join(', ');
+    return `Books into ${profile.ledger}: transactions tagged ${tags}`;
   }
 </script>
 
+{#snippet profileList()}
+  {#if profiles.length === 0}
+    <EmptyState size="sm">No Monarch profiles.</EmptyState>
+  {:else}
+    <ul class="divided-list">
+      {#each profiles as profile (profile.id)}
+        <li class="profile-row">
+          <div class="vstack profile-text" style:--vstack-gap="0">
+            <h3 class="title-card profile-name">{profile.name}</h3>
+            <span class="caption">{takesText(profile)}</span>
+          </div>
+          <KebabMenu items={menu(profile)} ariaLabel="Actions for {profile.name}" />
+        </li>
+      {/each}
+    </ul>
+  {/if}
+{/snippet}
+
 <Card
-  title="Monarch profiles"
-  description="Each profile syncs Monarch into one ledger. A blank account or lookback uses the global Monarch setting."
+  title="Monarch"
+  description={intake && !inStore ? 'Each profile syncs Monarch into one ledger.' : undefined}
 >
   {#snippet actions()}
-    <Button variant="primary" size="sm" onclick={startAdd} disabled={!loaded}>Add profile</Button>
+    {#if intake && !inStore}
+      <Button variant="primary" size="sm" onclick={startAdd}>Add profile</Button>
+    {/if}
   {/snippet}
   <LoadState scope="card" loading={!loaded} error={loadError} onRetry={load}>
-    {#if profiles.length === 0}
-      <EmptyState size="sm">No Monarch profiles.</EmptyState>
-    {:else}
-      <ul class="divided-list">
-        {#each profiles as profile (profile.id)}
-          {@const include = filters[profile.name]?.include ?? []}
-          <li class="profile-row">
-            <div class="profile-head">
-              <h3 class="title-card profile-name">{profile.name}</h3>
-              <KebabMenu items={menu(profile)} ariaLabel="Actions for {profile.name}" />
-            </div>
-            <dl class="kv profile-facts">
-              <dt>Ledger</dt>
-              <dd>{profile.ledger}</dd>
-              <dt>Lookback</dt>
-              <dd>
-                {#if profile.lookback_days !== null}
-                  <span class="num">{profile.lookback_days}</span> days
-                {:else}
-                  <span class="muted">global setting</span>
-                {/if}
-              </dd>
-              <dt>Default account</dt>
-              <dd>
-                {#if inherited(profile.default_account)}
-                  <code class="code-chip">{profile.default_account}</code>
-                {:else}
-                  <span class="muted">global setting</span>
-                {/if}
-              </dd>
-              <dt>Recategorize account</dt>
-              <dd>
-                {#if inherited(profile.recategorize_account)}
-                  <code class="code-chip">{profile.recategorize_account}</code>
-                {:else}
-                  <span class="muted">global setting</span>
-                {/if}
-              </dd>
-              <dt>Include tags</dt>
-              <dd>
-                {#if include.length > 0}
-                  {include.map((t) => `#${t}`).join(' ')}
-                {:else}
-                  <span class="muted">every transaction</span>
-                {/if}
-              </dd>
-              <dt>Recategorized</dt>
-              <dd>
-                <span class="num">{profile.recategorized}</span>
-                {profile.recategorized === 1 ? 'transaction' : 'transactions'}
-              </dd>
-            </dl>
-          </li>
-        {/each}
-      </ul>
+    {#if intake && inStore}
+      <div class="vstack store-status" style:--vstack-gap="var(--space-1)">
+        <p>Monarch syncs into the transaction store, like a file import.</p>
+        <p class="caption">
+          {#if intake.backfill_through}
+            Older history is stored through {intake.backfill_through}.
+          {:else}
+            No older history is stored yet.
+          {/if}
+          It comes in with <code>istota money monarch backfill --since YYYY-MM-DD</code>, from the
+          command line.
+        </p>
+      </div>
+      {#if profiles.length > 0}
+        <Disclosure summary="Old profiles ({profiles.length})">
+          <p class="caption old-note">These no longer sync.</p>
+          {@render profileList()}
+        </Disclosure>
+      {/if}
+    {:else if intake}
+      {@render profileList()}
+      <div class="hstack wrap card-foot">
+        <p class="caption">
+          Exclude tags are skip rules on a source tag, so they are listed and edited under Rules.
+        </p>
+        <Button
+          variant="secondary"
+          size="sm"
+          href="{base}/money/settings/transactions?rules=tag-skip#transaction-rules"
+          >Show tag skip rules</Button
+        >
+      </div>
+      <div class="hstack wrap card-foot">
+        <p class="caption">
+          Monarch can sync into the transaction store instead, classified once and booked into every
+          ledger that takes it.
+        </p>
+        <Button variant="secondary" size="sm" href="{base}/money/settings/ledgers/monarch"
+          >Move Monarch into the store…</Button
+        >
+      </div>
     {/if}
-    <div class="hstack wrap exclude-note">
-      <p class="caption">
-        Exclude tags are skip rules on a source tag, so they are listed and edited under Rules.
-      </p>
-      <Button
-        variant="secondary"
-        size="sm"
-        href="{base}/money/settings/transactions?rules=tag-skip#transaction-rules"
-        >Show tag skip rules</Button
-      >
-    </div>
   </LoadState>
 </Card>
 
@@ -432,30 +441,26 @@
 <style>
   .profile-row {
     display: flex;
-    flex-direction: column;
+    align-items: flex-start;
+    justify-content: space-between;
     gap: var(--space-2);
   }
 
-  .profile-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--space-2);
+  .profile-text {
+    min-width: 0;
   }
 
   .profile-name {
     margin: 0;
   }
 
-  .profile-facts {
-    font-size: var(--text-sm);
-  }
-
-  .exclude-note {
-    margin-top: var(--space-2);
-  }
-
-  .exclude-note p {
+  .store-status p,
+  .card-foot p,
+  .old-note {
     margin: 0;
+  }
+
+  .card-foot {
+    justify-content: space-between;
   }
 </style>

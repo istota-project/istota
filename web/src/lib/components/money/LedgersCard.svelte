@@ -40,12 +40,12 @@
   import LedgerRouteForm from './LedgerRouteForm.svelte';
 
   /**
-   * The user's ledgers, in order: which one is the default, what each takes
-   * from an import, and what points at it.
+   * The user's ledgers, in order: which one is the default and what each
+   * takes from an import, one line each.
    *
    * A ledger is a file; this card creates one, orders them, edits a ledger's
    * route (`LedgerRouteForm`) and archives it. Each ledger's name opens its
-   * own page, which shows the same data as that ledger sees it.
+   * own page, which holds the rest: its contra, what it adopts, what uses it.
    */
 
   const NOTICE = { key: 'money:ledgers' };
@@ -62,7 +62,6 @@
 
   const active = $derived(ledgers.filter((l) => l.archived_at === null));
   const archived = $derived(ledgers.filter((l) => l.archived_at !== null));
-  const defaultRoute = $derived(routesView?.default_route ?? null);
 
   async function load() {
     try {
@@ -113,12 +112,10 @@
   });
 
   function takesLabel(row: LedgerSettingsRow): string {
-    if (row.takes === 'tagged') return `Tagged #${row.tag}`;
     if (row.takes === 'none') return 'Nothing';
-    if (defaultRoute && defaultRoute.ledger === row.name.toLowerCase()) {
-      return 'Everything (default)';
-    }
-    return 'Everything';
+    const what = row.takes === 'tagged' ? `Tagged #${row.tag}` : 'Everything';
+    const from = routeOf(row)?.books_from;
+    return from ? `${what} from ${from}` : what;
   }
 
   function plural(n: number, one: string, many: string): string {
@@ -298,49 +295,16 @@
   {/if}
 {/snippet}
 
-{#snippet usage(row: LedgerSettingsRow)}
-  {@const c = row.counts}
-  {@const parts = [
-    c.monarch_profiles > 0 && {
-      text: plural(c.monarch_profiles, 'Monarch profile', 'Monarch profiles'),
-      href: '#monarch-profiles',
-    },
-    c.import_accounts > 0 && {
-      text: plural(c.import_accounts, 'import account', 'import accounts'),
-      href: '#import-accounts',
-    },
-    c.category_overrides > 0 && {
-      text: plural(c.category_overrides, 'category override', 'category overrides'),
-      href: `${base}/money/settings/categories`,
-    },
-    c.bookings.booked > 0 && { text: `${c.bookings.booked} booked`, href: '' },
-    c.bookings.held > 0 && { text: `${c.bookings.held} held`, href: '' },
-  ].filter((p) => !!p)}
-  {#if parts.length > 0}
-    <dt>Used by</dt>
-    <dd>
-      {#each parts as part, i (part.text)}
-        {#if i > 0}<span class="muted"> · </span>{/if}
-        {#if part.href}<a class="link-quiet" href={part.href}>{part.text}</a>{:else}<span
-            >{part.text}</span
-          >{/if}
-      {/each}
-    </dd>
-  {/if}
-{/snippet}
-
-<Card
-  title="Ledgers"
-  description="Each ledger is a file in your ledgers folder. The first one is the default wherever a ledger is not named, and each says what it takes from a transaction import."
->
+<Card title="Ledgers" description="The first ledger is the default wherever a ledger is not named.">
   {#snippet actions()}
     <Button variant="primary" size="sm" onclick={startAdd} disabled={!loaded}>Add ledger</Button>
   {/snippet}
   <LoadState scope="card" loading={!loaded} error={loadError} onRetry={load}>
     <ul class="divided-list">
       {#each active as row, index (row.name)}
+        {@const bookings = row.counts.bookings}
         <li class="ledger-row">
-          <div class="ledger-head">
+          <div class="vstack ledger-text" style:--vstack-gap="0">
             <div class="hstack wrap">
               <h3 class="title-card ledger-name">
                 <a class="link-quiet" href={pageHref(row)}>{row.name}</a>
@@ -348,35 +312,13 @@
               {#if row.default}<Badge size="sm" variant="info">Default</Badge>{/if}
               {@render checkBadge(row.name)}
             </div>
-            <KebabMenu items={menu(row, index)} ariaLabel="Actions for {row.name}" />
+            <span class="ledger-takes">{takesLabel(row)}</span>
+            <span class="caption">
+              <span class="mono">{row.file}</span> · {bookings.booked} booked
+              {#if bookings.held > 0}· {bookings.held} held{/if}
+            </span>
           </div>
-          <dl class="kv ledger-facts">
-            <dt>File</dt>
-            <dd class="mono">{row.file}</dd>
-            <dt>Takes</dt>
-            <dd>{takesLabel(row)}</dd>
-            {#if row.takes !== 'none' && row.default_contra}
-              <dt>Default contra</dt>
-              <dd><code class="code-chip">{row.default_contra}</code></dd>
-            {/if}
-            {#if row.takes !== 'none' && routeOf(row)?.books_from}
-              <dt>Books from</dt>
-              <dd>{routeOf(row)?.books_from}</dd>
-            {/if}
-            {#if routeOf(row)?.adopts_profile}
-              <dt>Adopts</dt>
-              <dd>The Monarch profile {routeOf(row)?.adopts_profile}</dd>
-            {/if}
-            {#if row.takes === 'tagged'}
-              <dt>Classifier tags</dt>
-              <dd>
-                {row.hold_model_routing
-                  ? 'Held for review until you accept them'
-                  : 'Booked when the classifier adds the tag'}
-              </dd>
-            {/if}
-            {@render usage(row)}
-          </dl>
+          <KebabMenu items={menu(row, index)} ariaLabel="Actions for {row.name}" />
         </li>
       {/each}
     </ul>
@@ -497,8 +439,17 @@
 <style>
   .ledger-row {
     display: flex;
-    flex-direction: column;
+    align-items: flex-start;
+    justify-content: space-between;
     gap: var(--space-2);
+  }
+
+  .ledger-text {
+    min-width: 0;
+  }
+
+  .ledger-takes {
+    font-size: var(--text-sm);
   }
 
   .ledger-head {
@@ -510,10 +461,6 @@
 
   .ledger-name {
     margin: 0;
-  }
-
-  .ledger-facts {
-    font-size: var(--text-sm);
   }
 
   .archive-text {

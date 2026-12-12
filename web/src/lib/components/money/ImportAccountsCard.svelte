@@ -272,12 +272,19 @@
   function title(account: ImportAccount): string {
     return account.label || account.source_account;
   }
+
+  /** The dates an account imports, '' when it imports every date. */
+  function datesText(account: ImportAccount): string {
+    const from = account.starts_on;
+    const to = account.ends_on;
+    if (from && to) return `from ${from} to ${to}`;
+    if (from) return `from ${from}`;
+    if (to) return `until ${to}`;
+    return '';
+  }
 </script>
 
-<Card
-  title="Import accounts"
-  description="The accounts in a transaction export, each mapped to what its rows book against in each ledger. A ledger with no account here uses its default contra."
->
+<Card title="Import accounts">
   {#snippet actions()}
     <Button variant="primary" size="sm" onclick={startAdd} disabled={!loaded}>Add account</Button>
   {/snippet}
@@ -305,49 +312,65 @@
         >No import accounts yet. An import asks for each new account it finds.</EmptyState
       >
     {:else}
-      <ul class="divided-list">
-        {#each accounts as account (account.id)}
-          <li class="account-row">
-            <div class="account-head">
-              <div class="hstack wrap">
-                <h3 class="title-card account-name">{title(account)}</h3>
-                {#if !account.enabled}<Badge size="sm" variant="neutral">Not imported</Badge>{/if}
-                {#if account.business}<Badge size="sm" variant="info">Business</Badge>{/if}
-              </div>
-              <KebabMenu items={menu(account)} ariaLabel="Actions for {title(account)}" />
-            </div>
-            <dl class="kv account-facts">
-              <dt>Source account</dt>
-              <dd class="mono">{account.source_account}</dd>
-              <dt>Source</dt>
-              <dd>{sourceLabel(account.source)}</dd>
-              {#each Object.entries(account.ledgers) as [ledger, contra] (ledger)}
-                <dt>{ledger}</dt>
-                <dd>
-                  <code class="code-chip">{contra}</code>
-                  {#if account.missing_ledgers.includes(ledger)}
-                    <Badge size="sm" variant="warn">No such ledger</Badge>
-                  {/if}
-                </dd>
+      <div class="table-scroll table--cards">
+        <table class="table table--flush accounts-table">
+          <thead>
+            <tr>
+              <th class="col-grow">Account</th>
+              {#each activeLedgers as ledger (ledger.name)}
+                <th>{ledger.name}</th>
               {/each}
-              <dt>Starts on</dt>
-              <dd>
-                {#if account.starts_on}{account.starts_on}{:else}<span class="muted"
-                    >every date</span
-                  >{/if}
-              </dd>
-              {#if account.ends_on}
-                <dt>Ends on</dt>
-                <dd>{account.ends_on}</dd>
-              {/if}
-              {#if account.monarch_account}
-                <dt>Replaces in Monarch</dt>
-                <dd>{account.monarch_account}</dd>
-              {/if}
-            </dl>
-          </li>
-        {/each}
-      </ul>
+              <th>Dates</th>
+              <th class="col-actions"><span class="visually-hidden">Actions</span></th>
+            </tr>
+          </thead>
+          <tbody>
+            {#each accounts as account (account.id)}
+              {@const dates = datesText(account)}
+              <tr>
+                <td class="col-grow cell-primary cell-wrap">
+                  <div class="vstack" style:--vstack-gap="0">
+                    <span class="hstack wrap">
+                      <span class="title-card">{title(account)}</span>
+                      {#if !account.enabled}<Badge size="sm" variant="neutral">Not imported</Badge
+                        >{/if}
+                      {#if account.business}<Badge size="sm" variant="info">Business</Badge>{/if}
+                    </span>
+                    <span class="caption">
+                      {sourceLabel(account.source)}
+                      {#if account.label}· <span class="mono">{account.source_account}</span>{/if}
+                    </span>
+                    {#each account.missing_ledgers as gone (gone)}
+                      <span><Badge size="sm" variant="warn">No such ledger: {gone}</Badge></span>
+                    {/each}
+                  </div>
+                </td>
+                {#each activeLedgers as ledger (ledger.name)}
+                  {@const contra = account.ledgers[ledger.name.toLowerCase()]}
+                  <td data-label={ledger.name}>
+                    {#if contra}
+                      <code class="code-chip">{contra}</code>
+                    {:else}
+                      <span class="muted">default contra</span>
+                    {/if}
+                  </td>
+                {/each}
+                <td class:card-hidden={!dates && !account.monarch_account}>
+                  <div class="vstack" style:--vstack-gap="0">
+                    {#if dates}<span>{dates}</span>{/if}
+                    {#if account.monarch_account}
+                      <span class="caption">replaces {account.monarch_account} in Monarch</span>
+                    {/if}
+                  </div>
+                </td>
+                <td class="col-actions">
+                  <KebabMenu items={menu(account)} ariaLabel="Actions for {title(account)}" />
+                </td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      </div>
     {/if}
   </LoadState>
 </Card>
@@ -456,25 +479,8 @@
 />
 
 <style>
-  .account-row {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-2);
-  }
-
-  .account-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--space-2);
-  }
-
-  .account-name {
-    margin: 0;
-  }
-
-  .account-facts {
-    font-size: var(--text-sm);
+  .accounts-table td {
+    vertical-align: top;
   }
 
   .overlap-lead,
