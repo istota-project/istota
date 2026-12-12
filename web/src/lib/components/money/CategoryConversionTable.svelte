@@ -115,7 +115,7 @@
           <td class="cell-wrap">
             {#if entry.category.id === null}
               <div class="vstack" style:--vstack-gap="var(--space-1)">
-                <Badge size="sm" variant="info">New</Badge>
+                <span><Badge size="sm" variant="info">New</Badge></span>
                 <Input
                   dense
                   value={entry.category.name}
@@ -142,7 +142,7 @@
               </div>
             {:else}
               <div class="vstack" style:--vstack-gap="var(--space-1)">
-                <Badge size="sm" variant="neutral">Existing</Badge>
+                <span><Badge size="sm" variant="neutral">Existing</Badge></span>
                 <span>{entry.category.label}</span>
               </div>
             {/if}
