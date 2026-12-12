@@ -1727,13 +1727,37 @@ class TestTheStateDirectory:
         assert result.returncode == 0, result.stderr
         assert result.stdout.strip() == f"data={fx.stack / 'data'}"
 
-    def test_the_first_start_makes_an_empty_directory_at_the_mode(self, fx):
+    def test_the_first_start_makes_the_directory_at_the_mode_holding_only_db(self, fx):
         result = fx.run("up")
         assert result.returncode == 0, result.stdout + result.stderr
         data = fx.stack / "data"
-        assert data.is_dir() and list(data.iterdir()) == []
+        assert data.is_dir() and [p.name for p in data.iterdir()] == ["db"]
         assert stat.S_IMODE(data.stat().st_mode) == 0o711
+        assert (data / "db").is_dir() and list((data / "db").iterdir()) == []
         assert self._up(fx.docker_calls()) is not None
+
+    def test_db_is_made_before_any_container_names_the_whatsapp_volume(self, fx, tmp_path):
+        """The whatsapp volume is mounted at /data/db/whatsapp; a missing db/
+        is then made by Docker as root's, and the daemon cannot open its
+        database in it (the restore one-shot could not stage in it either)."""
+        plan = tmp_path / "plan.toml"
+        plan.write_text("[config]\n")
+        result = fx.run("apply", str(plan))
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert (fx.stack / "data" / "db").is_dir()
+        assert stat.S_IMODE((fx.stack / "data" / "db").stat().st_mode) == 0o755
+
+    def test_a_link_at_db_is_not_followed(self, fx, tmp_path):
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir(mode=0o700)
+        data = fx.stack / "data"
+        data.mkdir(mode=0o711)
+        (data / "db").symlink_to(elsewhere)
+        result = fx.run("up")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert (data / "db").is_symlink()
+        assert stat.S_IMODE(elsewhere.stat().st_mode) == 0o700
+        assert list(elsewhere.iterdir()) == []
 
     def test_an_existing_directory_is_kept_and_used(self, fx):
         data = fx.stack / "data"
