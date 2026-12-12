@@ -16634,10 +16634,11 @@ const handlers: MockHandler[] = [
           c.group_name.toLowerCase() === group.toLowerCase(),
       );
 
-    // The Monarch category conversion (/money/settings/ledgers/convert). Five
+    // The Monarch category conversion (/money/settings/ledgers/convert). Six
     // invented Monarch categories booked into `business`: two spellings of one
-    // that can be merged, one that resolves to an existing category, and a
-    // rule left alone. A check refuses a plan whose entry books `business`
+    // that book to different accounts, so they stay apart as the server keeps
+    // them; a name that books as the first spelling does and so can be merged
+    // into it; one that resolves to an existing category; and a rule left alone. A check refuses a plan whose entry books `business`
     // differently from the rules it replaces, as the server's structural check
     // does; a merge the page offers never does.
     const CONVERSION_STAMP = '2026-12-01T09:00:00Z';
@@ -16663,9 +16664,17 @@ const handlers: MockHandler[] = [
         ['Postage and Delivery'],
         null,
         'expense',
-        'Expenses:Postage-2',
-        'Expenses:Postage-and-Delivery',
+        'Expenses:Shipping',
+        'Expenses:Shipping',
         904,
+      ),
+      conversionEntry(
+        ['Courier'],
+        null,
+        'expense',
+        'Expenses:Courier',
+        'Expenses:Postage-and-Delivery',
+        907,
       ),
       conversionEntry(
         ['Clothing'],

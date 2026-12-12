@@ -39,7 +39,13 @@ function mockServer() {
 }
 
 const request = mockServer();
-const today = new Date().toISOString().slice(0, 10);
+// The local date: the mock's switch, like the page, reckons today in the user's zone.
+const now = new Date();
+const today = [
+  now.getFullYear(),
+  String(now.getMonth() + 1).padStart(2, '0'),
+  String(now.getDate()).padStart(2, '0'),
+].join('-');
 
 it('reports overlapping sources and ends the replaced account on a replacement', async () => {
   const listed = (await request('GET', '/config/import-accounts')).body;
@@ -110,8 +116,16 @@ it('refuses the switch until the categories are converted and the accounts mappe
 it('converts the categories after a check, refusing a plan that books differently', async () => {
   const proposal = (await request('GET', '/config/categories/convert-monarch')).body.proposal;
   const entries: ConversionEntry[] = proposal.entries;
-  expect(entries).toHaveLength(5);
+  expect(entries).toHaveLength(6);
   expect(entries.some((e) => e.category.id !== null)).toBe(true);
+  // Two spellings stay apart only because they book differently, as the
+  // server collapses spellings whose accounts agree; a merge is offered only
+  // where they agree.
+  const named = (name: string) => entries.find((e) => e.monarch_names.includes(name))!;
+  expect(named('Postage & Delivery').ledger_accounts).not.toEqual(
+    named('Postage and Delivery').ledger_accounts,
+  );
+  expect(named('Courier').ledger_accounts).toEqual(named('Postage & Delivery').ledger_accounts);
 
   const changed = entries.map((e, i) =>
     i === 0 ? { ...e, ledger_accounts: { business: 'Expenses:Other' } } : e,
@@ -127,12 +141,12 @@ it('converts the categories after a check, refusing a plan that books differentl
     plan: { entries },
     check: true,
   });
-  expect(checked.body.result).toMatchObject({ checked: true, rules: 5 });
+  expect(checked.body.result).toMatchObject({ checked: true, rules: 6 });
 
   const applied = await request('POST', '/config/categories/convert-monarch', {
     plan: { entries },
   });
-  expect(applied.body.result.converted).toBe(5);
+  expect(applied.body.result.converted).toBe(6);
   const done = (await request('GET', '/config/categories/convert-monarch')).body.proposal;
   expect(done.converted_at).not.toBeNull();
   expect(done.entries).toEqual([]);
