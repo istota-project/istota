@@ -6660,6 +6660,19 @@ def poll_health_extract_requests(config: Config, inflight: dict) -> None:
         )
 
 
+def poll_money_classify_requests(config: Config, inflight: dict) -> None:
+    """The `money-classify-request` gate: one read on the dispatch loop, and a
+    thread per user with a request, named for the user, so one user's run is
+    never doubled. The daemon calls the model because the web process carries
+    no provider credentials. Never raises."""
+    from istota.money import classify_requests
+
+    classify_requests.poll_money_classify_requests(
+        config,
+        lambda name, fn: _spawn_background_check(name, fn, inflight, overlap_expected=True),
+    )
+
+
 def poll_mail_account_test_requests(config: Config, inflight: dict) -> None:
     """The `mail-account-test-request` gate: one read on the dispatch loop, and
     the connection tests on a thread only when Settings asked for one. Here
@@ -11226,6 +11239,9 @@ def build_interval_gates(
     def _health_extract_request(now: float) -> None:
         poll_health_extract_requests(config, keeper)
 
+    def _money_classify_request(now: float) -> None:
+        poll_money_classify_requests(config, keeper)
+
     def _mail_account_test_request(now: float) -> None:
         poll_mail_account_test_requests(config, keeper)
 
@@ -11382,6 +11398,14 @@ def build_interval_gates(
             run=_health_extract_request,
             fixed_interval=1,
             on_error="Error polling health extraction requests: %s",
+        ),
+        # The money classifier pass over a committed import, the same
+        # shape: the web process makes no model call.
+        IntervalGate(
+            name="money-classify-request",
+            run=_money_classify_request,
+            fixed_interval=1,
+            on_error="Error polling money classifier requests: %s",
         ),
         # A connected mail account's connection test, the same shape: the
         # web process makes no sign-in to a host a user typed.

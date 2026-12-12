@@ -725,11 +725,16 @@ def preview(
 # -----------------------------------------------------------------------------
 
 
+# Rows the model pass may improve: no user rule classified them.
+MODEL_PASS_METHODS = ("seed", "none")
+
+
 def _insert_transaction(
-    conn: sqlite3.Connection, batch: dict, row: _PlannedRow, now: str,
+    conn: sqlite3.Connection, batch: dict, row: _PlannedRow, now: str, *, model_pass: bool = False,
 ) -> int | None:
     """Store one planned row; its id, or None when its (fingerprint, occurrence) is taken."""
     cls = row.cls or rule_engine.Classification()
+    model_state = "pending" if model_pass and row.class_method in MODEL_PASS_METHODS else ""
     txn = row.txn
     flags: list[str] = []
     if row.state == "possible_duplicate":
@@ -741,8 +746,9 @@ def _insert_transaction(
         " batch_id, source, source_account, txn_date, amount, description,"
         " src_category, src_subcategory, src_type, raw_json, fingerprint, occurrence,"
         " payee, category_id, notes, tags_json, rule_tags_json, skip, skip_ledgers_json,"
-        " book_json, class_method, rule_ids_json, review_flags_json, created_at, updated_at"
-        ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        " book_json, class_method, rule_ids_json, model_state, review_flags_json,"
+        " created_at, updated_at"
+        ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             batch["id"], batch["source"], txn.account_name, txn.date.isoformat(),
             _amount_text(txn.amount), txn.description or txn.payee,
@@ -753,7 +759,7 @@ def _insert_transaction(
             # At commit every tag came from a rule.
             json.dumps(list(cls.tags)), json.dumps(list(cls.tags)), int(cls.skip),
             json.dumps(sorted(cls.skip_ledgers)), json.dumps(_book_dict(cls)),
-            row.class_method, json.dumps(_rule_ids(cls)), json.dumps(flags),
+            row.class_method, json.dumps(_rule_ids(cls)), model_state, json.dumps(flags),
             now, now,
         ),
     )
@@ -769,8 +775,14 @@ def commit_batch(
     accounts: Sequence[dict],
     rules: Sequence[rule_engine.CompiledRuleV2],
     categories: Mapping[int, Category] | None = None,
+    model_pass: bool = False,
 ) -> CommitResult:
     """Store and classify a staged batch's rows, in one transaction, then book them.
+
+    With `model_pass` (`[money] classifier` on), a row no user rule classified
+    is booked as it stands and also marked `model_state='pending'`, as is the
+    batch when it has any; the caller then queues the request
+    (`classify_requests.queue_classification`).
 
     Raises `UnmappedAccountsError` while any row's account is unmapped, and
     `BatchStateError` for a batch that is not staged. The staged rows are
@@ -802,7 +814,7 @@ def commit_batch(
             elif row.state == "already_imported":
                 result.already_imported += 1
             elif row.state in _STORED_STATES:
-                txn_id = _insert_transaction(conn, batch, row, now)
+                txn_id = _insert_transaction(conn, batch, row, now, model_pass=model_pass)
                 if txn_id is None:
                     result.already_imported += 1
                     continue
@@ -825,10 +837,13 @@ def commit_batch(
             "uncategorized": result.uncategorized,
             "by_method": result.by_method,
         })
+        pending = model_pass and any(
+            methods.get(method) for method in MODEL_PASS_METHODS
+        )
         conn.execute(
             "UPDATE money_import_batches SET state = 'committed', committed_at = ?, "
-            "counts_json = ? WHERE id = ?",
-            (now, json.dumps(counts), batch_id),
+            "counts_json = ?, model_state = ? WHERE id = ?",
+            (now, json.dumps(counts), "pending" if pending else "", batch_id),
         )
         conn.execute("DELETE FROM money_import_staged_rows WHERE batch_id = ?", (batch_id,))
     logger.info(
@@ -1348,6 +1363,22 @@ def sync_bookings(
         raise TransactionNotFound(f"no imported transaction {txn_id}")
     return _sync(
         conn, [txn_id], ledgers=ledgers, routes=routes, accounts=accounts, categories=categories,
+    )
+
+
+def sync_rows(
+    conn: sqlite3.Connection,
+    txn_ids: Iterable[int],
+    *,
+    ledgers: Iterable[Any],
+    routes: Sequence[dict],
+    accounts: Sequence[dict],
+    categories: Mapping[int, Category] | None,
+) -> BookingResult:
+    """`sync_bookings` for several stored rows, with one checked write per ledger."""
+    return _sync(
+        conn, list(txn_ids), ledgers=ledgers, routes=routes, accounts=accounts,
+        categories=categories,
     )
 
 

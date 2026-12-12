@@ -234,6 +234,8 @@ A bare `[sleep_cycle]` header keeps `enabled = True` (the old loader made it fal
 
 `[money] autoclass_lookup` (true): gates `portfolio_autoclass`'s third-party ticker lookup. Symbols are private and the call runs unsandboxed outside the CONNECT allowlist. Off reports `lookups_available: false`. Threaded via `money.cli.UserContext.autoclass_lookup`.
 
+`[money] classifier` (true), `classifier_model` (`fast`), `classifier_timeout_seconds` (60), `classifier_max_rows` (400): the model pass over imported transactions no user rule classified, run by the daemon's `money-classify-request` gate (`money/classify_requests.py`). The dataclass docstring says what is sent to the provider. Off, a commit queues nothing and leftover requests are answered without a call.
+
 `[briefings] newsletter_max_links_per_source` (20; 0 unlimited): dropped anchors keep their text.
 
 `BriefingConfig.blocks` is a raw passthrough read once by the seeder (`briefings/_migrate.normalize_block_specs` → `_seed_blocks`), `compare=False`, never persisted. Blocks are the sole content model: `components` is a migration-read carrier, TOML `components =` warns, `output` is a column. `[briefing_defaults]` and the legacy generator are gone. `[[default_briefings]]` and `UserConfig.default_briefings` are migration inputs only. After schema initialization, `group_migrate.preserve_legacy_defaults` preserves effective schedules/content for the captured old registry once; new accounts receive no copied defaults. Group definitions use the `group_briefings` plan/snapshot adapter and the same owner, revision, source-grant and migration checks as the web editor. See `briefings.md` for cutover and retirement.
