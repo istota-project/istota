@@ -1904,3 +1904,193 @@ def test_tax_set_refuses_a_year_out_of_range(patched_loader):
     assert rc != 0
     assert "tax_year" in err
     assert config_store.load_tax(db_path).tax_year == 2026
+
+
+# =============================================================================
+# import-file, review, import-accounts, ledger-routes
+# =============================================================================
+
+_FULLVIEW = "fidelity-fullview-csv"
+_EVERYDAY = "Everyday Card (Example Bank)"
+
+
+@pytest.fixture
+def import_ctx(patched_loader):
+    """Two real ledgers beside the database: household takes everything."""
+    from istota.money.db import init_db
+
+    # `resolve_for_user` runs this through `ensure_initialised`; the patched
+    # loader does not.
+    init_db(patched_loader.db_path)
+    folder = patched_loader.data_dir / "ledgers"
+    folder.mkdir(parents=True, exist_ok=True)
+    for name in ("household", "studio"):
+        path = folder / f"{name}.beancount"
+        path.write_text(f'option "title" "{name}"\noption "operating_currency" "USD"\n')
+        patched_loader.ledgers.append({"name": name, "path": path})
+    return patched_loader
+
+
+def _export(tmp_path):
+    from .fullview_export import Row, write_fullview_csv
+
+    return write_fullview_csv(tmp_path / "Transactions.csv", [
+        Row("Unlisted Vendor", "Dec-04-2026", "Uncharted", "Nothing Known", "EXPENSE",
+            _EVERYDAY, "-7.00"),
+    ])
+
+
+def _stored_rows(db_path):
+    from istota.money.db import get_db
+
+    with get_db(db_path) as conn:
+        return [tuple(r) for r in conn.execute(
+            "SELECT id, review_flags_json FROM money_transactions"
+        ).fetchall()]
+
+
+def _batch_count(db_path):
+    from istota.money.db import get_db
+
+    with get_db(db_path) as conn:
+        return conn.execute("SELECT COUNT(*) FROM money_import_batches").fetchone()[0]
+
+
+class TestImportFile:
+    def test_without_yes_it_previews_and_stores_nothing(self, import_ctx, tmp_path):
+        rc, out, err = _run(["money", "import-file", "--user", "u1", str(_export(tmp_path))])
+        assert rc == 0, err
+        preview = next(_json_objects(out.split("STATE:")[0]))
+        assert preview["counts"]["unmapped"] == 1
+        assert preview["unmapped_accounts"][0]["source_account"] == _EVERYDAY
+        assert "re-run with --yes" in out
+        assert _stored_rows(import_ctx.db_path) == []
+        assert _batch_count(import_ctx.db_path) == 0
+
+    def test_yes_with_map_imports_and_books(self, import_ctx, tmp_path):
+        rc, out, err = _run([
+            "money", "import-file", "--user", "u1", str(_export(tmp_path)),
+            "--map", f"{_EVERYDAY}=Liabilities:Example:Everyday", "--yes",
+        ])
+        assert rc == 0, err
+        assert "STATE: created import batch=" in out
+        assert "inserted=1" in out
+        text = (import_ctx.data_dir / "ledgers" / "household.beancount").read_text()
+        assert "Liabilities:Example:Everyday" in text
+        accounts = config_store.list_import_accounts(import_ctx.db_path)
+        assert accounts[0]["ledgers"] == {"household": "Liabilities:Example:Everyday"}
+
+    def test_yes_with_an_account_unmapped_refuses_and_keeps_nothing(self, import_ctx, tmp_path):
+        rc, _, err = _run([
+            "money", "import-file", "--user", "u1", str(_export(tmp_path)), "--yes",
+        ])
+        assert rc == 2
+        assert _EVERYDAY in err
+        assert "--map" in err
+        assert _stored_rows(import_ctx.db_path) == []
+        assert _batch_count(import_ctx.db_path) == 0
+
+    def test_a_file_that_is_not_an_export_is_refused(self, import_ctx, tmp_path):
+        bogus = tmp_path / "bogus.csv"
+        bogus.write_text("a,b\n1,2\n")
+        rc, _, err = _run(["money", "import-file", "--user", "u1", str(bogus), "--yes"])
+        assert rc == 2
+        assert "doesn't look like" in err
+
+
+class TestReviewVerbs:
+    def test_list_then_accept(self, import_ctx, tmp_path):
+        _run([
+            "money", "import-file", "--user", "u1", str(_export(tmp_path)),
+            "--map", f"{_EVERYDAY}=Liabilities:Example:Everyday", "--yes",
+        ])
+        rc, out, err = _run(["money", "review", "list", "--user", "u1", "--flag", "uncategorized"])
+        assert rc == 0, err
+        rows = list(_json_objects(out))
+        assert [r["review_flags"] for r in rows] == [["uncategorized"]]
+
+        rc, out, err = _run(["money", "review", "accept", "--user", "u1", str(rows[0]["id"])])
+        assert rc == 0, err
+        assert f"STATE: updated accepted ids={rows[0]['id']}" in out
+        assert [flags for _, flags in _stored_rows(import_ctx.db_path)] == ["[]"]
+
+    def test_accepting_an_unknown_row_is_refused(self, import_ctx):
+        rc, _, err = _run(["money", "review", "accept", "--user", "u1", "999"])
+        assert rc == 2
+        assert "999" in err
+
+
+class TestImportAccountsVerbs:
+    def test_add_list_update_remove(self, import_ctx):
+        rc, out, err = _run([
+            "money", "import-accounts", "add", "--user", "u1",
+            "--source-account", _EVERYDAY, "--label", "Everyday",
+            "--ledger-account", "household=Liabilities:Example:Everyday",
+            "--starts-on", "2026-12-01",
+        ])
+        assert rc == 0, err
+        assert "STATE: created import account id=" in out
+        rc, out, _ = _run(["money", "import-accounts", "list", "--user", "u1"])
+        (row,) = _json_objects(out)
+        assert (row["source"], row["label"], row["starts_on"]) == (
+            _FULLVIEW, "Everyday", "2026-12-01",
+        )
+
+        rc, out, err = _run([
+            "money", "import-accounts", "update", "--user", "u1", "--id", str(row["id"]),
+            "--disabled",
+        ])
+        assert rc == 0, err
+        assert config_store.list_import_accounts(import_ctx.db_path)[0]["enabled"] is False
+
+        rc, out, _ = _run([
+            "money", "import-accounts", "remove", "--user", "u1", "--id", str(row["id"]),
+        ])
+        assert "STATE: removed" in out
+        assert config_store.list_import_accounts(import_ctx.db_path) == []
+
+    def test_an_unknown_ledger_is_refused(self, import_ctx):
+        rc, _, err = _run([
+            "money", "import-accounts", "add", "--user", "u1", "--source-account", _EVERYDAY,
+            "--ledger-account", "nowhere=Liabilities:Example:Everyday",
+        ])
+        assert rc == 2
+        assert config_store.list_import_accounts(import_ctx.db_path) == []
+
+
+class TestLedgerRoutesVerbs:
+    def test_set_and_list(self, import_ctx):
+        rc, out, err = _run([
+            "money", "ledger-routes", "set", "--user", "u1", "--ledger", "household",
+            "--takes", "all",
+        ])
+        assert rc == 0, err
+        rc, out, err = _run([
+            "money", "ledger-routes", "set", "--user", "u1", "--ledger", "studio",
+            "--takes", "tagged", "--tag", "business",
+            "--default-contra", "Equity:Owner-Contributions",
+        ])
+        assert rc == 0, err
+        assert "STATE: updated ledger route ledger=studio takes=tagged" in out
+        rc, out, _ = _run(["money", "ledger-routes", "list", "--user", "u1"])
+        routes = {r["ledger"]: r for r in _json_objects(out)}
+        assert routes["household"]["takes"] == "all"
+        assert (routes["studio"]["tag"], routes["studio"]["hold_model_routing"]) == (
+            "business", True,
+        )
+
+        rc, out, err = _run([
+            "money", "ledger-routes", "set", "--user", "u1", "--ledger", "studio",
+            "--takes", "none",
+        ])
+        assert rc == 0, err
+        rc, out, _ = _run(["money", "ledger-routes", "list", "--user", "u1"])
+        assert [r["ledger"] for r in _json_objects(out)] == ["household"]
+
+    def test_a_tagged_route_needs_its_contra(self, import_ctx):
+        rc, _, err = _run([
+            "money", "ledger-routes", "set", "--user", "u1", "--ledger", "studio",
+            "--takes", "tagged", "--tag", "business",
+        ])
+        assert rc == 2
+        assert config_store.list_ledger_routes(import_ctx.db_path) == []
