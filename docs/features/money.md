@@ -63,6 +63,27 @@ A `--when` clause is `FIELD:OP:VALUE` (`amount:between:10..50` for a range). A `
 
 The agent-side surface is `istota-skill money transaction-rules list|set|test|delete`, with the same `--when` / `--then` grammar, and `istota-skill money categories list`.
 
+### Fidelity Full View import
+
+A Fidelity Full View export, the CSV from its Spending page, is imported through a store of transactions rather than straight into one ledger. Each transaction is stored once with its classification, and then booked into every ledger that takes it, each entry with that ledger's accounts. Re-importing a file, or an export that overlaps an earlier one, stores nothing twice; two identical charges on one day both import. A row close to one already stored, or to a Monarch booking (same account and amount, within three days), is held as a possible duplicate until you book or discard it.
+
+Which ledgers a transaction books into is set per ledger: everything, only transactions with a tag (such as `#business`, with a default contra account), or nothing. With nothing set, the first ledger takes everything. Each account the export names is mapped to its contra account per ledger, with an optional start date: rows before it are not imported, and Monarch stops booking the account it names from that date, so an account moves from Monarch to the import without being booked twice. The first unarchived ledger in your order is the default everywhere; ledgers can be created, ordered and archived, never deleted or renamed from here.
+
+Rules classify each row, then the seeded mapping from Fidelity's own categories, then `Expenses:Uncategorized:<slug>`, so an import is complete with no model. With `[money] classifier` on, a background pass then refines rows no rule of yours settled: a category, tags and a clean payee, in the slots no rule filled. What it sends to the model is listed under `[money]` in `config.example.toml`. A tag it proposes that routes into a tagged ledger is held there until you accept the row, because that ledger may feed the tax estimate.
+
+The Review page and `review list` show rows that need a look: possible duplicates, held bookings, rows the classifier was unsure of, uncategorized rows, rows the classifier changed, and rows whose entry was edited or deleted in the ledger by hand. Classifying a row yourself rewrites, adds or removes its entry in every ledger, and rules and the classifier leave it alone from then on. Reset puts a hand-edited ledger entry back to what the store says, and Reset to rules undoes your own classification. Undoing an import removes its entries and rows, except rows you classified or edited by hand.
+
+```bash
+istota money import-file -u USER Transactions.csv                      # preview only
+istota money import-file -u USER Transactions.csv --map "ACCOUNT=Liabilities:Card" --yes
+istota money review list|accept -u USER ...
+istota money import-accounts list|add|update|remove -u USER ...
+istota money ledger-routes list|set -u USER ...
+istota money ledgers list|add|order|archive|unarchive -u USER ...
+```
+
+The assistant's verbs are `istota-skill money import-file` (a preview without `--yes`, which it shows you before importing), `review list` and `classify`.
+
 ### Settling invoices from the feed
 
 Automatic payment detection starts disabled for every billing entity, including entities created before this setting existed. To enable it, open Money → Settings → Invoicing → Edit entity, switch on “Automatically detect invoice payments”, then choose a ledger and its income account. The income account is the `Income:*` revenue account invoice payments are booked to. Declared accounts are available even before their first posting. Changing the ledger clears the old account; when there is exactly one eligible income account, it is selected for you. Save applies the settings to this entity independently of the page-wide ledger selection.

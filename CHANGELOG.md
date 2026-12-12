@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - **Transaction categories, tags and multi-condition rules.** A rule can match description, payee, amount and more at once, then rename the payee, set a category with its own account per ledger, or add `#tags`, which Monarch sync and CSV import now write. Existing rules move over unchanged; Settings gains Categories and a rule editor, and the CLI and skill take `--when` / `--then`. See docs/features/money.md.
+- **Import Fidelity Full View exports, classified once and booked into every ledger that takes them**, such as a household ledger taking everything and a business ledger taking `#business`. Overlapping exports book nothing twice, accounts move off Monarch from a start date, and a background classifier refines what no rule settled. Use `istota money import-file` or the assistant; see docs/features/money.md.
+- **Ledgers can be created, ordered and archived** from `istota money ledgers` and the money API, and the first ledger in the order is the default everywhere.
 
 ## [0.55.0] - 2026-12-12
 
