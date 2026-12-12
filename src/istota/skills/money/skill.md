@@ -67,7 +67,23 @@ istota-skill money transaction-rules set --source "" --when description:contains
 istota-skill money transaction-rules set --id 7 --then book:business:posting:Expenses:Business:Tools
 istota-skill money transaction-rules delete --id 7
 istota-skill money transaction-rules test --ledger personal --source monarch-api [--description TEXT] [--payee NAME] [--category NAME] [--subcategory NAME] [--type TYPE] [--account NAME] [--notes TEXT] [--amount -12.00] [--tag TAG]
+istota-skill money transaction-rules preview --source "" --when description:contains:GITHUB [--when ...]
+istota-skill money transaction-rules coverage [--field category|account] [--limit 500] [--profile NAME]
 istota-skill money categories list [--active-only]
+istota-skill money categories add --name Dining --group Food --kind expense [--account Expenses:Food:Dining] [--note TEXT] [--ledger-account business=Expenses:Business:Meals]
+istota-skill money categories update --id N [--name NAME] [--group GROUP] [--kind KIND] [--account ACCOUNT] [--note TEXT] [--ledger-account LEDGER=ACCOUNT] [--clear-ledger-account LEDGER]
+istota-skill money categories archive --id N [--undo]
+istota-skill money categories delete --id N
+istota-skill money categories import-accounts --ledger personal --account Expenses:Dining:Lunch [--account ...]
+istota-skill money tags list [--active-only]
+istota-skill money tags add --name travel [--color neutral|danger|warn|success|info|partial] [--description TEXT]
+istota-skill money tags update --name travel [--rename NAME] [--color COLOR] [--description TEXT]
+istota-skill money tags archive --name travel [--undo]
+istota-skill money tags delete --name travel
+istota-skill money monarch-profiles list
+istota-skill money monarch-profiles add --name business --ledger business [--lookback-days 30] [--default-account Assets:Bank:Business] [--recategorize-account ACCOUNT] [--include-tag TAG]
+istota-skill money monarch-profiles update --name business [--ledger ...] [--lookback-days N] [--default-account ...] [--include-tag TAG] [--drop-include-tag TAG]
+istota-skill money monarch-profiles remove --name business
 
 # Import a Fidelity Full View export: previews without --yes, imports with it
 istota-skill money import-file /path/to/Transactions.csv [--source fidelity-fullview-csv] [--map "ACCOUNT=Liabilities:Card"] [--yes]
@@ -85,7 +101,7 @@ istota-skill money run-scheduled [--dry-run] [--skip-monarch] [--no-match-invoic
 
 All output is JSON with `status: ok|error`.
 
-**Concurrency rule:** mutation commands (`add-transaction`, `edit-transaction`, `backfill-ids`, `sync-monarch`, `import-csv`, `import-file`, `classify`, `run-scheduled`, `work add/update/remove`, `invoice generate/paid/unpaid/void/record-void/create`, `monarch-category-map set`, `transaction-rules set/delete`, `tax pattern add/remove`, `portfolio import/delete-snapshot/classify/unclassify`, and `portfolio accounts` when it carries a `--set-*`/`--exclude`/`--include` flag) must be called sequentially, never in parallel. Running concurrent writes causes duplicate entries and race conditions. Read-only commands (`list`, `check`, `balances`, `query`, `report`, `lots`, `wash-sales`, `work list`, `work export`, `invoice list`, `monarch-category-map list`, `tax pattern list`, `transaction-rules list/test`, `categories list`, `review list`, `portfolio snapshots/summary/history/diff/symbol/classifications`, and bare `portfolio accounts`) are safe to parallelize.
+**Concurrency rule:** mutation commands (`add-transaction`, `edit-transaction`, `backfill-ids`, `sync-monarch`, `import-csv`, `import-file`, `classify`, `run-scheduled`, `work add/update/remove`, `invoice generate/paid/unpaid/void/record-void/create`, `monarch-category-map set`, `transaction-rules set/delete`, `categories add/update/archive/delete/import-accounts`, `tags add/update/archive/delete`, `monarch-profiles add/update/remove`, `tax pattern add/remove`, `portfolio import/delete-snapshot/classify/unclassify`, and `portfolio accounts` when it carries a `--set-*`/`--exclude`/`--include` flag) must be called sequentially, never in parallel. Running concurrent writes causes duplicate entries and race conditions. Read-only commands (`list`, `check`, `balances`, `query`, `report`, `lots`, `wash-sales`, `work list`, `work export`, `invoice list`, `monarch-category-map list`, `tax pattern list`, `transaction-rules list/test/preview/coverage`, `categories list`, `tags list`, `monarch-profiles list`, `review list`, `portfolio snapshots/summary/history/diff/symbol/classifications`, and bare `portfolio accounts`) are safe to parallelize.
 
 ## Adding transactions
 
@@ -137,9 +153,29 @@ istota-skill money transaction-rules test --ledger personal --source monarch-api
 
 `set` creates a rule, or changes one when given `--id`. On a change, `--when` replaces every condition, `--then` replaces every action, and anything not named keeps its value. A second rule with the same source and conditions is refused, naming the existing rule's id: pass it as `--id` to add the action there. A refused clause is named by position (`--then 2: ...`). `delete --id N` removes a rule; prefer `set --id N --disable` when the user may want it back.
 
-`test` classifies a transaction you describe, books it for `--ledger`, and returns the classification, the two accounts (`booking` is null when the transaction is skipped in that ledger, `contra` null when the import's own fallback applies) and a trace of every rule considered, including the ones whose slot another rule had already taken. It imports nothing. Use it before a sync when a rule is not behaving as expected.
+`test` classifies a transaction you describe, books it for `--ledger`, and returns the classification, the two accounts and a trace of every rule considered, including the ones whose slot another rule had already taken. `booking` is null when the transaction is skipped in that ledger. `contra` is null when no rule books one, and `contra_source` is then `import_default`: the import's own contra account applies (a Monarch profile's account map, then its default account; a Fidelity export's mapped account; a CSV import's `--account`). That is the normal case, not an error. It imports nothing. Use it before a sync when a rule is not behaving as expected.
+
+**Check a rule against past imports before saving it.** `preview` takes the `--source` and `--when` clauses you would give `set` and runs them over the newest 500 imported rows (Monarch syncs and the transaction store together). It returns `matched`, `scanned` and up to ten `examples` with their date, payee, amount and the account each posted to. A pattern that matches far more than the user meant shows up here. It writes nothing.
+
+**Find what Monarch syncs are not categorizing.** `coverage` lists the distinct source categories recent Monarch syncs carried (`--field account` for source accounts), how often each appeared, when it was last seen, the account the newest one posted to and its category label. `untraced` counts synced rows that carried no source category. A value posting to `Expenses:Uncategorized:...` is the one to propose a rule for. It reads Monarch's synced rows only: an empty answer says nothing about Fidelity imports, whose uncategorized rows `review list --flag uncategorized` shows. `--profile NAME` reads one Monarch profile's rows, since profiles book into different ledgers; `--profile ""` reads rows a profile-less sync wrote.
 
 Rules the user wrote, rules migrated from the old Monarch maps and the shipped category rules are distinguished by `origin` (`user`, `migrated`, `seed`). Rules written here are `user` rules. Editing a rule or a category does not move transactions already in a ledger. Correct those with `edit-transaction`.
+
+### Categories
+
+`categories add` creates a category. Without `--account`, an expense or income category gets `Expenses:GROUP:NAME` or `Income:GROUP:NAME`; a transfer needs `--account`. `--ledger-account LEDGER=ACCOUNT` (repeatable) books it to another account in that one ledger. A category with the same group and name is refused, naming the existing id. The answer carries the new category's `id` and `label`, which `transaction-rules set --then category:LABEL` takes.
+
+`update --id N` changes what it names and keeps the rest. `--ledger-account` sets one ledger's account and `--clear-ledger-account LEDGER` drops one. A new `--account` applies to new bookings only. `archive --id N` hides a category from pickers while rules keep using it; `--undo` brings it back. `delete --id N` is refused while any rule uses the category: the error says how many and `rule_ids` lists them, so change or delete those rules first. Prefer `archive` when the user may want it back.
+
+`import-accounts --ledger NAME --account ACCOUNT ...` makes one category per account, named and typed from the account. Every account must be open in that ledger, or nothing is created and `field` names the first that is not (`accounts[1]` is the second). An account a category already books to, or whose derived name is taken, comes back in `skipped`.
+
+### Tags
+
+Tags are named by `--name`, stored lowercased. Give a tag a `--description` when creating it: the background classifier reads tag descriptions as guidance for when to apply them. `--color` is one of the badge colours shown. `update --name N` changes what it names; `--rename` is refused while a rule adds the tag or a ledger routes on it, since both name the tag by its name. `archive` and `--undo` work as for categories. `delete` is refused while a rule adds the tag or a ledger route names it, with `rule_ids` (and `ledgers`) in the error. A tag `transaction-rules set --then tags:NAME` names that does not exist yet is still created there, with no description.
+
+### Monarch profiles
+
+A profile syncs Monarch transactions into one ledger. `add` needs `--name` and `--ledger`; `--default-account` is the contra account when no rule books one. `--include-tag TAG` (repeatable) limits the profile to rows carrying one of those Monarch tags, spelled as Monarch spells them; with none set, every row syncs. `update --name N` changes what it names, adds `--include-tag`s and removes `--drop-include-tag`s, and is refused for a name that does not exist. `list` shows each profile with its `include_tags`. Each profile syncs by its own include tags alone; `global_include_tags` is used only by a sync with no profiles at all. Excluding a tag is a rule, not a profile setting: `transaction-rules set --source monarch-api --when tag:iexact:Personal --then skip`. `remove` deletes a profile and the category and account maps only it held. Profiles change rarely; confirm with the user before adding or removing one.
 
 ## Transaction import
 

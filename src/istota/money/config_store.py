@@ -5644,6 +5644,45 @@ def import_categories_from_accounts(
     return created, skipped
 
 
+class LedgerNotFoundError(LookupError):
+    """No configured ledger has the name asked for."""
+
+
+class LedgerUnreadableError(Exception):
+    """The ledger's open accounts could not be read."""
+
+
+def import_categories_from_ledger(
+    db_path: Path | str, ledgers: list[dict], ledger: str, accounts: list[str],
+) -> tuple[list[dict], list[dict]]:
+    """`import_categories_from_accounts`, for accounts open in one named ledger.
+
+    ``ledgers`` is the user's ``[{"name", "path"}]``, matched case-blind. Every
+    account must be open in it, or nothing is written and the `ValueError`
+    names the first that is not by ``accounts[i]``. The one implementation
+    behind the HTTP import, `istota money categories import-accounts` and the
+    skill's.
+    """
+    from istota.money.core.ledger import list_open_accounts
+
+    path = next(
+        (entry["path"] for entry in ledgers if entry["name"].lower() == ledger.lower()),
+        None,
+    )
+    if path is None:
+        raise LedgerNotFoundError("ledger not found")
+    try:
+        opened = set(list_open_accounts(path, require_readable=True))
+    except ValueError as exc:
+        raise LedgerUnreadableError(str(exc)) from exc
+    for index, account in enumerate(accounts):
+        if account not in opened:
+            raise category_model.with_field(
+                ValueError("account is not open in this ledger"), f"accounts[{index}]",
+            )
+    return import_categories_from_accounts(db_path, accounts)
+
+
 def _tag_dict(row: sqlite3.Row, refs: dict[str, list[int]]) -> dict:
     out = {key: row[key] for key in _TAG_COLUMNS}
     out["archived"] = bool(out["archived"])
@@ -5684,6 +5723,16 @@ def get_tag(db_path: Path | str, tag_id: int) -> dict | None:
     init_db(db_path)
     with _connect(db_path) as conn:
         return _fetch_tag(conn, tag_id)
+
+
+def get_tag_by_name(db_path: Path | str, name: str) -> dict | None:
+    """The tag a command line names, matched as stored (lowercased). Raises
+    `ValueError` for a name no tag could have."""
+    clean = category_model.validate_tag_name(name)
+    init_db(db_path)
+    with _connect(db_path) as conn:
+        row = conn.execute("SELECT id FROM money_tags WHERE name = ?", (clean,)).fetchone()
+        return _fetch_tag(conn, row["id"]) if row is not None else None
 
 
 def create_tag(db_path: Path | str, **fields: Any) -> dict:

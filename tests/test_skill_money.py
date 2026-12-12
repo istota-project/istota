@@ -1140,8 +1140,31 @@ class TestTransactionRules:
             "transaction-rules"
         ]
         assert set(rules._subparsers._group_actions[0].choices) == {
-            "list", "set", "test", "delete",
+            "list", "set", "test", "delete", "preview", "coverage",
         }
+
+    def test_test_says_when_the_imports_default_contra_applies(self, run):
+        """``contra: null`` is not a bug: no rule set one, so the import's own
+        default (a profile's account, a file's ``--account``) books it."""
+        run(self.SET)
+        body, _ = run([
+            "transaction-rules", "test", "--ledger", "personal",
+            "--source", "monarch-api", "--description", "GITHUB INC",
+        ])
+        assert body["booking"]["contra"] is None
+        assert body["booking"]["contra_source"] == "import_default"
+
+        run([
+            "transaction-rules", "set", "--source", "",
+            "--when", "payee:iexact:Hosting Co",
+            "--then", "book:contra:Liabilities:Card",
+        ])
+        body, _ = run([
+            "transaction-rules", "test", "--ledger", "personal",
+            "--source", "monarch-api", "--payee", "Hosting Co",
+        ])
+        assert body["booking"]["contra"] == "Liabilities:Card"
+        assert body["booking"]["contra_source"] == "rule"
 
     def test_there_is_no_flag_for_another_user(self, run):
         assert "--user" in _argparse_refusal([
@@ -1196,11 +1219,474 @@ class TestCategories:
         body, _ = run(["categories", "list", "--active-only"])
         assert "Food › Groceries" not in {c["label"] for c in body["categories"]}
 
-    def test_the_only_verb_is_list(self):
+    def test_the_verbs(self):
         from istota.skills.money import build_parser
 
         group = build_parser()._subparsers._group_actions[0].choices["categories"]
-        assert set(group._subparsers._group_actions[0].choices) == {"list"}
+        assert set(group._subparsers._group_actions[0].choices) == {
+            "list", "add", "update", "archive", "delete", "import-accounts",
+        }
+
+
+def _skill_ctx(tmp_path, ledgers=None):
+    from istota.money import config_store
+    from istota.money.cli import UserContext
+
+    db_path = tmp_path / "money" / "data" / "money.db"
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    config_store.init_db(db_path)
+    return UserContext(data_dir=tmp_path / "money", ledgers=ledgers or [], db_path=db_path)
+
+
+def _skill_runner(ctx, capsys):
+    """Run the skill as the task's own user; returns ``(envelope, exit code)``."""
+    import json as _json
+
+    from istota.skills.money import main
+
+    def _run(argv):
+        with patch.dict(os.environ, {"MONEY_USER": "alice"}, clear=True), \
+             patch("istota.config.load_config", return_value=MagicMock()), \
+             patch("istota.money.resolve_for_user", return_value=ctx):
+            try:
+                main(argv)
+            except SystemExit as exc:
+                if exc.code != 1:
+                    raise
+                return _json.loads(capsys.readouterr().out), 1
+        return _json.loads(capsys.readouterr().out), 0
+
+    return _run
+
+
+def _seed_synced_rows(db_path):
+    from istota.money.db import get_db, init_db, track_monarch_transactions_batch
+
+    init_db(db_path)
+    with get_db(db_path) as conn:
+        track_monarch_transactions_batch(conn, [
+            {"id": "a", "amount": -29.99, "merchant": "ACME CLOUD INC",
+             "txn_date": "2026-07-01", "src_category": "Software",
+             "src_account": "Visa", "src_source": "monarch-api",
+             "posted_account": "Expenses:Uncategorized:Software"},
+            {"id": "b", "amount": -650.0, "merchant": "Acme Cloud Enterprise",
+             "txn_date": "2026-07-03", "src_category": "Software",
+             "src_account": "Checking", "src_source": "monarch-api",
+             "posted_account": "Expenses:Software"},
+            {"id": "c", "amount": -12.0, "merchant": "Corner Cafe",
+             "txn_date": "2026-07-04", "src_category": "Restaurants",
+             "src_account": "Visa", "src_source": "monarch-api",
+             "posted_account": "Expenses:Food"},
+            {"id": "d", "amount": -5.0, "merchant": "ACME CLOUD OLD",
+             "txn_date": "2026-06-01", "posted_account": "Expenses:Old"},
+        ], profile="biz")
+
+
+class TestRulePreviewAndCoverage:
+    """Checking a rule against past imports before saving it, and finding what
+    no rule categorizes. Both answer from the functions the web routes call."""
+
+    @pytest.fixture
+    def ctx(self, tmp_path):
+        ctx = _skill_ctx(tmp_path)
+        _seed_synced_rows(ctx.db_path)
+        return ctx
+
+    @pytest.fixture
+    def run(self, ctx, capsys):
+        return _skill_runner(ctx, capsys)
+
+    def test_preview_counts_matches_and_shows_examples(self, run, ctx):
+        from istota.money.core.transactions import rule_preview
+
+        body, code = run([
+            "transaction-rules", "preview", "--source", "",
+            "--when", "description:contains:acme cloud",
+        ])
+        assert code == 0, body
+        assert (body["matched"], body["scanned"]) == (2, 3)
+        assert [e["payee"] for e in body["examples"]] == [
+            "Acme Cloud Enterprise", "ACME CLOUD INC",
+        ]
+        same = rule_preview(
+            ctx.db_path, source="",
+            conditions=[{"field": "description", "op": "contains", "value": "acme cloud"}],
+        )
+        assert body == {"status": "ok", **same}
+
+    def test_preview_narrows_by_source_and_every_condition(self, run):
+        body, _ = run([
+            "transaction-rules", "preview", "--source", "monarch-csv",
+            "--when", "category:iexact:software",
+        ])
+        assert body["matched"] == 0
+        body, _ = run([
+            "transaction-rules", "preview", "--source", "monarch-api",
+            "--when", "description:contains:acme cloud", "--when", "amount:gt:500",
+        ])
+        assert body["matched"] == 1
+
+    def test_preview_names_a_bad_clause_by_position_without_its_value(self, run):
+        body, code = run([
+            "transaction-rules", "preview", "--source", "",
+            "--when", "payee:exact:x", "--when", "amount:eq:Zq7",
+        ])
+        assert code == 1
+        assert body["error"].startswith("--when 2:")
+        assert "Zq7" not in body["error"]
+
+    def test_preview_needs_a_condition(self, run):
+        body, code = run(["transaction-rules", "preview", "--source", ""])
+        assert code == 1
+        assert "--when" in body["error"]
+
+    def test_preview_writes_nothing(self, run, ctx):
+        import sqlite3
+
+        def count():
+            with sqlite3.connect(ctx.db_path) as conn:
+                return conn.execute(
+                    "SELECT COUNT(*) FROM monarch_synced_transactions",
+                ).fetchone()[0]
+
+        before = count()
+        run(["transaction-rules", "preview", "--source", "", "--when", "payee:contains:acme"])
+        assert count() == before
+
+    def test_coverage_lists_values_and_the_untraced_count(self, run, ctx):
+        from istota.money.core.transactions import rule_coverage
+
+        body, code = run(["transaction-rules", "coverage"])
+        assert code == 0, body
+        by_value = {v["value"]: v for v in body["values"]}
+        assert by_value["Software"]["count"] == 2
+        assert by_value["Restaurants"]["posted_account"] == "Expenses:Food"
+        assert body["untraced"] == 1
+        assert body == {"status": "ok", **rule_coverage(ctx.db_path)}
+
+    def test_coverage_takes_the_field_limit_and_profile(self, run):
+        body, _ = run(["transaction-rules", "coverage", "--field", "account"])
+        assert "untraced" not in body
+        assert {v["value"] for v in body["values"]} == {"Visa", "Checking"}
+        body, _ = run(["transaction-rules", "coverage", "--profile", "other"])
+        assert body["values"] == []
+        body, _ = run(["transaction-rules", "coverage", "--profile", "biz", "--limit", "1"])
+        assert len(body["values"]) <= 1 and body["values"]
+
+    def test_coverage_refuses_an_unknown_field(self, run):
+        assert "--field" in _argparse_refusal(
+            ["transaction-rules", "coverage", "--field", "payee"],
+        )
+
+
+class TestCategoryWrites:
+    """`categories add|update|archive|delete|import-accounts`."""
+
+    @pytest.fixture
+    def ledger(self, tmp_path):
+        path = tmp_path / "money" / "ledgers" / "personal.beancount"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            'option "operating_currency" "USD"\n'
+            "2026-01-01 open Assets:Bank:Checking USD\n"
+            "2026-01-01 open Expenses:Dining:Lunch USD\n"
+            "2026-01-01 open Expenses:Food:Groceries USD\n"
+        )
+        return path
+
+    @pytest.fixture
+    def ctx(self, tmp_path, ledger):
+        return _skill_ctx(tmp_path, ledgers=[{"name": "personal", "path": ledger}])
+
+    @pytest.fixture
+    def run(self, ctx, capsys):
+        return _skill_runner(ctx, capsys)
+
+    def _add_dining(self, run):
+        body, code = run([
+            "categories", "add", "--name", "Dining", "--group", "Food",
+            "--kind", "expense", "--ledger-account", "Business=Expenses:Biz:Meals",
+        ])
+        assert code == 0, body
+        return body["category"]
+
+    def test_add_suggests_the_account_and_takes_ledger_accounts(self, run):
+        category = self._add_dining(run)
+        assert category["label"] == "Food › Dining"
+        assert category["account"] == "Expenses:Food:Dining"
+        assert category["ledger_accounts"] == {"business": "Expenses:Biz:Meals"}
+        assert category["origin"] == "user"
+
+    def test_add_then_a_rule_can_name_it(self, run):
+        self._add_dining(run)
+        body, code = run([
+            "transaction-rules", "set", "--source", "",
+            "--when", "payee:iexact:Corner Cafe", "--then", "category:Food › Dining",
+        ])
+        assert code == 0, body
+
+    def test_a_duplicate_names_the_existing_id(self, run):
+        category = self._add_dining(run)
+        body, code = run([
+            "categories", "add", "--name", "dining", "--group", "food", "--kind", "expense",
+        ])
+        assert code == 1
+        assert f"id {category['id']}" in body["error"]
+
+    def test_update_keeps_what_it_does_not_name(self, run):
+        category = self._add_dining(run)
+        body, code = run([
+            "categories", "update", "--id", str(category["id"]),
+            "--note", "restaurants", "--ledger-account", "acme=Expenses:Acme:Meals",
+            "--clear-ledger-account", "BUSINESS",
+        ])
+        assert code == 0, body
+        updated = body["category"]
+        assert (updated["name"], updated["group_name"], updated["account"]) == (
+            "Dining", "Food", "Expenses:Food:Dining",
+        )
+        assert updated["note"] == "restaurants"
+        assert updated["ledger_accounts"] == {"acme": "Expenses:Acme:Meals"}
+
+    def test_archive_and_undo(self, run):
+        category = self._add_dining(run)
+        body, code = run(["categories", "archive", "--id", str(category["id"])])
+        assert (code, body["state"], body["category"]["archived"]) == (0, "archived", True)
+        body, _ = run(["categories", "list", "--active-only"])
+        assert category["id"] not in [c["id"] for c in body["categories"]]
+        body, code = run(["categories", "archive", "--id", str(category["id"]), "--undo"])
+        assert (code, body["state"], body["category"]["archived"]) == (0, "unarchived", False)
+
+    @pytest.mark.parametrize("argv", [
+        ["categories", "archive", "--id", "4242"],
+        ["categories", "update", "--id", "4242", "--note", "x"],
+    ])
+    def test_an_unknown_id_is_an_error(self, run, argv):
+        body, code = run(argv)
+        assert code == 1
+        assert "4242" in body["error"]
+
+    def test_delete_refuses_while_a_rule_uses_it_and_names_the_rules(self, run):
+        category = self._add_dining(run)
+        rule, _ = run([
+            "transaction-rules", "set", "--source", "",
+            "--when", "payee:iexact:Corner Cafe", "--then", "category:Food › Dining",
+        ])
+        body, code = run(["categories", "delete", "--id", str(category["id"])])
+        assert code == 1
+        assert "used by 1 rule" in body["error"]
+        assert body["rule_ids"] == [rule["rule"]["id"]]
+
+        run(["transaction-rules", "delete", "--id", str(rule["rule"]["id"])])
+        body, code = run(["categories", "delete", "--id", str(category["id"])])
+        assert (code, body["state"]) == (0, "removed")
+        body, code = run(["categories", "delete", "--id", str(category["id"])])
+        assert (code, body["state"]) == (0, "noop")
+
+    def test_import_accounts_creates_and_skips(self, run):
+        body, code = run([
+            "categories", "import-accounts", "--ledger", "personal",
+            "--account", "Expenses:Dining:Lunch", "--account", "Expenses:Food:Groceries",
+        ])
+        assert code == 0, body
+        assert [c["account"] for c in body["created"]] == ["Expenses:Dining:Lunch"]
+        assert [(s["account"], s["reason"]) for s in body["skipped"]] == [
+            ("Expenses:Food:Groceries", "used"),
+        ]
+
+    def test_import_accounts_refuses_an_account_the_ledger_has_not_opened(self, run, ctx):
+        from istota.money import config_store
+
+        before = len(config_store.list_categories(ctx.db_path))
+        body, code = run([
+            "categories", "import-accounts", "--ledger", "personal",
+            "--account", "Expenses:Dining:Lunch", "--account", "Expenses:Never:Opened",
+        ])
+        assert code == 1
+        assert body["field"] == "accounts[1]"
+        assert "Never" not in body["error"]
+        assert len(config_store.list_categories(ctx.db_path)) == before
+
+    def test_import_accounts_refuses_an_unknown_ledger(self, run):
+        body, code = run([
+            "categories", "import-accounts", "--ledger", "nope",
+            "--account", "Expenses:Dining:Lunch",
+        ])
+        assert code == 1
+        assert "ledger" in body["error"]
+
+
+class TestTags:
+    """`tags list|add|update|archive|delete`, by name."""
+
+    @pytest.fixture
+    def ctx(self, tmp_path):
+        return _skill_ctx(tmp_path)
+
+    @pytest.fixture
+    def run(self, ctx, capsys):
+        return _skill_runner(ctx, capsys)
+
+    def _add(self, run, *extra):
+        body, code = run(["tags", "add", "--name", "Travel", *extra])
+        assert code == 0, body
+        return body["tag"]
+
+    def _rule_adding_travel(self, run):
+        body, _ = run([
+            "transaction-rules", "set", "--source", "",
+            "--when", "description:contains:AIRLINE", "--then", "tags:travel",
+        ])
+        return body["rule"]["id"]
+
+    def test_add_and_list_with_colour_and_description(self, run):
+        tag = self._add(run, "--color", "info", "--description", "Trips away from home")
+        assert (tag["name"], tag["color"], tag["description"]) == (
+            "travel", "info", "Trips away from home",
+        )
+        body, code = run(["tags", "list"])
+        assert code == 0
+        assert {t["name"]: t for t in body["tags"]}["travel"]["description"] == (
+            "Trips away from home"
+        )
+
+    def test_update_keeps_what_it_does_not_name(self, run):
+        self._add(run, "--color", "info")
+        body, code = run([
+            "tags", "update", "--name", "TRAVEL", "--description", "Work trips count too",
+        ])
+        assert code == 0, body
+        assert (body["tag"]["color"], body["tag"]["description"]) == (
+            "info", "Work trips count too",
+        )
+
+    def test_update_with_nothing_to_change_is_an_error(self, run):
+        self._add(run)
+        body, code = run(["tags", "update", "--name", "travel"])
+        assert code == 1
+        assert "at least one field" in body["error"]
+
+    def test_rename_refuses_while_a_rule_adds_it(self, run):
+        self._add(run)
+        rule_id = self._rule_adding_travel(run)
+        body, code = run(["tags", "update", "--name", "travel", "--rename", "trips"])
+        assert code == 1
+        assert body["rule_ids"] == [rule_id]
+
+    def test_archive_and_undo(self, run):
+        self._add(run)
+        body, code = run(["tags", "archive", "--name", "travel"])
+        assert (code, body["state"], body["tag"]["archived"]) == (0, "archived", True)
+        body, _ = run(["tags", "list", "--active-only"])
+        assert "travel" not in [t["name"] for t in body["tags"]]
+        body, code = run(["tags", "archive", "--name", "travel", "--undo"])
+        assert (code, body["tag"]["archived"]) == (0, False)
+
+    @pytest.mark.parametrize("verb", ["update", "archive"])
+    def test_an_unknown_name_is_an_error(self, run, verb):
+        argv = ["tags", verb, "--name", "nowhere"]
+        if verb == "update":
+            argv += ["--color", "info"]
+        body, code = run(argv)
+        assert code == 1
+        assert "nowhere" in body["error"]
+
+    def test_delete_refuses_while_a_rule_adds_it(self, run):
+        self._add(run)
+        rule_id = self._rule_adding_travel(run)
+        body, code = run(["tags", "delete", "--name", "travel"])
+        assert code == 1
+        assert "used by 1 rule" in body["error"]
+        assert body["rule_ids"] == [rule_id]
+
+        run(["transaction-rules", "delete", "--id", str(rule_id)])
+        body, code = run(["tags", "delete", "--name", "travel"])
+        assert (code, body["state"]) == (0, "removed")
+        body, code = run(["tags", "delete", "--name", "travel"])
+        assert (code, body["state"]) == (0, "noop")
+
+    def test_a_bad_name_or_colour_is_refused(self, run):
+        body, code = run(["tags", "add", "--name", "two words"])
+        assert code == 1
+        assert "--color" in _argparse_refusal(["tags", "add", "--name", "x", "--color", "red"])
+
+
+class TestMonarchProfiles:
+    """`monarch-profiles list|add|update|remove`, with include-tag filters."""
+
+    @pytest.fixture
+    def ctx(self, tmp_path):
+        return _skill_ctx(tmp_path)
+
+    @pytest.fixture
+    def run(self, ctx, capsys):
+        return _skill_runner(ctx, capsys)
+
+    def _add(self, run, *extra):
+        body, code = run([
+            "monarch-profiles", "add", "--name", "biz", "--ledger", "business",
+            "--default-account", "Assets:Bank:Business", *extra,
+        ])
+        assert code == 0, body
+        return body
+
+    def test_add_then_list(self, run):
+        body = self._add(run, "--include-tag", "Business")
+        assert body["state"] == "created"
+        assert body["profile"]["include_tags"] == ["Business"]
+        body, code = run(["monarch-profiles", "list"])
+        assert code == 0
+        profile = {p["name"]: p for p in body["profiles"]}["biz"]
+        assert profile["ledger"] == "business"
+        assert profile["default_account"] == "Assets:Bank:Business"
+        assert profile["include_tags"] == ["Business"]
+
+    def test_add_needs_a_ledger_and_a_new_name(self, run):
+        body, code = run(["monarch-profiles", "add", "--name", "biz"])
+        assert code == 1
+        assert "ledger" in body["error"]
+        self._add(run)
+        body, code = run(["monarch-profiles", "add", "--name", "biz", "--ledger", "x"])
+        assert code == 1
+        assert "already exists" in body["error"]
+
+    def test_a_reserved_name_is_refused(self, run):
+        body, code = run(["monarch-profiles", "add", "--name", "global", "--ledger", "x"])
+        assert code == 1
+        assert "reserved" in body["error"]
+
+    def test_update_keeps_what_it_does_not_name_and_edits_include_tags(self, run):
+        self._add(run, "--include-tag", "Business")
+        body, code = run([
+            "monarch-profiles", "update", "--name", "biz", "--lookback-days", "30",
+            "--include-tag", "Contract", "--drop-include-tag", "Business",
+        ])
+        assert code == 0, body
+        profile = body["profile"]
+        assert (profile["ledger"], profile["lookback_days"]) == ("business", 30)
+        assert profile["default_account"] == "Assets:Bank:Business"
+        assert profile["include_tags"] == ["Contract"]
+
+    def test_update_of_an_unknown_profile_is_an_error(self, run):
+        body, code = run(["monarch-profiles", "update", "--name", "nope", "--lookback-days", "3"])
+        assert code == 1
+        assert "nope" in body["error"]
+
+    def test_a_bad_account_is_refused(self, run):
+        body, code = run([
+            "monarch-profiles", "add", "--name", "biz", "--ledger", "business",
+            "--default-account", "assets:lower",
+        ])
+        assert code == 1
+
+    def test_remove_then_remove_again(self, run):
+        self._add(run)
+        body, code = run(["monarch-profiles", "remove", "--name", "biz"])
+        assert (code, body["state"]) == (0, "removed")
+        body, code = run(["monarch-profiles", "remove", "--name", "biz"])
+        assert (code, body["state"]) == (0, "noop")
+        body, _ = run(["monarch-profiles", "list"])
+        assert body["profiles"] == []
 
 
 class TestImportAndReview:

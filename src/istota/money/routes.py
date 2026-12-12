@@ -3309,51 +3309,20 @@ async def api_transaction_rules_coverage(
     filter, and reusing the translation would silently answer about every
     ledger whenever the caller asked for the profile-less one.
 
-    ``untraced`` comes back only for ``field=category``. It counts rows with
-    no ``src_category``, which is exactly the set the category list excludes
-    and says nothing about the account column, since a row can carry a
-    category and no account.
+    ``untraced`` comes back only for ``field=category``
+    (:func:`transactions.rule_coverage`, shared with the CLI and the skill).
     """
-    from istota.money import db as money_db
+    from istota.money.core.transactions import rule_coverage
 
     if user_ctx.db_path is None:
         raise HTTPException(500, "money DB not configured for this user")
-    # Every other money route reaches its table through a `config_store`
-    # accessor, each of which calls `init_db` first; this one goes to
-    # `money_db` directly, where `get_db` is a bare `sqlite3.connect` that
-    # creates an empty file and no tables. Without this, a money DB that has
-    # not been through `init_db` raises `OperationalError` — `no such table`
-    # on a fresh one, and on a pre-migration one `no such column: profile`,
-    # since that column arrives with `_migrate_monarch_synced_columns`. Both
-    # escape the `except ValueError` below as a 500.
-    money_db.init_db(user_ctx.db_path)
     try:
-        with money_db.get_db(user_ctx.db_path) as conn:
-            values = money_db.get_source_value_coverage(
-                conn, field=field, limit=limit, profile=profile,
-            )
-            untraced = (
-                money_db.get_untraced_synced_count(conn, profile=profile)
-                if field == "category"
-                else None
-            )
+        answer = rule_coverage(
+            user_ctx.db_path, field=field, limit=limit, profile=profile,
+        )
     except ValueError as exc:
         return _error(str(exc), 400)
-    from istota.money import config_store
-    from istota.money.core.categories import category_label
-
-    categories = config_store.load_categories(user_ctx.db_path)
-    for value in values:
-        category = categories.get(value["category_id"])
-        value["category_label"] = category_label(category) if category else None
-    payload: dict = {"status": "ok", "field": field, "values": values}
-    if untraced is not None:
-        payload["untraced"] = untraced
-    return payload
-
-
-_PREVIEW_SCAN = 500
-_PREVIEW_EXAMPLES = 10
+    return {"status": "ok", **answer}
 
 
 @router.post("/config/transaction-rules/preview")
@@ -3369,10 +3338,11 @@ async def api_transaction_rules_preview(
     Only ``source`` and ``conditions`` decide a match, so actions are neither
     required nor checked: the editor previews while the keyword is still
     being typed. ``enabled`` is ignored too, since the question is what the
-    rule would match. Reads stored rows and writes nothing.
+    rule would match. Reads stored rows and writes nothing
+    (:func:`transactions.rule_preview`, shared with the CLI and the skill).
     """
-    from istota.money import db as money_db
     from istota.money.core import rules as rule_engine
+    from istota.money.core.transactions import rule_preview
 
     if user_ctx.db_path is None:
         raise HTTPException(500, "money DB not configured for this user")
@@ -3386,43 +3356,12 @@ async def api_transaction_rules_preview(
     if not isinstance(source, str):
         return _error("source must be text", 400, field="source")
     try:
-        conditions = rule_engine.compile_conditions(body.get("conditions"))
+        answer = rule_preview(
+            user_ctx.db_path, source=source, conditions=body.get("conditions"),
+        )
     except ValueError as exc:
         return _validation_error(exc)
-    candidate = rule_engine.CompiledRuleV2(
-        rule=rule_engine.RuleV2(
-            id=0, name="", source=source, priority=rule_engine.DEFAULT_PRIORITY,
-            enabled=True, origin="", note="", conditions=conditions, actions=(),
-        ),
-        conditions=conditions,
-    )
-
-    # As the coverage route: `get_db` alone would create an empty file.
-    money_db.init_db(user_ctx.db_path)
-    with money_db.get_db(user_ctx.db_path) as conn:
-        rows = money_db.get_recent_source_rows(conn, limit=_PREVIEW_SCAN)
-        rows += money_db.get_recent_imported_rows(conn, limit=_PREVIEW_SCAN)
-    rows.sort(key=lambda txn: txn.date, reverse=True)
-    rows = rows[:_PREVIEW_SCAN]
-    matched = [
-        txn for txn in rows
-        if (not source or txn.raw.get("source") == source)
-        and rule_engine.matches_v2(candidate, txn)
-    ]
-    return {
-        "status": "ok",
-        "matched": len(matched),
-        "scanned": len(rows),
-        "examples": [
-            {
-                "date": txn.date.isoformat(),
-                "payee": txn.payee,
-                "amount": txn.amount,
-                "posted_account": txn.raw.get("posted_account"),
-            }
-            for txn in matched[:_PREVIEW_EXAMPLES]
-        ],
-    }
+    return {"status": "ok", **answer}
 
 
 @router.get("/config/transaction-rules/vocabulary")
@@ -3570,7 +3509,6 @@ async def api_categories_import_accounts(
     books to, or whose derived name is taken, comes back in ``skipped``.
     """
     from istota.money import config_store
-    from istota.money.core.ledger import list_open_accounts
 
     body = await _read_body(request)
     if body is _BODY_INVALID:
@@ -3584,22 +3522,14 @@ async def api_categories_import_accounts(
     accounts = body.get("accounts")
     if not isinstance(accounts, list) or not all(isinstance(a, str) for a in accounts):
         return _error("accounts must be a list of accounts", 400, field="accounts")
-    ledger_path = _resolve_user_ledger(user_ctx, ledger)
-    if not ledger_path:
-        return _error("ledger not found", 404)
     try:
-        opened = set(list_open_accounts(ledger_path, require_readable=True))
-    except ValueError as exc:
-        return _error(str(exc), 500)
-    for index, account in enumerate(accounts):
-        if account not in opened:
-            return _error(
-                "account is not open in this ledger", 400, field=f"accounts[{index}]",
-            )
-    try:
-        created, skipped = config_store.import_categories_from_accounts(
-            user_ctx.db_path, accounts,
+        created, skipped = config_store.import_categories_from_ledger(
+            user_ctx.db_path, user_ctx.ledgers or [], ledger, accounts,
         )
+    except config_store.LedgerNotFoundError as exc:
+        return _error(str(exc), 404)
+    except config_store.LedgerUnreadableError as exc:
+        return _error(str(exc), 500)
     except sqlite3.IntegrityError:
         return _error(_DUPLICATE_CATEGORY, 400)
     except ValueError as exc:

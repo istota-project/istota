@@ -3485,7 +3485,10 @@ class TestLoadImportRulesV2:
             "description": "GITHUB *SPONSORS", "payee": "Github Inc", "amount": "-12",
         })
         report = run_rule_test(db_path, txn, ledger="main", source="monarch-api")
-        assert report["booking"] == {"posting": "Expenses:Business:Software", "contra": None}
+        assert report["booking"] == {
+            "posting": "Expenses:Business:Software", "contra": None,
+            "contra_source": "import_default",
+        }
         assert report["classification"]["category_label"] == "Business › Software"
         assert [line["outcome"] for line in report["trace"] if line["rule_id"] == rule["id"]] == [
             "applied",

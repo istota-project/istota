@@ -52,16 +52,20 @@ istota money rules add    -u USER --source "" \
 istota money rules update -u USER --id 7 --then book:business:posting:Expenses:Business:Tools
 istota money rules remove -u USER --id 7
 istota money rules test   -u USER --ledger personal --source monarch-api --description "GITHUB INC" --amount -12.00
+istota money rules preview  -u USER --source "" --when description:contains:GITHUB
+istota money rules coverage -u USER [--field category|account] [--limit 500] [--profile NAME]
 
-istota money categories list|add|update|archive -u USER ...
-istota money tags list|add|remove -u USER ...
+istota money categories list|add|update|archive|delete|import-accounts -u USER ...
+istota money tags list|add|update|archive|remove -u USER ...
 ```
 
 A `--when` clause is `FIELD:OP:VALUE` (`amount:between:10..50` for a range). A `--then` clause is `skip[:LEDGER]`, `rename:PAYEE`, `category:LABEL`, `notes:TEXT`, `tags:A,B` or `book:[LEDGER:]posting|contra:ACCOUNT`. A category is named by its label, or by its name alone when only one category has it; `>` works for `›`. On `update`, `--when` replaces every condition and `--then` every action, and anything not named keeps its value. A malformed clause exits 2 with a message naming it by position (`--then 2: ...`), and no message repeats a value.
 
-`test` classifies a transaction you describe on the command line, books it for the ledger, and prints the classification, the accounts and the per-rule trace, importing nothing. It refuses before the rules migration has run, since imports still use the old engine then. Editing a rule or a category's account does not move transactions already in a ledger; correct those with `edit-transaction`.
+`test` classifies a transaction you describe on the command line, books it for the ledger, and prints the classification, the accounts and the per-rule trace, importing nothing. A contra account of `null` with `contra_source: import_default` means no rule books one and the import's own contra account applies. It refuses before the rules migration has run, since imports still use the old engine then. `preview` runs unsaved `--when` clauses over the newest 500 imported rows and reports how many match, with examples. `coverage` lists the source values recent Monarch syncs carried and the account each posted to; it does not read Fidelity imports. Both give the same answer as the settings page for the same input. Editing a rule or a category's account does not move transactions already in a ledger; correct those with `edit-transaction`.
 
-The agent-side surface is `istota-skill money transaction-rules list|set|test|delete`, with the same `--when` / `--then` grammar, and `istota-skill money categories list`.
+`categories delete` and `tags remove` are refused while a rule uses the category or adds the tag, naming the rules. `categories import-accounts --ledger NAME --account ACCOUNT ...` makes one category per account open in that ledger.
+
+The agent-side surface is `istota-skill money` with the same verbs: `transaction-rules list|set|test|delete|preview|coverage`, with the same `--when` / `--then` grammar, `categories list|add|update|archive|delete|import-accounts`, `tags list|add|update|archive|delete` and `monarch-profiles list|add|update|remove`.
 
 ### Fidelity Full View import
 
