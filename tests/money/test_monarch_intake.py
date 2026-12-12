@@ -178,10 +178,12 @@ class TestSyncToStore:
         assert row["amount"] == "-6.00"
         assert len(ledger_entries(ctx.ledgers[0]["path"])) == 1
 
-    def test_a_row_missing_from_the_window_is_flagged(self, db_path):
+    def test_a_row_missing_from_the_window_twice_is_flagged(self, db_path):
         map_card(db_path)
         ctx = make_ctx(db_path)
         sync(ctx, [payload("m-1"), payload("m-2", amount=-7.0)])
+        first = sync(ctx, [payload("m-1")])
+        assert (first["changes"]["missing"], first["changes"]["absent"]) == (0, 1)
         result = sync(ctx, [payload("m-1")])
         assert result["changes"]["missing"] == 1
         missing = next(r for r in stored(db_path) if r["source_id"] == "m-2")

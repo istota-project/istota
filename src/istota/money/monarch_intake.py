@@ -87,7 +87,9 @@ def _change_counts(result: intake.SourceChangesResult) -> dict:
         "source_changed": result.source_changed,
         "lost_races": result.lost_races,
         "missing": result.missing,
+        "absent": result.absent,
         "returned": result.returned,
+        "released": result.released,
         "remapped": result.remapped.get("booked", 0),
     }
 

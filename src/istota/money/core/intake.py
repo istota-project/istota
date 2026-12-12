@@ -704,7 +704,12 @@ def _replaced_row(
 ) -> dict | None:
     """A stored row of `source` with this fingerprint whose id the fetch did not
     return: the transaction Monarch re-created under a new id. A row the user
-    removed, or one already claimed as replaced, is not offered again."""
+    removed, or one already claimed as replaced, is not offered again.
+
+    The old row is not flagged missing here: it may only have dropped out of
+    this fetch at a page edge (`_fetch_all_pages`). `apply_source_changes`
+    flags it on its second absence, and releases the new row if it returns.
+    """
     for txn_id, old_id, skip, detail in conn.execute(
         "SELECT id, source_id, skip, review_detail_json FROM money_transactions"
         " WHERE source = ? AND fingerprint = ? AND source_id != '' ORDER BY occurrence, id",
@@ -712,7 +717,8 @@ def _replaced_row(
     ):
         if old_id in fetched_ids or skip or txn_id in claimed:
             continue
-        if (_json_object(detail).get("source_missing") or {}).get("replaced_by"):
+        notes = _json_object(detail)
+        if any((notes.get(key) or {}).get("replaced_by") for key in _ABSENCE_NOTES):
             continue
         claimed.add(txn_id)
         return {"kind": "replaced", "id": txn_id}
@@ -1224,7 +1230,8 @@ def ingest_rows(
     account is mapped (`rebook_unmapped`). `fetched_ids` are the ids the
     fetch returned, the ids of `rows` when not given: a new id carrying the
     fingerprint of a stored row outside them is held as that row's possible
-    duplicate, and that row is flagged `source_missing`. The rows stored go
+    duplicate, and that row records the pairing (`_note_replacement`); it is
+    flagged `source_missing` only once a second fetch also lacks it. The rows stored go
     into one committed batch of `kind` (`sync` or `backfill`), with no
     filename and a sha256 over their sorted source ids; a call that stores
     nothing makes no batch and answers with `batch_id` None. `model_pass` is
@@ -1262,7 +1269,7 @@ def ingest_rows(
         inserted_ids = _store_plan(conn, batch, plan, result, now, model_pass=model_pass)
         for row in plan:
             if row.txn_id is not None and (row.duplicate_of or {}).get("kind") == "replaced":
-                _flag_missing(conn, row.duplicate_of["id"], now, replaced_by=row.txn_id)
+                _note_replacement(conn, row.duplicate_of["id"], row.txn_id, now)
         if batch is not None and not inserted_ids:
             conn.execute("DELETE FROM money_import_batches WHERE id = ?", (batch["id"],))
             batch = None
@@ -3064,6 +3071,7 @@ def decide_duplicate(
                         " WHERE id = ?",
                         (json.dumps(kept), now, replaced_id),
                     )
+                _settle_absence(conn, replaced_id, now)
                 synced.append(replaced_id)
     return _sync(
         conn, synced, ledgers=ledgers, routes=routes, accounts=accounts, categories=categories,
@@ -3430,6 +3438,12 @@ _ENTRY_FIELDS = ("txn_date", "amount", "source_account")
 # A stored row dated this close after the fetched window's start is not
 # called missing: Monarch may only have moved its date out of the window.
 SOURCE_MISSING_EDGE_DAYS = 3
+# Consecutive fetches a row must be absent from before it is `source_missing`:
+# one fetch can drop a row when rows shift across a page boundary.
+SOURCE_MISSING_ABSENCES = 2
+# Review-detail notes about a row the source stopped returning: `source_absent`
+# counts the absences before the flag, `source_missing` is the flag's note.
+_ABSENCE_NOTES = ("source_absent", "source_missing")
 _FLAGGED_MISSING = (
     "(EXISTS (SELECT 1 FROM json_each(review_flags_json) WHERE value = 'source_missing')"
     " OR json_extract(review_detail_json, '$.source_missing') IS NOT NULL)"
@@ -3469,6 +3483,10 @@ class SourceChangesResult:
     # Rows newly flagged `source_missing`, and rows back in the fetch.
     missing: int = 0
     returned: int = 0
+    # Rows absent from this fetch but not yet often enough to be flagged.
+    absent: int = 0
+    # Rows held as a replacement of a row that came back, booked as their own.
+    released: int = 0
     # Rows sent back to the model pass, and their batches, for the caller to queue.
     pending: list[int] = field(default_factory=list)
     pending_batches: list[int] = field(default_factory=list)
@@ -3644,6 +3662,7 @@ def _flag_missing(
     if "source_missing" not in flags:
         flags.append("source_missing")
     detail = _json_object(found[1])
+    detail.pop("source_absent", None)
     note: dict[str, Any] = {"since": now}
     if replaced_by is not None:
         note["replaced_by"] = replaced_by
@@ -3653,6 +3672,80 @@ def _flag_missing(
         " updated_at = ? WHERE id = ?",
         (json.dumps(flags), json.dumps(detail), now, txn_id),
     )
+
+
+def _note_replacement(conn: sqlite3.Connection, txn_id: int, new_id: int, now: str) -> None:
+    """Record on a stored row that `new_id` looks like it re-created. A row
+    already flagged missing takes the pairing in its flag's note; any other
+    starts (or joins) its absence count, which `apply_source_changes` keeps."""
+    found = conn.execute(
+        "SELECT review_flags_json, review_detail_json FROM money_transactions WHERE id = ?",
+        (txn_id,),
+    ).fetchone()
+    if found is None:
+        return
+    detail = _json_object(found[1])
+    if "source_missing" in _json_list(found[0]) or "source_missing" in detail:
+        _flag_missing(conn, txn_id, now, replaced_by=new_id)
+        return
+    absent = detail.get("source_absent") if isinstance(detail.get("source_absent"), dict) else {}
+    detail["source_absent"] = {"count": int(absent.get("count") or 0), "replaced_by": new_id}
+    conn.execute(
+        "UPDATE money_transactions SET review_detail_json = ?, updated_at = ? WHERE id = ?",
+        (json.dumps(detail), now, txn_id),
+    )
+
+
+def _settle_absence(conn: sqlite3.Connection, txn_id: int, now: str) -> None:
+    """The user decided about a re-created pair: an absence count on the old
+    row becomes a `source_missing` note with no flag, so it is not raised
+    later, as a dismissed flag's note is not."""
+    found = conn.execute(
+        "SELECT review_detail_json FROM money_transactions WHERE id = ?", (txn_id,),
+    ).fetchone()
+    if found is None:
+        return
+    detail = _json_object(found[0])
+    absent = detail.pop("source_absent", None)
+    if absent is None:
+        return
+    note: dict[str, Any] = {"since": now}
+    if isinstance(absent, dict) and absent.get("replaced_by") is not None:
+        note["replaced_by"] = absent["replaced_by"]
+    detail.setdefault("source_missing", note)
+    conn.execute(
+        "UPDATE money_transactions SET review_detail_json = ?, updated_at = ? WHERE id = ?",
+        (json.dumps(detail), now, txn_id),
+    )
+
+
+def _release_replacement(
+    conn: sqlite3.Connection, old_id: int, new_id: Any, now: str,
+) -> bool:
+    """The old row is back in the fetch, so the row held as its replacement is
+    a transaction of its own: its possible-duplicate hold goes. True when it
+    was still held as that row's replacement."""
+    if not isinstance(new_id, int) or isinstance(new_id, bool):
+        return False
+    found = conn.execute(
+        "SELECT review_flags_json, review_detail_json FROM money_transactions WHERE id = ?",
+        (new_id,),
+    ).fetchone()
+    if found is None or "possible_duplicate" not in _json_list(found[0]):
+        return False
+    detail = _json_object(found[1])
+    recorded = detail.get("possible_duplicate")
+    if not (isinstance(recorded, dict) and recorded.get("kind") == "replaced"
+            and recorded.get("id") == old_id):
+        return False
+    detail.pop("possible_duplicate", None)
+    flags = [flag for flag in _json_list(found[0]) if flag != "possible_duplicate"]
+    conn.execute(
+        "UPDATE money_transactions SET review_flags_json = ?, review_detail_json = ?,"
+        " updated_at = ? WHERE id = ?",
+        (json.dumps(flags), json.dumps(detail), now, new_id),
+    )
+    return True
 
 
 def _rows_by_source_id(
@@ -3706,10 +3799,12 @@ def apply_source_changes(
     `unmapped_account` and waits for it.
 
     A stored row of `source` dated inside the window, at least
-    `SOURCE_MISSING_EDGE_DAYS` after its start, that the fetch did not return
-    is flagged `source_missing`; nothing is removed. A row once flagged is not
-    flagged again while its note stands (the user kept it, or removed it);
-    a row back in a fetch loses both. Last, rows waiting on an account that
+    `SOURCE_MISSING_EDGE_DAYS` after its start, that `SOURCE_MISSING_ABSENCES`
+    consecutive fetches did not return is flagged `source_missing` (the count
+    lives in its review detail as `source_absent`); nothing is removed. A row
+    once flagged is not flagged again while its note stands (the user kept
+    it, or removed it); a row back in a fetch loses the flag, the note and
+    the count, and a row held as its replacement is released and booked. Last, rows waiting on an account that
     now has an import account are booked (`rebook_unmapped`), which an
     import-account save does too but may have left to the next sync.
     """
@@ -3783,8 +3878,41 @@ def apply_source_changes(
                 "source_missing" in _json_object(detail_json)
             ):
                 continue
-            _flag_missing(conn, txn_id, now)
-            result.missing += 1
+            detail = _json_object(detail_json)
+            absent = detail.get("source_absent")
+            absent = dict(absent) if isinstance(absent, dict) else {}
+            absent["count"] = int(absent.get("count") or 0) + 1
+            if absent["count"] >= SOURCE_MISSING_ABSENCES:
+                _flag_missing(conn, txn_id, now, replaced_by=absent.get("replaced_by"))
+                result.missing += 1
+                continue
+            detail["source_absent"] = absent
+            conn.execute(
+                "UPDATE money_transactions SET review_detail_json = ?, updated_at = ?"
+                " WHERE id = ?",
+                (json.dumps(detail), now, txn_id),
+            )
+            result.absent += 1
+        released: list[int] = []
+        for txn_id, source_id, detail_json in conn.execute(
+            "SELECT id, source_id, review_detail_json FROM money_transactions"
+            " WHERE source = ? AND source_id != ''"
+            " AND json_extract(review_detail_json, '$.source_absent') IS NOT NULL",
+            (source,),
+        ).fetchall():
+            if source_id not in by_id:
+                continue
+            detail = _json_object(detail_json)
+            absent = detail.pop("source_absent", None)
+            conn.execute(
+                "UPDATE money_transactions SET review_detail_json = ?, updated_at = ?"
+                " WHERE id = ?",
+                (json.dumps(detail), now, txn_id),
+            )
+            new_id = absent.get("replaced_by") if isinstance(absent, dict) else None
+            if _release_replacement(conn, txn_id, new_id, now):
+                released.append(new_id)
+        result.released = len(released)
         for txn_id, source_id, flags_json, detail_json in conn.execute(
             "SELECT id, source_id, review_flags_json, review_detail_json"
             f" FROM money_transactions WHERE source = ? AND source_id != '' AND {_FLAGGED_MISSING}",
@@ -3807,13 +3935,15 @@ def apply_source_changes(
     result.source_changed = sum(1 for change in written if change.flagged)
     logger.info(
         "money_intake_source_changes source=%s fetched=%d changed=%d reclassified=%d "
-        "flagged=%d lost_races=%d missing=%d returned=%d pending=%d",
+        "flagged=%d lost_races=%d missing=%d absent=%d returned=%d released=%d pending=%d",
         source, len(by_id), result.changed, result.reclassified, result.source_changed,
-        result.lost_races, result.missing, result.returned, len(result.pending),
+        result.lost_races, result.missing, result.absent, result.returned, result.released,
+        len(result.pending),
     )
-    if written:
+    to_sync = list(dict.fromkeys([change.txn_id for change in written] + released))
+    if to_sync:
         result.booking = _sync(
-            conn, [change.txn_id for change in written], ledgers=ledgers, routes=routes,
+            conn, to_sync, ledgers=ledgers, routes=routes,
             accounts=accounts, categories=categories,
         )
     remapped = rebook_unmapped(

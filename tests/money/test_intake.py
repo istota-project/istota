@@ -2864,9 +2864,14 @@ class TestApplySourceChanges:
         ids = {r["source_id"]: r["id"] for r in stored(db_path)}
         before = ledger_bytes(db_path)
         kept = monarch_rows(monarch_payload("kept", date="2026-12-05", amount=-6.0))
+        # Absent once is not missing yet: a fetch can drop a row at a page edge.
+        first = apply_changes(db_path, kept)
+        assert (first.missing, first.absent) == (0, 1)
+        assert flags(db_path, ids["inside"]) == []
         result = apply_changes(db_path, kept)
         assert result.missing == 1
         assert flags(db_path, ids["inside"]) == ["source_missing"]
+        assert "source_absent" not in detail(db_path, ids["inside"])
         assert flags(db_path, ids["edge"]) == []
         assert flags(db_path, ids["kept"]) == []
         # Nothing is removed on its own.
@@ -2879,15 +2884,32 @@ class TestApplySourceChanges:
         assert apply_changes(db_path, kept).missing == 0
         assert flags(db_path, ids["inside"]) == []
 
-        # Back in a fetch, then gone again: flagged again.
+        # Back in a fetch, then gone again twice: flagged again.
         back = apply_changes(db_path, monarch_rows(
             monarch_payload("inside", date="2026-11-10"),
             monarch_payload("kept", date="2026-12-05", amount=-6.0),
         ))
         assert back.returned == 1
         assert "source_missing" not in detail(db_path, ids["inside"])
+        assert apply_changes(db_path, kept).missing == 0
         assert apply_changes(db_path, kept).missing == 1
         assert flags(db_path, ids["inside"]) == ["source_missing"]
+
+    def test_a_row_absent_from_one_fetch_only_is_never_flagged(self, db_path):
+        map_monarch(db_path)
+        both = monarch_rows(
+            monarch_payload("a", date="2026-11-10"),
+            monarch_payload("b", date="2026-11-12", amount=-5.0),
+        )
+        ingest(db_path, both)
+        ids = {r["source_id"]: r["id"] for r in stored(db_path)}
+        apply_changes(db_path, both[1:])
+        assert "source_absent" in detail(db_path, ids["a"])
+        apply_changes(db_path, both)
+        assert "source_absent" not in detail(db_path, ids["a"])
+        # The count starts again: one more absence is still not missing.
+        assert apply_changes(db_path, both[1:]).missing == 0
+        assert flags(db_path, ids["a"]) == []
 
     def test_a_row_rules_no_longer_settle_goes_back_to_the_model(
         self, db_path, monarch_categories,
@@ -2920,14 +2942,45 @@ class TestReplacedId:
         result, old_id, new_id = replaced
         assert (result.inserted, result.possible_duplicates, result.replaced) == (1, 1, 1)
         assert flags(db_path, new_id) == ["possible_duplicate"]
-        assert flags(db_path, old_id) == ["source_missing"]
-        assert detail(db_path, old_id)["source_missing"]["replaced_by"] == new_id
+        # The old row is not missing until a second fetch also lacks it.
+        assert flags(db_path, old_id) == []
+        assert detail(db_path, old_id)["source_absent"]["replaced_by"] == new_id
         with get_db(db_path) as conn:
             view = intake.get_imported(conn, new_id, **booking_config(db_path))
         assert (view["duplicate_of"]["kind"], view["duplicate_of"]["id"]) == ("replaced", old_id)
         # Nothing books twice meanwhile.
         assert bookings(db_path, new_id) == {}
         assert sum(len(found) for found in imported_entries(db_path, "household").values()) == 1
+
+    def test_the_old_row_is_flagged_missing_on_the_second_absence(self, db_path, replaced):
+        _result, old_id, new_id = replaced
+        fetched = monarch_rows(monarch_payload("m-2"))
+        assert apply_changes(db_path, fetched).missing == 0
+        assert apply_changes(db_path, fetched).missing == 1
+        assert flags(db_path, old_id) == ["source_missing"]
+        assert detail(db_path, old_id)["source_missing"]["replaced_by"] == new_id
+
+    def test_the_pairing_is_released_when_the_old_row_comes_back(self, db_path, replaced):
+        """The old id dropped out of one fetch at a page edge: both are real."""
+        _result, old_id, new_id = replaced
+        result = apply_changes(
+            db_path, monarch_rows(monarch_payload("m-1"), monarch_payload("m-2")),
+        )
+        assert result.released == 1
+        assert "possible_duplicate" not in flags(db_path, new_id)
+        assert "source_absent" not in detail(db_path, old_id)
+        assert set(imported_entries(db_path, "household")) == {
+            f"{MONARCH}:{old_id}", f"{MONARCH}:{new_id}",
+        }
+
+    def test_after_use_the_new_one_the_old_row_is_not_flagged_later(self, db_path, replaced):
+        _result, old_id, new_id = replaced
+        with get_db(db_path) as conn:
+            intake.decide_duplicate(conn, new_id, "replace", **booking_config(db_path))
+        fetched = monarch_rows(monarch_payload("m-2"))
+        apply_changes(db_path, fetched)
+        assert apply_changes(db_path, fetched).missing == 0
+        assert flags(db_path, old_id) == []
 
     def test_an_identical_row_beside_a_fetched_one_is_new(self, db_path):
         map_monarch(db_path)
