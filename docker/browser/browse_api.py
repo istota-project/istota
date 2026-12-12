@@ -2011,6 +2011,7 @@ def extract():
 
     created_new = False
     page = None
+    challenge = None
 
     if session_id:
         session = _get_session(session_id)
@@ -2028,7 +2029,8 @@ def extract():
         try:
             challenge = _navigate_and_wait(page, url, timeout_ms=timeout)
             if page:
-                # No CDP evaluate while a challenge is still up. This endpoint
+                # No page.evaluate while a challenge is still up: not this
+                # wait, nor the PDF probe or password read below. This endpoint
                 # has no `captcha` shape to answer with, so unlike /browse it
                 # carries on and only the documented vector is skipped: the
                 # selector reads below still run against whatever the
@@ -2051,7 +2053,7 @@ def extract():
         if _page_is_gone(page):
             raise RuntimeError("Tab not found")
 
-        pdf_url, _ = pdf_text.probe(page)
+        pdf_url = None if challenge else pdf_text.probe(page)[0]
         if pdf_url is not None:
             if created_new:
                 _close_session(session_id)
@@ -2068,7 +2070,11 @@ def extract():
 
         # Passwords can be autofilled without a credential action. Read their
         # values only into the redactor, never into the returned element data.
-        secrets = _credential_values | set(page.evaluate(_PASSWORD_VALUES_JS))
+        # Chrome's password manager is off by policy, so under a challenge the
+        # read skipped is of values a challenge page would have set itself.
+        secrets = set(_credential_values)
+        if not challenge:
+            secrets |= set(page.evaluate(_PASSWORD_VALUES_JS))
         elements = page.query_selector_all(selector)
         filled = [field.handle for field in _live_filled(page) if field.frame is page.main_frame]
         results = []
