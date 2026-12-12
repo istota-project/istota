@@ -576,17 +576,21 @@ class TestARestoreFromTheFolder:
         newest = _newest_task(stack, f"{snapshot}framework/istota.db.gz.age")
         assert newest, "the snapshot holds no task to look for afterwards"
         saved = f"{lima.SCRATCH}/restore-config"
-        stack.run(
-            "systemctl stop istota-stack.service\n"
-            f"install -d -m 0700 {saved}\n"
-            f"cp -p {lima.STACK}/config/config.toml {lima.STACK}/config/admins {saved}/\n"
-            f"rm -f {lima.STACK}/config/config.toml {lima.STACK}/config/admins\n"
-            f"cp -p {lima.STACK}/.env {lima.STACK}/host.env {saved}/\n"
-            # What a new VM's .env holds before setup: the tag lines alone.
-            f"grep -E '^ISTOTA_(PREVIOUS_)?TAG(_UNSIGNED)?=' {saved}/.env > {lima.STACK}/.env\n"
-            f"rm -rf {lima.STACK}/data\n",
-            timeout=600)
+        # Emptied before the try, so what the finally puts back is this run's.
+        stack.run(f"rm -rf {saved}\ninstall -d -m 0700 {saved}\n")
+        passed = False
         try:
+            # The state is moved aside rather than deleted, so a failed restore
+            # is undone below and stays one failure (#1279).
+            stack.run(
+                "systemctl stop istota-stack.service\n"
+                f"cp -p {lima.STACK}/config/config.toml {lima.STACK}/config/admins {saved}/\n"
+                f"rm -f {lima.STACK}/config/config.toml {lima.STACK}/config/admins\n"
+                f"cp -p {lima.STACK}/.env {lima.STACK}/host.env {saved}/\n"
+                # What a new VM's .env holds before setup: the tag lines alone.
+                f"grep -E '^ISTOTA_(PREVIOUS_)?TAG(_UNSIGNED)?=' {saved}/.env > {lima.STACK}/.env\n"
+                f"mv {lima.STACK}/data {saved}/data\n",
+                timeout=600)
             restored = stack.run('printf "%s\\n" "$KEY" | istota-stack restore', env={"KEY": key},
                                  timeout=900, check=False)
             assert restored.returncode == 0, restored.stdout + restored.stderr
@@ -603,9 +607,22 @@ class TestARestoreFromTheFolder:
             assert _newest_task(stack, "/data/db/istota.db", task_id=task_id) == newest, (
                 "the snapshot's newest task is not in the restored database")
             assert lima.doctor(stack, "runtime.mount_liveness")["status"] == "ok"
+            passed = True
         finally:
+            if passed:
+                put_back = f"rm -rf {saved}/data\n"
+            else:
+                # Everything goes back as it was: a new key and database left
+                # here would not match the folder's snapshots, so the next
+                # session's restore would fail as well.
+                put_back = (
+                    "systemctl stop istota-stack.service || true\n"
+                    f"if [ -d {saved}/data ]; then rm -rf {lima.STACK}/data && mv {saved}/data {lima.STACK}/data; fi\n"
+                    f"[ ! -e {saved}/config.toml ] || cp -p {saved}/config.toml {saved}/admins {lima.STACK}/config/\n"
+                    f"[ ! -e {saved}/.env ] || cp -p {saved}/.env {saved}/host.env {lima.STACK}/\n")
             stack.run(
-                f"[ -e {lima.STACK}/config/config.toml ] || "
+                put_back
+                + f"[ -e {lima.STACK}/config/config.toml ] || "
                 f"cp -p {saved}/config.toml {saved}/admins {lima.STACK}/config/\n"
                 f"grep -q '^COMPOSE_PROFILES=' {lima.STACK}/.env || cp -p {saved}/.env {lima.STACK}/.env\n"
                 f"sed -i '/^VMTIER_RESTORE_MARK=/d' {lima.STACK}/.env\n"
