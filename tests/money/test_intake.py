@@ -2262,6 +2262,10 @@ def release(db_path, fn, txn_ids, ledger="studio"):
         return fn(conn, txn_ids, ledger, **booking_config(db_path))
 
 
+def routes_by_ledger(db_path):
+    return {r["ledger"]: r for r in config_store.list_ledger_settings(db_path)}
+
+
 def studio_state(db_path, txn_id):
     booking = bookings(db_path, txn_id).get("studio")
     return (booking["state"], booking["reason"]) if booking else None
@@ -2537,6 +2541,28 @@ class TestPossibleLegacyDuplicate:
             "ledger": "studio", "held": False, "state": "excluded",
             "reason": "before_books_from",
         }
+
+
+class TestAdoptedProfileDeletedAfterTheSwitch:
+    def test_adoption_stays_and_the_grace_takes_the_global_lookback(self, db_path):
+        boundary(db_path, lookback=5)
+        studio_tag_rule(db_path)
+        legacy_synced(db_path, "m-legacy", date="2026-11-10")
+        with get_db(db_path) as conn:
+            conn.execute(
+                "INSERT INTO monarch_settings(key, value) VALUES ('intake_mode', '\"store\"')"
+                " ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+            )
+        assert config_store.delete_monarch_profile(db_path, PROFILE) is True
+        assert routes_by_ledger(db_path)["studio"]["adopts_profile"] == PROFILE
+        ids = boundary_monarch(
+            db_path, studio_payload("m-legacy", "2026-11-10"),
+            # Nine days before the cutover: past the profile's 5-day grace,
+            # inside the global 30 + 3.
+            studio_payload("m-recent", "2026-11-22", amount=-22.0),
+        )
+        assert studio_state(db_path, ids["m-legacy"]) == ("legacy", "")
+        assert studio_state(db_path, ids["m-recent"]) == ("held", "before_books_from")
 
 
 class TestRecreatedBesideALegacyEntry:

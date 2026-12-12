@@ -3410,6 +3410,13 @@ def delete_monarch_profile(db_path: Path | str, name: str) -> bool:
     and deleting one must not take the other's map with it. Only the
     representable subset goes: a `contains` rule or a rule on another source
     was never part of this profile's map.
+
+    Once Monarch feeds the store (`intake_mode = 'store'`) those rules are
+    the store's: its contras, its category rules and the exclude-tag skips
+    the switch scoped to the ledger. Deleting a profile then deletes the
+    profile row alone. A route adopting it keeps adopting by Monarch id from
+    `monarch_synced_transactions`, which stay, and its grace falls back to
+    the global lookback (`list_ledger_settings`).
     """
     init_db(db_path)
     with _connect(db_path) as conn:
@@ -3423,6 +3430,8 @@ def delete_monarch_profile(db_path: Path | str, name: str) -> bool:
             "DELETE FROM monarch_profiles WHERE name = ? AND id != ?",
             (name, GLOBAL_PROFILE_ID),
         )
+        if _kv_get(conn, "monarch_settings", "intake_mode") == "store":
+            return cur.rowcount > 0
         ledger = row["ledger"] or ""
         still_used = conn.execute(
             "SELECT 1 FROM monarch_profiles WHERE ledger = ? AND id != ? LIMIT 1",

@@ -3135,6 +3135,29 @@ class TestCompatibilityViews:
         assert cs.get_category_map(db_path, "beta") == {"Software": "Expenses:Shared"}
 
 
+class TestDeletingAProfileAfterTheSwitch:
+    """Once Monarch feeds the store, a profile's ledger-scoped rules are the
+    store's (contras, the re-scoped exclude-tag skips): deleting the profile
+    leaves them."""
+
+    def test_the_rules_stay(self, tmp_path):
+        db_path = tmp_path / "money.db"
+        cs.upsert_monarch_profile(db_path, "acme", ledger="acme")
+        cs.set_account_map_entry(db_path, "acme", "Acme Card", "Liabilities:Acme:Card")
+        cs.set_category_map_entry(db_path, "acme", "Software", "Expenses:Acme")
+        cs.add_tag_filter(db_path, "acme", "exclude", "Personal")
+        with sqlite3.connect(db_path) as conn:
+            conn.execute(
+                "INSERT INTO monarch_settings(key, value) VALUES ('intake_mode', '\"store\"')"
+                " ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+            )
+        before = rule_rows(db_path, ledger="acme")
+        assert len(before) == 3
+        assert cs.delete_monarch_profile(db_path, "acme") is True
+        assert rule_rows(db_path, ledger="acme") == before
+        assert [p.name for p in cs.load_monarch(db_path).profiles] == []
+
+
 class TestAProfileWithNoLedgerHasNoRuleScope:
     """A ledger-scoped store cannot hold a map for a profile with no ledger.
 
