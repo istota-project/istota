@@ -12,10 +12,11 @@ import logging
 import os
 import re
 import stat
+from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from pathlib import Path
-from typing import TYPE_CHECKING, Callable
+from typing import TYPE_CHECKING, Any, Callable, NamedTuple, Sequence
 
 
 from istota.lib.atomic_write import replace_at
@@ -256,6 +257,10 @@ def _normalize_monarch_txn(txn: dict) -> NormalizedTransaction | None:
         return None
 
     merchant = txn.get("merchant", {}).get("name", "") or txn.get("name", "Unknown")
+    # `plaidName` is the statement text the bank sent, the field the GraphQL
+    # query in `_vendor/monarch_client` asks for; a row without one (manual
+    # entries) matches `description` conditions on the merchant instead.
+    statement = txn.get("plaidName")
     return NormalizedTransaction(
         date=txn_date,
         amount=float(txn.get("amount", 0)),
@@ -266,15 +271,113 @@ def _normalize_monarch_txn(txn: dict) -> NormalizedTransaction | None:
         tags=[t.get("name", "") for t in txn.get("tags", [])],
         source_id=txn.get("id", ""),
         raw=txn,
+        description=statement if isinstance(statement, str) and statement else merchant,
     )
+
+
+@dataclass(frozen=True)
+class ImportRulesV2:
+    """What one import run classifies and books with, once the v2 rules are in force.
+
+    `rules` are compiled and in scope for the run's source, in `(priority,
+    id)` order. `categories` holds every category, archived ones included, so
+    a rule naming an archived category still books. `ledger` is the ledger
+    this run books into: v2 rules carry no ledger scope, so the ledger skips
+    and `book` overrides are read against it at booking time.
+    """
+
+    rules: list
+    categories: dict
+    ledger: str
+
+
+class Booking(NamedTuple):
+    """One transaction's classification, booked into one ledger.
+
+    `posting` and `contra` are None when `skip` is set: the transaction is not
+    booked into this ledger, by a skip everywhere or by one naming it.
+    """
+
+    skip: bool
+    posting: str | None
+    contra: str | None
+    cls: Any
+
+
+def _classify_and_book(
+    txn: NormalizedTransaction,
+    compiled,
+    categories,
+    ledger: str,
+    fallback_contra: str,
+) -> Booking:
+    """`classify` once, then the ledger skip check, then `book_accounts`.
+
+    The skip check comes first, so a ledger skip counts as filtered and
+    `book_accounts` is never asked for a ledger the rules keep the transaction
+    out of. That is what makes a migrated v1 ledger-scoped skip book exactly
+    as v1 did.
+    """
+    from . import rules as rule_engine
+
+    cls = rule_engine.classify(txn, compiled)
+    if rule_engine.skipped_in(cls, ledger):
+        return Booking(True, None, None, cls)
+    posting, contra = rule_engine.book_accounts(
+        cls, txn, ledger=ledger, categories=categories,
+        fallback_contra=fallback_contra,
+    )
+    return Booking(False, posting, contra, cls)
+
+
+def missing_category_warning(cls, categories) -> str | None:
+    """The run warning for a classification whose category no longer exists.
+
+    A category deleted outside the API leaves a rule pointing at nothing;
+    `book_accounts` falls back to the uncategorized account without raising,
+    so the result is what tells the user.
+    """
+    if cls.category_id is None or cls.category_id in categories:
+        return None
+    rule_id = next(
+        (hit.rule_id for hit in cls.hits if hit.slot == "category"), None,
+    )
+    return f"rule {rule_id} names missing category {cls.category_id}"
+
+
+def classification_rule_ids(cls) -> list[int]:
+    """The rules that filled a slot, once each, in evaluation order."""
+    seen: list[int] = []
+    for hit in cls.hits:
+        if hit.rule_id not in seen:
+            seen.append(hit.rule_id)
+    return seen
+
+
+def dedup_hashes(txn_date: str, amount: float, source_payee: str, booked_payee: str) -> list[str]:
+    """The content hashes a transaction may already be in the ledger under.
+
+    The payee as booked comes first: it is what the entry carries, so it is
+    what a re-import finds and what gets tracked. The source payee follows
+    when a rule renamed it, for an entry booked before the rename rule existed.
+    """
+    hashes = [compute_transaction_hash(txn_date, abs(amount), booked_payee)]
+    if booked_payee != source_payee:
+        hashes.append(compute_transaction_hash(txn_date, abs(amount), source_payee))
+    return hashes
 
 
 def load_import_rules(
     db_path,
     ledger: str,
     source: str,
-) -> tuple[list | None, list[int]]:
-    """The compiled rules for one import run, and the ids that would not compile.
+) -> tuple[ImportRulesV2 | list | None, list[int]]:
+    """The rules for one import run, and the ids that would not compile.
+
+    Three answers, and the import paths branch on the type: an
+    `ImportRulesV2` once the v2 migration has run; a list of compiled v1
+    rules while it has not (a failed v2 migration keeps every import on the
+    v1 engine); `None` for the dict path, described below.
 
     One helper for all four loading sites — `sync_all_profiles`' two branches,
     `cli._sync_monarch_ledgers`' two — so the compile and the drop report are
@@ -304,19 +407,39 @@ def load_import_rules(
         # a rule set carrying none of the user's own map while the
         # `MonarchConfig` beside it was still served from the legacy tables.
         return None, []
-    if stored and isinstance(stored[0], rule_engine.RuleV2):
-        # The import paths still run v1's `resolve` until they move to
-        # `classify` (rules-v2 spec, Stage 4): hand them the v1 rules this
-        # ledger's run would have been given.
-        compiled_v2, dropped = rule_engine.compile_rules_v2_reporting(stored)
-        down, unexpressed = rule_engine.rules_v2_as_v1(
-            [c.rule for c in compiled_v2],
-            ledger=ledger,
+    # An empty list is v2 or v1 only by the sentinel, so it is asked.
+    if (stored and isinstance(stored[0], rule_engine.RuleV2)) or (
+        not stored and config_store.rules_v2_migrated(db_path)
+    ):
+        compiled, dropped = rule_engine.compile_rules_v2_reporting(stored)
+        return ImportRulesV2(
+            rules=rule_engine.rules_v2_in_scope(compiled, source),
             categories=config_store.load_categories(db_path),
-        )
-        compiled, refused = rule_engine.compile_rules_reporting(down)
-        return compiled, sorted(set(dropped + unexpressed + refused))
+            ledger=ledger,
+        ), dropped
     return rule_engine.compile_rules_reporting(stored)
+
+
+def load_import_rules_v1_view(
+    db_path, ledger: str, source: str,
+) -> tuple[list | None, list[int]]:
+    """The v1 rules one ledger's run would have been given, for the `test` verbs.
+
+    Temporary: `istota money rules test` and the skill's `transaction-rules
+    test` still print v1's resolution until Stage 5 of the rules-v2 spec moves
+    them to `classify`. Remove with them, together with `rules_v2_as_v1`. The
+    import paths do not use this.
+    """
+    from . import rules as rule_engine
+
+    loaded, dropped = load_import_rules(db_path, ledger, source)
+    if not isinstance(loaded, ImportRulesV2):
+        return loaded, dropped
+    down, unexpressed = rule_engine.rules_v2_as_v1(
+        [c.rule for c in loaded.rules], ledger=ledger, categories=loaded.categories,
+    )
+    compiled, refused = rule_engine.compile_rules_reporting(down)
+    return compiled, sorted(set(dropped + unexpressed + refused))
 
 
 def load_import_rules_for_ledgers(db_path, ledger_names, source: str) -> dict:
@@ -376,6 +499,9 @@ def annotate_rule_drops(result: dict, dropped: list[int]) -> dict:
 
 def _resolve_with_rules(txn: dict, rules):
     """`(normalized, resolution)` for one Monarch payload, or `None`.
+
+    The v1 engine, kept for the failed-v2-migration fallback only; the v2
+    rules go through `_classify_and_book`.
 
     Called twice per transaction — once in the pre-filter to answer the skip
     question before dedup, once in the entry loop for the accounts. The dedup
@@ -439,7 +565,19 @@ def _reconciled_posting_account(
     making one retroactive would turn a rule edit into a rewrite of the user's
     booked history. So two rules differing only in `field` do differ here, and
     the asymmetry is the shape of what each one is compatible with.
+
+    On v2 the same answer comes from `book_accounts`, and a skip in this
+    ledger, of either kind, answers with the stored account as v1's skip did.
     """
+    if isinstance(rules, ImportRulesV2):
+        normalized = _normalize_monarch_txn(current_txn)
+        if normalized is None:
+            return stored_account
+        booking = _classify_and_book(
+            normalized, rules.rules, rules.categories, rules.ledger,
+            config.sync.default_account,
+        )
+        return stored_account if booking.skip else booking.posting
     resolved = _resolve_with_rules(current_txn, rules)
     if resolved is None or resolved[1].skip:
         return stored_account
@@ -589,13 +727,19 @@ def format_beancount_transaction(
     amount: float,
     currency: str = "USD",
     metadata: dict[str, str] | None = None,
+    tags: Sequence[str] = (),
 ) -> str:
     """Format a single beancount transaction.
 
     ``metadata`` renders as indented ``key: "value"`` lines between the
     header and the postings (e.g. ``{"id": ...}`` / ``{"monarch-id": ...}``).
+    ``tags`` render after the narration as ``#a #b``. They are `money_tags`
+    names, validated as beancount tag names when the rule was saved.
     """
-    lines = [f'{txn_date.isoformat()} * {quote_string(payee)} {quote_string(narration)}']
+    header = f'{txn_date.isoformat()} * {quote_string(payee)} {quote_string(narration)}'
+    if tags:
+        header += " " + " ".join(f"#{tag}" for tag in tags)
+    lines = [header]
 
     if metadata:
         for key, value in metadata.items():
@@ -799,26 +943,57 @@ def _append_entries_unlocked(ledger_path: Path, entries: list[str]) -> None:
             f.write(f"\n{entry}\n")
 
 
-def append_to_ledger(ledger_path: Path, entries: list[str]) -> None:
+def append_to_ledger(
+    ledger_path: Path, entries: list[str], *, open_accounts: Sequence[str] = (),
+) -> list[str]:
     """Append beancount entries to the main ledger file with backup.
 
     Held under the ledger lock so a Monarch sync append can't interleave with
     a concurrent web edit (ISSUE-104). Import is function-local to avoid the
     ``edit`` <-> ``transactions`` module import cycle.
+
+    ``open_accounts`` are the accounts the entries post to. Any the ledger
+    has not opened gets an ``open`` directive prepended to the batch, read and
+    written under the same lock, so a concurrent edit cannot open one in
+    between and leave it opened twice. Returns the accounts opened. An
+    unreadable ledger raises before anything is appended.
     """
     if not entries:
-        return
+        return []
     from .edit import _ledger_lock, restore_snapshots
+    from .ledger import ensure_accounts_open
 
     with _ledger_lock(ledger_path):
+        opens = ensure_accounts_open(ledger_path, open_accounts) if open_accounts else []
         # An append that fails partway would leave some entries booked and
         # none tracked, or a truncated entry; put the file back instead.
         snapshots = {ledger_path: _read_ledger_bytes(ledger_path)}
         try:
-            _append_entries_unlocked(ledger_path, entries)
+            _append_entries_unlocked(ledger_path, opens + entries)
         except BaseException:
             restore_snapshots(snapshots)
             raise
+    # Each directive is `<date> open <account>`, and an account has no space.
+    return [directive.rsplit(" ", 1)[1] for directive in opens]
+
+
+# A posting line in an entry this module formatted: two spaces, then an
+# account. Metadata keys are lowercase, so `  id: "..."` never matches.
+_POSTING_ACCOUNT_RE = re.compile(r"^  ([A-Z][^\s:]*(?::[^\s:]+)+)", re.MULTILINE)
+
+
+def posting_accounts(entries: Sequence[str]) -> list[str]:
+    """The accounts the entries post to, once each, in order of first use.
+
+    Read off entries this module formatted (new imports and the sync's two
+    correction kinds), which is what `append_to_ledger` opens on demand.
+    """
+    seen: list[str] = []
+    for entry in entries:
+        for account in _POSTING_ACCOUNT_RE.findall(entry):
+            if account not in seen:
+                seen.append(account)
+    return seen
 
 
 def append_to_ledger_checked(
@@ -891,11 +1066,11 @@ def import_csv(
 
     Delegates to the modular import pipeline via core.importers.
 
-    ``db_path`` is what turns the rules engine on, and ``ledger_name`` is what
-    scopes it — the pipeline needs a ledger *name*, and ``ledger_path`` is a
-    file. An empty name is not an error: rules written at ``ledger=''`` are in
-    scope for any run, so an unnamed ledger gets the global tier and the seed
-    and nothing ledger-specific.
+    ``db_path`` is what turns the rules engine on, and ``ledger_name`` is the
+    ledger the ledger skips and ``book`` overrides are read against — the
+    pipeline needs a ledger *name*, and ``ledger_path`` is a file. An empty
+    name is not an error: an unnamed ledger gets every rule's effects for all
+    ledgers and nothing ledger-specific.
 
     Without ``db_path`` the shipped ``MONARCH_CATEGORY_MAP`` is still passed as
     the map, which is what a caller with no money DB gets and is the reason the
@@ -1110,6 +1285,11 @@ def sync_monarch(
     *was* asked and had nothing in scope, so the dict tiers no longer apply and
     both slots fall back — which on a migrated deployment cannot happen, since
     the seed alone fills the list.
+
+    An ``ImportRulesV2`` runs the v2 engine (`_classify_and_book`): renamed
+    payees, rule notes as the narration, category accounts, ``#tags``, and the
+    classification recorded in ``category_id`` and ``tags_out``. A list runs
+    v1's ``resolve``, which is what a failed v2 migration leaves in force.
     """
     import asyncio
 
@@ -1142,9 +1322,11 @@ def sync_monarch(
     # include tags are configured, the row must carry one* — which no
     # per-row rule can express. Exclusion is the half that moves: with rules
     # in hand it is a `skip` rule, counted, rather than a silent drop here.
+    v2 = rules if isinstance(rules, ImportRulesV2) else None
     pending_skipped_count = 0
     rule_skipped_count = 0
-    filtered_transactions = []
+    # Each kept row with its v2 booking, or None on the v1 and dict paths.
+    filtered_transactions: list[tuple[dict, Booking | None]] = []
     for txn in transactions:
         if txn.get("pending"):
             pending_skipped_count += 1
@@ -1158,14 +1340,26 @@ def sync_monarch(
             ),
         ):
             continue
-        if rules is not None:
+        booking = None
+        if v2 is not None:
+            # Before dedup, as on v1. A skip in this ledger counts as filtered.
+            normalized = _normalize_monarch_txn(txn)
+            if normalized is not None:
+                booking = _classify_and_book(
+                    normalized, v2.rules, v2.categories, v2.ledger,
+                    config.sync.default_account,
+                )
+                if booking.skip:
+                    rule_skipped_count += 1
+                    continue
+        elif rules is not None:
             # Before dedup, so a skipped transaction is neither booked nor
             # tracked — and so removing a skip rule later re-imports it.
             resolved = _resolve_with_rules(txn, rules)
             if resolved is not None and resolved[1].skip:
                 rule_skipped_count += 1
                 continue
-        filtered_transactions.append(txn)
+        filtered_transactions.append((txn, booking))
 
     # Deduplicate against previously synced transactions and ledger content
     new_transactions = []
@@ -1184,7 +1378,7 @@ def sync_monarch(
             get_active_monarch_synced_transactions,
         )
 
-    for txn in filtered_transactions:
+    for txn, booking in filtered_transactions:
         txn_id = txn.get("id", "")
         if (
             db_conn is not None and txn_id
@@ -1194,21 +1388,28 @@ def sync_monarch(
             continue
 
         merchant = txn.get("merchant", {}).get("name", "") or txn.get("name", "Unknown")
+        booked_payee = (
+            booking.cls.payee if booking is not None and booking.cls.payee else merchant
+        )
         amount = float(txn.get("amount", 0))
         txn_date_str = txn.get("date", "")[:10]
-        content_hash = compute_transaction_hash(txn_date_str, abs(amount), merchant)
 
-        if content_hash not in unclaimed:
-            unclaimed[content_hash] = _unclaimed_ledger_matches(
-                db_conn, content_hash, ledger_counts[content_hash], profile,
-                all_txn_by_id,
-            )
-        if unclaimed[content_hash] > 0:
-            unclaimed[content_hash] -= 1
+        matched = None
+        for content_hash in dedup_hashes(txn_date_str, amount, merchant, booked_payee):
+            if content_hash not in unclaimed:
+                unclaimed[content_hash] = _unclaimed_ledger_matches(
+                    db_conn, content_hash, ledger_counts[content_hash], profile,
+                    all_txn_by_id,
+                )
+            if unclaimed[content_hash] > 0:
+                matched = content_hash
+                break
+        if matched is not None:
+            unclaimed[matched] -= 1
             content_skipped_count += 1
             continue
 
-        new_transactions.append(txn)
+        new_transactions.append((txn, booking))
 
     # Build beancount entries for new transactions
     entries = []
@@ -1218,7 +1419,9 @@ def sync_monarch(
     # re-parsing the staging file to find the new credits.
     imported: list[dict] = []
 
-    for txn in new_transactions:
+    warnings: list[str] = []
+
+    for txn, booking in new_transactions:
         txn_date_str = txn.get("date", "")
         try:
             txn_date = datetime.strptime(txn_date_str[:10], "%Y-%m-%d").date()
@@ -1234,7 +1437,24 @@ def sync_monarch(
         txn_tags = [t.get("name", "") for t in txn.get("tags", [])]
 
         rule_ids = None
-        if rules is None:
+        payee = merchant
+        narration = notes or category
+        tags: tuple[str, ...] = ()
+        category_id = None
+        tags_out = None
+        if booking is not None:
+            cls = booking.cls
+            posting_account, contra_account = booking.posting, booking.contra
+            payee = cls.payee or merchant
+            narration = cls.notes or narration
+            tags = cls.tags
+            category_id = cls.category_id
+            tags_out = json.dumps(list(cls.tags))
+            rule_ids = json.dumps(classification_rule_ids(cls))
+            warning = missing_category_warning(cls, v2.categories)
+            if warning and warning not in warnings:
+                warnings.append(warning)
+        elif rules is None:
             contra_account = map_monarch_account(account_name, config)
             posting_account = map_monarch_category_with_config(category, config)
         else:
@@ -1250,18 +1470,19 @@ def sync_monarch(
 
         entry = format_beancount_transaction(
             txn_date=txn_date,
-            payee=merchant,
-            narration=notes or category,
+            payee=payee,
+            narration=narration,
             posting_account=posting_account,
             contra_account=contra_account,
             amount=amount,
             metadata=entry_metadata,
+            tags=tags,
         )
         entries.append(entry)
         imported.append({
             "date": txn_date.isoformat(),
             "amount": amount,
-            "payee": merchant,
+            "payee": payee,
             "account": contra_account,
             "income_account": posting_account,
             "ledger_txn_id": entry_metadata["id"],
@@ -1273,11 +1494,13 @@ def sync_monarch(
                 "id": txn_id,
                 "tags_json": json.dumps(txn_tags),
                 "amount": amount,
-                "merchant": merchant,
+                # The payee as booked: the reconciliation finds the entry by
+                # it and writes its corrections under it.
+                "merchant": payee,
                 "posted_account": posting_account,
                 "contra_account": contra_account,
                 "txn_date": txn_date.isoformat(),
-                "content_hash": compute_transaction_hash(txn_date.isoformat(), abs(amount), merchant),
+                "content_hash": compute_transaction_hash(txn_date.isoformat(), abs(amount), payee),
                 # What the mapping consumed, so the coverage surface needn't
                 # read a category back out of a slugged account name.
                 # `rule_ids` stays NULL where no engine ran — `None` and `[]`
@@ -1286,6 +1509,8 @@ def sync_monarch(
                 "src_account": account_name,
                 "src_source": "monarch-api",
                 "rule_ids": rule_ids,
+                "category_id": category_id,
+                "tags_out": tags_out,
             })
 
     # Reconciliation: check for tag/category changes on previously synced transactions
@@ -1433,6 +1658,8 @@ def sync_monarch(
         # Absent rather than zero on the dict path, so a caller can tell "no
         # engine ran" from "the engine ran and skipped nothing".
         result["rule_skipped_count"] = rule_skipped_count
+    if warnings:
+        result["warnings"] = warnings
     if edited_respected:
         result["edited_respected_ids"] = edited_respected
     if recat_skipped_legacy:
@@ -1453,7 +1680,10 @@ def sync_monarch(
 
     # Staging files go after the append, for the reason import_transactions
     # gives: dedup reads them as ledger (ISSUE-1030).
-    append_to_ledger(ledger_path, entries + recategorized_entries + category_change_entries)
+    batch = entries + recategorized_entries + category_change_entries
+    opened = append_to_ledger(ledger_path, batch, open_accounts=posting_accounts(batch))
+    if opened:
+        result["accounts_opened"] = opened
 
     # Track in DB
     if db_conn is not None:

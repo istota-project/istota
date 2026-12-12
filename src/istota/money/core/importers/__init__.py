@@ -12,12 +12,17 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
-from istota.money.core.dedup import compute_transaction_hash, parse_ledger_transactions
+from istota.money.core.dedup import parse_ledger_transactions
 from istota.money.core.ids import new_txn_id
 from istota.money.core.transactions import (
     MONARCH_CATEGORY_MAP,
+    ImportRulesV2,
+    _classify_and_book,
+    dedup_hashes,
     format_beancount_transaction,
     lookup_mapping,
+    missing_category_warning,
+    posting_accounts,
     uncategorized_account,
     append_to_ledger,
     write_audit_copy,
@@ -152,6 +157,12 @@ def import_transactions(
     the file's ``--account`` fills the slot no rule did. That is a behaviour
     change and the point of the stage — a CSV import and an API sync of the
     same transaction now resolve identically.
+
+    An ``ImportRulesV2`` runs the v2 engine, as ``sync_monarch`` does: a skip
+    in its ledger is filtered, and the entry carries the renamed payee, the
+    rule's notes as narration, the category's account and the ``#tags``. A
+    list runs v1's ``resolve``. On every path the accounts the entries post to
+    are opened in the same append when the ledger lacks them.
     """
     if not transactions:
         return {"status": "error", "error": "No transactions to import"}
@@ -160,10 +171,12 @@ def import_transactions(
 
     ledger_hashes = parse_ledger_transactions(ledger_path)
 
+    v2 = rules if isinstance(rules, ImportRulesV2) else None
     entries = []
     content_hashes = []
     content_skipped_count = 0
     rule_skipped_count = 0
+    warnings: list[str] = []
 
     for txn in transactions:
         # The skip decision comes first, ahead of dedup, matching
@@ -173,28 +186,47 @@ def import_transactions(
         # whose claim is that a CSV import and an API sync of the same
         # transaction now resolve identically.
         resolution = None
-        if rules is not None:
+        booking = None
+        if v2 is not None:
+            booking = _classify_and_book(
+                txn, v2.rules, v2.categories, v2.ledger, contra_account,
+            )
+            if booking.skip:
+                rule_skipped_count += 1
+                continue
+        elif rules is not None:
             resolution = rule_engine.resolve(txn, rules)
             if resolution.skip:
                 rule_skipped_count += 1
                 continue
 
-        content_hash = compute_transaction_hash(
-            txn.date.isoformat(), abs(txn.amount), txn.payee,
-        )
+        payee = txn.payee
+        if booking is not None and booking.cls.payee:
+            payee = booking.cls.payee
+        hashes = dedup_hashes(txn.date.isoformat(), txn.amount, txn.payee, payee)
 
-        if content_hash in ledger_hashes:
+        if any(content_hash in ledger_hashes for content_hash in hashes):
             content_skipped_count += 1
             continue
 
         if db_conn is not None:
             from istota.money.db import is_content_hash_synced
-            if is_content_hash_synced(db_conn, content_hash):
+            if any(is_content_hash_synced(db_conn, h) for h in hashes):
                 content_skipped_count += 1
                 continue
+        content_hash = hashes[0]
 
         entry_contra = contra_account
-        if resolution is None:
+        narration = txn.notes or txn.category or "Imported transaction"
+        tags: tuple[str, ...] = ()
+        if booking is not None:
+            posting_account, entry_contra = booking.posting, booking.contra
+            narration = booking.cls.notes or narration
+            tags = booking.cls.tags
+            warning = missing_category_warning(booking.cls, v2.categories)
+            if warning and warning not in warnings:
+                warnings.append(warning)
+        elif resolution is None:
             if txn.category:
                 # Was two arms, both resolving the same way for the builtin map
                 # every caller passes (ISSUE-426).
@@ -220,12 +252,13 @@ def import_transactions(
 
         entry = format_beancount_transaction(
             txn_date=txn.date,
-            payee=txn.payee,
-            narration=txn.notes or txn.category or "Imported transaction",
+            payee=payee,
+            narration=narration,
             posting_account=posting_account,
             contra_account=entry_contra,
             amount=txn.amount,
             metadata={"id": new_txn_id()},
+            tags=tags,
         )
         entries.append(entry)
         content_hashes.append(content_hash)
@@ -245,12 +278,16 @@ def import_transactions(
         }
         if rules is not None:
             result["rule_skipped_count"] = rule_skipped_count
+        if warnings:
+            result["warnings"] = warnings
         return result
 
     # The staging file is written only after the append: dedup reads
     # `imports/` as part of the ledger, so one left by a failed append made
     # every retry skip rows nothing had booked (ISSUE-1030).
-    append_to_ledger(ledger_path, entries)
+    opened = append_to_ledger(
+        ledger_path, entries, open_accounts=posting_accounts(entries),
+    )
 
     # Track imported hashes in DB
     if content_hashes and db_conn is not None:
@@ -273,6 +310,10 @@ def import_transactions(
         "content_skipped_count": content_skipped_count,
         "message": f"Imported {len(entries)} transactions to ledger",
     }
+    if opened:
+        result["accounts_opened"] = opened
+    if warnings:
+        result["warnings"] = warnings
     write_audit_copy(
         ledger_path, f"{source_name}_import_{timestamp}.beancount",
         header + "\n\n".join(entries) + "\n", result, "staging_file",

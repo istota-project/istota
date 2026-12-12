@@ -1925,11 +1925,11 @@ def _rules_test(ctx, args) -> int:
             f"--tag: at most {rule_engine.MAX_PREVIEW_TAGS} entries",
         )
 
-    from istota.money.core.transactions import load_import_rules
+    from istota.money.core.transactions import load_import_rules_v1_view
 
     # The v1 rules this ledger's run is given (the v2 rules turned back into
     # v1 until this verb moves to v2), and the ids that would not compile.
-    compiled, dropped = load_import_rules(ctx.db_path, args.ledger, args.source)
+    compiled, dropped = load_import_rules_v1_view(ctx.db_path, args.ledger, args.source)
     if compiled is None:
         # `None` is not "no rules": it says the one-time migration has not
         # completed, so an import still resolves from the legacy maps. A
