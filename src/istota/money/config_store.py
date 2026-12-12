@@ -7366,6 +7366,10 @@ def has_monarch_data(db_path: Path | str) -> bool:
 
 _CONVERSION_SENTINEL = "monarch_category_conversion_at"
 _CONVERSION_BACKUP = "monarch_category_conversion_backup"
+# The existing categories the conversion changed, as they were before it:
+# category id -> {"account", "ledger_accounts" (ledger -> account, or None for
+# no row), "updated_at" (the conversion's write, to tell a later edit)}.
+_CONVERSION_CATEGORY_BACKUP = "monarch_category_conversion_category_backup"
 _MIGRATED_ORIGIN = "migrated"
 # A new transfer category has no account `suggest_account` can propose. The
 # seed's own `Transfer` account is the household default until the user picks
@@ -8072,9 +8076,44 @@ def _prepare_conversion(conn: sqlite3.Connection, plan: Any) -> dict:
     }
 
 
+def _conversion_category_backup(conn: sqlite3.Connection) -> dict[str, dict]:
+    raw = _meta_value(conn, _CONVERSION_CATEGORY_BACKUP)
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _record_category_before(
+    conn: sqlite3.Connection, backup: dict[str, dict], cid: int, ledgers, now: str,
+) -> None:
+    """Keep what the conversion is about to change on an existing category.
+    A category an earlier conversion recorded keeps its first prior state."""
+    record = backup.setdefault(str(cid), {})
+    if "account" not in record:
+        found = conn.execute(
+            "SELECT account FROM money_categories WHERE id = ?", (cid,),
+        ).fetchone()
+        record["account"] = found["account"] if found is not None else None
+    prior = record.setdefault("ledger_accounts", {})
+    for ledger in ledgers:
+        if ledger in prior:
+            continue
+        found = conn.execute(
+            "SELECT account FROM category_ledger_accounts WHERE category_id = ? AND ledger = ?",
+            (cid, ledger),
+        ).fetchone()
+        prior[ledger] = found["account"] if found is not None else None
+    record["updated_at"] = now
+
+
 def _apply_conversion(conn: sqlite3.Connection, prepared: dict) -> dict:
     now = _iso_now()
     backup = _conversion_backup(conn)
+    category_backup = _conversion_category_backup(conn)
     real: dict[int, int] = {}
     created: list[int] = []
     updated: list[int] = []
@@ -8084,6 +8123,7 @@ def _apply_conversion(conn: sqlite3.Connection, prepared: dict) -> dict:
             created.append(cid)
         else:
             cid = entry["category_id"]
+            _record_category_before(conn, category_backup, cid, entry["ledger_accounts"], now)
             conn.execute(
                 "UPDATE money_categories SET account = ?, updated_at = ? WHERE id = ?",
                 (entry["account"], now, cid),
@@ -8110,6 +8150,10 @@ def _apply_conversion(conn: sqlite3.Connection, prepared: dict) -> dict:
     conn.execute(
         "INSERT OR REPLACE INTO schema_meta(key, value) VALUES (?, ?)",
         (_CONVERSION_BACKUP, json.dumps(backup, ensure_ascii=False)),
+    )
+    conn.execute(
+        "INSERT OR REPLACE INTO schema_meta(key, value) VALUES (?, ?)",
+        (_CONVERSION_CATEGORY_BACKUP, json.dumps(category_backup, ensure_ascii=False)),
     )
     conn.execute(
         "INSERT OR REPLACE INTO schema_meta(key, value) VALUES (?, ?)",
@@ -8182,9 +8226,12 @@ def convert_monarch_category_rules(
 def revert_monarch_category_conversion(db_path: Path | str) -> dict:
     """Put back every rule the conversion rewrote, in one transaction.
 
-    The categories it created stay. Refuses (`ConversionConflict`) for a rule
-    edited or deleted since the conversion, naming it, and raises
-    `ValueError` when there is nothing to revert.
+    The categories it created stay. An existing category it changed gets its
+    default account and ledger accounts back, unless it was edited since,
+    when it is left as the user made it and listed in `categories_kept`.
+    Refuses (`ConversionConflict`) for a rule edited or deleted since the
+    conversion, naming it, and raises `ValueError` when there is nothing to
+    revert.
     """
     init_db(db_path)
     with _connect(db_path) as conn:
@@ -8209,12 +8256,54 @@ def revert_monarch_category_conversion(db_path: Path | str) -> dict:
                 "WHERE id = ?",
                 (json.dumps(record["actions"], ensure_ascii=False), now, int(key)),
             )
+        kept = _restore_categories(conn, _conversion_category_backup(conn), now)
         conn.execute(
-            "DELETE FROM schema_meta WHERE key IN (?, ?)",
-            (_CONVERSION_BACKUP, _CONVERSION_SENTINEL),
+            "DELETE FROM schema_meta WHERE key IN (?, ?, ?)",
+            (_CONVERSION_BACKUP, _CONVERSION_SENTINEL, _CONVERSION_CATEGORY_BACKUP),
         )
-        logger.info("monarch category conversion reverted: %d rules", len(backup))
-        return {"restored": len(backup)}
+        logger.info(
+            "monarch category conversion reverted: %d rules, %d categories kept",
+            len(backup), len(kept),
+        )
+        return {"restored": len(backup), "categories_kept": kept}
+
+
+def _restore_categories(
+    conn: sqlite3.Connection, backup: dict[str, dict], now: str,
+) -> list[int]:
+    """Put back each category the conversion changed; the ids of those edited
+    since (or deleted), which are left alone."""
+    kept: list[int] = []
+    for key in sorted(backup, key=int):
+        record = backup[key]
+        cid = int(key)
+        found = conn.execute(
+            "SELECT updated_at FROM money_categories WHERE id = ?", (cid,),
+        ).fetchone()
+        if found is None:
+            continue
+        if found["updated_at"] != record.get("updated_at"):
+            kept.append(cid)
+            continue
+        if record.get("account") is not None:
+            conn.execute(
+                "UPDATE money_categories SET account = ?, updated_at = ? WHERE id = ?",
+                (record["account"], now, cid),
+            )
+        for ledger, account in (record.get("ledger_accounts") or {}).items():
+            if account is None:
+                conn.execute(
+                    "DELETE FROM category_ledger_accounts WHERE category_id = ? AND ledger = ?",
+                    (cid, ledger),
+                )
+            else:
+                conn.execute(
+                    "INSERT INTO category_ledger_accounts(category_id, ledger, account) "
+                    "VALUES (?, ?, ?) ON CONFLICT(category_id, ledger) "
+                    "DO UPDATE SET account = excluded.account",
+                    (cid, ledger, account),
+                )
+    return kept
 
 
 # =============================================================================

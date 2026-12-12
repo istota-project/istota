@@ -5324,6 +5324,33 @@ class TestMonarchCategoryConversionApply:
         with pytest.raises(ValueError):
             cs.revert_monarch_category_conversion(db_path)
 
+    def test_revert_puts_an_existing_categorys_accounts_back(self, tmp_path):
+        db_path = conversion_db(tmp_path)
+        monarch_book_rule(db_path, "Groceries", "Expenses:Personal-Expense")
+        groceries_id = seed_category_for(db_path, "Groceries")
+        before = cs.get_category(db_path, groceries_id)
+        plan = cs.convert_monarch_category_rules(db_path)
+        entry_named(plan, "Groceries")["account"] = "Expenses:Food:Market"
+        apply_proposal(db_path, plan)
+        converted = cs.get_category(db_path, groceries_id)
+        assert converted["account"] == "Expenses:Food:Market"
+        assert converted["ledger_accounts"]["studio"] == "Expenses:Personal-Expense"
+        cs.revert_monarch_category_conversion(db_path)
+        after = cs.get_category(db_path, groceries_id)
+        assert (after["account"], after["ledger_accounts"]) == (
+            before["account"], before["ledger_accounts"],
+        )
+
+    def test_revert_keeps_a_category_edited_since_the_conversion(self, tmp_path):
+        db_path = conversion_db(tmp_path)
+        monarch_book_rule(db_path, "Groceries", "Expenses:Personal-Expense")
+        groceries_id = seed_category_for(db_path, "Groceries")
+        apply_proposal(db_path)
+        cs.update_category(db_path, groceries_id, account="Expenses:Food:Edited")
+        result = cs.revert_monarch_category_conversion(db_path)
+        assert result["categories_kept"] == [groceries_id]
+        assert cs.get_category(db_path, groceries_id)["account"] == "Expenses:Food:Edited"
+
     def test_revert_refuses_a_rule_edited_since_the_conversion(self, tmp_path):
         db_path = conversion_db(tmp_path)
         rule = monarch_book_rule(db_path, "Studio Rent", "Expenses:Rent")
