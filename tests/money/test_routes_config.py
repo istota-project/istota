@@ -1235,7 +1235,10 @@ class TestTransactionRuleTest:
         body = self._test(client, description="GITHUB INC 123", payee="x", amount="-12.50")
         cls = body["classification"]
         assert (cls["payee"], cls["tags"]) == ("GitHub", ["business"])
-        assert body["booking"] == {"posting": "Expenses:Biz:Software", "contra": None}
+        assert body["booking"] == {
+            "posting": "Expenses:Biz:Software", "contra": None,
+            "contra_source": "import_default",
+        }
         (line,) = [t for t in body["trace"] if t["rule_id"] == rule["id"]]
         assert line["outcome"] == "applied"
         assert [s["outcome"] for s in line["slots"]] == ["applied"] * 3
@@ -1400,6 +1403,18 @@ class TestTransactionRuleCoverage:
     def test_an_unknown_field_is_a_400(self, ctx, client):
         self._seed(ctx)
         assert client.get(f"{RULES}/coverage?field=payee").status_code == 400
+
+    def test_it_answers_what_the_skill_and_cli_answer(self, ctx, client):
+        from istota.money.core.transactions import rule_coverage
+
+        self._seed(ctx)
+        for query, kwargs in (
+            ("field=category", {}),
+            ("field=account&limit=1&profile=biz", {"field": "account", "limit": 1,
+                                                    "profile": "biz"}),
+        ):
+            body = client.get(f"{RULES}/coverage?{query}").json()
+            assert body == {"status": "ok", **rule_coverage(ctx.db_path, **kwargs)}
 
     def test_a_value_booked_through_a_category_names_it(self, ctx, client):
         from istota.money import config_store
@@ -1611,6 +1626,18 @@ class TestTransactionRulePreview:
         })
         assert resp.status_code == 400
         assert "Zq7" not in resp.text
+
+    def test_it_answers_what_the_skill_and_cli_answer(self, ctx, client):
+        from istota.money.core.transactions import rule_preview
+
+        _seed_synced(ctx)
+        conditions = [{"field": "description", "op": "contains", "value": "acme cloud"}]
+        body = client.post(f"{RULES}/preview", json={
+            "source": "monarch-api", "conditions": conditions,
+        }).json()
+        assert body == {"status": "ok", **rule_preview(
+            ctx.db_path, source="monarch-api", conditions=conditions,
+        )}
 
 
 class TestTransactionRuleVocabulary:

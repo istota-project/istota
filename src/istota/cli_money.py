@@ -18,6 +18,7 @@ from typing import Any
 from istota.money import config_store, rule_clauses
 from istota.money.core import categories as category_model
 from istota.money.core import rules as rule_engine
+from istota.money.db import COVERAGE_FIELDS
 
 
 def _load_user_ctx(istota_config, user_id: str):
@@ -38,6 +39,14 @@ def _print_state(state: str, message: str) -> None:
 def _print_error(msg: str) -> int:
     print(f"error: {msg}", file=sys.stderr)
     return 2
+
+
+def _print_in_use(exc) -> int:
+    """An `InUseError` with the rule ids it names, when it names any: a tag a
+    ledger route alone names has none."""
+    if not exc.rule_ids:
+        return _print_error(str(exc))
+    return _print_error(f"{exc} (ids {', '.join(str(i) for i in exc.rule_ids)})")
 
 
 def _blocked_by_references(scan_fn, ctx, key: str) -> int | None:
@@ -1772,6 +1781,22 @@ def _add_rules(sub) -> None:
                       help="The importer the run would be, e.g. monarch-api")
     rule_clauses.add_test_arguments(test)
 
+    pv = s.add_parser(
+        "preview", help="How many recent imported rows these conditions match, with examples",
+    )
+    pv.add_argument("--user", "-u", required=True)
+    pv.add_argument("--source", required=True,
+                    help="Importer name, e.g. monarch-api; '' is any source")
+    rule_clauses.add_when_argument(pv)
+
+    cov = s.add_parser(
+        "coverage", help="The source values recent imports carried, and what each posted to",
+    )
+    cov.add_argument("--user", "-u", required=True)
+    cov.add_argument("--field", choices=COVERAGE_FIELDS, default="category")
+    cov.add_argument("--limit", type=int, default=500)
+    cov.add_argument("--profile", help="One Monarch profile's rows; '' the profile-less ones")
+
 
 def _rule_changes(args, *, creating: bool) -> dict[str, Any]:
     """The scalar rule fields this argv names, and only those."""
@@ -1824,6 +1849,20 @@ def _rules_dispatch(args, istota_config) -> int:
         print(json.dumps({"status": "ok", **report}, indent=2, ensure_ascii=False))
         return 0
 
+    if a == "preview":
+        answer = rule_clauses.preview_rule(ctx.db_path, source=args.source, when=args.when)
+        print(json.dumps({"status": "ok", **answer}, indent=2, ensure_ascii=False))
+        return 0
+
+    if a == "coverage":
+        from istota.money.core.transactions import rule_coverage
+
+        answer = rule_coverage(
+            ctx.db_path, field=args.field, limit=args.limit, profile=args.profile,
+        )
+        print(json.dumps({"status": "ok", **answer}, indent=2, ensure_ascii=False))
+        return 0
+
     return _print_error(f"unknown rules action: {a}")
 
 
@@ -1874,21 +1913,21 @@ def _add_categories(sub) -> None:
     ar.add_argument("--id", type=int, required=True, dest="category_id")
     ar.add_argument("--undo", action="store_true", help="Unarchive it")
 
+    rm = s.add_parser("delete", help="Delete a category no rule uses")
+    rm.add_argument("--user", "-u", required=True)
+    rm.add_argument("--id", type=int, required=True, dest="category_id")
+
+    imp = s.add_parser("import-accounts", help="One category per account open in a ledger")
+    imp.add_argument("--user", "-u", required=True)
+    imp.add_argument("--ledger", required=True)
+    imp.add_argument("--account", action="append", required=True, dest="accounts",
+                     help="An account open in that ledger, repeatable")
+
 
 def _add_ledger_account_flag(p: argparse.ArgumentParser) -> None:
     p.add_argument("--ledger-account", action="append", default=[],
                    metavar="LEDGER=ACCOUNT",
                    help="The account this category books to in one ledger, repeatable")
-
-
-def _ledger_accounts(pairs: list[str]) -> dict[str, str]:
-    out: dict[str, str] = {}
-    for index, pair in enumerate(pairs, start=1):
-        ledger, separator, account = pair.partition("=")
-        if not separator:
-            raise ValueError(f"--ledger-account {index}: expected LEDGER=ACCOUNT")
-        out[ledger.strip().lower()] = account.strip()
-    return out
 
 
 def _categories_dispatch(args, istota_config) -> int:
@@ -1905,7 +1944,7 @@ def _categories_dispatch(args, istota_config) -> int:
     if a == "add":
         fields: dict[str, Any] = {
             "name": args.name, "group_name": args.group, "kind": args.kind,
-            "ledger_accounts": _ledger_accounts(args.ledger_account),
+            "ledger_accounts": category_model.parse_ledger_account_flags(args.ledger_account),
         }
         account = args.account
         if account is None:
@@ -1929,11 +1968,9 @@ def _categories_dispatch(args, istota_config) -> int:
             if value is not None:
                 fields[key] = value
         if args.ledger_account or args.clear_ledger_account:
-            ledgers = dict(current["ledger_accounts"])
-            ledgers.update(_ledger_accounts(args.ledger_account))
-            for ledger in args.clear_ledger_account:
-                ledgers.pop(ledger.strip().lower(), None)
-            fields["ledger_accounts"] = ledgers
+            fields["ledger_accounts"] = category_model.changed_ledger_accounts(
+                current["ledger_accounts"], args.ledger_account, args.clear_ledger_account,
+            )
         row = config_store.update_category(ctx.db_path, args.category_id, **fields)
         if row is None:
             return _print_error(f"no category with id {args.category_id}")
@@ -1947,6 +1984,29 @@ def _categories_dispatch(args, istota_config) -> int:
         if row is None:
             return _print_error(f"no category with id {args.category_id}")
         _print_state("unarchived" if args.undo else "archived", f"category id={row['id']}")
+        return 0
+
+    if a == "delete":
+        try:
+            removed = config_store.delete_category(ctx.db_path, args.category_id)
+        except config_store.InUseError as exc:
+            return _print_in_use(exc)
+        _print_state("removed" if removed else "noop", f"category id={args.category_id}")
+        return 0
+
+    if a == "import-accounts":
+        try:
+            created, skipped = config_store.import_categories_from_ledger(
+                ctx.db_path, ctx.ledgers or [], args.ledger, args.accounts,
+            )
+        except (config_store.LedgerNotFoundError, config_store.LedgerUnreadableError) as exc:
+            return _print_error(str(exc))
+        _print_state(
+            "created" if created else "noop",
+            f"{len(created)} categories, skipped {len(skipped)}",
+        )
+        for row in skipped:
+            print(json.dumps(row, ensure_ascii=False))
         return 0
 
     return _print_error(f"unknown categories action: {a}")
@@ -1965,6 +2025,18 @@ def _add_tags(sub) -> None:
     add.add_argument("--name", required=True, help="Stored lowercased")
     add.add_argument("--color", choices=category_model.TAG_COLORS)
     add.add_argument("--description", help="Shown in the tag picker")
+
+    up = s.add_parser("update", help="Change a tag; unnamed fields are kept")
+    up.add_argument("--user", "-u", required=True)
+    up.add_argument("--name", required=True, help="The tag to change")
+    up.add_argument("--rename", help="A new name; refused while a rule adds the tag")
+    up.add_argument("--color", choices=category_model.TAG_COLORS)
+    up.add_argument("--description")
+
+    ar = s.add_parser("archive", help="Hide a tag from pickers; rules keep it")
+    ar.add_argument("--user", "-u", required=True)
+    ar.add_argument("--name", required=True)
+    ar.add_argument("--undo", action="store_true", help="Unarchive it")
 
     rm = s.add_parser("remove", help="Delete a tag no rule adds")
     rm.add_argument("--user", "-u", required=True)
@@ -1992,19 +2064,36 @@ def _tags_dispatch(args, istota_config) -> int:
         _print_state("created", f"tag name={row['name']}")
         return 0
 
+    if a in ("update", "archive"):
+        tag = config_store.get_tag_by_name(ctx.db_path, args.name)
+        if tag is None:
+            return _print_error(f"no tag named {args.name}")
+        if a == "archive":
+            fields: dict[str, Any] = {"archived": not args.undo}
+            state = "unarchived" if args.undo else "archived"
+        else:
+            named = {"name": args.rename, "color": args.color, "description": args.description}
+            fields = {key: value for key, value in named.items() if value is not None}
+            if not fields:
+                return _print_error("name at least one field to change")
+            state = "updated"
+        try:
+            row = config_store.update_tag(ctx.db_path, tag["id"], **fields)
+        except config_store.InUseError as exc:
+            return _print_in_use(exc)
+        _print_state(state, f"tag name={row['name']}")
+        return 0
+
     if a == "remove":
         name = category_model.validate_tag_name(args.name)
-        tag = next(
-            (t for t in config_store.list_tags(ctx.db_path) if t["name"] == name), None,
-        )
+        tag = config_store.get_tag_by_name(ctx.db_path, name)
         if tag is None:
             _print_state("noop", f"tag name={name}")
             return 0
         try:
             config_store.delete_tag(ctx.db_path, tag["id"])
         except config_store.InUseError as exc:
-            ids = ", ".join(str(i) for i in exc.rule_ids)
-            return _print_error(f"{exc} (ids {ids})")
+            return _print_in_use(exc)
         _print_state("removed", f"tag name={name}")
         return 0
 
@@ -2242,7 +2331,7 @@ def _import_account_fields(args) -> dict[str, Any]:
         if value is not None:
             fields[key] = value
     if args.ledger_account is not None:
-        fields["ledgers"] = _ledger_accounts(args.ledger_account)
+        fields["ledgers"] = category_model.parse_ledger_account_flags(args.ledger_account)
     return fields
 
 

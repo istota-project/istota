@@ -484,6 +484,7 @@ def track_monarch_transactions_batch(
 # from an HTTP query string, and interpolating it into the SQL is the whole
 # injection surface.
 _COVERAGE_COLUMNS = {"category": "src_category", "account": "src_account"}
+COVERAGE_FIELDS = tuple(_COVERAGE_COLUMNS)
 
 
 def _profile_scope(profile: str | None) -> tuple[str, tuple[str, ...]]:

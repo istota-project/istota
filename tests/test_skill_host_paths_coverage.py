@@ -157,6 +157,15 @@ REGISTRY: dict[tuple[str, str, str], Entry] = {
     ("money", "monarch-category-map.set", "profile"): Entry(
         NOT_A_PATH, note="a Monarch profile name",
     ),
+    ("money", "transaction-rules.coverage", "profile"): Entry(
+        NOT_A_PATH, note="a Monarch profile name",
+    ),
+    ("money", "monarch-profiles.add", "ledger"): Entry(
+        NOT_A_PATH, note="a ledger name, stored on the profile",
+    ),
+    ("money", "monarch-profiles.update", "ledger"): Entry(
+        NOT_A_PATH, note="a ledger name, stored on the profile",
+    ),
     ("nextcloud", "user.search", "item_type"): Entry(
         NOT_A_PATH, note="a sharee item type; the help names 'file' as its default",
     ),

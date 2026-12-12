@@ -1565,9 +1565,10 @@ def rule_test_report(
 
     `booking` is None when the transaction is skipped in that ledger. Its
     contra is None when no rule set one: the fallback is the import's (a
-    profile's `default_account`, a file's `--account`). `dropped` names the
-    rules that would not compile, since a dropped skip imports a transaction
-    the user excluded on purpose.
+    profile's `default_account`, a file's `--account`), and `contra_source`
+    says which of the two applies, so a null is not read as a defect.
+    `dropped` names the rules that would not compile, since a dropped skip
+    imports a transaction the user excluded on purpose.
     """
     from .categories import category_label
 
@@ -1577,7 +1578,11 @@ def rule_test_report(
         posting, contra = book_accounts(
             cls, txn, ledger=ledger, categories=categories, fallback_contra="",
         )
-        booking = {"posting": posting, "contra": contra or None}
+        booking = {
+            "posting": posting,
+            "contra": contra or None,
+            "contra_source": "rule" if contra else "import_default",
+        }
     category = categories.get(cls.category_id) if cls.category_id is not None else None
     return {
         "classification": {

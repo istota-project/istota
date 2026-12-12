@@ -461,6 +461,96 @@ def run_rule_test(db_path, txn: NormalizedTransaction, *, ledger: str, source: s
     )
 
 
+RULE_PREVIEW_SCAN = 500
+RULE_PREVIEW_EXAMPLES = 10
+
+
+def rule_preview(db_path, *, source: str, conditions) -> dict:
+    """How many recent rows an unsaved rule's conditions match, with examples.
+
+    The rows are the newest of Monarch's synced rows and the transaction
+    store's imported rows together. Only `source` and `conditions` decide a
+    match, so no actions are taken. The one implementation behind the HTTP
+    preview, `istota money rules preview` and the skill's `transaction-rules
+    preview`. Raises `ValueError` (with a field path) for a bad condition.
+    Reads stored rows and writes nothing.
+    """
+    from istota.money import db as money_db
+    from . import rules as rule_engine
+
+    compiled = rule_engine.compile_conditions(conditions)
+    candidate = rule_engine.CompiledRuleV2(
+        rule=rule_engine.RuleV2(
+            id=0, name="", source=source, priority=rule_engine.DEFAULT_PRIORITY,
+            enabled=True, origin="", note="", conditions=compiled, actions=(),
+        ),
+        conditions=compiled,
+    )
+    # `get_db` alone would create an empty file with no tables.
+    money_db.init_db(db_path)
+    with money_db.get_db(db_path) as conn:
+        rows = money_db.get_recent_source_rows(conn, limit=RULE_PREVIEW_SCAN)
+        rows += money_db.get_recent_imported_rows(conn, limit=RULE_PREVIEW_SCAN)
+    rows.sort(key=lambda txn: txn.date, reverse=True)
+    rows = rows[:RULE_PREVIEW_SCAN]
+    matched = [
+        txn for txn in rows
+        if (not source or txn.raw.get("source") == source)
+        and rule_engine.matches_v2(candidate, txn)
+    ]
+    return {
+        "matched": len(matched),
+        "scanned": len(rows),
+        "examples": [
+            {
+                "date": txn.date.isoformat(),
+                "payee": txn.payee,
+                "amount": txn.amount,
+                "posted_account": txn.raw.get("posted_account"),
+            }
+            for txn in matched[:RULE_PREVIEW_EXAMPLES]
+        ],
+    }
+
+
+def rule_coverage(
+    db_path, *, field: str = "category", limit: int = 500, profile: str | None = None,
+) -> dict:
+    """Distinct source values recent imports carried, and what each posted to.
+
+    `profile` None reads every profile; `''` reads the rows a profile-less
+    sync wrote. `untraced`, the rows with no source category, is present only
+    for `field='category'`, since it says nothing about the account column.
+    The one implementation behind the HTTP coverage card, `istota money rules
+    coverage` and the skill's `transaction-rules coverage`. Raises
+    `ValueError` for an unknown field.
+    """
+    from istota.money import config_store
+    from istota.money import db as money_db
+    from .categories import category_label
+
+    # `get_db` alone would create an empty file and no tables, and a money DB
+    # from before `_migrate_monarch_synced_columns` has no `profile` column.
+    money_db.init_db(db_path)
+    with money_db.get_db(db_path) as conn:
+        values = money_db.get_source_value_coverage(
+            conn, field=field, limit=limit, profile=profile,
+        )
+        untraced = (
+            money_db.get_untraced_synced_count(conn, profile=profile)
+            if field == "category"
+            else None
+        )
+    categories = config_store.load_categories(db_path)
+    for value in values:
+        category = categories.get(value["category_id"])
+        value["category_label"] = category_label(category) if category else None
+    answer: dict = {"field": field, "values": values}
+    if untraced is not None:
+        answer["untraced"] = untraced
+    return answer
+
+
 def load_import_rules_for_ledgers(db_path, ledger_names, source: str) -> dict:
     """`load_import_rules` per ledger for a **profile** loop, keyed by name.
 

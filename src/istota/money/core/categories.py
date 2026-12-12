@@ -183,6 +183,33 @@ def validate_ledger_account(account: Any, field: str) -> str:
     return _account(account, field, "Expenses:Business:Software")
 
 
+def parse_ledger_account_flags(pairs: list[str]) -> dict[str, str]:
+    """Repeated ``--ledger-account LEDGER=ACCOUNT`` flags as a map, keys lowercased.
+
+    Shared by `istota money categories` and the skill's `categories`. The
+    store validates the accounts; a refusal here names the flag by position.
+    """
+    out: dict[str, str] = {}
+    for index, pair in enumerate(pairs, start=1):
+        ledger, separator, account = pair.partition("=")
+        if not separator:
+            raise ValueError(f"--ledger-account {index}: expected LEDGER=ACCOUNT")
+        out[ledger.strip().lower()] = account.strip()
+    return out
+
+
+def changed_ledger_accounts(
+    current: dict[str, str], set_pairs: list[str], clear: list[str],
+) -> dict[str, str]:
+    """A category's ledger map after ``--ledger-account`` and
+    ``--clear-ledger-account``: the stored map with those set and cleared."""
+    ledgers = dict(current)
+    ledgers.update(parse_ledger_account_flags(set_pairs))
+    for ledger in clear:
+        ledgers.pop(ledger.strip().lower(), None)
+    return ledgers
+
+
 def validate_category_fields(fields: dict) -> dict:
     """Validate a complete category and return it normalized.
 

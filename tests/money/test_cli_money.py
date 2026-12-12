@@ -1070,7 +1070,10 @@ class TestTransactionRules:
         assert cls["payee"] == "GitHub"
         assert cls["category_label"] == "Food › Groceries"
         assert cls["tags"] == ["business", "software"]
-        assert body["booking"] == {"posting": "Expenses:Food:Groceries", "contra": None}
+        assert body["booking"] == {
+            "posting": "Expenses:Food:Groceries", "contra": None,
+            "contra_source": "import_default",
+        }
         assert rule_id in [h["rule_id"] for h in cls["hits"]]
         assert any(
             line["rule_id"] == rule_id and line["outcome"] == "applied"
@@ -1257,6 +1260,113 @@ class TestCategories:
         assert len(rows) == len(config_store.list_categories(patched_loader.db_path))
         assert {"id", "label", "kind", "account", "rule_count"} <= set(rows[0])
 
+    def test_delete_refuses_while_a_rule_uses_it(self, patched_loader):
+        _, out, _ = _run([
+            "money", "categories", "add", "--user", "u1",
+            "--name", "Dining", "--group", "Food", "--kind", "expense",
+        ])
+        category_id = self._created_id(out)
+        _run([
+            "money", "rules", "add", "--user", "u1", "--source", "",
+            "--when", "payee:iexact:Corner Cafe", "--then", "category:Food › Dining",
+        ])
+        rule_id = config_store.list_transaction_rules(
+            patched_loader.db_path, origin="user",
+        )[0]["id"]
+        rc, _, err = _run([
+            "money", "categories", "delete", "--user", "u1", "--id", str(category_id),
+        ])
+        assert rc == 2
+        assert "used by 1 rule" in err and str(rule_id) in err
+
+        config_store.delete_transaction_rule(patched_loader.db_path, rule_id)
+        rc, out, _ = _run([
+            "money", "categories", "delete", "--user", "u1", "--id", str(category_id),
+        ])
+        assert rc == 0
+        assert f"STATE: removed category id={category_id}" in out
+        rc, out, _ = _run([
+            "money", "categories", "delete", "--user", "u1", "--id", str(category_id),
+        ])
+        assert "STATE: noop" in out
+
+    def test_import_accounts_from_a_ledger(self, patched_loader):
+        ledger = patched_loader.data_dir / "ledgers" / "personal.beancount"
+        ledger.parent.mkdir(parents=True, exist_ok=True)
+        ledger.write_text(
+            "2026-01-01 open Expenses:Dining:Lunch USD\n"
+            "2026-01-01 open Expenses:Food:Groceries USD\n"
+        )
+        patched_loader.ledgers = [{"name": "personal", "path": ledger}]
+        rc, out, err = _run([
+            "money", "categories", "import-accounts", "--user", "u1",
+            "--ledger", "Personal",
+            "--account", "Expenses:Dining:Lunch", "--account", "Expenses:Food:Groceries",
+        ])
+        assert rc == 0, err
+        assert "STATE: created 1 categories, skipped 1" in out
+
+        rc, _, err = _run([
+            "money", "categories", "import-accounts", "--user", "u1",
+            "--ledger", "personal", "--account", "Expenses:Never:Opened",
+        ])
+        assert rc == 2
+        assert "not open" in err
+
+
+class TestRulePreviewAndCoverage:
+    """``istota money rules preview|coverage``, the web routes' answers."""
+
+    def _seed(self, ctx):
+        from istota.money.db import get_db, init_db, track_monarch_transactions_batch
+
+        init_db(ctx.db_path)
+        with get_db(ctx.db_path) as conn:
+            track_monarch_transactions_batch(conn, [
+                {"id": "a", "amount": -29.99, "merchant": "ACME CLOUD INC",
+                 "txn_date": "2026-07-01", "src_category": "Software",
+                 "src_source": "monarch-api", "posted_account": "Expenses:Software"},
+                {"id": "b", "amount": -12.0, "merchant": "Corner Cafe",
+                 "txn_date": "2026-07-04", "src_category": "Restaurants",
+                 "src_source": "monarch-api", "posted_account": "Expenses:Food"},
+            ], profile="biz")
+
+    def test_preview(self, patched_loader):
+        from istota.money.core.transactions import rule_preview
+
+        self._seed(patched_loader)
+        rc, out, err = _run([
+            "money", "rules", "preview", "--user", "u1", "--source", "",
+            "--when", "description:contains:acme",
+        ])
+        assert rc == 0, err
+        body = json.loads(out)
+        assert (body["matched"], body["scanned"]) == (1, 2)
+        assert body == {"status": "ok", **rule_preview(
+            patched_loader.db_path, source="",
+            conditions=[{"field": "description", "op": "contains", "value": "acme"}],
+        )}
+
+    def test_preview_names_a_bad_clause(self, patched_loader):
+        rc, _, err = _run([
+            "money", "rules", "preview", "--user", "u1", "--source", "",
+            "--when", "amount:eq:Zq7",
+        ])
+        assert rc == 2
+        assert "--when 1:" in err and "Zq7" not in err
+
+    def test_coverage(self, patched_loader):
+        from istota.money.core.transactions import rule_coverage
+
+        self._seed(patched_loader)
+        rc, out, err = _run([
+            "money", "rules", "coverage", "--user", "u1", "--profile", "biz",
+        ])
+        assert rc == 0, err
+        body = json.loads(out)
+        assert {v["value"] for v in body["values"]} == {"Software", "Restaurants"}
+        assert body == {"status": "ok", **rule_coverage(patched_loader.db_path, profile="biz")}
+
 
 class TestTags:
     """``istota money tags``."""
@@ -1299,6 +1409,41 @@ class TestTags:
         assert "used by 1 rule" in err
         assert str(rule_id) in err
         assert "travel" in {t["name"] for t in config_store.list_tags(patched_loader.db_path)}
+
+    def test_update_and_archive(self, patched_loader):
+        _run(["money", "tags", "add", "--user", "u1", "--name", "travel", "--color", "info"])
+        rc, out, err = _run([
+            "money", "tags", "update", "--user", "u1", "--name", "Travel",
+            "--description", "Trips",
+        ])
+        assert rc == 0, err
+        assert "STATE: updated tag name=travel" in out
+        tag = {t["name"]: t for t in config_store.list_tags(patched_loader.db_path)}["travel"]
+        assert (tag["color"], tag["description"]) == ("info", "Trips")
+
+        rc, out, _ = _run(["money", "tags", "archive", "--user", "u1", "--name", "travel"])
+        assert rc == 0
+        assert "STATE: archived tag name=travel" in out
+        rc, out, _ = _run([
+            "money", "tags", "archive", "--user", "u1", "--name", "travel", "--undo",
+        ])
+        assert "STATE: unarchived tag name=travel" in out
+
+        rc, _, err = _run(["money", "tags", "archive", "--user", "u1", "--name", "nowhere"])
+        assert rc == 2
+        assert "nowhere" in err
+
+        rc, _, err = _run(["money", "tags", "update", "--user", "u1", "--name", "travel"])
+        assert rc == 2
+        assert "at least one field" in err
+
+    def test_a_refusal_naming_only_a_ledger_route_lists_no_empty_ids(self, patched_loader):
+        exc = config_store.InUseError([], ["business"])
+        err = io.StringIO()
+        with redirect_stderr(err):
+            assert cli_money._print_in_use(exc) == 2
+        assert "ledger route" in err.getvalue()
+        assert "(ids" not in err.getvalue()
 
 
 class TestLedgers:

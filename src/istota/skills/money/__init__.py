@@ -462,6 +462,367 @@ def cmd_categories_list(args):
     })
 
 
+def _store_error(exc: Exception) -> dict:
+    """A store refusal as an envelope, with what it points at.
+
+    ``field`` is the path a `ValueError` names; an `InUseError` adds the rules
+    (and ledger routes) still naming the row, so the model can go to them.
+    """
+    from istota.money import config_store
+
+    envelope = {"status": "error", "error": str(exc)}
+    field = getattr(exc, "field", None)
+    if field:
+        envelope["field"] = field
+    if isinstance(exc, config_store.InUseError):
+        envelope["rule_ids"] = exc.rule_ids
+        if exc.ledgers:
+            envelope["ledgers"] = exc.ledgers
+    return envelope
+
+
+def cmd_transaction_rules_preview(args):
+    """How many recent imported rows these conditions match, before saving."""
+    _, _, ctx, err = _resolve_context()
+    if err:
+        _output(err)
+        return
+    from istota.money import rule_clauses
+
+    try:
+        answer = rule_clauses.preview_rule(ctx.db_path, source=args.source, when=args.when)
+    except ValueError as exc:
+        _output({"status": "error", "error": str(exc)})
+        return
+    _output({"status": "ok", **answer})
+
+
+def cmd_transaction_rules_coverage(args):
+    _, _, ctx, err = _resolve_context()
+    if err:
+        _output(err)
+        return
+    from istota.money.core.transactions import rule_coverage
+
+    try:
+        answer = rule_coverage(
+            ctx.db_path, field=args.field, limit=args.limit, profile=args.profile,
+        )
+    except ValueError as exc:
+        _output({"status": "error", "error": str(exc)})
+        return
+    _output({"status": "ok", **answer})
+
+
+def cmd_categories_add(args):
+    _, _, ctx, err = _resolve_context()
+    if err:
+        _output(err)
+        return
+    from istota.money import config_store
+    from istota.money.core import categories as category_model
+
+    try:
+        fields = {
+            "name": args.name, "group_name": args.group, "kind": args.kind,
+            "ledger_accounts": category_model.parse_ledger_account_flags(args.ledger_account),
+        }
+        account = args.account
+        if account is None:
+            account = category_model.suggest_account(args.kind, args.group, args.name)
+        if account is not None:
+            fields["account"] = account
+        if args.note is not None:
+            fields["note"] = args.note
+        category = config_store.create_category(ctx.db_path, **fields)
+    except ValueError as exc:
+        _output(_store_error(exc))
+        return
+    _output({"status": "ok", "state": "created", "category": category})
+
+
+def cmd_categories_update(args):
+    """Change what the argv names; everything else keeps its stored value."""
+    _, _, ctx, err = _resolve_context()
+    if err:
+        _output(err)
+        return
+    from istota.money import config_store
+    from istota.money.core import categories as category_model
+
+    missing = {"status": "error", "error": f"no category with id {args.category_id}"}
+    current = config_store.get_category(ctx.db_path, args.category_id)
+    if current is None:
+        _output(missing)
+        return
+    fields = {
+        key: getattr(args, flag)
+        for flag, key in (("name", "name"), ("group", "group_name"), ("kind", "kind"),
+                          ("account", "account"), ("note", "note"))
+        if getattr(args, flag) is not None
+    }
+    try:
+        if args.ledger_account or args.clear_ledger_account:
+            fields["ledger_accounts"] = category_model.changed_ledger_accounts(
+                current["ledger_accounts"], args.ledger_account, args.clear_ledger_account,
+            )
+        category = config_store.update_category(ctx.db_path, args.category_id, **fields)
+    except ValueError as exc:
+        _output(_store_error(exc))
+        return
+    if category is None:
+        _output(missing)
+        return
+    _output({"status": "ok", "state": "updated", "category": category})
+
+
+def cmd_categories_archive(args):
+    _, _, ctx, err = _resolve_context()
+    if err:
+        _output(err)
+        return
+    from istota.money import config_store
+
+    category = config_store.archive_category(
+        ctx.db_path, args.category_id, archived=not args.undo,
+    )
+    if category is None:
+        _output({"status": "error", "error": f"no category with id {args.category_id}"})
+        return
+    state = "unarchived" if args.undo else "archived"
+    _output({"status": "ok", "state": state, "category": category})
+
+
+def cmd_categories_delete(args):
+    """Refused while a rule uses the category; the refusal names those rules."""
+    _, _, ctx, err = _resolve_context()
+    if err:
+        _output(err)
+        return
+    from istota.money import config_store
+
+    try:
+        removed = config_store.delete_category(ctx.db_path, args.category_id)
+    except config_store.InUseError as exc:
+        _output(_store_error(exc))
+        return
+    _output({
+        "status": "ok", "state": "removed" if removed else "noop", "id": args.category_id,
+    })
+
+
+def cmd_categories_import_accounts(args):
+    _, _, ctx, err = _resolve_context()
+    if err:
+        _output(err)
+        return
+    from istota.money import config_store
+
+    try:
+        created, skipped = config_store.import_categories_from_ledger(
+            ctx.db_path, ctx.ledgers or [], args.ledger, args.accounts,
+        )
+    except (config_store.LedgerNotFoundError, config_store.LedgerUnreadableError,
+            ValueError) as exc:
+        _output(_store_error(exc))
+        return
+    _output({"status": "ok", "created": created, "skipped": skipped})
+
+
+def cmd_tags_list(args):
+    _, _, ctx, err = _resolve_context()
+    if err:
+        _output(err)
+        return
+    from istota.money import config_store
+
+    _output({
+        "status": "ok",
+        "tags": config_store.list_tags(ctx.db_path, include_archived=not args.active_only),
+    })
+
+
+def cmd_tags_add(args):
+    _, _, ctx, err = _resolve_context()
+    if err:
+        _output(err)
+        return
+    from istota.money import config_store
+
+    named = {"name": args.name, "color": args.color, "description": args.description}
+    try:
+        tag = config_store.create_tag(
+            ctx.db_path, **{key: value for key, value in named.items() if value is not None},
+        )
+    except ValueError as exc:
+        _output(_store_error(exc))
+        return
+    _output({"status": "ok", "state": "created", "tag": tag})
+
+
+def _change_tag(args, fields: dict, state: str) -> None:
+    from istota.money import config_store
+
+    _, _, ctx, err = _resolve_context()
+    if err:
+        _output(err)
+        return
+    try:
+        tag = config_store.get_tag_by_name(ctx.db_path, args.name)
+        if tag is None:
+            _output({"status": "error", "error": f"no tag named {args.name}"})
+            return
+        tag = config_store.update_tag(ctx.db_path, tag["id"], **fields)
+    except ValueError as exc:
+        _output(_store_error(exc))
+        return
+    _output({"status": "ok", "state": state, "tag": tag})
+
+
+def cmd_tags_update(args):
+    """Change what the argv names. A rename is refused while a rule adds the
+    tag, since rules name a tag by its name."""
+    named = {"name": args.rename, "color": args.color, "description": args.description}
+    fields = {k: v for k, v in named.items() if v is not None}
+    if not fields:
+        _output({"status": "error", "error": "name at least one field to change"})
+        return
+    _change_tag(args, fields, "updated")
+
+
+def cmd_tags_archive(args):
+    _change_tag(
+        args, {"archived": not args.undo}, "unarchived" if args.undo else "archived",
+    )
+
+
+def cmd_tags_delete(args):
+    """Refused while a rule adds the tag or a ledger route names it."""
+    _, _, ctx, err = _resolve_context()
+    if err:
+        _output(err)
+        return
+    from istota.money import config_store
+
+    try:
+        tag = config_store.get_tag_by_name(ctx.db_path, args.name)
+        removed = tag is not None and config_store.delete_tag(ctx.db_path, tag["id"])
+    except ValueError as exc:
+        _output(_store_error(exc))
+        return
+    _output({"status": "ok", "state": "removed" if removed else "noop", "name": args.name})
+
+
+# Monarch profiles. A profile's include tags are a gate over its sync (with
+# any set, a row must carry one); exclude tags are `skip` rules, written with
+# `transaction-rules set`, so they have no flag here.
+
+
+def _profile_with_include_tags(db_path, profile: dict) -> dict:
+    from istota.money import config_store
+
+    filters = config_store.get_tag_filters(db_path, profile["name"])
+    return {**profile, "include_tags": filters["include"]}
+
+
+def _find_profile(db_path, name: str) -> dict | None:
+    from istota.money import config_store
+
+    return next(
+        (p for p in config_store.list_monarch_profiles(db_path) if p["name"] == name), None,
+    )
+
+
+def _profile_fields(args) -> dict:
+    return {
+        key: getattr(args, key)
+        for key in ("ledger", "lookback_days", "default_account", "recategorize_account")
+        if getattr(args, key) is not None
+    }
+
+
+def cmd_monarch_profiles_list(args):  # noqa: ARG001
+    _, _, ctx, err = _resolve_context()
+    if err:
+        _output(err)
+        return
+    from istota.money import config_store
+
+    _output({
+        "status": "ok",
+        "profiles": [
+            _profile_with_include_tags(ctx.db_path, p)
+            for p in config_store.list_monarch_profiles(ctx.db_path)
+        ],
+        "global_include_tags": config_store.get_tag_filters(ctx.db_path, None)["include"],
+    })
+
+
+def cmd_monarch_profiles_add(args):
+    _, _, ctx, err = _resolve_context()
+    if err:
+        _output(err)
+        return
+    from istota.money import config_store
+
+    try:
+        config_store.upsert_monarch_profile(
+            ctx.db_path, args.name, create_only=True, **_profile_fields(args),
+        )
+        for tag in args.include_tag:
+            config_store.add_tag_filter(ctx.db_path, args.name, "include", tag)
+    except ValueError as exc:
+        _output(_store_error(exc))
+        return
+    profile = _find_profile(ctx.db_path, args.name)
+    _output({
+        "status": "ok", "state": "created",
+        "profile": _profile_with_include_tags(ctx.db_path, profile),
+    })
+
+
+def cmd_monarch_profiles_update(args):
+    """Change what the argv names. Not an upsert: an unknown name is refused."""
+    _, _, ctx, err = _resolve_context()
+    if err:
+        _output(err)
+        return
+    from istota.money import config_store
+
+    if _find_profile(ctx.db_path, args.name) is None:
+        _output({"status": "error", "error": f"no monarch profile named {args.name}"})
+        return
+    try:
+        _, state = config_store.upsert_monarch_profile(
+            ctx.db_path, args.name, **_profile_fields(args),
+        )
+        for tag in args.include_tag:
+            if config_store.add_tag_filter(ctx.db_path, args.name, "include", tag) != "noop":
+                state = "updated"
+        for tag in args.drop_include_tag:
+            if config_store.remove_tag_filter(ctx.db_path, args.name, "include", tag):
+                state = "updated"
+    except ValueError as exc:
+        _output(_store_error(exc))
+        return
+    profile = _find_profile(ctx.db_path, args.name)
+    _output({
+        "status": "ok", "state": state,
+        "profile": _profile_with_include_tags(ctx.db_path, profile),
+    })
+
+
+def cmd_monarch_profiles_remove(args):
+    _, _, ctx, err = _resolve_context()
+    if err:
+        _output(err)
+        return
+    from istota.money import config_store
+
+    removed = config_store.delete_monarch_profile(ctx.db_path, args.name)
+    _output({"status": "ok", "state": "removed" if removed else "noop", "name": args.name})
+
+
 def cmd_import_csv(args):
     cli_args = ["import-csv", args.file, "--account", args.account]
     if args.tag:
@@ -1109,13 +1470,125 @@ def build_parser():
                            help="The importer the run would be, e.g. monarch-api")
     rule_clauses.add_test_arguments(p_tr_test)
 
+    p_tr_preview = tr_sub.add_parser(
+        "preview",
+        help="How many recent imported rows these conditions match, with examples; "
+             "writes nothing",
+    )
+    p_tr_preview.add_argument("--source", required=True,
+                              help="Importer name, e.g. monarch-api; '' is any source")
+    rule_clauses.add_when_argument(p_tr_preview)
+
+    from istota.money.db import COVERAGE_FIELDS
+
+    p_tr_cov = tr_sub.add_parser(
+        "coverage",
+        help="The source values recent imports carried, what each posted to, "
+             "and how many rows carried none",
+    )
+    p_tr_cov.add_argument("--field", choices=COVERAGE_FIELDS, default="category")
+    p_tr_cov.add_argument("--limit", type=int, default=500, help="Most values returned")
+    p_tr_cov.add_argument("--profile",
+                          help="One Monarch profile's rows; '' the profile-less ones")
+
+    from istota.money.core.categories import KINDS, TAG_COLORS
+
     p_cat = sub.add_parser(
-        "categories", help="Read the categories rules classify into",
+        "categories", help="Read and change the categories rules classify into",
     )
     cat_sub = p_cat.add_subparsers(dest="categories_action")
     p_cat_list = cat_sub.add_parser("list", help="Every category with its label and account")
     p_cat_list.add_argument("--active-only", action="store_true",
                             help="Leave out archived ones")
+
+    def ledger_account_flag(p):
+        p.add_argument("--ledger-account", action="append", default=[],
+                       metavar="LEDGER=ACCOUNT",
+                       help="The account this category books to in one ledger, repeatable")
+
+    p_cat_add = cat_sub.add_parser("add", help="Create a category")
+    p_cat_add.add_argument("--name", required=True)
+    p_cat_add.add_argument("--group", default="", help="The group above it; empty for none")
+    p_cat_add.add_argument("--kind", required=True, choices=KINDS)
+    p_cat_add.add_argument(
+        "--account",
+        help="Default account; omitted, Expenses:GROUP:NAME or Income:GROUP:NAME "
+             "is suggested (a transfer needs one)",
+    )
+    p_cat_add.add_argument("--note")
+    ledger_account_flag(p_cat_add)
+
+    p_cat_up = cat_sub.add_parser("update", help="Change a category; unnamed fields are kept")
+    p_cat_up.add_argument("--id", type=int, required=True, dest="category_id")
+    p_cat_up.add_argument("--name")
+    p_cat_up.add_argument("--group")
+    p_cat_up.add_argument("--kind", choices=KINDS)
+    p_cat_up.add_argument("--account", help="New bookings only; booked entries are not moved")
+    p_cat_up.add_argument("--note")
+    ledger_account_flag(p_cat_up)
+    p_cat_up.add_argument("--clear-ledger-account", action="append", default=[],
+                          metavar="LEDGER", help="Drop one ledger's account, repeatable")
+
+    p_cat_ar = cat_sub.add_parser("archive", help="Hide a category from pickers; rules keep it")
+    p_cat_ar.add_argument("--id", type=int, required=True, dest="category_id")
+    p_cat_ar.add_argument("--undo", action="store_true", help="Unarchive it")
+
+    p_cat_rm = cat_sub.add_parser("delete", help="Delete a category no rule uses")
+    p_cat_rm.add_argument("--id", type=int, required=True, dest="category_id")
+
+    p_cat_imp = cat_sub.add_parser(
+        "import-accounts", help="One category per account open in a ledger",
+    )
+    p_cat_imp.add_argument("--ledger", required=True)
+    p_cat_imp.add_argument("--account", action="append", required=True, dest="accounts",
+                           help="An account open in that ledger, repeatable")
+
+    p_tag = sub.add_parser("tags", help="Read and change the tags rules write onto entries")
+    tag_sub = p_tag.add_subparsers(dest="tags_action")
+    p_tag_list = tag_sub.add_parser("list", help="Every tag")
+    p_tag_list.add_argument("--active-only", action="store_true",
+                            help="Leave out archived ones")
+    p_tag_add = tag_sub.add_parser("add", help="Create a tag")
+    p_tag_add.add_argument("--name", required=True, help="Stored lowercased")
+    p_tag_add.add_argument("--color", choices=TAG_COLORS)
+    p_tag_add.add_argument("--description",
+                           help="What the tag means; the classifier reads it as guidance")
+    p_tag_up = tag_sub.add_parser("update", help="Change a tag; unnamed fields are kept")
+    p_tag_up.add_argument("--name", required=True, help="The tag to change")
+    p_tag_up.add_argument("--rename", help="A new name; refused while a rule adds the tag")
+    p_tag_up.add_argument("--color", choices=TAG_COLORS)
+    p_tag_up.add_argument("--description")
+    p_tag_ar = tag_sub.add_parser("archive", help="Hide a tag from pickers; rules keep it")
+    p_tag_ar.add_argument("--name", required=True)
+    p_tag_ar.add_argument("--undo", action="store_true", help="Unarchive it")
+    p_tag_rm = tag_sub.add_parser("delete", help="Delete a tag no rule adds")
+    p_tag_rm.add_argument("--name", required=True)
+
+    p_mp = sub.add_parser(
+        "monarch-profiles", help="Read and change the Monarch sync profiles",
+    )
+    mp_sub = p_mp.add_subparsers(dest="monarch_profiles_action")
+    mp_sub.add_parser("list", help="Every profile with its ledger and include tags")
+    for action, action_help in (
+        ("add", "Create a profile; --ledger is required"),
+        ("update", "Change a profile; unnamed fields are kept"),
+    ):
+        p_mp_write = mp_sub.add_parser(action, help=action_help)
+        p_mp_write.add_argument("--name", required=True)
+        p_mp_write.add_argument("--ledger", help="The ledger this profile syncs into")
+        p_mp_write.add_argument("--lookback-days", type=int)
+        p_mp_write.add_argument("--default-account",
+                                help="The contra account when no rule books one")
+        p_mp_write.add_argument("--recategorize-account")
+        p_mp_write.add_argument(
+            "--include-tag", action="append", default=[], metavar="TAG",
+            help="Sync only rows carrying one of these Monarch tags, repeatable",
+        )
+        if action == "update":
+            p_mp_write.add_argument("--drop-include-tag", action="append", default=[],
+                                    metavar="TAG", help="Remove an include tag, repeatable")
+    p_mp_rm = mp_sub.add_parser("remove", help="Delete a profile")
+    p_mp_rm.add_argument("--name", required=True)
 
     sub.add_parser(
         "debug-monarch",
@@ -1404,7 +1877,23 @@ def commands() -> dict:
         "transaction-rules set": cmd_transaction_rules_set,
         "transaction-rules test": cmd_transaction_rules_test,
         "transaction-rules delete": cmd_transaction_rules_delete,
+        "transaction-rules preview": cmd_transaction_rules_preview,
+        "transaction-rules coverage": cmd_transaction_rules_coverage,
         "categories list": cmd_categories_list,
+        "categories add": cmd_categories_add,
+        "categories update": cmd_categories_update,
+        "categories archive": cmd_categories_archive,
+        "categories delete": cmd_categories_delete,
+        "categories import-accounts": cmd_categories_import_accounts,
+        "tags list": cmd_tags_list,
+        "tags add": cmd_tags_add,
+        "tags update": cmd_tags_update,
+        "tags archive": cmd_tags_archive,
+        "tags delete": cmd_tags_delete,
+        "monarch-profiles list": cmd_monarch_profiles_list,
+        "monarch-profiles add": cmd_monarch_profiles_add,
+        "monarch-profiles update": cmd_monarch_profiles_update,
+        "monarch-profiles remove": cmd_monarch_profiles_remove,
         "monarch-category-map list": cmd_monarch_category_map_list,
         "monarch-category-map set": cmd_monarch_category_map_set,
         "invoice generate": cmd_invoice_generate,
@@ -1444,6 +1933,8 @@ def commands() -> dict:
 GROUP_ACTION_DEST = {
     "transaction-rules": "transaction_rules_action",
     "categories": "categories_action",
+    "tags": "tags_action",
+    "monarch-profiles": "monarch_profiles_action",
     "monarch-category-map": "category_map_action",
     "invoice": "invoice_command",
     "invoice review": "invoice_review_command",

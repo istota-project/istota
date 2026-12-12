@@ -202,17 +202,34 @@ def write_rule(
         raise ValueError(clause_message(exc, when=bool(when), then=bool(then))) from exc
 
 
+def preview_rule(db_path: Path | str, *, source: str, when: Sequence[str]) -> dict:
+    """`transactions.rule_preview` over `--when` clauses, for `rules preview`
+    and the skill's `transaction-rules preview`. A refusal names the clause by
+    position, as `write_rule`'s do."""
+    from istota.money.core.transactions import rule_preview
+
+    try:
+        conditions = [parse_when(text, i) for i, text in enumerate(when)]
+        return rule_preview(db_path, source=source, conditions=conditions)
+    except ValueError as exc:
+        raise ValueError(clause_message(exc, then=False)) from exc
+
+
+def add_when_argument(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--when", action="append", default=[], metavar="FIELD:OP:VALUE",
+        help="A condition, repeatable; all must match "
+             "(description:contains:GITHUB, amount:between:10..50)",
+    )
+
+
 def add_clause_arguments(parser: argparse.ArgumentParser) -> None:
     """The rule-writing flags `rules add|update` and `transaction-rules set` share.
 
     No argparse defaults on the scalars: an unset flag is left out, so a
     create takes the store's default and an update keeps the stored value.
     """
-    parser.add_argument(
-        "--when", action="append", default=[], metavar="FIELD:OP:VALUE",
-        help="A condition, repeatable; all must match "
-             "(description:contains:GITHUB, amount:between:10..50)",
-    )
+    add_when_argument(parser)
     parser.add_argument(
         "--then", action="append", default=[], metavar="TYPE[:ARG]",
         help="An action, repeatable: skip[:LEDGER], rename:PAYEE, category:LABEL, "
