@@ -45,6 +45,7 @@ _IDS_BACKFILLED_SENTINEL_KEY = "money_ids_backfilled_at"
 _DEFAULT_LEDGER_SENTINEL_KEY = "money_default_ledger_seeded_at"
 _DEFAULT_LEDGER_FILENAME = "main.beancount"
 _BUNDLED_LEDGER_LABEL = "<bundled:istota.money:data/main.beancount.tmpl>"
+_DEFAULT_LEDGER_SECTION = "default_ledger"
 
 
 def _config_search_dirs(ctx: UserContext) -> list[Path]:
@@ -464,6 +465,13 @@ def seed_default_ledger(ctx: UserContext) -> dict | None:
       drop-in still triggers seeding on a subsequent boot.
     * Defaults file unreadable — return without writing the sentinel,
       so fixing the file unblocks seeding.
+    * Defaults file fails ``bean-check`` — the new file is removed and no
+      sentinel written; the refusal is remembered against the file, so it is
+      checked again only once the file changes.
+
+    The file is written by ``ledger_files.create_ledger``: created
+    ``O_EXCL | O_NOFOLLOW`` in the ledgers folder, never over a file or
+    through a link at ``main.beancount``.
 
     Resolution order: ``{data_dir}/config/main.beancount`` →
     ``{data_dir.parent}/config/main.beancount`` → bundled
@@ -501,23 +509,38 @@ def seed_default_ledger(ctx: UserContext) -> dict | None:
         )
         return None
 
-    ledger_text, source_label = resolved
-
-    ledgers_dir.mkdir(parents=True, exist_ok=True)
-    target = ledgers_dir / _DEFAULT_LEDGER_FILENAME
-    if target.exists():
-        # Defensive: we already passed the .beancount-presence check, but
-        # something raced us. Burn the sentinel and bail rather than
-        # overwrite the user's file.
-        _try_write_ledger_sentinel(db_path)
+    _ledger_text, source_label = resolved
+    source_path = Path(source_label)
+    if source_label != _BUNDLED_LEDGER_LABEL and _rejection_still_stands(
+        db_path, _DEFAULT_LEDGER_SECTION, source_path,
+    ):
         return None
 
+    from istota.money import ledger_files  # noqa: PLC0415 - import cycle
+
     try:
-        target.write_text(ledger_text, encoding="utf-8")
+        target = ledger_files.create_ledger(
+            ctx, _DEFAULT_LEDGER_FILENAME.removesuffix(".beancount"), starter=True,
+        )
+    except ledger_files.LedgerCheckError as exc:
+        # No sentinel, so fixing the override seeds; remembered against the
+        # file so an unedited one is not re-checked on every money call.
+        if source_label != _BUNDLED_LEDGER_LABEL:
+            _remember_rejection(db_path, _DEFAULT_LEDGER_SECTION, source_path, exc)
+        logger.warning(
+            "money_default_ledger_check_failed source=%s errors=%d",
+            source_label, len(exc.errors),
+        )
+        return None
+    except (ledger_files.LedgerExistsError, ValueError):
+        # Something put a file at the name since the presence check above.
+        # Burn the sentinel and leave it; the exclusive create never overwrites.
+        _try_write_ledger_sentinel(db_path)
+        return None
     except OSError as exc:
         logger.warning(
-            "money_default_ledger_write_failed path=%s error=%s",
-            target, exc,
+            "money_default_ledger_write_failed data_dir=%s error=%s",
+            data_dir, exc,
         )
         return None
 

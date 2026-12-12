@@ -307,6 +307,16 @@ function mockCredentialRoutes(url: string, method: string, body: any): unknown |
 const MOCK_EMPTY_MONEY = process.env.VITE_MOCK_EMPTY === 'money';
 
 /**
+ * The stored imported transactions. The import mock keeps them (the review
+ * queue, reclassify, accept) and the rule mock reads and rewrites them when a
+ * rule is applied to existing rows: two handlers, one store.
+ */
+const mockImportedRows: any[] = [];
+
+/** A category's label and account, set by the categories mock that owns them. */
+let mockCategoryInfo: (id: number) => { label: string; account: string } | null = () => null;
+
+/**
  * `VITE_MOCK_LATENCY_MS=1500` holds every mock response that long. Off
  * localhost a load finishes inside the loader's fade-in, so without it the page
  * loader (ISSUE-752) and every other loading state cannot be looked at.
@@ -3688,6 +3698,9 @@ const accountsResp = {
     { account: 'Expenses:Pets:Vet', balance: '0.00 USD' },
     { account: 'Income:Rental', balance: '0.00 USD' },
     { account: 'Income:Salary', balance: '0.00 USD' },
+    // What the import page's account picker offers for a new card.
+    { account: 'Liabilities:Card:Daily', balance: '0.00 USD' },
+    { account: 'Liabilities:Card:Travel', balance: '0.00 USD' },
   ],
 };
 
@@ -13022,9 +13035,17 @@ const handlers: MockHandler[] = [
         const perPage = Number(q.get('per_page') || 100);
         const page = Number(q.get('page') || 1);
         const start = (page - 1) * perPage;
+        // An entry booked from an imported transaction carries its id, matched
+        // on the entry's `id:` as the server matches it against its bookings.
+        const importedId = (entryId: string) =>
+          mockImportedRows.find((r) =>
+            r.bookings.some((b: any) => b.entry_id === entryId && b.state !== 'removed'),
+          )?.id ?? null;
         return {
           status: 'ok',
-          transactions: rows.slice(start, start + perPage),
+          transactions: rows
+            .slice(start, start + perPage)
+            .map((t) => ({ ...t, imported_id: importedId(t.id) })),
           total: rows.length,
           page,
           per_page: perPage,
@@ -16570,6 +16591,10 @@ const handlers: MockHandler[] = [
         )
         .map((r) => r.id);
     const label = (c: MockCategory) => (c.group_name ? `${c.group_name} › ${c.name}` : c.name);
+    mockCategoryInfo = (id) => {
+      const c = categories.find((x) => x.id === id);
+      return c ? { label: label(c), account: c.account } : null;
+    };
     const view = (c: MockCategory) => ({
       ...c,
       label: label(c),
@@ -17400,6 +17425,94 @@ const handlers: MockHandler[] = [
         rules.push(row);
         return { status: 'ok', rule: row };
       }
+      // Apply a rule to stored imported rows: the rows it reaches that the
+      // user did not classify, with the slots its actions fill rewritten.
+      const applyMatch = path.match(/^\/transaction-rules\/(\d+)\/apply$/);
+      if (applyMatch && method === 'POST') {
+        const id = Number(applyMatch[1]);
+        const row = rules.find((r) => r.id === id);
+        if (!row) return { __status: 404, status: 'error', error: `rule ${id} not found` };
+        const dryRun = body?.dry_run !== false;
+        const side = (t: any) => ({
+          category_id: t.category_id,
+          category_label: t.category_label,
+          tags: [...t.tags],
+          payee: t.payee,
+        });
+        const inScope = mockImportedRows.filter(
+          (t) => t.class_method !== 'user' && (!row.source || row.source === t.source),
+        );
+        const changes: any[] = [];
+        for (const t of inScope) {
+          if (!row.enabled) break;
+          const matched = ruleMatches(row, {
+            description: t.description,
+            payee: t.payee ?? '',
+            category: t.src_category,
+            subcategory: t.src_subcategory,
+            type: t.src_type,
+            account: t.source_account,
+            notes: t.notes ?? '',
+            tags: t.tags,
+            amount: Number(t.amount),
+            source: t.source,
+          });
+          if (!matched) continue;
+          const after = side(t);
+          for (const a of row.actions) {
+            if (a.type === 'rename') after.payee = a.payee;
+            if (a.type === 'category') {
+              const cat = categories.find((c) => c.id === a.category_id);
+              after.category_id = a.category_id;
+              after.category_label = cat ? label(cat) : null;
+            }
+            if (a.type === 'tags') after.tags = [...new Set([...after.tags, ...a.add])];
+          }
+          if (JSON.stringify(after) === JSON.stringify(side(t))) continue;
+          changes.push({
+            id: t.id,
+            date: t.date,
+            description: t.description,
+            amount: t.amount,
+            before: side(t),
+            after,
+          });
+          if (!dryRun) {
+            Object.assign(t, after, {
+              class_method: 'rule',
+              rule_ids: [id],
+              review_flags: t.review_flags.filter(
+                (f: string) => !['model', 'model_unsure', 'uncategorized'].includes(f),
+              ),
+              updated_at: now(),
+            });
+          }
+        }
+        return {
+          status: 'ok',
+          rule_id: id,
+          dry_run: dryRun,
+          in_scope: inScope.length,
+          changed: changes.length,
+          changes: changes.slice(0, 20),
+          booking: dryRun
+            ? null
+            : {
+                appended: 0,
+                replaced: changes.length,
+                unchanged: 0,
+                removed: 0,
+                held: 0,
+                adopted: 0,
+                diverged: 0,
+                waiting_duplicates: 0,
+                archived: {},
+                missing: {},
+                failed: {},
+                warnings: [],
+              },
+        };
+      }
       const ruleMatch = path.match(/^\/transaction-rules\/(\d+)$/);
       if (ruleMatch) {
         const id = Number(ruleMatch[1]);
@@ -17695,7 +17808,35 @@ const handlers: MockHandler[] = [
       const path = parsed.pathname.slice(PREFIX.length);
 
       if (path === '/profiles' && method === 'GET') return { status: 'ok', profiles };
+      if (path === '/profiles' && method === 'POST') {
+        const name = String(body?.name ?? '').trim();
+        if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(name)) {
+          return { __status: 400, status: 'error', error: 'name is not valid', field: 'name' };
+        }
+        if (profiles.some((p) => p.name === name)) {
+          return { __status: 409, status: 'error', error: 'name is taken', field: 'name' };
+        }
+        const profile = {
+          id: Math.max(0, ...profiles.map((p) => p.id)) + 1,
+          name,
+          ledger: String(body?.ledger ?? 'main'),
+          lookback_days: body?.lookback_days ?? null,
+          default_account: body?.default_account ?? null,
+          recategorize_account: body?.recategorize_account ?? null,
+          recategorized: 0,
+        };
+        profiles.push(profile);
+        filters[name] = { include: [], exclude: [] };
+        return { status: 'ok', state: 'created', profile };
+      }
       const match = path.match(/^\/profiles\/([^/]+)$/);
+      if (match && method === 'DELETE') {
+        const at = profiles.findIndex((p) => p.name === decodeURIComponent(match[1]));
+        if (at < 0) return { status: 'ok', removed: false };
+        delete filters[profiles[at].name];
+        profiles.splice(at, 1);
+        return { status: 'ok', removed: true };
+      }
       if (match && method === 'PUT') {
         const profile = profiles.find((p) => p.name === decodeURIComponent(match[1]));
         if (!profile) return { __status: 400, status: 'error', error: 'unknown monarch profile' };
@@ -17739,6 +17880,1348 @@ const handlers: MockHandler[] = [
             exclude: Array.isArray(body?.exclude) ? body.exclude : [],
           };
           return { status: 'ok' };
+        }
+      }
+      return undefined;
+    };
+  })(),
+
+  // Ledgers, ledger routes, import accounts and the transaction import
+  // (/money/settings/ledgers, /money/transactions/import). Two ledgers in use,
+  // `main` taking everything and `business` taking #business, plus an archived
+  // one. An upload stages one synthetic batch of about 60 rows with invented
+  // merchants that reaches every preview state: rule rows into one ledger and
+  // into both, Fidelity-category and uncategorized rows, possible duplicates, a
+  // skipped row, two held routings, an unmapped account, a switched-off one,
+  // rows before a start date and a parse error. A filename containing
+  // `refuse` gets the staging refusal. After a commit, each read of the batch
+  // moves the classifier on by 20 rows until it is done.
+  (() => {
+    const PREFIX = '/istota/api/money';
+    const ACCOUNT_RE = /^[A-Z][A-Za-z0-9-]*(?::[A-Z0-9][A-Za-z0-9-]*)+$/;
+    const LEDGER_RE = /^[a-z0-9][a-z0-9_-]{0,39}$/;
+    const SOURCE = 'fidelity-fullview-csv';
+    const isoNow = () => new Date().toISOString();
+    const refuse = (error: string, field?: string, status = 400) => ({
+      __status: status,
+      status: 'error',
+      error,
+      ...(field ? { field } : {}),
+    });
+
+    type Settings = {
+      takes: 'all' | 'tagged' | 'none';
+      tag: string;
+      default_contra: string;
+      hold_model_routing: boolean;
+      archived_at: string | null;
+    };
+    const files = ['main', 'business', 'archive-2024'];
+    const settings: Record<string, Settings> = {
+      main: {
+        takes: 'all',
+        tag: '',
+        default_contra: '',
+        hold_model_routing: true,
+        archived_at: null,
+      },
+      business: {
+        takes: 'tagged',
+        tag: 'business',
+        default_contra: 'Equity:Owner-Contributions',
+        hold_model_routing: true,
+        archived_at: null,
+      },
+      'archive-2024': {
+        takes: 'none',
+        tag: '',
+        default_contra: '',
+        hold_model_routing: true,
+        archived_at: '2026-01-15T09:00:00Z',
+      },
+    };
+    const settingsOf = (name: string): Settings =>
+      (settings[name] ??= {
+        takes: 'none',
+        tag: '',
+        default_contra: '',
+        hold_model_routing: true,
+        archived_at: null,
+      });
+    const activeFiles = () => files.filter((f) => !settingsOf(f).archived_at);
+    // The header's picker reads the shared `ledgers` fixture; keep it in step.
+    const syncHeader = () => {
+      ledgers.ledgers = activeFiles();
+    };
+    syncHeader();
+
+    type Account = {
+      id: number;
+      source: string;
+      source_account: string;
+      label: string;
+      starts_on: string | null;
+      monarch_account: string;
+      enabled: boolean;
+      ledgers: Record<string, string>;
+    };
+    const accounts: Account[] = [
+      {
+        id: 1,
+        source: SOURCE,
+        source_account: 'Daily Card (Example Bank)',
+        label: 'Daily card',
+        starts_on: '2026-11-01',
+        monarch_account: 'Example Daily Card',
+        enabled: true,
+        ledgers: { main: 'Liabilities:Card:Daily' },
+      },
+      {
+        id: 2,
+        source: SOURCE,
+        source_account: 'Checking (Example Credit Union)',
+        label: 'Checking',
+        starts_on: null,
+        monarch_account: '',
+        enabled: true,
+        ledgers: { main: 'Assets:Bank:Checking' },
+      },
+      {
+        id: 3,
+        source: SOURCE,
+        source_account: 'Studio Card (Example Bank)',
+        label: 'Studio card',
+        starts_on: null,
+        monarch_account: '',
+        enabled: true,
+        ledgers: { main: 'Liabilities:Card:Studio', business: 'Liabilities:Card:Studio' },
+      },
+      {
+        id: 4,
+        source: SOURCE,
+        source_account: 'Old Savings (Example Bank)',
+        label: 'Old savings',
+        starts_on: null,
+        monarch_account: '',
+        enabled: false,
+        ledgers: {},
+      },
+    ];
+    let nextAccountId = accounts.length + 1;
+    const accountView = (a: Account) => ({
+      ...a,
+      missing_ledgers: Object.keys(a.ledgers).filter((l) => !files.includes(l)),
+    });
+
+    const BOOKINGS = { booked: 0, held: 0, removed: 0, diverged: 0 };
+    function ledgersView() {
+      const order = [...activeFiles(), ...files.filter((f) => settingsOf(f).archived_at)];
+      const routing = activeFiles().some((f) => ['all', 'tagged'].includes(settingsOf(f).takes));
+      let defaultTaken = false;
+      return order.map((name) => {
+        const s = settingsOf(name);
+        const isDefault = !defaultTaken && !s.archived_at;
+        defaultTaken ||= isDefault;
+        const takes = !routing && isDefault ? 'all' : s.takes;
+        return {
+          name,
+          file: `${name}.beancount`,
+          default: isDefault,
+          archived_at: s.archived_at,
+          takes,
+          tag: s.tag,
+          default_contra: s.default_contra,
+          hold_model_routing: s.hold_model_routing,
+          counts: {
+            monarch_profiles: name === 'main' || name === 'business' ? 1 : 0,
+            import_accounts: accounts.filter((a) => a.ledgers[name]).length,
+            category_overrides: name === 'business' ? 1 : 0,
+            bookings: name === 'main' ? { ...BOOKINGS, booked: 48 } : { ...BOOKINGS },
+          },
+        };
+      });
+    }
+    function routesView() {
+      const tagNames = ['business'];
+      const routes = files
+        .filter((f) => ['all', 'tagged'].includes(settingsOf(f).takes))
+        .map((f) => {
+          const s = settingsOf(f);
+          return {
+            ledger: f,
+            takes: s.takes,
+            tag: s.tag,
+            default_contra: s.default_contra,
+            hold_model_routing: s.hold_model_routing,
+            archived_at: s.archived_at,
+            missing: false,
+            tag_archived: s.tag !== '' && !tagNames.includes(s.tag),
+          };
+        });
+      const live = routes.filter((r) => !r.archived_at);
+      const first = activeFiles()[0];
+      return {
+        status: 'ok',
+        routes,
+        default_route:
+          live.length === 0 && first
+            ? { ledger: first, takes: 'all', tag: '', default_contra: '', hold_model_routing: true }
+            : null,
+      };
+    }
+
+    // ----- the synthetic batch -----
+
+    const MERCHANTS = [
+      'CORNER GROCER',
+      'BLUE HERON CAFE',
+      'CODEHOST INC',
+      'METRO TRANSIT',
+      'PINE STREET HARDWARE',
+      'NORTHWIND UTILITIES',
+      'LUMEN STREAMING',
+      'PAPERLEAF BOOKS',
+      'QUICKFUEL 22',
+      'SUNRISE BAKERY',
+      'ORBIT MOBILE',
+      'GREENLEAF PHARMACY',
+      'HARBOR GYM',
+      'TALLY CLOUD HOSTING',
+      'MAPLE DENTAL',
+      'RIVERSIDE PARKING',
+      'CANVAS PRINT SHOP',
+      'FERN AND FIG',
+      'ATLAS AIRWAYS',
+      'NIMBUS DESIGN TOOLS',
+    ];
+    const SRC_CATEGORIES: [string, string, string][] = [
+      ['Food & Dining', 'Groceries', 'Food › Groceries'],
+      ['Food & Dining', 'Restaurants', 'Food › Restaurants'],
+      ['Auto & Transport', 'Public Transportation', 'Transport › Transit'],
+      ['Home', 'Home Improvement', 'Home › Improvement'],
+      ['Bills & Utilities', 'Utilities', 'Bills › Utilities'],
+      ['Entertainment', 'Movies & DVDs', 'Entertainment › Streaming'],
+    ];
+    const MAPPED = [
+      'Daily Card (Example Bank)',
+      'Checking (Example Credit Union)',
+      'Studio Card (Example Bank)',
+    ];
+    const UNMAPPED = 'Travel Card (Example Bank)';
+    const DISABLED = 'Old Savings (Example Bank)';
+
+    function day(i: number) {
+      const d = new Date(Date.UTC(2026, 10, 14) + (i % 27) * 86400000);
+      return d.toISOString().slice(0, 10);
+    }
+    function amount(i: number) {
+      return (-((i * 37) % 9000) / 100 - 3.25).toFixed(2);
+    }
+    const cls = (over: Record<string, unknown> = {}) => ({
+      class_method: 'seed',
+      payee: null,
+      category_id: null,
+      category_label: null,
+      tags: [] as string[],
+      notes: null,
+      skip: false,
+      skip_ledgers: [] as string[],
+      rule_ids: [] as number[],
+      ...over,
+    });
+
+    function mappedRow(i: number) {
+      const merchant = MERCHANTS[i % MERCHANTS.length];
+      const [category, subcategory, label] = SRC_CATEGORIES[i % SRC_CATEGORIES.length];
+      const base = {
+        n: i + 2,
+        date: day(i),
+        description: `${merchant} ${100 + i}`,
+        amount: amount(i),
+        source_account: MAPPED[i % MAPPED.length],
+        src_category: category,
+        src_subcategory: subcategory,
+        src_type: 'expense',
+        state: 'new',
+        duplicate_of: null as null | { kind: string; id: number },
+      };
+      const slot = i % 10;
+      if (slot === 0) {
+        return {
+          ...base,
+          classification: cls({
+            class_method: 'rule',
+            payee: merchant.split(' ')[0][0] + merchant.split(' ')[0].slice(1).toLowerCase(),
+            category_label: 'Business › Software',
+            tags: ['business'],
+            rule_ids: [11],
+          }),
+          ledgers: [
+            { ledger: 'main', held: false },
+            { ledger: 'business', held: false },
+          ],
+        };
+      }
+      if (slot === 1 || slot === 2) {
+        return {
+          ...base,
+          classification: cls({ class_method: 'rule', category_label: label, rule_ids: [12] }),
+          ledgers: [{ ledger: 'main', held: false }],
+        };
+      }
+      if (slot === 7) {
+        return {
+          ...base,
+          src_category: 'Uncategorized',
+          src_subcategory: '',
+          classification: cls({ class_method: 'none' }),
+          ledgers: [{ ledger: 'main', held: false }],
+        };
+      }
+      if (slot === 8 && i < 30) {
+        // Two rows show the held badge; a real preview holds a routing only
+        // once the classifier has proposed the tag.
+        return {
+          ...base,
+          classification: cls({ category_label: label, tags: ['business'] }),
+          ledgers: [
+            { ledger: 'main', held: false },
+            { ledger: 'business', held: true },
+          ],
+        };
+      }
+      if (slot === 9) {
+        if (i % 20 === 9) {
+          return {
+            ...base,
+            state: 'possible_duplicate',
+            duplicate_of: { kind: 'monarch', id: 900 + i },
+            classification: cls({ category_label: label }),
+            ledgers: [],
+          };
+        }
+        return {
+          ...base,
+          classification: cls({ class_method: 'rule', skip: true, rule_ids: [13] }),
+          ledgers: [],
+        };
+      }
+      return {
+        ...base,
+        classification: cls({ category_label: label }),
+        ledgers: [{ ledger: 'main', held: false }],
+      };
+    }
+
+    const MAPPED_ROWS = 52;
+    const UNMAPPED_ROWS = 6;
+    const DISABLED_ROWS = 2;
+    const BEFORE_START = 5;
+
+    function travel() {
+      return accounts.find((a) => a.source_account === UNMAPPED);
+    }
+
+    function previewFor(batch: MockBatch) {
+      const rows: any[] = [];
+      for (let i = 0; i < MAPPED_ROWS; i++) rows.push(mappedRow(i));
+      const travelAccount = travel();
+      if (travelAccount?.enabled) {
+        for (let i = 0; i < UNMAPPED_ROWS; i++) {
+          rows.push({
+            ...mappedRow(60 + i),
+            n: 60 + i,
+            source_account: UNMAPPED,
+            classification: cls({ category_label: 'Travel › Air' }),
+            ledgers: [{ ledger: 'main', held: false }],
+          });
+        }
+      }
+      const notImported: { source_account: string; label: string; rows: number }[] = [
+        { source_account: DISABLED, label: 'Old savings', rows: DISABLED_ROWS },
+      ];
+      if (travelAccount && !travelAccount.enabled) {
+        notImported.push({
+          source_account: UNMAPPED,
+          label: travelAccount.label,
+          rows: UNMAPPED_ROWS,
+        });
+      }
+      const unmapped = travelAccount
+        ? []
+        : [
+            {
+              source_account: UNMAPPED,
+              rows: UNMAPPED_ROWS,
+              first_date: '2026-11-18',
+              last_date: '2026-12-08',
+            },
+          ];
+      const duplicates = rows.filter((r) => r.state === 'possible_duplicate').length;
+      return {
+        batch_id: batch.id,
+        source: SOURCE,
+        filename: batch.filename,
+        title: 'Spending Transactions',
+        sha256: batch.sha256,
+        created_at: batch.created_at,
+        previously_imported_at: batch.previouslyImportedAt,
+        counts: {
+          unmapped: unmapped.reduce((n, a) => n + a.rows, 0),
+          not_imported: notImported.reduce((n, a) => n + a.rows, 0),
+          before_start: BEFORE_START,
+          already_imported: batch.previouslyImportedAt ? rows.length : 0,
+          possible_duplicate: duplicates,
+          new: rows.length - duplicates,
+          rows:
+            rows.length + BEFORE_START + DISABLED_ROWS + (travelAccount ? 0 : UNMAPPED_ROWS) + 1,
+          parse_errors: 1,
+          renamed_by_fidelity: 9,
+        },
+        rows,
+        unmapped_accounts: unmapped,
+        not_imported: notImported,
+        parse_errors: [{ line: 41, column: 'Amount', message: 'not an amount' }],
+        notices: [
+          '9 descriptions were rewritten by your Fidelity rules. If you edit those rules in Fidelity, later exports will describe these transactions differently; Istota’s duplicate check catches that, but rules now belong in Istota.',
+        ],
+      };
+    }
+
+    type MockBatch = {
+      id: number;
+      filename: string;
+      sha256: string;
+      state: 'staged' | 'committed' | 'undoing' | 'undone';
+      model_state: '' | 'pending' | 'running' | 'done' | 'failed';
+      created_at: string;
+      committed_at: string | null;
+      previouslyImportedAt: string | null;
+      counts: Record<string, any>;
+      model: { pending: number; done: number; failed: number; updated: number } | null;
+    };
+    const batches: MockBatch[] = [];
+    const NO_BOOKING = {
+      appended: 0,
+      replaced: 0,
+      unchanged: 0,
+      removed: 0,
+      held: 0,
+      adopted: 0,
+      diverged: 0,
+      waiting_duplicates: 0,
+      archived: {},
+      missing: {},
+      failed: {},
+      warnings: [] as string[],
+    };
+    const batchView = (b: MockBatch) => ({
+      id: b.id,
+      source: SOURCE,
+      source_label: 'Fidelity Full View',
+      filename: b.filename,
+      sha256: b.sha256,
+      state: b.state,
+      model_state: b.model_state,
+      created_at: b.created_at,
+      committed_at: b.committed_at,
+      counts: { ...b.counts, ...(b.model ? { model: b.model } : {}) },
+      model: b.model,
+    });
+
+    // Each read of a committed batch moves the classifier on by 20 rows.
+    function advance(b: MockBatch) {
+      if (!b.model || !['pending', 'running'].includes(b.model_state)) return;
+      const step = Math.min(20, b.model.pending);
+      b.model.pending -= step;
+      b.model.done += step;
+      b.model.updated += Math.round(step * 0.75);
+      b.model_state = b.model.pending > 0 ? 'running' : 'done';
+    }
+
+    // ----- stored rows: the review queue -----
+    //
+    // Seeded with rows in every review group (and two with no flag, booked
+    // from the entries `mock-1` and `mock-3` of the transactions list, so its
+    // "Classify…" item has something to open). A commit adds the batch's rows.
+
+    const LABELS: Record<string, string> = {
+      'Daily Card (Example Bank)': 'Daily card',
+      'Checking (Example Credit Union)': 'Checking',
+      'Studio Card (Example Bank)': 'Studio card',
+      'Travel Card (Example Bank)': 'Travel card',
+    };
+    const CONTRA: Record<string, string> = {
+      'Daily Card (Example Bank)': 'Liabilities:Card:Daily',
+      'Checking (Example Credit Union)': 'Assets:Bank:Checking',
+      'Studio Card (Example Bank)': 'Liabilities:Card:Studio',
+      'Travel Card (Example Bank)': 'Liabilities:Card:Travel',
+    };
+    const UNCATEGORIZED = 'Expenses:Uncategorized';
+    let nextImportedId = 1;
+
+    const booking = (ledger: string, state: string, entryId: string | null, row: any) => ({
+      ledger,
+      state,
+      entry_id: state === 'held' ? null : entryId,
+      posting_account:
+        state === 'held' ? null : (mockCategoryInfo(row.category_id)?.account ?? UNCATEGORIZED),
+      contra_account:
+        ledger === 'business'
+          ? 'Equity:Owner-Contributions'
+          : (CONTRA[row.source_account] ?? 'Liabilities:Card'),
+      booked_at: state === 'held' ? null : '2026-12-10T09:00:00Z',
+    });
+
+    function stored(over: Record<string, any>) {
+      const id = nextImportedId++;
+      const row: any = {
+        id,
+        batch_id: 0,
+        source: SOURCE,
+        source_account: 'Daily Card (Example Bank)',
+        account_label: '',
+        date: day(id * 3),
+        amount: amount(id * 7),
+        description: `EXAMPLE MERCHANT ${id}`,
+        src_category: 'Food & Dining',
+        src_subcategory: 'Groceries',
+        src_type: 'expense',
+        payee: null,
+        category_id: 1,
+        category_label: null,
+        tags: [],
+        notes: null,
+        skip: false,
+        skip_ledgers: [],
+        class_method: 'seed',
+        rule_ids: [],
+        model_state: 'done',
+        model: null,
+        review_flags: [],
+        confirmed_at: null,
+        created_at: '2026-12-10T09:00:00Z',
+        updated_at: '2026-12-10T09:00:00Z',
+        duplicate_of: null,
+        ...over,
+      };
+      row.account_label ||= LABELS[row.source_account] ?? '';
+      row.category_label =
+        row.category_id === null ? null : (mockCategoryInfo(row.category_id)?.label ?? null);
+      if (!row.bookings) {
+        row.bookings = row.review_flags.includes('possible_duplicate')
+          ? []
+          : [booking('main', 'booked', `imp-${id}-main`, row)];
+      }
+      return row;
+    }
+
+    const modelAnswer = (over: Record<string, any>) => ({
+      category_id: null,
+      tags: [],
+      payee: null,
+      keyword: null,
+      confidence: 0.85,
+      reason: '',
+      ...over,
+    });
+
+    function seedImported() {
+      mockImportedRows.length = 0;
+      nextImportedId = 1;
+      const seed = [
+        stored({
+          description: 'CORNER GROCER 118',
+          amount: '-12.50',
+          review_flags: ['possible_duplicate'],
+          duplicate_of: {
+            kind: 'monarch',
+            id: 912,
+            date: '2026-12-01',
+            description: 'Corner Grocer',
+            amount: '-12.50',
+            posted_account: 'Expenses:Food:Groceries',
+          },
+        }),
+        stored({
+          description: 'QUICKFUEL 22 PUMP 4',
+          amount: '-41.18',
+          category_id: 8,
+          src_category: 'Auto & Transport',
+          src_subcategory: 'Gas & Fuel',
+          review_flags: ['possible_duplicate'],
+          duplicate_of: {
+            kind: 'import',
+            id: 14,
+            date: '2026-11-29',
+            description: 'QUICKFUEL 22',
+            amount: '-41.18',
+          },
+        }),
+      ];
+      const held = (description: string, keyword: string, payee: string, reason: string) => {
+        const row = stored({
+          description,
+          source_account: 'Studio Card (Example Bank)',
+          src_category: 'Business Services',
+          src_subcategory: 'Software',
+          category_id: 12,
+          payee,
+          tags: ['business'],
+          class_method: 'model',
+          review_flags: ['model', 'held'],
+          model: modelAnswer({ category_id: 12, tags: ['business'], payee, keyword, reason }),
+        });
+        row.bookings = [
+          booking('main', 'booked', `imp-${row.id}-main`, row),
+          booking('business', 'held', null, row),
+        ];
+        return row;
+      };
+      seed.push(
+        held(
+          'NIMBUS DESIGN TOOLS 0042',
+          'NIMBUS DESIGN',
+          'Nimbus Design Tools',
+          'A design software subscription, likely for the studio',
+        ),
+        held(
+          'TALLY CLOUD HOSTING INV 77',
+          'TALLY CLOUD',
+          'Tally Cloud',
+          'Cloud hosting, usually a business cost',
+        ),
+        stored({
+          description: 'FERN AND FIG 0193',
+          src_category: 'Shopping',
+          src_subcategory: 'General',
+          category_id: 29,
+          class_method: 'model',
+          payee: 'Fern and Fig',
+          review_flags: ['model_unsure'],
+          model: modelAnswer({
+            category_id: 30,
+            payee: 'Fern and Fig',
+            keyword: 'FERN AND FIG',
+            confidence: 0.41,
+            reason: 'Could be a florist or a gift shop',
+          }),
+        }),
+        stored({
+          description: 'CANVAS PRINT SHOP',
+          source_account: 'Checking (Example Credit Union)',
+          src_category: 'Shopping',
+          src_subcategory: 'General',
+          category_id: 29,
+          class_method: 'model',
+          review_flags: ['model_unsure'],
+          model: modelAnswer({
+            category_id: 13,
+            keyword: 'CANVAS PRINT',
+            confidence: 0.38,
+            reason: 'Printing, personal or for the business',
+          }),
+        }),
+        stored({
+          description: 'MYSTERY VENDOR 31',
+          src_category: 'Uncategorized',
+          src_subcategory: '',
+          category_id: null,
+          class_method: 'none',
+          model_state: 'failed',
+          review_flags: ['uncategorized'],
+        }),
+        stored({
+          description: 'SQ *KIOSK 5521',
+          source_account: 'Checking (Example Credit Union)',
+          src_category: 'Uncategorized',
+          src_subcategory: '',
+          category_id: null,
+          class_method: 'none',
+          review_flags: ['uncategorized'],
+        }),
+        stored({
+          description: 'BLUE HERON CAFE 12',
+          src_subcategory: 'Restaurants',
+          category_id: 2,
+          payee: 'Blue Heron Cafe',
+          class_method: 'model',
+          review_flags: ['model'],
+          model: modelAnswer({
+            category_id: 2,
+            payee: 'Blue Heron Cafe',
+            keyword: 'BLUE HERON',
+            confidence: 0.91,
+            reason: 'A cafe',
+          }),
+        }),
+        stored({
+          description: 'LUMEN STREAMING MONTHLY',
+          src_category: 'Entertainment',
+          src_subcategory: 'Movies & DVDs',
+          category_id: 19,
+          payee: 'Lumen',
+          class_method: 'model',
+          review_flags: ['model'],
+          model: modelAnswer({
+            category_id: 19,
+            payee: 'Lumen',
+            keyword: 'LUMEN STREAMING',
+            confidence: 0.88,
+            reason: 'A video streaming subscription',
+          }),
+        }),
+        stored({
+          description: 'PAPERLEAF BOOKS 88',
+          src_category: 'Shopping',
+          src_subcategory: 'Books',
+          category_id: 20,
+          payee: 'Paperleaf Books',
+          class_method: 'model',
+          review_flags: ['model'],
+          model: modelAnswer({
+            category_id: 20,
+            payee: 'Paperleaf Books',
+            keyword: 'PAPERLEAF',
+            confidence: 0.79,
+            reason: 'A bookshop',
+          }),
+        }),
+      );
+      const edited = stored({
+        description: 'PINE STREET HARDWARE',
+        src_category: 'Home',
+        src_subcategory: 'Home Improvement',
+        category_id: 7,
+        class_method: 'rule',
+        rule_ids: [12],
+        review_flags: ['diverged'],
+      });
+      edited.bookings = [booking('main', 'diverged', `imp-${edited.id}-main`, edited)];
+      seed.push(edited);
+      const codehost = stored({
+        description: 'CODEHOST INC 4471',
+        source_account: 'Studio Card (Example Bank)',
+        src_category: 'Business Services',
+        src_subcategory: 'Software',
+        category_id: 12,
+        payee: 'Codehost',
+        tags: ['business'],
+        class_method: 'rule',
+        rule_ids: [11],
+      });
+      codehost.bookings = [
+        booking('main', 'booked', 'mock-1', codehost),
+        booking('business', 'booked', `imp-${codehost.id}-business`, codehost),
+      ];
+      const transit = stored({
+        description: 'METRO TRANSIT FARE',
+        src_category: 'Auto & Transport',
+        src_subcategory: 'Public Transportation',
+        category_id: 9,
+        payee: 'Metro Transit',
+        class_method: 'user',
+        confirmed_at: '2026-12-11T08:00:00Z',
+      });
+      transit.bookings = [booking('main', 'booked', 'mock-3', transit)];
+      seed.push(codehost, transit);
+      mockImportedRows.push(...seed);
+    }
+    seedImported();
+
+    const findImported = (id: number) => mockImportedRows.find((r) => r.id === id);
+    const notFound = (id: number) => refuse(`no imported transaction ${id}`, undefined, 404);
+
+    /** The ledgers a classification books into: main takes all, business #business. */
+    function wantedLedgers(cls: any): string[] {
+      if (cls.skip) return [];
+      const out = ['main'];
+      if (cls.tags.includes('business')) out.push('business');
+      return out.filter((l) => !cls.skip_ledgers.includes(l));
+    }
+
+    const RECLASSIFY_FIELDS = ['payee', 'category_id', 'tags', 'notes', 'skip', 'skip_ledgers'];
+    function checkChanges(changes: any) {
+      for (const key of Object.keys(changes ?? {})) {
+        if (!RECLASSIFY_FIELDS.includes(key)) return refuse(`unknown field(s): ${key}`, key);
+      }
+      if (typeof changes?.payee === 'string' && changes.payee.length > 80) {
+        return refuse('payee must be 80 characters or fewer', 'payee');
+      }
+      if (changes?.category_id != null && !mockCategoryInfo(changes.category_id)) {
+        return refuse('category_id must name an existing category', 'category_id');
+      }
+      return null;
+    }
+
+    function merged(row: any, changes: any) {
+      const cls = {
+        payee: row.payee,
+        category_id: row.category_id,
+        tags: [...row.tags],
+        notes: row.notes,
+        skip: row.skip,
+        skip_ledgers: [...row.skip_ledgers],
+        ...changes,
+      };
+      cls.category_label =
+        cls.category_id === null ? null : (mockCategoryInfo(cls.category_id)?.label ?? null);
+      return cls;
+    }
+
+    function entryText(row: any, cls: any, ledger: string, entryId: string) {
+      const payee = cls.payee || row.description;
+      const narration =
+        cls.notes || cls.category_label || row.src_category || 'Imported transaction';
+      const tags = cls.tags.map((t: string) => ` #${t}`).join('');
+      const posting = mockCategoryInfo(cls.category_id)?.account ?? UNCATEGORIZED;
+      const contra =
+        ledger === 'business'
+          ? 'Equity:Owner-Contributions'
+          : (CONTRA[row.source_account] ?? 'Liabilities:Card');
+      const value = (-Number(row.amount)).toFixed(2);
+      return [
+        `${row.date} * "${payee}" "${narration}"${tags}`,
+        `  id: "${entryId}"`,
+        `  import-ref: "${SOURCE}:${row.id}"`,
+        `  ${posting}  ${value} USD`,
+        `  ${contra}`,
+      ].join('\n');
+    }
+
+    /** Bring a row's bookings in line with its classification; the BookingResult. */
+    function syncRow(row: any) {
+      const result = { ...NO_BOOKING, archived: {}, missing: {}, failed: {}, warnings: [] };
+      if (row.review_flags.includes('possible_duplicate')) {
+        result.waiting_duplicates = 1;
+        return result;
+      }
+      const wanted = wantedLedgers(row);
+      for (const ledger of wanted) {
+        const existing = row.bookings.find((b: any) => b.ledger === ledger);
+        if (existing?.state === 'diverged') {
+          result.diverged += 1;
+          continue;
+        }
+        if (existing && existing.state === 'booked') {
+          Object.assign(existing, booking(ledger, 'booked', existing.entry_id, row));
+          result.replaced += 1;
+        } else if (existing) {
+          Object.assign(existing, booking(ledger, 'booked', `imp-${row.id}-${ledger}`, row));
+          result.appended += 1;
+        } else {
+          row.bookings.push(booking(ledger, 'booked', `imp-${row.id}-${ledger}`, row));
+          result.appended += 1;
+        }
+      }
+      for (const b of row.bookings) {
+        if (!wanted.includes(b.ledger) && ['booked', 'held'].includes(b.state)) {
+          b.state = 'removed';
+          result.removed += 1;
+        }
+      }
+      return result;
+    }
+
+    function summaryCounts() {
+      const flags = [
+        'possible_duplicate',
+        'held',
+        'model_unsure',
+        'uncategorized',
+        'model',
+        'diverged',
+      ];
+      const counts: Record<string, number> = {};
+      for (const flag of flags) {
+        counts[flag] = mockImportedRows.filter((r) => r.review_flags.includes(flag)).length;
+      }
+      counts.total = mockImportedRows.filter((r) => r.review_flags.length > 0).length;
+      counts.stored = mockImportedRows.length;
+      return counts;
+    }
+
+    /** A committed batch's rows, stored with the flags the commit would give them. */
+    function storeBatch(batchId: number, rows: any[]) {
+      for (const r of rows) {
+        const dup = r.state === 'possible_duplicate';
+        const held = r.ledgers.some((l: any) => l.held);
+        const flags = [
+          ...(dup ? ['possible_duplicate'] : []),
+          ...(held ? ['held'] : []),
+          ...(r.classification.class_method === 'none' ? ['uncategorized'] : []),
+        ];
+        const row = stored({
+          batch_id: batchId,
+          source_account: r.source_account,
+          date: r.date,
+          amount: r.amount,
+          description: r.description,
+          src_category: r.src_category,
+          src_subcategory: r.src_subcategory,
+          payee: r.classification.payee,
+          category_id: null,
+          tags: r.classification.tags,
+          skip: r.classification.skip,
+          class_method: r.classification.class_method,
+          rule_ids: r.classification.rule_ids,
+          model_state: ['seed', 'none'].includes(r.classification.class_method) ? 'pending' : '',
+          review_flags: flags,
+          duplicate_of: dup
+            ? {
+                kind: 'monarch',
+                id: r.duplicate_of?.id ?? 0,
+                date: r.date,
+                description: r.description,
+                amount: r.amount,
+                posted_account: 'Expenses:Food:Groceries',
+              }
+            : null,
+          bookings: dup
+            ? []
+            : r.ledgers.map((l: any) => ({
+                ledger: l.ledger,
+                state: l.held ? 'held' : 'booked',
+                entry_id: l.held ? null : `imp-b${batchId}-${r.n}-${l.ledger}`,
+                posting_account: l.held ? null : UNCATEGORIZED,
+                contra_account: CONTRA[r.source_account] ?? 'Liabilities:Card',
+                booked_at: l.held ? null : isoNow(),
+              })),
+        });
+        mockImportedRows.push(row);
+      }
+    }
+
+    return ({ url, method, body }: { url: string; method: string; body?: any }) => {
+      if (!url.startsWith(PREFIX)) return undefined;
+      const parsed = new URL(url, 'http://mock');
+      const path = parsed.pathname.slice(PREFIX.length);
+
+      // ----- ledgers -----
+      if (path === '/config/ledgers' && method === 'GET') {
+        return { status: 'ok', ledgers: ledgersView() };
+      }
+      if (path === '/config/ledgers' && method === 'POST') {
+        const name = String(body?.name ?? '')
+          .trim()
+          .toLowerCase();
+        if (!LEDGER_RE.test(name)) return refuse('name is not a valid ledger name', 'name');
+        if (files.includes(name)) return refuse('a ledger with this name exists', 'name');
+        const currency = String(body?.currency ?? 'USD').toUpperCase();
+        if (!/^[A-Z][A-Z0-9'._-]{0,22}[A-Z0-9]?$/.test(currency)) {
+          return refuse('currency is not a commodity name', 'currency');
+        }
+        files.push(name);
+        settingsOf(name);
+        syncHeader();
+        return { status: 'ok', ledger: { name, file: `${name}.beancount` } };
+      }
+      if (path === '/config/ledgers/order' && method === 'PUT') {
+        const order: string[] = Array.isArray(body?.ledgers) ? body.ledgers : [];
+        const active = activeFiles();
+        if (order.length !== active.length || !active.every((f) => order.includes(f))) {
+          return refuse('list every ledger not archived exactly once', 'ledgers');
+        }
+        const archivedFiles = files.filter((f) => settingsOf(f).archived_at);
+        files.splice(0, files.length, ...order, ...archivedFiles);
+        syncHeader();
+        return { status: 'ok', ledgers: ledgersView() };
+      }
+      const archive = path.match(/^\/config\/ledgers\/([^/]+)\/(archive|unarchive)$/);
+      if (archive && method === 'POST') {
+        const name = decodeURIComponent(archive[1]).toLowerCase();
+        if (!files.includes(name)) return refuse(`no ledger named ${name}`, undefined, 404);
+        const s = settingsOf(name);
+        if (archive[2] === 'archive') {
+          const references: Record<string, unknown>[] = [];
+          if (name === 'main') {
+            references.push({ kind: 'monarch_profile', name: 'household' });
+            references.push({ kind: 'bookings', count: 48 });
+          }
+          if (name === 'business') references.push({ kind: 'monarch_profile', name: 'business' });
+          if (activeFiles().length === 1 && !s.archived_at)
+            references.push({ kind: 'only_ledger' });
+          if (references.length > 0) {
+            return { __status: 409, status: 'error', error: 'the ledger is in use', references };
+          }
+          s.archived_at ??= isoNow();
+        } else {
+          s.archived_at = null;
+        }
+        syncHeader();
+        return { status: 'ok', ledger: { ledger: name, ...s } };
+      }
+
+      // ----- ledger routes -----
+      if (path === '/config/ledger-routes' && method === 'GET') return routesView();
+      if (path === '/config/ledger-routes' && method === 'PUT') {
+        const routes: any[] = Array.isArray(body?.routes) ? body.routes : [];
+        for (const [i, r] of routes.entries()) {
+          if (!files.includes(r.ledger)) {
+            return refuse('no ledger has this name', `routes[${i}].ledger`);
+          }
+          if (r.takes === 'tagged' && !r.tag) {
+            return refuse('a tagged route names the tag it takes', `routes[${i}].tag`);
+          }
+          if (r.takes === 'tagged' && !r.default_contra) {
+            return refuse(
+              'a tagged route needs a default contra account',
+              `routes[${i}].default_contra`,
+            );
+          }
+          if (r.default_contra && !ACCOUNT_RE.test(r.default_contra)) {
+            return refuse(
+              'not a beancount account like Equity:Owner-Contributions',
+              `routes[${i}].default_contra`,
+            );
+          }
+        }
+        for (const f of files) {
+          Object.assign(settingsOf(f), {
+            takes: 'none',
+            tag: '',
+            default_contra: '',
+            hold_model_routing: true,
+          });
+        }
+        for (const r of routes) {
+          Object.assign(settingsOf(r.ledger), {
+            takes: r.takes,
+            tag: r.takes === 'tagged' ? r.tag : '',
+            default_contra: r.default_contra ?? '',
+            hold_model_routing: r.hold_model_routing ?? true,
+          });
+        }
+        return routesView();
+      }
+
+      // ----- import accounts -----
+      if (path === '/config/import-accounts' && method === 'GET') {
+        return { status: 'ok', import_accounts: accounts.map(accountView) };
+      }
+      const checkAccount = (fields: Record<string, any>, selfId: number | null) => {
+        if (fields.source_account !== undefined) {
+          if (typeof fields.source_account !== 'string' || !fields.source_account.trim()) {
+            return refuse('source_account must be non-empty text', 'source_account');
+          }
+          if (accounts.some((a) => a.id !== selfId && a.source_account === fields.source_account)) {
+            return refuse('this source account is already mapped', 'source_account');
+          }
+        }
+        for (const [ledger, account] of Object.entries(fields.ledgers ?? {})) {
+          if (!files.includes(ledger))
+            return refuse('no ledger has this name', `ledgers.${ledger}`);
+          if (typeof account !== 'string' || !ACCOUNT_RE.test(account)) {
+            return refuse('not a beancount account like Liabilities:Card', `ledgers.${ledger}`);
+          }
+        }
+        if (fields.starts_on && !/^\d{4}-\d{2}-\d{2}$/.test(fields.starts_on)) {
+          return refuse('starts_on is a date like 2026-12-01', 'starts_on');
+        }
+        return null;
+      };
+      if (path === '/config/import-accounts' && method === 'POST') {
+        const refusal = checkAccount(body ?? {}, null);
+        if (refusal) return refusal;
+        if (body?.monarch_account && !body?.starts_on) {
+          return refuse('a Monarch account to replace needs a start date', 'monarch_account');
+        }
+        const account: Account = {
+          id: nextAccountId++,
+          source: body?.source ?? SOURCE,
+          source_account: body.source_account,
+          label: body?.label ?? '',
+          starts_on: body?.starts_on || null,
+          monarch_account: body?.monarch_account ?? '',
+          enabled: body?.enabled ?? true,
+          ledgers: body?.ledgers ?? {},
+        };
+        accounts.push(account);
+        return { status: 'ok', import_account: accountView(account) };
+      }
+      const accountMatch = path.match(/^\/config\/import-accounts\/(\d+)$/);
+      if (accountMatch) {
+        const id = Number(accountMatch[1]);
+        const account = accounts.find((a) => a.id === id);
+        if (method === 'PUT') {
+          if (!account) return refuse(`import account ${id} not found`, undefined, 404);
+          const refusal = checkAccount(body ?? {}, id);
+          if (refusal) return refusal;
+          Object.assign(account, body ?? {});
+          return { status: 'ok', import_account: accountView(account) };
+        }
+        if (method === 'DELETE') {
+          if (!account) return { status: 'ok', removed: false };
+          accounts.splice(accounts.indexOf(account), 1);
+          return { status: 'ok', removed: true };
+        }
+      }
+
+      // ----- stored rows and review -----
+      if (path === '/transactions/imported' && method === 'GET') {
+        const q = parsed.searchParams;
+        const flag = q.get('flag');
+        const batchId = q.get('batch');
+        const limit = Math.min(500, Math.max(1, Number(q.get('limit') ?? 100)));
+        const offset = Math.max(0, Number(q.get('offset') ?? 0));
+        const listed = mockImportedRows
+          .filter((r) =>
+            !flag
+              ? true
+              : flag === 'any'
+                ? r.review_flags.length > 0
+                : r.review_flags.includes(flag),
+          )
+          .filter((r) => batchId === null || r.batch_id === Number(batchId))
+          .sort((a, b) => b.date.localeCompare(a.date) || b.id - a.id);
+        return {
+          status: 'ok',
+          total: listed.length,
+          transactions: listed.slice(offset, offset + limit),
+        };
+      }
+      if (path === '/transactions/imported/summary' && method === 'GET') {
+        return { status: 'ok', counts: summaryCounts() };
+      }
+      if (path === '/transactions/imported/reclassify-failed' && method === 'POST') {
+        const failed = mockImportedRows.filter((r) => r.model_state === 'failed');
+        for (const r of failed) r.model_state = 'pending';
+        const batchIds = [...new Set(failed.map((r) => r.batch_id))];
+        return {
+          status: 'ok',
+          requeued: failed.length,
+          batches: batchIds,
+          queued: batchIds.length,
+        };
+      }
+      const importedMatch = path.match(
+        /^\/transactions\/imported\/(\d+)(?:\/(preview|accept|duplicate|reset))?$/,
+      );
+      if (importedMatch) {
+        const id = Number(importedMatch[1]);
+        const row = findImported(id);
+        const verb = importedMatch[2];
+        if (!row) return notFound(id);
+        if (!verb && method === 'GET') return { status: 'ok', transaction: row };
+        if (!verb && method === 'PATCH') {
+          const refusal = checkChanges(body);
+          if (refusal) return refusal;
+          Object.assign(row, merged(row, body ?? {}), {
+            class_method: 'user',
+            confirmed_at: isoNow(),
+            updated_at: isoNow(),
+            review_flags: row.review_flags.filter((f: string) => f === 'possible_duplicate'),
+          });
+          return { status: 'ok', transaction: row, booking: syncRow(row) };
+        }
+        if (verb === 'preview' && method === 'POST') {
+          const refusal = checkChanges(body);
+          if (refusal) return refusal;
+          const cls = merged(row, body ?? {});
+          const waiting = row.review_flags.includes('possible_duplicate');
+          const wanted = waiting ? [] : wantedLedgers(cls);
+          const ledgerRows = wanted.map((ledger) => {
+            const existing = row.bookings.find((b: any) => b.ledger === ledger);
+            const action =
+              existing?.state === 'diverged'
+                ? 'diverged'
+                : existing?.state === 'booked'
+                  ? 'replace'
+                  : 'append';
+            const entryId = existing?.entry_id ?? `imp-${row.id}-${ledger}`;
+            return {
+              ledger,
+              action,
+              entry: action === 'diverged' ? null : entryText(row, cls, ledger, entryId),
+              posting_account: mockCategoryInfo(cls.category_id)?.account ?? UNCATEGORIZED,
+              contra_account:
+                ledger === 'business'
+                  ? 'Equity:Owner-Contributions'
+                  : (CONTRA[row.source_account] ?? 'Liabilities:Card'),
+            };
+          });
+          return {
+            status: 'ok',
+            classification: {
+              payee: cls.payee,
+              category_id: cls.category_id,
+              category_label: cls.category_label,
+              tags: cls.tags,
+              notes: cls.notes,
+              skip: cls.skip,
+              skip_ledgers: cls.skip_ledgers,
+            },
+            waiting_duplicate: waiting,
+            ledgers: ledgerRows,
+            removed_from: row.bookings
+              .filter((b: any) => b.state === 'booked' && !wanted.includes(b.ledger))
+              .map((b: any) => b.ledger),
+            archived: [],
+            missing: [],
+          };
+        }
+        if (verb === 'accept' && method === 'POST') {
+          const ids: number[] = [id, ...(Array.isArray(body?.ids) ? body.ids : [])];
+          const rows = [...new Set(ids)].map(findImported).filter(Boolean);
+          const result = { ...NO_BOOKING, archived: {}, missing: {}, failed: {}, warnings: [] };
+          for (const r of rows) {
+            r.confirmed_at = isoNow();
+            r.updated_at = isoNow();
+            r.review_flags = r.review_flags.filter((f: string) => f === 'possible_duplicate');
+            for (const b of r.bookings) {
+              if (b.state === 'held') {
+                Object.assign(b, booking(b.ledger, 'booked', `imp-${r.id}-${b.ledger}`, r));
+                result.appended += 1;
+              }
+            }
+          }
+          return { status: 'ok', transactions: rows, booking: result };
+        }
+        if (verb === 'duplicate' && method === 'POST') {
+          if (!row.review_flags.includes('possible_duplicate')) {
+            return refuse('this transaction is not a possible duplicate', undefined, 409);
+          }
+          row.review_flags = row.review_flags.filter((f: string) => f !== 'possible_duplicate');
+          row.duplicate_of = null;
+          row.updated_at = isoNow();
+          if (body?.decision === 'discard') {
+            Object.assign(row, {
+              skip: true,
+              class_method: 'user',
+              confirmed_at: isoNow(),
+              review_flags: [],
+            });
+          }
+          return { status: 'ok', transaction: row, booking: syncRow(row) };
+        }
+        if (verb === 'reset' && method === 'POST') {
+          if (body?.to === 'ledger') {
+            for (const b of row.bookings) if (b.state === 'diverged') b.state = 'booked';
+            row.review_flags = row.review_flags.filter((f: string) => f !== 'diverged');
+          } else {
+            Object.assign(row, {
+              class_method: row.rule_ids.length > 0 ? 'rule' : row.model ? 'model' : 'seed',
+              confirmed_at: null,
+            });
+            if (row.model?.payee) row.payee = row.model.payee;
+          }
+          row.updated_at = isoNow();
+          return { status: 'ok', transaction: row, booking: syncRow(row) };
+        }
+      }
+
+      // ----- the import -----
+      if (path === '/transactions/import' && method === 'POST') {
+        const filename =
+          (typeof body === 'string' ? body : '').match(/filename="([^"]*)"/)?.[1] || 'upload.csv';
+        if (filename.includes('refuse')) {
+          return refuse(
+            "This doesn't look like a Fidelity Full View export (tried: Fidelity Full View)",
+          );
+        }
+        const sha256 = `mock-${filename}`;
+        const earlier = batches.find((b) => b.sha256 === sha256 && b.state === 'committed');
+        const batch: MockBatch = {
+          id: batches.length + 1,
+          filename,
+          sha256,
+          state: 'staged',
+          model_state: '',
+          created_at: isoNow(),
+          committed_at: null,
+          previouslyImportedAt: earlier?.committed_at ?? null,
+          counts: { rows: MAPPED_ROWS, title: 'Spending Transactions', renamed_by_fidelity: 9 },
+          model: null,
+        };
+        batches.push(batch);
+        return {
+          status: 'ok',
+          batch_id: batch.id,
+          batch: batchView(batch),
+          preview: previewFor(batch),
+        };
+      }
+      const batchMatch = path.match(/^\/transactions\/import\/(\d+)(?:\/(commit|retry))?$/);
+      if (batchMatch) {
+        const batch = batches.find((b) => b.id === Number(batchMatch[1]));
+        if (!batch) return refuse('no such import', undefined, 404);
+        const verb = batchMatch[2];
+        if (!verb && method === 'GET') {
+          if (batch.state === 'committed') advance(batch);
+          return {
+            status: 'ok',
+            batch: batchView(batch),
+            preview: batch.state === 'staged' ? previewFor(batch) : null,
+          };
+        }
+        if (verb === 'commit' && method === 'POST') {
+          if (batch.state !== 'staged') return refuse('this import is not staged', undefined, 409);
+          const preview = previewFor(batch);
+          if (preview.unmapped_accounts.length > 0) {
+            return {
+              __status: 409,
+              status: 'error',
+              error: 'map every account first',
+              unmapped_accounts: preview.unmapped_accounts.map((a) => a.source_account),
+            };
+          }
+          const stored = batch.previouslyImportedAt ? [] : preview.rows;
+          const toModel = stored.filter((r: any) =>
+            ['seed', 'none'].includes(r.classification.class_method),
+          ).length;
+          const result = {
+            batch_id: batch.id,
+            inserted: stored.length,
+            already_imported: batch.previouslyImportedAt ? preview.rows.length : 0,
+            before_start: BEFORE_START,
+            not_imported: preview.counts.not_imported,
+            possible_duplicates: stored.filter((r: any) => r.state === 'possible_duplicate').length,
+            uncategorized: stored.filter((r: any) => r.classification.class_method === 'none')
+              .length,
+            by_method: {},
+            parse_errors: preview.parse_errors,
+            booking: { ...NO_BOOKING, appended: stored.length },
+          };
+          batch.state = 'committed';
+          batch.committed_at = isoNow();
+          batch.counts = { ...batch.counts, ...result };
+          storeBatch(batch.id, stored);
+          if (toModel > 0) {
+            batch.model_state = 'pending';
+            batch.model = { pending: toModel, done: 0, failed: 0, updated: 0 };
+          }
+          return {
+            status: 'ok',
+            batch: batchView(batch),
+            result,
+            mapped_accounts: [],
+            classifier_queued: toModel > 0,
+          };
+        }
+        if (verb === 'retry' && method === 'POST') {
+          return { status: 'ok', batch: batchView(batch), booking: { ...NO_BOOKING } };
+        }
+        if (!verb && method === 'DELETE') {
+          const wasStaged = batch.state === 'staged';
+          const deleted = wasStaged ? 0 : Number(batch.counts.inserted ?? 0);
+          batch.state = 'undone';
+          const kept = mockImportedRows.filter(
+            (r) => r.batch_id === batch.id && r.class_method === 'user',
+          );
+          for (let i = mockImportedRows.length - 1; i >= 0; i--) {
+            const r = mockImportedRows[i];
+            if (r.batch_id === batch.id && r.class_method !== 'user') mockImportedRows.splice(i, 1);
+          }
+          return {
+            status: 'ok',
+            result: {
+              batch_id: batch.id,
+              state: wasStaged ? 'deleted' : 'undone',
+              deleted,
+              kept: kept.map((r) => ({ id: r.id, reason: 'user' })),
+              failed: {},
+            },
+          };
         }
       }
       return undefined;

@@ -2067,3 +2067,392 @@ class TestCategoryAndTagMutationsRequireCsrf:
         assert [t["name"] for t in config_store.list_tags(ctx.db_path)] == ["business"]
         assert blocked.get(CATEGORIES).status_code == 200
         assert blocked.get(TAGS).status_code == 200
+
+
+# =============================================================================
+# Ledger routes and import accounts
+# =============================================================================
+
+
+LEDGER_ROUTES = f"{API}/config/ledger-routes"
+IMPORT_ACCOUNTS = f"{API}/config/import-accounts"
+STUDIO_ROUTE = {
+    "ledger": "Studio", "takes": "tagged", "tag": "business",
+    "default_contra": "Equity:Owner-Contributions",
+}
+EVERYDAY = {
+    "source": "fidelity-fullview-csv",
+    "source_account": "Everyday Card (Example Bank)",
+    "label": "Everyday card",
+    "starts_on": "2026-12-01",
+    "monarch_account": "Everyday Card",
+    "ledgers": {"Household": "Liabilities:Example:Everyday"},
+}
+
+
+@pytest.fixture
+def two_ledgers(ctx, tmp_path):
+    ctx.ledgers = [
+        {"name": "Household", "path": tmp_path / "household.beancount"},
+        {"name": "Studio", "path": tmp_path / "studio.beancount"},
+    ]
+    return ctx.ledgers
+
+
+@pytest.mark.usefixtures("two_ledgers")
+class TestLedgerRouteRoutes:
+    def test_no_routes_shows_the_first_ledger_taking_everything(self, client):
+        body = client.get(LEDGER_ROUTES).json()
+        assert body["status"] == "ok"
+        assert body["routes"] == []
+        assert body["default_route"] == {
+            "ledger": "household", "takes": "all", "tag": "",
+            "default_contra": "", "hold_model_routing": True,
+        }
+
+    def test_a_ledger_taking_nothing_leaves_the_first_ledger_taking_everything(self, client):
+        body = client.put(LEDGER_ROUTES, json={"routes": [
+            {"ledger": "Household", "takes": "none"},
+        ]}).json()
+        assert body["routes"] == []
+        assert body["default_route"]["ledger"] == "household"
+
+    def test_put_replaces_the_list_and_answers_as_the_get_does(self, ctx, client):
+        resp = client.put(LEDGER_ROUTES, json={"routes": [
+            {"ledger": "Household", "takes": "all"}, STUDIO_ROUTE,
+        ]})
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert body == client.get(LEDGER_ROUTES).json()
+        assert body["default_route"] is None
+        assert [(r["ledger"], r["missing"], r["tag_archived"]) for r in body["routes"]] == [
+            ("household", False, False), ("studio", False, False),
+        ]
+        assert [r["ledger"] for r in config_store.list_ledger_routes(ctx.db_path)] == [
+            "household", "studio",
+        ]
+
+    def test_a_route_for_a_ledger_that_went_away_is_listed_as_missing(self, ctx, client):
+        config_store.replace_ledger_routes(ctx.db_path, [
+            {"ledger": "household", "takes": "all"},
+            {**STUDIO_ROUTE, "ledger": "oldbiz"},
+        ])
+        routes = client.get(LEDGER_ROUTES).json()["routes"]
+        assert [(r["ledger"], r["missing"]) for r in routes] == [
+            ("household", False), ("oldbiz", True),
+        ]
+
+    def test_an_archived_routing_tag_is_marked(self, ctx, client):
+        client.put(LEDGER_ROUTES, json={"routes": [STUDIO_ROUTE]})
+        business = next(
+            t for t in config_store.list_tags(ctx.db_path) if t["name"] == "business"
+        )
+        config_store.update_tag(ctx.db_path, business["id"], archived=True)
+        assert client.get(LEDGER_ROUTES).json()["routes"][0]["tag_archived"] is True
+
+    @pytest.mark.parametrize("body, field", [
+        ({"routes": [{**STUDIO_ROUTE, "default_contra": ""}]}, "routes[0].default_contra"),
+        ({"routes": [{**STUDIO_ROUTE, "ledger": "nosuch"}]}, "routes[0].ledger"),
+        ({"routes": "household"}, "routes"),
+        ({}, "routes"),
+    ])
+    def test_a_bad_list_is_a_400_naming_the_field(self, ctx, client, body, field):
+        resp = client.put(LEDGER_ROUTES, json=body)
+        assert resp.status_code == 400
+        assert resp.json()["field"] == field
+        assert config_store.list_ledger_routes(ctx.db_path) == []
+
+    def test_unknown_keys_and_a_broken_body_are_refused(self, client):
+        assert client.put(LEDGER_ROUTES, json={"routes": [], "x": 1}).status_code == 400
+        assert client.put(
+            LEDGER_ROUTES, content=b"not json", headers={"content-type": "application/json"},
+        ).status_code == 400
+
+    def test_a_tag_a_route_names_cannot_be_deleted(self, ctx, client):
+        client.put(LEDGER_ROUTES, json={"routes": [STUDIO_ROUTE]})
+        business = next(
+            t for t in config_store.list_tags(ctx.db_path) if t["name"] == "business"
+        )
+        resp = client.delete(f"{TAGS}/{business['id']}")
+        assert resp.status_code == 409
+        assert resp.json()["ledgers"] == ["studio"]
+
+
+@pytest.mark.usefixtures("two_ledgers")
+class TestImportAccountRoutes:
+    def test_create_list_update_delete(self, ctx, client):
+        resp = client.post(IMPORT_ACCOUNTS, json=EVERYDAY)
+        assert resp.status_code == 200, resp.text
+        account = resp.json()["import_account"]
+        assert account["ledgers"] == {"household": "Liabilities:Example:Everyday"}
+        assert account["missing_ledgers"] == []
+
+        listed = client.get(IMPORT_ACCOUNTS).json()["import_accounts"]
+        assert listed == [account]
+        assert client.get(
+            f"{IMPORT_ACCOUNTS}?source=monarch-csv",
+        ).json()["import_accounts"] == []
+
+        resp = client.put(f"{IMPORT_ACCOUNTS}/{account['id']}", json={"enabled": False})
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["import_account"]["enabled"] is False
+        assert config_store.monarch_cutovers(ctx.db_path) == {}
+
+        resp = client.delete(f"{IMPORT_ACCOUNTS}/{account['id']}")
+        assert resp.json() == {"status": "ok", "removed": True}
+        assert client.delete(
+            f"{IMPORT_ACCOUNTS}/{account['id']}",
+        ).json()["removed"] is False
+
+    def test_a_ledger_that_went_away_is_listed(self, ctx, client):
+        config_store.create_import_account(
+            ctx.db_path, **{**EVERYDAY, "ledgers": {"oldbiz": "Equity:Owner"}},
+        )
+        (account,) = client.get(IMPORT_ACCOUNTS).json()["import_accounts"]
+        assert account["missing_ledgers"] == ["oldbiz"]
+
+    @pytest.mark.parametrize("body, field", [
+        ({**EVERYDAY, "starts_on": "Dec-01-2026"}, "starts_on"),
+        ({**EVERYDAY, "ledgers": {"Elsewhere": "Assets:Bank"}}, "ledgers.elsewhere"),
+        ({**EVERYDAY, "ledgers": {"Household": "nope"}}, "ledgers.household"),
+        ({**EVERYDAY, "source": "fidelity-positions-csv"}, "source"),
+    ])
+    def test_a_bad_field_is_a_400_naming_it(self, ctx, client, body, field):
+        resp = client.post(IMPORT_ACCOUNTS, json=body)
+        assert resp.status_code == 400
+        assert resp.json()["field"] == field
+        assert config_store.list_import_accounts(ctx.db_path) == []
+
+    def test_a_duplicate_is_a_400_on_the_source_account(self, client):
+        client.post(IMPORT_ACCOUNTS, json=EVERYDAY)
+        resp = client.post(IMPORT_ACCOUNTS, json={**EVERYDAY, "monarch_account": ""})
+        assert resp.status_code == 400
+        assert resp.json()["field"] == "source_account"
+
+    def test_unknown_keys_a_broken_body_and_a_missing_id(self, client):
+        assert client.post(IMPORT_ACCOUNTS, json={**EVERYDAY, "db_path": "x"}).status_code == 400
+        assert client.post(
+            IMPORT_ACCOUNTS, content=b"[1]", headers={"content-type": "application/json"},
+        ).status_code == 400
+        assert client.put(f"{IMPORT_ACCOUNTS}/99", json={"label": "x"}).status_code == 404
+
+
+class TestLedgerRouteAndImportAccountMutationsRequireCsrf:
+    def _blocked(self, ctx) -> TestClient:
+        from fastapi import HTTPException
+
+        from istota.money.routes import verify_origin
+
+        app = FastAPI()
+        app.include_router(router, prefix="/istota/api/money")
+        app.dependency_overrides[require_auth] = lambda: {"username": "alice"}
+        app.dependency_overrides[get_user_config] = lambda: ctx
+
+        def _reject():
+            raise HTTPException(403, "bad origin")
+
+        app.dependency_overrides[verify_origin] = _reject
+        return TestClient(app, raise_server_exceptions=False)
+
+    def test_every_mutation_is_guarded_and_the_reads_are_not(self, ctx, client, two_ledgers):
+        account = client.post(IMPORT_ACCOUNTS, json=EVERYDAY).json()["import_account"]
+        blocked = self._blocked(ctx)
+        assert blocked.put(LEDGER_ROUTES, json={"routes": [STUDIO_ROUTE]}).status_code == 403
+        assert blocked.post(
+            IMPORT_ACCOUNTS, json={**EVERYDAY, "source_account": "Other (Bank)",
+                                   "monarch_account": ""},
+        ).status_code == 403
+        assert blocked.put(
+            f"{IMPORT_ACCOUNTS}/{account['id']}", json={"label": "x"},
+        ).status_code == 403
+        assert blocked.delete(f"{IMPORT_ACCOUNTS}/{account['id']}").status_code == 403
+        assert config_store.list_ledger_routes(ctx.db_path) == []
+        assert [a["label"] for a in config_store.list_import_accounts(ctx.db_path)] == [
+            "Everyday card",
+        ]
+        assert blocked.get(LEDGER_ROUTES).status_code == 200
+        assert blocked.get(IMPORT_ACCOUNTS).status_code == 200
+
+
+# =============================================================================
+# Ledgers (Stage 3b)
+# =============================================================================
+
+
+LEDGERS = f"{API}/config/ledgers"
+LEDGER_FILE = 'option "title" "T"\noption "operating_currency" "USD"\n'
+
+
+@pytest.fixture
+def real_ledgers(ctx):
+    """Household and studio as real files in the context's ledgers folder."""
+    folder = ctx.data_dir / "ledgers"
+    folder.mkdir(parents=True, exist_ok=True)
+    ctx.ledgers = []
+    for name in ("household", "studio"):
+        path = folder / f"{name}.beancount"
+        path.write_text(LEDGER_FILE)
+        ctx.ledgers.append({"name": name, "path": path})
+    return ctx.ledgers
+
+
+def _rows(client):
+    resp = client.get(LEDGERS)
+    assert resp.status_code == 200, resp.text
+    return resp.json()["ledgers"]
+
+
+@pytest.mark.usefixtures("real_ledgers")
+class TestLedgersList:
+    def test_one_row_per_ledger_with_the_default_and_what_it_takes(self, client):
+        rows = _rows(client)
+        assert [(r["name"], r["file"], r["default"], r["takes"], r["archived_at"])
+                for r in rows] == [
+            ("household", "household.beancount", True, "all", None),
+            ("studio", "studio.beancount", False, "none", None),
+        ]
+        assert rows[0]["counts"] == {
+            "monarch_profiles": 0, "import_accounts": 0, "category_overrides": 0,
+            "bookings": {"booked": 0, "held": 0, "removed": 0, "diverged": 0},
+        }
+
+    def test_routes_order_and_archive_show(self, ctx, client):
+        known = ["household", "studio"]
+        config_store.replace_ledger_routes(
+            ctx.db_path, [{"ledger": "household", "takes": "all"}, STUDIO_ROUTE],
+            known_ledgers=known,
+        )
+        config_store.set_ledger_order(ctx.db_path, ["studio", "household"], known_ledgers=known)
+        rows = _rows(client)
+        assert [(r["name"], r["default"], r["takes"], r["tag"]) for r in rows] == [
+            ("studio", True, "tagged", "business"), ("household", False, "all", ""),
+        ]
+        assert rows[0]["default_contra"] == "Equity:Owner-Contributions"
+        assert rows[0]["hold_model_routing"] is True
+        config_store.archive_ledger(ctx.db_path, "studio", known_ledgers=known)
+        rows = _rows(client)
+        assert [(r["name"], r["default"], bool(r["archived_at"])) for r in rows] == [
+            ("household", True, False), ("studio", False, True),
+        ]
+
+
+@pytest.mark.usefixtures("real_ledgers")
+class TestLedgersCreate:
+    def test_create_writes_the_file_and_places_it_last(self, ctx, client):
+        resp = client.post(LEDGERS, json={
+            "name": "Aside", "title": "Aside", "currency": "EUR", "starter": False,
+        })
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["ledger"] == {"name": "aside", "file": "aside.beancount"}
+        path = ctx.data_dir / "ledgers" / "aside.beancount"
+        assert 'option "operating_currency" "EUR"' in path.read_text()
+        ctx.ledgers.insert(0, {"name": "aside", "path": path})
+        assert [r["name"] for r in _rows(client)] == ["household", "studio", "aside"]
+
+    def test_the_starter_chart(self, ctx, client):
+        resp = client.post(LEDGERS, json={"name": "aside", "starter": True})
+        assert resp.status_code == 200, resp.text
+        assert "Equity:Opening-Balances" in (
+            ctx.data_dir / "ledgers" / "aside.beancount"
+        ).read_text()
+
+    @pytest.mark.parametrize("body, field", [
+        ({"name": "bad name"}, "name"),
+        ({"name": "Studio"}, "name"),
+        ({}, "name"),
+        ({"name": "aside", "currency": "us dollars"}, "currency"),
+        ({"name": "aside", "starter": "yes"}, "starter"),
+    ])
+    def test_a_bad_field_is_a_400_naming_it(self, ctx, client, body, field):
+        resp = client.post(LEDGERS, json=body)
+        assert resp.status_code == 400
+        assert resp.json()["field"] == field
+        assert not (ctx.data_dir / "ledgers" / "aside.beancount").exists()
+
+    def test_something_at_the_name_is_a_409(self, ctx, client):
+        (ctx.data_dir / "ledgers" / "aside.beancount").mkdir()
+        assert client.post(LEDGERS, json={"name": "aside"}).status_code == 409
+
+    def test_unknown_keys_and_a_broken_body_are_refused(self, client):
+        assert client.post(LEDGERS, json={"name": "aside", "path": "/x"}).status_code == 400
+        assert client.post(
+            LEDGERS, content=b"[]", headers={"content-type": "application/json"},
+        ).status_code == 400
+
+
+@pytest.mark.usefixtures("real_ledgers")
+class TestLedgersOrder:
+    def test_put_order_and_the_list_follows(self, client):
+        resp = client.put(f"{LEDGERS}/order", json={"ledgers": ["studio", "household"]})
+        assert resp.status_code == 200, resp.text
+        assert [r["name"] for r in resp.json()["ledgers"]] == ["studio", "household"]
+        assert [r["name"] for r in _rows(client)] == ["studio", "household"]
+
+    @pytest.mark.parametrize("body, field", [
+        ({"ledgers": ["studio"]}, "ledgers"),
+        ({"ledgers": ["studio", "household", "studio"]}, "ledgers[2]"),
+        ({"ledgers": ["studio", "household", "nosuch"]}, "ledgers[2]"),
+        ({}, "ledgers"),
+    ])
+    def test_a_list_that_misses_or_repeats_a_ledger_is_refused(self, ctx, client, body, field):
+        resp = client.put(f"{LEDGERS}/order", json=body)
+        assert resp.status_code == 400
+        assert resp.json()["field"] == field
+        assert config_store.list_ledger_settings(ctx.db_path) == []
+
+
+@pytest.mark.usefixtures("real_ledgers")
+class TestLedgersArchive:
+    def test_archive_hides_it_from_the_header_but_it_still_resolves_by_name(
+        self, ctx, client,
+    ):
+        resp = client.post(f"{LEDGERS}/studio/archive")
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["ledger"]["archived_at"]
+        assert client.get(f"{API}/ledgers").json() == {"ledgers": ["household"]}
+        assert client.get(f"{API}/check", params={"ledger": "studio"}).status_code == 200
+
+        resp = client.post(f"{LEDGERS}/studio/unarchive")
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["ledger"]["archived_at"] is None
+        assert client.get(f"{API}/ledgers").json() == {"ledgers": ["household", "studio"]}
+
+    def test_an_archived_default_hands_the_default_on(self, client):
+        client.post(f"{LEDGERS}/household/archive")
+        assert client.get(f"{API}/ledgers").json() == {"ledgers": ["studio"]}
+        assert [(r["name"], r["default"]) for r in _rows(client)] == [
+            ("studio", True), ("household", False),
+        ]
+
+    def test_refused_with_its_references(self, ctx, client):
+        import sqlite3
+
+        with sqlite3.connect(ctx.db_path) as conn:
+            conn.execute("INSERT INTO monarch_profiles(name, ledger) VALUES ('biz', 'studio')")
+        resp = client.post(f"{LEDGERS}/studio/archive")
+        assert resp.status_code == 409
+        assert resp.json()["references"] == [{"kind": "monarch_profile", "name": "biz"}]
+        assert config_store.archived_ledgers(ctx.db_path) == set()
+
+    def test_the_last_ledger_cannot_be_archived(self, client):
+        assert client.post(f"{LEDGERS}/studio/archive").status_code == 200
+        resp = client.post(f"{LEDGERS}/household/archive")
+        assert resp.status_code == 409
+        assert resp.json()["references"] == [{"kind": "only_ledger"}]
+
+    def test_an_unknown_ledger_is_a_404(self, client):
+        assert client.post(f"{LEDGERS}/nosuch/archive").status_code == 404
+        assert client.post(f"{LEDGERS}/nosuch/unarchive").status_code == 404
+
+
+def test_every_ledger_mutation_requires_the_origin_check(ctx, real_ledgers):
+    blocked = TestLedgerRouteAndImportAccountMutationsRequireCsrf._blocked(None, ctx)
+    assert blocked.post(LEDGERS, json={"name": "aside"}).status_code == 403
+    assert blocked.put(
+        f"{LEDGERS}/order", json={"ledgers": ["studio", "household"]},
+    ).status_code == 403
+    assert blocked.post(f"{LEDGERS}/studio/archive").status_code == 403
+    assert blocked.post(f"{LEDGERS}/studio/unarchive").status_code == 403
+    assert not (ctx.data_dir / "ledgers" / "aside.beancount").exists()
+    assert config_store.list_ledger_settings(ctx.db_path) == []
+    assert blocked.get(LEDGERS).status_code == 200

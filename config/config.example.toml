@@ -672,6 +672,16 @@ celebration = ["🎉"]
 # Let the portfolio module look up a new ticker's metadata from a third-party
 # quote API, which sees the symbol. Off uses offline heuristics.
 # autoclass_lookup = true
+# Classify imported transactions no rule of the user's settled with a model
+# call. Sends each such transaction's description, amount, date, source
+# category and import-account label, plus the user's category and tag names
+# and a few earlier classified descriptions as examples, to the model provider
+# chat already uses. Off, imports book from rules alone and nothing is sent.
+# classifier = true
+# classifier_model = "fast"
+# classifier_timeout_seconds = 60.0
+# Rows one run sends; the rest wait for the next run.
+# classifier_max_rows = 400
 
 [logging]
 # Log level: INFO (default) or DEBUG (verbose)

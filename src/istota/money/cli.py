@@ -783,6 +783,7 @@ def _sync_monarch_ledgers(ctx, dry_run: bool, ledger: str | None) -> dict:
         annotate_rule_drops,
         load_import_rules,
         load_import_rules_for_ledgers,
+        load_monarch_cutover,
         sync_all_profiles,
         sync_monarch as core_sync,
     )
@@ -810,6 +811,7 @@ def _sync_monarch_ledgers(ctx, dry_run: bool, ledger: str | None) -> dict:
                 rules_by_ledger = load_import_rules_for_ledgers(
                     ctx.db_path, [p.ledger for p in matching], "monarch-api",
                 )
+                cutover = load_monarch_cutover(ctx.db_path)
                 results = []
                 for profile in matching:
                     profile_config = MC(
@@ -824,7 +826,7 @@ def _sync_monarch_ledgers(ctx, dry_run: bool, ledger: str | None) -> dict:
                         core_sync(
                             ledger_path, profile_config, db_conn=db_conn,
                             dry_run=dry_run, transactions=txns,
-                            profile=profile.name, rules=rules,
+                            profile=profile.name, rules=rules, cutover=cutover,
                         ),
                         dropped,
                     )
@@ -844,7 +846,7 @@ def _sync_monarch_ledgers(ctx, dry_run: bool, ledger: str | None) -> dict:
                 result = annotate_rule_drops(
                     core_sync(
                         ledger_path, config, db_conn=db_conn, dry_run=dry_run,
-                        rules=rules,
+                        rules=rules, cutover=load_monarch_cutover(ctx.db_path),
                     ),
                     dropped,
                 )
@@ -1650,6 +1652,46 @@ def _apply_monarch_status(out: dict, monarch_result: dict | None) -> None:
         out["monarch_errors"] = f"{len(failed)} profile(s) failed: {names}"
 
 
+def _sweep_import_staging(ctx) -> int | None:
+    """Delete staged import batches older than a day; None when there is no DB.
+
+    The user's answered classifier requests older than a day go too, from the
+    framework database. A failure is logged and skipped, so it never stops
+    the invoice half.
+    """
+    import sqlite3
+
+    from istota.money import classify_requests
+    from istota.money.core import intake
+
+    framework = ctx.framework_config
+    if framework is not None and getattr(framework, "db_path", None) and ctx.active_user:
+        try:
+            classify_requests.sweep_answered(framework, ctx.active_user)
+        except sqlite3.Error as exc:
+            logging.getLogger("istota.money.cli").warning(
+                "money_classify_sweep_failed error=%s", type(exc).__name__,
+            )
+
+    conn = _get_db_conn(ctx)
+    if conn is None:
+        return None
+    try:
+        return intake.sweep_stale_batches(conn)
+    except sqlite3.Error as exc:
+        logging.getLogger("istota.money.cli").warning(
+            "money_intake_sweep_failed error=%s", type(exc).__name__,
+        )
+        return None
+    finally:
+        conn.close()
+
+
+def _attach_sweep(out: dict, swept: int | None) -> None:
+    if swept:
+        out["import_staging_swept"] = swept
+
+
 @cli.command("run-scheduled")
 @click.option("--dry-run", is_flag=True, help="Preview without generating files")
 @click.option("--skip-monarch", is_flag=True, help="Skip the monarch sync step")
@@ -1660,6 +1702,9 @@ def _apply_monarch_status(out: dict, monarch_result: dict | None) -> None:
 @pass_ctx
 def run_scheduled(ctx, dry_run, skip_monarch, match_invoices, tolerance):
     """Run periodic money tasks: monarch sync (if configured) + invoice schedule check.
+
+    It also deletes staged transaction imports older than a day, except on
+    ``--dry-run``.
 
     Meant to be called periodically by cron. The monarch sync runs first
     when Monarch profiles are configured in the DB; the invoice scheduler checks each
@@ -1680,6 +1725,8 @@ def run_scheduled(ctx, dry_run, skip_monarch, match_invoices, tolerance):
         _output({"status": "error", "error": error})
         return
 
+    swept = None if dry_run else _sweep_import_staging(ctx)
+
     monarch_result: dict | None = None
     if not skip_monarch and ctx.db_path and config_store.has_monarch_data(ctx.db_path):
         monarch_result = _run_monarch_sync(
@@ -1695,6 +1742,7 @@ def run_scheduled(ctx, dry_run, skip_monarch, match_invoices, tolerance):
         if monarch_result is not None:
             out["monarch"] = monarch_result
         _apply_monarch_status(out, monarch_result)
+        _attach_sweep(out, swept)
         _output(out)
         return
 
@@ -1716,6 +1764,7 @@ def run_scheduled(ctx, dry_run, skip_monarch, match_invoices, tolerance):
             if monarch_result is not None:
                 out["monarch"] = monarch_result
             _apply_monarch_status(out, monarch_result)
+            _attach_sweep(out, swept)
             _output(out)
             return
 
@@ -1745,6 +1794,7 @@ def run_scheduled(ctx, dry_run, skip_monarch, match_invoices, tolerance):
         if monarch_result is not None:
             out["monarch"] = monarch_result
         _apply_monarch_status(out, monarch_result)
+        _attach_sweep(out, swept)
         _output(out)
     finally:
         db_conn.close()

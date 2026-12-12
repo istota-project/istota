@@ -61,6 +61,8 @@ EXPECTED_BINDINGS: list[tuple[str, str | None]] = [
     ("shared-block-request", None),
     # Health document extraction, handed off by the web process (ISSUE-697).
     ("health-extract-request", None),
+    # The money classifier pass over a committed import, handed off the same way.
+    ("money-classify-request", None),
     # A connected mail account's connection test, handed off by Settings.
     ("mail-account-test-request", None),
     # Added after the baseline extraction: web-raised pushes (ISSUE-702).
@@ -1287,6 +1289,7 @@ class TestTheOneShotPathTouchesNoDaemonState:
             "doctor-request",
             "shared-block-request",
             "health-extract-request",
+            "money-classify-request",
             "mail-account-test-request",
             "notification-handoff",
             "host-pressure-sample",

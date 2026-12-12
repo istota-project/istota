@@ -69,7 +69,14 @@ istota-skill money transaction-rules delete --id 7
 istota-skill money transaction-rules test --ledger personal --source monarch-api [--description TEXT] [--payee NAME] [--category NAME] [--subcategory NAME] [--type TYPE] [--account NAME] [--notes TEXT] [--amount -12.00] [--tag TAG]
 istota-skill money categories list [--active-only]
 
-# Import from CSV
+# Import a Fidelity Full View export: previews without --yes, imports with it
+istota-skill money import-file /path/to/Transactions.csv [--source fidelity-fullview-csv] [--map "ACCOUNT=Liabilities:Card"] [--yes]
+
+# Imported transactions waiting for review, and classifying one
+istota-skill money review list [--flag any|possible_duplicate|held|model_unsure|uncategorized|model|diverged] [--batch N] [--limit 50]
+istota-skill money classify ID [--category "Group › Name"|ID|none] [--tags a,b] [--payee NAME] [--notes TEXT] [--skip|--no-skip] [--skip-ledger NAME]
+
+# Import a Monarch CSV straight into one ledger
 istota-skill money import-csv /path/to/export.csv --account Assets:Bank:Checking [--tag TAG] [--exclude-tag TAG] [--ledger NAME]
 
 # Run periodic money tasks (Monarch sync + invoice scheduler) — invoked by cron, but usable ad hoc
@@ -78,14 +85,15 @@ istota-skill money run-scheduled [--dry-run] [--skip-monarch] [--no-match-invoic
 
 All output is JSON with `status: ok|error`.
 
-**Concurrency rule:** mutation commands (`add-transaction`, `edit-transaction`, `backfill-ids`, `sync-monarch`, `import-csv`, `run-scheduled`, `work add/update/remove`, `invoice generate/paid/unpaid/void/record-void/create`, `monarch-category-map set`, `transaction-rules set/delete`, `tax pattern add/remove`, `portfolio import/delete-snapshot/classify/unclassify`, and `portfolio accounts` when it carries a `--set-*`/`--exclude`/`--include` flag) must be called sequentially, never in parallel. Running concurrent writes causes duplicate entries and race conditions. Read-only commands (`list`, `check`, `balances`, `query`, `report`, `lots`, `wash-sales`, `work list`, `work export`, `invoice list`, `monarch-category-map list`, `tax pattern list`, `transaction-rules list/test`, `categories list`, `portfolio snapshots/summary/history/diff/symbol/classifications`, and bare `portfolio accounts`) are safe to parallelize.
+**Concurrency rule:** mutation commands (`add-transaction`, `edit-transaction`, `backfill-ids`, `sync-monarch`, `import-csv`, `import-file`, `classify`, `run-scheduled`, `work add/update/remove`, `invoice generate/paid/unpaid/void/record-void/create`, `monarch-category-map set`, `transaction-rules set/delete`, `tax pattern add/remove`, `portfolio import/delete-snapshot/classify/unclassify`, and `portfolio accounts` when it carries a `--set-*`/`--exclude`/`--include` flag) must be called sequentially, never in parallel. Running concurrent writes causes duplicate entries and race conditions. Read-only commands (`list`, `check`, `balances`, `query`, `report`, `lots`, `wash-sales`, `work list`, `work export`, `invoice list`, `monarch-category-map list`, `tax pattern list`, `transaction-rules list/test`, `categories list`, `review list`, `portfolio snapshots/summary/history/diff/symbol/classifications`, and bare `portfolio accounts`) are safe to parallelize.
 
 ## Adding transactions
 
 Never manually type amounts into ledger files. Use CLI commands:
 
 - **User tells you a specific amount**: use `add-transaction` with exact amount
-- **Import from bank/Monarch export**: use `import-csv` or `sync-monarch` (syncs all profiles when no `--ledger` specified)
+- **Import a Fidelity Full View export**: use `import-file` (see Transaction import below)
+- **Import from a Monarch export**: use `import-csv` or `sync-monarch` (syncs all profiles when no `--ledger` specified)
 - **Check balances/transactions**: use `query` or `balances`
 
 ## Monarch category mapping
@@ -132,6 +140,21 @@ istota-skill money transaction-rules test --ledger personal --source monarch-api
 `test` classifies a transaction you describe, books it for `--ledger`, and returns the classification, the two accounts (`booking` is null when the transaction is skipped in that ledger, `contra` null when the import's own fallback applies) and a trace of every rule considered, including the ones whose slot another rule had already taken. It imports nothing. Use it before a sync when a rule is not behaving as expected.
 
 Rules the user wrote, rules migrated from the old Monarch maps and the shipped category rules are distinguished by `origin` (`user`, `migrated`, `seed`). Rules written here are `user` rules. Editing a rule or a category does not move transactions already in a ledger. Correct those with `edit-transaction`.
+
+## Transaction import
+
+A Fidelity Full View export (the CSV from its Spending page) is imported into a store of transactions and booked from there into every ledger it routes to: the ledger that takes everything, and a ledger that takes transactions with a tag (such as `#business`) when the rules give it that tag. Each transaction is classified once, by the rules, and each ledger gets its own entry with that ledger's accounts. Importing the same file twice, or an export that overlaps an earlier one, books nothing twice.
+
+```bash
+istota-skill money import-file /path/to/Transactions.csv
+istota-skill money import-file /path/to/Transactions.csv --map "Everyday Card (Example Bank)=Liabilities:Example:Everyday" --yes
+```
+
+Run it without `--yes` first. That imports nothing and answers with a preview: how many rows are new, already imported, possible duplicates or before an account's start date, the accounts the file names that are not mapped yet, and the first rows with the classification each would get. Show the user that preview and ask before running it again with `--yes`. An account not mapped yet must be given with `--map ACCOUNT=ACCOUNT`, the account exactly as the file names it and the beancount account it is booked against in the ledger that takes everything; a commit with an unmapped account is refused and names it. Per-ledger accounts, start dates and accounts not to import are set on the web Ledgers settings page.
+
+A row no user rule classified is booked with the category Fidelity gave it, or to `Expenses:Uncategorized:<slug>`, and may be refined later by a background classifier. Rows that need a look are flagged: `possible_duplicate` (near a row already imported or a Monarch booking; not booked until decided on the web Review page), `held` (the classifier tagged it for a tagged ledger; booked there once the user accepts it), `model_unsure`, `uncategorized`, `model` (changed by the classifier) and `diverged` (its entry was edited or deleted in the ledger by hand).
+
+`review list` reads those rows, newest first, with their bookings per ledger. `classify ID` sets the user's own classification of one row and rewrites, adds or removes its entry in every ledger to match; rules and the classifier leave it alone from then on. `--category` takes a label from `categories list`, an id, or `none`; `--tags ""` clears the tags; `--skip` books it nowhere. A recurring merchant is better handled by a rule (`transaction-rules set --source fidelity-fullview-csv ...`) than by classifying each row.
 
 ## Invoice commands
 

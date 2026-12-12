@@ -1,0 +1,1711 @@
+"""The transaction store's intake: staging, preview, dedup and commit.
+
+Every file here is a synthetic Fidelity Full View export built by
+`tests/money/fullview_export.py`; merchants, accounts and figures are
+invented. The database is a real `money.db` with the shipped seeds, so the
+rules a row meets are the ones an import would meet.
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+
+import pytest
+
+from istota.money import config_store
+from istota.money.core import intake
+from istota.money.core.importers.base import NormalizedTransaction
+from istota.money.core.transactions import load_import_rules
+from istota.money.db import get_db, init_db, track_monarch_transactions_batch
+
+from .fullview_export import Row, write_fullview_csv
+
+SOURCE = "fidelity-fullview-csv"
+EVERYDAY = "Everyday Card (Example Bank)"
+STUDIO_CARD = "Studio Card (Other Bank)"
+CHECKING = "Joint Checking (Example Bank)"
+LEDGERS = ["household", "studio"]
+
+
+@pytest.fixture
+def db_path(tmp_path):
+    path = tmp_path / "money.db"
+    config_store.init_db(path)
+    init_db(path)
+    return path
+
+
+def business_tag(db_path):
+    """The seeded `business` tag; a fresh database has it."""
+    assert "business" in {t["name"] for t in config_store.list_tags(db_path)}
+
+
+def map_account(db_path, source_account, *, contra="Liabilities:Example:Everyday", **fields):
+    return config_store.create_import_account(
+        db_path, source=SOURCE, source_account=source_account,
+        ledgers={"household": contra}, **fields,
+    )
+
+
+LEDGER_TEXT = 'option "title" "{name}"\noption "operating_currency" "USD"\n'
+
+
+def ledger_files(db_path):
+    """Real ledger files beside the database, made once: what `ctx.ledgers` holds."""
+    folder = db_path.parent / "ledgers"
+    if not folder.exists():
+        folder.mkdir()
+        for name in LEDGERS:
+            (folder / f"{name}.beancount").write_text(LEDGER_TEXT.format(name=name))
+    return [{"name": name, "path": folder / f"{name}.beancount"} for name in LEDGERS]
+
+
+def ledger_path(db_path, name):
+    return db_path.parent / "ledgers" / f"{name}.beancount"
+
+
+def setup(db_path, routes=None):
+    """What a caller loads from the config store before calling intake."""
+    loaded, dropped = load_import_rules(db_path, "household", SOURCE)
+    assert dropped == []
+    return {
+        "ledgers": ledger_files(db_path),
+        "routes": config_store.list_ledger_settings(db_path) if routes is None else routes,
+        "accounts": config_store.list_import_accounts(db_path),
+        "rules": loaded.rules,
+        "categories": loaded.categories,
+    }
+
+
+def booking_config(db_path, **overrides):
+    """The config `sync_bookings` and its callers take: `setup` without the rules."""
+    config = {**setup(db_path), **overrides}
+    config.pop("rules")
+    return config
+
+
+def stage(db_path, path, **kwargs):
+    with get_db(db_path) as conn:
+        return intake.stage_file(conn, path, **kwargs)
+
+
+def preview(db_path, batch_id, **overrides):
+    with get_db(db_path) as conn:
+        return intake.preview(conn, batch_id, **{**setup(db_path), **overrides})
+
+
+def commit(db_path, batch_id, **overrides):
+    with get_db(db_path) as conn:
+        return intake.commit_batch(conn, batch_id, **{**setup(db_path), **overrides})
+
+
+def stored(db_path):
+    with get_db(db_path) as conn:
+        return [dict(r) for r in conn.execute(
+            "SELECT * FROM money_transactions ORDER BY id"
+        ).fetchall()]
+
+
+def count(db_path, table):
+    with get_db(db_path) as conn:
+        return conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+
+
+def export(tmp_path, rows, name="Transactions.csv", **kwargs):
+    return write_fullview_csv(tmp_path / name, rows, **kwargs)
+
+
+def coffee(date="Dec-02-2026", description="Riverside Coffee", amount="-4.50",
+           account=EVERYDAY):
+    return Row(description, date, "Food & Dining", "Coffee Shops", "EXPENSE",
+               account, amount)
+
+
+def txn(**fields):
+    base = {
+        "date": datetime(2026, 12, 2).date(), "amount": Decimal("-4.50"),
+        "payee": "Riverside Coffee", "description": "Riverside Coffee",
+        "account_name": EVERYDAY,
+    }
+    base.update(fields)
+    return NormalizedTransaction(**base)
+
+
+class TestFingerprint:
+    def test_description_case_and_spacing_do_not_change_it(self):
+        a = intake.fingerprint(txn(description="Riverside  Coffee "), SOURCE)
+        b = intake.fingerprint(txn(description="RIVERSIDE coffee"), SOURCE)
+        assert a == b
+        assert len(a) == 64
+
+    @pytest.mark.parametrize("change", [
+        {"account_name": STUDIO_CARD},
+        {"date": datetime(2026, 12, 3).date()},
+        {"amount": Decimal("-4.51")},
+        {"amount": Decimal("4.50")},
+        {"description": "Riverside Coffee Two"},
+    ])
+    def test_each_keyed_field_changes_it(self, change):
+        assert intake.fingerprint(txn(**change), SOURCE) != intake.fingerprint(txn(), SOURCE)
+
+    def test_the_source_is_part_of_it(self):
+        assert intake.fingerprint(txn(), SOURCE) != intake.fingerprint(txn(), "monarch-csv")
+
+    def test_an_amount_written_with_fewer_places_is_the_same_amount(self):
+        assert intake.fingerprint(txn(amount=Decimal("-4.5")), SOURCE) == (
+            intake.fingerprint(txn(), SOURCE)
+        )
+
+    def test_field_boundaries_cannot_be_shifted(self):
+        # A separator inside one field must not let two different rows meet.
+        a = intake.fingerprint(txn(account_name="A|B", description="C"), SOURCE)
+        b = intake.fingerprint(txn(account_name="A", description="B|C"), SOURCE)
+        assert a != b
+
+    def test_occurrences_are_numbered_in_file_order(self):
+        assert intake.number_occurrences(["a", "b", "a", "a", "c", "b"]) == [1, 1, 2, 3, 1, 2]
+
+
+class TestStaging:
+    def test_stages_rows_without_storing_transactions(self, db_path, tmp_path):
+        path = export(tmp_path, [coffee(), coffee(date="Dec-03-2026")])
+        batch = stage(db_path, path, filename="Transactions.csv")
+        assert batch.source == SOURCE
+        assert batch.row_count == 2
+        assert batch.filename == "Transactions.csv"
+        assert len(batch.sha256) == 64
+        assert count(db_path, "money_import_staged_rows") == 2
+        assert count(db_path, "money_transactions") == 0
+        with get_db(db_path) as conn:
+            row = conn.execute(
+                "SELECT state, source FROM money_import_batches WHERE id = ?",
+                (batch.batch_id,),
+            ).fetchone()
+        assert (row["state"], row["source"]) == ("staged", SOURCE)
+
+    def test_the_filename_defaults_to_the_path_name(self, db_path, tmp_path):
+        batch = stage(db_path, export(tmp_path, [coffee()], name="Spending.csv"))
+        assert batch.filename == "Spending.csv"
+
+    def test_parse_errors_carry_line_and_column_but_no_value(self, db_path, tmp_path):
+        bad = coffee(amount="12.3.4")
+        path = export(tmp_path, [coffee(), bad])
+        batch = stage(db_path, path)
+        assert batch.row_count == 1
+        assert len(batch.errors) == 1
+        error = batch.errors[0]
+        assert error["column"] == "Amount"
+        assert error["line"] == 4
+        assert "12.3.4" not in json.dumps(batch.errors)
+        result = preview(db_path, batch.batch_id)
+        assert result.parse_errors == batch.errors
+        assert result.counts["parse_errors"] == 1
+
+    def test_counts_rows_fidelity_renamed(self, db_path, tmp_path):
+        rows = [coffee(), Row(modifications="Rule"), Row("Other", modifications="Rule")]
+        batch = stage(db_path, export(tmp_path, rows))
+        assert batch.renamed_by_fidelity == 2
+        result = preview(db_path, batch.batch_id)
+        assert result.counts["renamed_by_fidelity"] == 2
+        assert "2 descriptions were rewritten by your Fidelity rules" in result.notices[0]
+
+    def test_no_renamed_notice_without_renamed_rows(self, db_path, tmp_path):
+        batch = stage(db_path, export(tmp_path, [coffee()]))
+        assert preview(db_path, batch.batch_id).notices == []
+
+    def test_an_undetectable_file_is_refused_naming_what_was_tried(self, db_path, tmp_path):
+        path = tmp_path / "notes.csv"
+        path.write_text("hello,world\n1,2\n")
+        with pytest.raises(intake.StagingError) as exc:
+            stage(db_path, path)
+        assert SOURCE in str(exc.value)
+        assert count(db_path, "money_import_batches") == 0
+
+    def test_a_source_intake_cannot_parse_is_refused(self, db_path, tmp_path):
+        path = export(tmp_path, [coffee()])
+        with pytest.raises(intake.StagingError):
+            stage(db_path, path, source="monarch-csv")
+        assert count(db_path, "money_import_batches") == 0
+
+    def test_a_file_with_no_header_is_refused(self, db_path, tmp_path):
+        path = tmp_path / "t.csv"
+        path.write_text("x\n")
+        with pytest.raises(intake.StagingError):
+            stage(db_path, path, source=SOURCE)
+
+    def test_staging_a_committed_file_again_says_when_it_was_imported(self, db_path, tmp_path):
+        map_account(db_path, EVERYDAY)
+        path = export(tmp_path, [coffee()])
+        first = stage(db_path, path)
+        assert preview(db_path, first.batch_id).previously_imported_at is None
+        commit(db_path, first.batch_id)
+        second = stage(db_path, path)
+        result = preview(db_path, second.batch_id)
+        assert result.previously_imported_at is not None
+        assert result.counts["already_imported"] == 1
+
+
+class TestPreview:
+    def test_unmapped_accounts_are_listed_with_rows_and_dates(self, db_path, tmp_path):
+        map_account(db_path, EVERYDAY)
+        rows = [
+            coffee(),
+            Row("Sample Software Co", "Dec-03-2026", "Business", "Software",
+                "EXPENSE", STUDIO_CARD, "-21.00"),
+            Row("Sample Hosting Co", "Nov-20-2026", "Business", "Software",
+                "EXPENSE", STUDIO_CARD, "-9.00"),
+        ]
+        batch = stage(db_path, export(tmp_path, rows))
+        result = preview(db_path, batch.batch_id)
+        assert result.unmapped_accounts == [{
+            "source_account": STUDIO_CARD, "rows": 2,
+            "first_date": "2026-11-20", "last_date": "2026-12-03",
+        }]
+        assert result.counts["unmapped"] == 2
+        assert result.counts["new"] == 1
+
+    def test_rows_before_the_start_date_are_dropped(self, db_path, tmp_path):
+        map_account(db_path, EVERYDAY, starts_on="2026-12-01")
+        rows = [coffee(date="Nov-30-2026"), coffee(date="Dec-01-2026")]
+        result = preview(db_path, stage(db_path, export(tmp_path, rows)).batch_id)
+        assert result.counts["before_start"] == 1
+        assert result.counts["new"] == 1
+        assert [r["date"] for r in result.rows] == ["2026-12-01"]
+
+    def test_a_disabled_account_is_counted_per_account(self, db_path, tmp_path):
+        map_account(db_path, EVERYDAY)
+        map_account(db_path, CHECKING, enabled=False, label="Joint")
+        rows = [
+            coffee(),
+            Row("Payroll Example Inc", "Nov-28-2026", "Income", "Paycheck",
+                "INCOME", CHECKING, "2,450.00"),
+            Row("Transfer Example", "Nov-29-2026", "Transfer", "Credit Card Payment",
+                "TRANSFER", CHECKING, "-100.00"),
+        ]
+        result = preview(db_path, stage(db_path, export(tmp_path, rows)).batch_id)
+        assert result.not_imported == [{"source_account": CHECKING, "label": "Joint", "rows": 2}]
+        assert result.counts["not_imported"] == 2
+        assert result.counts["unmapped"] == 0
+
+    def test_rows_show_their_rule_classification(self, db_path, tmp_path):
+        map_account(db_path, EVERYDAY)
+        map_account(db_path, STUDIO_CARD)
+        business_tag(db_path)
+        user_rule = config_store.create_transaction_rule(
+            db_path, source=SOURCE,
+            conditions=[{"field": "description", "op": "contains", "value": "SOFTWARE CO"}],
+            actions=[{"type": "rename", "payee": "Sample Software"},
+                     {"type": "tags", "add": ["business"]}],
+        )
+        rows = [
+            coffee(),
+            Row("Sample Software Co", "Dec-03-2026", "Business", "Software",
+                "EXPENSE", STUDIO_CARD, "-21.00"),
+            Row("Mystery Shop", "Dec-04-2026", "Uncharted", "Nothing Known",
+                "EXPENSE", EVERYDAY, "-3.00"),
+        ]
+        result = preview(db_path, stage(db_path, export(tmp_path, rows)).batch_id)
+        by_desc = {r["description"]: r for r in result.rows}
+
+        seeded = by_desc["Riverside Coffee"]["classification"]
+        assert seeded["class_method"] == "seed"
+        assert seeded["category_label"]
+        assert seeded["category_id"] is not None
+
+        ruled = by_desc["Sample Software Co"]["classification"]
+        assert ruled["class_method"] == "rule"
+        assert ruled["payee"] == "Sample Software"
+        assert ruled["tags"] == ["business"]
+        assert ruled["rule_ids"] == [user_rule["id"]]
+
+        unknown = by_desc["Mystery Shop"]["classification"]
+        assert unknown["class_method"] == "none"
+        assert unknown["category_id"] is None
+
+    def test_preview_writes_nothing(self, db_path, tmp_path):
+        map_account(db_path, EVERYDAY)
+        batch = stage(db_path, export(tmp_path, [coffee(), coffee()]))
+        preview(db_path, batch.batch_id)
+        preview(db_path, batch.batch_id)
+        assert count(db_path, "money_transactions") == 0
+        assert count(db_path, "money_bookings") == 0
+        assert count(db_path, "money_import_staged_rows") == 2
+        with get_db(db_path) as conn:
+            state = conn.execute(
+                "SELECT state FROM money_import_batches WHERE id = ?", (batch.batch_id,),
+            ).fetchone()[0]
+        assert state == "staged"
+
+    def test_an_unknown_batch_is_an_error(self, db_path):
+        with pytest.raises(intake.BatchNotFound):
+            preview(db_path, 999)
+
+
+class TestDedup:
+    def test_the_same_file_twice_stores_nothing_the_second_time(self, db_path, tmp_path):
+        map_account(db_path, EVERYDAY)
+        path = export(tmp_path, [coffee(), coffee(date="Dec-03-2026")])
+        first = commit(db_path, stage(db_path, path).batch_id)
+        assert first.inserted == 2
+        again = stage(db_path, path)
+        assert preview(db_path, again.batch_id).counts["new"] == 0
+        second = commit(db_path, again.batch_id)
+        assert second.inserted == 0
+        assert second.already_imported == 2
+        assert count(db_path, "money_transactions") == 2
+
+    def test_two_identical_coffees_are_both_stored_and_never_again(self, db_path, tmp_path):
+        map_account(db_path, EVERYDAY)
+        two = export(tmp_path, [coffee(), coffee()], name="a.csv")
+        assert commit(db_path, stage(db_path, two).batch_id).inserted == 2
+        assert sorted(r["occurrence"] for r in stored(db_path)) == [1, 2]
+
+        same_two = export(tmp_path, [coffee(), coffee()], name="b.csv")
+        assert commit(db_path, stage(db_path, same_two).batch_id).inserted == 0
+
+        three = export(tmp_path, [coffee(), coffee(), coffee()], name="c.csv")
+        result = commit(db_path, stage(db_path, three).batch_id)
+        assert result.inserted == 1
+        assert sorted(r["occurrence"] for r in stored(db_path)) == [1, 2, 3]
+
+    def test_overlapping_exports_store_only_the_new_rows(self, db_path, tmp_path):
+        map_account(db_path, EVERYDAY)
+        november = [coffee(date="Nov-15-2026"), coffee(date="Dec-01-2026"),
+                    coffee(date="Dec-12-2026")]
+        december = [coffee(date="Dec-01-2026"), coffee(date="Dec-12-2026"),
+                    coffee(date="Jan-05-2027")]
+        commit(db_path, stage(db_path, export(tmp_path, november, name="n.csv")).batch_id)
+        batch = stage(db_path, export(tmp_path, december, name="d.csv"))
+        result = preview(db_path, batch.batch_id)
+        assert result.counts["already_imported"] == 2
+        assert result.counts["new"] == 1
+        # Dedup caught these; the near-duplicate check never sees them.
+        assert result.counts["possible_duplicate"] == 0
+        assert commit(db_path, batch.batch_id).inserted == 1
+        assert sorted(r["txn_date"] for r in stored(db_path)) == [
+            "2026-11-15", "2026-12-01", "2026-12-12", "2027-01-05",
+        ]
+
+
+class TestDuplicateCheck:
+    def test_a_renamed_row_near_a_stored_one_is_a_possible_duplicate(self, db_path, tmp_path):
+        map_account(db_path, EVERYDAY)
+        commit(db_path, stage(db_path, export(tmp_path, [coffee()], name="a.csv")).batch_id)
+        original = stored(db_path)[0]
+        renamed = [coffee(date="Dec-04-2026", description="RIVERSIDE COFFEE #12")]
+        batch = stage(db_path, export(tmp_path, renamed, name="b.csv"))
+        result = preview(db_path, batch.batch_id)
+        assert result.counts["possible_duplicate"] == 1
+        row = result.rows[0]
+        assert row["state"] == "possible_duplicate"
+        assert row["duplicate_of"] == {"kind": "import", "id": original["id"]}
+
+    @pytest.mark.parametrize("row", [
+        coffee(date="Dec-06-2026", description="Riverside Coffee 2"),
+        coffee(description="Riverside Coffee 2", amount="-4.60"),
+        coffee(description="Riverside Coffee 2", account=STUDIO_CARD),
+    ])
+    def test_rows_outside_the_window_or_elsewhere_are_new(self, db_path, tmp_path, row):
+        map_account(db_path, EVERYDAY)
+        map_account(db_path, STUDIO_CARD)
+        commit(db_path, stage(db_path, export(tmp_path, [coffee()], name="a.csv")).batch_id)
+        result = preview(db_path, stage(db_path, export(tmp_path, [row], name="b.csv")).batch_id)
+        assert result.counts["possible_duplicate"] == 0
+        assert result.counts["new"] == 1
+
+    def test_a_monarch_booking_on_the_household_contra_is_a_possible_duplicate(
+        self, db_path, tmp_path,
+    ):
+        map_account(db_path, EVERYDAY, contra="Liabilities:Example:Everyday")
+        with get_db(db_path) as conn:
+            track_monarch_transactions_batch(conn, [{
+                "id": "m-1", "amount": -4.5, "merchant": "Riverside",
+                "posted_account": "Expenses:Food:Coffee",
+                "contra_account": "Liabilities:Example:Everyday",
+                "txn_date": "2026-12-01",
+            }], profile="household")
+            monarch_row_id = conn.execute(
+                "SELECT id FROM monarch_synced_transactions"
+            ).fetchone()[0]
+        result = preview(db_path, stage(db_path, export(tmp_path, [coffee()])).batch_id)
+        assert result.counts["possible_duplicate"] == 1
+        assert result.rows[0]["duplicate_of"] == {"kind": "monarch", "id": monarch_row_id}
+
+    def test_the_household_contra_follows_the_route_that_takes_everything(
+        self, db_path, tmp_path,
+    ):
+        business_tag(db_path)
+        config_store.replace_ledger_routes(db_path, [
+            {"ledger": "studio", "takes": "tagged", "tag": "business",
+             "default_contra": "Equity:Owner-Contributions"},
+            {"ledger": "household", "takes": "all",
+             "default_contra": "Liabilities:Example:Fallback"},
+        ], known_ledgers=LEDGERS)
+        # No household account on the import account: the route's default contra.
+        config_store.create_import_account(
+            db_path, source=SOURCE, source_account=EVERYDAY,
+            ledgers={"studio": "Liabilities:Example:Studio"},
+        )
+        with get_db(db_path) as conn:
+            track_monarch_transactions_batch(conn, [{
+                "id": "m-1", "amount": 4.5, "merchant": "Riverside",
+                "contra_account": "Liabilities:Example:Fallback",
+                "txn_date": "2026-12-04",
+            }, {
+                "id": "m-2", "amount": 4.5, "merchant": "Riverside",
+                "contra_account": "Liabilities:Example:Studio",
+                "txn_date": "2026-12-02",
+            }], profile="p")
+        result = preview(db_path, stage(db_path, export(tmp_path, [coffee()])).batch_id)
+        assert result.counts["possible_duplicate"] == 1
+        with get_db(db_path) as conn:
+            fallback_id = conn.execute(
+                "SELECT id FROM monarch_synced_transactions WHERE monarch_transaction_id = 'm-1'"
+            ).fetchone()[0]
+        assert result.rows[0]["duplicate_of"] == {"kind": "monarch", "id": fallback_id}
+
+    @pytest.mark.parametrize("change", [
+        {"contra_account": "Liabilities:Example:Other"},
+        {"amount": -4.6},
+        {"txn_date": "2026-11-28"},
+        {"recategorized": True},
+    ])
+    def test_monarch_rows_that_do_not_match_are_ignored(self, db_path, tmp_path, change):
+        map_account(db_path, EVERYDAY, contra="Liabilities:Example:Everyday")
+        monarch = {
+            "id": "m-1", "amount": -4.5, "merchant": "Riverside",
+            "contra_account": "Liabilities:Example:Everyday", "txn_date": "2026-12-01",
+        }
+        recategorized = change.pop("recategorized", False)
+        monarch.update(change)
+        with get_db(db_path) as conn:
+            track_monarch_transactions_batch(conn, [monarch], profile="household")
+            if recategorized:
+                conn.execute(
+                    "UPDATE monarch_synced_transactions SET recategorized_at = datetime('now')"
+                )
+        result = preview(db_path, stage(db_path, export(tmp_path, [coffee()])).batch_id)
+        assert result.counts["possible_duplicate"] == 0
+
+    def test_rows_in_one_file_are_checked_against_the_store_before_the_commit(
+        self, db_path, tmp_path,
+    ):
+        map_account(db_path, EVERYDAY)
+        rows = [coffee(), coffee(date="Dec-03-2026", description="Hilltop Coffee")]
+        batch = stage(db_path, export(tmp_path, rows))
+        result = commit(db_path, batch.batch_id)
+        assert result.inserted == 2
+        assert result.possible_duplicates == 0
+        assert all(json.loads(r["review_flags_json"]) != ["possible_duplicate"]
+                   for r in stored(db_path))
+
+    def test_a_possible_duplicate_is_stored_with_its_flag(self, db_path, tmp_path):
+        map_account(db_path, EVERYDAY)
+        commit(db_path, stage(db_path, export(tmp_path, [coffee()], name="a.csv")).batch_id)
+        renamed = [coffee(date="Dec-03-2026", description="RIVERSIDE COFFEE POS")]
+        result = commit(db_path, stage(db_path, export(tmp_path, renamed, name="b.csv")).batch_id)
+        assert result.inserted == 1
+        assert result.possible_duplicates == 1
+        row = stored(db_path)[1]
+        assert "possible_duplicate" in json.loads(row["review_flags_json"])
+
+    def test_find_near_duplicates_answers_for_a_stored_row(self, db_path, tmp_path):
+        map_account(db_path, EVERYDAY)
+        commit(db_path, stage(db_path, export(tmp_path, [coffee()], name="a.csv")).batch_id)
+        renamed = [coffee(date="Dec-03-2026", description="RIVERSIDE COFFEE POS")]
+        commit(db_path, stage(db_path, export(tmp_path, renamed, name="b.csv")).batch_id)
+        first, second = stored(db_path)
+        with get_db(db_path) as conn:
+            hit = intake.find_near_duplicate(
+                conn, source=SOURCE, source_account=EVERYDAY,
+                txn_date=second["txn_date"], amount=second["amount"],
+                fingerprint=second["fingerprint"], contra=None,
+            )
+        assert hit == {"kind": "import", "id": first["id"]}
+
+
+class TestCommit:
+    def test_refuses_while_an_account_is_unmapped(self, db_path, tmp_path):
+        map_account(db_path, EVERYDAY)
+        rows = [coffee(), coffee(account=STUDIO_CARD)]
+        batch = stage(db_path, export(tmp_path, rows))
+        with pytest.raises(intake.UnmappedAccountsError) as exc:
+            commit(db_path, batch.batch_id)
+        assert exc.value.accounts == [STUDIO_CARD]
+        assert count(db_path, "money_transactions") == 0
+        assert count(db_path, "money_import_staged_rows") == 2
+
+    def test_stores_and_classifies_rows(self, db_path, tmp_path):
+        map_account(db_path, EVERYDAY)
+        map_account(db_path, STUDIO_CARD)
+        business_tag(db_path)
+        rule = config_store.create_transaction_rule(
+            db_path, source=SOURCE,
+            conditions=[{"field": "account", "op": "exact", "value": STUDIO_CARD}],
+            actions=[{"type": "tags", "add": ["business"]},
+                     {"type": "book", "ledger": "studio", "slot": "contra",
+                      "account": "Liabilities:Example:Studio"}],
+        )
+        rows = [
+            coffee(),
+            Row("Sample Software Co", "Dec-03-2026", "Business", "Software",
+                "EXPENSE", STUDIO_CARD, "-21.00"),
+            Row("Mystery Shop", "Dec-04-2026", "Uncharted", "Nothing Known",
+                "EXPENSE", EVERYDAY, "-3.00", "Rule"),
+        ]
+        batch = stage(db_path, export(tmp_path, rows), filename="t.csv")
+        result = commit(db_path, batch.batch_id)
+
+        assert result.inserted == 3
+        assert result.by_method == {"seed": 1, "rule": 1, "none": 1}
+        # Tags alone leave the software row without a category.
+        assert result.uncategorized == 2
+        assert count(db_path, "money_import_staged_rows") == 0
+
+        rows_by_desc = {r["description"]: r for r in stored(db_path)}
+        seeded = rows_by_desc["Riverside Coffee"]
+        assert seeded["batch_id"] == batch.batch_id
+        assert seeded["source"] == SOURCE
+        assert seeded["source_account"] == EVERYDAY
+        assert seeded["txn_date"] == "2026-12-02"
+        assert seeded["amount"] == "-4.50"
+        assert seeded["src_category"] == "Food & Dining"
+        assert seeded["src_subcategory"] == "Coffee Shops"
+        assert seeded["src_type"] == "expense"
+        assert seeded["class_method"] == "seed"
+        assert seeded["category_id"] is not None
+        assert json.loads(seeded["review_flags_json"]) == []
+        assert seeded["occurrence"] == 1
+        assert seeded["created_at"] and seeded["updated_at"]
+
+        ruled = rows_by_desc["Sample Software Co"]
+        assert ruled["class_method"] == "rule"
+        assert json.loads(ruled["tags_json"]) == ["business"]
+        assert json.loads(ruled["rule_ids_json"]) == [rule["id"]]
+        assert json.loads(ruled["review_flags_json"]) == ["uncategorized"]
+        assert json.loads(ruled["book_json"]) == {
+            "studio": {"contra": "Liabilities:Example:Studio"},
+        }
+
+        unknown = rows_by_desc["Mystery Shop"]
+        assert unknown["class_method"] == "none"
+        assert unknown["category_id"] is None
+        assert json.loads(unknown["review_flags_json"]) == ["uncategorized"]
+        assert json.loads(unknown["raw_json"]) == {"modifications": "Rule"}
+
+        with get_db(db_path) as conn:
+            b = dict(conn.execute(
+                "SELECT * FROM money_import_batches WHERE id = ?", (batch.batch_id,),
+            ).fetchone())
+        assert b["state"] == "committed"
+        assert b["committed_at"]
+        counts = json.loads(b["counts_json"])
+        assert counts["inserted"] == 3
+        assert counts["rows"] == 3
+
+    def test_a_rule_skip_is_stored_as_the_global_skip(self, db_path, tmp_path):
+        map_account(db_path, EVERYDAY)
+        config_store.create_transaction_rule(
+            db_path, source=SOURCE,
+            conditions=[{"field": "description", "op": "contains", "value": "coffee"}],
+            actions=[{"type": "skip"}],
+        )
+        commit(db_path, stage(db_path, export(tmp_path, [coffee()])).batch_id)
+        row = stored(db_path)[0]
+        assert row["skip"] == 1
+        assert row["class_method"] == "rule"
+        assert json.loads(row["review_flags_json"]) == []
+
+    def test_a_ledger_skip_is_stored_per_ledger(self, db_path, tmp_path):
+        map_account(db_path, EVERYDAY)
+        config_store.create_transaction_rule(
+            db_path, source=SOURCE,
+            conditions=[{"field": "description", "op": "contains", "value": "coffee"}],
+            actions=[{"type": "skip", "ledger": "Studio"}],
+        )
+        commit(db_path, stage(db_path, export(tmp_path, [coffee()])).batch_id)
+        row = stored(db_path)[0]
+        assert row["skip"] == 0
+        assert json.loads(row["skip_ledgers_json"]) == ["studio"]
+
+    def test_before_start_and_disabled_rows_are_not_stored(self, db_path, tmp_path):
+        map_account(db_path, EVERYDAY, starts_on="2026-12-01")
+        map_account(db_path, CHECKING, enabled=False)
+        rows = [coffee(date="Nov-30-2026"), coffee(),
+                Row("Payroll Example Inc", "Dec-01-2026", "Income", "Paycheck",
+                    "INCOME", CHECKING, "2,450.00")]
+        result = commit(db_path, stage(db_path, export(tmp_path, rows)).batch_id)
+        assert result.inserted == 1
+        assert result.before_start == 1
+        assert result.not_imported == 1
+        assert [r["txn_date"] for r in stored(db_path)] == ["2026-12-02"]
+
+    def test_a_committed_batch_cannot_be_committed_again(self, db_path, tmp_path):
+        map_account(db_path, EVERYDAY)
+        batch = stage(db_path, export(tmp_path, [coffee()]))
+        commit(db_path, batch.batch_id)
+        with pytest.raises(intake.BatchStateError):
+            commit(db_path, batch.batch_id)
+        with pytest.raises(intake.BatchStateError):
+            preview(db_path, batch.batch_id)
+
+    def test_a_failed_commit_leaves_the_batch_staged(self, db_path, tmp_path, monkeypatch):
+        map_account(db_path, EVERYDAY)
+        batch = stage(db_path, export(tmp_path, [coffee(), coffee(date="Dec-03-2026")]))
+
+        def boom(*args, **kwargs):
+            raise RuntimeError("disk gone")
+
+        monkeypatch.setattr(intake, "_insert_transaction", boom)
+        with pytest.raises(RuntimeError):
+            commit(db_path, batch.batch_id)
+        assert count(db_path, "money_transactions") == 0
+        assert count(db_path, "money_import_staged_rows") == 2
+        monkeypatch.undo()
+        assert commit(db_path, batch.batch_id).inserted == 2
+
+
+class TestRoutesForHousehold:
+    def test_no_routes_means_the_first_ledger_takes_everything(self):
+        assert intake.effective_routes([], ["household", "studio"]) == [{
+            "ledger": "household", "takes": "all", "tag": "",
+            "default_contra": "", "hold_model_routing": True,
+        }]
+        assert intake.household_ledger([], ["Household", "studio"]) == "household"
+
+    def test_the_route_taking_everything_is_the_household(self):
+        routes = [
+            {"ledger": "studio", "takes": "tagged", "tag": "business",
+             "default_contra": "Equity:X", "hold_model_routing": True},
+            {"ledger": "household", "takes": "all", "tag": "",
+             "default_contra": "", "hold_model_routing": True},
+        ]
+        assert intake.effective_routes(routes, LEDGERS) == routes
+        assert intake.household_ledger(routes, LEDGERS) == "household"
+
+    def test_only_tagged_routes_leave_no_household(self):
+        routes = [{"ledger": "studio", "takes": "tagged", "tag": "business",
+                   "default_contra": "Equity:X", "hold_model_routing": True}]
+        assert intake.household_ledger(routes, LEDGERS) is None
+
+    def test_no_ledgers_and_no_routes(self):
+        assert intake.effective_routes([], []) == []
+        assert intake.household_ledger([], []) is None
+
+    def test_rows_taking_nothing_and_archived_routes_do_not_route(self):
+        routes = [
+            {"ledger": "studio", "takes": "tagged", "tag": "business",
+             "default_contra": "Equity:X", "hold_model_routing": True,
+             "archived_at": "2026-12-12T00:00:00Z"},
+            {"ledger": "household", "takes": "none", "tag": "",
+             "default_contra": "", "hold_model_routing": True,
+             "archived_at": "2026-12-12T00:00:00Z"},
+        ]
+        # Both are archived: nothing routes, and the fallback passes them over.
+        assert intake.effective_routes(routes, LEDGERS) == []
+        assert intake.household_ledger(routes, ["household", "studio", "aside"]) == "aside"
+        live = [{**routes[0], "archived_at": None}, routes[1]]
+        assert [r["ledger"] for r in intake.effective_routes(live, LEDGERS)] == ["studio"]
+
+
+class TestSweep:
+    def _age(self, db_path, batch_id, hours):
+        when = datetime.now(timezone.utc) - timedelta(hours=hours)
+        with get_db(db_path) as conn:
+            conn.execute(
+                "UPDATE money_import_batches SET created_at = ? WHERE id = ?",
+                (when.strftime("%Y-%m-%dT%H:%M:%SZ"), batch_id),
+            )
+
+    def test_removes_only_staged_batches_older_than_a_day(self, db_path, tmp_path):
+        map_account(db_path, EVERYDAY)
+        old = stage(db_path, export(tmp_path, [coffee()], name="a.csv"))
+        fresh = stage(db_path, export(tmp_path, [coffee()], name="b.csv"))
+        done = stage(db_path, export(tmp_path, [coffee(date="Dec-05-2026")], name="c.csv"))
+        commit(db_path, done.batch_id)
+        self._age(db_path, old.batch_id, 25)
+        self._age(db_path, done.batch_id, 48)
+
+        with get_db(db_path) as conn:
+            assert intake.sweep_stale_batches(conn) == 1
+        with get_db(db_path) as conn:
+            ids = {r[0] for r in conn.execute("SELECT id FROM money_import_batches")}
+            staged = {r[0] for r in conn.execute(
+                "SELECT DISTINCT batch_id FROM money_import_staged_rows"
+            )}
+        assert ids == {fresh.batch_id, done.batch_id}
+        assert staged == {fresh.batch_id}
+        assert count(db_path, "money_transactions") == 1
+
+    def test_run_scheduled_sweeps_stale_batches(self, db_path, tmp_path):
+        from click.testing import CliRunner
+
+        from istota.money.cli import Context, UserContext, cli
+
+        old = stage(db_path, export(tmp_path, [coffee()], name="a.csv"))
+        self._age(db_path, old.batch_id, 30)
+        ledger = tmp_path / "main.beancount"
+        ledger.write_text("")
+        obj = Context()
+        obj.users["default"] = UserContext(
+            data_dir=tmp_path, ledgers=[{"name": "main", "path": ledger}], db_path=db_path,
+        )
+        obj.activate_user("default")
+        result = CliRunner().invoke(cli, ["-u", "default", "run-scheduled"], obj=obj)
+        assert result.exit_code == 0, result.output
+        out = json.loads(result.output)
+        assert out["import_staging_swept"] == 1
+        assert count(db_path, "money_import_batches") == 0
+
+
+# -----------------------------------------------------------------------------
+# Booking. Real ledger files beside the database, checked with bean-check.
+# -----------------------------------------------------------------------------
+
+BUSINESS_CONTRA = "Equity:Owner-Contributions"
+HOUSEHOLD_CONTRA = "Liabilities:Example:Everyday"
+
+
+def two_routes(db_path, *, hold=True):
+    business_tag(db_path)
+    config_store.replace_ledger_routes(db_path, [
+        {"ledger": "household", "takes": "all"},
+        {"ledger": "studio", "takes": "tagged", "tag": "business",
+         "default_contra": BUSINESS_CONTRA, "hold_model_routing": hold},
+    ], known_ledgers=LEDGERS)
+
+
+def software_rule(db_path):
+    business_tag(db_path)
+    return config_store.create_transaction_rule(
+        db_path, source=SOURCE,
+        conditions=[{"field": "description", "op": "contains", "value": "SOFTWARE CO"}],
+        actions=[{"type": "rename", "payee": "Sample Software"},
+                 {"type": "tags", "add": ["business"]}],
+    )
+
+
+def a_category(db_path, name="Supplies", account="Expenses:Studio:Supplies"):
+    return config_store.create_category(
+        db_path, name=name, group_name="Studio", kind="expense", account=account,
+    )
+
+
+def software(date="Dec-03-2026", amount="-21.00", account=EVERYDAY):
+    return Row("Sample Software Co", date, "Business", "Software", "EXPENSE", account, amount)
+
+
+def mystery(date="Dec-04-2026"):
+    return Row("Mystery Shop", date, "Uncharted", "Nothing Known", "EXPENSE", EVERYDAY, "-3.00")
+
+
+def import_rows(db_path, tmp_path, rows, name="t.csv", **overrides):
+    batch = stage(db_path, export(tmp_path, rows, name=name))
+    return commit(db_path, batch.batch_id, **overrides)
+
+
+def ref(txn_id):
+    return f"{SOURCE}:{txn_id}"
+
+
+def imported_entries(db_path, name):
+    """The ledger's transactions that carry an import-ref, as lists by ref."""
+    from beancount.core.data import Transaction
+
+    from istota.money.core.bean_guard import load_ledger
+
+    entries, _errors, _ = load_ledger(ledger_path(db_path, name))
+    out: dict[str, list] = {}
+    for entry in entries:
+        if isinstance(entry, Transaction) and "import-ref" in entry.meta:
+            out.setdefault(entry.meta["import-ref"], []).append(entry)
+    return out
+
+
+def one_entry(db_path, name, txn_id):
+    found = imported_entries(db_path, name).get(ref(txn_id), [])
+    assert len(found) == 1, found
+    return found[0]
+
+
+def accounts_of(entry):
+    return {posting.account for posting in entry.postings}
+
+
+def check_clean(db_path, *names):
+    from istota.money.core.ledger import run_bean_check
+
+    for name in names:
+        ok, errors = run_bean_check(ledger_path(db_path, name))
+        assert ok, (name, errors)
+
+
+def bookings(db_path, txn_id):
+    with get_db(db_path) as conn:
+        return {r["ledger"]: dict(r) for r in conn.execute(
+            "SELECT * FROM money_bookings WHERE transaction_id = ?", (txn_id,),
+        ).fetchall()}
+
+
+def row(db_path, txn_id):
+    with get_db(db_path) as conn:
+        return dict(conn.execute(
+            "SELECT * FROM money_transactions WHERE id = ?", (txn_id,),
+        ).fetchone())
+
+
+def flags(db_path, txn_id):
+    return json.loads(row(db_path, txn_id)["review_flags_json"])
+
+
+def update_row(db_path, txn_id, **columns):
+    sets = ", ".join(f"{column} = ?" for column in columns)
+    with get_db(db_path) as conn:
+        conn.execute(
+            f"UPDATE money_transactions SET {sets} WHERE id = ?",
+            (*columns.values(), txn_id),
+        )
+
+
+def sync(db_path, txn_id, **overrides):
+    with get_db(db_path) as conn:
+        return intake.sync_bookings(conn, txn_id, **booking_config(db_path, **overrides))
+
+
+def ledger_bytes(db_path):
+    return {name: ledger_path(db_path, name).read_bytes() for name in LEDGERS}
+
+
+def assert_store_matches_ledgers(db_path):
+    """Every booked booking is one entry in its ledger, and every imported
+    entry in a ledger is a stored row's booked booking."""
+    with get_db(db_path) as conn:
+        booked = {
+            (r["ledger"], r["entry_id"]): r["transaction_id"]
+            for r in conn.execute("SELECT * FROM money_bookings WHERE state = 'booked'")
+        }
+    found = {}
+    for name in LEDGERS:
+        for import_ref, entries in imported_entries(db_path, name).items():
+            for entry in entries:
+                found[(name, entry.meta["id"])] = import_ref
+    assert {key: ref(txn_id) for key, txn_id in booked.items()} == found
+
+
+class TestTargetLedgers:
+    ROUTES = [
+        {"ledger": "household", "takes": "all", "tag": "", "default_contra": "",
+         "hold_model_routing": True, "archived_at": None},
+        {"ledger": "studio", "takes": "tagged", "tag": "business",
+         "default_contra": BUSINESS_CONTRA, "hold_model_routing": True, "archived_at": None},
+    ]
+
+    @staticmethod
+    def cls(**fields):
+        from istota.money.core.rules import Classification
+
+        return Classification(**fields)
+
+    def test_no_routes_books_into_the_first_ledger(self):
+        assert intake.target_ledgers(self.cls(), [], LEDGERS).ledgers == ["household"]
+
+    def test_an_untagged_row_goes_to_the_ledger_taking_everything(self):
+        assert intake.target_ledgers(self.cls(), self.ROUTES, LEDGERS).ledgers == ["household"]
+
+    def test_the_routing_tag_adds_the_tagged_ledger(self):
+        targets = intake.target_ledgers(self.cls(tags=("business",)), self.ROUTES, LEDGERS)
+        assert targets.ledgers == ["household", "studio"]
+        assert targets.routes[1]["default_contra"] == BUSINESS_CONTRA
+
+    def test_tags_compare_ignoring_case(self):
+        routes = [self.ROUTES[0], {**self.ROUTES[1], "tag": "Business"}]
+        targets = intake.target_ledgers(self.cls(tags=("business",)), routes, LEDGERS)
+        assert targets.ledgers == ["household", "studio"]
+
+    def test_a_skip_books_nowhere(self):
+        targets = intake.target_ledgers(
+            self.cls(skip=True, tags=("business",)), self.ROUTES, LEDGERS,
+        )
+        assert targets.ledgers == []
+
+    def test_a_ledger_skip_leaves_that_ledger_out(self):
+        cls = self.cls(tags=("business",), skip_ledgers=frozenset({"household"}))
+        assert intake.target_ledgers(cls, self.ROUTES, LEDGERS).ledgers == ["studio"]
+
+    def test_a_ledger_taking_nothing_does_not_route(self):
+        routes = [{**self.ROUTES[0], "takes": "none"}, self.ROUTES[1]]
+        assert intake.target_ledgers(self.cls(), routes, LEDGERS).ledgers == []
+        tagged = intake.target_ledgers(self.cls(tags=("business",)), routes, LEDGERS)
+        assert tagged.ledgers == ["studio"]
+
+    def test_an_archived_route_is_left_out_and_counted(self):
+        routes = [self.ROUTES[0], {**self.ROUTES[1], "archived_at": "2026-12-12T00:00:00Z"}]
+        targets = intake.target_ledgers(self.cls(tags=("business",)), routes, LEDGERS)
+        assert targets.ledgers == ["household"]
+        assert targets.archived == ["studio"]
+        untagged = intake.target_ledgers(self.cls(), routes, LEDGERS)
+        assert untagged.archived == []
+
+    def test_a_route_to_a_ledger_that_is_not_there_is_missing(self):
+        targets = intake.target_ledgers(self.cls(tags=("business",)), self.ROUTES, ["household"])
+        assert targets.ledgers == ["household"]
+        assert targets.missing == ["studio"]
+
+
+class TestPreviewLedgers:
+    def test_each_row_names_the_ledgers_it_would_book_into(self, db_path, tmp_path):
+        two_routes(db_path)
+        software_rule(db_path)
+        map_account(db_path, EVERYDAY)
+        batch = stage(db_path, export(tmp_path, [coffee(), software()]))
+        rows = {r["description"]: r for r in preview(db_path, batch.batch_id).rows}
+        assert rows["Riverside Coffee"]["ledgers"] == [{"ledger": "household", "held": False}]
+        assert rows["Sample Software Co"]["ledgers"] == [
+            {"ledger": "household", "held": False}, {"ledger": "studio", "held": False},
+        ]
+        assert count(db_path, "money_bookings") == 0
+
+
+class TestCommitBooks:
+    def test_books_each_row_into_the_ledgers_it_routes_to(self, db_path, tmp_path):
+        two_routes(db_path)
+        software_rule(db_path)
+        map_account(db_path, EVERYDAY)
+        result = import_rows(db_path, tmp_path, [coffee(), software()])
+        assert result.booking.appended == 3
+        assert result.booking.failed == {}
+        coffee_id, software_id = (r["id"] for r in stored(db_path))
+
+        assert set(imported_entries(db_path, "household")) == {ref(coffee_id), ref(software_id)}
+        assert set(imported_entries(db_path, "studio")) == {ref(software_id)}
+        studio = one_entry(db_path, "studio", software_id)
+        household = one_entry(db_path, "household", software_id)
+        assert studio.payee == "Sample Software"
+        assert studio.tags == {"business"}
+        assert BUSINESS_CONTRA in accounts_of(studio)
+        assert HOUSEHOLD_CONTRA in accounts_of(household)
+        assert studio.meta["id"] != household.meta["id"]
+        check_clean(db_path, "household", "studio")
+
+        booked = bookings(db_path, software_id)
+        assert booked["studio"]["state"] == "booked"
+        assert booked["studio"]["entry_id"] == studio.meta["id"]
+        assert booked["studio"]["contra_account"] == BUSINESS_CONTRA
+        assert booked["studio"]["booked_at"]
+        assert booked["household"]["entry_id"] == household.meta["id"]
+        assert set(bookings(db_path, coffee_id)) == {"household"}
+
+    def test_payee_narration_and_accounts_follow_the_classification(self, db_path, tmp_path):
+        from istota.money.core.transactions import uncategorized_account
+
+        map_account(db_path, EVERYDAY)
+        config_store.create_transaction_rule(
+            db_path, source=SOURCE,
+            conditions=[{"field": "description", "op": "contains", "value": "coffee"}],
+            actions=[{"type": "notes", "notes": "Morning coffee"}],
+        )
+        import_rows(db_path, tmp_path, [coffee(), mystery()])
+        coffee_row, mystery_row = stored(db_path)
+        categories = config_store.load_categories(db_path)
+
+        coffee_entry = one_entry(db_path, "household", coffee_row["id"])
+        assert coffee_entry.payee == "Riverside Coffee"
+        assert coffee_entry.narration == "Morning coffee"
+        assert categories[coffee_row["category_id"]].account in accounts_of(coffee_entry)
+
+        mystery_entry = one_entry(db_path, "household", mystery_row["id"])
+        assert mystery_entry.narration == "Uncharted"
+        assert uncategorized_account("Uncharted") in accounts_of(mystery_entry)
+        assert flags(db_path, mystery_row["id"]) == ["uncategorized"]
+        check_clean(db_path, "household")
+
+    def test_the_import_accounts_contra_wins_over_the_routes_default(self, db_path, tmp_path):
+        two_routes(db_path)
+        software_rule(db_path)
+        config_store.create_import_account(
+            db_path, source=SOURCE, source_account=STUDIO_CARD,
+            ledgers={"household": "Liabilities:Example:Studio-Card",
+                     "studio": "Liabilities:Example:Studio-Card"},
+        )
+        import_rows(db_path, tmp_path, [software(account=STUDIO_CARD)])
+        txn_id = stored(db_path)[0]["id"]
+        assert "Liabilities:Example:Studio-Card" in accounts_of(one_entry(db_path, "studio", txn_id))
+
+    def test_a_possible_duplicate_is_stored_but_not_booked(self, db_path, tmp_path):
+        map_account(db_path, EVERYDAY)
+        import_rows(db_path, tmp_path, [coffee()], name="a.csv")
+        result = import_rows(
+            db_path, tmp_path, [coffee(date="Dec-03-2026", description="RIVERSIDE COFFEE POS")],
+            name="b.csv",
+        )
+        assert result.possible_duplicates == 1
+        assert result.booking.waiting_duplicates == 1
+        duplicate = stored(db_path)[1]
+        assert bookings(db_path, duplicate["id"]) == {}
+        assert ref(duplicate["id"]) not in imported_entries(db_path, "household")
+
+    def test_a_skipped_row_is_not_booked(self, db_path, tmp_path):
+        map_account(db_path, EVERYDAY)
+        config_store.create_transaction_rule(
+            db_path, source=SOURCE,
+            conditions=[{"field": "description", "op": "contains", "value": "coffee"}],
+            actions=[{"type": "skip"}],
+        )
+        ledger_files(db_path)
+        before = ledger_bytes(db_path)
+        result = import_rows(db_path, tmp_path, [coffee()])
+        assert result.booking.appended == 0
+        assert ledger_bytes(db_path) == before
+
+    def test_a_failed_check_restores_that_ledger_and_a_retry_books_it(self, db_path, tmp_path):
+        two_routes(db_path)
+        software_rule(db_path)
+        map_account(db_path, EVERYDAY)
+        studio = ledger_path(db_path, "studio")
+        ledger_files(db_path)
+        # The business contra only takes euros, so the dollar entry fails the check.
+        studio.write_text(
+            LEDGER_TEXT.format(name="studio") + f"2000-01-01 open {BUSINESS_CONTRA} EUR\n"
+        )
+        before = studio.read_bytes()
+        result = import_rows(db_path, tmp_path, [software()])
+        txn_id = stored(db_path)[0]["id"]
+        assert list(result.booking.failed) == ["studio"]
+        assert result.booking.failed["studio"]
+        assert studio.read_bytes() == before
+        assert set(bookings(db_path, txn_id)) == {"household"}
+        one_entry(db_path, "household", txn_id)
+
+        studio.write_text(LEDGER_TEXT.format(name="studio"))
+        with get_db(db_path) as conn:
+            retry = intake.sync_batch(conn, result.batch_id, **booking_config(db_path))
+        assert retry.appended == 1
+        assert retry.unchanged == 1
+        assert bookings(db_path, txn_id)["studio"]["state"] == "booked"
+        check_clean(db_path, "household", "studio")
+
+    def test_a_route_to_a_missing_ledger_is_skipped_with_a_warning(self, db_path, tmp_path):
+        software_rule(db_path)
+        map_account(db_path, EVERYDAY)
+        routes = TestTargetLedgers.ROUTES + [{
+            "ledger": "gone", "takes": "tagged", "tag": "business",
+            "default_contra": BUSINESS_CONTRA, "hold_model_routing": True, "archived_at": None,
+        }]
+        result = import_rows(db_path, tmp_path, [software()], routes=routes)
+        assert result.booking.missing == {"gone": 1}
+        assert any("gone" in warning for warning in result.booking.warnings)
+        assert result.booking.appended == 2
+
+    def test_an_archived_route_is_counted_and_left_alone(self, db_path, tmp_path):
+        software_rule(db_path)
+        map_account(db_path, EVERYDAY)
+        routes = [TestTargetLedgers.ROUTES[0],
+                  {**TestTargetLedgers.ROUTES[1], "archived_at": "2026-12-12T00:00:00Z"}]
+        before = ledger_files(db_path)[1]["path"].read_bytes()
+        result = import_rows(db_path, tmp_path, [software(), coffee()], routes=routes)
+        assert result.booking.archived == {"studio": 1}
+        assert result.booking.appended == 2
+        assert ledger_path(db_path, "studio").read_bytes() == before
+
+    def test_a_ledger_file_that_is_gone_fails_alone(self, db_path, tmp_path):
+        two_routes(db_path)
+        software_rule(db_path)
+        map_account(db_path, EVERYDAY)
+        ledger_files(db_path)
+        ledger_path(db_path, "studio").unlink()
+        result = import_rows(db_path, tmp_path, [software()])
+        txn_id = stored(db_path)[0]["id"]
+        assert list(result.booking.failed) == ["studio"]
+        assert set(bookings(db_path, txn_id)) == {"household"}
+
+    def test_the_batch_counts_record_the_booking(self, db_path, tmp_path):
+        map_account(db_path, EVERYDAY)
+        result = import_rows(db_path, tmp_path, [coffee()])
+        with get_db(db_path) as conn:
+            counts = json.loads(conn.execute(
+                "SELECT counts_json FROM money_import_batches WHERE id = ?", (result.batch_id,),
+            ).fetchone()[0])
+        assert counts["booking"]["appended"] == 1
+        assert counts["booking"]["failed"] == {}
+
+
+class TestSyncBookings:
+    @pytest.fixture
+    def booked(self, db_path, tmp_path):
+        two_routes(db_path)
+        software_rule(db_path)
+        map_account(db_path, EVERYDAY)
+        import_rows(db_path, tmp_path, [software()])
+        return stored(db_path)[0]["id"]
+
+    def test_an_unchanged_row_writes_nothing(self, db_path, booked):
+        before = ledger_bytes(db_path)
+        result = sync(db_path, booked)
+        assert result.unchanged == 2
+        assert (result.appended, result.replaced, result.removed) == (0, 0, 0)
+        assert ledger_bytes(db_path) == before
+
+    def test_a_changed_classification_rewrites_each_entry_under_its_id(self, db_path, booked):
+        before = {name: one_entry(db_path, name, booked).meta["id"] for name in LEDGERS}
+        category = a_category(db_path)
+        update_row(db_path, booked, category_id=category["id"])
+        result = sync(db_path, booked)
+        assert result.replaced == 2
+        for name in LEDGERS:
+            entry = one_entry(db_path, name, booked)
+            assert entry.meta["id"] == before[name]
+            assert "Expenses:Studio:Supplies" in accounts_of(entry)
+            assert entry.narration == "Studio › Supplies"
+        assert bookings(db_path, booked)["studio"]["posting_account"] == "Expenses:Studio:Supplies"
+        check_clean(db_path, *LEDGERS)
+
+    def test_a_ledger_no_longer_wanted_loses_its_entry(self, db_path, booked):
+        update_row(db_path, booked, tags_json="[]", rule_tags_json="[]")
+        result = sync(db_path, booked)
+        assert result.removed == 1
+        assert result.replaced == 1
+        assert ref(booked) not in imported_entries(db_path, "studio")
+        assert one_entry(db_path, "household", booked).tags == frozenset()
+        assert bookings(db_path, booked)["studio"]["state"] == "removed"
+        check_clean(db_path, *LEDGERS)
+
+    def test_a_removed_booking_wanted_again_gets_a_new_entry(self, db_path, booked):
+        old_id = one_entry(db_path, "studio", booked).meta["id"]
+        update_row(db_path, booked, tags_json="[]", rule_tags_json="[]")
+        sync(db_path, booked)
+        update_row(db_path, booked, tags_json='["business"]', rule_tags_json='["business"]')
+        result = sync(db_path, booked)
+        assert result.appended == 1
+        entry = one_entry(db_path, "studio", booked)
+        assert entry.meta["id"] != old_id
+        studio = bookings(db_path, booked)["studio"]
+        assert (studio["state"], studio["entry_id"]) == ("booked", entry.meta["id"])
+
+    def test_an_entry_edited_by_hand_is_left_and_the_booking_diverges(self, db_path, booked):
+        from istota.money.core.edit import edit_transaction
+
+        studio_id = one_entry(db_path, "studio", booked).meta["id"]
+        studio = ledger_path(db_path, "studio")
+        assert edit_transaction(studio, studio_id, new_narration="By hand")["status"] == "ok"
+        update_row(db_path, booked, tags_json="[]", rule_tags_json="[]")
+        result = sync(db_path, booked)
+        assert result.diverged == 1
+        assert one_entry(db_path, "studio", booked).narration == "By hand"
+        assert bookings(db_path, booked)["studio"]["state"] == "diverged"
+        assert "diverged" in flags(db_path, booked)
+
+        before = studio.read_bytes()
+        again = sync(db_path, booked)
+        assert again.diverged == 0
+        assert studio.read_bytes() == before
+        assert "diverged" in flags(db_path, booked)
+
+    def test_an_entry_deleted_by_hand_is_not_booked_again(self, db_path, booked):
+        from istota.money.core.edit import remove_entry
+
+        studio_id = one_entry(db_path, "studio", booked).meta["id"]
+        assert remove_entry(ledger_path(db_path, "studio"), studio_id)["status"] == "ok"
+        update_row(db_path, booked, category_id=a_category(db_path)["id"])
+        result = sync(db_path, booked)
+        assert result.diverged == 1
+        assert bookings(db_path, booked)["studio"]["state"] == "diverged"
+        sync(db_path, booked)
+        assert ref(booked) not in imported_entries(db_path, "studio")
+        assert bookings(db_path, booked)["studio"]["state"] == "diverged"
+
+    def test_crash_adoption_takes_the_entry_already_in_the_ledger(self, db_path, booked):
+        ids = {name: one_entry(db_path, name, booked).meta["id"] for name in LEDGERS}
+        # A crash between the ledger write and the booking row leaves no row.
+        with get_db(db_path) as conn:
+            conn.execute("DELETE FROM money_bookings WHERE transaction_id = ?", (booked,))
+        before = ledger_bytes(db_path)
+        result = sync(db_path, booked)
+        assert result.adopted == 2
+        assert result.appended == 0
+        assert ledger_bytes(db_path) == before
+        for name in LEDGERS:
+            assert bookings(db_path, booked)[name]["entry_id"] == ids[name]
+            assert bookings(db_path, booked)[name]["state"] == "booked"
+
+    def test_a_removal_recorded_late_is_removed_not_diverged(self, db_path, booked, monkeypatch):
+        import sqlite3
+
+        real = intake._record_outcome
+        failures = []
+
+        def locked_once(conn, ledger, *args, **kwargs):
+            if ledger == "studio" and not failures:
+                failures.append(ledger)
+                raise sqlite3.OperationalError("database is locked")
+            return real(conn, ledger, *args, **kwargs)
+
+        monkeypatch.setattr(intake, "_record_outcome", locked_once)
+        update_row(db_path, booked, tags_json="[]", rule_tags_json="[]")
+        with pytest.raises(sqlite3.OperationalError):
+            sync(db_path, booked)
+        # The entry is gone from the ledger and its booking still says booked.
+        assert ref(booked) not in imported_entries(db_path, "studio")
+        assert bookings(db_path, booked)["studio"]["state"] == "booked"
+
+        result = sync(db_path, booked)
+        assert (result.removed, result.diverged) == (1, 0)
+        assert bookings(db_path, booked)["studio"]["state"] == "removed"
+        assert "diverged" not in flags(db_path, booked)
+
+    def test_an_unknown_row_is_an_error(self, db_path):
+        with pytest.raises(intake.TransactionNotFound):
+            sync(db_path, 999)
+
+
+class TestHeldRouting:
+    def model_tagged(self, db_path, tmp_path, *, hold=True):
+        two_routes(db_path, hold=hold)
+        map_account(db_path, EVERYDAY)
+        import_rows(db_path, tmp_path, [coffee()])
+        txn_id = stored(db_path)[0]["id"]
+        # What the model pass leaves: a tag no rule supplied.
+        update_row(
+            db_path, txn_id, tags_json='["business"]', class_method="model",
+            model_json=json.dumps({"tags": ["business"], "confidence": 0.9}),
+        )
+        return txn_id
+
+    def test_a_tag_only_the_model_supplied_holds_the_tagged_booking(self, db_path, tmp_path):
+        txn_id = self.model_tagged(db_path, tmp_path)
+        before = ledger_path(db_path, "studio").read_bytes()
+        result = sync(db_path, txn_id)
+        assert result.held == 1
+        held = bookings(db_path, txn_id)["studio"]
+        assert held["state"] == "held"
+        assert held["entry_id"] is None
+        assert held["booked_at"] is None
+        assert ledger_path(db_path, "studio").read_bytes() == before
+        assert one_entry(db_path, "household", txn_id).tags == {"business"}
+        assert "held" in flags(db_path, txn_id)
+
+    def test_accepting_the_row_books_the_held_ledger(self, db_path, tmp_path):
+        txn_id = self.model_tagged(db_path, tmp_path)
+        sync(db_path, txn_id)
+        with get_db(db_path) as conn:
+            result = intake.accept(conn, [txn_id], **booking_config(db_path))
+        assert result.appended == 1
+        assert bookings(db_path, txn_id)["studio"]["state"] == "booked"
+        assert BUSINESS_CONTRA in accounts_of(one_entry(db_path, "studio", txn_id))
+        assert row(db_path, txn_id)["confirmed_at"]
+        assert "held" not in flags(db_path, txn_id)
+        check_clean(db_path, *LEDGERS)
+
+    def test_with_the_hold_off_the_model_tag_books(self, db_path, tmp_path):
+        txn_id = self.model_tagged(db_path, tmp_path, hold=False)
+        result = sync(db_path, txn_id)
+        assert result.held == 0
+        assert bookings(db_path, txn_id)["studio"]["state"] == "booked"
+
+    def test_a_held_booking_no_longer_wanted_is_removed(self, db_path, tmp_path):
+        txn_id = self.model_tagged(db_path, tmp_path)
+        sync(db_path, txn_id)
+        before = ledger_path(db_path, "studio").read_bytes()
+        update_row(db_path, txn_id, tags_json="[]")
+        result = sync(db_path, txn_id)
+        assert result.removed == 1
+        assert bookings(db_path, txn_id)["studio"]["state"] == "removed"
+        assert ledger_path(db_path, "studio").read_bytes() == before
+        assert "held" not in flags(db_path, txn_id)
+
+
+class TestReclassify:
+    @pytest.fixture
+    def booked(self, db_path, tmp_path):
+        two_routes(db_path)
+        software_rule(db_path)
+        map_account(db_path, EVERYDAY)
+        import_rows(db_path, tmp_path, [software()])
+        return stored(db_path)[0]["id"]
+
+    def reclassify(self, db_path, txn_id, changes, **kwargs):
+        with get_db(db_path) as conn:
+            return intake.reclassify(conn, txn_id, changes, **booking_config(db_path), **kwargs)
+
+    def test_dropping_the_business_tag_moves_the_row_out_of_the_tagged_ledger(
+        self, db_path, booked,
+    ):
+        household_id = one_entry(db_path, "household", booked).meta["id"]
+        result = self.reclassify(db_path, booked, {"tags": []})
+        assert result.removed == 1
+        assert result.replaced == 1
+        assert ref(booked) not in imported_entries(db_path, "studio")
+        household = one_entry(db_path, "household", booked)
+        assert household.meta["id"] == household_id
+        assert household.tags == frozenset()
+        stored_row = row(db_path, booked)
+        assert stored_row["class_method"] == "user"
+        assert stored_row["confirmed_at"]
+        assert json.loads(stored_row["tags_json"]) == []
+        assert json.loads(stored_row["review_flags_json"]) == []
+        check_clean(db_path, *LEDGERS)
+
+    def test_an_edited_tagged_entry_is_kept_and_flagged(self, db_path, booked):
+        from istota.money.core.edit import edit_transaction
+
+        studio_id = one_entry(db_path, "studio", booked).meta["id"]
+        edit_transaction(ledger_path(db_path, "studio"), studio_id, new_narration="By hand")
+        result = self.reclassify(db_path, booked, {"tags": []})
+        assert result.diverged == 1
+        assert one_entry(db_path, "studio", booked).narration == "By hand"
+        assert flags(db_path, booked) == ["diverged"]
+
+    def test_payee_category_and_notes_rewrite_every_ledger(self, db_path, booked):
+        category = a_category(db_path)
+        result = self.reclassify(db_path, booked, {
+            "payee": "Example Tools", "category_id": category["id"], "notes": "Annual plan",
+        })
+        assert result.replaced == 2
+        for name in LEDGERS:
+            entry = one_entry(db_path, name, booked)
+            assert entry.payee == "Example Tools"
+            assert entry.narration == "Annual plan"
+            assert "Expenses:Studio:Supplies" in accounts_of(entry)
+
+    def test_a_ledger_skip_and_a_global_skip(self, db_path, booked):
+        self.reclassify(db_path, booked, {"skip_ledgers": ["Household"]})
+        assert ref(booked) not in imported_entries(db_path, "household")
+        one_entry(db_path, "studio", booked)
+        self.reclassify(db_path, booked, {"skip": True})
+        assert ref(booked) not in imported_entries(db_path, "studio")
+        assert row(db_path, booked)["skip"] == 1
+
+    def test_a_possible_duplicate_stays_unbooked(self, db_path, tmp_path):
+        map_account(db_path, EVERYDAY)
+        import_rows(db_path, tmp_path, [coffee()], name="a.csv")
+        import_rows(db_path, tmp_path, [coffee(date="Dec-03-2026", description="RIVERSIDE COFFEE POS")],
+                    name="b.csv")
+        duplicate = stored(db_path)[1]["id"]
+        self.reclassify(db_path, duplicate, {"payee": "Riverside"})
+        assert flags(db_path, duplicate) == ["possible_duplicate"]
+        assert bookings(db_path, duplicate) == {}
+
+    @pytest.mark.parametrize("changes, field", [
+        ({"category_id": 999999}, "category_id"),
+        ({"category_id": True}, "category_id"),
+        ({"tags": ["no-such-tag"]}, "tags"),
+        ({"tags": "business"}, "tags"),
+        ({"skip": "yes"}, "skip"),
+        ({"payee": "two\nlines"}, "payee"),
+        ({"colour": "red"}, "colour"),
+    ])
+    def test_refuses_a_bad_change_and_writes_nothing(self, db_path, booked, changes, field):
+        before_row = row(db_path, booked)
+        before = ledger_bytes(db_path)
+        known_tags = {t["name"] for t in config_store.list_tags(db_path)}
+        with pytest.raises(ValueError) as exc:
+            self.reclassify(db_path, booked, changes, known_tags=known_tags)
+        assert getattr(exc.value, "field", None) == field
+        assert row(db_path, booked) == before_row
+        assert ledger_bytes(db_path) == before
+
+    def test_an_unknown_row_is_an_error(self, db_path):
+        with pytest.raises(intake.TransactionNotFound):
+            self.reclassify(db_path, 999, {"payee": "x"})
+
+
+class TestApplyRule:
+    @pytest.fixture
+    def imported(self, db_path, tmp_path):
+        map_account(db_path, EVERYDAY)
+        import_rows(db_path, tmp_path, [coffee(), mystery()])
+        coffee_row, mystery_row = stored(db_path)
+        return {"coffee": coffee_row["id"], "mystery": mystery_row["id"]}
+
+    def new_rule(self, db_path, *, rename=True):
+        category = a_category(db_path, name="Odds", account="Expenses:Studio:Odds")
+        actions = [{"type": "category", "category_id": category["id"]}]
+        if rename:
+            actions.append({"type": "rename", "payee": "Mystery Goods"})
+        rule = config_store.create_transaction_rule(
+            db_path, source=SOURCE,
+            conditions=[{"field": "description", "op": "contains", "value": "MYSTERY"}],
+            actions=actions,
+        )
+        return rule, category
+
+    def apply(self, db_path, rule_id, *, dry_run):
+        config = setup(db_path)
+        with get_db(db_path) as conn:
+            return intake.apply_rule(conn, rule_id, dry_run=dry_run, **config)
+
+    def test_the_dry_run_reports_and_writes_nothing(self, db_path, imported):
+        rule, category = self.new_rule(db_path)
+        before_rows = stored(db_path)
+        before = ledger_bytes(db_path)
+        result = self.apply(db_path, rule["id"], dry_run=True)
+        assert result.in_scope == 2
+        assert result.changed == 1
+        change = result.changes[0]
+        assert change["id"] == imported["mystery"]
+        assert change["before"]["category_id"] is None
+        assert change["after"]["category_id"] == category["id"]
+        assert change["after"]["payee"] == "Mystery Goods"
+        assert result.booking is None
+        assert stored(db_path) == before_rows
+        assert ledger_bytes(db_path) == before
+
+    def test_the_real_run_reclassifies_and_rebooks(self, db_path, imported):
+        rule, category = self.new_rule(db_path)
+        coffee_before = one_entry(db_path, "household", imported["coffee"])
+        result = self.apply(db_path, rule["id"], dry_run=False)
+        assert result.changed == 1
+        assert result.booking.replaced == 1
+        entry = one_entry(db_path, "household", imported["mystery"])
+        assert entry.payee == "Mystery Goods"
+        assert "Expenses:Studio:Odds" in accounts_of(entry)
+        stored_row = row(db_path, imported["mystery"])
+        assert stored_row["class_method"] == "rule"
+        assert stored_row["category_id"] == category["id"]
+        assert json.loads(stored_row["rule_ids_json"]) == [rule["id"]]
+        assert "uncategorized" not in json.loads(stored_row["review_flags_json"])
+        assert one_entry(db_path, "household", imported["coffee"]) == coffee_before
+        check_clean(db_path, "household")
+
+    def test_rows_the_user_classified_are_left_alone(self, db_path, imported):
+        with get_db(db_path) as conn:
+            intake.reclassify(conn, imported["mystery"], {"payee": "Mine"}, **booking_config(db_path))
+        rule, _category = self.new_rule(db_path)
+        before = ledger_bytes(db_path)
+        result = self.apply(db_path, rule["id"], dry_run=False)
+        assert result.in_scope == 1
+        assert result.changed == 0
+        assert row(db_path, imported["mystery"])["payee"] == "Mine"
+        assert ledger_bytes(db_path) == before
+
+    def test_slots_the_model_filled_and_no_rule_fills_are_kept(self, db_path, imported):
+        update_row(
+            db_path, imported["mystery"], payee="Model Payee", class_method="model",
+            model_json=json.dumps({"payee": "Model Payee", "confidence": 0.9}),
+        )
+        rule, category = self.new_rule(db_path, rename=False)
+        self.apply(db_path, rule["id"], dry_run=False)
+        stored_row = row(db_path, imported["mystery"])
+        assert stored_row["payee"] == "Model Payee"
+        assert stored_row["category_id"] == category["id"]
+        assert stored_row["class_method"] == "model"
+
+    def test_an_unknown_rule_is_an_error(self, db_path, imported):
+        with pytest.raises(intake.RuleNotFound):
+            self.apply(db_path, 999999, dry_run=True)
+
+
+class TestUndo:
+    def undo(self, db_path, batch_id):
+        with get_db(db_path) as conn:
+            return intake.undo_batch(conn, batch_id, ledgers=ledger_files(db_path))
+
+    def test_removes_the_entries_and_the_rows(self, db_path, tmp_path):
+        two_routes(db_path)
+        software_rule(db_path)
+        map_account(db_path, EVERYDAY)
+        result = import_rows(db_path, tmp_path, [coffee(), software()])
+        undone = self.undo(db_path, result.batch_id)
+        assert undone.state == "undone"
+        assert undone.deleted == 2
+        assert undone.kept == []
+        for name in LEDGERS:
+            assert imported_entries(db_path, name) == {}
+        check_clean(db_path, *LEDGERS)
+        assert count(db_path, "money_transactions") == 0
+        assert count(db_path, "money_bookings") == 0
+        with get_db(db_path) as conn:
+            state = conn.execute(
+                "SELECT state FROM money_import_batches WHERE id = ?", (result.batch_id,),
+            ).fetchone()[0]
+        assert state == "undone"
+
+    def test_keeps_user_classified_and_hand_edited_rows(self, db_path, tmp_path):
+        from istota.money.core.edit import edit_transaction
+
+        two_routes(db_path)
+        software_rule(db_path)
+        map_account(db_path, EVERYDAY)
+        result = import_rows(db_path, tmp_path, [coffee(), software(), mystery()])
+        coffee_id, software_id, mystery_id = (r["id"] for r in stored(db_path))
+        with get_db(db_path) as conn:
+            intake.reclassify(conn, coffee_id, {"payee": "Mine"}, **booking_config(db_path))
+        studio_id = one_entry(db_path, "studio", software_id).meta["id"]
+        edit_transaction(ledger_path(db_path, "studio"), studio_id, new_narration="By hand")
+
+        undone = self.undo(db_path, result.batch_id)
+        assert undone.state == "undone"
+        assert undone.deleted == 1
+        assert {k["id"]: k["reason"] for k in undone.kept} == {
+            coffee_id: "user", software_id: "diverged",
+        }
+        assert {r["id"] for r in stored(db_path)} == {coffee_id, software_id}
+        one_entry(db_path, "household", coffee_id)
+        assert one_entry(db_path, "studio", software_id).narration == "By hand"
+        assert ref(mystery_id) not in imported_entries(db_path, "household")
+        assert bookings(db_path, software_id)["studio"]["state"] == "diverged"
+        check_clean(db_path, *LEDGERS)
+
+    def test_a_held_booking_needs_no_ledger_change(self, db_path, tmp_path):
+        two_routes(db_path)
+        map_account(db_path, EVERYDAY)
+        result = import_rows(db_path, tmp_path, [coffee()])
+        txn_id = stored(db_path)[0]["id"]
+        update_row(db_path, txn_id, tags_json='["business"]', class_method="model")
+        sync(db_path, txn_id)
+        assert bookings(db_path, txn_id)["studio"]["state"] == "held"
+        undone = self.undo(db_path, result.batch_id)
+        assert undone.deleted == 1
+        assert imported_entries(db_path, "household") == {}
+
+    def test_undoing_a_staged_batch_deletes_it(self, db_path, tmp_path):
+        batch = stage(db_path, export(tmp_path, [coffee()]))
+        undone = self.undo(db_path, batch.batch_id)
+        assert undone.state == "deleted"
+        assert count(db_path, "money_import_batches") == 0
+        assert count(db_path, "money_import_staged_rows") == 0
+
+    def test_a_committed_batch_is_not_discarded_as_staged(self, db_path, tmp_path):
+        map_account(db_path, EVERYDAY)
+        result = import_rows(db_path, tmp_path, [coffee()])
+        with get_db(db_path) as conn, pytest.raises(intake.BatchStateError):
+            intake.discard_staged(conn, result.batch_id)
+        assert count(db_path, "money_transactions") == 1
+
+    def test_an_undone_batch_cannot_be_undone_again(self, db_path, tmp_path):
+        map_account(db_path, EVERYDAY)
+        result = import_rows(db_path, tmp_path, [coffee()])
+        self.undo(db_path, result.batch_id)
+        with pytest.raises(intake.BatchStateError):
+            self.undo(db_path, result.batch_id)
+
+    def test_a_ledger_that_fails_keeps_its_rows_and_the_batch(self, db_path, tmp_path, monkeypatch):
+        import istota.money.core.edit as edit_mod
+
+        map_account(db_path, EVERYDAY)
+        result = import_rows(db_path, tmp_path, [coffee()])
+        monkeypatch.setattr(edit_mod, "run_bean_check", lambda p: (False, ["boom"]))
+        undone = self.undo(db_path, result.batch_id)
+        assert undone.state == "committed"
+        assert undone.failed == {"household": ["boom"]}
+        assert count(db_path, "money_transactions") == 1
+        assert len(imported_entries(db_path, "household")) == 1
+        assert self.batch_state(db_path, result.batch_id) == "committed"
+
+    def test_an_entry_already_gone_is_taken_as_removed(self, db_path, tmp_path):
+        from istota.money.core.edit import remove_entry
+
+        map_account(db_path, EVERYDAY)
+        result = import_rows(db_path, tmp_path, [coffee()])
+        txn_id = stored(db_path)[0]["id"]
+        # An undo whose ledger write landed and whose booking write did not.
+        entry_id = one_entry(db_path, "household", txn_id).meta["id"]
+        assert remove_entry(ledger_path(db_path, "household"), entry_id)["status"] == "ok"
+        undone = self.undo(db_path, result.batch_id)
+        assert (undone.state, undone.deleted, undone.kept) == ("undone", 1, [])
+        assert count(db_path, "money_transactions") == 0
+
+    def batch_state(self, db_path, batch_id):
+        with get_db(db_path) as conn:
+            return conn.execute(
+                "SELECT state FROM money_import_batches WHERE id = ?", (batch_id,),
+            ).fetchone()[0]
+
+    def set_batch_state(self, db_path, batch_id, state):
+        with get_db(db_path) as conn:
+            conn.execute(
+                "UPDATE money_import_batches SET state = ? WHERE id = ?", (state, batch_id),
+            )
+
+    def test_an_undo_cut_short_holds_its_rows_and_finishes_when_run_again(
+        self, db_path, tmp_path,
+    ):
+        map_account(db_path, EVERYDAY)
+        result = import_rows(db_path, tmp_path, [coffee()])
+        txn_id = stored(db_path)[0]["id"]
+        # What an undo that stopped after its first write leaves.
+        self.set_batch_state(db_path, result.batch_id, "undoing")
+        before = ledger_bytes(db_path)
+        update_row(db_path, txn_id, category_id=a_category(db_path)["id"])
+        booked = sync(db_path, txn_id)
+        assert booked.warnings == [f"transaction {txn_id}: its import is being undone; not booked"]
+        assert ledger_bytes(db_path) == before
+        with get_db(db_path) as conn, pytest.raises(intake.BatchStateError):
+            intake.sync_batch(conn, result.batch_id, **booking_config(db_path))
+
+        undone = self.undo(db_path, result.batch_id)
+        assert undone.state == "undone"
+        assert count(db_path, "money_transactions") == 0
+        assert imported_entries(db_path, "household") == {}
+        assert self.batch_state(db_path, result.batch_id) == "undone"
+
+    def test_a_sync_that_loses_the_race_to_undo_takes_its_entry_back(
+        self, db_path, tmp_path, monkeypatch,
+    ):
+        import istota.money.core.edit as edit_mod
+
+        map_account(db_path, EVERYDAY)
+        result = import_rows(db_path, tmp_path, [coffee()])
+        txn_id = stored(db_path)[0]["id"]
+        entry_id = one_entry(db_path, "household", txn_id).meta["id"]
+        assert edit_mod.remove_entry(ledger_path(db_path, "household"), entry_id)["status"] == "ok"
+        with get_db(db_path) as conn:
+            conn.execute("UPDATE money_bookings SET state = 'removed' WHERE transaction_id = ?",
+                         (txn_id,))
+
+        real = edit_mod.apply_entry_changes
+
+        def undo_starts_first(path, **kwargs):
+            # The sync has read the row; undo marks the batch before the write.
+            self.set_batch_state(db_path, result.batch_id, "undoing")
+            return real(path, **kwargs)
+
+        monkeypatch.setattr(edit_mod, "apply_entry_changes", undo_starts_first)
+        sync(db_path, txn_id)
+        monkeypatch.setattr(edit_mod, "apply_entry_changes", real)
+        assert imported_entries(db_path, "household") == {}
+        assert bookings(db_path, txn_id)["household"]["state"] == "removed"
+        check_clean(db_path, "household")
+
+    def test_a_classifier_pass_during_undo_leaves_no_entry_behind(
+        self, db_path, tmp_path, monkeypatch,
+    ):
+        import istota.money.core.edit as edit_mod
+        from istota.money import classifier
+
+        two_routes(db_path)
+        software_rule(db_path)
+        map_account(db_path, EVERYDAY)
+        category = a_category(db_path)
+        result = import_rows(db_path, tmp_path, [coffee(), software()], model_pass=True)
+        coffee_id, _software_id = (r["id"] for r in stored(db_path))
+        assert row(db_path, coffee_id)["model_state"] == "pending"
+
+        real = edit_mod.apply_entry_changes
+        calls = []
+
+        def racing(path, **kwargs):
+            outcome = real(path, **kwargs)
+            calls.append(path)
+            # Undo has recorded the household removal and not yet deleted the rows.
+            if len(calls) == 2:
+                with get_db(db_path) as other:
+                    classifier.apply_answers(
+                        other,
+                        {coffee_id: classifier.ModelAnswer(category_id=category["id"],
+                                                           confidence=0.9)},
+                        sent=[coffee_id],
+                    )
+                    intake.sync_rows(other, [coffee_id], **booking_config(db_path))
+            return outcome
+
+        monkeypatch.setattr(edit_mod, "apply_entry_changes", racing)
+        undone = self.undo(db_path, result.batch_id)
+        assert len(calls) >= 2
+        assert undone.state == "undone"
+        for name in LEDGERS:
+            assert ref(coffee_id) not in imported_entries(db_path, name)
+        assert count(db_path, "money_transactions") == 0
+        assert_store_matches_ledgers(db_path)
+        check_clean(db_path, *LEDGERS)

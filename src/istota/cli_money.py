@@ -80,6 +80,11 @@ def add_subparser(subparsers: "argparse._SubParsersAction") -> None:
     _add_rules(sub)
     _add_categories(sub)
     _add_tags(sub)
+    _add_ledgers(sub)
+    _add_import_file(sub)
+    _add_review(sub)
+    _add_import_accounts(sub)
+    _add_ledger_routes(sub)
     _add_operational(sub)
 
 
@@ -89,9 +94,11 @@ def dispatch(args, istota_config) -> int:
     handler = _DISPATCH.get(action)
     if handler is None:
         return _print_error(f"unknown money action: {action}")
+    from istota.money.intake_ops import ImportBusy
+
     try:
         return handler(args, istota_config)
-    except ValueError as exc:
+    except (ValueError, ImportBusy) as exc:
         return _print_error(str(exc))
 
 
@@ -2004,6 +2011,330 @@ def _tags_dispatch(args, istota_config) -> int:
     return _print_error(f"unknown tags action: {a}")
 
 
+def _add_ledgers(sub) -> None:
+    p = sub.add_parser("ledgers", help="List, create, order and archive ledgers")
+    s = p.add_subparsers(dest="ledgers_action", required=True)
+
+    ls = s.add_parser("list", help="Every ledger in order, archived ones last")
+    ls.add_argument("--user", "-u", required=True)
+
+    add = s.add_parser("add", help="Create a ledger file")
+    add.add_argument("--user", "-u", required=True)
+    add.add_argument("--name", required=True, help="Stored lowercased; the file name")
+    add.add_argument("--title", help="option \"title\" (default: the name)")
+    add.add_argument("--currency", help="option \"operating_currency\" (default USD)")
+    add.add_argument(
+        "--starter", action="store_true", help="Start from the starter chart of accounts",
+    )
+
+    order = s.add_parser("order", help="Set the order; the first is the default")
+    order.add_argument("--user", "-u", required=True)
+    order.add_argument("ledgers", nargs="+", help="Every unarchived ledger, once each")
+
+    for verb, text in (("archive", "Archive a ledger"), ("unarchive", "Unarchive a ledger")):
+        arc = s.add_parser(verb, help=text)
+        arc.add_argument("--user", "-u", required=True)
+        arc.add_argument("--name", required=True)
+
+
+def _ledgers_dispatch(args, istota_config) -> int:
+    from istota.money import ledger_files
+
+    a = args.ledgers_action
+    ctx = _load_user_ctx(istota_config, args.user)
+    known = [
+        entry["name"].lower()
+        for entry in config_store.order_ledgers(ctx.db_path, ctx.ledgers)
+    ]
+
+    if a == "list":
+        for row in config_store.ledgers_view(ctx.db_path, ctx.ledgers):
+            print(json.dumps(row, indent=2, ensure_ascii=False))
+        return 0
+
+    if a == "add":
+        try:
+            path = ledger_files.create_ledger(
+                ctx, args.name, title=args.title, currency=args.currency,
+                starter=args.starter,
+            )
+        except ledger_files.LedgerCheckError as exc:
+            return _print_error("; ".join([str(exc), *exc.errors]))
+        except OSError as exc:
+            return _print_error(str(exc))
+        config_store.place_new_ledger(ctx.db_path, path.stem, known_ledgers=known)
+        _print_state("created", f"ledger name={path.stem}")
+        return 0
+
+    if a == "order":
+        order = config_store.set_ledger_order(ctx.db_path, args.ledgers, known_ledgers=known)
+        _print_state("updated", "ledger order=" + ",".join(order))
+        return 0
+
+    if a in ("archive", "unarchive"):
+        action = config_store.archive_ledger if a == "archive" else config_store.unarchive_ledger
+        try:
+            row = action(ctx.db_path, args.name, known_ledgers=known)
+        except config_store.UnknownLedgerError as exc:
+            return _print_error(str(exc))
+        _print_state(f"{a}d", f"ledger name={row['ledger']}")
+        return 0
+
+    return _print_error(f"unknown ledgers action: {a}")
+
+
+# =============================================================================
+# `istota money import-file`, `review`, `import-accounts`, `ledger-routes`
+#
+# The transaction import goes through `istota.money.intake_ops`, the module
+# the web routes and the skill call, so the three surfaces cannot drift.
+# =============================================================================
+
+
+def _add_import_file(sub) -> None:
+    p = sub.add_parser(
+        "import-file", help="Import a Fidelity Full View export through the transaction store",
+    )
+    p.add_argument("--user", "-u", required=True)
+    p.add_argument("path", help="The exported CSV file")
+    p.add_argument("--source", help="Importer name (detected from the header when absent)")
+    p.add_argument("--dry-run", action="store_true", help="Print the preview, write nothing")
+    p.add_argument(
+        "--map", action="append", default=[], metavar="ACCOUNT=Assets:...",
+        help="Map a source account to its account in the ledger that takes everything "
+             "(repeatable); applied on commit",
+    )
+    p.add_argument("--yes", action="store_true", help="Commit; without it nothing is imported")
+
+
+def _import_file_dispatch(args, istota_config) -> int:
+    from istota.money import intake_ops
+    from istota.money.core import intake
+
+    ctx = _load_user_ctx(istota_config, args.user)
+    mappings = intake_ops.household_mappings(ctx, args.map)
+    try:
+        staged = intake_ops.stage(ctx, args.path, source=args.source)
+    except intake.StagingError as exc:
+        return _print_error(str(exc))
+    batch_id = staged["batch_id"]
+    print(json.dumps(intake_ops.preview_summary(staged["preview"]), indent=2, ensure_ascii=False))
+    if args.dry_run or not args.yes:
+        intake_ops.discard(ctx, batch_id)
+        _print_state("noop", f"import batch={batch_id} previewed; re-run with --yes to import")
+        return 0
+    try:
+        answer = intake_ops.commit(
+            ctx, batch_id, framework_config=istota_config, user_id=args.user,
+            account_mappings=mappings,
+        )
+    except intake.UnmappedAccountsError as exc:
+        intake_ops.discard(ctx, batch_id)
+        return _print_error(
+            f"{exc}: " + "; ".join(exc.accounts) + " (map each with --map)"
+        )
+    except intake_ops.ImportBusy as exc:
+        intake_ops.discard(ctx, batch_id)
+        return _print_error(str(exc))
+    except intake.BatchStateError as exc:
+        return _print_error(str(exc))
+    print(json.dumps(answer["result"], indent=2, ensure_ascii=False))
+    result = answer["result"]
+    _print_state(
+        "created" if result["inserted"] else "noop",
+        f"import batch={batch_id} inserted={result['inserted']} "
+        f"already_imported={result['already_imported']} "
+        f"classifier_queued={str(answer['classifier_queued']).lower()}",
+    )
+    return 0
+
+
+def _add_review(sub) -> None:
+    from istota.money.core import intake
+
+    p = sub.add_parser("review", help="Imported transactions waiting for review")
+    s = p.add_subparsers(dest="review_action", required=True)
+
+    ls = s.add_parser("list", help="Imported rows, newest first")
+    ls.add_argument("--user", "-u", required=True)
+    ls.add_argument(
+        "--flag", choices=("any", *intake.REVIEW_FLAGS), default="any",
+        help="One review flag, or any (the default)",
+    )
+    ls.add_argument("--batch", type=int, help="Only this import batch")
+    ls.add_argument("--limit", type=int, default=100)
+
+    acc = s.add_parser("accept", help="Confirm rows as classified, releasing held bookings")
+    acc.add_argument("--user", "-u", required=True)
+    acc.add_argument("ids", nargs="+", type=int)
+
+
+def _review_dispatch(args, istota_config) -> int:
+    from istota.money import intake_ops
+    from istota.money.core import intake
+
+    ctx = _load_user_ctx(istota_config, args.user)
+    if args.review_action == "list":
+        answer = intake_ops.list_imported(
+            ctx, flag=args.flag, batch_id=args.batch, limit=args.limit,
+        )
+        for row in answer["transactions"]:
+            print(json.dumps(row, indent=2, ensure_ascii=False))
+        return 0
+    if args.review_action == "accept":
+        try:
+            answer = intake_ops.accept(ctx, args.ids)
+        except intake.TransactionNotFound as exc:
+            return _print_error(str(exc))
+        failed = answer["booking"]["failed"]
+        if failed:
+            return _print_error("ledger refused: " + "; ".join(
+                f"{ledger}: {', '.join(errors)}" for ledger, errors in failed.items()
+            ))
+        _print_state("updated", "accepted ids=" + ",".join(str(i) for i in args.ids))
+        return 0
+    return _print_error(f"unknown review action: {args.review_action}")
+
+
+def _add_import_accounts(sub) -> None:
+    p = sub.add_parser(
+        "import-accounts", help="Map the accounts an export names onto ledger accounts",
+    )
+    s = p.add_subparsers(dest="import_accounts_action", required=True)
+
+    ls = s.add_parser("list", help="Every import account")
+    ls.add_argument("--user", "-u", required=True)
+    ls.add_argument("--source", help="Only this importer")
+
+    for verb in ("add", "update"):
+        a = s.add_parser(verb, help=f"{verb.capitalize()} an import account")
+        a.add_argument("--user", "-u", required=True)
+        if verb == "add":
+            a.add_argument("--source-account", required=True,
+                           help="The account exactly as the export names it")
+            a.add_argument("--source", default="fidelity-fullview-csv")
+        else:
+            a.add_argument("--id", type=int, required=True)
+            a.add_argument("--source-account")
+        a.add_argument("--label")
+        a.add_argument(
+            "--ledger-account", action="append", metavar="LEDGER=ACCOUNT",
+            help="This account's contra account in a ledger (repeatable); "
+                 "on update the list replaces the stored one",
+        )
+        a.add_argument("--starts-on", help="YYYY-MM-DD; rows before it are not imported")
+        a.add_argument("--monarch-account",
+                       help="The Monarch account this replaces from --starts-on")
+        enabled = a.add_mutually_exclusive_group()
+        enabled.add_argument("--enabled", dest="enabled", action="store_true", default=None)
+        enabled.add_argument("--disabled", dest="enabled", action="store_false",
+                             help="Don't import this account")
+
+    rm = s.add_parser("remove", help="Delete an import account")
+    rm.add_argument("--user", "-u", required=True)
+    rm.add_argument("--id", type=int, required=True)
+
+
+def _import_account_fields(args) -> dict[str, Any]:
+    fields: dict[str, Any] = {}
+    for key in ("source", "source_account", "label", "starts_on", "monarch_account", "enabled"):
+        value = getattr(args, key, None)
+        if value is not None:
+            fields[key] = value
+    if args.ledger_account is not None:
+        fields["ledgers"] = _ledger_accounts(args.ledger_account)
+    return fields
+
+
+def _import_accounts_dispatch(args, istota_config) -> int:
+    a = args.import_accounts_action
+    ctx = _load_user_ctx(istota_config, args.user)
+    known = [entry["name"].lower() for entry in config_store.order_ledgers(ctx.db_path, ctx.ledgers)]
+
+    if a == "list":
+        for row in config_store.list_import_accounts(ctx.db_path, source=args.source):
+            print(json.dumps(row, indent=2, ensure_ascii=False))
+        return 0
+    if a == "add":
+        row = config_store.create_import_account(
+            ctx.db_path, known_ledgers=known, **_import_account_fields(args),
+        )
+        _print_state("created", f"import account id={row['id']}")
+        return 0
+    if a == "update":
+        row = config_store.update_import_account(
+            ctx.db_path, args.id, known_ledgers=known, **_import_account_fields(args),
+        )
+        if row is None:
+            return _print_error(f"no import account with id {args.id}")
+        _print_state("updated", f"import account id={row['id']}")
+        return 0
+    if a == "remove":
+        removed = config_store.delete_import_account(ctx.db_path, args.id)
+        _print_state("removed" if removed else "noop", f"import account id={args.id}")
+        return 0
+    return _print_error(f"unknown import-accounts action: {a}")
+
+
+def _add_ledger_routes(sub) -> None:
+    p = sub.add_parser("ledger-routes", help="What each ledger takes from imports")
+    s = p.add_subparsers(dest="ledger_routes_action", required=True)
+
+    ls = s.add_parser("list", help="The routes, in ledger order")
+    ls.add_argument("--user", "-u", required=True)
+
+    st = s.add_parser("set", help="Set one ledger's route; the others are kept")
+    st.add_argument("--user", "-u", required=True)
+    st.add_argument("--ledger", required=True)
+    st.add_argument("--takes", required=True, choices=("all", "tagged", "none"))
+    st.add_argument("--tag", help="With --takes tagged: the tag that routes here")
+    st.add_argument("--default-contra",
+                    help="Contra account when an import account names none for this ledger")
+    hold = st.add_mutually_exclusive_group()
+    hold.add_argument("--hold-model-routing", dest="hold", action="store_true", default=None,
+                      help="Hold a booking routed here by a classifier tag (the default)")
+    hold.add_argument("--no-hold-model-routing", dest="hold", action="store_false")
+
+
+def _ledger_routes_dispatch(args, istota_config) -> int:
+    a = args.ledger_routes_action
+    ctx = _load_user_ctx(istota_config, args.user)
+    known = [entry["name"].lower() for entry in config_store.order_ledgers(ctx.db_path, ctx.ledgers)]
+
+    if a == "list":
+        for row in config_store.list_ledger_routes(ctx.db_path):
+            print(json.dumps(row, indent=2, ensure_ascii=False))
+        return 0
+    if a == "set":
+        ledger = args.ledger.lower()
+        current = [
+            {key: route[key] for key in config_store.LEDGER_ROUTE_FIELDS}
+            for route in config_store.list_ledger_routes(ctx.db_path)
+        ]
+        previous = next((r for r in current if r["ledger"] == ledger), None)
+        routes = [r for r in current if r["ledger"] != ledger]
+        if args.takes != "none":
+            route = {
+                "ledger": ledger, "takes": args.takes,
+                "tag": args.tag if args.tag is not None else (previous or {}).get("tag", ""),
+                "default_contra": (
+                    args.default_contra if args.default_contra is not None
+                    else (previous or {}).get("default_contra", "")
+                ),
+                "hold_model_routing": (
+                    args.hold if args.hold is not None
+                    else (previous or {}).get("hold_model_routing", True)
+                ),
+            }
+            if args.takes == "all":
+                route["tag"] = ""
+            routes.append(route)
+        config_store.replace_ledger_routes(ctx.db_path, routes, known_ledgers=known)
+        _print_state("updated", f"ledger route ledger={ledger} takes={args.takes}")
+        return 0
+    return _print_error(f"unknown ledger-routes action: {a}")
+
+
 # =============================================================================
 # Top-level dispatch table
 # =============================================================================
@@ -2019,6 +2350,11 @@ _DISPATCH = {
     "rules": _rules_dispatch,
     "categories": _categories_dispatch,
     "tags": _tags_dispatch,
+    "ledgers": _ledgers_dispatch,
+    "import-file": _import_file_dispatch,
+    "review": _review_dispatch,
+    "import-accounts": _import_accounts_dispatch,
+    "ledger-routes": _ledger_routes_dispatch,
     # Operational commands all forward to the money Click tree.
     **{name: _operational_dispatch for name in _OPERATIONAL_COMMANDS},
 }

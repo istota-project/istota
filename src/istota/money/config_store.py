@@ -23,6 +23,7 @@ input.
 from __future__ import annotations
 
 import dataclasses
+import datetime
 import json
 import logging
 import math
@@ -286,6 +287,41 @@ CREATE INDEX IF NOT EXISTS idx_transaction_rules_v2_order
 -- a write that moves a rule onto another rule's key.
 CREATE INDEX IF NOT EXISTS idx_transaction_rules_v2_dedup
     ON transaction_rules_v2(source, conditions_key);
+
+-- A ledger's settings row: what it takes from an import (everything, what
+-- carries a tag, or nothing), its place in the ledger order, and whether it is
+-- archived (`archived_at`, added by `init_db`). Read by name, so a row naming
+-- a ledger the user no longer has stays and is shown as missing.
+CREATE TABLE IF NOT EXISTS ledger_routes (
+    ledger              TEXT PRIMARY KEY,     -- lowercased
+    takes               TEXT NOT NULL,        -- all | tagged | none
+    tag                 TEXT NOT NULL DEFAULT '',
+    default_contra      TEXT NOT NULL DEFAULT '',
+    hold_model_routing  INTEGER NOT NULL DEFAULT 1,
+    sort                INTEGER NOT NULL DEFAULT 0
+);
+
+-- One source account (an `Account` string from a file, matched exactly) and
+-- its contra account per ledger. `starts_on` and `monarch_account` are the
+-- cutover: rows before the date are not imported, and Monarch stops booking
+-- the named account from it.
+CREATE TABLE IF NOT EXISTS import_accounts (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    source           TEXT NOT NULL,
+    source_account   TEXT NOT NULL,
+    label            TEXT NOT NULL DEFAULT '',
+    starts_on        TEXT,
+    monarch_account  TEXT NOT NULL DEFAULT '',
+    enabled          INTEGER NOT NULL DEFAULT 1,
+    UNIQUE (source, source_account)
+);
+
+CREATE TABLE IF NOT EXISTS import_account_ledgers (
+    import_account_id INTEGER NOT NULL REFERENCES import_accounts(id) ON DELETE CASCADE,
+    ledger            TEXT NOT NULL,          -- lowercased
+    account           TEXT NOT NULL,
+    PRIMARY KEY (import_account_id, ledger)
+);
 """
 
 
@@ -366,6 +402,7 @@ def init_db(db_path: Path | str) -> None:
             "payment_detection_ledger": "TEXT NOT NULL DEFAULT ''",
             "payment_detection_income_account": "TEXT NOT NULL DEFAULT ''",
         })
+        sqlite_util.add_columns(conn, "ledger_routes", {"archived_at": "TEXT"})
         conn.execute(
             "INSERT OR IGNORE INTO schema_meta(key, value) VALUES (?, ?)",
             ("schema_version", SCHEMA_VERSION),
@@ -383,6 +420,9 @@ def init_db(db_path: Path | str) -> None:
         _migrate_transaction_rules(conn)
         _migrate_transaction_rules_v2(conn)
         seed_transaction_rules_v2(conn)
+        # After the Monarch seed, so the Fidelity pairs find its categories
+        # by account rather than making a second set.
+        seed_fidelity_category_rules(conn)
         done = (
             _has_meta(conn, _RULES_MIGRATION_SENTINEL)
             and _has_meta(conn, _RULES_V2_MIGRATION_SENTINEL)
@@ -390,6 +430,7 @@ def init_db(db_path: Path | str) -> None:
                 _has_meta(conn, _RULES_SEED_SENTINEL)
                 or _has_meta(conn, _RULES_V2_SEED_SENTINEL)
             )
+            and _has_meta(conn, _FIDELITY_SEED_SENTINEL)
         )
     if done:
         identity = _file_identity(key)
@@ -4953,6 +4994,76 @@ def seed_transaction_rules_v2(conn: sqlite3.Connection) -> int:
     )
 
 
+FIDELITY_SOURCE = "fidelity-fullview-csv"
+_FIDELITY_SEED_SENTINEL = "fidelity_category_rules_seeded_at"
+
+
+def fidelity_category_pairs() -> list[dict]:
+    """The shipped `(category, subcategory) -> account` pairs for Full View."""
+    from importlib.resources import files
+
+    resource = files("istota.money").joinpath("data/fidelity_categories.json")
+    return json.loads(resource.read_text(encoding="utf-8"))["pairs"]
+
+
+def seed_fidelity_category_rules(conn: sqlite3.Connection) -> int:
+    """Write the shipped Fidelity Full View pairs as category rules. Runs once.
+
+    One rule per pair, scoped to `fidelity-fullview-csv`, matching the
+    category and subcategory case-insensitively at the seed priority. Each
+    books through the category that already books to the pair's account, or
+    a new seed category, so the two seeds share one chart of accounts. A pair
+    whose conditions another rule already has is left to that rule. Waits for
+    the v2 migration, like the Monarch seed; seeded rows are deletable and a
+    deleted one does not come back.
+    """
+    if not _rules_v2_migrated(conn) or _has_meta(conn, _FIDELITY_SEED_SENTINEL):
+        return 0
+    now = _iso_now()
+
+    def work() -> int:
+        pairs = fidelity_category_pairs()
+        cache: dict[str, int | None] = {}
+        notes: list[dict] = []
+        category_ids = _category_ids(conn)
+        count = 0
+        for pair in pairs:
+            conditions = [
+                {"field": "category", "op": "iexact", "value": pair["category"]},
+                {"field": "subcategory", "op": "iexact", "value": pair["subcategory"]},
+            ]
+            key = rule_engine.conditions_key(conditions)
+            if _rule_with_key(conn, FIDELITY_SOURCE, key, None) is not None:
+                continue
+            category_id = _seed_category_id(conn, pair["account"], cache, notes)
+            if category_id is None:
+                action: dict = {"type": "book", "slot": "posting", "account": pair["account"]}
+            else:
+                category_ids.add(category_id)
+                action = {"type": "category", "category_id": category_id}
+            rule = rule_engine.validate_rule_v2({
+                "source": FIDELITY_SOURCE,
+                "priority": _SEED_PRIORITY,
+                "origin": SEED_ORIGIN,
+                "conditions": conditions,
+                "actions": [action],
+            }, category_ids=category_ids)
+            _insert_rule_v2(conn, rule, created_at=now)
+            count += 1
+        for note in notes:
+            logger.warning("fidelity category seed: %s", note["reason"])
+        conn.execute(
+            "INSERT OR REPLACE INTO schema_meta(key, value) VALUES (?, ?)",
+            (_FIDELITY_SEED_SENTINEL, now),
+        )
+        return count
+
+    return _run_guarded(
+        conn, "fidelity_category_rules_seed", work,
+        "fidelity category seed failed; no shipped Fidelity rules",
+    )
+
+
 # --- CRUD ---------------------------------------------------------------------
 
 
@@ -5162,12 +5273,22 @@ def load_rules_for_run(
 
 
 class InUseError(ValueError):
-    """A delete refused because rules still name the row. The route answers 409."""
+    """A delete refused because rules or ledger routes still name the row.
 
-    def __init__(self, rule_ids: list[int]):
+    The route answers 409.
+    """
+
+    def __init__(self, rule_ids: list[int], ledgers: list[str] = ()):
         self.rule_ids = list(rule_ids)
+        self.ledgers = list(ledgers)
+        parts: list[str] = []
         count = len(self.rule_ids)
-        super().__init__(f"used by {count} rule{'' if count == 1 else 's'}")
+        if count or not self.ledgers:
+            parts.append(f"{count} rule{'' if count == 1 else 's'}")
+        if self.ledgers:
+            plural = "" if len(self.ledgers) == 1 else "s"
+            parts.append(f"the {', '.join(self.ledgers)} ledger route{plural}")
+        super().__init__("used by " + " and ".join(parts))
 
 
 _CATEGORY_COLUMNS = (
@@ -5601,9 +5722,10 @@ def update_tag(db_path: Path | str, tag_id: int, **fields: Any) -> dict | None:
         merged.update(fields)
         clean = category_model.validate_tag_fields(merged)
         if clean["name"] != row["name"]:
-            rule_ids = _tag_references(conn).get(row["name"])
-            if rule_ids:
-                raise InUseError(rule_ids)
+            rule_ids = _tag_references(conn).get(row["name"], [])
+            ledgers = _routes_naming_tag(conn, row["name"])
+            if rule_ids or ledgers:
+                raise InUseError(rule_ids, ledgers)
             _duplicate_tag(conn, clean["name"], tag_id)
         conn.execute(
             "UPDATE money_tags SET name = ?, color = ?, description = ?, "
@@ -5615,7 +5737,7 @@ def update_tag(db_path: Path | str, tag_id: int, **fields: Any) -> dict | None:
 
 
 def delete_tag(db_path: Path | str, tag_id: int) -> bool:
-    """Delete one tag. Raises `InUseError` while a rule adds it."""
+    """Delete one tag. Raises `InUseError` while a rule adds it or a route names it."""
     init_db(db_path)
     with _connect(db_path) as conn:
         row = conn.execute(
@@ -5623,9 +5745,10 @@ def delete_tag(db_path: Path | str, tag_id: int) -> bool:
         ).fetchone()
         if row is None:
             return False
-        rule_ids = _tag_references(conn).get(row["name"])
-        if rule_ids:
-            raise InUseError(rule_ids)
+        rule_ids = _tag_references(conn).get(row["name"], [])
+        ledgers = _routes_naming_tag(conn, row["name"])
+        if rule_ids or ledgers:
+            raise InUseError(rule_ids, ledgers)
         conn.execute("DELETE FROM money_tags WHERE id = ?", (tag_id,))
         return True
 
@@ -5656,6 +5779,900 @@ def _ensure_tag_rows(conn: sqlite3.Connection, names: list[str]) -> None:
             "VALUES (?, ?, ?, ?)",
             (name, _USER_ORIGIN, now, now),
         )
+
+
+# =============================================================================
+# Ledger routes and import accounts
+# =============================================================================
+#
+# A route says which transactions a ledger takes from an import; an import
+# account maps one source account string to a contra account per ledger and
+# carries the cutover from Monarch. Both are read by ledger name, so a ledger
+# the user no longer has stays in the store and the settings card shows it as
+# missing. `known_ledgers`, when a caller passes it, refuses a *new* entry for
+# a ledger outside that list and lets an unchanged stored one through, so a
+# missing ledger never blocks editing the rest.
+
+ROUTE_TAKES = ("all", "tagged", "none")
+# Only these route; a `none` row is a ledger's settings row and nothing more.
+ROUTING_TAKES = ("all", "tagged")
+LEDGER_ROUTE_FIELDS = ("ledger", "takes", "tag", "default_contra", "hold_model_routing")
+IMPORT_ACCOUNT_FIELDS = (
+    "source", "source_account", "label", "starts_on", "monarch_account",
+    "enabled", "ledgers",
+)
+MAX_LEDGER_ROUTES = 50
+_MAX_SOURCE_ACCOUNT_CHARS = 200
+_ISO_DATE_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+_BOOKING_STATES = ("booked", "held", "removed", "diverged")
+
+
+def _routes_naming_tag(conn: sqlite3.Connection, name: str) -> list[str]:
+    return [
+        row["ledger"] for row in conn.execute(
+            "SELECT ledger FROM ledger_routes WHERE takes = 'tagged' AND tag = ? "
+            "ORDER BY sort, ledger",
+            (name,),
+        ).fetchall()
+    ]
+
+
+def _known_ledger_keys(known_ledgers) -> set[str] | None:
+    if known_ledgers is None:
+        return None
+    return {str(name).lower() for name in known_ledgers}
+
+
+def _route_dict(row: sqlite3.Row) -> dict:
+    return {
+        "ledger": row["ledger"],
+        "takes": row["takes"],
+        "tag": row["tag"],
+        "default_contra": row["default_contra"],
+        "hold_model_routing": bool(row["hold_model_routing"]),
+        "archived_at": row["archived_at"],
+    }
+
+
+def _settings_dict(row: sqlite3.Row) -> dict:
+    return {**_route_dict(row), "sort": row["sort"]}
+
+
+def _settings_rows(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    return conn.execute("SELECT * FROM ledger_routes ORDER BY sort, ledger").fetchall()
+
+
+def _list_routes(conn: sqlite3.Connection) -> list[dict]:
+    return [
+        _route_dict(row) for row in _settings_rows(conn)
+        if row["takes"] in ROUTING_TAKES
+    ]
+
+
+def _route_fields(route: dict) -> dict:
+    return {key: route[key] for key in LEDGER_ROUTE_FIELDS}
+
+
+def _validate_route(
+    raw: Any, index: int, tag_names: set[str], seen: set[str],
+) -> dict:
+    path = f"routes[{index}]"
+    if not isinstance(raw, dict):
+        raise category_model.with_field(
+            ValueError("a route must be an object with ledger and takes"), path,
+        )
+    unknown = sorted(str(key) for key in set(raw) - set(LEDGER_ROUTE_FIELDS))
+    if unknown:
+        raise category_model.with_field(
+            ValueError("unknown route field(s): " + ", ".join(unknown)), path,
+        )
+    ledger = category_model.validate_ledger_name(raw.get("ledger"), f"{path}.ledger")
+    if ledger in seen:
+        raise category_model.with_field(
+            ValueError("a ledger has one route"), f"{path}.ledger",
+        )
+    takes = raw.get("takes")
+    if takes not in ROUTE_TAKES:
+        raise category_model.with_field(
+            ValueError("takes is all, tagged or none"), f"{path}.takes",
+        )
+    tag = raw.get("tag", "")
+    if takes == "tagged":
+        if tag in (None, ""):
+            raise category_model.with_field(
+                ValueError("a tagged route names the tag it takes"), f"{path}.tag",
+            )
+        tag = category_model.validate_tag_name(tag, f"{path}.tag")
+        if tag not in tag_names:
+            raise category_model.with_field(
+                ValueError("no tag has this name; create it first"), f"{path}.tag",
+            )
+    elif tag not in (None, ""):
+        raise category_model.with_field(
+            ValueError("only a tagged route names a tag"), f"{path}.tag",
+        )
+    else:
+        tag = ""
+    contra = raw.get("default_contra", "")
+    if contra in (None, ""):
+        if takes == "tagged":
+            # No guess is sensible for the business side of a personal card.
+            raise category_model.with_field(
+                ValueError("a tagged route needs a default contra account"),
+                f"{path}.default_contra",
+            )
+        contra = ""
+    else:
+        contra = category_model.validate_ledger_account(contra, f"{path}.default_contra")
+    hold = category_model._strict_bool(
+        raw.get("hold_model_routing", True), f"{path}.hold_model_routing",
+    )
+    return {
+        "ledger": ledger, "takes": takes, "tag": tag,
+        "default_contra": contra, "hold_model_routing": hold,
+    }
+
+
+def validate_ledger_routes(
+    routes: Any, *, tag_names: set[str], known_ledgers=None,
+    stored: list[dict] | None = None,
+) -> list[dict]:
+    """A whole route list, normalized, or `ValueError` with a `field` path."""
+    if not isinstance(routes, list):
+        raise category_model.with_field(ValueError("routes must be a list"), "routes")
+    if len(routes) > MAX_LEDGER_ROUTES:
+        raise category_model.with_field(
+            ValueError(f"at most {MAX_LEDGER_ROUTES} routes"), "routes",
+        )
+    known = _known_ledger_keys(known_ledgers)
+    unchanged = {r["ledger"]: _route_fields(r) for r in stored or []}
+    seen: set[str] = set()
+    clean: list[dict] = []
+    for index, raw in enumerate(routes):
+        route = _validate_route(raw, index, tag_names, seen)
+        if known is not None and route["ledger"] not in known and (
+            unchanged.get(route["ledger"]) != route
+        ):
+            raise category_model.with_field(
+                ValueError("no ledger has this name"), f"routes[{index}].ledger",
+            )
+        seen.add(route["ledger"])
+        clean.append(route)
+    return clean
+
+
+def list_ledger_routes(db_path: Path | str) -> list[dict]:
+    """The rows that route (`all` or `tagged`), in the ledger order.
+
+    Each carries `archived_at`; an archived ledger's route is kept but does not
+    route. Empty means the first ledger takes all.
+    """
+    init_db(db_path)
+    with _connect(db_path) as conn:
+        return _list_routes(conn)
+
+
+def list_ledger_settings(db_path: Path | str) -> list[dict]:
+    """Every ledger settings row, `none` included, by `(sort, ledger)`."""
+    init_db(db_path)
+    with _connect(db_path) as conn:
+        return [_settings_dict(row) for row in _settings_rows(conn)]
+
+
+def _next_sort(conn: sqlite3.Connection) -> int:
+    row = conn.execute("SELECT MAX(sort) AS top FROM ledger_routes").fetchone()
+    return 0 if row["top"] is None else int(row["top"]) + 1
+
+
+def _insert_settings_row(conn: sqlite3.Connection, ledger: str, sort: int) -> None:
+    conn.execute(
+        "INSERT OR IGNORE INTO ledger_routes(ledger, takes, sort) VALUES (?, 'none', ?)",
+        (ledger, sort),
+    )
+
+
+def _pin_order(conn: sqlite3.Connection, known_ledgers) -> None:
+    """Give every known ledger with no row a `none` row, after the rest.
+
+    `order_ledgers` puts ledgers with a row before those without, so a row
+    created for one ledger alone would move it ahead of the others and could
+    change the default. Writing a row for each rowless ledger first, in the
+    caller's order (the current one), keeps the order as it was.
+    """
+    if not known_ledgers:
+        return
+    have = {row["ledger"] for row in conn.execute("SELECT ledger FROM ledger_routes")}
+    sort = _next_sort(conn)
+    for name in known_ledgers:
+        key = str(name).lower()
+        if key in have:
+            continue
+        _insert_settings_row(conn, key, sort)
+        have.add(key)
+        sort += 1
+
+
+def replace_ledger_routes(
+    db_path: Path | str, routes: Any, *, known_ledgers=None,
+) -> list[dict]:
+    """Validate the whole list, then make it the stored routes, in one transaction.
+
+    A ledger left out of the list takes nothing; its row stays, with its place
+    in the order and its archive state. The list's own order is not the ledger
+    order (`set_ledger_order` writes that), and a new row is placed after the
+    ledgers already ordered. Pass `known_ledgers` in the current order so a
+    ledger's first row does not move it.
+    """
+    init_db(db_path)
+    with _connect(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        tag_names = {
+            row["name"] for row in conn.execute("SELECT name FROM money_tags").fetchall()
+        }
+        clean = validate_ledger_routes(
+            routes, tag_names=tag_names, known_ledgers=known_ledgers,
+            stored=_list_routes(conn),
+        )
+        listed = {route["ledger"] for route in clean}
+        have = {row["ledger"] for row in conn.execute("SELECT ledger FROM ledger_routes")}
+        if listed - have:
+            _pin_order(conn, known_ledgers)
+        conn.execute(
+            "UPDATE ledger_routes SET takes = 'none', tag = '', default_contra = '', "
+            "hold_model_routing = 1",
+        )
+        for route in clean:
+            _insert_settings_row(conn, route["ledger"], _next_sort(conn))
+            conn.execute(
+                "UPDATE ledger_routes SET takes = ?, tag = ?, default_contra = ?, "
+                "hold_model_routing = ? WHERE ledger = ?",
+                (route["takes"], route["tag"], route["default_contra"],
+                 int(route["hold_model_routing"]), route["ledger"]),
+            )
+        return _list_routes(conn)
+
+
+# -----------------------------------------------------------------------------
+# Ledger order and archive
+# -----------------------------------------------------------------------------
+#
+# A ledger is a file; the row above holds only what a file cannot: its order
+# and whether it is archived. An archived ledger keeps its file and its row,
+# still resolves by explicit name, and is left out of the header's list, the
+# default and import routing.
+
+
+class UnknownLedgerError(LookupError):
+    """A name that is not one of the user's ledgers. The route answers 404."""
+
+
+class LedgerInUseError(ValueError):
+    """An archive refused while something still points at the ledger (409).
+
+    `references` is a list of `{"kind": ...}` dicts: `monarch_profile` (with
+    `name`), `payment_detection` (with `company`), `bookings` (with `count`,
+    booked or held) and `only_ledger`.
+    """
+
+    def __init__(self, ledger: str, references: list[dict]):
+        self.ledger = ledger
+        self.references = references
+        parts: list[str] = []
+        for ref in references:
+            kind = ref["kind"]
+            if kind == "monarch_profile":
+                parts.append(f"the Monarch profile {ref['name']} books into it")
+            elif kind == "payment_detection":
+                parts.append(f"the company {ref['company']} detects payments in it")
+            elif kind == "bookings":
+                parts.append(f"{ref['count']} imported transaction(s) are booked or held in it")
+            elif kind == "only_ledger":
+                parts.append("it is the only ledger not archived")
+        super().__init__(f"the {ledger} ledger cannot be archived: " + "; ".join(parts))
+
+
+def order_ledgers(db_path: Path | str | None, ledgers: list[dict]) -> list[dict]:
+    """The discovered ledgers in the user's order, archived ones last.
+
+    Ledgers with a settings row by `(sort, name)`, then those without by file
+    name; archived ledgers after all of them, in the same order, so the first
+    entry is the default. Returns the caller's own entries, reordered.
+    """
+    if db_path is None or not ledgers:
+        return list(ledgers)
+    init_db(db_path)
+    with _connect(db_path) as conn:
+        rows = {row["ledger"]: row for row in _settings_rows(conn)}
+
+    def key(entry: dict):
+        name = str(entry.get("name", "")).lower()
+        row = rows.get(name)
+        if row is None:
+            return (1, 0, Path(str(entry.get("path", ""))).name, name)
+        return (0, int(row["sort"]), name, "")
+
+    ordered = sorted(ledgers, key=key)
+    live = [e for e in ordered if not _archived(rows, e)]
+    archived = [e for e in ordered if _archived(rows, e)]
+    return live + archived
+
+
+def _archived(rows: dict, entry: dict) -> bool:
+    row = rows.get(str(entry.get("name", "")).lower())
+    return row is not None and row["archived_at"] is not None
+
+
+def archived_ledgers(db_path: Path | str) -> set[str]:
+    """Lowercased names of the archived ledgers."""
+    init_db(db_path)
+    with _connect(db_path) as conn:
+        return {
+            row["ledger"] for row in conn.execute(
+                "SELECT ledger FROM ledger_routes WHERE archived_at IS NOT NULL",
+            )
+        }
+
+
+def set_ledger_order(
+    db_path: Path | str, ledgers: Any, *, known_ledgers,
+) -> list[str]:
+    """Store the order of the unarchived ledgers, each named exactly once.
+
+    A ledger with no row gets one taking nothing, which changes no routing.
+    Archived ledgers keep their rows and stay last. Returns the stored order.
+    """
+    known = [str(name).lower() for name in known_ledgers]
+    init_db(db_path)
+    with _connect(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        archived = {
+            row["ledger"] for row in conn.execute(
+                "SELECT ledger FROM ledger_routes WHERE archived_at IS NOT NULL",
+            )
+        }
+        order = _validate_order(ledgers, known, archived)
+        for sort, name in enumerate(order):
+            _insert_settings_row(conn, name, sort)
+            conn.execute("UPDATE ledger_routes SET sort = ? WHERE ledger = ?", (sort, name))
+        return order
+
+
+def _validate_order(ledgers: Any, known: list[str], archived: set[str]) -> list[str]:
+    if not isinstance(ledgers, list):
+        raise category_model.with_field(
+            ValueError("ledgers must be a list of ledger names"), "ledgers",
+        )
+    seen: list[str] = []
+    for index, raw in enumerate(ledgers):
+        field = f"ledgers[{index}]"
+        if not isinstance(raw, str):
+            raise category_model.with_field(ValueError("a ledger name is text"), field)
+        name = raw.strip().lower()
+        if name not in known:
+            raise category_model.with_field(ValueError("no ledger has this name"), field)
+        if name in archived:
+            raise category_model.with_field(
+                ValueError("an archived ledger has no place in the order"), field,
+            )
+        if name in seen:
+            raise category_model.with_field(ValueError("each ledger is listed once"), field)
+        seen.append(name)
+    missing = [name for name in known if name not in archived and name not in seen]
+    if missing:
+        raise category_model.with_field(
+            ValueError("every ledger is listed once; missing: " + ", ".join(missing)),
+            "ledgers",
+        )
+    return seen
+
+
+def _has_table(conn: sqlite3.Connection, name: str) -> bool:
+    return conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (name,),
+    ).fetchone() is not None
+
+
+def _ledger_references(
+    conn: sqlite3.Connection, ledger: str, known: list[str], archived: set[str],
+) -> list[dict]:
+    refs: list[dict] = []
+    for row in conn.execute(
+        "SELECT name FROM monarch_profiles WHERE id != ? AND lower(ledger) = ? ORDER BY name",
+        (GLOBAL_PROFILE_ID, ledger),
+    ):
+        refs.append({"kind": "monarch_profile", "name": row["name"]})
+    for row in conn.execute(
+        "SELECT key FROM invoicing_companies WHERE lower(payment_detection_ledger) = ? "
+        "ORDER BY key",
+        (ledger,),
+    ):
+        refs.append({"kind": "payment_detection", "company": row["key"]})
+    # money.db's own table, in this same file once `db.init_db` has run.
+    if _has_table(conn, "money_bookings"):
+        count = conn.execute(
+            "SELECT COUNT(*) AS n FROM money_bookings "
+            "WHERE ledger = ? AND state IN ('booked', 'held')",
+            (ledger,),
+        ).fetchone()["n"]
+        if count:
+            refs.append({"kind": "bookings", "count": int(count)})
+    if not [name for name in known if name != ledger and name not in archived]:
+        refs.append({"kind": "only_ledger"})
+    return refs
+
+
+def _archived_set(conn: sqlite3.Connection) -> set[str]:
+    return {
+        row["ledger"] for row in conn.execute(
+            "SELECT ledger FROM ledger_routes WHERE archived_at IS NOT NULL",
+        )
+    }
+
+
+def _known_or_refuse(name: Any, known_ledgers) -> tuple[str, list[str]]:
+    known = [str(n).lower() for n in known_ledgers]
+    key = str(name or "").strip().lower()
+    if key not in known:
+        raise UnknownLedgerError(f"no ledger named {key or '(empty)'}")
+    return key, known
+
+
+def _settings_row(conn: sqlite3.Connection, ledger: str) -> dict:
+    row = conn.execute("SELECT * FROM ledger_routes WHERE ledger = ?", (ledger,)).fetchone()
+    return _settings_dict(row)
+
+
+def ledger_references(db_path: Path | str, ledger: str, *, known_ledgers) -> list[dict]:
+    """What would refuse archiving `ledger` now; empty when nothing would."""
+    key = str(ledger).lower()
+    known = [str(n).lower() for n in known_ledgers]
+    init_db(db_path)
+    with _connect(db_path) as conn:
+        return _ledger_references(conn, key, known, _archived_set(conn))
+
+
+def archive_ledger(db_path: Path | str, ledger: Any, *, known_ledgers) -> dict:
+    """Archive a ledger, or raise `LedgerInUseError` listing what points at it.
+
+    The check and the write are one transaction. Archiving an archived ledger
+    keeps its first date. Returns the ledger's settings row.
+    """
+    key, known = _known_or_refuse(ledger, known_ledgers)
+    init_db(db_path)
+    with _connect(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        archived = _archived_set(conn)
+        if key in archived:
+            return _settings_row(conn, key)
+        refs = _ledger_references(conn, key, known, archived)
+        if refs:
+            raise LedgerInUseError(key, refs)
+        _pin_order(conn, known)
+        _insert_settings_row(conn, key, _next_sort(conn))
+        conn.execute(
+            "UPDATE ledger_routes SET archived_at = ? WHERE ledger = ?", (_iso_now(), key),
+        )
+        return _settings_row(conn, key)
+
+
+def unarchive_ledger(db_path: Path | str, ledger: Any, *, known_ledgers) -> dict:
+    """Unarchive a ledger; its row, route and place in the order come back."""
+    key, _known = _known_or_refuse(ledger, known_ledgers)
+    init_db(db_path)
+    with _connect(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute("UPDATE ledger_routes SET archived_at = NULL WHERE ledger = ?", (key,))
+        row = conn.execute("SELECT * FROM ledger_routes WHERE ledger = ?", (key,)).fetchone()
+        if row is None:
+            # Never archived and never ordered: writing a row would move it.
+            return {
+                "ledger": key, "takes": "none", "tag": "", "default_contra": "",
+                "hold_model_routing": True, "archived_at": None, "sort": None,
+            }
+        return _settings_dict(row)
+
+
+def place_new_ledger(db_path: Path | str, ledger: str, *, known_ledgers) -> dict:
+    """Put a ledger just created after every other, so the default stays.
+
+    `known_ledgers` are the ledgers before it, in their current order. A row
+    left by an earlier ledger of the same name loses its archive date: a new
+    file is not born archived.
+    """
+    key = str(ledger).lower()
+    init_db(db_path)
+    with _connect(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        _pin_order(conn, [n for n in known_ledgers if str(n).lower() != key])
+        _insert_settings_row(conn, key, 0)
+        conn.execute(
+            "UPDATE ledger_routes SET sort = ?, archived_at = NULL WHERE ledger = ?",
+            (_next_sort(conn), key),
+        )
+        return _settings_row(conn, key)
+
+
+def ledger_counts(db_path: Path | str) -> dict[str, dict]:
+    """Per lowercased ledger: what names it, for the Ledgers page.
+
+    Monarch profiles booking into it, import accounts with a contra for it,
+    categories with an override for it, and import bookings by state. A
+    ledger nothing names is absent.
+    """
+    out: dict[str, dict] = {}
+
+    def entry(ledger: str) -> dict:
+        return out.setdefault(ledger, {
+            "monarch_profiles": 0, "import_accounts": 0, "category_overrides": 0,
+            "bookings": dict.fromkeys(_BOOKING_STATES, 0),
+        })
+
+    init_db(db_path)
+    with _connect(db_path) as conn:
+        for row in conn.execute(
+            "SELECT lower(ledger) AS ledger, COUNT(*) AS n FROM monarch_profiles "
+            "WHERE id != ? AND ledger != '' GROUP BY lower(ledger)",
+            (GLOBAL_PROFILE_ID,),
+        ):
+            entry(row["ledger"])["monarch_profiles"] = int(row["n"])
+        for row in conn.execute(
+            "SELECT ledger, COUNT(*) AS n FROM import_account_ledgers GROUP BY ledger",
+        ):
+            entry(row["ledger"])["import_accounts"] = int(row["n"])
+        for row in conn.execute(
+            "SELECT ledger, COUNT(*) AS n FROM category_ledger_accounts GROUP BY ledger",
+        ):
+            entry(row["ledger"])["category_overrides"] = int(row["n"])
+        if _has_table(conn, "money_bookings"):
+            for row in conn.execute(
+                "SELECT ledger, state, COUNT(*) AS n FROM money_bookings GROUP BY ledger, state",
+            ):
+                if row["state"] in _BOOKING_STATES:
+                    entry(row["ledger"])["bookings"][row["state"]] = int(row["n"])
+    return out
+
+
+def ledgers_view(db_path: Path | str, ledgers: list[dict]) -> list[dict]:
+    """Every ledger in order, archived ones included, for the page and the CLI.
+
+    `takes` is what the ledger takes from imports now, so the first ledger
+    reads `all` when nothing routes. An archived ledger takes nothing, so for
+    one `takes` is the stored value, what unarchiving would bring back. The
+    other route fields are the stored ones. Nothing here loads a ledger.
+    """
+    from istota.money.core.intake import effective_routes  # noqa: PLC0415 - import cycle
+
+    ordered = order_ledgers(db_path, ledgers)
+    settings = {row["ledger"]: row for row in list_ledger_settings(db_path)}
+    names = [str(entry["name"]).lower() for entry in ordered]
+    taking = {route["ledger"]: route for route in effective_routes(
+        list(settings.values()), names,
+    )}
+    counts = ledger_counts(db_path)
+    empty = {
+        "monarch_profiles": 0, "import_accounts": 0, "category_overrides": 0,
+        "bookings": dict.fromkeys(_BOOKING_STATES, 0),
+    }
+    out: list[dict] = []
+    default_taken = False
+    for entry, key in zip(ordered, names):
+        row = settings.get(key) or {}
+        archived_at = row.get("archived_at")
+        is_default = not default_taken and archived_at is None
+        default_taken = default_taken or is_default
+        route = taking.get(key)
+        if archived_at is not None:
+            takes = row.get("takes", "none")
+        else:
+            takes = route["takes"] if route else "none"
+        out.append({
+            "name": entry["name"],
+            "file": Path(str(entry["path"])).name,
+            "default": is_default,
+            "archived_at": archived_at,
+            "takes": takes,
+            "tag": row.get("tag", ""),
+            "default_contra": row.get("default_contra", ""),
+            "hold_model_routing": bool(row.get("hold_model_routing", True)),
+            "counts": counts.get(key, empty),
+        })
+    return out
+
+
+def _import_sources() -> tuple[str, ...]:
+    """The file sources an import account can belong to."""
+    from istota.money.core.importers import IMPORT_SOURCES
+
+    return tuple(
+        name for name, source in IMPORT_SOURCES.items()
+        if source.kind == "transactions" and source.source_type == "csv"
+    )
+
+
+def _source_account(value: Any) -> str:
+    # Kept as written, spaces included: matching against the file is exact.
+    if not isinstance(value, str) or not value.strip():
+        raise category_model.with_field(
+            ValueError("source_account must be non-empty text"), "source_account",
+        )
+    if "\n" in value or "\r" in value:
+        raise category_model.with_field(
+            ValueError("source_account must be one line"), "source_account",
+        )
+    if len(value) > _MAX_SOURCE_ACCOUNT_CHARS:
+        raise category_model.with_field(
+            ValueError(
+                f"source_account is longer than {_MAX_SOURCE_ACCOUNT_CHARS} characters",
+            ),
+            "source_account",
+        )
+    return value
+
+
+def _starts_on(value: Any) -> str | None:
+    if value in (None, ""):
+        return None
+    message = "starts_on is a date like 2026-12-01"
+    if not isinstance(value, str) or not _ISO_DATE_RE.fullmatch(value):
+        raise category_model.with_field(ValueError(message), "starts_on")
+    try:
+        datetime.date.fromisoformat(value)
+    except ValueError:
+        raise category_model.with_field(ValueError(message), "starts_on") from None
+    return value
+
+
+def _import_account_ledgers(
+    value: Any, known: set[str] | None, stored: dict[str, str],
+) -> dict[str, str]:
+    if not isinstance(value, dict):
+        raise category_model.with_field(
+            ValueError("ledgers maps a ledger name to its contra account"), "ledgers",
+        )
+    out: dict[str, str] = {}
+    for name, account in value.items():
+        ledger = category_model.validate_ledger_name(name, "ledgers")
+        path = f"ledgers.{ledger}"
+        if ledger in out:
+            raise category_model.with_field(
+                ValueError("a ledger is named twice"), path,
+            )
+        account = category_model.validate_ledger_account(account, path)
+        if known is not None and ledger not in known and stored.get(ledger) != account:
+            raise category_model.with_field(ValueError("no ledger has this name"), path)
+        out[ledger] = account
+    return dict(sorted(out.items()))
+
+
+def validate_import_account(
+    fields: dict, *, known_ledgers=None, stored_ledgers: dict[str, str] | None = None,
+) -> dict:
+    """A complete import account, normalized, or `ValueError` with a `field` path.
+
+    Complete, as for a category: an update merges the stored row with the
+    change first. A Monarch account to replace needs a start date, since the
+    cutover is "from that date on".
+    """
+    unknown = sorted(str(key) for key in set(fields) - set(IMPORT_ACCOUNT_FIELDS))
+    if unknown:
+        raise ValueError("unknown import account field(s): " + ", ".join(unknown))
+    source = fields.get("source")
+    sources = _import_sources()
+    if source not in sources:
+        raise category_model.with_field(
+            ValueError("source must be one of " + ", ".join(sources)), "source",
+        )
+    clean: dict[str, Any] = {
+        "source": source,
+        "source_account": _source_account(fields.get("source_account")),
+        "label": category_model._single_line(
+            fields.get("label", ""), "label", required=False,
+            limit=category_model.MAX_NAME_CHARS,
+        ),
+        "starts_on": _starts_on(fields.get("starts_on")),
+        "monarch_account": category_model._single_line(
+            fields.get("monarch_account", ""), "monarch_account", required=False,
+            limit=_MAX_SOURCE_ACCOUNT_CHARS,
+        ),
+        "enabled": category_model._strict_bool(fields.get("enabled", True), "enabled"),
+        "ledgers": _import_account_ledgers(
+            fields.get("ledgers", {}), _known_ledger_keys(known_ledgers),
+            stored_ledgers or {},
+        ),
+    }
+    if clean["monarch_account"] and clean["starts_on"] is None:
+        raise category_model.with_field(
+            ValueError("replacing a Monarch account needs a start date"),
+            "monarch_account",
+        )
+    return clean
+
+
+def _import_account_ledger_map(
+    conn: sqlite3.Connection, account_id: int | None = None,
+) -> dict[int, dict[str, str]]:
+    sql = "SELECT import_account_id, ledger, account FROM import_account_ledgers"
+    params: tuple = ()
+    if account_id is not None:
+        sql += " WHERE import_account_id = ?"
+        params = (account_id,)
+    out: dict[int, dict[str, str]] = {}
+    for row in conn.execute(sql + " ORDER BY ledger", params).fetchall():
+        out.setdefault(row["import_account_id"], {})[row["ledger"]] = row["account"]
+    return out
+
+
+def _import_account_dict(row: sqlite3.Row, ledgers: dict[int, dict[str, str]]) -> dict:
+    return {
+        "id": row["id"],
+        "source": row["source"],
+        "source_account": row["source_account"],
+        "label": row["label"],
+        "starts_on": row["starts_on"],
+        "monarch_account": row["monarch_account"],
+        "enabled": bool(row["enabled"]),
+        "ledgers": dict(ledgers.get(row["id"], {})),
+    }
+
+
+def _fetch_import_account(conn: sqlite3.Connection, account_id: int) -> dict | None:
+    row = conn.execute(
+        "SELECT * FROM import_accounts WHERE id = ?", (account_id,),
+    ).fetchone()
+    if row is None:
+        return None
+    return _import_account_dict(row, _import_account_ledger_map(conn, account_id))
+
+
+def _check_import_account_unique(
+    conn: sqlite3.Connection, clean: dict, exclude_id: int | None,
+) -> None:
+    # Ids and never values: these messages reach an HTTP response.
+    row = conn.execute(
+        "SELECT id FROM import_accounts WHERE source = ? AND source_account = ? "
+        "AND id IS NOT ?",
+        (clean["source"], clean["source_account"], exclude_id),
+    ).fetchone()
+    if row is not None:
+        raise category_model.with_field(
+            ValueError(f"this source account is already mapped (id {row['id']})"),
+            "source_account",
+        )
+    if clean["monarch_account"]:
+        row = conn.execute(
+            "SELECT id FROM import_accounts WHERE monarch_account = ? AND id IS NOT ?",
+            (clean["monarch_account"], exclude_id),
+        ).fetchone()
+        if row is not None:
+            raise category_model.with_field(
+                ValueError(
+                    f"another import account replaces this Monarch account (id {row['id']})",
+                ),
+                "monarch_account",
+            )
+
+
+def _write_import_account_ledgers(
+    conn: sqlite3.Connection, account_id: int, ledgers: dict[str, str],
+) -> None:
+    conn.execute(
+        "DELETE FROM import_account_ledgers WHERE import_account_id = ?", (account_id,),
+    )
+    for ledger, account in ledgers.items():
+        conn.execute(
+            "INSERT INTO import_account_ledgers(import_account_id, ledger, account) "
+            "VALUES (?, ?, ?)",
+            (account_id, ledger, account),
+        )
+
+
+def list_import_accounts(
+    db_path: Path | str, *, source: str | None = None,
+) -> list[dict]:
+    init_db(db_path)
+    sql = "SELECT * FROM import_accounts"
+    params: tuple = ()
+    if source is not None:
+        sql += " WHERE source = ?"
+        params = (source,)
+    with _connect(db_path) as conn:
+        ledgers = _import_account_ledger_map(conn)
+        return [
+            _import_account_dict(row, ledgers)
+            for row in conn.execute(
+                sql + " ORDER BY source, lower(label), source_account, id", params,
+            ).fetchall()
+        ]
+
+
+def get_import_account(db_path: Path | str, account_id: int) -> dict | None:
+    init_db(db_path)
+    with _connect(db_path) as conn:
+        return _fetch_import_account(conn, account_id)
+
+
+def create_import_account(
+    db_path: Path | str, *, known_ledgers=None, **fields: Any,
+) -> dict:
+    clean = validate_import_account(fields, known_ledgers=known_ledgers)
+    init_db(db_path)
+    with _connect(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        _check_import_account_unique(conn, clean, None)
+        cur = conn.execute(
+            "INSERT INTO import_accounts(source, source_account, label, starts_on, "
+            "monarch_account, enabled) VALUES (?, ?, ?, ?, ?, ?)",
+            (clean["source"], clean["source_account"], clean["label"],
+             clean["starts_on"], clean["monarch_account"], int(clean["enabled"])),
+        )
+        _write_import_account_ledgers(conn, cur.lastrowid, clean["ledgers"])
+        return _fetch_import_account(conn, cur.lastrowid)
+
+
+def update_import_account(
+    db_path: Path | str, account_id: int, *, known_ledgers=None, **fields: Any,
+) -> dict | None:
+    """Merge a change onto a stored import account and validate the whole.
+
+    ``ledgers``, when given, replaces the account's whole map. `None` back
+    means no such account.
+    """
+    unknown = sorted(str(key) for key in set(fields) - set(IMPORT_ACCOUNT_FIELDS))
+    if unknown:
+        raise ValueError("unknown import account field(s): " + ", ".join(unknown))
+    init_db(db_path)
+    with _connect(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        current = _fetch_import_account(conn, account_id)
+        if current is None:
+            return None
+        merged = {key: current[key] for key in IMPORT_ACCOUNT_FIELDS}
+        merged.update(fields)
+        clean = validate_import_account(
+            merged,
+            known_ledgers=known_ledgers if "ledgers" in fields else None,
+            stored_ledgers=current["ledgers"],
+        )
+        _check_import_account_unique(conn, clean, account_id)
+        conn.execute(
+            "UPDATE import_accounts SET source = ?, source_account = ?, label = ?, "
+            "starts_on = ?, monarch_account = ?, enabled = ? WHERE id = ?",
+            (clean["source"], clean["source_account"], clean["label"],
+             clean["starts_on"], clean["monarch_account"], int(clean["enabled"]),
+             account_id),
+        )
+        if "ledgers" in fields:
+            _write_import_account_ledgers(conn, account_id, clean["ledgers"])
+        return _fetch_import_account(conn, account_id)
+
+
+def delete_import_account(db_path: Path | str, account_id: int) -> bool:
+    init_db(db_path)
+    with _connect(db_path) as conn:
+        conn.execute(
+            "DELETE FROM import_account_ledgers WHERE import_account_id = ?",
+            (account_id,),
+        )
+        cur = conn.execute("DELETE FROM import_accounts WHERE id = ?", (account_id,))
+        return cur.rowcount > 0
+
+
+def monarch_cutovers(db_path: Path | str) -> dict[str, str]:
+    """Monarch account display name -> the ISO date Monarch stops booking it.
+
+    Only enabled accounts count: a disabled one is not imported from the
+    file, so stopping Monarch as well would leave the account booked by
+    nobody.
+    """
+    init_db(db_path)
+    with _connect(db_path) as conn:
+        return {
+            row["monarch_account"]: row["starts_on"]
+            for row in conn.execute(
+                "SELECT monarch_account, starts_on FROM import_accounts "
+                "WHERE enabled = 1 AND monarch_account != '' AND starts_on IS NOT NULL",
+            ).fetchall()
+        }
 
 
 # =============================================================================

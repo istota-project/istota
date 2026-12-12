@@ -1,0 +1,452 @@
+"""The transaction import as the web routes, the CLI and the skill call it.
+
+`core/intake.py` takes a connection and the user's config as plain data and
+knows nothing about who is asking. This module is the one place a surface
+goes through: it loads that config from a `UserContext` (before any write
+transaction, since the config store opens its own connection to the same
+file), holds the import lock around commit, undo and retry (a staged batch is
+discarded without it), applies the account
+mappings a commit carries, queues the classifier when `[money] classifier` is
+on, and shapes what each call answers. The three surfaces then differ only in
+how they read their input and print the result.
+
+Nothing here logs a description, payee, amount or account string.
+"""
+
+from __future__ import annotations
+
+import fcntl
+import logging
+import os
+from contextlib import contextmanager
+from dataclasses import asdict
+from pathlib import Path
+from typing import Any
+
+from istota.money import config_store
+from istota.money.core import intake
+from istota.money.core.categories import category_label, with_field
+from istota.money.db import get_db
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_SOURCE = "fidelity-fullview-csv"
+MAPPING_FIELDS = ("source_account", "label", "starts_on", "monarch_account", "enabled", "ledgers")
+
+
+class ImportBusy(RuntimeError):
+    """Another commit or undo is running against this user's money database."""
+
+
+@contextmanager
+def import_lock(db_path: Path | str):
+    """A non-blocking lock per money database, held across processes.
+
+    The web process, the operator CLI and the skill each commit, so the lock
+    is a `flock` on a file beside the database rather than a thread lock.
+    Raises `ImportBusy` when another holder has it.
+    """
+    lock_path = Path(str(db_path) + ".import.lock")
+    fd = os.open(lock_path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ImportBusy("another import is running for this user") from None
+        try:
+            yield
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
+
+def ledger_keys(ctx) -> list[str]:
+    """The user's ledgers, lowercased, in their order (archived last)."""
+    ordered = config_store.order_ledgers(ctx.db_path, ctx.ledgers)
+    return [entry["name"].lower() for entry in ordered]
+
+
+def load_rules(db_path) -> list:
+    """Every enabled v2 rule a stored row can meet, in evaluation order.
+
+    Raises `config_store.RulesNotMigratedError` before the v2 migration: the
+    intake classifies with v2 rules only.
+    """
+    from istota.money.core.transactions import ImportRulesV2, load_import_rules
+
+    by_id: dict[int, Any] = {}
+    for source in intake.INTAKE_SOURCES:
+        loaded, _dropped = load_import_rules(db_path, "", source)
+        if not isinstance(loaded, ImportRulesV2):
+            raise config_store.RulesNotMigratedError()
+        for compiled in loaded.rules:
+            by_id.setdefault(compiled.id, compiled)
+    return sorted(by_id.values(), key=lambda c: (c.rule.priority, c.id))
+
+
+def load_config(ctx, *, rules: bool = True) -> dict:
+    """What the intake functions take, read from the config store."""
+    config = {
+        "ledgers": list(ctx.ledgers),
+        "routes": config_store.list_ledger_settings(ctx.db_path),
+        "accounts": config_store.list_import_accounts(ctx.db_path),
+        "categories": config_store.load_categories(ctx.db_path),
+    }
+    if rules:
+        config["rules"] = load_rules(ctx.db_path)
+    return config
+
+
+def _booking_config(config: dict) -> dict:
+    return {key: config[key] for key in ("ledgers", "routes", "accounts", "categories")}
+
+
+def classifier_on(framework_config) -> bool:
+    if framework_config is None:
+        return False
+    settings = getattr(framework_config, "money", None)
+    return bool(getattr(settings, "classifier", False))
+
+
+# -----------------------------------------------------------------------------
+# Views
+# -----------------------------------------------------------------------------
+
+
+def preview_view(preview: intake.Preview) -> dict:
+    return asdict(preview)
+
+
+_SUMMARY_KEYS = (
+    "batch_id", "source", "filename", "title", "previously_imported_at", "counts",
+    "unmapped_accounts", "not_imported", "parse_errors", "notices",
+)
+
+
+def preview_summary(preview: dict, *, rows: int = 0) -> dict:
+    """A preview without its row list, or with the first `rows` of it: what a
+    terminal or a chat reply can carry."""
+    out = {key: preview[key] for key in _SUMMARY_KEYS}
+    if rows:
+        out["rows"] = preview["rows"][:rows]
+        out["rows_omitted"] = max(0, len(preview["rows"]) - rows)
+    return out
+
+
+def batch_answer(ctx, batch_id: int) -> dict:
+    """`{"batch", "preview"}`: the preview for a staged batch, else null."""
+    config = load_config(ctx)
+    with get_db(ctx.db_path) as conn:
+        batch = intake.batch_status(conn, batch_id)
+        preview = None
+        if batch["state"] == "staged":
+            preview = preview_view(intake.preview(conn, batch_id, **config))
+    return {"batch": batch, "preview": preview}
+
+
+def _known_tags(db_path) -> set[str]:
+    return {tag["name"] for tag in config_store.list_tags(db_path)}
+
+
+# -----------------------------------------------------------------------------
+# Staging, commit, undo, retry
+# -----------------------------------------------------------------------------
+
+
+def stage(ctx, path: Path | str, *, source: str | None = None, filename: str | None = None) -> dict:
+    """Stage a file and answer with its preview. Raises `intake.StagingError`."""
+    config = load_config(ctx)
+    with get_db(ctx.db_path) as conn:
+        staged = intake.stage_file(conn, path, source=source, filename=filename)
+        preview = intake.preview(conn, staged.batch_id, **config)
+        batch = intake.batch_status(conn, staged.batch_id)
+    return {"batch_id": staged.batch_id, "batch": batch, "preview": preview_view(preview)}
+
+
+def apply_account_mappings(ctx, source: str, mappings: Any) -> list[dict]:
+    """Create or update the import accounts a commit maps, before it runs.
+
+    Each mapping is an import account without `source` (the batch's).
+    Raises `ValueError` with `field` as `account_mappings[i].<field>`.
+    """
+    if mappings is None:
+        return []
+    if not isinstance(mappings, list):
+        raise with_field(ValueError("account_mappings must be a list"), "account_mappings")
+    known = ledger_keys(ctx)
+    existing = {
+        account["source_account"]: account
+        for account in config_store.list_import_accounts(ctx.db_path, source=source)
+    }
+    written: list[dict] = []
+    for index, mapping in enumerate(mappings):
+        prefix = f"account_mappings[{index}]"
+        if not isinstance(mapping, dict):
+            raise with_field(ValueError(f"{prefix} must be an object"), prefix)
+        unknown = sorted(str(key) for key in mapping if key not in MAPPING_FIELDS)
+        if unknown:
+            raise with_field(
+                ValueError("unknown field(s): " + ", ".join(unknown)), f"{prefix}.{unknown[0]}",
+            )
+        if not isinstance(mapping.get("source_account"), str):
+            raise with_field(
+                ValueError("source_account is required"), f"{prefix}.source_account",
+            )
+        try:
+            current = existing.get(mapping["source_account"])
+            if current is None:
+                account = config_store.create_import_account(
+                    ctx.db_path, known_ledgers=known, source=source, **mapping,
+                )
+            else:
+                changes = {k: v for k, v in mapping.items() if k != "source_account"}
+                account = config_store.update_import_account(
+                    ctx.db_path, current["id"], known_ledgers=known, **changes,
+                )
+        except ValueError as exc:
+            inner = getattr(exc, "field", None)
+            raise with_field(exc, f"{prefix}.{inner}" if inner else prefix) from None
+        written.append(account)
+    return written
+
+
+def household_mappings(ctx, pairs: list[str]) -> list[dict]:
+    """`ACCOUNT=Assets:...` pairs (the CLI's and the skill's `--map`) as
+    account mappings onto the ledger that takes everything."""
+    if not pairs:
+        return []
+    household = intake.household_ledger(
+        config_store.list_ledger_settings(ctx.db_path), ctx.ledgers,
+    )
+    if household is None:
+        raise ValueError("no ledger takes everything, so --map has no ledger to map into")
+    out = []
+    for pair in pairs:
+        source_account, sep, account = pair.rpartition("=")
+        if not sep or not source_account or not account:
+            raise ValueError("--map takes ACCOUNT=Assets:...")
+        out.append({"source_account": source_account, "ledgers": {household: account}})
+    return out
+
+
+def commit(ctx, batch_id: int, *, framework_config, user_id: str, account_mappings=None) -> dict:
+    """Map, commit and book a staged batch, then queue the classifier.
+
+    Raises `ImportBusy`, `intake.BatchNotFound`, `intake.BatchStateError`,
+    `intake.UnmappedAccountsError` and `ValueError` (a bad mapping).
+    """
+    from istota.money import classify_requests
+
+    with import_lock(ctx.db_path):
+        with get_db(ctx.db_path) as conn:
+            batch = intake.batch_status(conn, batch_id)
+        if batch["state"] != "staged":
+            raise intake.BatchStateError(
+                f"import batch {batch_id} is {batch['state']}, not staged"
+            )
+        mapped = apply_account_mappings(ctx, batch["source"], account_mappings)
+        config = load_config(ctx)
+        model_pass = classifier_on(framework_config)
+        with get_db(ctx.db_path) as conn:
+            result = intake.commit_batch(conn, batch_id, model_pass=model_pass, **config)
+            batch = intake.batch_status(conn, batch_id)
+    queued = False
+    if batch["model_state"] == "pending":
+        try:
+            queued = classify_requests.queue_classification(
+                framework_config, user_id, batch_id,
+            ) is not None
+        except Exception:  # noqa: BLE001 - the import is complete without the pass
+            logger.warning("money_import_classifier_queue_failed batch=%s", batch_id, exc_info=True)
+    return {
+        "batch": batch,
+        "result": asdict(result),
+        "mapped_accounts": [account["id"] for account in mapped],
+        "classifier_queued": queued,
+    }
+
+
+def discard(ctx, batch_id: int) -> dict:
+    """Discard a staged batch. It touches no ledger, so it takes no import lock."""
+    with get_db(ctx.db_path) as conn:
+        result = intake.discard_staged(conn, batch_id)
+    return {"result": asdict(result)}
+
+
+def undo(ctx, batch_id: int) -> dict:
+    """Undo a committed batch, or discard a staged one.
+
+    Raises `ImportBusy` for a committed batch while another commit, undo or
+    retry runs; a staged one is discarded without the lock.
+    """
+    with get_db(ctx.db_path) as conn:
+        staged = intake.batch_status(conn, batch_id)["state"] == "staged"
+    if staged:
+        return discard(ctx, batch_id)
+    config = load_config(ctx, rules=False)
+    with import_lock(ctx.db_path):
+        with get_db(ctx.db_path) as conn:
+            result = intake.undo_batch(conn, batch_id, ledgers=config["ledgers"])
+    return {"result": asdict(result)}
+
+
+def retry(ctx, batch_id: int) -> dict:
+    """Run the batch's bookings again: the retry after a ledger refused them."""
+    config = load_config(ctx, rules=False)
+    with import_lock(ctx.db_path):
+        with get_db(ctx.db_path) as conn:
+            booking = intake.sync_batch(conn, batch_id, **_booking_config(config))
+            batch = intake.batch_status(conn, batch_id)
+    return {"batch": batch, "booking": booking.as_dict()}
+
+
+# -----------------------------------------------------------------------------
+# Review
+# -----------------------------------------------------------------------------
+
+
+def list_imported(ctx, **filters) -> dict:
+    config = load_config(ctx, rules=False)
+    with get_db(ctx.db_path) as conn:
+        return intake.list_imported(conn, **filters, **_booking_config(config))
+
+
+def get_imported(ctx, txn_id: int) -> dict:
+    config = load_config(ctx, rules=False)
+    with get_db(ctx.db_path) as conn:
+        return intake.get_imported(conn, txn_id, **_booking_config(config))
+
+
+def summary(ctx) -> dict:
+    with get_db(ctx.db_path) as conn:
+        return intake.imported_summary(conn)
+
+
+def _answer_row(ctx, conn, txn_id: int, config: dict, booking) -> dict:
+    return {
+        "transaction": intake.get_imported(conn, txn_id, **_booking_config(config)),
+        "booking": booking.as_dict(),
+    }
+
+
+def reclassify(ctx, txn_id: int, changes: Any) -> dict:
+    config = load_config(ctx, rules=False)
+    known = _known_tags(ctx.db_path)
+    with get_db(ctx.db_path) as conn:
+        booking = intake.reclassify(
+            conn, txn_id, changes, known_tags=known, **_booking_config(config),
+        )
+        return _answer_row(ctx, conn, txn_id, config, booking)
+
+
+def preview_reclassify(ctx, txn_id: int, changes: Any) -> dict:
+    config = load_config(ctx, rules=False)
+    known = _known_tags(ctx.db_path)
+    with get_db(ctx.db_path) as conn:
+        return intake.preview_reclassify(
+            conn, txn_id, changes, known_tags=known, **_booking_config(config),
+        )
+
+
+def accept(ctx, txn_ids: list[int]) -> dict:
+    config = load_config(ctx, rules=False)
+    with get_db(ctx.db_path) as conn:
+        booking = intake.accept(conn, txn_ids, **_booking_config(config))
+        rows = [intake.get_imported(conn, i, **_booking_config(config)) for i in txn_ids]
+    return {"transactions": rows, "booking": booking.as_dict()}
+
+
+def decide_duplicate(ctx, txn_id: int, decision: Any) -> dict:
+    config = load_config(ctx, rules=False)
+    with get_db(ctx.db_path) as conn:
+        booking = intake.decide_duplicate(conn, txn_id, decision, **_booking_config(config))
+        return _answer_row(ctx, conn, txn_id, config, booking)
+
+
+RESET_TARGETS = ("ledger", "rules")
+
+
+def reset(ctx, txn_id: int, to: Any) -> dict:
+    """`to="ledger"` re-books diverged entries; `to="rules"` drops the user's classification."""
+    if to not in RESET_TARGETS:
+        raise with_field(ValueError("to must be ledger or rules"), "to")
+    config = load_config(ctx, rules=(to == "rules"))
+    with get_db(ctx.db_path) as conn:
+        if to == "ledger":
+            booking = intake.reset_bookings(conn, txn_id, **_booking_config(config))
+        else:
+            booking = intake.reset_to_rules(
+                conn, txn_id, rules=config["rules"], **_booking_config(config),
+            )
+        return _answer_row(ctx, conn, txn_id, config, booking)
+
+
+class ClassifierOff(RuntimeError):
+    pass
+
+
+def requeue_failed(ctx, *, framework_config, user_id: str) -> dict:
+    """Send the rows the classifier failed on to it again.
+
+    Raises `ClassifierOff` when `[money] classifier` is off.
+    """
+    from istota.money import classify_requests
+
+    if not classifier_on(framework_config):
+        raise ClassifierOff("the classifier is switched off")
+    with get_db(ctx.db_path) as conn:
+        count, batches = intake.requeue_failed(conn)
+    queued = 0
+    for batch_id in batches:
+        if classify_requests.queue_classification(framework_config, user_id, batch_id):
+            queued += 1
+    return {"requeued": count, "batches": batches, "queued": queued}
+
+
+def apply_rule(ctx, rule_id: int, *, dry_run: bool) -> dict | None:
+    """Run the rules again over the stored rows a rule covers. None: no such rule.
+
+    A rule that exists but meets no stored row (switched off, or for a
+    source the intake does not read) answers with nothing in scope.
+    """
+    if config_store.get_transaction_rule(ctx.db_path, rule_id) is None:
+        return None
+    config = load_config(ctx)
+    if not any(compiled.id == rule_id for compiled in config["rules"]):
+        return {"rule_id": rule_id, "dry_run": dry_run, "in_scope": 0, "changed": 0,
+                "changes": [], "booking": None}
+    with get_db(ctx.db_path) as conn:
+        result = intake.apply_rule(
+            conn, rule_id, dry_run=dry_run, rules=config["rules"],
+            **_booking_config(config),
+        )
+    out = asdict(result)
+    out["booking"] = result.booking.as_dict() if result.booking is not None else None
+    return out
+
+
+def resolve_category(db_path, value: str) -> int:
+    """A category named by id or by its label (`Group › Name`), unarchived.
+
+    Raises `ValueError` with `field` `category_id`.
+    """
+    categories = config_store.load_categories(db_path)
+    text = str(value).strip()
+    if text.isdigit():
+        category_id = int(text)
+        if category_id in categories:
+            return category_id
+        raise with_field(ValueError(f"no category with id {category_id}"), "category_id")
+    wanted = text.casefold()
+    hits = [
+        c.id for c in categories.values()
+        if not c.archived and wanted in (category_label(c).casefold(), c.name.casefold())
+    ]
+    if len(hits) == 1:
+        return hits[0]
+    if not hits:
+        raise with_field(ValueError("no category with that name"), "category_id")
+    raise with_field(
+        ValueError("more than one category has that name; give its id"), "category_id",
+    )

@@ -62,6 +62,8 @@ export interface TransactionRow {
   position: string;
   /** Stable transaction id (beancount `id:` metadata). Empty for un-backfilled legacy rows. */
   id?: string;
+  /** The stored imported transaction this entry was booked from, or null. */
+  imported_id?: number | null;
 }
 
 export interface TransactionsResponse {
@@ -2053,4 +2055,580 @@ export async function updateTag(
 /** 409 while a rule adds it. */
 export async function deleteTag(id: number): Promise<{ status: string; removed: boolean }> {
   return apiFetch(`/config/tags/${id}`, { method: 'DELETE' });
+}
+
+// =============================================================================
+// Ledgers, ledger routes and import accounts
+// =============================================================================
+//
+// A ledger is a `*.beancount` file in the user's ledgers folder; its settings
+// row (`ledger_routes`) holds the order, what it takes from imports and its
+// archive date. The ledger order has one writer, `setLedgerOrder`; the route
+// list's own order means nothing.
+
+/** `all` and `tagged` route; `none` takes nothing from imports. */
+export type LedgerTakes = 'all' | 'tagged' | 'none';
+
+export type BookingState = 'booked' | 'held' | 'removed' | 'diverged';
+
+export interface LedgerSettingsRow {
+  name: string;
+  file: string;
+  /** The first unarchived ledger: the default everywhere a ledger is not named. */
+  default: boolean;
+  archived_at: string | null;
+  /**
+   * What the ledger takes now, so the first ledger reads `all` when nothing
+   * routes. For an archived ledger, the stored value unarchiving brings back.
+   */
+  takes: LedgerTakes;
+  tag: string;
+  default_contra: string;
+  hold_model_routing: boolean;
+  counts: {
+    monarch_profiles: number;
+    import_accounts: number;
+    category_overrides: number;
+    bookings: Record<BookingState, number>;
+  };
+}
+
+/** Every discovered ledger in order, archived ones last. Loads no ledger. */
+export async function getLedgerSettings(): Promise<{
+  status: string;
+  ledgers: LedgerSettingsRow[];
+}> {
+  return apiFetch('/config/ledgers');
+}
+
+export interface LedgerCreateInput {
+  name: string;
+  title?: string;
+  currency?: string;
+  /** Start from the starter chart of accounts rather than an empty file. */
+  starter?: boolean;
+}
+
+/** 400 with `field` (`name`, `currency`, `starter` with `errors`); 409 when the file exists. */
+export async function createLedger(
+  input: LedgerCreateInput,
+): Promise<{ status: string; ledger: { name: string; file: string } }> {
+  return writeJson('/config/ledgers', 'POST', input);
+}
+
+/** Every unarchived ledger exactly once, in the new order. */
+export async function setLedgerOrder(
+  ledgers: string[],
+): Promise<{ status: string; ledgers: LedgerSettingsRow[] }> {
+  return writeJson('/config/ledgers/order', 'PUT', { ledgers });
+}
+
+/** One thing that keeps a ledger from being archived (the 409's `references`). */
+export type LedgerReference =
+  | { kind: 'monarch_profile'; name: string }
+  | { kind: 'payment_detection'; company: string }
+  | { kind: 'bookings'; count: number }
+  | { kind: 'only_ledger' };
+
+/** 409 with `references: LedgerReference[]` while anything points at it. */
+export async function archiveLedger(name: string): Promise<{ status: string }> {
+  return apiFetch(`/config/ledgers/${encodeURIComponent(name)}/archive`, { method: 'POST' });
+}
+
+export async function unarchiveLedger(name: string): Promise<{ status: string }> {
+  return apiFetch(`/config/ledgers/${encodeURIComponent(name)}/unarchive`, { method: 'POST' });
+}
+
+export interface LedgerRouteInput {
+  ledger: string;
+  takes: LedgerTakes;
+  /** A `money_tags` name; only a tagged route has one. */
+  tag?: string;
+  /** Required for a tagged route. */
+  default_contra?: string;
+  hold_model_routing?: boolean;
+}
+
+export interface LedgerRoute extends Required<LedgerRouteInput> {
+  archived_at: string | null;
+  /** No ledger file has this name any more. */
+  missing: boolean;
+  tag_archived: boolean;
+}
+
+export interface LedgerRoutesView {
+  status: string;
+  routes: LedgerRoute[];
+  /** The first ledger taking everything because nothing routes; else null. */
+  default_route: Required<LedgerRouteInput> | null;
+}
+
+export async function getLedgerRoutes(): Promise<LedgerRoutesView> {
+  return apiFetch('/config/ledger-routes');
+}
+
+/** Replaces the whole list; a ledger left out takes nothing. 400 `field` is `routes[i].<field>`. */
+export async function replaceLedgerRoutes(routes: LedgerRouteInput[]): Promise<LedgerRoutesView> {
+  return writeJson('/config/ledger-routes', 'PUT', { routes });
+}
+
+export interface ImportAccountInput {
+  source?: string;
+  /** The export's account string, matched exactly. */
+  source_account?: string;
+  label?: string;
+  /** Rows dated before it are not imported. `YYYY-MM-DD` or null. */
+  starts_on?: string | null;
+  /** The Monarch account this one replaces from `starts_on`. */
+  monarch_account?: string;
+  enabled?: boolean;
+  /** Contra account per ledger; on an update the whole map is replaced. */
+  ledgers?: Record<string, string>;
+}
+
+export interface ImportAccount {
+  id: number;
+  source: string;
+  source_account: string;
+  label: string;
+  starts_on: string | null;
+  monarch_account: string;
+  enabled: boolean;
+  ledgers: Record<string, string>;
+  /** Ledgers in `ledgers` that no longer exist. */
+  missing_ledgers: string[];
+}
+
+export async function getImportAccounts(opts?: {
+  source?: string;
+}): Promise<{ status: string; import_accounts: ImportAccount[] }> {
+  const qs = opts?.source ? `?source=${encodeURIComponent(opts.source)}` : '';
+  return apiFetch(`/config/import-accounts${qs}`);
+}
+
+export async function createImportAccount(
+  input: ImportAccountInput & { source: string; source_account: string },
+): Promise<{ status: string; import_account: ImportAccount }> {
+  return writeJson('/config/import-accounts', 'POST', input);
+}
+
+export async function updateImportAccount(
+  id: number,
+  patch: ImportAccountInput,
+): Promise<{ status: string; import_account: ImportAccount }> {
+  return writeJson(`/config/import-accounts/${id}`, 'PUT', patch);
+}
+
+export async function deleteImportAccount(
+  id: number,
+): Promise<{ status: string; removed: boolean }> {
+  return apiFetch(`/config/import-accounts/${id}`, { method: 'DELETE' });
+}
+
+// =============================================================================
+// Transaction import
+// =============================================================================
+//
+// One upload is one batch. Staging previews it and writes no ledger; commit
+// stores, classifies and books every row it can, and the classifier refines
+// the rest in the daemon afterwards. Errors: 400 (staging refusal, validation
+// with `field`), 404, 409 (`unmapped_accounts`, or `busy: true` while another
+// import runs), 413 over 25 MiB.
+
+export type ClassMethod = 'user' | 'rule' | 'seed' | 'model' | 'none';
+export type ModelState = '' | 'pending' | 'running' | 'done' | 'failed';
+export type ReviewFlag =
+  'possible_duplicate' | 'held' | 'model_unsure' | 'uncategorized' | 'model' | 'diverged';
+
+export interface BookingResult {
+  appended: number;
+  replaced: number;
+  unchanged: number;
+  removed: number;
+  held: number;
+  adopted: number;
+  diverged: number;
+  waiting_duplicates: number;
+  archived: Record<string, number>;
+  missing: Record<string, number>;
+  /** A ledger's errors when its write was refused; none of its changes were made. */
+  failed: Record<string, string[]>;
+  warnings: string[];
+}
+
+export interface ParseError {
+  line: number;
+  column: string;
+  message: string;
+}
+
+/** The classifier's progress over a batch's rows. */
+export interface ModelCounts {
+  pending: number;
+  done: number;
+  failed: number;
+  updated: number;
+}
+
+export interface ImportBatch {
+  id: number;
+  source: string;
+  source_label: string;
+  filename: string;
+  sha256: string;
+  /** `undoing` while an undo runs, or after one was cut short: undo it again. */
+  state: 'staged' | 'committed' | 'undoing' | 'undone';
+  model_state: ModelState;
+  created_at: string;
+  committed_at: string | null;
+  counts: {
+    rows?: number;
+    renamed_by_fidelity?: number;
+    title?: string;
+    parse_errors?: ParseError[];
+    inserted?: number;
+    already_imported?: number;
+    before_start?: number;
+    not_imported?: number;
+    possible_duplicates?: number;
+    uncategorized?: number;
+    by_method?: Partial<Record<ClassMethod, number>>;
+    booking?: BookingResult;
+    model?: ModelCounts;
+  };
+  model: ModelCounts | null;
+}
+
+export interface ImportClassification {
+  class_method: ClassMethod;
+  payee: string | null;
+  category_id: number | null;
+  category_label: string | null;
+  tags: string[];
+  notes: string | null;
+  skip: boolean;
+  skip_ledgers: string[];
+  rule_ids: number[];
+}
+
+export interface PreviewRow {
+  n: number;
+  date: string;
+  description: string;
+  /** Decimal string, expenses negative. */
+  amount: string;
+  source_account: string;
+  src_category: string;
+  src_subcategory: string;
+  src_type: string;
+  state: 'new' | 'possible_duplicate';
+  duplicate_of: { kind: 'import' | 'monarch'; id: number } | null;
+  classification: ImportClassification;
+  ledgers: { ledger: string; held: boolean }[];
+}
+
+export interface ImportPreviewCounts {
+  unmapped: number;
+  not_imported: number;
+  before_start: number;
+  already_imported: number;
+  possible_duplicate: number;
+  new: number;
+  rows: number;
+  parse_errors: number;
+  renamed_by_fidelity: number;
+}
+
+export interface UnmappedAccount {
+  source_account: string;
+  rows: number;
+  first_date: string;
+  last_date: string;
+}
+
+export interface ImportPreview {
+  batch_id: number;
+  source: string;
+  filename: string;
+  title: string;
+  sha256: string;
+  created_at: string;
+  /** When a committed batch had the same file; committing again stores nothing. */
+  previously_imported_at: string | null;
+  counts: ImportPreviewCounts;
+  rows: PreviewRow[];
+  unmapped_accounts: UnmappedAccount[];
+  not_imported: { source_account: string; label: string; rows: number }[];
+  parse_errors: ParseError[];
+  notices: string[];
+}
+
+export interface ImportCommitResult {
+  batch_id: number;
+  inserted: number;
+  already_imported: number;
+  before_start: number;
+  not_imported: number;
+  possible_duplicates: number;
+  uncategorized: number;
+  by_method: Partial<Record<ClassMethod, number>>;
+  parse_errors: ParseError[];
+  booking: BookingResult;
+}
+
+export interface AccountMapping {
+  source_account: string;
+  label?: string;
+  ledgers?: Record<string, string>;
+  starts_on?: string | null;
+  monarch_account?: string;
+  enabled?: boolean;
+}
+
+/** Stage an export. Writes no ledger. 400 when no source recognises the file. */
+export async function stageTransactionImport(
+  file: File,
+  opts?: { source?: string },
+): Promise<{ status: string; batch_id: number; batch: ImportBatch; preview: ImportPreview }> {
+  const qs = opts?.source ? `?source=${encodeURIComponent(opts.source)}` : '';
+  const form = new FormData();
+  form.append('file', file);
+  return apiFetch(`/transactions/import${qs}`, { method: 'POST', body: form });
+}
+
+/** The preview while staged (null afterwards), and the batch's counts. */
+export async function getTransactionImport(
+  batchId: number,
+): Promise<{ status: string; batch: ImportBatch; preview: ImportPreview | null }> {
+  return apiFetch(`/transactions/import/${batchId}`);
+}
+
+/** 409 with `unmapped_accounts` while any account in the batch is unmapped. */
+export async function commitTransactionImport(
+  batchId: number,
+  accountMappings?: AccountMapping[],
+): Promise<{
+  status: string;
+  batch: ImportBatch;
+  result: ImportCommitResult;
+  mapped_accounts: number[];
+  classifier_queued: boolean;
+}> {
+  return writeJson(
+    `/transactions/import/${batchId}/commit`,
+    'POST',
+    accountMappings ? { account_mappings: accountMappings } : {},
+  );
+}
+
+/** Book a committed batch's rows again after a ledger refused them. */
+export async function retryTransactionImport(
+  batchId: number,
+): Promise<{ status: string; batch: ImportBatch; booking: BookingResult }> {
+  return apiFetch(`/transactions/import/${batchId}/retry`, { method: 'POST' });
+}
+
+export interface ImportUndoResult {
+  batch_id: number;
+  state: 'deleted' | 'undone' | 'committed';
+  deleted: number;
+  /** Rows kept: reclassified by the user, edited in a ledger, or a ledger that refused. */
+  kept: { id: number; reason: 'user' | 'diverged' | 'ledger_missing' | 'ledger_error' }[];
+  failed: Record<string, string[]>;
+}
+
+/** Undo a committed batch; a staged one is simply deleted. */
+export async function undoTransactionImport(
+  batchId: number,
+): Promise<{ status: string; result: ImportUndoResult }> {
+  return apiFetch(`/transactions/import/${batchId}`, { method: 'DELETE' });
+}
+
+// Imported rows: the review queue and reclassification.
+
+export interface ImportedTransaction {
+  id: number;
+  batch_id: number;
+  source: string;
+  source_account: string;
+  account_label: string;
+  date: string;
+  amount: string;
+  description: string;
+  src_category: string;
+  src_subcategory: string;
+  src_type: string;
+  payee: string | null;
+  category_id: number | null;
+  category_label: string | null;
+  tags: string[];
+  notes: string | null;
+  skip: boolean;
+  skip_ledgers: string[];
+  class_method: ClassMethod;
+  rule_ids: number[];
+  model_state: ModelState;
+  model: {
+    category_id: number | null;
+    tags: string[];
+    payee: string | null;
+    keyword: string | null;
+    confidence: number;
+    reason: string;
+  } | null;
+  review_flags: ReviewFlag[];
+  confirmed_at: string | null;
+  created_at: string;
+  updated_at: string;
+  bookings: {
+    ledger: string;
+    state: BookingState;
+    entry_id: string | null;
+    posting_account: string | null;
+    contra_account: string | null;
+    booked_at: string | null;
+  }[];
+  duplicate_of: {
+    kind: 'import' | 'monarch';
+    id: number;
+    date: string;
+    description: string;
+    amount: string;
+    posted_account?: string;
+  } | null;
+}
+
+export interface ReclassifyInput {
+  payee?: string | null;
+  category_id?: number | null;
+  tags?: string[];
+  notes?: string | null;
+  skip?: boolean;
+  skip_ledgers?: string[];
+}
+
+/** `flag` is a review flag or `any`; absent lists every stored row. */
+export async function getImportedTransactions(opts?: {
+  flag?: ReviewFlag | 'any';
+  batch?: number;
+  limit?: number;
+  offset?: number;
+}): Promise<{ status: string; total: number; transactions: ImportedTransaction[] }> {
+  const params = new URLSearchParams();
+  if (opts?.flag) params.set('flag', opts.flag);
+  if (opts?.batch != null) params.set('batch', String(opts.batch));
+  if (opts?.limit != null) params.set('limit', String(opts.limit));
+  if (opts?.offset != null) params.set('offset', String(opts.offset));
+  const qs = params.toString();
+  return apiFetch(`/transactions/imported${qs ? '?' + qs : ''}`);
+}
+
+/** Counts per flag; `total` is the rows with any flag (the Review badge). */
+export async function getImportedSummary(): Promise<{
+  status: string;
+  counts: Record<ReviewFlag, number> & { total: number; stored: number };
+}> {
+  return apiFetch('/transactions/imported/summary');
+}
+
+export async function getImportedTransaction(
+  id: number,
+): Promise<{ status: string; transaction: ImportedTransaction }> {
+  return apiFetch(`/transactions/imported/${id}`);
+}
+
+export async function reclassifyImportedTransaction(
+  id: number,
+  changes: ReclassifyInput,
+): Promise<{ status: string; transaction: ImportedTransaction; booking: BookingResult }> {
+  return writeJson(`/transactions/imported/${id}`, 'PATCH', changes);
+}
+
+export interface ReclassifyPreview {
+  status: string;
+  classification: Omit<ImportClassification, 'class_method' | 'rule_ids'>;
+  waiting_duplicate: boolean;
+  ledgers: {
+    ledger: string;
+    action: 'append' | 'replace' | 'diverged';
+    entry: string | null;
+    posting_account: string | null;
+    contra_account: string | null;
+  }[];
+  removed_from: string[];
+  archived: string[];
+  missing: string[];
+}
+
+/** The classification and each ledger's entry the changes would give. Writes nothing. */
+export async function previewImportedTransaction(
+  id: number,
+  changes: ReclassifyInput,
+): Promise<ReclassifyPreview> {
+  return writeJson(`/transactions/imported/${id}/preview`, 'POST', changes);
+}
+
+/** Confirms the row (and `ids`), booking held routings. */
+export async function acceptImportedTransactions(
+  id: number,
+  ids?: number[],
+): Promise<{ status: string; transactions: ImportedTransaction[]; booking: BookingResult }> {
+  return writeJson(`/transactions/imported/${id}/accept`, 'POST', ids ? { ids } : {});
+}
+
+export async function decideImportedDuplicate(
+  id: number,
+  decision: 'book' | 'discard',
+): Promise<{ status: string; transaction: ImportedTransaction; booking: BookingResult }> {
+  return writeJson(`/transactions/imported/${id}/duplicate`, 'POST', { decision });
+}
+
+/** `ledger` rewrites diverged entries; `rules` recomputes the classification. */
+export async function resetImportedTransaction(
+  id: number,
+  to: 'ledger' | 'rules',
+): Promise<{ status: string; transaction: ImportedTransaction; booking: BookingResult }> {
+  return writeJson(`/transactions/imported/${id}/reset`, 'POST', { to });
+}
+
+/** 409 while the classifier is switched off. */
+export async function reclassifyFailedImports(): Promise<{
+  status: string;
+  requeued: number;
+  batches: number[];
+  queued: number;
+}> {
+  return apiFetch('/transactions/imported/reclassify-failed', { method: 'POST' });
+}
+
+interface RuleApplySide {
+  category_id: number | null;
+  category_label: string | null;
+  tags: string[];
+  payee: string | null;
+}
+
+export interface RuleApplyChange {
+  id: number;
+  date: string;
+  description: string;
+  amount: string;
+  before: RuleApplySide;
+  after: RuleApplySide;
+}
+
+/** Re-run the rules over stored rows the rule covers; a dry run changes nothing. */
+export async function applyTransactionRule(
+  id: number,
+  opts: { dryRun: boolean },
+): Promise<{
+  status: string;
+  rule_id: number;
+  dry_run: boolean;
+  in_scope: number;
+  changed: number;
+  changes: RuleApplyChange[];
+  booking: BookingResult | null;
+}> {
+  return writeJson(`/config/transaction-rules/${id}/apply`, 'POST', { dry_run: opts.dryRun });
 }

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { base } from '$app/paths';
   import {
     Button,
     Card,
@@ -36,18 +37,12 @@
    * it looks, its two accounts and the tags that select what it syncs.
    *
    * A profile's exclude tags are skip rules and are edited as rules, so this
-   * card leaves them out and points at the rule list instead. An edit sends
+   * card leaves them out and links to the rule list on Settings, Transactions,
+   * opened on the tag skip rules. An edit sends
    * only the fields that changed; the include tags go through their own
    * route, which replaces both lists, so the exclude list is sent back as it
    * was read.
    */
-  interface Props {
-    /** Show the rule list's tag skip rules. */
-    onShowTagSkips?: () => void;
-  }
-
-  let { onShowTagSkips }: Props = $props();
-
   const NOTICE = { key: 'money:monarch-profile' };
 
   interface Filters {
@@ -337,9 +332,12 @@
       <p class="caption">
         Exclude tags are skip rules on a source tag, so they are listed and edited under Rules.
       </p>
-      {#if onShowTagSkips}
-        <Button variant="secondary" size="sm" onclick={onShowTagSkips}>Show tag skip rules</Button>
-      {/if}
+      <Button
+        variant="secondary"
+        size="sm"
+        href="{base}/money/settings/transactions?rules=tag-skip#transaction-rules"
+        >Show tag skip rules</Button
+      >
     </div>
   </LoadState>
 </Card>

@@ -2546,8 +2546,23 @@ class MoneyModuleConfig:
     ``[security.network]`` cannot restrain it. Default on (the classification
     it buys is the feature); off keeps the offline description heuristics,
     which need no network at all.
+
+    ``classifier`` turns on the model pass over imported transactions that no
+    user rule classified (``money/classify_requests.py``). It sends each such
+    transaction's merchant description, amount, date, source category and
+    import-account label, with the user's category and tag names and up to 30
+    of their earlier classified descriptions as examples, to the model
+    provider the deployment already uses for chat. No account numbers and no
+    ledger account names are sent. Off, imports are classified by rules alone
+    and nothing is sent. ``classifier_model`` is a role alias or model id,
+    ``classifier_timeout_seconds`` bounds one call, and
+    ``classifier_max_rows`` bounds one run; rows past it wait for the next.
     """
     autoclass_lookup: bool = True
+    classifier: bool = True
+    classifier_model: str = "fast"
+    classifier_timeout_seconds: float = 60.0
+    classifier_max_rows: int = 400
 
 
 @dataclass

@@ -18,6 +18,10 @@ Three pieces live here:
   ledger writer that runs ``bean-check`` ends on: the edit, the id backfill,
   and the checked append behind ``add-transaction`` and ``invoice paid``.
 * :func:`backfill_ledger_ids` / :func:`edit_transaction` (later stages).
+* :func:`apply_entry_changes`, with :func:`replace_entry` and
+  :func:`remove_entry` over it: the transaction store's writer, which
+  rewrites, removes and appends whole entries it owns by ``id:`` and
+  ``import-ref:``, and leaves alone any entry the user stamped ``edited:``.
 """
 
 from __future__ import annotations
@@ -35,14 +39,17 @@ from istota.lib.file_lock import exclusive_lock
 from .ids import new_txn_id
 from .ledger import run_bean_check
 from .dedup import QUOTED_STRING
-from .transactions import backup_ledger, quote_string
+from .transactions import _read_ledger_bytes, backup_ledger, quote_string
 
 __all__ = [
     "LedgerLocked",
+    "apply_entry_changes",
     "check_or_restore",
     "new_txn_id",
     "backfill_ledger_ids",
     "edit_transaction",
+    "remove_entry",
+    "replace_entry",
 ]
 
 
@@ -651,3 +658,265 @@ def _edit_transaction_locked(
             "position": new_position if new_position is not None else old_position,
         },
     }
+
+
+# -----------------------------------------------------------------------------
+# Whole entries owned by the transaction store
+# -----------------------------------------------------------------------------
+
+_ID_LINE_RE = _re.compile(r'^[ \t]+id:[ \t]*"([^"\n]*)"[ \t]*$', _re.MULTILINE)
+
+
+def _entry_end(lines: list[str], body_start: int) -> int:
+    """The first line after an entry's indented body: a blank line, column 0, or EOF."""
+    end = body_start
+    while end < len(lines):
+        line = lines[end]
+        if line.strip() == "" or not line[:1].isspace():
+            break
+        end += 1
+    return end
+
+
+def _same_entry(old: str, new: str) -> bool:
+    def lines_of(text: str) -> list[str]:
+        return [line.rstrip() for line in text.strip("\n").split("\n")]
+
+    return lines_of(old) == lines_of(new)
+
+
+def _rewrite_file(
+    text: str, edits: dict[int, tuple[str, str | None]], statuses: dict[str, str],
+) -> str:
+    """``text`` with entries replaced or removed, every other byte kept.
+
+    ``edits`` maps a header's 0-based line to ``(id, new text)``, ``None``
+    for a removal. A removed entry takes one separating blank line with it:
+    the one before it when there is one, else the one after.
+    """
+    lines = _split_lines(text)
+    offsets = [0]
+    for line in lines:
+        offsets.append(offsets[-1] + len(line))
+    deleted: set[int] = set()
+    replaced_at: dict[int, str] = {}
+    for header_idx in sorted(edits):
+        txn_id, new = edits[header_idx]
+        body_start = header_idx + _header_line_count(text, offsets[header_idx])
+        end = _entry_end(lines, body_start)
+        if new is None:
+            deleted.update(range(header_idx, end))
+            before, after = header_idx - 1, end
+            if before >= 0 and lines[before].strip() == "" and before not in deleted:
+                deleted.add(before)
+            elif after < len(lines) and lines[after].strip() == "":
+                deleted.add(after)
+            statuses[txn_id] = "removed"
+            continue
+        if _same_entry("".join(lines[header_idx:end]), new):
+            statuses[txn_id] = "unchanged"
+            continue
+        replaced_at[header_idx] = new.rstrip("\n") + "\n"
+        deleted.update(range(header_idx + 1, end))
+        statuses[txn_id] = "replaced"
+    out: list[str] = []
+    for idx, line in enumerate(lines):
+        if idx in replaced_at:
+            out.append(replaced_at[idx])
+        elif idx not in deleted:
+            out.append(line)
+    return "".join(out)
+
+
+def apply_entry_changes(
+    ledger_path: Path,
+    *,
+    replace: dict[str, str] | None = None,
+    remove=(),
+    append=(),
+    open_accounts=(),
+    force=(),
+) -> dict:
+    """Replace, remove and append whole entries in one checked write.
+
+    ``replace`` maps an ``id:`` to the entry's full new text, which must carry
+    that same id; the entry keeps its place in its file. ``remove`` lists ids
+    whose entries are deleted. ``append`` lists ``(import_ref, text)`` pairs
+    for the root ledger: when an entry carrying that ``import-ref:`` is already
+    in the ledger (a crash between the write and the booking row), its id is
+    adopted instead and nothing is appended. ``open_accounts`` are the
+    accounts the new text posts to; any not opened yet gets an ``open``.
+
+    An entry stamped ``edited:`` is refused (``diverged``), as is an id held
+    by more than one entry (``ambiguous``) or by none (``missing``). Those are
+    reported per id in ``entries`` and the rest is still written. An id in
+    ``force`` is rewritten or removed even when stamped ``edited:``: the
+    user's own reset, discarding their hand edit. Under the
+    ledger lock, with a backup per touched file, atomic writes, and one
+    ``bean-check`` that puts every touched file back byte for byte on failure.
+    """
+    from beancount.core.data import Transaction
+
+    from .bean_guard import is_refusal, load_ledger
+    from .ledger import ensure_accounts_open
+
+    ledger_path = Path(ledger_path)
+    replace = dict(replace or {})
+    remove = [txn_id for txn_id in remove if txn_id not in replace]
+    append = list(append)
+    force = set(force)
+    if not ledger_path.is_file():
+        return {"status": "error", "error": f"Ledger not found: {ledger_path}"}
+    for txn_id, text in replace.items():
+        if _ID_LINE_RE.findall(text) != [txn_id]:
+            return {
+                "status": "error",
+                "error": f"The new text for {txn_id!r} must carry that id and no other",
+            }
+
+    with _ledger_lock(ledger_path):
+        entries, load_errors, _ = load_ledger(ledger_path)
+        if any(is_refusal(error) for error in load_errors):
+            return {"status": "error", "error": "The ledger could not be read"}
+        by_id: dict[str, list] = {}
+        by_ref: dict[str, list[str]] = {}
+        for entry in entries:
+            if not isinstance(entry, Transaction):
+                continue
+            txn_id = entry.meta.get("id")
+            if not isinstance(txn_id, str):
+                continue
+            by_id.setdefault(txn_id, []).append(entry)
+            ref = entry.meta.get("import-ref")
+            if isinstance(ref, str):
+                by_ref.setdefault(ref, []).append(txn_id)
+
+        statuses: dict[str, str] = {}
+        edits: dict[Path, dict[int, tuple[str, str | None]]] = {}
+        wanted = [(txn_id, text) for txn_id, text in replace.items()]
+        wanted += [(txn_id, None) for txn_id in remove]
+        for txn_id, text in wanted:
+            matches = by_id.get(txn_id, [])
+            if len(matches) > 1:
+                statuses[txn_id] = "ambiguous"
+                continue
+            target = matches[0] if matches else None
+            filename = target.meta.get("filename") if target is not None else None
+            lineno = target.meta.get("lineno") if target is not None else None
+            if filename is None or lineno is None:
+                statuses[txn_id] = "missing"
+                continue
+            if target.meta.get("edited") is not None and txn_id not in force:
+                statuses[txn_id] = "diverged"
+                continue
+            edits.setdefault(Path(filename), {})[int(lineno) - 1] = (txn_id, text)
+
+        adopted: dict[str, str] = {}
+        ambiguous_refs: list[str] = []
+        appended: list[str] = []
+        new_entries: list[str] = []
+        for ref, text in append:
+            holders = by_ref.get(ref, [])
+            if len(holders) == 1:
+                adopted[ref] = holders[0]
+            elif holders:
+                ambiguous_refs.append(ref)
+            else:
+                appended.append(ref)
+                new_entries.append(text)
+
+        snapshots: dict[Path, bytes | None] = {}
+        new_texts: dict[Path, str] = {}
+        for path, file_edits in edits.items():
+            data = _read_ledger_bytes(path)
+            if data is None:
+                for txn_id, _text in file_edits.values():
+                    statuses[txn_id] = "missing"
+                continue
+            original = data.decode("utf-8")
+            rewritten = _rewrite_file(original, file_edits, statuses)
+            if rewritten != original:
+                snapshots[path] = data
+                new_texts[path] = rewritten
+
+        writes_text = bool(new_entries) or any(s == "replaced" for s in statuses.values())
+        opens = (
+            ensure_accounts_open(ledger_path, open_accounts)
+            if open_accounts and writes_text else []
+        )
+        tail = "".join(f"\n{text}\n" for text in opens + new_entries)
+        if tail:
+            root = Path(os.path.abspath(ledger_path))
+            if root not in new_texts:
+                data = _read_ledger_bytes(root)
+                snapshots[root] = data
+                new_texts[root] = (data or b"").decode("utf-8")
+            new_texts[root] += tail
+
+        result = {
+            "status": "ok",
+            "entries": statuses,
+            "adopted": adopted,
+            "appended": appended,
+            "ambiguous_refs": ambiguous_refs,
+            # Each directive is `<date> open <account>`, and an account has no space.
+            "opened": [directive.rsplit(" ", 1)[1] for directive in opens],
+        }
+        if not new_texts:
+            return result
+        try:
+            for path, text in new_texts.items():
+                backup_ledger(path)
+                _atomic_write(path, text)
+        except BaseException:
+            restore_snapshots(snapshots)
+            raise
+        ok, errors = check_or_restore(ledger_path, snapshots)
+        if not ok:
+            return {
+                **result,
+                "status": "error",
+                "error": "The change produced an invalid ledger; rolled back",
+                "validation_errors": errors[:10],
+                "appended": [],
+                "opened": [],
+            }
+        return result
+
+
+def _single_entry_result(result: dict, txn_id: str) -> dict:
+    if result["status"] != "ok":
+        return result
+    status = result["entries"].get(txn_id)
+    if status in ("replaced", "removed"):
+        return {"status": "ok", "changed": True}
+    if status == "unchanged":
+        return {"status": "ok", "changed": False}
+    if status == "diverged":
+        return {"status": "diverged", "error": f"Transaction {txn_id} was edited by hand"}
+    if status == "ambiguous":
+        return {
+            "status": "error",
+            "error": f"Ambiguous id {txn_id!r}: more than one transaction carries it",
+        }
+    return {"status": "missing", "error": f"Transaction not found: {txn_id}"}
+
+
+def replace_entry(ledger_path: Path, txn_id: str, text: str, *, open_accounts=()) -> dict:
+    """Replace the entry carrying ``id: txn_id`` with ``text``, in its place.
+
+    ``{"status": "ok", "changed": bool}``, ``{"status": "diverged"}`` for an
+    entry stamped ``edited:``, ``{"status": "missing"}``, or an error.
+    """
+    result = apply_entry_changes(
+        ledger_path, replace={txn_id: text}, open_accounts=open_accounts,
+    )
+    return _single_entry_result(result, txn_id)
+
+
+def remove_entry(ledger_path: Path, txn_id: str) -> dict:
+    """Delete the entry carrying ``id: txn_id`` and one separating blank line.
+
+    Answers as :func:`replace_entry` does.
+    """
+    return _single_entry_result(apply_entry_changes(ledger_path, remove=[txn_id]), txn_id)

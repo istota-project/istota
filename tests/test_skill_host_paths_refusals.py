@@ -262,6 +262,11 @@ CASES: dict[tuple[str, str, str], Case] = {
         main="istota.skills.money",
         patch=("istota.skills.money", "cmd_import_csv"),
     ),
+    ("money", "import-file", "file"): Case(
+        argv=lambda p: ["import-file", p, "--yes"],
+        main="istota.skills.money",
+        patch=("istota.skills.money", "cmd_import_file"),
+    ),
     ("money", "portfolio.import", "file"): Case(
         argv=lambda p: ["portfolio", "import", p],
         main="istota.skills.money",

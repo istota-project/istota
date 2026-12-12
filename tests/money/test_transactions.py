@@ -695,6 +695,140 @@ class TestSyncMonarchPendingGuard:
         assert "29.68" not in text
 
 
+class TestSyncMonarchCutover:
+    """An account Fidelity took over stops booking from Monarch on its start date."""
+
+    def _config(self, **overrides):
+        return MonarchConfig(
+            credentials=MonarchCredentials(session_id="s", csrftoken="c"),
+            sync=MonarchSyncSettings(default_account="Assets:Bank:Checking"),
+            accounts={}, categories={}, tags=MonarchTagFilters(), **overrides,
+        )
+
+    def _ledger(self, tmp_path, name="main"):
+        ledger = tmp_path / f"{name}.beancount"
+        ledger.write_text("2024-01-01 open Assets:Bank:Checking\n")
+        return ledger
+
+    def _txn(self, txn_id, day, account, merchant):
+        return {
+            "id": txn_id, "date": day, "merchant": {"name": merchant},
+            "category": {"name": "Groceries"}, "account": {"displayName": account},
+            "amount": -12.5, "notes": "", "tags": [],
+        }
+
+    def _txns(self):
+        return [
+            self._txn("m-1", "2026-11-30", "Everyday Card", "Before Start Market"),
+            self._txn("m-2", "2026-12-01", "Everyday Card", "Start Day Market"),
+            self._txn("m-3", "2026-12-04", "Everyday Card", "After Start Market"),
+            self._txn("m-4", "2026-12-04", "Joint Checking", "Other Account Market"),
+        ]
+
+    def test_rows_on_or_after_the_start_date_are_skipped_and_counted(self, tmp_path):
+        ledger = self._ledger(tmp_path)
+        result = sync_monarch(
+            ledger, self._config(), transactions=self._txns(),
+            cutover={"Everyday Card": "2026-12-01"},
+        )
+        assert result["status"] == "ok"
+        assert result["cutover_skipped"] == 2
+        assert result["transaction_count"] == 2
+        text = ledger.read_text()
+        assert "Before Start Market" in text
+        assert "Other Account Market" in text
+        assert "Start Day Market" not in text
+        assert "After Start Market" not in text
+
+    def test_no_cutover_books_everything_and_counts_zero(self, tmp_path):
+        ledger = self._ledger(tmp_path)
+        result = sync_monarch(ledger, self._config(), transactions=self._txns())
+        assert result["cutover_skipped"] == 0
+        assert result["transaction_count"] == 4
+
+    def test_a_skipped_row_is_not_tracked_so_it_is_never_an_old_booking(self, tmp_path):
+        import sqlite3
+
+        from istota.money.db import init_db as money_init_db
+
+        ledger = self._ledger(tmp_path)
+        db_path = tmp_path / "money.db"
+        money_init_db(db_path)
+        conn = sqlite3.connect(str(db_path))
+        conn.row_factory = sqlite3.Row
+        try:
+            sync_monarch(
+                ledger, self._config(), db_conn=conn, transactions=self._txns(),
+                cutover={"Everyday Card": "2026-12-01"},
+            )
+            conn.commit()
+            ids = {row[0] for row in conn.execute(
+                "SELECT monarch_transaction_id FROM monarch_synced_transactions",
+            )}
+        finally:
+            conn.close()
+        assert ids == {"m-1", "m-4"}
+
+    def test_sync_all_profiles_reads_the_cutover_from_the_import_accounts(self, tmp_path):
+        household = self._ledger(tmp_path, "household")
+        business = self._ledger(tmp_path, "business")
+        db_path = tmp_path / "money.db"
+        config_store.init_db(db_path)
+        config_store.create_import_account(
+            db_path, source="fidelity-fullview-csv",
+            source_account="Everyday Card (Example Bank)",
+            starts_on="2026-12-01", monarch_account="Everyday Card",
+        )
+        config_store.create_import_account(
+            db_path, source="fidelity-fullview-csv",
+            source_account="Joint Checking (Example Bank)",
+            starts_on="2026-12-01", monarch_account="Joint Checking", enabled=False,
+        )
+        config = self._config(profiles=[
+            MonarchProfile(
+                name="household", ledger="household",
+                sync=MonarchSyncSettings(default_account="Assets:Bank:Checking"),
+                accounts={}, categories={}, tags=MonarchTagFilters(),
+            ),
+            MonarchProfile(
+                name="business", ledger="business",
+                sync=MonarchSyncSettings(default_account="Assets:Bank:Checking"),
+                accounts={}, categories={}, tags=MonarchTagFilters(),
+            ),
+        ])
+        ledgers = [
+            {"name": "household", "path": household},
+            {"name": "business", "path": business},
+        ]
+        with patch(
+            "istota.money.core.transactions.fetch_monarch_transactions"
+        ) as mock_fetch:
+            mock_fetch.return_value = self._txns()
+            result = sync_all_profiles(config, ledgers, dry_run=True, db_path=db_path)
+        assert [p["cutover_skipped"] for p in result["profiles"]] == [2, 2]
+        assert [p["transaction_count"] for p in result["profiles"]] == [2, 2]
+
+    def test_the_no_profiles_branch_reads_it_too(self, tmp_path):
+        ledger = self._ledger(tmp_path)
+        db_path = tmp_path / "money.db"
+        config_store.init_db(db_path)
+        config_store.create_import_account(
+            db_path, source="fidelity-fullview-csv",
+            source_account="Everyday Card (Example Bank)",
+            starts_on="2026-12-02", monarch_account="Everyday Card",
+        )
+        with patch(
+            "istota.money.core.transactions.fetch_monarch_transactions"
+        ) as mock_fetch:
+            mock_fetch.return_value = self._txns()
+            result = sync_all_profiles(
+                self._config(), [{"name": "main", "path": ledger}],
+                dry_run=True, db_path=db_path,
+            )
+        assert result["cutover_skipped"] == 1
+        assert result["transaction_count"] == 3
+
+
 class TestSyncMonarchSameDayTwins:
     """ISSUE-1034: two real charges alike in date, amount and merchant.
 

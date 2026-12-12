@@ -1203,6 +1203,182 @@ class TestCategories:
         assert set(group._subparsers._group_actions[0].choices) == {"list"}
 
 
+class TestImportAndReview:
+    """`import-file`, `review list` and `classify`, through `intake_ops`.
+
+    The export is synthetic (`tests/money/fullview_export.py`); the money
+    database and the ledger are real files, and the export sits in the
+    user's workspace, the only place `import-file` may read it from.
+    """
+
+    EVERYDAY = "Everyday Card (Example Bank)"
+
+    @pytest.fixture
+    def ctx(self, tmp_path):
+        from istota.money import config_store
+        from istota.money.cli import UserContext
+        from istota.money.db import init_db
+
+        data_dir = tmp_path / "money"
+        db_path = data_dir / "data" / "money.db"
+        db_path.parent.mkdir(parents=True)
+        config_store.init_db(db_path)
+        init_db(db_path)
+        ledger = data_dir / "ledgers" / "household.beancount"
+        ledger.parent.mkdir()
+        ledger.write_text('option "title" "household"\noption "operating_currency" "USD"\n')
+        return UserContext(
+            data_dir=data_dir, ledgers=[{"name": "household", "path": ledger}], db_path=db_path,
+        )
+
+    @pytest.fixture
+    def export(self, tmp_path):
+        from tests.money.fullview_export import Row, write_fullview_csv
+
+        workspace = tmp_path / "mount" / "Users" / "alice"
+        workspace.mkdir(parents=True)
+        return write_fullview_csv(workspace / "Transactions.csv", [
+            Row("Unlisted Vendor", "Dec-04-2026", "Uncharted", "Nothing Known", "EXPENSE",
+                self.EVERYDAY, "-7.00"),
+        ])
+
+    @pytest.fixture
+    def run(self, ctx, tmp_path, capsys):
+        import json as _json
+        from types import SimpleNamespace
+
+        from istota.config import MoneyModuleConfig
+        from tests.support.skill_cli import run_skill_main
+
+        from istota.skills.money import main
+
+        framework = SimpleNamespace(money=MoneyModuleConfig(classifier=False), db_path=None)
+        env = {
+            "MONEY_USER": "alice", "ISTOTA_USER_ID": "alice",
+            "NEXTCLOUD_MOUNT_PATH": str(tmp_path / "mount"),
+        }
+
+        def _run(*argv):
+            with patch.dict(os.environ, env, clear=True), \
+                 patch("istota.config.load_config", return_value=framework), \
+                 patch("istota.money.resolve_for_user", return_value=ctx):
+                result = run_skill_main(main, list(argv))
+            return result.envelope or _json.loads(result.stdout), result.exit_code
+
+        return _run
+
+    def _stored(self, ctx):
+        from istota.money.db import get_db
+
+        with get_db(ctx.db_path) as conn:
+            return [dict(r) for r in conn.execute("SELECT * FROM money_transactions")]
+
+    def test_without_yes_it_previews_and_imports_nothing(self, ctx, export, run):
+        body, code = run("import-file", str(export))
+        assert code == 0
+        assert body["status"] == "ok"
+        assert body["committed"] is False
+        assert body["preview"]["unmapped_accounts"][0]["source_account"] == self.EVERYDAY
+        assert body["preview"]["counts"]["unmapped"] == 1
+        assert "--yes" in body["next"]
+        assert self._stored(ctx) == []
+
+    def test_the_preview_shows_the_rows_it_would_store(self, ctx, export, run):
+        from istota.money import config_store
+
+        config_store.create_import_account(
+            ctx.db_path, source="fidelity-fullview-csv", source_account=self.EVERYDAY,
+            ledgers={"household": "Liabilities:Example:Everyday"},
+        )
+        body, code = run("import-file", str(export))
+        assert code == 0
+        assert [r["description"] for r in body["preview"]["rows"]] == ["Unlisted Vendor"]
+        assert body["preview"]["rows_omitted"] == 0
+        assert self._stored(ctx) == []
+
+    def test_yes_with_map_imports(self, ctx, export, run):
+        body, code = run(
+            "import-file", str(export), "--yes",
+            "--map", f"{self.EVERYDAY}=Liabilities:Example:Everyday",
+        )
+        assert code == 0, body
+        assert body["committed"] is True
+        assert body["result"]["inserted"] == 1
+        assert "Liabilities:Example:Everyday" in ctx.ledgers[0]["path"].read_text()
+
+    def test_yes_with_an_account_unmapped_is_an_error(self, ctx, export, run):
+        body, code = run("import-file", str(export), "--yes")
+        assert code == 1
+        assert body["unmapped_accounts"] == [self.EVERYDAY]
+        assert self._stored(ctx) == []
+
+    def _batches(self, ctx):
+        from istota.money.db import get_db
+
+        with get_db(ctx.db_path) as conn:
+            return conn.execute("SELECT COUNT(*) FROM money_import_batches").fetchone()[0]
+
+    def test_a_preview_while_another_import_runs_discards_its_batch(self, ctx, export, run):
+        from istota.money import intake_ops
+
+        with intake_ops.import_lock(ctx.db_path):
+            body, code = run("import-file", str(export))
+        assert code == 0, body
+        assert (body["status"], body["committed"]) == ("ok", False)
+        assert self._batches(ctx) == 0
+
+    def test_an_import_while_another_runs_is_a_clean_error(self, ctx, export, run):
+        from istota.money import intake_ops
+
+        with intake_ops.import_lock(ctx.db_path):
+            body, code = run(
+                "import-file", str(export), "--yes",
+                "--map", f"{self.EVERYDAY}=Liabilities:Example:Everyday",
+            )
+        assert code == 1
+        assert body == {"status": "error", "error": "another import is running for this user"}
+        assert self._stored(ctx) == []
+        assert self._batches(ctx) == 0
+
+    def test_a_file_outside_the_workspace_is_refused(self, ctx, tmp_path, run):
+        from tests.money.fullview_export import Row, write_fullview_csv
+
+        outside = write_fullview_csv(tmp_path / "elsewhere.csv", [Row()])
+        body, code = run("import-file", str(outside), "--yes")
+        assert code != 0
+        assert self._stored(ctx) == []
+
+    def test_review_list_and_classify(self, ctx, export, run):
+        run("import-file", str(export), "--yes",
+            "--map", f"{self.EVERYDAY}=Liabilities:Example:Everyday")
+        body, code = run("review", "list", "--flag", "uncategorized")
+        assert code == 0
+        (row,) = body["transactions"]
+        assert row["review_flags"] == ["uncategorized"]
+
+        body, code = run(
+            "classify", str(row["id"]), "--category", "Food › Groceries",
+            "--payee", "Unlisted", "--tags", "",
+        )
+        assert code == 0, body
+        assert body["transaction"]["category_label"] == "Food › Groceries"
+        assert body["transaction"]["class_method"] == "user"
+        assert "Expenses:Food:Groceries" in ctx.ledgers[0]["path"].read_text()
+
+    def test_classify_refuses_an_unknown_category(self, ctx, export, run):
+        run("import-file", str(export), "--yes",
+            "--map", f"{self.EVERYDAY}=Liabilities:Example:Everyday")
+        row_id = self._stored(ctx)[0]["id"]
+        body, code = run("classify", str(row_id), "--category", "No Such Thing")
+        assert code == 1
+        assert "category" in body["error"]
+
+    def test_classify_with_nothing_to_change_is_an_error(self, ctx, run):
+        body, code = run("classify", "1")
+        assert code == 1
+        assert "at least one" in body["error"]
+
+
 class TestDispatch:
     """One flat table, and the two fallbacks argparse used to reach.
 

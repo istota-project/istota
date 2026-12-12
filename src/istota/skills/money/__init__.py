@@ -477,6 +477,145 @@ def cmd_import_csv(args):
         _output(_run(cli_args))
 
 
+# ---------------------------------------------------------------------------
+# Transaction import and review
+#
+# Through `istota.money.intake_ops`, the module the web routes and
+# `istota money import-file` call. `import-file` stages and previews without
+# `--yes` and imports nothing, so the preview is shown to the user first.
+# ---------------------------------------------------------------------------
+
+IMPORT_PREVIEW_ROWS = 20
+
+
+def _task_framework_config(istota_cfg):
+    """The config with the framework DB the proxy names, as `_run` builds it."""
+    from copy import copy
+    from pathlib import Path
+
+    framework = copy(istota_cfg)
+    framework_path = os.environ.get("ISTOTA_DB_PATH")
+    if framework_path:
+        framework.db_path = Path(framework_path)
+    return framework
+
+
+def cmd_import_file(args):
+    from pathlib import Path
+
+    from istota.money import intake_ops
+    from istota.money.core import intake
+
+    user_id, istota_cfg, ctx, err = _resolve_context()
+    if err:
+        _output(err)
+        return
+    try:
+        mappings = intake_ops.household_mappings(ctx, args.map or [])
+    except ValueError as exc:
+        _output({"status": "error", "error": str(exc)})
+        return
+    try:
+        with stage_resolved(args.file) as source:
+            staged = intake_ops.stage(
+                ctx, source, source=args.source, filename=Path(args.file).name,
+            )
+    except intake.StagingError as exc:
+        _output({"status": "error", "error": str(exc)})
+        return
+    batch_id = staged["batch_id"]
+    preview = intake_ops.preview_summary(staged["preview"], rows=IMPORT_PREVIEW_ROWS)
+    if not args.yes:
+        intake_ops.discard(ctx, batch_id)
+        _output({
+            "status": "ok",
+            "committed": False,
+            "preview": preview,
+            "next": "Show the user this preview. Nothing was imported; run again with "
+                    "--yes (and --map for each unmapped account) to import.",
+        })
+        return
+    try:
+        answer = intake_ops.commit(
+            ctx, batch_id, framework_config=_task_framework_config(istota_cfg),
+            user_id=user_id, account_mappings=mappings,
+        )
+    except intake.UnmappedAccountsError as exc:
+        intake_ops.discard(ctx, batch_id)
+        _output({"status": "error", "error": f"{exc}; map each with --map",
+                 "unmapped_accounts": exc.accounts})
+        return
+    except intake_ops.ImportBusy as exc:
+        intake_ops.discard(ctx, batch_id)
+        _output({"status": "error", "error": str(exc)})
+        return
+    except (intake.BatchStateError, ValueError) as exc:
+        _output({"status": "error", "error": str(exc)})
+        return
+    _output({
+        "status": "ok",
+        "committed": True,
+        "batch_id": batch_id,
+        "result": answer["result"],
+        "classifier_queued": answer["classifier_queued"],
+    })
+
+
+def cmd_review_list(args):
+    from istota.money import intake_ops
+
+    _, _, ctx, err = _resolve_context()
+    if err:
+        _output(err)
+        return
+    try:
+        answer = intake_ops.list_imported(
+            ctx, flag=args.flag, batch_id=args.batch, limit=args.limit,
+        )
+    except ValueError as exc:
+        _output({"status": "error", "error": str(exc)})
+        return
+    _output({"status": "ok", **answer})
+
+
+def cmd_classify(args):
+    from istota.money import intake_ops
+    from istota.money.core import intake
+
+    _, _, ctx, err = _resolve_context()
+    if err:
+        _output(err)
+        return
+    changes: dict = {}
+    try:
+        if args.category is not None:
+            changes["category_id"] = (
+                None if args.category.lower() == "none"
+                else intake_ops.resolve_category(ctx.db_path, args.category)
+            )
+        if args.tags is not None:
+            changes["tags"] = [t.strip() for t in args.tags.split(",") if t.strip()]
+        if args.payee is not None:
+            changes["payee"] = args.payee
+        if args.notes is not None:
+            changes["notes"] = args.notes
+        if args.skip is not None:
+            changes["skip"] = args.skip
+        if args.skip_ledger is not None:
+            changes["skip_ledgers"] = args.skip_ledger
+        if not changes:
+            _output({"status": "error", "error": "name at least one field to change"})
+            return
+        answer = intake_ops.reclassify(ctx, args.id, changes)
+    except intake.TransactionNotFound as exc:
+        _output({"status": "error", "error": str(exc)})
+        return
+    except ValueError as exc:
+        _output({"status": "error", "error": str(exc)})
+        return
+    _output({"status": "ok", **answer})
+
+
 def cmd_run_scheduled(args):
     cli_args = ["run-scheduled"]
     if args.dry_run:
@@ -990,6 +1129,45 @@ def build_parser():
     p_csv.add_argument("--exclude-tag", "-x", action="append", help="Exclude tag")
     p_csv.add_argument("--ledger", "-l", help="Ledger name")
 
+    p_if = sub.add_parser(
+        "import-file",
+        help="Import a Fidelity Full View export: previews without --yes, imports with it",
+    )
+    host_path(p_if, "file", mode=READ, help="The exported CSV file")
+    p_if.add_argument("--source", help="Importer name (detected from the header when absent)")
+    p_if.add_argument(
+        "--map", action="append", metavar="ACCOUNT=Assets:...",
+        help="Map an unmapped account to its account in the ledger that takes "
+             "everything (repeatable)",
+    )
+    p_if.add_argument("--yes", action="store_true",
+                      help="Import; only after the user has seen the preview")
+
+    from istota.money.core.intake import REVIEW_FLAGS
+
+    p_review = sub.add_parser("review", help="Imported transactions waiting for review")
+    review_sub = p_review.add_subparsers(dest="review_action")
+    p_review_list = review_sub.add_parser("list", help="Imported rows, newest first")
+    p_review_list.add_argument("--flag", choices=("any", *REVIEW_FLAGS), default="any",
+                               help="One review flag, or any (the default)")
+    p_review_list.add_argument("--batch", type=int, help="Only this import batch")
+    p_review_list.add_argument("--limit", type=int, default=50)
+
+    p_classify = sub.add_parser(
+        "classify", help="Classify an imported transaction; every ledger is updated to match",
+    )
+    p_classify.add_argument("id", type=int, help="The imported transaction's id (review list)")
+    p_classify.add_argument("--category", help="Category id or label; none clears it")
+    p_classify.add_argument("--tags", help="Comma-separated tag names; '' clears them")
+    p_classify.add_argument("--payee", help="Payee written on the entry; '' clears it")
+    p_classify.add_argument("--notes", help="Narration written on the entry; '' clears it")
+    classify_skip = p_classify.add_mutually_exclusive_group()
+    classify_skip.add_argument("--skip", dest="skip", action="store_true", default=None,
+                               help="Book it nowhere")
+    classify_skip.add_argument("--no-skip", dest="skip", action="store_false")
+    p_classify.add_argument("--skip-ledger", action="append", metavar="LEDGER",
+                            help="Don't book it in this ledger (repeatable; replaces the list)")
+
     p_run = sub.add_parser("run-scheduled", help="Run periodic money tasks (monarch sync + invoice scheduler)")
     p_run.add_argument("--dry-run", action="store_true", help="Preview without generating files")
     p_run.add_argument("--skip-monarch", action="store_true", help="Skip the monarch sync step")
@@ -1218,6 +1396,9 @@ def commands() -> dict:
         "sync-monarch": cmd_sync_monarch,
         "debug-monarch": cmd_debug_monarch,
         "import-csv": cmd_import_csv,
+        "import-file": cmd_import_file,
+        "review list": cmd_review_list,
+        "classify": cmd_classify,
         "run-scheduled": cmd_run_scheduled,
         "transaction-rules list": cmd_transaction_rules_list,
         "transaction-rules set": cmd_transaction_rules_set,
@@ -1270,6 +1451,7 @@ GROUP_ACTION_DEST = {
     "portfolio": "portfolio_command",
     "tax": "tax_command",
     "tax pattern": "tax_pattern_action",
+    "review": "review_action",
 }
 
 

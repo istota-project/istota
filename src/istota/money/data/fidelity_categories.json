@@ -1,0 +1,114 @@
+{
+  "about": "Fidelity Full View spending categories, as (Category, Subcategory) pairs, and the beancount account each books to. Seeded once into a money database as rules scoped to fidelity-fullview-csv (config_store.seed_fidelity_category_rules). Accounts reuse MONARCH_CATEGORY_MAP's wherever the meaning matches. Category names only: no merchants, no amounts. Not yet checked against a real export.",
+  "pairs": [
+    {"category": "Auto & Transport", "subcategory": "Auto Insurance", "account": "Expenses:Transport:Insurance"},
+    {"category": "Auto & Transport", "subcategory": "Auto Payment", "account": "Expenses:Transport:CarPayment"},
+    {"category": "Auto & Transport", "subcategory": "Gas & Fuel", "account": "Expenses:Transport:Gas"},
+    {"category": "Auto & Transport", "subcategory": "Parking", "account": "Expenses:Transport:Parking"},
+    {"category": "Auto & Transport", "subcategory": "Public Transportation", "account": "Expenses:Transport:Transit"},
+    {"category": "Auto & Transport", "subcategory": "Ride Share", "account": "Expenses:Transport:Rideshare"},
+    {"category": "Auto & Transport", "subcategory": "Service & Parts", "account": "Expenses:Transport:Maintenance"},
+    {"category": "Auto & Transport", "subcategory": "Tolls", "account": "Expenses:Transport:Other"},
+
+    {"category": "Bills & Utilities", "subcategory": "Home Phone", "account": "Expenses:Housing:Phone"},
+    {"category": "Bills & Utilities", "subcategory": "Internet", "account": "Expenses:Housing:Internet"},
+    {"category": "Bills & Utilities", "subcategory": "Mobile Phone", "account": "Expenses:Housing:Phone"},
+    {"category": "Bills & Utilities", "subcategory": "Television", "account": "Expenses:Housing:Television"},
+    {"category": "Bills & Utilities", "subcategory": "Utilities", "account": "Expenses:Housing:Utilities"},
+
+    {"category": "Education", "subcategory": "Books & Supplies", "account": "Expenses:Education:Books"},
+    {"category": "Education", "subcategory": "Student Loan", "account": "Equity:Transfers"},
+    {"category": "Education", "subcategory": "Tuition", "account": "Expenses:Education"},
+
+    {"category": "Entertainment", "subcategory": "Amusement", "account": "Expenses:Entertainment"},
+    {"category": "Entertainment", "subcategory": "Arts", "account": "Expenses:Entertainment"},
+    {"category": "Entertainment", "subcategory": "Movies & DVDs", "account": "Expenses:Entertainment:Movies"},
+    {"category": "Entertainment", "subcategory": "Music", "account": "Expenses:Entertainment:Music"},
+    {"category": "Entertainment", "subcategory": "Newspapers & Magazines", "account": "Expenses:Subscriptions"},
+    {"category": "Entertainment", "subcategory": "Streaming Services", "account": "Expenses:Entertainment:Streaming"},
+    {"category": "Entertainment", "subcategory": "Games", "account": "Expenses:Entertainment:Games"},
+
+    {"category": "Fees & Charges", "subcategory": "ATM Fee", "account": "Expenses:Fees:ATM"},
+    {"category": "Fees & Charges", "subcategory": "Bank Fee", "account": "Expenses:Fees:Bank"},
+    {"category": "Fees & Charges", "subcategory": "Finance Charge", "account": "Expenses:Fees:Interest"},
+    {"category": "Fees & Charges", "subcategory": "Late Fee", "account": "Expenses:Fees"},
+    {"category": "Fees & Charges", "subcategory": "Service Fee", "account": "Expenses:Fees"},
+
+    {"category": "Financial", "subcategory": "Financial Advisor", "account": "Expenses:Fees:Advisory"},
+    {"category": "Financial", "subcategory": "Life Insurance", "account": "Expenses:Insurance:Life"},
+
+    {"category": "Food & Dining", "subcategory": "Alcohol & Bars", "account": "Expenses:Food:Other"},
+    {"category": "Food & Dining", "subcategory": "Coffee Shops", "account": "Expenses:Food:Coffee"},
+    {"category": "Food & Dining", "subcategory": "Fast Food", "account": "Expenses:Food:Restaurants"},
+    {"category": "Food & Dining", "subcategory": "Groceries", "account": "Expenses:Food:Groceries"},
+    {"category": "Food & Dining", "subcategory": "Restaurants", "account": "Expenses:Food:Restaurants"},
+
+    {"category": "Gifts & Donations", "subcategory": "Charity", "account": "Expenses:Charity"},
+    {"category": "Gifts & Donations", "subcategory": "Gift", "account": "Expenses:Gifts"},
+
+    {"category": "Health & Fitness", "subcategory": "Dentist", "account": "Expenses:Health:Dentist"},
+    {"category": "Health & Fitness", "subcategory": "Doctor", "account": "Expenses:Health:Doctor"},
+    {"category": "Health & Fitness", "subcategory": "Eyecare", "account": "Expenses:Health:Eyecare"},
+    {"category": "Health & Fitness", "subcategory": "Gym", "account": "Expenses:Health:Fitness"},
+    {"category": "Health & Fitness", "subcategory": "Health Insurance", "account": "Expenses:Health:Insurance"},
+    {"category": "Health & Fitness", "subcategory": "Pharmacy", "account": "Expenses:Health:Pharmacy"},
+    {"category": "Health & Fitness", "subcategory": "Sports", "account": "Expenses:Health:Fitness"},
+
+    {"category": "Home", "subcategory": "Furnishings", "account": "Expenses:Housing:Furnishings"},
+    {"category": "Home", "subcategory": "Home Improvement", "account": "Expenses:Housing:Improvement"},
+    {"category": "Home", "subcategory": "Home Insurance", "account": "Expenses:Housing:Insurance"},
+    {"category": "Home", "subcategory": "Home Services", "account": "Expenses:Housing:Services"},
+    {"category": "Home", "subcategory": "Home Supplies", "account": "Expenses:Housing:Supplies"},
+    {"category": "Home", "subcategory": "Lawn & Garden", "account": "Expenses:Housing:Garden"},
+    {"category": "Home", "subcategory": "Mortgage & Rent", "account": "Expenses:Housing"},
+
+    {"category": "Income", "subcategory": "Bonus", "account": "Income:Salary"},
+    {"category": "Income", "subcategory": "Interest Income", "account": "Income:Interest"},
+    {"category": "Income", "subcategory": "Paycheck", "account": "Income:Salary"},
+    {"category": "Income", "subcategory": "Reimbursement", "account": "Income:Refunds"},
+    {"category": "Income", "subcategory": "Rental Income", "account": "Income:Rental"},
+
+    {"category": "Investments", "subcategory": "Dividend & Cap Gains", "account": "Income:Investment"},
+    {"category": "Investments", "subcategory": "Dividends", "account": "Income:Dividends"},
+
+    {"category": "Kids", "subcategory": "Allowance", "account": "Expenses:Kids"},
+    {"category": "Kids", "subcategory": "Baby Supplies", "account": "Expenses:Kids:Supplies"},
+    {"category": "Kids", "subcategory": "Babysitter & Daycare", "account": "Expenses:Kids:Childcare"},
+    {"category": "Kids", "subcategory": "Kids Activities", "account": "Expenses:Kids:Activities"},
+    {"category": "Kids", "subcategory": "Toys", "account": "Expenses:Kids:Supplies"},
+
+    {"category": "Personal Care", "subcategory": "Hair", "account": "Expenses:PersonalCare"},
+    {"category": "Personal Care", "subcategory": "Laundry", "account": "Expenses:PersonalCare"},
+    {"category": "Personal Care", "subcategory": "Spa & Massage", "account": "Expenses:PersonalCare"},
+
+    {"category": "Pets", "subcategory": "Pet Food & Supplies", "account": "Expenses:Pets"},
+    {"category": "Pets", "subcategory": "Pet Grooming", "account": "Expenses:Pets"},
+    {"category": "Pets", "subcategory": "Veterinary", "account": "Expenses:Pets:Veterinary"},
+
+    {"category": "Shopping", "subcategory": "Books", "account": "Expenses:Education:Books"},
+    {"category": "Shopping", "subcategory": "Clothing", "account": "Expenses:Shopping:Clothing"},
+    {"category": "Shopping", "subcategory": "Electronics & Software", "account": "Expenses:Shopping:Electronics"},
+    {"category": "Shopping", "subcategory": "General Merchandise", "account": "Expenses:Shopping"},
+    {"category": "Shopping", "subcategory": "Hobbies", "account": "Expenses:Shopping:Hobbies"},
+    {"category": "Shopping", "subcategory": "Sporting Goods", "account": "Expenses:Shopping:Sporting"},
+
+    {"category": "Taxes", "subcategory": "Federal Tax", "account": "Expenses:Taxes:Federal"},
+    {"category": "Taxes", "subcategory": "Local Tax", "account": "Expenses:Taxes:Local"},
+    {"category": "Taxes", "subcategory": "Property Tax", "account": "Expenses:Taxes:Property"},
+    {"category": "Taxes", "subcategory": "Sales Tax", "account": "Expenses:Taxes:Sales"},
+    {"category": "Taxes", "subcategory": "State Tax", "account": "Expenses:Taxes:State"},
+
+    {"category": "Transfer", "subcategory": "Credit Card Payment", "account": "Equity:Transfers"},
+    {"category": "Transfer", "subcategory": "Transfer", "account": "Equity:Transfers"},
+    {"category": "Transfer", "subcategory": "Savings Transfer", "account": "Equity:Transfers"},
+    {"category": "Transfer", "subcategory": "Investment Transfer", "account": "Equity:Transfers"},
+    {"category": "Transfer", "subcategory": "Transfer for Cash Spending", "account": "Equity:Transfers"},
+
+    {"category": "Travel", "subcategory": "Air Travel", "account": "Expenses:Travel:Flights"},
+    {"category": "Travel", "subcategory": "Hotel", "account": "Expenses:Travel:Hotels"},
+    {"category": "Travel", "subcategory": "Rental Car & Taxi", "account": "Expenses:Travel:RentalCar"},
+    {"category": "Travel", "subcategory": "Vacation", "account": "Expenses:Travel"},
+
+    {"category": "Uncategorized", "subcategory": "Cash & ATM", "account": "Expenses:Cash"}
+  ]
+}

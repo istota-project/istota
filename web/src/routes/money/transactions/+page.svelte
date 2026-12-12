@@ -5,7 +5,14 @@
     getTransactions,
     getPostings,
     getAccounts,
+    getCategories,
+    getImportedTransaction,
+    getLedgers,
+    getTags,
     updateTransaction,
+    type Category,
+    type ImportedTransaction,
+    type Tag,
     type TransactionRow,
     type PostingRow,
   } from '$lib/money/api';
@@ -18,7 +25,16 @@
   import { selectedLedger } from '$lib/money/stores/ledger';
   import { accountDirection, displayBalance } from '$lib/money/utils/accounts';
   import { signedColor } from '@minot/ui/ui/signed';
-  import { EmptyState, KebabMenu, LoadState, Pagination, Timestamp } from '@minot/ui';
+  import {
+    EmptyState,
+    KebabMenu,
+    LoadState,
+    Pagination,
+    Timestamp,
+    type KebabItem,
+  } from '@minot/ui';
+  import { notifyError, notifySuccess } from '@minot/ui/stores/notices';
+  import ClassifyDrawer from '$lib/components/money/ClassifyDrawer.svelte';
   import TransactionForm from '$lib/components/money/TransactionForm.svelte';
 
   const navigateToAccount = getTransactionNavigation();
@@ -74,6 +90,50 @@
     });
     editingTxn = null;
     await load(currentOpts(currentPage));
+  }
+
+  // "Classify…" on an entry booked from an imported transaction: the stored
+  // row, and what the dialog picks from, read when it is first opened.
+  let classifying: ImportedTransaction | null = $state(null);
+  let pickLists: { categories: Category[]; tags: Tag[]; ledgers: string[] } | null = $state(null);
+
+  async function openClassify(importedId: number) {
+    try {
+      const [resp, lists] = await Promise.all([
+        getImportedTransaction(importedId),
+        pickLists ?? loadPickLists(),
+      ]);
+      pickLists = lists;
+      classifying = resp.transaction;
+    } catch (e) {
+      notifyError(e instanceof Error ? e.message : 'Could not open the transaction', {
+        key: 'money:classify',
+      });
+    }
+  }
+
+  async function loadPickLists() {
+    const [categoryResp, tagResp, ledgers] = await Promise.all([
+      getCategories(),
+      getTags(),
+      getLedgers(),
+    ]);
+    return { categories: categoryResp.categories, tags: tagResp.tags, ledgers };
+  }
+
+  async function classified() {
+    classifying = null;
+    notifySuccess('Saved the classification', { key: 'money:classify' });
+    await load(currentOpts(currentPage));
+  }
+
+  function rowMenu(txn: TransactionRow): KebabItem[] {
+    const items: KebabItem[] = [{ label: 'Edit transaction', onSelect: () => openEdit(txn) }];
+    const importedId = txn.imported_id;
+    if (importedId != null) {
+      items.unshift({ label: 'Classify…', onSelect: () => void openClassify(importedId) });
+    }
+    return items;
   }
 
   // Track expanded transactions and their postings
@@ -300,7 +360,7 @@
               style:color={direction && signedColor(direction)}
               >{displayBalance(txn.position, txn.account)}</span
             >
-            <KebabMenu items={[{ label: 'Edit transaction', onSelect: () => openEdit(txn) }]} />
+            <KebabMenu items={rowMenu(txn)} />
           </div>
           {#if isExpanded}
             <div class="record-detail postings">
@@ -333,6 +393,20 @@
     {/if}
   </LoadState>
 </div>
+
+{#if classifying && pickLists}
+  <ClassifyDrawer
+    transaction={classifying}
+    categories={pickLists.categories}
+    tags={pickLists.tags}
+    ledgers={pickLists.ledgers}
+    onSaved={classified}
+    onCancel={() => (classifying = null)}
+    onCategoryCreated={(c) => {
+      if (pickLists) pickLists.categories = [...pickLists.categories, c];
+    }}
+  />
+{/if}
 
 {#if editingTxn}
   <TransactionForm
