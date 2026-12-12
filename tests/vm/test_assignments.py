@@ -21,7 +21,8 @@ case reads the framework DB from inside the daemon container.
 4. Wake 1 (the gate, `fired_by = time`) writes the deliverable and the
    scratchpad, hands a step to the user and asks to wait for them. The wake
    ends, the item passes, the state is `waiting`, a `handoff` notice is open,
-   and the wake put nothing in any room.
+   and the one message the room gains is that notice, posted to the home room;
+   the wake's own answer reaches no room.
 5. A user turn reports the hand-off done; wake 2 (`fired_by = inbox`) proposes
    completion; the state waits on `completion` with a `completion` notice; a
    user turn closes it `--completed`, and a `closed` notice is written.
@@ -309,9 +310,16 @@ class Scenario:
     def messages_of(self, task_id: int) -> int:
         return int(db_read(self.vm, "SELECT COUNT(*) FROM messages WHERE task_id = ?", str(task_id)) or 0)
 
-    def room_messages(self) -> int:
-        return int(db_read(self.vm, "SELECT COUNT(*) FROM messages WHERE room_token = ?",
+    def last_room_message(self) -> int:
+        return int(db_read(self.vm, "SELECT COALESCE(MAX(id), 0) FROM messages WHERE room_token = ?",
                            self.room["token"]) or 0)
+
+    def room_messages_after(self, message_id: int) -> list[dict]:
+        raw = db_read(self.vm, "SELECT json_group_array(json_object('role', role, 'task_id', task_id, "
+                               "'delivery_reference', delivery_reference)) FROM "
+                               "(SELECT * FROM messages WHERE room_token = ? AND id > ? ORDER BY id)",
+                      self.room["token"], str(message_id))
+        return json.loads(raw or "[]")
 
 
 @pytest.fixture(scope="module")
@@ -400,7 +408,7 @@ def test_an_admin_charters_and_activates_and_the_approval_starts_it(scenario):
 def test_wake_one_hands_off_and_waits_with_nothing_delivered(scenario):
     with _step(scenario, "wake 1"):
         vm = scenario.vm
-        before = scenario.room_messages()
+        before = scenario.last_room_message()
         wake = scenario.wait_wake(1)
         scenario.collect()
         task_id = scenario.wake_tasks[0]
@@ -422,12 +430,20 @@ def test_wake_one_hands_off_and_waits_with_nothing_delivered(scenario):
         assert items == "mechanical=passing confirmed=open", items
         state = scenario.assignment()
         assert state["state"] == "waiting" and "user" in (state["waiting_on"] or ""), state
+        dedup_key = f"handoff:{scenario.assignment_id}:{scenario.action_id}"
         notices = scenario.notices()
-        assert notices.get(f"handoff:{scenario.assignment_id}:{scenario.action_id}") == "open", notices
+        assert notices.get(dedup_key) == "open", notices
         assert "item_passing" in wake["progress_signals"] or "deliverable_changed" in wake["progress_signals"], wake
-        # Nothing reached a room: not the wake's answer, not a mirror of it.
+        # The wake's answer reached no room; the hand-off notice is posted to
+        # the home room, the room the activation was approved in.
         assert scenario.messages_of(task_id) == 0
-        assert scenario.room_messages() == before
+        assert db_read(vm, "SELECT home_room FROM assignments WHERE id = ?",
+                       str(scenario.assignment_id)) == scenario.room["token"]
+        notice = _row(vm, "SELECT json_object('id', id, 'occurrences', occurrences) FROM notifications "
+                          "WHERE user_id = ? AND source = 'assignment' AND dedup_key = ?", lima.USER, dedup_key)
+        reference = f"private-assignment:{notice['id']}:{notice['occurrences']}"
+        assert scenario.room_messages_after(before) == [
+            {"role": "system", "task_id": None, "delivery_reference": reference}]
         assert "## Assignment" in scenario.system_prompts.get("wake", ""), "the wake had no assignment section"
 
 

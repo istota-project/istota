@@ -160,7 +160,11 @@ class TestTheDaemonCannotSeeTheMachine:
         cid = lima.container(stack, "daemon")
         mounts = json.loads(stack.out(f"docker inspect -f '{{{{json .Mounts}}}}' {cid}"))
         binds = sorted(m["Source"] for m in mounts if m["Type"] == "bind")
-        allowed = [f"{lima.STACK}/config", f"{lima.STACK}/data", lima.MOUNT]
+        # The skill plugins tree (ddb39aa0f), on every VM provision.sh made
+        # plugins/installed on, and only read-only.
+        plugins = f"{lima.STACK}/plugins"
+        allowed = [f"{lima.STACK}/config", f"{lima.STACK}/data", lima.MOUNT, plugins]
+        assert all(not m["RW"] for m in mounts if m["Source"] == plugins), mounts
         storage = lima.env_value(stack, f"{lima.STACK}/host.env", "STORAGE")
         if storage == "nextcloud":
             # The mount's rc, for the tree watcher (#939), only beside the mount.

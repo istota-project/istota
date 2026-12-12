@@ -618,10 +618,20 @@ oneshot() {
 # The state directory: made on first use, and its mode reset on every start, so
 # a directory left 0700 is corrected before the root phase meets it.
 ensure_data_dir() {
-    local owner=()
+    local owner=() db="${DATA_DIR}/db"
     if [ "$(id -u)" -eq 0 ]; then owner=(-o "$ISTOTA_UID" -g "$ISTOTA_UID"); fi
     [ -d "$DATA_DIR" ] || install -d -m "$DATA_MODE" ${owner[@]+"${owner[@]}"} "$DATA_DIR"
     chmod "$DATA_MODE" "$DATA_DIR"
+    # The whatsapp volume is mounted at /data/db/whatsapp, so Docker makes a
+    # missing db/ root's, which neither the root phase (it cannot list /data)
+    # nor a one-shot (it bypasses the root phase) can hand back. 10001 owns
+    # data/, so nothing here may follow a link it planted.
+    if [ ! -e "$db" ] && [ ! -L "$db" ]; then
+        mkdir -m 0755 "$db"
+        if [ "$(id -u)" -eq 0 ]; then chown -h "$ISTOTA_UID:$ISTOTA_UID" "$db"; fi
+    elif [ "$(id -u)" -eq 0 ] && [ -n "$(find -P "$db" -maxdepth 0 -type d -user 0 2>/dev/null)" ]; then
+        chown -h "$ISTOTA_UID:$ISTOTA_UID" "$db"
+    fi
 }
 
 # `docker compose exec` into the running daemon container, through `istota-drop`:
