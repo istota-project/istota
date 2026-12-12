@@ -17,7 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **Section bars in the web UI are tighter.** The links in a section's bar (Money, Health, Location) sat 1.5rem apart and read as scattered words; they are now 1rem apart. The dropdown that replaces the bar on a phone is unchanged.
+- **Section bars in the web UI are tighter.** The links in a section's bar (Money, Health, Location) sat 1.5rem apart and read as scattered words; they are now 1rem apart. The buttons in Money's section headers (Work and Invoices, for one) keep their gap. The dropdown that replaces the bar on a phone is unchanged.
 
 ### Fixed
 
