@@ -5020,6 +5020,9 @@ def create_transaction_rule(db_path: Path | str, **fields: Any) -> dict:
     _reject_seed_origin(fields)
     init_db(db_path)
     with _connect(db_path) as conn:
+        # The key index is not unique, so the duplicate check below is the
+        # only guard; holding the write lock keeps two writers from both passing it.
+        conn.execute("BEGIN IMMEDIATE")
         if not _rules_v2_migrated(conn):
             raise RulesNotMigratedError()
         clean = rule_engine.validate_rule_v2(
@@ -5051,6 +5054,7 @@ def update_transaction_rule(
     _reject_seed_origin(fields)
     init_db(db_path)
     with _connect(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")  # as in create_transaction_rule
         if not _rules_v2_migrated(conn):
             raise RulesNotMigratedError()
         row = conn.execute(
