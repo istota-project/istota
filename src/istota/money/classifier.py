@@ -382,7 +382,8 @@ def apply_answers(
     A sent row with no answer is `model_state='failed'` and keeps its
     classification, flagged `uncategorized` when it has no category. A row a
     rule or the user has classified since it was queued, or one the user has
-    confirmed, is marked done and left alone. Booking is the caller's: the
+    confirmed, is marked done and left alone, and a row whose batch is being
+    undone is not touched at all. Booking is the caller's: the
     rows in `changed` need `intake.sync_rows`.
     """
     result = ApplyResult()
@@ -390,9 +391,12 @@ def apply_answers(
     with _write_txn(conn):
         for txn_id in sent:
             row = conn.execute(
-                "SELECT * FROM money_transactions WHERE id = ?", (txn_id,),
+                "SELECT t.*, b.state AS batch_state FROM money_transactions t"
+                " JOIN money_import_batches b ON b.id = t.batch_id WHERE t.id = ?",
+                (txn_id,),
             ).fetchone()
-            if row is None:
+            # A row whose import is being undone is about to go; it stays pending.
+            if row is None or row["batch_state"] == "undoing":
                 continue
             flags = [f for f in _json_list(row["review_flags_json"])
                      if f not in ("model", "model_unsure")]

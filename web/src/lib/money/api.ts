@@ -2276,7 +2276,8 @@ export interface ImportBatch {
   source_label: string;
   filename: string;
   sha256: string;
-  state: 'staged' | 'committed' | 'undone';
+  /** `undoing` while an undo runs, or after one was cut short: undo it again. */
+  state: 'staged' | 'committed' | 'undoing' | 'undone';
   model_state: ModelState;
   created_at: string;
   committed_at: string | null;

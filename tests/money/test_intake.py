@@ -878,6 +878,22 @@ def ledger_bytes(db_path):
     return {name: ledger_path(db_path, name).read_bytes() for name in LEDGERS}
 
 
+def assert_store_matches_ledgers(db_path):
+    """Every booked booking is one entry in its ledger, and every imported
+    entry in a ledger is a stored row's booked booking."""
+    with get_db(db_path) as conn:
+        booked = {
+            (r["ledger"], r["entry_id"]): r["transaction_id"]
+            for r in conn.execute("SELECT * FROM money_bookings WHERE state = 'booked'")
+        }
+    found = {}
+    for name in LEDGERS:
+        for import_ref, entries in imported_entries(db_path, name).items():
+            for entry in entries:
+                found[(name, entry.meta["id"])] = import_ref
+    assert {key: ref(txn_id) for key, txn_id in booked.items()} == found
+
+
 class TestTargetLedgers:
     ROUTES = [
         {"ledger": "household", "takes": "all", "tag": "", "default_contra": "",
@@ -1543,3 +1559,108 @@ class TestUndo:
         assert undone.failed == {"household": ["boom"]}
         assert count(db_path, "money_transactions") == 1
         assert len(imported_entries(db_path, "household")) == 1
+        assert self.batch_state(db_path, result.batch_id) == "committed"
+
+    def batch_state(self, db_path, batch_id):
+        with get_db(db_path) as conn:
+            return conn.execute(
+                "SELECT state FROM money_import_batches WHERE id = ?", (batch_id,),
+            ).fetchone()[0]
+
+    def set_batch_state(self, db_path, batch_id, state):
+        with get_db(db_path) as conn:
+            conn.execute(
+                "UPDATE money_import_batches SET state = ? WHERE id = ?", (state, batch_id),
+            )
+
+    def test_an_undo_cut_short_holds_its_rows_and_finishes_when_run_again(
+        self, db_path, tmp_path,
+    ):
+        map_account(db_path, EVERYDAY)
+        result = import_rows(db_path, tmp_path, [coffee()])
+        txn_id = stored(db_path)[0]["id"]
+        # What an undo that stopped after its first write leaves.
+        self.set_batch_state(db_path, result.batch_id, "undoing")
+        before = ledger_bytes(db_path)
+        update_row(db_path, txn_id, category_id=a_category(db_path)["id"])
+        booked = sync(db_path, txn_id)
+        assert booked.warnings == [f"transaction {txn_id}: its import is being undone; not booked"]
+        assert ledger_bytes(db_path) == before
+        with get_db(db_path) as conn, pytest.raises(intake.BatchStateError):
+            intake.sync_batch(conn, result.batch_id, **booking_config(db_path))
+
+        undone = self.undo(db_path, result.batch_id)
+        assert undone.state == "undone"
+        assert count(db_path, "money_transactions") == 0
+        assert imported_entries(db_path, "household") == {}
+        assert self.batch_state(db_path, result.batch_id) == "undone"
+
+    def test_a_sync_that_loses_the_race_to_undo_takes_its_entry_back(
+        self, db_path, tmp_path, monkeypatch,
+    ):
+        import istota.money.core.edit as edit_mod
+
+        map_account(db_path, EVERYDAY)
+        result = import_rows(db_path, tmp_path, [coffee()])
+        txn_id = stored(db_path)[0]["id"]
+        entry_id = one_entry(db_path, "household", txn_id).meta["id"]
+        assert edit_mod.remove_entry(ledger_path(db_path, "household"), entry_id)["status"] == "ok"
+        with get_db(db_path) as conn:
+            conn.execute("UPDATE money_bookings SET state = 'removed' WHERE transaction_id = ?",
+                         (txn_id,))
+
+        real = edit_mod.apply_entry_changes
+
+        def undo_starts_first(path, **kwargs):
+            # The sync has read the row; undo marks the batch before the write.
+            self.set_batch_state(db_path, result.batch_id, "undoing")
+            return real(path, **kwargs)
+
+        monkeypatch.setattr(edit_mod, "apply_entry_changes", undo_starts_first)
+        sync(db_path, txn_id)
+        monkeypatch.setattr(edit_mod, "apply_entry_changes", real)
+        assert imported_entries(db_path, "household") == {}
+        assert bookings(db_path, txn_id)["household"]["state"] == "removed"
+        check_clean(db_path, "household")
+
+    def test_a_classifier_pass_during_undo_leaves_no_entry_behind(
+        self, db_path, tmp_path, monkeypatch,
+    ):
+        import istota.money.core.edit as edit_mod
+        from istota.money import classifier
+
+        two_routes(db_path)
+        software_rule(db_path)
+        map_account(db_path, EVERYDAY)
+        category = a_category(db_path)
+        result = import_rows(db_path, tmp_path, [coffee(), software()], model_pass=True)
+        coffee_id, _software_id = (r["id"] for r in stored(db_path))
+        assert row(db_path, coffee_id)["model_state"] == "pending"
+
+        real = edit_mod.apply_entry_changes
+        calls = []
+
+        def racing(path, **kwargs):
+            outcome = real(path, **kwargs)
+            calls.append(path)
+            # Undo has recorded the household removal and not yet deleted the rows.
+            if len(calls) == 2:
+                with get_db(db_path) as other:
+                    classifier.apply_answers(
+                        other,
+                        {coffee_id: classifier.ModelAnswer(category_id=category["id"],
+                                                           confidence=0.9)},
+                        sent=[coffee_id],
+                    )
+                    intake.sync_rows(other, [coffee_id], **booking_config(db_path))
+            return outcome
+
+        monkeypatch.setattr(edit_mod, "apply_entry_changes", racing)
+        undone = self.undo(db_path, result.batch_id)
+        assert len(calls) >= 2
+        assert undone.state == "undone"
+        for name in LEDGERS:
+            assert ref(coffee_id) not in imported_entries(db_path, name)
+        assert count(db_path, "money_transactions") == 0
+        assert_store_matches_ledgers(db_path)
+        check_clean(db_path, *LEDGERS)

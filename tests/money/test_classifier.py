@@ -321,6 +321,16 @@ class TestApplyAnswers:
         assert after["category_id"] is None
         assert after["model_state"] == "done"
 
+    def test_a_row_whose_import_is_being_undone_is_not_touched(self, db_path, committed):
+        row = committed["Mystery Shop"]
+        with get_db(db_path) as conn:
+            conn.execute("UPDATE money_import_batches SET state = 'undoing' WHERE id = ?",
+                         (row["batch_id"],))
+        category = next(iter(_categories(db_path)))
+        result = _apply(db_path, {row["id"]: _answer(category, payee="Mystery")}, [row["id"]])
+        assert (result.changed, result.updated, result.failed) == ([], 0, 0)
+        assert _stored(db_path)["Mystery Shop"] == row
+
 
 class TestExamples:
     def test_examples_are_rule_and_user_rows_most_recent_first(self, db_path, committed):

@@ -154,7 +154,7 @@ CREATE TABLE IF NOT EXISTS money_import_batches (
     source        TEXT NOT NULL,
     filename      TEXT NOT NULL DEFAULT '',
     sha256        TEXT NOT NULL,
-    state         TEXT NOT NULL,               -- staged | committed | undone
+    state         TEXT NOT NULL,               -- staged | committed | undoing | undone
     model_state   TEXT NOT NULL DEFAULT '',    -- '' | pending | running | done | failed
     counts_json   TEXT NOT NULL DEFAULT '{}',
     created_at    TEXT NOT NULL,

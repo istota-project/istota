@@ -1083,6 +1083,25 @@ def _fetch_bookings(
     return out
 
 
+def _frozen_rows(conn: sqlite3.Connection, txn_ids: Iterable[int]) -> set[int]:
+    """The rows an undo is taking out (their batch is `undoing`) or has deleted.
+
+    Nothing books such a row: an entry written for it after undo read its
+    bookings would outlive the row, with an `import-ref` nothing can claim.
+    """
+    ids = list(dict.fromkeys(txn_ids))
+    live: set[int] = set()
+    for start in range(0, len(ids), _ROWS_PER_QUERY):
+        chunk = ids[start:start + _ROWS_PER_QUERY]
+        marks = ",".join("?" * len(chunk))
+        live.update(r[0] for r in conn.execute(
+            "SELECT t.id FROM money_transactions t JOIN money_import_batches b"
+            f" ON b.id = t.batch_id WHERE t.id IN ({marks}) AND b.state != 'undoing'",
+            chunk,
+        ))
+    return set(ids) - live
+
+
 def _upsert_booking(
     conn: sqlite3.Connection,
     txn_id: int,
@@ -1172,11 +1191,22 @@ def _record_outcome(
     outcome: dict,
     result: BookingResult,
     now: str,
-) -> None:
+) -> list[str]:
+    """Record a ledger write in the booking rows. Returns the entry ids written
+    for rows an undo took out meanwhile, which the caller removes again."""
     statuses = outcome["entries"]
     adopted = outcome["adopted"]
     appended = set(outcome["appended"])
+    involved = [e.txn_id for e in plan.append] + [e.txn_id for e in plan.replace.values()]
+    frozen = _frozen_rows(conn, [*involved, *plan.remove.values()])
+    strays: list[str] = []
     for entry in plan.append:
+        if entry.txn_id in frozen:
+            if entry.ref in appended:
+                strays.append(entry.entry_id)
+            elif entry.ref in adopted:
+                strays.append(adopted[entry.ref])
+            continue
         if entry.ref in appended:
             entry_id = entry.entry_id
             result.appended += 1
@@ -1193,6 +1223,8 @@ def _record_outcome(
             posting=entry.posting, contra=entry.contra, booked_at=now, now=now,
         )
     for entry_id, entry in plan.replace.items():
+        if entry.txn_id in frozen:
+            continue
         status = statuses.get(entry_id)
         if status in ("replaced", "unchanged"):
             if status == "replaced":
@@ -1210,12 +1242,28 @@ def _record_outcome(
             result.diverged += 1
             _set_booking_state(conn, entry.txn_id, ledger, "diverged", now)
     for entry_id, txn_id in plan.remove.items():
+        if txn_id in frozen:
+            continue
         if statuses.get(entry_id) == "removed":
             result.removed += 1
             _set_booking_state(conn, txn_id, ledger, "removed", now)
         else:
             result.diverged += 1
             _set_booking_state(conn, txn_id, ledger, "diverged", now)
+    return strays
+
+
+def _remove_strays(ledger: str, path: Path, strays: list[str], result: BookingResult) -> None:
+    try:
+        outcome = ledger_edit.apply_entry_changes(path, remove=strays)
+    except Exception as exc:  # noqa: BLE001 - reported per ledger
+        outcome = {"status": "error", "error": f"{type(exc).__name__}: {exc}"}
+    if outcome["status"] != "ok":
+        logger.warning("money_intake_stray_removal_failed ledger=%s count=%d", ledger, len(strays))
+        result.warnings.append(
+            f"{ledger}: {len(strays)} entries written for an import being undone "
+            "could not be removed"
+        )
 
 
 def _sync(
@@ -1234,6 +1282,10 @@ def _sync(
     categories = categories or {}
     by_account = {(a.get("source"), a.get("source_account")): a for a in accounts}
     rows = _fetch_rows(conn, list(txn_ids))
+    undoing = _frozen_rows(conn, [r["id"] for r in rows])
+    rows = [r for r in rows if r["id"] not in undoing]
+    for txn_id in sorted(undoing):
+        result.warnings.append(f"transaction {txn_id}: its import is being undone; not booked")
     existing = _fetch_bookings(conn, [r["id"] for r in rows])
     now = _now()
     plans: dict[str, _LedgerPlan] = {}
@@ -1304,7 +1356,10 @@ def _sync(
 
     if unwritten:
         with _write_txn(conn):
+            frozen = _frozen_rows(conn, [txn_id for txn_id, *_ in unwritten])
             for txn_id, ledger, state, booking in unwritten:
+                if txn_id in frozen:
+                    continue
                 _upsert_booking(
                     conn, txn_id, ledger, state=state, entry_id=None,
                     posting=(booking or {}).get("posting_account"),
@@ -1319,7 +1374,9 @@ def _sync(
         if outcome is None:
             continue
         with _write_txn(conn):
-            _record_outcome(conn, ledger, plan, outcome, result, now)
+            strays = _record_outcome(conn, ledger, plan, outcome, result, now)
+        if strays:
+            _remove_strays(ledger, plan.path, strays, result)
 
     for ledger, count_ in result.missing.items():
         result.warnings.append(
@@ -1644,7 +1701,10 @@ def apply_rule(
     if target is None:
         raise RuleNotFound(f"no transaction rule {rule_id} among the rules given")
     categories = categories or {}
-    sql = "SELECT * FROM money_transactions WHERE class_method != 'user'"
+    sql = (
+        "SELECT * FROM money_transactions WHERE class_method != 'user' AND batch_id NOT IN"
+        " (SELECT id FROM money_import_batches WHERE state = 'undoing')"
+    )
     params: tuple = ()
     if target.source:
         sql += " AND source = ?"
@@ -1716,8 +1776,11 @@ def undo_batch(conn: sqlite3.Connection, batch_id: int, *, ledgers: Iterable[Any
     can all be removed has them removed (`remove_entry`) and is deleted with
     its bookings. A row the user classified, or with an entry edited or
     deleted by hand, is kept and listed, so undo never discards a decision.
-    The batch becomes `undone` unless a ledger refused its removals, in which
-    case it stays `committed` for a retry.
+
+    The batch is `undoing` from before its bookings are read, so nothing
+    books its rows meanwhile (`_frozen_rows`); an undo cut short leaves it
+    there, and undoing it again finishes the job. It ends `undone`, or back
+    at `committed` for a retry when a ledger refused its removals.
     """
     batch = _load_batch(conn, batch_id, staged=False)
     if batch["state"] == "staged":
@@ -1726,8 +1789,12 @@ def undo_batch(conn: sqlite3.Connection, batch_id: int, *, ledgers: Iterable[Any
             conn.execute("DELETE FROM money_import_batches WHERE id = ?", (batch_id,))
         logger.info("money_intake_discarded batch=%s", batch_id)
         return UndoResult(batch_id=batch_id, state="deleted")
-    if batch["state"] != "committed":
+    if batch["state"] not in ("committed", "undoing"):
         raise BatchStateError(f"import batch {batch_id} is {batch['state']}, not committed")
+    with _write_txn(conn):
+        conn.execute(
+            "UPDATE money_import_batches SET state = 'undoing' WHERE id = ?", (batch_id,),
+        )
 
     paths = _ledger_paths(ledgers)
     rows = conn.execute(
@@ -1787,11 +1854,10 @@ def undo_batch(conn: sqlite3.Connection, batch_id: int, *, ledgers: Iterable[Any
             marks = ",".join("?" * len(chunk))
             conn.execute(f"DELETE FROM money_bookings WHERE transaction_id IN ({marks})", chunk)
             conn.execute(f"DELETE FROM money_transactions WHERE id IN ({marks})", chunk)
-        if not result.failed:
-            conn.execute(
-                "UPDATE money_import_batches SET state = 'undone' WHERE id = ?", (batch_id,),
-            )
-            result.state = "undone"
+        result.state = "committed" if result.failed else "undone"
+        conn.execute(
+            "UPDATE money_import_batches SET state = ? WHERE id = ?", (result.state, batch_id),
+        )
         _refresh_booking_flags(conn, kept, now)
     result.deleted = len(deletable)
     result.kept = [{"id": txn_id, "reason": kept[txn_id]} for txn_id in sorted(kept)]
@@ -2212,7 +2278,11 @@ def reset_bookings(
     result = BookingResult()
     current = _fetch_bookings(conn, [txn_id]).get(txn_id, {})
     diverged = {ledger: b for ledger, b in current.items() if b["state"] == "diverged"}
-    if diverged and "possible_duplicate" not in _json_list(row["review_flags_json"]):
+    if (
+        diverged
+        and "possible_duplicate" not in _json_list(row["review_flags_json"])
+        and not _frozen_rows(conn, [txn_id])
+    ):
         cls = _row_classification(row)
         txn = _row_txn(row)
         desired = {r["ledger"]: r for r in target_ledgers(cls, routes, ledgers).routes}

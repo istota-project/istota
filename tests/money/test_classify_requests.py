@@ -325,6 +325,20 @@ class TestTheRun:
         assert _batch(ctx, batch_id)["model_state"] == ""
         assert _requests(config) == {}
 
+    def test_rows_of_an_import_being_undone_are_not_sent(self, config, tmp_path, scripted):
+        ctx, batch_id = _commit(config, tmp_path, [unknown("Mystery Shop", 3)])
+        classify_requests.queue_classification(config, "alice", batch_id)
+        with get_db(ctx.db_path) as conn:
+            conn.execute("UPDATE money_import_batches SET state = 'undoing' WHERE id = ?",
+                         (batch_id,))
+        scripted["completer"] = completer = Scripted(_groceries(ctx))
+
+        _run_gate(config)
+        assert completer.prompts == []
+        assert _rows(ctx)[0]["model_state"] == "pending"
+        # Nothing is left that a run would send, so the request is answered.
+        assert _requests(config) == {}
+
     def test_one_run_per_user(self, config, tmp_path, scripted):
         _, a = _commit(config, tmp_path, [unknown("Shop A", 1)], name="a.csv")
         _, b = _commit(config, tmp_path, [unknown("Shop B", 2)], name="b.csv")

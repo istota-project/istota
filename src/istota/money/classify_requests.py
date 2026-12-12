@@ -217,10 +217,16 @@ def sweep_answered(
     return swept
 
 
+# Rows of a batch being undone are not sent: the undo deletes them, and an
+# undo cut short would otherwise keep the request open for good.
+_PENDING_ROWS = (
+    "FROM money_transactions WHERE model_state = 'pending' AND batch_id NOT IN"
+    " (SELECT id FROM money_import_batches WHERE state = 'undoing')"
+)
+
+
 def _pending_count(conn: sqlite3.Connection) -> int:
-    return conn.execute(
-        "SELECT COUNT(*) FROM money_transactions WHERE model_state = 'pending'"
-    ).fetchone()[0]
+    return conn.execute(f"SELECT COUNT(*) {_PENDING_ROWS}").fetchone()[0]
 
 
 def refresh_batches(conn: sqlite3.Connection, *, running: bool = False) -> None:
@@ -312,7 +318,7 @@ def classify_pending(
 
     result = RunResult()
     ids = [r[0] for r in conn.execute(
-        "SELECT id FROM money_transactions WHERE model_state = 'pending' ORDER BY id LIMIT ?",
+        f"SELECT id {_PENDING_ROWS} ORDER BY id LIMIT ?",
         (max(0, int(max_rows)),),
     )]
     if ids:

@@ -18292,7 +18292,7 @@ const handlers: MockHandler[] = [
       id: number;
       filename: string;
       sha256: string;
-      state: 'staged' | 'committed' | 'undone';
+      state: 'staged' | 'committed' | 'undoing' | 'undone';
       model_state: '' | 'pending' | 'running' | 'done' | 'failed';
       created_at: string;
       committed_at: string | null;
