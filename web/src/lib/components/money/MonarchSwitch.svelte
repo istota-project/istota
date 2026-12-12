@@ -56,6 +56,9 @@
       const [current, settings] = await Promise.all([getMonarchIntake(), getLedgerSettings()]);
       intake = current;
       ledgers = settings.ledgers;
+      // The ledger whose route takes everything is the household, when there is one.
+      const takesAll = settings.ledgers.filter((l) => l.archived_at === null && l.takes === 'all');
+      if (!household && takesAll.length === 1) household = takesAll[0].name.toLowerCase();
       loadError = '';
     } catch (e) {
       loadError = e instanceof Error ? e.message : 'Failed to load the Monarch sync';
@@ -105,7 +108,7 @@
     } catch (e) {
       plan = null;
       const refusal = fieldError(e);
-      if (refusal?.field === 'cutover') cutoverError = refusal.message;
+      if (refusal?.field === 'cutover') cutoverError = sentence(refusal.message);
       else planError = e instanceof Error ? e.message : 'The dry run failed';
     } finally {
       planning = false;

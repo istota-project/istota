@@ -18022,7 +18022,10 @@ const handlers: MockHandler[] = [
             ],
           };
         }
-        const today = new Date().toISOString().slice(0, 10);
+        // The user's date, as the page's default is, not UTC's.
+        const now = new Date();
+        const pad = (n: number) => String(n).padStart(2, '0');
+        const today = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
         const cutover = body?.cutover || today;
         if (!/^\d{4}-\d{2}-\d{2}$/.test(cutover)) {
           return {

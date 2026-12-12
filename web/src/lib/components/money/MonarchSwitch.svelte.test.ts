@@ -221,6 +221,33 @@ describe('MonarchSwitch', () => {
     expect(notifySuccess).not.toHaveBeenCalled();
   });
 
+  it('shows a refused cutover as a sentence beside its field', async () => {
+    vi.mocked(planMonarchSwitch).mockRejectedValueOnce(
+      new ApiError(400, {
+        error:
+          'cutover must be on or before today: neither the old sync nor the store would book the days in between',
+        field: 'cutover',
+      }),
+    );
+    await mount();
+    await fireEvent.click(screen.getByRole('button', { name: 'Dry run' }));
+    expect(await screen.findByText(/^Cutover must be on or before today/)).toBeTruthy();
+  });
+
+  it('defaults the household to the one ledger that takes everything', async () => {
+    vi.mocked(getLedgerSettings).mockResolvedValueOnce({
+      status: 'ok',
+      ledgers: LEDGERS.map((l) => (l.name === 'studio' ? { ...l, takes: 'all' as const } : l)),
+    });
+    await mount();
+    await fireEvent.click(screen.getByRole('button', { name: 'Dry run' }));
+    await waitFor(() =>
+      expect(planMonarchSwitch).toHaveBeenCalledWith(
+        expect.objectContaining({ household: 'studio' }),
+      ),
+    );
+  });
+
   it('keeps the dialog open with the problems when the switch is refused', async () => {
     vi.mocked(applyMonarchSwitch).mockRejectedValueOnce(
       new ApiError(409, {

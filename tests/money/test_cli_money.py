@@ -2453,14 +2453,11 @@ class TestMonarchSwitchAndBackfill:
         return import_ctx
 
     def _switch(self, argv, payloads):
-        from datetime import date
-
+        # No --cutover: it defaults to today in the user's timezone, which
+        # the machine's date need not be.
         with patch(self._FETCH) as fetch:
             fetch.return_value = payloads
-            return _run([
-                "money", "monarch", "switch-to-store", "--user", "u1",
-                "--cutover", date.today().isoformat(), *argv,
-            ])
+            return _run(["money", "monarch", "switch-to-store", "--user", "u1", *argv])
 
     def test_dry_run_prints_the_plan_and_writes_nothing(self, ready):
         rc, out, err = self._switch(["--dry-run"], [self._payload("m-1")])
@@ -2495,6 +2492,21 @@ class TestMonarchSwitchAndBackfill:
         assert rc == 2
         assert "Studio Card" in err
         assert config_store.monarch_intake_mode(ready.db_path) == "profiles"
+
+    def test_the_cutover_is_checked_against_the_users_date(self, ready):
+        from datetime import date, timedelta
+
+        theirs = date.today() + timedelta(days=1)
+        with patch("istota.money._loader.user_today", return_value=theirs) as today, \
+                patch(self._FETCH) as fetch:
+            fetch.return_value = [self._payload("m-1")]
+            rc, out, err = _run([
+                "money", "monarch", "switch-to-store", "--user", "u1",
+                "--cutover", theirs.isoformat(),
+            ])
+        assert rc == 0, err
+        assert today.call_args.args[0] == "u1"
+        assert f"cutover={theirs.isoformat()}" in out
 
     def test_a_future_cutover_is_refused(self, ready):
         rc, _, err = _run([

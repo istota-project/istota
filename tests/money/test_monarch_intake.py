@@ -120,6 +120,32 @@ class TestIntakeMode:
         assert config_store.monarch_intake_mode(db_path) == "store"
 
 
+class TestUserToday:
+    def _between(self, zone, call):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+
+        before = datetime.now(ZoneInfo(zone)).date()
+        got = call()
+        after = datetime.now(ZoneInfo(zone)).date()
+        return got in {before, after}
+
+    def test_is_the_date_in_the_users_zone(self):
+        from istota.money._loader import user_today
+
+        config = SimpleNamespace(
+            get_user=lambda user_id: SimpleNamespace(timezone="Pacific/Kiritimati"),
+        )
+        assert self._between("Pacific/Kiritimati", lambda: user_today("alice", config))
+
+    def test_falls_back_to_utc(self):
+        from istota.money._loader import user_today
+
+        assert self._between("UTC", lambda: user_today("alice", None))
+        nobody = SimpleNamespace(get_user=lambda user_id: None)
+        assert self._between("UTC", lambda: user_today("alice", nobody))
+
+
 class TestSyncToStore:
     def test_stores_books_and_returns_the_matcher_input(self, db_path):
         map_card(db_path)
@@ -495,6 +521,13 @@ class TestSwitchPreconditions:
         with pytest.raises(ValueError) as exc:
             switch(ready, [payload("m-1")], cutover=tomorrow)
         assert getattr(exc.value, "field", None) == "cutover"
+
+    def test_today_is_the_callers(self, ready, db_path):
+        """A user whose day is ahead of the server's switches on their own date."""
+        theirs = date.today() + timedelta(days=1)
+        result = switch(ready, [payload("m-1")], cutover=theirs.isoformat(), today=theirs)
+        assert result["cutover"] == theirs.isoformat()
+        assert routes_by_ledger(db_path)["studio"]["books_from"] == theirs.isoformat()
 
     def test_pending_conversion_is_refused(self, ready, db_path):
         config_store.create_transaction_rule(
@@ -1060,6 +1093,13 @@ class TestBackfill:
         assert sorted(r["source_id"] for r in rows) == ["b-same", "b-twin-1", "b-twin-2"]
         twin_occurrences = sorted(r["occurrence"] for r in rows if "twin" in r["source_id"])
         assert twin_occurrences[1] == twin_occurrences[0] + 1
+
+    def test_today_is_the_callers(self, ctx, db_path):
+        theirs = date.today() + timedelta(days=1)
+        rows = [payload("b-ahead", when=theirs.isoformat())]
+        result = backfill(ctx, rows, since=date.today().isoformat(), today=theirs)
+        assert result["until"] == theirs.isoformat()
+        assert "b-ahead" in {r["source_id"] for r in stored(db_path)}
 
     def test_a_busy_lock_stops_before_the_first_month(self, ctx, db_path):
         with intake_ops.import_lock(db_path):

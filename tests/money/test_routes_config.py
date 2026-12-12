@@ -2697,6 +2697,19 @@ class TestMonarchSwitchRoutes:
         assert [p["precondition"] for p in resp.json()["problems"]] == ["accounts"]
         assert config_store.monarch_intake_mode(ctx.db_path) == "profiles"
 
+    def test_today_is_the_users_date(self, ctx, client):
+        """The page defaults the cutover to the browser's date; a user ahead of
+        the server's day must be able to switch on it."""
+        from datetime import date, timedelta
+
+        from istota.money import routes
+
+        theirs = date.today() + timedelta(days=1)
+        with patch.object(routes, "_resolve_today", return_value=theirs):
+            resp = self._post(client, {"cutover": theirs.isoformat()}, [_monarch_row("m-1")])
+        assert resp.status_code == 200, resp.json()
+        assert resp.json()["result"]["cutover"] == theirs.isoformat()
+
     def test_a_bad_body_is_a_400_with_a_field(self, client):
         assert self._post(client, {"cutover": "2999-01-01"}, []).json()["field"] == "cutover"
         assert self._post(client, {"cutover": "soon"}, []).status_code == 400

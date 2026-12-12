@@ -15,7 +15,9 @@ from __future__ import annotations
 
 import os
 import sqlite3
+from datetime import date, datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import tomli
 
@@ -28,6 +30,27 @@ MODULE = "money"
 
 class UserNotFoundError(module_loader.UserNotFoundError):
     """The user has no usable money configuration."""
+
+
+def user_today(user_id: str, istota_config) -> date:
+    """Today in the user's configured timezone, else UTC.
+
+    A date the user compares with their own calendar (a tax quarter, a
+    cutover the page defaults to the browser's date) must not follow the
+    server's clock, which is UTC on the stack.
+    """
+    tz_name = "UTC"
+    if istota_config is not None:
+        try:
+            user = istota_config.get_user(user_id)
+            if user is not None and getattr(user, "timezone", None):
+                tz_name = user.timezone
+        except Exception:  # noqa: BLE001 - an unreadable user falls back to UTC
+            pass
+    try:
+        return datetime.now(ZoneInfo(tz_name)).date()
+    except Exception:  # noqa: BLE001 - an unknown zone falls back to the server's date
+        return date.today()
 
 
 def load_user_secrets(user_id: str, istota_config) -> dict:

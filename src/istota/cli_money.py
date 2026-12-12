@@ -1653,12 +1653,13 @@ def _monarch_ctx(istota_config, user_id: str):
 
 
 def _monarch_switch(args, istota_config) -> int:
-    from istota.money import monarch_intake
+    from istota.money import _loader, monarch_intake
 
     ctx = _monarch_ctx(istota_config, args.user)
     try:
         result = monarch_intake.switch_to_store(
             ctx, cutover=args.cutover, dry_run=args.dry_run, household=args.household,
+            today=_loader.user_today(args.user, istota_config),
         )
     except config_store.SwitchRefused as exc:
         print("error: the switch was refused:", file=sys.stderr)
@@ -1694,10 +1695,13 @@ def _monarch_switch(args, istota_config) -> int:
 
 
 def _monarch_backfill(args, istota_config) -> int:
-    from istota.money import monarch_intake
+    from istota.money import _loader, monarch_intake
 
     ctx = _monarch_ctx(istota_config, args.user)
-    result = monarch_intake.backfill(ctx, since=args.since, until=args.until)
+    result = monarch_intake.backfill(
+        ctx, since=args.since, until=args.until,
+        today=_loader.user_today(args.user, istota_config),
+    )
     print(json.dumps(result, indent=2, ensure_ascii=False))
     if result["status"] != "ok":
         return _print_error(result.get("error") or "the backfill stopped")

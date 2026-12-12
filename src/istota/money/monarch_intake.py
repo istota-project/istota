@@ -505,7 +505,9 @@ def _planned_settings(settings: list[dict], routes: list[dict], monarch) -> list
     return list(by_ledger.values())
 
 
-def switch_to_store(ctx, *, cutover=None, dry_run: bool = False, household=None) -> dict:
+def switch_to_store(
+    ctx, *, cutover=None, dry_run: bool = False, household=None, today: date | None = None,
+) -> dict:
     """Move this user's Monarch sync from the legacy profiles to the store.
 
     Plans from a live fetch over the lookback window, then checks: the
@@ -530,10 +532,11 @@ def switch_to_store(ctx, *, cutover=None, dry_run: bool = False, household=None)
     partial` (with `error`, or the refusals in `resync.failed`), the switch
     stands, and each store sync runs the pass again until it completes
     (`config_store.SWITCH_RESYNC_PENDING`). The cutover is on or before today and
-    defaults to today. Raises `MonarchFetchFailed` when the fetch fails and
+    defaults to today; `today` is the user's date (`_loader.user_today`), the
+    server's when not given. Raises `MonarchFetchFailed` when the fetch fails and
     `ValueError` with `field` for a bad cutover.
     """
-    today = date.today()
+    today = today or date.today()
     cutover = _cutover(cutover, today)
     init_db(ctx.db_path)
     if config_store.monarch_intake_mode(ctx.db_path) == "store":
@@ -721,7 +724,7 @@ def _pre_backfill_copies(ctx, today: date) -> list[str]:
     return copies
 
 
-def backfill(ctx, *, since, until=None) -> dict:
+def backfill(ctx, *, since, until=None, today: date | None = None) -> dict:
     """Fetch Monarch's history from `since` into the store, a month at a time.
 
     Refuses (`ValueError`) unless the user is switched to the store. A run
@@ -734,13 +737,15 @@ def backfill(ctx, *, since, until=None) -> dict:
     from an earlier `since` starts again, deduplicating by Monarch id). A
     failed fetch, a held lock or any other failure stops the run after the
     last stored month and answers `status: stopped` with the reason.
+    `until` defaults to `today`, the user's date (`_loader.user_today`), the
+    server's when not given.
     """
     if config_store.monarch_intake_mode(ctx.db_path) != "store":
         raise ValueError(
             "the backfill fills the transaction store: run the switch first "
             "(istota money monarch switch-to-store)",
         )
-    today = date.today()
+    today = today or date.today()
     start_text = config_store._account_date(since, "since")
     if start_text is None:
         raise with_field(ValueError("since is required"), "since")

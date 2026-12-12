@@ -71,23 +71,9 @@ def _resolve_today(request: Request, username: str):
     Pacific-time user past the boundary a day early — on June 15 evening Pacific
     the server already saw June 16 and jumped to Q3. Use the user's own tz.
     """
-    from datetime import date, datetime
+    from istota.money._loader import user_today
 
-    istota_config = getattr(request.app.state, "istota_config", None)
-    tz_name = "UTC"
-    if istota_config is not None:
-        try:
-            uc = istota_config.get_user(username)
-            if uc is not None and getattr(uc, "timezone", None):
-                tz_name = uc.timezone
-        except Exception:
-            pass
-    try:
-        from zoneinfo import ZoneInfo
-
-        return datetime.now(ZoneInfo(tz_name)).date()
-    except Exception:
-        return date.today()
+    return user_today(username, getattr(request.app.state, "istota_config", None))
 
 
 def _load_invoicing_config(user_ctx: UserContext):
@@ -2958,6 +2944,8 @@ async def api_config_monarch_switch(
     if household is not None and not isinstance(household, str):
         return _error("household is a ledger's name", 400, field="household")
     framework = _framework_config(request)
+    # The page defaults the cutover to the browser's date, so "today" is the user's.
+    today = _resolve_today(request, user["username"])
 
     def run() -> dict:
         try:
@@ -2970,6 +2958,7 @@ async def api_config_monarch_switch(
         )
         return monarch_intake.switch_to_store(
             ctx, cutover=body.get("cutover"), dry_run=dry_run, household=household,
+            today=today,
         )
 
     try:
