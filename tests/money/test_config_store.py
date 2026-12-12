@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from datetime import date
 from decimal import Decimal
@@ -2185,6 +2186,40 @@ class TestTransactionRuleV2Migration:
         assert MONARCH_CATEGORY_MAP[victim] not in [
             c["account"] for c in cs.list_categories(db_path)
         ]
+
+    def test_a_seed_edited_in_v1_keeps_its_booking_rather_than_its_category(self, tmp_path):
+        """v1 let a seed row's action and ledger be edited; only the shipped
+        shape becomes a category rule, which books in every ledger."""
+        db_path = tmp_path / "money.db"
+        v1_rules_db(db_path, seed=True)
+        counts = {}
+        for account in MONARCH_CATEGORY_MAP.values():
+            counts[account] = counts.get(account, 0) + 1
+        edited = next(k for k, a in MONARCH_CATEGORY_MAP.items() if counts[a] == 1)
+        cs._INITIALISED.clear()
+        with sqlite3.connect(db_path) as conn:
+            _reset_v2(conn)
+            rule_id = conn.execute(
+                "SELECT id FROM transaction_rules WHERE origin = 'seed' AND match_value = ?",
+                (edited,),
+            ).fetchone()[0]
+            conn.execute(
+                "UPDATE transaction_rules SET action = 'contra_account', "
+                "target = 'Liabilities:CreditCard', ledger = 'business' WHERE id = ?",
+                (rule_id,),
+            )
+            conn.commit()
+        rule = cs.get_transaction_rule(db_path, rule_id)
+        assert rule["actions"] == [{
+            "type": "book", "ledger": "business", "slot": "contra",
+            "account": "Liabilities:CreditCard",
+        }]
+        assert rule["origin"] == "seed"
+        assert MONARCH_CATEGORY_MAP[edited] not in [
+            c["account"] for c in cs.list_categories(db_path)
+        ]
+        notes = json.loads(cs.get_meta(db_path, cs._RULES_V2_MIGRATION_NOTES))
+        assert {"rule_id": rule_id, "reason": "seed-edited"} in notes
 
     def test_a_posting_rule_ordered_after_a_seed_is_reported(self, tmp_path):
         """In v1 the seed filled the slot first; in v2 a `book` beats a category."""

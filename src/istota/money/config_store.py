@@ -4733,6 +4733,19 @@ def _seed_rule(rule: rule_engine.Rule, category_id: int | None) -> dict:
     return converted
 
 
+def _is_shipped_seed_shape(rule: rule_engine.Rule) -> bool:
+    """Whether a v1 seed row still has the shape the seeder wrote.
+
+    v1's update merged any field onto a seed row and kept its origin, so a
+    seed may have been moved to one ledger or to the contra slot. Only the
+    shipped shape becomes a category rule; an edited one keeps its booking.
+    """
+    return (
+        rule.action == "posting_account" and rule.ledger == ""
+        and rule.field == "category" and rule.match_kind == "iexact"
+    )
+
+
 def _v1_overlaps_seed(rule: rule_engine.Rule, seed: rule_engine.Rule) -> bool:
     """Whether a v1 `category` condition matches a category the seed matches."""
     value, seeded = rule.match_value.lower(), seed.match_value.lower()
@@ -4802,8 +4815,9 @@ def _migrate_transaction_rules_v2(conn: sqlite3.Connection) -> int:
     """Carry every v1 rule into `transaction_rules_v2`, keeping its id. Runs once.
 
     Waits for the v1 migration, whose rules it reads: a database whose v1
-    migration failed still keeps its maps in the old tables. Seed rows become
-    seed categories plus category rules; every other row becomes one
+    migration failed still keeps its maps in the old tables. Seed rows in the
+    shipped shape become seed categories plus category rules; an edited seed
+    row and every other row becomes one
     condition and one `book` or `skip` action (`rules.v1_to_v2`). Guarded
     like the v1 migration, so a failure leaves nothing behind and v1 stays in
     force.
@@ -4827,10 +4841,13 @@ def _migrate_transaction_rules_v2(conn: sqlite3.Connection) -> int:
         cache: dict[str, int | None] = {}
         for row, rule in zip(rows, rules):
             try:
-                if rule.origin == SEED_ORIGIN:
+                if rule.origin == SEED_ORIGIN and _is_shipped_seed_shape(rule):
                     converted = _seed_rule(
                         rule, _seed_category_id(conn, rule.target, cache, notes),
                     )
+                elif rule.origin == SEED_ORIGIN:
+                    converted = _seed_rule(rule, None)
+                    notes.append({"rule_id": rule.id, "reason": "seed-edited"})
                 else:
                     converted = rule_engine.v1_to_v2(rule)
             except ValueError:
