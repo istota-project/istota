@@ -4171,7 +4171,7 @@ def _intake_error(exc: Exception) -> JSONResponse:
         return _error(str(exc), 409)
     if isinstance(exc, config_store.RulesNotMigratedError):
         return _error(_NOT_MIGRATED, 409)
-    if isinstance(exc, (intake.BatchStateError, intake.NotADuplicate)):
+    if isinstance(exc, (intake.BatchStateError, intake.NotADuplicate, intake.ReleaseRefused)):
         return _error(str(exc), 409)
     if isinstance(exc, intake.StagingError):
         return _error(str(exc), 400)
@@ -4436,6 +4436,56 @@ async def api_transactions_imported_accept(
     if err is not None:
         return err
     return {"status": "ok", **answer}
+
+
+async def _ledger_release(request: Request, user_ctx: UserContext, txn_id: int, action):
+    """``{ledger, ids?}`` for Book into and Leave out: this row, plus ``ids`` for bulk.
+
+    A row that does not route into the ledger (Book into) or whose booking
+    there is the old Monarch sync's is 409, and then no row is changed.
+    """
+    body = await _read_body(request)
+    if body is _BODY_INVALID:
+        return _bad_body()
+    unknown = sorted(set(body) - {"ledger", "ids"})
+    if unknown:
+        return _error("unknown field(s): " + ", ".join(unknown), 400, field=unknown[0])
+    ids = body.get("ids", [])
+    if not isinstance(ids, list) or not all(
+        isinstance(i, int) and not isinstance(i, bool) for i in ids
+    ):
+        return _error("ids must be a list of transaction ids", 400, field="ids")
+    wanted = list(dict.fromkeys([txn_id, *ids]))
+    answer, err = await _intake_call(action, user_ctx, wanted, body.get("ledger"))
+    if err is not None:
+        return err
+    return {"status": "ok", **answer}
+
+
+@router.post("/transactions/imported/{txn_id:int}/book-into")
+async def api_transactions_imported_book_into(
+    txn_id: int,
+    request: Request,
+    user_ctx: UserContext = Depends(get_user_config),
+    _csrf: None = Depends(verify_origin),
+):
+    """Book rows into a ledger they are held or excluded from: ``{ledger, ids?}``."""
+    from istota.money import intake_ops
+
+    return await _ledger_release(request, user_ctx, txn_id, intake_ops.book_into)
+
+
+@router.post("/transactions/imported/{txn_id:int}/leave-out")
+async def api_transactions_imported_leave_out(
+    txn_id: int,
+    request: Request,
+    user_ctx: UserContext = Depends(get_user_config),
+    _csrf: None = Depends(verify_origin),
+):
+    """Keep rows out of a ledger for good: ``{ledger, ids?}``."""
+    from istota.money import intake_ops
+
+    return await _ledger_release(request, user_ctx, txn_id, intake_ops.leave_out)
 
 
 @router.post("/transactions/imported/{txn_id:int}/duplicate")

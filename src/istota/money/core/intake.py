@@ -176,6 +176,10 @@ class BookingResult:
     held: int = 0
     adopted: int = 0
     diverged: int = 0
+    # Bookings newly recorded as the legacy sync's entry, or as left out
+    # before a ledger's `books_from`.
+    legacy: int = 0
+    excluded: int = 0
     waiting_duplicates: int = 0
     archived: dict[str, int] = field(default_factory=dict)
     missing: dict[str, int] = field(default_factory=dict)
@@ -290,6 +294,7 @@ def effective_routes(routes: Sequence[dict], ledgers: Iterable[Any]) -> list[dic
     return [{
         "ledger": names[0], "takes": "all", "tag": "",
         "default_contra": "", "hold_model_routing": True,
+        "books_from": None, "adopts_profile": "",
     }]
 
 
@@ -813,8 +818,18 @@ def _classification_view(
     }
 
 
-def _preview_ledgers(row: _PlannedRow, routes: Sequence[dict], ledgers: list) -> list[dict]:
-    """The ledgers a planned row would book into once stored, each marked if held.
+def _preview_ledgers(
+    conn: sqlite3.Connection,
+    source: str,
+    row: _PlannedRow,
+    *,
+    routes: Sequence[dict],
+    ledgers: list,
+    accounts: Mapping[tuple, dict],
+    categories: Mapping[int, Category],
+) -> list[dict]:
+    """The ledgers a planned row would book into once stored, each with the
+    state it would take there (`book`, `held`, `excluded` or `legacy`) and why.
 
     A possible duplicate books nowhere until it is decided; its row's `state`
     says so, and this names where it would go.
@@ -822,11 +837,24 @@ def _preview_ledgers(row: _PlannedRow, routes: Sequence[dict], ledgers: list) ->
     cls = row.cls or rule_engine.Classification()
     # Before the model pass every tag is a rule's.
     rule_tags = {str(tag).lower() for tag in cls.tags}
-    unconfirmed = {"confirmed_at": None, "class_method": row.class_method}
-    return [
-        {"ledger": route["ledger"], "held": _is_held(unconfirmed, route, rule_tags)}
-        for route in target_ledgers(cls, routes, ledgers).routes
-    ]
+    unstored = {
+        "source": source, "source_id": row.txn.source_id or "",
+        "txn_date": row.txn.date.isoformat(), "amount": _amount_text(row.txn.amount),
+        "book_into_json": "[]", "confirmed_at": None, "class_method": row.class_method,
+    }
+    account = accounts.get((source, row.txn.account_name))
+    out: list[dict] = []
+    for route in target_ledgers(cls, routes, ledgers).routes:
+        gate = _booking_gate(
+            conn, unstored, cls, row.txn, route, account, categories, rule_tags,
+        )
+        out.append({
+            "ledger": route["ledger"],
+            "held": gate is not None and gate.state == "held",
+            "state": gate.state if gate is not None else "book",
+            "reason": gate.reason if gate is not None else "",
+        })
+    return out
 
 
 def preview(
@@ -843,6 +871,7 @@ def preview(
     ledgers = list(ledgers)
     batch = _load_batch(conn, batch_id)
     plan = _plan(conn, batch, ledgers=ledgers, routes=routes, accounts=accounts, rules=rules)
+    by_account = _accounts_by_key(accounts)
     stage_counts = batch["counts"]
     parse_errors = list(stage_counts.get("parse_errors") or [])
     renamed = int(stage_counts.get("renamed_by_fidelity") or 0)
@@ -866,7 +895,10 @@ def preview(
             "state": row.state,
             "duplicate_of": row.duplicate_of,
             "classification": _classification_view(row, categories),
-            "ledgers": _preview_ledgers(row, routes, ledgers),
+            "ledgers": _preview_ledgers(
+                conn, batch["source"], row, routes=routes, ledgers=ledgers,
+                accounts=by_account, categories=categories or {},
+            ),
         }
         for row in plan if row.state in _STORED_STATES
     ]
@@ -1165,10 +1197,21 @@ def ingest_rows(
 # Booking: making the ledgers match a stored row's classification
 # -----------------------------------------------------------------------------
 
-BOOKING_STATES = ("booked", "held", "removed", "diverged")
+# `legacy`: the entry is the legacy Monarch sync's, which nothing here writes,
+# rewrites or removes. `excluded`: dated too long before the ledger's
+# `books_from` to hold for review; booked only when released. Mirrored in
+# `config_store._BOOKING_STATES`.
+BOOKING_STATES = ("booked", "held", "removed", "diverged", "legacy", "excluded")
+# Why a booking is held (the first three) or excluded (`before_books_from`).
+HELD_REASONS = ("model_tag", "before_books_from", "possible_legacy_duplicate")
+# The states no ledger write stands behind, which a pass may let go.
+_UNWRITTEN_STATES = ("held", "excluded")
 # Review flags `sync_bookings` derives from the row's booking states.
 _BOOKING_FLAGS = ("held", "diverged")
 _ROWS_PER_QUERY = 500
+MONARCH_SOURCE = "monarch-api"
+# The Monarch lookback a route's grace is reckoned from when it names none.
+_DEFAULT_LOOKBACK_DAYS = 30
 
 
 class TransactionNotFound(LookupError):
@@ -1177,6 +1220,10 @@ class TransactionNotFound(LookupError):
 
 class RuleNotFound(LookupError):
     pass
+
+
+class ReleaseRefused(ValueError):
+    """A per-ledger decision (Book into, Leave out) the row cannot take."""
 
 
 @dataclass
@@ -1301,6 +1348,98 @@ def _is_held(row: Mapping, route: Mapping, rule_tags: set[str]) -> bool:
 
 
 @dataclass
+class _Gate:
+    """A booking a ledger does not take as an entry now, and why."""
+
+    state: str
+    reason: str = ""
+    posting: str | None = None
+    contra: str | None = None
+
+
+def _legacy_booking(conn: sqlite3.Connection, row: Mapping, profile: str):
+    """The adopted profile's own record of booking this Monarch row, if any."""
+    if not profile or row["source"] != MONARCH_SOURCE or not row["source_id"]:
+        return None
+    return conn.execute(
+        "SELECT posted_account, contra_account FROM monarch_synced_transactions "
+        "WHERE monarch_transaction_id = ? AND profile = ? AND recategorized_at IS NULL",
+        (row["source_id"], profile),
+    ).fetchone()
+
+
+def _near_legacy_entry(
+    conn: sqlite3.Connection, row: Mapping, profile: str, contra: str,
+) -> bool:
+    """A legacy booking of `profile` on `contra`, same absolute amount, within
+    three days: the same purchase, already in the ledger by the old path."""
+    window = (f"-{DUPLICATE_WINDOW_DAYS} days", f"+{DUPLICATE_WINDOW_DAYS} days")
+    found = conn.execute(
+        "SELECT 1 FROM monarch_synced_transactions "
+        "WHERE profile = ? AND recategorized_at IS NULL AND contra_account = ? "
+        "AND amount IS NOT NULL AND abs(abs(amount) - ?) < 0.005 "
+        "AND txn_date IS NOT NULL "
+        "AND date(txn_date) BETWEEN date(?, ?) AND date(?, ?) LIMIT 1",
+        (profile, contra, float(abs(Decimal(str(row["amount"])))),
+         row["txn_date"], window[0], row["txn_date"], window[1]),
+    ).fetchone()
+    return found is not None
+
+
+def _grace_days(route: Mapping) -> int:
+    lookback = route.get("lookback_days")
+    if not isinstance(lookback, int) or isinstance(lookback, bool) or lookback < 0:
+        lookback = _DEFAULT_LOOKBACK_DAYS
+    return lookback + DUPLICATE_WINDOW_DAYS
+
+
+def _booking_gate(
+    conn: sqlite3.Connection,
+    row: Mapping,
+    cls: rule_engine.Classification,
+    txn: NormalizedTransaction,
+    route: Mapping,
+    account: Mapping | None,
+    categories: Mapping[int, Category],
+    rule_tags: set[str],
+) -> _Gate | None:
+    """Why a row routed into this ledger is not booked there, or None to book it.
+
+    In order: the legacy sync's own entry for this Monarch id (any date);
+    released by the user (`book_into_json`), which books; dated before the
+    ledger's `books_from`, held within the grace (the adopted profile's
+    lookback plus the duplicate window) and excluded before it; a row with no
+    Monarch id near a legacy entry; the model's routing tag. The first four
+    do not read `class_method` or `confirmed_at`, so a reclassify or an
+    accept releases none of them.
+    """
+    ledger = route["ledger"]
+    profile = str(route.get("adopts_profile") or "")
+    legacy = _legacy_booking(conn, row, profile)
+    if legacy is not None:
+        return _Gate("legacy", "", legacy[0], legacy[1])
+    if ledger in {str(name).lower() for name in _json_list(row["book_into_json"])}:
+        return None
+    books_from = route.get("books_from")
+    if books_from and row["txn_date"] < books_from:
+        grace_start = date.fromisoformat(books_from) - timedelta(days=_grace_days(route))
+        state = "held" if row["txn_date"] >= grace_start.isoformat() else "excluded"
+        return _Gate(state, "before_books_from")
+    if profile and not row["source_id"]:
+        fallback = (
+            ((account or {}).get("ledgers") or {}).get(ledger) or route.get("default_contra") or ""
+        )
+        _posting, contra = rule_engine.book_accounts(
+            cls, txn, ledger=ledger, categories=categories, fallback_contra=fallback,
+        )
+        if contra and _near_legacy_entry(conn, row, profile, contra):
+            return _Gate("held", "possible_legacy_duplicate")
+    if _is_held(row, route, rule_tags):
+        return _Gate("held", "model_tag")
+    return None
+
+
+@dataclass
 class _Entry:
     txn_id: int
     ref: str
@@ -1413,15 +1552,18 @@ def _upsert_booking(
     contra: str | None,
     booked_at: str | None,
     now: str,
+    reason: str = "",
 ) -> None:
     conn.execute(
         "INSERT INTO money_bookings(transaction_id, ledger, entry_id, posting_account,"
-        " contra_account, state, booked_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+        " contra_account, state, booked_at, updated_at, reason)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
         " ON CONFLICT(transaction_id, ledger) DO UPDATE SET"
         " entry_id = excluded.entry_id, posting_account = excluded.posting_account,"
         " contra_account = excluded.contra_account, state = excluded.state,"
-        " booked_at = excluded.booked_at, updated_at = excluded.updated_at",
-        (txn_id, ledger, entry_id, posting, contra, state, booked_at, now),
+        " booked_at = excluded.booked_at, updated_at = excluded.updated_at,"
+        " reason = excluded.reason",
+        (txn_id, ledger, entry_id, posting, contra, state, booked_at, now, reason),
     )
 
 
@@ -1429,7 +1571,7 @@ def _set_booking_state(
     conn: sqlite3.Connection, txn_id: int, ledger: str, state: str, now: str,
 ) -> None:
     conn.execute(
-        "UPDATE money_bookings SET state = ?, updated_at = ? "
+        "UPDATE money_bookings SET state = ?, reason = '', updated_at = ? "
         "WHERE transaction_id = ? AND ledger = ?",
         (state, now, txn_id, ledger),
     )
@@ -1591,8 +1733,10 @@ def _sync(
     existing = _fetch_bookings(conn, [r["id"] for r in rows])
     now = _now()
     plans: dict[str, _LedgerPlan] = {}
-    # Booking changes no ledger write stands behind: held, and held let go.
-    unwritten: list[tuple[int, str, str, dict | None]] = []
+    # Booking changes no ledger write stands behind, as
+    # (txn id, ledger, state, reason, posting, contra): held, legacy,
+    # excluded, and held or excluded let go.
+    unwritten: list[tuple[int, str, str, str, str | None, str | None]] = []
     touched: list[int] = []
 
     for row in rows:
@@ -1615,12 +1759,23 @@ def _sync(
         for ledger, route in desired.items():
             booking = current.get(ledger)
             state = booking["state"] if booking else None
-            if state == "diverged":
+            if state in ("diverged", "legacy"):
                 continue
-            if state != "booked" and _is_held(row, route, rule_tags):
-                if state != "held":
-                    unwritten.append((row["id"], ledger, "held", booking))
-                    result.held += 1
+            # A booked entry stays booked: only a classification change or
+            # the user's Leave out takes it out of a ledger.
+            gate = None if state == "booked" else _booking_gate(
+                conn, row, cls, txn, route, account, categories, rule_tags,
+            )
+            if gate is not None:
+                if (state, booking["reason"] if booking else None) != (gate.state, gate.reason):
+                    legacy = gate.state == "legacy"
+                    unwritten.append((
+                        row["id"], ledger, gate.state, gate.reason,
+                        gate.posting if legacy else (booking or {}).get("posting_account"),
+                        gate.contra if legacy else (booking or {}).get("contra_account"),
+                    ))
+                    if state != gate.state:
+                        setattr(result, gate.state, getattr(result, gate.state) + 1)
                 continue
             path = paths.get(ledger)
             if path is None:
@@ -1644,8 +1799,11 @@ def _sync(
         for ledger, booking in current.items():
             if ledger in desired or ledger in passed_over:
                 continue
-            if booking["state"] == "held":
-                unwritten.append((row["id"], ledger, "removed", booking))
+            if booking["state"] in _UNWRITTEN_STATES:
+                unwritten.append((
+                    row["id"], ledger, "removed", "",
+                    booking["posting_account"], booking["contra_account"],
+                ))
                 result.removed += 1
             elif booking["state"] == "booked":
                 path = paths.get(ledger)
@@ -1659,14 +1817,12 @@ def _sync(
     if unwritten:
         with _write_txn(conn):
             frozen = _frozen_rows(conn, [txn_id for txn_id, *_ in unwritten])
-            for txn_id, ledger, state, booking in unwritten:
+            for txn_id, ledger, state, reason, posting, contra in unwritten:
                 if txn_id in frozen:
                     continue
                 _upsert_booking(
                     conn, txn_id, ledger, state=state, entry_id=None,
-                    posting=(booking or {}).get("posting_account"),
-                    contra=(booking or {}).get("contra_account"),
-                    booked_at=None, now=now,
+                    posting=posting, contra=contra, booked_at=None, now=now, reason=reason,
                 )
 
     # The ledger is written first and the booking rows after, so a crash in
@@ -1689,9 +1845,9 @@ def _sync(
             _refresh_booking_flags(conn, touched, now)
     logger.info(
         "money_intake_synced rows=%d appended=%d replaced=%d removed=%d held=%d "
-        "diverged=%d failed_ledgers=%d",
+        "diverged=%d legacy=%d excluded=%d failed_ledgers=%d",
         len(rows), result.appended, result.replaced, result.removed, result.held,
-        result.diverged, len(result.failed),
+        result.diverged, result.legacy, result.excluded, len(result.failed),
     )
     return result
 
@@ -1708,12 +1864,15 @@ def sync_bookings(
     """Make every ledger match one stored row's classification.
 
     For each ledger the row routes to (`target_ledgers`) and each booking it
-    has: append an entry where there is none (or it was removed), or hold it
-    when only the model supplied the routing tag; rewrite a booked entry under
-    its own id when its text changed; remove a booked entry from a ledger it
-    no longer routes to, and let a held one go. An entry stamped `edited:` or
-    gone from the ledger is left alone and its booking goes `diverged`, which
-    no later pass undoes. A possible duplicate is not booked until decided.
+    has: append an entry where there is none (or it was removed), unless
+    `_booking_gate` says the ledger does not take it now (the legacy sync's
+    entry, before `books_from`, near a legacy entry, or a tag only the model
+    supplied); rewrite a booked entry under its own id when its text
+    changed; remove a booked entry from a ledger it no longer routes to, and
+    let a held or excluded one go. An entry stamped `edited:` or gone from
+    the ledger is left alone and its booking goes `diverged`, which no later
+    pass undoes; a `legacy` booking is never touched at all. A possible
+    duplicate is not booked until decided.
 
     `ledgers` are `{name, path}` entries; `routes` is
     `config_store.list_ledger_settings`; `accounts` is
@@ -1771,10 +1930,12 @@ def accept(
     accounts: Sequence[dict],
     categories: Mapping[int, Category] | None,
 ) -> BookingResult:
-    """Confirm rows as classified, which releases their held bookings, and book.
+    """Confirm rows as classified, which releases a hold for the model's tag, and book.
 
     The review flags are cleared, except a possible duplicate's, which has its
-    own decision. The classification itself is not changed.
+    own decision. The classification itself is not changed. A hold before a
+    ledger's `books_from` or near a legacy entry stays; only `book_into`
+    releases it.
     """
     ids = list(txn_ids)
     now = _now()
@@ -1792,6 +1953,116 @@ def accept(
                 (now, json.dumps(kept), now, txn_id),
             )
     return _sync(conn, ids, ledgers=ledgers, routes=routes, accounts=accounts, categories=categories)
+
+
+def _release_rows(
+    conn: sqlite3.Connection,
+    txn_ids: Iterable[int],
+    ledger: Any,
+    *,
+    routes: Sequence[dict],
+    ledgers: list,
+    must_route: bool,
+) -> tuple[str, list[sqlite3.Row]]:
+    """The ledger key and the rows a per-ledger decision names, checked.
+
+    Raises `TransactionNotFound` for an unknown id, and `ReleaseRefused` for a
+    row whose booking there is the legacy sync's (corrected by hand in the
+    ledger) or, with `must_route`, a row that does not route into it at all.
+    """
+    name = validate_ledger_name(ledger, "ledger")
+    ids = list(dict.fromkeys(txn_ids))
+    rows = {row["id"]: row for row in _fetch_rows(conn, ids)}
+    for txn_id in ids:
+        if txn_id not in rows:
+            raise TransactionNotFound(f"no imported transaction {txn_id}")
+    existing = _fetch_bookings(conn, ids)
+    for txn_id in ids:
+        if existing.get(txn_id, {}).get(name, {}).get("state") == "legacy":
+            raise ReleaseRefused(
+                f"imported transaction {txn_id} is in the {name} ledger from the old "
+                "Monarch sync; correct it there by hand"
+            )
+        if must_route and name not in target_ledgers(
+            _row_classification(rows[txn_id]), routes, ledgers,
+        ).ledgers:
+            raise ReleaseRefused(
+                f"imported transaction {txn_id} does not route into the {name} ledger"
+            )
+    return name, [rows[txn_id] for txn_id in ids]
+
+
+def book_into(
+    conn: sqlite3.Connection,
+    txn_ids: Iterable[int],
+    ledger: Any,
+    *,
+    ledgers: Iterable[Any],
+    routes: Sequence[dict],
+    accounts: Sequence[dict],
+    categories: Mapping[int, Category] | None,
+) -> BookingResult:
+    """The user's "Book into <ledger>": release rows into a ledger, then book.
+
+    The ledger joins each row's `book_into_json`, which books it there past
+    `books_from`, a possible legacy duplicate and the model's hold, and stays
+    through every reclassify. Every row is checked before any is written.
+    """
+    ledgers = list(ledgers)
+    now = _now()
+    with _write_txn(conn):
+        name, rows = _release_rows(
+            conn, txn_ids, ledger, routes=routes, ledgers=ledgers, must_route=True,
+        )
+        for row in rows:
+            released = sorted({*map(str, _json_list(row["book_into_json"])), name})
+            conn.execute(
+                "UPDATE money_transactions SET book_into_json = ?, updated_at = ? WHERE id = ?",
+                (json.dumps(released), now, row["id"]),
+            )
+    return _sync(
+        conn, [row["id"] for row in rows], ledgers=ledgers, routes=routes,
+        accounts=accounts, categories=categories,
+    )
+
+
+def leave_out(
+    conn: sqlite3.Connection,
+    txn_ids: Iterable[int],
+    ledger: Any,
+    *,
+    ledgers: Iterable[Any],
+    routes: Sequence[dict],
+    accounts: Sequence[dict],
+    categories: Mapping[int, Category] | None,
+) -> BookingResult:
+    """The user's "Leave out of <ledger>": the ledger joins each row's ledger
+    skips, as a reclassify of `skip_ledgers` would add it, then book.
+
+    The row becomes the user's classification, so no rule or model pass puts
+    the ledger back. Every row is checked before any is written.
+    """
+    ledgers = list(ledgers)
+    now = _now()
+    with _write_txn(conn):
+        name, rows = _release_rows(
+            conn, txn_ids, ledger, routes=routes, ledgers=ledgers, must_route=False,
+        )
+        for row in rows:
+            skipped = sorted({*map(str, _json_list(row["skip_ledgers_json"])), name})
+            kept = [
+                flag for flag in _json_list(row["review_flags_json"])
+                if flag == "possible_duplicate"
+            ]
+            conn.execute(
+                "UPDATE money_transactions SET skip_ledgers_json = ?, class_method = 'user',"
+                " confirmed_at = ?, review_flags_json = ?, updated_at = ? WHERE id = ?",
+                (json.dumps(skipped), now, json.dumps(kept), now, row["id"]),
+            )
+    return _sync(
+        conn, [row["id"] for row in rows], ledgers=ledgers, routes=routes,
+        accounts=accounts, categories=categories,
+    )
 
 
 # -----------------------------------------------------------------------------
@@ -2224,6 +2495,7 @@ def _booking_views(bookings: Mapping[str, dict]) -> list[dict]:
             "posting_account": booking["posting_account"],
             "contra_account": booking["contra_account"],
             "booked_at": booking["booked_at"],
+            "reason": booking["reason"],
         }
         for ledger, booking in sorted(bookings.items())
     ]
@@ -2291,6 +2563,7 @@ def _row_view(
         "notes": row["notes"],
         "skip": bool(row["skip"]),
         "skip_ledgers": _json_list(row["skip_ledgers_json"]),
+        "book_into": _json_list(row["book_into_json"]),
         "class_method": row["class_method"],
         "rule_ids": _json_list(row["rule_ids_json"]),
         "model_state": row["model_state"],
@@ -2463,10 +2736,12 @@ def preview_reclassify(
 ) -> dict:
     """What `reclassify` with these changes would write to each ledger. Writes nothing.
 
-    `ledgers` lists `{ledger, action, entry, posting_account, contra_account}`
-    for each ledger the row would book into, `action` being `append`,
-    `replace`, or `diverged` (a hand-edited entry nothing rewrites).
-    `removed_from` names the ledgers whose entry would be taken out.
+    `ledgers` lists `{ledger, action, reason, entry, posting_account,
+    contra_account}` for each ledger the row routes into, `action` being
+    `append`, `replace`, `diverged` (a hand-edited entry nothing rewrites),
+    `legacy` (the old Monarch sync's entry), or `held` or `excluded` with the
+    `reason` (a reclassify releases neither). `removed_from` names the
+    ledgers whose entry would be taken out.
     """
     categories = categories or {}
     clean = validate_changes(changes, categories=categories, known_tags=known_tags)
@@ -2486,16 +2761,28 @@ def preview_reclassify(
     current = _fetch_bookings(conn, [txn_id]).get(txn_id, {})
     account = _accounts_by_key(accounts).get((row["source"], row["source_account"]))
     category = categories.get(cls.category_id) if cls.category_id is not None else None
+    rule_tags = {str(tag).lower() for tag in _json_list(row["rule_tags_json"])}
     out_ledgers: list[dict] = []
     for route in targets.routes:
         ledger = route["ledger"]
         booking = current.get(ledger) or {}
         state = booking.get("state")
-        if state == "diverged":
+        if state in ("diverged", "legacy"):
             out_ledgers.append({
-                "ledger": ledger, "action": "diverged", "entry": None,
+                "ledger": ledger, "action": state, "reason": "", "entry": None,
                 "posting_account": booking.get("posting_account"),
                 "contra_account": booking.get("contra_account"),
+            })
+            continue
+        gate = None if state == "booked" else _booking_gate(
+            conn, row, cls, txn, route, account, categories, rule_tags,
+        )
+        if gate is not None:
+            legacy = gate.state == "legacy"
+            out_ledgers.append({
+                "ledger": ledger, "action": gate.state, "reason": gate.reason, "entry": None,
+                "posting_account": gate.posting if legacy else booking.get("posting_account"),
+                "contra_account": gate.contra if legacy else booking.get("contra_account"),
             })
             continue
         entry_id = booking.get("entry_id") if state == "booked" else None
@@ -2505,6 +2792,7 @@ def preview_reclassify(
         out_ledgers.append({
             "ledger": ledger,
             "action": "replace" if state == "booked" else "append",
+            "reason": "",
             "entry": entry.text if entry is not None else None,
             "posting_account": entry.posting if entry is not None else None,
             "contra_account": entry.contra if entry is not None else None,
@@ -2533,7 +2821,7 @@ def preview_reclassify(
 
 def _merge_booking(into: BookingResult, other: BookingResult) -> BookingResult:
     for name in ("appended", "replaced", "unchanged", "removed", "held", "adopted",
-                 "diverged", "waiting_duplicates"):
+                 "diverged", "legacy", "excluded", "waiting_duplicates"):
         setattr(into, name, getattr(into, name) + getattr(other, name))
     for name in ("archived", "missing"):
         merged = getattr(into, name)

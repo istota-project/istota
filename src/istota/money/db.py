@@ -204,6 +204,8 @@ CREATE TABLE IF NOT EXISTS money_transactions (
     src_payee          TEXT NOT NULL DEFAULT '',
     src_notes          TEXT NOT NULL DEFAULT '',
     src_tags_json      TEXT NOT NULL DEFAULT '[]',
+    -- Ledgers the user released this row into past their `books_from`.
+    book_into_json     TEXT NOT NULL DEFAULT '[]',
     UNIQUE (fingerprint, occurrence)
 );
 CREATE INDEX IF NOT EXISTS idx_money_transactions_account_date
@@ -216,9 +218,12 @@ CREATE TABLE IF NOT EXISTS money_bookings (
     entry_id        TEXT,                     -- the entry's id: metadata; NULL while held
     posting_account TEXT,
     contra_account  TEXT,
-    state           TEXT NOT NULL,            -- booked | held | removed | diverged
+    -- booked | held | removed | diverged | legacy | excluded
+    state           TEXT NOT NULL,
     booked_at       TEXT,
     updated_at      TEXT NOT NULL,
+    -- Why it is held or excluded: model_tag | before_books_from | possible_legacy_duplicate
+    reason          TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (transaction_id, ledger)
 );
 CREATE INDEX IF NOT EXISTS idx_money_bookings_entry ON money_bookings(entry_id);
@@ -431,6 +436,13 @@ def _migrate_store_source_columns(conn: sqlite3.Connection) -> None:
     )
     sqlite_util.add_columns(
         conn, "money_import_batches", {"kind": "TEXT NOT NULL DEFAULT 'file'"}, commit=True,
+    )
+    sqlite_util.add_columns(
+        conn, "money_transactions", {"book_into_json": "TEXT NOT NULL DEFAULT '[]'"},
+        commit=True,
+    )
+    sqlite_util.add_columns(
+        conn, "money_bookings", {"reason": "TEXT NOT NULL DEFAULT ''"}, commit=True,
     )
     conn.execute(
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_money_transactions_source_id"

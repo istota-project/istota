@@ -3790,10 +3790,12 @@ class TestLedgerRoutes:
         stored = cs.replace_ledger_routes(db_path, [HOUSEHOLD_ALL, STUDIO_TAGGED])
         assert stored == [
             {"ledger": "household", "takes": "all", "tag": "",
-             "default_contra": "", "hold_model_routing": True, "archived_at": None},
+             "default_contra": "", "hold_model_routing": True, "archived_at": None,
+             "books_from": None, "adopts_profile": ""},
             {"ledger": "studio", "takes": "tagged", "tag": "business",
              "default_contra": "Equity:Owner-Contributions",
-             "hold_model_routing": True, "archived_at": None},
+             "hold_model_routing": True, "archived_at": None,
+             "books_from": None, "adopts_profile": ""},
         ]
         assert cs.list_ledger_routes(db_path) == stored
 
@@ -3931,6 +3933,7 @@ class TestLedgerSettingsColumn:
         assert cs.list_ledger_routes(db_path) == [{
             "ledger": "household", "takes": "all", "tag": "", "default_contra": "",
             "hold_model_routing": True, "archived_at": None,
+            "books_from": None, "adopts_profile": "",
         }]
 
 
@@ -4156,6 +4159,108 @@ class TestArchiveLedger:
         assert cs.ledger_references(db_path, "studio", known_ledgers=self.KNOWN) == []
 
 
+class TestLedgerCutover:
+    """`books_from` and `adopts_profile`: where a ledger's own imports start,
+    and the legacy Monarch profile whose bookings it already holds."""
+
+    def test_books_from_round_trips_through_the_route_list(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        (stored,) = cs.replace_ledger_routes(
+            db_path, [{**STUDIO_TAGGED, "books_from": "2026-12-01"}],
+        )
+        assert stored["books_from"] == "2026-12-01"
+        # A list that leaves the key out (the page before it knew the field)
+        # keeps it; null clears it.
+        (kept,) = cs.replace_ledger_routes(
+            db_path, [{**STUDIO_TAGGED, "hold_model_routing": False}],
+        )
+        assert (kept["books_from"], kept["hold_model_routing"]) == ("2026-12-01", False)
+        (cleared,) = cs.replace_ledger_routes(db_path, [{**STUDIO_TAGGED, "books_from": None}])
+        assert cleared["books_from"] is None
+
+    @pytest.mark.parametrize("value", ["2026-13-01", "Dec 1", 20261201])
+    def test_a_bad_books_from_is_refused_with_its_path(self, tmp_path, value):
+        db_path = routes_db(tmp_path)
+        with pytest.raises(ValueError) as exc:
+            cs.replace_ledger_routes(db_path, [{**STUDIO_TAGGED, "books_from": value}])
+        assert exc.value.field == "routes[0].books_from"
+        assert cs.list_ledger_routes(db_path) == []
+
+    def test_adopts_profile_is_not_a_route_list_field(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        with pytest.raises(ValueError) as exc:
+            cs.replace_ledger_routes(db_path, [{**STUDIO_TAGGED, "adopts_profile": "x"}])
+        assert exc.value.field == "routes[0]"
+
+    def test_set_ledger_cutover_round_trips_and_a_route_replace_keeps_it(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        cs.replace_ledger_routes(db_path, [HOUSEHOLD_ALL, STUDIO_TAGGED])
+        cs.upsert_monarch_profile(db_path, "studio-monarch", ledger="studio")
+        route = cs.set_ledger_cutover(
+            db_path, "Studio", books_from="2026-12-01", adopts_profile="studio-monarch",
+        )
+        assert (route["books_from"], route["adopts_profile"]) == ("2026-12-01", "studio-monarch")
+        cs.replace_ledger_routes(db_path, [HOUSEHOLD_ALL, STUDIO_TAGGED])
+        rows = {r["ledger"]: r for r in cs.list_ledger_routes(db_path)}
+        assert (rows["studio"]["books_from"], rows["studio"]["adopts_profile"]) == (
+            "2026-12-01", "studio-monarch",
+        )
+        assert (rows["household"]["books_from"], rows["household"]["adopts_profile"]) == (
+            None, "",
+        )
+
+    @pytest.mark.parametrize("ledger, fields, field", [
+        ("studio", {"books_from": "soon"}, "books_from"),
+        ("studio", {"books_from": "2026-12-01", "adopts_profile": "nobody"}, "adopts_profile"),
+    ])
+    def test_set_ledger_cutover_refuses_bad_values(self, tmp_path, ledger, fields, field):
+        db_path = routes_db(tmp_path)
+        cs.replace_ledger_routes(db_path, [STUDIO_TAGGED])
+        with pytest.raises(ValueError) as exc:
+            cs.set_ledger_cutover(db_path, ledger, **fields)
+        assert exc.value.field == field
+        assert cs.list_ledger_routes(db_path)[0]["books_from"] is None
+
+    def test_set_ledger_cutover_needs_a_route(self, tmp_path):
+        with pytest.raises(cs.UnknownLedgerError):
+            cs.set_ledger_cutover(routes_db(tmp_path), "studio", books_from="2026-12-01")
+
+    def test_the_settings_carry_the_adopted_profiles_lookback(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        cs.replace_ledger_routes(db_path, [HOUSEHOLD_ALL, STUDIO_TAGGED])
+        cs.set_monarch_sync(db_path, lookback_days=14)
+        cs.upsert_monarch_profile(db_path, "studio-monarch", ledger="studio", lookback_days=5)
+        rows = {r["ledger"]: r for r in cs.list_ledger_settings(db_path)}
+        assert rows["household"]["lookback_days"] == 14
+        assert rows["studio"]["lookback_days"] == 14
+        cs.set_ledger_cutover(
+            db_path, "studio", books_from="2026-12-01", adopts_profile="studio-monarch",
+        )
+        rows = {r["ledger"]: r for r in cs.list_ledger_settings(db_path)}
+        assert rows["studio"]["lookback_days"] == 5
+
+    def test_the_columns_are_added_to_a_database_made_before_them(self, tmp_path):
+        db_path = tmp_path / "money.db"
+        with sqlite3.connect(db_path) as conn:
+            conn.execute(
+                "CREATE TABLE ledger_routes (ledger TEXT PRIMARY KEY, takes TEXT NOT NULL, "
+                "tag TEXT NOT NULL DEFAULT '', default_contra TEXT NOT NULL DEFAULT '', "
+                "hold_model_routing INTEGER NOT NULL DEFAULT 1, sort INTEGER NOT NULL DEFAULT 0, "
+                "archived_at TEXT)",
+            )
+            conn.execute("INSERT INTO ledger_routes(ledger, takes) VALUES ('household', 'all')")
+        cs.init_db(db_path)
+        (route,) = cs.list_ledger_routes(db_path)
+        assert (route["books_from"], route["adopts_profile"]) == (None, "")
+
+    def test_ledger_counts_know_the_legacy_and_excluded_states(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        _book(db_path, "studio", "legacy", txn_id=1)
+        _book(db_path, "studio", "excluded", txn_id=2)
+        counts = cs.ledger_counts(db_path)["studio"]["bookings"]
+        assert (counts["legacy"], counts["excluded"]) == (1, 1)
+
+
 class TestReplaceRoutesKeepsLedgerSettings:
     KNOWN = ["household", "studio"]
 
@@ -4209,7 +4314,8 @@ class TestLedgerCounts:
         counts = cs.ledger_counts(db_path)
         assert counts["studio"] == {
             "monarch_profiles": 1, "import_accounts": 1, "category_overrides": 1,
-            "bookings": {"booked": 1, "held": 0, "removed": 1, "diverged": 0},
+            "bookings": {"booked": 1, "held": 0, "removed": 1, "diverged": 0,
+                         "legacy": 0, "excluded": 0},
         }
         assert "household" not in counts
         fresh = tmp_path / "fresh"

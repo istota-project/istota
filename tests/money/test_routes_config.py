@@ -2134,7 +2134,7 @@ class TestLedgerRouteRoutes:
         assert body["routes"] == []
         assert body["default_route"] == {
             "ledger": "household", "takes": "all", "tag": "",
-            "default_contra": "", "hold_model_routing": True,
+            "default_contra": "", "hold_model_routing": True, "books_from": None,
         }
 
     def test_a_ledger_taking_nothing_leaves_the_first_ledger_taking_everything(self, client):
@@ -2369,7 +2369,8 @@ class TestLedgersList:
         ]
         assert rows[0]["counts"] == {
             "monarch_profiles": 0, "import_accounts": 0, "category_overrides": 0,
-            "bookings": {"booked": 0, "held": 0, "removed": 0, "diverged": 0},
+            "bookings": {"booked": 0, "held": 0, "removed": 0, "diverged": 0,
+                         "legacy": 0, "excluded": 0},
         }
 
     def test_routes_order_and_archive_show(self, ctx, client):

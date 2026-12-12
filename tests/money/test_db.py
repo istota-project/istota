@@ -1004,6 +1004,42 @@ class TestStoreSourceColumns:
             _store_row(conn, source="monarch-api", source_id="m-1")
 
 
+class TestLedgerBoundaryColumns:
+    """A row's explicit per-ledger releases, and why a booking is held or excluded."""
+
+    _BOOKINGS_BEFORE = """
+    CREATE TABLE money_bookings (
+        transaction_id INTEGER NOT NULL REFERENCES money_transactions(id) ON DELETE CASCADE,
+        ledger TEXT NOT NULL, entry_id TEXT, posting_account TEXT, contra_account TEXT,
+        state TEXT NOT NULL, booked_at TEXT, updated_at TEXT NOT NULL,
+        PRIMARY KEY (transaction_id, ledger)
+    );
+    INSERT INTO money_bookings(transaction_id, ledger, state, updated_at)
+        VALUES (1, 'household', 'held', '2026-12-01T00:00:00Z');
+    """
+
+    def _columns(self, db_path, table):
+        with get_db(db_path) as conn:
+            return {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
+
+    def test_columns_exist_on_a_fresh_db(self, db):
+        assert "book_into_json" in self._columns(db, "money_transactions")
+        assert "reason" in self._columns(db, "money_bookings")
+
+    def test_an_older_store_gains_them(self, tmp_path):
+        import sqlite3
+
+        db_path = tmp_path / "older.db"
+        with sqlite3.connect(str(db_path)) as conn:
+            conn.executescript(_STORE_BEFORE_MONARCH + self._BOOKINGS_BEFORE)
+        init_db(db_path)
+        init_db(db_path)
+        with get_db(db_path) as conn:
+            row = conn.execute("SELECT book_into_json FROM money_transactions").fetchone()
+            booking = conn.execute("SELECT reason FROM money_bookings").fetchone()
+        assert (row[0], booking[0]) == ("[]", "")
+
+
 class TestRecentImportedRows:
     def test_rows_carry_the_source_payee_notes_tags_and_id(self, db):
         from istota.money.db import get_recent_imported_rows

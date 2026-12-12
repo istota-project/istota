@@ -614,6 +614,7 @@ class TestRoutesForHousehold:
         assert intake.effective_routes([], ["household", "studio"]) == [{
             "ledger": "household", "takes": "all", "tag": "",
             "default_contra": "", "hold_model_routing": True,
+            "books_from": None, "adopts_profile": "",
         }]
         assert intake.household_ledger([], ["Household", "studio"]) == "household"
 
@@ -903,9 +904,10 @@ class TestPreviewLedgers:
         map_account(db_path, EVERYDAY)
         batch = stage(db_path, export(tmp_path, [coffee(), software()]))
         rows = {r["description"]: r for r in preview(db_path, batch.batch_id).rows}
-        assert rows["Riverside Coffee"]["ledgers"] == [{"ledger": "household", "held": False}]
+        booked = {"held": False, "state": "book", "reason": ""}
+        assert rows["Riverside Coffee"]["ledgers"] == [{"ledger": "household", **booked}]
         assert rows["Sample Software Co"]["ledgers"] == [
-            {"ledger": "household", "held": False}, {"ledger": "studio", "held": False},
+            {"ledger": "household", **booked}, {"ledger": "studio", **booked},
         ]
         assert count(db_path, "money_bookings") == 0
 
@@ -2163,3 +2165,361 @@ class TestApplyAccountMappingsReplaces:
                 "source_account": EVERYDAY, "starts_on": "2026-06-01", "replaces": 999,
             }])
         assert exc.value.field == "account_mappings[0].replaces"
+
+
+# -----------------------------------------------------------------------------
+# The ledger boundary: `books_from`, legacy adoption, held reasons and the
+# explicit release. `studio` is the business ledger; its Monarch profile's
+# bookings are written as the legacy sync records them.
+# -----------------------------------------------------------------------------
+
+CUTOVER = "2026-12-01"
+PROFILE = "studio-monarch"
+STUDIO_TAG = "Studio Work"
+
+
+def boundary(db_path, *, books_from=CUTOVER, adopts=PROFILE, lookback=None):
+    two_routes(db_path)
+    if adopts:
+        config_store.upsert_monarch_profile(
+            db_path, adopts, ledger="studio", lookback_days=lookback,
+        )
+    config_store.set_ledger_cutover(
+        db_path, "studio", books_from=books_from, adopts_profile=adopts or "",
+    )
+
+
+def studio_tag_rule(db_path):
+    """What the switch writes for the include tag: a Monarch tag routes to studio."""
+    business_tag(db_path)
+    return config_store.create_transaction_rule(
+        db_path, source=MONARCH,
+        conditions=[{"field": "tag", "op": "iexact", "value": STUDIO_TAG}],
+        actions=[{"type": "tags", "add": ["business"]}],
+    )
+
+
+def studio_payload(txn_id, date, *, amount=-21.0, tags=(STUDIO_TAG,)):
+    return monarch_payload(
+        txn_id, date=date, amount=amount, merchant="Sample Software",
+        statement="SAMPLE SOFTWARE 7", category="Software", tags=tags,
+    )
+
+
+def legacy_synced(db_path, monarch_id, *, date, profile=PROFILE, amount=-21.0,
+                  posted="Expenses:Software", contra=BUSINESS_CONTRA, recategorized=False):
+    with get_db(db_path) as conn:
+        track_monarch_transactions_batch(conn, [{
+            "id": monarch_id, "amount": amount, "merchant": "Sample Software",
+            "posted_account": posted, "contra_account": contra, "txn_date": date,
+        }], profile=profile)
+        if recategorized:
+            conn.execute(
+                "UPDATE monarch_synced_transactions SET recategorized_at = '2026-12-05' "
+                "WHERE monarch_transaction_id = ?", (monarch_id,),
+            )
+
+
+def boundary_monarch(db_path, *payloads, **kwargs):
+    """Monarch rows on a mapped card, ingested; their store ids by Monarch id."""
+    map_monarch(db_path)
+    ingest(db_path, monarch_rows(*payloads), **kwargs)
+    return {r["source_id"]: r["id"] for r in stored(db_path)}
+
+
+def release(db_path, fn, txn_ids, ledger="studio"):
+    with get_db(db_path) as conn:
+        return fn(conn, txn_ids, ledger, **booking_config(db_path))
+
+
+def studio_state(db_path, txn_id):
+    booking = bookings(db_path, txn_id).get("studio")
+    return (booking["state"], booking["reason"]) if booking else None
+
+
+class TestBooksFrom:
+    def test_a_legacy_booking_is_adopted_by_id_at_any_date(self, db_path):
+        boundary(db_path)
+        studio_tag_rule(db_path)
+        legacy_synced(db_path, "m-1", date="2026-11-20")
+        legacy_synced(db_path, "m-2", date="2026-12-05")
+        ledger_files(db_path)
+        before = ledger_path(db_path, "studio").read_bytes()
+        ids = boundary_monarch(
+            db_path,
+            studio_payload("m-1", "2026-11-20"), studio_payload("m-2", "2026-12-05"),
+        )
+        for monarch_id in ("m-1", "m-2"):
+            booking = bookings(db_path, ids[monarch_id])["studio"]
+            assert (booking["state"], booking["entry_id"]) == ("legacy", None)
+            assert booking["posting_account"] == "Expenses:Software"
+            assert "held" not in flags(db_path, ids[monarch_id])
+            monarch_entry(db_path, "household", ids[monarch_id])
+        assert ledger_path(db_path, "studio").read_bytes() == before
+
+        # Synced again, a legacy booking is never written, rewritten or removed.
+        with get_db(db_path) as conn:
+            again = intake.sync_rows(conn, list(ids.values()), **booking_config(db_path))
+        assert (again.appended, again.removed) == (0, 0)
+        assert ledger_path(db_path, "studio").read_bytes() == before
+
+    def test_a_recategorized_or_another_profiles_row_is_not_adopted(self, db_path):
+        boundary(db_path)
+        studio_tag_rule(db_path)
+        legacy_synced(db_path, "m-1", date="2026-12-05", recategorized=True)
+        legacy_synced(db_path, "m-2", date="2026-12-05", profile="household")
+        ids = boundary_monarch(
+            db_path,
+            studio_payload("m-1", "2026-12-05"), studio_payload("m-2", "2026-12-05", amount=-9.0),
+        )
+        assert studio_state(db_path, ids["m-1"]) == ("booked", "")
+        assert studio_state(db_path, ids["m-2"]) == ("booked", "")
+        check_clean(db_path, *LEDGERS)
+
+    def test_on_or_after_books_from_books_and_before_it_is_held_or_excluded(self, db_path):
+        boundary(db_path)
+        studio_tag_rule(db_path)
+        ids = boundary_monarch(
+            db_path,
+            # 33 days of grace: the global lookback (30) plus the duplicate window.
+            studio_payload("recent", "2026-11-20"),
+            studio_payload("edge", "2026-10-29", amount=-22.0),
+            studio_payload("older", "2026-10-28", amount=-23.0),
+            studio_payload("after", CUTOVER, amount=-24.0),
+        )
+        assert studio_state(db_path, ids["recent"]) == ("held", "before_books_from")
+        assert studio_state(db_path, ids["edge"]) == ("held", "before_books_from")
+        assert studio_state(db_path, ids["older"]) == ("excluded", "before_books_from")
+        assert studio_state(db_path, ids["after"]) == ("booked", "")
+        assert "held" in flags(db_path, ids["recent"])
+        # Excluded is terminal: no review flag of its own.
+        assert "held" not in flags(db_path, ids["older"])
+        assert bookings(db_path, ids["older"])["studio"]["entry_id"] is None
+        for txn_id in ids.values():
+            assert bookings(db_path, txn_id)["household"]["state"] == "booked"
+        assert set(imported_entries(db_path, "studio")) == {f"{MONARCH}:{ids['after']}"}
+        check_clean(db_path, *LEDGERS)
+
+    def test_the_grace_follows_the_adopted_profiles_lookback(self, db_path):
+        boundary(db_path, lookback=5)
+        studio_tag_rule(db_path)
+        ids = boundary_monarch(
+            db_path, studio_payload("m-1", "2026-11-23"),
+            studio_payload("m-2", "2026-11-22", amount=-22.0),
+        )
+        assert studio_state(db_path, ids["m-1"]) == ("held", "before_books_from")
+        assert studio_state(db_path, ids["m-2"]) == ("excluded", "before_books_from")
+
+    def test_a_ledger_without_books_from_books_every_date(self, db_path):
+        boundary(db_path, books_from=None, adopts=None)
+        studio_tag_rule(db_path)
+        ids = boundary_monarch(db_path, studio_payload("m-1", "2024-02-01"))
+        assert studio_state(db_path, ids["m-1"]) == ("booked", "")
+
+    def test_accept_and_reclassify_do_not_release(self, db_path):
+        boundary(db_path)
+        studio_tag_rule(db_path)
+        ids = boundary_monarch(
+            db_path, studio_payload("recent", "2026-11-20"),
+            studio_payload("older", "2026-09-01", amount=-22.0),
+        )
+        with get_db(db_path) as conn:
+            intake.accept(conn, [ids["recent"]], **booking_config(db_path))
+            intake.reclassify(conn, ids["older"], {"notes": "Annual plan"},
+                              **booking_config(db_path))
+        assert studio_state(db_path, ids["recent"]) == ("held", "before_books_from")
+        assert "held" in flags(db_path, ids["recent"])
+        assert studio_state(db_path, ids["older"]) == ("excluded", "before_books_from")
+        assert set(imported_entries(db_path, "studio")) == set()
+
+    def test_book_into_releases_one_row_or_several(self, db_path):
+        boundary(db_path)
+        studio_tag_rule(db_path)
+        ids = boundary_monarch(
+            db_path, studio_payload("recent", "2026-11-20"),
+            studio_payload("older", "2026-09-01", amount=-22.0),
+            studio_payload("oldest", "2026-08-01", amount=-23.0),
+        )
+        one = release(db_path, intake.book_into, [ids["recent"]])
+        assert one.appended == 1
+        assert studio_state(db_path, ids["recent"]) == ("booked", "")
+        assert json.loads(row(db_path, ids["recent"])["book_into_json"]) == ["studio"]
+        assert "held" not in flags(db_path, ids["recent"])
+        several = release(db_path, intake.book_into, [ids["older"], ids["oldest"]])
+        assert several.appended == 2
+        for monarch_id in ("older", "oldest"):
+            monarch_entry(db_path, "studio", ids[monarch_id])
+        with get_db(db_path) as conn:
+            intake.accept(conn, list(ids.values()), **booking_config(db_path))
+        assert len(imported_entries(db_path, "studio")) == 3
+        check_clean(db_path, *LEDGERS)
+
+    def test_book_into_refuses_what_it_cannot_release_and_writes_nothing(self, db_path):
+        boundary(db_path)
+        studio_tag_rule(db_path)
+        legacy_synced(db_path, "legacy", date="2026-11-20")
+        ids = boundary_monarch(
+            db_path, studio_payload("legacy", "2026-11-20"),
+            studio_payload("recent", "2026-11-21", amount=-22.0),
+            studio_payload("untagged", "2026-11-22", amount=-23.0, tags=()),
+        )
+        before = (ledger_bytes(db_path), stored(db_path))
+        for other in (ids["legacy"], ids["untagged"]):
+            with pytest.raises(intake.ReleaseRefused):
+                release(db_path, intake.book_into, [ids["recent"], other])
+        with pytest.raises(intake.TransactionNotFound):
+            release(db_path, intake.book_into, [ids["recent"], 999])
+        with pytest.raises(ValueError) as exc:
+            release(db_path, intake.book_into, [ids["recent"]], ledger="")
+        assert exc.value.field == "ledger"
+        assert (ledger_bytes(db_path), stored(db_path)) == before
+
+    def test_leave_out_takes_the_row_out_of_the_ledger_for_good(self, db_path):
+        boundary(db_path)
+        studio_tag_rule(db_path)
+        ids = boundary_monarch(
+            db_path, studio_payload("recent", "2026-11-20"),
+            studio_payload("after", "2026-12-03", amount=-22.0),
+            studio_payload("later", "2026-12-04", amount=-23.0),
+        )
+        one = release(db_path, intake.leave_out, [ids["recent"]])
+        assert one.removed == 1
+        several = release(db_path, intake.leave_out, [ids["after"], ids["later"]])
+        assert several.removed == 2
+        for txn_id in ids.values():
+            stored_row = row(db_path, txn_id)
+            assert json.loads(stored_row["skip_ledgers_json"]) == ["studio"]
+            assert stored_row["class_method"] == "user"
+            assert bookings(db_path, txn_id)["studio"]["state"] == "removed"
+            assert bookings(db_path, txn_id)["household"]["state"] == "booked"
+            assert "held" not in flags(db_path, txn_id)
+        assert imported_entries(db_path, "studio") == {}
+        check_clean(db_path, *LEDGERS)
+
+    def test_leave_out_refuses_a_legacy_booking(self, db_path):
+        boundary(db_path)
+        studio_tag_rule(db_path)
+        legacy_synced(db_path, "m-1", date="2026-12-03")
+        ids = boundary_monarch(db_path, studio_payload("m-1", "2026-12-03"))
+        with pytest.raises(intake.ReleaseRefused):
+            release(db_path, intake.leave_out, [ids["m-1"]])
+        assert json.loads(row(db_path, ids["m-1"])["skip_ledgers_json"]) == []
+
+    def test_a_routing_change_removes_a_held_or_excluded_booking_and_keeps_a_legacy_one(
+        self, db_path,
+    ):
+        boundary(db_path)
+        studio_tag_rule(db_path)
+        legacy_synced(db_path, "legacy", date="2026-12-03")
+        ids = boundary_monarch(
+            db_path, studio_payload("legacy", "2026-12-03"),
+            studio_payload("recent", "2026-11-20", amount=-22.0),
+            studio_payload("older", "2026-09-01", amount=-23.0),
+        )
+        for txn_id in ids.values():
+            update_row(db_path, txn_id, tags_json="[]", rule_tags_json="[]")
+        with get_db(db_path) as conn:
+            intake.sync_rows(conn, list(ids.values()), **booking_config(db_path))
+        assert studio_state(db_path, ids["legacy"]) == ("legacy", "")
+        assert studio_state(db_path, ids["recent"]) == ("removed", "")
+        assert studio_state(db_path, ids["older"]) == ("removed", "")
+
+    def test_an_entry_booked_before_books_from_was_set_stays(self, db_path):
+        two_routes(db_path)
+        studio_tag_rule(db_path)
+        ids = boundary_monarch(db_path, studio_payload("m-1", "2026-11-20"))
+        assert studio_state(db_path, ids["m-1"]) == ("booked", "")
+        config_store.set_ledger_cutover(db_path, "studio", books_from=CUTOVER)
+        before = ledger_bytes(db_path)
+        sync(db_path, ids["m-1"])
+        assert studio_state(db_path, ids["m-1"]) == ("booked", "")
+        assert ledger_bytes(db_path) == before
+
+    def test_the_model_hold_carries_its_reason(self, db_path, tmp_path):
+        two_routes(db_path)
+        map_account(db_path, EVERYDAY)
+        import_rows(db_path, tmp_path, [coffee()])
+        txn_id = stored(db_path)[0]["id"]
+        update_row(db_path, txn_id, tags_json='["business"]', class_method="model")
+        sync(db_path, txn_id)
+        assert studio_state(db_path, txn_id) == ("held", "model_tag")
+        release(db_path, intake.book_into, [txn_id])
+        assert studio_state(db_path, txn_id) == ("booked", "")
+
+
+class TestPossibleLegacyDuplicate:
+    @pytest.fixture
+    def business_card(self, db_path):
+        boundary(db_path, books_from="2026-11-01")
+        software_rule(db_path)
+        map_account(db_path, EVERYDAY)
+
+    def test_a_file_row_near_a_legacy_entry_is_held_for_that_ledger(
+        self, db_path, tmp_path, business_card,
+    ):
+        legacy_synced(db_path, "m-1", date="2026-12-01")
+        import_rows(db_path, tmp_path, [software(date="Dec-03-2026")])
+        txn_id = stored(db_path)[0]["id"]
+        assert studio_state(db_path, txn_id) == ("held", "possible_legacy_duplicate")
+        assert bookings(db_path, txn_id)["household"]["state"] == "booked"
+        assert "held" in flags(db_path, txn_id)
+        with get_db(db_path) as conn:
+            view = intake.get_imported(conn, txn_id, **booking_config(db_path))
+        studio = next(b for b in view["bookings"] if b["ledger"] == "studio")
+        assert studio["reason"] == "possible_legacy_duplicate"
+        release(db_path, intake.book_into, [txn_id])
+        assert studio_state(db_path, txn_id) == ("booked", "")
+        check_clean(db_path, *LEDGERS)
+
+    @pytest.mark.parametrize("legacy", [
+        {"amount": -21.5}, {"date": "2026-12-07"}, {"contra": "Liabilities:Example:Other"},
+        {"profile": "household"}, {"recategorized": True},
+    ])
+    def test_what_does_not_hold(self, db_path, tmp_path, business_card, legacy):
+        legacy_synced(db_path, "m-1", **{"date": "2026-12-01", **legacy})
+        import_rows(db_path, tmp_path, [software(date="Dec-03-2026")])
+        assert studio_state(db_path, stored(db_path)[0]["id"]) == ("booked", "")
+
+    def test_the_preview_says_where_a_row_would_be_held_or_excluded(
+        self, db_path, tmp_path, business_card,
+    ):
+        legacy_synced(db_path, "m-1", date="2026-12-01")
+        batch = stage(db_path, export(tmp_path, [
+            software(date="Dec-03-2026"), software(date="Sep-03-2026", amount="-30.00"),
+        ]))
+        rows = {r["date"]: r["ledgers"] for r in preview(db_path, batch.batch_id).rows}
+        assert rows["2026-12-03"] == [
+            {"ledger": "household", "held": False, "state": "book", "reason": ""},
+            {"ledger": "studio", "held": True, "state": "held",
+             "reason": "possible_legacy_duplicate"},
+        ]
+        assert rows["2026-09-03"][1] == {
+            "ledger": "studio", "held": False, "state": "excluded",
+            "reason": "before_books_from",
+        }
+
+
+class TestReclassifyPreviewAtTheBoundary:
+    def test_legacy_and_excluded_ledgers_are_shown_as_such(self, db_path):
+        boundary(db_path)
+        studio_tag_rule(db_path)
+        legacy_synced(db_path, "legacy", date="2026-12-03")
+        ids = boundary_monarch(
+            db_path, studio_payload("legacy", "2026-12-03"),
+            studio_payload("older", "2026-09-01", amount=-22.0),
+        )
+        with get_db(db_path) as conn:
+            legacy = intake.preview_reclassify(
+                conn, ids["legacy"], {"notes": "x"}, **booking_config(db_path),
+            )
+            older = intake.preview_reclassify(
+                conn, ids["older"], {"notes": "x"}, **booking_config(db_path),
+            )
+        studio = {p["ledger"]: p for p in legacy["ledgers"]}["studio"]
+        assert (studio["action"], studio["entry"], studio["posting_account"]) == (
+            "legacy", None, "Expenses:Software",
+        )
+        studio = {p["ledger"]: p for p in older["ledgers"]}["studio"]
+        assert (studio["action"], studio["reason"], studio["entry"]) == (
+            "excluded", "before_books_from", None,
+        )

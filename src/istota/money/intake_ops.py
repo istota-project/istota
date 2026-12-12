@@ -362,6 +362,29 @@ def accept(ctx, txn_ids: list[int]) -> dict:
     return {"transactions": rows, "booking": booking.as_dict()}
 
 
+def _release(ctx, fn, txn_ids: list[int], ledger: Any) -> dict:
+    config = load_config(ctx, rules=False)
+    with get_db(ctx.db_path) as conn:
+        booking = fn(conn, txn_ids, ledger, **_booking_config(config))
+        rows = [intake.get_imported(conn, i, **_booking_config(config)) for i in txn_ids]
+    return {"transactions": rows, "booking": booking.as_dict()}
+
+
+def book_into(ctx, txn_ids: list[int], ledger: Any) -> dict:
+    """Book rows into a ledger past `books_from` and its holds ("Book into").
+
+    Like accept, no import lock: the release is one row write, then the sync.
+    Raises `intake.ReleaseRefused`, `intake.TransactionNotFound` and
+    `ValueError` with `field` `ledger`.
+    """
+    return _release(ctx, intake.book_into, txn_ids, ledger)
+
+
+def leave_out(ctx, txn_ids: list[int], ledger: Any) -> dict:
+    """Keep rows out of a ledger for good ("Leave out"); raises as `book_into`."""
+    return _release(ctx, intake.leave_out, txn_ids, ledger)
+
+
 def decide_duplicate(ctx, txn_id: int, decision: Any) -> dict:
     config = load_config(ctx, rules=False)
     with get_db(ctx.db_path) as conn:

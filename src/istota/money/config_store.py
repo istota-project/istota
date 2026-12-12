@@ -290,8 +290,11 @@ CREATE INDEX IF NOT EXISTS idx_transaction_rules_v2_dedup
 
 -- A ledger's settings row: what it takes from an import (everything, what
 -- carries a tag, or nothing), its place in the ledger order, and whether it is
--- archived (`archived_at`, added by `init_db`). Read by name, so a row naming
--- a ledger the user no longer has stays and is shown as missing.
+-- archived (`archived_at`, added by `init_db`). `books_from` and
+-- `adopts_profile` (also added by `init_db`) are the date its own imports
+-- start from and the legacy Monarch profile whose bookings it already holds.
+-- Read by name, so a row naming a ledger the user no longer has stays and is
+-- shown as missing.
 CREATE TABLE IF NOT EXISTS ledger_routes (
     ledger              TEXT PRIMARY KEY,     -- lowercased
     takes               TEXT NOT NULL,        -- all | tagged | none
@@ -403,7 +406,11 @@ def init_db(db_path: Path | str) -> None:
             "payment_detection_ledger": "TEXT NOT NULL DEFAULT ''",
             "payment_detection_income_account": "TEXT NOT NULL DEFAULT ''",
         })
-        sqlite_util.add_columns(conn, "ledger_routes", {"archived_at": "TEXT"})
+        sqlite_util.add_columns(conn, "ledger_routes", {
+            "archived_at": "TEXT",
+            "books_from": "TEXT",
+            "adopts_profile": "TEXT NOT NULL DEFAULT ''",
+        })
         sqlite_util.add_columns(conn, "import_accounts", {"ends_on": "TEXT"})
         conn.execute(
             "INSERT OR IGNORE INTO schema_meta(key, value) VALUES (?, ?)",
@@ -5985,7 +5992,11 @@ def _ensure_tag_rows(conn: sqlite3.Connection, names: list[str]) -> None:
 ROUTE_TAKES = ("all", "tagged", "none")
 # Only these route; a `none` row is a ledger's settings row and nothing more.
 ROUTING_TAKES = ("all", "tagged")
-LEDGER_ROUTE_FIELDS = ("ledger", "takes", "tag", "default_contra", "hold_model_routing")
+# `books_from` may be left out of a route list, which keeps the stored one;
+# `adopts_profile` is written by `set_ledger_cutover` alone.
+LEDGER_ROUTE_FIELDS = (
+    "ledger", "takes", "tag", "default_contra", "hold_model_routing", "books_from",
+)
 IMPORT_ACCOUNT_FIELDS = (
     "source", "source_account", "label", "starts_on", "ends_on", "monarch_account",
     "enabled", "ledgers",
@@ -6000,7 +6011,8 @@ BUSINESS_TAG = "business"
 MAX_LEDGER_ROUTES = 50
 _MAX_SOURCE_ACCOUNT_CHARS = 200
 _ISO_DATE_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
-_BOOKING_STATES = ("booked", "held", "removed", "diverged")
+# The copy of `core/intake.py`'s BOOKING_STATES; `core/intake` imports this module.
+_BOOKING_STATES = ("booked", "held", "removed", "diverged", "legacy", "excluded")
 
 
 def _routes_naming_tag(conn: sqlite3.Connection, name: str) -> list[str]:
@@ -6027,11 +6039,27 @@ def _route_dict(row: sqlite3.Row) -> dict:
         "default_contra": row["default_contra"],
         "hold_model_routing": bool(row["hold_model_routing"]),
         "archived_at": row["archived_at"],
+        "books_from": row["books_from"],
+        "adopts_profile": row["adopts_profile"],
     }
 
 
 def _settings_dict(row: sqlite3.Row) -> dict:
     return {**_route_dict(row), "sort": row["sort"]}
+
+
+def _lookback_days(conn: sqlite3.Connection) -> tuple[int, dict[str, int]]:
+    """The global Monarch lookback, and each profile's own where it sets one."""
+    configured = _kv_all(conn, "monarch_settings").get("sync.lookback_days", 30)
+    default = configured if isinstance(configured, int) and not isinstance(configured, bool) else 30
+    per_profile = {
+        row["name"]: int(row["lookback_days"]) for row in conn.execute(
+            "SELECT name, lookback_days FROM monarch_profiles "
+            "WHERE id != ? AND lookback_days IS NOT NULL",
+            (GLOBAL_PROFILE_ID,),
+        )
+    }
+    return default, per_profile
 
 
 def _settings_rows(conn: sqlite3.Connection) -> list[sqlite3.Row]:
@@ -6089,6 +6117,12 @@ def _validate_route(
         )
     else:
         tag = ""
+    books_from: dict = {}
+    if "books_from" in raw:
+        try:
+            books_from["books_from"] = _account_date(raw["books_from"], "books_from")
+        except ValueError as exc:
+            raise category_model.with_field(exc, f"{path}.books_from") from None
     contra = raw.get("default_contra", "")
     if contra in (None, ""):
         if takes == "tagged":
@@ -6105,7 +6139,7 @@ def _validate_route(
     )
     return {
         "ledger": ledger, "takes": takes, "tag": tag,
-        "default_contra": contra, "hold_model_routing": hold,
+        "default_contra": contra, "hold_model_routing": hold, **books_from,
     }
 
 
@@ -6126,8 +6160,9 @@ def validate_ledger_routes(
     clean: list[dict] = []
     for index, raw in enumerate(routes):
         route = _validate_route(raw, index, tag_names, seen)
+        before = unchanged.get(route["ledger"])
         if known is not None and route["ledger"] not in known and (
-            unchanged.get(route["ledger"]) != route
+            before is None or {key: before[key] for key in route} != route
         ):
             raise category_model.with_field(
                 ValueError("no ledger has this name"), f"routes[{index}].ledger",
@@ -6149,10 +6184,20 @@ def list_ledger_routes(db_path: Path | str) -> list[dict]:
 
 
 def list_ledger_settings(db_path: Path | str) -> list[dict]:
-    """Every ledger settings row, `none` included, by `(sort, ledger)`."""
+    """Every ledger settings row, `none` included, by `(sort, ledger)`.
+
+    Each carries `lookback_days`, the Monarch lookback of the profile it
+    adopts (the global one when it adopts none), which the intake's grace
+    before `books_from` is reckoned from.
+    """
     init_db(db_path)
     with _connect(db_path) as conn:
-        return [_settings_dict(row) for row in _settings_rows(conn)]
+        default, per_profile = _lookback_days(conn)
+        return [
+            {**_settings_dict(row),
+             "lookback_days": per_profile.get(row["adopts_profile"], default)}
+            for row in _settings_rows(conn)
+        ]
 
 
 def _next_sort(conn: sqlite3.Connection) -> int:
@@ -6225,7 +6270,51 @@ def replace_ledger_routes(
                 (route["takes"], route["tag"], route["default_contra"],
                  int(route["hold_model_routing"]), route["ledger"]),
             )
+            if "books_from" in route:
+                conn.execute(
+                    "UPDATE ledger_routes SET books_from = ? WHERE ledger = ?",
+                    (route["books_from"], route["ledger"]),
+                )
         return _list_routes(conn)
+
+
+def set_ledger_cutover(
+    db_path: Path | str, ledger: Any, *, books_from: Any, adopts_profile: Any = "",
+) -> dict:
+    """Set a routing ledger's `books_from` and the profile it adopts, together.
+
+    `books_from` is a date or None; `adopts_profile` is a Monarch profile's
+    name or ''. Raises `UnknownLedgerError` when the ledger has no route
+    (`all` or `tagged`), and `ValueError` with `field` for a bad value.
+    Returns the route.
+    """
+    key = str(ledger or "").strip().lower()
+    cutover = _account_date(books_from, "books_from")
+    if not isinstance(adopts_profile, str):
+        raise category_model.with_field(
+            ValueError("adopts_profile is a Monarch profile's name"), "adopts_profile",
+        )
+    init_db(db_path)
+    with _connect(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        found = conn.execute(
+            "SELECT 1 FROM ledger_routes WHERE ledger = ? AND takes IN ('all', 'tagged')",
+            (key,),
+        ).fetchone()
+        if found is None:
+            raise UnknownLedgerError(f"no route for a ledger named {key or '(empty)'}")
+        if adopts_profile and conn.execute(
+            "SELECT 1 FROM monarch_profiles WHERE id != ? AND name = ?",
+            (GLOBAL_PROFILE_ID, adopts_profile),
+        ).fetchone() is None:
+            raise category_model.with_field(
+                ValueError("no Monarch profile has this name"), "adopts_profile",
+            )
+        conn.execute(
+            "UPDATE ledger_routes SET books_from = ?, adopts_profile = ? WHERE ledger = ?",
+            (cutover, adopts_profile, key),
+        )
+        return _settings_row(conn, key)
 
 
 # -----------------------------------------------------------------------------
@@ -6464,6 +6553,7 @@ def unarchive_ledger(db_path: Path | str, ledger: Any, *, known_ledgers) -> dict
             return {
                 "ledger": key, "takes": "none", "tag": "", "default_contra": "",
                 "hold_model_routing": True, "archived_at": None, "sort": None,
+                "books_from": None, "adopts_profile": "",
             }
         return _settings_dict(row)
 
