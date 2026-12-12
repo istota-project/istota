@@ -38,6 +38,10 @@ CREATE TABLE IF NOT EXISTS monarch_synced_transactions (
     src_account TEXT,
     src_source TEXT,
     rule_ids TEXT,
+    -- The payee and statement text as the source sent them; `merchant` is
+    -- the payee as booked, after any rename rule.
+    src_payee TEXT,
+    src_description TEXT,
     -- A v2 classification's output: the category and the tags it booked.
     category_id INTEGER,
     tags_out TEXT,
@@ -300,6 +304,8 @@ def _migrate_monarch_synced_columns(conn: sqlite3.Connection) -> None:
             "rule_ids": "TEXT",
             "category_id": "INTEGER",
             "tags_out": "TEXT",
+            "src_payee": "TEXT",
+            "src_description": "TEXT",
         },
         commit=True,
     )
@@ -360,9 +366,9 @@ def track_monarch_transactions_batch(
                 monarch_transaction_id, tags_json, amount, merchant,
                 posted_account, contra_account, txn_date, content_hash, profile,
                 src_category, src_account, src_source, rule_ids,
-                category_id, tags_out
+                category_id, tags_out, src_payee, src_description
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT (monarch_transaction_id, profile) DO UPDATE SET
                 tags_json = excluded.tags_json,
                 amount = excluded.amount,
@@ -376,7 +382,9 @@ def track_monarch_transactions_batch(
                 src_source = excluded.src_source,
                 rule_ids = excluded.rule_ids,
                 category_id = excluded.category_id,
-                tags_out = excluded.tags_out
+                tags_out = excluded.tags_out,
+                src_payee = excluded.src_payee,
+                src_description = excluded.src_description
             """,
             (
                 txn["id"],
@@ -394,6 +402,8 @@ def track_monarch_transactions_batch(
                 txn.get("rule_ids"),
                 txn.get("category_id"),
                 txn.get("tags_out"),
+                txn.get("src_payee"),
+                txn.get("src_description"),
             ),
         )
         count += cursor.rowcount
@@ -553,8 +563,10 @@ def get_recent_source_rows(conn: sqlite3.Connection, *, limit: int = 500) -> lis
 
     The rule editor's preview runs an unsaved rule over these, so only what
     a row stores can be matched: notes, subcategory and type were never kept.
-    No original statement text is stored either, so `description` is the
-    merchant, the same fallback the sync path takes. `raw` carries the
+    `payee` and `description` are the source's values (`src_payee`,
+    `src_description`), never the booked payee in `merchant`, because rule
+    conditions see source values only; a row synced before those columns
+    falls back to `merchant`. `raw` carries the
     `posted_account` and `source` the preview's examples show.
 
     Rows with neither a source category nor a source account are left out, as
@@ -574,7 +586,8 @@ def get_recent_source_rows(conn: sqlite3.Connection, *, limit: int = 500) -> lis
     rows = conn.execute(
         """
         SELECT monarch_transaction_id, tags_json, amount, merchant,
-               posted_account, txn_date, src_category, src_account, src_source
+               posted_account, txn_date, src_category, src_account, src_source,
+               src_payee, src_description
         FROM monarch_synced_transactions
         WHERE recategorized_at IS NULL
           AND (src_category IS NOT NULL OR src_account IS NOT NULL)
@@ -598,11 +611,12 @@ def get_recent_source_rows(conn: sqlite3.Connection, *, limit: int = 500) -> lis
             tags = []
         if not isinstance(tags, list):
             tags = []
-        merchant = row["merchant"] or ""
+        payee = row["src_payee"] or row["merchant"] or ""
+        description = row["src_description"] or payee
         out.append(NormalizedTransaction(
             date=txn_date,
             amount=amount,
-            payee=merchant,
+            payee=payee,
             category=row["src_category"] or "",
             account_name=row["src_account"] or "",
             tags=[tag for tag in tags if isinstance(tag, str)],
@@ -611,7 +625,7 @@ def get_recent_source_rows(conn: sqlite3.Connection, *, limit: int = 500) -> lis
                 "posted_account": row["posted_account"],
                 "source": row["src_source"] or "",
             },
-            description=merchant,
+            description=description,
         ))
     return out
 

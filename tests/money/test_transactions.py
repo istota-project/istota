@@ -3211,6 +3211,9 @@ class TestSyncMonarchV2:
         assert row["posted_account"] == "Expenses:Business:Software"
         # The payee as booked, so the reconciliation finds the entry.
         assert row["merchant"] == "GitHub"
+        # What the source sent, which the editor preview matches against.
+        assert row["src_payee"] == "Github Inc"
+        assert row["src_description"] == "GITHUB *SPONSORS 4471"
         assert row["src_category"] == "Software"
         assert result["imported"][0]["payee"] == "GitHub"
 

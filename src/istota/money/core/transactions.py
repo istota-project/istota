@@ -257,10 +257,6 @@ def _normalize_monarch_txn(txn: dict) -> NormalizedTransaction | None:
         return None
 
     merchant = txn.get("merchant", {}).get("name", "") or txn.get("name", "Unknown")
-    # `plaidName` is the statement text the bank sent, the field the GraphQL
-    # query in `_vendor/monarch_client` asks for; a row without one (manual
-    # entries) matches `description` conditions on the merchant instead.
-    statement = txn.get("plaidName")
     return NormalizedTransaction(
         date=txn_date,
         amount=float(txn.get("amount", 0)),
@@ -271,8 +267,16 @@ def _normalize_monarch_txn(txn: dict) -> NormalizedTransaction | None:
         tags=[t.get("name", "") for t in txn.get("tags", [])],
         source_id=txn.get("id", ""),
         raw=txn,
-        description=statement if isinstance(statement, str) and statement else merchant,
+        description=_monarch_description(txn, merchant),
     )
+
+
+def _monarch_description(txn: dict, merchant: str) -> str:
+    """`plaidName` is the statement text the bank sent, the field the GraphQL
+    query in `_vendor/monarch_client` asks for; a row without one (manual
+    entries) matches `description` conditions on the merchant instead."""
+    statement = txn.get("plaidName")
+    return statement if isinstance(statement, str) and statement else merchant
 
 
 @dataclass(frozen=True)
@@ -1507,6 +1511,8 @@ def sync_monarch(
                 "src_category": category,
                 "src_account": account_name,
                 "src_source": "monarch-api",
+                "src_payee": merchant,
+                "src_description": _monarch_description(txn, merchant),
                 "rule_ids": rule_ids,
                 "category_id": category_id,
                 "tags_out": tags_out,

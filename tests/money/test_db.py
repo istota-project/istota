@@ -847,6 +847,19 @@ class TestRecentSourceRows:
             rows = get_recent_source_rows(conn)
         assert {r.description for r in rows} == {"Corner Cafe", "Refund Co"}
 
+    def test_payee_and_description_are_the_source_values_not_the_booked_payee(self, db):
+        """A rename rule changes `merchant`; conditions see the source values."""
+        with get_db(db) as conn:
+            track_monarch_transactions_batch(conn, [
+                {"id": "r", "amount": -12, "merchant": "GitHub",
+                 "src_payee": "Github Inc", "src_description": "GITHUB *SPONSORS 4471",
+                 "txn_date": "2026-07-03", "src_category": "Software"},
+            ])
+        with get_db(db) as conn:
+            row = get_recent_source_rows(conn)[0]
+        assert row.payee == "Github Inc"
+        assert row.description == "GITHUB *SPONSORS 4471"
+
     def test_a_row_with_only_an_account_is_kept_with_an_empty_category(self, db):
         self._seed(db)
         with get_db(db) as conn:
