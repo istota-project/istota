@@ -23,12 +23,15 @@ calendar body, are expanded by the same function.
 from __future__ import annotations
 
 import hashlib
+import heapq
+import itertools
 import logging
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, time, timedelta, timezone, tzinfo
 from urllib.parse import urlsplit, urlunsplit
 
+from istota.lib.timezones import is_valid_timezone, offset_name
 from istota.sandbox import guarded_http, net_guard
 from istota.sharing import sources
 
@@ -41,6 +44,13 @@ MAX_REDIRECTS = 3
 FETCH_TIMEOUT_SECONDS = 30.0
 FETCH_DEADLINE_SECONDS = 90.0
 MAX_OCCURRENCES = 2000
+# Occurrences generated before the window: expansion walks a rule from
+# DTSTART at about 3 µs an occurrence (counting it, then expanding it). A
+# daily series from 1900 is 46,365 of them; one from year 1, 739,960. One
+# series may walk MAX_WALKED_PER_SERIES and one listing MAX_WALKED, so one
+# series that began centuries ago does not cut the rest.
+MAX_WALKED_PER_SERIES = 50_000
+MAX_WALKED = 200_000
 # The longest an erroring feed waits between tries: a provider that is down
 # for a week is asked once a day, not every quarter hour.
 MAX_BACKOFF_MINUTES = 24 * 60
@@ -76,6 +86,13 @@ class FeedEvent:
     all_day: bool
     timezone: str | None
     recurring: bool = False
+
+
+@dataclass
+class WalkBudget:
+    """What is left of `MAX_WALKED` for one listing; pass one to every `expand` call it makes."""
+
+    remaining: int = field(default_factory=lambda: MAX_WALKED)
 
 
 @dataclass
@@ -153,6 +170,65 @@ def _parse(raw: bytes):
     if getattr(calendar, "name", "") != "VCALENDAR":
         raise ValueError("not a calendar")
     return calendar
+
+
+ZONED_PROPERTIES = ("DTSTART", "DTEND", "RECURRENCE-ID", "RDATE", "EXDATE")
+
+
+def recurrence_id_unreadable(vevent) -> bool:
+    """Whether icalendar dropped a ``RECURRENCE-ID`` it could not parse, which leaves the VEVENT looking like a master."""
+    return any(name == "RECURRENCE-ID" for name, _ in getattr(vevent, "errors", None) or ())
+
+
+def drop_unplaceable(calendar) -> None:
+    """Remove every VEVENT whose ``RECURRENCE-ID`` did not parse: a broken override, never a master."""
+    for component in calendar.walk():
+        component.subcomponents = [
+            c for c in component.subcomponents
+            if not (c.name == "VEVENT" and recurrence_id_unreadable(c))
+        ]
+
+
+def _public_zone(tzid: str) -> bool:
+    """Whether icalendar resolves ``tzid`` from a zone database rather than the sender's VTIMEZONE."""
+    from icalendar.timezone.windows_to_olson import WINDOWS_TO_OLSON
+
+    clean = tzid.strip("/")
+    return is_valid_timezone(clean) or is_valid_timezone(tzid) or clean in WINDOWS_TO_OLSON
+
+
+def private_zones(calendar):
+    """``calendar`` with each sender-defined VTIMEZONE renamed by its content, re-parsed; itself when it has none.
+
+    icalendar caches a VTIMEZONE by TZID for the whole process, first
+    definition winning, so two senders' "Customized Time Zone" would share
+    one offset. A content-derived TZID keeps them apart and stays the same
+    for the same zone sent again. `itip` stores invitations under it, and
+    `expand` applies it to every body it reads, feeds included.
+    """
+    from icalendar import Calendar
+
+    renamed: dict[str, str] = {}
+    for vtimezone in calendar.walk("VTIMEZONE"):
+        tzid = str(vtimezone.get("TZID", "") or "")
+        if not tzid or tzid in renamed or _public_zone(tzid):
+            continue
+        digest = hashlib.sha256(vtimezone.to_ical()).hexdigest()[:12]
+        renamed[tzid] = f"{tzid}-{digest}"
+    if not renamed:
+        return calendar
+    for vtimezone in calendar.walk("VTIMEZONE"):
+        tzid = str(vtimezone.get("TZID", "") or "")
+        if tzid in renamed:
+            vtimezone["TZID"] = renamed[tzid]
+    for vevent in calendar.walk("VEVENT"):
+        for name in ZONED_PROPERTIES:
+            raw = vevent.get(name)
+            for item in raw if isinstance(raw, list) else [raw]:
+                params = getattr(item, "params", None)
+                if params and str(params.get("TZID", "")) in renamed:
+                    params["TZID"] = renamed[str(params["TZID"])]
+    return Calendar.from_ical(calendar.to_ical())
 
 
 def validate_feed(raw: bytes) -> FeedInfo:
@@ -449,12 +525,19 @@ def _as_reference(value, reference: datetime) -> datetime:
 
 
 def _zone_name(prop, value: datetime) -> str | None:
+    """The zone a timed occurrence is named by: its TZID where a zone database loads it, else its offset.
+
+    A sender-defined zone (an Outlook "Customized Time Zone", or one
+    `private_zones` renamed) loads nowhere else, so its offset at this
+    occurrence is the name the calendar skill can read, as on the CalDAV path.
+    """
     tzid = prop.params.get("TZID") if hasattr(prop, "params") else None
-    if tzid:
-        return str(tzid)
     if value.tzinfo is None:
-        return None
-    return _display_name(value.tzinfo)
+        return str(tzid) if tzid else None
+    name = str(tzid) if tzid else _display_name(value.tzinfo)
+    if not is_valid_timezone(name) and value.utcoffset() is not None:
+        return offset_name(value.utcoffset())
+    return name
 
 
 def _text(component, name: str) -> str | None:
@@ -525,48 +608,206 @@ def is_cancelled(component) -> bool:
     return str(component.get("STATUS", "") or "").strip().upper() == "CANCELLED"
 
 
+def _rule(text: str, first: datetime):
+    from dateutil.rrule import rrulestr
+
+    try:
+        return rrulestr(text, dtstart=first)
+    except (ValueError, TypeError, OverflowError):
+        pass
+    # An UNTIL in a form DTSTART's does not take; without it the count can only be higher.
+    kept = [part for part in text.split(";") if not part.strip().upper().startswith("UNTIL=")]
+    try:
+        return rrulestr(";".join(kept), dtstart=first)
+    except (ValueError, TypeError, OverflowError):
+        return None
+
+
+def _instant(value, reference: datetime) -> datetime:
+    """``value`` (a date or datetime) as a point that sorts across zones: in UTC where it has one."""
+    moment = _as_reference(value, reference)
+    return moment.astimezone(timezone.utc) if moment.tzinfo is not None else moment
+
+
+def _sequence(component) -> int:
+    try:
+        return int(component.get("SEQUENCE", -1))
+    except (TypeError, ValueError):
+        return -1
+
+
+def _masters(calendar) -> list:
+    """The VEVENT `recurring_ical_events` expands a rule from, per UID: no RECURRENCE-ID, the first highest SEQUENCE.
+
+    An override's own RRULE is never expanded, so it is not counted.
+    """
+    chosen: dict[str, object] = {}
+    for component in calendar.walk("VEVENT"):
+        if "RRULE" not in component or "RECURRENCE-ID" in component:
+            continue
+        uid = str(component.get("UID", ""))
+        if uid not in chosen or _sequence(component) > _sequence(chosen[uid]):
+            chosen[uid] = component
+    return list(chosen.values())
+
+
+def _walk_to(master, start: datetime, cap: int) -> tuple[int, list, list]:
+    """Walk ``master``'s rules to ``start`` with dateutil, counting no further than ``cap + 1``.
+
+    Returns the count, the rules that make no occurrence at all and have no
+    UNTIL, and one iterator per rule positioned at its first occurrence at
+    or after ``start``, as `_instant` points. RDATEs are not counted: there
+    are only as many as the body holds.
+    """
+    dtstart = master.get("DTSTART")
+    if dtstart is None:
+        return 0, [], []
+    first = dtstart.dt
+    if not isinstance(first, datetime):
+        first = datetime.combine(first, time.min)
+    reference = _as_reference(start, first)
+    raw = master.get("RRULE")
+    walked = 0
+    barren = []
+    heads = []
+    for recur in raw if isinstance(raw, list) else [raw]:
+        rule = _rule(recur.to_ical().decode(), first)
+        if rule is None:
+            continue
+        occurrences = iter(rule)
+        made = 0
+        try:
+            for occurrence in occurrences:
+                if occurrence >= reference:
+                    heads.append(_instant(o, start) for o in itertools.chain([occurrence], occurrences))
+                    break
+                walked += 1
+                made += 1
+                if walked > cap:
+                    break
+            else:
+                if not made and "UNTIL" not in recur:
+                    barren.append(recur)
+        except (ValueError, TypeError, OverflowError):
+            continue
+        if walked > cap:
+            break
+    return walked, barren, heads
+
+
+def _drop_rules(component, rules: list) -> None:
+    """Remove ``rules`` from ``component``'s RRULEs."""
+    raw = component.get("RRULE")
+    kept = [recur for recur in (raw if isinstance(raw, list) else [raw]) if not any(recur is r for r in rules)]
+    del component["RRULE"]
+    if kept:
+        component["RRULE"] = kept if len(kept) > 1 else kept[0]
+
+
+def _plan(calendar, start: datetime, end: datetime, walk: WalkBudget, room: int) -> tuple[datetime, bool]:
+    """Bound what expanding ``calendar`` between ``start`` and ``end`` will cost; the stop and whether a series was cut.
+
+    Each series' walk to ``start`` is counted, in body order, and a series
+    past `MAX_WALKED_PER_SERIES` or what ``walk`` has left is left out,
+    charged what counting it walked. The stop is ``end``, or the start of
+    the occurrence after the first ``room`` in the window, so a dense rule
+    over a long window is never built whole. A rule matching no date at
+    all (``BYMONTH=2;BYMONTHDAY=30``) makes dateutil walk to year 9999
+    without yielding, which nothing here can stop; it is dropped once
+    counted, so it is walked once rather than twice.
+    """
+    over: set[str] = set()
+    heads = []
+    for master in _masters(calendar):
+        cap = min(walk.remaining, MAX_WALKED_PER_SERIES)
+        walked, barren, positioned = _walk_to(master, start, cap)
+        walk.remaining = max(walk.remaining - walked, 0)
+        if walked > cap:
+            over.add(str(master.get("UID", "")))
+            continue
+        if barren:
+            _drop_rules(master, barren)
+        heads.extend(positioned)
+    if over:
+        for holder in calendar.walk():
+            holder.subcomponents = [
+                c for c in holder.subcomponents
+                if not (c.name == "VEVENT" and str(c.get("UID", "")) in over)
+            ]
+    stop = _instant(end, start)
+    counted = 0
+    try:
+        for moment in heapq.merge(*heads):
+            if moment >= stop:
+                break
+            counted += 1
+            if counted > room:
+                stop = moment
+                break
+    except (ValueError, TypeError, OverflowError):
+        pass
+    return stop, bool(over)
+
+
 def expand(raw: bytes, start: datetime, end: datetime, *,
            limit: int = MAX_OCCURRENCES,
-           display_zone: tzinfo | None = None) -> tuple[list[FeedEvent], bool]:
+           display_zone: tzinfo | None = None,
+           walk: WalkBudget | None = None) -> tuple[list[FeedEvent], bool]:
     """The occurrences starting before ``end`` that are under way at or after ``start``.
 
-    Recurrences are expanded lazily from each ``DTSTART``, so the cost is
-    the occurrences before ``start`` plus at most ``limit`` after it: a dense
-    rule that began long ago is slow however small the window, which is why
-    `itip` stores no sub-daily rule. The second value says the cut was
-    reached. A body that no longer parses reads as no events. An all-day
+    A rule is expanded from its ``DTSTART``, so the cost is the occurrences
+    before ``start`` plus those in the window, and `_plan` bounds both
+    before anything is expanded: the walk before the window per series and
+    by ``walk``, one `WalkBudget` per listing (a fresh one when None), and
+    the window to the first ``limit`` occurrences and a cancelled run's
+    worth more. The window is then expanded in one pass, since the
+    library's ``after()`` walks a rule's history again for every step it
+    takes. A series cut, or a window shortened, reads as cut, and so does
+    reaching ``limit``: the second value says a cut was reached. A body
+    that no longer parses reads as no events. An all-day
     event is kept only on the dates the window covers, as the CalDAV path
     does, so a UTC offset cannot pull in the next day's. A ``STATUS:CANCELLED``
     occurrence is left out; past ``MAX_OCCURRENCES`` of those in a row the
     listing ends as cut, so a dense cancelled run is bounded too.
 
+    Every body gets the invitation path's guards first: a VEVENT whose
+    RECURRENCE-ID did not parse is dropped (`drop_unplaceable`), and a
+    sender-defined VTIMEZONE is renamed by its content (`private_zones`),
+    since icalendar caches zones by TZID for the whole process, first
+    definition winning. A sub-daily rule is kept, unlike `itip`'s: a feed is
+    the user's choice, and `_plan` bounds what it costs.
+
     With ``display_zone``, a timed occurrence with a zone is converted to it
-    and named by it; floating and all-day ones are left as written. The
-    conversion is here because a TZID from the sender's own VTIMEZONE is
-    not a name a zone database loads: icalendar builds its ``tzinfo`` from
-    the VTIMEZONE and caches it by TZID for the whole process, first
-    definition winning, so `itip` stores such a zone under a TZID derived
-    from its content.
+    and named by it; floating and all-day ones are left as written. Without
+    it, a zone no database loads is named by its offset (`_zone_name`).
     """
+    if walk is None:
+        walk = WalkBudget()
     try:
         calendar = _parse(raw)
+        drop_unplaceable(calendar)
+        calendar = private_zones(calendar)
+        series = _series_uids(calendar)
+        stop, truncated = _plan(calendar, start, end, walk, limit + MAX_OCCURRENCES + 1)
         import recurring_ical_events
         query = recurring_ical_events.of(calendar, components=["VEVENT"])
-        series = _series_uids(calendar)
     except Exception:
         return [], False
+    if stop < _instant(end, start):
+        truncated = True
     first_day = start.date()
     last_day = end.date()
     events: list[FeedEvent] = []
-    truncated = False
     skipped = 0
     try:
-        for component in query.after(start):
+        found = query.between(start, stop)
+        found.sort(key=lambda c: _instant(c["DTSTART"].dt, start) if "DTSTART" in c else stop)
+        for component in found:
             dtstart = component.get("DTSTART")
             if dtstart is None:
                 continue
             value = dtstart.dt
-            if _as_reference(value, end) >= end:
+            if _instant(value, start) >= stop:
                 break
             if not isinstance(value, datetime):
                 dtend = component.get("DTEND")
