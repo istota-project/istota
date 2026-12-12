@@ -1145,3 +1145,290 @@ class TestMultilineNote:
         assert result["status"] == "ok", result
         assert b'"Team lunch\r\nwith the Acme folks"\n  edited:' in ledger.read_bytes()
         assert b'"late\rshift"\n  id:' in ledger.read_bytes()
+
+
+# ---------------------------------------------------------------------------
+# replace_entry / remove_entry / apply_entry_changes: the import store's writers
+# ---------------------------------------------------------------------------
+
+_HEAD = (
+    'option "operating_currency" "USD"\n'
+    "2024-01-01 open Assets:Bank:Checking\n"
+    "2024-01-01 open Expenses:Food:Coffee\n"
+    "2024-01-01 open Expenses:Food:Restaurants\n"
+    "; a comment the writers must keep\n"
+)
+_FIRST = (
+    '2024-02-01 * "Acme" "Coffee" #personal\n'
+    '  id: "imp-1"\n'
+    '  import-ref: "fidelity-fullview-csv:1"\n'
+    "  Expenses:Food:Coffee  5.00 USD\n"
+    "  Assets:Bank:Checking\n"
+)
+_SECOND = (
+    '2024-02-02 * "Bistro" "Lunch"\n'
+    '  id: "imp-2"\n'
+    '  import-ref: "fidelity-fullview-csv:2"\n'
+    "  Expenses:Food:Restaurants  12.00 USD\n"
+    "  Assets:Bank:Checking\n"
+)
+_TAIL = "\n; trailing remark\n"
+_EDITED_FIRST = _FIRST.replace('  id: "imp-1"\n', '  id: "imp-1"\n  edited: "2024-03-01"\n')
+
+
+def _store_ledger(tmp_path: Path, first: str = _FIRST, second: str = _SECOND) -> Path:
+    ledger = tmp_path / "main.beancount"
+    ledger.write_text(_HEAD + "\n" + first + "\n" + second + _TAIL)
+    return ledger
+
+
+def _entry(txn_id: str, ref: str, account: str = "Expenses:Food:Restaurants",
+           payee: str = "Acme") -> str:
+    from decimal import Decimal
+
+    return format_beancount_transaction(
+        txn_date=date(2024, 2, 1), payee=payee, narration="Coffee",
+        posting_account=account, contra_account="Assets:Bank:Checking",
+        amount=Decimal("-5.00"), metadata={"id": txn_id, "import-ref": ref},
+    )
+
+
+def _backups(ledger: Path) -> list:
+    folder = ledger.parent / "backups"
+    return sorted(folder.iterdir()) if folder.exists() else []
+
+
+class TestReplaceEntry:
+    def test_rewrites_in_place_and_keeps_every_other_byte(self, tmp_path):
+        from istota.money.core.edit import replace_entry
+        from istota.money.core.ledger import run_bean_check
+
+        ledger = _store_ledger(tmp_path)
+        new = _entry("imp-1", "fidelity-fullview-csv:1", payee="Acme Roasters")
+        result = replace_entry(ledger, "imp-1", new)
+        assert result == {"status": "ok", "changed": True}
+        assert ledger.read_text() == _HEAD + "\n" + new + "\n" + "\n" + _SECOND + _TAIL
+        ok, errors = run_bean_check(ledger)
+        assert ok, errors
+        assert len(_backups(ledger)) == 1
+
+    def test_the_same_text_writes_nothing(self, tmp_path):
+        from istota.money.core.edit import replace_entry
+
+        ledger = _store_ledger(tmp_path)
+        before = ledger.read_bytes()
+        result = replace_entry(ledger, "imp-1", _FIRST.rstrip("\n"))
+        assert result == {"status": "ok", "changed": False}
+        assert ledger.read_bytes() == before
+        assert _backups(ledger) == []
+
+    def test_refuses_an_entry_the_user_edited(self, tmp_path):
+        from istota.money.core.edit import replace_entry
+
+        ledger = _store_ledger(tmp_path, first=_EDITED_FIRST)
+        before = ledger.read_bytes()
+        result = replace_entry(ledger, "imp-1", _entry("imp-1", "fidelity-fullview-csv:1"))
+        assert result["status"] == "diverged"
+        assert ledger.read_bytes() == before
+
+    def test_refuses_a_duplicate_id(self, tmp_path):
+        from istota.money.core.edit import replace_entry
+
+        ledger = _store_ledger(tmp_path, second=_SECOND.replace("imp-2", "imp-1"))
+        before = ledger.read_bytes()
+        result = replace_entry(ledger, "imp-1", _entry("imp-1", "fidelity-fullview-csv:1"))
+        assert result["status"] == "error"
+        assert "ambiguous" in result["error"].lower()
+        assert ledger.read_bytes() == before
+
+    def test_an_id_not_in_the_ledger_is_missing(self, tmp_path):
+        from istota.money.core.edit import replace_entry
+
+        ledger = _store_ledger(tmp_path)
+        before = ledger.read_bytes()
+        result = replace_entry(ledger, "gone", _entry("gone", "fidelity-fullview-csv:9"))
+        assert result["status"] == "missing"
+        assert ledger.read_bytes() == before
+
+    def test_text_carrying_another_id_is_refused(self, tmp_path):
+        from istota.money.core.edit import replace_entry
+
+        ledger = _store_ledger(tmp_path)
+        before = ledger.read_bytes()
+        result = replace_entry(ledger, "imp-1", _entry("imp-other", "fidelity-fullview-csv:1"))
+        assert result["status"] == "error"
+        assert ledger.read_bytes() == before
+
+    def test_a_failed_check_restores_the_file(self, tmp_path):
+        from istota.money.core.edit import replace_entry
+
+        ledger = _store_ledger(tmp_path)
+        before = ledger.read_bytes()
+        # An account the ledger never opened fails bean-check.
+        bad = _entry("imp-1", "fidelity-fullview-csv:1", account="Expenses:Never:Opened")
+        result = replace_entry(ledger, "imp-1", bad)
+        assert result["status"] == "error"
+        assert result["validation_errors"]
+        assert ledger.read_bytes() == before
+
+    def test_finds_an_entry_in_an_included_file(self, tmp_path):
+        from istota.money.core.edit import replace_entry
+
+        (tmp_path / "transactions").mkdir()
+        included = tmp_path / "transactions" / "2024.beancount"
+        included.write_text(_FIRST)
+        ledger = tmp_path / "main.beancount"
+        ledger.write_text(_HEAD + 'include "transactions/2024.beancount"\n')
+        root_before = ledger.read_bytes()
+        new = _entry("imp-1", "fidelity-fullview-csv:1")
+        assert replace_entry(ledger, "imp-1", new)["status"] == "ok"
+        assert included.read_text() == new + "\n"
+        assert ledger.read_bytes() == root_before
+
+
+class TestRemoveEntry:
+    def test_removes_the_entry_and_one_separating_line(self, tmp_path):
+        from istota.money.core.edit import remove_entry
+        from istota.money.core.ledger import run_bean_check
+
+        ledger = _store_ledger(tmp_path)
+        result = remove_entry(ledger, "imp-2")
+        assert result == {"status": "ok", "changed": True}
+        assert ledger.read_text() == _HEAD + "\n" + _FIRST + _TAIL
+        ok, errors = run_bean_check(ledger)
+        assert ok, errors
+
+    def test_removing_the_first_keeps_the_rest_byte_for_byte(self, tmp_path):
+        from istota.money.core.edit import remove_entry
+
+        ledger = _store_ledger(tmp_path)
+        assert remove_entry(ledger, "imp-1")["status"] == "ok"
+        assert ledger.read_text() == _HEAD + "\n" + _SECOND + _TAIL
+
+    def test_an_entry_with_no_blank_line_before_takes_the_one_after(self, tmp_path):
+        from istota.money.core.edit import remove_entry
+
+        ledger = tmp_path / "main.beancount"
+        ledger.write_text(_HEAD + _FIRST + "\n\n" + _SECOND)
+        assert remove_entry(ledger, "imp-1")["status"] == "ok"
+        assert ledger.read_text() == _HEAD + "\n" + _SECOND
+
+    def test_refuses_an_entry_the_user_edited(self, tmp_path):
+        from istota.money.core.edit import remove_entry
+
+        ledger = _store_ledger(tmp_path, first=_EDITED_FIRST)
+        before = ledger.read_bytes()
+        assert remove_entry(ledger, "imp-1")["status"] == "diverged"
+        assert ledger.read_bytes() == before
+
+    def test_refuses_a_duplicate_id(self, tmp_path):
+        from istota.money.core.edit import remove_entry
+
+        ledger = _store_ledger(tmp_path, second=_SECOND.replace("imp-2", "imp-1"))
+        before = ledger.read_bytes()
+        result = remove_entry(ledger, "imp-1")
+        assert result["status"] == "error"
+        assert ledger.read_bytes() == before
+
+    def test_an_id_not_in_the_ledger_is_missing(self, tmp_path):
+        from istota.money.core.edit import remove_entry
+
+        ledger = _store_ledger(tmp_path)
+        before = ledger.read_bytes()
+        assert remove_entry(ledger, "gone")["status"] == "missing"
+        assert ledger.read_bytes() == before
+
+    def test_a_failed_check_restores_the_file(self, tmp_path, monkeypatch):
+        import istota.money.core.edit as edit_mod
+
+        ledger = _store_ledger(tmp_path)
+        before = ledger.read_bytes()
+        monkeypatch.setattr(edit_mod, "run_bean_check", lambda p: (False, ["boom"]))
+        result = edit_mod.remove_entry(ledger, "imp-1")
+        assert result["status"] == "error"
+        assert result["validation_errors"] == ["boom"]
+        assert ledger.read_bytes() == before
+
+
+class TestApplyEntryChanges:
+    def test_appends_opening_accounts(self, tmp_path):
+        from istota.money.core.edit import apply_entry_changes
+        from istota.money.core.ledger import run_bean_check
+
+        ledger = _store_ledger(tmp_path)
+        new = _entry("imp-3", "fidelity-fullview-csv:3", account="Expenses:Food:Bakery")
+        result = apply_entry_changes(
+            ledger, append=[("fidelity-fullview-csv:3", new)],
+            open_accounts=["Expenses:Food:Bakery", "Assets:Bank:Checking"],
+        )
+        assert result["status"] == "ok"
+        assert result["appended"] == ["fidelity-fullview-csv:3"]
+        assert result["opened"] == ["Expenses:Food:Bakery"]
+        text = ledger.read_text()
+        assert text.startswith(_HEAD + "\n" + _FIRST + "\n" + _SECOND + _TAIL)
+        assert text.endswith("\n" + new + "\n")
+        ok, errors = run_bean_check(ledger)
+        assert ok, errors
+
+    def test_an_entry_already_carrying_the_import_ref_is_adopted(self, tmp_path):
+        from istota.money.core.edit import apply_entry_changes
+
+        ledger = _store_ledger(tmp_path)
+        before = ledger.read_bytes()
+        result = apply_entry_changes(
+            ledger,
+            append=[("fidelity-fullview-csv:2", _entry("fresh", "fidelity-fullview-csv:2"))],
+        )
+        assert result["status"] == "ok"
+        assert result["adopted"] == {"fidelity-fullview-csv:2": "imp-2"}
+        assert result["appended"] == []
+        assert ledger.read_bytes() == before
+
+    def test_replace_remove_and_append_in_one_write(self, tmp_path):
+        from istota.money.core.edit import apply_entry_changes
+
+        ledger = _store_ledger(tmp_path)
+        replaced = _entry("imp-1", "fidelity-fullview-csv:1", payee="Acme Roasters")
+        added = _entry("imp-3", "fidelity-fullview-csv:3")
+        result = apply_entry_changes(
+            ledger,
+            replace={"imp-1": replaced},
+            remove=["imp-2"],
+            append=[("fidelity-fullview-csv:3", added)],
+        )
+        assert result["status"] == "ok"
+        assert result["entries"] == {"imp-1": "replaced", "imp-2": "removed"}
+        assert ledger.read_text() == (
+            _HEAD + "\n" + replaced + "\n" + _TAIL + "\n" + added + "\n"
+        )
+        assert len(_backups(ledger)) == 1
+
+    def test_a_failed_check_restores_everything(self, tmp_path):
+        from istota.money.core.edit import apply_entry_changes
+
+        ledger = _store_ledger(tmp_path)
+        before = ledger.read_bytes()
+        bad = _entry("imp-3", "fidelity-fullview-csv:3", account="Expenses:Never:Opened")
+        result = apply_entry_changes(
+            ledger, remove=["imp-1"], append=[("fidelity-fullview-csv:3", bad)],
+        )
+        assert result["status"] == "error"
+        assert result["validation_errors"]
+        assert ledger.read_bytes() == before
+
+    def test_refused_entries_leave_the_others_to_be_written(self, tmp_path):
+        from istota.money.core.edit import apply_entry_changes
+
+        ledger = _store_ledger(tmp_path, first=_EDITED_FIRST)
+        result = apply_entry_changes(ledger, remove=["imp-1", "imp-2", "gone"])
+        assert result["status"] == "ok"
+        assert result["entries"] == {
+            "imp-1": "diverged", "imp-2": "removed", "gone": "missing",
+        }
+        assert ledger.read_text() == _HEAD + "\n" + _EDITED_FIRST + _TAIL
+
+    def test_a_missing_ledger_is_an_error(self, tmp_path):
+        from istota.money.core.edit import apply_entry_changes
+
+        result = apply_entry_changes(tmp_path / "nope.beancount", remove=["imp-1"])
+        assert result["status"] == "error"
