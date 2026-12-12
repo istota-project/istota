@@ -3217,6 +3217,51 @@ class TestSyncMonarchV2:
         assert row["src_category"] == "Software"
         assert result["imported"][0]["payee"] == "GitHub"
 
+    def _synced_row(self, tmp_path, db_path):
+        ledger = tmp_path / "main.beancount"
+        ledger.write_text("")
+        rules, _ = load_import_rules(db_path, "main", "monarch-api")
+        conn = _conn(db_path)
+        try:
+            sync_monarch(
+                ledger, _v2_config(), db_conn=conn,
+                transactions=[_github_txn()], rules=rules,
+            )
+            conn.commit()
+            return conn.execute("SELECT * FROM monarch_synced_transactions").fetchone()
+        finally:
+            conn.close()
+
+    def test_no_category_is_recorded_when_a_book_override_decided_the_posting(self, tmp_path):
+        """The coverage card labels the account by the category; it must be
+        the category that booked it."""
+        db_path = _v2_db(tmp_path)
+        software = _software(db_path)
+        _github_rule(db_path, software["id"])
+        config_store.create_transaction_rule(
+            db_path, source="", priority=50,
+            conditions=[{"field": "category", "op": "iexact", "value": "Software"}],
+            actions=[{"type": "book", "ledger": "", "slot": "posting",
+                      "account": "Expenses:Mine"}],
+        )
+        row = self._synced_row(tmp_path, db_path)
+        assert row["posted_account"] == "Expenses:Mine"
+        assert row["category_id"] is None
+
+    def test_rule_ids_leave_out_rules_whose_only_effect_is_another_ledger(self, tmp_path):
+        db_path = _v2_db(tmp_path)
+        software = _software(db_path)
+        rule = _github_rule(db_path, software["id"])
+        other = config_store.create_transaction_rule(
+            db_path, source="",
+            conditions=[{"field": "account", "op": "iexact", "value": "Visa"}],
+            actions=[{"type": "book", "ledger": "business", "slot": "contra",
+                      "account": "Liabilities:Visa"}],
+        )
+        row = self._synced_row(tmp_path, db_path)
+        assert json.loads(row["rule_ids"]) == [rule["id"]]
+        assert other["id"] not in json.loads(row["rule_ids"])
+
     def test_a_ledger_skip_filters_only_that_profiles_ledger(self, tmp_path):
         db_path = _v2_db(tmp_path)
         config_store.create_transaction_rule(

@@ -1353,6 +1353,26 @@ def skipped_in(cls: Classification, ledger: str) -> bool:
     return cls.skip or ledger.lower() in cls.skip_ledgers
 
 
+def posting_overridden(cls: Classification, ledger: str) -> bool:
+    """Whether a `book` action, not the category, decides `ledger`'s posting."""
+    return _booked(cls.book, ledger.lower(), "posting") is not None
+
+
+def hit_applies_to(slot: str, ledger: str) -> bool:
+    """Whether a filled slot has any effect on a run for `ledger`.
+
+    `book:<ledger>:<slot>` and `skip:<ledger>` act in one ledger only; every
+    other slot (payee, category, notes, tags, and the ledger-less forms)
+    acts in all of them.
+    """
+    kind, _, rest = slot.partition(":")
+    if kind == "skip" and rest:
+        return rest == ledger.lower()
+    if kind == "book":
+        return rest.partition(":")[0] in ("", ledger.lower())
+    return True
+
+
 def _booked(book: Mapping[tuple[str, str], str], ledger_key: str, slot: str) -> str | None:
     account = book.get((ledger_key, slot))
     if account is None:

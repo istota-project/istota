@@ -349,13 +349,29 @@ def missing_category_warning(cls, categories) -> str | None:
     return f"rule {rule_id} names missing category {cls.category_id}"
 
 
-def classification_rule_ids(cls) -> list[int]:
-    """The rules that filled a slot, once each, in evaluation order."""
+def classification_rule_ids(cls, ledger: str) -> list[int]:
+    """The rules that filled a slot acting in `ledger`, once each, in evaluation order.
+
+    The classification is ledger-neutral, so a rule whose only effect is in
+    another ledger is left out, as v1's `rule_ids` held only its run's scope.
+    """
+    from .rules import hit_applies_to
+
     seen: list[int] = []
     for hit in cls.hits:
-        if hit.rule_id not in seen:
+        if hit.rule_id not in seen and hit_applies_to(hit.slot, ledger):
             seen.append(hit.rule_id)
     return seen
+
+
+def booked_category_id(cls, ledger: str) -> int | None:
+    """The category that booked `ledger`'s posting, or None when a `book`
+    override decided it; the coverage card labels the account by this."""
+    from .rules import posting_overridden
+
+    if posting_overridden(cls, ledger):
+        return None
+    return cls.category_id
 
 
 def dedup_hashes(txn_date: str, amount: float, source_payee: str, booked_payee: str) -> list[str]:
@@ -1451,9 +1467,9 @@ def sync_monarch(
             payee = cls.payee or merchant
             narration = cls.notes or narration
             tags = cls.tags
-            category_id = cls.category_id
+            category_id = booked_category_id(cls, v2.ledger)
             tags_out = json.dumps(list(cls.tags))
-            rule_ids = json.dumps(classification_rule_ids(cls))
+            rule_ids = json.dumps(classification_rule_ids(cls, v2.ledger))
             warning = missing_category_warning(cls, v2.categories)
             if warning and warning not in warnings:
                 warnings.append(warning)
