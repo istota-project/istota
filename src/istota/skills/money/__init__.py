@@ -526,7 +526,7 @@ def cmd_import_file(args):
     batch_id = staged["batch_id"]
     preview = intake_ops.preview_summary(staged["preview"], rows=IMPORT_PREVIEW_ROWS)
     if not args.yes:
-        intake_ops.undo(ctx, batch_id)
+        intake_ops.discard(ctx, batch_id)
         _output({
             "status": "ok",
             "committed": False,
@@ -541,11 +541,15 @@ def cmd_import_file(args):
             user_id=user_id, account_mappings=mappings,
         )
     except intake.UnmappedAccountsError as exc:
-        intake_ops.undo(ctx, batch_id)
+        intake_ops.discard(ctx, batch_id)
         _output({"status": "error", "error": f"{exc}; map each with --map",
                  "unmapped_accounts": exc.accounts})
         return
-    except (intake_ops.ImportBusy, intake.BatchStateError, ValueError) as exc:
+    except intake_ops.ImportBusy as exc:
+        intake_ops.discard(ctx, batch_id)
+        _output({"status": "error", "error": str(exc)})
+        return
+    except (intake.BatchStateError, ValueError) as exc:
         _output({"status": "error", "error": str(exc)})
         return
     _output({

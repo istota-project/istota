@@ -1777,6 +1777,28 @@ class UndoResult:
     failed: dict[str, list[str]] = field(default_factory=dict)
 
 
+def discard_staged(conn: sqlite3.Connection, batch_id: int) -> UndoResult:
+    """Delete a staged batch and its parsed rows. Touches no ledger and no stored row.
+
+    Raises `BatchNotFound`, or `BatchStateError` when the batch is no longer
+    staged (a commit got there first).
+    """
+    with _write_txn(conn):
+        conn.execute(
+            "DELETE FROM money_import_staged_rows WHERE batch_id IN"
+            " (SELECT id FROM money_import_batches WHERE id = ? AND state = 'staged')",
+            (batch_id,),
+        )
+        deleted = conn.execute(
+            "DELETE FROM money_import_batches WHERE id = ? AND state = 'staged'", (batch_id,),
+        ).rowcount
+        if not deleted:
+            batch = _load_batch(conn, batch_id, staged=False)
+            raise BatchStateError(f"import batch {batch_id} is {batch['state']}, not staged")
+    logger.info("money_intake_discarded batch=%s", batch_id)
+    return UndoResult(batch_id=batch_id, state="deleted")
+
+
 def undo_batch(conn: sqlite3.Connection, batch_id: int, *, ledgers: Iterable[Any]) -> UndoResult:
     """Take a batch back out of the ledgers and the store.
 
@@ -1792,11 +1814,7 @@ def undo_batch(conn: sqlite3.Connection, batch_id: int, *, ledgers: Iterable[Any
     """
     batch = _load_batch(conn, batch_id, staged=False)
     if batch["state"] == "staged":
-        with _write_txn(conn):
-            conn.execute("DELETE FROM money_import_staged_rows WHERE batch_id = ?", (batch_id,))
-            conn.execute("DELETE FROM money_import_batches WHERE id = ?", (batch_id,))
-        logger.info("money_intake_discarded batch=%s", batch_id)
-        return UndoResult(batch_id=batch_id, state="deleted")
+        return discard_staged(conn, batch_id)
     if batch["state"] not in ("committed", "undoing"):
         raise BatchStateError(f"import batch {batch_id} is {batch['state']}, not committed")
     with _write_txn(conn):

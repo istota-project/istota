@@ -1997,6 +1997,29 @@ class TestImportFile:
         assert rc == 2
         assert "doesn't look like" in err
 
+    def test_a_preview_while_another_import_runs_discards_its_batch(self, import_ctx, tmp_path):
+        from istota.money import intake_ops
+
+        with intake_ops.import_lock(import_ctx.db_path):
+            rc, out, err = _run(["money", "import-file", "--user", "u1", str(_export(tmp_path))])
+        assert rc == 0, err
+        assert "re-run with --yes" in out
+        assert _batch_count(import_ctx.db_path) == 0
+
+    def test_an_import_while_another_runs_is_a_clean_refusal(self, import_ctx, tmp_path):
+        from istota.money import intake_ops
+
+        with intake_ops.import_lock(import_ctx.db_path):
+            rc, _, err = _run([
+                "money", "import-file", "--user", "u1", str(_export(tmp_path)),
+                "--map", f"{_EVERYDAY}=Liabilities:Example:Everyday", "--yes",
+            ])
+        assert rc == 2
+        assert "another import is running" in err
+        assert "Traceback" not in err
+        assert _stored_rows(import_ctx.db_path) == []
+        assert _batch_count(import_ctx.db_path) == 0
+
 
 class TestReviewVerbs:
     def test_list_then_accept(self, import_ctx, tmp_path):

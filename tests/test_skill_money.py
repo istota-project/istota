@@ -1312,6 +1312,34 @@ class TestImportAndReview:
         assert body["unmapped_accounts"] == [self.EVERYDAY]
         assert self._stored(ctx) == []
 
+    def _batches(self, ctx):
+        from istota.money.db import get_db
+
+        with get_db(ctx.db_path) as conn:
+            return conn.execute("SELECT COUNT(*) FROM money_import_batches").fetchone()[0]
+
+    def test_a_preview_while_another_import_runs_discards_its_batch(self, ctx, export, run):
+        from istota.money import intake_ops
+
+        with intake_ops.import_lock(ctx.db_path):
+            body, code = run("import-file", str(export))
+        assert code == 0, body
+        assert (body["status"], body["committed"]) == ("ok", False)
+        assert self._batches(ctx) == 0
+
+    def test_an_import_while_another_runs_is_a_clean_error(self, ctx, export, run):
+        from istota.money import intake_ops
+
+        with intake_ops.import_lock(ctx.db_path):
+            body, code = run(
+                "import-file", str(export), "--yes",
+                "--map", f"{self.EVERYDAY}=Liabilities:Example:Everyday",
+            )
+        assert code == 1
+        assert body == {"status": "error", "error": "another import is running for this user"}
+        assert self._stored(ctx) == []
+        assert self._batches(ctx) == 0
+
     def test_a_file_outside_the_workspace_is_refused(self, ctx, tmp_path, run):
         from tests.money.fullview_export import Row, write_fullview_csv
 

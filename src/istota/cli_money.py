@@ -94,9 +94,11 @@ def dispatch(args, istota_config) -> int:
     handler = _DISPATCH.get(action)
     if handler is None:
         return _print_error(f"unknown money action: {action}")
+    from istota.money.intake_ops import ImportBusy
+
     try:
         return handler(args, istota_config)
-    except ValueError as exc:
+    except (ValueError, ImportBusy) as exc:
         return _print_error(str(exc))
 
 
@@ -2118,7 +2120,7 @@ def _import_file_dispatch(args, istota_config) -> int:
     batch_id = staged["batch_id"]
     print(json.dumps(intake_ops.preview_summary(staged["preview"]), indent=2, ensure_ascii=False))
     if args.dry_run or not args.yes:
-        intake_ops.undo(ctx, batch_id)
+        intake_ops.discard(ctx, batch_id)
         _print_state("noop", f"import batch={batch_id} previewed; re-run with --yes to import")
         return 0
     try:
@@ -2127,11 +2129,14 @@ def _import_file_dispatch(args, istota_config) -> int:
             account_mappings=mappings,
         )
     except intake.UnmappedAccountsError as exc:
-        intake_ops.undo(ctx, batch_id)
+        intake_ops.discard(ctx, batch_id)
         return _print_error(
             f"{exc}: " + "; ".join(exc.accounts) + " (map each with --map)"
         )
-    except (intake_ops.ImportBusy, intake.BatchStateError) as exc:
+    except intake_ops.ImportBusy as exc:
+        intake_ops.discard(ctx, batch_id)
+        return _print_error(str(exc))
+    except intake.BatchStateError as exc:
         return _print_error(str(exc))
     print(json.dumps(answer["result"], indent=2, ensure_ascii=False))
     result = answer["result"]

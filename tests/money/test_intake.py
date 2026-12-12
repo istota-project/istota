@@ -1566,6 +1566,13 @@ class TestUndo:
         assert count(db_path, "money_import_batches") == 0
         assert count(db_path, "money_import_staged_rows") == 0
 
+    def test_a_committed_batch_is_not_discarded_as_staged(self, db_path, tmp_path):
+        map_account(db_path, EVERYDAY)
+        result = import_rows(db_path, tmp_path, [coffee()])
+        with get_db(db_path) as conn, pytest.raises(intake.BatchStateError):
+            intake.discard_staged(conn, result.batch_id)
+        assert count(db_path, "money_transactions") == 1
+
     def test_an_undone_batch_cannot_be_undone_again(self, db_path, tmp_path):
         map_account(db_path, EVERYDAY)
         result = import_rows(db_path, tmp_path, [coffee()])

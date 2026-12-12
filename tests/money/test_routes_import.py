@@ -247,11 +247,27 @@ class TestCommit:
         batch_id = upload(client, [coffee()]).json()["batch_id"]
         with intake_ops.import_lock(ctx.db_path):
             resp = client.post(f"{API}/transactions/import/{batch_id}/commit", json={})
-            undo = client.delete(f"{API}/transactions/import/{batch_id}")
         assert resp.status_code == 409
         assert resp.json()["busy"] is True
-        assert undo.status_code == 409
         assert stored(ctx) == []
+
+    def test_a_staged_import_is_discarded_while_another_runs(self, ctx, client):
+        map_everyday(ctx)
+        batch_id = upload(client, [coffee()]).json()["batch_id"]
+        with intake_ops.import_lock(ctx.db_path):
+            resp = client.delete(f"{API}/transactions/import/{batch_id}")
+        assert resp.status_code == 200, resp.json()
+        assert resp.json()["result"]["state"] == "deleted"
+        assert client.get(f"{API}/transactions/import/{batch_id}").status_code == 404
+
+    def test_undoing_a_committed_import_while_another_runs_is_409(self, ctx, client):
+        map_everyday(ctx)
+        batch_id, _ = stage_and_commit(client, [coffee()])
+        with intake_ops.import_lock(ctx.db_path):
+            resp = client.delete(f"{API}/transactions/import/{batch_id}")
+        assert resp.status_code == 409
+        assert resp.json()["busy"] is True
+        assert len(stored(ctx)) == 1
 
     def test_committing_twice_is_409(self, ctx, client):
         map_everyday(ctx)

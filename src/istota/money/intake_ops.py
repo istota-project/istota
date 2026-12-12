@@ -4,7 +4,8 @@
 knows nothing about who is asking. This module is the one place a surface
 goes through: it loads that config from a `UserContext` (before any write
 transaction, since the config store opens its own connection to the same
-file), holds the import lock around commit and undo, applies the account
+file), holds the import lock around commit, undo and retry (a staged batch is
+discarded without it), applies the account
 mappings a commit carries, queues the classifier when `[money] classifier` is
 on, and shapes what each call answers. The three surfaces then differ only in
 how they read their input and print the result.
@@ -266,8 +267,23 @@ def commit(ctx, batch_id: int, *, framework_config, user_id: str, account_mappin
     }
 
 
+def discard(ctx, batch_id: int) -> dict:
+    """Discard a staged batch. It touches no ledger, so it takes no import lock."""
+    with get_db(ctx.db_path) as conn:
+        result = intake.discard_staged(conn, batch_id)
+    return {"result": asdict(result)}
+
+
 def undo(ctx, batch_id: int) -> dict:
-    """Undo a committed batch, or discard a staged one. Raises `ImportBusy`."""
+    """Undo a committed batch, or discard a staged one.
+
+    Raises `ImportBusy` for a committed batch while another commit, undo or
+    retry runs; a staged one is discarded without the lock.
+    """
+    with get_db(ctx.db_path) as conn:
+        staged = intake.batch_status(conn, batch_id)["state"] == "staged"
+    if staged:
+        return discard(ctx, batch_id)
     config = load_config(ctx, rules=False)
     with import_lock(ctx.db_path):
         with get_db(ctx.db_path) as conn:
