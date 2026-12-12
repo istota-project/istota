@@ -198,6 +198,16 @@ class TestEnsureAccountsOpen:
             "2000-01-01 open Expenses:New",
         ]
 
+    @pytest.mark.parametrize("include", ['nothing/*.beancount', 'missing.beancount'])
+    def test_an_include_that_reads_nothing_is_not_an_unreadable_ledger(self, tmp_path, include):
+        """beancount reports these as `LoadError`s too, but the ledger was read."""
+        (tmp_path / "nothing").mkdir()
+        ledger = tmp_path / "main.beancount"
+        ledger.write_text(f'include "{include}"\n' + self.LEDGER)
+        assert ensure_accounts_open(ledger, ["Expenses:Food", "Expenses:New"]) == [
+            "2000-01-01 open Expenses:New",
+        ]
+
     def test_an_unreadable_ledger_raises(self, tmp_path):
         with pytest.raises(ValueError):
             ensure_accounts_open(tmp_path / "missing.beancount", ["Expenses:X"])

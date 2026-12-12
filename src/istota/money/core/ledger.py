@@ -128,15 +128,19 @@ def list_open_accounts(
     ``opened_before`` leaves out accounts opened on or after that date.
     ``require_readable`` raises when the file could not be loaded at all
     (missing, or refused by the guard), which otherwise reads as no accounts.
+    beancount's other load errors (an include matching nothing, a missing
+    included file) leave the ledger read, so they do not raise.
     """
     from beancount.core.data import Open
 
-    from .bean_guard import is_load_error, load_ledger
+    from .bean_guard import is_refusal, load_ledger
 
+    if require_readable and not Path(ledger_path).is_file():
+        raise ValueError("the ledger could not be read")
     entries, errors, _options = load_ledger(ledger_path)
     if strict and errors:
         raise ValueError("Payment detection ledger has errors; fix the ledger before selecting an account")
-    if require_readable and any(is_load_error(error) for error in errors):
+    if require_readable and any(is_refusal(error) for error in errors):
         raise ValueError("the ledger could not be read")
     return sorted({
         e.account for e in entries
