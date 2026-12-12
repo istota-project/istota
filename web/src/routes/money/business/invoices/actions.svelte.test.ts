@@ -139,6 +139,36 @@ beforeEach(() => {
           },
         ],
       });
+    if (path === '/invoices/INV-000010/payment-candidates')
+      return Response.json({
+        status: 'ok',
+        invoice_number: 'INV-000010',
+        total: 1500,
+        bank_account: 'Assets:Bank:Checking',
+        ledger: 'main',
+        candidates: [
+          {
+            ledger_txn_id: 'a'.repeat(32),
+            date: '2026-10-02',
+            amount: 1500,
+            payee: 'Northwind wire',
+            account: 'Assets:Bank:Checking',
+            ledger: 'main',
+            fits: true,
+            in_review: false,
+          },
+          {
+            ledger_txn_id: 'b'.repeat(32),
+            date: '2026-10-03',
+            amount: 1490,
+            payee: 'Short transfer',
+            account: 'Assets:Bank:Checking',
+            ledger: 'main',
+            fits: false,
+            in_review: false,
+          },
+        ],
+      });
     throw new Error(`Unexpected request: ${path}`);
   });
   vi.stubGlobal('fetch', fetchMock);
@@ -210,10 +240,67 @@ describe('voided rows', () => {
     render(Page);
     expect(await menuLabels('INV-000010')).toEqual([
       'Mark paid',
+      'Match payment…',
       'Preview',
       'Download PDF',
       'Void invoice…',
     ]);
+  });
+});
+
+describe('Matching a payment', () => {
+  it('links the chosen credit, refuses one whose amount differs, and shows the link', async () => {
+    handlers['/invoices/INV-000010/match'] = () => {
+      listed = [
+        invoiceRow({
+          status: 'paid',
+          paid_date: '2026-10-02',
+          payment: {
+            ledger_txn_id: 'a'.repeat(32),
+            date: '2026-10-02',
+            payee: 'Northwind wire',
+            amount: 1500,
+            account: 'Assets:Bank:Checking',
+            ledger: 'main',
+            decided_by: 'user',
+          },
+        }),
+        PAID,
+        VOIDED,
+      ];
+      return Response.json({ status: 'ok' });
+    };
+    render(Page);
+    await choose('INV-000010', 'Match payment…');
+    const dialog = await screen.findByRole('dialog');
+    expect(await within(dialog).findByText('Northwind wire')).toBeInTheDocument();
+    const buttons = within(dialog).getAllByRole('button', { name: 'Mark paid' });
+    expect(buttons[1]).toBeDisabled();
+    expect(within(dialog).getByText('Amount differs from the invoice total')).toBeInTheDocument();
+
+    await fireEvent.click(buttons[0]);
+    await waitFor(() =>
+      expect(posts).toContainEqual({
+        url: '/invoices/INV-000010/match',
+        body: { ledger_txn_id: 'a'.repeat(32) },
+      }),
+    );
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(await screen.findByText('linked')).toBeInTheDocument();
+  });
+
+  it('keeps the dialog open with the refusal beside the choices', async () => {
+    handlers['/invoices/INV-000010/match'] = () =>
+      Response.json(
+        { status: 'error', error: 'This credit already paid INV-000008' },
+        { status: 409 },
+      );
+    render(Page);
+    await choose('INV-000010', 'Match payment…');
+    const dialog = await screen.findByRole('dialog');
+    await fireEvent.click((await within(dialog).findAllByRole('button', { name: 'Mark paid' }))[0]);
+    expect(await within(dialog).findByRole('alert')).toBeInTheDocument();
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
   });
 });
 

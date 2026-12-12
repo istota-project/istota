@@ -61,6 +61,14 @@
   border-color: var(--border-default);
 }
 
+/* HeaderNav spaces its links by their padding alone, which holds while only
+   the active one is filled. Here every link is a bordered pill, so the row
+   needs its gap back or the pills touch. Three classes to outrank the
+   component's scoped `.nav-links` whatever order the sheets load in. */
+.money-section-nav .header-nav-landmark .nav-links {
+  column-gap: var(--chip-gap);
+}
+
 .money-section-tools {
   margin-left: auto;
   display: flex;

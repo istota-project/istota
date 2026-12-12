@@ -249,6 +249,39 @@ def test_entity_gate_leaves_synced_credits_unmatched(scenario, setting, caplog):
     assert all(e.paid_date is None for e in work.load_work_entries(ctx.data_dir))
     if setting == "invalid-ledger":
         assert caplog.text.count("Payment detection ledger not found") == 1
+        assert result["profiles"][0]["invoice_matching"]["skipped"] == [
+            {"entity": "default", "reason": "Payment detection ledger not found: missing"},
+        ]
+    else:
+        assert "invoice_matching" not in result["profiles"][0]
+
+
+def test_matching_reads_a_ledger_the_settings_form_would_refuse(scenario):
+    """ISSUE-1284: the settings form refuses any load error; matching needs only
+    a readable ledger that opens the income account."""
+    from istota.money import config_store
+    from istota.money.invoice_review import validate_payment_detection
+
+    ctx, _, _ = scenario
+    ledger = ctx.data_dir / "main.beancount"
+    with ledger.open("a") as stream:
+        stream.write('\n2024-02-01 * "Fee"\n  Expenses:NeverOpened  25.00 USD\n'
+                     '  Assets:Bank:Checking\n')
+    company = config_store.load_invoicing(ctx.db_path).company
+    ledgers = ctx.users["default"].ledgers
+    with pytest.raises(ValueError, match="has errors"):
+        validate_payment_detection(company, ledgers)
+    assert validate_payment_detection(company, ledgers, strict=False) == "default"
+    # Saving the entity with its pair unchanged is not a new selection.
+    assert validate_payment_detection(company, ledgers, previous=company) == "default"
+    from dataclasses import replace
+    moved = replace(company, payment_detection_income_account="Income:Dev")
+    with pytest.raises(ValueError, match="has errors"):
+        validate_payment_detection(moved, ledgers, previous=company)
+
+    ledger.unlink()
+    with pytest.raises(ValueError, match="Could not read payment detection ledger"):
+        validate_payment_detection(company, ledgers, strict=False)
 
 
 def test_legacy_match_columns_upgrade_without_backfill(tmp_path):
@@ -410,6 +443,9 @@ def test_an_invoice_whose_entity_is_gone_is_not_matched(scenario, caplog):
     call("invoice", "void", "INV-000002")
     with db.get_db(work.db_path_for(ctx.data_dir)) as conn:
         conn.execute("UPDATE invoices SET entity = 'gone' WHERE number = 'INV-000001'")
-    sync()
+    result = sync()
     assert work.get_entries_for_invoice(ctx.data_dir, "INV-000001")[0].paid_date is None
     assert "issued under entity 'gone'" in caplog.text
+    assert result["profiles"][0]["invoice_matching"]["skipped"] == [
+        {"entity": "gone", "reason": "entity is no longer configured"},
+    ]

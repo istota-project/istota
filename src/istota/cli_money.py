@@ -1156,6 +1156,22 @@ def _company_dispatch(args, istota_config) -> int:
     )
     _, state = config_store.upsert_company(ctx.db_path, args.key, **fields)
     _print_state(state, f"company key={args.key}")
+    from istota.money.invoice_review import (
+        match_open_invoices, notice_publisher, turns_detection_on,
+    )
+    merged = replace_dataclass(merged, payment_detection_ledger=fields["payment_detection_ledger"])
+    if turns_detection_on(merged, previous) and ctx.data_dir is not None:
+        # Credits already in the ledger are matched now (ISSUE-1285).
+        summary = match_open_invoices(
+            config_store.load_invoicing(ctx.db_path), ctx.data_dir, ctx.db_path, ctx.ledgers,
+            publish=notice_publisher(
+                istota_config, getattr(istota_config, "db_path", None), args.user,
+            ),
+        )
+        for match in summary.get("matched", []):
+            print(f"matched {match['invoice_number']} to the credit of {match['date']}")
+        if summary.get("review"):
+            print(f"{len(summary['review'])} credit(s) need review: invoice review list")
     return 0
 
 

@@ -1038,6 +1038,15 @@ def cmd_invoice_review_dismiss(args):
     _output(_run(["invoice", "review", "dismiss", args.ledger_txn_id]))
 
 
+def cmd_invoice_match(args):
+    cli_args = ["invoice", "match", args.invoice_number]
+    if args.ledger_txn_id:
+        cli_args.append(args.ledger_txn_id)
+    if args.tolerance:
+        cli_args += ["--tolerance", str(args.tolerance)]
+    _output(_run(cli_args))
+
+
 def cmd_invoice_matches(args):
     cli_args = ["invoice", "matches"]
     if args.invoice_number:
@@ -1681,6 +1690,12 @@ def build_parser():
     p_review_settle.add_argument("--invoice", dest="invoice_number", required=True)
     p_review_dismiss = review_sub.add_parser("dismiss", help="Dismiss a payment review")
     p_review_dismiss.add_argument("ledger_txn_id")
+    p_match = inv_sub.add_parser(
+        "match", help="List credits that could pay an invoice, or link one to it",
+    )
+    p_match.add_argument("invoice_number")
+    p_match.add_argument("ledger_txn_id", nargs="?")
+    p_match.add_argument("--tolerance", type=float, default=0.0)
     p_matches = inv_sub.add_parser("matches", help="Show settled and reverted payments")
     p_matches.add_argument("--invoice", dest="invoice_number")
 
@@ -1901,6 +1916,7 @@ def commands() -> dict:
         "invoice review list": cmd_invoice_review_list,
         "invoice review settle": cmd_invoice_review_settle,
         "invoice review dismiss": cmd_invoice_review_dismiss,
+        "invoice match": cmd_invoice_match,
         "invoice matches": cmd_invoice_matches,
         "invoice paid": cmd_invoice_paid,
         "invoice create": cmd_invoice_create,

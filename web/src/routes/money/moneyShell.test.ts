@@ -113,3 +113,17 @@ describe('the old money row names are gone', () => {
     expect(offenders).toEqual([]);
   });
 });
+
+/**
+ * HeaderNav sets no column gap between its links (minot 0.9.4), since its
+ * padding spaces bare-text links. A section header dresses every link as a
+ * bordered pill, so it has to put the gap back or the pills touch.
+ */
+describe('section nav pills', () => {
+  it('keeps a column gap between the bordered links', () => {
+    const css = readFileSync(join(process.cwd(), 'src/lib/styles/moneyTable.css'), 'utf8');
+    const rule = css.match(/\.money-section-nav \.header-nav-landmark \.nav-links\s*\{([^}]*)\}/);
+    expect(rule).not.toBeNull();
+    expect(rule![1]).toMatch(/column-gap:\s*var\(--chip-gap\)/);
+  });
+});

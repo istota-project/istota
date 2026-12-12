@@ -1450,6 +1450,54 @@ class TestSyncMonarchInvoiceMatching:
         assert self._invoice_status(runner, tmp_path, obj) == "paid"
 
     @patch("istota.money.core.invoicing.generate_invoice_pdf")
+    def test_an_unrelated_ledger_error_does_not_disable_matching(
+        self, mock_pdf, runner, tmp_path,
+    ):
+        """ISSUE-1284: one error anywhere in the detection ledger used to skip
+        the entity for the whole run, with only a log line to say so."""
+        obj = self._ctx(tmp_path)
+        ledger = tmp_path / "main.beancount"
+        ledger.write_text(ledger.read_text() + (
+            '\n2024-02-01 * "Filing fee"\n'
+            '  Expenses:NeverOpened  25.00 USD\n'
+            '  Assets:Bank:Checking\n'
+        ))
+        _invoke(runner, ["invoice", "create", "acme", "-s", "dev", "-q", "8"],
+                tmp_path=tmp_path, obj=obj)
+
+        out = self._sync(runner, tmp_path, obj, [self._credit(1200.00)])
+        matching = out["profiles"][0]["invoice_matching"]
+        assert [m["invoice_number"] for m in matching["matched"]] == ["INV-000001"]
+        assert "skipped" not in matching
+        assert self._invoice_status(runner, tmp_path, obj) == "paid"
+
+    @patch("istota.money.core.invoicing.generate_invoice_pdf")
+    def test_a_skipped_entity_is_reported_in_the_sync_result(
+        self, mock_pdf, runner, tmp_path,
+    ):
+        """ISSUE-1284: a skip reaches the output, not only the server log."""
+        obj = self._ctx(tmp_path)
+        _invoke(runner, ["invoice", "create", "acme", "-s", "dev", "-q", "8"],
+                tmp_path=tmp_path, obj=obj)
+        from istota.money import db
+        with db.get_db(obj.db_path) as conn:
+            conn.execute("UPDATE invoicing_companies"
+                         " SET payment_detection_income_account = 'Income:Retainer'")
+
+        out = self._sync(runner, tmp_path, obj, [self._credit(1200.00)])
+        matching = out["profiles"][0]["invoice_matching"]
+        assert matching["skipped"] == [{
+            "entity": "default",
+            "reason": "Payment detection income account not declared in ledger: Income:Retainer",
+        }]
+        assert "matched" not in matching
+        assert self._invoice_status(runner, tmp_path, obj) == "outstanding"
+
+        # A run that brought in no credit has nothing a skip kept from matching.
+        out = self._sync(runner, tmp_path, obj, [self._credit(-40.00, payee="Coffee")])
+        assert "invoice_matching" not in out["profiles"][0]
+
+    @patch("istota.money.core.invoicing.generate_invoice_pdf")
     def test_a_manual_item_invoice_is_settled_by_its_payment(self, mock_pdf, runner, tmp_path):
         """ISSUE-1221: a `--item` line is a `_manual` entry, which no service
         names, and the eligibility check dropped the whole invoice for it."""
