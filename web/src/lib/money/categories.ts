@@ -136,6 +136,34 @@ export function importCandidates(rows: AccountRow[], categories: Category[]): st
   return [...out].sort((a, b) => a.localeCompare(b));
 }
 
+/** The category picker's "New category…" option, which opens the category form. */
+export const NEW_CATEGORY = '\u0000new';
+
+/**
+ * The category picker's options, shared by the rule editor and the classify
+ * dialog: "No category", the unarchived categories of `kind` (any kind when
+ * empty) by label with their account as the description, then "New category…".
+ * The selected category stays offered when archived or of another kind, and
+ * an id no category has is shown as missing rather than dropped.
+ */
+export function categorySelectOptions(
+  categories: Category[],
+  opts: { selectedId: number | null; kind?: '' | CategoryKind },
+): SelectOption[] {
+  const kind = opts.kind ?? '';
+  const offered: SelectOption[] = categories
+    .filter((c) => c.id === opts.selectedId || (!c.archived && (!kind || c.kind === kind)))
+    .map((c) => ({ value: String(c.id), label: c.label, description: c.account }));
+  if (opts.selectedId !== null && !categories.some((c) => c.id === opts.selectedId)) {
+    offered.unshift({ value: String(opts.selectedId), label: 'missing category' });
+  }
+  return [
+    { value: '', label: 'No category' },
+    ...offered,
+    { value: NEW_CATEGORY, label: 'New category…' },
+  ];
+}
+
 /** Ledger pickers: the configured names, as configured. */
 export function ledgerOptions(ledgers: string[]): SelectOption[] {
   return ledgers.map((name) => ({ value: name, label: name }));

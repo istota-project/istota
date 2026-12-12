@@ -35,7 +35,12 @@
     type Tag,
     type TransactionRule,
   } from '$lib/money/api';
-  import { fieldError, groupNames } from '$lib/money/categories';
+  import {
+    NEW_CATEGORY,
+    categorySelectOptions,
+    fieldError,
+    groupNames,
+  } from '$lib/money/categories';
   import {
     FIELD_OPTIONS,
     KEYWORD_OP_OPTIONS,
@@ -96,7 +101,6 @@
     onCategoryCreated,
   }: Props = $props();
 
-  const NEW_CATEGORY = '\u0000new';
   const TAG_RE = /^[a-z0-9][a-z0-9\-_/.]{0,63}$/;
   const PREVIEW_DELAY_MS = 300;
 
@@ -140,21 +144,9 @@
     { value: 'contra', label: 'Contra account' },
   ];
 
-  const categoryOptions = $derived.by((): SelectOption[] => {
-    const offered: SelectOption[] = localCategories
-      .filter(
-        (c) => c.id === form.categoryId || (!c.archived && (!form.kind || c.kind === form.kind)),
-      )
-      .map((c) => ({ value: String(c.id), label: c.label, description: c.account }));
-    if (form.categoryId !== null && !localCategories.some((c) => c.id === form.categoryId)) {
-      offered.unshift({ value: String(form.categoryId), label: 'missing category' });
-    }
-    return [
-      { value: '', label: 'No category' },
-      ...offered,
-      { value: NEW_CATEGORY, label: 'New category…' },
-    ];
-  });
+  const categoryOptions = $derived(
+    categorySelectOptions(localCategories, { selectedId: form.categoryId, kind: form.kind }),
+  );
 
   const sourceOptions = $derived(sourceScopeOptions(rules, { keep: form.source }));
   const ruleLedgers = $derived(ledgersInRules(rules));
