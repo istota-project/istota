@@ -22,3 +22,9 @@ class NormalizedTransaction:
     tags: list[str] = field(default_factory=list)
     source_id: str = ""
     raw: dict = field(default_factory=dict)
+    # Appended after `raw` so every positional constructor call stays valid.
+    # `description` is the original statement text, where `payee` is the
+    # source's cleaned merchant name; `txn_type` is the source's type, lowercased.
+    description: str = ""
+    subcategory: str = ""
+    txn_type: str = ""
