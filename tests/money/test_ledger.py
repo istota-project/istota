@@ -13,6 +13,7 @@ from istota.money.core.ledger import (
     check,
     balances,
     account_rows_for_year,
+    ensure_accounts_open,
     list_open_accounts,
     query,
     report,
@@ -158,6 +159,68 @@ class TestListOpenAccounts:
         ledger = tmp_path / "main.beancount"
         ledger.write_text("")
         assert list_open_accounts(ledger) == []
+
+
+class TestEnsureAccountsOpen:
+    LEDGER = (
+        '2000-01-01 open Assets:Bank:Checking USD\n'
+        '2000-01-01 open Expenses:Food USD\n'
+    )
+
+    def test_one_open_directive_per_missing_account_in_first_seen_order(self, tmp_path):
+        ledger = tmp_path / "main.beancount"
+        ledger.write_text(self.LEDGER)
+        assert ensure_accounts_open(ledger, [
+            "Expenses:Software", "Expenses:Food", "Assets:Bank:Checking",
+            "Expenses:Software", "Expenses:Business:Hosting",
+        ]) == [
+            "2000-01-01 open Expenses:Software",
+            "2000-01-01 open Expenses:Business:Hosting",
+        ]
+
+    def test_nothing_missing_is_nothing_to_add(self, tmp_path):
+        ledger = tmp_path / "main.beancount"
+        ledger.write_text(self.LEDGER)
+        assert ensure_accounts_open(ledger, ["Expenses:Food"]) == []
+        assert ensure_accounts_open(ledger, []) == []
+
+    def test_an_account_opened_in_an_include_counts_as_open(self, tmp_path):
+        (tmp_path / "accounts.beancount").write_text('2000-01-01 open Expenses:Software\n')
+        ledger = tmp_path / "main.beancount"
+        ledger.write_text('include "accounts.beancount"\n' + self.LEDGER)
+        assert ensure_accounts_open(ledger, ["Expenses:Software"]) == []
+
+    def test_an_invalid_ledger_still_reports_what_it_opens(self, tmp_path):
+        """A balance failure is the user's to fix; it must not double an open."""
+        ledger = tmp_path / "main.beancount"
+        ledger.write_text(self.LEDGER + '2001-01-01 balance Expenses:Food 5 USD\n')
+        assert ensure_accounts_open(ledger, ["Expenses:Food", "Expenses:New"]) == [
+            "2000-01-01 open Expenses:New",
+        ]
+
+    def test_an_unreadable_ledger_raises(self, tmp_path):
+        with pytest.raises(ValueError):
+            ensure_accounts_open(tmp_path / "missing.beancount", ["Expenses:X"])
+        refused = tmp_path / "refused.beancount"
+        refused.write_text('plugin "not_beancount"\n' + self.LEDGER)
+        with pytest.raises(ValueError):
+            ensure_accounts_open(refused, ["Expenses:Food"])
+
+    def test_the_directives_make_a_posting_to_a_new_account_check_clean(self, tmp_path):
+        ledger = tmp_path / "main.beancount"
+        ledger.write_text(self.LEDGER)
+        entry = (
+            '2026-12-03 * "GitHub" "Software"\n'
+            '  Expenses:Business:Software   4.00 USD\n'
+            '  Assets:Bank:Checking\n'
+        )
+        ledger.write_text(self.LEDGER + "\n" + entry)
+        ok, _errors = run_bean_check(ledger)
+        assert not ok
+        directives = ensure_accounts_open(ledger, ["Expenses:Business:Software"])
+        ledger.write_text(self.LEDGER + "\n".join(directives) + "\n\n" + entry)
+        ok, errors = run_bean_check(ledger)
+        assert ok, errors
 
 
 class TestQuery:

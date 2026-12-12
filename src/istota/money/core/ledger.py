@@ -113,7 +113,11 @@ def check(ledger_path: Path) -> dict:
 
 
 def list_open_accounts(
-    ledger_path: Path, *, strict: bool = False, opened_before: date | None = None,
+    ledger_path: Path,
+    *,
+    strict: bool = False,
+    opened_before: date | None = None,
+    require_readable: bool = False,
 ) -> list[str]:
     """Return all accounts opened in the ledger via ``open`` directives.
 
@@ -122,18 +126,49 @@ def list_open_accounts(
     open directives and zero transactions, so
     ``SELECT account, sum(position) GROUP BY account`` returns no rows.
     ``opened_before`` leaves out accounts opened on or after that date.
+    ``require_readable`` raises when the file could not be loaded at all
+    (missing, or refused by the guard), which otherwise reads as no accounts.
     """
     from beancount.core.data import Open
 
-    from .bean_guard import load_ledger
+    from .bean_guard import is_load_error, load_ledger
 
     entries, errors, _options = load_ledger(ledger_path)
     if strict and errors:
         raise ValueError("Payment detection ledger has errors; fix the ledger before selecting an account")
+    if require_readable and any(is_load_error(error) for error in errors):
+        raise ValueError("the ledger could not be read")
     return sorted({
         e.account for e in entries
         if isinstance(e, Open) and (opened_before is None or e.date < opened_before)
     })
+
+
+# The date the shipped template opens its accounts at (data/main.beancount.tmpl).
+OPEN_DATE = "2000-01-01"
+
+
+def ensure_accounts_open(ledger_path: Path, accounts) -> list[str]:
+    """An ``open`` directive for each of ``accounts`` the ledger has not opened.
+
+    The caller prepends these to the batch it appends, inside the same
+    `append_to_ledger` call, so they land under the same lock as the entries
+    that post to them. It only ever adds: nothing is closed or renamed.
+
+    A ledger that cannot be read at all (missing, or refused by the guard)
+    raises rather than answering "nothing is open", which would add a second
+    ``open`` for every account it already has. A ledger that reads with
+    ordinary errors, such as a failed balance assertion, still reports the
+    accounts it opens.
+    """
+    opened = set(list_open_accounts(ledger_path, require_readable=True))
+    directives: list[str] = []
+    for account in accounts:
+        if account in opened:
+            continue
+        opened.add(account)
+        directives.append(f"{OPEN_DATE} open {account}")
+    return directives
 
 
 class YearOutOfRange(ValueError):

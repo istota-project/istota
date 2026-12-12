@@ -187,6 +187,11 @@ def load_ledger(path) -> tuple[list, list, dict]:
         _end()
 
 
+def is_load_error(error) -> bool:
+    """Whether a load error means the file was not read at all: missing, or refused."""
+    return isinstance(error, loader.LoadError)
+
+
 def query_refusal(query: str) -> str | None:
     words = query.replace("(", " ").split()
     if not words or words[0].lower() not in QUERY_STATEMENTS:
