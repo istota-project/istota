@@ -191,6 +191,43 @@ def _extract(monkeypatch, page, fields):
     return browse_api.extract()
 
 
+def _extract_url(monkeypatch, challenge):
+    """/extract by url, with the navigation's challenge verdict chosen by the test."""
+    page = mock.Mock()
+    page.url = "https://portal.example/login"
+    page.is_closed.return_value = False
+    page.query_selector_all.return_value = []
+    page.evaluate.return_value = []
+    monkeypatch.setattr(browse_api, "_credential_values", set())
+    monkeypatch.setattr(browse_api, "_filled_fields", {})
+    monkeypatch.setattr(browse_api, "_cleanup_expired", lambda **kwargs: None)
+    monkeypatch.setattr(browse_api, "_checked_url", lambda url: (url, None))
+    monkeypatch.setattr(browse_api, "_create_session", lambda **kwargs: ("s1", page))
+    monkeypatch.setattr(browse_api, "_navigate_and_wait", lambda *args, **kwargs: challenge)
+    monkeypatch.setattr(browse_api, "_close_session", lambda sid: None)
+    monkeypatch.setattr(browse_api.browsing, "wait_for_datadome", lambda page: None)
+    monkeypatch.setattr(browse_api.browsing, "simulate_human_behavior", lambda page, **kwargs: None)
+    monkeypatch.setattr(browse_api.chrome, "connect_cdp", lambda inst: None)
+    monkeypatch.setattr(browse_api, "request", types.SimpleNamespace(
+        get_json=lambda: {"url": page.url, "selector": "input"}))
+    monkeypatch.setattr(browse_api, "jsonify", lambda value: value)
+    browse_api.extract()
+    return page
+
+
+class TestNoPageEvaluateIntoALiveChallenge:
+    def test_a_challenge_skips_the_pdf_probe_and_the_password_read(self, monkeypatch):
+        page = _extract_url(monkeypatch, challenge="just a moment")
+        page.evaluate.assert_not_called()
+        page.query_selector_all.assert_called_once_with("input")
+
+    def test_a_clear_page_still_reads_its_passwords_into_the_redactor(self, monkeypatch):
+        page = _extract_url(monkeypatch, challenge=None)
+        scripts = [call.args[0] for call in page.evaluate.call_args_list]
+        assert browse_api._PASSWORD_VALUES_JS in scripts
+        assert len(scripts) == 2
+
+
 class TestTheFilledFieldsAreKeptHere:
     def test_extract_hands_the_filled_handles_to_the_page_read(self, monkeypatch):
         page, handle = _filled_page(monkeypatch)
