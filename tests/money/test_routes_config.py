@@ -1334,6 +1334,32 @@ class TestTransactionRuleCoverage:
         self._seed(ctx)
         assert client.get(f"{RULES}/coverage?field=payee").status_code == 400
 
+    def test_a_value_booked_through_a_category_names_it(self, ctx, client):
+        from istota.money import config_store
+        from istota.money.db import get_db, init_db, track_monarch_transactions_batch
+
+        category = config_store.create_category(
+            ctx.db_path, name="Tools", group_name="Business", kind="expense",
+            account="Expenses:Business:Tools",
+        )
+        init_db(ctx.db_path)
+        with get_db(ctx.db_path) as conn:
+            track_monarch_transactions_batch(conn, [
+                {"id": "a", "amount": -1, "merchant": "A", "txn_date": "2026-07-01",
+                 "src_category": "Software", "category_id": category["id"],
+                 "posted_account": "Expenses:Business:Tools"},
+                {"id": "b", "amount": -2, "merchant": "B", "txn_date": "2026-07-02",
+                 "src_category": "Widgets", "posted_account": "Expenses:W"},
+                {"id": "c", "amount": -3, "merchant": "C", "txn_date": "2026-07-03",
+                 "src_category": "Gone", "category_id": 99999,
+                 "posted_account": "Expenses:Uncategorized:Gone"},
+            ])
+        body = client.get(f"{RULES}/coverage?field=category").json()
+        by_value = {v["value"]: v for v in body["values"]}
+        assert by_value["Software"]["category_label"] == "Business › Tools"
+        assert by_value["Widgets"]["category_label"] is None
+        assert by_value["Gone"]["category_label"] is None
+
     def test_an_empty_table_is_an_empty_list(self, ctx, client):
         from istota.money.db import init_db
 

@@ -38,6 +38,9 @@ CREATE TABLE IF NOT EXISTS monarch_synced_transactions (
     src_account TEXT,
     src_source TEXT,
     rule_ids TEXT,
+    -- A v2 classification's output: the category and the tags it booked.
+    category_id INTEGER,
+    tags_out TEXT,
     UNIQUE(monarch_transaction_id, profile)
 );
 
@@ -295,6 +298,8 @@ def _migrate_monarch_synced_columns(conn: sqlite3.Connection) -> None:
             "src_account": "TEXT",
             "src_source": "TEXT",
             "rule_ids": "TEXT",
+            "category_id": "INTEGER",
+            "tags_out": "TEXT",
         },
         commit=True,
     )
@@ -354,9 +359,10 @@ def track_monarch_transactions_batch(
             INSERT INTO monarch_synced_transactions (
                 monarch_transaction_id, tags_json, amount, merchant,
                 posted_account, contra_account, txn_date, content_hash, profile,
-                src_category, src_account, src_source, rule_ids
+                src_category, src_account, src_source, rule_ids,
+                category_id, tags_out
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT (monarch_transaction_id, profile) DO UPDATE SET
                 tags_json = excluded.tags_json,
                 amount = excluded.amount,
@@ -368,7 +374,9 @@ def track_monarch_transactions_batch(
                 src_category = excluded.src_category,
                 src_account = excluded.src_account,
                 src_source = excluded.src_source,
-                rule_ids = excluded.rule_ids
+                rule_ids = excluded.rule_ids,
+                category_id = excluded.category_id,
+                tags_out = excluded.tags_out
             """,
             (
                 txn["id"],
@@ -384,6 +392,8 @@ def track_monarch_transactions_batch(
                 txn.get("src_account"),
                 txn.get("src_source"),
                 txn.get("rule_ids"),
+                txn.get("category_id"),
+                txn.get("tags_out"),
             ),
         )
         count += cursor.rowcount
@@ -438,6 +448,8 @@ def get_source_value_coverage(
     its value from the row that matched the aggregate. Adding a second
     aggregate, or moving to another engine, silently makes it an arbitrary
     group member — which is why the query below carries the same note.
+    ``category_id`` is that same row's v2 category, None when the row was not
+    booked through one.
 
     Recategorized rows are excluded: they were reversed out of the ledger, so
     counting them would overstate a category the user has already dealt with.
@@ -473,14 +485,16 @@ def get_source_value_coverage(
 
     scope, params = _profile_scope(profile)
     rows = conn.execute(
-        # `posted_account` is bare under GROUP BY: SQLite takes it from the
-        # row matching the single MAX(), which is the contract the docstring
-        # states. A second aggregate here breaks that silently.
+        # `posted_account` and `category_id` are bare under GROUP BY: SQLite
+        # takes them from the row matching the single MAX(), which is the
+        # contract the docstring states. A second aggregate here breaks that
+        # silently; a second bare column does not.
         f"""
         SELECT {column} AS value,
                COUNT(*) AS count,
                MAX(txn_date) AS last_seen,
-               posted_account
+               posted_account,
+               category_id
         FROM monarch_synced_transactions
         WHERE recategorized_at IS NULL
           AND {column} IS NOT NULL AND {column} != ''
@@ -497,6 +511,7 @@ def get_source_value_coverage(
             "count": r["count"],
             "last_seen": r["last_seen"],
             "posted_account": r["posted_account"],
+            "category_id": r["category_id"],
         }
         for r in rows
     ]

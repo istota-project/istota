@@ -715,6 +715,94 @@ class TestSourceValueCoverage:
             assert get_untraced_synced_count(conn) == 0
 
 
+class TestClassificationColumns:
+    """`category_id` and `tags_out`: what a v2 classification produced."""
+
+    def _columns(self, db_path):
+        with get_db(db_path) as conn:
+            return [
+                r["name"]
+                for r in conn.execute("PRAGMA table_info(monarch_synced_transactions)")
+            ]
+
+    def test_columns_exist_on_a_fresh_db(self, db):
+        assert {"category_id", "tags_out"} <= set(self._columns(db))
+
+    def test_migration_adds_them_to_a_pre_existing_table_once(self, tmp_path):
+        import sqlite3
+
+        db_path = tmp_path / "legacy.db"
+        conn = sqlite3.connect(str(db_path))
+        conn.executescript("""
+            CREATE TABLE monarch_synced_transactions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                monarch_transaction_id TEXT NOT NULL,
+                synced_at TEXT DEFAULT (datetime('now')),
+                tags_json TEXT,
+                amount REAL,
+                merchant TEXT,
+                posted_account TEXT,
+                contra_account TEXT,
+                txn_date TEXT,
+                content_hash TEXT,
+                recategorized_at TEXT,
+                profile TEXT NOT NULL DEFAULT '',
+                src_category TEXT,
+                src_account TEXT,
+                src_source TEXT,
+                rule_ids TEXT,
+                UNIQUE(monarch_transaction_id, profile)
+            );
+            INSERT INTO monarch_synced_transactions (monarch_transaction_id, merchant)
+                VALUES ('legacy-1', 'L');
+        """)
+        conn.commit()
+        conn.close()
+
+        init_db(db_path)
+        init_db(db_path)
+
+        names = self._columns(db_path)
+        assert names.count("category_id") == 1
+        assert names.count("tags_out") == 1
+        with get_db(db_path) as conn:
+            row = conn.execute("SELECT * FROM monarch_synced_transactions").fetchone()
+        assert row["category_id"] is None
+        assert row["tags_out"] is None
+
+    def test_track_writes_and_updates_them(self, db):
+        with get_db(db) as conn:
+            track_monarch_transactions_batch(conn, [
+                {"id": "a", "amount": -1, "merchant": "A", "txn_date": "2026-07-01",
+                 "category_id": 4, "tags_out": '["business"]'},
+            ])
+            track_monarch_transactions_batch(conn, [
+                {"id": "a", "amount": -1, "merchant": "A", "txn_date": "2026-07-01",
+                 "category_id": 5, "tags_out": "[]"},
+            ])
+            row = conn.execute("SELECT * FROM monarch_synced_transactions").fetchone()
+        assert row["category_id"] == 5
+        assert row["tags_out"] == "[]"
+
+    def test_coverage_carries_the_latest_rows_category_id(self, db):
+        with get_db(db) as conn:
+            track_monarch_transactions_batch(conn, [
+                {"id": "old", "amount": -1, "merchant": "A", "txn_date": "2026-01-01",
+                 "src_category": "Software", "category_id": 3,
+                 "posted_account": "Expenses:Old"},
+                {"id": "new", "amount": -2, "merchant": "B", "txn_date": "2026-08-01",
+                 "src_category": "Software", "category_id": 9,
+                 "posted_account": "Expenses:Business:Software"},
+                {"id": "none", "amount": -3, "merchant": "C", "txn_date": "2026-08-02",
+                 "src_category": "Widgets", "posted_account": "Expenses:W"},
+            ])
+            values = get_source_value_coverage(conn, field="category")
+        by_value = {v["value"]: v for v in values}
+        assert by_value["Software"]["category_id"] == 9
+        assert by_value["Software"]["posted_account"] == "Expenses:Business:Software"
+        assert by_value["Widgets"]["category_id"] is None
+
+
 class TestRecentSourceRows:
     """The rule editor's preview input: synced rows rebuilt as transactions."""
 

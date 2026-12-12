@@ -3441,6 +3441,13 @@ async def api_transaction_rules_coverage(
             )
     except ValueError as exc:
         return _error(str(exc), 400)
+    from istota.money import config_store
+    from istota.money.core.categories import category_label
+
+    categories = config_store.load_categories(user_ctx.db_path)
+    for value in values:
+        category = categories.get(value["category_id"])
+        value["category_label"] = category_label(category) if category else None
     payload: dict = {"status": "ok", "field": field, "values": values}
     if untraced is not None:
         payload["untraced"] = untraced
