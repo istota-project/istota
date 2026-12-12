@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **A Monarch transaction booked into two ledgers now books correctly in both.** With a household profile taking everything and a business profile taking a tag, the business ledger skipped the transaction as already booked, because it read the household ledger's audit copy. Category changes and tag removals also wrote over the other profile's record. Audit copies now go in `imports/<ledger>/`, which only that ledger reads, and each profile updates only its own record. The next sync moves older copies into their ledger's folder, so a transaction the business ledger skipped is booked then, as long as it is still inside the profile's lookback window.
+- **An unrelated ledger error no longer turns off invoice payment matching.** One bad entry anywhere in the detection ledger used to skip the entity for the whole sync, so a payment that fit an open invoice was left unmatched with only a server log line to say why. Matching now needs only a ledger that reads and opens the income account, and an entity it does skip is listed in the sync result under `invoice_matching.skipped` and in the notification bell, with the reason. The same error no longer blocks saving the entity's other settings.
 
 ## [0.55.0] - 2026-12-12
 

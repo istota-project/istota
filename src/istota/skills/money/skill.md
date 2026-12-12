@@ -239,7 +239,7 @@ Automatic detection starts disabled for every billing entity, including existing
 
 For an operator, `istota money company ensure -u USER --key ENTITY --payment-detection-enabled --payment-detection-ledger LEDGER --payment-detection-income-account Income:Consulting` applies the pair; `company update ... --no-payment-detection-enabled` disables it while keeping the selections. Config import/export carries `payment_detection_enabled`, `payment_detection_ledger` and `payment_detection_income_account` under each company. Omitted fields survive merge imports. Never infer the income account from the bank account.
 
-A disabled entity creates no new automatic settlements or reviews, and `--match-invoices` cannot override it. Existing reviews remain actionable after settings change. Invalid saved settings skip that entity with a diagnostic without failing sync. Only newly imported positive bank credits are eligible; the normal negative revenue posting is expected. Enabling detection does not backfill old credits.
+A disabled entity creates no new automatic settlements or reviews, and `--match-invoices` cannot override it. Existing reviews remain actionable after settings change. Invalid saved settings skip that entity without failing the sync, and the result lists it under `invoice_matching.skipped` as `{entity, reason}`; tell the user about any skipped entity. An error elsewhere in the detection ledger does not skip it: matching needs only a ledger that reads and opens the income account. Only newly imported positive bank credits are eligible; the normal negative revenue posting is expected. Enabling detection does not backfill old credits.
 
 `sync-monarch` and `run-scheduled` close the loop for the obvious case: a newly synced credit that fits **exactly one** open invoice marks that invoice paid, without a ledger posting: the sync already booked the income. An invoice is a candidate when its total matches the credit to the cent (or within `--tolerance`, in dollars) and it was issued no later than the payment. The credit must land in the invoice entity's configured bank account.
 
@@ -248,7 +248,8 @@ Ambiguity is never resolved by guessing. Two open invoices that fit one credit, 
 ```json
 {"invoice_matching": {
   "matched": [{"date": "2026-05-05", "amount": 4275.0, "payee": "Northwind Ltd", "invoice_number": "INV-000123", "client": "northwind"}],
-  "review":  [{"date": "2026-05-06", "amount": 500.0, "payee": "Acme Corp", "candidates": ["INV-000124", "INV-000125"], "candidate_clients": ["acme", "globex"], "reason": "2 open invoices fit this payment"}]
+  "review":  [{"date": "2026-05-06", "amount": 500.0, "payee": "Acme Corp", "candidates": ["INV-000124", "INV-000125"], "candidate_clients": ["acme", "globex"], "reason": "2 open invoices fit this payment"}],
+  "skipped": [{"entity": "llc", "reason": "Payment detection ledger not found: business"}]
 }}
 ```
 

@@ -12,6 +12,8 @@ SOURCE = "invoice_match"
 OBJECT_TYPE = "invoice_payment_match"
 REVIEW_HREF = "/money/business/invoices"
 PUSH_BODY = "A bank credit needs an invoice decision. Open the notification bell to review it."
+SKIP_PUSH_BODY = ("Payments to this entity's invoices were not matched on the last sync. "
+                  "Open the notification bell for the reason.")
 _LEDGER_ID = re.compile(r"[a-f0-9]{32}\Z")
 
 
@@ -63,6 +65,33 @@ def publish(config, db_path, user_id, match, *, client="", deliver_reviews=False
         logger.warning("could not publish invoice match notification", exc_info=True)
 
 
+def publish_skip(config, db_path, user_id, entity, reason, *, deliver=False):
+    """A bell row saying matching skipped ``entity`` and why (ISSUE-1284).
+
+    One row per entity, so a daily sync that keeps skipping bumps it rather
+    than piling up rows. The push carries fixed text; the reason is in the row.
+    """
+    if db_path is None or not user_id:
+        logger.warning("invoice match: no framework database or user; skip notice not written")
+        return
+    try:
+        from istota import db
+        from istota.confirmations import flatten
+        from istota.notifications.resolvers.task_alert import _slug, flatten_body
+        from istota.notifications.store import deliver_pending, write_notification
+
+        with db.get_db(db_path) as conn:
+            pending = write_notification(conn, user_id, **_common.row_kwargs(
+                source=SOURCE, dedup_key=f"skipped:{_slug(entity, limit=64)}",
+                title=flatten(f"Invoice payment matching skipped for {entity}"),
+                body=flatten_body(reason), severity="warning",
+            ))
+        if deliver and config is not None:
+            deliver_pending(config, [_common.pushing_only(pending, SKIP_PUSH_BODY)])
+    except Exception:
+        logger.warning("could not publish invoice match skip notification", exc_info=True)
+
+
 def close_for_match(db_path, user_id, ledger_txn_id, *, by="web"):
     try:
         from istota import db
@@ -85,6 +114,9 @@ class InvoiceMatchResolver:
         from istota.money.invoice_review import open_invoices
         from istota.notifications.sources import NotificationAction, NotificationView
 
+        if row.dedup_key.startswith("skipped:"):
+            return NotificationView(title=flatten(row.title), body=flatten_body(row.body),
+                                    severity=row.severity)
         ident = row.object_id
         if not isinstance(ident, str) or not _LEDGER_ID.fullmatch(ident):
             return None

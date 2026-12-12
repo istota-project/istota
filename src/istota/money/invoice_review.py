@@ -16,11 +16,18 @@ from istota.money.core.invoice_matching import OpenInvoice
 from istota.money.core.invoicing import resolve_bank_account, resolve_invoice_entity
 
 
-def validate_payment_detection(company, ledgers, *, previous=None):
+def validate_payment_detection(company, ledgers, *, previous=None, strict=True):
     """Validate a merged entity and return its canonical detection ledger name.
 
     A disabled entity may retain its saved pair even after the ledger disappears.
     New selections and every enabled entity must resolve against this user's registry.
+
+    ``strict`` refuses a ledger with any load error, and applies only when the
+    pair is a new selection: an edit that keeps the saved pair, and matching
+    (which passes False), ask only that the ledger reads and opens the income
+    account. A sync appends before matching runs, so its own unrelated error
+    would otherwise switch matching off for the run and block every save of
+    the entity (ISSUE-1284).
     """
     from click import ClickException
     from istota.money.cli import _ledger_scope_name, resolve_ledger
@@ -48,12 +55,24 @@ def validate_payment_detection(company, ledgers, *, previous=None):
         ledger_path = resolve_ledger(ledger, ledgers)
     except ClickException as exc:
         raise ValueError(f"Payment detection ledger not found: {ledger}") from exc
+    if previous is not None and (
+        ledger == previous.payment_detection_ledger
+        and account == previous.payment_detection_income_account
+    ):
+        strict = False
     if account:
         if not account.startswith("Income:"):
             raise ValueError("Payment detection account must be a declared Income:* account")
         try:
-            accounts = list_open_accounts(ledger_path, strict=True)
+            if strict:
+                accounts = list_open_accounts(ledger_path, strict=True)
+            else:
+                accounts = list_open_accounts(ledger_path, require_readable=True)
         except OSError as exc:
+            raise ValueError("Could not read payment detection ledger") from exc
+        except ValueError as exc:
+            if strict:
+                raise
             raise ValueError("Could not read payment detection ledger") from exc
         if account not in accounts:
             raise ValueError(f"Payment detection income account not declared in ledger: {account}")
@@ -61,7 +80,7 @@ def validate_payment_detection(company, ledgers, *, previous=None):
 
 
 def open_invoice(config, number, entries, *, total, entity, automatic=False, ledgers=(),
-                 detection_cache=None):
+                 detection_cache=None, skipped=None):
     """Build a matchable invoice from a live work snapshot.
 
     ``total`` and ``entity`` are the invoice's stored total and entity, what it
@@ -69,6 +88,9 @@ def open_invoice(config, number, entries, *, total, entity, automatic=False, led
     still open and eligible. An empty stored entity resolves from the first
     entry (ISSUE-1056). A ``_manual`` line is billable (ISSUE-1221); a line
     whose service has left the config is not, and keeps the invoice out.
+
+    ``skipped``, when given, collects ``{entity: reason}`` for every entity whose
+    invoices were left out of matching for a reason the user can fix.
     """
     if not entries or any(e.paid_date is not None for e in entries):
         return None
@@ -81,6 +103,8 @@ def open_invoice(config, number, entries, *, total, entity, automatic=False, led
             "invoice %s was issued under entity %r, which is no longer configured; "
             "not matchable", number, issued_under,
         )
+        if skipped is not None:
+            skipped.setdefault(issued_under, "entity is no longer configured")
         return None
     ledger = entity.payment_detection_ledger
     if automatic:
@@ -91,14 +115,18 @@ def open_invoice(config, number, entries, *, total, entity, automatic=False, led
         identity = id(entity)
         if identity not in detection_cache:
             try:
-                detection_cache[identity] = validate_payment_detection(entity, ledgers)
+                detection_cache[identity] = (
+                    validate_payment_detection(entity, ledgers, strict=False), "",
+                )
             except ValueError as exc:
                 logging.getLogger(__name__).warning(
                     "auto-match: skipping entity %s: %s", entity.name, exc,
                 )
-                detection_cache[identity] = None
-        ledger = detection_cache[identity]
+                detection_cache[identity] = (None, str(exc))
+        ledger, reason = detection_cache[identity]
         if ledger is None:
+            if skipped is not None:
+                skipped.setdefault(entity.key or entity.name, reason)
             return None
     return OpenInvoice(
         number=number, client=entries[0].client,
@@ -109,7 +137,8 @@ def open_invoice(config, number, entries, *, total, entity, automatic=False, led
     )
 
 
-def open_invoices(config, data_dir, *, automatic=False, ledgers=(), detection_cache=None):
+def open_invoices(config, data_dir, *, automatic=False, ledgers=(), detection_cache=None,
+                  skipped=None):
     invoices = []
     if detection_cache is None:
         detection_cache = {}
@@ -117,7 +146,7 @@ def open_invoices(config, data_dir, *, automatic=False, ledgers=(), detection_ca
         invoice = open_invoice(
             config, record.number, work.get_entries_for_invoice(data_dir, record.number),
             total=record.total, entity=record.entity, automatic=automatic, ledgers=ledgers,
-            detection_cache=detection_cache,
+            detection_cache=detection_cache, skipped=skipped,
         )
         if invoice is not None:
             invoices.append(invoice)

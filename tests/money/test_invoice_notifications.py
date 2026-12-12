@@ -376,3 +376,28 @@ def test_failed_settlement_never_exposes_another_candidate(scenario):
         match = db.list_payment_matches(conn)[0]
     assert match["status"] == "settled"
     assert match["invoice_number"] == "INV-000001"
+
+
+@pytest.mark.parametrize("command,pushed", [("sync-monarch", False), ("run-scheduled", True)])
+def test_a_skipped_entity_raises_one_bell_notice(scenario, command, pushed):
+    """ISSUE-1284: the scheduled run's stdout reaches nobody, so a skip goes to
+    the bell too, and the push carries fixed text rather than the reason."""
+    config, contexts = scenario
+    ctx = contexts["alice"]
+    with db.get_db(ctx.db_path) as conn:
+        conn.execute("UPDATE invoicing_companies SET payment_detection_ledger = 'missing'")
+    with patch("istota.notifications.delivery.send_notification", return_value=True) as send:
+        sync(ctx, command)
+        sync(ctx, command)
+    notices = rows(config)
+    assert len(notices) == 1
+    assert notices[0]["dedup_key"] == "skipped:default"
+    assert notices[0]["body"] == "Payment detection ledger not found: missing"
+    assert send.call_count == (1 if pushed else 0)
+    if pushed:
+        args = send.call_args
+        text = args.args[2] if len(args.args) > 2 else args.kwargs["message"]
+        assert "skipped for default" in text
+        assert "missing" not in text
+    with framework_db.get_db(config.db_path) as conn:
+        assert store.list_open(config, conn, "alice")[1] == 1

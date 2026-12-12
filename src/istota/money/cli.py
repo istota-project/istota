@@ -936,11 +936,27 @@ def _match_invoices_unguarded(ctx, result: dict, tolerance: float, *, deliver_re
         return  # invoicing isn't configured for this user; nothing to match
 
     detection_cache = {}
+    skipped: dict[str, str] = {}
     open_invoices = _open_invoices(
         config, ctx.data_dir, automatic=True, ledgers=ctx.ledgers,
-        detection_cache=detection_cache,
+        detection_cache=detection_cache, skipped=skipped,
     )
+    # A skip goes in the result and the bell; a log line reaches nobody
+    # (ISSUE-1284). Only a run that brought in a credit has one to report.
+    if not any((row.get("amount") or 0) > 0
+               for r in sync_results for row in r.get("imported") or []):
+        skipped = {}
+    skipped_rows = [{"entity": entity, "reason": reason} for entity, reason in skipped.items()]
+    if skipped_rows:
+        from istota.notifications.resolvers import invoice_match
+        for entity, reason in skipped.items():
+            invoice_match.publish_skip(
+                ctx.framework_config, ctx.framework_db_path, ctx.active_user,
+                entity, reason, deliver=deliver_reviews,
+            )
     if not open_invoices:
+        if skipped_rows:
+            sync_results[0]["invoice_matching"] = {"skipped": skipped_rows}
         return
 
     # Every profile's credits are matched in one pass, not per profile.
@@ -1064,6 +1080,8 @@ def _match_invoices_unguarded(ctx, result: dict, tolerance: float, *, deliver_re
         if summary:
             summary["tolerance"] = tolerance
             sync_result["invoice_matching"] = summary
+    if skipped_rows:
+        sync_results[0].setdefault("invoice_matching", {})["skipped"] = skipped_rows
 
 
 @cli.command("sync-monarch")
