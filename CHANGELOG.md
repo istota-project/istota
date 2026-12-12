@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.55.0] - 2026-12-12
+
 You can sign in to the Istota iPhone app by scanning a code from Settings, Devices. Assignments can be steered from your private WhatsApp chat and paused by text, each one posts its notices to a home room you choose, and a reply there knows which assignment it answers. Replies lead with the answer and drop more of the habits that read as machine-written, and every briefing now loads a new writing skill. Recurring meetings you are invited to by mail list on every date, and cancelling one occurrence no longer cancels the series.
 
 This release also prepares a change of release key: from 0.55.0 on, `istota-stack update` follows a new key that the current one has signed off on, so a later release can move to it with nothing for you to do. Removing a user now archives everything of theirs and takes them out of every room, and texts are trusted less, since their sender can be faked. This release has 269 commits, against 183 in 0.54.0 and 91 in 0.53.0. Most of the rest fix the tax estimate and the money pages, lab results in SI units, WhatsApp group mentions, and several ways one user's task could reach another user's shares, trash or mail.
@@ -3760,7 +3762,8 @@ Breaking changes this release:
 - Hybrid context selection: recent N messages always included, older messages triaged by Haiku/Sonnet.
 - Native `imap-tools` + `smtplib` email backend with RFC 5322 References-header threading (replacing the pre-fork himalaya CLI).
 
-[Unreleased]: https://github.com/istota-project/istota/compare/v0.54.0...main
+[Unreleased]: https://github.com/istota-project/istota/compare/v0.55.0...main
+[0.55.0]: https://github.com/istota-project/istota/releases/tag/v0.55.0
 [0.54.0]: https://github.com/istota-project/istota/releases/tag/v0.54.0
 [0.53.0]: https://github.com/istota-project/istota/releases/tag/v0.53.0
 [0.52.0]: https://github.com/istota-project/istota/releases/tag/v0.52.0

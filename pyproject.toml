@@ -1,6 +1,6 @@
 [project]
 name = "istota"
-version = "0.54.0"
+version = "0.55.0"
 description = "Self-hosted personal AI operating system"
 license = "EUPL-1.2"
 readme = "README.md"
