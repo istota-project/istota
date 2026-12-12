@@ -19,7 +19,8 @@ from istota.money.core.categories import Category
 from istota.money.db import get_db
 
 from .test_intake import (
-    EVERYDAY, SOURCE, STUDIO_CARD, Row, coffee, export, map_account, setup, stage,
+    EVERYDAY, SOURCE, STUDIO_CARD, Row, accounts_of, booking_config, coffee, export,
+    map_account, one_entry, setup, stage,
 )
 
 
@@ -330,6 +331,97 @@ class TestApplyAnswers:
         result = _apply(db_path, {row["id"]: _answer(category, payee="Mystery")}, [row["id"]])
         assert (result.changed, result.updated, result.failed) == ([], 0, 0)
         assert _stored(db_path)["Mystery Shop"] == row
+
+
+SEED_BOOKED_ACCOUNT = "Expenses:Seeded:Coffee"
+
+
+@pytest.fixture
+def seed_booked(db_path, tmp_path):
+    """The coffee row, classified by a seed rule that books an account rather
+    than a category, as `seed_fidelity_category_rules` writes when it cannot
+    derive one. Committed with the model pass on."""
+    with get_db(db_path) as conn:
+        rule = conn.execute(
+            "SELECT id FROM transaction_rules_v2 WHERE origin = 'seed' AND source = ?"
+            " AND conditions_json LIKE '%Coffee Shops%'", (SOURCE,),
+        ).fetchone()
+        conn.execute(
+            "UPDATE transaction_rules_v2 SET actions_json = ? WHERE id = ?",
+            (json.dumps([{"type": "book", "ledger": "", "slot": "posting",
+                          "account": SEED_BOOKED_ACCOUNT}]), rule["id"]),
+        )
+    map_account(db_path, EVERYDAY)
+    batch = stage(db_path, export(tmp_path, [coffee()]))
+    with get_db(db_path) as conn:
+        intake.commit_batch(conn, batch.batch_id, **setup(db_path), model_pass=True)
+    row = _stored(db_path)["Riverside Coffee"]
+    assert (row["class_method"], row["category_id"]) == ("seed", None)
+    assert json.loads(row["book_json"]) == {"": {"posting": SEED_BOOKED_ACCOUNT}}
+    assert SEED_BOOKED_ACCOUNT in accounts_of(one_entry(db_path, "household", row["id"]))
+    return row
+
+
+class TestSeedBook:
+    def category(self, db_path):
+        return config_store.create_category(
+            db_path, name="Cafes", group_name="Food", kind="expense",
+            account="Expenses:Food:Cafes",
+        )
+
+    def test_the_models_category_replaces_a_seeds_booked_account(self, db_path, seed_booked):
+        category = self.category(db_path)
+        result = _apply(db_path, {seed_booked["id"]: _answer(category["id"])},
+                        [seed_booked["id"]])
+        after = _stored(db_path)["Riverside Coffee"]
+        assert (after["category_id"], after["class_method"]) == (category["id"], "model")
+        assert json.loads(after["book_json"]) == {}
+        with get_db(db_path) as conn:
+            intake.sync_rows(conn, result.changed, **booking_config(db_path))
+        posted = accounts_of(one_entry(db_path, "household", seed_booked["id"]))
+        assert "Expenses:Food:Cafes" in posted
+        assert SEED_BOOKED_ACCOUNT not in posted
+
+    def test_an_unsure_answer_keeps_the_seeds_booked_account(self, db_path, seed_booked):
+        category = self.category(db_path)
+        _apply(db_path, {seed_booked["id"]: _answer(category["id"], confidence=0.5)},
+               [seed_booked["id"]])
+        after = _stored(db_path)["Riverside Coffee"]
+        assert after["category_id"] is None
+        assert json.loads(after["book_json"]) == {"": {"posting": SEED_BOOKED_ACCOUNT}}
+
+    def test_applying_a_rule_again_keeps_the_models_category_over_the_seed(
+        self, db_path, seed_booked,
+    ):
+        category = self.category(db_path)
+        _apply(db_path, {seed_booked["id"]: _answer(category["id"])}, [seed_booked["id"]])
+        other = config_store.create_transaction_rule(
+            db_path, source=SOURCE,
+            conditions=[{"field": "description", "op": "contains", "value": "Nothing Here"}],
+            actions=[{"type": "rename", "payee": "Unused"}],
+        )
+        config = setup(db_path)
+        with get_db(db_path) as conn:
+            intake.apply_rule(conn, other["id"], dry_run=False, **config)
+        after = _stored(db_path)["Riverside Coffee"]
+        assert (after["category_id"], after["class_method"]) == (category["id"], "model")
+        assert json.loads(after["book_json"]) == {}
+
+    def test_reset_to_rules_lets_the_stored_answer_replace_the_seeds_account(
+        self, db_path, seed_booked,
+    ):
+        category = self.category(db_path)
+        _apply(db_path, {seed_booked["id"]: _answer(category["id"])}, [seed_booked["id"]])
+        config = setup(db_path)
+        with get_db(db_path) as conn:
+            intake.reclassify(conn, seed_booked["id"], {"payee": "Mine"},
+                              **booking_config(db_path))
+            intake.reset_to_rules(conn, seed_booked["id"], **config)
+        after = _stored(db_path)["Riverside Coffee"]
+        assert (after["category_id"], after["class_method"]) == (category["id"], "model")
+        assert json.loads(after["book_json"]) == {}
+        posted = accounts_of(one_entry(db_path, "household", seed_booked["id"]))
+        assert "Expenses:Food:Cafes" in posted
 
 
 class TestExamples:

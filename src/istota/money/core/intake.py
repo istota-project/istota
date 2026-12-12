@@ -1645,6 +1645,12 @@ def _rules_columns(row: Mapping, scoped: Sequence[rule_engine.CompiledRuleV2]) -
             and row["category_id"] == model.get("category_id")
         ):
             cls.category_id = row["category_id"]
+            # A posting a seed booked would win over the model's category.
+            for hit in cls.hits:
+                seeded = origins.get(hit.rule_id) == "seed"
+                if seeded and hit.slot.startswith("book:") and hit.slot.endswith(":posting"):
+                    ledger = hit.slot[len("book:"):-len(":posting")]
+                    cls.book.pop((ledger, "posting"), None)
             kept = True
         model_tags = set(_json_list(row["tags_json"])) - set(_json_list(row["rule_tags_json"]))
         if model_tags:
@@ -2380,12 +2386,15 @@ def reset_to_rules(
         before = {
             "category_id": new["category_id"], "tags_json": new["tags_json"],
             "payee": new["payee"], "class_method": new["class_method"],
+            "book_json": new["book_json"],
         }
         applied = _applied(before, answer)
-        if applied != (new["category_id"], _json_list(new["tags_json"]), new["payee"]):
+        if applied != (
+            new["category_id"], _json_list(new["tags_json"]), new["payee"], new["book_json"],
+        ):
             new.update(
                 category_id=applied[0], tags_json=json.dumps(applied[1]), payee=applied[2],
-                class_method="model",
+                book_json=applied[3], class_method="model",
             )
             flags.append("model")
         if answer.confidence < CONFIDENCE_FLOOR or answer.empty:

@@ -12,7 +12,8 @@ Anything else is dropped field by field. Merchant descriptions are
 third-party text, so the rows and the examples go inside one untrusted fence.
 
 Applying an answer never overrides a user rule: the model fills a slot only
-where no rule filled it, and may replace a seed rule's category. Below
+where no rule filled it, and may replace a seed rule's category, or the
+posting account a seed rule booked in place of one. Below
 `CONFIDENCE_FLOOR` only the payee applies. Model tags go into `tags_json`
 alone, never `rule_tags_json`, which is what holds a booking into a tagged
 ledger until the user confirms it (`intake._is_held`).
@@ -349,16 +350,36 @@ def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _applied(row: Mapping, answer: ModelAnswer) -> tuple[int | None, list[str], str | None]:
-    """The category, tags and payee after the answer, filling only open slots."""
+def _without_posting_books(book_json: str | None) -> str:
+    """`book_json` with every `posting` slot dropped, its `contra` slots kept."""
+    out: dict[str, dict[str, str]] = {}
+    for ledger, slots in json.loads(book_json or "{}").items():
+        kept = {slot: account for slot, account in slots.items() if slot != "posting"}
+        if kept:
+            out[ledger] = kept
+    return json.dumps(out)
+
+
+def _applied(
+    row: Mapping, answer: ModelAnswer,
+) -> tuple[int | None, list[str], str | None, str]:
+    """The category, tags, payee and `book_json` after the answer, filling only open slots.
+
+    On a `seed` row every hit is a seed rule's, so a posting it booked goes
+    when the model's category replaces the seed's: `rules.book_accounts`
+    takes a booked posting before the category.
+    """
     category_id = row["category_id"]
     tags = list(_json_list(row["tags_json"]))
     payee = row["payee"]
+    book_json = row["book_json"]
     if answer.confidence >= CONFIDENCE_FLOOR:
         if answer.category_id is not None and (
             category_id is None or row["class_method"] == "seed"
         ):
             category_id = answer.category_id
+            if row["class_method"] == "seed":
+                book_json = _without_posting_books(book_json)
         held = {str(t).lower() for t in tags}
         for tag in answer.tags:
             if tag.lower() not in held:
@@ -368,7 +389,7 @@ def _applied(row: Mapping, answer: ModelAnswer) -> tuple[int | None, list[str], 
     # a rule's rename is never replaced.
     if payee is None and answer.payee is not None:
         payee = answer.payee
-    return category_id, tags, payee
+    return category_id, tags, payee, book_json
 
 
 def apply_answers(
@@ -421,11 +442,12 @@ def apply_answers(
                 )
                 continue
 
-            category_id, tags, payee = _applied(row, answer)
+            category_id, tags, payee, book_json = _applied(row, answer)
             changed = (
                 category_id != row["category_id"]
                 or tags != _json_list(row["tags_json"])
                 or payee != row["payee"]
+                or book_json != row["book_json"]
             )
             class_method = row["class_method"]
             if changed:
@@ -440,9 +462,9 @@ def apply_answers(
                 flags = [f for f in flags if f != "uncategorized"]
             conn.execute(
                 "UPDATE money_transactions SET category_id = ?, tags_json = ?, payee = ?,"
-                " class_method = ?, model_state = 'done', model_json = ?,"
+                " book_json = ?, class_method = ?, model_state = 'done', model_json = ?,"
                 " review_flags_json = ?, updated_at = ? WHERE id = ?",
-                (category_id, json.dumps(tags), payee, class_method, model_json,
+                (category_id, json.dumps(tags), payee, book_json, class_method, model_json,
                  json.dumps(flags), now, txn_id),
             )
     return result
