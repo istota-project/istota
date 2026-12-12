@@ -196,7 +196,7 @@ class TestEmbedding:
         result = embed_text("hello")
         assert result is not None
         assert len(result) == 3
-        mock.encode.assert_called_once_with("hello", normalize_embeddings=True)
+        mock.encode.assert_called_once_with("hello", normalize_embeddings=True, show_progress_bar=False)
 
     @patch("istota.memory.search._get_model")
     def test_embed_batch_returns_none_when_no_model(self, mock_model):
@@ -381,7 +381,7 @@ class TestModelLoadIsSerialized:
         module = types.ModuleType("sentence_transformers")
 
         class SentenceTransformer:
-            def __init__(self, name):
+            def __init__(self, name, **kwargs):
                 loads.append(name)
                 # Every thread arrives here only if the lock let it through.
                 # Waiting widens the window a second caller would need.
@@ -403,7 +403,7 @@ class TestModelLoadIsSerialized:
             start.wait(timeout=10)
             results.append(search_mod._get_model())
 
-        with patch.dict(sys.modules, {"sentence_transformers": fake}):
+        with patch.dict(sys.modules, {"sentence_transformers": fake, **_fake_hf_libraries([])}):
             threads = [threading.Thread(target=worker) for _ in range(8)]
             for t in threads:
                 t.start()
@@ -421,14 +421,156 @@ class TestModelLoadIsSerialized:
 
         broken = MagicMock()
         broken.SentenceTransformer.side_effect = RuntimeError("no weights")
-        with patch.dict(sys.modules, {"sentence_transformers": broken}):
+        with patch.dict(sys.modules, {"sentence_transformers": broken, **_fake_hf_libraries([])}):
             assert search_mod._get_model() is None
 
         loads = []
         fake = self._fake_sentence_transformers(loads)
-        with patch.dict(sys.modules, {"sentence_transformers": fake}):
+        with patch.dict(sys.modules, {"sentence_transformers": fake, **_fake_hf_libraries([])}):
             assert search_mod._get_model() is not None
         assert loads == ["all-MiniLM-L6-v2"]
+
+
+def _fake_hf_libraries(calls):
+    """The Hub's and transformers' logging switches, recording each call.
+
+    Injected beside a fake `sentence_transformers` so the loader never imports
+    the real libraries, and torch with them, in the default suite.
+    """
+    import types
+
+    hub = types.ModuleType("huggingface_hub")
+    hub_utils = types.ModuleType("huggingface_hub.utils")
+    hub_logging = types.ModuleType("huggingface_hub.utils.logging")
+    hub_utils.disable_progress_bars = lambda: calls.append("hub_bars_off")
+    hub_logging.set_verbosity_error = lambda: calls.append("hub_quiet")
+    hub_utils.logging = hub_logging
+    hub.utils = hub_utils
+
+    tf = types.ModuleType("transformers")
+    tf_utils = types.ModuleType("transformers.utils")
+    tf_logging = types.ModuleType("transformers.utils.logging")
+    tf_logging.disable_progress_bar = lambda: calls.append("tf_bars_off")
+    tf_logging.set_verbosity_error = lambda: calls.append("tf_quiet")
+    tf_utils.logging = tf_logging
+    tf.utils = tf_utils
+
+    return {
+        "huggingface_hub": hub,
+        "huggingface_hub.utils": hub_utils,
+        "huggingface_hub.utils.logging": hub_logging,
+        "transformers": tf,
+        "transformers.utils": tf_utils,
+        "transformers.utils.logging": tf_logging,
+    }
+
+
+class TestModelLoadIsQuiet:
+    """ISSUE-1277: each `memory_search` call is a fresh process, so the load
+    ran every time and printed the Hub's server warning and transformers'
+    weight-loading bars, about 30 KB, into the model's tool output."""
+
+    @pytest.fixture(autouse=True)
+    def _reset_singleton(self):
+        from istota.memory import search as search_mod
+
+        before = search_mod._model
+        search_mod._model = None
+        yield search_mod
+        search_mod._model = None if before is None else before
+
+    @staticmethod
+    def _fakes(calls, *, cached=True):
+        import types
+
+        st = types.ModuleType("sentence_transformers")
+
+        class SentenceTransformer:
+            def __init__(self, name, **kwargs):
+                calls.append(("load", kwargs.get("local_files_only", False)))
+                if kwargs.get("local_files_only") and not cached:
+                    raise OSError("not in the local cache")
+
+        st.SentenceTransformer = SentenceTransformer
+
+        return {"sentence_transformers": st, **_fake_hf_libraries(calls)}
+
+    def test_bars_and_library_warnings_are_off_before_the_load(self, _reset_singleton):
+        calls = []
+        with patch.dict(sys.modules, self._fakes(calls)):
+            assert _reset_singleton._get_model() is not None
+        first_load = calls.index(("load", True))
+        assert {"hub_bars_off", "hub_quiet", "tf_bars_off", "tf_quiet"} <= set(calls[:first_load])
+
+    def test_a_cached_model_loads_without_asking_the_hub(self, _reset_singleton):
+        calls = []
+        with patch.dict(sys.modules, self._fakes(calls, cached=True)):
+            assert _reset_singleton._get_model() is not None
+        assert [c for c in calls if isinstance(c, tuple)] == [("load", True)]
+
+    def test_an_uncached_model_is_downloaded(self, _reset_singleton):
+        calls = []
+        with patch.dict(sys.modules, self._fakes(calls, cached=False)):
+            assert _reset_singleton._get_model() is not None
+        assert [c for c in calls if isinstance(c, tuple)] == [("load", True), ("load", False)]
+
+    def test_a_cached_model_that_fails_is_not_loaded_again(self, _reset_singleton, caplog):
+        calls = []
+        fakes = self._fakes(calls)
+
+        def broken(name, **kwargs):
+            calls.append(("load", kwargs.get("local_files_only", False)))
+            raise RuntimeError("weights do not match")
+
+        fakes["sentence_transformers"].SentenceTransformer = broken
+        with patch.dict(sys.modules, fakes), caplog.at_level(logging.WARNING, "istota.memory_search"):
+            assert _reset_singleton._get_model() is None
+        assert [c for c in calls if isinstance(c, tuple)] == [("load", True)]
+        assert "weights do not match" in caplog.text
+
+    def test_the_cache_miss_warning_is_quiet_only_for_the_local_attempt(self, _reset_singleton):
+        st_logger = logging.getLogger("sentence_transformers")
+        levels = []
+        calls = []
+        fakes = self._fakes(calls, cached=False)
+        real = fakes["sentence_transformers"].SentenceTransformer
+
+        def recording(name, **kwargs):
+            levels.append((kwargs.get("local_files_only", False), st_logger.level))
+            return real(name, **kwargs)
+
+        fakes["sentence_transformers"].SentenceTransformer = recording
+        before = st_logger.level
+        with patch.dict(sys.modules, fakes):
+            assert _reset_singleton._get_model() is not None
+        assert levels == [(True, logging.ERROR), (False, before)]
+        assert st_logger.level == before
+
+    def test_a_real_load_failure_still_reaches_the_log(self, _reset_singleton, caplog):
+        calls = []
+        fakes = self._fakes(calls, cached=False)
+
+        def broken(name, **kwargs):
+            raise RuntimeError("no weights anywhere")
+
+        fakes["sentence_transformers"].SentenceTransformer = broken
+        with patch.dict(sys.modules, fakes), caplog.at_level(logging.WARNING, "istota.memory_search"):
+            assert _reset_singleton._get_model() is None
+        assert "no weights anywhere" in caplog.text
+
+    @pytest.mark.ml
+    def test_a_fresh_process_search_prints_nothing_to_stderr(self, tmp_path):
+        """The real libraries, one load in a new process, as the CLI does it."""
+        import subprocess
+
+        pytest.importorskip("sentence_transformers")
+        code = "from istota.memory.search import embed_text; assert len(embed_text('hello')) == 384"
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("HF_", "TRANSFORMERS_"))}
+        proc = subprocess.run(
+            [sys.executable, "-c", code], capture_output=True, text=True, env=env, timeout=300,
+        )
+        assert proc.returncode == 0, proc.stderr[-2000:]
+        assert proc.stderr == ""
 
 
 class TestInsertAndSearch:
