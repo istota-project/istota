@@ -1825,6 +1825,35 @@ class TestIngestRows:
         assert HOUSEHOLD_CONTRA in accounts_of(entry)
         check_clean(db_path, "household")
 
+    def test_appended_entries_are_the_matcher_input_and_stay_out_of_the_counts(self, db_path):
+        map_monarch(db_path)
+        result = ingest(db_path, monarch_rows(
+            monarch_payload("m-1", amount=250.0, merchant="Example Client", category="Paychecks"),
+        ))
+        (appended,) = result.booking.appended_entries
+        entry = monarch_entry(db_path, "household", stored(db_path)[0]["id"])
+        assert appended == {
+            "ledger": "household", "date": "2026-12-02", "amount": 250.0,
+            "payee": "Example Client", "account": HOUSEHOLD_CONTRA,
+            "income_account": next(p.account for p in entry.postings
+                                   if p.account != HOUSEHOLD_CONTRA),
+            "ledger_txn_id": entry.meta["id"], "source_id": "m-1",
+        }
+        assert "appended_entries" not in result.booking.as_dict()
+        counts = json.loads(batches(db_path)[0]["counts_json"])
+        assert "appended_entries" not in counts["booking"]
+
+    def test_a_file_commit_answer_carries_no_appended_entries(self, db_path, tmp_path):
+        from istota.money import intake_ops
+
+        map_account(db_path, EVERYDAY)
+        batch = stage(db_path, export(tmp_path, [coffee()]))
+        answer = intake_ops.commit(
+            ops_ctx(db_path), batch.batch_id, framework_config=None, user_id="alice",
+        )
+        assert answer["result"]["booking"]["appended"] == 1
+        assert "appended_entries" not in answer["result"]["booking"]
+
     def test_a_second_sync_of_the_same_ids_stores_nothing_and_makes_no_batch(self, db_path):
         map_monarch(db_path)
         ingest(db_path, monarch_rows(monarch_payload("m-1")))

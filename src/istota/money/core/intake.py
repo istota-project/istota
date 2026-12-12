@@ -190,9 +190,18 @@ class BookingResult:
     missing: dict[str, int] = field(default_factory=dict)
     failed: dict[str, list[str]] = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
+    # One record per entry appended, the invoice matcher's input: `ledger`,
+    # `date`, `amount` (float, ledger sign), `payee`, `account` (contra),
+    # `income_account` (posting), `ledger_txn_id` and `source_id`.
+    appended_entries: list[dict] = field(default_factory=list)
 
     def as_dict(self) -> dict:
-        return asdict(self)
+        """The counts, without `appended_entries`: this is what a batch's
+        `counts_json` and every surface's answer carry, and a record per row
+        has no place in either."""
+        out = asdict(self)
+        out.pop("appended_entries")
+        return out
 
 
 @dataclass
@@ -1293,6 +1302,45 @@ def ingest_rows(
     return result
 
 
+def ingest_preview(
+    conn: sqlite3.Connection,
+    source: str,
+    rows: Iterable[NormalizedTransaction],
+    *,
+    ledgers: Iterable[Any],
+    routes: Sequence[dict],
+    accounts: Sequence[dict],
+    rules: Sequence[rule_engine.CompiledRuleV2],
+    fetched_ids: Iterable[str] | None = None,
+) -> dict:
+    """What `ingest_rows` would store of `rows`, written nowhere.
+
+    `{"counts", "unmapped", "out_of_range", "overlaps"}`: rows per planned
+    state, the new rows on an account with no import account, and the
+    notices `ingest_rows` would return. Changes to rows already stored are
+    `apply_source_changes`'s and are not counted.
+    """
+    ledgers = list(ledgers)
+    rows = list(rows)
+    if fetched_ids is None:
+        fetched = {txn.source_id for txn in rows if txn.source_id}
+    else:
+        fetched = {str(value) for value in fetched_ids}
+    plan = plan_rows(
+        conn, source, rows, ledgers=ledgers, routes=routes, accounts=accounts, rules=rules,
+        fetched_ids=fetched, keep_unmapped=True,
+    )
+    counts: dict[str, int] = {}
+    for row in plan:
+        _count(counts, row.state)
+    return {
+        "counts": counts,
+        "unmapped": sum(1 for row in plan if row.unmapped),
+        "out_of_range": _out_of_range(plan),
+        "overlaps": _plan_overlaps(plan, accounts, routes, ledgers),
+    }
+
+
 # -----------------------------------------------------------------------------
 # Booking: making the ledgers match a stored row's classification
 # -----------------------------------------------------------------------------
@@ -1556,6 +1604,10 @@ class _Entry:
     posting: str
     contra: str
     booked_at: str | None = None
+    txn_date: str = ""
+    amount: float = 0.0
+    payee: str = ""
+    source_id: str = ""
 
 
 @dataclass
@@ -1592,9 +1644,10 @@ def _build_entry(
         or row["src_category"]
         or "Imported transaction"
     )
+    payee = cls.payee or row["src_payee"] or row["description"]
     text = format_beancount_transaction(
         txn_date=txn.date,
-        payee=cls.payee or row["src_payee"] or row["description"],
+        payee=payee,
         narration=narration,
         posting_account=posting,
         contra_account=contra,
@@ -1602,7 +1655,11 @@ def _build_entry(
         metadata={"id": entry_id, "import-ref": _import_ref(row)},
         tags=cls.tags,
     )
-    return _Entry(row["id"], _import_ref(row), entry_id, text, posting, contra)
+    return _Entry(
+        row["id"], _import_ref(row), entry_id, text, posting, contra,
+        txn_date=txn.date.isoformat(), amount=float(txn.amount), payee=payee,
+        source_id=row["source_id"] or "",
+    )
 
 
 def _fetch_rows(conn: sqlite3.Connection, txn_ids: Sequence[int]) -> list[sqlite3.Row]:
@@ -1760,6 +1817,12 @@ def _record_outcome(
         if entry.ref in appended:
             entry_id = entry.entry_id
             result.appended += 1
+            result.appended_entries.append({
+                "ledger": ledger, "date": entry.txn_date, "amount": entry.amount,
+                "payee": entry.payee, "account": entry.contra,
+                "income_account": entry.posting, "ledger_txn_id": entry_id,
+                "source_id": entry.source_id,
+            })
         elif entry.ref in adopted:
             entry_id = adopted[entry.ref]
             result.adopted += 1
@@ -2983,7 +3046,7 @@ def preview_reclassify(
     }
 
 
-def _merge_booking(into: BookingResult, other: BookingResult) -> BookingResult:
+def merge_booking(into: BookingResult, other: BookingResult) -> BookingResult:
     for name in ("appended", "replaced", "unchanged", "removed", "held", "adopted",
                  "diverged", "legacy", "excluded", "waiting_duplicates", "waiting_unmapped"):
         setattr(into, name, getattr(into, name) + getattr(other, name))
@@ -2994,6 +3057,7 @@ def _merge_booking(into: BookingResult, other: BookingResult) -> BookingResult:
     for ledger, errors in other.failed.items():
         into.failed.setdefault(ledger, []).extend(errors)
     into.warnings.extend(other.warnings)
+    into.appended_entries.extend(other.appended_entries)
     return into
 
 
@@ -3108,7 +3172,7 @@ def reset_bookings(
                         f"{txn_id}; left as it is"
                     )
     logger.info("money_intake_reset txn=%s diverged=%d", txn_id, len(diverged))
-    return _merge_booking(result, _sync(
+    return merge_booking(result, _sync(
         conn, [txn_id], ledgers=ledgers, routes=routes, accounts=accounts, categories=categories,
     ))
 
@@ -3604,7 +3668,7 @@ def apply_source_changes(
         conn, ledgers=ledgers, routes=routes, accounts=accounts, categories=categories,
     )
     result.remapped = remapped.as_dict()
-    _merge_booking(result.booking, remapped.booking)
+    merge_booking(result.booking, remapped.booking)
     return result
 
 

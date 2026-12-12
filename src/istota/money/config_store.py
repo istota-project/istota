@@ -3153,6 +3153,20 @@ def set_monarch_sync(db_path: Path | str, **fields: Any) -> dict:
     return dict(fields)
 
 
+# `profiles`: the legacy sync books each profile's ledger straight from Monarch.
+# `store`: Monarch feeds the transaction store (`money/monarch_intake.py`).
+# Only the switch writes `store`, and nothing writes `profiles` back.
+INTAKE_MODES = ("profiles", "store")
+
+
+def monarch_intake_mode(db_path: Path | str) -> str:
+    """Which path a Monarch sync takes for this user; `profiles` unless switched."""
+    init_db(db_path)
+    with _connect(db_path) as conn:
+        mode = _kv_get(conn, "monarch_settings", "intake_mode")
+    return mode if mode in INTAKE_MODES else "profiles"
+
+
 def _upsert_profile_row(
     conn: sqlite3.Connection,
     p: MonarchProfile,

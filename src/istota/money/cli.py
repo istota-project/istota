@@ -777,8 +777,23 @@ def _run_monarch_sync(
 
 
 def _sync_monarch_ledgers(ctx, dry_run: bool, ledger: str | None) -> dict:
-    """Run the Monarch sync itself, across profiles or a single ledger."""
+    """Run the Monarch sync itself, across profiles or a single ledger.
+
+    A user switched to `intake_mode = 'store'` syncs into the transaction
+    store instead (`monarch_intake.sync_to_store`), whose answer has the
+    same `{"profiles": [...]}` envelope, one element per ledger.
+    """
     from istota.money import config_store
+    if ctx.db_path is not None and config_store.monarch_intake_mode(ctx.db_path) == "store":
+        from istota.money import monarch_intake
+
+        if ledger:
+            return {
+                "status": "error",
+                "error": "Monarch syncs into the transaction store for this user, which "
+                         "books every ledger from one sync; --ledger does not apply.",
+            }
+        return monarch_intake.sync_to_store(ctx, dry_run=dry_run)
     from istota.money.core.transactions import (
         annotate_rule_drops,
         load_import_rules,
@@ -1728,7 +1743,12 @@ def run_scheduled(ctx, dry_run, skip_monarch, match_invoices, tolerance):
     swept = None if dry_run else _sweep_import_staging(ctx)
 
     monarch_result: dict | None = None
-    if not skip_monarch and ctx.db_path and config_store.has_monarch_data(ctx.db_path):
+    # A switched user's profiles are kept but may be deleted; the store sync
+    # does not need them.
+    if not skip_monarch and ctx.db_path and (
+        config_store.has_monarch_data(ctx.db_path)
+        or config_store.monarch_intake_mode(ctx.db_path) == "store"
+    ):
         monarch_result = _run_monarch_sync(
             ctx, dry_run=dry_run, ledger=None,
             match_invoices=match_invoices, tolerance=tolerance, deliver_reviews=True,

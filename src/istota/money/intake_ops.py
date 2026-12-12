@@ -323,7 +323,7 @@ def commit(ctx, batch_id: int, *, framework_config, user_id: str, account_mappin
             logger.warning("money_import_classifier_queue_failed batch=%s", batch_id, exc_info=True)
     return {
         "batch": batch,
-        "result": asdict(result),
+        "result": {**asdict(result), "booking": result.booking.as_dict()},
         "mapped_accounts": [account["id"] for account in mapped],
         "classifier_queued": queued,
     }
