@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import date
+from decimal import Decimal
 
 
 @dataclass
@@ -14,7 +15,9 @@ class NormalizedTransaction:
     import pipeline for dedup, beancount formatting, and ledger writes.
     """
     date: date
-    amount: float
+    # A `Decimal` with two places from a source that parses exact cents
+    # (Fidelity Full View); a float from the older ones.
+    amount: float | Decimal
     payee: str
     category: str = ""
     account_name: str = ""

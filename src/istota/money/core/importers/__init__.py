@@ -48,6 +48,7 @@ def register_source(source: ImportSource) -> None:
 
 
 def _register_builtin_sources() -> None:
+    from .fidelity_fullview import detect_fidelity_fullview_csv
     from .fidelity_positions import detect_fidelity_positions_csv
     from .fina_history import detect_fina_history_csv
     from .monarch_csv import detect_monarch_csv
@@ -61,6 +62,11 @@ def _register_builtin_sources() -> None:
         name="monarch-api",
         source_type="api",
         detect=None,
+    ))
+    register_source(ImportSource(
+        name="fidelity-fullview-csv",
+        source_type="csv",
+        detect=detect_fidelity_fullview_csv,
     ))
     register_source(ImportSource(
         name="fidelity-positions-csv",
