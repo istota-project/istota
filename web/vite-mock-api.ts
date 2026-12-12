@@ -16414,12 +16414,13 @@ const handlers: MockHandler[] = [
     };
   })(),
 
-  // Money categories and tags (/money/settings/categories). One stateful
-  // closure for both, so the Categories and Tags cards can be worked on in dev
-  // without a backend: the grouped list, add, edit, archive, the per-ledger
-  // map, the refusal to delete a category or tag a rule uses, and the import
-  // from ledger accounts. `rule_count` is fixed per fixture until there are
-  // rule fixtures to count from. Every name is invented.
+  // Money categories, tags and transaction rules (/money/settings/categories
+  // and /money/settings/transactions). One stateful closure for the three, so
+  // a category's and a tag's `rule_count` is counted from the rule fixtures
+  // and a delete is refused with the ids of the rules that use it, as the
+  // server does. The rules cover every condition field and action type; the
+  // rule test and the preview run them over a fixed set of synced rows.
+  // Every merchant, account and name is invented.
   (() => {
     const PREFIX = '/istota/api/money/config';
     const now = () => new Date().toISOString();
@@ -16439,7 +16440,6 @@ const handlers: MockHandler[] = [
       sort: number;
       note: string;
       ledger_accounts: Record<string, string>;
-      rule_count: number;
       created_at: string;
       updated_at: string;
     }
@@ -16450,69 +16450,65 @@ const handlers: MockHandler[] = [
       description: string;
       archived: boolean;
       origin: 'seed' | 'user';
-      rule_count: number;
       created_at: string;
       updated_at: string;
     }
     type Refusal = { __status: number; status: string; error: string; field?: string };
 
-    // [name, group, kind, account, rule_count, per-ledger accounts]
-    const rows: [string, string, string, string, number, Record<string, string>][] = [
-      ['Groceries', 'Food', 'expense', 'Expenses:Food:Groceries', 2, {}],
-      ['Restaurants', 'Food', 'expense', 'Expenses:Food:Restaurants', 1, {}],
-      ['Coffee Shops', 'Food', 'expense', 'Expenses:Food:CoffeeShops', 0, {}],
-      ['Rent', 'Housing', 'expense', 'Expenses:Housing:Rent', 1, {}],
-      ['Utilities', 'Housing', 'expense', 'Expenses:Housing:Utilities', 0, {}],
+    // [name, group, kind, account, per-ledger accounts]
+    const rows: [string, string, string, string, Record<string, string>][] = [
+      ['Groceries', 'Food', 'expense', 'Expenses:Food:Groceries', {}],
+      ['Restaurants', 'Food', 'expense', 'Expenses:Food:Restaurants', {}],
+      ['Coffee Shops', 'Food', 'expense', 'Expenses:Food:CoffeeShops', {}],
+      ['Rent', 'Housing', 'expense', 'Expenses:Housing:Rent', {}],
+      ['Utilities', 'Housing', 'expense', 'Expenses:Housing:Utilities', {}],
       [
         'Internet',
         'Housing',
         'expense',
         'Expenses:Housing:Internet',
-        0,
         { business: 'Expenses:Business:Internet' },
       ],
-      ['Home Repair', 'Housing', 'expense', 'Expenses:Housing:Repair', 0, {}],
-      ['Fuel', 'Transport', 'expense', 'Expenses:Transport:Fuel', 0, {}],
-      ['Transit', 'Transport', 'expense', 'Expenses:Transport:Transit', 0, {}],
-      ['Parking', 'Transport', 'expense', 'Expenses:Transport:Parking', 0, {}],
-      ['Ride Share', 'Transport', 'expense', 'Expenses:Transport:RideShare', 0, {}],
+      ['Home Repair', 'Housing', 'expense', 'Expenses:Housing:Repair', {}],
+      ['Fuel', 'Transport', 'expense', 'Expenses:Transport:Fuel', {}],
+      ['Transit', 'Transport', 'expense', 'Expenses:Transport:Transit', {}],
+      ['Parking', 'Transport', 'expense', 'Expenses:Transport:Parking', {}],
+      ['Ride Share', 'Transport', 'expense', 'Expenses:Transport:RideShare', {}],
       [
         'Software',
         'Business',
         'expense',
         'Expenses:Business:Software',
-        3,
         { business: 'Expenses:Software' },
       ],
-      ['Office Supplies', 'Business', 'expense', 'Expenses:Business:OfficeSupplies', 0, {}],
-      ['Travel', 'Business', 'expense', 'Expenses:Business:Travel', 1, {}],
-      ['Professional Fees', 'Business', 'expense', 'Expenses:Business:ProfessionalFees', 0, {}],
-      ['Doctor', 'Health', 'expense', 'Expenses:Health:Doctor', 0, {}],
-      ['Pharmacy', 'Health', 'expense', 'Expenses:Health:Pharmacy', 0, {}],
-      ['Fitness', 'Health', 'expense', 'Expenses:Health:Fitness', 0, {}],
-      ['Streaming', 'Entertainment', 'expense', 'Expenses:Entertainment:Streaming', 1, {}],
-      ['Books', 'Entertainment', 'expense', 'Expenses:Entertainment:Books', 0, {}],
-      ['Events', 'Entertainment', 'expense', 'Expenses:Entertainment:Events', 0, {}],
-      ['Salary', 'Income', 'income', 'Income:Salary', 1, {}],
+      ['Office Supplies', 'Business', 'expense', 'Expenses:Business:OfficeSupplies', {}],
+      ['Travel', 'Business', 'expense', 'Expenses:Business:Travel', {}],
+      ['Professional Fees', 'Business', 'expense', 'Expenses:Business:ProfessionalFees', {}],
+      ['Doctor', 'Health', 'expense', 'Expenses:Health:Doctor', {}],
+      ['Pharmacy', 'Health', 'expense', 'Expenses:Health:Pharmacy', {}],
+      ['Fitness', 'Health', 'expense', 'Expenses:Health:Fitness', {}],
+      ['Streaming', 'Entertainment', 'expense', 'Expenses:Entertainment:Streaming', {}],
+      ['Books', 'Entertainment', 'expense', 'Expenses:Entertainment:Books', {}],
+      ['Events', 'Entertainment', 'expense', 'Expenses:Entertainment:Events', {}],
+      ['Salary', 'Income', 'income', 'Income:Salary', {}],
       [
         'Consulting',
         'Income',
         'income',
         'Income:Consulting',
-        2,
         { business: 'Income:Business:Consulting' },
       ],
-      ['Interest', 'Income', 'income', 'Income:Interest', 0, {}],
-      ['Dividends', 'Income', 'income', 'Income:Dividends', 0, {}],
-      ['Credit Card Payment', 'Transfers', 'transfer', 'Liabilities:CreditCard', 1, {}],
-      ['Transfer', 'Transfers', 'transfer', 'Equity:Transfers', 1, {}],
-      ['Savings', 'Transfers', 'transfer', 'Assets:Savings', 0, {}],
-      ['Shopping', '', 'expense', 'Expenses:Shopping', 0, {}],
-      ['Gifts', '', 'expense', 'Expenses:Gifts', 0, {}],
+      ['Interest', 'Income', 'income', 'Income:Interest', {}],
+      ['Dividends', 'Income', 'income', 'Income:Dividends', {}],
+      ['Credit Card Payment', 'Transfers', 'transfer', 'Liabilities:CreditCard', {}],
+      ['Transfer', 'Transfers', 'transfer', 'Equity:Transfers', {}],
+      ['Savings', 'Transfers', 'transfer', 'Assets:Savings', {}],
+      ['Shopping', '', 'expense', 'Expenses:Shopping', {}],
+      ['Gifts', '', 'expense', 'Expenses:Gifts', {}],
     ];
     const seeded = '2026-12-01T09:00:00Z';
     const categories: MockCategory[] = rows.map(
-      ([name, group_name, kind, account, rule_count, ledger_accounts], i) => ({
+      ([name, group_name, kind, account, ledger_accounts], i) => ({
         id: i + 1,
         name,
         group_name,
@@ -16523,26 +16519,24 @@ const handlers: MockHandler[] = [
         sort: 0,
         note: '',
         ledger_accounts: { ...ledger_accounts },
-        rule_count,
         created_at: seeded,
         updated_at: seeded,
       }),
     );
-    const tagRows: [string, string, string, number][] = [
-      ['business', 'info', 'Spending for the consulting business.', 4],
-      ['reimbursable', 'warn', 'Paid personally, to be claimed back.', 1],
-      ['travel', 'success', '', 0],
-      ['gift', 'partial', 'Bought for somebody else.', 0],
-      ['review', 'danger', 'Needs a second look before the quarter closes.', 0],
+    const tagRows: [string, string, string][] = [
+      ['business', 'info', 'Spending for the consulting business.'],
+      ['reimbursable', 'warn', 'Paid personally, to be claimed back.'],
+      ['travel', 'success', ''],
+      ['gift', 'partial', 'Bought for somebody else.'],
+      ['review', 'danger', 'Needs a second look before the quarter closes.'],
     ];
-    const tags: MockTag[] = tagRows.map(([name, color, description, rule_count], i) => ({
+    const tags: MockTag[] = tagRows.map(([name, color, description], i) => ({
       id: i + 1,
       name,
       color,
       description,
       archived: false,
       origin: name === 'business' ? 'seed' : 'user',
-      rule_count,
       created_at: seeded,
       updated_at: seeded,
     }));
@@ -16557,16 +16551,33 @@ const handlers: MockHandler[] = [
     });
     const isRefusal = (value: unknown): value is Refusal =>
       !!value && typeof value === 'object' && '__status' in value;
-    const inUse = (n: number) => ({
+    const inUse = (ids: number[]) => ({
       __status: 409,
       status: 'error',
-      error: `used by ${n} ${n === 1 ? 'rule' : 'rules'}`,
-      rule_ids: Array.from({ length: n }, (_, i) => 100 + i),
+      error: `used by ${ids.length} ${ids.length === 1 ? 'rule' : 'rules'}`,
+      rule_ids: ids,
     });
+    const categoryRules = (id: number) =>
+      rules
+        .filter((r) => r.actions.some((a) => a.type === 'category' && a.category_id === id))
+        .map((r) => r.id);
+    const tagRules = (name: string) =>
+      rules
+        .filter((r) =>
+          r.actions.some(
+            (a) => a.type === 'tags' && (a.add as string[]).some((t) => t.toLowerCase() === name),
+          ),
+        )
+        .map((r) => r.id);
+    const label = (c: MockCategory) => (c.group_name ? `${c.group_name} › ${c.name}` : c.name);
     const view = (c: MockCategory) => ({
       ...c,
-      label: c.group_name ? `${c.group_name} › ${c.name}` : c.name,
+      label: label(c),
+      rule_count: categoryRules(c.id).length,
     });
+    const tagView = (t: MockTag) => ({ ...t, rule_count: tagRules(t.name).length });
+    const categoryId = (name: string) => categories.find((c) => c.name === name)!.id;
+
     const ordered = () =>
       [...categories].sort(
         (a, b) =>
@@ -16656,11 +16667,876 @@ const handlers: MockHandler[] = [
       return { group_name: parts[1], name: parts.slice(2).join(' › '), kind };
     }
 
+    // ---- Transaction rules -------------------------------------------------
+    type MockCondition = { field: string; op: string; value: any };
+    type MockAction = { type: string; [key: string]: any };
+    interface MockRule {
+      id: number;
+      name: string;
+      source: string;
+      priority: number;
+      enabled: boolean;
+      origin: string;
+      note: string;
+      conditions: MockCondition[];
+      actions: MockAction[];
+      created_at: string;
+      updated_at: string;
+    }
+
+    const STRING_OPS = ['exact', 'iexact', 'contains', 'starts_with'];
+    const AMOUNT_OPS = ['eq', 'gt', 'gte', 'lt', 'lte', 'between'];
+    const OPS_BY_FIELD: Record<string, string[]> = {
+      description: STRING_OPS,
+      payee: STRING_OPS,
+      category: STRING_OPS,
+      subcategory: STRING_OPS,
+      type: ['exact', 'iexact'],
+      account: STRING_OPS,
+      notes: STRING_OPS,
+      tag: STRING_OPS,
+      amount: AMOUNT_OPS,
+      direction: ['is'],
+    };
+    const ACTION_TYPES = ['skip', 'rename', 'category', 'notes', 'tags', 'book'];
+    const AMOUNT_RE = /^\d{1,12}(\.\d{1,2})?$/;
+
+    const when = (field: string, op: string, value: any): MockCondition => ({ field, op, value });
+    let nextRuleId = 1;
+    const rule = (
+      priority: number,
+      conditions: MockCondition[],
+      actions: MockAction[],
+      extra: Partial<MockRule> = {},
+    ): MockRule => ({
+      id: nextRuleId++,
+      name: '',
+      source: '',
+      priority,
+      enabled: true,
+      origin: 'user',
+      note: '',
+      conditions,
+      actions,
+      created_at: seeded,
+      updated_at: seeded,
+      ...extra,
+    });
+    const setCategory = (name: string) => ({ type: 'category', category_id: categoryId(name) });
+    const seedRule = (monarch: string, name: string) =>
+      rule(900, [when('category', 'iexact', monarch)], [setCategory(name)], { origin: 'seed' });
+
+    const rules: MockRule[] = [
+      rule(10, [when('tag', 'iexact', 'ignore')], [{ type: 'skip', ledger: '' }], {
+        origin: 'migrated',
+        source: 'monarch-api',
+      }),
+      rule(
+        50,
+        [when('description', 'contains', 'GITHUB')],
+        [
+          { type: 'rename', payee: 'GitHub' },
+          setCategory('Software'),
+          { type: 'tags', add: ['business'] },
+        ],
+      ),
+      rule(
+        50,
+        [when('description', 'contains', 'MONARCH MONEY APP'), when('amount', 'gt', '20')],
+        [
+          { type: 'rename', payee: 'Monarch Money' },
+          setCategory('Software'),
+          { type: 'tags', add: ['business'] },
+        ],
+        { name: 'Budgeting app subscription' },
+      ),
+      rule(
+        60,
+        [when('payee', 'iexact', 'Cloud Hosting Co')],
+        [
+          setCategory('Software'),
+          {
+            type: 'book',
+            ledger: 'business',
+            slot: 'posting',
+            account: 'Expenses:Business:Hosting',
+          },
+        ],
+      ),
+      rule(
+        80,
+        [
+          when('description', 'starts_with', 'NORTHWIND CONSULT'),
+          when('direction', 'is', 'credit'),
+        ],
+        [
+          setCategory('Consulting'),
+          { type: 'tags', add: ['business'] },
+          {
+            type: 'book',
+            ledger: 'business',
+            slot: 'contra',
+            account: 'Assets:Business:Receivable',
+          },
+        ],
+      ),
+      rule(
+        90,
+        [when('description', 'contains', 'AIRLINE'), when('amount', 'gte', '100')],
+        [setCategory('Travel'), { type: 'tags', add: ['travel', 'business'] }],
+      ),
+      rule(
+        95,
+        [when('payee', 'iexact', 'Streamly'), when('amount', 'eq', '9.99')],
+        [{ type: 'rename', payee: 'Streamly' }, setCategory('Streaming')],
+        { source: 'monarch-csv' },
+      ),
+      rule(
+        100,
+        [when('payee', 'iexact', 'Old Vendor')],
+        [{ type: 'book', ledger: '', slot: 'posting', account: 'Expenses:Office' }],
+        { origin: 'migrated', enabled: false },
+      ),
+      rule(
+        110,
+        [when('notes', 'contains', 'reimburse')],
+        [
+          { type: 'tags', add: ['reimbursable'] },
+          { type: 'notes', notes: 'To claim back' },
+        ],
+      ),
+      rule(120, [when('subcategory', 'starts_with', 'Coffee')], [setCategory('Coffee Shops')]),
+      rule(
+        130,
+        [when('payee', 'contains', 'Parking Meter'), when('amount', 'lt', '5')],
+        [setCategory('Parking')],
+      ),
+      rule(
+        140,
+        [when('category', 'exact', 'Gifts'), when('amount', 'lte', '50')],
+        [{ type: 'tags', add: ['gift'] }],
+      ),
+      rule(
+        150,
+        [
+          when('description', 'contains', 'PAYROLL'),
+          when('amount', 'between', { min: '1000', max: '9000' }),
+        ],
+        [setCategory('Salary')],
+        { note: 'Twice-monthly pay.' },
+      ),
+      rule(200, [when('tag', 'iexact', 'personal')], [{ type: 'skip', ledger: 'business' }], {
+        origin: 'migrated',
+        source: 'monarch-api',
+      }),
+      rule(
+        300,
+        [when('description', 'starts_with', 'SQ *')],
+        [
+          { type: 'tags', add: ['review'] },
+          { type: 'notes', notes: 'Card reader purchase' },
+        ],
+      ),
+      rule(
+        700,
+        [when('account', 'iexact', 'Rewards Card'), when('direction', 'is', 'credit')],
+        [setCategory('Credit Card Payment')],
+      ),
+      rule(800, [when('type', 'iexact', 'transfer')], [setCategory('Transfer')]),
+      rule(
+        500,
+        [when('category', 'iexact', 'Mystery Spend')],
+        [{ type: 'category', category_id: 999 }],
+        {
+          note: 'Names a category deleted outside the API.',
+        },
+      ),
+      seedRule('Groceries', 'Groceries'),
+      seedRule('Restaurants & Bars', 'Restaurants'),
+      seedRule('Rent', 'Rent'),
+      seedRule('Paychecks', 'Salary'),
+    ];
+
+    // What recent syncs stored: the source fields a preview and the coverage
+    // card read. `description` is the merchant, as the server rebuilds it.
+    const synced: {
+      date: string;
+      payee: string;
+      category: string;
+      account: string;
+      amount: number;
+      tags: string[];
+      posted_account: string;
+      category_id: number | null;
+    }[] = [
+      [
+        '2026-12-08',
+        'GITHUB INC',
+        'Software',
+        'Business Checking',
+        -21,
+        [],
+        'Expenses:Business:Software',
+      ],
+      [
+        '2026-11-08',
+        'GITHUB INC',
+        'Software',
+        'Business Checking',
+        -21,
+        [],
+        'Expenses:Business:Software',
+      ],
+      [
+        '2026-10-08',
+        'GITHUB INC',
+        'Software',
+        'Business Checking',
+        -21,
+        [],
+        'Expenses:Business:Software',
+      ],
+      [
+        '2026-12-05',
+        'MONARCH MONEY APP',
+        'Software',
+        'Rewards Card',
+        -99.99,
+        [],
+        'Expenses:Business:Software',
+      ],
+      [
+        '2026-12-04',
+        'Fresh Market',
+        'Groceries',
+        'Rewards Card',
+        -84.12,
+        [],
+        'Expenses:Food:Groceries',
+      ],
+      [
+        '2026-12-01',
+        'Fresh Market',
+        'Groceries',
+        'Rewards Card',
+        -46.3,
+        [],
+        'Expenses:Food:Groceries',
+      ],
+      [
+        '2026-11-28',
+        'Corner Bistro',
+        'Restaurants & Bars',
+        'Rewards Card',
+        -38.5,
+        [],
+        'Expenses:Food:Restaurants',
+      ],
+      [
+        '2026-12-01',
+        'Maple Street Rentals',
+        'Rent',
+        'Household Checking',
+        -1850,
+        [],
+        'Expenses:Housing:Rent',
+      ],
+      ['2026-11-30', 'ACME PAYROLL', 'Paychecks', 'Household Checking', 3120, [], 'Income:Salary'],
+      ['2026-11-15', 'ACME PAYROLL', 'Paychecks', 'Household Checking', 3120, [], 'Income:Salary'],
+      [
+        '2026-11-20',
+        'BLUESKY AIRLINE',
+        'Travel',
+        'Rewards Card',
+        -412,
+        ['business'],
+        'Expenses:Business:Travel',
+      ],
+      [
+        '2026-11-18',
+        'Parking Meter 14',
+        'Parking',
+        'Rewards Card',
+        -3.5,
+        [],
+        'Expenses:Transport:Parking',
+      ],
+      [
+        '2026-11-12',
+        'Streamly',
+        'Entertainment',
+        'Rewards Card',
+        -9.99,
+        [],
+        'Expenses:Entertainment:Streaming',
+      ],
+      [
+        '2026-11-10',
+        'SQ *HARBOR COFFEE',
+        'Coffee Shops',
+        'Rewards Card',
+        -4.75,
+        [],
+        'Expenses:Uncategorized:CoffeeShops',
+      ],
+      [
+        '2026-11-09',
+        'Paper & Pen Supply',
+        'Office Supplies',
+        'Business Checking',
+        -62.4,
+        ['business'],
+        'Expenses:Uncategorized:OfficeSupplies',
+      ],
+      [
+        '2026-11-05',
+        'Northwind Consulting',
+        'Income',
+        'Business Checking',
+        4500,
+        ['business'],
+        'Income:Business:Consulting',
+      ],
+      [
+        '2026-11-03',
+        'Rewards Card Payment',
+        'Credit Card Payment',
+        'Household Checking',
+        -1200,
+        [],
+        'Liabilities:CreditCard',
+      ],
+      ['2026-11-02', 'Gift Nook', 'Gifts', 'Rewards Card', -35, ['personal'], 'Expenses:Gifts'],
+      [
+        '2026-10-29',
+        'Mystery Shop',
+        'Mystery Spend',
+        'Rewards Card',
+        -17.2,
+        [],
+        'Expenses:Uncategorized:MysterySpend',
+      ],
+      [
+        '2026-10-20',
+        'City Utilities',
+        'Gas & Electric',
+        'Household Checking',
+        -96.1,
+        [],
+        'Expenses:Uncategorized:GasElectric',
+      ],
+    ].map(([date, payee, category, account, amount, tagList, posted]) => {
+      const cat = categories.find((c) => c.account === posted);
+      return {
+        date: date as string,
+        payee: payee as string,
+        category: category as string,
+        account: account as string,
+        amount: amount as number,
+        tags: tagList as string[],
+        posted_account: posted as string,
+        category_id: cat ? cat.id : null,
+      };
+    });
+
+    interface MockTxn {
+      description: string;
+      payee: string;
+      category: string;
+      subcategory: string;
+      type: string;
+      account: string;
+      notes: string;
+      tags: string[];
+      amount: number;
+      source: string;
+    }
+
+    const cents = (n: number) => Math.round(Math.abs(n) * 100);
+    const stringMatches = (op: string, value: string, subject: string) => {
+      if (!subject) return false;
+      const s = subject.toLowerCase();
+      const v = value.toLowerCase();
+      if (op === 'exact') return subject === value;
+      if (op === 'iexact') return s === v;
+      if (op === 'contains') return s.includes(v);
+      if (op === 'starts_with') return s.startsWith(v);
+      return false;
+    };
+    const conditionMatches = (c: MockCondition, txn: MockTxn) => {
+      if (c.field === 'amount') {
+        const a = cents(txn.amount);
+        if (c.op === 'between') {
+          return a >= cents(Number(c.value.min)) && a <= cents(Number(c.value.max));
+        }
+        const v = cents(Number(c.value));
+        return {
+          eq: a === v,
+          gt: a > v,
+          gte: a >= v,
+          lt: a < v,
+          lte: a <= v,
+        }[c.op as 'eq'];
+      }
+      if (c.field === 'direction') return (txn.amount < 0 ? 'debit' : 'credit') === c.value;
+      if (c.field === 'tag') return txn.tags.some((t) => stringMatches(c.op, c.value, t));
+      const subject = (txn as any)[c.field] as string;
+      return stringMatches(
+        c.op,
+        String(c.value),
+        c.field === 'type' ? subject.toLowerCase() : subject,
+      );
+    };
+    const ruleMatches = (r: { source: string; conditions: MockCondition[] }, txn: MockTxn) =>
+      (!r.source || r.source === txn.source) &&
+      r.conditions.length > 0 &&
+      r.conditions.every((c) => conditionMatches(c, txn));
+    const ordered_rules = () => [...rules].sort((a, b) => a.priority - b.priority || a.id - b.id);
+    const slotOf = (a: MockAction): string | null => {
+      if (a.type === 'skip') return a.ledger ? `skip:${a.ledger}` : 'skip';
+      if (a.type === 'book') return `book:${a.ledger ?? ''}:${a.slot}`;
+      if (a.type === 'rename') return 'payee';
+      if (ACTION_TYPES.includes(a.type)) return a.type;
+      return null;
+    };
+
+    // The engine's pass, as `core/rules.classify` and `rule_trace` run it.
+    function runTest(txn: MockTxn, ledger: string) {
+      const scoped = ordered_rules().filter(
+        (r) => r.enabled && (!r.source || r.source === txn.source),
+      );
+      const filled = new Map<string, number>();
+      const hits: { rule_id: number; slot: string; value: unknown }[] = [];
+      const tagSet = new Set<string>();
+      let skip = false;
+      let considered = 0;
+      const outcomes = new Map<number, any>();
+      const holder = (slot: string) => {
+        if (filled.has(slot)) return filled.get(slot)!;
+        const book = /^book:[^:]+:(posting|contra)$/.exec(slot);
+        return book ? filled.get(`book::${book[1]}`) : undefined;
+      };
+      for (const r of scoped) {
+        if (skip) break;
+        considered += 1;
+        if (!ruleMatches(r, txn)) {
+          outcomes.set(r.id, { outcome: 'no_match', slots: [] });
+          continue;
+        }
+        const slots: { slot: string | null; outcome: string; shadowed_by: number | null }[] = [];
+        for (const a of r.actions) {
+          const slot = slotOf(a);
+          if (slot === null) {
+            slots.push({ slot: null, outcome: 'ignored', shadowed_by: null });
+            continue;
+          }
+          if (slot === 'tags') {
+            (a.add as string[]).forEach((t) => tagSet.add(t.toLowerCase()));
+            hits.push({ rule_id: r.id, slot, value: a.add });
+            slots.push({ slot, outcome: 'applied', shadowed_by: null });
+            continue;
+          }
+          const by = holder(slot);
+          if (by !== undefined) {
+            slots.push({ slot, outcome: 'shadowed', shadowed_by: by });
+            continue;
+          }
+          filled.set(slot, r.id);
+          const value =
+            a.type === 'rename'
+              ? a.payee
+              : a.type === 'category'
+                ? a.category_id
+                : a.type === 'notes'
+                  ? a.notes
+                  : (a.account ?? '');
+          hits.push({ rule_id: r.id, slot, value });
+          slots.push({ slot, outcome: 'applied', shadowed_by: null });
+          if (slot === 'skip') skip = true;
+        }
+        const applied = slots.filter((x) => x.outcome === 'applied').length;
+        outcomes.set(r.id, {
+          outcome:
+            applied === slots.length ? 'applied' : applied === 0 ? 'shadowed' : 'partly_applied',
+          slots,
+        });
+      }
+      const skipHit = skip ? hits.find((h) => h.slot === 'skip') : undefined;
+      const trace = scoped.map((r, index) => {
+        let entry = outcomes.get(r.id) ?? { outcome: 'not_evaluated', slots: [] };
+        if (index >= considered) entry = { outcome: 'not_evaluated', slots: [] };
+        else if (skipHit && entry.outcome !== 'no_match' && r.id !== skipHit.rule_id) {
+          entry = { outcome: 'superseded_by_skip', slots: [] };
+        }
+        return {
+          rule_id: r.id,
+          name: r.name,
+          priority: r.priority,
+          source: r.source,
+          origin: r.origin,
+          conditions: r.conditions,
+          actions: r.actions,
+          ...entry,
+        };
+      });
+      const valueOf = (slot: string) => hits.find((h) => h.slot === slot)?.value;
+      const categoryIdHit = skip ? undefined : (valueOf('category') as number | undefined);
+      const category = categories.find((c) => c.id === categoryIdHit);
+      const skipLedgers = [...filled.keys()]
+        .filter((k) => k.startsWith('skip:'))
+        .map((k) => k.slice('skip:'.length));
+      const key = ledger.toLowerCase();
+      let booking = null;
+      if (!skip && !skipLedgers.includes(key)) {
+        const booked = (slot: string) =>
+          (valueOf(`book:${key}:${slot}`) ?? valueOf(`book::${slot}`)) as string | undefined;
+        const slug = txn.category.replace(/[^A-Za-z0-9-]/g, '');
+        const posting =
+          booked('posting') ??
+          (category
+            ? (category.ledger_accounts[key] ?? category.account)
+            : txn.category
+              ? `Expenses:Uncategorized:${slug || 'Unknown'}`
+              : 'Expenses:Uncategorized');
+        booking = { posting, contra: booked('contra') ?? null };
+      }
+      return {
+        status: 'ok',
+        classification: {
+          skip,
+          skip_ledgers: skipLedgers.sort(),
+          payee: skip ? null : ((valueOf('payee') as string | undefined) ?? null),
+          category_id: categoryIdHit ?? null,
+          category_label: category ? label(category) : null,
+          notes: skip ? null : ((valueOf('notes') as string | undefined) ?? null),
+          tags: skip ? [] : [...tagSet].sort(),
+          considered,
+          hits: skipHit ? [skipHit] : hits,
+        },
+        booking,
+        trace,
+        dropped: [],
+      };
+    }
+
+    // The checks `validate_rule_v2` makes, with its field paths.
+    function cleanRule(body: Record<string, any>, selfId: number | null) {
+      if (typeof body.source !== 'string') {
+        return refuse("send source explicitly; '' is the any-source value", 'source');
+      }
+      const priority = body.priority ?? 100;
+      if (!Number.isInteger(priority) || priority < 0 || priority > 9999) {
+        return refuse('priority must be a whole number from 0 to 9999', 'priority');
+      }
+      const conditions = body.conditions;
+      if (!Array.isArray(conditions) || conditions.length === 0) {
+        return refuse('a rule needs at least one condition', 'conditions');
+      }
+      const cleanConditions: MockCondition[] = [];
+      for (const [i, c] of conditions.entries()) {
+        const at = `conditions[${i}]`;
+        const ops = OPS_BY_FIELD[c?.field];
+        if (!ops) return refuse(`${at}: unknown field`, `${at}.field`);
+        if (!ops.includes(c.op))
+          return refuse(`${at}: unknown operator for this field`, `${at}.op`);
+        if (c.field === 'amount' && c.op === 'between') {
+          const v = c.value ?? {};
+          if (!AMOUNT_RE.test(String(v.min ?? ''))) {
+            return refuse(`${at}: min is an amount like 19.99`, `${at}.value.min`);
+          }
+          if (!AMOUNT_RE.test(String(v.max ?? ''))) {
+            return refuse(`${at}: max is an amount like 19.99`, `${at}.value.max`);
+          }
+          if (Number(v.min) > Number(v.max)) {
+            return refuse(`${at}: min must not be above max`, `${at}.value`);
+          }
+          cleanConditions.push({ field: c.field, op: c.op, value: { min: v.min, max: v.max } });
+          continue;
+        }
+        if (c.field === 'amount' && !AMOUNT_RE.test(String(c.value ?? ''))) {
+          return refuse(`${at}: an amount like 19.99, with at most two places`, `${at}.value`);
+        }
+        if (c.field === 'direction' && !['debit', 'credit'].includes(c.value)) {
+          return refuse(`${at}: direction is debit or credit`, `${at}.value`);
+        }
+        if (typeof c.value !== 'string' || !c.value.trim()) {
+          return refuse(`${at}: the value must not be empty`, `${at}.value`);
+        }
+        cleanConditions.push({ field: c.field, op: c.op, value: c.value });
+      }
+      const actions = body.actions;
+      if (!Array.isArray(actions) || actions.length === 0) {
+        return refuse('a rule needs at least one action', 'actions');
+      }
+      const cleanActions: MockAction[] = [];
+      const slots = new Set<string>();
+      for (const [i, a] of actions.entries()) {
+        const at = `actions[${i}]`;
+        if (!ACTION_TYPES.includes(a?.type)) return refuse(`${at}: unknown action`, `${at}.type`);
+        let clean: MockAction;
+        if (a.type === 'rename') {
+          if (typeof a.payee !== 'string' || !a.payee.trim()) {
+            return refuse(`${at}: the payee must not be empty`, `${at}.payee`);
+          }
+          clean = { type: 'rename', payee: a.payee.trim() };
+        } else if (a.type === 'notes') {
+          if (typeof a.notes !== 'string' || !a.notes.trim()) {
+            return refuse(`${at}: the notes must not be empty`, `${at}.notes`);
+          }
+          clean = { type: 'notes', notes: a.notes.trim() };
+        } else if (a.type === 'category') {
+          if (!categories.some((c) => c.id === a.category_id)) {
+            return refuse(`${at}: no such category`, `${at}.category_id`);
+          }
+          clean = { type: 'category', category_id: a.category_id };
+        } else if (a.type === 'tags') {
+          const names = Array.isArray(a.add)
+            ? a.add.map((t: string) => String(t).trim().toLowerCase())
+            : [];
+          if (names.length === 0) return refuse(`${at}: add at least one tag`, `${at}.add`);
+          if (!names.every((t: string) => TAG_RE.test(t))) {
+            return refuse('tags may contain letters, digits and - _ / . only', `${at}.add`);
+          }
+          clean = { type: 'tags', add: names };
+        } else if (a.type === 'skip') {
+          clean = { type: 'skip', ledger: String(a.ledger ?? '').toLowerCase() };
+        } else {
+          if (!['posting', 'contra'].includes(a.slot)) {
+            return refuse(`${at}: slot is posting or contra`, `${at}.slot`);
+          }
+          if (typeof a.account !== 'string' || !ACCOUNT_RE.test(a.account)) {
+            return refuse(
+              `${at}: account must be a beancount account like Expenses:Business:Software`,
+              `${at}.account`,
+            );
+          }
+          clean = {
+            type: 'book',
+            ledger: String(a.ledger ?? '').toLowerCase(),
+            slot: a.slot,
+            account: a.account,
+          };
+        }
+        const slot = slotOf(clean)!;
+        if (slot !== 'tags' && slots.has(slot)) {
+          return refuse(`${at}: another action of this rule fills the same slot`, `${at}`);
+        }
+        slots.add(slot);
+        cleanActions.push(clean);
+      }
+      if (slots.has('skip') && cleanActions.length > 1) {
+        return refuse('a skip everywhere cannot be combined with other actions', 'actions');
+      }
+      const key = (cs: MockCondition[]) =>
+        JSON.stringify(cs.map((c) => JSON.stringify([c.field, c.op, c.value])).sort());
+      const duplicate = rules.find(
+        (r) =>
+          r.id !== selfId && r.source === body.source && key(r.conditions) === key(cleanConditions),
+      );
+      if (duplicate) {
+        return refuse(
+          `a rule with these conditions already exists (id ${duplicate.id}): add the action there`,
+          'conditions',
+        );
+      }
+      return {
+        name: typeof body.name === 'string' ? body.name.trim() : '',
+        source: body.source as string,
+        priority: priority as number,
+        enabled: body.enabled !== false,
+        note: typeof body.note === 'string' ? body.note.trim() : '',
+        conditions: cleanConditions,
+        actions: cleanActions,
+      };
+    }
+
+    // A rule may add a tag that has no row yet: the save creates it.
+    function ensureTags(actions: MockAction[]) {
+      for (const a of actions) {
+        if (a.type !== 'tags') continue;
+        for (const name of a.add as string[]) {
+          if (tags.some((t) => t.name === name)) continue;
+          const stamp = now();
+          tags.push({
+            id: nextTagId++,
+            name,
+            color: 'neutral',
+            description: '',
+            archived: false,
+            origin: 'user',
+            created_at: stamp,
+            updated_at: stamp,
+          });
+        }
+      }
+    }
+
+    function handleRules(path: string, method: string, body: any, query: URLSearchParams) {
+      if (path === '/transaction-rules' && method === 'GET') {
+        const source = query.get('source');
+        const origin = query.get('origin');
+        const q = (query.get('q') ?? '').toLowerCase();
+        const listed = ordered_rules().filter(
+          (r) =>
+            (source === null || r.source === source) &&
+            (!origin || r.origin === origin) &&
+            (!q ||
+              JSON.stringify([r.name, r.note, r.conditions, r.actions]).toLowerCase().includes(q)),
+        );
+        return { status: 'ok', rules: listed };
+      }
+      if (path === '/transaction-rules' && method === 'POST') {
+        const clean = cleanRule(body ?? {}, null);
+        if (isRefusal(clean)) return clean;
+        ensureTags(clean.actions);
+        const stamp = now();
+        const row: MockRule = {
+          id: nextRuleId++,
+          ...clean,
+          origin: 'user',
+          created_at: stamp,
+          updated_at: stamp,
+        };
+        rules.push(row);
+        return { status: 'ok', rule: row };
+      }
+      const ruleMatch = path.match(/^\/transaction-rules\/(\d+)$/);
+      if (ruleMatch) {
+        const id = Number(ruleMatch[1]);
+        const row = rules.find((r) => r.id === id);
+        if (method === 'PUT') {
+          if (!row) return { __status: 404, status: 'error', error: `rule ${id} not found` };
+          const clean = cleanRule(body ?? {}, id);
+          if (isRefusal(clean)) return clean;
+          ensureTags(clean.actions);
+          Object.assign(row, clean, { updated_at: now() });
+          return { status: 'ok', rule: row };
+        }
+        if (method === 'DELETE') {
+          if (!row) return { status: 'ok', removed: false };
+          rules.splice(rules.indexOf(row), 1);
+          return { status: 'ok', removed: true };
+        }
+      }
+      if (path === '/transaction-rules/vocabulary' && method === 'GET') {
+        return {
+          status: 'ok',
+          fields: Object.keys(OPS_BY_FIELD),
+          string_ops: STRING_OPS,
+          amount_ops: AMOUNT_OPS,
+          ops_by_field: OPS_BY_FIELD,
+          directions: ['debit', 'credit'],
+          actions: ACTION_TYPES,
+          book_slots: ['posting', 'contra'],
+          kinds: KINDS,
+        };
+      }
+      if (path === '/transaction-rules/test' && method === 'POST') {
+        const b = body ?? {};
+        if (typeof b.ledger !== 'string' || typeof b.source !== 'string') {
+          return refuse("send ledger and source explicitly; '' is the any-scope value");
+        }
+        const amount = String(b.amount ?? '0');
+        if (!/^-?\d{1,12}(\.\d{1,2})?$/.test(amount)) {
+          return refuse(
+            'amount is a number with at most two decimal places, like -19.99',
+            'amount',
+          );
+        }
+        const text = (k: string) => (typeof b[k] === 'string' ? b[k] : '');
+        return runTest(
+          {
+            description: text('description'),
+            payee: text('payee'),
+            category: text('category'),
+            subcategory: text('subcategory'),
+            type: text('type').toLowerCase(),
+            account: text('account'),
+            notes: text('notes'),
+            tags: Array.isArray(b.tags) ? b.tags : [],
+            amount: Number(amount),
+            source: b.source,
+          },
+          b.ledger,
+        );
+      }
+      if (path === '/transaction-rules/preview' && method === 'POST') {
+        const b = body ?? {};
+        const conditions = Array.isArray(b.conditions) ? b.conditions : [];
+        if (conditions.length === 0)
+          return refuse('a rule needs at least one condition', 'conditions');
+        for (const [i, c] of conditions.entries()) {
+          const ops = OPS_BY_FIELD[c?.field];
+          if (!ops || !ops.includes(c.op)) {
+            return refuse(`conditions[${i}]: unknown field or operator`, `conditions[${i}]`);
+          }
+        }
+        const candidate = { source: typeof b.source === 'string' ? b.source : '', conditions };
+        const matched = synced.filter((row) =>
+          ruleMatches(candidate, {
+            description: row.payee,
+            payee: row.payee,
+            category: row.category,
+            subcategory: '',
+            type: '',
+            account: row.account,
+            notes: '',
+            tags: row.tags,
+            amount: row.amount,
+            source: 'monarch-api',
+          }),
+        );
+        return {
+          status: 'ok',
+          matched: matched.length,
+          scanned: synced.length,
+          examples: matched.slice(0, 10).map((row) => ({
+            date: row.date,
+            payee: row.payee,
+            amount: row.amount,
+            posted_account: row.posted_account,
+          })),
+        };
+      }
+      if (path === '/transaction-rules/coverage' && method === 'GET') {
+        const field = query.get('field') === 'account' ? 'account' : 'category';
+        const groups = new Map<string, typeof synced>();
+        for (const row of synced) {
+          const value = row[field];
+          groups.set(value, [...(groups.get(value) ?? []), row]);
+        }
+        const values = [...groups.entries()]
+          .map(([value, rowsFor]) => {
+            const last = [...rowsFor].sort((a, b) => b.date.localeCompare(a.date))[0];
+            const cat = categories.find((c) => c.id === last.category_id);
+            return {
+              value,
+              count: rowsFor.length,
+              last_seen: last.date,
+              posted_account: last.posted_account,
+              category_id: last.category_id,
+              category_label: cat ? label(cat) : null,
+            };
+          })
+          .sort((a, b) => b.count - a.count || a.value.localeCompare(b.value));
+        return {
+          status: 'ok',
+          field,
+          values,
+          ...(field === 'category' ? { untraced: 3 } : {}),
+        };
+      }
+      return undefined;
+    }
+
     return ({ url, method, body }: { url: string; method: string; body?: any }) => {
       if (!url.startsWith(PREFIX)) return undefined;
       const parsed = new URL(url, 'http://mock');
       const path = parsed.pathname.slice(PREFIX.length);
       const withArchived = parsed.searchParams.get('include_archived') !== 'false';
+
+      const ruleAnswer = handleRules(path, method, body, parsed.searchParams);
+      if (ruleAnswer !== undefined) return ruleAnswer;
 
       if (path === '/categories' && method === 'GET') {
         const listed = ordered().filter((c) => withArchived || !c.archived);
@@ -16676,7 +17552,6 @@ const handlers: MockHandler[] = [
           origin: 'user',
           sort: 0,
           note: '',
-          rule_count: 0,
           created_at: stamp,
           updated_at: stamp,
         };
@@ -16710,7 +17585,6 @@ const handlers: MockHandler[] = [
             sort: 0,
             note: '',
             ledger_accounts: {},
-            rule_count: 0,
             created_at: stamp,
             updated_at: stamp,
           };
@@ -16732,7 +17606,8 @@ const handlers: MockHandler[] = [
         }
         if (method === 'DELETE') {
           if (!row) return { status: 'ok', removed: false };
-          if (row.rule_count > 0) return inUse(row.rule_count);
+          const used = categoryRules(row.id);
+          if (used.length > 0) return inUse(used);
           categories.splice(categories.indexOf(row), 1);
           return { status: 'ok', removed: true };
         }
@@ -16742,7 +17617,7 @@ const handlers: MockHandler[] = [
         const listed = tags
           .filter((t) => withArchived || !t.archived)
           .sort((a, b) => a.name.localeCompare(b.name));
-        return { status: 'ok', tags: listed };
+        return { status: 'ok', tags: listed.map(tagView) };
       }
       if (path === '/tags' && method === 'POST') {
         const clean = cleanTag({ color: 'neutral', description: '', ...(body ?? {}) }, null);
@@ -16752,12 +17627,11 @@ const handlers: MockHandler[] = [
           id: nextTagId++,
           ...clean,
           origin: 'user',
-          rule_count: 0,
           created_at: stamp,
           updated_at: stamp,
         };
         tags.push(row);
-        return { status: 'ok', tag: row };
+        return { status: 'ok', tag: tagView(row) };
       }
       const tagMatch = path.match(/^\/tags\/(\d+)$/);
       if (tagMatch) {
@@ -16767,15 +17641,104 @@ const handlers: MockHandler[] = [
           if (!row) return { __status: 404, status: 'error', error: `tag ${id} not found` };
           const clean = cleanTag({ ...row, ...(body ?? {}) }, id);
           if (isRefusal(clean)) return clean;
-          if (clean.name !== row.name && row.rule_count > 0) return inUse(row.rule_count);
+          const used = tagRules(row.name);
+          if (clean.name !== row.name && used.length > 0) return inUse(used);
           Object.assign(row, clean, { updated_at: now() });
-          return { status: 'ok', tag: row };
+          return { status: 'ok', tag: tagView(row) };
         }
         if (method === 'DELETE') {
           if (!row) return { status: 'ok', removed: false };
-          if (row.rule_count > 0) return inUse(row.rule_count);
+          const used = tagRules(row.name);
+          if (used.length > 0) return inUse(used);
           tags.splice(tags.indexOf(row), 1);
           return { status: 'ok', removed: true };
+        }
+      }
+      return undefined;
+    };
+  })(),
+
+  // Monarch sync profiles (/money/settings/transactions). Two profiles and
+  // their tag filters, so the profiles card can be edited in dev. A profile
+  // write merges what it is given and ignores a null, as the store does.
+  (() => {
+    const PREFIX = '/istota/api/money/config/monarch';
+    const ACCOUNT_RE = /^[A-Z][A-Za-z0-9-]*(?::[A-Z0-9][A-Za-z0-9-]*)+$/;
+    const profiles = [
+      {
+        id: 2,
+        name: 'business',
+        ledger: 'business',
+        lookback_days: 30,
+        default_account: 'Assets:Business:Checking',
+        recategorize_account: 'Expenses:Personal-Expense',
+        recategorized: 4,
+      },
+      {
+        id: 3,
+        name: 'household',
+        ledger: 'main',
+        lookback_days: null as number | null,
+        default_account: null as string | null,
+        recategorize_account: null as string | null,
+        recategorized: 0,
+      },
+    ];
+    const filters: Record<string, { include: string[]; exclude: string[] }> = {
+      business: { include: ['business'], exclude: ['personal'] },
+      household: { include: [], exclude: [] },
+    };
+
+    return ({ url, method, body }: { url: string; method: string; body?: any }) => {
+      if (!url.startsWith(PREFIX)) return undefined;
+      const parsed = new URL(url, 'http://mock');
+      const path = parsed.pathname.slice(PREFIX.length);
+
+      if (path === '/profiles' && method === 'GET') return { status: 'ok', profiles };
+      const match = path.match(/^\/profiles\/([^/]+)$/);
+      if (match && method === 'PUT') {
+        const profile = profiles.find((p) => p.name === decodeURIComponent(match[1]));
+        if (!profile) return { __status: 400, status: 'error', error: 'unknown monarch profile' };
+        const fields = body ?? {};
+        for (const key of ['default_account', 'recategorize_account']) {
+          const value = fields[key];
+          if (typeof value === 'string' && value !== '' && !ACCOUNT_RE.test(value)) {
+            return {
+              __status: 400,
+              status: 'error',
+              error: `invalid ${key} — expected a beancount account like Assets:Bank:Checking`,
+              field: key,
+            };
+          }
+        }
+        if (
+          fields.lookback_days != null &&
+          !(Number.isInteger(fields.lookback_days) && fields.lookback_days > 0)
+        ) {
+          return {
+            __status: 400,
+            status: 'error',
+            error: 'lookback_days must be a positive whole number',
+            field: 'lookback_days',
+          };
+        }
+        for (const key of ['ledger', 'lookback_days', 'default_account', 'recategorize_account']) {
+          if (fields[key] !== undefined && fields[key] !== null)
+            (profile as any)[key] = fields[key];
+        }
+        return { status: 'ok', state: 'updated', profile };
+      }
+      if (path === '/tag-filters') {
+        const name = parsed.searchParams.get('profile') ?? '';
+        if (!filters[name])
+          return { __status: 400, status: 'error', error: 'unknown monarch profile' };
+        if (method === 'GET') return { status: 'ok', tags: filters[name] };
+        if (method === 'PUT') {
+          filters[name] = {
+            include: Array.isArray(body?.include) ? body.include : [],
+            exclude: Array.isArray(body?.exclude) ? body.exclude : [],
+          };
+          return { status: 'ok' };
         }
       }
       return undefined;
