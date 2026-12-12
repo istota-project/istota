@@ -2865,6 +2865,15 @@ def v1_row(db_path, rule_id):
     return rule_engine.rule_v2_as_v1_dict(cs.get_transaction_rule(db_path, rule_id))
 
 
+def create_v1(db_path, **fields):
+    """Store a rule written in v1's shape, as the migration would, and read
+    back its v1 row: what the dict views see of it."""
+    clean = rule_engine.validate_rule_fields(fields)
+    converted = rule_engine.v1_to_v2(rule_engine.Rule(id=0, **clean))
+    del converted["id"]
+    return rule_engine.rule_v2_as_v1_dict(cs.create_transaction_rule(db_path, **converted))
+
+
 class TestCompatibilityViews:
     def test_the_category_map_round_trips_through_the_rules(self, tmp_path):
         db_path = tmp_path / "money.db"
@@ -2892,7 +2901,7 @@ class TestCompatibilityViews:
         omitted from GET and preserved by PUT."""
         db_path = tmp_path / "money.db"
         cs.set_category_map_entry(db_path, None, "Software", "Expenses:Software")
-        survivor = cs.create_transaction_rule_from_v1(
+        survivor = create_v1(
             db_path,
             **{**V1_RULE, "ledger": "", "match_kind": "contains",
                "match_value": "coffee", "target": "Expenses:Coffee"},
@@ -2917,7 +2926,7 @@ class TestCompatibilityViews:
 
     def test_a_disabled_rule_is_omitted_and_preserved_the_same_way(self, tmp_path):
         db_path = tmp_path / "money.db"
-        off = cs.create_transaction_rule_from_v1(
+        off = create_v1(
             db_path,
             **{**V1_RULE, "ledger": "", "match_value": "Dormant",
                "enabled": False},
@@ -2930,7 +2939,7 @@ class TestCompatibilityViews:
         """The unique index covers a disabled row too, so the alternative is a
         second row it would refuse."""
         db_path = tmp_path / "money.db"
-        off = cs.create_transaction_rule_from_v1(
+        off = create_v1(
             db_path,
             **{**V1_RULE, "ledger": "", "match_value": "Dormant",
                "enabled": False},
@@ -2976,7 +2985,7 @@ class TestCompatibilityViews:
 
     def test_an_untouched_rule_keeps_its_id_priority_and_note(self, tmp_path):
         db_path = tmp_path / "money.db"
-        kept = cs.create_transaction_rule_from_v1(
+        kept = create_v1(
             db_path,
             **{**V1_RULE, "ledger": "", "match_value": "Rent",
                "target": "Expenses:Rent", "priority": 7, "note": "hand-tuned"},
@@ -3185,7 +3194,7 @@ class TestARuleTheViewCannotSeeDoesNotWedgeTheMapWriters:
         key and updated or deleted the wrong one."""
         db_path = tmp_path / "money.db"
         cs.set_category_map_entry(db_path, None, "Zzz", "Expenses:B")
-        cs.create_transaction_rule_from_v1(
+        create_v1(
             db_path, ledger="", source="", field="category", match_kind="iexact",
             match_value="Zzz", action="posting_account", target="Expenses:A",
             priority=10, origin="user",
@@ -3204,19 +3213,17 @@ class TestARuleTheViewCannotSeeDoesNotWedgeTheMapWriters:
         the sync would take the insert branch and raise for that key for good.
         """
         db_path = tmp_path / "money.db"
+        fields = {
+            "source": "monarch-api",
+            "conditions": [{"field": "category", "op": "iexact", "value": "Zzz"}],
+            "actions": [{"type": "book", "ledger": "", "slot": "posting",
+                         "account": "Expenses:A"}],
+        }
         with pytest.raises(ValueError, match="reserved"):
-            cs.create_transaction_rule_from_v1(
-                db_path, ledger="", source="monarch-api", field="category",
-                match_kind="iexact", match_value="Zzz",
-                action="posting_account", target="Expenses:A", origin="seed",
-            )
-        rule = cs.create_transaction_rule_from_v1(
-            db_path, ledger="", source="monarch-api", field="category",
-            match_kind="iexact", match_value="Zzz", action="posting_account",
-            target="Expenses:A", origin="user",
-        )
+            cs.create_transaction_rule(db_path, **fields, origin="seed")
+        rule = cs.create_transaction_rule(db_path, **fields)
         with pytest.raises(ValueError, match="reserved"):
-            cs.update_transaction_rule_from_v1(db_path, rule["id"], origin="seed")
+            cs.update_transaction_rule(db_path, rule["id"], **fields, origin="seed")
 
     def test_a_map_write_beside_a_row_the_view_cannot_see(self, tmp_path):
         """However a seed-labelled rule with a map's conditions got there, the

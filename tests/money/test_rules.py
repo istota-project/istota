@@ -61,9 +61,7 @@ from istota.money.core.rules import (
     resolve,
     rules_in_scope,
     rules_v2_in_scope,
-    rule_v1_fields_to_v2,
     rule_v2_as_v1_dict,
-    rules_v2_as_v1,
     skipped_in,
     sort_key,
     to_rule_v2,
@@ -2091,100 +2089,22 @@ class TestV2EquivalenceWithV1:
         assert diverged_at_900 > 0
 
 
-class TestTheV1Bridge:
-    """The temporary v1 shape over v2 rules, for the callers Stages 4 and 5 move.
+class TestTheV1RowShape:
+    """`rule_v2_as_v1_dict`, the reader behind `config_store`'s dict views."""
 
-    `rules_v2_as_v1` must book exactly what v1 booked for a migrated set, so
-    the import paths keep their answers until they run `classify`.
-    """
-
-    def test_a_migrated_set_resolves_as_v1_did(self):
-        rng = random.Random(4242)
-        for _ in range(200):
-            rules = random_v1_rules(rng)
-            stored = [to_rule_v2(v1_to_v2(r)) for r in rules]
-            for _ in range(4):
-                txn = random_txn(rng)
-                for ledger in RUN_LEDGERS:
-                    for source in RUN_SOURCES:
-                        scoped = [r for r in stored if r.enabled and r.source in ("", source)]
-                        scoped.sort(key=sort_key)
-                        down, dropped = rules_v2_as_v1(scoped, ledger=ledger, categories={})
-                        assert dropped == []
-                        got = resolve(txn, compile_rules(down))
-                        v1_scoped = [
-                            c for c in compile_rules(rules)
-                            if c.rule.enabled
-                            and c.rule.ledger.lower() in ("", ledger.lower())
-                            and c.rule.source in ("", source)
-                        ]
-                        v1_scoped.sort(key=sort_key)
-                        want = resolve(txn, v1_scoped)
-                        assert (got.skip, got.posting_account, got.contra_account) == (
-                            want.skip, want.posting_account, want.contra_account,
-                        )
-
-    def test_a_category_action_books_the_categorys_account_for_the_ledger(self):
-        rule = to_rule_v2({
-            "id": 7, "name": "", "source": "", "priority": 900, "enabled": True,
-            "origin": "seed", "note": "",
-            "conditions": [{"field": "category", "op": "iexact", "value": "Software"}],
-            "actions": [{"type": "category", "category_id": 1}],
-        })
-        cats = {1: mkcategory(1, ledger_accounts={"acme": "Expenses:Acme:Software"})}
-        down, _ = rules_v2_as_v1([rule], ledger="ACME", categories=cats)
-        assert [(r.id, r.action, r.target) for r in down] == [
-            (7, "posting_account", "Expenses:Acme:Software"),
-        ]
-        down, _ = rules_v2_as_v1([rule], ledger="personal", categories=cats)
-        assert down[0].target == "Expenses:Business:Software"
-        assert rules_v2_as_v1([rule], ledger="acme", categories={})[0] == []
-
-    def test_what_v1_cannot_express_is_dropped_or_ignored(self):
-        two = to_rule_v2({
-            "id": 3, "name": "", "source": "", "priority": 100, "enabled": True,
-            "origin": "user", "note": "",
-            "conditions": [
-                {"field": "payee", "op": "contains", "value": "Git"},
-                {"field": "amount", "op": "gt", "value": "5"},
-            ],
-            "actions": [{"type": "book", "ledger": "", "slot": "posting", "account": "Expenses:X"}],
-        })
-        rename = to_rule_v2({
-            "id": 4, "name": "", "source": "", "priority": 100, "enabled": True,
-            "origin": "user", "note": "",
-            "conditions": [{"field": "payee", "op": "contains", "value": "Git"}],
-            "actions": [{"type": "rename", "payee": "GitHub"},
-                        {"type": "book", "ledger": "other", "slot": "posting", "account": "Expenses:X"}],
-        })
-        down, dropped = rules_v2_as_v1([two, rename], ledger="acme", categories={})
-        assert dropped == [3]
-        assert down == []
-
-    def test_v1_write_fields_become_the_migrated_shape(self):
-        fields = rule_v1_fields_to_v2({
-            "ledger": "Acme", "source": "monarch-api", "field": "category",
-            "match_value": "Software", "action": "contra_account",
-            "target": "Assets:Card", "origin": "user",
-        })
-        assert fields["conditions"] == [{"field": "category", "op": "iexact", "value": "Software"}]
-        assert fields["actions"] == [
-            {"type": "book", "ledger": "acme", "slot": "contra", "account": "Assets:Card"},
-        ]
-        assert "id" not in fields
-        assert rule_v2_as_v1_dict({"id": 9, **fields, "created_at": "t", "updated_at": "t"}) == {
+    def test_a_migrated_row_reads_back_as_the_v1_row(self):
+        rule = Rule(
+            id=9, ledger="Acme", source="monarch-api", field="category",
+            match_kind="iexact", match_value="Software", action="contra_account",
+            target="Assets:Card", priority=100, enabled=True, origin="user", note="",
+        )
+        stored = {**v1_to_v2(rule), "created_at": "t", "updated_at": "t"}
+        assert rule_v2_as_v1_dict(stored) == {
             "id": 9, "ledger": "acme", "source": "monarch-api", "field": "category",
             "match_kind": "iexact", "match_value": "Software", "action": "contra_account",
             "target": "Assets:Card", "priority": 100, "enabled": True, "origin": "user",
             "note": "", "created_at": "t", "updated_at": "t",
         }
-
-    def test_v1_validation_still_answers_for_v1_fields(self):
-        with pytest.raises(ValueError, match="target"):
-            rule_v1_fields_to_v2({
-                "field": "category", "match_value": "X", "action": "posting_account",
-                "target": "expenses:nope",
-            })
 
     def test_a_rule_the_v1_view_cannot_show_is_none(self):
         assert rule_v2_as_v1_dict({

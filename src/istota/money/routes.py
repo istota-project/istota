@@ -3052,11 +3052,10 @@ _RULE_WRITE_KEYS = frozenset(
     ("name", "source", "priority", "enabled", "note", "conditions", "actions"),
 )
 
-_TEST_SUBJECTS = (
+_TEST_KEYS = frozenset((
     "description", "payee", "category", "subcategory", "type", "account", "notes",
-)
-_TEST_KEYS = frozenset(_TEST_SUBJECTS) | {"ledger", "source", "tags", "amount"}
-_TEST_AMOUNT_RE = re.compile(r"-?[0-9]{1,12}(?:\.[0-9]{1,2})?")
+    "ledger", "source", "tags", "amount",
+))
 
 
 def _reject_unknown_rule_keys(body: dict, allowed) -> JSONResponse | None:
@@ -3091,133 +3090,6 @@ def _explicit_scope(body: dict):
     if wrong:
         return None, _error(" and ".join(wrong) + " must be a string", 400)
     return (body["ledger"], body["source"]), None
-
-
-def _test_transaction(body: dict):
-    """The made-up transaction a rule test is scored against.
-
-    Subjects are cut to the engine's own cap, which changes no answer. The tag
-    list is refused past `rules.MAX_PREVIEW_TAGS` rather than cut, since
-    dropping a tag changes which rules fire. Returns ``(txn, None)`` or
-    ``(None, response)``.
-    """
-    from datetime import date
-    from decimal import Decimal
-
-    from istota.money.core import rules as rule_engine
-    from istota.money.core.importers.base import NormalizedTransaction
-
-    cap = rule_engine.MAX_SUBJECT_CHARS
-    subjects = {}
-    for key in _TEST_SUBJECTS:
-        raw = body.get(key, "")
-        if not isinstance(raw, str):
-            return None, _error(f"{key} must be a string", 400, field=key)
-        subjects[key] = raw[:cap]
-
-    tags = body.get("tags")
-    if tags is None:
-        tags = []
-    if not isinstance(tags, list) or not all(isinstance(t, str) for t in tags):
-        return None, _error("tags must be a list of strings", 400, field="tags")
-    if len(tags) > rule_engine.MAX_PREVIEW_TAGS:
-        return None, _error(
-            f"tags: at most {rule_engine.MAX_PREVIEW_TAGS} entries", 400, field="tags",
-        )
-
-    amount = body.get("amount", "0")
-    if isinstance(amount, (int, float)) and not isinstance(amount, bool):
-        amount = str(amount)
-    if not isinstance(amount, str) or not _TEST_AMOUNT_RE.fullmatch(amount):
-        return None, _error(
-            "amount is a number with at most two decimal places, like -19.99",
-            400, field="amount",
-        )
-
-    return NormalizedTransaction(
-        date=date.today(),
-        amount=Decimal(amount),
-        payee=subjects["payee"],
-        category=subjects["category"],
-        account_name=subjects["account"],
-        notes=subjects["notes"],
-        tags=[tag[:cap] for tag in tags],
-        description=subjects["description"],
-        subcategory=subjects["subcategory"],
-        txn_type=subjects["type"].lower(),
-    ), None
-
-
-def _slot_holder(cls, slot: str) -> int | None:
-    """The rule that filled a slot, counting a global book as filling every ledger's."""
-    for hit in cls.hits:
-        if hit.slot == slot:
-            return hit.rule_id
-    if slot.startswith("book:"):
-        _, _, book_slot = slot.split(":", 2)
-        for hit in cls.hits:
-            if hit.slot == f"book::{book_slot}":
-                return hit.rule_id
-    return None
-
-
-def _rule_trace(txn, scoped, cls) -> list[dict]:
-    """One line per enabled rule in scope: what each action did, or why not.
-
-    `Classification.hits` lists only the actions that filled a slot, so an
-    action that matched into a slot already taken is recovered by re-running
-    `matches_v2` and naming the slot's holder. A skip everywhere replaces the
-    hits wholesale, so a rule that matched before it is `superseded_by_skip`,
-    not shadowed by nobody.
-    """
-    from istota.money.core import rules as rule_engine
-
-    trace = []
-    for index, compiled in enumerate(scoped):
-        rule = compiled.rule
-        actions = []
-        if index >= cls.considered:
-            outcome = "not_evaluated"
-        elif not rule_engine.matches_v2(compiled, txn):
-            outcome = "no_match"
-        elif cls.skip and cls.hits and cls.hits[0].rule_id != rule.id:
-            outcome = "superseded_by_skip"
-        else:
-            own = {hit.slot for hit in cls.hits if hit.rule_id == rule.id}
-            for action in rule.actions:
-                try:
-                    slot = rule_engine.slot_of(action)
-                except (KeyError, TypeError):
-                    actions.append({"slot": None, "outcome": "ignored", "shadowed_by": None})
-                    continue
-                if slot in own:
-                    actions.append({"slot": slot, "outcome": "applied", "shadowed_by": None})
-                else:
-                    actions.append({
-                        "slot": slot, "outcome": "shadowed",
-                        "shadowed_by": _slot_holder(cls, slot),
-                    })
-            applied = sum(a["outcome"] == "applied" for a in actions)
-            if applied == len(actions):
-                outcome = "applied"
-            elif applied == 0:
-                outcome = "shadowed"
-            else:
-                outcome = "partly_applied"
-        trace.append({
-            "rule_id": rule.id,
-            "name": rule.name,
-            "priority": rule.priority,
-            "source": rule.source,
-            "origin": rule.origin,
-            "conditions": [
-                {"field": c.field, "op": c.op, "value": c.value} for c in rule.conditions
-            ],
-            "actions": list(rule.actions),
-            "outcome": outcome,
-            "slots": actions,
-        })
-    return trace
 
 
 @router.get("/config/transaction-rules")
@@ -3337,8 +3209,8 @@ async def api_transaction_rules_test(
     Refuses with 409 before the v2 migration, when imports still run v1.
     """
     from istota.money import config_store
-    from istota.money.core import categories as category_model
     from istota.money.core import rules as rule_engine
+    from istota.money.core.transactions import run_rule_test
 
     body = await _read_body(request)
     if body is _BODY_INVALID:
@@ -3349,50 +3221,17 @@ async def api_transaction_rules_test(
     scope, err = _explicit_scope(body)
     if err is not None:
         return err
-    txn, err = _test_transaction(body)
-    if err is not None:
-        return err
+    try:
+        txn = rule_engine.rule_test_transaction(body)
+    except ValueError as exc:
+        return _validation_error(exc)
 
     ledger, source = scope
-    if not config_store.rules_v2_migrated(user_ctx.db_path):
+    try:
+        report = run_rule_test(user_ctx.db_path, txn, ledger=ledger, source=source)
+    except config_store.RulesNotMigratedError:
         return _error(_NOT_MIGRATED, 409)
-    stored = config_store.load_rules_for_run(user_ctx.db_path, ledger, source)
-    compiled, dropped = rule_engine.compile_rules_v2_reporting(stored)
-    scoped = rule_engine.rules_v2_in_scope(compiled, source)
-    cls = rule_engine.classify(txn, scoped)
-    categories = config_store.load_categories(user_ctx.db_path)
-
-    booking = None
-    if not rule_engine.skipped_in(cls, ledger):
-        posting, contra = rule_engine.book_accounts(
-            cls, txn, ledger=ledger, categories=categories, fallback_contra="",
-        )
-        booking = {"posting": posting, "contra": contra or None}
-    category = categories.get(cls.category_id) if cls.category_id is not None else None
-    return {
-        "status": "ok",
-        "classification": {
-            "skip": cls.skip,
-            "skip_ledgers": sorted(cls.skip_ledgers),
-            "payee": cls.payee,
-            "category_id": cls.category_id,
-            "category_label": (
-                category_model.category_label(category) if category is not None else None
-            ),
-            "notes": cls.notes,
-            "tags": list(cls.tags),
-            "considered": cls.considered,
-            "hits": [
-                {"rule_id": h.rule_id, "slot": h.slot, "value": h.value}
-                for h in cls.hits
-            ],
-        },
-        "booking": booking,
-        "trace": _rule_trace(txn, scoped, cls),
-        # Rows the engine could not compile. Dropping a skip imports a
-        # transaction the user excluded on purpose, so it is said here.
-        "dropped": dropped,
-    }
+    return {"status": "ok", **report}
 
 
 @router.get("/config/transaction-rules/coverage")

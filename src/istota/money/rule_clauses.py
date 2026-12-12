@@ -1,0 +1,262 @@
+"""Writing a transaction rule from a command line: the `--when` / `--then` grammar.
+
+One parser for `istota money rules add|update` and the skill's
+`transaction-rules set`, so the operator and the model write rules the same
+way and get the same refusals.
+
+    --when FIELD:OP:VALUE        description:contains:GITHUB, amount:gt:20,
+                                 amount:between:10..50, direction:is:debit
+    --then skip[:LEDGER]
+    --then rename:PAYEE
+    --then category:LABEL        Business › Software, or Software alone when
+                                 one category has that name; > stands for ›
+    --then notes:TEXT
+    --then tags:NAME[,NAME...]
+    --then book:[LEDGER:]posting|contra:ACCOUNT
+
+A clause is split at its first colons only, so a value keeps colons of its
+own. Each clause becomes one condition or one action, in order, which is what
+lets a refusal `rules.validate_rule_v2` reports at `conditions[1].op` read as
+`--when 2` to someone who typed clauses. No message carries a clause's value:
+it is the user's financial data, and it reaches an Ansible log or a model's
+context.
+"""
+
+from __future__ import annotations
+
+import argparse
+import re
+from pathlib import Path
+from typing import Any, Iterable, Sequence
+
+from istota.money import config_store
+from istota.money.core.categories import Category, category_label, with_field
+from istota.money.core.rules import BOOK_SLOTS, DEFAULT_PRIORITY, MAX_PRIORITY, MIN_PRIORITY
+
+# The rule keys a command line writes. `origin` is not one: a rule written
+# here is a user rule, and an update keeps the stored origin.
+_WRITE_KEYS = ("name", "source", "priority", "enabled", "note", "conditions", "actions")
+
+_CLAUSE_PATH = re.compile(r"^(conditions|actions)\[(\d+)\]")
+_CLAUSE_FLAGS = {"conditions": "--when", "actions": "--then"}
+
+
+def parse_when(text: str, index: int) -> dict:
+    """One `--when` clause as a condition. The engine validates the rest."""
+    path = f"conditions[{index}]"
+    parts = text.split(":", 2)
+    if len(parts) != 3:
+        raise with_field(ValueError("expected FIELD:OP:VALUE"), path)
+    field_name, op, value = parts[0].strip(), parts[1].strip(), parts[2]
+    if field_name == "amount":
+        if op == "between":
+            low, separator, high = value.partition("..")
+            if not separator:
+                raise with_field(ValueError("between takes MIN..MAX"), f"{path}.value")
+            return {
+                "field": field_name, "op": op,
+                "value": {"min": low.strip(), "max": high.strip()},
+            }
+        value = value.strip()
+    elif field_name == "direction":
+        value = value.strip()
+    return {"field": field_name, "op": op, "value": value}
+
+
+def _parse_book(rest: str, path: str) -> dict:
+    # An account starts with an uppercase letter, so a slot name in the second
+    # place can only mean the first token is a ledger.
+    tokens = rest.split(":")
+    if len(tokens) >= 3 and tokens[1].strip() in BOOK_SLOTS:
+        ledger, slot, account = tokens[0], tokens[1], ":".join(tokens[2:])
+    elif len(tokens) >= 2 and tokens[0].strip() in BOOK_SLOTS:
+        ledger, slot, account = "", tokens[0], ":".join(tokens[1:])
+    else:
+        raise with_field(
+            ValueError("book takes [LEDGER:]posting|contra:ACCOUNT"), path,
+        )
+    return {
+        "type": "book", "ledger": ledger.strip(), "slot": slot.strip(),
+        "account": account.strip(),
+    }
+
+
+def parse_then(text: str, index: int, categories: Iterable[Category]) -> dict:
+    """One `--then` clause as an action, a category label resolved to its id."""
+    path = f"actions[{index}]"
+    kind, _, rest = text.partition(":")
+    kind = kind.strip()
+    if kind == "skip":
+        return {"type": "skip", "ledger": rest.strip()}
+    if kind == "rename":
+        return {"type": "rename", "payee": rest}
+    if kind == "notes":
+        return {"type": "notes", "notes": rest}
+    if kind == "tags":
+        return {"type": "tags", "add": [name.strip() for name in rest.split(",")]}
+    if kind == "category":
+        return {
+            "type": "category",
+            "category_id": resolve_category(rest, categories, path=f"{path}.category_id"),
+        }
+    if kind == "book":
+        return _parse_book(rest, path)
+    raise with_field(
+        ValueError("expected skip, rename, category, notes, tags or book"), f"{path}.type",
+    )
+
+
+def _label_key(text: str) -> str:
+    segments = text.replace(">", "›").split("›")
+    return "›".join(segment.strip().lower() for segment in segments)
+
+
+def resolve_category(
+    label: str, categories: Iterable[Category], *, path: str = "category",
+) -> int:
+    """The id of the category `label` names: `Group › Name`, or a unique name.
+
+    Case-insensitive, with `>` accepted for `›`. Archived categories count, as
+    they do for a rule that already names one.
+    """
+    key = _label_key(label)
+    if not key.replace("›", ""):
+        raise with_field(
+            ValueError("name a category by its label, like Business › Software"), path,
+        )
+    categories = list(categories)
+    matches = [c for c in categories if _label_key(category_label(c)) == key]
+    if not matches:
+        matches = [c for c in categories if _label_key(c.name) == key]
+    if not matches:
+        raise with_field(
+            ValueError("no category has that label; the categories list shows them"), path,
+        )
+    if len(matches) > 1:
+        ids = ", ".join(str(c.id) for c in sorted(matches, key=lambda c: c.id))
+        raise with_field(
+            ValueError(
+                f"that name fits {len(matches)} categories (ids {ids}); "
+                "give it as Group › Name",
+            ),
+            path,
+        )
+    return matches[0].id
+
+
+def clause_message(exc: ValueError, *, when: bool = True, then: bool = True) -> str:
+    """The refusal, pointed at the clause it is about when clauses were given.
+
+    A path into conditions or actions that came from the stored rule rather
+    than from clauses is left as the engine wrote it.
+    """
+    field = getattr(exc, "field", None)
+    from_clauses = {"conditions": when, "actions": then}
+    if isinstance(field, str):
+        match = _CLAUSE_PATH.match(field)
+        if match and from_clauses[match.group(1)]:
+            return f"{_CLAUSE_FLAGS[match.group(1)]} {int(match.group(2)) + 1}: {exc}"
+        if field in from_clauses and from_clauses[field]:
+            return f"{_CLAUSE_FLAGS[field]}: {exc}"
+    return str(exc)
+
+
+def write_rule(
+    db_path: Path | str,
+    rule_id: int | None,
+    *,
+    when: Sequence[str],
+    then: Sequence[str],
+    changes: dict[str, Any],
+) -> dict | None:
+    """Create a rule (`rule_id` None) or change one, from clauses and flag values.
+
+    On a change, `--when` clauses replace every condition and `--then` clauses
+    every action; anything the command line does not name keeps its stored
+    value, since the store's update replaces the whole rule. Returns None when
+    `rule_id` names no rule. Raises `ValueError` with the message pointed at
+    the clause (`clause_message`), or `config_store.RulesNotMigratedError`.
+    """
+    if not config_store.rules_v2_migrated(db_path):
+        raise config_store.RulesNotMigratedError()
+    fields = dict(changes)
+    try:
+        if when:
+            fields["conditions"] = [parse_when(text, i) for i, text in enumerate(when)]
+        if then:
+            categories = list(config_store.load_categories(db_path).values())
+            fields["actions"] = [
+                parse_then(text, i, categories) for i, text in enumerate(then)
+            ]
+        if rule_id is None:
+            return config_store.create_transaction_rule(db_path, **fields)
+        stored = config_store.get_transaction_rule(db_path, rule_id)
+        if stored is None:
+            return None
+        merged = {key: stored[key] for key in _WRITE_KEYS}
+        merged.update(fields)
+        return config_store.update_transaction_rule(db_path, rule_id, **merged)
+    except config_store.RulesNotMigratedError:
+        raise
+    except ValueError as exc:
+        raise ValueError(clause_message(exc, when=bool(when), then=bool(then))) from exc
+
+
+def add_clause_arguments(parser: argparse.ArgumentParser) -> None:
+    """The rule-writing flags `rules add|update` and `transaction-rules set` share.
+
+    No argparse defaults on the scalars: an unset flag is left out, so a
+    create takes the store's default and an update keeps the stored value.
+    """
+    parser.add_argument(
+        "--when", action="append", default=[], metavar="FIELD:OP:VALUE",
+        help="A condition, repeatable; all must match "
+             "(description:contains:GITHUB, amount:between:10..50)",
+    )
+    parser.add_argument(
+        "--then", action="append", default=[], metavar="TYPE[:ARG]",
+        help="An action, repeatable: skip[:LEDGER], rename:PAYEE, category:LABEL, "
+             "notes:TEXT, tags:A,B, book:[LEDGER:]posting|contra:ACCOUNT",
+    )
+    parser.add_argument("--name", help="Display name; empty shows a generated sentence")
+    parser.add_argument(
+        "--priority", type=int,
+        help=f"Lower runs first, {MIN_PRIORITY}..{MAX_PRIORITY} (default {DEFAULT_PRIORITY})",
+    )
+    parser.add_argument("--note", help="Free text, shown in the settings editor")
+
+
+def add_test_arguments(parser: argparse.ArgumentParser) -> None:
+    """A made-up transaction's fields, for the two `test` verbs."""
+    parser.add_argument("--description", default="", help="The original statement text")
+    parser.add_argument("--payee", default="")
+    parser.add_argument("--category", default="", help="The source's category")
+    parser.add_argument("--subcategory", default="")
+    parser.add_argument("--type", default="", dest="txn_type", help="The source's type")
+    parser.add_argument("--account", default="", help="Source account display name")
+    parser.add_argument("--notes", default="", help="The transaction's notes")
+    parser.add_argument("--amount", default="0", help="Signed, like -19.99 for a debit")
+    parser.add_argument("--tag", action="append", dest="tags",
+                        help="Repeatable; a tag the transaction carries")
+
+
+def rule_test_fields(args: argparse.Namespace) -> dict[str, Any]:
+    """The `rules.rule_test_transaction` input an `add_test_arguments` argv names."""
+    return {
+        "description": args.description,
+        "payee": args.payee,
+        "category": args.category,
+        "subcategory": args.subcategory,
+        "type": args.txn_type,
+        "account": args.account,
+        "notes": args.notes,
+        "amount": args.amount,
+        "tags": args.tags or [],
+    }
+
+
+def rule_summary(rule: dict) -> str:
+    """The id and the condition fields and action types, never a value."""
+    fields = ",".join(str(c.get("field")) for c in rule["conditions"])
+    actions = ",".join(str(a.get("type")) for a in rule["actions"])
+    return f"rule id={rule['id']} conditions={fields} actions={actions}"

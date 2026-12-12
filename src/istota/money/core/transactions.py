@@ -420,26 +420,25 @@ def load_import_rules(
     return rule_engine.compile_rules_reporting(stored)
 
 
-def load_import_rules_v1_view(
-    db_path, ledger: str, source: str,
-) -> tuple[list | None, list[int]]:
-    """The v1 rules one ledger's run would have been given, for the `test` verbs.
+def run_rule_test(db_path, txn: NormalizedTransaction, *, ledger: str, source: str) -> dict:
+    """Score a made-up transaction against the rules one import run would use.
 
-    Temporary: `istota money rules test` and the skill's `transaction-rules
-    test` still print v1's resolution until Stage 5 of the rules-v2 spec moves
-    them to `classify`. Remove with them, together with `rules_v2_as_v1`. The
-    import paths do not use this.
+    The one loader behind the HTTP rule test, `istota money rules test` and
+    the skill's `transaction-rules test`, so all three see exactly the rules
+    and categories an import of `source` into `ledger` would. Raises
+    `config_store.RulesNotMigratedError` before the v2 migration, when imports
+    still run the v1 engine and a v2 answer would describe behaviour this
+    deployment does not have.
     """
+    from istota.money import config_store
     from . import rules as rule_engine
 
     loaded, dropped = load_import_rules(db_path, ledger, source)
     if not isinstance(loaded, ImportRulesV2):
-        return loaded, dropped
-    down, unexpressed = rule_engine.rules_v2_as_v1(
-        [c.rule for c in loaded.rules], ledger=ledger, categories=loaded.categories,
+        raise config_store.RulesNotMigratedError()
+    return rule_engine.rule_test_report(
+        txn, loaded.rules, categories=loaded.categories, ledger=ledger, dropped=dropped,
     )
-    compiled, refused = rule_engine.compile_rules_reporting(down)
-    return compiled, sorted(set(dropped + unexpressed + refused))
 
 
 def load_import_rules_for_ledgers(db_path, ledger_names, source: str) -> dict:

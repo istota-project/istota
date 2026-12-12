@@ -1046,20 +1046,12 @@ def to_rule_v2(fields: dict) -> RuleV2:
 
 
 # -----------------------------------------------------------------------------
-# The v1 bridge
+# The v1 row shape, for the compatibility views
 # -----------------------------------------------------------------------------
 #
-# Temporary, for the callers that still speak v1 until they move: the import
-# paths' `resolve` (Stage 4 of the rules-v2 spec) and the CLI and skill rule
-# verbs (Stage 5). Remove with them.
-
-
-def rule_v1_fields_to_v2(fields: dict) -> dict:
-    """v1-shaped write fields as v2 write fields, validated the v1 way first."""
-    clean = validate_rule_fields(fields)
-    converted = v1_to_v2(Rule(id=0, **clean))
-    del converted["id"]
-    return converted
+# `config_store`'s dict views (`get_category_map` and friends) read and write
+# the v2 rules that have a v1 row: one condition v1 knows and one `book` or
+# `skip` action.
 
 
 def _v1_condition(condition: Any) -> tuple[str, str, str] | None:
@@ -1098,50 +1090,6 @@ def rule_v2_as_v1_dict(rule: dict) -> dict | None:
     for key in ("priority", "enabled", "origin", "note", "created_at", "updated_at"):
         out[key] = rule[key]
     return out
-
-
-def rules_v2_as_v1(
-    rules: Iterable[RuleV2], *, ledger: str, categories: Mapping[int, Category],
-) -> tuple[list[Rule], list[int]]:
-    """v2 rules as the v1 rules one ledger's run would have been given.
-
-    Order is kept, so the caller passes rules already in `(priority, id)`
-    order. A rule whose conditions v1 cannot express is dropped and reported.
-    `rename`, `notes` and `tags` have no v1 slot and are left out; a
-    `category` action posts to the category's account for this ledger, so a
-    `book` no longer beats it whatever the priority, which is v1's own order.
-    """
-    key = ledger.lower()
-    out: list[Rule] = []
-    dropped: list[int] = []
-    for rule in rules:
-        condition = _v1_condition(rule.conditions[0]) if len(rule.conditions) == 1 else None
-        if condition is None:
-            dropped.append(rule.id)
-            continue
-        field_name, kind, value = condition
-        for action in rule.actions:
-            kind_of = action.get("type")
-            action_ledger = action.get("ledger", "")
-            if kind_of in ("book", "skip") and action_ledger not in ("", key):
-                continue
-            if kind_of == "skip":
-                v1_action, target = "skip", ""
-            elif kind_of == "book":
-                v1_action, target = _V2_BOOK_ACTIONS[action["slot"]], action["account"]
-            elif kind_of == "category" and action.get("category_id") in categories:
-                v1_action = "posting_account"
-                target = account_for(categories[action["category_id"]], ledger)
-                action_ledger = ""
-            else:
-                continue
-            out.append(Rule(
-                id=rule.id, ledger=action_ledger, source=rule.source, field=field_name,
-                match_kind=kind, match_value=value, action=v1_action, target=target,
-                priority=rule.priority, enabled=rule.enabled, origin=rule.origin,
-                note=rule.note,
-            ))
-    return out, dropped
 
 
 # -----------------------------------------------------------------------------
@@ -1447,3 +1395,186 @@ def book_accounts(
     if contra is None:
         contra = fallback_contra
     return posting, contra
+
+
+# -----------------------------------------------------------------------------
+# Testing a made-up transaction
+# -----------------------------------------------------------------------------
+#
+# One implementation behind `POST /config/transaction-rules/test`, `istota
+# money rules test` and the skill's `transaction-rules test`, so the three
+# answer one input one way. The loading half is `transactions.run_rule_test`.
+
+RULE_TEST_SUBJECTS = (
+    "description", "payee", "category", "subcategory", "type", "account", "notes",
+)
+_RULE_TEST_AMOUNT_RE = re.compile(r"-?[0-9]{1,12}(?:\.[0-9]{1,2})?")
+
+
+def rule_test_transaction(fields: Mapping[str, Any]) -> NormalizedTransaction:
+    """The transaction a rule test is scored against, from its input fields.
+
+    Subjects are cut to `MAX_SUBJECT_CHARS`, which changes no answer. The tag
+    list is refused past `MAX_PREVIEW_TAGS` rather than cut, since dropping a
+    tag changes which rules fire. Raises `ValueError` with a `field`.
+    """
+    from datetime import date
+
+    from .importers.base import NormalizedTransaction
+
+    cap = MAX_SUBJECT_CHARS
+    subjects = {}
+    for key in RULE_TEST_SUBJECTS:
+        raw = fields.get(key, "")
+        if not isinstance(raw, str):
+            raise with_field(ValueError(f"{key} must be a string"), key)
+        subjects[key] = raw[:cap]
+
+    tags = fields.get("tags")
+    if tags is None:
+        tags = []
+    if not isinstance(tags, list) or not all(isinstance(t, str) for t in tags):
+        raise with_field(ValueError("tags must be a list of strings"), "tags")
+    if len(tags) > MAX_PREVIEW_TAGS:
+        raise with_field(ValueError(f"tags: at most {MAX_PREVIEW_TAGS} entries"), "tags")
+
+    amount = fields.get("amount", "0")
+    if isinstance(amount, (int, float)) and not isinstance(amount, bool):
+        amount = str(amount)
+    if not isinstance(amount, str) or not _RULE_TEST_AMOUNT_RE.fullmatch(amount):
+        raise with_field(
+            ValueError("amount is a number with at most two decimal places, like -19.99"),
+            "amount",
+        )
+
+    return NormalizedTransaction(
+        date=date.today(),
+        amount=Decimal(amount),
+        payee=subjects["payee"],
+        category=subjects["category"],
+        account_name=subjects["account"],
+        notes=subjects["notes"],
+        tags=[tag[:cap] for tag in tags],
+        description=subjects["description"],
+        subcategory=subjects["subcategory"],
+        txn_type=subjects["type"].lower(),
+    )
+
+
+def _slot_holder(cls: Classification, slot: str) -> int | None:
+    """The rule that filled a slot, counting a global book as filling every ledger's."""
+    for hit in cls.hits:
+        if hit.slot == slot:
+            return hit.rule_id
+    if slot.startswith("book:"):
+        _, _, book_slot = slot.split(":", 2)
+        for hit in cls.hits:
+            if hit.slot == f"book::{book_slot}":
+                return hit.rule_id
+    return None
+
+
+def rule_trace(
+    txn: NormalizedTransaction, scoped: Sequence[CompiledRuleV2], cls: Classification,
+) -> list[dict]:
+    """One line per enabled rule in scope: what each action did, or why not.
+
+    `Classification.hits` lists only the actions that filled a slot, so an
+    action that matched into a slot already taken is recovered by re-running
+    `matches_v2` and naming the slot's holder. A skip everywhere replaces the
+    hits wholesale, so a rule that matched before it is `superseded_by_skip`,
+    not shadowed by nobody.
+    """
+    trace = []
+    for index, compiled in enumerate(scoped):
+        rule = compiled.rule
+        actions = []
+        if index >= cls.considered:
+            outcome = "not_evaluated"
+        elif not matches_v2(compiled, txn):
+            outcome = "no_match"
+        elif cls.skip and cls.hits and cls.hits[0].rule_id != rule.id:
+            outcome = "superseded_by_skip"
+        else:
+            own = {hit.slot for hit in cls.hits if hit.rule_id == rule.id}
+            for action in rule.actions:
+                try:
+                    slot = slot_of(action)
+                except (KeyError, TypeError):
+                    actions.append({"slot": None, "outcome": "ignored", "shadowed_by": None})
+                    continue
+                if slot in own:
+                    actions.append({"slot": slot, "outcome": "applied", "shadowed_by": None})
+                else:
+                    actions.append({
+                        "slot": slot, "outcome": "shadowed",
+                        "shadowed_by": _slot_holder(cls, slot),
+                    })
+            applied = sum(a["outcome"] == "applied" for a in actions)
+            if applied == len(actions):
+                outcome = "applied"
+            elif applied == 0:
+                outcome = "shadowed"
+            else:
+                outcome = "partly_applied"
+        trace.append({
+            "rule_id": rule.id,
+            "name": rule.name,
+            "priority": rule.priority,
+            "source": rule.source,
+            "origin": rule.origin,
+            "conditions": [
+                {"field": c.field, "op": c.op, "value": c.value} for c in rule.conditions
+            ],
+            "actions": list(rule.actions),
+            "outcome": outcome,
+            "slots": actions,
+        })
+    return trace
+
+
+def rule_test_report(
+    txn: NormalizedTransaction,
+    scoped: Sequence[CompiledRuleV2],
+    *,
+    categories: Mapping[int, Category],
+    ledger: str,
+    dropped: list[int],
+) -> dict:
+    """Classify `txn`, book it for `ledger`, and describe both with the trace.
+
+    `booking` is None when the transaction is skipped in that ledger. Its
+    contra is None when no rule set one: the fallback is the import's (a
+    profile's `default_account`, a file's `--account`). `dropped` names the
+    rules that would not compile, since a dropped skip imports a transaction
+    the user excluded on purpose.
+    """
+    from .categories import category_label
+
+    cls = classify(txn, scoped)
+    booking = None
+    if not skipped_in(cls, ledger):
+        posting, contra = book_accounts(
+            cls, txn, ledger=ledger, categories=categories, fallback_contra="",
+        )
+        booking = {"posting": posting, "contra": contra or None}
+    category = categories.get(cls.category_id) if cls.category_id is not None else None
+    return {
+        "classification": {
+            "skip": cls.skip,
+            "skip_ledgers": sorted(cls.skip_ledgers),
+            "payee": cls.payee,
+            "category_id": cls.category_id,
+            "category_label": category_label(category) if category is not None else None,
+            "notes": cls.notes,
+            "tags": list(cls.tags),
+            "considered": cls.considered,
+            "hits": [
+                {"rule_id": h.rule_id, "slot": h.slot, "value": h.value}
+                for h in cls.hits
+            ],
+        },
+        "booking": booking,
+        "trace": rule_trace(txn, scoped, cls),
+        "dropped": dropped,
+    }

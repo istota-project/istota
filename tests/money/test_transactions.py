@@ -31,7 +31,7 @@ from istota.money.core.transactions import (
     filter_by_tags,
     load_import_rules,
     load_import_rules_for_ledgers,
-    load_import_rules_v1_view,
+    run_rule_test,
     format_beancount_transaction,
     format_category_change_entry,
     format_recategorization_entry,
@@ -2558,10 +2558,10 @@ class TestSyncMonarchWithRules:
         ledger.write_text("")
         db_path = tmp_path / "money.db"
         config_store.init_db(db_path)
-        created = config_store.create_transaction_rule_from_v1(
-            db_path, ledger="", source="", field="category",
-            match_kind="iexact", match_value="Meals", action="skip",
-            target="", priority=50, enabled=True, origin="user", note="",
+        created = config_store.create_transaction_rule(
+            db_path, source="", priority=50,
+            conditions=[{"field": "category", "op": "iexact", "value": "Meals"}],
+            actions=[{"type": "skip", "ledger": ""}],
         )
         # Reach past validation the way a hand edit or a rollback would.
         conn = sqlite3.connect(str(db_path))
@@ -2606,11 +2606,11 @@ class TestSyncAllProfilesLoadsRules:
         ledgers = self._ledgers(tmp_path)
         db_path = tmp_path / "money.db"
         config_store.init_db(db_path)
-        config_store.create_transaction_rule_from_v1(
-            db_path, ledger="business", source="monarch-api", field="category",
-            match_kind="iexact", match_value="Meals", action="posting_account",
-            target="Expenses:Business:Meals", priority=10, enabled=True,
-            origin="user", note="",
+        config_store.create_transaction_rule(
+            db_path, source="monarch-api", priority=10,
+            conditions=[{"field": "category", "op": "iexact", "value": "Meals"}],
+            actions=[{"type": "book", "ledger": "business", "slot": "posting",
+                      "account": "Expenses:Business:Meals"}],
         )
         config = MonarchConfig(
             credentials=MonarchCredentials(session_id="s", csrftoken="c"),
@@ -2952,11 +2952,11 @@ class TestImportCSVResolvesRules:
         ledger.write_text("")
         db_path = tmp_path / "money.db"
         config_store.init_db(db_path)
-        config_store.create_transaction_rule_from_v1(
-            db_path, ledger="main", source="", field="category",
-            match_kind="iexact", match_value="Meals", action="posting_account",
-            target="Expenses:Business:Meals", priority=10, enabled=True,
-            origin="user", note="",
+        config_store.create_transaction_rule(
+            db_path, source="", priority=10,
+            conditions=[{"field": "category", "op": "iexact", "value": "Meals"}],
+            actions=[{"type": "book", "ledger": "main", "slot": "posting",
+                      "account": "Expenses:Business:Meals"}],
         )
         result = import_csv(
             ledger_path=ledger, file_path=self._csv(tmp_path),
@@ -3150,18 +3150,27 @@ class TestLoadImportRulesV2:
         assert "Expenses:V1:Software  12.00 USD" in entry
         assert '"Github Inc"' in entry
 
-    def test_the_v1_view_still_serves_the_cli_test_verbs(self, tmp_path):
-        """Stage 5 moves `rules test` to v2; until then it reads v1 rules."""
+    def test_the_rule_test_reads_what_the_import_reads(self, tmp_path):
+        """`run_rule_test` books through the same loader as the import, so a
+        made-up GitHub row books where a synced one would."""
         db_path = _v2_db(tmp_path)
-        config_store.create_transaction_rule_from_v1(
-            db_path, ledger="main", source="", field="category",
-            match_kind="iexact", match_value="Software", action="posting_account",
-            target="Expenses:Business:Software", priority=10, enabled=True,
-            origin="user", note="",
-        )
-        compiled, _ = load_import_rules_v1_view(db_path, "main", "monarch-api")
-        assert compiled
-        assert all(isinstance(c, rule_engine.CompiledRule) for c in compiled)
+        rule = _github_rule(db_path, _software(db_path)["id"])
+        txn = rule_engine.rule_test_transaction({
+            "description": "GITHUB *SPONSORS", "payee": "Github Inc", "amount": "-12",
+        })
+        report = run_rule_test(db_path, txn, ledger="main", source="monarch-api")
+        assert report["booking"] == {"posting": "Expenses:Business:Software", "contra": None}
+        assert report["classification"]["category_label"] == "Business › Software"
+        assert [line["outcome"] for line in report["trace"] if line["rule_id"] == rule["id"]] == [
+            "applied",
+        ]
+
+    def test_the_rule_test_refuses_while_imports_run_v1(self, tmp_path):
+        db_path = _v2_db(tmp_path)
+        txn = rule_engine.rule_test_transaction({})
+        with patch.object(config_store, "_rules_v2_migrated", return_value=False):
+            with pytest.raises(config_store.RulesNotMigratedError):
+                run_rule_test(db_path, txn, ledger="main", source="monarch-api")
 
 
 class TestSyncMonarchV2:
