@@ -313,20 +313,42 @@
   }
 
   .rule-row {
-    display: flex;
+    display: grid;
+    grid-template-columns: 2.5rem minmax(0, 1fr) auto auto;
+    grid-template-areas: 'prio main badges menu';
     align-items: baseline;
-    gap: var(--space-2);
+    gap: var(--space-1) var(--space-2);
+  }
+
+  .rule-row > :global(:last-child) {
+    grid-area: menu;
+    align-self: start;
+  }
+
+  /* On a phone the badges go under the sentence, so the sentence keeps the
+     row's width. */
+  @media (max-width: 640px) {
+    .rule-row {
+      grid-template-columns: 2rem minmax(0, 1fr) auto;
+      grid-template-areas:
+        'prio main menu'
+        '. badges .';
+    }
+
+    .rule-badges:empty {
+      display: none;
+    }
   }
 
   .rule-prio {
-    flex: 0 0 2.5rem;
+    grid-area: prio;
     text-align: right;
     font-size: var(--text-xs);
     color: var(--text-muted);
   }
 
   .rule-open {
-    flex: 1 1 auto;
+    grid-area: main;
     min-width: 0;
     display: flex;
     flex-direction: column;
@@ -338,7 +360,8 @@
   }
 
   .rule-badges {
-    flex: 0 0 auto;
+    grid-area: badges;
+    flex-wrap: wrap;
     gap: var(--space-1);
   }
 

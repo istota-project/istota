@@ -173,22 +173,29 @@
           <ul class="divided-list">
             {#each section.categories as category (category.id)}
               <li class="category-row" class:archived={category.archived}>
-                <span class="category-name truncate">{category.name}</span>
-                <Badge size="sm" tone="subtle" uppercase={false}>{KIND_LABELS[category.kind]}</Badge
-                >
-                <code class="code-chip category-account truncate">{category.account}</code>
-                {#if overrideCount(category) > 0}
-                  <span class="caption num" title={overrideTitle(category)}>
-                    +{overrideCount(category)}
-                    {overrideCount(category) === 1 ? 'ledger' : 'ledgers'}
-                  </span>
-                {/if}
-                {#if category.origin === 'seed'}
-                  <Badge size="sm" variant="info" uppercase={false}>seed</Badge>
-                {/if}
-                {#if category.archived}
-                  <Badge size="sm" variant="neutral" uppercase={false}>archived</Badge>
-                {/if}
+                <div class="category-main">
+                  <div class="hstack wrap category-title">
+                    <span class="category-name">{category.name}</span>
+                    <Badge size="sm" tone="subtle" uppercase={false}
+                      >{KIND_LABELS[category.kind]}</Badge
+                    >
+                    {#if category.origin === 'seed'}
+                      <Badge size="sm" variant="info" uppercase={false}>seed</Badge>
+                    {/if}
+                    {#if category.archived}
+                      <Badge size="sm" variant="neutral" uppercase={false}>archived</Badge>
+                    {/if}
+                  </div>
+                  <div class="category-booking">
+                    <code class="code-chip category-account">{category.account}</code>
+                    {#if overrideCount(category) > 0}
+                      <span class="caption num" title={overrideTitle(category)}>
+                        +{overrideCount(category)}
+                        {overrideCount(category) === 1 ? 'ledger' : 'ledgers'}
+                      </span>
+                    {/if}
+                  </div>
+                </div>
                 <span class="caption num rule-count">{ruleCount(category.rule_count)}</span>
                 <KebabMenu items={menu(category)} ariaLabel="Actions for {category.label}" />
               </li>
@@ -238,11 +245,25 @@
     margin: 0 0 var(--space-1);
   }
 
+  /* Two lines: the name with its badges, then where it books. The account is
+     shown whole, wrapping at need, since it is the thing being read. */
   .category-row {
-    display: flex;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
     align-items: center;
     gap: var(--space-2);
-    flex-wrap: wrap;
+  }
+
+  .category-main {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+    min-width: 0;
+  }
+
+  .category-title {
+    align-items: center;
+    gap: var(--space-1) var(--space-2);
   }
 
   .category-row.archived .category-name {
@@ -250,17 +271,19 @@
   }
 
   .category-name {
-    flex: 0 1 12rem;
     font-size: var(--text-sm);
     color: var(--text-primary);
   }
 
-  .category-account {
-    flex: 1 1 10rem;
-    max-width: 22rem;
+  .category-booking {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: var(--space-1) var(--space-2);
+    min-width: 0;
   }
 
-  .rule-count {
-    margin-left: auto;
+  .category-account {
+    overflow-wrap: anywhere;
   }
 </style>

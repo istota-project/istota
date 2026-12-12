@@ -38,18 +38,19 @@
   import { fieldError, groupNames } from '$lib/money/categories';
   import {
     FIELD_OPTIONS,
+    KEYWORD_OP_OPTIONS,
     OPS_BY_FIELD,
     emptyConditionRow,
     emptyForm,
     errorKey,
     formToRule,
-    hasOptionalContent,
+    hasRuleSettings,
     isIntegerText,
+    isRuleSettingKey,
     ledgersInRules,
     opOptions,
     previewConditions,
     ruleToForm,
-    tabOf,
     type EffectKind,
     type RuleForm,
   } from '$lib/money/rules';
@@ -57,17 +58,16 @@
   import CategoryForm from './CategoryForm.svelte';
 
   /**
-   * Add or edit one transaction rule, in two tabs.
+   * Add or edit one transaction rule, in two parts: "When a transaction
+   * matches" holds what the rule looks at, "Then" what it changes. The rule's
+   * own settings sit under them, collapsed unless they differ from a new
+   * rule's. A rule written by the CLI or the migration opens with nothing
+   * dropped (`ruleToForm` / `formToRule`), and the editor sends the whole rule
+   * on save, since an update replaces it.
    *
-   * Basic is Fidelity's: a keyword on the original description, a rename, a
-   * type that filters the category picker, the category and tags. Optional
-   * holds everything else a rule can say, so a rule written by the CLI or the
-   * migration opens with nothing dropped (`ruleToForm` / `formToRule`). The
-   * editor sends the whole rule on save, since an update replaces it.
-   *
-   * The preview under the tabs runs the unsaved conditions over recent
+   * The preview at the bottom runs the unsaved conditions over recent
    * imports, 300 ms after the last edit. A refusal naming a field is shown
-   * beside it, on its tab; any other is the dialog's form error.
+   * beside it; any other is the dialog's form error.
    */
   interface Props {
     /** The rule to edit, or to copy when `mode` is `new`; null for a blank rule. */
@@ -103,12 +103,12 @@
   const ruleId = untrack(() => (mode === 'edit' && rule ? rule.id : null));
 
   let open = $state(true);
-  let tab: string = $state('basic');
   let localCategories: Category[] = $state(untrack(() => [...categories]));
   let form: RuleForm = $state(
     untrack(() => (rule ? ruleToForm(rule, categories, ledgers) : emptyForm())),
   );
   let errors: Record<string, string> = $state({});
+  let settingsOpen = $state(untrack(() => hasRuleSettings(form)));
   let tagDraft = $state('');
   let creatingCategory = $state(false);
   let accountSuggestions: string[] = $state([]);
@@ -123,12 +123,6 @@
       built.input.actions.length > 0 &&
       isIntegerText(form.priority),
   );
-  const showsOptional = $derived(hasOptionalContent(form));
-
-  const TAB_OPTIONS = [
-    { value: 'basic', label: 'Basic' },
-    { value: 'optional', label: 'Optional' },
-  ];
   const KIND_FILTER = [
     { value: '', label: 'Any' },
     { value: 'expense', label: 'Expense' },
@@ -308,7 +302,7 @@
     errors = {};
     if (!isIntegerText(form.priority)) {
       errors = { priority: 'Priority is a whole number.' };
-      tab = 'optional';
+      settingsOpen = true;
       return false;
     }
     const sent = formToRule(form);
@@ -324,7 +318,7 @@
         const key = errorKey(refusal.field, sent.conditionKeys, sent.actionKeys);
         if (key) {
           errors = { [key]: refusal.message };
-          tab = tabOf(key);
+          if (isRuleSettingKey(key)) settingsOpen = true;
           return false;
         }
       }
@@ -337,66 +331,229 @@
   bind:open
   title={ruleId === null ? 'New transaction rule' : 'Edit transaction rule'}
   description={ruleId === null ? undefined : `Rule ${ruleId}`}
-  width="640px"
+  width="600px"
   submitLabel="Save rule"
   {canSubmit}
   onSubmit={submit}
   {onCancel}
 >
-  <div class="vstack editor" style:--vstack-gap="var(--space-3)">
-    <ToggleGroup options={TAB_OPTIONS} bind:value={tab} label="Rule settings" />
+  <div class="vstack" style:--vstack-gap="var(--space-4)">
+    <section class="part" aria-labelledby="rule-when">
+      <header class="part-header">
+        <h3 class="part-title" id="rule-when">When a transaction matches</h3>
+        <p class="caption">Every condition here must match. Empty ones are ignored.</p>
+      </header>
 
-    {#if tab === 'basic'}
-      <div class="vstack" style:--vstack-gap="var(--space-2)">
+      <div class="vstack" style:--vstack-gap="var(--space-3)">
         <Field
-          label="Keyword"
-          description="Matches the original description from your bank."
+          label="Description"
+          wide
+          description="The original description from your bank. Case is ignored."
           error={errors.keyword}
         >
-          <Input
-            bind:value={form.keyword}
-            placeholder="GITHUB"
-            autocomplete="off"
-            invalid={!!errors.keyword}
-          />
-        </Field>
-
-        <Field label="Rename payee to" optional error={errors.rename}>
-          <Input
-            bind:value={form.rename}
-            placeholder="GitHub"
-            autocomplete="off"
-            invalid={!!errors.rename}
-          />
-        </Field>
-
-        <Field label="Type">
-          <ToggleGroup
-            options={KIND_FILTER}
-            value={form.kind}
-            onValueChange={(v) => setKind(String(v))}
-            label="Type"
-          />
-        </Field>
-
-        <Field label="Category" optional error={errors.category}>
-          <Select
-            value={form.categoryId === null ? '' : String(form.categoryId)}
-            options={categoryOptions}
-            onValueChange={setCategory}
-            fullWidth
-          />
+          <div class="hstack control-row line">
+            <Select
+              bind:value={form.keywordOp}
+              options={KEYWORD_OP_OPTIONS}
+              ariaLabel="Description match"
+              size="md"
+            />
+            <div class="grow">
+              <Input
+                bind:value={form.keyword}
+                autocomplete="off"
+                aria-label="Keyword"
+                invalid={!!errors.keyword}
+              />
+            </div>
+          </div>
         </Field>
 
         <Field
-          label="Tags"
-          optional
-          error={errors.tags}
-          description="Type a tag and press Enter. A tag that does not exist yet is created when the rule is saved."
+          label="Amount"
+          wide
+          error={errors.amount ?? errors.direction}
+          description="Compared without its sign: “over 500” on an expense means spending over $500."
         >
-          <div class="vstack" style:--vstack-gap="var(--space-1)">
+          <div class="hstack control-row line">
+            <Select
+              bind:value={form.direction}
+              options={DIRECTION_OPTIONS}
+              ariaLabel="Direction"
+              size="md"
+            />
+            <Select
+              bind:value={form.amountOp}
+              options={opOptions('amount')}
+              ariaLabel="Amount comparison"
+              size="md"
+            />
+            {#if form.amountOp === 'between'}
+              <div class="grow">
+                <Input
+                  bind:value={form.amountMin}
+                  inputmode="decimal"
+                  placeholder="0.00"
+                  aria-label="Lowest amount"
+                  invalid={!!errors.amount}
+                />
+              </div>
+              <span class="muted">and</span>
+              <div class="grow">
+                <Input
+                  bind:value={form.amountMax}
+                  inputmode="decimal"
+                  placeholder="0.00"
+                  aria-label="Highest amount"
+                  invalid={!!errors.amount}
+                />
+              </div>
+            {:else}
+              <div class="grow">
+                <Input
+                  bind:value={form.amountValue}
+                  inputmode="decimal"
+                  placeholder="0.00"
+                  aria-label="Amount"
+                  invalid={!!errors.amount}
+                />
+              </div>
+            {/if}
+          </div>
+        </Field>
+
+        <Field label="Account" wide error={errors.account}>
+          <div class="hstack control-row line">
+            <Select
+              bind:value={form.accountOp}
+              options={opOptions('account')}
+              ariaLabel="Account comparison"
+              size="md"
+            />
+            <div class="grow">
+              <AutocompleteInput
+                bind:value={form.accountValue}
+                options={accountSuggestions}
+                ariaLabel="Account name"
+                invalid={!!errors.account}
+              />
+            </div>
+          </div>
+        </Field>
+
+        {#each form.more as row, i (i)}
+          <Field label="Condition {i + 1}" wide error={errors[`more.${i}`]}>
+            <div class="hstack control-row line">
+              <Select
+                value={row.field}
+                options={FIELD_OPTIONS}
+                onValueChange={(v) => setRowField(i, v)}
+                ariaLabel="Condition {i + 1} field"
+                size="md"
+              />
+              <Select
+                bind:value={row.op}
+                options={opOptions(row.field)}
+                ariaLabel="Condition {i + 1} comparison"
+                size="md"
+              />
+              {#if row.field === 'amount' && row.op === 'between'}
+                <div class="grow">
+                  <Input
+                    bind:value={row.min}
+                    inputmode="decimal"
+                    aria-label="Condition {i + 1} lowest"
+                  />
+                </div>
+                <div class="grow">
+                  <Input
+                    bind:value={row.max}
+                    inputmode="decimal"
+                    aria-label="Condition {i + 1} highest"
+                  />
+                </div>
+              {:else}
+                <div class="grow">
+                  <Input
+                    bind:value={row.value}
+                    aria-label="Condition {i + 1} value"
+                    invalid={!!errors[`more.${i}`]}
+                  />
+                </div>
+              {/if}
+              <IconButton
+                icon={X}
+                label="Remove condition {i + 1}"
+                onclick={() => removeCondition(i)}
+              />
+            </div>
+          </Field>
+        {/each}
+
+        <div>
+          <Button variant="secondary" size="sm" onclick={addCondition}>Add condition</Button>
+        </div>
+
+        <Field
+          label="Source"
+          wide
+          error={errors.source}
+          hint="Which import this rule applies to: the Monarch sync, a CSV file, or any."
+        >
+          <div class="fill">
+            <Select bind:value={form.source} options={sourceOptions} fullWidth />
+          </div>
+        </Field>
+      </div>
+    </section>
+
+    <section class="part part-then" aria-labelledby="rule-then">
+      <header class="part-header">
+        <h3 class="part-title" id="rule-then">Then</h3>
+        <p class="caption">What the rule changes on a matching transaction.</p>
+      </header>
+
+      <div class="vstack" style:--vstack-gap="var(--space-3)">
+        <Field label="Rename payee to" optional wide error={errors.rename}>
+          <Input bind:value={form.rename} autocomplete="off" invalid={!!errors.rename} />
+        </Field>
+
+        <Field label="Category" optional wide error={errors.category}>
+          <div class="vstack fill" style:--vstack-gap="var(--space-2)">
+            <ToggleGroup
+              options={KIND_FILTER}
+              value={form.kind}
+              onValueChange={(v) => setKind(String(v))}
+              label="Type"
+            />
+            <Select
+              value={form.categoryId === null ? '' : String(form.categoryId)}
+              options={categoryOptions}
+              onValueChange={setCategory}
+              ariaLabel="Category"
+              fullWidth
+            />
+          </div>
+        </Field>
+
+        <Field
+          label="Add tags"
+          optional
+          wide
+          error={errors.tags}
+          hint="Press Enter to add a tag. A tag that does not exist yet is created when the rule is saved."
+        >
+          <div class="vstack" style:--vstack-gap="var(--space-2)">
+            <Input
+              bind:value={tagDraft}
+              placeholder={form.tags.length > 0 ? 'Add another tag' : 'Add a tag'}
+              autocomplete="off"
+              aria-label="Add a tag"
+              invalid={!!errors.tags}
+              onkeydown={tagKey}
+            />
             {#if form.tags.length > 0}
-              <div class="hstack wrap tag-row">
+              <div class="hstack wrap chip-row">
                 {#each form.tags as name (name)}
                   <Chip
                     size="xs"
@@ -407,16 +564,9 @@
                 {/each}
               </div>
             {/if}
-            <Input
-              bind:value={tagDraft}
-              placeholder="business"
-              autocomplete="off"
-              aria-label="Add a tag"
-              invalid={!!errors.tags}
-              onkeydown={tagKey}
-            />
             {#if tagSuggestions.length > 0}
-              <div class="hstack wrap tag-row">
+              <div class="hstack wrap chip-row">
+                <span class="caption">Existing:</span>
                 {#each tagSuggestions as tag (tag.id)}
                   <Chip
                     size="xs"
@@ -429,228 +579,101 @@
           </div>
         </Field>
 
-        {#if showsOptional}
-          <div class="hstack wrap optional-note">
-            <p class="caption">This rule has conditions or effects shown under Optional.</p>
-            <Button variant="secondary" size="sm" onclick={() => (tab = 'optional')}>
-              Show them
-            </Button>
-          </div>
-        {/if}
-      </div>
-    {:else}
-      <div class="vstack" style:--vstack-gap="var(--space-2)">
-        <Field label="Direction" error={errors.direction}>
-          <Select
-            bind:value={form.direction}
-            options={DIRECTION_OPTIONS}
-            fullWidth
-            ariaLabel="Direction"
-          />
-        </Field>
-
-        <Field
-          label="Amount"
-          error={errors.amount}
-          description="Compared without its sign: over $500 with Expense is spending over $500."
-        >
-          <div class="hstack row">
-            <Select
-              bind:value={form.amountOp}
-              options={opOptions('amount')}
-              ariaLabel="Amount comparison"
-              size="md"
-            />
-            {#if form.amountOp === 'between'}
-              <Input
-                bind:value={form.amountMin}
-                inputmode="decimal"
-                placeholder="10"
-                aria-label="Lowest amount"
-                invalid={!!errors.amount}
-              />
-              <span class="muted">and</span>
-              <Input
-                bind:value={form.amountMax}
-                inputmode="decimal"
-                placeholder="20"
-                aria-label="Highest amount"
-                invalid={!!errors.amount}
-              />
-            {:else}
-              <Input
-                bind:value={form.amountValue}
-                inputmode="decimal"
-                placeholder="500"
-                aria-label="Amount"
-                invalid={!!errors.amount}
-              />
-            {/if}
-          </div>
-        </Field>
-
-        <Field label="Account" error={errors.account}>
-          <div class="hstack row">
-            <Select
-              bind:value={form.accountOp}
-              options={opOptions('account')}
-              ariaLabel="Account comparison"
-              size="md"
-            />
-            <div class="grow">
-              <AutocompleteInput
-                bind:value={form.accountValue}
-                options={accountSuggestions}
-                placeholder="Business Checking"
-                ariaLabel="Account name"
-                invalid={!!errors.account}
-              />
-            </div>
-          </div>
-        </Field>
-
-        <div class="vstack" style:--vstack-gap="var(--space-1)">
-          <p class="micro-label section-label">More conditions</p>
-          {#each form.more as row, i (i)}
-            <Field label="Condition {i + 1}" error={errors[`more.${i}`]}>
-              <div class="hstack row">
-                <Select
-                  value={row.field}
-                  options={FIELD_OPTIONS}
-                  onValueChange={(v) => setRowField(i, v)}
-                  ariaLabel="Condition {i + 1} field"
-                  size="md"
-                />
-                <Select
-                  bind:value={row.op}
-                  options={opOptions(row.field)}
-                  ariaLabel="Condition {i + 1} comparison"
-                  size="md"
-                />
-                {#if row.field === 'amount' && row.op === 'between'}
-                  <Input
-                    bind:value={row.min}
-                    inputmode="decimal"
-                    aria-label="Condition {i + 1} lowest"
-                  />
-                  <Input
-                    bind:value={row.max}
-                    inputmode="decimal"
-                    aria-label="Condition {i + 1} highest"
-                  />
-                {:else}
-                  <Input
-                    bind:value={row.value}
-                    aria-label="Condition {i + 1} value"
-                    invalid={!!errors[`more.${i}`]}
-                  />
-                {/if}
-                <IconButton
-                  icon={X}
-                  label="Remove condition {i + 1}"
-                  onclick={() => removeCondition(i)}
-                />
-              </div>
-            </Field>
-          {/each}
-          <div>
-            <Button variant="secondary" size="sm" onclick={addCondition}>Add condition</Button>
-          </div>
-        </div>
-
         <Field
           label="Set notes to"
           optional
+          wide
           error={errors.notes}
           description="Written as the entry's narration."
         >
           <Input bind:value={form.notes} autocomplete="off" invalid={!!errors.notes} />
         </Field>
 
-        <Field label="Source" error={errors.source}>
-          <Select bind:value={form.source} options={sourceOptions} fullWidth ariaLabel="Source" />
-        </Field>
-
-        <div class="vstack" style:--vstack-gap="var(--space-1)">
-          <p class="micro-label section-label">Ledger effects</p>
-          <p class="caption section-label">
-            An account set here beats the category's account in that ledger.
-          </p>
-          {#each form.effects as effect, i (i)}
-            <Field label="Effect {i + 1}" error={errors[`effect.${i}`]}>
-              <div class="hstack row">
-                <Select
-                  value={effect.kind}
-                  options={EFFECT_OPTIONS}
-                  onValueChange={(v) => (effect.kind = v as EffectKind)}
-                  ariaLabel="Effect {i + 1}"
-                  size="md"
-                />
-                <Select
-                  bind:value={effect.ledger}
-                  options={effectLedgerOptions(effect.ledger)}
-                  ariaLabel="Effect {i + 1} ledger"
-                  size="md"
-                />
-                {#if effect.kind !== 'skip'}
+        {#each form.effects as effect, i (i)}
+          <Field
+            label="Ledger effect {i + 1}"
+            wide
+            error={errors[`effect.${i}`]}
+            hint="An account set here beats the category's account in that ledger."
+          >
+            <div class="hstack control-row line">
+              <Select
+                value={effect.kind}
+                options={EFFECT_OPTIONS}
+                onValueChange={(v) => (effect.kind = v as EffectKind)}
+                ariaLabel="Effect {i + 1}"
+                size="md"
+              />
+              <Select
+                bind:value={effect.ledger}
+                options={effectLedgerOptions(effect.ledger)}
+                ariaLabel="Effect {i + 1} ledger"
+                size="md"
+              />
+              {#if effect.kind !== 'skip'}
+                <div class="grow">
                   <Input
                     bind:value={effect.account}
                     monospace
-                    placeholder="Expenses:Business:Software"
                     aria-label="Effect {i + 1} account"
                     invalid={!!errors[`effect.${i}`]}
                   />
-                {/if}
-                <IconButton
-                  icon={X}
-                  label="Remove effect {i + 1}"
-                  onclick={() => removeEffect(i)}
-                />
-              </div>
-            </Field>
-          {/each}
-          {#if form.extraActions.length > 0}
-            <p class="caption">
-              {form.extraActions.length} more
-              {form.extraActions.length === 1 ? 'action' : 'actions'} this editor cannot show, kept as
-              they are.
-            </p>
-          {/if}
-          <div>
-            <Button variant="secondary" size="sm" onclick={addEffect}>Add ledger effect</Button>
-          </div>
+                </div>
+              {/if}
+              <IconButton icon={X} label="Remove effect {i + 1}" onclick={() => removeEffect(i)} />
+            </div>
+          </Field>
+        {/each}
+        {#if form.extraActions.length > 0}
+          <p class="caption">
+            {form.extraActions.length} more
+            {form.extraActions.length === 1 ? 'action' : 'actions'} this editor cannot show, kept as they
+            are.
+          </p>
+        {/if}
+        <div>
+          <Button variant="secondary" size="sm" onclick={addEffect}>Add ledger effect</Button>
         </div>
-
-        <Field label="Priority" error={errors.priority} description="Low runs first.">
-          <Input
-            bind:value={form.priority}
-            inputmode="numeric"
-            invalid={!!errors.priority || !isIntegerText(form.priority)}
-          />
-        </Field>
-
-        <Field label="Enabled" checkbox>
-          <Checkbox bind:checked={form.enabled} />
-        </Field>
-
-        <Field
-          label="Name"
-          optional
-          error={errors.name}
-          description="Shown in the list instead of the generated sentence."
-        >
-          <Input bind:value={form.name} autocomplete="off" invalid={!!errors.name} />
-        </Field>
-
-        <Field label="Note" optional error={errors.note}>
-          <TextArea bind:value={form.note} rows={2} />
-        </Field>
       </div>
-    {/if}
+    </section>
+
+    <div class="part">
+      <Disclosure summary="Rule settings" bind:open={settingsOpen}>
+        <div class="vstack rule-settings" style:--vstack-gap="var(--space-3)">
+          <div class="priority">
+            <Field label="Priority" error={errors.priority} hint="Lower numbers run first.">
+              <Input
+                bind:value={form.priority}
+                inputmode="numeric"
+                invalid={!!errors.priority || !isIntegerText(form.priority)}
+              />
+            </Field>
+          </div>
+
+          <Field
+            label="Name"
+            optional
+            wide
+            error={errors.name}
+            description="Shown in the list instead of the generated sentence."
+          >
+            <Input bind:value={form.name} autocomplete="off" invalid={!!errors.name} />
+          </Field>
+
+          <Field label="Note" optional wide error={errors.note}>
+            <TextArea bind:value={form.note} rows={2} />
+          </Field>
+
+          <Field label="Enabled" checkbox>
+            <Checkbox bind:checked={form.enabled} />
+          </Field>
+        </div>
+      </Disclosure>
+    </div>
 
     <div class="preview" role="status">
       {#if built.input.conditions.length === 0}
-        <p class="caption">Add a condition to see what it would match.</p>
+        <p class="caption">Add a condition to see what this rule would match.</p>
       {:else if previewNote}
         <p class="caption">{previewNote}</p>
       {:else if preview && preview.scanned === 0}
@@ -674,8 +697,8 @@
           </Disclosure>
         {/if}
       {/if}
-      {#if built.input.actions.length === 0}
-        <p class="caption">Add an effect, such as a category or a rename, to save the rule.</p>
+      {#if built.input.conditions.length > 0 && built.input.actions.length === 0}
+        <p class="caption">Add something under Then to save the rule.</p>
       {/if}
     </div>
   </div>
@@ -692,28 +715,81 @@
 {/if}
 
 <style>
-  .row {
-    align-items: center;
-    flex-wrap: wrap;
+  /* The two parts are what the rule looks at and what it changes; each is a
+     ruled panel with its own heading so the line between them is plain. */
+  .part {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+    padding: var(--space-3);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
   }
 
-  .grow {
-    flex: 1 1 12rem;
-    min-width: 0;
+  @media (max-width: 640px) {
+    .part {
+      padding: var(--space-2);
+    }
   }
 
-  .section-label,
-  .optional-note p {
+  .part-header {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .part-header p {
     margin: 0;
   }
 
-  .tag-row {
+  .part-title {
+    font-size: var(--text-sm);
+    color: var(--text-primary);
+  }
+
+  /* Selects keep their width and the text field takes the rest; on a narrow
+     screen the text field drops to a line of its own rather than shrinking. */
+  .line {
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+  }
+
+  .grow {
+    flex: 1 1 8rem;
+    min-width: 0;
+  }
+
+  .grow :global(.ui-input),
+  .grow :global(.ui-input-box) {
+    max-width: none;
+  }
+
+  .rule-settings {
+    padding-top: var(--space-3);
+  }
+
+  .chip-row {
+    align-items: center;
     gap: var(--space-1);
+  }
+
+  /* minot caps a full-width Select at 26.4rem; in this dialog every control in
+     a row ends at one right edge. */
+  .fill :global(.ui-select-trigger--full) {
+    max-width: none;
+  }
+
+  .priority {
+    max-width: 8rem;
   }
 
   .preview {
     border-top: 1px solid var(--border-subtle);
-    padding-top: var(--space-2);
+    padding-top: var(--space-3);
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
   }
 
   .preview p {

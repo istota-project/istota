@@ -318,12 +318,25 @@ export function ledgersInRules(rules: { actions: RuleAction[] }[]): string[] {
 // The editor's form
 // -----------------------------------------------------------------------------
 //
-// Basic shows one `description contains` condition as the keyword, and the
+// Basic shows one `description` condition matched by `contains`, `starts_with`
+// or `iexact` as the keyword (with `keywordOp`), and the
 // rename, category and tags actions. Optional shows the amount, the direction,
 // one account condition, every other condition as a row, the notes action,
 // the ledger effects and the rule's own fields. A condition or action neither
 // tab can show is kept in `extraActions` or as a row, so opening a rule and
 // saving it never drops part of it.
+
+export type KeywordOp = 'contains' | 'starts_with' | 'iexact';
+
+export const KEYWORD_OP_OPTIONS: { value: KeywordOp; label: string }[] = [
+  { value: 'contains', label: 'Contains' },
+  { value: 'starts_with', label: 'Starts with' },
+  { value: 'iexact', label: 'Is exactly' },
+];
+
+function isKeywordOp(op: string): op is KeywordOp {
+  return op === 'contains' || op === 'starts_with' || op === 'iexact';
+}
 
 export interface ConditionRow {
   field: string;
@@ -350,6 +363,8 @@ export interface RuleForm {
   enabled: boolean;
   note: string;
   keyword: string;
+  /** How the keyword matches the description: anywhere, at the start, or all of it. Case is ignored. */
+  keywordOp: KeywordOp;
   rename: string;
   /** Filters the category picker; '' shows every kind. */
   kind: '' | CategoryKind;
@@ -379,6 +394,7 @@ export function emptyForm(): RuleForm {
     enabled: true,
     note: '',
     keyword: '',
+    keywordOp: 'contains',
     rename: '',
     kind: '',
     categoryId: null,
@@ -440,8 +456,9 @@ export function ruleToForm(
   let account = false;
   for (const c of Array.isArray(rule.conditions) ? rule.conditions : []) {
     const text = typeof c.value === 'string' ? c.value : null;
-    if (!keyword && c.field === 'description' && c.op === 'contains' && text !== null && text) {
+    if (!keyword && c.field === 'description' && isKeywordOp(c.op) && text !== null && text) {
       form.keyword = text;
+      form.keywordOp = c.op;
       keyword = true;
     } else if (
       !direction &&
@@ -519,7 +536,7 @@ export function formToRule(form: RuleForm): BuiltRule {
   const actionKeys: string[] = [];
 
   if (form.keyword.trim()) {
-    conditions.push({ field: 'description', op: 'contains', value: form.keyword });
+    conditions.push({ field: 'description', op: form.keywordOp, value: form.keyword });
     conditionKeys.push('keyword');
   }
   if (form.direction) {
@@ -626,22 +643,18 @@ export function errorKey(
 }
 
 /** Which tab a form field is drawn on. */
-export function tabOf(key: string): 'basic' | 'optional' {
-  return ['keyword', 'rename', 'category', 'tags'].includes(key) ? 'basic' : 'optional';
+/** The error keys the editor's collapsed "Rule settings" section holds. */
+export function isRuleSettingKey(key: string): boolean {
+  return key === 'priority' || key === 'name' || key === 'note';
 }
 
-/** Whether the rule holds anything the Basic tab does not show. */
-export function hasOptionalContent(form: RuleForm): boolean {
+/** Whether the rule's own settings differ from a new rule's, so the editor opens them. */
+export function hasRuleSettings(form: RuleForm): boolean {
   return (
-    !!form.direction ||
-    !!form.amountValue.trim() ||
-    !!form.amountMin.trim() ||
-    !!form.amountMax.trim() ||
-    !!form.accountValue.trim() ||
-    form.more.length > 0 ||
-    !!form.notes.trim() ||
-    form.effects.length > 0 ||
-    form.extraActions.length > 0
+    form.priority.trim() !== String(DEFAULT_PRIORITY) ||
+    !form.enabled ||
+    !!form.name.trim() ||
+    !!form.note.trim()
   );
 }
 

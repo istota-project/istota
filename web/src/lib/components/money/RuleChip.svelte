@@ -14,38 +14,33 @@
   let { part }: Props = $props();
 </script>
 
+<!-- No whitespace inside this element but the explicit {' '}: a rule is laid
+     out as inline text, and a stray space here would be a line break before
+     the separator that follows the chip. -->
 <span
   class="rule-chip"
   class:tone-warn={part.tone === 'warn'}
   class:tone-danger={part.tone === 'danger'}
+  >{#if part.style === 'tag'}<Badge size="sm" variant={part.color ?? 'neutral'} uppercase={false}
+      >{part.value}</Badge
+    >{:else}{#if part.label}<span class="chip-label">{part.label}</span
+      >{/if}{#if part.label && part.value}{' '}{/if}{#if part.value}{#if part.style === 'mono'}<code
+          class="code-chip chip-value">{part.value}</code
+        >{:else if part.style === 'emphasis'}<em class="chip-value">{part.value}</em>{:else}<span
+          class="chip-value">{part.value}</span
+        >{/if}{/if}{#if part.scope}{' '}<span class="chip-scope">in {part.scope}</span
+      >{/if}{/if}{#if part.note}{' '}<Badge
+      size="sm"
+      variant={part.tone ?? 'neutral'}
+      uppercase={false}>{part.note}</Badge
+    >{/if}</span
 >
-  {#if part.style === 'tag'}
-    <Badge size="sm" variant={part.color ?? 'neutral'} uppercase={false}>{part.value}</Badge>
-  {:else}
-    {#if part.label}<span class="chip-label">{part.label}</span>{/if}
-    {#if part.value}
-      {#if part.style === 'mono'}
-        <code class="code-chip chip-value">{part.value}</code>
-      {:else if part.style === 'emphasis'}
-        <em class="chip-value">{part.value}</em>
-      {:else}
-        <span class="chip-value">{part.value}</span>
-      {/if}
-    {/if}
-    {#if part.scope}<span class="chip-scope">in {part.scope}</span>{/if}
-  {/if}
-  {#if part.note}
-    <Badge size="sm" variant={part.tone ?? 'neutral'} uppercase={false}>{part.note}</Badge>
-  {/if}
-</span>
 
 <style>
+  /* Inline, so a rule reads and wraps as one line of prose: a long value
+     breaks where text would rather than pushing the next chip around. */
   .rule-chip {
-    display: inline-flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    gap: var(--space-1);
-    min-width: 0;
+    display: inline;
     overflow-wrap: anywhere;
   }
 
@@ -56,6 +51,11 @@
 
   .chip-value {
     color: var(--text-primary);
+  }
+
+  /* A category label or an amount is short and reads as one word. */
+  span.chip-value {
+    white-space: nowrap;
   }
 
   .tone-warn .chip-value {

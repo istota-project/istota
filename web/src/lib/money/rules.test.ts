@@ -5,7 +5,7 @@ import {
   emptyForm,
   errorKey,
   formToRule,
-  hasOptionalContent,
+  hasRuleSettings,
   isTagSkip,
   ledgersInRules,
   matchesSearch,
@@ -248,7 +248,7 @@ describe('the editor form', () => {
       ledger: 'Business',
       account: 'Expenses:Software',
     });
-    expect(hasOptionalContent(form)).toBe(true);
+    expect(hasRuleSettings(form)).toBe(true);
 
     const back = formToRule(form).input;
     const sortKey = (c: RuleCondition) => JSON.stringify(c);
@@ -275,10 +275,9 @@ describe('the editor form', () => {
       [],
     );
     expect(form.kind).toBe('expense');
-    expect(hasOptionalContent(form)).toBe(true);
   });
 
-  it('a keyword-only rule has nothing on Optional', () => {
+  it('a rule at the defaults has no rule settings to open', () => {
     const form = ruleToForm(
       rule(
         [{ field: 'description', op: 'contains', value: 'x' }],
@@ -287,7 +286,23 @@ describe('the editor form', () => {
       CATEGORIES,
       [],
     );
-    expect(hasOptionalContent(form)).toBe(false);
+    expect(hasRuleSettings(form)).toBe(false);
+    form.enabled = false;
+    expect(hasRuleSettings(form)).toBe(true);
+  });
+
+  it('keeps an exact description match as the keyword, round trip', () => {
+    const exact = rule(
+      [{ field: 'description', op: 'iexact', value: 'GITHUB INC' }],
+      [{ type: 'rename', payee: 'GitHub' }],
+    );
+    const form = ruleToForm(exact, CATEGORIES, []);
+    expect(form.keyword).toBe('GITHUB INC');
+    expect(form.keywordOp).toBe('iexact');
+    expect(form.more).toEqual([]);
+    expect(formToRule(form).input.conditions).toEqual([
+      { field: 'description', op: 'iexact', value: 'GITHUB INC' },
+    ]);
   });
 
   it('maps a server field path to the input it is about', () => {

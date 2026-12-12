@@ -95,17 +95,24 @@
       <ul class="divided-list">
         {#each ordered as row (row.value)}
           <li class="cov-row">
-            <span class="cov-value code-chip">{row.value}</span>
-            <span class="cov-account">
-              {#if row.category_label}
-                <span class="cov-category">{row.category_label}</span>
+            <div class="cov-main">
+              <span class="cov-value code-chip">{row.value}</span>
+              <span class="cov-account">
+                {#if row.category_label}
+                  <span class="cov-category">{row.category_label}</span>
+                {/if}
+                <span class="muted"
+                  >{#if row.posted_account}{#each row.posted_account.split(':') as segment, i (i)}{#if i > 0}:<wbr
+                        />{/if}{segment}{/each}{:else}—{/if}</span
+                >
+              </span>
+            </div>
+            <span class="cov-flag">
+              {#if isFallthrough(row)}
+                <Badge size="sm" variant="warn" uppercase={false}>no rule</Badge>
               {/if}
-              <span class="muted">{row.posted_account ?? '—'}</span>
             </span>
-            {#if isFallthrough(row)}
-              <Badge variant="warn">no rule</Badge>
-            {/if}
-            <span class="cov-count">{row.count}</span>
+            <span class="cov-count" title="Times seen">{row.count}</span>
             <span class="cov-seen muted">{row.last_seen ?? '—'}</span>
           </li>
         {/each}
@@ -126,12 +133,28 @@
     margin: 0 0 var(--space-2);
   }
 
+  /* The value and where it booked on the left; the flag, the count and the
+     last sighting in fixed columns, which drop to a second line on a phone. */
   .cov-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto 2.5rem 5.5rem;
+    grid-template-areas: 'main flag count seen';
+    align-items: center;
+    gap: var(--space-1) var(--space-2);
+    font-size: var(--text-sm);
+  }
+
+  .cov-main {
+    grid-area: main;
     display: flex;
     flex-wrap: wrap;
     align-items: baseline;
     gap: var(--space-1) var(--space-2);
-    font-size: var(--text-sm);
+    min-width: 0;
+  }
+
+  .cov-flag {
+    grid-area: flag;
   }
 
   .cov-value {
@@ -147,7 +170,6 @@
     gap: var(--space-1) var(--space-2);
     font-family: var(--font-mono);
     font-size: var(--text-xs);
-    overflow-wrap: anywhere;
   }
 
   .cov-category {
@@ -157,18 +179,36 @@
   }
 
   .cov-count {
+    grid-area: count;
     font-variant-numeric: tabular-nums;
-    min-width: 2.5rem;
     text-align: right;
   }
 
   .cov-seen {
+    grid-area: seen;
     font-size: var(--text-xs);
-    min-width: 5.5rem;
+    font-variant-numeric: tabular-nums;
     text-align: right;
   }
 
   .untraced {
     margin: var(--space-3) 0 0;
+  }
+
+  @media (max-width: 640px) {
+    .cov-row {
+      grid-template-columns: auto minmax(0, 1fr) auto;
+      grid-template-areas:
+        'main main main'
+        'flag count seen';
+    }
+
+    .cov-account {
+      flex-basis: 100%;
+    }
+
+    .cov-count {
+      text-align: left;
+    }
   }
 </style>

@@ -252,7 +252,7 @@ describe('TransactionRuleEditor', () => {
     ).toBeTruthy();
   });
 
-  it('puts a refusal beside the field it names, on its tab', async () => {
+  it('puts a refusal beside the field it names', async () => {
     vi.mocked(createTransactionRule).mockRejectedValue(
       new ApiError(400, {
         status: 'error',
@@ -263,19 +263,45 @@ describe('TransactionRuleEditor', () => {
     mount();
     await type('Keyword', 'GITHUB');
     await type(/^Rename payee to/, 'GitHub');
-    await fireEvent.click(screen.getByRole('radio', { name: 'Optional' }));
     await fireEvent.input(screen.getByRole('textbox', { name: 'Amount' }), {
       target: { value: '20' },
     });
-    await fireEvent.click(screen.getByRole('radio', { name: 'Basic' }));
     await save();
 
     const message = await screen.findByText('amount between needs min <= max');
-    expect(screen.getByRole('radio', { name: 'Optional' }).getAttribute('aria-checked')).toBe(
-      'true',
-    );
     expect(message.closest('.field')?.textContent).toContain('Amount');
     expect(onSaved).not.toHaveBeenCalled();
+  });
+
+  it('opens the collapsed rule settings for a refusal inside them', async () => {
+    vi.mocked(createTransactionRule).mockRejectedValue(
+      new ApiError(400, { status: 'error', error: 'name is too long', field: 'name' }),
+    );
+    mount();
+    const settings = screen.getByText('Rule settings').closest('details') as HTMLDetailsElement;
+    expect(settings.open).toBe(false);
+    await type('Keyword', 'GITHUB');
+    await type(/^Rename payee to/, 'GitHub');
+    await save();
+
+    const message = await screen.findByText('name is too long');
+    expect(settings.open).toBe(true);
+    expect(message.closest('.field')?.textContent).toContain('Name');
+  });
+
+  it('matches the description exactly when asked', async () => {
+    const created = stored({ id: 30 });
+    vi.mocked(createTransactionRule).mockResolvedValue({ status: 'ok', rule: created });
+    mount();
+    await pick(/^Description match/, 'Is exactly');
+    await type('Keyword', 'GITHUB INC');
+    await type(/^Rename payee to/, 'GitHub');
+    await save();
+
+    await waitFor(() => expect(createTransactionRule).toHaveBeenCalled());
+    expect(vi.mocked(createTransactionRule).mock.calls[0][0].conditions).toEqual([
+      { field: 'description', op: 'iexact', value: 'GITHUB INC' },
+    ]);
   });
 
   it('round-trips a migrated rule without losing a condition', async () => {
@@ -295,8 +321,10 @@ describe('TransactionRuleEditor', () => {
 
     expect((screen.getByLabelText('Keyword') as HTMLInputElement).value).toBe('ACME');
     expect(
-      screen.getByText('This rule has conditions or effects shown under Optional.'),
-    ).toBeTruthy();
+      (screen.getByRole('textbox', { name: 'Condition 1 value' }) as HTMLInputElement).value,
+    ).toBe('Software');
+    const settings = screen.getByText('Rule settings').closest('details') as HTMLDetailsElement;
+    expect(settings.open).toBe(true);
     await save();
 
     await waitFor(() => expect(updateTransactionRule).toHaveBeenCalled());

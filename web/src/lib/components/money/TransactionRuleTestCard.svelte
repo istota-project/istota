@@ -177,7 +177,12 @@
       <Field label="Payee" layout="compact" error={fieldErrors.payee}>
         <Input bind:value={payee} />
       </Field>
-      <Field label="Amount" layout="compact" error={fieldErrors.amount}>
+      <Field
+        label="Amount"
+        layout="compact"
+        description="Negative for money out."
+        error={fieldErrors.amount}
+      >
         <Input
           bind:value={amount}
           inputmode="decimal"
@@ -216,7 +221,6 @@
         </Button>
       </div>
     </div>
-    <p class="caption amount-note">Amount is negative for money out.</p>
 
     {#if error}
       <Alert appearance="inline" variant="danger" role="alert">{error}</Alert>
@@ -334,10 +338,7 @@
     flex-wrap: wrap;
     align-items: flex-end;
     gap: var(--space-2) var(--space-3);
-  }
-
-  .amount-note {
-    margin: var(--space-1) 0 var(--space-3);
+    margin-bottom: var(--space-3);
   }
 
   .ctl-action {
@@ -359,7 +360,9 @@
     margin-top: 0;
   }
 
+  /* One label width for both lists, so their values start in one column. */
   .result .kv {
+    grid-template-columns: 9rem minmax(0, 1fr);
     font-size: var(--text-sm);
   }
 
