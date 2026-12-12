@@ -325,3 +325,34 @@ class TestParseErrors:
 
         assert result.errors == []
         assert [r.description for r in result.rows] == ["Trailing Comma Shop"]
+
+    AFTER = '"After Shop","Dec-11-2026","A","B","EXPENSE","Acct","-2.00",""\r\n'
+
+    def test_a_row_missing_its_trailing_modifications_cell_is_kept(self, tmp_path):
+        text = fullview_csv([Row(description="Before Shop")], footer=())
+        text += '"No Modifications Cell","Dec-10-2026","A","B","EXPENSE","Acct","-1.00"\r\n'
+        text += self.AFTER
+        path = tmp_path / "t.csv"
+        path.write_text(text)
+
+        result = parse_fidelity_fullview_csv(path)
+
+        assert result.errors == []
+        assert [r.description for r in result.rows] == [
+            "Before Shop", "No Modifications Cell", "After Shop",
+        ]
+        assert result.rows[1].raw == {"modifications": ""}
+
+    def test_a_row_missing_a_required_cell_is_reported_and_the_rest_read(self, tmp_path):
+        text = fullview_csv([Row(description="Before Shop")], footer=())
+        text += '"Short Row Shop","Dec-10-2026","A","B","EXPENSE"\r\n'
+        text += self.AFTER
+        path = tmp_path / "t.csv"
+        path.write_text(text)
+
+        result = parse_fidelity_fullview_csv(path)
+
+        assert [r.description for r in result.rows] == ["Before Shop", "After Shop"]
+        (error,) = result.errors
+        assert (error.line, error.column) == (4, "Account")
+        assert "Short Row" not in repr(error)

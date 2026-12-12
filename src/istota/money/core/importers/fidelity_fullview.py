@@ -131,10 +131,11 @@ def parse_fidelity_fullview_csv(file_path: Path) -> FullViewParse:
     """Parse one export.
 
     Rows start after the header, which is searched for in the first five
-    records. Every following row with as many cells as the header is a
-    transaction, and the first row with fewer (the ``DATA GLOSSARY:`` footer)
-    ends them. A row whose date or amount does not parse is reported in
-    ``errors`` and left out. Amounts are ``Decimal`` with two places.
+    records. The first short row holding at most one non-empty cell (the
+    ``DATA GLOSSARY:`` footer) ends them. A short row with more is padded when
+    only optional cells (``Modifications``) are missing, and otherwise
+    reported in ``errors``, as is a row whose date or amount does not parse.
+    Amounts are ``Decimal`` with two places.
     """
     result = FullViewParse()
     try:
@@ -172,10 +173,21 @@ def _read_header(reader, result: FullViewParse) -> dict[str, int]:
 def _read_rows(reader, columns: dict[str, int], result: FullViewParse) -> None:
     width = columns["_width"]
     modifications_at = columns.get("modifications")
+    required_at = {columns[name]: name for name in _REQUIRED}
     for cells in reader:
         line = reader.line_num
         if len(cells) < width:
-            break
+            if sum(1 for cell in cells if cell.strip()) <= 1:
+                break
+            missing = sorted(index for index in required_at if index >= len(cells))
+            if missing:
+                result.errors.append(ParseError(
+                    line, required_at[missing[0]].capitalize(),
+                    "The row has fewer cells than the header",
+                ))
+                continue
+            # Only optional cells (Modifications) are missing, at the end.
+            cells = cells + [""] * (width - len(cells))
         if len(cells) > width:
             if any(cell.strip() for cell in cells[width:]):
                 result.errors.append(
