@@ -1244,7 +1244,9 @@ def _record_outcome(
     for entry_id, txn_id in plan.remove.items():
         if txn_id in frozen:
             continue
-        if statuses.get(entry_id) == "removed":
+        # Already gone is what a removal wants: a removal written once whose
+        # booking row was never recorded comes back `missing`, untouched by anyone.
+        if statuses.get(entry_id) in ("removed", "missing"):
             result.removed += 1
             _set_booking_state(conn, txn_id, ledger, "removed", now)
         else:
@@ -1847,7 +1849,7 @@ def undo_batch(conn: sqlite3.Connection, batch_id: int, *, ledgers: Iterable[Any
             continue
         with _write_txn(conn):
             for entry_id, txn_id in plan.items():
-                if outcome["entries"].get(entry_id) == "removed":
+                if outcome["entries"].get(entry_id) in ("removed", "missing"):
                     _set_booking_state(conn, txn_id, ledger, "removed", now)
                 else:
                     _set_booking_state(conn, txn_id, ledger, "diverged", now)

@@ -1229,6 +1229,31 @@ class TestSyncBookings:
             assert bookings(db_path, booked)[name]["entry_id"] == ids[name]
             assert bookings(db_path, booked)[name]["state"] == "booked"
 
+    def test_a_removal_recorded_late_is_removed_not_diverged(self, db_path, booked, monkeypatch):
+        import sqlite3
+
+        real = intake._record_outcome
+        failures = []
+
+        def locked_once(conn, ledger, *args, **kwargs):
+            if ledger == "studio" and not failures:
+                failures.append(ledger)
+                raise sqlite3.OperationalError("database is locked")
+            return real(conn, ledger, *args, **kwargs)
+
+        monkeypatch.setattr(intake, "_record_outcome", locked_once)
+        update_row(db_path, booked, tags_json="[]", rule_tags_json="[]")
+        with pytest.raises(sqlite3.OperationalError):
+            sync(db_path, booked)
+        # The entry is gone from the ledger and its booking still says booked.
+        assert ref(booked) not in imported_entries(db_path, "studio")
+        assert bookings(db_path, booked)["studio"]["state"] == "booked"
+
+        result = sync(db_path, booked)
+        assert (result.removed, result.diverged) == (1, 0)
+        assert bookings(db_path, booked)["studio"]["state"] == "removed"
+        assert "diverged" not in flags(db_path, booked)
+
     def test_an_unknown_row_is_an_error(self, db_path):
         with pytest.raises(intake.TransactionNotFound):
             sync(db_path, 999)
@@ -1560,6 +1585,19 @@ class TestUndo:
         assert count(db_path, "money_transactions") == 1
         assert len(imported_entries(db_path, "household")) == 1
         assert self.batch_state(db_path, result.batch_id) == "committed"
+
+    def test_an_entry_already_gone_is_taken_as_removed(self, db_path, tmp_path):
+        from istota.money.core.edit import remove_entry
+
+        map_account(db_path, EVERYDAY)
+        result = import_rows(db_path, tmp_path, [coffee()])
+        txn_id = stored(db_path)[0]["id"]
+        # An undo whose ledger write landed and whose booking write did not.
+        entry_id = one_entry(db_path, "household", txn_id).meta["id"]
+        assert remove_entry(ledger_path(db_path, "household"), entry_id)["status"] == "ok"
+        undone = self.undo(db_path, result.batch_id)
+        assert (undone.state, undone.deleted, undone.kept) == ("undone", 1, [])
+        assert count(db_path, "money_transactions") == 0
 
     def batch_state(self, db_path, batch_id):
         with get_db(db_path) as conn:
