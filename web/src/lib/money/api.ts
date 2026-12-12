@@ -2372,7 +2372,9 @@ export interface SwitchPlan {
 }
 
 export interface SwitchResult {
-  status: string;
+  /** `partial` when booking the stored rows again did not finish; the next sync finishes it. */
+  status: 'ok' | 'partial';
+  error?: string;
   dry_run: false;
   intake_mode: 'store';
   cutover: string;

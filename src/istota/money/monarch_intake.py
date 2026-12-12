@@ -168,6 +168,11 @@ def sync_to_store(ctx, *, dry_run: bool = False) -> dict:
     raised. A dry run plans and writes nothing, takes no lock, and counts
     only what would be stored.
 
+    While a switch's booking pass is unfinished (`SWITCH_RESYNC_PENDING`),
+    the sync first books every stored row again under the routes, as the
+    switch would have, and answers how that went under `switch_resync`; the
+    marker goes once no ledger refused.
+
     `ctx` carries `db_path`, `ledgers` and `secrets`, and for the classifier
     `framework_config` and `active_user`.
     """
@@ -188,6 +193,9 @@ def _sync(ctx, *, dry_run: bool) -> dict:
     except Exception as exc:  # noqa: BLE001 - reported to run-scheduled, never raised
         logger.warning("money_monarch_store_config_failed error=%s", type(exc).__name__)
         return {"status": "error", "error": f"Could not load the money config: {exc}"}
+    switch_resync = None
+    if not dry_run and config_store.get_meta(ctx.db_path, config_store.SWITCH_RESYNC_PENDING):
+        switch_resync = _finish_switch(ctx)
     try:
         payloads, lookback = _fetch(ctx)
     except Exception as exc:  # noqa: BLE001 - as sync_monarch reports a failed fetch
@@ -222,6 +230,8 @@ def _sync(ctx, *, dry_run: bool) -> dict:
         return {"status": "error", "error": f"{type(exc).__name__}: {exc}"}
 
     booking = intake.BookingResult()
+    if switch_resync is not None and switch_resync["booking"] is not None:
+        intake.merge_booking(booking, switch_resync["booking"])
     intake.merge_booking(booking, ingested.booking)
     intake.merge_booking(booking, changes.booking)
     queued = _queue_classifier(ctx, sorted(batch_ids))
@@ -231,7 +241,7 @@ def _sync(ctx, *, dry_run: bool) -> dict:
         len(payloads), pending, ingested.inserted, ingested.already_imported,
         changes.changed, changes.missing, booking.appended, len(booking.failed),
     )
-    return {
+    out = {
         "status": "ok",
         "intake_mode": "store",
         "dry_run": False,
@@ -246,6 +256,46 @@ def _sync(ctx, *, dry_run: bool) -> dict:
         "classifier_queued": queued,
         "profiles": _per_ledger(ctx, booking),
     }
+    if switch_resync is not None:
+        out["switch_resync"] = _resync_view(switch_resync)
+    return out
+
+
+def _resync_stored(ctx) -> intake.BookingResult:
+    """Every stored row booked again under the routes as they are now."""
+    config = intake_ops.load_config(ctx, rules=False)
+    with get_db(ctx.db_path) as conn:
+        ids = [r[0] for r in conn.execute("SELECT id FROM money_transactions ORDER BY id")]
+        return intake.sync_rows(conn, ids, **config)
+
+
+def _finish_switch(ctx) -> dict:
+    """The switch's booking pass over every stored row, run by the switch and,
+    until it completes, by each store sync. The marker goes only once it ran
+    with no ledger refusing. Never raises: `{"booking", "error"}`."""
+    try:
+        booking = _resync_stored(ctx)
+    except Exception as exc:  # noqa: BLE001 - the marker stays; the next sync retries
+        logger.warning("money_monarch_switch_resync_failed error=%s", type(exc).__name__,
+                       exc_info=True)
+        return {"booking": None, "error": f"{type(exc).__name__}: {exc}"}
+    if booking.failed:
+        logger.warning("money_monarch_switch_resync_refused ledgers=%d", len(booking.failed))
+    else:
+        config_store.delete_meta(ctx.db_path, config_store.SWITCH_RESYNC_PENDING)
+    return {"booking": booking, "error": None}
+
+
+def _resync_view(outcome: dict) -> dict:
+    booking = outcome["booking"]
+    complete = booking is not None and not booking.failed
+    view = {
+        "status": "ok" if complete else "partial",
+        "booking": booking.as_dict() if booking is not None else None,
+    }
+    if outcome["error"]:
+        view["error"] = outcome["error"]
+    return view
 
 
 # -----------------------------------------------------------------------------
@@ -473,7 +523,11 @@ def switch_to_store(ctx, *, cutover=None, dry_run: bool = False, household=None)
     then books every stored row again under the new routes with `sync_rows`:
     an entry a route no longer takes comes out, and one a ledger still takes
     but would not book now (before its cutover, near a legacy entry) stays
-    and is flagged for Review. The cutover is on or before today and
+    and is flagged for Review. That pass runs after the config commits: when
+    it raises or a ledger refuses its entries the answer is `status:
+    partial` (with `error`, or the refusals in `resync.failed`), the switch
+    stands, and each store sync runs the pass again until it completes
+    (`config_store.SWITCH_RESYNC_PENDING`). The cutover is on or before today and
     defaults to today. Raises `MonarchFetchFailed` when the fetch fails and
     `ValueError` with `field` for a bad cutover.
     """
@@ -565,22 +619,25 @@ def switch_to_store(ctx, *, cutover=None, dry_run: bool = False, household=None)
             rescope=[{"id": r["id"], "updated_at": r["updated_at"]} for r in ledgerless],
             rescope_ledger=rescope_ledger,
         )
-        config = intake_ops.load_config(ctx, rules=False)
-        with get_db(ctx.db_path) as conn:
-            ids = [r[0] for r in conn.execute("SELECT id FROM money_transactions ORDER BY id")]
-            booking = intake.sync_rows(conn, ids, **config)
-    logger.info(
-        "money_monarch_switch_applied rows=%d appended=%d removed=%d flagged=%d held=%d "
-        "excluded=%d failed_ledgers=%d",
-        len(ids), booking.appended, booking.removed, booking.flagged, booking.held,
-        booking.excluded, len(booking.failed),
-    )
-    return {
-        "status": "ok", "dry_run": False, "intake_mode": "store", "cutover": cutover,
-        "household": household, "routes": written["routes"],
+        outcome = _finish_switch(ctx)
+    view = _resync_view(outcome)
+    booking = outcome["booking"]
+    if booking is not None:
+        logger.info(
+            "money_monarch_switch_applied appended=%d removed=%d flagged=%d held=%d "
+            "excluded=%d failed_ledgers=%d",
+            booking.appended, booking.removed, booking.flagged, booking.held,
+            booking.excluded, len(booking.failed),
+        )
+    result = {
+        "status": view["status"], "dry_run": False, "intake_mode": "store",
+        "cutover": cutover, "household": household, "routes": written["routes"],
         "include_rules": written["include_rules"], "rescoped": written["rescoped"],
-        "notices": notices, "resync": booking.as_dict(),
+        "notices": notices, "resync": view["booking"],
     }
+    if "error" in view:
+        result["error"] = view["error"]
+    return result
 
 
 def _switch_preview(

@@ -1671,15 +1671,25 @@ def _monarch_switch(args, istota_config) -> int:
         print(json.dumps(result, indent=2, ensure_ascii=False))
         return 0
     resync = result["resync"]
+    counts = (
+        f" appended={resync['appended']} removed={resync['removed']} "
+        f"flagged={resync['flagged']} held={resync['held']} excluded={resync['excluded']}"
+        if resync is not None else ""
+    )
     _print_state(
         "updated",
         f"monarch intake_mode=store cutover={result['cutover']} "
-        f"household={result['household']} appended={resync['appended']} "
-        f"removed={resync['removed']} flagged={resync['flagged']} held={resync['held']} "
-        f"excluded={resync['excluded']}",
+        f"household={result['household']}{counts}",
     )
-    for ledger, errors in resync["failed"].items():
+    for ledger, errors in (resync or {}).get("failed", {}).items():
         print(f"warning: {ledger} refused its entries: {'; '.join(errors)}", file=sys.stderr)
+    if result["status"] == "partial":
+        if result.get("error"):
+            print(f"warning: booking the stored transactions failed: {result['error']}",
+                  file=sys.stderr)
+        print("warning: the switch is done; the next Monarch sync books the stored "
+              "transactions again under the new routes", file=sys.stderr)
+        return 1
     return 0
 
 

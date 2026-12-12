@@ -2680,6 +2680,17 @@ class TestMonarchSwitchRoutes:
         assert result["ready"] is True
         assert config_store.monarch_intake_mode(ctx.db_path) == "profiles"
 
+    def test_an_unfinished_booking_pass_answers_partial(self, ctx, client):
+        from istota.money.core import intake
+
+        with patch.object(intake, "sync_rows", side_effect=RuntimeError("disk full")):
+            resp = self._post(client, {}, [_monarch_row("m-1")])
+        assert resp.status_code == 200, resp.json()
+        body = resp.json()
+        assert body["status"] == "partial"
+        assert "disk full" in body["result"]["error"]
+        assert config_store.monarch_intake_mode(ctx.db_path) == "store"
+
     def test_a_refused_apply_is_a_409_with_the_problems(self, ctx, client):
         resp = self._post(client, {}, [_monarch_row("m-2", "160000000000000202", "Studio Card")])
         assert resp.status_code == 409

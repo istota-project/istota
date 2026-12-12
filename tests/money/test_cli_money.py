@@ -2476,6 +2476,18 @@ class TestMonarchSwitchAndBackfill:
         assert "STATE: updated monarch intake_mode=store" in out
         assert config_store.monarch_intake_mode(ready.db_path) == "store"
 
+    def test_an_unfinished_booking_pass_exits_non_zero(self, ready):
+        from istota.money.core import intake
+
+        with patch.object(intake, "sync_rows", side_effect=RuntimeError("disk full")):
+            rc, out, err = self._switch([], [self._payload("m-1")])
+        assert rc == 1
+        assert "STATE: updated monarch intake_mode=store" in out
+        assert "disk full" in err
+        assert "next Monarch sync" in err
+        assert config_store.monarch_intake_mode(ready.db_path) == "store"
+        assert config_store.get_meta(ready.db_path, config_store.SWITCH_RESYNC_PENDING)
+
     def test_a_refused_apply_names_each_problem(self, ready):
         other = {**self._payload("m-2"),
                  "account": {"id": "160000000000000202", "displayName": "Studio Card"}}

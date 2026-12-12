@@ -14,7 +14,7 @@
     LoadState,
     Select,
   } from '@minot/ui';
-  import { notifySuccess } from '@minot/ui/stores/notices';
+  import { notifySuccess, notifyWarning } from '@minot/ui/stores/notices';
   import {
     ApiError,
     applyMonarchSwitch,
@@ -134,8 +134,9 @@
     applyProblems = [];
     const sent: SwitchInput = { cutover: plan.cutover };
     if (household) sent.household = household;
+    let result;
     try {
-      await applyMonarchSwitch(sent);
+      result = await applyMonarchSwitch(sent);
     } catch (e) {
       if (e instanceof ApiError && e.status === 409 && Array.isArray(e.payload?.problems)) {
         applyProblems = e.payload.problems;
@@ -143,7 +144,14 @@
       }
       throw e;
     }
-    notifySuccess('Monarch now syncs into the transaction store', NOTICE);
+    if (result.status === 'partial') {
+      notifyWarning(
+        'Monarch now syncs into the transaction store, but booking the stored transactions again did not finish. The next sync finishes it.',
+        NOTICE,
+      );
+    } else {
+      notifySuccess('Monarch now syncs into the transaction store', NOTICE);
+    }
     plan = null;
     await load();
   }

@@ -691,43 +691,49 @@ def _fullview_date(iso: str) -> str:
     return date.fromisoformat(iso).strftime("%b-%d-%Y")
 
 
+def file_rows_before_switch(db_path):
+    """Four file rows booked before the switch, all into studio by the
+    first-ledger fallback: studio comes first and no route is set."""
+    from .fullview_export import Row, write_fullview_csv
+
+    studio_profile(db_path)
+    map_card(db_path)
+    # Studio first: with no routes it takes every file row.
+    ctx = make_ctx(db_path, ledgers=ledgers(db_path, ("Studio", "Household")))
+    config_store.set_ledger_order(db_path, ["studio", "household"],
+                                  known_ledgers=["studio", "household"])
+    config_store.create_import_account(
+        db_path, source=FULLVIEW, source_account=EVERYDAY_FILE_CARD, label="Everyday",
+        ledgers={"studio": "Liabilities:Studio:Everyday", "household": HOUSEHOLD_CONTRA},
+    )
+    config_store.create_import_account(
+        db_path, source=FULLVIEW, source_account=STUDIO_CARD, label="Studio card",
+        ledgers={"studio": STUDIO_CONTRA, "household": "Liabilities:Example:Studio"},
+        business=True,
+    )
+    export = write_fullview_csv(db_path.parent / "Transactions.csv", [
+        Row("Corner Bakery Example", _fullview_date(days_ago(5)), "Food", "Groceries",
+            "EXPENSE", EVERYDAY_FILE_CARD, "-12.34"),
+        Row("Sample Software Co", _fullview_date(days_ago(5)), "Business & services",
+            "Software", "EXPENSE", STUDIO_CARD, "-21.00"),
+        Row("Example Hosting", _fullview_date(days_ago(90)), "Business & services",
+            "Software", "EXPENSE", STUDIO_CARD, "-9.00"),
+        Row("Example Domains", _fullview_date(date.today().isoformat()),
+            "Business & services", "Software", "EXPENSE", STUDIO_CARD, "-15.00"),
+    ])
+    staged = intake_ops.stage(ctx, export)
+    intake_ops.commit(ctx, staged["batch_id"], framework_config=None, user_id="alice")
+    return ctx
+
+
 class TestSwitchSyncsStoredRowsAgain:
     """File rows booked before the switch, by the first-ledger fallback, are
-    booked again under the new routes: nothing stays in the business ledger
-    that the routes or its `books_from` would not put there."""
+    booked again under the new routes: an entry studio's route no longer
+    takes comes out, and one it takes but would not book now stays, flagged."""
 
     @pytest.fixture
     def ctx(self, db_path):
-        from .fullview_export import Row, write_fullview_csv
-
-        studio_profile(db_path)
-        map_card(db_path)
-        # Studio first: with no routes it takes every file row.
-        ctx = make_ctx(db_path, ledgers=ledgers(db_path, ("Studio", "Household")))
-        config_store.set_ledger_order(db_path, ["studio", "household"],
-                                      known_ledgers=["studio", "household"])
-        config_store.create_import_account(
-            db_path, source=FULLVIEW, source_account=EVERYDAY_FILE_CARD, label="Everyday",
-            ledgers={"studio": "Liabilities:Studio:Everyday", "household": HOUSEHOLD_CONTRA},
-        )
-        config_store.create_import_account(
-            db_path, source=FULLVIEW, source_account=STUDIO_CARD, label="Studio card",
-            ledgers={"studio": STUDIO_CONTRA, "household": "Liabilities:Example:Studio"},
-            business=True,
-        )
-        export = write_fullview_csv(db_path.parent / "Transactions.csv", [
-            Row("Corner Bakery Example", _fullview_date(days_ago(5)), "Food", "Groceries",
-                "EXPENSE", EVERYDAY_FILE_CARD, "-12.34"),
-            Row("Sample Software Co", _fullview_date(days_ago(5)), "Business & services",
-                "Software", "EXPENSE", STUDIO_CARD, "-21.00"),
-            Row("Example Hosting", _fullview_date(days_ago(90)), "Business & services",
-                "Software", "EXPENSE", STUDIO_CARD, "-9.00"),
-            Row("Example Domains", _fullview_date(date.today().isoformat()),
-                "Business & services", "Software", "EXPENSE", STUDIO_CARD, "-15.00"),
-        ])
-        staged = intake_ops.stage(ctx, export)
-        intake_ops.commit(ctx, staged["batch_id"], framework_config=None, user_id="alice")
-        return ctx
+        return file_rows_before_switch(db_path)
 
     def _ids(self, db_path):
         return {r["src_payee"]: r["id"] for r in stored(db_path)}
@@ -803,6 +809,59 @@ class TestSwitchSyncsStoredRowsAgain:
         assert sorted(e.payee for e in ledger_entries(ctx.ledgers[0]["path"])) == [
             "Example Domains", "Sample Software Co",
         ]
+
+
+class TestSwitchResumes:
+    """The config half of the switch commits first; booking the stored rows
+    again under the new routes is finished by the next sync if it fails."""
+
+    @pytest.fixture
+    def ctx(self, db_path):
+        return file_rows_before_switch(db_path)
+
+    def _corner_bakery(self, db_path):
+        return next(r["id"] for r in stored(db_path) if r["src_payee"] == "Corner Bakery Example")
+
+    def test_a_resync_that_raises_is_partial_and_the_next_sync_finishes_it(self, ctx, db_path):
+        from istota.money.core import intake
+
+        with patch.object(intake, "sync_rows", side_effect=RuntimeError("disk full")):
+            result = switch(ctx, [payload("m-1")])
+        assert result["status"] == "partial"
+        assert "disk full" in result["error"]
+        assert result["resync"] is None
+        assert config_store.monarch_intake_mode(db_path) == "store"
+        assert config_store.get_meta(db_path, config_store.SWITCH_RESYNC_PENDING)
+        bakery = self._corner_bakery(db_path)
+        assert bookings(db_path)[(bakery, "studio")] == ("booked", "")
+
+        synced = sync(ctx, [payload("m-1")])
+        assert synced["status"] == "ok"
+        assert synced["switch_resync"]["status"] == "ok"
+        assert config_store.get_meta(db_path, config_store.SWITCH_RESYNC_PENDING) is None
+        assert bookings(db_path)[(bakery, "studio")] == ("removed", "")
+        assert bookings(db_path)[(bakery, "household")][0] == "booked"
+        assert "switch_resync" not in sync(ctx, [payload("m-1")])
+
+    def test_a_refused_ledger_is_partial_until_a_sync_books_it(self, ctx, db_path):
+        household = ctx.ledgers[1]["path"]
+        good = household.read_text()
+        household.write_text(good + "2026-01-01 open Assets:Broken\n2026-01-01 open Assets:Broken\n")
+        result = switch(ctx, [payload("m-1")])
+        assert result["status"] == "partial"
+        assert "household" in result["resync"]["failed"]
+        assert config_store.get_meta(db_path, config_store.SWITCH_RESYNC_PENDING)
+
+        # Still refused: the marker stays.
+        again = sync(ctx, [payload("m-1")])
+        assert again["switch_resync"]["status"] == "partial"
+        assert config_store.get_meta(db_path, config_store.SWITCH_RESYNC_PENDING)
+
+        household.write_text(good)
+        done = sync(ctx, [payload("m-1")])
+        assert done["switch_resync"]["status"] == "ok"
+        assert config_store.get_meta(db_path, config_store.SWITCH_RESYNC_PENDING) is None
+        assert len(ledger_entries(household)) == 5
 
 
 class TestSwitchKeepsWhatALedgerHolds:

@@ -7248,6 +7248,12 @@ def get_meta(db_path: Path | str, key: str) -> str | None:
         return row["value"] if row else None
 
 
+def delete_meta(db_path: Path | str, key: str) -> None:
+    init_db(db_path)
+    with _connect(db_path) as conn:
+        conn.execute("DELETE FROM schema_meta WHERE key = ?", (key,))
+
+
 def set_meta(db_path: Path | str, key: str, value: str) -> None:
     init_db(db_path)
     with _connect(db_path) as conn:
@@ -8356,6 +8362,12 @@ def _switch_include_rule(conn: sqlite3.Connection, tag: str) -> int:
     )
 
 
+# Set with `intake_mode = 'store'` and cleared once every stored row has been
+# booked again under the new routes with no ledger refusing; while it is set,
+# the store sync does that first (`monarch_intake._finish_switch`).
+SWITCH_RESYNC_PENDING = "monarch_switch_resync_pending"
+
+
 def apply_monarch_switch(
     db_path: Path | str,
     *,
@@ -8371,8 +8383,9 @@ def apply_monarch_switch(
     `routes` is `monarch_switch_routes`; `adopts` the ledgers whose
     `books_from` and `adopts_profile` it sets. Then one rule per include tag
     adding the business tag, the ledgerless rules in `rescope` (`{id,
-    updated_at}` from `ledgerless_rules`) scoped to `rescope_ledger`, and
-    `intake_mode = 'store'`. Raises `SwitchRefused` when the user is already
+    updated_at}` from `ledgerless_rules`) scoped to `rescope_ledger`,
+    `intake_mode = 'store'`, and `SWITCH_RESYNC_PENDING` for the booking
+    pass the caller runs next. Raises `SwitchRefused` when the user is already
     switched, the conversion is pending again, or the ledgerless rules are
     not the ones the plan saw.
     """
@@ -8428,6 +8441,10 @@ def apply_monarch_switch(
             )
             rescoped.append(rule_id)
         _kv_set(conn, "monarch_settings", "intake_mode", "store")
+        conn.execute(
+            "INSERT OR REPLACE INTO schema_meta(key, value) VALUES (?, ?)",
+            (SWITCH_RESYNC_PENDING, _iso_now()),
+        )
         logger.info(
             "money_monarch_switched routes=%d include_rules=%d rescoped=%d",
             len(written), len(include_ids), len(rescoped),

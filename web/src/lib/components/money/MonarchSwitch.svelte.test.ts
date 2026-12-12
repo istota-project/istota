@@ -199,6 +199,28 @@ describe('MonarchSwitch', () => {
     expect(getMonarchIntake).toHaveBeenCalledTimes(2);
   });
 
+  it('warns when booking the stored transactions again did not finish', async () => {
+    const { notifySuccess, notifyWarning } = await import('@minot/ui/stores/notices');
+    vi.mocked(applyMonarchSwitch).mockResolvedValueOnce({
+      status: 'partial',
+      error: 'OSError: disk full',
+      dry_run: false,
+      intake_mode: 'store',
+      cutover: '2026-12-10',
+      household: 'household',
+      notices: [],
+    });
+    await mount();
+    await fireEvent.click(screen.getByRole('button', { name: 'Dry run' }));
+    await screen.findByText(/42 transactions/);
+    await fireEvent.click(screen.getByRole('button', { name: 'Switch to the store' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Switch Monarch to the store' });
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Switch' }));
+    await waitFor(() => expect(notifyWarning).toHaveBeenCalled());
+    expect(vi.mocked(notifyWarning).mock.calls[0][0]).toMatch(/The next sync finishes it/);
+    expect(notifySuccess).not.toHaveBeenCalled();
+  });
+
   it('keeps the dialog open with the problems when the switch is refused', async () => {
     vi.mocked(applyMonarchSwitch).mockRejectedValueOnce(
       new ApiError(409, {

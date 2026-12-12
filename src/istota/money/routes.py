@@ -2936,7 +2936,9 @@ async def api_config_monarch_switch(
 
     One way: nothing here writes `intake_mode` back. 409 with `problems` for
     a failed check, 409 while an import runs, 400 with `field` for a bad
-    value, 502 when Monarch did not answer.
+    value, 502 when Monarch did not answer. An apply whose booking pass did
+    not complete answers `status: partial`: the switch stands, and the next
+    store sync finishes the pass.
     """
     from types import SimpleNamespace
 
@@ -2982,7 +2984,7 @@ async def api_config_monarch_switch(
         return _error(str(exc), 409)
     except ValueError as exc:
         return _validation_error(exc)
-    return {"status": "ok", "result": result}
+    return {"status": result.get("status", "ok"), "result": result}
 
 
 @router.get("/config/monarch/profiles")
