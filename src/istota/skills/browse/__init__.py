@@ -942,8 +942,39 @@ def _click_action(selector):
     return {"type": "click", "selector": selector}
 
 
+def _selector_value_split(spec):
+    """Index of the first `=` outside brackets, quotes and a backslash escape.
+
+    The selector's own `=` sits inside one of those (`input[name=q]`,
+    `:has-text("a=b")`, `#a\\=b`), and the value may hold any number of its own
+    after the split (ISSUE-1276). None when there is no such `=`, which
+    includes an unclosed bracket or quote.
+    """
+    depth = 0
+    quote = None
+    escaped = False
+    for index, char in enumerate(spec):
+        if escaped:
+            escaped = False
+        elif char == "\\":
+            escaped = True
+        elif quote is not None:
+            if char == quote:
+                quote = None
+        elif char in "\"'":
+            quote = char
+        elif char == "[":
+            depth += 1
+        elif char == "]" and depth:
+            depth -= 1
+        elif char == "=" and depth == 0:
+            return index
+    return None
+
+
 def _fill_action(spec):
-    if "=" not in spec:
+    split = _selector_value_split(spec)
+    if not split:
         # Refused, not skipped. A dropped fill leaves the clicks around it to
         # run against an empty form and report `ok`, which is ISSUE-507's
         # symptom by a second route; `--fill-credential` already refuses the
@@ -951,8 +982,7 @@ def _fill_action(spec):
         raise ValueError(
             f"Malformed --fill value: expected SELECTOR=VALUE, got {spec!r}"
         )
-    selector, value = spec.split("=", 1)
-    return {"type": "fill", "selector": selector, "value": value}
+    return {"type": "fill", "selector": spec[:split], "value": spec[split + 1:]}
 
 
 def _fill_credential_action(pair):

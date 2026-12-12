@@ -18,6 +18,7 @@ from istota.skills.browse import (
     WHEEL_CLICKS_DEFAULT,
     OrderedAppend,
     OrderedFlag,
+    _fill_action,
     _foreground_note_from_response,
     _interact_actions,
     _links_from_extract,
@@ -649,6 +650,38 @@ class TestCmdInteract:
 
         payload = mock_post.call_args[1]["json"]
         assert payload["actions"] == [{"type": "fill", "selector": "#email", "value": "test@example.com"}]
+
+    @patch("istota.skills.browse.httpx.post")
+    @patch("istota.skills.browse.get_api_url", return_value="http://test:9223")
+    def test_fill_with_an_attribute_selector_sends_the_whole_selector(self, mock_url, mock_post):
+        # ISSUE-1276: the selector's own `=` is inside brackets.
+        mock_resp = MagicMock()
+        mock_resp.json.return_value = {"status": "ok", "session_id": "sess1", "actions": []}
+        mock_post.return_value = mock_resp
+
+        args = build_parser().parse_args(["interact", "sess1", "--fill", "input[name=q]=hello"])
+        cmd_interact(args)
+
+        payload = mock_post.call_args[1]["json"]
+        assert payload["actions"] == [{"type": "fill", "selector": "input[name=q]", "value": "hello"}]
+
+    @pytest.mark.parametrize("spec, selector, value", [
+        ("#q=a=b", "#q", "a=b"),
+        ("input[name=q]=k=v&x=1", "input[name=q]", "k=v&x=1"),
+        ('input[value="a]=b"]=x', 'input[value="a]=b"]', "x"),
+        ("input[name='q=1']=x", "input[name='q=1']", "x"),
+        ('button:has-text("a=b")=x', 'button:has-text("a=b")', "x"),
+        (r"#a\=b=x", r"#a\=b", "x"),
+        ("#q=[1]=2", "#q", "[1]=2"),
+        ("form[a=b] input[c=d]=", "form[a=b] input[c=d]", ""),
+    ])
+    def test_fill_splits_at_the_first_equals_outside_brackets_and_quotes(self, spec, selector, value):
+        assert _fill_action(spec) == {"type": "fill", "selector": selector, "value": value}
+
+    @pytest.mark.parametrize("spec", ["#q", "input[name=q", 'input[value="a=b]', "=value"])
+    def test_fill_without_a_selector_and_value_is_refused(self, spec):
+        with pytest.raises(ValueError, match="Malformed --fill value"):
+            _fill_action(spec)
 
     @patch("istota.skills.browse.httpx.post")
     @patch("istota.skills.browse.get_api_url", return_value="http://test:9223")

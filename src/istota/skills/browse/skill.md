@@ -118,6 +118,8 @@ The one enrollment exception lets this task attempt fill one code on the same ho
 
 A name that is not in the user's shared credentials is refused before anything is typed, with `"reason": "vault_credential_refused"`. Run `istota-credential list` and use a name it prints; do not fall back to `--fill` with a value you obtained some other way.
 
+`--fill "SELECTOR=VALUE"` splits at the first `=` outside brackets and quotes, so `--fill "input[name=q]=hello"` fills `input[name=q]` with `hello`, and the value may contain `=` of its own.
+
 **`--fill` types, it does not paste.** The container clicks the field, clears it and enters the value keystroke by keystroke, so the page sees the typing a person would produce. That has one consequence worth knowing: a field that rejects what you typed, reformats it as you go, or fires an autocomplete list is reacting to real keystrokes now, so the page may look different afterwards than it used to. `--click` works the same way: the pointer travels to the element and presses it, rather than the click being delivered to the element directly.
 
 Each `--click` and `--fill` reports the element it actually matched, as `element` with the tag, type, visible label and href. Read it when a step does not do what you expected: a selector that quietly resolved to the wrong node is the usual reason, and this is what shows it. The value you filled is never echoed back.
