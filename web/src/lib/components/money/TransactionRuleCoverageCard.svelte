@@ -13,6 +13,8 @@
   // rules would answer now: the endpoint reads stored rows, so an edit made
   // since is not reflected here. That is a statement about history and is
   // labelled as one; the card beside this one answers the live question.
+  // When that row was classified into a category, the category is named
+  // beside the account it booked to.
 
   const FIELD_OPTIONS = [
     { value: 'category', label: 'Source categories' },
@@ -94,7 +96,12 @@
         {#each ordered as row (row.value)}
           <li class="cov-row">
             <span class="cov-value code-chip">{row.value}</span>
-            <span class="cov-account muted">{row.posted_account ?? '—'}</span>
+            <span class="cov-account">
+              {#if row.category_label}
+                <span class="cov-category">{row.category_label}</span>
+              {/if}
+              <span class="muted">{row.posted_account ?? '—'}</span>
+            </span>
             {#if isFallthrough(row)}
               <Badge variant="warn">no rule</Badge>
             {/if}
@@ -134,9 +141,19 @@
   .cov-account {
     flex: 1 1 12rem;
     min-width: 0;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: var(--space-1) var(--space-2);
     font-family: var(--font-mono);
     font-size: var(--text-xs);
     overflow-wrap: anywhere;
+  }
+
+  .cov-category {
+    font-family: var(--font-sans);
+    font-size: var(--text-sm);
+    color: var(--text-primary);
   }
 
   .cov-count {

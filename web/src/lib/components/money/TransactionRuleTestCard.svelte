@@ -1,79 +1,90 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
-  import { Alert, Badge, Button, Field, Input, Select, Card } from '@minot/ui';
+  import { Alert, Badge, Button, Card, Field, Input, Select } from '@minot/ui';
+  import { latest } from '@minot/ui/ui/latest';
   import {
     ApiError,
+    getCategories,
     getLedgers,
+    getTags,
     getTransactionRules,
     testTransactionRule,
-    type RuleResolution,
+    type Category,
+    type RuleTestReport,
     type RuleTraceEntry,
+    type Tag,
     type TransactionRule,
   } from '$lib/money/api';
+  import { fieldError } from '$lib/money/categories';
+  import { describeRule, ledgersInRules, slotLabel } from '$lib/money/rules';
   import { KNOWN_SOURCES, ledgerScopeOptions, sourceScopeOptions } from '$lib/money/ruleScopes';
-  import { latest } from '@minot/ui/ui/latest';
+  import RuleSentence from './RuleSentence.svelte';
 
-  // Resolve a made-up transaction against the stored rules, and show the pass
-  // rather than only its answer. A resolution alone cannot say why a rule did
-  // nothing, and "why did this not apply" is the question the section exists
-  // to answer, so the trace carries one line per rule in scope.
+  // Classify a made-up transaction and book it for one ledger, and show the
+  // pass rather than only its answer: "why did this rule do nothing" is the
+  // question the section exists to answer, so the trace carries one line per
+  // enabled rule in scope, with the rule that held each slot it lost.
   //
-  // Unlike the add form next door, the scope here defaults rather than
-  // insisting on a pick: this writes nothing, and a preview that refuses to
-  // run until two dropdowns are set is a preview nobody uses. The scope it
-  // used is on screen, which is what makes the defaulting honest.
+  // The scope defaults rather than insisting on a pick: this writes nothing,
+  // and the scope it ran for is on screen.
 
   const OUTCOMES: Record<string, { label: string; variant: 'success' | 'warn' | 'neutral' }> = {
     applied: { label: 'applied', variant: 'success' },
+    partly_applied: { label: 'partly applied', variant: 'warn' },
     shadowed: { label: 'shadowed', variant: 'warn' },
     superseded_by_skip: { label: 'discarded', variant: 'warn' },
     no_match: { label: 'no match', variant: 'neutral' },
     not_evaluated: { label: 'not reached', variant: 'neutral' },
-    ignored: { label: 'ignored', variant: 'warn' },
   };
 
   let ledgers: string[] = $state([]);
   let rules: TransactionRule[] = $state([]);
+  let categories: Category[] = $state([]);
+  let tags: Tag[] = $state([]);
   let ready = $state(false);
 
   let ledger = $state('');
   let source = $state(KNOWN_SOURCES[0]);
-  let category = $state('');
-  let account = $state('');
+  let description = $state('');
   let payee = $state('');
+  let category = $state('');
+  let subcategory = $state('');
+  let type = $state('');
+  let account = $state('');
   let notes = $state('');
-  let tags = $state('');
+  let tagText = $state('');
+  let amount = $state('');
 
   let busy = $state(false);
   const runs = latest();
   onDestroy(() => runs.dispose());
   let error = $state('');
-  let resolution: RuleResolution | null = $state(null);
-  let trace: RuleTraceEntry[] = $state([]);
-  let dropped: number[] = $state([]);
+  let fieldErrors: Record<string, string> = $state({});
+  let report: RuleTestReport | null = $state(null);
 
-  const ledgerOptions = $derived(ledgerScopeOptions(ledgers, rules));
+  const ledgerOptions = $derived(ledgerScopeOptions(ledgers, ledgersInRules(rules)));
   const sourceOptions = $derived(sourceScopeOptions(rules));
 
   onMount(async () => {
-    try {
-      ledgers = await getLedgers();
-      // '' is a legal ledger scope, so an empty configuration is not a
-      // failure — it previews the any-ledger rules.
+    const [ledgerResp, ruleResp, categoryResp, tagResp] = await Promise.allSettled([
+      getLedgers(),
+      getTransactionRules(),
+      getCategories(),
+      getTags(),
+    ]);
+    if (ledgerResp.status === 'fulfilled') {
+      ledgers = ledgerResp.value;
+      // '' is a legal ledger, so an empty configuration books for any ledger.
       ledger = ledgers[0] ?? '';
-    } catch {
-      ledgers = [];
     }
-    try {
-      rules = (await getTransactionRules()).rules;
-    } catch {
-      rules = [];
-    }
+    if (ruleResp.status === 'fulfilled') rules = ruleResp.value.rules;
+    if (categoryResp.status === 'fulfilled') categories = categoryResp.value.categories;
+    if (tagResp.status === 'fulfilled') tags = tagResp.value.tags;
     ready = true;
   });
 
   function tagList(): string[] {
-    return tags
+    return tagText
       .split(',')
       .map((t) => t.trim())
       .filter(Boolean);
@@ -82,39 +93,42 @@
   async function run() {
     const current = runs.next();
     busy = true;
+    fieldErrors = {};
     try {
       const body = await testTransactionRule({
         ledger,
         source,
-        category: category.trim(),
-        account: account.trim(),
+        description: description.trim(),
         payee: payee.trim(),
+        category: category.trim(),
+        subcategory: subcategory.trim(),
+        type: type.trim(),
+        account: account.trim(),
         notes: notes.trim(),
         tags: tagList(),
+        amount: amount.trim() || '0',
       });
       if (!current()) return;
-      resolution = body.resolution;
-      trace = body.trace;
-      dropped = body.dropped;
+      report = body;
       error = '';
     } catch (e) {
       if (!current()) return;
-      resolution = null;
-      trace = [];
-      dropped = [];
-      // Reported in the banner below and deliberately not also as a notice.
-      // This surface has somewhere in-band to put it, and a notice would
-      // double-report the failure and then take the report away.
-      // A 409 is not a failed preview: the deployment's one-time migration did
-      // not complete, so an import still resolves from the legacy maps and
-      // there is nothing honest to show.
+      report = null;
+      const refusal = fieldError(e);
+      if (refusal) {
+        fieldErrors = { [refusal.field]: refusal.message };
+        error = '';
+        return;
+      }
+      // Reported in the card and deliberately not also as a notice: this
+      // surface has somewhere in-band to put it.
       error =
         e instanceof ApiError && e.status === 409
-          ? 'Transaction rules are not in force here yet — the one-time migration has not ' +
-            'completed, so imports still resolve from the legacy Monarch maps.'
+          ? 'Transaction rules are not in force here yet: the one-time migration has not ' +
+            'completed, so imports still run the earlier rules.'
           : e instanceof Error
             ? e.message
-            : 'Could not run the preview';
+            : 'Could not run the test';
     } finally {
       if (current()) busy = false;
     }
@@ -124,34 +138,27 @@
     return OUTCOMES[entry.outcome] ?? { label: entry.outcome, variant: 'neutral' as const };
   }
 
-  // Two outcomes read alike and are not: `shadowed` is "a higher-priority rule
-  // already held this slot", `superseded_by_skip` is "this rule held it, and a
-  // later skip then ended the pass and emptied it".
-  function outcomeDetail(entry: RuleTraceEntry): string {
-    if (entry.outcome === 'shadowed') {
-      // `shadowed_by` is non-null exactly here by the route's contract, not by
-      // the type — so a slip renders a sentence rather than "rule null".
-      return entry.shadowed_by == null
-        ? 'a higher-priority rule already filled this slot'
-        : `rule ${entry.shadowed_by} already filled this slot`;
-    }
-    if (entry.outcome === 'superseded_by_skip') return 'the pass short-circuited on a later skip';
-    if (entry.outcome === 'not_evaluated') return 'a skip ended the pass before this rule';
-    if (entry.outcome === 'ignored') return 'this release has no slot for that action';
-    return '';
+  function slotNotes(entry: RuleTraceEntry): string[] {
+    return entry.slots
+      .filter((s) => s.outcome !== 'applied')
+      .map((s) =>
+        s.outcome === 'shadowed'
+          ? `${slotLabel(s.slot)}: rule ${s.shadowed_by ?? '?'} already filled it`
+          : `${slotLabel(s.slot)}: not an action this release knows`,
+      );
   }
 
-  function ruleSummary(entry: RuleTraceEntry): string {
-    const target = entry.action === 'skip' ? 'skip' : `${entry.action} ${entry.target}`;
-    return `${entry.field} ${entry.match_kind} "${entry.match_value}" → ${target}`;
+  function outcomeDetail(entry: RuleTraceEntry): string {
+    if (entry.outcome === 'superseded_by_skip') return 'a later skip ended the pass and emptied it';
+    if (entry.outcome === 'not_evaluated') return 'a skip ended the pass before this rule';
+    return '';
   }
 </script>
 
 <Card title="Test a transaction">
   <p class="card-hint caption">
-    A made-up transaction run through the ordered pass, against the enabled rules in this scope —
-    the same set an import is scored against, so a disabled rule is absent here as it is there.
-    Nothing is written.
+    A made-up transaction run through the ordered pass against the enabled rules, the same set an
+    import uses, then booked for one ledger. Nothing is written.
   </p>
 
   {#if !ready}
@@ -159,25 +166,42 @@
   {:else}
     <div class="test-form control-row">
       <Field label="Ledger" layout="compact">
-        <Select bind:value={ledger} options={ledgerOptions} fullWidth ariaLabel="Preview ledger" />
+        <Select bind:value={ledger} options={ledgerOptions} fullWidth ariaLabel="Test ledger" />
       </Field>
       <Field label="Source" layout="compact">
-        <Select bind:value={source} options={sourceOptions} fullWidth ariaLabel="Preview source" />
+        <Select bind:value={source} options={sourceOptions} fullWidth ariaLabel="Test source" />
       </Field>
-      <Field label="Category" layout="compact">
-        <Input bind:value={category} placeholder="Software" aria-label="Category" />
+      <Field label="Description" layout="compact" error={fieldErrors.description}>
+        <Input bind:value={description} placeholder="GITHUB INC" />
       </Field>
-      <Field label="Account" layout="compact">
-        <Input bind:value={account} placeholder="Chase Business" aria-label="Account" />
+      <Field label="Payee" layout="compact" error={fieldErrors.payee}>
+        <Input bind:value={payee} />
       </Field>
-      <Field label="Payee" layout="compact">
-        <Input bind:value={payee} aria-label="Payee" />
+      <Field label="Amount" layout="compact" error={fieldErrors.amount}>
+        <Input
+          bind:value={amount}
+          inputmode="decimal"
+          placeholder="-19.99"
+          invalid={!!fieldErrors.amount}
+        />
       </Field>
-      <Field label="Notes" layout="compact">
-        <Input bind:value={notes} aria-label="Notes" />
+      <Field label="Category" layout="compact" error={fieldErrors.category}>
+        <Input bind:value={category} placeholder="Software" />
       </Field>
-      <Field label="Tags" layout="compact">
-        <Input bind:value={tags} placeholder="one, two" aria-label="Tags" />
+      <Field label="Subcategory" layout="compact" error={fieldErrors.subcategory}>
+        <Input bind:value={subcategory} />
+      </Field>
+      <Field label="Type" layout="compact" error={fieldErrors.type}>
+        <Input bind:value={type} placeholder="debit" />
+      </Field>
+      <Field label="Account" layout="compact" error={fieldErrors.account}>
+        <Input bind:value={account} placeholder="Business Checking" />
+      </Field>
+      <Field label="Notes" layout="compact" error={fieldErrors.notes}>
+        <Input bind:value={notes} />
+      </Field>
+      <Field label="Tags" layout="compact" error={fieldErrors.tags}>
+        <Input bind:value={tagText} placeholder="one, two" />
       </Field>
       <div class="ctl-action">
         <Button
@@ -192,60 +216,106 @@
         </Button>
       </div>
     </div>
+    <p class="caption amount-note">Amount is negative for money out.</p>
 
     {#if error}
       <Alert appearance="inline" variant="danger" role="alert">{error}</Alert>
     {/if}
 
-    {#if resolution}
+    {#if report}
+      {@const cls = report.classification}
       <div class="result">
-        <h4 class="micro-label">Resolution</h4>
-        {#if resolution.skip}
+        <h4 class="micro-label">Classification</h4>
+        {#if cls.skip}
           <p class="skip-line">
-            A skip rule matched, so this transaction is not imported and nothing is posted.
+            A skip rule matched, so this transaction is not imported anywhere.
           </p>
         {:else}
-          <div class="res-row">
-            <span class="micro-label">Posting account</span>
-            {#if resolution.posting_account}
-              <code class="res-value code-chip">{resolution.posting_account}</code>
-            {:else}
-              <span class="muted"
-                >no rule filled this slot — falls back to Expenses:Uncategorized</span
-              >
+          <dl class="kv">
+            <dt>Payee</dt>
+            <dd>
+              {#if cls.payee}<em>{cls.payee}</em>{:else}<span class="muted">unchanged</span>{/if}
+            </dd>
+            <dt>Category</dt>
+            <dd>
+              {#if cls.category_label}
+                {cls.category_label}
+              {:else if cls.category_id !== null}
+                <span class="missing">missing category {cls.category_id}</span>
+              {:else}
+                <span class="muted">none</span>
+              {/if}
+            </dd>
+            <dt>Tags</dt>
+            <dd>
+              {#if cls.tags.length > 0}
+                <span class="hstack wrap tag-row">
+                  {#each cls.tags as name (name)}
+                    <Badge
+                      size="sm"
+                      variant={tags.find((t) => t.name === name)?.color ?? 'neutral'}
+                      uppercase={false}>#{name}</Badge
+                    >
+                  {/each}
+                </span>
+              {:else}
+                <span class="muted">none</span>
+              {/if}
+            </dd>
+            {#if cls.notes}
+              <dt>Notes</dt>
+              <dd>{cls.notes}</dd>
             {/if}
-          </div>
-          <div class="res-row">
-            <span class="micro-label">Contra account</span>
-            {#if resolution.contra_account}
-              <code class="res-value code-chip">{resolution.contra_account}</code>
-            {:else}
-              <span class="muted">no rule filled this slot — falls back to the default account</span
-              >
+            {#if cls.skip_ledgers.length > 0}
+              <dt>Not booked into</dt>
+              <dd>{cls.skip_ledgers.join(', ')}</dd>
             {/if}
-          </div>
-        {/if}
-        <p class="caption">{resolution.considered} rules evaluated.</p>
+          </dl>
 
-        {#if dropped.length > 0}
+          <h4 class="micro-label">Booking in {ledger || 'any ledger'}</h4>
+          {#if report.booking}
+            <dl class="kv">
+              <dt>Posting account</dt>
+              <dd><code class="code-chip">{report.booking.posting}</code></dd>
+              <dt>Contra account</dt>
+              <dd>
+                {#if report.booking.contra}
+                  <code class="code-chip">{report.booking.contra}</code>
+                {:else}
+                  <span class="muted">the import's default account</span>
+                {/if}
+              </dd>
+            </dl>
+          {:else}
+            <p class="skip-line">Skipped in this ledger, so nothing is booked here.</p>
+          {/if}
+        {/if}
+        <p class="caption">{cls.considered} rules evaluated.</p>
+
+        {#if report.dropped.length > 0}
           <Alert appearance="inline" variant="warn">
-            Skipped as uncompilable, so they did not run: rules {dropped.join(', ')}. Dropping a
+            Skipped as unreadable, so they did not run: rules {report.dropped.join(', ')}. A dropped
             skip rule imports a transaction that was meant to be excluded.
           </Alert>
         {/if}
 
-        <h4 class="micro-label trace-head">Trace</h4>
+        <h4 class="micro-label">Trace</h4>
         <ul class="divided-list">
-          {#each trace as entry (entry.rule_id)}
+          {#each report.trace as entry (entry.rule_id)}
             {@const outcome = outcomeOf(entry)}
             <li class="trace-row">
-              <span class="trace-rule">rule {entry.rule_id}</span>
-              <span class="trace-prio muted">p{entry.priority}</span>
-              <span class="trace-summary">{ruleSummary(entry)}</span>
-              <Badge variant={outcome.variant}>{outcome.label}</Badge>
-              {#if outcomeDetail(entry)}
-                <span class="trace-detail muted">{outcomeDetail(entry)}</span>
-              {/if}
+              <div class="trace-head">
+                <span class="trace-rule num">rule {entry.rule_id}</span>
+                <span class="trace-prio muted">p{entry.priority}</span>
+                <Badge size="sm" variant={outcome.variant} uppercase={false}>{outcome.label}</Badge>
+                {#if outcomeDetail(entry)}
+                  <span class="caption">{outcomeDetail(entry)}</span>
+                {/if}
+              </div>
+              <RuleSentence description={describeRule(entry, categories, tags)} />
+              {#each slotNotes(entry) as line (line)}
+                <span class="caption">{line}</span>
+              {/each}
             </li>
           {/each}
         </ul>
@@ -264,7 +334,10 @@
     flex-wrap: wrap;
     align-items: flex-end;
     gap: var(--space-2) var(--space-3);
-    margin-bottom: var(--space-3);
+  }
+
+  .amount-note {
+    margin: var(--space-1) 0 var(--space-3);
   }
 
   .ctl-action {
@@ -286,13 +359,16 @@
     margin-top: 0;
   }
 
-  .res-row {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    gap: var(--space-2);
-    padding: var(--space-1) 0;
+  .result .kv {
     font-size: var(--text-sm);
+  }
+
+  .tag-row {
+    gap: var(--space-1);
+  }
+
+  .missing {
+    color: var(--status-danger-fg);
   }
 
   .skip-line {
@@ -301,27 +377,22 @@
     color: var(--text-primary);
   }
 
-  .trace-head {
-    margin-top: var(--space-3);
+  .trace-row {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+    font-size: var(--text-xs);
   }
 
-  .trace-row {
+  .trace-head {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     gap: var(--space-1) var(--space-2);
-    padding: var(--space-1) 0;
-    font-size: var(--text-xs);
   }
 
   .trace-rule {
     font-family: var(--font-mono);
     color: var(--text-primary);
-  }
-
-  .trace-summary {
-    flex: 1 1 12rem;
-    min-width: 0;
-    overflow-wrap: anywhere;
   }
 </style>

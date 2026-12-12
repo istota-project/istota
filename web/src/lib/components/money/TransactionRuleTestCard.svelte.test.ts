@@ -1,21 +1,24 @@
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
 import { render, cleanup, screen, fireEvent } from '@testing-library/svelte';
 import TransactionRuleTestCard from './TransactionRuleTestCard.svelte';
-import { getLedgers, getTransactionRules, testTransactionRule } from '$lib/money/api';
-import type { RuleResolution, RuleTraceEntry } from '$lib/money/api';
+import {
+  ApiError,
+  getCategories,
+  getLedgers,
+  getTags,
+  getTransactionRules,
+  testTransactionRule,
+  type Classification,
+  type RuleTestReport,
+  type RuleTraceEntry,
+} from '$lib/money/api';
 
-vi.mock('$lib/money/api', () => ({
-  // Same shape as the real one, so `instanceof` and `.status` behave: the
-  // constructor takes the parsed error envelope, not a message.
-  ApiError: class ApiError extends Error {
-    status: number;
-    constructor(status: number, payload: { error?: string } | null) {
-      super(payload?.error || `API error: ${status}`);
-      this.status = status;
-    }
-  },
+vi.mock('$lib/money/api', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('$lib/money/api')>()),
   getLedgers: vi.fn(),
   getTransactionRules: vi.fn(),
+  getCategories: vi.fn(),
+  getTags: vi.fn(),
   testTransactionRule: vi.fn(),
 }));
 
@@ -26,42 +29,43 @@ vi.mock('@minot/ui/stores/notices', () => ({
 }));
 
 const mockedTest = vi.mocked(testTransactionRule);
-const mockedLedgers = vi.mocked(getLedgers);
-const mockedList = vi.mocked(getTransactionRules);
 
 function trace(overrides: Partial<RuleTraceEntry> = {}): RuleTraceEntry {
   return {
     rule_id: 31,
+    name: '',
     priority: 100,
-    ledger: 'personal',
-    source: 'monarch-api',
-    field: 'category',
-    match_kind: 'iexact',
-    match_value: 'Software',
-    action: 'posting_account',
-    target: 'Expenses:Business:Software',
+    source: '',
     origin: 'user',
+    conditions: [{ field: 'description', op: 'contains', value: 'GITHUB' }],
+    actions: [{ type: 'category', category_id: 4 }],
     outcome: 'applied',
-    shadowed_by: null,
+    slots: [{ slot: 'category', outcome: 'applied', shadowed_by: null }],
     ...overrides,
   };
 }
 
-function resolution(overrides: Partial<RuleResolution> = {}): RuleResolution {
+function classification(overrides: Partial<Classification> = {}): Classification {
   return {
     skip: false,
-    posting_account: 'Expenses:Business:Software',
-    contra_account: null,
+    skip_ledgers: [],
+    payee: 'GitHub',
+    category_id: 4,
+    category_label: 'Business › Software',
+    notes: null,
+    tags: ['business'],
     considered: 3,
-    hits: [{ rule_id: 31, action: 'posting_account', target: 'Expenses:Business:Software' }],
+    hits: [{ rule_id: 31, slot: 'category', value: 4 }],
     ...overrides,
   };
 }
 
 beforeEach(() => {
   vi.clearAllMocks();
-  mockedLedgers.mockResolvedValue(['personal']);
-  mockedList.mockResolvedValue({ status: 'ok', rules: [] });
+  vi.mocked(getLedgers).mockResolvedValue(['personal']);
+  vi.mocked(getTransactionRules).mockResolvedValue({ status: 'ok', rules: [] });
+  vi.mocked(getCategories).mockResolvedValue({ status: 'ok', categories: [] });
+  vi.mocked(getTags).mockResolvedValue({ status: 'ok', tags: [] });
 });
 
 afterEach(async () => {
@@ -71,8 +75,8 @@ afterEach(async () => {
 });
 
 async function mountAndRun(
-  body: Partial<{ resolution: RuleResolution; trace: RuleTraceEntry[]; dropped: number[] }> = {},
-  fill: Record<string, string> = { Category: 'Software' },
+  body: Partial<RuleTestReport> = {},
+  fill: Record<string, string> = { Description: 'GITHUB INC' },
 ) {
   render(TransactionRuleTestCard);
   await screen.findByRole('button', { name: 'Run' });
@@ -81,110 +85,134 @@ async function mountAndRun(
   }
   mockedTest.mockResolvedValue({
     status: 'ok',
-    resolution: body.resolution ?? resolution(),
+    classification: body.classification ?? classification(),
+    booking:
+      body.booking === undefined
+        ? { posting: 'Expenses:Business:Software', contra: null }
+        : body.booking,
     trace: body.trace ?? [trace()],
     dropped: body.dropped ?? [],
   });
   await fireEvent.click(screen.getByRole('button', { name: 'Run' }));
-  await screen.findByText('Resolution');
+  await screen.findByText('Classification');
 }
 
 describe('TransactionRuleTestCard', () => {
-  it('posts the made-up transaction with an explicit scope', async () => {
-    await mountAndRun({}, { Category: ' Software ', Account: 'Chase Business', Tags: 'a, b' });
+  it('posts every input with an explicit scope', async () => {
+    await mountAndRun(
+      {},
+      {
+        Description: ' GITHUB INC ',
+        Payee: 'GitHub',
+        Amount: '-19.99',
+        Category: 'Software',
+        Subcategory: 'Dev',
+        Type: 'debit',
+        Account: 'Business Checking',
+        Notes: 'n',
+        Tags: 'a, b',
+      },
+    );
     expect(mockedTest).toHaveBeenCalledWith({
       ledger: 'personal',
       source: 'monarch-api',
+      description: 'GITHUB INC',
+      payee: 'GitHub',
+      amount: '-19.99',
       category: 'Software',
-      account: 'Chase Business',
-      payee: '',
-      notes: '',
+      subcategory: 'Dev',
+      type: 'debit',
+      account: 'Business Checking',
+      notes: 'n',
       tags: ['a', 'b'],
     });
   });
 
-  it('renders the accounts the pass resolved', async () => {
-    await mountAndRun({
-      resolution: resolution({ contra_account: 'Assets:Bank:Chase' }),
-    });
-    expect(screen.getByText('Expenses:Business:Software')).toBeTruthy();
-    expect(screen.getByText('Assets:Bank:Chase')).toBeTruthy();
-  });
-
-  it('says a slot fell back rather than leaving it blank', async () => {
-    // `null` is not "nothing happens" — the import path fills the slot from
-    // `Expenses:Uncategorized:{slug}` or the profile's default account, and a
-    // blank cell would read as a rule that posts nowhere.
-    await mountAndRun({ resolution: resolution({ contra_account: null }) });
-    const contra = screen.getByText('Contra account').closest('div');
-    expect(contra?.textContent).toContain('falls back');
-  });
-
-  it('reports a skip as a skip, not as two empty accounts', async () => {
-    await mountAndRun({
-      resolution: resolution({
-        skip: true,
-        posting_account: null,
-        contra_account: null,
-        hits: [{ rule_id: 12, action: 'skip', target: '' }],
-      }),
-      trace: [trace({ rule_id: 12, action: 'skip', target: '', match_value: 'Personal' })],
-    });
-    expect(screen.getByText(/not imported/i)).toBeTruthy();
-  });
-
-  it('names the rule that shadowed a match', async () => {
-    // The resolution alone cannot express this: the rule matched and filled
-    // nothing, so a user editing priorities has to be told which rule held
-    // the slot.
-    await mountAndRun({
-      trace: [
-        trace({ rule_id: 31, outcome: 'applied' }),
-        trace({ rule_id: 44, priority: 900, outcome: 'shadowed', shadowed_by: 31 }),
-      ],
-    });
-    const row = screen.getByText(/rule 44/).closest('li');
-    expect(row?.textContent).toMatch(/shadowed/i);
-    expect(row?.textContent).toContain('31');
-  });
-
-  it('tells superseded-by-skip apart from shadowed', async () => {
-    // Neighbouring outcomes with different causes: `shadowed` is "a
-    // higher-priority rule already held this slot", `superseded_by_skip` is
-    // "this rule held it, and the pass then short-circuited on a skip".
-    await mountAndRun({
-      resolution: resolution({ skip: true, posting_account: null }),
-      trace: [
-        trace({ rule_id: 31, outcome: 'superseded_by_skip' }),
-        trace({ rule_id: 12, priority: 200, action: 'skip', target: '', outcome: 'applied' }),
-        trace({ rule_id: 44, priority: 900, outcome: 'not_evaluated' }),
-      ],
-    });
-    const superseded = screen.getByText(/rule 31/).closest('li');
-    expect(superseded?.textContent).toMatch(/discarded/i);
-    expect(superseded?.textContent).not.toMatch(/shadowed/i);
-    expect(screen.getByText(/rule 44/).closest('li')?.textContent).toMatch(/not reached/i);
-  });
-
-  it('reports the rows the engine could not compile', async () => {
-    // Dropping a `skip` widens what gets imported, so this cannot stay in a
-    // log line.
-    await mountAndRun({ dropped: [77] });
-    expect(screen.getByText(/77/)).toBeTruthy();
-  });
-
-  it('says the preview covers enabled rules only', async () => {
+  it('renders the classification, then the booking for the ledger', async () => {
     await mountAndRun();
-    expect(screen.getByText(/enabled rules/i)).toBeTruthy();
+    expect(screen.getByText('GitHub')).toBeTruthy();
+    expect(screen.getAllByText('Business › Software').length).toBeGreaterThan(0);
+    expect(screen.getByText('#business')).toBeTruthy();
+    expect(screen.getByText('Expenses:Business:Software')).toBeTruthy();
+    expect(screen.getByText("the import's default account")).toBeTruthy();
+  });
+
+  it('reports a skip everywhere, and a skip in this ledger', async () => {
+    await mountAndRun({ classification: classification({ skip: true }), booking: null });
+    expect(screen.getByText(/not imported anywhere/)).toBeTruthy();
+    cleanup();
+    await mountAndRun({
+      classification: classification({ skip_ledgers: ['personal'] }),
+      booking: null,
+    });
+    expect(screen.getByText(/Skipped in this ledger/)).toBeTruthy();
+  });
+
+  it('draws each rule as its sentence and names the rule that shadowed a slot', async () => {
+    await mountAndRun({
+      trace: [
+        trace({ rule_id: 31 }),
+        trace({
+          rule_id: 44,
+          priority: 900,
+          outcome: 'partly_applied',
+          actions: [
+            { type: 'category', category_id: 9 },
+            { type: 'tags', add: ['travel'] },
+          ],
+          slots: [
+            { slot: 'category', outcome: 'shadowed', shadowed_by: 31 },
+            { slot: 'tags', outcome: 'applied', shadowed_by: null },
+          ],
+        }),
+      ],
+    });
+    const row = screen.getByText('rule 44').closest('li')!;
+    expect(row.textContent).toContain('partly applied');
+    expect(row.textContent).toContain('Category: rule 31 already filled it');
+    expect(row.textContent).toContain('#travel');
+    expect(screen.getByText('rule 31').closest('li')!.textContent).toContain(
+      'Description contains',
+    );
+  });
+
+  it('tells a discarded rule apart from a shadowed one', async () => {
+    await mountAndRun({
+      classification: classification({ skip: true }),
+      booking: null,
+      trace: [
+        trace({ rule_id: 31, outcome: 'superseded_by_skip', slots: [] }),
+        trace({ rule_id: 44, priority: 900, outcome: 'not_evaluated', slots: [] }),
+      ],
+    });
+    const discarded = screen.getByText('rule 31').closest('li')!;
+    expect(discarded.textContent).toMatch(/discarded/);
+    expect(discarded.textContent).not.toMatch(/shadowed/);
+    expect(screen.getByText('rule 44').closest('li')!.textContent).toMatch(/not reached/);
+  });
+
+  it('reports the rules the engine could not read', async () => {
+    await mountAndRun({ dropped: [77] });
+    expect(screen.getByText(/rules 77/)).toBeTruthy();
+  });
+
+  it('puts a refused input beside its field', async () => {
+    render(TransactionRuleTestCard);
+    await screen.findByRole('button', { name: 'Run' });
+    await fireEvent.input(screen.getByLabelText('Amount'), { target: { value: '1.234' } });
+    mockedTest.mockRejectedValue(
+      new ApiError(400, { error: 'amount is a number with at most two places', field: 'amount' }),
+    );
+    await fireEvent.click(screen.getByRole('button', { name: 'Run' }));
+    const message = await screen.findByText('amount is a number with at most two places');
+    expect(message.closest('.field')?.textContent).toContain('Amount');
   });
 
   it('explains a 409 as a migration that has not completed', async () => {
-    const { ApiError } = await import('$lib/money/api');
     render(TransactionRuleTestCard);
     await screen.findByRole('button', { name: 'Run' });
-    await fireEvent.input(screen.getByLabelText('Category'), { target: { value: 'Software' } });
-    mockedTest.mockRejectedValue(new ApiError(409, { error: 'migration has not completed' }));
+    mockedTest.mockRejectedValue(new ApiError(409, { error: 'not migrated' }));
     await fireEvent.click(screen.getByRole('button', { name: 'Run' }));
-    expect(await screen.findByText(/migration/i)).toBeTruthy();
+    expect(await screen.findByText(/migration has not completed/)).toBeTruthy();
   });
 });

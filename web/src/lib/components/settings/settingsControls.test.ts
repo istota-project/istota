@@ -41,8 +41,12 @@ const SURFACE_FILES = [
   'lib/components/money/CategoriesCard.svelte',
   'lib/components/money/CategoryForm.svelte',
   'lib/components/money/CategoryImportDialog.svelte',
+  'lib/components/money/MonarchProfilesCard.svelte',
   'lib/components/money/PortfolioAccountsCard.svelte',
   'lib/components/money/PortfolioClassificationsCard.svelte',
+  'lib/components/money/RuleChip.svelte',
+  'lib/components/money/RuleSentence.svelte',
+  'lib/components/money/TransactionRuleEditor.svelte',
   'lib/components/money/TransactionRulesCard.svelte',
   'lib/components/money/TransactionRuleTestCard.svelte',
   'lib/components/money/TransactionRuleCoverageCard.svelte',
@@ -105,7 +109,12 @@ describe('settings surface', () => {
  * carry the tier, the focus ring and the disabled state. Each exemption states
  * why the element is not a control.
  */
-const RAW_BUTTON_OK = new Map<string, string>([]);
+const RAW_BUTTON_OK = new Map<string, string>([
+  [
+    'lib/components/money/TransactionRulesCard.svelte: rule-open',
+    'the whole rule row is the open target and holds the rule sentence; a Button draws a pill around its label',
+  ],
+]);
 
 describe('settings controls go through the primitives', () => {
   it('renders no raw <button>', () => {
