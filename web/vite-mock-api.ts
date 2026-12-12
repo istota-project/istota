@@ -3681,7 +3681,12 @@ const accountsResp = {
   accounts: [
     { account: 'Assets:Checking', balance: '0.00 USD' },
     { account: 'Assets:Savings', balance: '0.00 USD' },
+    { account: 'Expenses:Business:Software', balance: '0.00 USD' },
+    { account: 'Expenses:Education:Courses', balance: '0.00 USD' },
     { account: 'Expenses:Food', balance: '0.00 USD' },
+    { account: 'Expenses:Pets:Supplies', balance: '0.00 USD' },
+    { account: 'Expenses:Pets:Vet', balance: '0.00 USD' },
+    { account: 'Income:Rental', balance: '0.00 USD' },
     { account: 'Income:Salary', balance: '0.00 USD' },
   ],
 };
@@ -16405,6 +16410,374 @@ const handlers: MockHandler[] = [
         }
       }
 
+      return undefined;
+    };
+  })(),
+
+  // Money categories and tags (/money/settings/categories). One stateful
+  // closure for both, so the Categories and Tags cards can be worked on in dev
+  // without a backend: the grouped list, add, edit, archive, the per-ledger
+  // map, the refusal to delete a category or tag a rule uses, and the import
+  // from ledger accounts. `rule_count` is fixed per fixture until there are
+  // rule fixtures to count from. Every name is invented.
+  (() => {
+    const PREFIX = '/istota/api/money/config';
+    const now = () => new Date().toISOString();
+    const ACCOUNT_RE = /^[A-Z][A-Za-z0-9-]*(?::[A-Z0-9][A-Za-z0-9-]*)+$/;
+    const TAG_RE = /^[a-z0-9][a-z0-9\-_/.]{0,63}$/;
+    const KINDS = ['expense', 'income', 'transfer'];
+    const COLORS = ['neutral', 'danger', 'warn', 'success', 'info', 'partial'];
+
+    interface MockCategory {
+      id: number;
+      name: string;
+      group_name: string;
+      kind: string;
+      account: string;
+      archived: boolean;
+      origin: 'seed' | 'user';
+      sort: number;
+      note: string;
+      ledger_accounts: Record<string, string>;
+      rule_count: number;
+      created_at: string;
+      updated_at: string;
+    }
+    interface MockTag {
+      id: number;
+      name: string;
+      color: string;
+      description: string;
+      archived: boolean;
+      origin: 'seed' | 'user';
+      rule_count: number;
+      created_at: string;
+      updated_at: string;
+    }
+    type Refusal = { __status: number; status: string; error: string; field?: string };
+
+    // [name, group, kind, account, rule_count, per-ledger accounts]
+    const rows: [string, string, string, string, number, Record<string, string>][] = [
+      ['Groceries', 'Food', 'expense', 'Expenses:Food:Groceries', 2, {}],
+      ['Restaurants', 'Food', 'expense', 'Expenses:Food:Restaurants', 1, {}],
+      ['Coffee Shops', 'Food', 'expense', 'Expenses:Food:CoffeeShops', 0, {}],
+      ['Rent', 'Housing', 'expense', 'Expenses:Housing:Rent', 1, {}],
+      ['Utilities', 'Housing', 'expense', 'Expenses:Housing:Utilities', 0, {}],
+      [
+        'Internet',
+        'Housing',
+        'expense',
+        'Expenses:Housing:Internet',
+        0,
+        { business: 'Expenses:Business:Internet' },
+      ],
+      ['Home Repair', 'Housing', 'expense', 'Expenses:Housing:Repair', 0, {}],
+      ['Fuel', 'Transport', 'expense', 'Expenses:Transport:Fuel', 0, {}],
+      ['Transit', 'Transport', 'expense', 'Expenses:Transport:Transit', 0, {}],
+      ['Parking', 'Transport', 'expense', 'Expenses:Transport:Parking', 0, {}],
+      ['Ride Share', 'Transport', 'expense', 'Expenses:Transport:RideShare', 0, {}],
+      [
+        'Software',
+        'Business',
+        'expense',
+        'Expenses:Business:Software',
+        3,
+        { business: 'Expenses:Software' },
+      ],
+      ['Office Supplies', 'Business', 'expense', 'Expenses:Business:OfficeSupplies', 0, {}],
+      ['Travel', 'Business', 'expense', 'Expenses:Business:Travel', 1, {}],
+      ['Professional Fees', 'Business', 'expense', 'Expenses:Business:ProfessionalFees', 0, {}],
+      ['Doctor', 'Health', 'expense', 'Expenses:Health:Doctor', 0, {}],
+      ['Pharmacy', 'Health', 'expense', 'Expenses:Health:Pharmacy', 0, {}],
+      ['Fitness', 'Health', 'expense', 'Expenses:Health:Fitness', 0, {}],
+      ['Streaming', 'Entertainment', 'expense', 'Expenses:Entertainment:Streaming', 1, {}],
+      ['Books', 'Entertainment', 'expense', 'Expenses:Entertainment:Books', 0, {}],
+      ['Events', 'Entertainment', 'expense', 'Expenses:Entertainment:Events', 0, {}],
+      ['Salary', 'Income', 'income', 'Income:Salary', 1, {}],
+      [
+        'Consulting',
+        'Income',
+        'income',
+        'Income:Consulting',
+        2,
+        { business: 'Income:Business:Consulting' },
+      ],
+      ['Interest', 'Income', 'income', 'Income:Interest', 0, {}],
+      ['Dividends', 'Income', 'income', 'Income:Dividends', 0, {}],
+      ['Credit Card Payment', 'Transfers', 'transfer', 'Liabilities:CreditCard', 1, {}],
+      ['Transfer', 'Transfers', 'transfer', 'Equity:Transfers', 1, {}],
+      ['Savings', 'Transfers', 'transfer', 'Assets:Savings', 0, {}],
+      ['Shopping', '', 'expense', 'Expenses:Shopping', 0, {}],
+      ['Gifts', '', 'expense', 'Expenses:Gifts', 0, {}],
+    ];
+    const seeded = '2026-12-01T09:00:00Z';
+    const categories: MockCategory[] = rows.map(
+      ([name, group_name, kind, account, rule_count, ledger_accounts], i) => ({
+        id: i + 1,
+        name,
+        group_name,
+        kind,
+        account,
+        archived: name === 'Coffee Shops',
+        origin: i < 26 ? 'seed' : 'user',
+        sort: 0,
+        note: '',
+        ledger_accounts: { ...ledger_accounts },
+        rule_count,
+        created_at: seeded,
+        updated_at: seeded,
+      }),
+    );
+    const tagRows: [string, string, string, number][] = [
+      ['business', 'info', 'Spending for the consulting business.', 4],
+      ['reimbursable', 'warn', 'Paid personally, to be claimed back.', 1],
+      ['travel', 'success', '', 0],
+      ['gift', 'partial', 'Bought for somebody else.', 0],
+      ['review', 'danger', 'Needs a second look before the quarter closes.', 0],
+    ];
+    const tags: MockTag[] = tagRows.map(([name, color, description, rule_count], i) => ({
+      id: i + 1,
+      name,
+      color,
+      description,
+      archived: false,
+      origin: name === 'business' ? 'seed' : 'user',
+      rule_count,
+      created_at: seeded,
+      updated_at: seeded,
+    }));
+    let nextCategoryId = categories.length + 1;
+    let nextTagId = tags.length + 1;
+
+    const refuse = (error: string, field?: string): Refusal => ({
+      __status: 400,
+      status: 'error',
+      error,
+      ...(field ? { field } : {}),
+    });
+    const isRefusal = (value: unknown): value is Refusal =>
+      !!value && typeof value === 'object' && '__status' in value;
+    const inUse = (n: number) => ({
+      __status: 409,
+      status: 'error',
+      error: `used by ${n} ${n === 1 ? 'rule' : 'rules'}`,
+      rule_ids: Array.from({ length: n }, (_, i) => 100 + i),
+    });
+    const view = (c: MockCategory) => ({
+      ...c,
+      label: c.group_name ? `${c.group_name} › ${c.name}` : c.name,
+    });
+    const ordered = () =>
+      [...categories].sort(
+        (a, b) =>
+          a.group_name.toLowerCase().localeCompare(b.group_name.toLowerCase()) ||
+          a.sort - b.sort ||
+          a.name.toLowerCase().localeCompare(b.name.toLowerCase()) ||
+          a.id - b.id,
+      );
+    const findCategory = (group: string, name: string, selfId: number | null) =>
+      categories.find(
+        (c) =>
+          c.id !== selfId &&
+          c.name.toLowerCase() === name.toLowerCase() &&
+          c.group_name.toLowerCase() === group.toLowerCase(),
+      );
+
+    function cleanCategory(merged: Record<string, any>, selfId: number | null) {
+      const name = typeof merged.name === 'string' ? merged.name.trim() : '';
+      if (!name) return refuse('name must not be empty', 'name');
+      const group = typeof merged.group_name === 'string' ? merged.group_name.trim() : '';
+      if (!KINDS.includes(merged.kind)) {
+        return refuse('kind must be one of expense, income, transfer', 'kind');
+      }
+      if (typeof merged.account !== 'string' || !ACCOUNT_RE.test(merged.account)) {
+        return refuse(
+          'account must be a beancount account like Expenses:Business:Software',
+          'account',
+        );
+      }
+      const ledgers: Record<string, string> = {};
+      for (const [ledger, account] of Object.entries(merged.ledger_accounts ?? {})) {
+        const key = ledger.trim().toLowerCase();
+        if (typeof account !== 'string' || !ACCOUNT_RE.test(account)) {
+          return refuse(
+            `ledger_accounts.${key} must be a beancount account like Expenses:Business:Software`,
+            `ledger_accounts.${key}`,
+          );
+        }
+        ledgers[key] = account;
+      }
+      const duplicate = findCategory(group, name, selfId);
+      if (duplicate) {
+        return refuse(
+          `a category with this group and name already exists (id ${duplicate.id})`,
+          'name',
+        );
+      }
+      return {
+        name,
+        group_name: group,
+        kind: merged.kind as string,
+        account: merged.account as string,
+        archived: Boolean(merged.archived),
+        ledger_accounts: ledgers,
+      };
+    }
+
+    function cleanTag(merged: Record<string, any>, selfId: number | null) {
+      const name = typeof merged.name === 'string' ? merged.name.trim().toLowerCase() : '';
+      if (!TAG_RE.test(name)) {
+        return refuse('tags may contain letters, digits and - _ / . only', 'name');
+      }
+      if (!COLORS.includes(merged.color)) {
+        return refuse(`color must be one of ${COLORS.join(', ')}`, 'color');
+      }
+      const description = typeof merged.description === 'string' ? merged.description : '';
+      if (description.length > 500) {
+        return refuse('description is longer than 500 characters', 'description');
+      }
+      const duplicate = tags.find((t) => t.id !== selfId && t.name === name);
+      if (duplicate) {
+        return refuse(`a tag with this name already exists (id ${duplicate.id})`, 'name');
+      }
+      return {
+        name,
+        color: merged.color as string,
+        description,
+        archived: Boolean(merged.archived),
+      };
+    }
+
+    function deriveFromAccount(account: string) {
+      const parts = account.split(':');
+      const kind =
+        parts[0] === 'Expenses' ? 'expense' : parts[0] === 'Income' ? 'income' : 'transfer';
+      if (parts.length === 2) return { group_name: '', name: parts[1], kind };
+      return { group_name: parts[1], name: parts.slice(2).join(' › '), kind };
+    }
+
+    return ({ url, method, body }: { url: string; method: string; body?: any }) => {
+      if (!url.startsWith(PREFIX)) return undefined;
+      const parsed = new URL(url, 'http://mock');
+      const path = parsed.pathname.slice(PREFIX.length);
+      const withArchived = parsed.searchParams.get('include_archived') !== 'false';
+
+      if (path === '/categories' && method === 'GET') {
+        const listed = ordered().filter((c) => withArchived || !c.archived);
+        return { status: 'ok', categories: listed.map(view) };
+      }
+      if (path === '/categories' && method === 'POST') {
+        const clean = cleanCategory(body ?? {}, null);
+        if (isRefusal(clean)) return clean;
+        const stamp = now();
+        const row: MockCategory = {
+          id: nextCategoryId++,
+          ...clean,
+          origin: 'user',
+          sort: 0,
+          note: '',
+          rule_count: 0,
+          created_at: stamp,
+          updated_at: stamp,
+        };
+        categories.push(row);
+        return { status: 'ok', category: view(row) };
+      }
+      if (path === '/categories/import-accounts' && method === 'POST') {
+        if (!body?.ledger) return refuse('ledger is required', 'ledger');
+        const accounts: string[] = Array.isArray(body.accounts) ? body.accounts : [];
+        const created: ReturnType<typeof view>[] = [];
+        const skipped: { account: string; reason: string; category_id: number }[] = [];
+        for (const account of accounts) {
+          const used = categories.find((c) => c.account === account);
+          if (used) {
+            skipped.push({ account, reason: 'used', category_id: used.id });
+            continue;
+          }
+          const derived = deriveFromAccount(account);
+          const taken = findCategory(derived.group_name, derived.name, null);
+          if (taken) {
+            skipped.push({ account, reason: 'exists', category_id: taken.id });
+            continue;
+          }
+          const stamp = now();
+          const row: MockCategory = {
+            id: nextCategoryId++,
+            ...derived,
+            account,
+            archived: false,
+            origin: 'user',
+            sort: 0,
+            note: '',
+            ledger_accounts: {},
+            rule_count: 0,
+            created_at: stamp,
+            updated_at: stamp,
+          };
+          categories.push(row);
+          created.push(view(row));
+        }
+        return { status: 'ok', created, skipped };
+      }
+      const categoryMatch = path.match(/^\/categories\/(\d+)$/);
+      if (categoryMatch) {
+        const id = Number(categoryMatch[1]);
+        const row = categories.find((c) => c.id === id);
+        if (method === 'PUT') {
+          if (!row) return { __status: 404, status: 'error', error: `category ${id} not found` };
+          const clean = cleanCategory({ ...row, ...(body ?? {}) }, id);
+          if (isRefusal(clean)) return clean;
+          Object.assign(row, clean, { updated_at: now() });
+          return { status: 'ok', category: view(row) };
+        }
+        if (method === 'DELETE') {
+          if (!row) return { status: 'ok', removed: false };
+          if (row.rule_count > 0) return inUse(row.rule_count);
+          categories.splice(categories.indexOf(row), 1);
+          return { status: 'ok', removed: true };
+        }
+      }
+
+      if (path === '/tags' && method === 'GET') {
+        const listed = tags
+          .filter((t) => withArchived || !t.archived)
+          .sort((a, b) => a.name.localeCompare(b.name));
+        return { status: 'ok', tags: listed };
+      }
+      if (path === '/tags' && method === 'POST') {
+        const clean = cleanTag({ color: 'neutral', description: '', ...(body ?? {}) }, null);
+        if (isRefusal(clean)) return clean;
+        const stamp = now();
+        const row: MockTag = {
+          id: nextTagId++,
+          ...clean,
+          origin: 'user',
+          rule_count: 0,
+          created_at: stamp,
+          updated_at: stamp,
+        };
+        tags.push(row);
+        return { status: 'ok', tag: row };
+      }
+      const tagMatch = path.match(/^\/tags\/(\d+)$/);
+      if (tagMatch) {
+        const id = Number(tagMatch[1]);
+        const row = tags.find((t) => t.id === id);
+        if (method === 'PUT') {
+          if (!row) return { __status: 404, status: 'error', error: `tag ${id} not found` };
+          const clean = cleanTag({ ...row, ...(body ?? {}) }, id);
+          if (isRefusal(clean)) return clean;
+          if (clean.name !== row.name && row.rule_count > 0) return inUse(row.rule_count);
+          Object.assign(row, clean, { updated_at: now() });
+          return { status: 'ok', tag: row };
+        }
+        if (method === 'DELETE') {
+          if (!row) return { status: 'ok', removed: false };
+          if (row.rule_count > 0) return inUse(row.rule_count);
+          tags.splice(tags.indexOf(row), 1);
+          return { status: 'ok', removed: true };
+        }
+      }
       return undefined;
     };
   })(),

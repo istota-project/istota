@@ -1767,3 +1767,159 @@ export async function getTransactionRuleCoverage(opts?: {
   const qs = params.toString();
   return apiFetch(`/config/transaction-rules/coverage${qs ? '?' + qs : ''}`);
 }
+
+// =============================================================================
+// Categories and tags
+// =============================================================================
+//
+// A validation refusal is a 400 whose body names the field it is about
+// (`field`, a path into the submitted body such as `name` or
+// `ledger_accounts.business`), so a form can put the message beside that
+// input. A delete of something a rule still uses is a 409 carrying
+// `rule_ids`. Both arrive on `ApiError.payload`.
+
+export type CategoryKind = 'expense' | 'income' | 'transfer';
+
+export interface Category {
+  id: number;
+  name: string;
+  /** '' for a top-level category. */
+  group_name: string;
+  kind: CategoryKind;
+  /** The account it books to in a ledger with no override of its own. */
+  account: string;
+  archived: boolean;
+  origin: 'seed' | 'user';
+  sort: number;
+  note: string;
+  /** Lowercased ledger name → account. */
+  ledger_accounts: Record<string, string>;
+  /** `group › name`, or `name` alone. */
+  label: string;
+  /** Rules whose actions set this category. */
+  rule_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CategoryInput {
+  name?: string;
+  group_name?: string;
+  kind?: CategoryKind;
+  account?: string;
+  archived?: boolean;
+  sort?: number;
+  note?: string;
+  /** When sent, replaces the whole map. */
+  ledger_accounts?: Record<string, string>;
+}
+
+/** Why an import left an account out: a category already books to it, or one holds its name. */
+export interface CategoryImportSkip {
+  account: string;
+  reason: 'used' | 'exists';
+  category_id: number;
+}
+
+export type TagColor = 'neutral' | 'danger' | 'warn' | 'success' | 'info' | 'partial';
+
+export interface Tag {
+  id: number;
+  /** Lowercased, and written to a booked entry as `#name`. */
+  name: string;
+  color: TagColor;
+  description: string;
+  archived: boolean;
+  origin: 'seed' | 'user';
+  /** Rules that add this tag. */
+  rule_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TagInput {
+  name?: string;
+  color?: TagColor;
+  description?: string;
+  archived?: boolean;
+}
+
+const JSON_HEADERS = { 'Content-Type': 'application/json' };
+
+export async function getCategories(opts?: {
+  includeArchived?: boolean;
+}): Promise<{ status: string; categories: Category[] }> {
+  const qs = opts?.includeArchived === false ? '?include_archived=false' : '';
+  return apiFetch(`/config/categories${qs}`);
+}
+
+export async function createCategory(
+  input: CategoryInput,
+): Promise<{ status: string; category: Category }> {
+  return apiFetch('/config/categories', {
+    method: 'POST',
+    headers: JSON_HEADERS,
+    body: JSON.stringify(input),
+  });
+}
+
+/** Merges onto the stored category; an omitted key is left alone. */
+export async function updateCategory(
+  id: number,
+  patch: CategoryInput,
+): Promise<{ status: string; category: Category }> {
+  return apiFetch(`/config/categories/${id}`, {
+    method: 'PUT',
+    headers: JSON_HEADERS,
+    body: JSON.stringify(patch),
+  });
+}
+
+/** 409 while a rule names it; `removed: false` for an id that was already gone. */
+export async function deleteCategory(id: number): Promise<{ status: string; removed: boolean }> {
+  return apiFetch(`/config/categories/${id}`, { method: 'DELETE' });
+}
+
+/** One derived category per account; every account must be open in `ledger`. */
+export async function importCategoriesFromAccounts(
+  ledger: string,
+  accounts: string[],
+): Promise<{ status: string; created: Category[]; skipped: CategoryImportSkip[] }> {
+  return apiFetch('/config/categories/import-accounts', {
+    method: 'POST',
+    headers: JSON_HEADERS,
+    body: JSON.stringify({ ledger, accounts }),
+  });
+}
+
+export async function getTags(opts?: {
+  includeArchived?: boolean;
+}): Promise<{ status: string; tags: Tag[] }> {
+  const qs = opts?.includeArchived === false ? '?include_archived=false' : '';
+  return apiFetch(`/config/tags${qs}`);
+}
+
+export async function createTag(input: TagInput): Promise<{ status: string; tag: Tag }> {
+  return apiFetch('/config/tags', {
+    method: 'POST',
+    headers: JSON_HEADERS,
+    body: JSON.stringify(input),
+  });
+}
+
+/** Merges onto the stored tag. Renaming a tag a rule adds is a 409, as a delete is. */
+export async function updateTag(
+  id: number,
+  patch: TagInput,
+): Promise<{ status: string; tag: Tag }> {
+  return apiFetch(`/config/tags/${id}`, {
+    method: 'PUT',
+    headers: JSON_HEADERS,
+    body: JSON.stringify(patch),
+  });
+}
+
+/** 409 while a rule adds it. */
+export async function deleteTag(id: number): Promise<{ status: string; removed: boolean }> {
+  return apiFetch(`/config/tags/${id}`, { method: 'DELETE' });
+}
