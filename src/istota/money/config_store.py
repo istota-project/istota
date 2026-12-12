@@ -3259,17 +3259,41 @@ def list_monarch_profiles(db_path: Path | str) -> list[dict]:
     return [dict(r) for r in rows]
 
 
+def check_monarch_profile_name(name: str) -> None:
+    """Refuse a name the profile routes and views cannot address.
+
+    `__global__` is the hidden global row, and `global` is how the map and
+    tag-filter routes spell the global scope, so a profile by either name
+    would write the global settings or have maps nothing can read back.
+    """
+    _refuse_reserved_profile_name(name)
+    _check_key("monarch profile", name)
+
+
+def _refuse_reserved_profile_name(name: str) -> None:
+    if (name or "").lower() in ("global", "__global__"):
+        raise ValueError(f"profile name {name!r} is reserved for the global settings")
+
+
 def upsert_monarch_profile(
-    db_path: Path | str, name: str, **fields: Any,
+    db_path: Path | str, name: str, *, create_only: bool = False, **fields: Any,
 ) -> tuple[dict, str]:
-    """Upsert a monarch profile. ``ledger`` required for create."""
+    """Upsert a monarch profile. ``ledger`` required for create.
+
+    The key rule applies only on create, so a profile made before it keeps
+    working; a reserved name is refused on update as well.
+    """
+    _refuse_reserved_profile_name(name)
     _check_profile_accounts(fields)
     init_db(db_path)
     with _connect(db_path) as conn:
         existing = conn.execute(
             "SELECT * FROM monarch_profiles WHERE name = ?", (name,),
         ).fetchone()
+        if existing is not None and create_only:
+            raise KeyExistsError(f"profile '{name}' already exists")
         if existing is None:
+            check_monarch_profile_name(name)
             ledger = fields.get("ledger")
             if not ledger:
                 raise ValueError(f"creating profile '{name}' requires --ledger")

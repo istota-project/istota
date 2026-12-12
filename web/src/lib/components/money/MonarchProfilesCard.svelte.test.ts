@@ -3,6 +3,8 @@ import { render, cleanup, screen, fireEvent, waitFor, within } from '@testing-li
 import MonarchProfilesCard from './MonarchProfilesCard.svelte';
 import {
   ApiError,
+  createMonarchProfile,
+  deleteMonarchProfile,
   getLedgers,
   getMonarchProfiles,
   getMonarchTagFilters,
@@ -13,6 +15,8 @@ import {
 
 vi.mock('$lib/money/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('$lib/money/api')>()),
+  createMonarchProfile: vi.fn(),
+  deleteMonarchProfile: vi.fn(),
   getLedgers: vi.fn(),
   getMonarchProfiles: vi.fn(),
   getMonarchTagFilters: vi.fn(),
@@ -64,6 +68,12 @@ beforeEach(() => {
     profile: PROFILES[0],
   });
   vi.mocked(replaceMonarchTagFilters).mockResolvedValue({ status: 'ok' });
+  vi.mocked(createMonarchProfile).mockResolvedValue({
+    status: 'ok',
+    state: 'created',
+    profile: PROFILES[1],
+  });
+  vi.mocked(deleteMonarchProfile).mockResolvedValue({ status: 'ok', removed: true });
 });
 
 afterEach(async () => {
@@ -77,9 +87,19 @@ async function mount(props: Record<string, unknown> = {}) {
   await screen.findByRole('heading', { name: 'business' });
 }
 
+async function openMenu(name: string) {
+  await fireEvent.keyDown(screen.getByLabelText(`Actions for ${name}`), { key: 'Enter' });
+}
+
 async function openEdit(name: string) {
-  await fireEvent.click(screen.getByRole('button', { name: `Edit ${name}` }));
+  await openMenu(name);
+  await fireEvent.click(await screen.findByRole('menuitem', { name: 'Edit' }));
   return screen.findByRole('dialog', { name: `Edit ${name}` });
+}
+
+async function openAdd() {
+  await fireEvent.click(screen.getByRole('button', { name: 'Add profile' }));
+  return screen.findByRole('dialog', { name: 'Add Monarch profile' });
 }
 
 describe('MonarchProfilesCard', () => {
@@ -141,5 +161,51 @@ describe('MonarchProfilesCard', () => {
     await mount({ onShowTagSkips });
     await fireEvent.click(screen.getByRole('button', { name: 'Show tag skip rules' }));
     expect(onShowTagSkips).toHaveBeenCalled();
+  });
+
+  it('adds a profile on the first ledger, with its include tags', async () => {
+    await mount();
+    const dialog = await openAdd();
+    await fireEvent.input(within(dialog).getByLabelText('Name'), {
+      target: { value: ' travel ' },
+    });
+    await fireEvent.input(within(dialog).getByLabelText('Include tags'), {
+      target: { value: 'trip' },
+    });
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Add profile' }));
+    await waitFor(() => expect(replaceMonarchTagFilters).toHaveBeenCalled());
+    expect(createMonarchProfile).toHaveBeenCalledWith({ name: 'travel', ledger: 'Personal' });
+    expect(replaceMonarchTagFilters).toHaveBeenCalledWith('travel', {
+      include: ['trip'],
+      exclude: [],
+    });
+    await waitFor(() => expect(getMonarchProfiles).toHaveBeenCalledTimes(2));
+  });
+
+  it('puts a taken name beside the name field and keeps the form open', async () => {
+    vi.mocked(createMonarchProfile).mockRejectedValue(
+      new ApiError(409, { error: "profile 'business' already exists", field: 'name' }),
+    );
+    await mount();
+    const dialog = await openAdd();
+    await fireEvent.input(within(dialog).getByLabelText('Name'), {
+      target: { value: 'business' },
+    });
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Add profile' }));
+    const message = await within(dialog).findByText("profile 'business' already exists");
+    expect(message.closest('.field')?.textContent).toContain('Name');
+    expect(replaceMonarchTagFilters).not.toHaveBeenCalled();
+  });
+
+  it('deletes a profile once confirmed, saying what goes with it', async () => {
+    await mount();
+    await openMenu('business');
+    await fireEvent.click(await screen.findByRole('menuitem', { name: 'Delete' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Delete Monarch profile' });
+    expect(dialog.textContent).toContain('Business');
+    expect(deleteMonarchProfile).not.toHaveBeenCalled();
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
+    await waitFor(() => expect(deleteMonarchProfile).toHaveBeenCalledWith('business'));
+    await waitFor(() => expect(getMonarchProfiles).toHaveBeenCalledTimes(2));
   });
 });

@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - **Transaction categories, tags and multi-condition rules.** A rule can match description, payee, amount and more at once, then rename the payee, set a category with its own account per ledger, or add `#tags`, which Monarch sync and CSV import now write. Existing rules move over unchanged; Settings gains Categories and a rule editor, and the CLI and skill take `--when` / `--then`. See docs/features/money.md.
+- **Add and delete Monarch profiles in the web UI.** Settings, Transactions has an Add profile button, so a second ledger can get its own Monarch sync without the CLI, and each profile's menu has Delete, which says what is removed with it. Adding a profile under a name that is already taken is now refused instead of silently changing the existing profile.
 
 ## [0.55.0] - 2026-12-12
 

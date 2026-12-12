@@ -222,6 +222,44 @@ class TestMonarchProfiles:
         )
         assert resp.status_code == 400
 
+    def test_create_refuses_a_taken_name(self, ctx, client):
+        client.post(
+            "/istota/api/money/config/monarch/profiles",
+            json={"name": "acme", "ledger": "acme"},
+        )
+        resp = client.post(
+            "/istota/api/money/config/monarch/profiles",
+            json={"name": "acme", "ledger": "other"},
+        )
+        assert resp.status_code == 409
+        assert resp.json()["field"] == "name"
+        assert config_store.list_monarch_profiles(ctx.db_path)[0]["ledger"] == "acme"
+
+    @pytest.mark.parametrize("name", ["__global__", "global", "Global", "has space"])
+    def test_create_refuses_a_reserved_or_malformed_name(self, ctx, client, name):
+        resp = client.post(
+            "/istota/api/money/config/monarch/profiles",
+            json={"name": name, "ledger": "acme"},
+        )
+        assert resp.status_code == 400
+        assert resp.json()["field"] == "name"
+        assert config_store.list_monarch_profiles(ctx.db_path) == []
+        with config_store._connect(ctx.db_path) as conn:
+            row = conn.execute(
+                "SELECT ledger FROM monarch_profiles WHERE id = ?",
+                (config_store.GLOBAL_PROFILE_ID,),
+            ).fetchone()
+        assert row["ledger"] == ""
+
+    def test_delete_removes_the_profile(self, ctx, client):
+        client.post(
+            "/istota/api/money/config/monarch/profiles",
+            json={"name": "acme", "ledger": "acme"},
+        )
+        resp = client.delete("/istota/api/money/config/monarch/profiles/acme")
+        assert resp.json()["removed"] is True
+        assert client.get("/istota/api/money/config/monarch/profiles").json()["profiles"] == []
+
     def test_global_scope(self, client):
         resp = client.put(
             "/istota/api/money/config/monarch/account-map?profile=global",

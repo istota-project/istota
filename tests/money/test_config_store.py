@@ -576,6 +576,21 @@ class TestMonarchGranular:
         assert cs.delete_monarch_profile(db_path, "acme") is True
         assert cs.delete_monarch_profile(db_path, "acme") is False
 
+    @pytest.mark.parametrize("name", ["__global__", "GLOBAL"])
+    def test_a_reserved_name_cannot_be_created_or_edited(self, tmp_path, name):
+        db_path = tmp_path / "money.db"
+        with pytest.raises(ValueError, match="reserved|invalid"):
+            cs.upsert_monarch_profile(db_path, name, ledger="acme")
+        assert cs.list_monarch_profiles(db_path) == []
+
+    def test_an_existing_name_is_refused_only_when_create_only(self, tmp_path):
+        db_path = tmp_path / "money.db"
+        cs.upsert_monarch_profile(db_path, "acme", ledger="acme")
+        with pytest.raises(cs.KeyExistsError):
+            cs.upsert_monarch_profile(db_path, "acme", create_only=True, ledger="b")
+        _, state = cs.upsert_monarch_profile(db_path, "acme", ledger="b")
+        assert state == "updated"
+
     def test_global_profile_cannot_be_deleted(self, tmp_path):
         db_path = tmp_path / "money.db"
         cs.init_db(db_path)
