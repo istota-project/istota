@@ -2,6 +2,7 @@ import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
 import { render, cleanup, screen, fireEvent, waitFor, within } from '@testing-library/svelte';
 import TransactionRulesCard from './TransactionRulesCard.svelte';
 import {
+  applyTransactionRule,
   deleteTransactionRule,
   getCategories,
   getLedgers,
@@ -16,6 +17,7 @@ import {
 
 vi.mock('$lib/money/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('$lib/money/api')>()),
+  applyTransactionRule: vi.fn(),
   getTransactionRules: vi.fn(),
   getCategories: vi.fn(),
   getTags: vi.fn(),
@@ -184,6 +186,25 @@ describe('TransactionRulesCard', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Edit rule 31' }));
     const dialog = await screen.findByRole('dialog', { name: 'Edit transaction rule' });
     expect((within(dialog).getByLabelText('Keyword') as HTMLInputElement).value).toBe('GITHUB');
+  });
+
+  it('offers to apply a saved rule to the imported transactions it would change', async () => {
+    await mount();
+    vi.mocked(updateTransactionRule).mockResolvedValue({ status: 'ok', rule: FIXTURE[1] });
+    vi.mocked(applyTransactionRule).mockResolvedValue({
+      status: 'ok',
+      rule_id: 31,
+      dry_run: true,
+      in_scope: 14,
+      changed: 14,
+      changes: [],
+      booking: null,
+    });
+    await fireEvent.click(screen.getByRole('button', { name: 'Edit rule 31' }));
+    const editor = await screen.findByRole('dialog', { name: 'Edit transaction rule' });
+    await fireEvent.click(within(editor).getByRole('button', { name: 'Save rule' }));
+    expect(await screen.findByText(/Apply to 14 imported transactions\?/)).toBeTruthy();
+    expect(applyTransactionRule).toHaveBeenCalledWith(31, { dryRun: true });
   });
 
   it('duplicates into a new rule', async () => {

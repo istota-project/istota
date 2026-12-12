@@ -33,6 +33,7 @@
   import { ORIGIN_OPTIONS, describeRule, isTagSkip, matchesSearch } from '$lib/money/rules';
   import { ALL_SCOPES, sourceScopeOptions } from '$lib/money/ruleScopes';
   import RuleSentence from './RuleSentence.svelte';
+  import RuleApplyOffer from './RuleApplyOffer.svelte';
   import TransactionRuleEditor from './TransactionRuleEditor.svelte';
 
   /**
@@ -66,6 +67,8 @@
   let originFilter = $state('');
 
   let editing: { rule: TransactionRule | null; mode: 'new' | 'edit' } | null = $state(null);
+  // The rule just saved, while the offer to apply it to imported rows is open.
+  let offering: TransactionRule | null = $state(null);
   const confirmDelete = createConfirm<TransactionRule>();
 
   // Before the one-time migration the list route returns the old rules
@@ -127,6 +130,7 @@
   async function saved(rule: TransactionRule) {
     editing = null;
     notifySuccess(`Saved rule ${rule.id}`, NOTICE);
+    offering = rule;
     await load();
   }
 
@@ -239,7 +243,7 @@
           <ul class="divided-list">
             {#each visible as rule (rule.id)}
               <li class="rule-row" class:off={!rule.enabled}>
-                <span class="rule-prio num" title="Priority">{rule.priority}</span>
+                <span class="rule-prio caption num" title="Priority">{rule.priority}</span>
                 <button
                   type="button"
                   class="rule-open button-reset"
@@ -288,6 +292,8 @@
     onCategoryCreated={(c) => (categories = [...categories, c])}
   />
 {/if}
+
+<RuleApplyOffer rule={offering} onClose={() => (offering = null)} />
 
 <ConfirmDialog
   bind:open={confirmDelete.open}
@@ -343,8 +349,6 @@
   .rule-prio {
     grid-area: prio;
     text-align: right;
-    font-size: var(--text-xs);
-    color: var(--text-muted);
   }
 
   .rule-open {
