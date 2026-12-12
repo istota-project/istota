@@ -2930,16 +2930,23 @@ async def api_config_monarch_profiles_post(
     request: Request, user_ctx: UserContext = Depends(get_user_config),
     _csrf: None = Depends(verify_origin),
 ):
+    """Create a profile. 409 when the name is taken: create means create."""
     from istota.money import config_store
     body = await request.json()
     name = body.get("name")
-    if not name:
-        return JSONResponse({"status": "error", "error": "name required"}, 400)
+    if not name or not isinstance(name, str):
+        return _error("name required", 400, field="name")
+    try:
+        config_store.check_monarch_profile_name(name)
+    except ValueError as exc:
+        return _error(str(exc), 400, field="name")
     fields = {k: v for k, v in body.items() if k != "name"}
     try:
         prof, state = config_store.upsert_monarch_profile(
-            user_ctx.db_path, name, **fields,
+            user_ctx.db_path, name, create_only=True, **fields,
         )
+    except config_store.KeyExistsError as exc:
+        return _error(str(exc), 409, field="name")
     except ValueError as exc:
         return JSONResponse({"status": "error", "error": str(exc)}, 400)
     return {"status": "ok", "state": state, "profile": prof}

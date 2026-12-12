@@ -1850,6 +1850,25 @@ export async function getMonarchProfiles(): Promise<{
   return apiFetch('/config/monarch/profiles');
 }
 
+/** 409 with `field: 'name'` when the name is taken. */
+export async function createMonarchProfile(
+  fields: MonarchProfileInput & { name: string; ledger: string },
+): Promise<{ status: string; state: string; profile: MonarchProfile }> {
+  return apiFetch('/config/monarch/profiles', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(fields),
+  });
+}
+
+export async function deleteMonarchProfile(
+  name: string,
+): Promise<{ status: string; removed: boolean }> {
+  return apiFetch(`/config/monarch/profiles/${encodeURIComponent(name)}`, {
+    method: 'DELETE',
+  });
+}
+
 /** A key left out is left alone, and so is a null. */
 export async function updateMonarchProfile(
   name: string,

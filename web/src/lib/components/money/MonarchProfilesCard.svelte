@@ -1,10 +1,26 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { Button, Card, EmptyState, Field, FormModal, Input, LoadState, Select } from '@minot/ui';
+  import {
+    Button,
+    Card,
+    ConfirmDialog,
+    EmptyState,
+    Field,
+    FormModal,
+    Input,
+    KebabMenu,
+    LoadState,
+    Select,
+    type KebabItem,
+  } from '@minot/ui';
+  import { createConfirm } from '@minot/ui/ui/confirm.svelte';
   import { createDraft } from '@minot/ui/ui/draft.svelte';
   import { formatList, parseList, parseOptionalInt } from '@minot/ui/ui/parse';
-  import { notifySuccess } from '@minot/ui/stores/notices';
+  import { notifyError, notifySuccess } from '@minot/ui/stores/notices';
   import {
+    ApiError,
+    createMonarchProfile,
+    deleteMonarchProfile,
     getLedgers,
     getMonarchProfiles,
     getMonarchTagFilters,
@@ -45,9 +61,12 @@
   let loaded = $state(false);
   let loadError = $state('');
 
-  let editing: MonarchProfile | null = $state(null);
+  // `undefined` closed, `null` adding, a profile editing it.
+  let editing = $state<MonarchProfile | null | undefined>(undefined);
   let editOpen = $state(false);
+  let newName = $state('');
   let errors: Record<string, string> = $state({});
+  const confirmDelete = createConfirm<MonarchProfile>();
   const draft = createDraft({
     ledger: '',
     lookback_days: '',
@@ -92,6 +111,20 @@
     return names.map((name) => ({ value: name, label: name }));
   });
 
+  function startAdd() {
+    errors = {};
+    newName = '';
+    draft.reset({
+      ledger: ledgers[0] ?? '',
+      lookback_days: '',
+      default_account: '',
+      recategorize_account: '',
+      include: '',
+    });
+    editing = null;
+    editOpen = true;
+  }
+
   function startEdit(profile: MonarchProfile) {
     errors = {};
     draft.reset({
@@ -105,8 +138,90 @@
     editOpen = true;
   }
 
+  /** A 400 naming a field, or the 409 a taken name gets. */
+  function refusalFor(e: unknown): { field: string; message: string } | null {
+    const refusal = fieldError(e);
+    if (refusal) return refusal;
+    if (e instanceof ApiError && e.status === 409 && typeof e.payload?.field === 'string') {
+      return { field: e.payload.field, message: e.message };
+    }
+    return null;
+  }
+
+  async function add() {
+    errors = {};
+    const name = newName.trim();
+    const input: MonarchProfileInput & { name: string; ledger: string } = {
+      name,
+      ledger: draft.value.ledger.trim(),
+    };
+    if (draft.value.lookback_days.trim()) {
+      const days = parseOptionalInt(draft.value.lookback_days, { min: 1 });
+      if (days === undefined || days === null) {
+        errors = { lookback_days: 'Enter a whole number of days, 1 or more.' };
+        return false;
+      }
+      input.lookback_days = days;
+    }
+    if (draft.value.default_account.trim()) {
+      input.default_account = draft.value.default_account.trim();
+    }
+    if (draft.value.recategorize_account.trim()) {
+      input.recategorize_account = draft.value.recategorize_account.trim();
+    }
+
+    try {
+      await createMonarchProfile(input);
+    } catch (e) {
+      const refusal = refusalFor(e);
+      if (refusal) {
+        errors = { [refusal.field]: refusal.message };
+        return false;
+      }
+      throw e;
+    }
+    editing = undefined;
+    const include = (parseList(draft.value.include) ?? []).map((t) => String(t));
+    if (include.length > 0) {
+      try {
+        await replaceMonarchTagFilters(name, { include, exclude: [] });
+      } catch (e) {
+        // The profile exists now, so the form cannot be resubmitted as an add.
+        const reason = e instanceof Error ? e.message : 'the request failed';
+        notifyError(
+          `Added profile ${name}, but its include tags were not saved: ${reason}`,
+          NOTICE,
+        );
+        await load();
+        return;
+      }
+    }
+    notifySuccess(`Added profile ${name}`, NOTICE);
+    await load();
+  }
+
+  async function remove() {
+    const profile = confirmDelete.target;
+    if (!profile) return;
+    try {
+      await deleteMonarchProfile(profile.name);
+      notifySuccess(`Deleted profile ${profile.name}`, NOTICE);
+    } catch (e) {
+      notifyError(e instanceof Error ? e.message : 'Delete failed', NOTICE);
+    }
+    await load();
+  }
+
+  function menu(profile: MonarchProfile): KebabItem[] {
+    return [
+      { label: 'Edit', onSelect: () => startEdit(profile) },
+      { label: 'Delete', danger: true, onSelect: () => confirmDelete.ask(profile) },
+    ];
+  }
+
   async function save() {
     const profile = editing;
+    if (profile === null) return add();
     if (!profile) return;
     errors = {};
     const changed = draft.changed();
@@ -145,7 +260,7 @@
       });
     }
     notifySuccess(`Saved profile ${profile.name}`, NOTICE);
-    editing = null;
+    editing = undefined;
     await load();
   }
 
@@ -158,6 +273,9 @@
   title="Monarch profiles"
   description="Each profile syncs Monarch into one ledger. A blank account or lookback uses the global Monarch setting."
 >
+  {#snippet actions()}
+    <Button variant="primary" size="sm" onclick={startAdd} disabled={!loaded}>Add profile</Button>
+  {/snippet}
   <LoadState scope="card" loading={!loaded} error={loadError} onRetry={load}>
     {#if profiles.length === 0}
       <EmptyState size="sm">No Monarch profiles.</EmptyState>
@@ -168,9 +286,7 @@
           <li class="profile-row">
             <div class="profile-head">
               <h3 class="title-card profile-name">{profile.name}</h3>
-              <Button variant="secondary" size="sm" onclick={() => startEdit(profile)}>
-                Edit {profile.name}
-              </Button>
+              <KebabMenu items={menu(profile)} ariaLabel="Actions for {profile.name}" />
             </div>
             <dl class="kv profile-facts">
               <dt>Ledger</dt>
@@ -228,23 +344,41 @@
   </LoadState>
 </Card>
 
-{#if editing}
+{#if editing !== undefined}
   <FormModal
     bind:open={editOpen}
-    title="Edit {editing.name}"
+    title={editing ? `Edit ${editing.name}` : 'Add Monarch profile'}
     width="440px"
-    canSubmit={draft.dirty}
+    submitLabel={editing ? undefined : 'Add profile'}
+    canSubmit={editing ? draft.dirty : !!newName.trim() && !!draft.value.ledger}
     onSubmit={save}
-    onCancel={() => (editing = null)}
+    onCancel={() => (editing = undefined)}
   >
     <div class="vstack" style:--vstack-gap="var(--space-2)">
+      {#if !editing}
+        <Field
+          label="Name"
+          error={errors.name}
+          description="Letters, digits, - or _, starting with a letter or digit. It cannot be changed later."
+        >
+          <Input
+            bind:value={newName}
+            placeholder="household"
+            monospace
+            autocomplete="off"
+            invalid={!!errors.name}
+          />
+        </Field>
+      {/if}
       <Field label="Ledger" error={errors.ledger}>
         <Select bind:value={draft.value.ledger} options={ledgerOptions} fullWidth />
       </Field>
       <Field
         label="Lookback days"
         error={errors.lookback_days}
-        description={editing.lookback_days === null ? 'Blank uses the global setting.' : undefined}
+        description={!editing || editing.lookback_days === null
+          ? 'Blank uses the global setting.'
+          : undefined}
       >
         <Input
           bind:value={draft.value.lookback_days}
@@ -285,6 +419,17 @@
     </div>
   </FormModal>
 {/if}
+
+<ConfirmDialog
+  bind:open={confirmDelete.open}
+  title="Delete Monarch profile"
+  message="Are you sure you want to delete the profile {confirmDelete.target
+    ?.name}? Monarch stops syncing into the {confirmDelete.target
+    ?.ledger} ledger through it, and entries already booked stay. If no other profile books into that ledger, its Monarch account and category mappings and tag skip rules are removed too."
+  confirmLabel="Delete"
+  confirmVariant="danger"
+  onConfirm={remove}
+/>
 
 <style>
   .profile-row {
