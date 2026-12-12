@@ -184,6 +184,8 @@ CREATE TABLE IF NOT EXISTS money_transactions (
     category_id        INTEGER,
     notes              TEXT,
     tags_json          TEXT NOT NULL DEFAULT '[]',
+    -- The tags a rule supplied; a routing tag outside it is held for review.
+    rule_tags_json     TEXT NOT NULL DEFAULT '[]',
     skip               INTEGER NOT NULL DEFAULT 0,
     skip_ledgers_json  TEXT NOT NULL DEFAULT '[]',
     book_json          TEXT NOT NULL DEFAULT '{}',
