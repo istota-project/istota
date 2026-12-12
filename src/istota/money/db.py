@@ -533,6 +533,74 @@ def get_untraced_synced_count(
     return row["n"] if row else 0
 
 
+def get_recent_source_rows(conn: sqlite3.Connection, *, limit: int = 500) -> list:
+    """Recent synced rows rebuilt as `NormalizedTransaction`s, newest first.
+
+    The rule editor's preview runs an unsaved rule over these, so only what
+    a row stores can be matched: notes, subcategory and type were never kept.
+    No original statement text is stored either, so `description` is the
+    merchant, the same fallback the sync path takes. `raw` carries the
+    `posted_account` and `source` the preview's examples show.
+
+    Rows with neither a source category nor a source account are left out, as
+    the coverage card leaves out untraced rows, and so are recategorized rows
+    and any row whose date or amount does not read back.
+    """
+    from datetime import date
+
+    from istota.money.core.importers.base import NormalizedTransaction
+
+    try:
+        limit = int(limit)
+    except (TypeError, ValueError):
+        raise ValueError("limit must be an integer") from None
+    limit = max(1, min(limit, 5000))
+
+    rows = conn.execute(
+        """
+        SELECT monarch_transaction_id, tags_json, amount, merchant,
+               posted_account, txn_date, src_category, src_account, src_source
+        FROM monarch_synced_transactions
+        WHERE recategorized_at IS NULL
+          AND (src_category IS NOT NULL OR src_account IS NOT NULL)
+        ORDER BY txn_date DESC, id DESC
+        LIMIT ?
+        """,
+        (limit,),
+    ).fetchall()
+    out = []
+    for row in rows:
+        try:
+            txn_date = date.fromisoformat(row["txn_date"] or "")
+        except ValueError:
+            continue
+        amount = row["amount"]
+        if not isinstance(amount, (int, float)):
+            continue
+        try:
+            tags = json.loads(row["tags_json"] or "[]")
+        except ValueError:
+            tags = []
+        if not isinstance(tags, list):
+            tags = []
+        merchant = row["merchant"] or ""
+        out.append(NormalizedTransaction(
+            date=txn_date,
+            amount=amount,
+            payee=merchant,
+            category=row["src_category"] or "",
+            account_name=row["src_account"] or "",
+            tags=[tag for tag in tags if isinstance(tag, str)],
+            source_id=row["monarch_transaction_id"],
+            raw={
+                "posted_account": row["posted_account"],
+                "source": row["src_source"] or "",
+            },
+            description=merchant,
+        ))
+    return out
+
+
 def get_active_monarch_synced_transactions(
     conn: sqlite3.Connection,
     profile: str | None = None,

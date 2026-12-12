@@ -3477,6 +3477,100 @@ async def api_transaction_rules_coverage(
     return payload
 
 
+_PREVIEW_SCAN = 500
+_PREVIEW_EXAMPLES = 10
+
+
+@router.post("/config/transaction-rules/preview")
+async def api_transaction_rules_preview(
+    request: Request,
+    user_ctx: UserContext = Depends(get_user_config),
+    _csrf: None = Depends(verify_origin),
+):
+    """How many recent synced rows an unsaved rule's conditions match.
+
+    Takes the rule as the editor holds it. Only ``source`` and ``conditions``
+    decide a match, so actions are neither required nor checked: the editor
+    previews while the keyword is still being typed. ``enabled`` is ignored
+    too, since the question is what the rule would match. Reads stored rows
+    and writes nothing.
+    """
+    from istota.money import db as money_db
+    from istota.money.core import rules as rule_engine
+
+    if user_ctx.db_path is None:
+        raise HTTPException(500, "money DB not configured for this user")
+    body = await _read_body(request)
+    if body is _BODY_INVALID:
+        return _bad_body()
+    bad = _reject_unknown_rule_keys(body, rule_engine.RULE_V2_FIELDS)
+    if bad is not None:
+        return bad
+    source = body.get("source", "")
+    if not isinstance(source, str):
+        return _error("source must be text", 400, field="source")
+    try:
+        conditions = rule_engine.compile_conditions(body.get("conditions"))
+    except ValueError as exc:
+        return _validation_error(exc)
+    candidate = rule_engine.CompiledRuleV2(
+        rule=rule_engine.RuleV2(
+            id=0, name="", source=source, priority=rule_engine.DEFAULT_PRIORITY,
+            enabled=True, origin="", note="", conditions=conditions, actions=(),
+        ),
+        conditions=conditions,
+    )
+
+    # As the coverage route: `get_db` alone would create an empty file.
+    money_db.init_db(user_ctx.db_path)
+    with money_db.get_db(user_ctx.db_path) as conn:
+        rows = money_db.get_recent_source_rows(conn, limit=_PREVIEW_SCAN)
+    matched = [
+        txn for txn in rows
+        if (not source or txn.raw.get("source") == source)
+        and rule_engine.matches_v2(candidate, txn)
+    ]
+    return {
+        "status": "ok",
+        "matched": len(matched),
+        "scanned": len(rows),
+        "examples": [
+            {
+                "date": txn.date.isoformat(),
+                "payee": txn.payee,
+                "amount": txn.amount,
+                "posted_account": txn.raw.get("posted_account"),
+            }
+            for txn in matched[:_PREVIEW_EXAMPLES]
+        ],
+    }
+
+
+@router.get("/config/transaction-rules/vocabulary")
+async def api_transaction_rules_vocabulary(
+    _user_ctx: UserContext = Depends(get_user_config),
+):
+    """The condition and action vocabularies the rule editor mirrors.
+
+    `get_user_config` is here for the sign-in check it carries.
+    """
+    from istota.money.core import categories, rules as rule_engine
+
+    return {
+        "status": "ok",
+        "fields": list(rule_engine.FIELDS_V2),
+        "string_ops": list(rule_engine.STRING_OPS),
+        "amount_ops": list(rule_engine.AMOUNT_OPS),
+        "ops_by_field": {
+            name: list(ops) for name, ops in rule_engine.OPS_BY_FIELD.items()
+        },
+        "directions": list(rule_engine.DIRECTIONS),
+        "actions": list(rule_engine.ACTION_TYPES),
+        "book_slots": list(rule_engine.BOOK_SLOTS),
+        "kinds": list(categories.KINDS),
+    }
+
+
 # ---------------------------------------------------------------------------
 # Categories and tags
 # ---------------------------------------------------------------------------

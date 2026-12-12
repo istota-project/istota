@@ -1560,6 +1560,171 @@ class TestTransactionRuleCoverage:
         assert resp.status_code == 200
 
 
+def _seed_synced(ctx) -> None:
+    from istota.money.db import get_db, init_db, track_monarch_transactions_batch
+
+    init_db(ctx.db_path)
+    with get_db(ctx.db_path) as conn:
+        track_monarch_transactions_batch(conn, [
+            {"id": "a", "amount": -29.99, "merchant": "ACME CLOUD INC",
+             "txn_date": "2026-07-01", "src_category": "Software",
+             "src_account": "Visa", "src_source": "monarch-api",
+             "posted_account": "Expenses:Uncategorized:Software"},
+            {"id": "b", "amount": -650.0, "merchant": "Acme Cloud Enterprise",
+             "txn_date": "2026-07-03", "src_category": "Software",
+             "src_account": "Checking", "src_source": "monarch-api",
+             "posted_account": "Expenses:Software"},
+            {"id": "c", "amount": -12.0, "merchant": "Corner Cafe",
+             "txn_date": "2026-07-04", "src_category": "Restaurants",
+             "src_account": "Visa", "src_source": "monarch-api",
+             "posted_account": "Expenses:Food"},
+            # Untraced, so never scanned.
+            {"id": "d", "amount": -5.0, "merchant": "ACME CLOUD OLD",
+             "txn_date": "2026-06-01", "posted_account": "Expenses:Old"},
+        ])
+
+
+def _synced_counts(ctx) -> tuple[int, int]:
+    import sqlite3
+
+    conn = sqlite3.connect(ctx.db_path)
+    try:
+        synced = conn.execute("SELECT COUNT(*) FROM monarch_synced_transactions").fetchone()[0]
+        meta = conn.execute("SELECT COUNT(*) FROM schema_meta").fetchone()[0]
+    finally:
+        conn.close()
+    return synced, meta
+
+
+class TestTransactionRulePreview:
+    def test_counts_the_matches_over_stored_rows_and_lists_examples(self, ctx, client):
+        _seed_synced(ctx)
+        resp = client.post(f"{RULES}/preview", json={
+            "source": "",
+            "conditions": [{"field": "description", "op": "contains", "value": "acme cloud"}],
+            "actions": [{"type": "rename", "payee": "Acme Cloud"}],
+        })
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["status"] == "ok"
+        assert body["scanned"] == 3
+        assert body["matched"] == 2
+        assert [e["payee"] for e in body["examples"]] == [
+            "Acme Cloud Enterprise", "ACME CLOUD INC",
+        ]
+        assert body["examples"][0] == {
+            "date": "2026-07-03", "payee": "Acme Cloud Enterprise", "amount": -650.0,
+            "posted_account": "Expenses:Software",
+        }
+
+    def test_every_condition_must_match(self, ctx, client):
+        _seed_synced(ctx)
+        body = client.post(f"{RULES}/preview", json={
+            "source": "",
+            "conditions": [
+                {"field": "description", "op": "contains", "value": "acme cloud"},
+                {"field": "amount", "op": "gt", "value": "500"},
+                {"field": "direction", "op": "is", "value": "debit"},
+            ],
+        }).json()
+        assert body["matched"] == 1
+        assert [e["payee"] for e in body["examples"]] == ["Acme Cloud Enterprise"]
+
+    def test_a_rule_scoped_to_another_source_matches_nothing(self, ctx, client):
+        _seed_synced(ctx)
+        body = client.post(f"{RULES}/preview", json={
+            "source": "monarch-csv",
+            "conditions": [{"field": "category", "op": "iexact", "value": "software"}],
+        }).json()
+        assert (body["matched"], body["scanned"]) == (0, 3)
+
+    def test_actions_are_not_needed_while_the_rule_is_being_written(self, ctx, client):
+        """The editor previews as the keyword is typed, before any action."""
+        _seed_synced(ctx)
+        body = client.post(f"{RULES}/preview", json={
+            "conditions": [{"field": "account", "op": "exact", "value": "Visa"}],
+        }).json()
+        assert body["matched"] == 2
+
+    def test_examples_are_capped_at_ten(self, ctx, client):
+        from istota.money.db import get_db, init_db, track_monarch_transactions_batch
+
+        init_db(ctx.db_path)
+        with get_db(ctx.db_path) as conn:
+            track_monarch_transactions_batch(conn, [
+                {"id": f"t{i}", "amount": -1.0, "merchant": "Shop",
+                 "txn_date": f"2026-07-{i + 1:02d}", "src_category": "Misc"}
+                for i in range(12)
+            ])
+        body = client.post(f"{RULES}/preview", json={
+            "conditions": [{"field": "payee", "op": "exact", "value": "Shop"}],
+        }).json()
+        assert body["matched"] == 12
+        assert len(body["examples"]) == 10
+        assert body["examples"][0]["date"] == "2026-07-12"
+
+    def test_a_fresh_deployment_scans_nothing(self, client):
+        body = client.post(f"{RULES}/preview", json={
+            "conditions": [{"field": "payee", "op": "exact", "value": "Shop"}],
+        }).json()
+        assert (body["status"], body["matched"], body["scanned"], body["examples"]) == (
+            "ok", 0, 0, [],
+        )
+
+    def test_it_writes_nothing(self, ctx, client):
+        _seed_synced(ctx)
+        before = _synced_counts(ctx)
+        client.post(f"{RULES}/preview", json={
+            "conditions": [{"field": "payee", "op": "contains", "value": "acme"}],
+        })
+        assert _synced_counts(ctx) == before
+
+    @pytest.mark.parametrize("conditions, field", [
+        ([], "conditions"),
+        ([{"field": "amount", "op": "between", "value": {"min": "9", "max": "1"}}],
+         "conditions[0].value"),
+        ([{"field": "payee", "op": "exact", "value": "x"},
+          {"field": "nope", "op": "exact", "value": "x"}], "conditions[1].field"),
+    ])
+    def test_a_bad_condition_is_a_400_naming_its_path(self, client, conditions, field):
+        resp = client.post(f"{RULES}/preview", json={"conditions": conditions})
+        assert resp.status_code == 400
+        assert resp.json()["field"] == field
+
+    def test_an_unknown_key_or_a_bad_source_is_a_400(self, client):
+        conditions = [{"field": "payee", "op": "exact", "value": "x"}]
+        assert client.post(f"{RULES}/preview", json={
+            "conditions": conditions, "ledger": "personal",
+        }).status_code == 400
+        resp = client.post(f"{RULES}/preview", json={"conditions": conditions, "source": 3})
+        assert resp.status_code == 400
+        assert resp.json()["field"] == "source"
+
+    def test_the_error_never_echoes_a_value(self, client):
+        resp = client.post(f"{RULES}/preview", json={
+            "conditions": [{"field": "amount", "op": "eq", "value": "Zq7"}],
+        })
+        assert resp.status_code == 400
+        assert "Zq7" not in resp.text
+
+
+class TestTransactionRuleVocabulary:
+    def test_it_mirrors_the_engines_vocabularies(self, client):
+        from istota.money.core import categories, rules
+
+        body = client.get(f"{RULES}/vocabulary").json()
+        assert body["status"] == "ok"
+        assert body["fields"] == list(rules.FIELDS_V2)
+        assert body["string_ops"] == list(rules.STRING_OPS)
+        assert body["amount_ops"] == list(rules.AMOUNT_OPS)
+        assert body["actions"] == list(rules.ACTION_TYPES)
+        assert body["kinds"] == list(categories.KINDS)
+        assert body["ops_by_field"]["type"] == ["exact", "iexact"]
+        assert body["ops_by_field"]["direction"] == ["is"]
+        assert body["directions"] == ["debit", "credit"]
+        assert body["book_slots"] == ["posting", "contra"]
+
+
 class TestTransactionRuleMutationsRequireCsrf:
     """Every mutation carries ``verify_origin``; the reads do not."""
 
@@ -1615,9 +1780,15 @@ class TestTransactionRuleMutationsRequireCsrf:
             "ledger": "personal", "source": "monarch-api", "category": "Groceries",
         }).status_code == 403
 
+    def test_the_rule_preview_is_guarded(self, ctx):
+        assert self._client(ctx).post(f"{RULES}/preview", json={
+            "conditions": [{"field": "payee", "op": "exact", "value": "x"}],
+        }).status_code == 403
+
     def test_the_reads_are_not_blocked(self, ctx):
         blocked = self._client(ctx)
         assert blocked.get(f"{RULES}?ledger=&source=").status_code == 200
+        assert blocked.get(f"{RULES}/vocabulary").status_code == 200
 
 
 @pytest.fixture

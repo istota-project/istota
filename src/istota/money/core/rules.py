@@ -1056,6 +1056,19 @@ def compile_rule_v2(rule: RuleV2) -> CompiledRuleV2:
     return CompiledRuleV2(rule=rule, conditions=tuple(compiled))
 
 
+def compile_conditions(conditions: Any) -> tuple[Condition, ...]:
+    """Validate and compile a submitted condition list alone. Raises `ValueError`.
+
+    For the editor's preview, which matches a rule that may have no actions
+    yet. Errors carry the same `conditions[i]...` paths `validate_rule_v2` gives.
+    """
+    items = _rule_list({"conditions": conditions}, "conditions", "condition", MAX_CONDITIONS)
+    return tuple(
+        _compiled_condition(_normalize_condition(raw, f"conditions[{i}]"))
+        for i, raw in enumerate(items)
+    )
+
+
 def compile_rules_v2_reporting(
     rules: Iterable[RuleV2],
 ) -> tuple[list[CompiledRuleV2], list[int]]:

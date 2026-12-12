@@ -11,6 +11,7 @@ from istota.money.db import (
     get_db,
     get_invoice_schedule_state,
     get_notified_overdue_invoices,
+    get_recent_source_rows,
     get_source_value_coverage,
     get_untraced_synced_count,
     init_db,
@@ -712,6 +713,88 @@ class TestSourceValueCoverage:
         with get_db(db) as conn:
             assert get_source_value_coverage(conn, field="category") == []
             assert get_untraced_synced_count(conn) == 0
+
+
+class TestRecentSourceRows:
+    """The rule editor's preview input: synced rows rebuilt as transactions."""
+
+    def _seed(self, db):
+        with get_db(db) as conn:
+            track_monarch_transactions_batch(conn, [
+                {"id": "a", "amount": -12.5, "merchant": "Corner Cafe",
+                 "txn_date": "2026-07-01", "tags_json": '["Lunch"]',
+                 "src_category": "Restaurants", "src_account": "Visa",
+                 "src_source": "monarch-api",
+                 "posted_account": "Expenses:Food:Restaurants"},
+                {"id": "b", "amount": 40, "merchant": "Refund Co",
+                 "txn_date": "2026-07-05", "src_account": "Checking",
+                 "posted_account": "Income:Refunds"},
+                # Untraced: no source category and no source account.
+                {"id": "c", "amount": -3, "merchant": "Old Shop",
+                 "txn_date": "2026-07-09", "posted_account": "Expenses:Old"},
+            ])
+
+    def test_rows_come_back_newest_first_as_transactions(self, db):
+        from datetime import date
+
+        self._seed(db)
+        with get_db(db) as conn:
+            rows = get_recent_source_rows(conn)
+        assert [r.source_id for r in rows] == ["b", "a"]
+        cafe = rows[1]
+        assert cafe.date == date(2026, 7, 1)
+        assert cafe.amount == -12.5
+        assert cafe.payee == "Corner Cafe"
+        assert cafe.category == "Restaurants"
+        assert cafe.account_name == "Visa"
+        assert cafe.tags == ["Lunch"]
+        assert cafe.raw["posted_account"] == "Expenses:Food:Restaurants"
+        assert cafe.raw["source"] == "monarch-api"
+
+    def test_the_description_falls_back_to_the_merchant(self, db):
+        """No original statement text is stored, so a description condition
+        sees what the sync path's own fallback gives it."""
+        self._seed(db)
+        with get_db(db) as conn:
+            rows = get_recent_source_rows(conn)
+        assert {r.description for r in rows} == {"Corner Cafe", "Refund Co"}
+
+    def test_a_row_with_only_an_account_is_kept_with_an_empty_category(self, db):
+        self._seed(db)
+        with get_db(db) as conn:
+            refund = get_recent_source_rows(conn)[0]
+        assert refund.category == ""
+        assert refund.account_name == "Checking"
+        assert refund.tags == []
+
+    def test_untraced_and_recategorized_rows_are_left_out(self, db):
+        self._seed(db)
+        with get_db(db) as conn:
+            mark_monarch_transaction_recategorized(conn, "b")
+        with get_db(db) as conn:
+            assert [r.source_id for r in get_recent_source_rows(conn)] == ["a"]
+
+    def test_the_limit_bounds_the_list(self, db):
+        self._seed(db)
+        with get_db(db) as conn:
+            assert [r.source_id for r in get_recent_source_rows(conn, limit=1)] == ["b"]
+
+    def test_unreadable_stored_values_do_not_raise(self, db):
+        with get_db(db) as conn:
+            track_monarch_transactions_batch(conn, [
+                {"id": "x", "amount": None, "merchant": None, "txn_date": "not a date",
+                 "src_category": "Misc"},
+                {"id": "y", "amount": -1, "merchant": "Shop", "txn_date": "2026-07-02",
+                 "tags_json": "{not json", "src_category": "Misc"},
+            ])
+        with get_db(db) as conn:
+            rows = get_recent_source_rows(conn)
+        assert [r.source_id for r in rows] == ["y"]
+        assert rows[0].tags == []
+
+    def test_an_empty_table_is_an_empty_list(self, db):
+        with get_db(db) as conn:
+            assert get_recent_source_rows(conn) == []
 
 
 class TestCoverageIsScopedByProfile:
