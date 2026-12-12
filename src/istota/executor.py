@@ -3296,6 +3296,57 @@ def _build_triage_usage_sink(task: "db.Task", config: Config):
     )
 
 
+def build_narrow_completer(
+    config: Config,
+    *,
+    user_id: str,
+    source_type: str,
+    model: str,
+    timeout: float,
+    origin: str,
+    label: str,
+    brain_kind: str | None = None,
+):
+    """A cheap, tool-less classifier completer. Always returns a completer.
+
+    ``build_oneshot_completer`` with the caller's model and timeout; where it
+    answers None (claude_code) this wraps the tool-less ``claude`` CLI path
+    context triage uses, with the model resolved in the CLI's namespace.
+    Either way the spend is a task-less ``task_usage`` row under ``origin``,
+    and ``label`` names the caller in the CLI path's log lines. A failed call
+    returns None; what that means is the caller's.
+
+    Built to be used once: a native provider is closed after its call, so a
+    caller making several calls builds one completer per call.
+    """
+    completer = build_oneshot_completer(
+        config,
+        user_id=user_id,
+        source_type=source_type,
+        brain_kind=brain_kind,
+        timeout=timeout,
+        origin=origin,
+        model=model,
+        close_after_call=True,
+    )
+    if completer is not None:
+        return completer
+
+    sink = _oneshot_usage_sink(
+        config, user_id=user_id, source_type=source_type, origin=origin,
+    )
+
+    def _cli(prompt: str) -> str | None:
+        from .brain.claude_code import cli_model_name
+        from .context import _claude_cli_triage
+
+        return _claude_cli_triage(
+            prompt, cli_model_name(model), timeout, config, sink, label=label,
+        )
+
+    return _cli
+
+
 def build_speech_gate_completer(
     config: Config,
     *,
@@ -3303,46 +3354,15 @@ def build_speech_gate_completer(
     source_type: str,
     brain_kind: str | None = None,
 ):
-    """The speech gate's classifier completer. Always returns a completer.
-
-    ``build_oneshot_completer`` with ``[speech_gate] model`` and
-    ``timeout_seconds``; where it answers None (claude_code) this wraps
-    the tool-less ``claude`` CLI path context triage uses, with the model
-    resolved in the CLI's namespace. Either way the spend is a task-less
-    ``task_usage`` row with ``origin="speech_gate"``. A failed call returns
-    None, which the gate reads as "do not speak".
-    """
+    """The speech gate's classifier completer: ``build_narrow_completer`` with
+    ``[speech_gate] model`` and ``timeout_seconds`` and ``origin="speech_gate"``.
+    A failed call returns None, which the gate reads as "do not speak"."""
     gate = config.speech_gate
-    completer = build_oneshot_completer(
-        config,
-        user_id=user_id,
-        source_type=source_type,
-        brain_kind=brain_kind,
-        timeout=gate.timeout_seconds,
-        origin="speech_gate",
-        model=gate.model,
-        # Built once per unaddressed turn and used once, so nothing else would
-        # close its provider.
-        close_after_call=True,
+    return build_narrow_completer(
+        config, user_id=user_id, source_type=source_type, brain_kind=brain_kind,
+        model=gate.model, timeout=gate.timeout_seconds, origin="speech_gate",
+        label="Speech gate classifier",
     )
-    if completer is not None:
-        return completer
-
-    sink = _oneshot_usage_sink(
-        config, user_id=user_id, source_type=source_type, origin="speech_gate",
-    )
-
-    def _cli(prompt: str) -> str | None:
-        from .brain.claude_code import cli_model_name
-        from .context import _claude_cli_triage
-
-        model = cli_model_name(gate.model)
-        return _claude_cli_triage(
-            prompt, model, gate.timeout_seconds, config, sink,
-            label="Speech gate classifier",
-        )
-
-    return _cli
 
 
 #: Shell startup controls, which ``build_clean_env``'s passthrough loop refuses.
