@@ -1675,7 +1675,8 @@ def _monarch_switch(args, istota_config) -> int:
         "updated",
         f"monarch intake_mode=store cutover={result['cutover']} "
         f"household={result['household']} appended={resync['appended']} "
-        f"removed={resync['removed']} held={resync['held']} excluded={resync['excluded']}",
+        f"removed={resync['removed']} flagged={resync['flagged']} held={resync['held']} "
+        f"excluded={resync['excluded']}",
     )
     for ledger, errors in resync["failed"].items():
         print(f"warning: {ledger} refused its entries: {'; '.join(errors)}", file=sys.stderr)

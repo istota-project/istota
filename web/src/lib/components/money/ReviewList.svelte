@@ -19,7 +19,7 @@
     groupReviewRows,
     heldBookings,
     heldLedgers,
-    heldReasonText,
+    heldLine,
     sourceChangeLines,
     sourceChangeReasons,
     type ReviewGroup,
@@ -219,9 +219,7 @@
                 </span>
               {/if}
               {#each held as booking (booking.ledger)}
-                <span class="caption">
-                  Held for {booking.ledger}: {heldReasonText(booking.reason, booking.ledger)}.
-                </span>
+                <span class="caption">{heldLine(booking)}</span>
               {/each}
               {#each bookingLedgers(row, 'diverged') as ledger (ledger)}
                 <span class="caption">
@@ -277,7 +275,8 @@
                       variant="secondary"
                       disabled={working}
                       onclick={() => onBookInto([row.id], booking.ledger)}
-                      >Book into {booking.ledger}</Button
+                      >{booking.state === 'booked' ? 'Keep in' : 'Book into'}
+                      {booking.ledger}</Button
                     >
                   {/if}
                   <Button

@@ -2454,15 +2454,25 @@ class TestBooksFrom:
         assert studio_state(db_path, ids["recent"]) == ("removed", "")
         assert studio_state(db_path, ids["older"]) == ("removed", "")
 
-    def test_an_entry_booked_before_books_from_was_set_stays(self, db_path):
+    def test_an_entry_booked_before_books_from_was_set_stays_flagged(self, db_path):
         two_routes(db_path)
         studio_tag_rule(db_path)
         ids = boundary_monarch(db_path, studio_payload("m-1", "2026-11-20"))
         assert studio_state(db_path, ids["m-1"]) == ("booked", "")
         config_store.set_ledger_cutover(db_path, "studio", books_from=CUTOVER)
         before = ledger_bytes(db_path)
-        sync(db_path, ids["m-1"])
+        result = sync(db_path, ids["m-1"])
+        assert result.flagged == 1
+        assert studio_state(db_path, ids["m-1"]) == ("booked", "before_books_from")
+        assert "held" in flags(db_path, ids["m-1"])
+        assert ledger_bytes(db_path) == before
+        # Accept does not settle it; Book into keeps the entry and clears it.
+        with get_db(db_path) as conn:
+            intake.accept(conn, [ids["m-1"]], **booking_config(db_path))
+        assert "held" in flags(db_path, ids["m-1"])
+        release(db_path, intake.book_into, [ids["m-1"]])
         assert studio_state(db_path, ids["m-1"]) == ("booked", "")
+        assert "held" not in flags(db_path, ids["m-1"])
         assert ledger_bytes(db_path) == before
 
     def test_the_model_hold_carries_its_reason(self, db_path, tmp_path):

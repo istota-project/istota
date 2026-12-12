@@ -470,8 +470,10 @@ def switch_to_store(ctx, *, cutover=None, dry_run: bool = False, household=None)
     raises `config_store.SwitchRefused` on any failed check, takes the import
     lock, writes the routes, cutovers, include-tag rules, re-scoped rules and
     `intake_mode` in one transaction (`config_store.apply_monarch_switch`),
-    then books every stored row again under the new routes with
-    `sync_rows(regate=True)`. The cutover is on or before today and
+    then books every stored row again under the new routes with `sync_rows`:
+    an entry a route no longer takes comes out, and one a ledger still takes
+    but would not book now (before its cutover, near a legacy entry) stays
+    and is flagged for Review. The cutover is on or before today and
     defaults to today. Raises `MonarchFetchFailed` when the fetch fails and
     `ValueError` with `field` for a bad cutover.
     """
@@ -566,12 +568,12 @@ def switch_to_store(ctx, *, cutover=None, dry_run: bool = False, household=None)
         config = intake_ops.load_config(ctx, rules=False)
         with get_db(ctx.db_path) as conn:
             ids = [r[0] for r in conn.execute("SELECT id FROM money_transactions ORDER BY id")]
-            booking = intake.sync_rows(conn, ids, regate=True, **config)
+            booking = intake.sync_rows(conn, ids, **config)
     logger.info(
-        "money_monarch_switch_applied rows=%d appended=%d removed=%d held=%d excluded=%d "
-        "failed_ledgers=%d",
-        len(ids), booking.appended, booking.removed, booking.held, booking.excluded,
-        len(booking.failed),
+        "money_monarch_switch_applied rows=%d appended=%d removed=%d flagged=%d held=%d "
+        "excluded=%d failed_ledgers=%d",
+        len(ids), booking.appended, booking.removed, booking.flagged, booking.held,
+        booking.excluded, len(booking.failed),
     )
     return {
         "status": "ok", "dry_run": False, "intake_mode": "store", "cutover": cutover,

@@ -294,4 +294,33 @@ describe('ReviewList', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Leave 2 out of studio' }));
     expect(handlers.onLeaveOut).toHaveBeenLastCalledWith([15, 16], 'studio');
   });
+
+  it('offers Keep in or Leave out for an entry booked before the cutover', async () => {
+    const booked = importedRow({
+      id: 21,
+      description: 'EXAMPLE HOSTING 9',
+      review_flags: ['held'],
+      tags: ['business'],
+      bookings: [
+        {
+          ledger: 'studio',
+          state: 'booked',
+          reason: 'before_books_from',
+          entry_id: 'abc123',
+          posting_account: 'Expenses:Software',
+          contra_account: 'Liabilities:Studio:Card',
+          booked_at: '2026-12-01T00:00:00Z',
+        },
+      ],
+    });
+    render(ReviewList, { rows: [booked], ...handlers });
+    const heldGroup = section('Held for a ledger');
+    expect(
+      within(heldGroup).getByText("Booked in studio, though dated before studio's cutover."),
+    ).toBeTruthy();
+    await fireEvent.click(within(heldGroup).getByRole('button', { name: 'Keep in studio' }));
+    expect(handlers.onBookInto).toHaveBeenLastCalledWith([21], 'studio');
+    await fireEvent.click(within(heldGroup).getByRole('button', { name: 'Leave out of studio' }));
+    expect(handlers.onLeaveOut).toHaveBeenLastCalledWith([21], 'studio');
+  });
 });

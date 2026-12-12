@@ -743,32 +743,39 @@ class TestSwitchSyncsStoredRowsAgain:
         resync = result["resync"]
         assert resync["rows"] == 4
         assert resync["current"] == {"studio": {"booked": 4}}
-        assert resync["would"]["studio"] == {"remove": 3, "held": 1, "excluded": 1}
+        # Only the row studio's route no longer takes comes out; the two
+        # business rows before the cutover stay booked and are flagged.
+        assert resync["would"]["studio"] == {"remove": 1, "flagged": 2}
         assert resync["would"]["household"] == {"append": 4}
         assert len(ledger_entries(ctx.ledgers[0]["path"])) == 4
 
-    def test_the_apply_takes_out_what_studio_no_longer_takes(self, ctx, db_path):
+    def test_the_apply_takes_out_only_what_studio_no_longer_takes(self, ctx, db_path):
         result = switch(ctx, [payload("m-1")])
         ids = self._ids(db_path)
         states = bookings(db_path)
         # Not business: out of studio, into household.
         assert states[(ids["Corner Bakery Example"], "studio")] == ("removed", "")
-        # Business, before the cutover: out of studio, held in the grace
-        # window and excluded before it, as a row imported now would be.
-        assert states[(ids["Sample Software Co"], "studio")] == ("held", "before_books_from")
-        assert states[(ids["Example Hosting"], "studio")] == ("excluded", "before_books_from")
-        # Business, on the cutover: stays where it is.
-        assert states[(ids["Example Domains"], "studio")][0] == "booked"
+        # Business, before the cutover: the entry stays, with the reason a
+        # row imported now would be held for, so Review can show it.
+        assert states[(ids["Sample Software Co"], "studio")] == ("booked", "before_books_from")
+        assert states[(ids["Example Hosting"], "studio")] == ("booked", "before_books_from")
+        # Business, on the cutover: stays where it is, unflagged.
+        assert states[(ids["Example Domains"], "studio")] == ("booked", "")
         for row_id in ids.values():
             assert states[(row_id, "household")][0] == "booked"
         studio_entries = ledger_entries(ctx.ledgers[0]["path"])
-        assert [e.payee for e in studio_entries] == ["Example Domains"]
+        assert sorted(e.payee for e in studio_entries) == [
+            "Example Domains", "Example Hosting", "Sample Software Co",
+        ]
         assert len(ledger_entries(ctx.ledgers[1]["path"])) == 4
-        held = next(r for r in stored(db_path) if r["id"] == ids["Sample Software Co"])
-        assert "held" in json.loads(held["review_flags_json"])
-        assert result["resync"]["removed"] == 3
+        rows = {r["id"]: r for r in stored(db_path)}
+        for name in ("Sample Software Co", "Example Hosting"):
+            assert "held" in json.loads(rows[ids[name]]["review_flags_json"])
+        assert "held" not in json.loads(rows[ids["Example Domains"]]["review_flags_json"])
+        assert result["resync"]["removed"] == 1
+        assert result["resync"]["flagged"] == 2
 
-    def test_a_later_sync_leaves_the_regated_rows_as_they_are(self, ctx, db_path):
+    def test_a_later_sync_leaves_the_switched_rows_as_they_are(self, ctx, db_path):
         from istota.money.core import intake
 
         switch(ctx, [payload("m-1")])
@@ -777,7 +784,104 @@ class TestSwitchSyncsStoredRowsAgain:
         with get_db(db_path) as conn:
             result = intake.sync_rows(conn, list(self._ids(db_path).values()), **config)
         assert bookings(db_path) == before
-        assert (result.appended, result.removed) == (0, 0)
+        assert (result.appended, result.removed, result.flagged) == (0, 0, 0)
+
+    def test_leave_out_and_book_into_settle_a_flagged_entry(self, ctx, db_path):
+        from istota.money.core import intake
+
+        switch(ctx, [payload("m-1")])
+        ids = self._ids(db_path)
+        config = intake_ops.load_config(ctx, rules=False)
+        with get_db(db_path) as conn:
+            intake.leave_out(conn, [ids["Example Hosting"]], "studio", **config)
+            intake.book_into(conn, [ids["Sample Software Co"]], "studio", **config)
+        states = bookings(db_path)
+        assert states[(ids["Example Hosting"], "studio")] == ("removed", "")
+        assert states[(ids["Sample Software Co"], "studio")] == ("booked", "")
+        rows = {r["id"]: r for r in stored(db_path)}
+        assert "held" not in json.loads(rows[ids["Sample Software Co"]]["review_flags_json"])
+        assert sorted(e.payee for e in ledger_entries(ctx.ledgers[0]["path"])) == [
+            "Example Domains", "Sample Software Co",
+        ]
+
+
+class TestSwitchKeepsWhatALedgerHolds:
+    """Nothing leaves a ledger at the switch unless its new route no longer
+    takes it: an entry booked deliberately before the cutover stays, flagged."""
+
+    def _commit(self, ctx, db_path, rows, name="Transactions.csv"):
+        from .fullview_export import write_fullview_csv
+
+        staged = intake_ops.stage(ctx, write_fullview_csv(db_path.parent / name, rows))
+        intake_ops.commit(ctx, staged["batch_id"], framework_config=None, user_id="alice")
+
+    def test_a_business_ledger_keeps_its_entries_and_flags_them(self, db_path):
+        from istota.money.core import intake
+
+        from .fullview_export import Row
+
+        studio_profile(db_path)
+        map_card(db_path)
+        ctx = make_ctx(db_path)
+        config_store.replace_ledger_routes(db_path, [
+            {"ledger": "household", "takes": "all"},
+            {"ledger": "studio", "takes": "tagged", "tag": "business",
+             "default_contra": "Assets:Studio:Checking"},
+        ], known_ledgers=["household", "studio"])
+        config_store.create_import_account(
+            db_path, source=FULLVIEW, source_account=STUDIO_CARD, label="Studio card",
+            ledgers={"studio": STUDIO_CONTRA, "household": "Liabilities:Example:Studio"},
+            business=True,
+        )
+        config_store.create_import_account(
+            db_path, source=FULLVIEW, source_account=EVERYDAY_FILE_CARD, label="Everyday",
+            ledgers={"studio": "Liabilities:Studio:Everyday", "household": HOUSEHOLD_CONTRA},
+        )
+        self._commit(ctx, db_path, [
+            Row("Example Hosting", _fullview_date(days_ago(90)), "Business & services",
+                "Software", "EXPENSE", STUDIO_CARD, "-9.00"),
+            Row("Example Print Shop", _fullview_date(days_ago(10)), "Shopping", "Office",
+                "EXPENSE", EVERYDAY_FILE_CARD, "-40.00"),
+        ])
+        ids = {r["src_payee"]: r["id"] for r in stored(db_path)}
+        config = intake_ops.load_config(ctx, rules=False)
+        with get_db(db_path) as conn:
+            # The user says the print shop was for the studio.
+            intake.reclassify(conn, ids["Example Print Shop"], {"tags": ["business"]}, **config)
+        assert bookings(db_path)[(ids["Example Print Shop"], "studio")] == ("booked", "")
+        assert bookings(db_path)[(ids["Example Hosting"], "studio")] == ("booked", "")
+        studio_before = ctx.ledgers[1]["path"].read_bytes()
+
+        switch(ctx, [payload("m-1")], cutover=date.today().isoformat())
+
+        states = bookings(db_path)
+        for name in ("Example Hosting", "Example Print Shop"):
+            assert states[(ids[name], "studio")] == ("booked", "before_books_from")
+            flagged = next(r for r in stored(db_path) if r["id"] == ids[name])
+            assert "held" in json.loads(flagged["review_flags_json"])
+        assert ctx.ledgers[1]["path"].read_bytes() == studio_before
+
+    def test_a_single_ledger_user_loses_nothing(self, db_path):
+        from .fullview_export import Row
+
+        studio_profile(db_path, name="main", ledger="household")
+        map_card(db_path)
+        ctx = make_ctx(db_path, ledgers=ledgers(db_path, ("Household",)))
+        config_store.create_import_account(
+            db_path, source=FULLVIEW, source_account=EVERYDAY_FILE_CARD, label="Everyday",
+            ledgers={"household": HOUSEHOLD_CONTRA},
+        )
+        self._commit(ctx, db_path, [
+            Row("Corner Bakery Example", _fullview_date(days_ago(5)), "Food", "Groceries",
+                "EXPENSE", EVERYDAY_FILE_CARD, "-12.34"),
+            Row("Example Hardware", _fullview_date(days_ago(90)), "Shopping", "Home",
+                "EXPENSE", EVERYDAY_FILE_CARD, "-30.00"),
+        ])
+        before = ctx.ledgers[0]["path"].read_bytes()
+        result = switch(ctx, [payload("m-1")], cutover=date.today().isoformat())
+        assert result["resync"]["removed"] == 0
+        assert {state for (_, ledger), (state, _) in bookings(db_path).items()} == {"booked"}
+        assert ctx.ledgers[0]["path"].read_bytes() == before
 
 
 # -----------------------------------------------------------------------------

@@ -50,7 +50,7 @@ export const REVIEW_GROUPS: { key: ReviewGroupKey; title: string; note: string }
   {
     key: 'held',
     title: 'Held for a ledger',
-    note: 'These wait before booking into a ledger. Book into books them there; Leave out keeps them out of it for good.',
+    note: 'These wait before booking into a ledger, or are in one it would not take them into now. Book into books or keeps them there; Leave out takes them out of it for good.',
   },
   {
     key: 'model_unsure',
@@ -137,8 +137,15 @@ export function bookingLedgers(row: ImportedTransaction, state: BookingState): s
   return row.bookings.filter((b) => b.state === state).map((b) => b.ledger);
 }
 
+/**
+ * The bookings that wait on the user for a ledger: held ones, and booked
+ * ones carrying a reason, which are in the ledger though it would not take
+ * them now (booked before its cutover, or near an old Monarch entry).
+ */
 export function heldBookings(row: ImportedTransaction): ImportedBooking[] {
-  return row.bookings.filter((b) => b.state === 'held');
+  return row.bookings.filter(
+    (b) => b.state === 'held' || (b.state === 'booked' && b.reason !== ''),
+  );
 }
 
 /** The account as a person reads it: its label, else the source's name for it, else its id. */
@@ -158,6 +165,28 @@ export function heldReasonText(reason: BookingReason, ledger: string): string {
     default:
       return 'waiting for you';
   }
+}
+
+/** Why a booked entry is flagged, in a few words that finish "Booked in <ledger>, though …". */
+function bookedReasonText(reason: BookingReason, ledger: string): string {
+  switch (reason) {
+    case 'before_books_from':
+      return `dated before ${ledger}'s cutover`;
+    case 'possible_legacy_duplicate':
+      return 'the old Monarch sync may have booked it there already';
+    case 'model_tag':
+      return 'only the classifier sent it there';
+    default:
+      return 'it needs a look';
+  }
+}
+
+/** The line under a row for one of its `heldBookings`. */
+export function heldLine(booking: ImportedBooking): string {
+  if (booking.state === 'booked') {
+    return `Booked in ${booking.ledger}, though ${bookedReasonText(booking.reason, booking.ledger)}.`;
+  }
+  return `Held for ${booking.ledger}: ${heldReasonText(booking.reason, booking.ledger)}.`;
 }
 
 /** Only the classifier's hold is released by Accept; the others need Book into. */
