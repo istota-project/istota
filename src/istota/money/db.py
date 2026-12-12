@@ -146,6 +146,73 @@ CREATE TABLE IF NOT EXISTS invoice_lines (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_invoice_lines_one_active
     ON invoice_lines(entry_uid) WHERE active = 1;
+
+-- The transaction store (`core/intake.py`). One batch per uploaded file; a
+-- staged batch holds its parsed rows apart from the store until commit.
+CREATE TABLE IF NOT EXISTS money_import_batches (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    source        TEXT NOT NULL,
+    filename      TEXT NOT NULL DEFAULT '',
+    sha256        TEXT NOT NULL,
+    state         TEXT NOT NULL,               -- staged | committed | undone
+    model_state   TEXT NOT NULL DEFAULT '',    -- '' | pending | running | done | failed
+    counts_json   TEXT NOT NULL DEFAULT '{}',
+    created_at    TEXT NOT NULL,
+    committed_at  TEXT
+);
+CREATE TABLE IF NOT EXISTS money_import_staged_rows (
+    batch_id  INTEGER NOT NULL REFERENCES money_import_batches(id) ON DELETE CASCADE,
+    n         INTEGER NOT NULL,
+    raw_json  TEXT NOT NULL,
+    PRIMARY KEY (batch_id, n)
+);
+CREATE TABLE IF NOT EXISTS money_transactions (
+    id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+    batch_id           INTEGER NOT NULL REFERENCES money_import_batches(id),
+    source             TEXT NOT NULL,
+    source_account     TEXT NOT NULL,
+    txn_date           TEXT NOT NULL,
+    amount             TEXT NOT NULL,          -- decimal string, two places
+    description        TEXT NOT NULL,
+    src_category       TEXT NOT NULL DEFAULT '',
+    src_subcategory    TEXT NOT NULL DEFAULT '',
+    src_type           TEXT NOT NULL DEFAULT '',
+    raw_json           TEXT NOT NULL DEFAULT '{}',
+    fingerprint        TEXT NOT NULL,
+    occurrence         INTEGER NOT NULL,
+    payee              TEXT,
+    category_id        INTEGER,
+    notes              TEXT,
+    tags_json          TEXT NOT NULL DEFAULT '[]',
+    skip               INTEGER NOT NULL DEFAULT 0,
+    skip_ledgers_json  TEXT NOT NULL DEFAULT '[]',
+    book_json          TEXT NOT NULL DEFAULT '{}',
+    class_method       TEXT NOT NULL DEFAULT 'none',
+    rule_ids_json      TEXT NOT NULL DEFAULT '[]',
+    model_state        TEXT NOT NULL DEFAULT '',
+    model_json         TEXT NOT NULL DEFAULT '{}',
+    review_flags_json  TEXT NOT NULL DEFAULT '[]',
+    confirmed_at       TEXT,
+    created_at         TEXT NOT NULL,
+    updated_at         TEXT NOT NULL,
+    UNIQUE (fingerprint, occurrence)
+);
+CREATE INDEX IF NOT EXISTS idx_money_transactions_account_date
+    ON money_transactions(source_account, txn_date);
+CREATE INDEX IF NOT EXISTS idx_money_transactions_model
+    ON money_transactions(model_state) WHERE model_state IN ('pending', 'failed');
+CREATE TABLE IF NOT EXISTS money_bookings (
+    transaction_id  INTEGER NOT NULL REFERENCES money_transactions(id) ON DELETE CASCADE,
+    ledger          TEXT NOT NULL,            -- lowercased
+    entry_id        TEXT,                     -- the entry's id: metadata; NULL while held
+    posting_account TEXT,
+    contra_account  TEXT,
+    state           TEXT NOT NULL,            -- booked | held | removed | diverged
+    booked_at       TEXT,
+    updated_at      TEXT NOT NULL,
+    PRIMARY KEY (transaction_id, ledger)
+);
+CREATE INDEX IF NOT EXISTS idx_money_bookings_entry ON money_bookings(entry_id);
 """
 
 
