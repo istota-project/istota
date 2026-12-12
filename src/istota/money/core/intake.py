@@ -1532,18 +1532,31 @@ def _near_legacy_entry(
     conn: sqlite3.Connection, row: Mapping, profile: str, contra: str,
 ) -> bool:
     """A legacy booking of `profile` on `contra`, same absolute amount, within
-    three days: the same purchase, already in the ledger by the old path."""
+    three days: the same purchase, already in the ledger by the old path.
+
+    For a Monarch row, a legacy booking whose own id is stored is left out:
+    that stored row accounts for it (adopted, or a re-creation the user
+    decided on), so it says nothing about this one.
+    """
     window = (f"-{DUPLICATE_WINDOW_DAYS} days", f"+{DUPLICATE_WINDOW_DAYS} days")
-    found = conn.execute(
-        "SELECT 1 FROM monarch_synced_transactions "
-        "WHERE profile = ? AND recategorized_at IS NULL AND contra_account = ? "
-        "AND amount IS NOT NULL AND abs(abs(amount) - ?) < 0.005 "
-        "AND txn_date IS NOT NULL "
-        "AND date(txn_date) BETWEEN date(?, ?) AND date(?, ?) LIMIT 1",
-        (profile, contra, float(abs(Decimal(str(row["amount"])))),
-         row["txn_date"], window[0], row["txn_date"], window[1]),
-    ).fetchone()
-    return found is not None
+    sql = (
+        "SELECT 1 FROM monarch_synced_transactions m "
+        "WHERE m.profile = ? AND m.recategorized_at IS NULL AND m.contra_account = ? "
+        "AND m.amount IS NOT NULL AND abs(abs(m.amount) - ?) < 0.005 "
+        "AND m.txn_date IS NOT NULL "
+        "AND date(m.txn_date) BETWEEN date(?, ?) AND date(?, ?)"
+    )
+    params: list[Any] = [
+        profile, contra, float(abs(Decimal(str(row["amount"])))),
+        row["txn_date"], window[0], row["txn_date"], window[1],
+    ]
+    if row["source_id"]:
+        sql += (
+            " AND NOT EXISTS (SELECT 1 FROM money_transactions t"
+            " WHERE t.source = ? AND t.source_id = m.monarch_transaction_id)"
+        )
+        params.append(MONARCH_SOURCE)
+    return conn.execute(sql + " LIMIT 1", params).fetchone() is not None
 
 
 def _grace_days(route: Mapping) -> int:
@@ -1568,8 +1581,10 @@ def _booking_gate(
     In order: the legacy sync's own entry for this Monarch id (any date);
     released by the user (`book_into_json`), which books; dated before the
     ledger's `books_from`, held within the grace (the adopted profile's
-    lookback plus the duplicate window) and excluded before it; a row with no
-    Monarch id near a legacy entry; the model's routing tag. The first four
+    lookback plus the duplicate window) and excluded before it; a row near a
+    legacy entry (a Fidelity row, or a Monarch id the legacy sync never
+    booked, which is how a transaction Monarch re-created looks); the
+    model's routing tag. The first four
     do not read `class_method` or `confirmed_at`, so a reclassify or an
     accept releases none of them.
     """
@@ -1585,7 +1600,7 @@ def _booking_gate(
         grace_start = date.fromisoformat(books_from) - timedelta(days=_grace_days(route))
         state = "held" if row["txn_date"] >= grace_start.isoformat() else "excluded"
         return _Gate(state, "before_books_from")
-    if profile and not row["source_id"]:
+    if profile:
         fallback = (
             ((account or {}).get("ledgers") or {}).get(ledger) or route.get("default_contra") or ""
         )
@@ -2996,6 +3011,8 @@ def decide_duplicate(
     Monarch re-created under a new id, `book` is "Keep both" (the old row's
     `source_missing` flag goes too) and `replace` is "Use the new one": the
     new row books and the old one is skipped, which takes its entries out.
+    A legacy booking the old row held moves to the new row as it is, so the
+    new row does not book beside the legacy sync's entry.
     """
     if decision not in DUPLICATE_DECISIONS:
         raise with_field(
@@ -3039,6 +3056,7 @@ def decide_duplicate(
             if old is not None:
                 if decision == "replace":
                     _skip_for_user(conn, replaced_id, now)
+                    _carry_legacy_bookings(conn, replaced_id, txn_id, now)
                 else:
                     kept = [flag for flag in _json_list(old[0]) if flag != "source_missing"]
                     conn.execute(
@@ -3050,6 +3068,26 @@ def decide_duplicate(
     return _sync(
         conn, synced, ledgers=ledgers, routes=routes, accounts=accounts, categories=categories,
     )
+
+
+def _carry_legacy_bookings(
+    conn: sqlite3.Connection, old_id: int, new_id: int, now: str,
+) -> None:
+    """Move the old row's `legacy` bookings to the row that replaces it: the
+    legacy entry is the same transaction, and nothing in the store owns it."""
+    for (ledger,) in conn.execute(
+        "SELECT ledger FROM money_bookings WHERE transaction_id = ? AND state = 'legacy'",
+        (old_id,),
+    ).fetchall():
+        conn.execute(
+            "DELETE FROM money_bookings WHERE transaction_id = ? AND ledger = ?",
+            (new_id, ledger),
+        )
+        conn.execute(
+            "UPDATE money_bookings SET transaction_id = ?, updated_at = ?"
+            " WHERE transaction_id = ? AND ledger = ?",
+            (new_id, now, old_id, ledger),
+        )
 
 
 def _skip_for_user(conn: sqlite3.Connection, txn_id: int, now: str) -> None:

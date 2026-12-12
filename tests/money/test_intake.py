@@ -2539,6 +2539,51 @@ class TestPossibleLegacyDuplicate:
         }
 
 
+class TestRecreatedBesideALegacyEntry:
+    """Monarch re-creates a transaction the legacy sync booked: the new id has
+    no legacy row of its own, and must not book beside the legacy entry."""
+
+    def test_a_new_id_near_a_legacy_entry_is_held(self, db_path):
+        boundary(db_path)
+        studio_tag_rule(db_path)
+        # The legacy sync booked m-old after the cutover; Monarch re-created
+        # it as m-new before the first store sync, so m-old is never stored.
+        legacy_synced(db_path, "m-old", date="2026-12-05")
+        ledger_files(db_path)
+        before = ledger_path(db_path, "studio").read_bytes()
+        ids = boundary_monarch(db_path, studio_payload("m-new", "2026-12-05"))
+        assert studio_state(db_path, ids["m-new"]) == ("held", "possible_legacy_duplicate")
+        assert "held" in flags(db_path, ids["m-new"])
+        assert bookings(db_path, ids["m-new"])["household"]["state"] == "booked"
+        assert ledger_path(db_path, "studio").read_bytes() == before
+
+    def test_use_the_new_one_carries_the_legacy_booking_over(self, db_path):
+        boundary(db_path)
+        studio_tag_rule(db_path)
+        legacy_synced(db_path, "m-old", date="2026-12-05")
+        ids = boundary_monarch(db_path, studio_payload("m-old", "2026-12-05"))
+        assert studio_state(db_path, ids["m-old"]) == ("legacy", "")
+        before = ledger_path(db_path, "studio").read_bytes()
+        # Monarch returns the same transaction under a new id only.
+        ingest(db_path, monarch_rows(studio_payload("m-new", "2026-12-05")))
+        new_id = next(r["id"] for r in stored(db_path) if r["source_id"] == "m-new")
+        assert "possible_duplicate" in flags(db_path, new_id)
+        with get_db(db_path) as conn:
+            intake.decide_duplicate(conn, new_id, "replace", **booking_config(db_path))
+        legacy = bookings(db_path, new_id)["studio"]
+        assert (legacy["state"], legacy["entry_id"]) == ("legacy", None)
+        assert legacy["posting_account"] == "Expenses:Software"
+        assert "studio" not in bookings(db_path, ids["m-old"])
+        assert ledger_path(db_path, "studio").read_bytes() == before
+        assert set(imported_entries(db_path, "household")) == {f"{MONARCH}:{new_id}"}
+        # Later passes leave the carried booking alone.
+        with get_db(db_path) as conn:
+            intake.sync_rows(conn, [new_id, ids["m-old"]], **booking_config(db_path))
+        assert studio_state(db_path, new_id) == ("legacy", "")
+        assert ledger_path(db_path, "studio").read_bytes() == before
+        check_clean(db_path, *LEDGERS)
+
+
 class TestReclassifyPreviewAtTheBoundary:
     def test_legacy_and_excluded_ledgers_are_shown_as_such(self, db_path):
         boundary(db_path)
