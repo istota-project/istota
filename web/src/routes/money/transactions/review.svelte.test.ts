@@ -19,6 +19,8 @@ vi.mock('$lib/money/api', async (original) => ({
   getTags: vi.fn(),
   getLedgers: vi.fn(),
   previewImportedTransaction: vi.fn(),
+  getInvoiceCandidates: vi.fn(),
+  linkInvoicePayment: vi.fn(),
 }));
 vi.mock('@minot/ui/stores/notices', () => ({
   notifyError: vi.fn(),
@@ -31,9 +33,11 @@ import {
   getCategories,
   getImportedSummary,
   getImportedTransaction,
+  getInvoiceCandidates,
   getLedgers,
   getTags,
   getTransactions,
+  linkInvoicePayment,
   previewImportedTransaction,
 } from '$lib/money/api';
 import { selectedAccount, selectedYear, filterText } from '$lib/money/stores/transactions';
@@ -165,5 +169,70 @@ describe('transactions review entry points', () => {
     await openRowMenu('Hand entry');
     expect(await screen.findByRole('menuitem', { name: 'Edit transaction' })).toBeTruthy();
     expect(screen.queryByRole('menuitem', { name: 'Classify…' })).toBeNull();
+  });
+});
+
+describe('invoice payments', () => {
+  function income(over: { id: string; payee: string; paid_invoice: string | null }) {
+    return {
+      date: '2026-12-01',
+      flag: '*',
+      narration: 'Consulting',
+      account: 'Income:Consulting',
+      position: '-1500.00 USD',
+      imported_id: null,
+      ...over,
+    };
+  }
+
+  beforeEach(() => {
+    vi.mocked(getTransactions).mockResolvedValue({
+      status: 'ok',
+      transactions: [
+        income({ id: 'entry-3', payee: 'Northwind', paid_invoice: null }),
+        income({ id: 'entry-4', payee: 'Globex', paid_invoice: 'INV-000007' }),
+      ],
+      total: 2,
+      page: 1,
+      per_page: 100,
+    });
+    vi.mocked(getInvoiceCandidates).mockResolvedValue({
+      status: 'ok',
+      credit: {
+        ledger_txn_id: 'entry-3',
+        date: '2026-12-01',
+        amount: 1500,
+        payee: 'Northwind',
+        account: 'Assets:Bank:Checking',
+      },
+      paid_invoice: null,
+      invoices: [
+        {
+          invoice_number: 'INV-000010',
+          client: 'Northwind',
+          date: '2026-11-20',
+          total: 1500,
+          fits: true,
+        },
+      ],
+    });
+    vi.mocked(linkInvoicePayment).mockResolvedValue();
+  });
+
+  it('links an unpaid income entry to the invoice it paid', async () => {
+    mount();
+    expect(await screen.findByText('Paid INV-000007')).toBeTruthy();
+    await openRowMenu('Northwind');
+    await fireEvent.click(await screen.findByRole('menuitem', { name: 'Mark as payment for…' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Mark as payment for…' });
+    await fireEvent.click(await within(dialog).findByRole('button', { name: 'Mark paid' }));
+    await waitFor(() => expect(linkInvoicePayment).toHaveBeenCalledWith('INV-000010', 'entry-3'));
+  });
+
+  it('does not offer it on an entry that already paid an invoice', async () => {
+    mount();
+    await openRowMenu('Globex');
+    expect(await screen.findByRole('menuitem', { name: 'Edit transaction' })).toBeTruthy();
+    expect(screen.queryByRole('menuitem', { name: 'Mark as payment for…' })).toBeNull();
   });
 });

@@ -31,6 +31,7 @@
   import VoidInvoiceDialog from '$lib/components/money/VoidInvoiceDialog.svelte';
   import GenerateInvoicesDialog from '$lib/components/money/GenerateInvoicesDialog.svelte';
   import ManualInvoiceDialog from '$lib/components/money/ManualInvoiceDialog.svelte';
+  import PaymentLinkDialog from '$lib/components/money/PaymentLinkDialog.svelte';
   import { createTableSort, sortRows } from '@minot/ui/ui/tableSort.svelte';
   import { billingStatusVariant } from '$lib/money/status';
   import { workExportItems } from '$lib/money/workExport';
@@ -136,6 +137,11 @@
       items.push({ label: 'Mark pending', onSelect: () => handleMarkPending(inv), disabled: busy });
     } else {
       items.push({ label: 'Mark paid', onSelect: () => handleMarkPaid(inv), disabled: busy });
+      items.push({
+        label: 'Match payment…',
+        onSelect: () => (matching = inv.invoice_number),
+        disabled: busy,
+      });
     }
     items.push(previewItem(inv));
     items.push({
@@ -160,6 +166,18 @@
   }
 
   let voiding: InvoiceRow | null = $state(null);
+  let matching: string | null = $state(null);
+
+  function afterMatch() {
+    matching = null;
+    load();
+  }
+
+  function paymentSummary(inv: InvoiceRow): string {
+    const p = inv.payment;
+    if (!p) return '';
+    return `${formatDate(p.date)} — ${p.payee || '(no payee)'} — $${formatAmount(p.amount)}`;
+  }
   let generateOpen = $state(false);
   let manualOpen = $state(false);
 
@@ -391,6 +409,13 @@
                     uppercase={false}
                     title="Settled automatically by bank sync">synced</Badge
                   >
+                {:else if inv.payment}
+                  <Badge
+                    size="sm"
+                    tone="subtle"
+                    uppercase={false}
+                    title={`Linked to the credit of ${paymentSummary(inv)}`}>linked</Badge
+                  >
                 {/if}
               </span>
             {/if}
@@ -419,6 +444,12 @@
         </div>
         {#if isExpanded}
           <div class="record-detail">
+            {#if inv.payment}
+              <div class="record-detail-row">
+                <span class="detail-desc">Paid by {paymentSummary(inv)}</span>
+                <span class="detail-note caption">{inv.payment.account}</span>
+              </div>
+            {/if}
             {#if detailsLoading.has(key)}
               <div class="record-detail-row"><span class="detail-desc">Loading...</span></div>
             {:else if detailsCache.has(key)}
@@ -461,6 +492,14 @@
     paid={voiding.status === 'paid'}
     onVoided={afterVoid}
     onCancel={() => (voiding = null)}
+  />
+{/if}
+
+{#if matching}
+  <PaymentLinkDialog
+    target={{ kind: 'invoice', invoiceNumber: matching }}
+    onLinked={afterMatch}
+    onClose={() => (matching = null)}
   />
 {/if}
 

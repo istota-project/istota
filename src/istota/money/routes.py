@@ -269,6 +269,34 @@ def _with_imported_ids(user_ctx: UserContext, ledger_name: str | None, rows: lis
     return out
 
 
+def _with_paid_invoices(user_ctx: UserContext, ledger_name: str | None, rows: list) -> list:
+    """Each row with ``paid_invoice``: the invoice its entry settled, or null
+    (ISSUE-1285). Matched in this ledger only; an unreadable store leaves null."""
+    from istota.money import db as money_db
+
+    if not user_ctx.ledgers or user_ctx.db_path is None:
+        return rows
+    name = (ledger_name or user_ctx.ledgers[0]["name"]).lower()
+    ids = [row.get("id") for row in rows if isinstance(row, dict) and row.get("id")]
+    found: dict[str, str] = {}
+    if ids:
+        marks = ",".join("?" * len(ids))
+        try:
+            with money_db.get_db(user_ctx.db_path) as conn:
+                for entry_id, number in conn.execute(
+                    "SELECT ledger_txn_id, invoice_number FROM invoice_payment_matches "
+                    f"WHERE status = 'settled' AND lower(ledger) = ? AND ledger_txn_id IN ({marks})",
+                    (name, *ids),
+                ):
+                    found[entry_id] = number
+        except sqlite3.Error as exc:
+            logger.warning("money_paid_invoices_unread error=%s", type(exc).__name__)
+    return [
+        {**row, "paid_invoice": found.get(row.get("id"))} if isinstance(row, dict) else row
+        for row in rows
+    ]
+
+
 # ---------------------------------------------------------------------------
 # Router — caller chooses the prefix
 # ---------------------------------------------------------------------------
@@ -387,7 +415,9 @@ async def api_transactions(
         total = len(rows)
         start = (page - 1) * per_page
         end = start + per_page
-        page_rows = _with_imported_ids(user_ctx, ledger, rows[start:end])
+        page_rows = _with_paid_invoices(
+            user_ctx, ledger, _with_imported_ids(user_ctx, ledger, rows[start:end]),
+        )
         return {
             "status": "ok",
             "transactions": page_rows,
@@ -665,8 +695,11 @@ async def api_invoices(
     if config is None:
         return {"status": "ok", "invoices": [], "invoice_count": 0, "outstanding_count": 0, "payment_reviews": []}
 
+    from istota.money.invoice_review import payments_by_invoice
+
     with db.get_db(user_ctx.db_path) as conn:
         matches = list_reviews(conn, config, data_dir, show_all=True)
+    payments = payments_by_invoice(matches)
     reviews = [row for row in matches if row["status"] == "review" and row["candidate_details"]]
     auto_settled = {
         row["invoice_number"]: row["txn_date"] for row in matches
@@ -687,6 +720,7 @@ async def api_invoices(
         paid_date = invoice_info.get("paid_date")
         if paid_date and auto_settled.get(record.number) == paid_date:
             invoice_info["paid_by_sync_date"] = auto_settled[record.number]
+        invoice_info["payment"] = payments.get(record.number) if record.status == "paid" else None
         invoices.append(invoice_info)
 
     outstanding = [i for i in invoices if i["status"] == "outstanding"]
@@ -828,6 +862,88 @@ async def api_invoice_review_settle(
         return _error(str(exc), 400)
     close_for_match(request.app.state.istota_config.db_path, user["username"], ledger_txn_id)
     return result
+
+
+@router.get("/invoices/{invoice_number}/payment-candidates")
+async def api_invoice_payment_candidates(
+    invoice_number: str,
+    user_ctx: UserContext = Depends(get_user_config),
+):
+    """Credits that could pay an open invoice, nearest its total first (ISSUE-1285)."""
+    from istota.money.invoice_review import payment_candidates
+
+    config = _load_invoicing_config(user_ctx)
+    if config is None or not user_ctx.data_dir:
+        return _error("no invoicing config", 400)
+    try:
+        return payment_candidates(
+            config, user_ctx.data_dir, user_ctx.db_path, user_ctx.ledgers, invoice_number,
+        )
+    except LookupError as exc:
+        return _error(str(exc), 404)
+    except ValueError as exc:
+        return _error(str(exc), 409)
+
+
+@router.post("/invoices/{invoice_number}/match")
+async def api_invoice_match(
+    invoice_number: str,
+    request: Request,
+    user: dict = Depends(require_auth),
+    user_ctx: UserContext = Depends(get_user_config),
+    _csrf: None = Depends(verify_origin),
+):
+    """Mark an invoice paid by a ledger credit the user chose, with a match row.
+
+    Posts nothing to the ledger. Refuses a credit that already paid an
+    invoice, or whose amount is not the invoice's total.
+    """
+    from istota.money.invoice_review import link_payment
+    from istota.notifications.resolvers.invoice_match import close_for_match
+
+    try:
+        body = await request.json()
+    except (ValueError, UnicodeDecodeError):
+        return _error("invalid JSON body", 400)
+    if not isinstance(body, dict) or not isinstance(body.get("ledger_txn_id"), str):
+        return _error("ledger_txn_id is required", 400)
+    config = _load_invoicing_config(user_ctx)
+    if config is None or not user_ctx.data_dir:
+        return _error("no invoicing config", 400)
+    try:
+        result = link_payment(
+            user_ctx.db_path, user_ctx.data_dir, config, user_ctx.ledgers,
+            invoice_number, body["ledger_txn_id"],
+        )
+    except LookupError as exc:
+        return _error(str(exc), 404)
+    except ValueError as exc:
+        return _error(str(exc), 409)
+    istota_config = getattr(request.app.state, "istota_config", None)
+    if istota_config is not None:
+        close_for_match(istota_config.db_path, user["username"], body["ledger_txn_id"])
+    return result
+
+
+@router.get("/transactions/{ledger_txn_id}/invoice-candidates")
+async def api_transaction_invoice_candidates(
+    ledger_txn_id: str,
+    ledger: str | None = None,
+    user_ctx: UserContext = Depends(get_user_config),
+):
+    """Open invoices a credit could pay, or the one it already paid (ISSUE-1285)."""
+    from istota.money.invoice_review import invoice_candidates
+
+    config = _load_invoicing_config(user_ctx)
+    if config is None or not user_ctx.data_dir or not user_ctx.ledgers:
+        return _error("no invoicing config", 400)
+    try:
+        return invoice_candidates(
+            config, user_ctx.data_dir, user_ctx.db_path, user_ctx.ledgers,
+            ledger or user_ctx.ledgers[0]["name"], ledger_txn_id,
+        )
+    except LookupError as exc:
+        return _error(str(exc), 404)
 
 
 @router.post("/invoices/review/{ledger_txn_id}/dismiss")
@@ -1041,6 +1157,7 @@ def _coerce_generate_body(body: dict) -> tuple[dict, str | None]:
 async def api_invoices_generate(
     request: Request,
     user_ctx: UserContext = Depends(get_user_config),
+    user: dict = Depends(require_auth),
     _csrf: None = Depends(verify_origin),
 ):
     """Preview (``dry_run``) or issue invoices, the same as ``invoice generate``.
@@ -1114,7 +1231,7 @@ async def api_invoices_generate(
 
     for summary in results:
         summary.pop("file", None)
-    return {
+    out = {
         "status": "ok",
         "dry_run": fields["dry_run"],
         "invoice_count": len(results),
@@ -1122,6 +1239,11 @@ async def api_invoices_generate(
         "invoices": results,
         "notifications": "none",
     }
+    if results and not fields["dry_run"]:
+        matching = _match_after_change(request, user, user_ctx)
+        if matching:
+            out["invoice_matching"] = matching
+    return out
 
 
 @router.post("/invoices/{invoice_number}/void")
@@ -1189,6 +1311,7 @@ async def api_invoice_void(
 async def api_invoice_create(
     request: Request,
     user_ctx: UserContext = Depends(get_user_config),
+    user: dict = Depends(require_auth),
     _csrf: None = Depends(verify_origin),
 ):
     """Create a manual invoice from line items, the same as ``invoice create``."""
@@ -1246,10 +1369,14 @@ async def api_invoice_create(
     except ValueError as exc:
         return _error(str(exc), 400)
 
-    return {
+    matching = _match_after_change(request, user, user_ctx)
+    out = {
         "status": "ok",
         "invoice": _invoice_row(user_ctx, result["invoice_number"], config),
     }
+    if matching:
+        out["invoice_matching"] = matching
+    return out
 
 
 # =============================================================================
@@ -1935,16 +2062,40 @@ def _coerce_entity_fields(body: dict) -> tuple[dict, str | None]:
     return fields, None
 
 
-def _validate_entity_detection(user_ctx: UserContext, key: str, fields: dict) -> None:
+def _validate_entity_detection(user_ctx: UserContext, key: str, fields: dict) -> bool:
+    """Validate the detection pair; True when the save turns detection on."""
     from dataclasses import replace
     from istota.money import config_store
     from istota.money.core.models import CompanyConfig
-    from istota.money.invoice_review import validate_payment_detection
+    from istota.money.invoice_review import turns_detection_on, validate_payment_detection
 
     previous = config_store.load_invoicing(user_ctx.db_path).companies.get(key)
     company = replace(previous or CompanyConfig(name="", key=key), **fields)
     fields["payment_detection_ledger"] = validate_payment_detection(
         company, user_ctx.ledgers, previous=previous,
+    )
+    return turns_detection_on(
+        replace(company, payment_detection_ledger=fields["payment_detection_ledger"]), previous,
+    )
+
+
+def _match_after_change(request: Request, user: dict, user_ctx: UserContext) -> dict:
+    """Match the ledger's credits after an invoice is issued or detection is
+    switched on (ISSUE-1285). Writes bell rows and sends nothing: the web
+    process is not a delivery producer."""
+    from istota.money.invoice_review import match_open_invoices, notice_publisher
+
+    try:
+        config = _load_invoicing_config(user_ctx)
+    except Exception:  # noqa: BLE001
+        return {}
+    if config is None or not user_ctx.data_dir or user_ctx.db_path is None:
+        return {}
+    istota_config = getattr(request.app.state, "istota_config", None)
+    return match_open_invoices(
+        config, user_ctx.data_dir, user_ctx.db_path, user_ctx.ledgers,
+        publish=notice_publisher(istota_config, getattr(istota_config, "db_path", None),
+                                 user["username"]),
     )
 
 
@@ -2111,6 +2262,7 @@ async def api_config_companies(user_ctx: UserContext = Depends(get_user_config))
 @router.post("/config/companies")
 async def api_config_companies_post(
     request: Request, user_ctx: UserContext = Depends(get_user_config),
+    user: dict = Depends(require_auth),
     _csrf: None = Depends(verify_origin),
 ):
     """Create an entity. 409 when the key is taken — create means create."""
@@ -2125,7 +2277,7 @@ async def api_config_companies_post(
     if err:
         return _error(err, 400)
     try:
-        _validate_entity_detection(user_ctx, key, fields)
+        starts_detection = _validate_entity_detection(user_ctx, key, fields)
         comp, state = config_store.upsert_company(
             user_ctx.db_path, key, create_only=True, **fields,
         )
@@ -2133,13 +2285,18 @@ async def api_config_companies_post(
         return _error(str(exc), 409)
     except ValueError as exc:
         return _error(str(exc), 400)
-    return {"status": "ok", "state": state, "company": _company_to_dict(comp)}
+    out = {"status": "ok", "state": state, "company": _company_to_dict(comp)}
+    matching = _match_after_change(request, user, user_ctx) if starts_detection else {}
+    if matching:
+        out["invoice_matching"] = matching
+    return out
 
 
 @router.put("/config/companies/{key}")
 async def api_config_companies_put(
     key: str, request: Request,
     user_ctx: UserContext = Depends(get_user_config),
+    user: dict = Depends(require_auth),
     _csrf: None = Depends(verify_origin),
 ):
     """Update an entity.
@@ -2162,11 +2319,15 @@ async def api_config_companies_put(
     ).companies:
         return _error(f"entity '{key}' not found", 404)
     try:
-        _validate_entity_detection(user_ctx, key, fields)
+        starts_detection = _validate_entity_detection(user_ctx, key, fields)
         comp, state = config_store.upsert_company(user_ctx.db_path, key, **fields)
     except ValueError as exc:
         return _error(str(exc), 400)
-    return {"status": "ok", "state": state, "company": _company_to_dict(comp)}
+    out = {"status": "ok", "state": state, "company": _company_to_dict(comp)}
+    matching = _match_after_change(request, user, user_ctx) if starts_detection else {}
+    if matching:
+        out["invoice_matching"] = matching
+    return out
 
 
 @router.delete("/config/companies/{key}")

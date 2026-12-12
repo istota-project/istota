@@ -64,6 +64,8 @@ export interface TransactionRow {
   id?: string;
   /** The stored imported transaction this entry was booked from, or null. */
   imported_id?: number | null;
+  /** The invoice this entry's credit paid, or null. */
+  paid_invoice?: string | null;
 }
 
 export interface TransactionsResponse {
@@ -447,6 +449,8 @@ export interface InvoiceRow {
   status: string;
   paid_date?: string;
   paid_by_sync_date?: string;
+  /** The ledger credit a paid invoice is linked to, or null when it was marked paid by hand. */
+  payment?: InvoicePayment | null;
   voided_at: string | null;
   void_reason: string;
   replaced_by: string[];
@@ -454,6 +458,84 @@ export interface InvoiceRow {
   was_paid?: boolean;
   /** A PDF is on disk for this number (a voided one keeps its `-VOID` copy). */
   has_pdf: boolean;
+}
+
+export interface InvoicePayment {
+  ledger_txn_id: string;
+  date: string;
+  payee: string;
+  amount: number;
+  account: string;
+  ledger: string;
+  /** `auto` when the sync matched it, `user` when it was chosen. */
+  decided_by: string;
+}
+
+export interface PaymentCandidate {
+  ledger_txn_id: string;
+  date: string;
+  amount: number;
+  payee: string;
+  account: string;
+  ledger: string;
+  /** The amount is the invoice's total; a link to one that is not is refused. */
+  fits: boolean;
+  in_review: boolean;
+  /** An invoice marked paid by hand that this credit probably paid. */
+  may_have_paid?: string | null;
+}
+
+export interface PaymentCandidatesResponse {
+  status: string;
+  invoice_number: string;
+  total: number;
+  bank_account: string;
+  ledger: string;
+  candidates: PaymentCandidate[];
+}
+
+/** Ledger credits that could pay an open invoice, nearest its total first. */
+export async function getPaymentCandidates(
+  invoiceNumber: string,
+): Promise<PaymentCandidatesResponse> {
+  return apiFetch(`/invoices/${encodeURIComponent(invoiceNumber)}/payment-candidates`);
+}
+
+/** Mark an invoice paid by a ledger credit; posts nothing to the ledger. */
+export async function linkInvoicePayment(
+  invoiceNumber: string,
+  ledgerTxnId: string,
+): Promise<void> {
+  await apiFetch(`/invoices/${encodeURIComponent(invoiceNumber)}/match`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ledger_txn_id: ledgerTxnId }),
+  });
+}
+
+export interface InvoiceCandidate {
+  invoice_number: string;
+  client: string;
+  date: string;
+  total: number;
+  fits: boolean;
+}
+
+export interface InvoiceCandidatesResponse {
+  status: string;
+  credit: { ledger_txn_id: string; date: string; amount: number; payee: string; account: string };
+  /** Set when the credit already paid an invoice. */
+  paid_invoice: string | null;
+  invoices: InvoiceCandidate[];
+}
+
+/** Open invoices a credit could pay, nearest its amount first. */
+export async function getInvoiceCandidates(
+  ledgerTxnId: string,
+  ledger?: string,
+): Promise<InvoiceCandidatesResponse> {
+  const qs = ledger ? `?${new URLSearchParams({ ledger })}` : '';
+  return apiFetch(`/transactions/${encodeURIComponent(ledgerTxnId)}/invoice-candidates${qs}`);
 }
 
 export interface InvoicePaymentReview {

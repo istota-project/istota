@@ -1082,6 +1082,61 @@ def claim_review(conn, ledger_txn_id, invoice_number) -> bool:
     ).rowcount == 1
 
 
+def claim_for_link(
+    conn, *, ledger_txn_id, invoice_number, txn_date, amount, payee="", account="",
+    ledger="", income_account="", monarch_id="",
+) -> bool:
+    """Reserve a credit for a manual link as a review choosing ``invoice_number``.
+
+    A credit with no row gets one; a dismissed or reverted one, or a review
+    not yet bound to another invoice, is reopened for this invoice. A settled
+    credit, or a review already choosing another invoice, is refused. The
+    settle then goes through :func:`settle_review`.
+    """
+    return conn.execute(
+        "INSERT INTO invoice_payment_matches "
+        "(ledger_txn_id, monarch_id, txn_date, amount, payee, account, ledger, "
+        "income_account, status, invoice_number, candidates, reason) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'review', ?, ?, 'linked by hand') "
+        "ON CONFLICT(ledger_txn_id) DO UPDATE SET status = 'review', "
+        "invoice_number = excluded.invoice_number, candidates = excluded.candidates, "
+        "reason = 'linked by hand; was ' || invoice_payment_matches.status "
+        "|| coalesce(' for ' || invoice_payment_matches.invoice_number, ''), "
+        "txn_date = excluded.txn_date, amount = excluded.amount, "
+        "account = excluded.account, ledger = excluded.ledger, "
+        "income_account = excluded.income_account, decided_by = '', decided_at = NULL "
+        "WHERE invoice_payment_matches.status IN ('dismissed', 'reverted') "
+        "OR (invoice_payment_matches.status = 'review' AND "
+        "(invoice_payment_matches.invoice_number IS NULL "
+        "OR invoice_payment_matches.invoice_number = excluded.invoice_number))",
+        (ledger_txn_id, monarch_id, txn_date, amount, payee, account, ledger,
+         income_account, invoice_number, json.dumps([invoice_number])),
+    ).rowcount == 1
+
+
+def release_link_claim(conn, ledger_txn_id, invoice_number, prior) -> None:
+    """Undo :func:`claim_for_link` after a link that stamped nothing.
+
+    ``prior`` is the row as it was before the claim, or None when there was
+    none. Only a claim still bound to ``invoice_number`` is touched.
+    """
+    if prior is None:
+        conn.execute(
+            "DELETE FROM invoice_payment_matches "
+            "WHERE ledger_txn_id = ? AND status = 'review' AND invoice_number = ?",
+            (ledger_txn_id, invoice_number),
+        )
+        return
+    conn.execute(
+        "UPDATE invoice_payment_matches SET status = ?, invoice_number = ?, candidates = ?, "
+        "reason = ?, decided_by = ?, decided_at = ? "
+        "WHERE ledger_txn_id = ? AND status = 'review' AND invoice_number = ?",
+        (prior["status"], prior["invoice_number"], json.dumps(list(prior["candidates"])),
+         prior["reason"], prior["decided_by"], prior["decided_at"],
+         ledger_txn_id, invoice_number),
+    )
+
+
 def settle_review(conn, ledger_txn_id, invoice_number) -> bool:
     row = conn.execute(
         "SELECT candidates FROM invoice_payment_matches "

@@ -36,6 +36,7 @@
   import { notifyError, notifySuccess } from '@minot/ui/stores/notices';
   import ClassifyDrawer from '$lib/components/money/ClassifyDrawer.svelte';
   import TransactionForm from '$lib/components/money/TransactionForm.svelte';
+  import PaymentLinkDialog from '$lib/components/money/PaymentLinkDialog.svelte';
 
   const navigateToAccount = getTransactionNavigation();
 
@@ -127,11 +128,25 @@
     await load(currentOpts(currentPage));
   }
 
+  // The id of the credit whose invoice picker is open.
+  let linking: string | null = $state(null);
+
+  async function linked(invoiceNumber: string) {
+    linking = null;
+    notifySuccess(`Marked ${invoiceNumber} paid`, { key: 'money:invoice-link' });
+    await load(currentOpts(currentPage));
+  }
+
   function rowMenu(txn: TransactionRow): KebabItem[] {
     const items: KebabItem[] = [{ label: 'Edit transaction', onSelect: () => openEdit(txn) }];
     const importedId = txn.imported_id;
     if (importedId != null) {
       items.unshift({ label: 'Classify…', onSelect: () => void openClassify(importedId) });
+    }
+    // An income posting is the side of a payment this page lists.
+    const id = txn.id;
+    if (id && !txn.paid_invoice && txn.account.startsWith('Income:')) {
+      items.push({ label: 'Mark as payment for…', onSelect: () => (linking = id) });
     }
     return items;
   }
@@ -345,6 +360,9 @@
               {#if txn.narration}
                 <span class="txn-narration">{txn.narration}</span>
               {/if}
+              {#if txn.paid_invoice}
+                <span class="txn-narration">Paid {txn.paid_invoice}</span>
+              {/if}
             </div>
             <button
               class="txn-account button-reset caption"
@@ -393,6 +411,14 @@
     {/if}
   </LoadState>
 </div>
+
+{#if linking}
+  <PaymentLinkDialog
+    target={{ kind: 'transaction', ledgerTxnId: linking, ledger: $selectedLedger || undefined }}
+    onLinked={linked}
+    onClose={() => (linking = null)}
+  />
+{/if}
 
 {#if classifying && pickLists}
   <ClassifyDrawer

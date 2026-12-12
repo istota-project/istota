@@ -14,7 +14,6 @@ from pathlib import Path
 import click
 
 from istota.experimental import requires_feature
-from istota.money.invoice_review import open_invoices as _open_invoices
 
 
 def _output(result: dict) -> None:
@@ -897,6 +896,24 @@ def _tolerance_error(tolerance: float) -> str | None:
     return None
 
 
+def _match_after_change(ctx, config, *, tolerance=0.0, deliver_reviews=False) -> dict:
+    """Match the ledger's credits after an invoice is issued (ISSUE-1285).
+
+    A credit booked before its invoice was recorded, dated on or after the
+    issue date, settles then rather than at the next sync. Best-effort, and
+    never on a dry run.
+    """
+    from istota.money.invoice_review import match_open_invoices, notice_publisher
+
+    if ctx.data_dir is None or ctx.db_path is None:
+        return {}
+    return match_open_invoices(
+        config, ctx.data_dir, ctx.db_path, ctx.ledgers, tolerance=tolerance,
+        publish=notice_publisher(ctx.framework_config, ctx.framework_db_path,
+                                 ctx.active_user, deliver_reviews=deliver_reviews),
+    )
+
+
 def _apply_invoice_matching(ctx, result: dict, tolerance: float, *, deliver_reviews=False) -> None:
     """Settle the invoices this sync's credits pay for, in place on ``result``.
 
@@ -917,31 +934,19 @@ def _apply_invoice_matching(ctx, result: dict, tolerance: float, *, deliver_revi
 
 def _match_invoices_unguarded(ctx, result: dict, tolerance: float, *, deliver_reviews=False) -> None:
     """The body of :func:`_apply_invoice_matching`. Never call directly."""
-    from istota.money.core.invoice_matching import (
-        Payment, match_payments_to_invoices, summarize_matches,
-    )
-    from istota.money.work import list_invoices, mark_paid
+    from istota.money.core.invoice_matching import summarize_matches
+    from istota.money.invoice_review import Credit, match_payments, notice_publisher
 
     log = logging.getLogger("istota.money.cli")
 
     sync_results = _sync_results(result)
-    if not any(r.get("imported") for r in sync_results):
-        return
-    if ctx.data_dir is None:
+    if not sync_results or ctx.data_dir is None:
         return
 
     try:
         config, _, _ = _load_invoicing_config(ctx)
     except click.ClickException:
         return  # invoicing isn't configured for this user; nothing to match
-
-    detection_cache = {}
-    open_invoices = _open_invoices(
-        config, ctx.data_dir, automatic=True, ledgers=ctx.ledgers,
-        detection_cache=detection_cache,
-    )
-    if not open_invoices:
-        return
 
     # Every profile's credits are matched in one pass, not per profile.
     # ``sync_all_profiles`` fetches from Monarch once and hands the same
@@ -950,9 +955,8 @@ def _match_invoices_unguarded(ctx, result: dict, tolerance: float, *, deliver_re
     # Matching per profile would let the first one settle an invoice and
     # leave the second silently unreported — and which one won would depend
     # on profile order. One pass makes the whole run's contention visible.
-    owner_of_payment: list[int] = []  # index into sync_results, per payment
-    payments: list = []
-    imported_rows: list[dict] = []
+    owner_of_credit: dict[str, int] = {}
+    imported: list[Credit] = []
     for index, sync_result in enumerate(sync_results):
         for row in sync_result.get("imported") or []:
             try:
@@ -965,105 +969,60 @@ def _match_invoices_unguarded(ctx, result: dict, tolerance: float, *, deliver_re
                 log.warning("auto-match: unusable date on an imported row: %r",
                             row.get("date"))
                 continue
-            owner_of_payment.append(index)
-            imported_rows.append(row)
-            payments.append(Payment(
-                date=paid_on, amount=row.get("amount") or 0.0,
-                payee=row.get("payee", ""), account=row.get("account", ""),
-                ledger=sync_result.get("ledger", ""),
+            owner_of_credit.setdefault(row.get("ledger_txn_id", ""), index)
+            imported.append(Credit(
+                ledger_txn_id=row.get("ledger_txn_id", ""), date=paid_on,
+                amount=row.get("amount") or 0.0, payee=row.get("payee", ""),
+                account=row.get("account", ""), ledger=sync_result.get("ledger", ""),
                 income_account=row.get("income_account", ""),
+                monarch_id=row.get("monarch_id", ""), profile=sync_result.get("name", ""),
             ))
 
-    bank_accounts = {inv.bank_account for inv in open_invoices if inv.bank_account}
-    credits = [payment for payment in payments if payment.amount > 0]
-    if credits and not any(payment.account in bank_accounts for payment in credits):
-        accounts = ", ".join(sorted(bank_accounts))
-        sync_results[0]["invoice_matching"] = {
-            "note": f"no synced credit landed in an invoicing bank account ({accounts})",
-        }
+    run = match_payments(
+        config, ctx.data_dir, ctx.db_path, ctx.ledgers, tolerance=tolerance, imported=imported,
+        publish=notice_publisher(ctx.framework_config, ctx.framework_db_path, ctx.active_user,
+                                 deliver_reviews=deliver_reviews),
+    )
 
-    matches = match_payments_to_invoices(payments, open_invoices, tolerance)
-    from istota.money import db
-    from istota.money.invoice_review import open_invoice
-
-    if ctx.db_path is None:
-        raise ValueError("No money database configured for invoice matching")
-    db.init_db(ctx.db_path)
-    original = {invoice.number: invoice for invoice in open_invoices}
-    # An invoice row's entity is written once, at issue, and never changes.
-    issued_under = {
-        record.number: record.entity
-        for record in list_invoices(ctx.data_dir, include_voided=False)
-    }
-    for owner, row, match in zip(owner_of_payment, imported_rows, matches):
-        if match.status == "no_match":
-            continue
-        ledger_id = row.get("ledger_txn_id")
-        if not ledger_id:
-            raise ValueError("Imported credit has no ledger transaction id")
-        with db.get_db(ctx.db_path) as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            if conn.execute(
-                "SELECT 1 FROM invoice_payment_matches WHERE ledger_txn_id = ?",
-                (ledger_id,),
-            ).fetchone():
-                match.status = "no_match"
-                continue
-            if match.status == "matched" and match.invoice_number:
-                number = match.invoice_number
-                try:
-                    stamped = mark_paid(
-                        ctx.data_dir, number, match.payment.date,
-                        validate=lambda entries: open_invoice(
-                            config, number, entries, total=original[number].total,
-                            entity=issued_under.get(number, ""), automatic=True, ledgers=ctx.ledgers,
-                            detection_cache=detection_cache,
-                        ) == original[number],
-                        conn=conn,
-                    )
-                except Exception as exc:  # noqa: BLE001
-                    log.warning("auto-match: could not mark %s paid: %s", number, exc)
-                    stamped = 0
-                    match.note = f"could not record payment: {exc}"
-                if not stamped:
-                    match.status = "review"
-                    match.note = match.note or "already settled or voided by something else mid-sync"
-                    match.invoice_number = None
-            db.record_payment_match(
-                conn, ledger_txn_id=ledger_id, monarch_id=row.get("monarch_id", ""),
-                profile=sync_results[owner].get("name", ""),
-                txn_date=match.payment.date.isoformat(), amount=match.payment.amount,
-                payee=match.payment.payee, account=match.payment.account,
-                ledger=match.payment.ledger, income_account=match.payment.income_account,
-                status="settled" if match.status == "matched" else "review",
-                invoice_number=match.invoice_number, candidates=match.candidates,
-                reason=match.note, decided_by="auto" if match.status == "matched" else "",
+    # A skip goes in the result and the bell; a log line reaches nobody
+    # (ISSUE-1284). Only a run that brought in a credit has one to report.
+    skipped = run.skipped if any(credit.amount > 0 for credit in imported) else {}
+    skipped_rows = [{"entity": entity, "reason": reason} for entity, reason in skipped.items()]
+    if skipped_rows:
+        from istota.notifications.resolvers import invoice_match
+        for entity, reason in skipped.items():
+            invoice_match.publish_skip(
+                ctx.framework_config, ctx.framework_db_path, ctx.active_user,
+                entity, reason, deliver=deliver_reviews,
             )
 
-        from istota.notifications.resolvers import invoice_match
+    note = ""
+    bank_accounts = {inv.bank_account for inv in run.open_invoices if inv.bank_account}
+    credits = [credit for credit in imported if credit.amount > 0]
+    if bank_accounts and credits and not any(c.account in bank_accounts for c in credits):
+        accounts = ", ".join(sorted(bank_accounts))
+        note = f"no synced credit landed in an invoicing bank account ({accounts})"
 
-        invoice_match.publish(
-            ctx.framework_config, ctx.framework_db_path, ctx.active_user,
-            {**row, "status": "settled" if match.status == "matched" else "review",
-             "txn_date": match.payment.date.isoformat(), "amount": match.payment.amount,
-             "payee": match.payment.payee, "invoice_number": match.invoice_number,
-             "candidates": match.candidates},
-            client=original[match.invoice_number].client if match.invoice_number else "",
-            deliver_reviews=deliver_reviews,
-        )
-
-    # The matcher returns one verdict per payment, in order, so verdicts pair
-    # with `owner_of_payment` by position and each profile reports only its
-    # own credits.
+    # Each profile reports the verdicts on its own credits. A credit from an
+    # earlier sync goes to the profile that books its ledger, else the first.
+    owner_of_ledger: dict[str, int] = {}
+    for index, sync_result in enumerate(sync_results):
+        owner_of_ledger.setdefault(sync_result.get("ledger", ""), index)
     matches_per_owner: list[list] = [[] for _ in sync_results]
-    for owner_index, match in zip(owner_of_payment, matches):
-        matches_per_owner[owner_index].append(match)
+    for credit, match in run.verdicts:
+        owner = owner_of_credit.get(credit.ledger_txn_id,
+                                    owner_of_ledger.get(credit.ledger, 0))
+        matches_per_owner[owner].append(match)
 
     for sync_result, owned in zip(sync_results, matches_per_owner):
-        summary = summarize_matches(owned, open_invoices)
+        summary = summarize_matches(owned, run.open_invoices)
         if summary:
             summary["tolerance"] = tolerance
             sync_result["invoice_matching"] = summary
+    if note:
+        sync_results[0].setdefault("invoice_matching", {})["note"] = note
+    if skipped_rows:
+        sync_results[0].setdefault("invoice_matching", {})["skipped"] = skipped_rows
 
 
 @cli.command("sync-monarch")
@@ -1221,6 +1180,10 @@ def invoice_generate(ctx, period, client, entity, entry_uids, dry_run):
     for invoice_result in results:
         for web_only in ("client_key", "entry_uids", "entry_descriptions"):
             invoice_result.pop(web_only, None)
+    if not dry_run:
+        matching = _match_after_change(ctx, config)
+        if matching:
+            result["invoice_matching"] = matching
     _output(result)
 
 
@@ -1424,14 +1387,18 @@ def invoice_create(ctx, client_key, service, qty, description, item, entity):
         _output({"status": "error", "error": str(e)})
         return
 
-    _output({
+    out = {
         "status": "ok",
         "invoice_number": result["invoice_number"],
         "client": result["client"],
         "total": result["total"],
         "due_date": result["due_date"],
         "file": result["file"],
-    })
+    }
+    matching = _match_after_change(ctx, config)
+    if matching:
+        out["invoice_matching"] = matching
+    _output(out)
 
 
 @invoice.group("review")
@@ -1479,6 +1446,41 @@ def invoice_review_dismiss(ctx, ledger_txn_id):
     try:
         result = dismiss_payment_review(ctx.db_path, ledger_txn_id)
     except ValueError as exc:
+        result = {"status": "error", "error": str(exc)}
+    _output(result)
+
+
+@invoice.command("match")
+@click.argument("invoice_number")
+@click.argument("ledger_txn_id", required=False)
+@click.option("--tolerance", type=float, default=0.0, show_default=True,
+              help="Dollar slack allowed between the credit and the invoice total")
+@pass_ctx
+def invoice_match(ctx, invoice_number, ledger_txn_id, tolerance):
+    """Link an open invoice to the ledger credit that paid it.
+
+    Without LEDGER_TXN_ID, lists the candidate credits: unpaid credits into
+    the entity's bank account on or after the issue date, nearest the total
+    first. With it, marks the invoice paid on the credit's date and records
+    the match, posting nothing to the ledger.
+    """
+    from istota.money.invoice_review import link_payment, payment_candidates
+
+    error = _tolerance_error(tolerance)
+    if error:
+        _output({"status": "error", "error": error})
+        return
+    config, _, _ = _load_invoicing_config(ctx)
+    _require_db(ctx).close()
+    data_dir = _require_data_dir(ctx)
+    try:
+        if ledger_txn_id:
+            result = link_payment(ctx.db_path, data_dir, config, ctx.ledgers,
+                                  invoice_number, ledger_txn_id, tolerance=tolerance)
+        else:
+            result = payment_candidates(config, data_dir, ctx.db_path, ctx.ledgers,
+                                        invoice_number, tolerance=tolerance)
+    except (LookupError, ValueError) as exc:
         result = {"status": "error", "error": str(exc)}
     _output(result)
 
@@ -1791,6 +1793,11 @@ def run_scheduled(ctx, dry_run, skip_monarch, match_invoices, tolerance):
             "total": round(total, 2),
             "invoices": all_results,
         }
+        if all_results and match_invoices and not dry_run:
+            matching = _match_after_change(ctx, config, tolerance=tolerance,
+                                           deliver_reviews=True)
+            if matching:
+                out["invoice_matching"] = matching
         if monarch_result is not None:
             out["monarch"] = monarch_result
         _apply_monarch_status(out, monarch_result)

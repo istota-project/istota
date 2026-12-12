@@ -14,7 +14,7 @@ asking is one line of output.
 
 Everything here is a pure function over plain data. The caller supplies the
 payments and the open invoices, and decides what to do with the verdicts; see
-``cli._apply_invoice_matching`` for the wiring.
+``invoice_review.match_payments`` for the wiring.
 """
 
 from __future__ import annotations
@@ -26,10 +26,13 @@ from datetime import date
 
 @dataclass
 class Payment:
-    """An incoming credit newly booked by a sync.
+    """An incoming credit: newly booked by a sync, or already in the ledger.
 
     ``amount`` follows the Monarch/ledger convention: positive is money in.
     Debits are filtered out by the matcher rather than by the caller.
+    ``backfill`` marks a credit booked before this run (ISSUE-1285): one that
+    predates every invoice at its amount is no match rather than a review,
+    since the ledger holds years of such credits.
     """
     date: date
     amount: float
@@ -37,6 +40,7 @@ class Payment:
     account: str = ""
     ledger: str = ""
     income_account: str = ""
+    backfill: bool = False
 
 
 @dataclass
@@ -46,7 +50,7 @@ class OpenInvoice:
     ``date`` is when the invoice was issued, for anything raised since the
     issue date became a stored field. Older invoices have no recorded date and
     fall back to the latest work billed, which is a lower bound rather than the
-    date itself — see ``work.invoice_issue_date`` and ``cli._open_invoices``,
+    date itself — see ``work.invoice_issue_date`` and ``invoice_review.open_invoice``,
     the only thing that builds these. The matcher treats the value as "the
     invoice cannot have existed before this", which both readings support.
     """
@@ -139,7 +143,7 @@ def match_payments_to_invoices(
         candidates = [inv for inv in by_amount if inv.date <= payment.date]
         numbers = sorted(inv.number for inv in candidates)
 
-        if not numbers and by_amount:
+        if not numbers and by_amount and not payment.backfill:
             matches.append(PaymentMatch(
                 payment=payment, status="review",
                 candidates=sorted(inv.number for inv in by_amount),

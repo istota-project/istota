@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Add and delete Monarch profiles in the web UI.** Settings, Ledgers has an Add profile button, so a second ledger can get its own Monarch sync without the CLI, and each profile's menu has Delete, which says what is removed with it. Adding a profile under a name that is already taken is now refused instead of silently changing the existing profile.
 - **The assistant can manage categories, tags and Monarch profiles, and check a rule before saving it.** Asked to "add a Dining category and route these merchants to it", it can now create the category as well as the rule, preview how many past imports a rule's conditions match, and list what recent Monarch syncs left uncategorized. `istota money` gains the same commands: `rules preview|coverage`, `categories delete|import-accounts` and `tags update|archive`.
 
+- **Link an invoice to the payment that settled it.** When automatic matching misses a payment, choose the credit from the invoice (Match payment…) or the invoice from the transaction (Mark as payment for…), or use `istota money invoice match`. The invoice is marked paid on the payment's date, and each side then shows the other. Matching itself now looks through the whole ledger, so a payment imported before its invoice was recorded, or during a sync that skipped matching, is settled on the next sync as long as it is dated on or after the invoice. See docs/features/money.md.
+
 ### Changed
 
 - **Section bars in the web UI are tighter.** The links in a section's bar (Money, Health, Location) sat 1.5rem apart and read as scattered words; they are now 1rem apart. The buttons in Money's section headers (Work and Invoices, for one) keep their gap. The dropdown that replaces the bar on a phone is unchanged.
@@ -22,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **A Monarch transaction booked into two ledgers now books correctly in both.** With a household profile taking everything and a business profile taking a tag, the business ledger skipped the transaction as already booked, because it read the household ledger's audit copy. Category changes and tag removals also wrote over the other profile's record. Audit copies now go in `imports/<ledger>/`, which only that ledger reads, and each profile updates only its own record. The next sync moves older copies into their ledger's folder, so a transaction the business ledger skipped is booked then, as long as it is still inside the profile's lookback window.
+- **An unrelated ledger error no longer turns off invoice payment matching.** One bad entry anywhere in the detection ledger used to skip the entity for the whole sync, so a payment that fit an open invoice was left unmatched with only a server log line to say why. Matching now needs only a ledger that reads and opens the income account, and an entity it does skip is listed in the sync result under `invoice_matching.skipped` and in the notification bell, with the reason. The same error no longer blocks saving the entity's other settings.
 
 ## [0.55.0] - 2026-12-12
 
