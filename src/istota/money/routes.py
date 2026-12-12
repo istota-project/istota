@@ -2866,11 +2866,18 @@ async def api_config_monarch_put(
 async def api_config_monarch_profiles(
     user_ctx: UserContext = Depends(get_user_config),
 ):
+    """Each profile with `recategorized`, the synced rows it has recategorized."""
     from istota.money import config_store
-    return {
-        "status": "ok",
-        "profiles": config_store.list_monarch_profiles(user_ctx.db_path),
-    }
+    from istota.money import db as money_db
+
+    profiles = config_store.list_monarch_profiles(user_ctx.db_path)
+    # As the coverage route: `get_db` alone would create an empty file.
+    money_db.init_db(user_ctx.db_path)
+    with money_db.get_db(user_ctx.db_path) as conn:
+        counts = money_db.count_recategorized_by_profile(conn)
+    for profile in profiles:
+        profile["recategorized"] = counts.get(profile["name"], 0)
+    return {"status": "ok", "profiles": profiles}
 
 
 @router.post("/config/monarch/profiles")

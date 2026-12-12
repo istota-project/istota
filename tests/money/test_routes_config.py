@@ -248,6 +248,35 @@ class TestMonarchProfiles:
         assert body["mapping"] == {}
 
 
+class TestMonarchProfileRecategorizedCount:
+    """The profiles card shows how many synced rows each profile recategorized."""
+
+    def test_each_profile_carries_its_own_count(self, ctx, client):
+        from istota.money.db import (
+            get_db, init_db, mark_monarch_transaction_recategorized,
+            track_monarch_transactions_batch,
+        )
+
+        for name in ("acme", "home"):
+            client.post(
+                "/istota/api/money/config/monarch/profiles",
+                json={"name": name, "ledger": name},
+            )
+        init_db(ctx.db_path)
+        with get_db(ctx.db_path) as conn:
+            track_monarch_transactions_batch(conn, [
+                {"id": "a", "amount": -1, "merchant": "A", "txn_date": "2026-07-01"},
+                {"id": "b", "amount": -2, "merchant": "B", "txn_date": "2026-07-02"},
+                {"id": "c", "amount": -3, "merchant": "C", "txn_date": "2026-07-03"},
+            ], profile="acme")
+            mark_monarch_transaction_recategorized(conn, "a")
+            mark_monarch_transaction_recategorized(conn, "b")
+
+        body = client.get("/istota/api/money/config/monarch/profiles").json()
+        counts = {p["name"]: p["recategorized"] for p in body["profiles"]}
+        assert counts == {"acme": 2, "home": 0}
+
+
 class TestMonarchTagFilters:
     def test_replace(self, ctx, client):
         client.post(

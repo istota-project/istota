@@ -674,6 +674,15 @@ def mark_monarch_transaction_recategorized(
     return cursor.rowcount > 0
 
 
+def count_recategorized_by_profile(conn: sqlite3.Connection) -> dict[str, int]:
+    """How many synced rows each profile has recategorized, by profile name."""
+    rows = conn.execute(
+        "SELECT profile, COUNT(*) AS n FROM monarch_synced_transactions "
+        "WHERE recategorized_at IS NOT NULL GROUP BY profile",
+    ).fetchall()
+    return {row["profile"]: row["n"] for row in rows}
+
+
 def update_monarch_transaction_posted_account(
     conn: sqlite3.Connection,
     monarch_transaction_id: str,
