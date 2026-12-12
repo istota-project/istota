@@ -1740,3 +1740,239 @@ def test_import_rejects_invalid_detection_pair(client, ctx, dry_run):
     )
     assert response.status_code == 400
     assert config_store.load_invoicing(ctx.db_path).companies == {}
+
+
+# =============================================================================
+# Categories and tags
+# =============================================================================
+
+CATEGORIES = f"{API}/config/categories"
+TAGS = f"{API}/config/tags"
+SOFTWARE = {
+    "name": "Software", "group_name": "Business", "kind": "expense",
+    "account": "Expenses:Business:Software",
+}
+
+
+def _reference_category_and_tag(ctx, category_id: int, tag: str) -> int:
+    """A v2 rule naming both, written straight into the table the v2 store owns."""
+    import json
+    import sqlite3
+
+    with sqlite3.connect(ctx.db_path) as conn:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS transaction_rules_v2 ("
+            "id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL DEFAULT '', "
+            "source TEXT NOT NULL DEFAULT '', priority INTEGER NOT NULL DEFAULT 100, "
+            "enabled INTEGER NOT NULL DEFAULT 1, origin TEXT NOT NULL DEFAULT 'user', "
+            "note TEXT NOT NULL DEFAULT '', conditions_json TEXT NOT NULL, "
+            "conditions_key TEXT NOT NULL, actions_json TEXT NOT NULL, "
+            "created_at TEXT NOT NULL, updated_at TEXT NOT NULL)",
+        )
+        cur = conn.execute(
+            "INSERT INTO transaction_rules_v2(conditions_json, conditions_key, "
+            "actions_json, created_at, updated_at) VALUES ('[]', 'k', ?, '', '')",
+            (json.dumps([
+                {"type": "category", "category_id": category_id},
+                {"type": "tags", "add": [tag]},
+            ]),),
+        )
+        return cur.lastrowid
+
+
+class TestCategoryRoutes:
+    def test_create_list_update_delete(self, client):
+        resp = client.post(CATEGORIES, json=SOFTWARE)
+        assert resp.status_code == 200, resp.text
+        category = resp.json()["category"]
+        assert category["label"] == "Business › Software"
+
+        listed = client.get(CATEGORIES).json()
+        assert listed["status"] == "ok"
+        assert [c["id"] for c in listed["categories"]] == [category["id"]]
+
+        resp = client.put(f"{CATEGORIES}/{category['id']}", json={
+            "account": "Expenses:Software",
+            "ledger_accounts": {"Business": "Expenses:Biz:Software"},
+        })
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["category"]["account"] == "Expenses:Software"
+        assert resp.json()["category"]["ledger_accounts"] == {
+            "business": "Expenses:Biz:Software",
+        }
+
+        resp = client.delete(f"{CATEGORIES}/{category['id']}")
+        assert resp.json() == {"status": "ok", "removed": True}
+        assert client.delete(f"{CATEGORIES}/{category['id']}").json()["removed"] is False
+
+    def test_archived_are_listed_unless_asked_not_to(self, client):
+        category = client.post(CATEGORIES, json=SOFTWARE).json()["category"]
+        client.put(f"{CATEGORIES}/{category['id']}", json={"archived": True})
+        assert len(client.get(CATEGORIES).json()["categories"]) == 1
+        assert client.get(f"{CATEGORIES}?include_archived=false").json()["categories"] == []
+
+    @pytest.mark.parametrize("body,field", [
+        ({**SOFTWARE, "kind": "asset"}, "kind"),
+        ({**SOFTWARE, "account": "not an account"}, "account"),
+        ({**SOFTWARE, "ledger_accounts": {"biz": "nope"}}, "ledger_accounts.biz"),
+        ({**SOFTWARE, "name": ""}, "name"),
+    ])
+    def test_a_bad_field_is_a_400_naming_it(self, ctx, client, body, field):
+        resp = client.post(CATEGORIES, json=body)
+        assert resp.status_code == 400
+        assert resp.json()["status"] == "error"
+        assert resp.json()["field"] == field
+        assert "not an account" not in resp.json()["error"]
+        assert config_store.list_categories(ctx.db_path) == []
+
+    def test_a_duplicate_is_a_400_on_the_name_naming_the_id(self, client):
+        first = client.post(CATEGORIES, json=SOFTWARE).json()["category"]
+        resp = client.post(CATEGORIES, json={**SOFTWARE, "name": "software"})
+        assert resp.status_code == 400
+        assert resp.json()["field"] == "name"
+        assert f"id {first['id']}" in resp.json()["error"]
+
+    def test_a_malformed_body_and_an_unknown_id(self, client):
+        assert client.post(CATEGORIES, content=b"[1]").status_code == 400
+        assert client.put(f"{CATEGORIES}/999", json={"note": "x"}).status_code == 404
+
+    def test_a_referenced_category_delete_is_a_409_naming_the_rules(self, ctx, client):
+        category = client.post(CATEGORIES, json=SOFTWARE).json()["category"]
+        rule_id = _reference_category_and_tag(ctx, category["id"], "business")
+        resp = client.delete(f"{CATEGORIES}/{category['id']}")
+        assert resp.status_code == 409
+        assert resp.json() == {
+            "status": "error", "error": "used by 1 rule", "rule_ids": [rule_id],
+        }
+        assert config_store.get_category(ctx.db_path, category["id"]) is not None
+
+
+@pytest.fixture
+def chart_ledger(ctx, tmp_path):
+    path = tmp_path / "household.beancount"
+    path.write_text(
+        "2000-01-01 open Assets:Bank:Checking USD\n"
+        "2000-01-01 open Expenses:Food:Groceries USD\n"
+        "2000-01-01 open Expenses:Shopping USD\n"
+        "2000-01-01 open Income:Salary USD\n"
+    )
+    ctx.ledgers = [{"name": "Household", "path": path}]
+    return path
+
+
+class TestCategoryImportFromAccounts:
+    URL = f"{CATEGORIES}/import-accounts"
+
+    def test_each_account_becomes_a_derived_category(self, ctx, client, chart_ledger):
+        resp = client.post(self.URL, json={
+            "ledger": "household",
+            "accounts": ["Expenses:Food:Groceries", "Expenses:Shopping", "Income:Salary"],
+        })
+        assert resp.status_code == 200, resp.text
+        created = resp.json()["created"]
+        assert [(c["group_name"], c["name"], c["kind"], c["account"]) for c in created] == [
+            ("Food", "Groceries", "expense", "Expenses:Food:Groceries"),
+            ("", "Shopping", "expense", "Expenses:Shopping"),
+            ("", "Salary", "income", "Income:Salary"),
+        ]
+        assert resp.json()["skipped"] == []
+
+    def test_an_account_a_category_already_uses_is_skipped(self, ctx, client, chart_ledger):
+        existing = client.post(CATEGORIES, json={
+            "name": "Shops", "kind": "expense", "account": "Expenses:Shopping",
+        }).json()["category"]
+        resp = client.post(self.URL, json={
+            "ledger": "Household", "accounts": ["Expenses:Shopping"],
+        })
+        assert resp.status_code == 200
+        assert resp.json()["created"] == []
+        assert resp.json()["skipped"] == [{
+            "account": "Expenses:Shopping", "reason": "used", "category_id": existing["id"],
+        }]
+
+    def test_an_account_the_ledger_has_not_opened_is_refused(self, ctx, client, chart_ledger):
+        resp = client.post(self.URL, json={
+            "ledger": "household", "accounts": ["Expenses:Shopping", "Expenses:Nowhere"],
+        })
+        assert resp.status_code == 400
+        assert resp.json()["field"] == "accounts[1]"
+        assert config_store.list_categories(ctx.db_path) == []
+
+    def test_an_unknown_ledger_is_a_404(self, client, chart_ledger):
+        resp = client.post(self.URL, json={"ledger": "elsewhere", "accounts": []})
+        assert resp.status_code == 404
+
+    def test_the_ledger_must_be_named(self, client, chart_ledger):
+        resp = client.post(self.URL, json={"accounts": ["Expenses:Shopping"]})
+        assert resp.status_code == 400
+        assert resp.json()["field"] == "ledger"
+
+
+class TestTagRoutes:
+    def test_create_list_update_delete(self, client):
+        resp = client.post(TAGS, json={"name": "Business", "color": "info"})
+        assert resp.status_code == 200, resp.text
+        tag = resp.json()["tag"]
+        assert tag["name"] == "business"
+        assert [t["id"] for t in client.get(TAGS).json()["tags"]] == [tag["id"]]
+        resp = client.put(f"{TAGS}/{tag['id']}", json={"description": "consulting"})
+        assert resp.json()["tag"]["description"] == "consulting"
+        assert client.delete(f"{TAGS}/{tag['id']}").json() == {
+            "status": "ok", "removed": True,
+        }
+
+    def test_a_bad_name_is_a_400_naming_the_field(self, client):
+        resp = client.post(TAGS, json={"name": "two words"})
+        assert resp.status_code == 400
+        assert resp.json()["field"] == "name"
+
+    def test_an_unknown_id_is_a_404(self, client):
+        assert client.put(f"{TAGS}/77", json={"color": "info"}).status_code == 404
+
+    def test_a_referenced_tag_delete_is_a_409(self, ctx, client):
+        category = client.post(CATEGORIES, json=SOFTWARE).json()["category"]
+        tag = client.post(TAGS, json={"name": "business"}).json()["tag"]
+        rule_id = _reference_category_and_tag(ctx, category["id"], "business")
+        resp = client.delete(f"{TAGS}/{tag['id']}")
+        assert resp.status_code == 409
+        assert resp.json()["rule_ids"] == [rule_id]
+        resp = client.put(f"{TAGS}/{tag['id']}", json={"name": "biz"})
+        assert resp.status_code == 409
+
+
+class TestCategoryAndTagMutationsRequireCsrf:
+    def _blocked(self, ctx) -> TestClient:
+        from fastapi import HTTPException
+
+        from istota.money.routes import verify_origin
+
+        app = FastAPI()
+        app.include_router(router, prefix="/istota/api/money")
+        app.dependency_overrides[require_auth] = lambda: {"username": "alice"}
+        app.dependency_overrides[get_user_config] = lambda: ctx
+
+        def _reject():
+            raise HTTPException(403, "bad origin")
+
+        app.dependency_overrides[verify_origin] = _reject
+        return TestClient(app, raise_server_exceptions=False)
+
+    def test_every_mutation_is_guarded_and_the_reads_are_not(self, ctx, client, chart_ledger):
+        category = client.post(CATEGORIES, json=SOFTWARE).json()["category"]
+        tag = client.post(TAGS, json={"name": "business"}).json()["tag"]
+        blocked = self._blocked(ctx)
+        assert blocked.post(CATEGORIES, json={**SOFTWARE, "name": "X"}).status_code == 403
+        assert blocked.put(
+            f"{CATEGORIES}/{category['id']}", json={"note": "x"},
+        ).status_code == 403
+        assert blocked.delete(f"{CATEGORIES}/{category['id']}").status_code == 403
+        assert blocked.post(f"{CATEGORIES}/import-accounts", json={
+            "ledger": "household", "accounts": ["Expenses:Shopping"],
+        }).status_code == 403
+        assert blocked.post(TAGS, json={"name": "travel"}).status_code == 403
+        assert blocked.put(f"{TAGS}/{tag['id']}", json={"color": "info"}).status_code == 403
+        assert blocked.delete(f"{TAGS}/{tag['id']}").status_code == 403
+        assert [c["note"] for c in config_store.list_categories(ctx.db_path)] == [""]
+        assert [t["name"] for t in config_store.list_tags(ctx.db_path)] == ["business"]
+        assert blocked.get(CATEGORIES).status_code == 200
+        assert blocked.get(TAGS).status_code == 200

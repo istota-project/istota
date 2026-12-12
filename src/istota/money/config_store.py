@@ -35,6 +35,7 @@ from typing import Any
 
 from istota.lib import sqlite_util
 from istota.lib.timestamps import iso_now
+from istota.money.core import categories as category_model
 from istota.money.core import rules as rule_engine
 from istota.money.core.models import (
     ClientConfig,
@@ -222,6 +223,42 @@ CREATE INDEX IF NOT EXISTS idx_transaction_rules_order
 -- good answer. Refused at write time, naming the existing rule's id.
 CREATE UNIQUE INDEX IF NOT EXISTS idx_transaction_rules_dedup
     ON transaction_rules(ledger, source, field, match_kind, match_value, action);
+
+-- Ledger-neutral classifications. `account` is where a category books in any
+-- ledger without a row in category_ledger_accounts. See core/categories.py.
+CREATE TABLE IF NOT EXISTS money_categories (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    name        TEXT NOT NULL,
+    group_name  TEXT NOT NULL DEFAULT '',
+    kind        TEXT NOT NULL,
+    account     TEXT NOT NULL,
+    archived    INTEGER NOT NULL DEFAULT 0,
+    origin      TEXT NOT NULL DEFAULT 'user',
+    sort        INTEGER NOT NULL DEFAULT 0,
+    note        TEXT NOT NULL DEFAULT '',
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_money_categories_name
+    ON money_categories(lower(group_name), lower(name));
+
+CREATE TABLE IF NOT EXISTS category_ledger_accounts (
+    category_id INTEGER NOT NULL REFERENCES money_categories(id) ON DELETE CASCADE,
+    ledger      TEXT NOT NULL,          -- stored lowercased
+    account     TEXT NOT NULL,
+    PRIMARY KEY (category_id, ledger)
+);
+
+CREATE TABLE IF NOT EXISTS money_tags (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    name        TEXT NOT NULL UNIQUE,   -- lowercased
+    color       TEXT NOT NULL DEFAULT 'neutral',
+    description TEXT NOT NULL DEFAULT '',
+    archived    INTEGER NOT NULL DEFAULT 0,
+    origin      TEXT NOT NULL DEFAULT 'user',
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL
+);
 """
 
 
@@ -4545,6 +4582,512 @@ def get_transaction_rules_migration_notes(db_path: Path | str) -> list[dict]:
     except (TypeError, ValueError):
         return []
     return parsed if isinstance(parsed, list) else []
+
+
+# =============================================================================
+# Categories and tags
+# =============================================================================
+#
+# The rows a v2 rule classifies into. Validation is `core/categories.py`'s;
+# this half owns uniqueness, the per-ledger accounts and the delete refusal.
+#
+# **A row a rule names cannot be deleted, only archived.** Rules name a
+# category by id and a tag by name, inside `transaction_rules_v2.actions_json`.
+# `_rule_v2_actions` is the one reader of that column here, and answers no
+# rules while the table does not exist yet, so the refusal is in place before
+# the v2 store is and needs nothing more once it lands.
+
+
+class InUseError(ValueError):
+    """A delete refused because rules still name the row. The route answers 409."""
+
+    def __init__(self, rule_ids: list[int]):
+        self.rule_ids = list(rule_ids)
+        count = len(self.rule_ids)
+        super().__init__(f"used by {count} rule{'' if count == 1 else 's'}")
+
+
+_CATEGORY_COLUMNS = (
+    "id", "name", "group_name", "kind", "account", "archived", "origin",
+    "sort", "note", "created_at", "updated_at",
+)
+_TAG_COLUMNS = (
+    "id", "name", "color", "description", "archived", "origin",
+    "created_at", "updated_at",
+)
+_USER_ORIGIN = "user"
+
+
+def _rule_v2_actions(conn: sqlite3.Connection) -> list[tuple[int, list[dict]]]:
+    """Every v2 rule's parsed actions, in id order; none before the table exists.
+
+    A row whose actions do not parse names nothing: it is a hand-edited row the
+    engine drops at load, so it must not pin a category either.
+    """
+    exists = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+        ("transaction_rules_v2",),
+    ).fetchone()
+    if exists is None:
+        return []
+    out: list[tuple[int, list[dict]]] = []
+    for row in conn.execute(
+        "SELECT id, actions_json FROM transaction_rules_v2 ORDER BY id",
+    ).fetchall():
+        try:
+            actions = json.loads(row["actions_json"])
+        except (TypeError, ValueError):
+            continue
+        if isinstance(actions, list):
+            out.append((row["id"], [a for a in actions if isinstance(a, dict)]))
+    return out
+
+
+def _add_reference(refs: dict, key: Any, rule_id: int) -> None:
+    ids = refs.setdefault(key, [])
+    if not ids or ids[-1] != rule_id:
+        ids.append(rule_id)
+
+
+def _category_references(conn: sqlite3.Connection) -> dict[int, list[int]]:
+    refs: dict[int, list[int]] = {}
+    for rule_id, actions in _rule_v2_actions(conn):
+        for action in actions:
+            category_id = action.get("category_id")
+            if (
+                action.get("type") == "category"
+                and isinstance(category_id, int)
+                and not isinstance(category_id, bool)
+            ):
+                _add_reference(refs, category_id, rule_id)
+    return refs
+
+
+def _tag_references(conn: sqlite3.Connection) -> dict[str, list[int]]:
+    refs: dict[str, list[int]] = {}
+    for rule_id, actions in _rule_v2_actions(conn):
+        for action in actions:
+            names = action.get("add")
+            if action.get("type") != "tags" or not isinstance(names, list):
+                continue
+            for name in names:
+                if isinstance(name, str):
+                    _add_reference(refs, name.lower(), rule_id)
+    return refs
+
+
+def _ledger_accounts(
+    conn: sqlite3.Connection, category_id: int | None = None,
+) -> dict[int, dict[str, str]]:
+    sql = "SELECT category_id, ledger, account FROM category_ledger_accounts"
+    params: tuple = ()
+    if category_id is not None:
+        sql += " WHERE category_id = ?"
+        params = (category_id,)
+    out: dict[int, dict[str, str]] = {}
+    for row in conn.execute(sql + " ORDER BY ledger", params).fetchall():
+        out.setdefault(row["category_id"], {})[row["ledger"]] = row["account"]
+    return out
+
+
+def _category_dict(
+    row: sqlite3.Row,
+    ledgers: dict[int, dict[str, str]],
+    refs: dict[int, list[int]],
+) -> dict:
+    out = {key: row[key] for key in _CATEGORY_COLUMNS}
+    out["archived"] = bool(out["archived"])
+    out["ledger_accounts"] = dict(ledgers.get(row["id"], {}))
+    out["label"] = category_model.category_label(_category_from_dict(out))
+    out["rule_count"] = len(refs.get(row["id"], []))
+    return out
+
+
+def _category_from_dict(d: dict) -> category_model.Category:
+    return category_model.Category(
+        id=d["id"], name=d["name"], group_name=d["group_name"], kind=d["kind"],
+        account=d["account"], archived=bool(d["archived"]), origin=d["origin"],
+        ledger_accounts=dict(d.get("ledger_accounts") or {}),
+    )
+
+
+def _fetch_category(conn: sqlite3.Connection, category_id: int) -> dict | None:
+    row = conn.execute(
+        "SELECT * FROM money_categories WHERE id = ?", (category_id,),
+    ).fetchone()
+    if row is None:
+        return None
+    return _category_dict(
+        row, _ledger_accounts(conn, category_id), _category_references(conn),
+    )
+
+
+def _find_duplicate_category(
+    conn: sqlite3.Connection, group_name: str, name: str, exclude_id: int | None,
+) -> int | None:
+    row = conn.execute(
+        "SELECT id FROM money_categories "
+        "WHERE lower(group_name) = lower(?) AND lower(name) = lower(?) AND id IS NOT ?",
+        (group_name, name, exclude_id),
+    ).fetchone()
+    return row["id"] if row is not None else None
+
+
+def _duplicate_category_error(category_id: int) -> ValueError:
+    # The id and never the name, as for a duplicate rule.
+    return category_model.with_field(
+        ValueError(
+            f"a category with this group and name already exists (id {category_id})",
+        ),
+        "name",
+    )
+
+
+def _write_ledger_accounts(
+    conn: sqlite3.Connection, category_id: int, ledgers: dict[str, str],
+) -> None:
+    conn.execute(
+        "DELETE FROM category_ledger_accounts WHERE category_id = ?", (category_id,),
+    )
+    for ledger, account in ledgers.items():
+        conn.execute(
+            "INSERT INTO category_ledger_accounts(category_id, ledger, account) "
+            "VALUES (?, ?, ?)",
+            (category_id, ledger, account),
+        )
+
+
+def _insert_category(
+    conn: sqlite3.Connection, clean: dict, *, origin: str = _USER_ORIGIN,
+) -> int:
+    now = _iso_now()
+    cur = conn.execute(
+        "INSERT INTO money_categories(name, group_name, kind, account, archived, "
+        "origin, sort, note, created_at, updated_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (clean["name"], clean["group_name"], clean["kind"], clean["account"],
+         int(clean["archived"]), origin, clean["sort"], clean["note"], now, now),
+    )
+    _write_ledger_accounts(conn, cur.lastrowid, clean["ledger_accounts"])
+    return cur.lastrowid
+
+
+def list_categories(
+    db_path: Path | str, *, include_archived: bool = True,
+) -> list[dict]:
+    """Every category, grouped by `group_name` (ungrouped first), then by `sort`."""
+    init_db(db_path)
+    sql = "SELECT * FROM money_categories"
+    if not include_archived:
+        sql += " WHERE archived = 0"
+    sql += " ORDER BY lower(group_name), sort, lower(name), id"
+    with _connect(db_path) as conn:
+        ledgers = _ledger_accounts(conn)
+        refs = _category_references(conn)
+        return [
+            _category_dict(row, ledgers, refs)
+            for row in conn.execute(sql).fetchall()
+        ]
+
+
+def get_category(db_path: Path | str, category_id: int) -> dict | None:
+    init_db(db_path)
+    with _connect(db_path) as conn:
+        return _fetch_category(conn, category_id)
+
+
+def load_categories(db_path: Path | str) -> dict[int, category_model.Category]:
+    """Every category by id, archived included: a rule naming one still resolves."""
+    return {
+        c["id"]: _category_from_dict(c) for c in list_categories(db_path)
+    }
+
+
+def create_category(db_path: Path | str, **fields: Any) -> dict:
+    """Validate and store one user category. Raises on a bad field or a duplicate."""
+    clean = category_model.validate_category_fields(fields)
+    init_db(db_path)
+    with _connect(db_path) as conn:
+        duplicate = _find_duplicate_category(
+            conn, clean["group_name"], clean["name"], None,
+        )
+        if duplicate is not None:
+            raise _duplicate_category_error(duplicate)
+        category_id = _insert_category(conn, clean)
+        return _fetch_category(conn, category_id)
+
+
+def update_category(
+    db_path: Path | str, category_id: int, **fields: Any,
+) -> dict | None:
+    """Merge a change onto a stored category, validate the whole, store it.
+
+    ``ledger_accounts``, when given, replaces the category's whole map; absent,
+    the map is left alone. `None` back means no such category.
+    """
+    unknown = sorted(set(fields) - set(category_model.CATEGORY_FIELDS))
+    if unknown:
+        raise ValueError("unknown category field(s): " + ", ".join(unknown))
+    init_db(db_path)
+    with _connect(db_path) as conn:
+        current = _fetch_category(conn, category_id)
+        if current is None:
+            return None
+        merged = {key: current[key] for key in category_model.CATEGORY_FIELDS}
+        merged.update(fields)
+        clean = category_model.validate_category_fields(merged)
+        duplicate = _find_duplicate_category(
+            conn, clean["group_name"], clean["name"], category_id,
+        )
+        if duplicate is not None:
+            raise _duplicate_category_error(duplicate)
+        conn.execute(
+            "UPDATE money_categories SET name = ?, group_name = ?, kind = ?, "
+            "account = ?, archived = ?, sort = ?, note = ?, updated_at = ? "
+            "WHERE id = ?",
+            (clean["name"], clean["group_name"], clean["kind"], clean["account"],
+             int(clean["archived"]), clean["sort"], clean["note"], _iso_now(),
+             category_id),
+        )
+        if "ledger_accounts" in fields:
+            _write_ledger_accounts(conn, category_id, clean["ledger_accounts"])
+        return _fetch_category(conn, category_id)
+
+
+def archive_category(
+    db_path: Path | str, category_id: int, archived: bool = True,
+) -> dict | None:
+    return update_category(db_path, category_id, archived=archived)
+
+
+def set_category_ledger_account(
+    db_path: Path | str, category_id: int, ledger: str, account: str | None,
+) -> dict | None:
+    """Set or clear one ledger's account for a category. `None` or `''` clears."""
+    key = category_model.validate_ledger_name(ledger)
+    if account not in (None, ""):
+        account = category_model.validate_ledger_account(account, "account")
+    init_db(db_path)
+    with _connect(db_path) as conn:
+        exists = conn.execute(
+            "SELECT 1 FROM money_categories WHERE id = ?", (category_id,),
+        ).fetchone()
+        if exists is None:
+            return None
+        if account in (None, ""):
+            conn.execute(
+                "DELETE FROM category_ledger_accounts "
+                "WHERE category_id = ? AND ledger = ?",
+                (category_id, key),
+            )
+        else:
+            conn.execute(
+                "INSERT INTO category_ledger_accounts(category_id, ledger, account) "
+                "VALUES (?, ?, ?) ON CONFLICT(category_id, ledger) "
+                "DO UPDATE SET account = excluded.account",
+                (category_id, key, account),
+            )
+        conn.execute(
+            "UPDATE money_categories SET updated_at = ? WHERE id = ?",
+            (_iso_now(), category_id),
+        )
+        return _fetch_category(conn, category_id)
+
+
+def delete_category(db_path: Path | str, category_id: int) -> bool:
+    """Delete one category. Raises `InUseError` while a rule names it."""
+    init_db(db_path)
+    with _connect(db_path) as conn:
+        exists = conn.execute(
+            "SELECT 1 FROM money_categories WHERE id = ?", (category_id,),
+        ).fetchone()
+        if exists is None:
+            return False
+        rule_ids = _category_references(conn).get(category_id)
+        if rule_ids:
+            raise InUseError(rule_ids)
+        conn.execute(
+            "DELETE FROM category_ledger_accounts WHERE category_id = ?",
+            (category_id,),
+        )
+        conn.execute("DELETE FROM money_categories WHERE id = ?", (category_id,))
+        return True
+
+
+def import_categories_from_accounts(
+    db_path: Path | str, accounts: list[str],
+) -> tuple[list[dict], list[dict]]:
+    """One derived user category per account, in one transaction.
+
+    An account a category already books to is skipped (``used``), as is one
+    whose derived group and name another category holds (``exists``). Whether
+    the accounts are open in a ledger is the caller's check. Returns
+    ``(created, skipped)``.
+    """
+    cleaned: list[tuple[str, dict]] = []
+    for index, account in enumerate(accounts):
+        try:
+            group, name, kind = category_model.derive_from_account(account)
+        except ValueError as exc:
+            raise category_model.with_field(exc, f"accounts[{index}]") from None
+        cleaned.append((account, category_model.validate_category_fields({
+            "name": name, "group_name": group, "kind": kind, "account": account,
+        })))
+    init_db(db_path)
+    created_ids: list[int] = []
+    skipped: list[dict] = []
+    with _connect(db_path) as conn:
+        for account, clean in cleaned:
+            used = conn.execute(
+                "SELECT id FROM money_categories WHERE account = ? ORDER BY id",
+                (account,),
+            ).fetchone()
+            if used is not None:
+                skipped.append({
+                    "account": account, "reason": "used", "category_id": used["id"],
+                })
+                continue
+            duplicate = _find_duplicate_category(
+                conn, clean["group_name"], clean["name"], None,
+            )
+            if duplicate is not None:
+                skipped.append({
+                    "account": account, "reason": "exists", "category_id": duplicate,
+                })
+                continue
+            created_ids.append(_insert_category(conn, clean))
+        created = [_fetch_category(conn, cid) for cid in created_ids]
+    return created, skipped
+
+
+def _tag_dict(row: sqlite3.Row, refs: dict[str, list[int]]) -> dict:
+    out = {key: row[key] for key in _TAG_COLUMNS}
+    out["archived"] = bool(out["archived"])
+    out["rule_count"] = len(refs.get(row["name"], []))
+    return out
+
+
+def _fetch_tag(conn: sqlite3.Connection, tag_id: int) -> dict | None:
+    row = conn.execute("SELECT * FROM money_tags WHERE id = ?", (tag_id,)).fetchone()
+    return _tag_dict(row, _tag_references(conn)) if row is not None else None
+
+
+def _duplicate_tag(conn: sqlite3.Connection, name: str, exclude_id: int | None) -> None:
+    row = conn.execute(
+        "SELECT id FROM money_tags WHERE name = ? AND id IS NOT ?", (name, exclude_id),
+    ).fetchone()
+    if row is not None:
+        raise category_model.with_field(
+            ValueError(f"a tag with this name already exists (id {row['id']})"),
+            "name",
+        )
+
+
+def list_tags(db_path: Path | str, *, include_archived: bool = True) -> list[dict]:
+    init_db(db_path)
+    sql = "SELECT * FROM money_tags"
+    if not include_archived:
+        sql += " WHERE archived = 0"
+    with _connect(db_path) as conn:
+        refs = _tag_references(conn)
+        return [
+            _tag_dict(row, refs)
+            for row in conn.execute(sql + " ORDER BY name").fetchall()
+        ]
+
+
+def get_tag(db_path: Path | str, tag_id: int) -> dict | None:
+    init_db(db_path)
+    with _connect(db_path) as conn:
+        return _fetch_tag(conn, tag_id)
+
+
+def create_tag(db_path: Path | str, **fields: Any) -> dict:
+    clean = category_model.validate_tag_fields(fields)
+    init_db(db_path)
+    now = _iso_now()
+    with _connect(db_path) as conn:
+        _duplicate_tag(conn, clean["name"], None)
+        cur = conn.execute(
+            "INSERT INTO money_tags(name, color, description, archived, origin, "
+            "created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (clean["name"], clean["color"], clean["description"],
+             int(clean["archived"]), _USER_ORIGIN, now, now),
+        )
+        return _fetch_tag(conn, cur.lastrowid)
+
+
+def update_tag(db_path: Path | str, tag_id: int, **fields: Any) -> dict | None:
+    """Merge a change onto a stored tag. `None` back means no such tag.
+
+    A rule names a tag by its name, so renaming one a rule names is refused
+    with `InUseError`, as a delete is: the rule would go on adding the old name.
+    """
+    unknown = sorted(set(fields) - set(category_model.TAG_FIELDS))
+    if unknown:
+        raise ValueError("unknown tag field(s): " + ", ".join(unknown))
+    init_db(db_path)
+    with _connect(db_path) as conn:
+        row = conn.execute(
+            "SELECT * FROM money_tags WHERE id = ?", (tag_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        merged = {key: row[key] for key in category_model.TAG_FIELDS}
+        merged["archived"] = bool(merged["archived"])
+        merged.update(fields)
+        clean = category_model.validate_tag_fields(merged)
+        if clean["name"] != row["name"]:
+            rule_ids = _tag_references(conn).get(row["name"])
+            if rule_ids:
+                raise InUseError(rule_ids)
+            _duplicate_tag(conn, clean["name"], tag_id)
+        conn.execute(
+            "UPDATE money_tags SET name = ?, color = ?, description = ?, "
+            "archived = ?, updated_at = ? WHERE id = ?",
+            (clean["name"], clean["color"], clean["description"],
+             int(clean["archived"]), _iso_now(), tag_id),
+        )
+        return _fetch_tag(conn, tag_id)
+
+
+def delete_tag(db_path: Path | str, tag_id: int) -> bool:
+    """Delete one tag. Raises `InUseError` while a rule adds it."""
+    init_db(db_path)
+    with _connect(db_path) as conn:
+        row = conn.execute(
+            "SELECT name FROM money_tags WHERE id = ?", (tag_id,),
+        ).fetchone()
+        if row is None:
+            return False
+        rule_ids = _tag_references(conn).get(row["name"])
+        if rule_ids:
+            raise InUseError(rule_ids)
+        conn.execute("DELETE FROM money_tags WHERE id = ?", (tag_id,))
+        return True
+
+
+def ensure_tags(db_path: Path | str, names: list[str]) -> list[str]:
+    """Create a user tag for each name that has no row; return the names normalized.
+
+    Every name is validated before anything is written. An existing tag is left
+    as it is, archived or not.
+    """
+    normalized: list[str] = []
+    for index, name in enumerate(names):
+        clean = category_model.validate_tag_name(name, f"tags[{index}]")
+        if clean not in normalized:
+            normalized.append(clean)
+    init_db(db_path)
+    now = _iso_now()
+    with _connect(db_path) as conn:
+        for name in normalized:
+            conn.execute(
+                "INSERT OR IGNORE INTO money_tags(name, origin, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?)",
+                (name, _USER_ORIGIN, now, now),
+            )
+    return normalized
 
 
 # =============================================================================

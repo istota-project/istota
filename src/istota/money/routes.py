@@ -3477,6 +3477,233 @@ async def api_transaction_rules_coverage(
     return payload
 
 
+# ---------------------------------------------------------------------------
+# Categories and tags
+# ---------------------------------------------------------------------------
+
+
+def _validation_error(exc: ValueError) -> JSONResponse:
+    """A 400 carrying the body path the error names, when it names one.
+
+    `field` is what lets a form put the message beside the input it is about.
+    """
+    field = getattr(exc, "field", None)
+    if field:
+        return _error(str(exc), 400, field=field)
+    return _error(str(exc), 400)
+
+
+def _in_use(exc) -> JSONResponse:
+    return _error(str(exc), 409, rule_ids=exc.rule_ids)
+
+
+_DUPLICATE_CATEGORY = "a category with this group and name already exists"
+_DUPLICATE_TAG = "a tag with this name already exists"
+
+
+@router.get("/config/categories")
+async def api_categories(
+    include_archived: bool = True,
+    user_ctx: UserContext = Depends(get_user_config),
+):
+    from istota.money import config_store
+
+    return {
+        "status": "ok",
+        "categories": config_store.list_categories(
+            user_ctx.db_path, include_archived=include_archived,
+        ),
+    }
+
+
+@router.post("/config/categories")
+async def api_categories_create(
+    request: Request,
+    user_ctx: UserContext = Depends(get_user_config),
+    _csrf: None = Depends(verify_origin),
+):
+    from istota.money import config_store
+
+    body = await _read_body(request)
+    if body is _BODY_INVALID:
+        return _bad_body()
+    try:
+        category = config_store.create_category(user_ctx.db_path, **body)
+    except sqlite3.IntegrityError:
+        # The duplicate check and the insert are not atomic across processes;
+        # the loser of a race hits the unique index.
+        return _error(_DUPLICATE_CATEGORY, 400, field="name")
+    except ValueError as exc:
+        return _validation_error(exc)
+    return {"status": "ok", "category": category}
+
+
+@router.put("/config/categories/{category_id}")
+async def api_categories_update(
+    category_id: int,
+    request: Request,
+    user_ctx: UserContext = Depends(get_user_config),
+    _csrf: None = Depends(verify_origin),
+):
+    """Merge a change onto a category. ``ledger_accounts`` replaces the whole map."""
+    from istota.money import config_store
+
+    body = await _read_body(request)
+    if body is _BODY_INVALID:
+        return _bad_body()
+    try:
+        category = config_store.update_category(user_ctx.db_path, category_id, **body)
+    except sqlite3.IntegrityError:
+        return _error(_DUPLICATE_CATEGORY, 400, field="name")
+    except ValueError as exc:
+        return _validation_error(exc)
+    if category is None:
+        return _error(f"category {category_id} not found", 404)
+    return {"status": "ok", "category": category}
+
+
+@router.delete("/config/categories/{category_id}")
+async def api_categories_delete(
+    category_id: int,
+    user_ctx: UserContext = Depends(get_user_config),
+    _csrf: None = Depends(verify_origin),
+):
+    """Delete a category, or 409 naming the rules that still use it."""
+    from istota.money import config_store
+
+    try:
+        removed = config_store.delete_category(user_ctx.db_path, category_id)
+    except config_store.InUseError as exc:
+        return _in_use(exc)
+    return {"status": "ok", "removed": removed}
+
+
+@router.post("/config/categories/import-accounts")
+async def api_categories_import_accounts(
+    request: Request,
+    user_ctx: UserContext = Depends(get_user_config),
+    _csrf: None = Depends(verify_origin),
+):
+    """One category per open account of a ledger, named and typed from the account.
+
+    Every account must be open in the named ledger. One a category already
+    books to, or whose derived name is taken, comes back in ``skipped``.
+    """
+    from istota.money import config_store
+    from istota.money.core.ledger import list_open_accounts
+
+    body = await _read_body(request)
+    if body is _BODY_INVALID:
+        return _bad_body()
+    unknown = sorted(set(body) - {"ledger", "accounts"})
+    if unknown:
+        return _error(f"unknown keys: {unknown}", 400)
+    ledger = body.get("ledger")
+    if not isinstance(ledger, str) or not ledger.strip():
+        return _error("ledger is required", 400, field="ledger")
+    accounts = body.get("accounts")
+    if not isinstance(accounts, list) or not all(isinstance(a, str) for a in accounts):
+        return _error("accounts must be a list of accounts", 400, field="accounts")
+    ledger_path = _resolve_user_ledger(user_ctx, ledger)
+    if not ledger_path:
+        return _error("ledger not found", 404)
+    try:
+        opened = set(list_open_accounts(ledger_path, require_readable=True))
+    except ValueError as exc:
+        return _error(str(exc), 500)
+    for index, account in enumerate(accounts):
+        if account not in opened:
+            return _error(
+                "account is not open in this ledger", 400, field=f"accounts[{index}]",
+            )
+    try:
+        created, skipped = config_store.import_categories_from_accounts(
+            user_ctx.db_path, accounts,
+        )
+    except sqlite3.IntegrityError:
+        return _error(_DUPLICATE_CATEGORY, 400)
+    except ValueError as exc:
+        return _validation_error(exc)
+    return {"status": "ok", "created": created, "skipped": skipped}
+
+
+@router.get("/config/tags")
+async def api_tags(
+    include_archived: bool = True,
+    user_ctx: UserContext = Depends(get_user_config),
+):
+    from istota.money import config_store
+
+    return {
+        "status": "ok",
+        "tags": config_store.list_tags(
+            user_ctx.db_path, include_archived=include_archived,
+        ),
+    }
+
+
+@router.post("/config/tags")
+async def api_tags_create(
+    request: Request,
+    user_ctx: UserContext = Depends(get_user_config),
+    _csrf: None = Depends(verify_origin),
+):
+    from istota.money import config_store
+
+    body = await _read_body(request)
+    if body is _BODY_INVALID:
+        return _bad_body()
+    try:
+        tag = config_store.create_tag(user_ctx.db_path, **body)
+    except sqlite3.IntegrityError:
+        return _error(_DUPLICATE_TAG, 400, field="name")
+    except ValueError as exc:
+        return _validation_error(exc)
+    return {"status": "ok", "tag": tag}
+
+
+@router.put("/config/tags/{tag_id}")
+async def api_tags_update(
+    tag_id: int,
+    request: Request,
+    user_ctx: UserContext = Depends(get_user_config),
+    _csrf: None = Depends(verify_origin),
+):
+    """Merge a change onto a tag. Renaming one a rule adds is a 409."""
+    from istota.money import config_store
+
+    body = await _read_body(request)
+    if body is _BODY_INVALID:
+        return _bad_body()
+    try:
+        tag = config_store.update_tag(user_ctx.db_path, tag_id, **body)
+    except config_store.InUseError as exc:
+        return _in_use(exc)
+    except sqlite3.IntegrityError:
+        return _error(_DUPLICATE_TAG, 400, field="name")
+    except ValueError as exc:
+        return _validation_error(exc)
+    if tag is None:
+        return _error(f"tag {tag_id} not found", 404)
+    return {"status": "ok", "tag": tag}
+
+
+@router.delete("/config/tags/{tag_id}")
+async def api_tags_delete(
+    tag_id: int,
+    user_ctx: UserContext = Depends(get_user_config),
+    _csrf: None = Depends(verify_origin),
+):
+    """Delete a tag, or 409 naming the rules that still add it."""
+    from istota.money import config_store
+
+    try:
+        removed = config_store.delete_tag(user_ctx.db_path, tag_id)
+    except config_store.InUseError as exc:
+        return _in_use(exc)
+    return {"status": "ok", "removed": removed}
+
+
 @router.get("/config/export")
 async def api_config_export(
     section: str | None = None,

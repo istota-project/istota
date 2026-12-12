@@ -3098,3 +3098,315 @@ class TestPaymentDetectionStorage:
         cs.upsert_company(db_path, "acme")
         with pytest.raises(ValueError, match="payment_detection_enabled"):
             cs.upsert_company(db_path, "acme", payment_detection_enabled=enabled)
+
+
+# =============================================================================
+# Categories and tags
+# =============================================================================
+
+
+SOFTWARE = {
+    "name": "Software", "group_name": "Business", "kind": "expense",
+    "account": "Expenses:Business:Software",
+}
+
+
+def make_rules_v2_table(db_path) -> None:
+    """The v2 rules table as the spec gives it, ahead of the stage that owns it.
+
+    `IF NOT EXISTS`, so this keeps working once `SCHEMA` creates the table.
+    """
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS transaction_rules_v2 ("
+            "id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL DEFAULT '', "
+            "source TEXT NOT NULL DEFAULT '', priority INTEGER NOT NULL DEFAULT 100, "
+            "enabled INTEGER NOT NULL DEFAULT 1, origin TEXT NOT NULL DEFAULT 'user', "
+            "note TEXT NOT NULL DEFAULT '', conditions_json TEXT NOT NULL, "
+            "conditions_key TEXT NOT NULL, actions_json TEXT NOT NULL, "
+            "created_at TEXT NOT NULL, updated_at TEXT NOT NULL)",
+        )
+
+
+def insert_rule_v2(db_path, actions: list[dict], *, key: str) -> int:
+    import json
+
+    with sqlite3.connect(db_path) as conn:
+        cur = conn.execute(
+            "INSERT INTO transaction_rules_v2(conditions_json, conditions_key, "
+            "actions_json, created_at, updated_at) VALUES (?, ?, ?, '', '')",
+            ("[]", key, json.dumps(actions)),
+        )
+        return cur.lastrowid
+
+
+class TestCategoryCrud:
+    def test_create_read_update_delete(self, tmp_path):
+        db_path = tmp_path / "money.db"
+        created = cs.create_category(db_path, **SOFTWARE)
+        assert created["id"] > 0
+        assert created["label"] == "Business › Software"
+        assert created["origin"] == "user"
+        assert created["archived"] is False
+        assert created["ledger_accounts"] == {}
+        assert created["rule_count"] == 0
+        assert cs.get_category(db_path, created["id"]) == created
+
+        updated = cs.update_category(
+            db_path, created["id"], account="Expenses:Software", note="saas",
+        )
+        assert updated["account"] == "Expenses:Software"
+        assert updated["note"] == "saas"
+        assert updated["name"] == "Software"
+
+        assert cs.delete_category(db_path, created["id"]) is True
+        assert cs.delete_category(db_path, created["id"]) is False
+        assert cs.get_category(db_path, created["id"]) is None
+
+    def test_an_unknown_id_reads_as_absent(self, tmp_path):
+        db_path = tmp_path / "money.db"
+        cs.init_db(db_path)
+        assert cs.get_category(db_path, 999) is None
+        assert cs.update_category(db_path, 999, note="x") is None
+        assert cs.archive_category(db_path, 999) is None
+        assert cs.set_category_ledger_account(db_path, 999, "biz", "Expenses:X") is None
+
+    def test_group_and_name_are_unique_without_case_naming_the_id(self, tmp_path):
+        db_path = tmp_path / "money.db"
+        first = cs.create_category(db_path, **SOFTWARE)
+        with pytest.raises(ValueError) as exc:
+            cs.create_category(
+                db_path, **{**SOFTWARE, "name": "SOFTWARE", "group_name": "business"},
+            )
+        assert f"(id {first['id']})" in str(exc.value)
+        assert exc.value.field == "name"
+        assert "SOFTWARE" not in str(exc.value)
+
+    def test_the_same_name_in_another_group_is_another_category(self, tmp_path):
+        db_path = tmp_path / "money.db"
+        cs.create_category(db_path, **SOFTWARE)
+        other = cs.create_category(db_path, **{**SOFTWARE, "group_name": "Home"})
+        assert other["label"] == "Home › Software"
+
+    def test_an_update_onto_another_categorys_name_is_refused(self, tmp_path):
+        db_path = tmp_path / "money.db"
+        first = cs.create_category(db_path, **SOFTWARE)
+        second = cs.create_category(db_path, **{**SOFTWARE, "name": "Hosting"})
+        with pytest.raises(ValueError, match=f"id {first['id']}"):
+            cs.update_category(db_path, second["id"], name="software")
+        # Its own name is not a clash with itself.
+        assert cs.update_category(db_path, first["id"], name="Software")["id"] == first["id"]
+
+    def test_validation_runs_before_any_write(self, tmp_path):
+        db_path = tmp_path / "money.db"
+        with pytest.raises(cs.InvalidAccountError):
+            cs.create_category(db_path, **{**SOFTWARE, "account": "bad"})
+        assert cs.list_categories(db_path) == []
+        created = cs.create_category(db_path, **SOFTWARE)
+        with pytest.raises(ValueError):
+            cs.update_category(db_path, created["id"], kind="asset")
+        assert cs.get_category(db_path, created["id"])["kind"] == "expense"
+
+    def test_origin_cannot_be_set_by_a_caller(self, tmp_path):
+        db_path = tmp_path / "money.db"
+        with pytest.raises(ValueError, match="unknown category field"):
+            cs.create_category(db_path, **SOFTWARE, origin="seed")
+
+    def test_archive_hides_from_the_unarchived_list_and_stays_resolvable(self, tmp_path):
+        db_path = tmp_path / "money.db"
+        created = cs.create_category(db_path, **SOFTWARE)
+        assert cs.archive_category(db_path, created["id"])["archived"] is True
+        assert cs.list_categories(db_path, include_archived=False) == []
+        assert [c["id"] for c in cs.list_categories(db_path)] == [created["id"]]
+        assert cs.load_categories(db_path)[created["id"]].archived is True
+        assert cs.archive_category(db_path, created["id"], archived=False)["archived"] is False
+
+    def test_the_list_is_grouped_then_sorted(self, tmp_path):
+        db_path = tmp_path / "money.db"
+        cs.create_category(db_path, name="Rent", group_name="Housing", kind="expense",
+                           account="Expenses:Housing:Rent")
+        cs.create_category(db_path, name="Fees", group_name="", kind="expense",
+                           account="Expenses:Fees")
+        cs.create_category(db_path, name="Internet", group_name="housing", kind="expense",
+                           account="Expenses:Housing:Internet")
+        cs.create_category(db_path, name="Hosting", group_name="Housing", kind="expense",
+                           account="Expenses:Housing:Hosting", sort=-1)
+        assert [c["label"] for c in cs.list_categories(db_path)] == [
+            "Fees", "Housing › Hosting", "housing › Internet", "Housing › Rent",
+        ]
+
+
+class TestCategoryLedgerAccounts:
+    def test_set_replace_and_clear_one_ledger(self, tmp_path):
+        db_path = tmp_path / "money.db"
+        created = cs.create_category(db_path, **SOFTWARE)
+        got = cs.set_category_ledger_account(
+            db_path, created["id"], "Business", "Expenses:Biz:Software",
+        )
+        assert got["ledger_accounts"] == {"business": "Expenses:Biz:Software"}
+        got = cs.set_category_ledger_account(
+            db_path, created["id"], "business", "Expenses:Biz:Tools",
+        )
+        assert got["ledger_accounts"] == {"business": "Expenses:Biz:Tools"}
+        got = cs.set_category_ledger_account(db_path, created["id"], "BUSINESS", None)
+        assert got["ledger_accounts"] == {}
+
+    def test_a_bad_account_or_ledger_is_refused(self, tmp_path):
+        db_path = tmp_path / "money.db"
+        created = cs.create_category(db_path, **SOFTWARE)
+        with pytest.raises(cs.InvalidAccountError):
+            cs.set_category_ledger_account(db_path, created["id"], "biz", "nope")
+        with pytest.raises(ValueError):
+            cs.set_category_ledger_account(db_path, created["id"], "  ", "Expenses:X")
+
+    def test_create_and_update_carry_the_whole_map(self, tmp_path):
+        db_path = tmp_path / "money.db"
+        created = cs.create_category(
+            db_path, **SOFTWARE, ledger_accounts={"Business": "Expenses:Biz:Software"},
+        )
+        assert created["ledger_accounts"] == {"business": "Expenses:Biz:Software"}
+        updated = cs.update_category(
+            db_path, created["id"], ledger_accounts={"home": "Expenses:Home:Software"},
+        )
+        assert updated["ledger_accounts"] == {"home": "Expenses:Home:Software"}
+        # Absent means leave it alone.
+        assert cs.update_category(db_path, created["id"], note="x")["ledger_accounts"] == {
+            "home": "Expenses:Home:Software",
+        }
+
+    def test_load_categories_feeds_account_for(self, tmp_path):
+        from istota.money.core.categories import account_for
+
+        db_path = tmp_path / "money.db"
+        created = cs.create_category(
+            db_path, **SOFTWARE, ledger_accounts={"business": "Expenses:Biz:Software"},
+        )
+        loaded = cs.load_categories(db_path)[created["id"]]
+        assert account_for(loaded, "Business") == "Expenses:Biz:Software"
+        assert account_for(loaded, "household") == "Expenses:Business:Software"
+
+    def test_deleting_a_category_takes_its_ledger_accounts(self, tmp_path):
+        db_path = tmp_path / "money.db"
+        created = cs.create_category(
+            db_path, **SOFTWARE, ledger_accounts={"business": "Expenses:Biz:Software"},
+        )
+        cs.delete_category(db_path, created["id"])
+        with sqlite3.connect(db_path) as conn:
+            assert conn.execute(
+                "SELECT COUNT(*) FROM category_ledger_accounts",
+            ).fetchone()[0] == 0
+
+
+class TestTagCrud:
+    def test_create_read_update_delete(self, tmp_path):
+        db_path = tmp_path / "money.db"
+        created = cs.create_tag(db_path, name="Business", description="consulting")
+        assert created["name"] == "business"
+        assert created["color"] == "neutral"
+        assert created["origin"] == "user"
+        assert created["rule_count"] == 0
+        assert cs.get_tag(db_path, created["id"]) == created
+        updated = cs.update_tag(db_path, created["id"], color="info", archived=True)
+        assert updated["color"] == "info"
+        assert updated["archived"] is True
+        assert updated["description"] == "consulting"
+        assert cs.list_tags(db_path, include_archived=False) == []
+        assert cs.delete_tag(db_path, created["id"]) is True
+        assert cs.delete_tag(db_path, created["id"]) is False
+
+    def test_a_duplicate_name_is_refused_naming_the_id(self, tmp_path):
+        db_path = tmp_path / "money.db"
+        first = cs.create_tag(db_path, name="business")
+        with pytest.raises(ValueError, match=f"id {first['id']}") as exc:
+            cs.create_tag(db_path, name="BUSINESS")
+        assert exc.value.field == "name"
+
+    def test_an_unknown_id_reads_as_absent(self, tmp_path):
+        db_path = tmp_path / "money.db"
+        cs.init_db(db_path)
+        assert cs.get_tag(db_path, 5) is None
+        assert cs.update_tag(db_path, 5, color="info") is None
+        assert cs.delete_tag(db_path, 5) is False
+
+    def test_ensure_tags_creates_only_what_is_missing(self, tmp_path):
+        db_path = tmp_path / "money.db"
+        existing = cs.create_tag(db_path, name="business", color="info")
+        assert cs.ensure_tags(db_path, ["Business", "travel", "travel"]) == [
+            "business", "travel",
+        ]
+        tags = {t["name"]: t for t in cs.list_tags(db_path)}
+        assert set(tags) == {"business", "travel"}
+        assert tags["business"]["id"] == existing["id"]
+        assert tags["business"]["color"] == "info"
+        assert tags["travel"]["origin"] == "user"
+
+    def test_ensure_tags_refuses_a_bad_name_and_writes_nothing(self, tmp_path):
+        db_path = tmp_path / "money.db"
+        with pytest.raises(ValueError):
+            cs.ensure_tags(db_path, ["fine", "not fine"])
+        assert cs.list_tags(db_path) == []
+
+
+class TestReferencedCategoriesAndTags:
+    """A delete is refused while a v2 rule names the row.
+
+    The rules table arrives with the v2 store; until then nothing can name a
+    category or a tag, and the reference check answers none.
+    """
+
+    def test_without_the_rules_table_nothing_is_referenced(self, tmp_path):
+        db_path = tmp_path / "money.db"
+        category = cs.create_category(db_path, **SOFTWARE)
+        tag = cs.create_tag(db_path, name="business")
+        assert cs.delete_category(db_path, category["id"]) is True
+        assert cs.delete_tag(db_path, tag["id"]) is True
+
+    def test_a_referenced_category_cannot_be_deleted_only_archived(self, tmp_path):
+        db_path = tmp_path / "money.db"
+        category = cs.create_category(db_path, **SOFTWARE)
+        make_rules_v2_table(db_path)
+        rule_a = insert_rule_v2(
+            db_path, [{"type": "category", "category_id": category["id"]}], key="a",
+        )
+        rule_b = insert_rule_v2(
+            db_path,
+            [{"type": "rename", "payee": "X"},
+             {"type": "category", "category_id": category["id"]}],
+            key="b",
+        )
+        insert_rule_v2(db_path, [{"type": "category", "category_id": 999}], key="c")
+        with pytest.raises(cs.InUseError) as exc:
+            cs.delete_category(db_path, category["id"])
+        assert exc.value.rule_ids == [rule_a, rule_b]
+        assert str(exc.value) == "used by 2 rules"
+        assert cs.get_category(db_path, category["id"])["rule_count"] == 2
+        assert cs.archive_category(db_path, category["id"])["archived"] is True
+
+    def test_a_referenced_tag_cannot_be_deleted_or_renamed(self, tmp_path):
+        db_path = tmp_path / "money.db"
+        tag = cs.create_tag(db_path, name="business")
+        make_rules_v2_table(db_path)
+        rule = insert_rule_v2(
+            db_path, [{"type": "tags", "add": ["travel", "business"]}], key="a",
+        )
+        insert_rule_v2(db_path, [{"type": "tags", "add": ["travel"]}], key="b")
+        with pytest.raises(cs.InUseError) as exc:
+            cs.delete_tag(db_path, tag["id"])
+        assert exc.value.rule_ids == [rule]
+        assert str(exc.value) == "used by 1 rule"
+        # A rule names a tag by its name, so a rename would orphan the rule.
+        with pytest.raises(cs.InUseError):
+            cs.update_tag(db_path, tag["id"], name="biz")
+        assert cs.get_tag(db_path, tag["id"])["rule_count"] == 1
+        assert cs.update_tag(db_path, tag["id"], archived=True)["archived"] is True
+
+    def test_a_malformed_actions_row_is_not_a_reference(self, tmp_path):
+        db_path = tmp_path / "money.db"
+        category = cs.create_category(db_path, **SOFTWARE)
+        make_rules_v2_table(db_path)
+        with sqlite3.connect(db_path) as conn:
+            conn.execute(
+                "INSERT INTO transaction_rules_v2(conditions_json, conditions_key, "
+                "actions_json, created_at, updated_at) VALUES ('[]', 'k', 'not json', '', '')",
+            )
+        assert cs.delete_category(db_path, category["id"]) is True
