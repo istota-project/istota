@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import ClassifyDrawer from './ClassifyDrawer.svelte';
 import {
   ApiError,
+  bookImportedInto,
   previewImportedTransaction,
   reclassifyImportedTransaction,
   type ReclassifyInput,
@@ -13,6 +14,7 @@ vi.mock('$lib/money/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('$lib/money/api')>()),
   previewImportedTransaction: vi.fn(),
   reclassifyImportedTransaction: vi.fn(),
+  bookImportedInto: vi.fn(),
   createCategory: vi.fn(),
 }));
 vi.mock('@minot/ui/stores/notices', () => ({
@@ -59,6 +61,7 @@ beforeEach(() => {
           {
             ledger: 'main',
             action: Object.keys(changes).length > 0 ? 'replace' : 'append',
+            reason: '',
             entry: entryFor(changes),
             posting_account: null,
             contra_account: null,
@@ -158,6 +161,71 @@ describe('ClassifyDrawer', () => {
     });
     await fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
     expect(await within(dialog).findByText('payee must be 80 characters or fewer')).toBeTruthy();
+    expect(onSaved).not.toHaveBeenCalled();
+  });
+
+  it('shows the old sync entry and a left-out ledger read-only, and books into it', async () => {
+    const preview = {
+      status: 'ok',
+      classification: {
+        payee: null,
+        category_id: 1,
+        category_label: null,
+        tags: [],
+        notes: null,
+        skip: false,
+        skip_ledgers: [],
+      },
+      waiting_duplicate: false,
+      ledgers: [
+        {
+          ledger: 'main',
+          action: 'legacy' as const,
+          reason: '' as const,
+          entry: null,
+          posting_account: 'Expenses:Software',
+          contra_account: 'Liabilities:Card:Daily',
+        },
+        {
+          ledger: 'studio',
+          action: 'excluded' as const,
+          reason: 'before_books_from' as const,
+          entry: null,
+          posting_account: null,
+          contra_account: null,
+        },
+      ],
+      removed_from: [],
+      archived: [],
+      missing: [],
+    };
+    vi.mocked(previewImportedTransaction).mockResolvedValue(preview);
+    const booked = importedRow({ ...ROW, book_into: ['studio'] });
+    vi.mocked(bookImportedInto).mockResolvedValue({
+      status: 'ok',
+      transactions: [booked],
+      booking: { ...NO_BOOKING, appended: 1 },
+    });
+    const onBooked = vi.fn();
+    render(ClassifyDrawer, {
+      transaction: ROW,
+      categories: REVIEW_CATEGORIES,
+      tags: REVIEW_TAGS,
+      ledgers: ['main', 'studio'],
+      onSaved,
+      onCancel,
+      onBooked,
+    });
+    const dialog = screen.getByRole('dialog', { name: 'Classify transaction' });
+    expect(
+      await within(dialog).findByText(/Booked by the old Monarch sync to Expenses:Software/),
+    ).toBeTruthy();
+    expect(
+      within(dialog).getByText(/Before studio's cutover, so it is left out there/),
+    ).toBeTruthy();
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Book into studio' }));
+    await waitFor(() => expect(onBooked).toHaveBeenCalledWith(booked));
+    expect(bookImportedInto).toHaveBeenCalledWith(41, 'studio');
     expect(onSaved).not.toHaveBeenCalled();
   });
 });

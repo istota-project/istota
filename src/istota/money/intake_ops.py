@@ -148,6 +148,12 @@ def batch_answer(ctx, batch_id: int) -> dict:
     return {"batch": batch, "preview": preview}
 
 
+def recent_batches(ctx, *, limit: int = 20) -> dict:
+    """`{"batches"}`: the batches past staging, newest first, for the Import page."""
+    with get_db(ctx.db_path) as conn:
+        return {"batches": intake.recent_batches(conn, limit=limit)}
+
+
 def _known_tags(db_path) -> set[str]:
     return {tag["name"] for tag in config_store.list_tags(db_path)}
 

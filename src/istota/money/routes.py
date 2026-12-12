@@ -4322,6 +4322,26 @@ async def api_transactions_import(
     return {"status": "ok", **answer}
 
 
+@router.get("/transactions/import")
+async def api_transactions_import_recent(
+    limit: int = 20,
+    user_ctx: UserContext = Depends(get_user_config),
+):
+    """``{batches}``: the batches past staging, newest first, at most ``limit``
+    (1 to 100). File imports, Monarch syncs and backfill months, by ``kind``."""
+    from istota.money import intake_ops
+    from istota.money.core import intake
+
+    if not 1 <= limit <= intake.RECENT_BATCHES_MAX:
+        return _error(
+            f"limit must be between 1 and {intake.RECENT_BATCHES_MAX}", 400, field="limit",
+        )
+    answer, err = await _intake_call(intake_ops.recent_batches, user_ctx, limit=limit)
+    if err is not None:
+        return err
+    return {"status": "ok", **answer}
+
+
 @router.get("/transactions/import/{batch_id:int}")
 async def api_transactions_import_batch(
     batch_id: int,

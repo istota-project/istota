@@ -4,7 +4,10 @@ import {
   bookingLedgers,
   classificationChips,
   groupReviewRows,
+  heldLedgers,
   ruleDraftFromRow,
+  sourceChangeLines,
+  sourceChangeReasons,
 } from './review';
 import { importedRow } from '$lib/components/money/reviewFixtures';
 
@@ -18,7 +21,7 @@ describe('groupReviewRows', () => {
       importedRow({ id: 5, review_flags: [] }),
     ];
     const groups = groupReviewRows(rows);
-    expect(groups.map((g) => [g.flag, g.rows.map((r) => r.id)])).toEqual([
+    expect(groups.map((g) => [g.key, g.rows.map((r) => r.id)])).toEqual([
       ['possible_duplicate', [3]],
       ['held', [2]],
       ['uncategorized', [4]],
@@ -26,9 +29,32 @@ describe('groupReviewRows', () => {
     ]);
   });
 
-  it('keeps the six groups in the order the spec gives', () => {
+  it('puts a row Monarch re-created under Replaced, not with the other duplicates', () => {
+    const groups = groupReviewRows([
+      importedRow({
+        id: 1,
+        review_flags: ['possible_duplicate', 'uncategorized'],
+        review_detail: { possible_duplicate: { kind: 'replaced', id: 2 } },
+      }),
+      importedRow({ id: 2, review_flags: ['source_missing'] }),
+      importedRow({ id: 3, review_flags: ['possible_duplicate'] }),
+      importedRow({ id: 4, review_flags: ['unmapped_account', 'uncategorized'] }),
+    ]);
+    expect(groups.map((g) => [g.key, g.rows.map((r) => r.id)])).toEqual([
+      ['possible_duplicate', [3]],
+      ['replaced', [1]],
+      ['unmapped_account', [4]],
+      ['source_missing', [2]],
+    ]);
+  });
+
+  it('keeps the groups in the order the page shows them', () => {
     expect(REVIEW_GROUPS.map((g) => g.title)).toEqual([
       'Possible duplicates',
+      'Replaced by Monarch',
+      'Unmapped account',
+      'Changed in Monarch',
+      'Missing from Monarch',
       'Held for a ledger',
       'Classifier unsure',
       'Uncategorized',
@@ -95,6 +121,7 @@ describe('row text', () => {
         {
           ledger: 'main',
           state: 'booked',
+          reason: '',
           entry_id: 'a',
           posting_account: 'Expenses:Software',
           contra_account: 'Liabilities:Card',
@@ -103,6 +130,7 @@ describe('row text', () => {
         {
           ledger: 'studio',
           state: 'held',
+          reason: 'model_tag',
           entry_id: null,
           posting_account: null,
           contra_account: null,
@@ -112,5 +140,61 @@ describe('row text', () => {
     });
     expect(bookingLedgers(row, 'held')).toEqual(['studio']);
     expect(bookingLedgers(row, 'booked')).toEqual(['main']);
+  });
+});
+
+describe('changes from Monarch', () => {
+  it('names each changed field with its old and new value, tags as a list', () => {
+    const row = importedRow({
+      review_flags: ['source_changed'],
+      review_detail: {
+        source_changed: {
+          changes: {
+            src_category: { old: 'Fast Food', new: 'Restaurants & Bars' },
+            src_tags_json: { old: '["Studio"]', new: '[]' },
+            src_notes: { old: '', new: 'lunch' },
+          },
+          reasons: [{ reason: 'user_classified' }, { reason: 'diverged_entry', ledger: 'main' }],
+          at: '2026-12-10T09:00:00Z',
+        },
+      },
+    });
+    expect(sourceChangeLines(row)).toEqual([
+      'Category: Fast Food → Restaurants & Bars',
+      'Tags: Studio → none',
+      'Notes: none → lunch',
+    ]);
+    expect(sourceChangeReasons(row)).toEqual([
+      'You had classified it, so your classification stays.',
+      'The main entry was edited by hand, so it was left as it is; correct it there.',
+    ]);
+  });
+
+  it('says nothing for a row with no recorded change', () => {
+    expect(sourceChangeLines(importedRow({}))).toEqual([]);
+  });
+});
+
+describe('heldLedgers', () => {
+  it('collects the rows held per ledger, in ledger order', () => {
+    const heldIn = (id: number, ledgers: string[]) =>
+      importedRow({
+        id,
+        bookings: ledgers.map((ledger) => ({
+          ledger,
+          state: 'held' as const,
+          reason: 'before_books_from' as const,
+          entry_id: null,
+          posting_account: null,
+          contra_account: null,
+          booked_at: null,
+        })),
+      });
+    expect(
+      heldLedgers([heldIn(1, ['studio']), heldIn(2, ['studio', 'archive']), heldIn(3, [])]),
+    ).toEqual([
+      { ledger: 'archive', ids: [2] },
+      { ledger: 'studio', ids: [1, 2] },
+    ]);
   });
 });

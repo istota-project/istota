@@ -1,14 +1,20 @@
 <script lang="ts">
-  import { AutocompleteInput, Button, Card, Disclosure, Field, Input } from '@minot/ui';
+  import { AutocompleteInput, Button, Card, Disclosure, Field, Input, Select } from '@minot/ui';
   import { notifySuccess } from '@minot/ui/stores/notices';
-  import { createImportAccount, type UnmappedAccount } from '$lib/money/api';
+  import { createImportAccount, type ImportAccount, type UnmappedAccount } from '$lib/money/api';
   import { fieldError } from '$lib/money/categories';
+  import { sourceLabel } from '$lib/money/importSources';
 
   /**
    * One account the export names that no import account maps yet. Saving
    * writes the import account at once, so the preview can be read again with
    * the account's rows in it; "Don't import" writes it switched off, and later
-   * exports leave its rows out.
+   * exports leave its rows out. "Replaces" ends another import account on
+   * this one's start date in the same write, so a card that takes over from a
+   * Monarch account is imported by one source at a time.
+   *
+   * The Import page shows one per account a file names; Review shows one per
+   * Monarch account the sync stored rows from before it was mapped.
    */
   interface Props {
     account: UnmappedAccount;
@@ -20,10 +26,23 @@
     otherLedgers: string[];
     /** Account names for the household picker. */
     accountOptions: string[];
+    /** The import accounts there are, offered under Replaces. */
+    importAccounts?: ImportAccount[];
+    /** The source's name for the account, where `source_account` is an id (Monarch). */
+    name?: string;
     onMapped: () => void | Promise<void>;
   }
 
-  let { account, source, household, otherLedgers, accountOptions, onMapped }: Props = $props();
+  let {
+    account,
+    source,
+    household,
+    otherLedgers,
+    accountOptions,
+    importAccounts = [],
+    name = '',
+    onMapped,
+  }: Props = $props();
 
   const NOTICE = { key: 'money:import-account-mapped' };
 
@@ -32,6 +51,7 @@
   let overrides: Record<string, string> = $state({});
   let startsOn = $state('');
   let monarchAccount = $state('');
+  let replaces = $state('');
   let errors: Record<string, string> = $state({});
   let saving = $state(false);
 
@@ -53,10 +73,15 @@
       await createImportAccount({
         source,
         source_account: account.source_account,
-        label: label.trim(),
+        label: label.trim() || name,
         enabled,
         ...(enabled
-          ? { ledgers, starts_on: startsOn || null, monarch_account: monarchAccount.trim() }
+          ? {
+              ledgers,
+              starts_on: startsOn || null,
+              monarch_account: monarchAccount.trim(),
+              ...(replaces ? { replaces: Number(replaces) } : {}),
+            }
           : {}),
       });
     } catch (e) {
@@ -71,9 +96,7 @@
       saving = false;
     }
     notifySuccess(
-      enabled
-        ? `Mapped ${label.trim() || account.source_account}`
-        : `${label.trim() || account.source_account} will not be imported`,
+      enabled ? `Mapped ${label.trim() || title}` : `${label.trim() || title} will not be imported`,
       NOTICE,
     );
     await onMapped();
@@ -85,15 +108,29 @@
     return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
   }
 
+  const title = $derived(name || account.source_account);
   const description = $derived(
     `${account.rows} ${account.rows === 1 ? 'row' : 'rows'}, ${formatDate(account.first_date)} to ${formatDate(account.last_date)}`,
   );
+  const replaceOptions = $derived([
+    { value: '', label: 'None' },
+    ...importAccounts.map((a) => ({
+      value: String(a.id),
+      label: a.label || a.source_account,
+      description: sourceLabel(a.source),
+    })),
+  ]);
 </script>
 
-<Card variant="inset" padding="sm" title={account.source_account} {description} level={3}>
+<Card variant="inset" padding="sm" {title} {description} level={3}>
   <div class="vstack" style:--vstack-gap="var(--space-2)">
     <Field label="Label" optional error={errors.label}>
-      <Input bind:value={label} autocomplete="off" invalid={!!errors.label} />
+      <Input
+        bind:value={label}
+        autocomplete="off"
+        placeholder={name || undefined}
+        invalid={!!errors.label}
+      />
     </Field>
     <Field
       label="Account in {household}"
@@ -116,6 +153,16 @@
     >
       <Input type="date" bind:value={startsOn} invalid={!!errors.starts_on} />
     </Field>
+    {#if importAccounts.length > 0}
+      <Field
+        label="Replaces"
+        optional
+        error={errors.replaces}
+        description="Ends the chosen account on this one's start date, so one source imports the account at a time. Needs a start date."
+      >
+        <Select bind:value={replaces} options={replaceOptions} fullWidth />
+      </Field>
+    {/if}
     <Disclosure summary="More">
       <div class="vstack more" style:--vstack-gap="var(--space-2)">
         {#each otherLedgers as ledger (ledger)}

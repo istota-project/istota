@@ -40,7 +40,7 @@ vi.mock('@minot/ui/stores/notices', () => ({
   notifyWarning: vi.fn(),
 }));
 
-const BOOKINGS = { booked: 0, held: 0, removed: 0, diverged: 0 };
+const BOOKINGS = { booked: 0, held: 0, removed: 0, diverged: 0, legacy: 0, excluded: 0 };
 
 function row(over: Partial<LedgerSettingsRow>): LedgerSettingsRow {
   return {

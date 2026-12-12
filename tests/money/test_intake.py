@@ -2993,3 +2993,51 @@ class TestUnmappedAccount:
         assert row(db_path, txn_id)["source_account"] == OTHER_CARD_ID
         assert "unmapped_account" in flags(db_path, txn_id)
         assert ledger_bytes(db_path) == before
+
+
+class TestImportsForThePage:
+    """What the Import and Review pages read beside the rows: the recent
+    batches with their kind, and a Monarch row's account as Monarch names it."""
+
+    def test_recent_batches_lists_committed_ones_newest_first_with_their_kind(
+        self, db_path, tmp_path,
+    ):
+        setup(db_path)
+        map_account(db_path, EVERYDAY)
+        file_batch = stage(db_path, export(tmp_path, [coffee()])).batch_id
+        commit(db_path, file_batch)
+        map_monarch(db_path)
+        ingest(db_path, monarch_rows(monarch_payload("m-1")))
+        stage(db_path, export(tmp_path, [coffee(date="Dec-05-2026")], name="later.csv"))
+        with get_db(db_path) as conn:
+            recent = intake.recent_batches(conn)
+        assert [(b["source"], b["kind"], b["state"]) for b in recent] == [
+            (MONARCH, "sync", "committed"),
+            (SOURCE, "file", "committed"),
+        ]
+        assert recent[0]["source_label"] == "Monarch"
+        assert recent[1]["id"] == file_batch
+
+    def test_recent_batches_stops_at_the_limit(self, db_path, tmp_path):
+        setup(db_path)
+        map_account(db_path, EVERYDAY)
+        for day in ("02", "03", "04"):
+            commit(db_path, stage(
+                db_path, export(tmp_path, [coffee(date=f"Dec-{day}-2026")], name=f"{day}.csv"),
+            ).batch_id)
+        with get_db(db_path) as conn:
+            assert len(intake.recent_batches(conn, limit=2)) == 2
+
+    def test_a_monarch_row_carries_the_account_name_monarch_gave(self, db_path, tmp_path):
+        setup(db_path)
+        ingest(db_path, monarch_rows(
+            monarch_payload("m-1", account_id=OTHER_CARD_ID, account_name="Travel Card"),
+        ))
+        map_account(db_path, EVERYDAY)
+        commit(db_path, stage(db_path, export(tmp_path, [coffee()])).batch_id)
+        with get_db(db_path) as conn:
+            listed = intake.list_imported(conn, **booking_config(db_path))["transactions"]
+        by_source = {r["source"]: r for r in listed}
+        assert by_source[MONARCH]["source_account"] == OTHER_CARD_ID
+        assert by_source[MONARCH]["source_account_name"] == "Travel Card"
+        assert by_source[SOURCE]["source_account_name"] == ""

@@ -140,10 +140,87 @@ it('marks a transactions-list entry booked from a stored row with its id', async
   expect(one.status).toBe(200);
 });
 
+async function storedRow(description: string): Promise<ImportedTransaction> {
+  const all: ImportedTransaction[] = (await request('GET', '/transactions/imported?limit=500')).body
+    .transactions;
+  return all.find((r) => r.description === description)!;
+}
+
+it('lists recent imports with their kind and refuses to undo a Monarch batch', async () => {
+  const recent = await request('GET', '/transactions/import?limit=10');
+  const kinds = recent.body.batches.map((b: { kind: string }) => b.kind);
+  expect(kinds).toEqual(expect.arrayContaining(['sync', 'backfill']));
+  const sync = recent.body.batches.find((b: { kind: string }) => b.kind === 'sync');
+  expect(sync.source_label).toBe('Monarch');
+  expect((await request('DELETE', `/transactions/import/${sync.id}`)).status).toBe(409);
+  expect((await request('GET', '/transactions/import?limit=0')).status).toBe(400);
+});
+
+it('holds, leaves out and adopts business rows by their cutover', async () => {
+  const before = await storedRow('NIMBUS DESIGN TOOLS 0041');
+  expect(before.bookings.find((b) => b.ledger === 'business')?.reason).toBe('before_books_from');
+  const accepted = await request('POST', `/transactions/imported/${before.id}/accept`, {});
+  expect(accepted.body.booking.appended).toBe(0);
+  const booked = await request('POST', `/transactions/imported/${before.id}/book-into`, {
+    ledger: 'business',
+  });
+  expect(booked.body.booking.appended).toBe(1);
+  expect(booked.body.transactions[0].book_into).toEqual(['business']);
+
+  const excluded = await storedRow('PRINTWORKS STUDIO SUPPLY');
+  const preview = await request('POST', `/transactions/imported/${excluded.id}/preview`, {});
+  const business = preview.body.ledgers.find((l: { ledger: string }) => l.ledger === 'business');
+  expect([business.action, business.reason]).toEqual(['excluded', 'before_books_from']);
+
+  const legacy = await storedRow('CODEHOST INC 4470');
+  const refused = await request('POST', `/transactions/imported/${legacy.id}/leave-out`, {
+    ledger: 'business',
+  });
+  expect(refused.status).toBe(409);
+
+  const held = await storedRow('TALLY CLOUD HOSTING INV 61');
+  const left = await request('POST', `/transactions/imported/${held.id}/leave-out`, {
+    ledger: 'business',
+  });
+  expect(left.body.transactions[0].skip_ledgers).toEqual(['business']);
+  expect(left.body.transactions[0].review_flags).toEqual([]);
+});
+
+it('replaces a row Monarch re-created, and books an unmapped account once mapped', async () => {
+  const dupes = (await request('GET', '/transactions/imported?flag=possible_duplicate')).body
+    .transactions as ImportedTransaction[];
+  const recreated = dupes.find((r) => r.description === 'HARBOR BAKERY 77')!;
+  expect(recreated.duplicate_of?.kind).toBe('replaced');
+  const oldId = recreated.review_detail.possible_duplicate!.id;
+  const replaced = await request('POST', `/transactions/imported/${recreated.id}/duplicate`, {
+    decision: 'replace',
+  });
+  expect(replaced.status).toBe(200);
+  const old: ImportedTransaction = (await request('GET', `/transactions/imported/${oldId}`)).body
+    .transaction;
+  expect(old.skip).toBe(true);
+
+  const waiting = await storedRow('SKYLINE AIR 2231');
+  expect(waiting.review_flags).toEqual(['unmapped_account']);
+  expect(waiting.source_account_name).toBe('Example Travel Card');
+  const mapped = await request('POST', '/config/import-accounts', {
+    source: 'monarch-api',
+    source_account: waiting.source_account,
+    label: 'Travel card',
+    ledgers: { main: 'Liabilities:Card:Travel' },
+  });
+  expect(mapped.body.rebook).toEqual({ status: 'ok', booked: 2, skipped: {} });
+  const after = await storedRow('SKYLINE AIR 2231');
+  expect(after.review_flags).toEqual([]);
+  expect(after.bookings.map((b) => b.state)).toEqual(['booked']);
+});
+
 it('previews, accepts and reclassifies a stored row', async () => {
   const listed: ImportedTransaction[] = (await request('GET', '/transactions/imported?flag=held'))
     .body.transactions;
-  const held = listed.find((r) => r.batch_id === 0)!;
+  const held = listed.find(
+    (r) => r.batch_id === 0 && r.bookings.some((b) => b.reason === 'model_tag'),
+  )!;
   const preview = await request('POST', `/transactions/imported/${held.id}/preview`, {
     tags: [],
   });

@@ -2838,6 +2838,18 @@ def _duplicate_view(
     return found
 
 
+def _source_account_name(row: Mapping) -> str:
+    """The account's name as the source gave it, where `source_account` is an
+    id nobody reads (a Monarch account); '' otherwise."""
+    if not row["source_id"]:
+        return ""
+    raw = _json_object(row["raw_json"])
+    account = raw.get("account")
+    if not isinstance(account, dict):
+        return ""
+    return str(account.get("displayName") or "")
+
+
 def _row_view(
     conn: sqlite3.Connection,
     row: Mapping,
@@ -2857,6 +2869,7 @@ def _row_view(
         "batch_id": row["batch_id"],
         "source": row["source"],
         "source_account": row["source_account"],
+        "source_account_name": _source_account_name(row),
         "account_label": (account or {}).get("label") or "",
         "date": row["txn_date"],
         "amount": row["amount"],
@@ -3907,6 +3920,23 @@ def batch_status(conn: sqlite3.Connection, batch_id: int) -> dict:
         "counts": counts,
         "model": counts.get("model"),
     }
+
+
+RECENT_BATCHES_MAX = 100
+
+
+def recent_batches(conn: sqlite3.Connection, *, limit: int = 20) -> list[dict]:
+    """The batches past staging, newest first, as `batch_status` gives each:
+    file imports, Monarch syncs and backfill months alike."""
+    limit = max(1, min(int(limit), RECENT_BATCHES_MAX))
+    ids = [
+        row[0] for row in conn.execute(
+            "SELECT id FROM money_import_batches WHERE state != 'staged'"
+            " ORDER BY id DESC LIMIT ?",
+            (limit,),
+        )
+    ]
+    return [batch_status(conn, batch_id) for batch_id in ids]
 
 
 # -----------------------------------------------------------------------------

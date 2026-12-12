@@ -1,53 +1,103 @@
-import type { BookingState, ImportedTransaction, ReviewFlag, TransactionRule } from './api';
+import type {
+  BookingReason,
+  BookingState,
+  ImportedBooking,
+  ImportedTransaction,
+  ReviewFlag,
+  SourceChangeReason,
+  TransactionRule,
+} from './api';
 import { DEFAULT_PRIORITY } from './rules';
+
+/**
+ * A review group is a flag, except `replaced`: the possible duplicates that
+ * are a transaction Monarch re-created under a new id, which are decided
+ * differently (use the new one, or keep both).
+ */
+export type ReviewGroupKey = ReviewFlag | 'replaced';
 
 /**
  * The review queue's groups, in the order the page shows them. A row carrying
  * several flags is listed once, under the first group here that it reaches,
  * so a held row the classifier also tagged reads as held.
  */
-export const REVIEW_GROUPS: { flag: ReviewFlag; title: string; note: string }[] = [
+export const REVIEW_GROUPS: { key: ReviewGroupKey; title: string; note: string }[] = [
   {
-    flag: 'possible_duplicate',
+    key: 'possible_duplicate',
     title: 'Possible duplicates',
     note: 'These may be a transaction already booked. They are booked nowhere until you decide.',
   },
   {
-    flag: 'held',
-    title: 'Held for a ledger',
-    note: 'The classifier tagged these into a ledger that waits for you. Accept books them there.',
+    key: 'replaced',
+    title: 'Replaced by Monarch',
+    note: 'Monarch re-created these under a new id. Use the new one to remove the old, or keep both. Neither books twice in the meantime.',
   },
   {
-    flag: 'model_unsure',
+    key: 'unmapped_account',
+    title: 'Unmapped account',
+    note: 'These came from a Monarch account no import account maps yet. They are stored and booked nowhere until you map the account.',
+  },
+  {
+    key: 'source_changed',
+    title: 'Changed in Monarch',
+    note: 'Monarch changed these after they were imported, and the change needs you. Accept once you have dealt with it.',
+  },
+  {
+    key: 'source_missing',
+    title: 'Missing from Monarch',
+    note: 'Monarch no longer returns these. Remove one to take its entries out, or keep it. A transaction split in Monarch shows here as its parent, and its parts as new transactions, so remove the parent.',
+  },
+  {
+    key: 'held',
+    title: 'Held for a ledger',
+    note: 'These wait before booking into a ledger. Book into books them there; Leave out keeps them out of it for good.',
+  },
+  {
+    key: 'model_unsure',
     title: 'Classifier unsure',
     note: 'The classifier was not confident, so the category stayed as it was.',
   },
   {
-    flag: 'uncategorized',
+    key: 'uncategorized',
     title: 'Uncategorized',
     note: 'Booked to the uncategorized account. A rule saves doing this again.',
   },
   {
-    flag: 'model',
+    key: 'model',
     title: 'Classified by the classifier',
     note: "Booked with the classifier's answer. Accept confirms it.",
   },
   {
-    flag: 'diverged',
+    key: 'diverged',
     title: 'Edited in the ledger',
     note: 'An entry was changed or removed by hand in a ledger, so Istota leaves it alone.',
   },
 ];
 
-export function reviewGroupOf(row: ImportedTransaction): ReviewFlag | null {
+/** A possible duplicate that is a row Monarch re-created under a new id. */
+export function isReplacement(row: ImportedTransaction): boolean {
+  return (
+    row.review_detail?.possible_duplicate?.kind === 'replaced' ||
+    row.duplicate_of?.kind === 'replaced'
+  );
+}
+
+export function reviewGroupOf(row: ImportedTransaction): ReviewGroupKey | null {
+  const duplicate = row.review_flags.includes('possible_duplicate');
   for (const group of REVIEW_GROUPS) {
-    if (row.review_flags.includes(group.flag)) return group.flag;
+    if (group.key === 'replaced') {
+      if (duplicate && isReplacement(row)) return 'replaced';
+    } else if (group.key === 'possible_duplicate') {
+      if (duplicate && !isReplacement(row)) return 'possible_duplicate';
+    } else if (row.review_flags.includes(group.key)) {
+      return group.key;
+    }
   }
   return null;
 }
 
 export interface ReviewGroup {
-  flag: ReviewFlag;
+  key: ReviewGroupKey;
   title: string;
   note: string;
   rows: ImportedTransaction[];
@@ -57,12 +107,21 @@ export interface ReviewGroup {
 export function groupReviewRows(rows: ImportedTransaction[]): ReviewGroup[] {
   const groups: ReviewGroup[] = REVIEW_GROUPS.map((g) => ({ ...g, rows: [] }));
   for (const row of rows) {
-    const flag = reviewGroupOf(row);
-    if (!flag) continue;
-    groups.find((g) => g.flag === flag)!.rows.push(row);
+    const key = reviewGroupOf(row);
+    if (!key) continue;
+    groups.find((g) => g.key === key)!.rows.push(row);
   }
   return groups.filter((g) => g.rows.length > 0);
 }
+
+/**
+ * Groups whose rows can be accepted together. A duplicate or a replacement
+ * is decided one at a time, and accepting a row on an unmapped account
+ * changes nothing until the account is mapped.
+ */
+export const SELECTABLE_GROUPS: ReviewGroupKey[] = REVIEW_GROUPS.map((g) => g.key).filter(
+  (key) => !['possible_duplicate', 'replaced', 'unmapped_account'].includes(key),
+);
 
 /** The classification as short labels, for the row's chips. */
 export function classificationChips(row: ImportedTransaction): string[] {
@@ -76,6 +135,100 @@ export function classificationChips(row: ImportedTransaction): string[] {
 
 export function bookingLedgers(row: ImportedTransaction, state: BookingState): string[] {
   return row.bookings.filter((b) => b.state === state).map((b) => b.ledger);
+}
+
+export function heldBookings(row: ImportedTransaction): ImportedBooking[] {
+  return row.bookings.filter((b) => b.state === 'held');
+}
+
+/** The account as a person reads it: its label, else the source's name for it, else its id. */
+export function accountName(row: ImportedTransaction): string {
+  return row.account_label || row.source_account_name || row.source_account;
+}
+
+/** Why a booking waits, in a few words that finish "Held for <ledger>: …". */
+export function heldReasonText(reason: BookingReason, ledger: string): string {
+  switch (reason) {
+    case 'before_books_from':
+      return `dated just before ${ledger}'s cutover`;
+    case 'possible_legacy_duplicate':
+      return `may already be in ${ledger}`;
+    case 'model_tag':
+      return 'proposed by the classifier';
+    default:
+      return 'waiting for you';
+  }
+}
+
+/** Only the classifier's hold is released by Accept; the others need Book into. */
+export function acceptBooks(booking: ImportedBooking): boolean {
+  return booking.reason === 'model_tag' || booking.reason === '';
+}
+
+/**
+ * The ledgers the given rows are held for, each with the ids held there:
+ * what the bulk Book into and Leave out act on.
+ */
+export function heldLedgers(rows: ImportedTransaction[]): { ledger: string; ids: number[] }[] {
+  const byLedger = new Map<string, number[]>();
+  for (const row of rows) {
+    for (const b of heldBookings(row)) {
+      const ids = byLedger.get(b.ledger) ?? [];
+      ids.push(row.id);
+      byLedger.set(b.ledger, ids);
+    }
+  }
+  return [...byLedger.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([ledger, ids]) => ({ ledger, ids }));
+}
+
+const CHANGED_FIELD_LABELS: Record<string, string> = {
+  txn_date: 'Date',
+  amount: 'Amount',
+  description: 'Description',
+  src_payee: 'Merchant',
+  src_category: 'Category',
+  src_notes: 'Notes',
+  src_tags_json: 'Tags',
+  source_account: 'Account',
+};
+
+function changedValue(field: string, value: string | null): string {
+  if (field === 'src_tags_json') {
+    try {
+      const tags = JSON.parse(value ?? '[]');
+      if (Array.isArray(tags)) return tags.length > 0 ? tags.join(', ') : 'none';
+    } catch {
+      // Not JSON: shown as it came.
+    }
+  }
+  return value === null || value === '' ? 'none' : value;
+}
+
+/** Each field Monarch changed, as "Amount: -12.50 → -14.00". */
+export function sourceChangeLines(row: ImportedTransaction): string[] {
+  const changes = row.review_detail?.source_changed?.changes ?? {};
+  return Object.entries(changes).map(([field, change]) => {
+    const label = CHANGED_FIELD_LABELS[field] ?? field;
+    return `${label}: ${changedValue(field, change.old)} → ${changedValue(field, change.new)}`;
+  });
+}
+
+function reasonText(reason: SourceChangeReason): string {
+  switch (reason.reason) {
+    case 'user_classified':
+      return 'You had classified it, so your classification stays.';
+    case 'diverged_entry':
+      return `The ${reason.ledger} entry was edited by hand, so it was left as it is; correct it there.`;
+    case 'legacy_entry':
+      return `Booked by the old Monarch sync; correct ${reason.ledger} by hand.`;
+  }
+}
+
+/** Why a change from Monarch was left to the user, one sentence per reason. */
+export function sourceChangeReasons(row: ImportedTransaction): string[] {
+  return (row.review_detail?.source_changed?.reasons ?? []).map(reasonText);
 }
 
 /**

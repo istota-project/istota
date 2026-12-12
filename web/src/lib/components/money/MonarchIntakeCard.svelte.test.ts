@@ -36,7 +36,7 @@ const COUNTS = {
   monarch_profiles: 0,
   import_accounts: 0,
   category_overrides: 0,
-  bookings: { booked: 0, held: 0, removed: 0, diverged: 0 },
+  bookings: { booked: 0, held: 0, removed: 0, diverged: 0, legacy: 0, excluded: 0 },
 };
 
 const LEDGERS: LedgerSettingsRow[] = ['household', 'studio'].map((name, i) => ({

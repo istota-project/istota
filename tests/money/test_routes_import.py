@@ -343,6 +343,41 @@ class TestUndo:
         assert ledger_text(ctx, "household").count("import-ref:") == 1
 
 
+class TestRecentImports:
+    def _sync_batch(self, ctx):
+        with get_db(ctx.db_path) as conn:
+            cur = conn.execute(
+                "INSERT INTO money_import_batches(source, sha256, state, created_at,"
+                " committed_at, kind) VALUES ('monarch-api', 'x', 'committed',"
+                " '2026-12-10T09:00:00Z', '2026-12-10T09:00:00Z', 'sync')",
+            )
+            conn.commit()
+            return cur.lastrowid
+
+    def test_lists_committed_batches_with_their_kind_and_not_a_staged_one(self, ctx, client):
+        map_everyday(ctx)
+        file_batch, _ = stage_and_commit(client, [coffee()])
+        sync_batch = self._sync_batch(ctx)
+        upload(client, [mystery()], name="Later.csv")
+        resp = client.get(f"{API}/transactions/import", params={"limit": 5})
+        assert resp.status_code == 200, resp.text
+        listed = resp.json()["batches"]
+        assert [(b["id"], b["kind"]) for b in listed] == [
+            (sync_batch, "sync"), (file_batch, "file"),
+        ]
+        assert listed[0]["source_label"] == "Monarch"
+
+    def test_a_bad_limit_is_refused(self, ctx, client):
+        resp = client.get(f"{API}/transactions/import", params={"limit": 0})
+        assert resp.status_code == 400
+        assert resp.json()["field"] == "limit"
+
+    def test_a_sync_batch_cannot_be_undone(self, ctx, client):
+        sync_batch = self._sync_batch(ctx)
+        resp = client.delete(f"{API}/transactions/import/{sync_batch}")
+        assert resp.status_code == 409
+
+
 class TestReview:
     def test_list_and_summary(self, ctx, client):
         map_everyday(ctx)
@@ -764,3 +799,4 @@ class TestEveryMutationRequiresTheOrigin:
         client = TestClient(app)
         assert client.get(f"{API}/transactions/imported").status_code == 200
         assert client.get(f"{API}/transactions/imported/summary").status_code == 200
+        assert client.get(f"{API}/transactions/import").status_code == 200

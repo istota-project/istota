@@ -8,27 +8,44 @@
     ConfirmDialog,
     Field,
     FileDropZone,
+    KebabMenu,
     Select,
     Spinner,
+    Timestamp,
   } from '@minot/ui';
   import { notifyError, notifySuccess, notifyWarning } from '@minot/ui/stores/notices';
   import {
     ApiError,
     commitTransactionImport,
     getAccounts,
+    getImportAccounts,
     getLedgerSettings,
+    getRecentTransactionImports,
     getTransactionImport,
     retryTransactionImport,
     stageTransactionImport,
     undoTransactionImport,
     type BookingResult,
     type ImportBatch,
+    type ImportAccount,
     type ImportCommitResult,
     type ImportPreview as ImportPreviewData,
     type LedgerSettingsRow,
   } from '$lib/money/api';
   import { IMPORT_SOURCES } from '$lib/money/importSources';
-  import { classifierLine, classifierOpen, commitSummary } from '$lib/money/importProgress';
+  import {
+    balanceSheetAccounts,
+    householdLedger,
+    otherLedgerNames,
+  } from '$lib/money/importAccounts';
+  import {
+    batchKindLabel,
+    batchSummary,
+    canUndo,
+    classifierLine,
+    classifierOpen,
+    commitSummary,
+  } from '$lib/money/importProgress';
   import ImportPreview from '$lib/components/money/ImportPreview.svelte';
   import UnmappedAccountCard from '$lib/components/money/UnmappedAccountCard.svelte';
 
@@ -60,22 +77,14 @@
 
   let ledgers: LedgerSettingsRow[] = $state([]);
   let accountOptions: string[] = $state([]);
+  let importAccounts: ImportAccount[] = $state([]);
 
-  const active = $derived(ledgers.filter((l) => l.archived_at === null));
-  // The ledger an unmapped account is asked about first: the one taking
-  // everything, else the default.
-  const household = $derived(
-    (
-      active.find((l) => l.takes === 'all') ??
-      active.find((l) => l.default) ??
-      active[0]
-    )?.name.toLowerCase() ?? '',
-  );
-  const otherLedgers = $derived(
-    active.map((l) => l.name.toLowerCase()).filter((name) => name !== household),
-  );
+  const household = $derived(householdLedger(ledgers));
+  const otherLedgers = $derived(otherLedgerNames(ledgers, household));
 
   onMount(async () => {
+    void loadRecent();
+    void loadImportAccounts();
     try {
       ledgers = (await getLedgerSettings()).ledgers;
     } catch {
@@ -83,14 +92,36 @@
     }
     if (!household) return;
     try {
-      const resp = await getAccounts({ ledger: household });
-      accountOptions = resp.accounts
-        .map((a) => a.account)
-        .filter((a) => a.startsWith('Assets:') || a.startsWith('Liabilities:'));
+      accountOptions = balanceSheetAccounts((await getAccounts({ ledger: household })).accounts);
     } catch {
       accountOptions = [];
     }
   });
+
+  async function loadImportAccounts() {
+    try {
+      importAccounts = (await getImportAccounts()).import_accounts;
+    } catch {
+      // The mapping card offers no Replaces without them.
+      importAccounts = [];
+    }
+  }
+
+  // ----- recent imports -----
+
+  const RECENT_LIMIT = 10;
+  let recent: ImportBatch[] = $state([]);
+  let recentError = $state('');
+  let undoing: ImportBatch | null = $state(null);
+
+  async function loadRecent() {
+    try {
+      recent = (await getRecentTransactionImports({ limit: RECENT_LIMIT })).batches;
+      recentError = '';
+    } catch (e) {
+      recentError = e instanceof Error ? e.message : 'Could not read the recent imports';
+    }
+  }
 
   // ----- staging -----
 
@@ -135,8 +166,13 @@
     }
   }
 
+  async function mapped() {
+    await Promise.all([reloadPreview(), loadImportAccounts()]);
+  }
+
   function reset() {
     stopPolling();
+    if (result) void loadRecent();
     file = null;
     batch = null;
     preview = null;
@@ -251,9 +287,15 @@
 
   let confirmUndo = $state(false);
 
+  function askUndo(target: ImportBatch) {
+    undoing = target;
+    confirmUndo = true;
+  }
+
   async function undo() {
-    if (!batch) return;
-    const resp = await undoTransactionImport(batch.id);
+    if (!undoing) return;
+    const target = undoing;
+    const resp = await undoTransactionImport(target.id);
     const kept = resp.result.kept.length;
     notifySuccess(
       `Removed ${resp.result.deleted} imported ${resp.result.deleted === 1 ? 'transaction' : 'transactions'}`,
@@ -265,7 +307,10 @@
         { key: 'money:transaction-import-kept' },
       );
     }
-    reset();
+    undoing = null;
+    // From the Imported card, reset reads the list again; from the list, read it here.
+    if (batch?.id === target.id) reset();
+    else await loadRecent();
   }
 </script>
 
@@ -317,7 +362,8 @@
               {household}
               {otherLedgers}
               {accountOptions}
-              onMapped={reloadPreview}
+              {importAccounts}
+              onMapped={mapped}
             />
           {/each}
         </div>
@@ -340,6 +386,43 @@
         </Button>
       </div>
     </div>
+  {/if}
+
+  {#if !batch && !staging}
+    <Card title="Recent imports" variant="flat" padding="sm">
+      {#if recentError}
+        <Alert appearance="inline" variant="danger">{recentError}</Alert>
+      {:else if recent.length === 0}
+        <p class="caption note">Nothing imported yet.</p>
+      {:else}
+        <ul class="divided-list">
+          {#each recent as item (item.id)}
+            <li class="recent-row">
+              <div class="recent-main">
+                <span class="title-card truncate">{item.filename || item.source_label}</span>
+                <span class="caption">
+                  {batchKindLabel(item)} ·
+                  <Timestamp value={item.committed_at ?? item.created_at} format="datetime" /> ·
+                  {batchSummary(item)}
+                </span>
+              </div>
+              {#if canUndo(item)}
+                <KebabMenu
+                  ariaLabel="More for {item.filename || item.source_label}"
+                  items={[{ label: 'Undo import', danger: true, onSelect: () => askUndo(item) }]}
+                />
+              {/if}
+            </li>
+          {/each}
+        </ul>
+        {#if recent.some((item) => item.kind !== 'file')}
+          <p class="caption note">
+            A Monarch sync or backfill cannot be undone: the next sync would store the same
+            transactions again. Remove a transaction in Review instead.
+          </p>
+        {/if}
+      {/if}
+    </Card>
   {/if}
 
   {#if result && batch}
@@ -378,7 +461,9 @@
         </Alert>
       {/if}
       {#snippet footer()}
-        <Button variant="danger" size="sm" onclick={() => (confirmUndo = true)}>Undo import</Button>
+        <Button variant="danger" size="sm" onclick={() => batch && askUndo(batch)}
+          >Undo import</Button
+        >
         <Button variant="secondary" size="sm" onclick={reset}>Import another file</Button>
         <Button variant="primary" size="sm" href="{base}/money/transactions"
           >Go to transactions</Button
@@ -410,6 +495,20 @@
   .summary,
   .note {
     margin: 0;
+  }
+
+  .recent-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+  }
+
+  .recent-main {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+    min-width: 0;
   }
 
   .source-row {
