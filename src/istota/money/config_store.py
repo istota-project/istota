@@ -6567,12 +6567,14 @@ def ledgers_view(db_path: Path | str, ledgers: list[dict]) -> list[dict]:
 
 
 def _import_sources() -> tuple[str, ...]:
-    """The file sources an import account can belong to."""
+    """The sources an import account can belong to: the transaction files, and
+    the Monarch API, whose import accounts key on Monarch's account id."""
     from istota.money.core.importers import IMPORT_SOURCES
 
     return tuple(
         name for name, source in IMPORT_SOURCES.items()
-        if source.kind == "transactions" and source.source_type == "csv"
+        if source.kind == "transactions"
+        and (source.source_type == "csv" or name == "monarch-api")
     )
 
 

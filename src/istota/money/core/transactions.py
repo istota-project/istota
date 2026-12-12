@@ -271,6 +271,24 @@ def _normalize_monarch_txn(txn: dict) -> NormalizedTransaction | None:
     )
 
 
+def normalize_monarch_for_store(txn: dict) -> NormalizedTransaction | None:
+    """One Monarch payload as the transaction store takes it, or None to drop it.
+
+    `_normalize_monarch_txn` with the account id as `account_name`, so an
+    import account keys on an id a rename in Monarch does not change; the
+    display name stays in `raw`, which is the payload. A pending row is
+    dropped, as `sync_monarch` drops it (ISSUE-160): Monarch replaces it with
+    a new id when it settles.
+    """
+    if txn.get("pending"):
+        return None
+    row = _normalize_monarch_txn(txn)
+    if row is None:
+        return None
+    row.account_name = str((txn.get("account") or {}).get("id") or "")
+    return row
+
+
 def _monarch_description(txn: dict, merchant: str) -> str:
     """`plaidName` is the statement text the bank sent, the field the GraphQL
     query in `_vendor/monarch_client` asks for; a row without one (manual
@@ -469,7 +487,8 @@ def rule_preview(db_path, *, source: str, conditions) -> dict:
     """How many recent rows an unsaved rule's conditions match, with examples.
 
     The rows are the newest of Monarch's synced rows and the transaction
-    store's imported rows together. Only `source` and `conditions` decide a
+    store's imported rows together, a Monarch row the store holds counted
+    once, as the store's. Only `source` and `conditions` decide a
     match, so no actions are taken. The one implementation behind the HTTP
     preview, `istota money rules preview` and the skill's `transaction-rules
     preview`. Raises `ValueError` (with a field path) for a bad condition.
@@ -489,7 +508,9 @@ def rule_preview(db_path, *, source: str, conditions) -> dict:
     # `get_db` alone would create an empty file with no tables.
     money_db.init_db(db_path)
     with money_db.get_db(db_path) as conn:
-        rows = money_db.get_recent_source_rows(conn, limit=RULE_PREVIEW_SCAN)
+        rows = money_db.get_recent_source_rows(
+            conn, limit=RULE_PREVIEW_SCAN, exclude_stored=True,
+        )
         rows += money_db.get_recent_imported_rows(conn, limit=RULE_PREVIEW_SCAN)
     rows.sort(key=lambda txn: txn.date, reverse=True)
     rows = rows[:RULE_PREVIEW_SCAN]

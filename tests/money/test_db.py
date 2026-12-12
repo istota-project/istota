@@ -898,6 +898,161 @@ class TestRecentSourceRows:
             assert get_recent_source_rows(conn) == []
 
 
+def _store_row(conn, *, source, source_id="", description="Riverside Coffee", **columns):
+    """One `money_transactions` row in its own committed batch."""
+    batch_id = conn.execute(
+        "INSERT INTO money_import_batches(source, sha256, state, created_at)"
+        " VALUES (?, 'x', 'committed', '2026-12-02T00:00:00Z')",
+        (source,),
+    ).lastrowid
+    fields = {
+        "batch_id": batch_id, "source": source, "source_id": source_id,
+        "source_account": "acct-1", "txn_date": "2026-12-02", "amount": "-4.50",
+        "description": description, "fingerprint": f"fp-{source}-{source_id}-{batch_id}",
+        "occurrence": 1, "created_at": "2026-12-02T00:00:00Z",
+        "updated_at": "2026-12-02T00:00:00Z", **columns,
+    }
+    marks = ", ".join("?" * len(fields))
+    return conn.execute(
+        f"INSERT INTO money_transactions({', '.join(fields)}) VALUES ({marks})",
+        tuple(fields.values()),
+    ).lastrowid
+
+
+# The store's tables as they stood before Monarch rows came in.
+_STORE_BEFORE_MONARCH = """
+CREATE TABLE money_import_batches (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT NOT NULL,
+    filename TEXT NOT NULL DEFAULT '', sha256 TEXT NOT NULL, state TEXT NOT NULL,
+    model_state TEXT NOT NULL DEFAULT '', counts_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL, committed_at TEXT
+);
+CREATE TABLE money_transactions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    batch_id INTEGER NOT NULL REFERENCES money_import_batches(id),
+    source TEXT NOT NULL, source_account TEXT NOT NULL, txn_date TEXT NOT NULL,
+    amount TEXT NOT NULL, description TEXT NOT NULL,
+    src_category TEXT NOT NULL DEFAULT '', src_subcategory TEXT NOT NULL DEFAULT '',
+    src_type TEXT NOT NULL DEFAULT '', raw_json TEXT NOT NULL DEFAULT '{}',
+    fingerprint TEXT NOT NULL, occurrence INTEGER NOT NULL, payee TEXT, category_id INTEGER,
+    notes TEXT, tags_json TEXT NOT NULL DEFAULT '[]', rule_tags_json TEXT NOT NULL DEFAULT '[]',
+    skip INTEGER NOT NULL DEFAULT 0, skip_ledgers_json TEXT NOT NULL DEFAULT '[]',
+    book_json TEXT NOT NULL DEFAULT '{}', class_method TEXT NOT NULL DEFAULT 'none',
+    rule_ids_json TEXT NOT NULL DEFAULT '[]', model_state TEXT NOT NULL DEFAULT '',
+    model_json TEXT NOT NULL DEFAULT '{}', review_flags_json TEXT NOT NULL DEFAULT '[]',
+    confirmed_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+    UNIQUE (fingerprint, occurrence)
+);
+INSERT INTO money_import_batches(source, sha256, state, created_at)
+    VALUES ('fidelity-fullview-csv', 'x', 'committed', '2026-12-01T00:00:00Z');
+INSERT INTO money_transactions(batch_id, source, source_account, txn_date, amount,
+    description, fingerprint, occurrence, created_at, updated_at)
+    VALUES (1, 'fidelity-fullview-csv', 'Everyday Card', '2026-12-01', '-4.50',
+    'Riverside Coffee', 'fp-1', 1, '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z');
+"""
+
+
+class TestStoreSourceColumns:
+    """The store's columns for API rows: a source id and the source's own fields."""
+
+    NEW_COLUMNS = {"source_id", "src_payee", "src_notes", "src_tags_json"}
+
+    def _columns(self, db_path, table):
+        with get_db(db_path) as conn:
+            return {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
+
+    def test_columns_exist_on_a_fresh_db(self, db):
+        assert self.NEW_COLUMNS <= self._columns(db, "money_transactions")
+        assert "kind" in self._columns(db, "money_import_batches")
+
+    def test_an_older_store_gains_them_and_its_file_rows_their_source_payee(self, tmp_path):
+        import sqlite3
+
+        db_path = tmp_path / "older.db"
+        with sqlite3.connect(str(db_path)) as conn:
+            conn.executescript(_STORE_BEFORE_MONARCH)
+        init_db(db_path)
+        init_db(db_path)
+        assert self.NEW_COLUMNS <= self._columns(db_path, "money_transactions")
+        with get_db(db_path) as conn:
+            row = conn.execute("SELECT * FROM money_transactions").fetchone()
+            kind = conn.execute("SELECT kind FROM money_import_batches").fetchone()[0]
+            indexes = {r["name"] for r in conn.execute("PRAGMA index_list(money_transactions)")}
+        assert row["src_payee"] == "Riverside Coffee"
+        assert (row["source_id"], row["src_notes"], row["src_tags_json"]) == ("", "", "[]")
+        assert kind == "file"
+        assert "idx_money_transactions_source_id" in indexes
+
+    def test_the_backfill_leaves_monarch_rows_and_set_payees_alone(self, db):
+        with get_db(db) as conn:
+            monarch = _store_row(conn, source="monarch-api", source_id="m-1")
+            kept = _store_row(conn, source="fidelity-fullview-csv", src_payee="Set Before")
+        init_db(db)
+        with get_db(db) as conn:
+            payees = dict(conn.execute("SELECT id, src_payee FROM money_transactions"))
+        assert payees == {monarch: "", kept: "Set Before"}
+
+    def test_a_source_id_is_stored_once_per_source(self, db):
+        import sqlite3
+
+        with get_db(db) as conn:
+            _store_row(conn, source="monarch-api", source_id="m-1")
+            _store_row(conn, source="other-api", source_id="m-1")
+            _store_row(conn, source="fidelity-fullview-csv")
+            _store_row(conn, source="fidelity-fullview-csv")
+        with get_db(db) as conn, pytest.raises(sqlite3.IntegrityError):
+            _store_row(conn, source="monarch-api", source_id="m-1")
+
+
+class TestRecentImportedRows:
+    def test_rows_carry_the_source_payee_notes_tags_and_id(self, db):
+        from istota.money.db import get_recent_imported_rows
+
+        with get_db(db) as conn:
+            _store_row(
+                conn, source="monarch-api", source_id="m-1", description="RIVERSIDE 0042",
+                src_payee="Riverside Coffee", src_notes="Team lunch",
+                src_tags_json='["Studio"]', src_category="Coffee Shops",
+            )
+        with get_db(db) as conn:
+            (txn,) = get_recent_imported_rows(conn)
+        assert (txn.payee, txn.description) == ("Riverside Coffee", "RIVERSIDE 0042")
+        assert txn.notes == "Team lunch"
+        assert txn.tags == ["Studio"]
+        assert txn.source_id == "m-1"
+        assert txn.raw["source"] == "monarch-api"
+
+    def test_a_row_with_no_source_payee_falls_back_to_the_description(self, db):
+        from istota.money.db import get_recent_imported_rows
+
+        with get_db(db) as conn:
+            _store_row(conn, source="fidelity-fullview-csv", src_tags_json="{not json")
+        with get_db(db) as conn:
+            (txn,) = get_recent_imported_rows(conn)
+        assert txn.payee == "Riverside Coffee"
+        assert txn.tags == []
+
+    def test_the_rule_preview_counts_a_stored_monarch_row_once(self, db):
+        from istota.money.core.transactions import rule_preview
+
+        with get_db(db) as conn:
+            track_monarch_transactions_batch(conn, [
+                {"id": "m-1", "amount": -4.5, "merchant": "Riverside Coffee",
+                 "txn_date": "2026-12-02", "src_category": "Coffee Shops",
+                 "src_source": "monarch-api", "posted_account": "Expenses:Food:Coffee"},
+                {"id": "m-2", "amount": -6.0, "merchant": "Riverside Coffee",
+                 "txn_date": "2026-12-01", "src_category": "Coffee Shops",
+                 "src_source": "monarch-api", "posted_account": "Expenses:Food:Coffee"},
+            ])
+            _store_row(conn, source="monarch-api", source_id="m-1", src_category="Coffee Shops")
+        conditions = [{"field": "category", "op": "iexact", "value": "Coffee Shops"}]
+        answer = rule_preview(db, source="monarch-api", conditions=conditions)
+        assert (answer["matched"], answer["scanned"]) == (2, 2)
+        # The conversion's check still reads every synced row.
+        with get_db(db) as conn:
+            assert {r.source_id for r in get_recent_source_rows(conn, limit=None)} == {"m-1", "m-2"}
+
+
 class TestCoverageIsScopedByProfile:
     """A multi-profile deployment syncs several ledgers into one table.
 

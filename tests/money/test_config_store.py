@@ -4299,7 +4299,6 @@ class TestImportAccounts:
 
     @pytest.mark.parametrize("overrides, field", [
         ({"source": "fidelity-positions-csv"}, "source"),
-        ({"source": "monarch-api"}, "source"),
         ({"source": "nosuch"}, "source"),
         ({"source_account": "  "}, "source_account"),
         ({"source_account": "two\nlines"}, "source_account"),

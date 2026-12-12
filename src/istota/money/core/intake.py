@@ -1,6 +1,8 @@
 """The transaction store's intake: stage a file, preview it, commit it, book it.
 
-One uploaded file is one batch. ``stage_file`` parses it into
+One uploaded file is one batch. An API source (Monarch) skips the staging:
+``ingest_rows`` plans and stores fetched rows in one call, one batch per call
+that stores anything, and both paths plan with ``plan_rows``. ``stage_file`` parses it into
 ``money_import_staged_rows`` and writes nothing to the store. ``preview``
 works out, against the store as it is now, what a commit would do with each
 row. ``commit_batch`` does it: it works the same plan out again, under the
@@ -15,7 +17,8 @@ A row's state, decided in this order:
   while any row is unmapped.
 - ``not_imported``: its import account is disabled. Dropped.
 - ``before_start``: dated before its import account's ``starts_on``. Dropped.
-- ``already_imported``: its ``(fingerprint, occurrence)`` is stored. Dropped.
+- ``already_imported``: its ``(fingerprint, occurrence)`` is stored, or for a
+  row carrying the source's own id (``source_id``), that id is. Dropped.
 - ``possible_duplicate``: near a stored row or a Monarch booking (see
   ``find_near_duplicate``). Stored with the ``possible_duplicate`` flag.
 - ``new``: stored.
@@ -89,9 +92,12 @@ def _parse_fidelity_fullview(path: Path):
 # returns an object with `rows`, `errors`, `renamed_by_fidelity` and `title`,
 # and raises `ValueError` for a file it cannot read at all.
 _PARSERS = {"fidelity-fullview-csv": _parse_fidelity_fullview}
-_SOURCE_LABELS = {"fidelity-fullview-csv": "Fidelity Full View"}
-# The sources a stored row can come from, for callers loading their rules.
-INTAKE_SOURCES = tuple(_PARSERS)
+_SOURCE_LABELS = {"fidelity-fullview-csv": "Fidelity Full View", "monarch-api": "Monarch"}
+# The sources a stored row can come from, for callers loading their rules:
+# the files above, and the API source `ingest_rows` takes.
+INTAKE_SOURCES = ("fidelity-fullview-csv", "monarch-api")
+# What an API batch is: a scheduled sync, or one month of a backfill.
+INGEST_KINDS = ("sync", "backfill")
 
 
 class StagingError(ValueError):
@@ -176,13 +182,16 @@ class BookingResult:
 
 @dataclass
 class CommitResult:
-    batch_id: int
+    # None when an API ingest stored nothing, and so made no batch.
+    batch_id: int | None
     inserted: int = 0
     already_imported: int = 0
     before_start: int = 0
     not_imported: int = 0
     possible_duplicates: int = 0
     uncategorized: int = 0
+    # API rows on an account with no import account; a file commit refuses those.
+    unmapped: int = 0
     by_method: dict[str, int] = field(default_factory=dict)
     parse_errors: int = 0
     booking: BookingResult = field(default_factory=BookingResult)
@@ -311,27 +320,31 @@ def find_near_duplicate(
     amount: str,
     fingerprint: str,
     contra: str | None,
+    source_id: str = "",
 ) -> dict | None:
     """What a row may duplicate: ``{"kind": "import" | "monarch", "id": n}`` or None.
 
     Against the store: a row from the same source account with the same
     amount, dated within three days, under a different fingerprint (a
-    description the source changed). Against Monarch: an active synced row
+    description the source changed). Not for a row carrying the source's own
+    id, which is authoritative: on a card that half would hold every pair of
+    same-amount charges a few days apart. Against Monarch: an active synced row
     booked to ``contra`` (the row's household contra account) for the same
     absolute amount within three days, the overlap while an account cuts over.
     The nearest date wins, then the lowest id.
     """
     window = (f"-{DUPLICATE_WINDOW_DAYS} days", f"+{DUPLICATE_WINDOW_DAYS} days")
-    row = conn.execute(
-        "SELECT id FROM money_transactions "
-        "WHERE source = ? AND source_account = ? AND amount = ? AND fingerprint != ? "
-        "AND txn_date BETWEEN date(?, ?) AND date(?, ?) "
-        "ORDER BY abs(julianday(txn_date) - julianday(?)), id LIMIT 1",
-        (source, source_account, _amount_text(amount), fingerprint,
-         txn_date, window[0], txn_date, window[1], txn_date),
-    ).fetchone()
-    if row is not None:
-        return {"kind": "import", "id": row[0]}
+    if not source_id:
+        row = conn.execute(
+            "SELECT id FROM money_transactions "
+            "WHERE source = ? AND source_account = ? AND amount = ? AND fingerprint != ? "
+            "AND txn_date BETWEEN date(?, ?) AND date(?, ?) "
+            "ORDER BY abs(julianday(txn_date) - julianday(?)), id LIMIT 1",
+            (source, source_account, _amount_text(amount), fingerprint,
+             txn_date, window[0], txn_date, window[1], txn_date),
+        ).fetchone()
+        if row is not None:
+            return {"kind": "import", "id": row[0]}
     if not contra:
         return None
     absolute = float(abs(Decimal(str(amount))))
@@ -549,6 +562,90 @@ def _is_uncategorized(cls: rule_engine.Classification) -> bool:
     return not cls.skip and cls.category_id is None and ("", "posting") not in cls.book
 
 
+def _next_occurrence(conn: sqlite3.Connection, fp: str, taken: dict[str, int]) -> int:
+    """The next free occurrence for a fingerprint: past every stored one and
+    every one this plan has already given out."""
+    if fp not in taken:
+        stored = conn.execute(
+            "SELECT COALESCE(MAX(occurrence), 0) FROM money_transactions WHERE fingerprint = ?",
+            (fp,),
+        ).fetchone()[0]
+        taken[fp] = stored + 1
+    occurrence = taken[fp]
+    taken[fp] += 1
+    return occurrence
+
+
+def plan_rows(
+    conn: sqlite3.Connection,
+    source: str,
+    rows: Sequence[NormalizedTransaction],
+    *,
+    ledgers: Iterable[Any],
+    routes: Sequence[dict],
+    accounts: Sequence[dict],
+    rules: Sequence[rule_engine.CompiledRuleV2],
+) -> list[_PlannedRow]:
+    """What storing `rows` from `source` would do with each, against the store now.
+
+    The one planner for a staged file and a fetch; `n` is the row's place
+    from 1, the staged numbering. A file row's occurrence is its repeat count
+    in the file. A row carrying the source's own id is matched on that id
+    alone, and a new one takes the next occurrence free for its fingerprint,
+    so two identical purchases under two ids both store, in one fetch or
+    across two. Called inside the commit's write transaction, the plan is
+    what the commit stores.
+    """
+    rows = list(rows)
+    fingerprints = [fingerprint(txn, source) for txn in rows]
+    file_occurrences = number_occurrences(fingerprints)
+    by_account = {a["source_account"]: a for a in accounts if a.get("source") == source}
+    household = _household_route(routes, list(ledgers))
+    scoped = rule_engine.rules_v2_in_scope(rules, source)
+    origins = {compiled.id: compiled.rule.origin for compiled in scoped}
+    seen_ids: set[str] = set()
+    taken: dict[str, int] = {}
+
+    plan: list[_PlannedRow] = []
+    for n, (txn, fp, file_occurrence) in enumerate(zip(rows, fingerprints, file_occurrences), 1):
+        source_id = txn.source_id or ""
+        account = by_account.get(txn.account_name)
+        row = _PlannedRow(n, txn, fp, 0 if source_id else file_occurrence, "new", account=account)
+        txn_date = txn.date.isoformat()
+        if account is None:
+            row.state = "unmapped"
+        elif not account.get("enabled", True):
+            row.state = "not_imported"
+        elif account.get("starts_on") and txn_date < account["starts_on"]:
+            row.state = "before_start"
+        elif source_id and (source_id in seen_ids or conn.execute(
+            "SELECT 1 FROM money_transactions WHERE source = ? AND source_id = ?",
+            (source, source_id),
+        ).fetchone() is not None):
+            row.state = "already_imported"
+        elif not source_id and conn.execute(
+            "SELECT 1 FROM money_transactions WHERE fingerprint = ? AND occurrence = ?",
+            (fp, file_occurrence),
+        ).fetchone() is not None:
+            row.state = "already_imported"
+        else:
+            row.duplicate_of = find_near_duplicate(
+                conn, source=source, source_account=txn.account_name,
+                txn_date=txn_date, amount=txn.amount, fingerprint=fp,
+                contra=_household_contra(account, household), source_id=source_id,
+            )
+            if row.duplicate_of is not None:
+                row.state = "possible_duplicate"
+        if row.state in _STORED_STATES:
+            if source_id:
+                seen_ids.add(source_id)
+                row.occurrence = _next_occurrence(conn, fp, taken)
+            row.cls = rule_engine.classify(txn, scoped)
+            row.class_method = _class_method(row.cls, origins)
+        plan.append(row)
+    return plan
+
+
 def _plan(
     conn: sqlite3.Connection,
     batch: dict,
@@ -558,44 +655,11 @@ def _plan(
     accounts: Sequence[dict],
     rules: Sequence[rule_engine.CompiledRuleV2],
 ) -> list[_PlannedRow]:
-    source = batch["source"]
-    staged = _staged_rows(conn, batch["id"])
-    fingerprints = [fingerprint(txn, source) for _, txn in staged]
-    occurrences = number_occurrences(fingerprints)
-    by_account = {a["source_account"]: a for a in accounts if a.get("source") == source}
-    household = _household_route(routes, list(ledgers))
-    scoped = rule_engine.rules_v2_in_scope(rules, source)
-    origins = {compiled.id: compiled.rule.origin for compiled in scoped}
-
-    plan: list[_PlannedRow] = []
-    for (n, txn), fp, occurrence in zip(staged, fingerprints, occurrences):
-        account = by_account.get(txn.account_name)
-        row = _PlannedRow(n, txn, fp, occurrence, "new", account=account)
-        txn_date = txn.date.isoformat()
-        if account is None:
-            row.state = "unmapped"
-        elif not account.get("enabled", True):
-            row.state = "not_imported"
-        elif account.get("starts_on") and txn_date < account["starts_on"]:
-            row.state = "before_start"
-        elif conn.execute(
-            "SELECT 1 FROM money_transactions WHERE fingerprint = ? AND occurrence = ?",
-            (fp, occurrence),
-        ).fetchone() is not None:
-            row.state = "already_imported"
-        else:
-            row.duplicate_of = find_near_duplicate(
-                conn, source=source, source_account=txn.account_name,
-                txn_date=txn_date, amount=txn.amount, fingerprint=fp,
-                contra=_household_contra(account, household),
-            )
-            if row.duplicate_of is not None:
-                row.state = "possible_duplicate"
-        if row.state in _STORED_STATES:
-            row.cls = rule_engine.classify(txn, scoped)
-            row.class_method = _class_method(row.cls, origins)
-        plan.append(row)
-    return plan
+    staged = [txn for _, txn in _staged_rows(conn, batch["id"])]
+    return plan_rows(
+        conn, batch["source"], staged,
+        ledgers=ledgers, routes=routes, accounts=accounts, rules=rules,
+    )
 
 
 def _unmapped_accounts(plan: Sequence[_PlannedRow]) -> list[dict]:
@@ -746,16 +810,20 @@ def _insert_transaction(
     cur = conn.execute(
         "INSERT OR IGNORE INTO money_transactions("
         " batch_id, source, source_account, txn_date, amount, description,"
-        " src_category, src_subcategory, src_type, raw_json, fingerprint, occurrence,"
+        " src_category, src_subcategory, src_type, raw_json,"
+        " source_id, src_payee, src_notes, src_tags_json, fingerprint, occurrence,"
         " payee, category_id, notes, tags_json, rule_tags_json, skip, skip_ledgers_json,"
         " book_json, class_method, rule_ids_json, model_state, review_flags_json,"
         " created_at, updated_at"
-        ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,"
+        " ?, ?, ?, ?, ?)",
         (
             batch["id"], batch["source"], txn.account_name, txn.date.isoformat(),
             _amount_text(txn.amount), txn.description or txn.payee,
             txn.category, txn.subcategory, txn.txn_type,
             json.dumps(txn.raw or {}, ensure_ascii=False),
+            txn.source_id or "", txn.payee or "", txn.notes or "",
+            json.dumps([str(tag) for tag in txn.tags or []], ensure_ascii=False),
             row.fingerprint, row.occurrence,
             cls.payee, cls.category_id, cls.notes,
             # At commit every tag came from a rule.
@@ -766,6 +834,59 @@ def _insert_transaction(
         ),
     )
     return cur.lastrowid if cur.rowcount > 0 else None
+
+
+def _store_plan(
+    conn: sqlite3.Connection,
+    batch: dict | None,
+    plan: Sequence[_PlannedRow],
+    result: CommitResult,
+    now: str,
+    *,
+    model_pass: bool,
+) -> list[int]:
+    """Insert a plan's stored rows into `batch` and count every row in `result`.
+
+    Returns the ids stored. `batch` may be None only for a plan storing nothing.
+    """
+    methods: Counter[str] = Counter()
+    inserted_ids: list[int] = []
+    for row in plan:
+        if row.state == "unmapped":
+            result.unmapped += 1
+        elif row.state == "before_start":
+            result.before_start += 1
+        elif row.state == "not_imported":
+            result.not_imported += 1
+        elif row.state == "already_imported":
+            result.already_imported += 1
+        elif row.state in _STORED_STATES:
+            txn_id = _insert_transaction(conn, batch, row, now, model_pass=model_pass)
+            if txn_id is None:
+                result.already_imported += 1
+                continue
+            inserted_ids.append(txn_id)
+            result.inserted += 1
+            methods[row.class_method] += 1
+            if row.state == "possible_duplicate":
+                result.possible_duplicates += 1
+            if _is_uncategorized(row.cls):
+                result.uncategorized += 1
+    result.by_method = dict(methods)
+    return inserted_ids
+
+
+def _result_counts(result: CommitResult) -> dict:
+    """What a batch's `counts_json` records of its commit."""
+    return {
+        "inserted": result.inserted,
+        "already_imported": result.already_imported,
+        "before_start": result.before_start,
+        "not_imported": result.not_imported,
+        "possible_duplicates": result.possible_duplicates,
+        "uncategorized": result.uncategorized,
+        "by_method": result.by_method,
+    }
 
 
 def commit_batch(
@@ -806,41 +927,11 @@ def commit_batch(
             batch_id=batch_id,
             parse_errors=len(batch["counts"].get("parse_errors") or []),
         )
-        methods: Counter[str] = Counter()
         now = _now()
-        for row in plan:
-            if row.state == "before_start":
-                result.before_start += 1
-            elif row.state == "not_imported":
-                result.not_imported += 1
-            elif row.state == "already_imported":
-                result.already_imported += 1
-            elif row.state in _STORED_STATES:
-                txn_id = _insert_transaction(conn, batch, row, now, model_pass=model_pass)
-                if txn_id is None:
-                    result.already_imported += 1
-                    continue
-                inserted_ids.append(txn_id)
-                result.inserted += 1
-                methods[row.class_method] += 1
-                if row.state == "possible_duplicate":
-                    result.possible_duplicates += 1
-                if _is_uncategorized(row.cls):
-                    result.uncategorized += 1
-        result.by_method = dict(methods)
-
-        counts = dict(batch["counts"])
-        counts.update({
-            "inserted": result.inserted,
-            "already_imported": result.already_imported,
-            "before_start": result.before_start,
-            "not_imported": result.not_imported,
-            "possible_duplicates": result.possible_duplicates,
-            "uncategorized": result.uncategorized,
-            "by_method": result.by_method,
-        })
+        inserted_ids = _store_plan(conn, batch, plan, result, now, model_pass=model_pass)
+        counts = {**batch["counts"], **_result_counts(result)}
         pending = model_pass and any(
-            methods.get(method) for method in MODEL_PASS_METHODS
+            result.by_method.get(method) for method in MODEL_PASS_METHODS
         )
         conn.execute(
             "UPDATE money_import_batches SET state = 'committed', committed_at = ?, "
@@ -863,6 +954,93 @@ def commit_batch(
         conn.execute(
             "UPDATE money_import_batches SET counts_json = ? WHERE id = ?",
             (json.dumps(counts), batch_id),
+        )
+    return result
+
+
+def ingest_rows(
+    conn: sqlite3.Connection,
+    source: str,
+    rows: Iterable[NormalizedTransaction],
+    *,
+    kind: str,
+    ledgers: Iterable[Any],
+    routes: Sequence[dict],
+    accounts: Sequence[dict],
+    rules: Sequence[rule_engine.CompiledRuleV2],
+    categories: Mapping[int, Category] | None = None,
+    model_pass: bool = False,
+) -> CommitResult:
+    """Store and classify rows an API source fetched, then book them.
+
+    `commit_batch` without the staged file, for an unattended sync: it plans
+    and stores in one write transaction and refuses nothing for a person to
+    fix. A row on an account with no import account is counted in
+    `unmapped` and not stored. The rows stored go into one committed batch
+    of `kind` (`sync` or `backfill`), with no filename and a sha256 over
+    their sorted source ids; a call that stores nothing makes no batch and
+    answers with `batch_id` None. `model_pass` is as for `commit_batch`.
+    """
+    if source not in INTAKE_SOURCES or source in _PARSERS:
+        raise ValueError(f"{source} is not a source the store fetches")
+    if kind not in INGEST_KINDS:
+        raise ValueError("kind must be one of: " + ", ".join(INGEST_KINDS))
+    ledgers = list(ledgers)
+    rows = list(rows)
+    result = CommitResult(batch_id=None)
+    inserted_ids: list[int] = []
+    counts: dict = {}
+    with _write_txn(conn):
+        plan = plan_rows(
+            conn, source, rows, ledgers=ledgers, routes=routes, accounts=accounts, rules=rules,
+        )
+        now = _now()
+        batch = None
+        if any(row.state in _STORED_STATES for row in plan):
+            cur = conn.execute(
+                "INSERT INTO money_import_batches(source, filename, sha256, state, kind,"
+                " counts_json, created_at, committed_at)"
+                " VALUES (?, '', '', 'committed', ?, '{}', ?, ?)",
+                (source, kind, now, now),
+            )
+            batch = {"id": cur.lastrowid, "source": source}
+        inserted_ids = _store_plan(conn, batch, plan, result, now, model_pass=model_pass)
+        if batch is not None and not inserted_ids:
+            conn.execute("DELETE FROM money_import_batches WHERE id = ?", (batch["id"],))
+            batch = None
+        if batch is not None:
+            result.batch_id = batch["id"]
+            stored_ids = sorted(r[0] for r in conn.execute(
+                "SELECT source_id FROM money_transactions WHERE batch_id = ?", (batch["id"],),
+            ))
+            counts = {"rows": len(plan), "unmapped": result.unmapped, **_result_counts(result)}
+            pending = model_pass and any(
+                result.by_method.get(method) for method in MODEL_PASS_METHODS
+            )
+            conn.execute(
+                "UPDATE money_import_batches SET sha256 = ?, counts_json = ?, model_state = ?"
+                " WHERE id = ?",
+                (hashlib.sha256(json.dumps(stored_ids).encode("utf-8")).hexdigest(),
+                 json.dumps(counts), "pending" if pending else "", batch["id"]),
+            )
+    logger.info(
+        "money_intake_ingested source=%s kind=%s batch=%s rows=%d inserted=%d already=%d "
+        "unmapped=%d duplicates=%d",
+        source, kind, result.batch_id, len(rows), result.inserted, result.already_imported,
+        result.unmapped, result.possible_duplicates,
+    )
+    if not inserted_ids:
+        return result
+
+    result.booking = _sync(
+        conn, inserted_ids, ledgers=ledgers, routes=routes, accounts=accounts,
+        categories=categories,
+    )
+    counts["booking"] = result.booking.as_dict()
+    with _write_txn(conn):
+        conn.execute(
+            "UPDATE money_import_batches SET counts_json = ? WHERE id = ?",
+            (json.dumps(counts), result.batch_id),
         )
     return result
 
@@ -963,12 +1141,17 @@ def _row_classification(row: Mapping) -> rule_engine.Classification:
 
 
 def _row_txn(row: Mapping) -> NormalizedTransaction:
+    """A stored row as the transaction its first classification saw, so a
+    rule matching payee, notes or a tag matches it again on every rerun."""
     return NormalizedTransaction(
         date=date.fromisoformat(row["txn_date"]),
         amount=Decimal(row["amount"]),
-        payee=row["description"],
+        payee=row["src_payee"] or row["description"],
         category=row["src_category"],
         account_name=row["source_account"],
+        notes=row["src_notes"],
+        tags=[str(tag) for tag in _json_list(row["src_tags_json"])],
+        source_id=row["source_id"],
         raw=json.loads(row["raw_json"] or "{}"),
         description=row["description"],
         subcategory=row["src_subcategory"],
@@ -1041,13 +1224,14 @@ def _build_entry(
     category = categories.get(cls.category_id) if cls.category_id is not None else None
     narration = (
         cls.notes
+        or row["src_notes"]
         or (category_label(category) if category is not None else "")
         or row["src_category"]
         or "Imported transaction"
     )
     text = format_beancount_transaction(
         txn_date=txn.date,
-        payee=cls.payee or row["description"],
+        payee=cls.payee or row["src_payee"] or row["description"],
         narration=narration,
         posting_account=posting,
         contra_account=contra,
@@ -1813,6 +1997,11 @@ def undo_batch(conn: sqlite3.Connection, batch_id: int, *, ledgers: Iterable[Any
     at `committed` for a retry when a ledger refused its removals.
     """
     batch = _load_batch(conn, batch_id, staged=False)
+    if batch["kind"] != "file":
+        # The next sync would store the same ids again.
+        raise BatchStateError(
+            f"import batch {batch_id} is a {batch['kind']} batch, which has no undo"
+        )
     if batch["state"] == "staged":
         return discard_staged(conn, batch_id)
     if batch["state"] not in ("committed", "undoing"):
@@ -1937,6 +2126,7 @@ def _duplicate_view(
         conn, source=row["source"], source_account=row["source_account"],
         txn_date=row["txn_date"], amount=row["amount"], fingerprint=row["fingerprint"],
         contra=_household_contra(account, _household_route(routes, ledgers)),
+        source_id=row["source_id"],
     )
     if found is None:
         return None
@@ -2468,6 +2658,7 @@ def batch_status(conn: sqlite3.Connection, batch_id: int) -> dict:
         "id": batch["id"],
         "source": batch["source"],
         "source_label": _SOURCE_LABELS.get(batch["source"], batch["source"]),
+        "kind": batch["kind"],
         "filename": batch["filename"],
         "sha256": batch["sha256"],
         "state": batch["state"],

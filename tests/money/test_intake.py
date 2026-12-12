@@ -1709,3 +1709,301 @@ class TestUndo:
         assert count(db_path, "money_transactions") == 0
         assert_store_matches_ledgers(db_path)
         check_clean(db_path, *LEDGERS)
+
+
+# -----------------------------------------------------------------------------
+# Monarch rows: the store takes API rows. Payloads are synthetic, in the shape
+# the vendored GraphQL query returns; ids and names are invented.
+# -----------------------------------------------------------------------------
+
+MONARCH = "monarch-api"
+CARD_ID = "160000000000000101"
+OTHER_CARD_ID = "160000000000000202"
+
+
+def monarch_payload(
+    txn_id, *, date="2026-12-02", amount=-4.5, merchant="Riverside Coffee",
+    statement="RIVERSIDE COFFEE 0042", category="Coffee Shops", account_id=CARD_ID,
+    account_name="Everyday Card", notes="", tags=(), pending=False,
+):
+    return {
+        "id": txn_id, "date": date, "amount": amount, "pending": pending,
+        "merchant": {"name": merchant}, "plaidName": statement,
+        "category": {"name": category},
+        "account": {"id": account_id, "displayName": account_name},
+        "notes": notes, "tags": [{"name": tag} for tag in tags],
+    }
+
+
+def monarch_rows(*payloads):
+    from istota.money.core.transactions import normalize_monarch_for_store
+
+    return [normalize_monarch_for_store(payload) for payload in payloads]
+
+
+def map_monarch(db_path, account_id=CARD_ID, *, label="Everyday Card", contra=HOUSEHOLD_CONTRA):
+    return config_store.create_import_account(
+        db_path, source=MONARCH, source_account=account_id, label=label,
+        ledgers={"household": contra},
+    )
+
+
+def all_rules(db_path):
+    from istota.money import intake_ops
+
+    return intake_ops.load_rules(db_path)
+
+
+def ingest(db_path, rows, *, kind="sync", model_pass=False, **overrides):
+    config = {**setup(db_path), "rules": all_rules(db_path), **overrides}
+    with get_db(db_path) as conn:
+        return intake.ingest_rows(conn, MONARCH, rows, kind=kind, model_pass=model_pass, **config)
+
+
+def monarch_entry(db_path, name, txn_id):
+    found = imported_entries(db_path, name).get(f"{MONARCH}:{txn_id}", [])
+    assert len(found) == 1, found
+    return found[0]
+
+
+def batches(db_path):
+    with get_db(db_path) as conn:
+        return [dict(r) for r in conn.execute("SELECT * FROM money_import_batches ORDER BY id")]
+
+
+def ids_digest(ids):
+    import hashlib
+
+    return hashlib.sha256(json.dumps(sorted(ids)).encode("utf-8")).hexdigest()
+
+
+class TestMonarchStoreRow:
+    def test_the_account_is_the_account_id_and_the_display_name_stays_in_raw(self):
+        (row,) = monarch_rows(monarch_payload("m-1", notes="Team lunch", tags=["Studio"]))
+        assert row.account_name == CARD_ID
+        assert row.raw["account"]["displayName"] == "Everyday Card"
+        assert row.source_id == "m-1"
+        assert row.payee == "Riverside Coffee"
+        assert row.description == "RIVERSIDE COFFEE 0042"
+        assert row.category == "Coffee Shops"
+        assert row.notes == "Team lunch"
+        assert row.tags == ["Studio"]
+
+    def test_a_pending_row_and_an_unreadable_date_are_dropped(self):
+        assert monarch_rows(
+            monarch_payload("m-1", pending=True), monarch_payload("m-2", date="soon"),
+        ) == [None, None]
+
+
+class TestIntakeSources:
+    def test_monarch_is_an_intake_source_but_not_a_file_to_stage(self, db_path, tmp_path):
+        assert intake.INTAKE_SOURCES == (SOURCE, MONARCH)
+        with pytest.raises(intake.StagingError):
+            stage(db_path, export(tmp_path, [coffee()]), source=MONARCH)
+
+    def test_an_import_account_can_be_a_monarch_account(self, db_path):
+        account = map_monarch(db_path)
+        assert (account["source"], account["source_account"]) == (MONARCH, CARD_ID)
+
+    def test_monarch_rules_are_loaded_and_meet_only_monarch_rows(self, db_path, tmp_path):
+        category = a_category(db_path, name="Coffee", account="Expenses:Example:Coffee")
+        rule = config_store.create_transaction_rule(
+            db_path, source=MONARCH,
+            conditions=[{"field": "description", "op": "contains", "value": "RIVERSIDE"}],
+            actions=[{"type": "category", "category_id": category["id"]}],
+        )
+        assert rule["id"] in {compiled.id for compiled in all_rules(db_path)}
+        map_account(db_path, EVERYDAY)
+        map_monarch(db_path)
+        import_rows(db_path, tmp_path, [coffee()], rules=all_rules(db_path))
+        ingest(db_path, monarch_rows(monarch_payload("m-1")))
+        file_row, monarch_row = stored(db_path)
+        assert file_row["category_id"] != category["id"]
+        assert monarch_row["category_id"] == category["id"]
+        assert monarch_row["class_method"] == "rule"
+        assert json.loads(monarch_row["rule_ids_json"]) == [rule["id"]]
+
+
+class TestPlanRows:
+    def plan(self, db_path, source, rows):
+        config = setup(db_path)
+        config.pop("categories")
+        with get_db(db_path) as conn:
+            return intake.plan_rows(conn, source, rows, **config)
+
+    def test_file_rows_plan_as_the_preview_does(self, db_path):
+        map_account(db_path, EVERYDAY, starts_on="2026-12-02")
+        rows = [
+            txn(), txn(), txn(date=datetime(2026, 12, 1).date()),
+            txn(account_name=CHECKING),
+        ]
+        plan = self.plan(db_path, SOURCE, rows)
+        assert [(r.n, r.state, r.occurrence) for r in plan] == [
+            (1, "new", 1), (2, "new", 2), (3, "before_start", 1), (4, "unmapped", 1),
+        ]
+
+    def test_a_stored_monarch_id_is_already_imported(self, db_path):
+        map_monarch(db_path)
+        ingest(db_path, monarch_rows(monarch_payload("m-1")))
+        # The same id under a changed description: the id decides, not the fingerprint.
+        plan = self.plan(db_path, MONARCH, monarch_rows(
+            monarch_payload("m-1", statement="RIVERSIDE COFFEE #42"), monarch_payload("m-2"),
+        ))
+        assert [r.state for r in plan] == ["already_imported", "new"]
+        assert plan[1].occurrence == 2
+
+
+class TestIngestRows:
+    def test_stores_and_books_monarch_rows_as_one_sync_batch(self, db_path):
+        map_monarch(db_path)
+        result = ingest(db_path, monarch_rows(
+            monarch_payload("m-1"),
+            monarch_payload("m-2", merchant="Sample Bookshop", statement="SAMPLE BOOKS 7",
+                            category="Books", amount=-18.25, notes="Gift", tags=["Family"]),
+        ))
+        assert result.inserted == 2
+        assert result.booking.appended == 2
+        (batch,) = batches(db_path)
+        assert batch["id"] == result.batch_id
+        assert (batch["source"], batch["kind"], batch["filename"], batch["state"]) == (
+            MONARCH, "sync", "", "committed",
+        )
+        assert batch["sha256"] == ids_digest(["m-1", "m-2"])
+        first, second = stored(db_path)
+        assert (first["source_id"], first["source_account"]) == ("m-1", CARD_ID)
+        assert first["src_payee"] == "Riverside Coffee"
+        assert first["description"] == "RIVERSIDE COFFEE 0042"
+        assert second["src_notes"] == "Gift"
+        assert json.loads(second["src_tags_json"]) == ["Family"]
+        assert second["src_category"] == "Books"
+        entry = monarch_entry(db_path, "household", first["id"])
+        assert entry.payee == "Riverside Coffee"
+        assert HOUSEHOLD_CONTRA in accounts_of(entry)
+        check_clean(db_path, "household")
+
+    def test_a_second_sync_of_the_same_ids_stores_nothing_and_makes_no_batch(self, db_path):
+        map_monarch(db_path)
+        ingest(db_path, monarch_rows(monarch_payload("m-1")))
+        before = ledger_bytes(db_path)
+        result = ingest(db_path, monarch_rows(monarch_payload("m-1")))
+        assert (result.inserted, result.already_imported, result.batch_id) == (0, 1, None)
+        assert len(batches(db_path)) == 1
+        assert count(db_path, "money_transactions") == 1
+        assert ledger_bytes(db_path) == before
+
+    def test_identical_rows_get_consecutive_occurrences_within_and_across_syncs(self, db_path):
+        map_monarch(db_path)
+        ingest(db_path, monarch_rows(monarch_payload("m-1"), monarch_payload("m-2")))
+        ingest(db_path, monarch_rows(
+            monarch_payload("m-1"), monarch_payload("m-2"), monarch_payload("m-3"),
+        ))
+        rows = stored(db_path)
+        assert [(r["source_id"], r["occurrence"]) for r in rows] == [
+            ("m-1", 1), ("m-2", 2), ("m-3", 3),
+        ]
+        assert len({r["fingerprint"] for r in rows}) == 1
+        assert len(imported_entries(db_path, "household")) == 3
+        check_clean(db_path, "household")
+
+    def test_two_identical_rows_in_one_backfill_month(self, db_path):
+        map_monarch(db_path)
+        result = ingest(db_path, monarch_rows(
+            monarch_payload("m-1", date="2025-03-04"), monarch_payload("m-2", date="2025-03-04"),
+        ), kind="backfill")
+        assert result.inserted == 2
+        assert [b["kind"] for b in batches(db_path)] == ["backfill"]
+        assert [r["occurrence"] for r in stored(db_path)] == [1, 2]
+
+    def test_same_amount_charges_days_apart_on_one_card_are_not_duplicates(self, db_path):
+        map_monarch(db_path)
+        ingest(db_path, monarch_rows(monarch_payload("m-1")))
+        result = ingest(db_path, monarch_rows(
+            monarch_payload("m-2", date="2026-12-04", statement="RIVERSIDE COFFEE 0043"),
+        ))
+        assert result.possible_duplicates == 0
+        second = stored(db_path)[1]
+        assert flags(db_path, second["id"]) == []
+        assert bookings(db_path, second["id"])["household"]["state"] == "booked"
+
+    def test_unmapped_rows_are_counted_and_not_stored(self, db_path):
+        map_monarch(db_path)
+        result = ingest(db_path, monarch_rows(monarch_payload("m-1", account_id=OTHER_CARD_ID)))
+        assert (result.inserted, result.unmapped, result.batch_id) == (0, 1, None)
+        assert count(db_path, "money_transactions") == 0
+        assert batches(db_path) == []
+
+    @pytest.mark.parametrize("source, kind", [
+        (MONARCH, "file"), (MONARCH, ""), ("monarch-csv", "sync"),
+    ])
+    def test_refuses_a_file_kind_or_a_source_the_store_does_not_take(self, db_path, source, kind):
+        config = {**setup(db_path), "rules": all_rules(db_path)}
+        rows = monarch_rows(monarch_payload("m-1"))
+        with get_db(db_path) as conn, pytest.raises(ValueError):
+            intake.ingest_rows(conn, source, rows, kind=kind, **config)
+        assert batches(db_path) == []
+
+    def test_the_model_pass_marks_rows_and_the_batch_pending(self, db_path):
+        map_monarch(db_path)
+        result = ingest(db_path, monarch_rows(
+            monarch_payload("m-1", category="Nothing Known", merchant="Mystery Shop",
+                            statement="MYSTERY SHOP"),
+        ), model_pass=True)
+        assert stored(db_path)[0]["model_state"] == "pending"
+        assert batches(db_path)[0]["model_state"] == "pending"
+        assert result.by_method.get("none", 0) + result.by_method.get("seed", 0) == 1
+
+    def test_a_tag_rule_matches_on_ingest_and_again_when_rules_rerun(self, db_path):
+        category = a_category(db_path)
+        rule = config_store.create_transaction_rule(
+            db_path, source=MONARCH,
+            conditions=[{"field": "tag", "op": "iexact", "value": "Studio"}],
+            actions=[{"type": "category", "category_id": category["id"]}],
+        )
+        map_monarch(db_path)
+        ingest(db_path, monarch_rows(monarch_payload("m-1", tags=["Studio"])))
+        txn_id = stored(db_path)[0]["id"]
+        assert row(db_path, txn_id)["category_id"] == category["id"]
+        config = {**setup(db_path), "rules": all_rules(db_path)}
+        with get_db(db_path) as conn:
+            result = intake.apply_rule(conn, rule["id"], dry_run=True, **config)
+            intake.reset_to_rules(conn, txn_id, **config)
+        assert result.changed == 0
+        assert row(db_path, txn_id)["category_id"] == category["id"]
+
+    def test_the_entry_falls_back_to_the_source_payee_and_notes(self, db_path):
+        map_monarch(db_path)
+        ingest(db_path, monarch_rows(monarch_payload("m-1", notes="Team lunch")))
+        txn_id = stored(db_path)[0]["id"]
+        assert row(db_path, txn_id)["payee"] is None
+        entry = monarch_entry(db_path, "household", txn_id)
+        assert entry.payee == "Riverside Coffee"
+        assert entry.narration == "Team lunch"
+
+    def test_undo_refuses_a_sync_batch(self, db_path):
+        map_monarch(db_path)
+        result = ingest(db_path, monarch_rows(monarch_payload("m-1")))
+        before = ledger_bytes(db_path)
+        with get_db(db_path) as conn, pytest.raises(intake.BatchStateError):
+            intake.undo_batch(conn, result.batch_id, ledgers=ledger_files(db_path))
+        assert batches(db_path)[0]["state"] == "committed"
+        assert count(db_path, "money_transactions") == 1
+        assert ledger_bytes(db_path) == before
+
+    def test_batch_status_names_the_kind(self, db_path, tmp_path):
+        map_monarch(db_path)
+        map_account(db_path, EVERYDAY)
+        synced = ingest(db_path, monarch_rows(monarch_payload("m-1")))
+        imported = import_rows(db_path, tmp_path, [coffee()])
+        with get_db(db_path) as conn:
+            assert intake.batch_status(conn, synced.batch_id)["kind"] == "sync"
+            assert intake.batch_status(conn, synced.batch_id)["source_label"] == "Monarch"
+            assert intake.batch_status(conn, imported.batch_id)["kind"] == "file"
+
+    def test_file_rows_store_their_source_payee(self, db_path, tmp_path):
+        map_account(db_path, EVERYDAY)
+        import_rows(db_path, tmp_path, [coffee()])
+        (stored_row,) = stored(db_path)
+        assert stored_row["src_payee"] == "Riverside Coffee"
+        assert (stored_row["src_notes"], stored_row["src_tags_json"], stored_row["source_id"]) == (
+            "", "[]", "",
+        )
