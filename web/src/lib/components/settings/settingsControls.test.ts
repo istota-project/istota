@@ -24,8 +24,8 @@ import { join, resolve } from 'node:path';
 const SRC = resolve(process.cwd(), 'src');
 
 /**
- * Directories whose controls this holds, plus the two money cards that live
- * under `components/money/` but render only on `/money/settings`.
+ * Directories whose controls this holds, plus the money cards that live under
+ * `components/money/` but render only on `/money/settings`.
  */
 const SURFACE_DIRS = [
   'lib/components/settings',
@@ -38,11 +38,15 @@ const SURFACE_DIRS = [
 ];
 
 const SURFACE_FILES = [
+  'lib/components/money/CategoriesCard.svelte',
+  'lib/components/money/CategoryForm.svelte',
+  'lib/components/money/CategoryImportDialog.svelte',
   'lib/components/money/PortfolioAccountsCard.svelte',
   'lib/components/money/PortfolioClassificationsCard.svelte',
   'lib/components/money/TransactionRulesCard.svelte',
   'lib/components/money/TransactionRuleTestCard.svelte',
   'lib/components/money/TransactionRuleCoverageCard.svelte',
+  'lib/components/money/TagsCard.svelte',
 ];
 
 function svelteFiles(dir: string, out: string[] = []): string[] {

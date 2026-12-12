@@ -1,4 +1,4 @@
-import { Plug, ArrowLeftRight, Receipt, PieChart, Landmark } from '@lucide/svelte';
+import { Plug, ArrowLeftRight, Shapes, Receipt, PieChart, Landmark } from '@lucide/svelte';
 import type { LucideIcon } from '@lucide/svelte';
 
 /**
@@ -24,6 +24,8 @@ export const MONEY_SETTINGS_SECTIONS: MoneySettingsSection[] = [
   // what Connections is about: the credentials arrive there, and what an
   // imported transaction becomes is decided here.
   { href: '/transactions', label: 'Transactions', icon: ArrowLeftRight },
+  // What the rules on Transactions classify into, so it follows them.
+  { href: '/categories', label: 'Categories', icon: Shapes },
   { href: '/invoicing', label: 'Invoicing', icon: Receipt },
   { href: '/portfolio', label: 'Portfolio', icon: PieChart },
   { href: '/taxes', label: 'Taxes', icon: Landmark },
