@@ -80,6 +80,7 @@ def add_subparser(subparsers: "argparse._SubParsersAction") -> None:
     _add_rules(sub)
     _add_categories(sub)
     _add_tags(sub)
+    _add_ledgers(sub)
     _add_operational(sub)
 
 
@@ -2004,6 +2005,78 @@ def _tags_dispatch(args, istota_config) -> int:
     return _print_error(f"unknown tags action: {a}")
 
 
+def _add_ledgers(sub) -> None:
+    p = sub.add_parser("ledgers", help="List, create, order and archive ledgers")
+    s = p.add_subparsers(dest="ledgers_action", required=True)
+
+    ls = s.add_parser("list", help="Every ledger in order, archived ones last")
+    ls.add_argument("--user", "-u", required=True)
+
+    add = s.add_parser("add", help="Create a ledger file")
+    add.add_argument("--user", "-u", required=True)
+    add.add_argument("--name", required=True, help="Stored lowercased; the file name")
+    add.add_argument("--title", help="option \"title\" (default: the name)")
+    add.add_argument("--currency", help="option \"operating_currency\" (default USD)")
+    add.add_argument(
+        "--starter", action="store_true", help="Start from the starter chart of accounts",
+    )
+
+    order = s.add_parser("order", help="Set the order; the first is the default")
+    order.add_argument("--user", "-u", required=True)
+    order.add_argument("ledgers", nargs="+", help="Every unarchived ledger, once each")
+
+    for verb, text in (("archive", "Archive a ledger"), ("unarchive", "Unarchive a ledger")):
+        arc = s.add_parser(verb, help=text)
+        arc.add_argument("--user", "-u", required=True)
+        arc.add_argument("--name", required=True)
+
+
+def _ledgers_dispatch(args, istota_config) -> int:
+    from istota.money import ledger_files
+
+    a = args.ledgers_action
+    ctx = _load_user_ctx(istota_config, args.user)
+    known = [
+        entry["name"].lower()
+        for entry in config_store.order_ledgers(ctx.db_path, ctx.ledgers)
+    ]
+
+    if a == "list":
+        for row in config_store.ledgers_view(ctx.db_path, ctx.ledgers):
+            print(json.dumps(row, indent=2, ensure_ascii=False))
+        return 0
+
+    if a == "add":
+        try:
+            path = ledger_files.create_ledger(
+                ctx, args.name, title=args.title, currency=args.currency,
+                starter=args.starter,
+            )
+        except ledger_files.LedgerCheckError as exc:
+            return _print_error("; ".join([str(exc), *exc.errors]))
+        except OSError as exc:
+            return _print_error(str(exc))
+        config_store.place_new_ledger(ctx.db_path, path.stem, known_ledgers=known)
+        _print_state("created", f"ledger name={path.stem}")
+        return 0
+
+    if a == "order":
+        order = config_store.set_ledger_order(ctx.db_path, args.ledgers, known_ledgers=known)
+        _print_state("updated", "ledger order=" + ",".join(order))
+        return 0
+
+    if a in ("archive", "unarchive"):
+        action = config_store.archive_ledger if a == "archive" else config_store.unarchive_ledger
+        try:
+            row = action(ctx.db_path, args.name, known_ledgers=known)
+        except config_store.UnknownLedgerError as exc:
+            return _print_error(str(exc))
+        _print_state(f"{a}d", f"ledger name={row['ledger']}")
+        return 0
+
+    return _print_error(f"unknown ledgers action: {a}")
+
+
 # =============================================================================
 # Top-level dispatch table
 # =============================================================================
@@ -2019,6 +2092,7 @@ _DISPATCH = {
     "rules": _rules_dispatch,
     "categories": _categories_dispatch,
     "tags": _tags_dispatch,
+    "ledgers": _ledgers_dispatch,
     # Operational commands all forward to the money Click tree.
     **{name: _operational_dispatch for name in _OPERATIONAL_COMMANDS},
 }

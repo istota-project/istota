@@ -3775,24 +3775,40 @@ class TestLedgerRoutes:
         stored = cs.replace_ledger_routes(db_path, [HOUSEHOLD_ALL, STUDIO_TAGGED])
         assert stored == [
             {"ledger": "household", "takes": "all", "tag": "",
-             "default_contra": "", "hold_model_routing": True},
+             "default_contra": "", "hold_model_routing": True, "archived_at": None},
             {"ledger": "studio", "takes": "tagged", "tag": "business",
              "default_contra": "Equity:Owner-Contributions",
-             "hold_model_routing": True},
+             "hold_model_routing": True, "archived_at": None},
         ]
         assert cs.list_ledger_routes(db_path) == stored
 
-    def test_replace_is_the_whole_list(self, tmp_path):
+    def test_replace_is_the_whole_list_of_routes_and_leaves_the_order_alone(
+        self, tmp_path,
+    ):
         db_path = routes_db(tmp_path)
         cs.replace_ledger_routes(db_path, [HOUSEHOLD_ALL, STUDIO_TAGGED])
         cs.replace_ledger_routes(
             db_path, [{**STUDIO_TAGGED, "hold_model_routing": False}, HOUSEHOLD_ALL],
         )
         listed = cs.list_ledger_routes(db_path)
-        assert [r["ledger"] for r in listed] == ["studio", "household"]
-        assert listed[0]["hold_model_routing"] is False
+        # The order is the ledger order, written by `set_ledger_order`, not
+        # by the order a route list happens to arrive in.
+        assert [r["ledger"] for r in listed] == ["household", "studio"]
+        assert listed[1]["hold_model_routing"] is False
         assert cs.replace_ledger_routes(db_path, []) == []
         assert cs.list_ledger_routes(db_path) == []
+        # A ledger left out takes nothing; its settings row stays.
+        assert [(r["ledger"], r["takes"]) for r in cs.list_ledger_settings(db_path)] == [
+            ("household", "none"), ("studio", "none"),
+        ]
+
+    def test_takes_none_is_stored_and_is_not_a_route(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        assert cs.replace_ledger_routes(
+            db_path, [{"ledger": "Studio", "takes": "none"}],
+        ) == []
+        (row,) = cs.list_ledger_settings(db_path)
+        assert row["ledger"] == "studio" and row["takes"] == "none"
 
     @pytest.mark.parametrize("routes, field", [
         ([{**STUDIO_TAGGED, "tag": ""}], "routes[0].tag"),
@@ -3800,6 +3816,8 @@ class TestLedgerRoutes:
         ([{**STUDIO_TAGGED, "default_contra": ""}], "routes[0].default_contra"),
         ([{**STUDIO_TAGGED, "tag": "nosuchtag"}], "routes[0].tag"),
         ([{**HOUSEHOLD_ALL, "tag": "business"}], "routes[0].tag"),
+        ([{"ledger": "studio", "takes": "none", "tag": "business"}], "routes[0].tag"),
+        ([{**HOUSEHOLD_ALL, "archived_at": "2026-12-01"}], "routes[0]"),
         ([HOUSEHOLD_ALL, {**HOUSEHOLD_ALL, "ledger": "HOUSEHOLD"}], "routes[1].ledger"),
         ([{**HOUSEHOLD_ALL, "takes": "some"}], "routes[0].takes"),
         ([{**HOUSEHOLD_ALL, "ledger": ""}], "routes[0].ledger"),
@@ -3861,6 +3879,327 @@ class TestLedgerRoutes:
         with pytest.raises(cs.InUseError):
             cs.update_tag(db_path, business["id"], name="biz")
         assert cs.update_tag(db_path, business["id"], color="info")["color"] == "info"
+
+
+def _ledger(name, filename=None):
+    return {"name": name, "path": f"/ledgers/{filename or name}.beancount"}
+
+
+def _names(ledgers):
+    return [entry["name"] for entry in ledgers]
+
+
+def _book(db_path, ledger, state, txn_id=1):
+    """A `money_bookings` row, as Stage 4's booking writes them."""
+    from istota.money import db as money_db
+
+    money_db.init_db(db_path)
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            "INSERT INTO money_bookings(transaction_id, ledger, state, updated_at) "
+            "VALUES (?, ?, ?, '2026-12-12T00:00:00Z')",
+            (txn_id, ledger, state),
+        )
+
+
+class TestLedgerSettingsColumn:
+    def test_archived_at_is_added_to_a_database_made_before_it(self, tmp_path):
+        db_path = tmp_path / "money.db"
+        with sqlite3.connect(db_path) as conn:
+            conn.execute(
+                "CREATE TABLE ledger_routes (ledger TEXT PRIMARY KEY, takes TEXT NOT NULL, "
+                "tag TEXT NOT NULL DEFAULT '', default_contra TEXT NOT NULL DEFAULT '', "
+                "hold_model_routing INTEGER NOT NULL DEFAULT 1, sort INTEGER NOT NULL DEFAULT 0)",
+            )
+            conn.execute("INSERT INTO ledger_routes(ledger, takes) VALUES ('household', 'all')")
+        cs.init_db(db_path)
+        assert cs.list_ledger_routes(db_path) == [{
+            "ledger": "household", "takes": "all", "tag": "", "default_contra": "",
+            "hold_model_routing": True, "archived_at": None,
+        }]
+
+
+class TestOrderLedgers:
+    LEDGERS = [_ledger("alpha"), _ledger("beta"), _ledger("gamma")]
+
+    def test_with_no_rows_the_order_is_by_filename(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        shuffled = [_ledger("gamma"), _ledger("alpha"), _ledger("beta")]
+        assert _names(cs.order_ledgers(db_path, shuffled)) == ["alpha", "beta", "gamma"]
+
+    def test_rows_come_first_by_sort_then_the_rest_by_filename(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        cs.set_ledger_order(db_path, ["gamma", "alpha", "beta"],
+                            known_ledgers=["alpha", "beta", "gamma"])
+        assert _names(cs.order_ledgers(db_path, self.LEDGERS)) == ["gamma", "alpha", "beta"]
+
+    def test_mixed_rows_and_no_rows(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        cs.set_ledger_order(db_path, ["gamma"], known_ledgers=["gamma"])
+        ordered = cs.order_ledgers(db_path, [*self.LEDGERS, _ledger("Delta")])
+        assert _names(ordered) == ["gamma", "Delta", "alpha", "beta"]
+
+    def test_equal_sorts_fall_back_to_the_name(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        with sqlite3.connect(db_path) as conn:
+            conn.execute("INSERT INTO ledger_routes(ledger, takes, sort) VALUES ('beta', 'none', 0)")
+            conn.execute("INSERT INTO ledger_routes(ledger, takes, sort) VALUES ('alpha', 'none', 0)")
+        assert _names(cs.order_ledgers(db_path, self.LEDGERS)) == ["alpha", "beta", "gamma"]
+
+    def test_archived_ledgers_go_last_so_the_first_is_the_default(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        cs.archive_ledger(db_path, "alpha", known_ledgers=["alpha", "beta", "gamma"])
+        assert _names(cs.order_ledgers(db_path, self.LEDGERS)) == ["beta", "gamma", "alpha"]
+
+    def test_the_entries_are_the_callers_own(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        ordered = cs.order_ledgers(db_path, self.LEDGERS)
+        assert all(a is b for a, b in zip(ordered, self.LEDGERS))
+
+
+class TestSetLedgerOrder:
+    KNOWN = ["household", "studio", "archive2019"]
+
+    def test_writing_an_order_creates_rows_that_take_nothing(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        assert cs.set_ledger_order(
+            db_path, ["Studio", "household", "archive2019"], known_ledgers=self.KNOWN,
+        ) == ["studio", "household", "archive2019"]
+        assert cs.list_ledger_routes(db_path) == []
+        assert [(r["ledger"], r["takes"], r["sort"]) for r in cs.list_ledger_settings(db_path)] == [
+            ("studio", "none", 0), ("household", "none", 1), ("archive2019", "none", 2),
+        ]
+
+    def test_an_order_keeps_each_rows_route(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        cs.replace_ledger_routes(db_path, [HOUSEHOLD_ALL, STUDIO_TAGGED])
+        cs.set_ledger_order(
+            db_path, ["studio", "household", "archive2019"], known_ledgers=self.KNOWN,
+        )
+        assert [(r["ledger"], r["takes"]) for r in cs.list_ledger_routes(db_path)] == [
+            ("studio", "tagged"), ("household", "all"),
+        ]
+
+    @pytest.mark.parametrize("order, field", [
+        (["household", "studio"], "ledgers"),
+        (["household", "studio", "archive2019", "studio"], "ledgers[3]"),
+        (["household", "studio", "archive2019", "elsewhere"], "ledgers[3]"),
+        (["household", "studio", 3], "ledgers[2]"),
+        ("household", "ledgers"),
+    ])
+    def test_a_list_missing_repeating_or_naming_an_unknown_ledger_is_refused(
+        self, tmp_path, order, field,
+    ):
+        db_path = routes_db(tmp_path)
+        with pytest.raises(ValueError) as exc:
+            cs.set_ledger_order(db_path, order, known_ledgers=self.KNOWN)
+        assert exc.value.field == field
+        assert cs.list_ledger_settings(db_path) == []
+
+    def test_an_archived_ledger_is_not_ordered(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        cs.archive_ledger(db_path, "archive2019", known_ledgers=self.KNOWN)
+        with pytest.raises(ValueError) as exc:
+            cs.set_ledger_order(db_path, ["studio", "household", "archive2019"],
+                                known_ledgers=self.KNOWN)
+        assert exc.value.field == "ledgers[2]"
+        cs.set_ledger_order(db_path, ["studio", "household"], known_ledgers=self.KNOWN)
+        ledgers = [_ledger(n) for n in self.KNOWN]
+        assert _names(cs.order_ledgers(db_path, ledgers)) == [
+            "studio", "household", "archive2019",
+        ]
+
+
+class TestTakesNoneAndTheFallback:
+    def test_rows_that_take_nothing_leave_the_first_ledger_taking_everything(self, tmp_path):
+        from istota.money.core import intake
+
+        db_path = routes_db(tmp_path)
+        cs.set_ledger_order(db_path, ["studio", "household"],
+                            known_ledgers=["household", "studio"])
+        rows = cs.list_ledger_settings(db_path)
+        ordered = _names(cs.order_ledgers(db_path, [_ledger("household"), _ledger("studio")]))
+        assert [r["ledger"] for r in intake.effective_routes(rows, ordered)] == ["studio"]
+        assert intake.household_ledger(rows, ordered) == "studio"
+
+    def test_an_archived_route_is_left_out_and_the_fallback_skips_archived_ledgers(
+        self, tmp_path,
+    ):
+        from istota.money.core import intake
+
+        db_path = routes_db(tmp_path)
+        known = ["household", "studio"]
+        cs.replace_ledger_routes(db_path, [HOUSEHOLD_ALL, STUDIO_TAGGED], known_ledgers=known)
+        cs.archive_ledger(db_path, "studio", known_ledgers=known)
+        rows = cs.list_ledger_settings(db_path)
+        assert [r["ledger"] for r in intake.effective_routes(rows, known)] == ["household"]
+
+        cs.unarchive_ledger(db_path, "studio", known_ledgers=known)
+        cs.replace_ledger_routes(db_path, [], known_ledgers=known)
+        cs.archive_ledger(db_path, "household", known_ledgers=known)
+        rows = cs.list_ledger_settings(db_path)
+        # Nothing routes, so the first ledger not archived takes everything,
+        # whatever order the caller passed the names in.
+        assert [r["ledger"] for r in intake.effective_routes(rows, known)] == ["studio"]
+
+
+class TestArchiveLedger:
+    KNOWN = ["household", "studio"]
+
+    def test_archive_and_unarchive_keep_the_row_and_its_route(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        cs.replace_ledger_routes(db_path, [HOUSEHOLD_ALL, STUDIO_TAGGED], known_ledgers=self.KNOWN)
+        row = cs.archive_ledger(db_path, "Studio", known_ledgers=self.KNOWN)
+        assert row["ledger"] == "studio" and row["archived_at"]
+        assert cs.archived_ledgers(db_path) == {"studio"}
+        studio = next(r for r in cs.list_ledger_routes(db_path) if r["ledger"] == "studio")
+        assert studio["takes"] == "tagged" and studio["archived_at"] == row["archived_at"]
+        # Archiving again keeps the first date.
+        assert cs.archive_ledger(db_path, "studio", known_ledgers=self.KNOWN) == row
+        assert cs.unarchive_ledger(db_path, "studio", known_ledgers=self.KNOWN)["archived_at"] is None
+        assert cs.archived_ledgers(db_path) == set()
+        assert next(
+            r for r in cs.list_ledger_routes(db_path) if r["ledger"] == "studio"
+        )["takes"] == "tagged"
+
+    def test_an_unknown_ledger_is_refused(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        with pytest.raises(cs.UnknownLedgerError):
+            cs.archive_ledger(db_path, "elsewhere", known_ledgers=self.KNOWN)
+        with pytest.raises(cs.UnknownLedgerError):
+            cs.unarchive_ledger(db_path, "elsewhere", known_ledgers=self.KNOWN)
+
+    def test_archiving_a_ledger_with_no_row_keeps_the_order(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        known = ["alpha", "beta", "gamma"]
+        cs.archive_ledger(db_path, "alpha", known_ledgers=known)
+        ledgers = [_ledger(n) for n in known]
+        assert _names(cs.order_ledgers(db_path, ledgers)) == ["beta", "gamma", "alpha"]
+        cs.unarchive_ledger(db_path, "alpha", known_ledgers=known)
+        assert _names(cs.order_ledgers(db_path, ledgers)) == known
+
+    def _refused(self, db_path, name="studio", known=None):
+        with pytest.raises(cs.LedgerInUseError) as exc:
+            cs.archive_ledger(db_path, name, known_ledgers=known or self.KNOWN)
+        assert cs.archived_ledgers(db_path) == set()
+        return exc.value.references
+
+    def test_refused_while_a_monarch_profile_books_into_it(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        with sqlite3.connect(db_path) as conn:
+            conn.execute("INSERT INTO monarch_profiles(name, ledger) VALUES ('biz', 'Studio')")
+        assert self._refused(db_path) == [{"kind": "monarch_profile", "name": "biz"}]
+
+    def test_refused_while_a_company_detects_payments_in_it(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        with sqlite3.connect(db_path) as conn:
+            conn.execute(
+                "INSERT INTO invoicing_companies(key, name, payment_detection_ledger) "
+                "VALUES ('acme', 'Acme', 'STUDIO')",
+            )
+        assert self._refused(db_path) == [{"kind": "payment_detection", "company": "acme"}]
+
+    @pytest.mark.parametrize("state", ["booked", "held"])
+    def test_refused_while_an_import_booking_is_booked_or_held(self, tmp_path, state):
+        db_path = routes_db(tmp_path)
+        _book(db_path, "studio", state)
+        assert self._refused(db_path) == [{"kind": "bookings", "count": 1}]
+
+    @pytest.mark.parametrize("state", ["removed", "diverged"])
+    def test_a_removed_or_diverged_booking_does_not_block(self, tmp_path, state):
+        db_path = routes_db(tmp_path)
+        _book(db_path, "studio", state)
+        assert cs.archive_ledger(db_path, "studio", known_ledgers=self.KNOWN)["archived_at"]
+
+    def test_refused_for_the_only_unarchived_ledger(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        cs.archive_ledger(db_path, "studio", known_ledgers=self.KNOWN)
+        with pytest.raises(cs.LedgerInUseError) as exc:
+            cs.archive_ledger(db_path, "household", known_ledgers=self.KNOWN)
+        assert exc.value.references == [{"kind": "only_ledger"}]
+        assert cs.archived_ledgers(db_path) == {"studio"}
+        assert self._refused(routes_db(tmp_path / "solo"), "solo", ["solo"]) == [
+            {"kind": "only_ledger"},
+        ]
+
+    def test_every_reference_is_listed_at_once(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        with sqlite3.connect(db_path) as conn:
+            conn.execute("INSERT INTO monarch_profiles(name, ledger) VALUES ('biz', 'studio')")
+        _book(db_path, "studio", "booked", txn_id=1)
+        _book(db_path, "studio", "held", txn_id=2)
+        with pytest.raises(cs.LedgerInUseError) as exc:
+            cs.archive_ledger(db_path, "studio", known_ledgers=self.KNOWN)
+        assert exc.value.references == [
+            {"kind": "monarch_profile", "name": "biz"},
+            {"kind": "bookings", "count": 2},
+        ]
+        assert "biz" in str(exc.value)
+
+    def test_without_the_bookings_table_nothing_is_counted(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        assert cs.ledger_references(db_path, "studio", known_ledgers=self.KNOWN) == []
+
+
+class TestReplaceRoutesKeepsLedgerSettings:
+    KNOWN = ["household", "studio"]
+
+    def test_archive_and_sort_survive_a_route_replace(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        cs.set_ledger_order(db_path, ["studio", "household"], known_ledgers=self.KNOWN)
+        cs.archive_ledger(db_path, "studio", known_ledgers=self.KNOWN)
+        cs.replace_ledger_routes(db_path, [HOUSEHOLD_ALL, STUDIO_TAGGED], known_ledgers=self.KNOWN)
+        rows = {r["ledger"]: r for r in cs.list_ledger_settings(db_path)}
+        assert rows["studio"]["archived_at"] and rows["studio"]["sort"] == 0
+        assert rows["household"]["sort"] == 1
+
+    def test_a_first_route_for_a_later_ledger_does_not_move_the_default(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        cs.replace_ledger_routes(db_path, [STUDIO_TAGGED], known_ledgers=self.KNOWN)
+        ledgers = [_ledger("household"), _ledger("studio")]
+        assert _names(cs.order_ledgers(db_path, ledgers)) == ["household", "studio"]
+
+
+class TestPlaceNewLedger:
+    def test_a_new_ledger_goes_last_and_the_default_stays(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        cs.place_new_ledger(db_path, "accounts", known_ledgers=["main"])
+        ledgers = [_ledger("accounts"), _ledger("main")]
+        assert _names(cs.order_ledgers(db_path, ledgers)) == ["main", "accounts"]
+        assert cs.list_ledger_routes(db_path) == []
+
+    def test_a_name_reused_after_its_file_went_is_not_born_archived(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        cs.archive_ledger(db_path, "old", known_ledgers=["main", "old"])
+        cs.place_new_ledger(db_path, "old", known_ledgers=["main"])
+        assert cs.archived_ledgers(db_path) == set()
+
+
+class TestLedgerCounts:
+    def test_counts_per_ledger(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        with sqlite3.connect(db_path) as conn:
+            conn.execute("INSERT INTO monarch_profiles(name, ledger) VALUES ('biz', 'Studio')")
+            category_id = conn.execute("SELECT id FROM money_categories LIMIT 1").fetchone()[0]
+            conn.execute(
+                "INSERT INTO category_ledger_accounts(category_id, ledger, account) "
+                "VALUES (?, 'studio', 'Expenses:Studio:Other')",
+                (category_id,),
+            )
+        cs.create_import_account(
+            db_path, **import_account(ledgers={"studio": "Equity:Owner-Contributions"}),
+        )
+        _book(db_path, "studio", "booked", txn_id=1)
+        _book(db_path, "studio", "removed", txn_id=2)
+        counts = cs.ledger_counts(db_path)
+        assert counts["studio"] == {
+            "monarch_profiles": 1, "import_accounts": 1, "category_overrides": 1,
+            "bookings": {"booked": 1, "held": 0, "removed": 1, "diverged": 0},
+        }
+        assert "household" not in counts
+        fresh = tmp_path / "fresh"
+        fresh.mkdir()
+        assert cs.ledger_counts(routes_db(fresh)) == {}
 
 
 CARD = "Everyday Card (Example Bank)"

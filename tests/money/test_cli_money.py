@@ -1301,6 +1301,74 @@ class TestTags:
         assert "travel" in {t["name"] for t in config_store.list_tags(patched_loader.db_path)}
 
 
+class TestLedgers:
+    """``istota money ledgers``."""
+
+    @pytest.fixture
+    def ledger_ctx(self, patched_loader):
+        folder = patched_loader.data_dir / "ledgers"
+        folder.mkdir(parents=True, exist_ok=True)
+        for name in ("household", "studio"):
+            path = folder / f"{name}.beancount"
+            path.write_text('option "operating_currency" "USD"\n')
+            patched_loader.ledgers.append({"name": name, "path": path})
+        return patched_loader
+
+    def test_list_add_order_archive_unarchive(self, ledger_ctx):
+        rc, out, err = _run(["money", "ledgers", "list", "--user", "u1"])
+        assert rc == 0, err
+        rows = list(_json_objects(out))
+        assert [(r["name"], r["default"], r["takes"]) for r in rows] == [
+            ("household", True, "all"), ("studio", False, "none"),
+        ]
+
+        rc, out, err = _run([
+            "money", "ledgers", "add", "--user", "u1", "--name", "Aside",
+            "--title", "Aside", "--currency", "EUR", "--starter",
+        ])
+        assert rc == 0, err
+        assert "STATE: created ledger name=aside" in out
+        aside = ledger_ctx.data_dir / "ledgers" / "aside.beancount"
+        assert "Equity:Opening-Balances" in aside.read_text()
+        ledger_ctx.ledgers.append({"name": "aside", "path": aside})
+
+        rc, out, err = _run([
+            "money", "ledgers", "order", "--user", "u1", "studio", "aside", "household",
+        ])
+        assert rc == 0, err
+        assert "STATE: updated ledger order=studio,aside,household" in out
+
+        rc, out, err = _run(["money", "ledgers", "archive", "--user", "u1", "--name", "aside"])
+        assert rc == 0, err
+        assert "STATE: archived ledger name=aside" in out
+        assert config_store.archived_ledgers(ledger_ctx.db_path) == {"aside"}
+        rc, out, _ = _run(["money", "ledgers", "list", "--user", "u1"])
+        assert [r["name"] for r in _json_objects(out)] == ["studio", "household", "aside"]
+
+        rc, out, err = _run(["money", "ledgers", "unarchive", "--user", "u1", "--name", "aside"])
+        assert rc == 0, err
+        assert "STATE: unarchived ledger name=aside" in out
+        assert config_store.archived_ledgers(ledger_ctx.db_path) == set()
+
+    def test_a_refused_archive_names_its_references(self, ledger_ctx):
+        import sqlite3
+
+        with sqlite3.connect(ledger_ctx.db_path) as conn:
+            conn.execute("INSERT INTO monarch_profiles(name, ledger) VALUES ('biz', 'studio')")
+        rc, _, err = _run(["money", "ledgers", "archive", "--user", "u1", "--name", "studio"])
+        assert rc == 2
+        assert "biz" in err
+        assert config_store.archived_ledgers(ledger_ctx.db_path) == set()
+
+    def test_refusals(self, ledger_ctx):
+        rc, _, err = _run(["money", "ledgers", "add", "--user", "u1", "--name", "Studio"])
+        assert rc == 2 and "exists" in err
+        rc, _, err = _run(["money", "ledgers", "order", "--user", "u1", "studio"])
+        assert rc == 2 and "household" in err
+        rc, _, err = _run(["money", "ledgers", "archive", "--user", "u1", "--name", "nosuch"])
+        assert rc == 2 and "nosuch" in err
+
+
 @pytest.fixture
 def detection_ctx(patched_loader, tmp_path):
     ledger = tmp_path / "business.beancount"

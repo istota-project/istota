@@ -211,12 +211,23 @@ def _ledger_names(ledgers: Iterable[Any]) -> list[str]:
 def effective_routes(routes: Sequence[dict], ledgers: Iterable[Any]) -> list[dict]:
     """The stored routes, or the first ledger taking everything when none route.
 
-    Only `all` and `tagged` rows route. With neither, the first ledger takes
-    everything, which is the state a user with one ledger is always in.
+    Only `all` and `tagged` rows route, and not when their ledger is archived
+    (`archived_at` set on any of its rows: pass `list_ledger_settings` to see
+    the `none` rows too). With no route left, the first ledger not archived
+    takes everything, which is the state a user with one ledger is always in.
     """
-    if any(route.get("takes") in ("all", "tagged") for route in routes):
-        return list(routes)
-    names = _ledger_names(ledgers)
+    archived = {
+        str(route.get("ledger", "")).lower()
+        for route in routes if route.get("archived_at")
+    }
+    live = [
+        route for route in routes
+        if route.get("takes") in ("all", "tagged")
+        and str(route.get("ledger", "")).lower() not in archived
+    ]
+    if live:
+        return live
+    names = [name for name in _ledger_names(ledgers) if name not in archived]
     if not names:
         return []
     return [{

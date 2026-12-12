@@ -515,7 +515,17 @@ async def api_check(
 
 @router.get("/ledgers")
 async def api_ledgers(user_ctx: UserContext = Depends(get_user_config)):
-    return {"ledgers": [e["name"] for e in user_ctx.ledgers]}
+    """The header's list: the user's order, archived ledgers left out.
+
+    An archived ledger still resolves by name (``?ledger=``) elsewhere.
+    """
+    from istota.money import config_store
+
+    if user_ctx.db_path is None:
+        return {"ledgers": [e["name"] for e in user_ctx.ledgers]}
+    archived = config_store.archived_ledgers(user_ctx.db_path)
+    ordered = config_store.order_ledgers(user_ctx.db_path, user_ctx.ledgers)
+    return {"ledgers": [e["name"] for e in ordered if e["name"].lower() not in archived]}
 
 
 @router.get("/clients")
@@ -3641,16 +3651,21 @@ async def api_tags_delete(
 
 
 def _ledger_keys(user_ctx: UserContext) -> list[str]:
-    return [entry["name"].lower() for entry in user_ctx.ledgers]
+    """The user's ledgers, lowercased, in their order (archived last)."""
+    from istota.money import config_store
+
+    ordered = config_store.order_ledgers(user_ctx.db_path, user_ctx.ledgers)
+    return [entry["name"].lower() for entry in ordered]
 
 
 def _ledger_routes_view(user_ctx: UserContext) -> dict:
     """The stored routes, each marked when its ledger or its tag went away.
 
-    With no routes stored the first ledger takes everything, and
-    ``default_route`` says so; it is ``None`` once any route is stored.
+    With no route (no row taking all or tagged, or only archived ones) the
+    first ledger not archived takes everything, and ``default_route`` says so.
     """
     from istota.money import config_store
+    from istota.money.core.intake import effective_routes
 
     routes = config_store.list_ledger_routes(user_ctx.db_path)
     known = set(_ledger_keys(user_ctx))
@@ -3658,11 +3673,14 @@ def _ledger_routes_view(user_ctx: UserContext) -> dict:
         t["name"] for t in config_store.list_tags(user_ctx.db_path) if t["archived"]
     }
     default_route = None
-    if not routes and user_ctx.ledgers:
-        default_route = {
-            "ledger": _ledger_keys(user_ctx)[0], "takes": "all", "tag": "",
-            "default_contra": "", "hold_model_routing": True,
-        }
+    settings = config_store.list_ledger_settings(user_ctx.db_path)
+    # With no ledger names, only a stored route can come back.
+    if not effective_routes(settings, []):
+        fallback = effective_routes(settings, _ledger_keys(user_ctx))
+        if fallback:
+            default_route = {
+                key: fallback[0][key] for key in config_store.LEDGER_ROUTE_FIELDS
+            }
     return {
         "status": "ok",
         "routes": [
@@ -3703,6 +3721,128 @@ async def api_ledger_routes_replace(
     except ValueError as exc:
         return _validation_error(exc)
     return _ledger_routes_view(user_ctx)
+
+
+LEDGER_CREATE_FIELDS = ("name", "title", "currency", "starter")
+
+
+def _ledgers_view(user_ctx: UserContext) -> dict:
+    from istota.money import config_store
+
+    return {
+        "status": "ok",
+        "ledgers": config_store.ledgers_view(user_ctx.db_path, user_ctx.ledgers),
+    }
+
+
+@router.get("/config/ledgers")
+async def api_config_ledgers(user_ctx: UserContext = Depends(get_user_config)):
+    """Every discovered ledger in order, archived ones included, with counts.
+
+    Loads no ledger; the page asks ``/check?ledger=`` per row.
+    """
+    return _ledgers_view(user_ctx)
+
+
+@router.post("/config/ledgers")
+async def api_config_ledgers_create(
+    request: Request,
+    user_ctx: UserContext = Depends(get_user_config),
+    _csrf: None = Depends(verify_origin),
+):
+    """Create a ledger file: ``{name, title, currency, starter}``. 409 when taken."""
+    from istota.money import config_store, ledger_files
+
+    body = await _read_body(request)
+    if body is _BODY_INVALID:
+        return _bad_body()
+    refused = _reject_unknown_rule_keys(body, LEDGER_CREATE_FIELDS)
+    if refused is not None:
+        return refused
+    if "name" not in body:
+        return _error("name is required", 400, field="name")
+    try:
+        path = await asyncio.to_thread(
+            ledger_files.create_ledger, user_ctx, body["name"],
+            title=body.get("title"), currency=body.get("currency"),
+            starter=body.get("starter", False),
+        )
+    except ledger_files.LedgerCheckError as exc:
+        return _error(str(exc), 400, field=exc.field, errors=exc.errors)
+    except ledger_files.LedgerExistsError as exc:
+        return _error(str(exc), 409)
+    except ledger_files.LedgerFolderError as exc:
+        logger.warning("money_ledger_create_refused error=%s", exc)
+        return _error("the ledgers folder cannot be written", 500)
+    except ValueError as exc:
+        return _validation_error(exc)
+    config_store.place_new_ledger(
+        user_ctx.db_path, path.stem, known_ledgers=_ledger_keys(user_ctx),
+    )
+    return {"status": "ok", "ledger": {"name": path.stem, "file": path.name}}
+
+
+@router.put("/config/ledgers/order")
+async def api_config_ledgers_order(
+    request: Request,
+    user_ctx: UserContext = Depends(get_user_config),
+    _csrf: None = Depends(verify_origin),
+):
+    """``{"ledgers": [name, ...]}``: every unarchived ledger exactly once."""
+    from istota.money import config_store
+
+    body = await _read_body(request)
+    if body is _BODY_INVALID:
+        return _bad_body()
+    refused = _reject_unknown_rule_keys(body, ("ledgers",))
+    if refused is not None:
+        return refused
+    if "ledgers" not in body:
+        return _error("ledgers is required", 400, field="ledgers")
+    try:
+        config_store.set_ledger_order(
+            user_ctx.db_path, body["ledgers"], known_ledgers=_ledger_keys(user_ctx),
+        )
+    except ValueError as exc:
+        return _validation_error(exc)
+    return _ledgers_view(user_ctx)
+
+
+@router.post("/config/ledgers/{name}/archive")
+async def api_config_ledgers_archive(
+    name: str,
+    user_ctx: UserContext = Depends(get_user_config),
+    _csrf: None = Depends(verify_origin),
+):
+    """Archive a ledger, or 409 listing every reference that holds it."""
+    from istota.money import config_store
+
+    try:
+        row = config_store.archive_ledger(
+            user_ctx.db_path, name, known_ledgers=_ledger_keys(user_ctx),
+        )
+    except config_store.UnknownLedgerError as exc:
+        return _error(str(exc), 404)
+    except config_store.LedgerInUseError as exc:
+        return _error(str(exc), 409, references=exc.references)
+    return {"status": "ok", "ledger": row}
+
+
+@router.post("/config/ledgers/{name}/unarchive")
+async def api_config_ledgers_unarchive(
+    name: str,
+    user_ctx: UserContext = Depends(get_user_config),
+    _csrf: None = Depends(verify_origin),
+):
+    from istota.money import config_store
+
+    try:
+        row = config_store.unarchive_ledger(
+            user_ctx.db_path, name, known_ledgers=_ledger_keys(user_ctx),
+        )
+    except config_store.UnknownLedgerError as exc:
+        return _error(str(exc), 404)
+    return {"status": "ok", "ledger": row}
 
 
 def _import_account_view(account: dict, known: set[str]) -> dict:

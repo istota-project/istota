@@ -129,6 +129,10 @@ def resolve_for_user(
     # the module isn't enabled for any user.
     from istota.money._migrate import ensure_initialised  # noqa: PLC0415
     ensure_initialised(ctx)
+    # The user's order, archived ledgers last: `ledgers[0]` is the default
+    # every route without a ledger falls back to.
+    from istota.money.config_store import order_ledgers  # noqa: PLC0415
+    ctx.ledgers = order_ledgers(ctx.db_path, ctx.ledgers)
     return ctx
 
 

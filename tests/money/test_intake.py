@@ -675,6 +675,21 @@ class TestRoutesForHousehold:
         assert intake.effective_routes([], []) == []
         assert intake.household_ledger([], []) is None
 
+    def test_rows_taking_nothing_and_archived_routes_do_not_route(self):
+        routes = [
+            {"ledger": "studio", "takes": "tagged", "tag": "business",
+             "default_contra": "Equity:X", "hold_model_routing": True,
+             "archived_at": "2026-12-12T00:00:00Z"},
+            {"ledger": "household", "takes": "none", "tag": "",
+             "default_contra": "", "hold_model_routing": True,
+             "archived_at": "2026-12-12T00:00:00Z"},
+        ]
+        # Both are archived: nothing routes, and the fallback passes them over.
+        assert intake.effective_routes(routes, LEDGERS) == []
+        assert intake.household_ledger(routes, ["household", "studio", "aside"]) == "aside"
+        live = [{**routes[0], "archived_at": None}, routes[1]]
+        assert [r["ledger"] for r in intake.effective_routes(live, LEDGERS)] == ["studio"]
+
 
 class TestSweep:
     def _age(self, db_path, batch_id, hours):
