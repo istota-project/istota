@@ -18,6 +18,7 @@ from istota.money.core.transactions import (
     MONARCH_CATEGORY_MAP,
     ImportRulesV2,
     _classify_and_book,
+    adopt_loose_audit_copies,
     dedup_hashes,
     format_beancount_transaction,
     lookup_mapping,
@@ -178,6 +179,7 @@ def import_transactions(
 
     from istota.money.core import rules as rule_engine
 
+    adopt_loose_audit_copies(ledger_path.parent)
     ledger_hashes = parse_ledger_transactions(ledger_path)
 
     v2 = rules if isinstance(rules, ImportRulesV2) else None

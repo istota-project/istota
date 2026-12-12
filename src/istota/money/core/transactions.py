@@ -886,15 +886,104 @@ def _read_ledger_bytes(ledger_path: Path) -> bytes | None:
 
 
 def write_import_file(ledger_path: Path, name: str, text: str) -> Path:
-    """Write ``imports/<name>`` beside the ledger with no link followed."""
+    """Write ``imports/<ledger stem>/<name>`` beside the ledger, no link followed.
+
+    Every ledger shares one ``imports/`` folder, and dedup reads the staging
+    copies as ledger content, so each ledger's copies go in a folder of its
+    own: another ledger's copy of a transaction both book is not a booking
+    here (ISSUE-1282).
+    """
     from istota.workspace.writes import open_or_create_dirs  # noqa: PLC0415
 
-    fd = open_or_create_dirs(ledger_path.parent, ["imports"])
+    fd = open_or_create_dirs(ledger_path.parent, ["imports", ledger_path.stem])
     try:
         replace_at(fd, name, text.encode("utf-8"))
     finally:
         os.close(fd)
-    return ledger_path.parent / "imports" / name
+    return ledger_path.parent / "imports" / ledger_path.stem / name
+
+
+_ENTRY_ID_RE = re.compile(r'^[ \t]+id:[ \t]*"([^"\n]+)"', re.MULTILINE)
+
+
+def _read_entry_ids(dir_fd: int, name: str) -> set[str] | None:
+    from istota.sandbox.confined import open_regular_at  # noqa: PLC0415
+
+    fd = open_regular_at(dir_fd, name)
+    if fd is None:
+        return None
+    with os.fdopen(fd, "rb") as fh:
+        return set(_ENTRY_ID_RE.findall(fh.read().decode("utf-8", "replace")))
+
+
+def adopt_loose_audit_copies(ledgers_dir: Path) -> int:
+    """Move each loose ``imports/*.beancount`` into its ledger's folder.
+
+    Before ISSUE-1282 every ledger's audit copies sat loose in the shared
+    ``imports/``, and dedup still reads a loose copy for every ledger, so a
+    household copy kept the business ledger skipping a transaction both
+    book. An audit copy carries the ``id:`` of each entry it copies, which
+    names its ledger: a copy whose ids are all in exactly one ledger moves
+    to ``imports/<stem>/``. One with no ids, or ids in no ledger or in two,
+    stays loose. Returns how many moved; every failure leaves the file where
+    it was.
+    """
+    from istota.sandbox.confined import open_dir, open_or_create_dirs  # noqa: PLC0415
+
+    imports_fd = open_dir(ledgers_dir, "imports")
+    if imports_fd is None:
+        return 0
+    try:
+        loose: dict[str, set[str]] = {}
+        with os.scandir(imports_fd) as it:
+            for entry in it:
+                if entry.name.endswith(".beancount") and entry.is_file(follow_symlinks=False):
+                    ids = _read_entry_ids(imports_fd, entry.name)
+                    if ids:
+                        loose[entry.name] = ids
+        if not loose:
+            return 0
+
+        ledger_ids: dict[str, set[str]] = {}
+        ledgers_fd = open_dir(ledgers_dir)
+        if ledgers_fd is None:
+            return 0
+        try:
+            with os.scandir(ledgers_fd) as it:
+                for entry in it:
+                    if entry.name.endswith(".beancount") and entry.is_file(follow_symlinks=False):
+                        ids = _read_entry_ids(ledgers_fd, entry.name)
+                        if ids:
+                            ledger_ids[entry.name[: -len(".beancount")]] = ids
+        finally:
+            os.close(ledgers_fd)
+
+        moved = 0
+        for name, ids in sorted(loose.items()):
+            owners = [stem for stem, held in ledger_ids.items() if ids <= held]
+            if len(owners) != 1:
+                continue
+            try:
+                dest_fd = open_or_create_dirs(ledgers_dir, ["imports", owners[0]])
+            except (OSError, ValueError):
+                continue
+            try:
+                os.stat(name, dir_fd=dest_fd, follow_symlinks=False)
+            except FileNotFoundError:
+                try:
+                    os.rename(name, name, src_dir_fd=imports_fd, dst_dir_fd=dest_fd)
+                    moved += 1
+                except OSError:
+                    pass
+            except OSError:
+                pass
+            finally:
+                os.close(dest_fd)
+        if moved:
+            logging.getLogger(__name__).info("money: moved %d audit copies into ledger folders", moved)
+        return moved
+    finally:
+        os.close(imports_fd)
 
 
 def write_audit_copy(ledger_path: Path, name: str, text: str, result: dict, key: str) -> None:
@@ -906,7 +995,7 @@ def write_audit_copy(ledger_path: Path, name: str, text: str, result: dict, key:
     """
     try:
         result[key] = str(write_import_file(ledger_path, name, text))
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         logging.getLogger(__name__).warning(
             "money: audit copy %s not written: %s", name, type(exc).__name__,
         )
@@ -1415,6 +1504,8 @@ def sync_monarch(
     skipped_count = 0
     content_skipped_count = 0
 
+    if not dry_run:
+        adopt_loose_audit_copies(ledger_path.parent)
     ledger_counts = ledger_transaction_counts(ledger_path)
     # Per content hash, the ledger matches still free to absorb a Monarch id
     # this sync has not seen. Each skip spends one, so of two alike charges
@@ -1747,12 +1838,13 @@ def sync_monarch(
         if synced_data:
             track_monarch_transactions_batch(db_conn, synced_data, profile=profile)
         for txn_id in recategorized_ids:
-            mark_monarch_transaction_recategorized(db_conn, txn_id)
+            mark_monarch_transaction_recategorized(db_conn, txn_id, profile=profile)
         for update in category_change_updates:
             update_monarch_transaction_posted_account(
                 db_conn,
                 update["monarch_transaction_id"],
                 update["posted_account"],
+                profile=profile,
             )
 
     # Write new transactions to staging file

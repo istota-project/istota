@@ -60,7 +60,7 @@ class TestMonarchSync:
                 {"id": "txn-1", "amount": 10, "merchant": "A", "posted_account": "Expenses:A"},
             ])
         with get_db(db) as conn:
-            assert mark_monarch_transaction_recategorized(conn, "txn-1") is True
+            assert mark_monarch_transaction_recategorized(conn, "txn-1", profile="") is True
         with get_db(db) as conn:
             active = get_active_monarch_synced_transactions(conn)
         assert len(active) == 0
@@ -71,7 +71,7 @@ class TestMonarchSync:
                 {"id": "txn-1", "amount": 10, "merchant": "A", "posted_account": "Expenses:Old"},
             ])
         with get_db(db) as conn:
-            assert update_monarch_transaction_posted_account(conn, "txn-1", "Expenses:New") is True
+            assert update_monarch_transaction_posted_account(conn, "txn-1", "Expenses:New", profile="") is True
         with get_db(db) as conn:
             active = get_active_monarch_synced_transactions(conn)
         assert active[0].posted_account == "Expenses:New"
@@ -680,7 +680,7 @@ class TestSourceValueCoverage:
     def test_recategorized_rows_are_excluded(self, db):
         self._seed(db)
         with get_db(db) as conn:
-            mark_monarch_transaction_recategorized(conn, "b")
+            mark_monarch_transaction_recategorized(conn, "b", profile="")
         with get_db(db) as conn:
             values = get_source_value_coverage(conn, field="category")
         by_value = {v["value"]: v["count"] for v in values}
@@ -705,7 +705,7 @@ class TestSourceValueCoverage:
     def test_untraced_count_excludes_recategorized_rows(self, db):
         self._seed(db)
         with get_db(db) as conn:
-            mark_monarch_transaction_recategorized(conn, "d")
+            mark_monarch_transaction_recategorized(conn, "d", profile="")
         with get_db(db) as conn:
             assert get_untraced_synced_count(conn) == 0
 
@@ -871,7 +871,7 @@ class TestRecentSourceRows:
     def test_untraced_and_recategorized_rows_are_left_out(self, db):
         self._seed(db)
         with get_db(db) as conn:
-            mark_monarch_transaction_recategorized(conn, "b")
+            mark_monarch_transaction_recategorized(conn, "b", profile="")
         with get_db(db) as conn:
             assert [r.source_id for r in get_recent_source_rows(conn)] == ["a"]
 

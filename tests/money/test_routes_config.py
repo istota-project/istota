@@ -307,8 +307,8 @@ class TestMonarchProfileRecategorizedCount:
                 {"id": "b", "amount": -2, "merchant": "B", "txn_date": "2026-07-02"},
                 {"id": "c", "amount": -3, "merchant": "C", "txn_date": "2026-07-03"},
             ], profile="acme")
-            mark_monarch_transaction_recategorized(conn, "a")
-            mark_monarch_transaction_recategorized(conn, "b")
+            mark_monarch_transaction_recategorized(conn, "a", profile="acme")
+            mark_monarch_transaction_recategorized(conn, "b", profile="acme")
 
         body = client.get("/istota/api/money/config/monarch/profiles").json()
         counts = {p["name"]: p["recategorized"] for p in body["profiles"]}

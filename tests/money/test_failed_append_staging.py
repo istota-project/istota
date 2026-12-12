@@ -49,7 +49,7 @@ def _locked_once(monkeypatch, module):
 
 def _staging_files(ledger):
     imports = ledger.parent / "imports"
-    return sorted(p.name for p in imports.glob("*.beancount")) if imports.is_dir() else []
+    return sorted(p.name for p in imports.rglob("*.beancount")) if imports.is_dir() else []
 
 
 class TestACsvImport:
@@ -77,7 +77,8 @@ class TestACsvImport:
         result = import_csv(ledger, csv_file, "Assets:Bank:Checking")
 
         assert result["transaction_count"] == 1
-        assert (ledger.parent / "imports" / result["staging_file"].rsplit("/", 1)[1]).is_file()
+        staged = result["staging_file"].rsplit("/", 1)[1]
+        assert (ledger.parent / "imports" / ledger.stem / staged).is_file()
 
 
 class TestAMonarchSync:
