@@ -1,0 +1,663 @@
+"""The transaction import over HTTP: staging, commit, undo, review and reclassify.
+
+Every file is a synthetic Fidelity Full View export from
+`tests/money/fullview_export.py`; merchants, accounts and figures are
+invented. The money database and the two ledgers are real files, so each
+commit and reclassify runs bean-check on what it writes.
+"""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+from fastapi import FastAPI, HTTPException
+from fastapi.testclient import TestClient
+
+from istota import db as framework_db
+from istota.config import Config, UserConfig
+from istota.money import config_store, intake_ops
+from istota.money.cli import UserContext
+from istota.money.db import get_db, init_db
+from istota.money.routes import get_user_config, require_auth, router, verify_origin
+
+from .fullview_export import Row, fullview_csv
+
+API = "/api/money"
+SOURCE = "fidelity-fullview-csv"
+EVERYDAY = "Everyday Card (Example Bank)"
+STUDIO_CARD = "Studio Card (Other Bank)"
+HOUSEHOLD_CONTRA = "Liabilities:Example:Everyday"
+BUSINESS_CONTRA = "Equity:Owner-Contributions"
+LEDGER_TEXT = 'option "title" "{name}"\noption "operating_currency" "USD"\n'
+
+
+def coffee(date="Dec-02-2026", amount="-4.50", account=EVERYDAY):
+    return Row("Riverside Coffee", date, "Food & Dining", "Coffee Shops", "EXPENSE",
+               account, amount)
+
+
+def software(date="Dec-03-2026", account=EVERYDAY):
+    return Row("Sample Software Co", date, "Business", "Software", "EXPENSE", account, "-21.00")
+
+
+def mystery(date="Dec-04-2026"):
+    return Row("Unlisted Vendor", date, "Uncharted", "Nothing Known", "EXPENSE",
+               EVERYDAY, "-7.00")
+
+
+@pytest.fixture
+def ctx(tmp_path, monkeypatch) -> UserContext:
+    monkeypatch.setenv("ISTOTA_MONEY_SKIP_DEFAULT_SEED", "1")
+    data_dir = tmp_path / "money"
+    db_path = data_dir / "data" / "money.db"
+    db_path.parent.mkdir(parents=True)
+    config_store.init_db(db_path)
+    init_db(db_path)
+    folder = data_dir / "ledgers"
+    folder.mkdir()
+    ledgers = []
+    for name in ("household", "studio"):
+        path = folder / f"{name}.beancount"
+        path.write_text(LEDGER_TEXT.format(name=name))
+        ledgers.append({"name": name, "path": path})
+    config_store.replace_ledger_routes(db_path, [
+        {"ledger": "household", "takes": "all"},
+        {"ledger": "studio", "takes": "tagged", "tag": "business",
+         "default_contra": BUSINESS_CONTRA, "hold_model_routing": True},
+    ], known_ledgers=["household", "studio"])
+    return UserContext(data_dir=data_dir, ledgers=ledgers, db_path=db_path)
+
+
+@pytest.fixture
+def framework(tmp_path):
+    """The istota config the routes read the classifier switch and the
+    request queue from; the classifier is on by default."""
+    cfg = Config(
+        workspace_path=tmp_path, users={"alice": UserConfig()}, bot_name="Istota",
+        db_path=tmp_path / "istota.db",
+    )
+    framework_db.init_db(cfg.db_path)
+    return cfg
+
+
+def _app(ctx, framework=None) -> FastAPI:
+    app = FastAPI()
+    app.include_router(router, prefix=API)
+    app.dependency_overrides[require_auth] = lambda: {"username": "alice"}
+    app.dependency_overrides[get_user_config] = lambda: ctx
+    app.state.istota_config = framework
+    return app
+
+
+@pytest.fixture
+def client(ctx) -> TestClient:
+    return TestClient(_app(ctx))
+
+
+def map_everyday(ctx):
+    return config_store.create_import_account(
+        ctx.db_path, source=SOURCE, source_account=EVERYDAY, label="Everyday card",
+        ledgers={"household": HOUSEHOLD_CONTRA},
+    )
+
+
+def software_rule(ctx):
+    return config_store.create_transaction_rule(
+        ctx.db_path, source=SOURCE,
+        conditions=[{"field": "description", "op": "contains", "value": "SOFTWARE CO"}],
+        actions=[{"type": "rename", "payee": "Sample Software"},
+                 {"type": "tags", "add": ["business"]}],
+    )
+
+
+def upload(client, rows, name="Transactions.csv", **params):
+    return client.post(
+        f"{API}/transactions/import", params=params,
+        files={"file": (name, fullview_csv(rows).encode(), "text/csv")},
+    )
+
+
+def stage_and_commit(client, rows, **body):
+    staged = upload(client, rows)
+    assert staged.status_code == 200, staged.text
+    batch_id = staged.json()["batch_id"]
+    resp = client.post(f"{API}/transactions/import/{batch_id}/commit", json=body)
+    assert resp.status_code == 200, resp.text
+    return batch_id, resp.json()
+
+
+def ledger_text(ctx, name):
+    return (ctx.data_dir / "ledgers" / f"{name}.beancount").read_text()
+
+
+def stored(ctx):
+    with get_db(ctx.db_path) as conn:
+        return [dict(r) for r in conn.execute("SELECT * FROM money_transactions ORDER BY id")]
+
+
+def bookings(ctx, txn_id):
+    with get_db(ctx.db_path) as conn:
+        return {
+            r["ledger"]: dict(r) for r in conn.execute(
+                "SELECT * FROM money_bookings WHERE transaction_id = ?", (txn_id,),
+            )
+        }
+
+
+class TestStaging:
+    def test_upload_stages_and_previews_without_writing(self, ctx, client):
+        before = {name: ledger_text(ctx, name) for name in ("household", "studio")}
+        resp = upload(client, [coffee(), mystery()])
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert body["status"] == "ok"
+        assert body["batch"]["state"] == "staged"
+        assert body["batch"]["source_label"] == "Fidelity Full View"
+        preview = body["preview"]
+        assert preview["filename"] == "Transactions.csv"
+        assert preview["counts"]["unmapped"] == 2
+        assert preview["unmapped_accounts"][0]["source_account"] == EVERYDAY
+        assert stored(ctx) == []
+        assert {name: ledger_text(ctx, name) for name in before} == before
+
+    def test_get_answers_the_preview_of_a_staged_batch(self, ctx, client):
+        map_everyday(ctx)
+        batch_id = upload(client, [coffee()]).json()["batch_id"]
+        body = client.get(f"{API}/transactions/import/{batch_id}").json()
+        assert body["batch"]["state"] == "staged"
+        assert body["preview"]["counts"]["new"] == 1
+        assert [row["ledgers"] for row in body["preview"]["rows"]] == [
+            [{"ledger": "household", "held": False}],
+        ]
+
+    def test_an_undetectable_file_is_400(self, client):
+        resp = client.post(
+            f"{API}/transactions/import",
+            files={"file": ("x.csv", b"a,b,c\n1,2,3\n", "text/csv")},
+        )
+        assert resp.status_code == 400
+        assert "doesn't look like" in resp.json()["error"]
+
+    def test_an_empty_upload_is_400(self, client):
+        resp = client.post(
+            f"{API}/transactions/import", files={"file": ("x.csv", b"", "text/csv")},
+        )
+        assert resp.status_code == 400
+
+    def test_an_upload_over_the_cap_is_413_and_stages_nothing(self, ctx, client, monkeypatch):
+        from istota.money import routes
+
+        monkeypatch.setattr(routes, "TRANSACTION_IMPORT_MAX_BYTES", 128)
+        resp = upload(client, [coffee(), mystery()])
+        assert resp.status_code == 413, resp.text
+        with get_db(ctx.db_path) as conn:
+            assert conn.execute("SELECT COUNT(*) FROM money_import_batches").fetchone()[0] == 0
+
+    def test_an_unknown_batch_is_404(self, client):
+        assert client.get(f"{API}/transactions/import/999").status_code == 404
+
+
+class TestCommit:
+    def test_commit_maps_accounts_and_books(self, ctx, client):
+        batch_id = upload(client, [coffee(), mystery()]).json()["batch_id"]
+        resp = client.post(
+            f"{API}/transactions/import/{batch_id}/commit",
+            json={"account_mappings": [{
+                "source_account": EVERYDAY, "label": "Everyday card",
+                "ledgers": {"household": HOUSEHOLD_CONTRA},
+            }]},
+        )
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert body["result"]["inserted"] == 2
+        assert body["result"]["booking"]["appended"] == 2
+        assert body["batch"]["state"] == "committed"
+        assert body["classifier_queued"] is False
+        assert len(body["mapped_accounts"]) == 1
+        assert config_store.list_import_accounts(ctx.db_path)[0]["label"] == "Everyday card"
+        text = ledger_text(ctx, "household")
+        assert text.count('import-ref: "fidelity-fullview-csv:') == 2
+        assert HOUSEHOLD_CONTRA in text
+
+        after = client.get(f"{API}/transactions/import/{batch_id}").json()
+        assert after["preview"] is None
+        assert after["batch"]["counts"]["inserted"] == 2
+
+    def test_commit_with_accounts_unmapped_is_409_listing_them(self, ctx, client):
+        batch_id = upload(client, [coffee()]).json()["batch_id"]
+        resp = client.post(f"{API}/transactions/import/{batch_id}/commit", json={})
+        assert resp.status_code == 409
+        assert resp.json()["unmapped_accounts"] == [EVERYDAY]
+        assert stored(ctx) == []
+
+    def test_a_bad_mapping_is_400_with_its_field(self, ctx, client):
+        batch_id = upload(client, [coffee()]).json()["batch_id"]
+        resp = client.post(
+            f"{API}/transactions/import/{batch_id}/commit",
+            json={"account_mappings": [{"source_account": EVERYDAY,
+                                        "ledgers": {"household": "not an account"}}]},
+        )
+        assert resp.status_code == 400
+        assert resp.json()["field"].startswith("account_mappings[0].")
+        assert stored(ctx) == []
+
+    def test_a_second_import_while_one_runs_is_409(self, ctx, client):
+        map_everyday(ctx)
+        batch_id = upload(client, [coffee()]).json()["batch_id"]
+        with intake_ops.import_lock(ctx.db_path):
+            resp = client.post(f"{API}/transactions/import/{batch_id}/commit", json={})
+            undo = client.delete(f"{API}/transactions/import/{batch_id}")
+        assert resp.status_code == 409
+        assert resp.json()["busy"] is True
+        assert undo.status_code == 409
+        assert stored(ctx) == []
+
+    def test_committing_twice_is_409(self, ctx, client):
+        map_everyday(ctx)
+        batch_id, _ = stage_and_commit(client, [coffee()])
+        resp = client.post(f"{API}/transactions/import/{batch_id}/commit", json={})
+        assert resp.status_code == 409
+
+    def test_the_same_file_again_stores_nothing(self, ctx, client):
+        map_everyday(ctx)
+        stage_and_commit(client, [coffee(), coffee()])
+        staged = upload(client, [coffee(), coffee()]).json()
+        assert staged["preview"]["previously_imported_at"] is not None
+        resp = client.post(
+            f"{API}/transactions/import/{staged['batch_id']}/commit", json={},
+        )
+        assert resp.json()["result"]["inserted"] == 0
+        assert len(stored(ctx)) == 2
+
+    def test_commit_queues_the_classifier_when_it_is_on(self, ctx, framework):
+        client = TestClient(_app(ctx, framework))
+        map_everyday(ctx)
+        _, body = stage_and_commit(client, [mystery()])
+        assert body["batch"]["model_state"] == "pending"
+        assert body["classifier_queued"] is True
+        with framework_db.get_db(framework.db_path) as conn:
+            keys = [r[0] for r in conn.execute(
+                "SELECT key FROM shared_kv WHERE namespace = '_money_classify'"
+            )]
+        assert keys == [f"request:alice:{body['batch']['id']}"]
+
+    def test_with_the_classifier_off_nothing_is_queued(self, ctx, framework):
+        framework.money.classifier = False
+        client = TestClient(_app(ctx, framework))
+        map_everyday(ctx)
+        _, body = stage_and_commit(client, [mystery()])
+        assert body["batch"]["model_state"] == ""
+        assert body["classifier_queued"] is False
+
+    def test_retry_books_what_a_refusing_ledger_left(self, ctx, client):
+        map_everyday(ctx)
+        household = ctx.data_dir / "ledgers" / "household.beancount"
+        good = household.read_text()
+        # A currency constraint the entry breaks: bean-check refuses the append.
+        household.write_text(good + f"2000-01-01 open {HOUSEHOLD_CONTRA} EUR\n")
+        batch_id, body = stage_and_commit(client, [coffee()])
+        assert list(body["result"]["booking"]["failed"]) == ["household"]
+        assert "import-ref:" not in household.read_text()
+        household.write_text(good)
+        resp = client.post(f"{API}/transactions/import/{batch_id}/retry")
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["booking"]["appended"] == 1
+        assert "import-ref:" in household.read_text()
+
+
+class TestUndo:
+    def test_a_staged_batch_is_deleted(self, ctx, client):
+        batch_id = upload(client, [coffee()]).json()["batch_id"]
+        resp = client.delete(f"{API}/transactions/import/{batch_id}")
+        assert resp.json()["result"]["state"] == "deleted"
+        assert client.get(f"{API}/transactions/import/{batch_id}").status_code == 404
+
+    def test_a_committed_batch_is_taken_out_keeping_the_users_rows(self, ctx, client):
+        map_everyday(ctx)
+        batch_id, _ = stage_and_commit(client, [coffee(), mystery()])
+        kept_id = stored(ctx)[1]["id"]
+        client.patch(f"{API}/transactions/imported/{kept_id}", json={"notes": "Mine"})
+        resp = client.delete(f"{API}/transactions/import/{batch_id}")
+        assert resp.status_code == 200, resp.text
+        result = resp.json()["result"]
+        assert result["state"] == "undone"
+        assert result["deleted"] == 1
+        assert result["kept"] == [{"id": kept_id, "reason": "user"}]
+        assert ledger_text(ctx, "household").count("import-ref:") == 1
+
+
+class TestReview:
+    def test_list_and_summary(self, ctx, client):
+        map_everyday(ctx)
+        stage_and_commit(client, [coffee(), mystery()])
+        listed = client.get(f"{API}/transactions/imported").json()
+        assert listed["total"] == 2
+        row = listed["transactions"][0]
+        assert row["description"] == "Unlisted Vendor"
+        assert row["account_label"] == "Everyday card"
+        assert row["review_flags"] == ["uncategorized"]
+        assert [b["ledger"] for b in row["bookings"]] == ["household"]
+        assert row["bookings"][0]["state"] == "booked"
+
+        flagged = client.get(f"{API}/transactions/imported", params={"flag": "uncategorized"})
+        assert [r["id"] for r in flagged.json()["transactions"]] == [row["id"]]
+        summary = client.get(f"{API}/transactions/imported/summary").json()["counts"]
+        assert summary["uncategorized"] == 1
+        assert summary["total"] == 1
+        assert summary["stored"] == 2
+
+        one = client.get(f"{API}/transactions/imported/{row['id']}").json()
+        assert one["transaction"]["id"] == row["id"]
+
+    def test_an_unknown_flag_is_400(self, client):
+        resp = client.get(f"{API}/transactions/imported", params={"flag": "bogus"})
+        assert resp.status_code == 400
+        assert resp.json()["field"] == "flag"
+
+    def test_reclassify_rewrites_the_entry(self, ctx, client):
+        map_everyday(ctx)
+        stage_and_commit(client, [mystery()])
+        txn_id = stored(ctx)[0]["id"]
+        category = config_store.create_category(
+            ctx.db_path, name="Supplies", group_name="Studio", kind="expense",
+            account="Expenses:Studio:Supplies",
+        )
+        resp = client.patch(
+            f"{API}/transactions/imported/{txn_id}",
+            json={"category_id": category["id"], "payee": "Unlisted", "tags": ["business"]},
+        )
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert body["transaction"]["class_method"] == "user"
+        assert body["transaction"]["review_flags"] == []
+        assert body["booking"]["replaced"] == 1
+        assert body["booking"]["appended"] == 1
+        assert "Expenses:Studio:Supplies" in ledger_text(ctx, "household")
+        assert BUSINESS_CONTRA in ledger_text(ctx, "studio")
+
+    def test_a_bad_reclassify_is_400_with_its_field(self, ctx, client):
+        map_everyday(ctx)
+        stage_and_commit(client, [mystery()])
+        txn_id = stored(ctx)[0]["id"]
+        resp = client.patch(f"{API}/transactions/imported/{txn_id}", json={"tags": ["nope"]})
+        assert resp.status_code == 400
+        assert resp.json()["field"] == "tags"
+
+    def test_preview_shows_each_ledgers_entry_and_writes_nothing(self, ctx, client):
+        map_everyday(ctx)
+        stage_and_commit(client, [mystery()])
+        txn_id = stored(ctx)[0]["id"]
+        before = (ledger_text(ctx, "household"), ledger_text(ctx, "studio"), stored(ctx))
+        resp = client.post(
+            f"{API}/transactions/imported/{txn_id}/preview",
+            json={"tags": ["business"], "payee": "Unlisted"},
+        )
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        by_ledger = {entry["ledger"]: entry for entry in body["ledgers"]}
+        assert by_ledger["household"]["action"] == "replace"
+        assert by_ledger["studio"]["action"] == "append"
+        assert by_ledger["studio"]["contra_account"] == BUSINESS_CONTRA
+        assert '"Unlisted"' in by_ledger["studio"]["entry"]
+        assert body["classification"]["tags"] == ["business"]
+        assert (ledger_text(ctx, "household"), ledger_text(ctx, "studio"), stored(ctx)) == before
+
+    def test_an_unknown_row_is_404(self, client):
+        assert client.patch(f"{API}/transactions/imported/999", json={}).status_code == 404
+
+    def test_accept_releases_held_bookings_in_bulk(self, ctx, client):
+        from istota.money.core import intake
+
+        map_everyday(ctx)
+        stage_and_commit(client, [mystery(), mystery("Dec-05-2026")])
+        ids = [row["id"] for row in stored(ctx)]
+        # As the classifier leaves a row: its tag, no rule's.
+        with get_db(ctx.db_path) as conn:
+            conn.execute(
+                "UPDATE money_transactions SET tags_json = '[\"business\"]',"
+                " class_method = 'model'"
+            )
+            conn.commit()
+            intake.sync_rows(conn, ids, **intake_ops._booking_config(intake_ops.load_config(ctx)))
+        assert all(bookings(ctx, i)["studio"]["state"] == "held" for i in ids)
+        resp = client.post(f"{API}/transactions/imported/{ids[0]}/accept", json={"ids": ids})
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["booking"]["appended"] == 2
+        assert all(bookings(ctx, i)["studio"]["state"] == "booked" for i in ids)
+        assert [row["confirmed_at"] is not None for row in stored(ctx)] == [True, True]
+
+    def test_bad_accept_ids_are_400(self, client):
+        resp = client.post(f"{API}/transactions/imported/1/accept", json={"ids": ["x"]})
+        assert resp.status_code == 400
+
+
+class TestDuplicates:
+    @pytest.fixture
+    def duplicate(self, ctx, client):
+        map_everyday(ctx)
+        stage_and_commit(client, [coffee()])
+        # The same charge, its description changed by the source.
+        renamed = Row("Riverside Coffee Co", "Dec-03-2026", "Food & Dining", "Coffee Shops",
+                      "EXPENSE", EVERYDAY, "-4.50")
+        stage_and_commit(client, [renamed])
+        row = stored(ctx)[1]
+        assert json.loads(row["review_flags_json"]) == ["possible_duplicate"]
+        return row["id"]
+
+    def test_the_review_row_names_what_it_may_duplicate(self, ctx, client, duplicate):
+        row = client.get(f"{API}/transactions/imported/{duplicate}").json()["transaction"]
+        assert row["duplicate_of"]["kind"] == "import"
+        assert row["duplicate_of"]["description"] == "Riverside Coffee"
+        assert row["bookings"] == []
+
+    def test_book_it(self, ctx, client, duplicate):
+        resp = client.post(
+            f"{API}/transactions/imported/{duplicate}/duplicate", json={"decision": "book"},
+        )
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["transaction"]["review_flags"] == []
+        assert bookings(ctx, duplicate)["household"]["state"] == "booked"
+
+    def test_discard_keeps_the_row_skipped(self, ctx, client, duplicate):
+        resp = client.post(
+            f"{API}/transactions/imported/{duplicate}/duplicate", json={"decision": "discard"},
+        )
+        assert resp.status_code == 200, resp.text
+        row = resp.json()["transaction"]
+        assert (row["skip"], row["class_method"], row["review_flags"]) == (True, "user", [])
+        assert bookings(ctx, duplicate) == {}
+        assert ledger_text(ctx, "household").count("import-ref:") == 1
+
+    def test_a_row_that_is_not_a_duplicate_is_409(self, ctx, client, duplicate):
+        first = stored(ctx)[0]["id"]
+        resp = client.post(
+            f"{API}/transactions/imported/{first}/duplicate", json={"decision": "book"},
+        )
+        assert resp.status_code == 409
+
+    def test_a_bad_decision_is_400(self, client, duplicate):
+        resp = client.post(
+            f"{API}/transactions/imported/{duplicate}/duplicate", json={"decision": "maybe"},
+        )
+        assert resp.status_code == 400
+        assert resp.json()["field"] == "decision"
+
+
+def _stamp_edited(ctx, ledger, entry_id):
+    path = ctx.data_dir / "ledgers" / f"{ledger}.beancount"
+    text = path.read_text()
+    marker = f'  id: "{entry_id}"\n'
+    assert marker in text
+    path.write_text(text.replace(marker, marker + '  edited: "2026-12-12"\n'))
+
+
+class TestReset:
+    def test_reset_rewrites_an_entry_edited_by_hand(self, ctx, client):
+        map_everyday(ctx)
+        stage_and_commit(client, [mystery()])
+        txn_id = stored(ctx)[0]["id"]
+        _stamp_edited(ctx, "household", bookings(ctx, txn_id)["household"]["entry_id"])
+        client.patch(f"{API}/transactions/imported/{txn_id}", json={"payee": "Renamed"})
+        assert bookings(ctx, txn_id)["household"]["state"] == "diverged"
+
+        resp = client.post(f"{API}/transactions/imported/{txn_id}/reset", json={"to": "ledger"})
+        assert resp.status_code == 200, resp.text
+        assert bookings(ctx, txn_id)["household"]["state"] == "booked"
+        text = ledger_text(ctx, "household")
+        assert '"Renamed"' in text
+        assert "edited:" not in text
+        assert resp.json()["transaction"]["review_flags"] == []
+
+    def test_reset_books_again_an_entry_deleted_by_hand(self, ctx, client):
+        map_everyday(ctx)
+        stage_and_commit(client, [mystery()])
+        txn_id = stored(ctx)[0]["id"]
+        household = ctx.data_dir / "ledgers" / "household.beancount"
+        household.write_text(LEDGER_TEXT.format(name="household"))
+        client.patch(f"{API}/transactions/imported/{txn_id}", json={"payee": "Renamed"})
+        assert bookings(ctx, txn_id)["household"]["state"] == "diverged"
+
+        resp = client.post(f"{API}/transactions/imported/{txn_id}/reset", json={"to": "ledger"})
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["booking"]["appended"] == 1
+        assert bookings(ctx, txn_id)["household"]["state"] == "booked"
+        assert household.read_text().count("import-ref:") == 1
+
+    def test_reset_to_rules_drops_the_users_classification(self, ctx, client):
+        map_everyday(ctx)
+        software_rule(ctx)
+        stage_and_commit(client, [software()])
+        txn_id = stored(ctx)[0]["id"]
+        client.patch(f"{API}/transactions/imported/{txn_id}", json={
+            "payee": "Mine", "tags": [],
+        })
+        assert "studio" not in {
+            ledger for ledger, b in bookings(ctx, txn_id).items() if b["state"] == "booked"
+        }
+        resp = client.post(f"{API}/transactions/imported/{txn_id}/reset", json={"to": "rules"})
+        assert resp.status_code == 200, resp.text
+        row = resp.json()["transaction"]
+        assert (row["class_method"], row["payee"], row["tags"]) == (
+            "rule", "Sample Software", ["business"],
+        )
+        assert row["confirmed_at"] is None
+        assert bookings(ctx, txn_id)["studio"]["state"] == "booked"
+
+    def test_a_bad_target_is_400(self, ctx, client):
+        map_everyday(ctx)
+        stage_and_commit(client, [mystery()])
+        txn_id = stored(ctx)[0]["id"]
+        resp = client.post(f"{API}/transactions/imported/{txn_id}/reset", json={"to": "x"})
+        assert resp.status_code == 400
+        assert resp.json()["field"] == "to"
+
+
+class TestReclassifyFailed:
+    def test_off_is_409(self, ctx, client):
+        assert client.post(f"{API}/transactions/imported/reclassify-failed").status_code == 409
+
+    def test_failed_rows_go_back_to_pending_and_are_queued(self, ctx, framework):
+        client = TestClient(_app(ctx, framework))
+        map_everyday(ctx)
+        _, body = stage_and_commit(client, [mystery()])
+        batch_id = body["batch"]["id"]
+        with get_db(ctx.db_path) as conn:
+            conn.execute("UPDATE money_transactions SET model_state = 'failed'")
+            conn.execute("UPDATE money_import_batches SET model_state = 'failed'")
+            conn.commit()
+        with framework_db.get_db(framework.db_path) as conn:
+            conn.execute("DELETE FROM shared_kv WHERE namespace = '_money_classify'")
+        resp = client.post(f"{API}/transactions/imported/reclassify-failed")
+        assert resp.status_code == 200, resp.text
+        assert resp.json() == {"status": "ok", "requeued": 1, "batches": [batch_id], "queued": 1}
+        assert stored(ctx)[0]["model_state"] == "pending"
+        assert client.get(f"{API}/transactions/import/{batch_id}").json()[
+            "batch"]["model_state"] == "pending"
+
+
+class TestApplyRule:
+    def test_dry_run_then_apply(self, ctx, client):
+        map_everyday(ctx)
+        stage_and_commit(client, [software()])
+        rule = software_rule(ctx)
+        url = f"{API}/config/transaction-rules/{rule['id']}/apply"
+        dry = client.post(url, json={"dry_run": True})
+        assert dry.status_code == 200, dry.text
+        assert (dry.json()["in_scope"], dry.json()["changed"]) == (1, 1)
+        assert dry.json()["changes"][0]["after"]["payee"] == "Sample Software"
+        assert stored(ctx)[0]["payee"] is None
+
+        real = client.post(url, json={"dry_run": False})
+        assert real.json()["booking"]["appended"] == 1
+        assert stored(ctx)[0]["payee"] == "Sample Software"
+        assert "Sample Software" in ledger_text(ctx, "studio")
+
+    def test_an_unknown_rule_is_404(self, client):
+        resp = client.post(f"{API}/config/transaction-rules/9999/apply", json={"dry_run": True})
+        assert resp.status_code == 404
+
+
+class TestLedgerViews:
+    def test_transactions_carry_their_imported_id(self, ctx, client):
+        map_everyday(ctx)
+        stage_and_commit(client, [mystery()])
+        txn_id = stored(ctx)[0]["id"]
+        with open(ctx.data_dir / "ledgers" / "household.beancount", "a") as fh:
+            fh.write(
+                '\n2026-12-01 * "By hand" "Typed"\n  id: "hand-1"\n'
+                f"  Expenses:Misc   1.00 USD\n  {HOUSEHOLD_CONTRA}\n"
+            )
+            fh.write("2000-01-01 open Expenses:Misc\n")
+        resp = client.get(f"{API}/transactions", params={"ledger": "household"})
+        assert resp.status_code == 200, resp.text
+        by_id = {row["id"]: row["imported_id"] for row in resp.json()["transactions"]}
+        assert by_id["hand-1"] is None
+        assert txn_id in by_id.values()
+
+    def test_the_rule_preview_reads_imported_rows(self, ctx, client):
+        map_everyday(ctx)
+        stage_and_commit(client, [mystery()])
+        resp = client.post(f"{API}/config/transaction-rules/preview", json={
+            "source": SOURCE,
+            "conditions": [{"field": "description", "op": "contains", "value": "UNLISTED"}],
+        })
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["matched"] == 1
+        assert resp.json()["examples"][0]["payee"] == "Unlisted Vendor"
+
+
+class TestEveryMutationRequiresTheOrigin:
+    MUTATIONS = [
+        ("post", "/transactions/import"),
+        ("post", "/transactions/import/1/commit"),
+        ("post", "/transactions/import/1/retry"),
+        ("delete", "/transactions/import/1"),
+        ("patch", "/transactions/imported/1"),
+        ("post", "/transactions/imported/1/preview"),
+        ("post", "/transactions/imported/1/accept"),
+        ("post", "/transactions/imported/1/duplicate"),
+        ("post", "/transactions/imported/1/reset"),
+        ("post", "/transactions/imported/reclassify-failed"),
+        ("post", "/config/transaction-rules/1/apply"),
+    ]
+
+    @pytest.mark.parametrize("method,path", MUTATIONS)
+    def test_refused_without_the_origin(self, ctx, method, path):
+        app = _app(ctx)
+
+        def _reject():
+            raise HTTPException(403, "bad origin")
+
+        app.dependency_overrides[verify_origin] = _reject
+        resp = getattr(TestClient(app), method)(f"{API}{path}")
+        assert resp.status_code == 403
+
+    def test_the_reads_are_not_refused(self, ctx):
+        app = _app(ctx)
+        app.dependency_overrides[verify_origin] = lambda: (_ for _ in ()).throw(
+            HTTPException(403, "bad origin"),
+        )
+        client = TestClient(app)
+        assert client.get(f"{API}/transactions/imported").status_code == 200
+        assert client.get(f"{API}/transactions/imported/summary").status_code == 200

@@ -1403,6 +1403,30 @@ class TestApplyEntryChanges:
         )
         assert len(_backups(ledger)) == 1
 
+    def test_force_rewrites_and_removes_entries_the_user_edited(self, tmp_path):
+        """The review page's Reset: the user's own choice to drop a hand edit."""
+        from istota.money.core.edit import apply_entry_changes
+
+        ledger = _store_ledger(
+            tmp_path, second=_SECOND.replace('  id: "imp-2"\n', '  id: "imp-2"\n  edited: "x"\n'),
+        )
+        ledger.write_text(ledger.read_text().replace(_FIRST, _EDITED_FIRST))
+        replaced = _entry("imp-1", "fidelity-fullview-csv:1", payee="Acme Roasters")
+        result = apply_entry_changes(
+            ledger, replace={"imp-1": replaced}, remove=["imp-2"], force=["imp-1", "imp-2"],
+        )
+        assert result["entries"] == {"imp-1": "replaced", "imp-2": "removed"}
+        assert ledger.read_text() == _HEAD + "\n" + replaced + "\n" + _TAIL
+
+    def test_force_covers_only_the_ids_it_names(self, tmp_path):
+        from istota.money.core.edit import apply_entry_changes
+
+        ledger = _store_ledger(tmp_path, first=_EDITED_FIRST)
+        before = ledger.read_bytes()
+        result = apply_entry_changes(ledger, remove=["imp-1"], force=["imp-2"])
+        assert result["entries"] == {"imp-1": "diverged"}
+        assert ledger.read_bytes() == before
+
     def test_a_failed_check_restores_everything(self, tmp_path):
         from istota.money.core.edit import apply_entry_changes
 

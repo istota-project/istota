@@ -735,6 +735,7 @@ def apply_entry_changes(
     remove=(),
     append=(),
     open_accounts=(),
+    force=(),
 ) -> dict:
     """Replace, remove and append whole entries in one checked write.
 
@@ -748,7 +749,9 @@ def apply_entry_changes(
 
     An entry stamped ``edited:`` is refused (``diverged``), as is an id held
     by more than one entry (``ambiguous``) or by none (``missing``). Those are
-    reported per id in ``entries`` and the rest is still written. Under the
+    reported per id in ``entries`` and the rest is still written. An id in
+    ``force`` is rewritten or removed even when stamped ``edited:``: the
+    user's own reset, discarding their hand edit. Under the
     ledger lock, with a backup per touched file, atomic writes, and one
     ``bean-check`` that puts every touched file back byte for byte on failure.
     """
@@ -761,6 +764,7 @@ def apply_entry_changes(
     replace = dict(replace or {})
     remove = [txn_id for txn_id in remove if txn_id not in replace]
     append = list(append)
+    force = set(force)
     if not ledger_path.is_file():
         return {"status": "error", "error": f"Ledger not found: {ledger_path}"}
     for txn_id, text in replace.items():
@@ -802,7 +806,7 @@ def apply_entry_changes(
             if filename is None or lineno is None:
                 statuses[txn_id] = "missing"
                 continue
-            if target.meta.get("edited") is not None:
+            if target.meta.get("edited") is not None and txn_id not in force:
                 statuses[txn_id] = "diverged"
                 continue
             edits.setdefault(Path(filename), {})[int(lineno) - 1] = (txn_id, text)

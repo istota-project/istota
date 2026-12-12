@@ -699,6 +699,58 @@ def get_recent_source_rows(conn: sqlite3.Connection, *, limit: int = 500) -> lis
     return out
 
 
+def get_recent_imported_rows(conn: sqlite3.Connection, *, limit: int = 500) -> list:
+    """Recent rows from the transaction store, as `get_recent_source_rows` gives
+    Monarch's: source values only, newest first.
+
+    `raw` carries the `source` and a `posted_account`, the posting account of
+    the row's booking in the first ledger it is booked into (by name), or None
+    while it is booked nowhere.
+    """
+    from datetime import date
+    from decimal import Decimal
+
+    from istota.money.core.importers.base import NormalizedTransaction
+
+    try:
+        limit = int(limit)
+    except (TypeError, ValueError):
+        raise ValueError("limit must be an integer") from None
+    limit = max(1, min(limit, 5000))
+    rows = conn.execute(
+        """
+        SELECT t.source, t.source_account, t.txn_date, t.amount, t.description,
+               t.src_category, t.src_subcategory, t.src_type,
+               (SELECT b.posting_account FROM money_bookings b
+                 WHERE b.transaction_id = t.id AND b.state = 'booked'
+                 ORDER BY b.ledger LIMIT 1) AS posted_account
+        FROM money_transactions t
+        ORDER BY t.txn_date DESC, t.id DESC
+        LIMIT ?
+        """,
+        (limit,),
+    ).fetchall()
+    out = []
+    for row in rows:
+        try:
+            txn_date = date.fromisoformat(row["txn_date"])
+            amount = float(Decimal(row["amount"]))
+        except (ValueError, ArithmeticError):
+            continue
+        out.append(NormalizedTransaction(
+            date=txn_date,
+            amount=amount,
+            payee=row["description"],
+            category=row["src_category"],
+            account_name=row["source_account"],
+            raw={"posted_account": row["posted_account"], "source": row["source"]},
+            description=row["description"],
+            subcategory=row["src_subcategory"],
+            txn_type=row["src_type"],
+        ))
+    return out
+
+
 def get_active_monarch_synced_transactions(
     conn: sqlite3.Connection,
     profile: str | None = None,

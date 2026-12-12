@@ -123,8 +123,11 @@ def parse_positions_file(file_path: Path, source_name: str | None = None):
     if source is None:
         raise PositionParseError(f"Unknown import source: {source_name}")
     if source.kind != "positions":
+        # The Full View export goes through the transaction store; Monarch's
+        # CSV still imports straight into a ledger.
+        verb = "import-file" if source_name == "fidelity-fullview-csv" else "import-csv"
         raise PositionParseError(
-            f"{source_name} is a transactions source — use `import-csv` for "
+            f"{source_name} is a transactions source — use `{verb}` for "
             "transaction files"
         )
     return parsers[source_name](file_path)

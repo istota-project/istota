@@ -114,6 +114,13 @@ class TestRegistration:
         for fixture in POSITIONS_FIXTURES:
             assert detect_source(fixture) == "fidelity-positions-csv"
 
+    def test_a_positions_import_of_it_points_at_import_file(self, export):
+        from istota.money.core.importers import parse_positions_file
+        from istota.money.core.importers.positions_base import PositionParseError
+
+        with pytest.raises(PositionParseError, match="use `import-file`"):
+            parse_positions_file(export)
+
 
 class TestParse:
     def test_maps_every_column(self, export):

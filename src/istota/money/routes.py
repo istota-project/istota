@@ -236,6 +236,39 @@ def _resolve_user_ledger(user_ctx: UserContext, ledger_name: str | None):
     return user_ctx.ledgers[0]["path"]
 
 
+def _with_imported_ids(user_ctx: UserContext, ledger_name: str | None, rows: list) -> list:
+    """Each row with ``imported_id``: the stored import booked as that entry, or null.
+
+    Entry ids are unique per ledger, so the booking is matched in this ledger
+    only. A store that cannot be read leaves every row null, never the page.
+    """
+    from istota.money import db as money_db
+
+    if not user_ctx.ledgers or user_ctx.db_path is None:
+        return rows
+    name = ledger_name or user_ctx.ledgers[0]["name"]
+    ids = [row.get("id") for row in rows if isinstance(row, dict) and row.get("id")]
+    found: dict[str, int] = {}
+    if ids:
+        marks = ",".join("?" * len(ids))
+        try:
+            with money_db.get_db(user_ctx.db_path) as conn:
+                for entry_id, txn_id in conn.execute(
+                    "SELECT entry_id, transaction_id FROM money_bookings "
+                    f"WHERE ledger = ? AND entry_id IN ({marks})",
+                    (name.lower(), *ids),
+                ):
+                    found[entry_id] = txn_id
+        except sqlite3.Error as exc:
+            logger.warning("money_imported_ids_unread error=%s", type(exc).__name__)
+    out = []
+    for row in rows:
+        if isinstance(row, dict):
+            row = {**row, "imported_id": found.get(row.get("id"))}
+        out.append(row)
+    return out
+
+
 # ---------------------------------------------------------------------------
 # Router — caller chooses the prefix
 # ---------------------------------------------------------------------------
@@ -354,9 +387,10 @@ async def api_transactions(
         total = len(rows)
         start = (page - 1) * per_page
         end = start + per_page
+        page_rows = _with_imported_ids(user_ctx, ledger, rows[start:end])
         return {
             "status": "ok",
-            "transactions": rows[start:end],
+            "transactions": page_rows,
             "total": total,
             "page": page,
             "per_page": per_page,
@@ -3321,13 +3355,14 @@ async def api_transaction_rules_preview(
     user_ctx: UserContext = Depends(get_user_config),
     _csrf: None = Depends(verify_origin),
 ):
-    """How many recent synced rows an unsaved rule's conditions match.
+    """How many recent rows an unsaved rule's conditions match.
 
-    Takes the rule as the editor holds it. Only ``source`` and ``conditions``
-    decide a match, so actions are neither required nor checked: the editor
-    previews while the keyword is still being typed. ``enabled`` is ignored
-    too, since the question is what the rule would match. Reads stored rows
-    and writes nothing.
+    The rows are the newest of Monarch's synced rows and the transaction
+    store's imported rows together. Takes the rule as the editor holds it.
+    Only ``source`` and ``conditions`` decide a match, so actions are neither
+    required nor checked: the editor previews while the keyword is still
+    being typed. ``enabled`` is ignored too, since the question is what the
+    rule would match. Reads stored rows and writes nothing.
     """
     from istota.money import db as money_db
     from istota.money.core import rules as rule_engine
@@ -3359,6 +3394,9 @@ async def api_transaction_rules_preview(
     money_db.init_db(user_ctx.db_path)
     with money_db.get_db(user_ctx.db_path) as conn:
         rows = money_db.get_recent_source_rows(conn, limit=_PREVIEW_SCAN)
+        rows += money_db.get_recent_imported_rows(conn, limit=_PREVIEW_SCAN)
+    rows.sort(key=lambda txn: txn.date, reverse=True)
+    rows = rows[:_PREVIEW_SCAN]
     matched = [
         txn for txn in rows
         if (not source or txn.raw.get("source") == source)
@@ -4088,6 +4126,379 @@ async def api_config_import(
         })
 
     return {"status": "ok", "dry_run": bool(dry_run), "sections": sections_out}
+
+
+# ---------------------------------------------------------------------------
+# Transaction import: staging, commit, undo, review
+#
+# Every handler hands its work to `intake_ops` on a worker thread, which
+# loads the user's config, holds the import lock around commit, undo and
+# retry, and answers. No message here carries a description, payee, amount or
+# account string beyond what the row itself already holds for its owner.
+# ---------------------------------------------------------------------------
+
+# A Full View export is tens of kilobytes; the cap matches the portfolio's.
+TRANSACTION_IMPORT_MAX_BYTES = 25 * 1024 * 1024
+
+
+def _intake_error(exc: Exception) -> JSONResponse:
+    """The response for an intake refusal. Subclasses of ValueError come first."""
+    from istota.money import config_store, intake_ops
+    from istota.money.core import intake
+
+    if isinstance(exc, (intake.BatchNotFound, intake.TransactionNotFound)):
+        return _error(str(exc), 404)
+    if isinstance(exc, intake.UnmappedAccountsError):
+        return _error(str(exc), 409, unmapped_accounts=exc.accounts)
+    if isinstance(exc, intake_ops.ImportBusy):
+        return _error(str(exc), 409, busy=True)
+    if isinstance(exc, intake_ops.ClassifierOff):
+        return _error(str(exc), 409)
+    if isinstance(exc, config_store.RulesNotMigratedError):
+        return _error(_NOT_MIGRATED, 409)
+    if isinstance(exc, (intake.BatchStateError, intake.NotADuplicate)):
+        return _error(str(exc), 409)
+    if isinstance(exc, intake.StagingError):
+        return _error(str(exc), 400)
+    if isinstance(exc, ValueError):
+        return _validation_error(exc)
+    raise exc
+
+
+_INTAKE_ERRORS = (LookupError, ValueError, RuntimeError)
+
+
+async def _intake_call(fn, *args, **kwargs):
+    """Run an `intake_ops` call off the event loop: `(answer, None)` or `(None, response)`."""
+    try:
+        return await asyncio.to_thread(fn, *args, **kwargs), None
+    except _INTAKE_ERRORS as exc:
+        return None, _intake_error(exc)
+
+
+def _framework_config(request: Request):
+    return getattr(request.app.state, "istota_config", None)
+
+
+@router.post("/transactions/import")
+async def api_transactions_import(
+    request: Request,
+    source: str | None = None,
+    user_ctx: UserContext = Depends(get_user_config),
+    _csrf: None = Depends(verify_origin),
+):
+    """Stage an uploaded export and answer with its preview. Writes no ledger.
+
+    Multipart, one part named ``file``. ``?source=`` names the importer when
+    detection should not decide. Answers ``{batch_id, batch, preview}``.
+    """
+    import tempfile
+
+    from istota.money import intake_ops
+
+    try:
+        upload = await read_bounded_upload(
+            request, TRANSACTION_IMPORT_MAX_BYTES,
+            too_large=f"import file exceeds {TRANSACTION_IMPORT_MAX_BYTES} bytes",
+        )
+    except BodyError as exc:
+        return _error(exc.message, exc.status)
+    if not upload.data:
+        return _error("empty upload", 400)
+    with tempfile.NamedTemporaryFile(suffix=".csv", delete=False) as tmp:
+        tmp.write(upload.data)
+        tmp_path = Path(tmp.name)
+    try:
+        answer, err = await _intake_call(
+            intake_ops.stage, user_ctx, tmp_path, source=source or None,
+            filename=upload.filename or "upload.csv",
+        )
+    finally:
+        tmp_path.unlink(missing_ok=True)
+    if err is not None:
+        return err
+    return {"status": "ok", **answer}
+
+
+@router.get("/transactions/import/{batch_id:int}")
+async def api_transactions_import_batch(
+    batch_id: int,
+    user_ctx: UserContext = Depends(get_user_config),
+):
+    """``{batch, preview}``: the preview while staged, else null and the counts."""
+    from istota.money import intake_ops
+
+    answer, err = await _intake_call(intake_ops.batch_answer, user_ctx, batch_id)
+    if err is not None:
+        return err
+    return {"status": "ok", **answer}
+
+
+@router.post("/transactions/import/{batch_id:int}/commit")
+async def api_transactions_import_commit(
+    batch_id: int,
+    request: Request,
+    user: dict = Depends(require_auth),
+    user_ctx: UserContext = Depends(get_user_config),
+    _csrf: None = Depends(verify_origin),
+):
+    """Commit a staged batch: ``{account_mappings: [...]}`` maps accounts first.
+
+    409 lists the accounts still unmapped, or says another import is running.
+    """
+    from istota.money import intake_ops
+
+    body = await _read_body(request)
+    if body is _BODY_INVALID:
+        return _bad_body()
+    refused = _reject_unknown_rule_keys(body, ("account_mappings",))
+    if refused is not None:
+        return refused
+    answer, err = await _intake_call(
+        intake_ops.commit, user_ctx, batch_id,
+        framework_config=_framework_config(request), user_id=user["username"],
+        account_mappings=body.get("account_mappings"),
+    )
+    if err is not None:
+        return err
+    return {"status": "ok", **answer}
+
+
+@router.post("/transactions/import/{batch_id:int}/retry")
+async def api_transactions_import_retry(
+    batch_id: int,
+    user_ctx: UserContext = Depends(get_user_config),
+    _csrf: None = Depends(verify_origin),
+):
+    """Book a committed batch's rows again, after a ledger refused them."""
+    from istota.money import intake_ops
+
+    answer, err = await _intake_call(intake_ops.retry, user_ctx, batch_id)
+    if err is not None:
+        return err
+    return {"status": "ok", **answer}
+
+
+@router.delete("/transactions/import/{batch_id:int}")
+async def api_transactions_import_undo(
+    batch_id: int,
+    user_ctx: UserContext = Depends(get_user_config),
+    _csrf: None = Depends(verify_origin),
+):
+    """Undo a committed batch; a staged one is deleted. Kept rows are listed."""
+    from istota.money import intake_ops
+
+    answer, err = await _intake_call(intake_ops.undo, user_ctx, batch_id)
+    if err is not None:
+        return err
+    return {"status": "ok", **answer}
+
+
+@router.get("/transactions/imported")
+async def api_transactions_imported(
+    flag: str | None = None,
+    batch: int | None = None,
+    limit: int = 100,
+    offset: int = 0,
+    user_ctx: UserContext = Depends(get_user_config),
+):
+    """Stored rows, newest first. ``flag`` is a review flag or ``any``."""
+    from istota.money import intake_ops
+
+    answer, err = await _intake_call(
+        intake_ops.list_imported, user_ctx, flag=flag or None, batch_id=batch,
+        limit=limit, offset=offset,
+    )
+    if err is not None:
+        return err
+    return {"status": "ok", **answer}
+
+
+@router.get("/transactions/imported/summary")
+async def api_transactions_imported_summary(user_ctx: UserContext = Depends(get_user_config)):
+    """How many stored rows carry each review flag; ``total`` is the badge."""
+    from istota.money import intake_ops
+
+    answer, err = await _intake_call(intake_ops.summary, user_ctx)
+    if err is not None:
+        return err
+    return {"status": "ok", "counts": answer}
+
+
+@router.post("/transactions/imported/reclassify-failed")
+async def api_transactions_imported_reclassify_failed(
+    request: Request,
+    user: dict = Depends(require_auth),
+    user_ctx: UserContext = Depends(get_user_config),
+    _csrf: None = Depends(verify_origin),
+):
+    """Send the rows the classifier failed on to it again. 409 when it is off."""
+    from istota.money import intake_ops
+
+    answer, err = await _intake_call(
+        intake_ops.requeue_failed, user_ctx,
+        framework_config=_framework_config(request), user_id=user["username"],
+    )
+    if err is not None:
+        return err
+    return {"status": "ok", **answer}
+
+
+@router.get("/transactions/imported/{txn_id:int}")
+async def api_transactions_imported_one(
+    txn_id: int,
+    user_ctx: UserContext = Depends(get_user_config),
+):
+    from istota.money import intake_ops
+
+    answer, err = await _intake_call(intake_ops.get_imported, user_ctx, txn_id)
+    if err is not None:
+        return err
+    return {"status": "ok", "transaction": answer}
+
+
+@router.patch("/transactions/imported/{txn_id:int}")
+async def api_transactions_imported_reclassify(
+    txn_id: int,
+    request: Request,
+    user_ctx: UserContext = Depends(get_user_config),
+    _csrf: None = Depends(verify_origin),
+):
+    """The user's classification of one row; every ledger is made to match."""
+    from istota.money import intake_ops
+
+    body = await _read_body(request)
+    if body is _BODY_INVALID:
+        return _bad_body()
+    answer, err = await _intake_call(intake_ops.reclassify, user_ctx, txn_id, body)
+    if err is not None:
+        return err
+    return {"status": "ok", **answer}
+
+
+@router.post("/transactions/imported/{txn_id:int}/preview")
+async def api_transactions_imported_preview(
+    txn_id: int,
+    request: Request,
+    user_ctx: UserContext = Depends(get_user_config),
+    _csrf: None = Depends(verify_origin),
+):
+    """The entries a reclassify with this body would write, per ledger. No write."""
+    from istota.money import intake_ops
+
+    body = await _read_body(request)
+    if body is _BODY_INVALID:
+        return _bad_body()
+    answer, err = await _intake_call(intake_ops.preview_reclassify, user_ctx, txn_id, body)
+    if err is not None:
+        return err
+    return {"status": "ok", **answer}
+
+
+@router.post("/transactions/imported/{txn_id:int}/accept")
+async def api_transactions_imported_accept(
+    txn_id: int,
+    request: Request,
+    user_ctx: UserContext = Depends(get_user_config),
+    _csrf: None = Depends(verify_origin),
+):
+    """Confirm rows as classified; held bookings are released. ``{ids}`` for bulk."""
+    from istota.money import intake_ops
+
+    body = await _read_body(request)
+    if body is _BODY_INVALID:
+        return _bad_body()
+    refused = _reject_unknown_rule_keys(body, ("ids",))
+    if refused is not None:
+        return refused
+    ids = body.get("ids", [])
+    if not isinstance(ids, list) or not all(
+        isinstance(i, int) and not isinstance(i, bool) for i in ids
+    ):
+        return _error("ids must be a list of transaction ids", 400, field="ids")
+    wanted = [txn_id] + [i for i in ids if i != txn_id]
+    answer, err = await _intake_call(intake_ops.accept, user_ctx, list(dict.fromkeys(wanted)))
+    if err is not None:
+        return err
+    return {"status": "ok", **answer}
+
+
+@router.post("/transactions/imported/{txn_id:int}/duplicate")
+async def api_transactions_imported_duplicate(
+    txn_id: int,
+    request: Request,
+    user_ctx: UserContext = Depends(get_user_config),
+    _csrf: None = Depends(verify_origin),
+):
+    """``{decision: "book" | "discard"}`` for a possible duplicate."""
+    from istota.money import intake_ops
+
+    body = await _read_body(request)
+    if body is _BODY_INVALID:
+        return _bad_body()
+    refused = _reject_unknown_rule_keys(body, ("decision",))
+    if refused is not None:
+        return refused
+    answer, err = await _intake_call(
+        intake_ops.decide_duplicate, user_ctx, txn_id, body.get("decision"),
+    )
+    if err is not None:
+        return err
+    return {"status": "ok", **answer}
+
+
+@router.post("/transactions/imported/{txn_id:int}/reset")
+async def api_transactions_imported_reset(
+    txn_id: int,
+    request: Request,
+    user_ctx: UserContext = Depends(get_user_config),
+    _csrf: None = Depends(verify_origin),
+):
+    """``{to: "ledger"}`` re-books entries edited or deleted by hand;
+    ``{to: "rules"}`` drops the user's classification for the rules' and the
+    classifier's."""
+    from istota.money import intake_ops
+
+    body = await _read_body(request)
+    if body is _BODY_INVALID:
+        return _bad_body()
+    refused = _reject_unknown_rule_keys(body, ("to",))
+    if refused is not None:
+        return refused
+    answer, err = await _intake_call(intake_ops.reset, user_ctx, txn_id, body.get("to"))
+    if err is not None:
+        return err
+    return {"status": "ok", **answer}
+
+
+@router.post("/config/transaction-rules/{rule_id:int}/apply")
+async def api_transaction_rules_apply(
+    rule_id: int,
+    request: Request,
+    user_ctx: UserContext = Depends(get_user_config),
+    _csrf: None = Depends(verify_origin),
+):
+    """Run the rules again over the imported rows a rule covers: ``{dry_run}``.
+
+    The dry run answers the count and the first changes and writes nothing.
+    """
+    from istota.money import intake_ops
+
+    body = await _read_body(request)
+    if body is _BODY_INVALID:
+        return _bad_body()
+    refused = _reject_unknown_rule_keys(body, ("dry_run",))
+    if refused is not None:
+        return refused
+    dry_run = body.get("dry_run", True)
+    if not isinstance(dry_run, bool):
+        return _error("dry_run must be true or false", 400, field="dry_run")
+    answer, err = await _intake_call(intake_ops.apply_rule, user_ctx, rule_id, dry_run=dry_run)
+    if err is not None:
+        return err
+    if answer is None:
+        return _error(f"rule {rule_id} not found", 404)
+    return {"status": "ok", **answer}
 
 
 # ---------------------------------------------------------------------------

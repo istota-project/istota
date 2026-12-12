@@ -90,6 +90,8 @@ def _parse_fidelity_fullview(path: Path):
 # and raises `ValueError` for a file it cannot read at all.
 _PARSERS = {"fidelity-fullview-csv": _parse_fidelity_fullview}
 _SOURCE_LABELS = {"fidelity-fullview-csv": "Fidelity Full View"}
+# The sources a stored row can come from, for callers loading their rules.
+INTAKE_SOURCES = tuple(_PARSERS)
 
 
 class StagingError(ValueError):
@@ -1798,6 +1800,584 @@ def undo_batch(conn: sqlite3.Connection, batch_id: int, *, ledgers: Iterable[Any
         batch_id, result.deleted, len(result.kept), len(result.failed),
     )
     return result
+
+
+# -----------------------------------------------------------------------------
+# Review: reading stored rows, duplicate decisions, resets
+# -----------------------------------------------------------------------------
+
+# The review flags, in the order the review page groups them.
+REVIEW_FLAGS = (
+    "possible_duplicate", "held", "model_unsure", "uncategorized", "model", "diverged",
+)
+DUPLICATE_DECISIONS = ("book", "discard")
+MAX_LIST_LIMIT = 500
+
+
+class NotADuplicate(ValueError):
+    """A duplicate decision for a row that is not held as a possible duplicate."""
+
+
+def _booking_views(bookings: Mapping[str, dict]) -> list[dict]:
+    return [
+        {
+            "ledger": ledger,
+            "state": booking["state"],
+            "entry_id": booking["entry_id"],
+            "posting_account": booking["posting_account"],
+            "contra_account": booking["contra_account"],
+            "booked_at": booking["booked_at"],
+        }
+        for ledger, booking in sorted(bookings.items())
+    ]
+
+
+def _duplicate_view(
+    conn: sqlite3.Connection,
+    row: Mapping,
+    *,
+    ledgers: Sequence[Any],
+    routes: Sequence[dict],
+    account: dict | None,
+) -> dict | None:
+    """What a stored possible duplicate may duplicate, worked out as staging did."""
+    found = find_near_duplicate(
+        conn, source=row["source"], source_account=row["source_account"],
+        txn_date=row["txn_date"], amount=row["amount"], fingerprint=row["fingerprint"],
+        contra=_household_contra(account, _household_route(routes, ledgers)),
+    )
+    if found is None:
+        return None
+    if found["kind"] == "import":
+        other = conn.execute(
+            "SELECT txn_date, description, amount FROM money_transactions WHERE id = ?",
+            (found["id"],),
+        ).fetchone()
+        if other is not None:
+            found.update(date=other[0], description=other[1], amount=other[2])
+    else:
+        other = conn.execute(
+            "SELECT txn_date, merchant, amount, posted_account "
+            "FROM monarch_synced_transactions WHERE id = ?",
+            (found["id"],),
+        ).fetchone()
+        if other is not None:
+            found.update(
+                date=other[0], description=other[1],
+                amount=None if other[2] is None else _amount_text(other[2]),
+                posted_account=other[3],
+            )
+    return found
+
+
+def _row_view(
+    conn: sqlite3.Connection,
+    row: Mapping,
+    bookings: Mapping[str, dict],
+    *,
+    categories: Mapping[int, Category],
+    accounts: Mapping[tuple, dict],
+    ledgers: Sequence[Any],
+    routes: Sequence[dict],
+) -> dict:
+    account = accounts.get((row["source"], row["source_account"]))
+    category = categories.get(row["category_id"]) if row["category_id"] is not None else None
+    model = json.loads(row["model_json"] or "{}")
+    flags = _json_list(row["review_flags_json"])
+    return {
+        "id": row["id"],
+        "batch_id": row["batch_id"],
+        "source": row["source"],
+        "source_account": row["source_account"],
+        "account_label": (account or {}).get("label") or "",
+        "date": row["txn_date"],
+        "amount": row["amount"],
+        "description": row["description"],
+        "src_category": row["src_category"],
+        "src_subcategory": row["src_subcategory"],
+        "src_type": row["src_type"],
+        "payee": row["payee"],
+        "category_id": row["category_id"],
+        "category_label": category_label(category) if category is not None else None,
+        "tags": _json_list(row["tags_json"]),
+        "notes": row["notes"],
+        "skip": bool(row["skip"]),
+        "skip_ledgers": _json_list(row["skip_ledgers_json"]),
+        "class_method": row["class_method"],
+        "rule_ids": _json_list(row["rule_ids_json"]),
+        "model_state": row["model_state"],
+        "model": model or None,
+        "review_flags": flags,
+        "confirmed_at": row["confirmed_at"],
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+        "bookings": _booking_views(bookings),
+        "duplicate_of": (
+            _duplicate_view(conn, row, ledgers=ledgers, routes=routes, account=account)
+            if "possible_duplicate" in flags else None
+        ),
+    }
+
+
+def _accounts_by_key(accounts: Sequence[dict]) -> dict[tuple, dict]:
+    return {(a.get("source"), a.get("source_account")): a for a in accounts}
+
+
+def list_imported(
+    conn: sqlite3.Connection,
+    *,
+    flag: str | None = None,
+    batch_id: int | None = None,
+    limit: int = 100,
+    offset: int = 0,
+    ledgers: Iterable[Any],
+    routes: Sequence[dict],
+    accounts: Sequence[dict],
+    categories: Mapping[int, Category] | None,
+) -> dict:
+    """Stored rows, newest first: `{"total", "transactions"}`.
+
+    `flag` is one of `REVIEW_FLAGS`, or `any` for rows carrying at least one.
+    """
+    if flag is not None and flag != "any" and flag not in REVIEW_FLAGS:
+        raise with_field(ValueError(
+            "flag must be one of: any, " + ", ".join(REVIEW_FLAGS)
+        ), "flag")
+    limit = max(1, min(int(limit), MAX_LIST_LIMIT))
+    offset = max(0, int(offset))
+    where: list[str] = []
+    params: list[Any] = []
+    if flag == "any":
+        where.append("review_flags_json != '[]'")
+    elif flag is not None:
+        where.append("EXISTS (SELECT 1 FROM json_each(review_flags_json) WHERE value = ?)")
+        params.append(flag)
+    if batch_id is not None:
+        where.append("batch_id = ?")
+        params.append(int(batch_id))
+    clause = (" WHERE " + " AND ".join(where)) if where else ""
+    total = conn.execute(
+        f"SELECT COUNT(*) FROM money_transactions{clause}", params,
+    ).fetchone()[0]
+    rows = conn.execute(
+        f"SELECT * FROM money_transactions{clause} "
+        "ORDER BY txn_date DESC, id DESC LIMIT ? OFFSET ?",
+        [*params, limit, offset],
+    ).fetchall()
+    bookings = _fetch_bookings(conn, [r["id"] for r in rows])
+    ledgers = list(ledgers)
+    by_account = _accounts_by_key(accounts)
+    return {
+        "total": total,
+        "transactions": [
+            _row_view(
+                conn, row, bookings.get(row["id"], {}), categories=categories or {},
+                accounts=by_account, ledgers=ledgers, routes=routes,
+            )
+            for row in rows
+        ],
+    }
+
+
+def get_imported(
+    conn: sqlite3.Connection,
+    txn_id: int,
+    *,
+    ledgers: Iterable[Any],
+    routes: Sequence[dict],
+    accounts: Sequence[dict],
+    categories: Mapping[int, Category] | None,
+) -> dict:
+    """One stored row as `list_imported` shows it. Raises `TransactionNotFound`."""
+    rows = _fetch_rows(conn, [txn_id])
+    if not rows:
+        raise TransactionNotFound(f"no imported transaction {txn_id}")
+    bookings = _fetch_bookings(conn, [txn_id]).get(txn_id, {})
+    return _row_view(
+        conn, rows[0], bookings, categories=categories or {},
+        accounts=_accounts_by_key(accounts), ledgers=list(ledgers), routes=routes,
+    )
+
+
+def imported_summary(conn: sqlite3.Connection) -> dict:
+    """How many stored rows carry each review flag; `total` counts rows with any."""
+    counts = {flag: 0 for flag in REVIEW_FLAGS}
+    for flag, n in conn.execute(
+        "SELECT j.value, COUNT(DISTINCT t.id) FROM money_transactions t, "
+        "json_each(t.review_flags_json) j GROUP BY j.value"
+    ):
+        if flag in counts:
+            counts[flag] = n
+    counts["total"] = conn.execute(
+        "SELECT COUNT(*) FROM money_transactions WHERE review_flags_json != '[]'"
+    ).fetchone()[0]
+    counts["stored"] = conn.execute("SELECT COUNT(*) FROM money_transactions").fetchone()[0]
+    return counts
+
+
+def decide_duplicate(
+    conn: sqlite3.Connection,
+    txn_id: int,
+    decision: str,
+    *,
+    ledgers: Iterable[Any],
+    routes: Sequence[dict],
+    accounts: Sequence[dict],
+    categories: Mapping[int, Category] | None,
+) -> BookingResult:
+    """Book a possible duplicate as it stands, or discard it.
+
+    Discard is the user's global skip: the row is kept, so the same row in a
+    later export dedups against it rather than turning up again.
+    """
+    if decision not in DUPLICATE_DECISIONS:
+        raise with_field(ValueError("decision must be book or discard"), "decision")
+    now = _now()
+    with _write_txn(conn):
+        found = conn.execute(
+            "SELECT review_flags_json FROM money_transactions WHERE id = ?", (txn_id,),
+        ).fetchone()
+        if found is None:
+            raise TransactionNotFound(f"no imported transaction {txn_id}")
+        flags = _json_list(found[0])
+        if "possible_duplicate" not in flags:
+            raise NotADuplicate(f"imported transaction {txn_id} is not a possible duplicate")
+        flags = [flag for flag in flags if flag != "possible_duplicate"]
+        if decision == "book":
+            conn.execute(
+                "UPDATE money_transactions SET review_flags_json = ?, updated_at = ? "
+                "WHERE id = ?",
+                (json.dumps(flags), now, txn_id),
+            )
+        else:
+            conn.execute(
+                "UPDATE money_transactions SET skip = 1, class_method = 'user',"
+                " confirmed_at = COALESCE(confirmed_at, ?), review_flags_json = '[]',"
+                " model_state = CASE WHEN model_state = 'pending' THEN '' ELSE model_state END,"
+                " updated_at = ? WHERE id = ?",
+                (now, now, txn_id),
+            )
+    return _sync(
+        conn, [txn_id], ledgers=ledgers, routes=routes, accounts=accounts, categories=categories,
+    )
+
+
+def preview_reclassify(
+    conn: sqlite3.Connection,
+    txn_id: int,
+    changes: Any,
+    *,
+    ledgers: Iterable[Any],
+    routes: Sequence[dict],
+    accounts: Sequence[dict],
+    categories: Mapping[int, Category] | None,
+    known_tags: Container[str] | None = None,
+) -> dict:
+    """What `reclassify` with these changes would write to each ledger. Writes nothing.
+
+    `ledgers` lists `{ledger, action, entry, posting_account, contra_account}`
+    for each ledger the row would book into, `action` being `append`,
+    `replace`, or `diverged` (a hand-edited entry nothing rewrites).
+    `removed_from` names the ledgers whose entry would be taken out.
+    """
+    categories = categories or {}
+    clean = validate_changes(changes, categories=categories, known_tags=known_tags)
+    rows = _fetch_rows(conn, [txn_id])
+    if not rows:
+        raise TransactionNotFound(f"no imported transaction {txn_id}")
+    row = dict(rows[0])
+    for key, value in clean.items():
+        column, encode = _RECLASSIFY_COLUMNS[key]
+        row[column] = encode(value)
+    row["class_method"] = "user"
+    row["confirmed_at"] = _now()
+    ledgers = list(ledgers)
+    cls = _row_classification(row)
+    txn = _row_txn(row)
+    targets = target_ledgers(cls, routes, ledgers)
+    current = _fetch_bookings(conn, [txn_id]).get(txn_id, {})
+    account = _accounts_by_key(accounts).get((row["source"], row["source_account"]))
+    category = categories.get(cls.category_id) if cls.category_id is not None else None
+    out_ledgers: list[dict] = []
+    for route in targets.routes:
+        ledger = route["ledger"]
+        booking = current.get(ledger) or {}
+        state = booking.get("state")
+        if state == "diverged":
+            out_ledgers.append({
+                "ledger": ledger, "action": "diverged", "entry": None,
+                "posting_account": booking.get("posting_account"),
+                "contra_account": booking.get("contra_account"),
+            })
+            continue
+        entry_id = booking.get("entry_id") if state == "booked" else None
+        entry = _build_entry(
+            row, cls, txn, route, account, categories, entry_id or new_txn_id(),
+        )
+        out_ledgers.append({
+            "ledger": ledger,
+            "action": "replace" if state == "booked" else "append",
+            "entry": entry.text if entry is not None else None,
+            "posting_account": entry.posting if entry is not None else None,
+            "contra_account": entry.contra if entry is not None else None,
+        })
+    kept = set(targets.ledgers) | set(targets.archived) | set(targets.missing)
+    return {
+        "classification": {
+            "payee": cls.payee,
+            "category_id": cls.category_id,
+            "category_label": category_label(category) if category is not None else None,
+            "tags": list(cls.tags),
+            "notes": cls.notes,
+            "skip": cls.skip,
+            "skip_ledgers": sorted(cls.skip_ledgers),
+        },
+        "waiting_duplicate": "possible_duplicate" in _json_list(row["review_flags_json"]),
+        "ledgers": out_ledgers,
+        "removed_from": sorted(
+            ledger for ledger, booking in current.items()
+            if booking["state"] == "booked" and ledger not in kept
+        ),
+        "archived": targets.archived,
+        "missing": targets.missing,
+    }
+
+
+def _merge_booking(into: BookingResult, other: BookingResult) -> BookingResult:
+    for name in ("appended", "replaced", "unchanged", "removed", "held", "adopted",
+                 "diverged", "waiting_duplicates"):
+        setattr(into, name, getattr(into, name) + getattr(other, name))
+    for name in ("archived", "missing"):
+        merged = getattr(into, name)
+        for ledger, n in getattr(other, name).items():
+            merged[ledger] = merged.get(ledger, 0) + n
+    for ledger, errors in other.failed.items():
+        into.failed.setdefault(ledger, []).extend(errors)
+    into.warnings.extend(other.warnings)
+    return into
+
+
+def _reset_one(
+    path: Path, entry_id: str | None, entry: _Entry | None, result: BookingResult, ledger: str,
+) -> str | None:
+    """Rewrite (or remove, with no entry) a diverged entry over its `edited:` stamp.
+
+    Returns the entry's status, `missing` with no id, or None when the ledger
+    refused the write (recorded in `result.failed`).
+    """
+    if not entry_id:
+        return "missing"
+    try:
+        if entry is not None:
+            outcome = ledger_edit.apply_entry_changes(
+                path, replace={entry_id: entry.text}, force=[entry_id],
+                open_accounts=posting_accounts([entry.text]),
+            )
+        else:
+            outcome = ledger_edit.apply_entry_changes(path, remove=[entry_id], force=[entry_id])
+    except Exception as exc:  # noqa: BLE001 - reported per ledger
+        result.failed[ledger] = [f"{type(exc).__name__}: {exc}"]
+        return None
+    if outcome["status"] != "ok":
+        result.failed[ledger] = list(
+            outcome.get("validation_errors") or [outcome.get("error", "")]
+        )
+        return None
+    return outcome["entries"].get(entry_id, "missing")
+
+
+def reset_bookings(
+    conn: sqlite3.Connection,
+    txn_id: int,
+    *,
+    ledgers: Iterable[Any],
+    routes: Sequence[dict],
+    accounts: Sequence[dict],
+    categories: Mapping[int, Category] | None,
+) -> BookingResult:
+    """Make each diverged booking match the row again: the user's "Reset".
+
+    A hand-edited entry is rewritten under its own id, or removed where the
+    row no longer routes, and the edit is discarded. An entry deleted by
+    hand is booked again under a new id where the row still routes. Then
+    the row is synced as `sync_bookings` does. A possible duplicate is left
+    for its own decision.
+    """
+    rows = _fetch_rows(conn, [txn_id])
+    if not rows:
+        raise TransactionNotFound(f"no imported transaction {txn_id}")
+    row = rows[0]
+    ledgers = list(ledgers)
+    categories = categories or {}
+    result = BookingResult()
+    current = _fetch_bookings(conn, [txn_id]).get(txn_id, {})
+    diverged = {ledger: b for ledger, b in current.items() if b["state"] == "diverged"}
+    if diverged and "possible_duplicate" not in _json_list(row["review_flags_json"]):
+        cls = _row_classification(row)
+        txn = _row_txn(row)
+        desired = {r["ledger"]: r for r in target_ledgers(cls, routes, ledgers).routes}
+        paths = _ledger_paths(ledgers)
+        account = _accounts_by_key(accounts).get((row["source"], row["source_account"]))
+        now = _now()
+        for ledger, booking in sorted(diverged.items()):
+            path = paths.get(ledger)
+            if path is None:
+                result.failed.setdefault(ledger, ["no ledger file for this ledger"])
+                continue
+            route = desired.get(ledger)
+            entry = None
+            if route is not None:
+                entry = _build_entry(
+                    row, cls, txn, route, account, categories,
+                    booking["entry_id"] or new_txn_id(),
+                )
+                if entry is None:
+                    result.warnings.append(
+                        f"{ledger}: transaction {txn_id} has no contra account; not booked"
+                    )
+                    continue
+            status = _reset_one(path, booking["entry_id"], entry, result, ledger)
+            if status is None:
+                continue
+            with _write_txn(conn):
+                if status in ("replaced", "unchanged") and entry is not None:
+                    result.replaced += 1
+                    _upsert_booking(
+                        conn, txn_id, ledger, state="booked", entry_id=booking["entry_id"],
+                        posting=entry.posting, contra=entry.contra,
+                        booked_at=booking["booked_at"] or now, now=now,
+                    )
+                elif status == "removed":
+                    result.removed += 1
+                    _set_booking_state(conn, txn_id, ledger, "removed", now)
+                elif status == "missing":
+                    # Gone from the ledger: let it go, so the sync below books
+                    # it afresh where the row still routes.
+                    _upsert_booking(
+                        conn, txn_id, ledger, state="removed", entry_id=None,
+                        posting=booking["posting_account"], contra=booking["contra_account"],
+                        booked_at=None, now=now,
+                    )
+                else:
+                    result.warnings.append(
+                        f"{ledger}: more than one entry carries the id of transaction "
+                        f"{txn_id}; left as it is"
+                    )
+    logger.info("money_intake_reset txn=%s diverged=%d", txn_id, len(diverged))
+    return _merge_booking(result, _sync(
+        conn, [txn_id], ledgers=ledgers, routes=routes, accounts=accounts, categories=categories,
+    ))
+
+
+def reset_to_rules(
+    conn: sqlite3.Connection,
+    txn_id: int,
+    *,
+    rules: Sequence[rule_engine.CompiledRuleV2],
+    ledgers: Iterable[Any],
+    routes: Sequence[dict],
+    accounts: Sequence[dict],
+    categories: Mapping[int, Category] | None,
+) -> BookingResult:
+    """Classify a row again from the rules and the model's stored answer, then sync.
+
+    Undoes the user's own classification ("Reset to rules"): the row is no
+    longer confirmed, rules fill what they fill, and the stored model answer
+    fills the open slots as it did when it first came back.
+    """
+    from istota.money.classifier import CONFIDENCE_FLOOR, ModelAnswer, _applied
+
+    categories = categories or {}
+    rows = _fetch_rows(conn, [txn_id])
+    if not rows:
+        raise TransactionNotFound(f"no imported transaction {txn_id}")
+    row = dict(rows[0])
+    scoped = rule_engine.rules_v2_in_scope(rules, row["source"])
+    new = _rules_columns({**row, "class_method": "none"}, scoped)
+    flags = [
+        flag for flag in _json_list(new["review_flags_json"])
+        if flag not in ("model", "model_unsure")
+    ]
+    stored = json.loads(row["model_json"] or "{}")
+    if stored:
+        category_id = stored.get("category_id")
+        answer = ModelAnswer(
+            category_id=category_id if category_id in categories else None,
+            tags=[str(tag) for tag in stored.get("tags") or []],
+            payee=stored.get("payee"),
+            confidence=float(stored.get("confidence") or 0.0),
+        )
+        before = {
+            "category_id": new["category_id"], "tags_json": new["tags_json"],
+            "payee": new["payee"], "class_method": new["class_method"],
+        }
+        applied = _applied(before, answer)
+        if applied != (new["category_id"], _json_list(new["tags_json"]), new["payee"]):
+            new.update(
+                category_id=applied[0], tags_json=json.dumps(applied[1]), payee=applied[2],
+                class_method="model",
+            )
+            flags.append("model")
+        if answer.confidence < CONFIDENCE_FLOOR or answer.empty:
+            flags.append("model_unsure")
+        if applied[0] is not None:
+            flags = [flag for flag in flags if flag != "uncategorized"]
+    new["review_flags_json"] = json.dumps(flags)
+    now = _now()
+    with _write_txn(conn):
+        sets = ", ".join(f"{column} = ?" for column in new)
+        conn.execute(
+            f"UPDATE money_transactions SET {sets}, confirmed_at = NULL, updated_at = ? "
+            "WHERE id = ?",
+            (*new.values(), now, txn_id),
+        )
+    return _sync(
+        conn, [txn_id], ledgers=ledgers, routes=routes, accounts=accounts, categories=categories,
+    )
+
+
+def requeue_failed(conn: sqlite3.Connection) -> tuple[int, list[int]]:
+    """Put the rows the classifier failed on back to `pending`, and their batches.
+
+    Returns the row count and the batch ids, for the caller to queue.
+    """
+    with _write_txn(conn):
+        failed = conn.execute(
+            "SELECT id, batch_id FROM money_transactions WHERE model_state = 'failed'"
+        ).fetchall()
+        if not failed:
+            return 0, []
+        batches = sorted({r["batch_id"] for r in failed})
+        conn.execute(
+            "UPDATE money_transactions SET model_state = 'pending', updated_at = ? "
+            "WHERE model_state = 'failed'",
+            (_now(),),
+        )
+        marks = ",".join("?" * len(batches))
+        conn.execute(
+            f"UPDATE money_import_batches SET model_state = 'pending' WHERE id IN ({marks})",
+            batches,
+        )
+    return len(failed), batches
+
+
+def batch_status(conn: sqlite3.Connection, batch_id: int) -> dict:
+    """A batch row as the Import page reads it. Raises `BatchNotFound`."""
+    batch = _load_batch(conn, batch_id, staged=False)
+    counts = batch["counts"]
+    return {
+        "id": batch["id"],
+        "source": batch["source"],
+        "source_label": _SOURCE_LABELS.get(batch["source"], batch["source"]),
+        "filename": batch["filename"],
+        "sha256": batch["sha256"],
+        "state": batch["state"],
+        "model_state": batch["model_state"],
+        "created_at": batch["created_at"],
+        "committed_at": batch["committed_at"],
+        "counts": counts,
+        "model": counts.get("model"),
+    }
 
 
 # -----------------------------------------------------------------------------
