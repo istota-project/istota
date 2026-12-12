@@ -62,6 +62,8 @@ export interface TransactionRow {
   position: string;
   /** Stable transaction id (beancount `id:` metadata). Empty for un-backfilled legacy rows. */
   id?: string;
+  /** The stored imported transaction this entry was booked from, or null. */
+  imported_id?: number | null;
 }
 
 export interface TransactionsResponse {

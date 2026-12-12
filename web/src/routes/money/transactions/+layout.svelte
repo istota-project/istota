@@ -5,7 +5,7 @@
   import { base } from '$app/paths';
   import { page } from '$app/state';
   import { createUrlSelection } from '$lib/navigation/urlSelection.svelte';
-  import { getAccounts, type AccountRow } from '$lib/money/api';
+  import { getAccounts, getImportedSummary, type AccountRow } from '$lib/money/api';
   import {
     selectedAccount,
     selectedYear,
@@ -20,6 +20,7 @@
     Button,
     CategoryGroup,
     Chip,
+    CountPill,
     Icon,
     ListRow,
     Sidebar,
@@ -27,7 +28,7 @@
     Select,
     Input,
   } from '@minot/ui';
-  import { Search, Upload } from '@lucide/svelte';
+  import { ListChecks, Search, Upload } from '@lucide/svelte';
   import { debounce } from '@minot/ui/ui/debounce';
 
   let { children } = $props();
@@ -47,10 +48,31 @@
 
   let selectionReady = $state(false);
 
-  // The import page sits under Transactions but is not the list: it has no
-  // accounts, year or filter, and the list's URL selection must not write
-  // `?account=` onto its address.
-  const onSubpage = $derived(/\/money\/transactions\/import\/?$/.test(page.url.pathname));
+  // The import and review pages sit under Transactions but are not the list:
+  // they have no accounts, year or filter, and the list's URL selection must
+  // not write `?account=` onto their address.
+  const onSubpage = $derived(/\/money\/transactions\/(import|review)\/?$/.test(page.url.pathname));
+
+  // The Review button's count: imported rows carrying any review flag. Read
+  // again on every move between the list and its subpages, since a review or
+  // an import changes it.
+  let toReview = $state(0);
+  const summaryLoads = latest();
+  onDestroy(() => summaryLoads.dispose());
+  async function loadSummary() {
+    const current = summaryLoads.next();
+    try {
+      const resp = await getImportedSummary();
+      if (current()) toReview = resp.counts.total;
+    } catch {
+      // The button works without its count.
+      if (current()) toReview = 0;
+    }
+  }
+  $effect(() => {
+    void page.url.pathname;
+    untrack(() => void loadSummary());
+  });
 
   function applySelection(selection: TransactionSelection) {
     selectedAccount.set(selection.account);
@@ -205,6 +227,14 @@
       />
       <Button size="sm" variant="secondary" icon={Upload} href="{base}/money/transactions/import"
         >Import</Button
+      >
+      <Button
+        size="sm"
+        variant="secondary"
+        icon={ListChecks}
+        href="{base}/money/transactions/review"
+        ariaLabel={toReview > 0 ? `Review, ${toReview} to review` : undefined}
+        >Review <CountPill count={toReview} title="{toReview} to review" /></Button
       >
     </div>
   </div>

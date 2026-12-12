@@ -1,0 +1,274 @@
+<script lang="ts">
+  import { onDestroy, onMount } from 'svelte';
+  import { base } from '$app/paths';
+  import { Button, EmptyState, LoadState } from '@minot/ui';
+  import { latest } from '@minot/ui/ui/latest';
+  import { notifyError, notifySuccess, notifyWarning } from '@minot/ui/stores/notices';
+  import {
+    ApiError,
+    acceptImportedTransactions,
+    decideImportedDuplicate,
+    getCategories,
+    getImportedTransactions,
+    getLedgers,
+    getTags,
+    getTransactionRules,
+    reclassifyFailedImports,
+    resetImportedTransaction,
+    type BookingResult,
+    type Category,
+    type ImportedTransaction,
+    type Tag,
+    type TransactionRule,
+  } from '$lib/money/api';
+  import { ruleDraftFromRow } from '$lib/money/review';
+  import ClassifyDrawer from '$lib/components/money/ClassifyDrawer.svelte';
+  import ReviewList from '$lib/components/money/ReviewList.svelte';
+  import RuleApplyOffer from '$lib/components/money/RuleApplyOffer.svelte';
+  import TransactionRuleEditor from '$lib/components/money/TransactionRuleEditor.svelte';
+
+  /**
+   * The review queue for imported transactions: every stored row carrying a
+   * review flag, grouped by why. Each action writes at once and the list is
+   * read again after it, so a row that is settled leaves the queue.
+   */
+
+  const NOTICE = { key: 'money:review' };
+  const LIMIT = 500;
+
+  let rows: ImportedTransaction[] = $state([]);
+  let total = $state(0);
+  let loading = $state(true);
+  let loadError = $state('');
+  let busy: number[] = $state([]);
+  let selected: number[] = $state([]);
+  let requeueing = $state(false);
+
+  let categories: Category[] = $state([]);
+  let tags: Tag[] = $state([]);
+  let ledgers: string[] = $state([]);
+  let rules: TransactionRule[] = $state([]);
+
+  let classifying: ImportedTransaction | null = $state(null);
+  let ruleDraft: TransactionRule | null = $state(null);
+  let offering: TransactionRule | null = $state(null);
+
+  const loads = latest();
+  onDestroy(() => loads.dispose());
+
+  async function load() {
+    const current = loads.next();
+    try {
+      const resp = await getImportedTransactions({ flag: 'any', limit: LIMIT });
+      if (!current()) return;
+      rows = resp.transactions;
+      total = resp.total;
+      loadError = '';
+    } catch (e) {
+      if (!current()) return;
+      loadError = e instanceof Error ? e.message : 'Failed to load the review queue';
+    } finally {
+      if (current()) loading = false;
+    }
+  }
+
+  onMount(async () => {
+    void load();
+    // The classify dialog and the rule editor work without these: no category
+    // or tag names to pick from, no ledgers to keep a row out of.
+    const [categoryResp, tagResp, ledgerResp] = await Promise.allSettled([
+      getCategories(),
+      getTags(),
+      getLedgers(),
+    ]);
+    if (categoryResp.status === 'fulfilled') categories = categoryResp.value.categories;
+    if (tagResp.status === 'fulfilled') tags = tagResp.value.tags;
+    if (ledgerResp.status === 'fulfilled') ledgers = ledgerResp.value;
+  });
+
+  function warnRefused(booking: BookingResult | null | undefined) {
+    const failed = Object.keys(booking?.failed ?? {});
+    if (failed.length === 0) return;
+    notifyWarning(
+      `${failed.join(', ')} refused the change; it is saved here and written again on the next retry.`,
+      { key: 'money:review-refused' },
+    );
+  }
+
+  async function run(ids: number[], work: () => Promise<BookingResult | null>, done: string) {
+    busy = [...busy, ...ids];
+    try {
+      warnRefused(await work());
+      notifySuccess(done, NOTICE);
+    } catch (e) {
+      notifyError(e instanceof Error ? e.message : 'The change failed', NOTICE);
+    } finally {
+      busy = busy.filter((id) => !ids.includes(id));
+    }
+    await load();
+  }
+
+  function accept(ids: number[]) {
+    if (ids.length === 0) return;
+    const [first] = ids;
+    const n = ids.length;
+    void run(
+      ids,
+      async () => (await acceptImportedTransactions(first, n > 1 ? ids : undefined)).booking,
+      `Accepted ${n} ${n === 1 ? 'transaction' : 'transactions'}`,
+    );
+    selected = [];
+  }
+
+  function decide(row: ImportedTransaction, decision: 'book' | 'discard') {
+    void run(
+      [row.id],
+      async () => (await decideImportedDuplicate(row.id, decision)).booking,
+      decision === 'book' ? 'Booked it' : 'Discarded it; a later export will not bring it back',
+    );
+  }
+
+  function reset(row: ImportedTransaction, to: 'ledger' | 'rules') {
+    void run(
+      [row.id],
+      async () => (await resetImportedTransaction(row.id, to)).booking,
+      to === 'ledger' ? 'Rewrote the ledger entry' : 'Classified it by the rules again',
+    );
+  }
+
+  async function classified() {
+    classifying = null;
+    notifySuccess('Saved the classification', NOTICE);
+    await load();
+  }
+
+  async function openRule(row: ImportedTransaction) {
+    if (rules.length === 0) {
+      try {
+        rules = (await getTransactionRules()).rules;
+      } catch {
+        // The editor only uses them to offer the sources and ledgers in use.
+        rules = [];
+      }
+    }
+    ruleDraft = ruleDraftFromRow(row);
+  }
+
+  function ruleSaved(rule: TransactionRule) {
+    ruleDraft = null;
+    rules = [...rules, rule];
+    notifySuccess(`Saved rule ${rule.id}`, NOTICE);
+    offering = rule;
+  }
+
+  async function offerClosed(applied: boolean) {
+    offering = null;
+    if (applied) await load();
+  }
+
+  async function classifyAgain() {
+    requeueing = true;
+    try {
+      const resp = await reclassifyFailedImports();
+      if (resp.requeued === 0) {
+        notifySuccess('No transactions are waiting on the classifier', NOTICE);
+      } else {
+        notifySuccess(
+          `Sent ${resp.requeued} ${resp.requeued === 1 ? 'transaction' : 'transactions'} to the classifier again`,
+          NOTICE,
+        );
+      }
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 409) {
+        notifyWarning(e.message, NOTICE);
+      } else {
+        notifyError(e instanceof Error ? e.message : 'Could not send them again', NOTICE);
+      }
+    } finally {
+      requeueing = false;
+    }
+  }
+</script>
+
+<div class="review-frame">
+  <LoadState
+    {loading}
+    error={loadError}
+    hasData={rows.length > 0}
+    empty={rows.length === 0}
+    onRetry={load}
+  >
+    {#snippet header()}
+      <div class="toolbar control-row review-bar">
+        <span class="caption num">
+          {#if total > rows.length}
+            The first {rows.length} of {total} to review
+          {:else}
+            {total} to review
+          {/if}
+        </span>
+        <Button size="sm" variant="secondary" onclick={classifyAgain} loading={requeueing}
+          >Classify failed rows again</Button
+        >
+      </div>
+    {/snippet}
+    {#snippet emptyState()}
+      <EmptyState actionLabel="Import a file" actionHref="{base}/money/transactions/import">
+        Nothing to review. Imported transactions that need a decision show here.
+      </EmptyState>
+    {/snippet}
+    <ReviewList
+      {rows}
+      {busy}
+      bind:selected
+      onAccept={accept}
+      onChange={(row) => (classifying = row)}
+      onRule={openRule}
+      onDuplicate={decide}
+      onReset={reset}
+    />
+  </LoadState>
+</div>
+
+{#if classifying}
+  <ClassifyDrawer
+    transaction={classifying}
+    {categories}
+    {tags}
+    {ledgers}
+    onSaved={classified}
+    onCancel={() => (classifying = null)}
+    onCategoryCreated={(c) => (categories = [...categories, c])}
+  />
+{/if}
+
+{#if ruleDraft}
+  <TransactionRuleEditor
+    rule={ruleDraft}
+    mode="new"
+    {categories}
+    {tags}
+    {ledgers}
+    {rules}
+    onSaved={ruleSaved}
+    onCancel={() => (ruleDraft = null)}
+    onCategoryCreated={(c) => (categories = [...categories, c])}
+  />
+{/if}
+
+<RuleApplyOffer rule={offering} onClose={offerClosed} />
+
+<style>
+  .review-frame {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+    width: min(1100px, 100%);
+    margin-inline: auto;
+    padding: var(--space-4) var(--space-3);
+  }
+
+  .review-bar {
+    justify-content: space-between;
+  }
+</style>

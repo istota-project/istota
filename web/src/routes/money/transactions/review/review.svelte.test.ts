@@ -1,0 +1,205 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
+import Page from './+page.svelte';
+import {
+  ApiError,
+  acceptImportedTransactions,
+  applyTransactionRule,
+  createTransactionRule,
+  decideImportedDuplicate,
+  getCategories,
+  getImportedTransactions,
+  getLedgers,
+  getTags,
+  getTransactionRuleCoverage,
+  getTransactionRules,
+  previewTransactionRule,
+  reclassifyFailedImports,
+  type ImportedTransaction,
+  type TransactionRule,
+} from '$lib/money/api';
+import { notifySuccess, notifyWarning } from '@minot/ui/stores/notices';
+import {
+  NO_BOOKING,
+  REVIEW_CATEGORIES,
+  REVIEW_TAGS,
+  importedRow,
+} from '$lib/components/money/reviewFixtures';
+
+vi.mock('$app/paths', () => ({ base: '/istota' }));
+vi.mock('$lib/money/api', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('$lib/money/api')>()),
+  acceptImportedTransactions: vi.fn(),
+  applyTransactionRule: vi.fn(),
+  createTransactionRule: vi.fn(),
+  decideImportedDuplicate: vi.fn(),
+  getCategories: vi.fn(),
+  getImportedTransactions: vi.fn(),
+  getLedgers: vi.fn(),
+  getTags: vi.fn(),
+  getTransactionRuleCoverage: vi.fn(),
+  getTransactionRules: vi.fn(),
+  previewTransactionRule: vi.fn(),
+  reclassifyFailedImports: vi.fn(),
+  resetImportedTransaction: vi.fn(),
+}));
+vi.mock('@minot/ui/stores/notices', () => ({
+  notifyError: vi.fn(),
+  notifyInfo: vi.fn(),
+  notifySuccess: vi.fn(),
+  notifyWarning: vi.fn(),
+}));
+
+const CAFE = importedRow({
+  id: 1,
+  description: 'BLUE HERON CAFE 12',
+  review_flags: ['model'],
+  category_id: 1,
+  category_label: 'Food › Groceries',
+  payee: 'Blue Heron Cafe',
+  model: {
+    category_id: 1,
+    tags: [],
+    payee: 'Blue Heron Cafe',
+    keyword: 'BLUE HERON',
+    confidence: 0.82,
+    reason: 'A cafe name',
+  },
+});
+const GROCER = importedRow({
+  id: 3,
+  description: 'CORNER GROCER 114',
+  review_flags: ['possible_duplicate'],
+  duplicate_of: {
+    kind: 'import',
+    id: 2,
+    date: '2026-12-02',
+    description: 'CORNER GROCER',
+    amount: '-12.50',
+  },
+});
+
+function listing(rows: ImportedTransaction[]) {
+  return { status: 'ok', total: rows.length, transactions: rows };
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  vi.mocked(getImportedTransactions).mockResolvedValue(listing([CAFE, GROCER]));
+  vi.mocked(getCategories).mockResolvedValue({ status: 'ok', categories: REVIEW_CATEGORIES });
+  vi.mocked(getTags).mockResolvedValue({ status: 'ok', tags: REVIEW_TAGS });
+  vi.mocked(getLedgers).mockResolvedValue(['main', 'studio']);
+  vi.mocked(getTransactionRules).mockResolvedValue({ status: 'ok', rules: [] });
+  vi.mocked(getTransactionRuleCoverage).mockResolvedValue({
+    status: 'ok',
+    field: 'account',
+    values: [],
+  } as never);
+  vi.mocked(previewTransactionRule).mockResolvedValue({
+    status: 'ok',
+    matched: 1,
+    scanned: 10,
+    examples: [],
+  });
+});
+
+afterEach(async () => {
+  await fireEvent.keyDown(document.body, { key: 'Escape' });
+  cleanup();
+});
+
+describe('Review page', () => {
+  it('reads every flagged row and groups it', async () => {
+    render(Page);
+    expect(await screen.findByText('BLUE HERON CAFE 12')).toBeTruthy();
+    expect(getImportedTransactions).toHaveBeenCalledWith({ flag: 'any', limit: 500 });
+    expect(screen.getByRole('heading', { name: /^Possible duplicates/ })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: /^Classified by the classifier/ })).toBeTruthy();
+    expect(screen.getByText('2 to review')).toBeTruthy();
+  });
+
+  it('accepts a row and reads the queue again, which drops it', async () => {
+    vi.mocked(acceptImportedTransactions).mockResolvedValue({
+      status: 'ok',
+      transactions: [CAFE],
+      booking: NO_BOOKING,
+    });
+    render(Page);
+    await screen.findByText('BLUE HERON CAFE 12');
+    vi.mocked(getImportedTransactions).mockResolvedValue(listing([GROCER]));
+    await fireEvent.click(screen.getByRole('button', { name: 'Accept' }));
+    await waitFor(() => expect(screen.queryByText('BLUE HERON CAFE 12')).toBeNull());
+    expect(acceptImportedTransactions).toHaveBeenCalledWith(1, undefined);
+    expect(notifySuccess).toHaveBeenCalledWith('Accepted 1 transaction', expect.anything());
+  });
+
+  it('discards a possible duplicate', async () => {
+    vi.mocked(decideImportedDuplicate).mockResolvedValue({
+      status: 'ok',
+      transaction: GROCER,
+      booking: NO_BOOKING,
+    });
+    render(Page);
+    await screen.findByText('CORNER GROCER 114');
+    await fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
+    await waitFor(() => expect(decideImportedDuplicate).toHaveBeenCalledWith(3, 'discard'));
+  });
+
+  it('opens the rule editor prefilled from the row, then offers to apply the saved rule', async () => {
+    const saved = { id: 77, name: '', source: 'fidelity-fullview-csv' } as TransactionRule;
+    vi.mocked(createTransactionRule).mockResolvedValue({ status: 'ok', rule: saved });
+    vi.mocked(applyTransactionRule).mockResolvedValue({
+      status: 'ok',
+      rule_id: 77,
+      dry_run: true,
+      in_scope: 4,
+      changed: 3,
+      changes: [],
+      booking: null,
+    });
+    render(Page);
+    await screen.findByText('BLUE HERON CAFE 12');
+    await fireEvent.keyDown(screen.getByLabelText('More for BLUE HERON CAFE 12'), {
+      key: 'Enter',
+    });
+    await fireEvent.click(await screen.findByRole('menuitem', { name: 'Always do this…' }));
+    const editor = await screen.findByRole('dialog', { name: 'New transaction rule' });
+    expect((within(editor).getByLabelText('Keyword') as HTMLInputElement).value).toBe('BLUE HERON');
+    await fireEvent.click(within(editor).getByRole('button', { name: 'Save rule' }));
+    await waitFor(() => expect(createTransactionRule).toHaveBeenCalled());
+    const sent = vi.mocked(createTransactionRule).mock.calls[0][0];
+    expect(sent.source).toBe('fidelity-fullview-csv');
+    expect(sent.actions).toEqual(
+      expect.arrayContaining([
+        { type: 'rename', payee: 'Blue Heron Cafe' },
+        { type: 'category', category_id: 1 },
+      ]),
+    );
+    expect(await screen.findByText(/Apply to 3 imported transactions\?/)).toBeTruthy();
+    expect(applyTransactionRule).toHaveBeenCalledWith(77, { dryRun: true });
+  });
+
+  it('says when the classifier is off rather than failing', async () => {
+    vi.mocked(reclassifyFailedImports).mockRejectedValue(
+      new ApiError(409, { status: 'error', error: 'the classifier is switched off' }),
+    );
+    render(Page);
+    await screen.findByText('BLUE HERON CAFE 12');
+    await fireEvent.click(screen.getByRole('button', { name: 'Classify failed rows again' }));
+    await waitFor(() =>
+      expect(notifyWarning).toHaveBeenCalledWith(
+        'the classifier is switched off',
+        expect.anything(),
+      ),
+    );
+  });
+
+  it('says there is nothing to review', async () => {
+    vi.mocked(getImportedTransactions).mockResolvedValue(listing([]));
+    render(Page);
+    expect(await screen.findByText(/Nothing to review/)).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Import a file' }).getAttribute('href')).toBe(
+      '/istota/money/transactions/import',
+    );
+  });
+});

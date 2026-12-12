@@ -21,6 +21,7 @@ vi.mock('$lib/money/api', async (original) => ({
   getAccounts: vi.fn(),
   getTransactions: vi.fn(),
   getPostings: vi.fn(),
+  getImportedSummary: vi.fn(async () => ({ status: 'ok', counts: { total: 0 } })),
 }));
 
 import { getAccounts, getTransactions, getPostings } from '$lib/money/api';
