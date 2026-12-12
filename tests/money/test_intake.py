@@ -2895,6 +2895,38 @@ class TestApplySourceChanges:
         assert apply_changes(db_path, kept).missing == 1
         assert flags(db_path, ids["inside"]) == ["source_missing"]
 
+    def test_a_row_skipped_for_the_user_is_not_raised_as_changed(self, db_path):
+        """A row the system skipped on the user's behalf (an out-of-range
+        mapping, a removed duplicate) is `user` only by that skip."""
+        map_monarch(db_path)
+        ingest(db_path, monarch_rows(
+            monarch_payload("m-1", date="2026-11-10"),
+            monarch_payload("m-2", date="2026-11-12", amount=-8.0, account_id=OTHER_CARD_ID),
+        ))
+        ids = {r["source_id"]: r["id"] for r in stored(db_path)}
+        # Mapped from a date after it: the row is skipped for the user.
+        config_store.create_import_account(
+            db_path, source=MONARCH, source_account=OTHER_CARD_ID, label="Other Card",
+            ledgers={"household": HOUSEHOLD_CONTRA}, starts_on="2026-12-01",
+        )
+        with get_db(db_path) as conn:
+            intake.rebook_unmapped(conn, **booking_config(db_path))
+        assert (row(db_path, ids["m-2"])["skip"], row(db_path, ids["m-2"])["class_method"]) == (
+            1, "user",
+        )
+        update_row(db_path, ids["m-1"], skip=1, class_method="user")
+        changed = monarch_rows(
+            monarch_payload("m-1", date="2026-11-10", notes="Split in Monarch"),
+            monarch_payload("m-2", date="2026-11-12", amount=-8.0, account_id=OTHER_CARD_ID,
+                            notes="Renamed"),
+        )
+        result = apply_changes(db_path, changed)
+        assert result.changed == 2
+        assert result.source_changed == 0
+        for txn_id in ids.values():
+            assert "source_changed" not in flags(db_path, txn_id)
+        assert row(db_path, ids["m-1"])["src_notes"] == "Split in Monarch"
+
     def test_a_row_absent_from_one_fetch_only_is_never_flagged(self, db_path):
         map_monarch(db_path)
         both = monarch_rows(

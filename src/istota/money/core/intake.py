@@ -3576,7 +3576,10 @@ def _plan_source_change(
         if pending:
             sets["model_state"] = "pending"
 
-    reasons: list[dict] = [{"reason": "user_classified"}] if user else []
+    # A skipped row is `user` whether the user skipped it or the system did on
+    # their behalf (a removed duplicate, a mapping that starts after it); either
+    # way it books nowhere, so a change to it alone is nothing to review.
+    reasons: list[dict] = [{"reason": "user_classified"}] if user and not row["skip"] else []
     entry_moved = any(name in changes for name in _ENTRY_FIELDS)
     old_cls, new_cls = _row_classification(row), _row_classification(updated)
     old_txn, new_txn = _row_txn(row), _row_txn(updated)
