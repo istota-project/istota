@@ -61,11 +61,13 @@ istota-skill money sync-monarch [--dry-run] [--ledger NAME] [--no-match-invoices
 istota-skill money monarch-category-map list (--global | --profile NAME)
 istota-skill money monarch-category-map set (--global | --profile NAME) --category "Internet Services (Reimbursed)" --account Expenses:Internet-Services
 
-# The rules behind that map: what an import posts to, for every source
-istota-skill money transaction-rules list [--ledger NAME] [--source monarch-api] [--enabled-only]
-istota-skill money transaction-rules set --ledger personal --source monarch-api --field category --match-value "Software" --action posting_account --target Expenses:Business:Software
-istota-skill money transaction-rules set --id 7 --target Expenses:Business:Tools
-istota-skill money transaction-rules test --ledger personal --source monarch-api [--category NAME] [--account NAME] [--payee NAME] [--notes TEXT] [--tag TAG]
+# The rules that classify every import, and the categories they classify into
+istota-skill money transaction-rules list [--source monarch-api] [--origin user] [--search TEXT] [--enabled-only]
+istota-skill money transaction-rules set --source "" --when description:contains:GITHUB --then rename:GitHub --then "category:Business › Software" --then tags:business
+istota-skill money transaction-rules set --id 7 --then book:business:posting:Expenses:Business:Tools
+istota-skill money transaction-rules delete --id 7
+istota-skill money transaction-rules test --ledger personal --source monarch-api [--description TEXT] [--payee NAME] [--category NAME] [--subcategory NAME] [--type TYPE] [--account NAME] [--notes TEXT] [--amount -12.00] [--tag TAG]
+istota-skill money categories list [--active-only]
 
 # Import from CSV
 istota-skill money import-csv /path/to/export.csv --account Assets:Bank:Checking [--tag TAG] [--exclude-tag TAG] [--ledger NAME]
@@ -76,7 +78,7 @@ istota-skill money run-scheduled [--dry-run] [--skip-monarch] [--no-match-invoic
 
 All output is JSON with `status: ok|error`.
 
-**Concurrency rule:** mutation commands (`add-transaction`, `edit-transaction`, `backfill-ids`, `sync-monarch`, `import-csv`, `run-scheduled`, `work add/update/remove`, `invoice generate/paid/unpaid/void/record-void/create`, `monarch-category-map set`, `transaction-rules set`, `tax pattern add/remove`, `portfolio import/delete-snapshot/classify/unclassify`, and `portfolio accounts` when it carries a `--set-*`/`--exclude`/`--include` flag) must be called sequentially, never in parallel. Running concurrent writes causes duplicate entries and race conditions. Read-only commands (`list`, `check`, `balances`, `query`, `report`, `lots`, `wash-sales`, `work list`, `work export`, `invoice list`, `monarch-category-map list`, `tax pattern list`, `transaction-rules list/test`, `portfolio snapshots/summary/history/diff/symbol/classifications`, and bare `portfolio accounts`) are safe to parallelize.
+**Concurrency rule:** mutation commands (`add-transaction`, `edit-transaction`, `backfill-ids`, `sync-monarch`, `import-csv`, `run-scheduled`, `work add/update/remove`, `invoice generate/paid/unpaid/void/record-void/create`, `monarch-category-map set`, `transaction-rules set/delete`, `tax pattern add/remove`, `portfolio import/delete-snapshot/classify/unclassify`, and `portfolio accounts` when it carries a `--set-*`/`--exclude`/`--include` flag) must be called sequentially, never in parallel. Running concurrent writes causes duplicate entries and race conditions. Read-only commands (`list`, `check`, `balances`, `query`, `report`, `lots`, `wash-sales`, `work list`, `work export`, `invoice list`, `monarch-category-map list`, `tax pattern list`, `transaction-rules list/test`, `categories list`, `portfolio snapshots/summary/history/diff/symbol/classifications`, and bare `portfolio accounts`) are safe to parallelize.
 
 ## Adding transactions
 
@@ -101,38 +103,35 @@ The scope flag is required. `--global` is the map every profile falls back to; `
 
 Setting a mapping does not move transactions already in the ledger. Correct those with `edit-transaction`, which stamps `edited:` so the next sync leaves them alone.
 
-**The category map is one view of the transaction rules**, not a store of its own. `monarch-category-map` reads and writes the subset that fits a flat category-to-account dict; `transaction-rules` is the whole thing. Both surfaces stay, so keep using the map for a plain category mapping: it is shorter to type and it is what the entries above describe.
+**The category map is one view of the transaction rules**, not a store of its own. `monarch-category-map` reads and writes the rules that have one condition and one account; `transaction-rules` is the whole thing. A plain category mapping is still shorter to type through the map.
 
-## Transaction rules
+## Transaction rules and categories
 
-A rule says: in this scope, when this field matches this value, do this. It is what decides the two accounts an imported transaction posts to, for every source rather than for Monarch alone, so a CSV import and an API sync of the same transaction now resolve the same way.
+Rules classify every imported transaction into a category, and the category decides the account. A rule has one or more conditions, all of which must match, and one or more actions. It applies to every source unless it names one, so a CSV import and an API sync of the same transaction classify the same way.
 
 ```bash
-istota-skill money transaction-rules list --ledger personal --source monarch-api
-istota-skill money transaction-rules set --ledger personal --source monarch-api \
-  --field category --match-value "Software" \
-  --action posting_account --target Expenses:Business:Software
-istota-skill money transaction-rules test --ledger personal --source monarch-api --category Software
+istota-skill money categories list
+istota-skill money transaction-rules list --origin user
+istota-skill money transaction-rules set --source "" \
+  --when description:contains:GITHUB --when amount:gt:5 \
+  --then rename:GitHub --then "category:Business › Software" --then tags:business
+istota-skill money transaction-rules test --ledger personal --source monarch-api \
+  --description "GITHUB INC 4471" --amount -12.00
 ```
 
-**Scope** is `--ledger` and `--source`, and both must be sent on a create. `''` is a legal value on either and means "any", so an omitted one would be a rule applying everywhere. The widest scope has to be chosen rather than arrived at by saying nothing. `--source` is an importer name: `monarch-api` for a sync, `monarch-csv` for a file import.
+**Conditions** are `--when FIELD:OP:VALUE`, repeatable. Text fields are `description` (the original statement text), `payee`, `category`, `subcategory`, `type`, `account`, `notes` and `tag` (any of the transaction's tags), with `exact` (case-sensitive), `iexact`, `contains` or `starts_with`. `amount` compares the absolute value with `eq`, `gt`, `gte`, `lt`, `lte`, or `between` written `amount:between:10..50`; `direction:is:debit` or `direction:is:credit` gives the sign. Conditions always see the source's values, never another rule's rename.
 
-**Match** is `--field` (`category`, `account`, `payee`, `notes`, `tag`), `--match-value`, and `--match-kind`: `iexact` (case-insensitive equality, the default), `exact`, or `contains` (case-insensitive substring). A `tag` rule matches if any of the transaction's tags do.
+**Actions** are `--then`, repeatable: `rename:PAYEE`, `category:LABEL`, `tags:A,B`, `notes:TEXT` (the entry's narration), `skip` (not booked anywhere), `skip:LEDGER` (not booked into that ledger), and `book:[LEDGER:]posting|contra:ACCOUNT`, an explicit account that beats the category's. A category is named by its label from `categories list`, `Group › Name` (`>` works for `›`), or by its name alone when only one category has it; an ambiguous name is refused with the ids it could mean. A tag that does not exist yet is created. An account must be one beancount accepts, as for the category map.
 
-**Action** is `--action` with `--target`: `posting_account` and `contra_account` each name a beancount account, and `skip` takes no target and drops the transaction from the import.
+**Order** is `--priority`, lower first, 100 by default. One pass runs over the rules, and each slot (payee, category, narration, each ledger's skip and accounts) is taken by the first rule that matches. Tags are the exception: every matching rule's tags are added. A `skip` everywhere ends the pass. `list` returns rules in evaluation order. With no category and no `book`, the posting account falls back to `Expenses:Uncategorized:<slug>`, and the contra account to the profile's default account (or the CSV import's `--account`).
 
-**Order** is `--priority`, lower first, 100 by default. One pass runs over the rules in scope and each action slot is filled by the first rule that matches it, so one transaction can take its posting account from one rule and its contra account from another. A matching `skip` ends the pass. Nothing is ranked implicitly: a `contains` rule does not lose to an `exact` one, and a rule written for one ledger does not beat an any-ledger rule. The number is the whole ordering story, and `list` returns rules in the order they are evaluated.
+**Source** must be sent on a create: `--source ""` is any source, `monarch-api` a sync, `monarch-csv` a file import. The widest scope has to be chosen rather than arrived at by saying nothing.
 
-An unfilled slot falls back to what the importer did before rules existed: `Expenses:Uncategorized:<slug>` for the posting account, and the profile's default account (or the CSV import's `--account`) for the contra account.
+`set` creates a rule, or changes one when given `--id`. On a change, `--when` replaces every condition, `--then` replaces every action, and anything not named keeps its value. A second rule with the same source and conditions is refused, naming the existing rule's id: pass it as `--id` to add the action there. A refused clause is named by position (`--then 2: ...`). `delete --id N` removes a rule; prefer `set --id N --disable` when the user may want it back.
 
-`set` creates a rule, or changes one when given `--id`. A second create for a scope, match and action that already has a rule is refused, and the refusal names that rule's id: pass it back as `--id` to change the rule rather than adding a second one beside it. Ids come from `list`. There is no delete verb here; removing a rule is an operator command (`istota money rules remove`).
+`test` classifies a transaction you describe, books it for `--ledger`, and returns the classification, the two accounts (`booking` is null when the transaction is skipped in that ledger, `contra` null when the import's own fallback applies) and a trace of every rule considered, including the ones whose slot another rule had already taken. It imports nothing. Use it before a sync when a rule is not behaving as expected.
 
-Pass a scope to `list`. With neither `--ledger` nor `--source` it returns every rule in the table, which on a stock deployment is around fifty shipped defaults before any of the user's own.
-
-`test` resolves a transaction you describe on the command line and reports what the rules would do with it, without importing anything. Use it before a sync when a mapping is not behaving as expected. It scores against enabled rules only, and `hits` names the rules that filled each slot. The ordered trace of every rule considered, including the ones that matched a slot another rule had already taken, is in the web settings section under Transactions; from here, read `list` alongside `hits`.
-
-Rules the user wrote in the browser, rules migrated from the old Monarch maps and the shipped default map are all rows in the same table, distinguished by `origin` (`user`, `migrated`, `seed`). Rules written here are `user` rules. Editing a rule does not move transactions already in a ledger. Correct those with `edit-transaction`.
-
+Rules the user wrote, rules migrated from the old Monarch maps and the shipped category rules are distinguished by `origin` (`user`, `migrated`, `seed`). Rules written here are `user` rules. Editing a rule or a category does not move transactions already in a ledger. Correct those with `edit-transaction`.
 
 ## Invoice commands
 

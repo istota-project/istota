@@ -65,18 +65,23 @@ def parse_monarch_csv(
             except ValueError:
                 continue
 
+            merchant = (row.get("Merchant") or "").strip()
+            # Not in `MONARCH_CSV_COLUMNS`, so a file can lack it; the
+            # merchant stands in, as on the API path.
+            statement = (row.get("Original Statement") or "").strip()
             transactions.append(NormalizedTransaction(
                 date=txn_date,
                 amount=amount,
-                payee=row.get("Merchant", "").strip(),
+                payee=merchant,
                 category=row.get("Category", "").strip(),
                 account_name=row.get("Account", "").strip(),
                 notes=row.get("Notes", "").strip(),
                 tags=tags,
                 raw={
-                    "original_statement": row.get("Original Statement", "").strip(),
+                    "original_statement": statement,
                     "owner": row.get("Owner", "").strip(),
                 },
+                description=statement or merchant,
             ))
 
     return transactions

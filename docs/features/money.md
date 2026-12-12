@@ -36,27 +36,32 @@ Imports are content-hash deduped, so re-running one is safe.
 
 ### Transaction rules
 
-Which accounts an imported transaction posts to is decided by one ordered rule table, shared by every importer. A rule matches one field of the normalized transaction (`category`, `account`, `payee`, `notes` or `tag`) by `exact`, `iexact` (the default, case-insensitive equality) or `contains`, and fills one action slot: `posting_account`, `contra_account`, or `skip` to drop the transaction outright. Scope is a ledger and a source (`monarch-api`, a CSV import); `''` in either column means "any", which is why both have to be typed rather than defaulted into on a write.
+An imported transaction is classified once, by one ordered rule table shared by every importer, and then booked into its ledger. A rule has one or more conditions, all of which must match, and one or more actions. Conditions read the source's values: `description` (the original statement text), `payee`, `category`, `subcategory`, `type`, `account`, `notes` and `tag`, compared by `exact`, `iexact`, `contains` or `starts_with`, plus `amount` (the absolute value, `eq`, `gt`, `gte`, `lt`, `lte` or `between`) and `direction` (`debit` or `credit`). Actions rename the payee, set a category, add tags, set the narration, skip the transaction everywhere or in one ledger, or `book` an explicit account for one ledger or all of them. A rule's `source` (`monarch-api`, `monarch-csv`) is `''` for any source, which is why it has to be typed rather than defaulted into on a write.
 
-`priority` alone decides order — lower first, 100 by default. A single pass runs over the rules in scope and each slot is filled by the first rule that matches it, so one transaction can take its posting account from one rule and its contra account from another; a matching `skip` ends the pass. Nothing is ranked implicitly: a `contains` rule does not lose to an `exact` one. An unfilled slot falls back to what the importer did before rules existed — `Expenses:Uncategorized:<slug>` for the posting account, the profile's default account (or the CSV import's `--account`) for the contra account.
+`priority` alone decides order, lower first, 100 by default. One pass runs over the rules and each slot (payee, category, notes, each ledger's skip and booked accounts) is filled by the first rule that matches it. Tags are the exception: every matching rule's tags are added. A skip everywhere ends the pass. A category books to its own account, or to its account for that ledger; a `book` action beats the category. With neither, the posting account falls back to `Expenses:Uncategorized:<slug>`, and the contra account to the profile's default account (or the CSV import's `--account`). Tags are written onto the entry as `#tag`, and an account the ledger has not opened gets an `open` directive in the same append.
 
-The old Monarch category map, account map and exclude-tag filters are views over the same table, and keep working; `monarch-category-map` is still the shorter thing to type for a plain category-to-account mapping. Rules carry an `origin` of `user`, `migrated` or `seed` so a hand-written rule is distinguishable from a migrated map entry or the shipped default.
+Categories are a list of their own: a name, an optional group (the label reads `Group › Name`), a kind (`expense`, `income` or `transfer`), a default account and optional per-ledger accounts. A category a rule names can be archived but not deleted, and so can a tag. The old Monarch category map, account map and exclude-tag filters are views over the rules with one condition and one `book` or `skip` action, and keep working. Rules carry an `origin` of `user`, `migrated` or `seed`.
 
-Edit them in the money settings page under **Transactions**, which also shows what recent imports matched and what fell through, or from the CLI:
+Edit them in the money settings page under **Transactions**, which also shows what recent imports matched and what fell through, or from the CLI. `--when` and `--then` repeat, one condition or action each:
 
 ```bash
-istota money rules list   -u USER [--ledger NAME] [--source monarch-api] [--enabled-only]
-istota money rules add    -u USER --ledger personal --source monarch-api \
-                          --field category --match-value "Software" \
-                          --action posting_account --target Expenses:Business:Software
-istota money rules update -u USER --id 7 --target Expenses:Business:Tools
+istota money rules list   -u USER [--source monarch-api] [--origin user] [--search TEXT] [--enabled-only]
+istota money rules add    -u USER --source "" \
+                          --when description:contains:GITHUB \
+                          --then rename:GitHub --then "category:Business › Software" --then tags:business
+istota money rules update -u USER --id 7 --then book:business:posting:Expenses:Business:Tools
 istota money rules remove -u USER --id 7
-istota money rules test   -u USER --ledger personal --source monarch-api --category Software
+istota money rules test   -u USER --ledger personal --source monarch-api --description "GITHUB INC" --amount -12.00
+
+istota money categories list|add|update|archive -u USER ...
+istota money tags list|add|remove -u USER ...
 ```
 
-`test` resolves a transaction you describe on the command line against the stored rules and reports what they would do with it, importing nothing. It refuses on a deployment where the one-time migration from the legacy maps has not completed, since a preview drawn from the table would describe behaviour the deployment does not have. Editing a rule does not move transactions already in a ledger — correct those with `edit-transaction`.
+A `--when` clause is `FIELD:OP:VALUE` (`amount:between:10..50` for a range). A `--then` clause is `skip[:LEDGER]`, `rename:PAYEE`, `category:LABEL`, `notes:TEXT`, `tags:A,B` or `book:[LEDGER:]posting|contra:ACCOUNT`. A category is named by its label, or by its name alone when only one category has it; `>` works for `›`. On `update`, `--when` replaces every condition and `--then` every action, and anything not named keeps its value. A malformed clause exits 2 with a message naming it by position (`--then 2: ...`), and no message repeats a value.
 
-The agent-side surface is `istota-skill money transaction-rules list|set|test`; it has no delete verb, so removing a rule is an operator command.
+`test` classifies a transaction you describe on the command line, books it for the ledger, and prints the classification, the accounts and the per-rule trace, importing nothing. It refuses before the rules migration has run, since imports still use the old engine then. Editing a rule or a category's account does not move transactions already in a ledger; correct those with `edit-transaction`.
+
+The agent-side surface is `istota-skill money transaction-rules list|set|test|delete`, with the same `--when` / `--then` grammar, and `istota-skill money categories list`.
 
 ### Settling invoices from the feed
 

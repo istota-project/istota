@@ -467,6 +467,8 @@ istota money service <add|update|remove|list> ...
 istota money tax     <set|rates|schedule|pattern> ...   # rates and schedule: set|remove|list; pattern: add|remove|list
 istota money monarch <profile|account-map|category-map|tag-filter> ...
 istota money rules   <list|add|update|remove|test> ...
+istota money categories <list|add|update|archive> ...
+istota money tags    <list|add|remove> ...
 ```
 
 `tax set` takes `--state CA` (or `--state ""` for no state tax) alongside `--filing-status` and `--tax-year`. `--filing-status` is one of `single`, `mfj` (married filing jointly), `mfs` (married filing separately) or `hoh` (head of household), here and on `tax schedule set|remove`.
@@ -522,7 +524,7 @@ istota money tax schedule list -u USER
 
 `istota money tax set --state` is validated against the jurisdiction registry — a typo'd code would otherwise store fine and resolve to nothing forever.
 
-`rules` is the operator surface over the transaction rules every importer resolves against — the table the three `monarch` map groups are dict views of. `--ledger` and `--source` are required on `add` and `test`: both columns default to `''` and the engine reads `''` as "any", so an omitted ledger would be a rule silently applying everywhere. `remove` takes an id from `list`, and is the only delete path — the agent-side `transaction-rules` verbs have none. `test` resolves a transaction given on the command line and prints what the rules would do with it without importing anything; it refuses outright where the one-time migration from the legacy maps has not completed. Hard errors exit 2, matching every other verb in this CLI. See [Money](../features/money.md#transaction-rules).
+`rules` is the operator surface over the transaction rules every importer classifies with, the table the three `monarch` map groups are dict views of. `add` and `update` take repeatable `--when FIELD:OP:VALUE` conditions and `--then TYPE[:ARG]` actions, for example `--when description:contains:GITHUB --then "category:Business › Software" --then tags:business --then rename:GitHub`. `--source` is required on `add` (`''` is any source, so it has to be typed), and `--ledger` and `--source` on `test`. On `update`, `--when` replaces every condition and `--then` every action. A malformed clause is refused naming it by position, and an ambiguous category label lists the ids it could mean. `test` classifies and books a transaction given on the command line and prints the classification, the accounts and the trace, importing nothing; it refuses before the rules migration has run. `categories list|add|update|archive` and `tags list|add|remove` manage what rules classify into and the tags they write. Hard errors exit 2, matching every other verb in this CLI. See [Money](../features/money.md#transaction-rules).
 
 ### Interactive REPL
 

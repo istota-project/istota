@@ -22,6 +22,8 @@ function value(overrides: Partial<RuleCoverageValue> = {}): RuleCoverageValue {
     count: 12,
     last_seen: '2026-08-30',
     posted_account: 'Expenses:Business:Software',
+    category_id: null,
+    category_label: null,
     ...overrides,
   };
 }
@@ -53,6 +55,17 @@ async function mount(
 }
 
 describe('TransactionRuleCoverageCard', () => {
+  it('names the category a value was classified into, beside its account', async () => {
+    await mount([
+      value({ value: 'Software', category_id: 4, category_label: 'Business › Software' }),
+      value({ value: 'Widgets', posted_account: 'Expenses:Uncategorized:Widgets' }),
+    ]);
+    const row = screen.getByText('Software').closest('li')!;
+    expect(row.textContent).toContain('Business › Software');
+    expect(row.textContent).toContain('Expenses:Business:Software');
+    expect(screen.getByText('Widgets').closest('li')!.textContent).not.toContain('›');
+  });
+
   it('sorts the rows falling through to Uncategorized first', async () => {
     // The endpoint orders by count, which buries the short tail of values no
     // rule covers — and that tail is the list this card exists to shorten.

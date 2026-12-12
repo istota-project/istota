@@ -885,12 +885,11 @@ class TestMonarchCategoryMap:
 
 
 class TestTransactionRules:
-    """The model-facing front end over `transaction_rules`.
+    """The model-facing front end over the v2 rules.
 
-    Three verbs where the operator CLI has five: `list` and `test` read, `set`
-    writes. There is no delete, matching `monarch-category-map`, where
-    removing an entry is an operator command — a rule the model can delete is
-    a `skip` the model can quietly stop applying.
+    `list` and `test` read, `set` and `delete` write. `set` takes the same
+    `--when` / `--then` grammar as `istota money rules`, from the same parser,
+    so a refusal names the clause by position on both surfaces.
 
     The scope is always the task's own user. `MONEY_USER` is set by the
     framework from the task's user_id and no verb takes a user as an argument.
@@ -929,248 +928,199 @@ class TestTransactionRules:
         return _run
 
     def _user_rules(self, run):
-        body, _ = run(["transaction-rules", "list"])
-        return [r for r in body["rules"] if r["origin"] == "user"]
+        body, _ = run(["transaction-rules", "list", "--origin", "user"])
+        return body["rules"]
 
     SET = [
-        "transaction-rules", "set", "--ledger", "personal",
-        "--source", "monarch-api", "--field", "category",
-        "--match-value", "Software", "--action", "posting_account",
-        "--target", "Expenses:Biz:Software",
+        "transaction-rules", "set", "--source", "monarch-api",
+        "--when", "description:contains:GITHUB",
+        "--then", "rename:GitHub",
+        "--then", "category:Food › Groceries",
+        "--then", "tags:business",
     ]
 
-    def test_set_then_list(self, run):
-        body, code = run(self.SET)
-        assert code == 0
-        assert body["status"] == "ok"
-        assert body["state"] == "created"
-        rule_id = body["rule"]["id"]
+    def test_set_then_list(self, run, ctx):
+        from istota.money import config_store
 
-        body, code = run([
-            "transaction-rules", "list",
-            "--ledger", "personal", "--source", "monarch-api",
-        ])
-        assert code == 0
-        assert [r["id"] for r in body["rules"]] == [rule_id]
-        assert body["rules"][0]["target"] == "Expenses:Biz:Software"
+        body, code = run(self.SET)
+        assert code == 0, body
+        assert body["state"] == "created"
+        rule = body["rule"]
+        groceries = next(
+            c["id"] for c in config_store.list_categories(ctx.db_path)
+            if c["label"] == "Food › Groceries"
+        )
+        assert rule["conditions"] == [
+            {"field": "description", "op": "contains", "value": "GITHUB"},
+        ]
+        assert rule["actions"] == [
+            {"type": "rename", "payee": "GitHub"},
+            {"type": "category", "category_id": groceries},
+            {"type": "tags", "add": ["business"]},
+        ]
+        assert [r["id"] for r in self._user_rules(run)] == [rule["id"]]
 
     def test_a_rule_the_model_writes_is_a_user_rule(self, run):
-        """`origin` is not an argument. The store reserves `seed` for the
-        shipped set and a caller claiming it wedges every later map write in
-        that scope, so the surface offers no way to say anything else."""
         body, _ = run(self.SET)
         assert body["rule"]["origin"] == "user"
 
-    def test_the_scope_must_be_sent_rather_than_defaulted_into(self, run):
-        """Both columns default to `''`, which the engine reads as "any", so
-        an omitted ledger is a rule the model wrote for every ledger and every
-        source at once.
-
-        Not argparse's refusal, and it cannot be: `--id` makes the scope
-        conditional, since a `set` naming a stored rule leaves the scope
-        somebody already chose alone. So it is the verb's own check, and it
-        answers in the envelope every other skill error uses.
-        """
-        body, code = run([a for a in self.SET if a not in ("--ledger", "personal")])
+    def test_the_source_must_be_sent_rather_than_defaulted_into(self, run):
+        """`''` is "any source". Not argparse's refusal, since `--id` makes the
+        source conditional, so it is the verb's own check in the envelope."""
+        body, code = run([a for a in self.SET if a not in ("--source", "monarch-api")])
         assert code == 1
-        assert "--ledger" in body["error"]
+        assert "--source" in body["error"]
         assert self._user_rules(run) == []
 
-    def test_a_set_naming_a_stored_rule_needs_no_scope(self, run):
+    def test_a_malformed_clause_is_named_by_position(self, run):
+        body, code = run([
+            "transaction-rules", "set", "--source", "",
+            "--when", "description:contains:GITHUB",
+            "--then", "rename:GitHub", "--then", "book:somewhere",
+        ])
+        assert code == 1
+        assert body["error"].startswith("--then 2:")
+        assert "somewhere" not in body["error"]
+
+    def test_an_ambiguous_category_names_the_candidates(self, run):
+        body, code = run([
+            "transaction-rules", "set", "--source", "",
+            "--when", "description:contains:POLICY", "--then", "category:Insurance",
+        ])
+        assert code == 1
+        assert "--then 1:" in body["error"]
+        assert "Group › Name" in body["error"]
+
+    def test_set_with_an_id_replaces_only_what_it_names(self, run):
+        created, _ = run(self.SET)
+        rule = created["rule"]
+        body, code = run([
+            "transaction-rules", "set", "--id", str(rule["id"]),
+            "--priority", "50", "--then", "notes:Hosting",
+        ])
+        assert code == 0, body
+        assert body["state"] == "updated"
+        assert body["rule"]["priority"] == 50
+        assert body["rule"]["actions"] == [{"type": "notes", "notes": "Hosting"}]
+        assert body["rule"]["conditions"] == rule["conditions"]
+        assert body["rule"]["source"] == "monarch-api"
+
+    def test_set_keeps_a_falsy_value_the_argv_named(self, run):
         created, _ = run(self.SET)
         body, code = run([
             "transaction-rules", "set", "--id", str(created["rule"]["id"]),
-            "--priority", "50",
+            "--source", "", "--priority", "0",
         ])
         assert code == 0
-        assert body["rule"]["ledger"] == "personal"
-        assert body["rule"]["priority"] == 50
+        assert (body["rule"]["source"], body["rule"]["priority"]) == ("", 0)
 
-    def test_set_with_an_id_updates_the_named_rule(self, run):
-        body, _ = run(self.SET)
-        rule_id = body["rule"]["id"]
-        body, code = run([
-            "transaction-rules", "set", "--id", str(rule_id),
-            "--target", "Expenses:Biz:Tools",
-        ])
+    def test_set_can_switch_a_rule_off_and_back_on(self, run):
+        created, _ = run(self.SET)
+        rule_id = created["rule"]["id"]
+        run(["transaction-rules", "set", "--source", "monarch-api",
+             "--when", "payee:iexact:Hosting Co", "--then", "notes:Hosting"])
+
+        body, code = run(["transaction-rules", "set", "--id", str(rule_id), "--disable"])
         assert code == 0
-        assert body["state"] == "updated"
-        assert body["rule"]["target"] == "Expenses:Biz:Tools"
-        assert body["rule"]["match_value"] == "Software"
+        assert body["rule"]["enabled"] is False
+
+        body, _ = run(["transaction-rules", "list", "--origin", "user", "--enabled-only"])
+        assert [r["conditions"][0]["value"] for r in body["rules"]] == ["Hosting Co"]
+
+        body, _ = run(["transaction-rules", "set", "--id", str(rule_id), "--enable"])
+        assert body["rule"]["enabled"] is True
 
     def test_set_with_an_id_that_is_not_there(self, run):
         body, code = run([
-            "transaction-rules", "set", "--id", "4242",
-            "--target", "Expenses:X",
+            "transaction-rules", "set", "--id", "4242", "--then", "notes:X",
         ])
         assert code == 1
-        assert body["status"] == "error"
         assert "4242" in body["error"]
 
     def test_a_duplicate_names_the_id_to_update_and_not_the_value(self, run):
-        """The whole loop the model has to be able to walk: a second `set` for
-        a scope, match and action already written is refused, and the refusal
-        carries the id the model then passes to `--id`."""
+        """The loop the model has to be able to walk: a second `set` with the
+        same conditions is refused with the id to pass to `--id`."""
         first, _ = run(self.SET)
-        body, code = run(self.SET[:-1] + ["Expenses:Somewhere:Else"])
+        body, code = run([
+            "transaction-rules", "set", "--source", "monarch-api",
+            "--when", "description:contains:GITHUB", "--then", "notes:Other",
+        ])
         assert code == 1
         assert f"id {first['rule']['id']}" in body["error"]
-        assert "Software" not in body["error"]
-        assert "Expenses:Somewhere:Else" not in body["error"]
-
-        body, code = run([
-            "transaction-rules", "set", "--id", str(first["rule"]["id"]),
-            "--target", "Expenses:Somewhere:Else",
-        ])
-        assert code == 0
+        assert "GITHUB" not in body["error"]
 
     def test_a_bad_account_is_refused_without_echoing_it(self, run):
-        """A skill error reaches the model's context and a Talk room, so a
-        validation message names the field and the constraint rather than the
-        user's own financial data."""
-        body, code = run(self.SET[:-1] + ["expenses:nope"])
+        body, code = run([
+            "transaction-rules", "set", "--source", "",
+            "--when", "description:contains:GITHUB",
+            "--then", "book:posting:expenses:nope",
+        ])
         assert code == 1
-        assert "target" in body["error"]
+        assert "--then 1:" in body["error"]
         assert "expenses:nope" not in body["error"]
 
-    def test_an_over_long_match_value_is_refused_without_echoing_it(self, run):
-        value = "x" * 400
-        argv = list(self.SET)
-        argv[argv.index("Software")] = value
-        body, code = run(argv)
-        assert code == 1
-        assert "match_value" in body["error"]
-        assert value not in body["error"]
+    def test_delete_then_delete_again(self, run):
+        created, _ = run(self.SET)
+        rule_id = created["rule"]["id"]
+        body, code = run(["transaction-rules", "delete", "--id", str(rule_id)])
+        assert code == 0
+        assert body == {"status": "ok", "state": "removed", "id": rule_id}
+        body, code = run(["transaction-rules", "delete", "--id", str(rule_id)])
+        assert code == 0
+        assert body["state"] == "noop"
+        assert self._user_rules(run) == []
 
-    def test_test_resolves_a_made_up_transaction(self, run):
+    def test_writes_refuse_before_the_migration_has_run(self, run, monkeypatch):
+        from istota.money import config_store
+
+        monkeypatch.setattr(config_store, "_rules_v2_migrated", lambda conn: False)
+        body, code = run(self.SET)
+        assert code == 1
+        assert "not migrated" in body["error"]
+
+    def test_test_classifies_and_books(self, run):
         created, _ = run(self.SET)
         body, code = run([
-            "transaction-rules", "test",
-            "--ledger", "personal", "--source", "monarch-api",
-            "--category", "software",
+            "transaction-rules", "test", "--ledger", "personal",
+            "--source", "monarch-api", "--description", "GITHUB INC",
+            "--amount", "12.00",
         ])
-        assert code == 0
-        assert body["resolution"]["posting_account"] == "Expenses:Biz:Software"
-        assert [h["rule_id"] for h in body["resolution"]["hits"]] == [
-            created["rule"]["id"],
+        assert code == 0, body
+        assert body["classification"]["payee"] == "GitHub"
+        assert body["classification"]["tags"] == ["business"]
+        assert body["booking"]["posting"] == "Expenses:Food:Groceries"
+        assert created["rule"]["id"] in [
+            h["rule_id"] for h in body["classification"]["hits"]
         ]
+        assert body["trace"]
 
     def test_test_reports_a_skip(self, run):
         run([
-            "transaction-rules", "set", "--ledger", "personal", "--source", "",
-            "--field", "tag", "--match-value", "Personal", "--action", "skip",
-            "--priority", "50",
+            "transaction-rules", "set", "--source", "",
+            "--when", "tag:iexact:Personal", "--then", "skip", "--priority", "50",
         ])
         body, code = run([
-            "transaction-rules", "test",
-            "--ledger", "personal", "--source", "monarch-api",
-            "--category", "Software", "--tag", "Personal",
+            "transaction-rules", "test", "--ledger", "personal",
+            "--source", "monarch-api", "--tag", "Personal",
         ])
         assert code == 0
-        assert body["resolution"]["skip"] is True
+        assert body["classification"]["skip"] is True
+        assert body["booking"] is None
 
     def test_test_refuses_on_a_deployment_the_migration_has_not_reached(
         self, run, monkeypatch,
     ):
-        """`load_rules_for_run` answering None means an import still resolves
-        from the legacy maps, so a preview off the table would tell the model
-        about behaviour this deployment does not have."""
         from istota.money import config_store
 
-        monkeypatch.setattr(config_store, "_rules_migrated", lambda conn: False)
+        monkeypatch.setattr(config_store, "_rules_v2_migrated", lambda conn: False)
         body, code = run([
-            "transaction-rules", "test",
-            "--ledger", "personal", "--source", "monarch-api",
-            "--category", "Software",
+            "transaction-rules", "test", "--ledger", "personal",
+            "--source", "monarch-api", "--category", "Software",
         ])
         assert code == 1
-        assert "migration" in body["error"]
+        assert "not migrated" in body["error"]
 
-    def test_there_is_no_flag_for_another_user(self, run):
-        assert "--user" in _argparse_refusal([
-            "transaction-rules", "list", "--ledger", "personal",
-            "--source", "monarch-api", "--user", "bob",
-        ])
-
-    def test_there_is_no_verb_that_deletes(self, run):
-        """Asserting `"remove" in stderr` was not enough: argparse prints the
-        verb in its own usage line, so any real delete verb — one with a
-        required flag, as it would have — was refused for the missing flag and
-        passed the test. The verb set is the property, so assert it."""
-        from istota.skills.money import build_parser
-
-        rules = build_parser()._subparsers._group_actions[0].choices[
-            "transaction-rules"
-        ]
-        actions = rules._subparsers._group_actions[0].choices
-        assert set(actions) == {"list", "set", "test"}
-        assert "invalid choice: 'remove'" in _argparse_refusal(
-            ["transaction-rules", "remove", "--id", "1"],
-        )
-
-    def test_set_can_switch_a_rule_off_and_back_on(self, run):
-        """`include_disabled=not args.enabled_only` is its own expression on
-        this surface, and an inverted flag survives every other test here."""
-        created, _ = run(self.SET)
-        rule_id = created["rule"]["id"]
-        run(["transaction-rules", "set", "--ledger", "personal",
-             "--source", "monarch-api", "--field", "category",
-             "--match-value", "Hosting", "--action", "posting_account",
-             "--target", "Expenses:Biz:Hosting"])
-
-        body, code = run(["transaction-rules", "set", "--id", str(rule_id),
-                          "--disable"])
-        assert code == 0
-        assert body["rule"]["enabled"] is False
-
-        body, _ = run(["transaction-rules", "list", "--ledger", "personal",
-                       "--source", "monarch-api", "--enabled-only"])
-        assert [r["match_value"] for r in body["rules"]] == ["Hosting"]
-
-        body, _ = run(["transaction-rules", "list", "--ledger", "personal",
-                       "--source", "monarch-api"])
-        assert len(body["rules"]) == 2
-
-        body, code = run(["transaction-rules", "set", "--id", str(rule_id),
-                          "--enable"])
-        assert body["rule"]["enabled"] is True
-
-    def test_set_keeps_a_falsy_value_the_argv_named(self, run):
-        """`''` is "any scope" and `0` is a legal priority, so a builder
-        testing truthiness would drop both and leave the stored value
-        standing. Only the merge path can catch that: on a create the store's
-        own defaults are the same two values."""
-        created, _ = run(self.SET)
-        body, code = run([
-            "transaction-rules", "set", "--id", str(created["rule"]["id"]),
-            "--ledger", "", "--priority", "0",
-        ])
-        assert code == 0
-        assert body["rule"]["ledger"] == ""
-        assert body["rule"]["priority"] == 0
-        assert body["rule"]["source"] == "monarch-api"
-
-    def test_a_lost_duplicate_race_is_not_a_traceback(self, run):
-        """The store's check-then-insert is not atomic across connections, so
-        the unique index can still refuse. The handler answers without an id,
-        matching what the HTTP create answers when it loses the same race."""
-        import sqlite3
-
-        from istota.money import config_store
-
-        with patch.object(
-            config_store, "create_transaction_rule",
-            side_effect=sqlite3.IntegrityError("UNIQUE constraint failed"),
-        ):
-            body, code = run(self.SET)
-        assert code == 1
-        assert "already exists" in body["error"]
-        assert "id " not in body["error"]
-
-    def test_a_preview_refuses_more_tags_than_the_http_preview_does(self, run):
-        """The model writes this argv and `--tag` is repeatable. Refused
-        rather than cut, matching the route: dropping a tag silently changes
-        which rules fire."""
+    def test_test_refuses_more_tags_than_the_http_test_does(self, run):
         from istota.money.core import rules as rule_engine
 
         args = []
@@ -1183,6 +1133,21 @@ class TestTransactionRules:
         assert code == 1
         assert str(rule_engine.MAX_PREVIEW_TAGS) in body["error"]
 
+    def test_the_verbs(self):
+        from istota.skills.money import build_parser
+
+        rules = build_parser()._subparsers._group_actions[0].choices[
+            "transaction-rules"
+        ]
+        assert set(rules._subparsers._group_actions[0].choices) == {
+            "list", "set", "test", "delete",
+        }
+
+    def test_there_is_no_flag_for_another_user(self, run):
+        assert "--user" in _argparse_refusal([
+            "transaction-rules", "list", "--source", "monarch-api", "--user", "bob",
+        ])
+
     def test_the_scope_comes_from_the_environment(self, ctx, capsys):
         from istota.skills.money import main
 
@@ -1190,11 +1155,52 @@ class TestTransactionRules:
              patch("istota.config.load_config", return_value=MagicMock()), \
              patch("istota.money.resolve_for_user", return_value=ctx), \
              pytest.raises(SystemExit):
-            main([
-                "transaction-rules", "list", "--ledger", "personal",
-                "--source", "monarch-api",
-            ])
+            main(["transaction-rules", "list", "--source", "monarch-api"])
         assert "MONEY_USER not set" in capsys.readouterr().out
+
+
+class TestCategories:
+    """`categories list`: read only, the labels `transaction-rules set` takes."""
+
+    @pytest.fixture
+    def run(self, tmp_path, capsys):
+        import json as _json
+
+        from istota.money import config_store
+        from istota.money.cli import UserContext
+        from istota.skills.money import main
+
+        db_path = tmp_path / "money" / "data" / "money.db"
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        config_store.init_db(db_path)
+        ctx = UserContext(data_dir=tmp_path / "money", ledgers=[], db_path=db_path)
+
+        def _run(argv):
+            with patch.dict(os.environ, {"MONEY_USER": "alice"}, clear=True), \
+                 patch("istota.config.load_config", return_value=MagicMock()), \
+                 patch("istota.money.resolve_for_user", return_value=ctx):
+                main(argv)
+            return _json.loads(capsys.readouterr().out), ctx
+
+        return _run
+
+    def test_list_carries_labels_and_hides_archived_on_request(self, run):
+        from istota.money import config_store
+
+        body, ctx = run(["categories", "list"])
+        assert body["status"] == "ok"
+        labels = {c["label"]: c for c in body["categories"]}
+        assert labels["Food › Groceries"]["account"] == "Expenses:Food:Groceries"
+
+        config_store.archive_category(ctx.db_path, labels["Food › Groceries"]["id"])
+        body, _ = run(["categories", "list", "--active-only"])
+        assert "Food › Groceries" not in {c["label"] for c in body["categories"]}
+
+    def test_the_only_verb_is_list(self):
+        from istota.skills.money import build_parser
+
+        group = build_parser()._subparsers._group_actions[0].choices["categories"]
+        assert set(group._subparsers._group_actions[0].choices) == {"list"}
 
 
 class TestDispatch:

@@ -38,11 +38,11 @@ def _locked_once(monkeypatch, module):
     real = module.append_to_ledger
     calls = []
 
-    def append(ledger_path, entries):
+    def append(ledger_path, entries, **kwargs):
         calls.append(entries)
         if len(calls) == 1:
             raise LedgerLocked("held by another writer")
-        real(ledger_path, entries)
+        return real(ledger_path, entries, **kwargs)
 
     monkeypatch.setattr(module, "append_to_ledger", append)
 

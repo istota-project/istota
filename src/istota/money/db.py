@@ -38,6 +38,13 @@ CREATE TABLE IF NOT EXISTS monarch_synced_transactions (
     src_account TEXT,
     src_source TEXT,
     rule_ids TEXT,
+    -- The payee and statement text as the source sent them; `merchant` is
+    -- the payee as booked, after any rename rule.
+    src_payee TEXT,
+    src_description TEXT,
+    -- A v2 classification's output: the category and the tags it booked.
+    category_id INTEGER,
+    tags_out TEXT,
     UNIQUE(monarch_transaction_id, profile)
 );
 
@@ -295,6 +302,10 @@ def _migrate_monarch_synced_columns(conn: sqlite3.Connection) -> None:
             "src_account": "TEXT",
             "src_source": "TEXT",
             "rule_ids": "TEXT",
+            "category_id": "INTEGER",
+            "tags_out": "TEXT",
+            "src_payee": "TEXT",
+            "src_description": "TEXT",
         },
         commit=True,
     )
@@ -354,9 +365,10 @@ def track_monarch_transactions_batch(
             INSERT INTO monarch_synced_transactions (
                 monarch_transaction_id, tags_json, amount, merchant,
                 posted_account, contra_account, txn_date, content_hash, profile,
-                src_category, src_account, src_source, rule_ids
+                src_category, src_account, src_source, rule_ids,
+                category_id, tags_out, src_payee, src_description
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT (monarch_transaction_id, profile) DO UPDATE SET
                 tags_json = excluded.tags_json,
                 amount = excluded.amount,
@@ -368,7 +380,11 @@ def track_monarch_transactions_batch(
                 src_category = excluded.src_category,
                 src_account = excluded.src_account,
                 src_source = excluded.src_source,
-                rule_ids = excluded.rule_ids
+                rule_ids = excluded.rule_ids,
+                category_id = excluded.category_id,
+                tags_out = excluded.tags_out,
+                src_payee = excluded.src_payee,
+                src_description = excluded.src_description
             """,
             (
                 txn["id"],
@@ -384,6 +400,10 @@ def track_monarch_transactions_batch(
                 txn.get("src_account"),
                 txn.get("src_source"),
                 txn.get("rule_ids"),
+                txn.get("category_id"),
+                txn.get("tags_out"),
+                txn.get("src_payee"),
+                txn.get("src_description"),
             ),
         )
         count += cursor.rowcount
@@ -438,6 +458,8 @@ def get_source_value_coverage(
     its value from the row that matched the aggregate. Adding a second
     aggregate, or moving to another engine, silently makes it an arbitrary
     group member — which is why the query below carries the same note.
+    ``category_id`` is that same row's v2 category, None when the row was not
+    booked through one.
 
     Recategorized rows are excluded: they were reversed out of the ledger, so
     counting them would overstate a category the user has already dealt with.
@@ -473,14 +495,16 @@ def get_source_value_coverage(
 
     scope, params = _profile_scope(profile)
     rows = conn.execute(
-        # `posted_account` is bare under GROUP BY: SQLite takes it from the
-        # row matching the single MAX(), which is the contract the docstring
-        # states. A second aggregate here breaks that silently.
+        # `posted_account` and `category_id` are bare under GROUP BY: SQLite
+        # takes them from the row matching the single MAX(), which is the
+        # contract the docstring states. A second aggregate here breaks that
+        # silently; a second bare column does not.
         f"""
         SELECT {column} AS value,
                COUNT(*) AS count,
                MAX(txn_date) AS last_seen,
-               posted_account
+               posted_account,
+               category_id
         FROM monarch_synced_transactions
         WHERE recategorized_at IS NULL
           AND {column} IS NOT NULL AND {column} != ''
@@ -497,6 +521,7 @@ def get_source_value_coverage(
             "count": r["count"],
             "last_seen": r["last_seen"],
             "posted_account": r["posted_account"],
+            "category_id": r["category_id"],
         }
         for r in rows
     ]
@@ -531,6 +556,78 @@ def get_untraced_synced_count(
         params,
     ).fetchone()
     return row["n"] if row else 0
+
+
+def get_recent_source_rows(conn: sqlite3.Connection, *, limit: int = 500) -> list:
+    """Recent synced rows rebuilt as `NormalizedTransaction`s, newest first.
+
+    The rule editor's preview runs an unsaved rule over these, so only what
+    a row stores can be matched: notes, subcategory and type were never kept.
+    `payee` and `description` are the source's values (`src_payee`,
+    `src_description`), never the booked payee in `merchant`, because rule
+    conditions see source values only; a row synced before those columns
+    falls back to `merchant`. `raw` carries the
+    `posted_account` and `source` the preview's examples show.
+
+    Rows with neither a source category nor a source account are left out, as
+    the coverage card leaves out untraced rows, and so are recategorized rows
+    and any row whose date or amount does not read back.
+    """
+    from datetime import date
+
+    from istota.money.core.importers.base import NormalizedTransaction
+
+    try:
+        limit = int(limit)
+    except (TypeError, ValueError):
+        raise ValueError("limit must be an integer") from None
+    limit = max(1, min(limit, 5000))
+
+    rows = conn.execute(
+        """
+        SELECT monarch_transaction_id, tags_json, amount, merchant,
+               posted_account, txn_date, src_category, src_account, src_source,
+               src_payee, src_description
+        FROM monarch_synced_transactions
+        WHERE recategorized_at IS NULL
+          AND (src_category IS NOT NULL OR src_account IS NOT NULL)
+        ORDER BY txn_date DESC, id DESC
+        LIMIT ?
+        """,
+        (limit,),
+    ).fetchall()
+    out = []
+    for row in rows:
+        try:
+            txn_date = date.fromisoformat(row["txn_date"] or "")
+        except ValueError:
+            continue
+        amount = row["amount"]
+        if not isinstance(amount, (int, float)):
+            continue
+        try:
+            tags = json.loads(row["tags_json"] or "[]")
+        except ValueError:
+            tags = []
+        if not isinstance(tags, list):
+            tags = []
+        payee = row["src_payee"] or row["merchant"] or ""
+        description = row["src_description"] or payee
+        out.append(NormalizedTransaction(
+            date=txn_date,
+            amount=amount,
+            payee=payee,
+            category=row["src_category"] or "",
+            account_name=row["src_account"] or "",
+            tags=[tag for tag in tags if isinstance(tag, str)],
+            source_id=row["monarch_transaction_id"],
+            raw={
+                "posted_account": row["posted_account"],
+                "source": row["src_source"] or "",
+            },
+            description=description,
+        ))
+    return out
 
 
 def get_active_monarch_synced_transactions(
@@ -589,6 +686,15 @@ def mark_monarch_transaction_recategorized(
         (monarch_transaction_id,),
     )
     return cursor.rowcount > 0
+
+
+def count_recategorized_by_profile(conn: sqlite3.Connection) -> dict[str, int]:
+    """How many synced rows each profile has recategorized, by profile name."""
+    rows = conn.execute(
+        "SELECT profile, COUNT(*) AS n FROM monarch_synced_transactions "
+        "WHERE recategorized_at IS NOT NULL GROUP BY profile",
+    ).fetchall()
+    return {row["profile"]: row["n"] for row in rows}
 
 
 def update_monarch_transaction_posted_account(

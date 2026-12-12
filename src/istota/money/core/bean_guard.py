@@ -148,7 +148,7 @@ def _guarded_run_transformations(entries, parse_errors, options_map, log_timings
         reason = refusals[0] if refusals else "the ledger was loaded outside the guard"
         # Drops the parse errors too: they can quote what was read.
         meta = data.new_metadata(options_map.get("filename") or "<load>", 0)
-        return [], [loader.LoadError(meta, reason)]
+        return [], [GuardRefusal(meta, reason)]
     return _original_run_transformations(entries, parse_errors, options_map, log_timings)
 
 
@@ -185,6 +185,22 @@ def load_ledger(path) -> tuple[list, list, dict]:
         return loader.load_file(os.path.abspath(os.fspath(path)))
     finally:
         _end()
+
+
+class GuardRefusal(loader.LoadError):
+    """The one error a load the guard refused returns, in place of its entries.
+
+    A subclass so it still reads as a `LoadError` everywhere, and can be told
+    apart from beancount's own: an include whose glob matches nothing, or a
+    missing included file, is a `LoadError` too, on a ledger that was read.
+    """
+
+    __slots__ = ()
+
+
+def is_refusal(error) -> bool:
+    """Whether a load error means the guard refused the ledger and read nothing."""
+    return isinstance(error, GuardRefusal)
 
 
 def query_refusal(query: str) -> str | None:

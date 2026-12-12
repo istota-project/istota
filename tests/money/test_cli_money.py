@@ -70,7 +70,8 @@ def _argparse_refusal(argv: list[str]) -> str:
 def _json_objects(out: str):
     """Split a run of ``json.dumps(..., indent=2)`` objects back into dicts.
 
-    ``rules list`` prints one object per row, the way ``monarch profile list``
+    ``rules list``, ``categories list`` and ``tags list`` print one object per
+    row, the way ``monarch profile list``
     does, so a reader gets whole records rather than a table that has to drop
     columns.
     """
@@ -741,221 +742,363 @@ class TestCliClientKeyCase:
 
 
 class TestTransactionRules:
-    """``istota money rules`` — the operator front end over `transaction_rules`.
+    """``istota money rules`` — the operator front end over the v2 rules.
 
-    A third surface over the same accessors the six HTTP routes and the web
+    A third surface over the same accessors the HTTP routes and the web
     section use, so what it has to agree with them about is validation and
-    error text rather than payload shape.
+    error text. What it adds is the ``--when`` / ``--then`` grammar, shared
+    with the skill's ``transaction-rules set``.
     """
 
-    def _add(self, extra: list[str] | None = None) -> tuple[int, str, str]:
+    GITHUB = [
+        "--when", "description:contains:GITHUB",
+        "--then", "rename:GitHub",
+        "--then", "category:Food › Groceries",
+        "--then", "tags:business,software",
+    ]
+
+    def _add(self, extra: list[str] | None = None, source: str = "monarch-api"):
         return _run([
-            "money", "rules", "add", "--user", "u1",
-            "--ledger", "personal", "--source", "monarch-api",
-            "--field", "category", "--match-value", "Software",
-            "--action", "posting_account", "--target", "Expenses:Biz:Software",
-            *(extra or []),
+            "money", "rules", "add", "--user", "u1", "--source", source,
+            *(extra if extra is not None else self.GITHUB),
         ])
 
-    def _rules(self, ctx) -> list[dict]:
-        return config_store.list_transaction_rules(
-            ctx.db_path, ledger="personal", source="monarch-api",
+    def _user_rules(self, ctx) -> list[dict]:
+        return config_store.list_transaction_rules(ctx.db_path, origin="user")
+
+    def _groceries_id(self, ctx) -> int:
+        return next(
+            c["id"] for c in config_store.list_categories(ctx.db_path)
+            if c["label"] == "Food › Groceries"
         )
 
-    def test_add_then_list(self, patched_loader):
+    def test_add_writes_every_clause_in_order(self, patched_loader):
+        rc, out, err = self._add()
+        assert rc == 0, err
+        (rule,) = self._user_rules(patched_loader)
+        assert f"STATE: created rule id={rule['id']}" in out
+        assert rule["source"] == "monarch-api"
+        assert rule["origin"] == "user"
+        assert rule["conditions"] == [
+            {"field": "description", "op": "contains", "value": "GITHUB"},
+        ]
+        assert rule["actions"] == [
+            {"type": "rename", "payee": "GitHub"},
+            {"type": "category", "category_id": self._groceries_id(patched_loader)},
+            {"type": "tags", "add": ["business", "software"]},
+        ]
+        assert {t["name"] for t in config_store.list_tags(patched_loader.db_path)} >= {
+            "business", "software",
+        }
+
+    def test_the_state_line_names_types_and_never_values(self, patched_loader):
         rc, out, _ = self._add()
         assert rc == 0
-        assert "STATE: created rule" in out
+        assert "conditions=description" in out
+        assert "actions=rename,category,tags" in out
+        assert "GITHUB" not in out
+        assert "GitHub" not in out
 
-        rc, out, _ = _run([
-            "money", "rules", "list", "--user", "u1",
-            "--ledger", "personal", "--source", "monarch-api",
+    def test_every_condition_and_action_shape_parses(self, patched_loader):
+        rc, _, err = self._add([
+            "--when", "payee:starts_with:Acme: Inc",
+            "--when", "amount:between:10..50.5",
+            "--when", "direction:is:debit",
+            "--then", "skip:Business",
+            "--then", "book:posting:Expenses:Business:Software",
+            "--then", "book:business:contra:Liabilities:Visa",
+            "--then", "notes:Annual plan",
+            "--name", "Acme software", "--priority", "40", "--note", "why",
+            "--disabled",
         ])
-        assert rc == 0
-        rows = list(_json_objects(out))
-        assert [r["match_value"] for r in rows] == ["Software"]
-        assert rows[0]["target"] == "Expenses:Biz:Software"
-
-    def test_an_added_rule_is_the_operators_own(self, patched_loader):
-        """`origin` is not a flag. A rule written here is a user rule.
-
-        The store reserves `seed` for the shipped set and wedges every later
-        map write if a caller claims it, so the safest surface is one with no
-        way to say anything but `user` — which is also what the web card
-        sends.
-        """
-        self._add()
-        assert self._rules(patched_loader)[0]["origin"] == "user"
-
-    def test_the_scope_must_be_chosen_rather_than_defaulted_into(
-        self, patched_loader,
-    ):
-        """Both columns default to `''`, which the engine reads as "any", so
-        an omitted ledger is a rule applying everywhere. The HTTP create
-        refuses that; argparse refuses it here."""
-        for missing, absent in (
-            (["--source", "monarch-api"], "--ledger"),
-            (["--ledger", "personal"], "--source"),
-        ):
-            err = _argparse_refusal([
-                "money", "rules", "add", "--user", "u1", *missing,
-                "--field", "category", "--match-value", "Software",
-                "--action", "posting_account", "--target", "Expenses:X",
-            ])
-            assert "the following arguments are required" in err
-            assert absent in err.split("the following arguments are required")[1]
-
-    def test_the_any_scope_is_reachable_as_an_empty_string(self, patched_loader):
-        rc, out, _ = _run([
-            "money", "rules", "add", "--user", "u1",
-            "--ledger", "", "--source", "",
-            "--field", "tag", "--match-value", "Personal", "--action", "skip",
-        ])
-        assert rc == 0
-        stored = config_store.list_transaction_rules(
-            patched_loader.db_path, ledger="", source="",
-        )
-        assert [r["match_value"] for r in stored if r["origin"] == "user"] == [
-            "Personal",
+        assert rc == 0, err
+        (rule,) = self._user_rules(patched_loader)
+        assert rule["conditions"] == [
+            {"field": "payee", "op": "starts_with", "value": "Acme: Inc"},
+            {"field": "amount", "op": "between", "value": {"min": "10", "max": "50.5"}},
+            {"field": "direction", "op": "is", "value": "debit"},
         ]
+        assert rule["actions"] == [
+            {"type": "skip", "ledger": "business"},
+            {"type": "book", "ledger": "", "slot": "posting",
+             "account": "Expenses:Business:Software"},
+            {"type": "book", "ledger": "business", "slot": "contra",
+             "account": "Liabilities:Visa"},
+            {"type": "notes", "notes": "Annual plan"},
+        ]
+        assert (rule["name"], rule["priority"], rule["note"], rule["enabled"]) == (
+            "Acme software", 40, "why", False,
+        )
+
+    def test_a_malformed_when_is_named_by_position(self, patched_loader):
+        rc, out, err = self._add([
+            "--when", "description:contains:GITHUB",
+            "--when", "payee-GITHUB",
+            "--then", "skip",
+        ])
+        assert rc == 2
+        assert "--when 2:" in err
+        assert "FIELD:OP:VALUE" in err
+        assert "GITHUB" not in err
+        assert out.strip() == ""
+        assert self._user_rules(patched_loader) == []
+
+    def test_a_validator_refusal_is_named_by_position_too(self, patched_loader):
+        """The engine's own refusal carries `conditions[1].op`; the operator
+        typed clauses, so the message has to point at the second `--when`."""
+        rc, _, err = self._add([
+            "--when", "description:contains:GITHUB",
+            "--when", "amount:contains:20",
+            "--then", "skip",
+        ])
+        assert rc == 2
+        assert "--when 2:" in err
+        assert "amount takes one of" in err
+
+    def test_a_malformed_then_is_named_by_position(self, patched_loader):
+        rc, _, err = self._add([
+            "--when", "description:contains:GITHUB",
+            "--then", "rename:GitHub",
+            "--then", "launch:rockets",
+        ])
+        assert rc == 2
+        assert "--then 2:" in err
+        assert "rockets" not in err
 
     def test_a_bad_account_is_refused_without_echoing_it(self, patched_loader):
-        """The one thing every front end owes this feature.
-
-        A validation message names the field and the constraint; the target is
-        the user's own financial data and reaches a terminal, a log and — on
-        the skill path — a model's context.
-        """
-        rc, _, err = self._add(["--target", "expenses:nope"])
-        assert rc == 2
-        assert "error:" in err
-        assert "target" in err
-        assert "expenses:nope" not in err
-        assert self._rules(patched_loader) == []
-
-    def test_an_over_long_match_value_is_refused_without_echoing_it(
-        self, patched_loader,
-    ):
-        value = "x" * 400
-        rc, _, err = _run([
-            "money", "rules", "add", "--user", "u1",
-            "--ledger", "personal", "--source", "monarch-api",
-            "--field", "category", "--match-value", value,
-            "--action", "posting_account", "--target", "Expenses:X",
+        rc, _, err = self._add([
+            "--when", "description:contains:GITHUB",
+            "--then", "book:posting:expenses:nope",
         ])
         assert rc == 2
-        assert "match_value" in err
-        assert value not in err
+        assert "--then 1:" in err
+        assert "expenses:nope" not in err
+        assert self._user_rules(patched_loader) == []
+
+    def test_a_between_without_its_range_is_refused(self, patched_loader):
+        rc, _, err = self._add([
+            "--when", "amount:between:20", "--then", "skip",
+        ])
+        assert rc == 2
+        assert "--when 1:" in err
+        assert "MIN..MAX" in err
+
+    def test_an_ambiguous_category_names_the_candidates(self, patched_loader):
+        """Three seeded categories are called Insurance. The label alone picks
+        none of them; the refusal lists their ids and asks for the group."""
+        insurance = sorted(
+            c["id"] for c in config_store.list_categories(patched_loader.db_path)
+            if c["name"] == "Insurance"
+        )
+        assert len(insurance) == 3
+        rc, _, err = self._add([
+            "--when", "description:contains:POLICY", "--then", "category:Insurance",
+        ])
+        assert rc == 2
+        assert "--then 1:" in err
+        assert ", ".join(str(i) for i in insurance) in err
+        assert "Group › Name" in err
+
+    def test_a_category_resolves_by_group_and_name_in_either_spelling(
+        self, patched_loader,
+    ):
+        housing = next(
+            c["id"] for c in config_store.list_categories(patched_loader.db_path)
+            if c["label"] == "Housing › Insurance"
+        )
+        rc, _, err = self._add([
+            "--when", "description:contains:POLICY",
+            "--then", "category:housing > insurance",
+        ])
+        assert rc == 0, err
+        (rule,) = self._user_rules(patched_loader)
+        assert rule["actions"] == [{"type": "category", "category_id": housing}]
+
+    def test_a_category_name_alone_resolves_when_it_is_unique(self, patched_loader):
+        rc, _, err = self._add([
+            "--when", "description:contains:MARKET", "--then", "category:groceries",
+        ])
+        assert rc == 0, err
+        (rule,) = self._user_rules(patched_loader)
+        assert rule["actions"][0]["category_id"] == self._groceries_id(patched_loader)
+
+    def test_an_unknown_category_is_refused(self, patched_loader):
+        rc, _, err = self._add([
+            "--when", "description:contains:MARKET", "--then", "category:Nowhere",
+        ])
+        assert rc == 2
+        assert "--then 1:" in err
+        assert "Nowhere" not in err
+
+    def test_the_source_must_be_chosen_rather_than_defaulted_into(
+        self, patched_loader,
+    ):
+        err = _argparse_refusal([
+            "money", "rules", "add", "--user", "u1", *self.GITHUB,
+        ])
+        assert "the following arguments are required" in err
+        assert "--source" in err.split("the following arguments are required")[1]
+
+    def test_the_any_source_is_reachable_as_an_empty_string(self, patched_loader):
+        rc, _, err = self._add(source="")
+        assert rc == 0, err
+        assert self._user_rules(patched_loader)[0]["source"] == ""
 
     def test_a_duplicate_names_the_existing_id_and_not_the_value(
         self, patched_loader,
     ):
         self._add()
-        existing = self._rules(patched_loader)[0]["id"]
-        rc, _, err = self._add(["--target", "Expenses:Other"])
+        existing = self._user_rules(patched_loader)[0]["id"]
+        rc, _, err = self._add([
+            "--when", "description:contains:GITHUB", "--then", "notes:Other",
+        ])
         assert rc == 2
         assert f"id {existing}" in err
-        assert "Software" not in err
-        assert "Expenses:Other" not in err
+        assert "GITHUB" not in err
 
-    def test_a_skip_rule_takes_no_target(self, patched_loader):
-        rc, _, err = _run([
-            "money", "rules", "add", "--user", "u1",
-            "--ledger", "personal", "--source", "monarch-api",
-            "--field", "tag", "--match-value", "Personal",
-            "--action", "skip", "--target", "Expenses:X",
-        ])
-        assert rc == 2
-        assert "skip" in err
-
-    def test_update_merges_one_field_and_leaves_the_rest(self, patched_loader):
-        self._add(["--note", "keep me"])
-        rule_id = self._rules(patched_loader)[0]["id"]
-        rc, out, _ = _run([
-            "money", "rules", "update", "--user", "u1",
-            "--id", str(rule_id), "--target", "Expenses:Biz:Tools",
-        ])
-        assert rc == 0
-        assert f"STATE: updated rule id={rule_id}" in out
-        row = self._rules(patched_loader)[0]
-        assert row["target"] == "Expenses:Biz:Tools"
-        assert row["match_value"] == "Software"
-        assert row["note"] == "keep me"
-
-    def test_update_can_switch_a_rule_off_and_back_on(self, patched_loader):
-        """`--enabled-only` drops the switched-off rule and keeps the rest.
-
-        Asserting an empty list would have been satisfied by a `list` that
-        printed nothing for any reason at all, which is why a second, enabled
-        rule is here: the property is that one row survives and the disabled
-        one is not it.
-        """
-        self._add()
-        self._add(["--match-value", "Hosting", "--target", "Expenses:Biz:Hosting"])
-        rule_id = self._rules(patched_loader)[0]["id"]
-        _run(["money", "rules", "update", "--user", "u1",
-              "--id", str(rule_id), "--disable"])
-        assert [r["enabled"] for r in self._rules(patched_loader)] == [False, True]
-
-        rc, out, _ = _run([
-            "money", "rules", "list", "--user", "u1",
-            "--ledger", "personal", "--source", "monarch-api", "--enabled-only",
-        ])
-        assert rc == 0
-        assert [r["match_value"] for r in _json_objects(out)] == ["Hosting"]
-
-        rc, out, _ = _run([
-            "money", "rules", "list", "--user", "u1",
-            "--ledger", "personal", "--source", "monarch-api",
-        ])
-        assert rc == 0
-        assert len(list(_json_objects(out))) == 2
-
-        _run(["money", "rules", "update", "--user", "u1",
-              "--id", str(rule_id), "--enable"])
-        assert self._rules(patched_loader)[0]["enabled"] is True
-
-    def test_update_keeps_a_falsy_value_the_argv_named(self, patched_loader):
-        """`''` and `0` are values here, not "unset".
-
-        `''` on either scope column means "any scope" and `0` is a legal
-        priority, so a builder testing truthiness would drop both and silently
-        leave the stored value standing. The create path cannot catch that —
-        the store's own defaults are `''` and the same widening — so the
-        assertion has to be on a merge.
-        """
-        self._add()
-        rule_id = self._rules(patched_loader)[0]["id"]
-        rc, _, err = _run([
-            "money", "rules", "update", "--user", "u1", "--id", str(rule_id),
-            "--ledger", "", "--priority", "0", "--note", "",
+    def test_update_replaces_only_the_lists_the_argv_names(self, patched_loader):
+        self._add([*self.GITHUB, "--note", "keep me", "--priority", "30"])
+        rule = self._user_rules(patched_loader)[0]
+        rc, out, err = _run([
+            "money", "rules", "update", "--user", "u1", "--id", str(rule["id"]),
+            "--then", "notes:Hosting",
         ])
         assert rc == 0, err
-        row = config_store.get_transaction_rule(patched_loader.db_path, rule_id)
-        assert row["ledger"] == ""
-        assert row["priority"] == 0
-        assert row["source"] == "monarch-api"
+        assert f"STATE: updated rule id={rule['id']}" in out
+        after = config_store.get_transaction_rule(patched_loader.db_path, rule["id"])
+        assert after["actions"] == [{"type": "notes", "notes": "Hosting"}]
+        assert after["conditions"] == rule["conditions"]
+        assert (after["note"], after["priority"], after["source"]) == (
+            "keep me", 30, "monarch-api",
+        )
 
-    def test_a_lost_duplicate_race_is_not_a_traceback(self, patched_loader):
-        """The store checks for a duplicate and then inserts, which is not
-        atomic across connections, so the unique index can still refuse. That
-        handler ships unexercised otherwise, and it answers without the id
-        because looking one up costs a query on a path already losing a race.
-        """
-        import sqlite3
+    def test_update_keeps_a_falsy_value_the_argv_named(self, patched_loader):
+        """`''` is "any source" and `0` a legal priority, so a builder testing
+        truthiness would drop both and leave the stored value standing."""
+        self._add([*self.GITHUB, "--note", "drop me"])
+        rule_id = self._user_rules(patched_loader)[0]["id"]
+        rc, _, err = _run([
+            "money", "rules", "update", "--user", "u1", "--id", str(rule_id),
+            "--source", "", "--priority", "0", "--note", "",
+        ])
+        assert rc == 0, err
+        after = config_store.get_transaction_rule(patched_loader.db_path, rule_id)
+        assert (after["source"], after["priority"], after["note"]) == ("", 0, "")
 
-        with patch.object(
-            config_store, "create_transaction_rule",
-            side_effect=sqlite3.IntegrityError("UNIQUE constraint failed"),
-        ):
-            rc, _, err = self._add()
+    def test_update_can_switch_a_rule_off_and_back_on(self, patched_loader):
+        """`--enabled-only` drops the switched-off rule and keeps the other,
+        so an inverted flag cannot pass by printing nothing."""
+        self._add()
+        self._add(["--when", "payee:iexact:Hosting Co", "--then", "notes:Hosting"])
+        first, second = (r["id"] for r in self._user_rules(patched_loader))
+        _run(["money", "rules", "update", "--user", "u1", "--id", str(first),
+              "--disable"])
+
+        rc, out, _ = _run([
+            "money", "rules", "list", "--user", "u1", "--origin", "user",
+            "--enabled-only",
+        ])
+        assert rc == 0
+        assert [r["id"] for r in _json_objects(out)] == [second]
+
+        _run(["money", "rules", "update", "--user", "u1", "--id", str(first),
+              "--enable"])
+        assert config_store.get_transaction_rule(
+            patched_loader.db_path, first,
+        )["enabled"] is True
+
+    def test_list_filters_by_source_and_search(self, patched_loader):
+        self._add()
+        self._add(
+            ["--when", "payee:iexact:Hosting Co", "--then", "notes:Hosting"],
+            source="monarch-csv",
+        )
+        rc, out, _ = _run([
+            "money", "rules", "list", "--user", "u1", "--source", "monarch-csv",
+        ])
+        assert rc == 0
+        rows = list(_json_objects(out))
+        assert [r["conditions"][0]["value"] for r in rows] == ["Hosting Co"]
+
+        rc, out, _ = _run([
+            "money", "rules", "list", "--user", "u1", "--search", "github",
+        ])
+        assert [r["source"] for r in _json_objects(out)] == ["monarch-api"]
+
+    def test_update_of_a_rule_that_is_not_there_is_an_error(self, patched_loader):
+        rc, _, err = _run([
+            "money", "rules", "update", "--user", "u1",
+            "--id", "4242", "--then", "notes:X",
+        ])
         assert rc == 2
-        assert "already exists" in err
-        assert "id " not in err
+        assert "4242" in err
 
-    def test_a_preview_refuses_more_tags_than_the_http_preview_does(
-        self, patched_loader,
+    def test_remove_then_remove_again(self, patched_loader):
+        self._add()
+        rule_id = self._user_rules(patched_loader)[0]["id"]
+        rc, out, _ = _run([
+            "money", "rules", "remove", "--user", "u1", "--id", str(rule_id),
+        ])
+        assert rc == 0
+        assert f"STATE: removed rule id={rule_id}" in out
+        rc, out, _ = _run([
+            "money", "rules", "remove", "--user", "u1", "--id", str(rule_id),
+        ])
+        assert rc == 0
+        assert "STATE: noop" in out
+
+    def test_writes_refuse_before_the_migration_has_run(
+        self, patched_loader, monkeypatch,
     ):
+        monkeypatch.setattr(config_store, "_rules_v2_migrated", lambda conn: False)
+        rc, _, err = self._add()
+        assert rc == 2
+        assert "not migrated" in err
+
+    def test_test_classifies_and_books_for_the_ledger(self, patched_loader):
+        self._add()
+        rule_id = self._user_rules(patched_loader)[0]["id"]
+        rc, out, err = _run([
+            "money", "rules", "test", "--user", "u1",
+            "--ledger", "personal", "--source", "monarch-api",
+            "--description", "GITHUB INC 12345", "--payee", "Github",
+            "--amount", "-12.00",
+        ])
+        assert rc == 0, err
+        body = json.loads(out)
+        cls = body["classification"]
+        assert cls["payee"] == "GitHub"
+        assert cls["category_label"] == "Food › Groceries"
+        assert cls["tags"] == ["business", "software"]
+        assert body["booking"] == {"posting": "Expenses:Food:Groceries", "contra": None}
+        assert rule_id in [h["rule_id"] for h in cls["hits"]]
+        assert any(
+            line["rule_id"] == rule_id and line["outcome"] == "applied"
+            for line in body["trace"]
+        )
+
+    def test_test_reports_a_ledger_skip_as_no_booking(self, patched_loader):
+        self._add(["--when", "tag:iexact:Personal", "--then", "skip:business"],
+                  source="")
+        rc, out, _ = _run([
+            "money", "rules", "test", "--user", "u1",
+            "--ledger", "Business", "--source", "monarch-api", "--tag", "Personal",
+        ])
+        assert rc == 0
+        body = json.loads(out)
+        assert body["classification"]["skip_ledgers"] == ["business"]
+        assert body["booking"] is None
+
+    def test_test_refuses_a_bad_amount_naming_the_flag(self, patched_loader):
+        rc, out, err = _run([
+            "money", "rules", "test", "--user", "u1",
+            "--ledger", "personal", "--source", "monarch-api", "--amount", "12,5",
+        ])
+        assert rc == 2
+        assert "amount" in err
+        assert out.strip() == ""
+
+    def test_test_refuses_more_tags_than_the_http_test_does(self, patched_loader):
         """The three `test` surfaces answer one input one way. Refused rather
         than cut, because dropping a tag changes which rules fire."""
         from istota.money.core import rules as rule_engine
@@ -971,72 +1114,15 @@ class TestTransactionRules:
         assert str(rule_engine.MAX_PREVIEW_TAGS) in err
         assert out.strip() == ""
 
-    def test_update_of_a_rule_that_is_not_there_is_an_error(self, patched_loader):
-        rc, _, err = _run([
-            "money", "rules", "update", "--user", "u1",
-            "--id", "4242", "--target", "Expenses:X",
-        ])
-        assert rc == 2
-        assert "4242" in err
-
-    def test_remove_then_remove_again(self, patched_loader):
-        self._add()
-        rule_id = self._rules(patched_loader)[0]["id"]
-        rc, out, _ = _run([
-            "money", "rules", "remove", "--user", "u1", "--id", str(rule_id),
-        ])
-        assert rc == 0
-        assert f"STATE: removed rule id={rule_id}" in out
-        rc, out, _ = _run([
-            "money", "rules", "remove", "--user", "u1", "--id", str(rule_id),
-        ])
-        assert rc == 0
-        assert "STATE: noop" in out
-
-    def test_test_resolves_a_made_up_transaction(self, patched_loader):
-        self._add()
-        rule_id = self._rules(patched_loader)[0]["id"]
-        rc, out, _ = _run([
-            "money", "rules", "test", "--user", "u1",
-            "--ledger", "personal", "--source", "monarch-api",
-            "--category", "software",
-        ])
-        assert rc == 0
-        body = json.loads(out)
-        assert body["resolution"]["posting_account"] == "Expenses:Biz:Software"
-        assert body["resolution"]["skip"] is False
-        assert [h["rule_id"] for h in body["resolution"]["hits"]] == [rule_id]
-
-    def test_test_reports_a_skip(self, patched_loader):
-        _run([
-            "money", "rules", "add", "--user", "u1",
-            "--ledger", "personal", "--source", "", "--field", "tag",
-            "--match-value", "Personal", "--action", "skip", "--priority", "50",
-        ])
-        rc, out, _ = _run([
-            "money", "rules", "test", "--user", "u1",
-            "--ledger", "personal", "--source", "monarch-api",
-            "--category", "Software", "--tag", "Personal",
-        ])
-        assert rc == 0
-        assert json.loads(out)["resolution"]["skip"] is True
-
-    def test_test_needs_an_explicit_scope(self, patched_loader):
-        """Both scope flags are required, one at a time so each is pinned.
-
-        Sending neither and matching on the flag names would be satisfied by
-        argparse's usage line, which names every optional flag too — so it
-        could not tell "both required" from "either one required". Supplying
-        one per case makes a non-required counterpart parse cleanly, and the
-        refusal is then the discriminator.
-        """
+    def test_test_needs_an_explicit_ledger_and_source(self, patched_loader):
+        """One flag at a time, so each is pinned: argparse's usage line names
+        every optional flag too, and could not tell the two apart."""
         for supplied, absent in (
             (["--source", "monarch-api"], "--ledger"),
             (["--ledger", "personal"], "--source"),
         ):
             err = _argparse_refusal([
-                "money", "rules", "test", "--user", "u1",
-                "--category", "X", *supplied,
+                "money", "rules", "test", "--user", "u1", "--category", "X", *supplied,
             ])
             assert "the following arguments are required" in err
             assert absent in err.split("the following arguments are required")[1]
@@ -1044,19 +1130,175 @@ class TestTransactionRules:
     def test_test_refuses_on_a_deployment_the_migration_has_not_reached(
         self, patched_loader, monkeypatch,
     ):
-        """`load_rules_for_run` answering None means an import still resolves
-        from the legacy maps, so a preview drawn from the table would describe
-        behaviour this deployment does not have. The HTTP route answers 409;
-        this one refuses rather than printing a fiction."""
-        monkeypatch.setattr(config_store, "_rules_migrated", lambda conn: False)
+        """Before the v2 migration an import runs the v1 engine, so a v2
+        preview would describe behaviour this deployment does not have. The
+        HTTP route answers 409; this one refuses rather than printing it."""
+        monkeypatch.setattr(config_store, "_rules_v2_migrated", lambda conn: False)
         rc, out, err = _run([
             "money", "rules", "test", "--user", "u1",
-            "--ledger", "personal", "--source", "monarch-api",
-            "--category", "Software",
+            "--ledger", "personal", "--source", "monarch-api", "--category", "Software",
         ])
         assert rc == 2
-        assert "migration" in err
+        assert "not migrated" in err
         assert out.strip() == ""
+
+
+class TestCategories:
+    """``istota money categories`` over the category store."""
+
+    def _by_id(self, ctx, category_id):
+        return config_store.get_category(ctx.db_path, category_id)
+
+    def _created_id(self, out: str) -> int:
+        return int(out.split("id=")[1].split()[0])
+
+    def test_add_suggests_the_account_from_kind_group_and_name(self, patched_loader):
+        rc, out, err = _run([
+            "money", "categories", "add", "--user", "u1",
+            "--name", "Software", "--group", "Business", "--kind", "expense",
+            "--ledger-account", "Business=Expenses:Business:Software",
+        ])
+        assert rc == 0, err
+        assert "STATE: created category id=" in out
+        row = self._by_id(patched_loader, self._created_id(out))
+        assert row["label"] == "Business › Software"
+        assert row["account"] == "Expenses:Business:Software"
+        assert row["ledger_accounts"] == {"business": "Expenses:Business:Software"}
+        assert row["origin"] == "user"
+
+    def test_a_transfer_needs_an_account(self, patched_loader):
+        rc, _, err = _run([
+            "money", "categories", "add", "--user", "u1",
+            "--name", "Savings", "--kind", "transfer",
+        ])
+        assert rc == 2
+        assert "account" in err
+
+    def test_a_malformed_ledger_account_is_refused(self, patched_loader):
+        rc, _, err = _run([
+            "money", "categories", "add", "--user", "u1",
+            "--name", "Software", "--kind", "expense",
+            "--ledger-account", "Expenses:Business:Software",
+        ])
+        assert rc == 2
+        assert "LEDGER=ACCOUNT" in err
+
+    def test_a_duplicate_names_the_existing_id(self, patched_loader):
+        existing = next(
+            c["id"] for c in config_store.list_categories(patched_loader.db_path)
+            if c["label"] == "Food › Groceries"
+        )
+        rc, _, err = _run([
+            "money", "categories", "add", "--user", "u1",
+            "--name", "groceries", "--group", "food", "--kind", "expense",
+        ])
+        assert rc == 2
+        assert f"id {existing}" in err
+
+    def test_update_merges_and_edits_ledger_accounts(self, patched_loader):
+        _, out, _ = _run([
+            "money", "categories", "add", "--user", "u1",
+            "--name", "Software", "--group", "Business", "--kind", "expense",
+            "--ledger-account", "business=Expenses:Business:Software",
+            "--ledger-account", "acme=Expenses:Acme:Software",
+        ])
+        category_id = self._created_id(out)
+        rc, out, err = _run([
+            "money", "categories", "update", "--user", "u1", "--id", str(category_id),
+            "--account", "Expenses:Software", "--clear-ledger-account", "ACME",
+            "--note", "tools",
+        ])
+        assert rc == 0, err
+        assert f"STATE: updated category id={category_id}" in out
+        row = self._by_id(patched_loader, category_id)
+        assert row["account"] == "Expenses:Software"
+        assert row["ledger_accounts"] == {"business": "Expenses:Business:Software"}
+        assert (row["name"], row["group_name"], row["note"]) == (
+            "Software", "Business", "tools",
+        )
+
+    def test_archive_and_unarchive(self, patched_loader):
+        groceries = next(
+            c["id"] for c in config_store.list_categories(patched_loader.db_path)
+            if c["label"] == "Food › Groceries"
+        )
+        rc, out, _ = _run([
+            "money", "categories", "archive", "--user", "u1", "--id", str(groceries),
+        ])
+        assert rc == 0
+        assert f"STATE: archived category id={groceries}" in out
+        assert self._by_id(patched_loader, groceries)["archived"] is True
+
+        rc, out, _ = _run([
+            "money", "categories", "list", "--user", "u1", "--active-only",
+        ])
+        assert groceries not in [c["id"] for c in _json_objects(out)]
+
+        rc, out, _ = _run([
+            "money", "categories", "archive", "--user", "u1", "--id", str(groceries),
+            "--undo",
+        ])
+        assert rc == 0
+        assert self._by_id(patched_loader, groceries)["archived"] is False
+
+    def test_a_missing_category_is_an_error(self, patched_loader):
+        for argv in (
+            ["update", "--id", "4242", "--note", "x"],
+            ["archive", "--id", "4242"],
+        ):
+            rc, _, err = _run(["money", "categories", argv[0], "--user", "u1", *argv[1:]])
+            assert rc == 2
+            assert "4242" in err
+
+    def test_list_prints_one_object_per_category(self, patched_loader):
+        rc, out, _ = _run(["money", "categories", "list", "--user", "u1"])
+        assert rc == 0
+        rows = list(_json_objects(out))
+        assert len(rows) == len(config_store.list_categories(patched_loader.db_path))
+        assert {"id", "label", "kind", "account", "rule_count"} <= set(rows[0])
+
+
+class TestTags:
+    """``istota money tags``."""
+
+    def test_add_list_remove(self, patched_loader):
+        rc, out, err = _run([
+            "money", "tags", "add", "--user", "u1", "--name", "Travel",
+            "--color", "info", "--description", "Trips",
+        ])
+        assert rc == 0, err
+        assert "STATE: created tag name=travel" in out
+
+        rc, out, _ = _run(["money", "tags", "list", "--user", "u1"])
+        rows = {r["name"]: r for r in _json_objects(out)}
+        assert rows["travel"]["color"] == "info"
+        assert rows["travel"]["description"] == "Trips"
+
+        rc, out, _ = _run(["money", "tags", "remove", "--user", "u1", "--name", "TRAVEL"])
+        assert rc == 0
+        assert "STATE: removed tag name=travel" in out
+        rc, out, _ = _run(["money", "tags", "remove", "--user", "u1", "--name", "travel"])
+        assert rc == 0
+        assert "STATE: noop" in out
+
+    def test_a_bad_name_is_refused(self, patched_loader):
+        rc, _, err = _run(["money", "tags", "add", "--user", "u1", "--name", "two words"])
+        assert rc == 2
+        assert "letters, digits" in err
+
+    def test_a_tag_a_rule_adds_cannot_be_removed(self, patched_loader):
+        _run([
+            "money", "rules", "add", "--user", "u1", "--source", "",
+            "--when", "description:contains:GITHUB", "--then", "tags:travel",
+        ])
+        rule_id = config_store.list_transaction_rules(
+            patched_loader.db_path, origin="user",
+        )[0]["id"]
+        rc, _, err = _run(["money", "tags", "remove", "--user", "u1", "--name", "travel"])
+        assert rc == 2
+        assert "used by 1 rule" in err
+        assert str(rule_id) in err
+        assert "travel" in {t["name"] for t in config_store.list_tags(patched_loader.db_path)}
 
 
 @pytest.fixture

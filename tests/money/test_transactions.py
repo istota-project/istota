@@ -1,5 +1,6 @@
 """Tests for money.core.transactions module."""
 
+import json
 import os
 import re
 from datetime import date
@@ -11,6 +12,7 @@ import pytest
 from istota.money import config_store
 from istota.money.core import rules as rule_engine
 from istota.money.core.importers import import_transactions
+from istota.money.core.importers.base import NormalizedTransaction
 from istota.money.core.models import (
     MonarchConfig,
     MonarchCredentials,
@@ -20,6 +22,7 @@ from istota.money.core.models import (
 )
 from istota.money.core.transactions import (
     MONARCH_CATEGORY_MAP,
+    ImportRulesV2,
     _ledger_has_posting,
     lookup_mapping,
     uncategorized_account,
@@ -28,6 +31,7 @@ from istota.money.core.transactions import (
     filter_by_tags,
     load_import_rules,
     load_import_rules_for_ledgers,
+    run_rule_test,
     format_beancount_transaction,
     format_category_change_entry,
     format_recategorization_entry,
@@ -2409,7 +2413,8 @@ class TestSyncMonarchWithRules:
         assert first["transaction_count"] == 1
         assert second["transaction_count"] == 0
         assert second["category_changed_count"] == 0
-        assert ledger.read_text().count("Expenses:Business:Meals") == 1
+        # Posting lines only: the account's `open` directive names it too.
+        assert ledger.read_text().count("\n  Expenses:Business:Meals ") == 1
 
     def test_a_skip_rule_does_not_reverse_an_already_booked_transaction(self, tmp_path):
         """Reversal is what an exclude tag does; a new rule is not retroactive."""
@@ -2475,11 +2480,11 @@ class TestSyncMonarchWithRules:
     def test_an_unmigrated_store_leaves_the_dict_path_standing(self, tmp_path):
         """The one thing that makes a failed migration safe.
 
-        `init_db` runs the migration and the seed as two independent guarded
-        savepoints, so a migration that fails leaves the seed rows behind with
-        its own sentinel unwritten. Handing those on would run the import
-        against a rule set carrying none of the user's own map while the
-        `MonarchConfig` beside it was still served from the legacy tables.
+        A v1 migration that fails leaves its sentinel unwritten, and the v2
+        migration and seed wait for it, so no rules table is authoritative.
+        Handing any rules on would run the import against a rule set carrying
+        none of the user's own map while the `MonarchConfig` beside it was
+        still served from the legacy tables.
         """
         import sqlite3
 
@@ -2502,14 +2507,14 @@ class TestSyncMonarchWithRules:
             )
 
         conn = sqlite3.connect(str(db_path))
-        seeded = conn.execute(
-            "SELECT COUNT(*) FROM transaction_rules"
+        v2_rows = conn.execute(
+            "SELECT COUNT(*) FROM transaction_rules_v2"
         ).fetchone()[0]
         sentinel = conn.execute(
             "SELECT 1 FROM schema_meta WHERE key = 'transaction_rules_migrated_at'"
         ).fetchone()
         conn.close()
-        assert seeded > 0, "the seed must have run for this to be the real shape"
+        assert v2_rows == 0
         assert sentinel is None
 
         assert rules is None
@@ -2554,14 +2559,15 @@ class TestSyncMonarchWithRules:
         db_path = tmp_path / "money.db"
         config_store.init_db(db_path)
         created = config_store.create_transaction_rule(
-            db_path, ledger="", source="", field="category",
-            match_kind="iexact", match_value="Meals", action="skip",
-            target="", priority=50, enabled=True, origin="user", note="",
+            db_path, source="", priority=50,
+            conditions=[{"field": "category", "op": "iexact", "value": "Meals"}],
+            actions=[{"type": "skip", "ledger": ""}],
         )
         # Reach past validation the way a hand edit or a rollback would.
         conn = sqlite3.connect(str(db_path))
         conn.execute(
-            "UPDATE transaction_rules SET match_kind = 'regex' WHERE id = ?",
+            "UPDATE transaction_rules_v2 SET conditions_json = "
+            "replace(conditions_json, 'iexact', 'regex') WHERE id = ?",
             (created["id"],),
         )
         conn.commit()
@@ -2569,7 +2575,7 @@ class TestSyncMonarchWithRules:
 
         rules, dropped = load_import_rules(db_path, "", "monarch-api")
         assert dropped == [created["id"]]
-        assert all(c.id != created["id"] for c in rules)
+        assert all(c.id != created["id"] for c in rules.rules)
 
         result = sync_monarch(
             ledger, self._config(), dry_run=True,
@@ -2601,10 +2607,10 @@ class TestSyncAllProfilesLoadsRules:
         db_path = tmp_path / "money.db"
         config_store.init_db(db_path)
         config_store.create_transaction_rule(
-            db_path, ledger="business", source="monarch-api", field="category",
-            match_kind="iexact", match_value="Meals", action="posting_account",
-            target="Expenses:Business:Meals", priority=10, enabled=True,
-            origin="user", note="",
+            db_path, source="monarch-api", priority=10,
+            conditions=[{"field": "category", "op": "iexact", "value": "Meals"}],
+            actions=[{"type": "book", "ledger": "business", "slot": "posting",
+                      "account": "Expenses:Business:Meals"}],
         )
         config = MonarchConfig(
             credentials=MonarchCredentials(session_id="s", csrftoken="c"),
@@ -2631,17 +2637,17 @@ class TestSyncAllProfilesLoadsRules:
         ]
         db_path = tmp_path / "money.db"
         config_store.init_db(db_path)
+        # One v2 rule booking per ledger: v2 refuses a second rule with the
+        # same conditions, which is what v1's two ledger-scoped rules were.
         config_store.create_transaction_rule(
-            db_path, ledger="business", source="monarch-api", field="category",
-            match_kind="iexact", match_value="Meals", action="posting_account",
-            target="Expenses:Business:Meals", priority=10, enabled=True,
-            origin="user", note="",
-        )
-        config_store.create_transaction_rule(
-            db_path, ledger="personal", source="monarch-api", field="category",
-            match_kind="iexact", match_value="Meals", action="posting_account",
-            target="Expenses:Personal:Meals", priority=10, enabled=True,
-            origin="user", note="",
+            db_path, source="monarch-api", priority=10,
+            conditions=[{"field": "category", "op": "iexact", "value": "Meals"}],
+            actions=[
+                {"type": "book", "ledger": "business", "slot": "posting",
+                 "account": "Expenses:Business:Meals"},
+                {"type": "book", "ledger": "personal", "slot": "posting",
+                 "account": "Expenses:Personal:Meals"},
+            ],
         )
         config = MonarchConfig(
             credentials=MonarchCredentials(session_id="s", csrftoken="c"),
@@ -2947,10 +2953,10 @@ class TestImportCSVResolvesRules:
         db_path = tmp_path / "money.db"
         config_store.init_db(db_path)
         config_store.create_transaction_rule(
-            db_path, ledger="main", source="", field="category",
-            match_kind="iexact", match_value="Meals", action="posting_account",
-            target="Expenses:Business:Meals", priority=10, enabled=True,
-            origin="user", note="",
+            db_path, source="", priority=10,
+            conditions=[{"field": "category", "op": "iexact", "value": "Meals"}],
+            actions=[{"type": "book", "ledger": "main", "slot": "posting",
+                      "account": "Expenses:Business:Meals"}],
         )
         result = import_csv(
             ledger_path=ledger, file_path=self._csv(tmp_path),
@@ -2968,3 +2974,597 @@ class TestImportCSVResolvesRules:
         )
         assert result["status"] == "ok"
         assert "Expenses:Uncategorized:Meals" in ledger.read_text()
+
+
+# =============================================================================
+# Rules v2 on the import paths (rules-v2 spec, Stage 4)
+# =============================================================================
+
+
+def _v2_db(tmp_path):
+    """A money.db with both schemas, the v2 sentinel set, and the seeds kept."""
+    from istota.money.db import init_db as money_init_db
+
+    db_path = tmp_path / "money.db"
+    money_init_db(db_path)
+    config_store.init_db(db_path)
+    return db_path
+
+
+def _conn(db_path):
+    import sqlite3
+
+    conn = sqlite3.connect(str(db_path))
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def _software(db_path):
+    return config_store.create_category(
+        db_path, name="Software", group_name="Business", kind="expense",
+        account="Expenses:Business:Software",
+    )
+
+
+def _github_rule(db_path, category_id, **overrides):
+    fields = {
+        "source": "",
+        "conditions": [{"field": "description", "op": "contains", "value": "GITHUB"}],
+        "actions": [
+            {"type": "rename", "payee": "GitHub"},
+            {"type": "category", "category_id": category_id},
+            {"type": "tags", "add": ["business"]},
+        ],
+    }
+    fields.update(overrides)
+    return config_store.create_transaction_rule(db_path, **fields)
+
+
+def _v2_config():
+    return MonarchConfig(
+        credentials=MonarchCredentials(session_id="s", csrftoken="c"),
+        sync=MonarchSyncSettings(default_account="Assets:Bank:Checking"),
+        accounts={}, categories={}, tags=MonarchTagFilters(),
+    )
+
+
+def _github_txn(txn_id="mon-1", day="2026-12-03", amount=-12.0):
+    return {
+        "id": txn_id, "date": day,
+        "merchant": {"name": "Github Inc"},
+        "plaidName": "GITHUB *SPONSORS 4471",
+        "category": {"name": "Software"},
+        "account": {"displayName": "Visa"},
+        "amount": amount, "notes": "", "tags": [],
+    }
+
+
+class TestFormatBeancountTags:
+    def test_tags_render_after_the_narration(self):
+        text = format_beancount_transaction(
+            txn_date=date(2026, 12, 3), payee="GitHub", narration="Software",
+            posting_account="Expenses:Business:Software",
+            contra_account="Assets:Bank:Checking", amount=-12.0,
+            metadata={"id": "abc"}, tags=("business", "client-a"),
+        )
+        assert text == (
+            '2026-12-03 * "GitHub" "Software" #business #client-a\n'
+            '  id: "abc"\n'
+            "  Expenses:Business:Software  12.00 USD\n"
+            "  Assets:Bank:Checking"
+        )
+
+    def test_no_tags_leaves_the_header_as_it_was(self):
+        text = format_beancount_transaction(
+            txn_date=date(2026, 12, 3), payee="GitHub", narration="Software",
+            posting_account="Expenses:X", contra_account="Assets:Y", amount=-1.0,
+        )
+        assert text.splitlines()[0] == '2026-12-03 * "GitHub" "Software"'
+
+
+class TestDescriptionNormalizers:
+    def test_monarch_description_is_the_plaid_statement_text(self):
+        txn = _normalize_monarch_txn(_github_txn())
+        assert txn.description == "GITHUB *SPONSORS 4471"
+        assert txn.payee == "Github Inc"
+
+    def test_monarch_description_falls_back_to_the_merchant(self):
+        payload = _github_txn()
+        payload["plaidName"] = None
+        assert _normalize_monarch_txn(payload).description == "Github Inc"
+        del payload["plaidName"]
+        assert _normalize_monarch_txn(payload).description == "Github Inc"
+
+    def test_csv_description_is_the_original_statement(self, tmp_path):
+        from istota.money.core.importers.monarch_csv import parse_monarch_csv as parse
+
+        csv_file = tmp_path / "t.csv"
+        csv_file.write_text(
+            "Date,Merchant,Category,Account,Original Statement,Notes,Amount,Tags\n"
+            "2026-12-03,Github Inc,Software,Visa,GITHUB *SPONSORS,,-12.00,\n"
+            "2026-12-04,Corner Shop,Groceries,Visa,,,-3.00,\n"
+        )
+        first, second = parse(csv_file)
+        assert first.description == "GITHUB *SPONSORS"
+        assert second.description == "Corner Shop"
+
+    def test_csv_without_the_column_falls_back_to_the_merchant(self, tmp_path):
+        from istota.money.core.importers.monarch_csv import parse_monarch_csv as parse
+
+        csv_file = tmp_path / "t.csv"
+        csv_file.write_text(
+            "Date,Merchant,Category,Account,Amount\n"
+            "2026-12-03,Github Inc,Software,Visa,-12.00\n"
+        )
+        assert parse(csv_file)[0].description == "Github Inc"
+
+
+class TestLoadImportRulesV2:
+    def test_after_the_sentinel_the_import_paths_get_v2_rules(self, tmp_path):
+        db_path = _v2_db(tmp_path)
+        software = _software(db_path)
+        rule = _github_rule(db_path, software["id"])
+        loaded, dropped = load_import_rules(db_path, "Main", "monarch-api")
+        assert dropped == []
+        assert isinstance(loaded, ImportRulesV2)
+        assert loaded.ledger == "Main"
+        assert rule["id"] in [c.id for c in loaded.rules]
+        assert all(isinstance(c, rule_engine.CompiledRuleV2) for c in loaded.rules)
+        assert loaded.categories[software["id"]].account == "Expenses:Business:Software"
+
+    def test_an_empty_v2_table_is_still_v2(self, tmp_path):
+        """`[]` from the store is ambiguous by type; the sentinel decides."""
+        import sqlite3
+
+        db_path = _v2_db(tmp_path)
+        with sqlite3.connect(db_path) as conn:
+            conn.execute("DELETE FROM transaction_rules_v2")
+            conn.commit()
+        loaded, _ = load_import_rules(db_path, "main", "monarch-api")
+        assert isinstance(loaded, ImportRulesV2)
+        assert loaded.rules == []
+
+    def test_before_the_v2_sentinel_the_import_paths_run_v1(self, tmp_path):
+        import sqlite3
+
+        db_path = _v2_db(tmp_path)
+        with sqlite3.connect(db_path) as conn:
+            conn.execute(
+                "INSERT INTO transaction_rules (ledger, source, field, match_kind, "
+                "match_value, action, target, priority, enabled, origin, note, "
+                "created_at, updated_at) VALUES ('main', '', 'category', 'iexact', "
+                "'Software', 'posting_account', 'Expenses:V1:Software', 100, 1, "
+                "'user', '', '2026-01-01', '2026-01-01')"
+            )
+            conn.commit()
+        ledger = tmp_path / "main.beancount"
+        ledger.write_text("")
+        with patch.object(config_store, "_rules_v2_migrated", return_value=False):
+            rules, _ = load_import_rules(db_path, "main", "monarch-api")
+        assert [type(r) for r in rules] == [rule_engine.CompiledRule]
+        result = sync_monarch(
+            ledger, _v2_config(), dry_run=True,
+            transactions=[_github_txn()], rules=rules,
+        )
+        (entry,) = result["sample_entries"]
+        assert "Expenses:V1:Software  12.00 USD" in entry
+        assert '"Github Inc"' in entry
+
+    def test_the_rule_test_reads_what_the_import_reads(self, tmp_path):
+        """`run_rule_test` books through the same loader as the import, so a
+        made-up GitHub row books where a synced one would."""
+        db_path = _v2_db(tmp_path)
+        rule = _github_rule(db_path, _software(db_path)["id"])
+        txn = rule_engine.rule_test_transaction({
+            "description": "GITHUB *SPONSORS", "payee": "Github Inc", "amount": "-12",
+        })
+        report = run_rule_test(db_path, txn, ledger="main", source="monarch-api")
+        assert report["booking"] == {"posting": "Expenses:Business:Software", "contra": None}
+        assert report["classification"]["category_label"] == "Business › Software"
+        assert [line["outcome"] for line in report["trace"] if line["rule_id"] == rule["id"]] == [
+            "applied",
+        ]
+
+    def test_the_rule_test_refuses_while_imports_run_v1(self, tmp_path):
+        db_path = _v2_db(tmp_path)
+        txn = rule_engine.rule_test_transaction({})
+        with patch.object(config_store, "_rules_v2_migrated", return_value=False):
+            with pytest.raises(config_store.RulesNotMigratedError):
+                run_rule_test(db_path, txn, ledger="main", source="monarch-api")
+
+
+class TestSyncMonarchV2:
+    def test_a_renamed_tagged_category_entry_byte_for_byte(self, tmp_path):
+        db_path = _v2_db(tmp_path)
+        software = _software(db_path)
+        rule = _github_rule(db_path, software["id"])
+        ledger = tmp_path / "main.beancount"
+        opening = "2000-01-01 open Assets:Bank:Checking\n"
+        ledger.write_text(opening)
+        rules, _ = load_import_rules(db_path, "main", "monarch-api")
+        conn = _conn(db_path)
+        try:
+            result = sync_monarch(
+                ledger, _v2_config(), db_conn=conn,
+                transactions=[_github_txn()], rules=rules,
+            )
+            conn.commit()
+            row = conn.execute(
+                "SELECT * FROM monarch_synced_transactions"
+            ).fetchone()
+        finally:
+            conn.close()
+        assert result["transaction_count"] == 1
+        assert _strip_ids(ledger.read_text()) == opening + (
+            "\n2000-01-01 open Expenses:Business:Software\n"
+            '\n2026-12-03 * "GitHub" "Software" #business\n'
+            '  id: "X"\n'
+            '  monarch-id: "X"\n'
+            "  Expenses:Business:Software  12.00 USD\n"
+            "  Assets:Bank:Checking\n"
+        )
+        assert 'monarch-id: "mon-1"' in ledger.read_text()
+        assert result["accounts_opened"] == ["Expenses:Business:Software"]
+        assert row["category_id"] == software["id"]
+        assert json.loads(row["tags_out"]) == ["business"]
+        assert json.loads(row["rule_ids"]) == [rule["id"]]
+        assert row["posted_account"] == "Expenses:Business:Software"
+        # The payee as booked, so the reconciliation finds the entry.
+        assert row["merchant"] == "GitHub"
+        # What the source sent, which the editor preview matches against.
+        assert row["src_payee"] == "Github Inc"
+        assert row["src_description"] == "GITHUB *SPONSORS 4471"
+        assert row["src_category"] == "Software"
+        assert result["imported"][0]["payee"] == "GitHub"
+
+    def _synced_row(self, tmp_path, db_path):
+        ledger = tmp_path / "main.beancount"
+        ledger.write_text("")
+        rules, _ = load_import_rules(db_path, "main", "monarch-api")
+        conn = _conn(db_path)
+        try:
+            sync_monarch(
+                ledger, _v2_config(), db_conn=conn,
+                transactions=[_github_txn()], rules=rules,
+            )
+            conn.commit()
+            return conn.execute("SELECT * FROM monarch_synced_transactions").fetchone()
+        finally:
+            conn.close()
+
+    def test_no_category_is_recorded_when_a_book_override_decided_the_posting(self, tmp_path):
+        """The coverage card labels the account by the category; it must be
+        the category that booked it."""
+        db_path = _v2_db(tmp_path)
+        software = _software(db_path)
+        _github_rule(db_path, software["id"])
+        config_store.create_transaction_rule(
+            db_path, source="", priority=50,
+            conditions=[{"field": "category", "op": "iexact", "value": "Software"}],
+            actions=[{"type": "book", "ledger": "", "slot": "posting",
+                      "account": "Expenses:Mine"}],
+        )
+        row = self._synced_row(tmp_path, db_path)
+        assert row["posted_account"] == "Expenses:Mine"
+        assert row["category_id"] is None
+
+    def test_rule_ids_leave_out_rules_whose_only_effect_is_another_ledger(self, tmp_path):
+        db_path = _v2_db(tmp_path)
+        software = _software(db_path)
+        rule = _github_rule(db_path, software["id"])
+        other = config_store.create_transaction_rule(
+            db_path, source="",
+            conditions=[{"field": "account", "op": "iexact", "value": "Visa"}],
+            actions=[{"type": "book", "ledger": "business", "slot": "contra",
+                      "account": "Liabilities:Visa"}],
+        )
+        row = self._synced_row(tmp_path, db_path)
+        assert json.loads(row["rule_ids"]) == [rule["id"]]
+        assert other["id"] not in json.loads(row["rule_ids"])
+
+    def test_a_ledger_skip_filters_only_that_profiles_ledger(self, tmp_path):
+        db_path = _v2_db(tmp_path)
+        config_store.create_transaction_rule(
+            db_path, source="",
+            conditions=[{"field": "payee", "op": "iexact", "value": "Github Inc"}],
+            actions=[{"type": "skip", "ledger": "Business"}],
+        )
+        biz = tmp_path / "business.beancount"
+        biz.write_text("")
+        personal = tmp_path / "personal.beancount"
+        personal.write_text("")
+        config = MonarchConfig(
+            credentials=MonarchCredentials(session_id="s", csrftoken="c"),
+            sync=MonarchSyncSettings(),
+            accounts={}, categories={}, tags=MonarchTagFilters(),
+            profiles=[
+                MonarchProfile(
+                    name="biz", ledger="business",
+                    sync=MonarchSyncSettings(default_account="Assets:Biz"),
+                    accounts={}, categories={}, tags=MonarchTagFilters(),
+                ),
+                MonarchProfile(
+                    name="me", ledger="personal",
+                    sync=MonarchSyncSettings(default_account="Assets:Me"),
+                    accounts={}, categories={}, tags=MonarchTagFilters(),
+                ),
+            ],
+        )
+        with patch(
+            "istota.money.core.transactions.fetch_monarch_transactions"
+        ) as mock_fetch:
+            mock_fetch.return_value = [_github_txn()]
+            result = sync_all_profiles(
+                config,
+                [{"name": "business", "path": biz}, {"name": "personal", "path": personal}],
+                dry_run=True, db_path=db_path,
+            )
+        by_name = {p["name"]: p for p in result["profiles"]}
+        assert by_name["biz"]["transaction_count"] == 0
+        assert by_name["biz"]["rule_skipped_count"] == 1
+        assert by_name["me"]["transaction_count"] == 1
+        assert by_name["me"]["rule_skipped_count"] == 0
+
+    def test_an_account_is_opened_once_and_only_when_missing(self, tmp_path):
+        db_path = _v2_db(tmp_path)
+        _github_rule(db_path, _software(db_path)["id"])
+        ledger = tmp_path / "main.beancount"
+        ledger.write_text("2000-01-01 open Assets:Bank:Checking\n")
+        rules, _ = load_import_rules(db_path, "main", "monarch-api")
+        first = sync_monarch(
+            ledger, _v2_config(),
+            transactions=[_github_txn("mon-1"), _github_txn("mon-2", amount=-30.0)],
+            rules=rules,
+        )
+        second = sync_monarch(
+            ledger, _v2_config(),
+            transactions=[_github_txn("mon-3", day="2026-12-05")], rules=rules,
+        )
+        text = ledger.read_text()
+        assert first["transaction_count"] == 2
+        assert second["transaction_count"] == 1
+        assert text.count("open Expenses:Business:Software") == 1
+        assert text.count("open Assets:Bank:Checking") == 1
+        assert first["accounts_opened"] == ["Expenses:Business:Software"]
+        assert "accounts_opened" not in second
+
+    def test_a_dry_run_opens_nothing(self, tmp_path):
+        db_path = _v2_db(tmp_path)
+        _github_rule(db_path, _software(db_path)["id"])
+        ledger = tmp_path / "main.beancount"
+        ledger.write_text("")
+        rules, _ = load_import_rules(db_path, "main", "monarch-api")
+        result = sync_monarch(
+            ledger, _v2_config(), dry_run=True,
+            transactions=[_github_txn()], rules=rules,
+        )
+        assert ledger.read_text() == ""
+        assert result["sample_entries"][0].startswith(
+            '2026-12-03 * "GitHub" "Software" #business'
+        )
+
+    def test_reconciliation_books_through_book_accounts(self, tmp_path):
+        db_path = _v2_db(tmp_path)
+        meals = config_store.create_category(
+            db_path, name="Meals", group_name="Biz", kind="expense",
+            account="Expenses:Biz:Meals",
+        )
+        travel = config_store.create_category(
+            db_path, name="Travel", group_name="Biz", kind="expense",
+            account="Expenses:Biz:Travel",
+        )
+        # `exact`: the seed already holds a `category iexact Travel` rule.
+        for value, category in (("Meals", meals), ("Travel", travel)):
+            config_store.create_transaction_rule(
+                db_path, source="",
+                conditions=[{"field": "category", "op": "exact", "value": value}],
+                actions=[{"type": "category", "category_id": category["id"]}],
+            )
+        ledger = tmp_path / "main.beancount"
+        ledger.write_text("2000-01-01 open Assets:Bank:Checking\n")
+        rules, _ = load_import_rules(db_path, "main", "monarch-api")
+        txn = {
+            "id": "mon-1", "date": "2026-07-13",
+            "merchant": {"name": "Hi Tops"}, "category": {"name": "Meals"},
+            "account": {"displayName": "Visa"},
+            "amount": -35.0, "notes": "", "tags": [],
+        }
+        conn = _conn(db_path)
+        try:
+            first = sync_monarch(
+                ledger, _v2_config(), db_conn=conn, transactions=[txn], rules=rules,
+            )
+            conn.commit()
+            unchanged = sync_monarch(
+                ledger, _v2_config(), db_conn=conn, transactions=[txn], rules=rules,
+            )
+            conn.commit()
+            moved = dict(txn, category={"name": "Travel"})
+            changed = sync_monarch(
+                ledger, _v2_config(), db_conn=conn, transactions=[moved], rules=rules,
+            )
+            conn.commit()
+            row = conn.execute(
+                "SELECT posted_account FROM monarch_synced_transactions"
+            ).fetchone()
+        finally:
+            conn.close()
+        assert first["transaction_count"] == 1
+        assert unchanged["category_changed_count"] == 0
+        assert changed["category_changed_count"] == 1
+        assert row["posted_account"] == "Expenses:Biz:Travel"
+        text = ledger.read_text()
+        assert "  Expenses:Biz:Meals  -35.00 USD\n  Expenses:Biz:Travel  35.00 USD" in text
+        # The correction posts to an account the ledger had not opened.
+        assert text.count("open Expenses:Biz:Travel") == 1
+
+    def test_a_missing_category_falls_back_and_warns(self, tmp_path):
+        import sqlite3
+
+        db_path = _v2_db(tmp_path)
+        software = _software(db_path)
+        rule = _github_rule(db_path, software["id"])
+        with sqlite3.connect(db_path) as conn:
+            conn.execute("DELETE FROM money_categories WHERE id = ?", (software["id"],))
+            conn.commit()
+        ledger = tmp_path / "main.beancount"
+        ledger.write_text("")
+        rules, _ = load_import_rules(db_path, "main", "monarch-api")
+        result = sync_monarch(
+            ledger, _v2_config(), dry_run=True,
+            transactions=[_github_txn("mon-1"), _github_txn("mon-2", amount=-3.0)],
+            rules=rules,
+        )
+        assert "Expenses:Uncategorized:Software  12.00 USD" in result["sample_entries"][0]
+        assert result["warnings"] == [
+            f"rule {rule['id']} names missing category {software['id']}"
+        ]
+
+    def test_a_renamed_entry_is_not_booked_twice(self, tmp_path):
+        """The content hash is of the payee as booked, so a re-sync matches it."""
+        db_path = _v2_db(tmp_path)
+        _github_rule(db_path, _software(db_path)["id"])
+        ledger = tmp_path / "main.beancount"
+        ledger.write_text("")
+        rules, _ = load_import_rules(db_path, "main", "monarch-api")
+        sync_monarch(ledger, _v2_config(), transactions=[_github_txn()], rules=rules)
+        again = sync_monarch(
+            ledger, _v2_config(), transactions=[_github_txn()], rules=rules,
+        )
+        assert again["transaction_count"] == 0
+        assert again["content_skipped_count"] == 1
+
+    def test_an_entry_booked_before_the_rename_rule_is_not_booked_again(self, tmp_path):
+        db_path = _v2_db(tmp_path)
+        _github_rule(db_path, _software(db_path)["id"])
+        ledger = tmp_path / "main.beancount"
+        ledger.write_text(
+            '2026-12-03 * "Github Inc" "Software"\n'
+            "  Expenses:Uncategorized:Software  12.00 USD\n"
+            "  Assets:Bank:Checking\n"
+        )
+        rules, _ = load_import_rules(db_path, "main", "monarch-api")
+        result = sync_monarch(
+            ledger, _v2_config(), dry_run=True,
+            transactions=[_github_txn()], rules=rules,
+        )
+        assert result["transaction_count"] == 0
+        assert result["content_skipped_count"] == 1
+
+
+class TestImportTransactionsV2:
+    def test_the_csv_path_byte_for_byte(self, tmp_path):
+        db_path = _v2_db(tmp_path)
+        software = _software(db_path)
+        _github_rule(db_path, software["id"])
+        csv_file = tmp_path / "monarch.csv"
+        csv_file.write_text(
+            "Date,Merchant,Category,Account,Original Statement,Notes,Amount,Tags\n"
+            "2026-12-03,Github Inc,Software,Visa,GITHUB *SPONSORS,,-12.00,\n"
+        )
+        ledger = tmp_path / "main.beancount"
+        ledger.write_text("")
+        result = import_csv(
+            ledger_path=ledger, file_path=csv_file, account="Assets:Fallback",
+            db_path=db_path, ledger_name="main",
+        )
+        assert result["status"] == "ok"
+        assert result["accounts_opened"] == [
+            "Expenses:Business:Software", "Assets:Fallback",
+        ]
+        assert _strip_ids(ledger.read_text()) == (
+            "\n2000-01-01 open Expenses:Business:Software\n"
+            "\n2000-01-01 open Assets:Fallback\n"
+            '\n2026-12-03 * "GitHub" "Software" #business\n'
+            '  id: "X"\n'
+            "  Expenses:Business:Software  12.00 USD\n"
+            "  Assets:Fallback\n"
+        )
+
+    def test_a_ledger_skip_applies_to_that_ledger_only(self, tmp_path):
+        db_path = _v2_db(tmp_path)
+        config_store.create_transaction_rule(
+            db_path, source="",
+            conditions=[{"field": "payee", "op": "iexact", "value": "Hi Tops"}],
+            actions=[{"type": "skip", "ledger": "business"}],
+        )
+        txns = [NormalizedTransaction(
+            date=date(2026, 7, 13), amount=-35.0, payee="Hi Tops",
+            category="Meals", account_name="Visa",
+        )]
+        results = {}
+        for name in ("business", "personal"):
+            (tmp_path / name).mkdir()
+            ledger = tmp_path / name / "main.beancount"
+            ledger.write_text("")
+            rules, _ = load_import_rules(db_path, name, "monarch-csv")
+            results[name] = import_transactions(
+                ledger_path=ledger, transactions=list(txns),
+                source_name="monarch-csv", contra_account="Assets:Fallback",
+                rules=rules,
+            )
+        assert results["business"]["transaction_count"] == 0
+        assert results["business"]["rule_skipped_count"] == 1
+        assert results["personal"]["transaction_count"] == 1
+
+    def test_notes_from_a_rule_win_the_narration(self, tmp_path):
+        db_path = _v2_db(tmp_path)
+        config_store.create_transaction_rule(
+            db_path, source="",
+            conditions=[{"field": "payee", "op": "iexact", "value": "Hi Tops"}],
+            actions=[{"type": "notes", "notes": "Client lunch"}],
+        )
+        ledger = tmp_path / "main.beancount"
+        ledger.write_text("")
+        rules, _ = load_import_rules(db_path, "main", "monarch-csv")
+        import_transactions(
+            ledger_path=ledger,
+            transactions=[NormalizedTransaction(
+                date=date(2026, 7, 13), amount=-35.0, payee="Hi Tops",
+                category="Meals", notes="from the bank",
+            )],
+            source_name="monarch-csv", contra_account="Assets:Fallback",
+            rules=rules,
+        )
+        assert '2026-07-13 * "Hi Tops" "Client lunch"' in ledger.read_text()
+
+    def test_a_renamed_csv_row_is_not_imported_twice(self, tmp_path):
+        db_path = _v2_db(tmp_path)
+        _github_rule(db_path, _software(db_path)["id"])
+        ledger = tmp_path / "main.beancount"
+        ledger.write_text("")
+        rules, _ = load_import_rules(db_path, "main", "monarch-csv")
+        txn = NormalizedTransaction(
+            date=date(2026, 12, 3), amount=-12.0, payee="Github Inc",
+            category="Software", description="GITHUB *SPONSORS",
+        )
+        import_transactions(
+            ledger_path=ledger, transactions=[txn], source_name="monarch-csv",
+            contra_account="Assets:Fallback", rules=rules,
+        )
+        again = import_transactions(
+            ledger_path=ledger, transactions=[txn], source_name="monarch-csv",
+            contra_account="Assets:Fallback", rules=rules,
+        )
+        assert again["transaction_count"] == 0
+        assert again["content_skipped_count"] == 1
+
+    def test_the_v1_engine_still_runs_for_a_v1_rule_list(self, tmp_path):
+        ledger = tmp_path / "main.beancount"
+        ledger.write_text("")
+        rules = _compiled(
+            _rule(1, field="category", match_value="Meals",
+                  action="posting_account", target="Expenses:Ruled"),
+        )
+        result = import_transactions(
+            ledger_path=ledger,
+            transactions=[NormalizedTransaction(
+                date=date(2026, 7, 13), amount=-35.0, payee="Hi Tops", category="Meals",
+            )],
+            source_name="monarch-csv", contra_account="Assets:Fallback", rules=rules,
+        )
+        text = ledger.read_text()
+        assert "  Expenses:Ruled  35.00 USD" in text
+        # Every path opens what it writes.
+        assert result["accounts_opened"] == ["Expenses:Ruled", "Assets:Fallback"]
+        assert text.count("open Expenses:Ruled") == 1

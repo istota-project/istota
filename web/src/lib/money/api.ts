@@ -1543,120 +1543,167 @@ export async function putTaxYearRates(
 // Transaction rules
 // =============================================================================
 //
-// `''` is a real value on both scope columns and means "any", so every scope
-// argument below is tested with `!== undefined` rather than for truthiness:
-// `?ledger=` selects the rules written at the any-ledger scope, while omitting
-// the key drops the filter entirely. Collapsing the two is the one mistake
-// this client can make on its own.
+// A rule is one or more conditions, all of which must match, and one or more
+// actions. Rules have no ledger scope: an effect for one ledger is an action
+// naming it (`skip` or `book` with a `ledger`), stored lowercased. `source`
+// is '' for any source and is sent explicitly on a create.
+//
+// A refusal is a 400 whose `field` is a path into the submitted body
+// (`conditions[1].value`, `actions[0].account`), read off `ApiError.payload`
+// by `fieldError`. Writes before the one-time migration are a 409.
 
-export type RuleField = 'category' | 'account' | 'payee' | 'notes' | 'tag';
-export type RuleMatchKind = 'exact' | 'iexact' | 'contains';
-export type RuleAction = 'posting_account' | 'contra_account' | 'skip';
+/** An amount `between` takes both bounds, inclusive, as decimal strings. */
+export interface AmountRange {
+  min: string;
+  max: string;
+}
+
+export interface RuleCondition {
+  /** One of `FIELDS` in `$lib/money/rules`, or whatever a hand-edited row carries. */
+  field: string;
+  op: string;
+  value: string | AmountRange;
+}
+
+export type BookSlot = 'posting' | 'contra';
+
+export type RuleAction =
+  | { type: 'skip'; ledger?: string }
+  | { type: 'rename'; payee: string }
+  | { type: 'category'; category_id: number }
+  | { type: 'notes'; notes: string }
+  | { type: 'tags'; add: string[] }
+  | { type: 'book'; ledger?: string; slot: BookSlot; account: string };
 
 export interface TransactionRule {
   id: number;
-  /** '' means any ledger. */
-  ledger: string;
+  /** Optional display text; the list generates a sentence when it is ''. */
+  name: string;
   /** An `ImportSource.name` — 'monarch-api', 'monarch-csv' — or '' for any. */
   source: string;
-  field: RuleField;
-  match_kind: RuleMatchKind;
-  match_value: string;
-  action: RuleAction;
-  /** A beancount account, and '' for a `skip`, which takes no target. */
-  target: string;
   /** Evaluation order, low first; the id breaks a tie. */
   priority: number;
   enabled: boolean;
-  /** 'seed' | 'migrated' | 'user' | '' (a row written before provenance). */
+  /** 'seed' | 'migrated' | 'user'. */
   origin: string;
   note: string;
+  conditions: RuleCondition[];
+  actions: RuleAction[];
   created_at: string;
   updated_at: string;
 }
 
-/**
- * The fields a create sends.
- *
- * `ledger` and `source` are required here as well as server-side, because the
- * widest scope has to be chosen rather than defaulted into: both columns
- * default to '' and the engine reads '' as "any", so an omitted ledger is a
- * rule silently applying to every ledger and every source.
- *
- * `origin` excludes 'seed', which the store reserves for the shipped rule set.
- */
-export interface NewTransactionRule {
-  ledger: string;
+/** What a create or an update sends. An update replaces the whole rule. */
+export interface TransactionRuleInput {
+  name: string;
   source: string;
-  field: RuleField;
-  match_value: string;
-  action: RuleAction;
-  match_kind?: RuleMatchKind;
-  target?: string;
-  priority?: number;
-  enabled?: boolean;
-  origin?: 'user' | 'migrated' | '';
-  note?: string;
+  priority: number;
+  enabled: boolean;
+  note: string;
+  conditions: RuleCondition[];
+  actions: RuleAction[];
 }
 
-/** A rule that filled a slot. Never a rule that matched and was shadowed. */
-export interface RuleHit {
+/** One slot a rule filled: `payee`, `category`, `tags`, `skip`, `skip:<ledger>`, `book:<ledger>:<slot>`. */
+export interface RuleSlotHit {
   rule_id: number;
-  action: RuleAction;
-  target: string;
+  slot: string;
+  /** The slot's value: a payee, a category id, the rule's tags, an account. */
+  value: unknown;
 }
 
-export interface RuleResolution {
+export interface Classification {
+  /** Skipped everywhere. */
   skip: boolean;
-  /** null where no rule filled the slot; the import path supplies a fallback. */
-  posting_account: string | null;
-  contra_account: string | null;
-  /** Rules evaluated, the terminating `skip` included. */
+  /** Ledgers this transaction is not booked into, lowercased. */
+  skip_ledgers: string[];
+  /** null keeps the source payee. */
+  payee: string | null;
+  category_id: number | null;
+  category_label: string | null;
+  notes: string | null;
+  tags: string[];
   considered: number;
-  /**
-   * The rules that filled a slot — and for a `skip` resolution, only the
-   * skip: the engine replaces the list rather than appending to it, so a
-   * mapping rule that fired earlier in the pass is not here. Read `trace`
-   * for those; `superseded_by_skip` is what they carry.
-   */
-  hits: RuleHit[];
+  hits: RuleSlotHit[];
+}
+
+/** What one action of a matching rule did. */
+export interface RuleTraceSlot {
+  slot: string | null;
+  outcome: 'applied' | 'shadowed' | 'ignored';
+  shadowed_by: number | null;
 }
 
 /**
- * What one rule did on a preview pass. One entry per *enabled* rule in
- * scope, which is the set an import is scored against and so is shorter than
- * the editor's list beside it.
+ * What one enabled rule in scope did on a test pass.
  *
- * `shadowed` is the outcome the resolution alone cannot express — the rule
- * matched, but `shadowed_by` had already filled its slot — and it is what a
- * user editing priorities needs to see. `shadowed_by` is non-null exactly
- * there and null everywhere else. `superseded_by_skip` is the neighbouring
- * case: the rule did hold its slot, and a later `skip` then emptied it, so
- * nothing is posted and no rule beat it. `not_evaluated` means a `skip` ended
- * the pass before this rule was reached; `ignored` means an action this
- * release has no slot for.
- *
- * `field`, `match_kind` and `action` are the wire's strings rather than the
- * unions above, because `ignored` exists precisely for a row whose `action`
- * is outside `RuleAction` — a closed union would be a type that lies on the
- * one path that produces it. Compare against the unions; keep a default arm.
+ * `partly_applied` is a rule some of whose actions found their slot already
+ * filled; `slots` says which, and by whom. `superseded_by_skip` is a rule a
+ * later skip-everywhere emptied; `not_evaluated` one that skip ended the
+ * pass before.
  */
 export interface RuleTraceEntry {
   rule_id: number;
+  name: string;
   priority: number;
+  source: string;
+  origin: string;
+  conditions: RuleCondition[];
+  actions: RuleAction[];
+  outcome:
+    'applied' | 'partly_applied' | 'shadowed' | 'no_match' | 'superseded_by_skip' | 'not_evaluated';
+  slots: RuleTraceSlot[];
+}
+
+export interface RuleTestInput {
   ledger: string;
   source: string;
-  /** A `RuleField`, or anything a hand-edited row carries. */
-  field: string;
-  /** A `RuleMatchKind`, or anything a hand-edited row carries. */
-  match_kind: string;
-  match_value: string;
-  /** A `RuleAction`, or anything a hand-edited row carries. */
-  action: string;
-  target: string;
-  origin: string;
-  outcome: 'applied' | 'shadowed' | 'superseded_by_skip' | 'no_match' | 'not_evaluated' | 'ignored';
-  shadowed_by: number | null;
+  description?: string;
+  payee?: string;
+  category?: string;
+  subcategory?: string;
+  type?: string;
+  account?: string;
+  notes?: string;
+  tags?: string[];
+  /** Signed, negative for money out, at most two places. */
+  amount?: string;
+}
+
+export interface RuleTestReport {
+  status: string;
+  classification: Classification;
+  /** null where the transaction is skipped in the chosen ledger. */
+  booking: { posting: string; contra: string | null } | null;
+  trace: RuleTraceEntry[];
+  /** Ids of rows the engine could not compile, so it dropped them. */
+  dropped: number[];
+}
+
+export interface RulePreviewExample {
+  date: string;
+  payee: string;
+  amount: number;
+  posted_account: string | null;
+}
+
+export interface RulePreview {
+  status: string;
+  matched: number;
+  scanned: number;
+  examples: RulePreviewExample[];
+}
+
+export interface RuleVocabulary {
+  status: string;
+  fields: string[];
+  string_ops: string[];
+  amount_ops: string[];
+  ops_by_field: Record<string, string[]>;
+  directions: string[];
+  actions: string[];
+  book_slots: string[];
+  kinds: string[];
 }
 
 export interface RuleCoverageValue {
@@ -1666,23 +1713,26 @@ export interface RuleCoverageValue {
   last_seen: string | null;
   /** What the most recent row posted to, not what the rules say now. */
   posted_account: string | null;
+  /** The category that row was classified into, when it went through one. */
+  category_id: number | null;
+  category_label: string | null;
 }
 
-export async function getTransactionRules(scope?: {
-  ledger?: string;
+export async function getTransactionRules(filters?: {
   source?: string;
-  includeDisabled?: boolean;
+  q?: string;
+  origin?: string;
 }): Promise<{ status: string; rules: TransactionRule[] }> {
   const params = new URLSearchParams();
-  if (scope?.ledger !== undefined) params.set('ledger', scope.ledger);
-  if (scope?.source !== undefined) params.set('source', scope.source);
-  if (scope?.includeDisabled === false) params.set('include_disabled', 'false');
+  if (filters?.source !== undefined) params.set('source', filters.source);
+  if (filters?.q) params.set('q', filters.q);
+  if (filters?.origin) params.set('origin', filters.origin);
   const qs = params.toString();
   return apiFetch(`/config/transaction-rules${qs ? '?' + qs : ''}`);
 }
 
 export async function createTransactionRule(
-  rule: NewTransactionRule,
+  rule: TransactionRuleInput,
 ): Promise<{ status: string; rule: TransactionRule }> {
   return apiFetch('/config/transaction-rules', {
     method: 'POST',
@@ -1691,15 +1741,15 @@ export async function createTransactionRule(
   });
 }
 
-/** An omitted key leaves that field alone; the whole merged row is validated. */
+/** Replaces the whole rule: conditions and actions are lists, never merged. */
 export async function updateTransactionRule(
   id: number,
-  patch: Partial<NewTransactionRule>,
+  rule: TransactionRuleInput,
 ): Promise<{ status: string; rule: TransactionRule }> {
   return apiFetch(`/config/transaction-rules/${id}`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(patch),
+    body: JSON.stringify(rule),
   });
 }
 
@@ -1711,33 +1761,34 @@ export async function deleteTransactionRule(
 }
 
 /**
- * Resolve a made-up transaction against the stored rules.
+ * Classify a made-up transaction and book it for one ledger.
  *
  * Evaluates enabled rules only, the same set an import runs against. A 409
- * means the deployment's one-time rule migration has not completed, so an
- * import still resolves from the legacy maps and there is nothing honest to
- * preview; read it off `ApiError.status`.
+ * means the one-time rule migration has not completed; read it off
+ * `ApiError.status`.
  */
-export async function testTransactionRule(input: {
-  ledger: string;
-  source: string;
-  category?: string;
-  account?: string;
-  payee?: string;
-  notes?: string;
-  tags?: string[];
-}): Promise<{
-  status: string;
-  resolution: RuleResolution;
-  trace: RuleTraceEntry[];
-  /** Ids of rows the engine could not compile, so it dropped them. */
-  dropped: number[];
-}> {
+export async function testTransactionRule(input: RuleTestInput): Promise<RuleTestReport> {
   return apiFetch('/config/transaction-rules/test', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(input),
   });
+}
+
+/** How many recent synced rows an unsaved rule's conditions match. Writes nothing. */
+export async function previewTransactionRule(rule: {
+  source: string;
+  conditions: RuleCondition[];
+}): Promise<RulePreview> {
+  return apiFetch('/config/transaction-rules/preview', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(rule),
+  });
+}
+
+export async function getTransactionRuleVocabulary(): Promise<RuleVocabulary> {
+  return apiFetch('/config/transaction-rules/vocabulary');
 }
 
 /**
@@ -1766,4 +1817,221 @@ export async function getTransactionRuleCoverage(opts?: {
   if (opts?.profile !== undefined) params.set('profile', opts.profile);
   const qs = params.toString();
   return apiFetch(`/config/transaction-rules/coverage${qs ? '?' + qs : ''}`);
+}
+
+// =============================================================================
+// Monarch profiles
+// =============================================================================
+//
+// A profile syncs Monarch into one ledger. A blank `default_account` or
+// `recategorize_account` inherits the global setting; a null `lookback_days`
+// does too. The exclude tags are skip rules and live in the rule list, so only
+// the include list is edited here.
+
+export interface MonarchProfile {
+  id: number;
+  name: string;
+  ledger: string;
+  lookback_days: number | null;
+  default_account: string | null;
+  recategorize_account: string | null;
+  /** Synced rows this profile has recategorized. Read-only. */
+  recategorized: number;
+}
+
+export type MonarchProfileInput = Partial<
+  Pick<MonarchProfile, 'ledger' | 'lookback_days' | 'default_account' | 'recategorize_account'>
+>;
+
+export async function getMonarchProfiles(): Promise<{
+  status: string;
+  profiles: MonarchProfile[];
+}> {
+  return apiFetch('/config/monarch/profiles');
+}
+
+/** A key left out is left alone, and so is a null. */
+export async function updateMonarchProfile(
+  name: string,
+  fields: MonarchProfileInput,
+): Promise<{ status: string; state: string; profile: MonarchProfile }> {
+  return apiFetch(`/config/monarch/profiles/${encodeURIComponent(name)}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(fields),
+  });
+}
+
+export async function getMonarchTagFilters(
+  profile: string,
+): Promise<{ status: string; tags: { include: string[]; exclude: string[] } }> {
+  return apiFetch(`/config/monarch/tag-filters?profile=${encodeURIComponent(profile)}`);
+}
+
+/** Replaces both lists, so a caller changing one sends the other back as read. */
+export async function replaceMonarchTagFilters(
+  profile: string,
+  tags: { include: string[]; exclude: string[] },
+): Promise<{ status: string }> {
+  return apiFetch(`/config/monarch/tag-filters?profile=${encodeURIComponent(profile)}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(tags),
+  });
+}
+
+// =============================================================================
+// Categories and tags
+// =============================================================================
+//
+// A validation refusal is a 400 whose body names the field it is about
+// (`field`, a path into the submitted body such as `name` or
+// `ledger_accounts.business`), so a form can put the message beside that
+// input. A delete of something a rule still uses is a 409 carrying
+// `rule_ids`. Both arrive on `ApiError.payload`.
+
+export type CategoryKind = 'expense' | 'income' | 'transfer';
+
+export interface Category {
+  id: number;
+  name: string;
+  /** '' for a top-level category. */
+  group_name: string;
+  kind: CategoryKind;
+  /** The account it books to in a ledger with no override of its own. */
+  account: string;
+  archived: boolean;
+  origin: 'seed' | 'user';
+  sort: number;
+  note: string;
+  /** Lowercased ledger name → account. */
+  ledger_accounts: Record<string, string>;
+  /** `group › name`, or `name` alone. */
+  label: string;
+  /** Rules whose actions set this category. */
+  rule_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CategoryInput {
+  name?: string;
+  group_name?: string;
+  kind?: CategoryKind;
+  account?: string;
+  archived?: boolean;
+  sort?: number;
+  note?: string;
+  /** When sent, replaces the whole map. */
+  ledger_accounts?: Record<string, string>;
+}
+
+/** Why an import left an account out: a category already books to it, or one holds its name. */
+export interface CategoryImportSkip {
+  account: string;
+  reason: 'used' | 'exists';
+  category_id: number;
+}
+
+export type TagColor = 'neutral' | 'danger' | 'warn' | 'success' | 'info' | 'partial';
+
+export interface Tag {
+  id: number;
+  /** Lowercased, and written to a booked entry as `#name`. */
+  name: string;
+  color: TagColor;
+  description: string;
+  archived: boolean;
+  origin: 'seed' | 'user';
+  /** Rules that add this tag. */
+  rule_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TagInput {
+  name?: string;
+  color?: TagColor;
+  description?: string;
+  archived?: boolean;
+}
+
+const JSON_HEADERS = { 'Content-Type': 'application/json' };
+
+export async function getCategories(opts?: {
+  includeArchived?: boolean;
+}): Promise<{ status: string; categories: Category[] }> {
+  const qs = opts?.includeArchived === false ? '?include_archived=false' : '';
+  return apiFetch(`/config/categories${qs}`);
+}
+
+export async function createCategory(
+  input: CategoryInput,
+): Promise<{ status: string; category: Category }> {
+  return apiFetch('/config/categories', {
+    method: 'POST',
+    headers: JSON_HEADERS,
+    body: JSON.stringify(input),
+  });
+}
+
+/** Merges onto the stored category; an omitted key is left alone. */
+export async function updateCategory(
+  id: number,
+  patch: CategoryInput,
+): Promise<{ status: string; category: Category }> {
+  return apiFetch(`/config/categories/${id}`, {
+    method: 'PUT',
+    headers: JSON_HEADERS,
+    body: JSON.stringify(patch),
+  });
+}
+
+/** 409 while a rule names it; `removed: false` for an id that was already gone. */
+export async function deleteCategory(id: number): Promise<{ status: string; removed: boolean }> {
+  return apiFetch(`/config/categories/${id}`, { method: 'DELETE' });
+}
+
+/** One derived category per account; every account must be open in `ledger`. */
+export async function importCategoriesFromAccounts(
+  ledger: string,
+  accounts: string[],
+): Promise<{ status: string; created: Category[]; skipped: CategoryImportSkip[] }> {
+  return apiFetch('/config/categories/import-accounts', {
+    method: 'POST',
+    headers: JSON_HEADERS,
+    body: JSON.stringify({ ledger, accounts }),
+  });
+}
+
+export async function getTags(opts?: {
+  includeArchived?: boolean;
+}): Promise<{ status: string; tags: Tag[] }> {
+  const qs = opts?.includeArchived === false ? '?include_archived=false' : '';
+  return apiFetch(`/config/tags${qs}`);
+}
+
+export async function createTag(input: TagInput): Promise<{ status: string; tag: Tag }> {
+  return apiFetch('/config/tags', {
+    method: 'POST',
+    headers: JSON_HEADERS,
+    body: JSON.stringify(input),
+  });
+}
+
+/** Merges onto the stored tag. Renaming a tag a rule adds is a 409, as a delete is. */
+export async function updateTag(
+  id: number,
+  patch: TagInput,
+): Promise<{ status: string; tag: Tag }> {
+  return apiFetch(`/config/tags/${id}`, {
+    method: 'PUT',
+    headers: JSON_HEADERS,
+    body: JSON.stringify(patch),
+  });
+}
+
+/** 409 while a rule adds it. */
+export async function deleteTag(id: number): Promise<{ status: string; removed: boolean }> {
+  return apiFetch(`/config/tags/${id}`, { method: 'DELETE' });
 }

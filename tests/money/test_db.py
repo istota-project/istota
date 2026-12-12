@@ -11,6 +11,7 @@ from istota.money.db import (
     get_db,
     get_invoice_schedule_state,
     get_notified_overdue_invoices,
+    get_recent_source_rows,
     get_source_value_coverage,
     get_untraced_synced_count,
     init_db,
@@ -712,6 +713,189 @@ class TestSourceValueCoverage:
         with get_db(db) as conn:
             assert get_source_value_coverage(conn, field="category") == []
             assert get_untraced_synced_count(conn) == 0
+
+
+class TestClassificationColumns:
+    """`category_id` and `tags_out`: what a v2 classification produced."""
+
+    def _columns(self, db_path):
+        with get_db(db_path) as conn:
+            return [
+                r["name"]
+                for r in conn.execute("PRAGMA table_info(monarch_synced_transactions)")
+            ]
+
+    def test_columns_exist_on_a_fresh_db(self, db):
+        assert {"category_id", "tags_out"} <= set(self._columns(db))
+
+    def test_migration_adds_them_to_a_pre_existing_table_once(self, tmp_path):
+        import sqlite3
+
+        db_path = tmp_path / "legacy.db"
+        conn = sqlite3.connect(str(db_path))
+        conn.executescript("""
+            CREATE TABLE monarch_synced_transactions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                monarch_transaction_id TEXT NOT NULL,
+                synced_at TEXT DEFAULT (datetime('now')),
+                tags_json TEXT,
+                amount REAL,
+                merchant TEXT,
+                posted_account TEXT,
+                contra_account TEXT,
+                txn_date TEXT,
+                content_hash TEXT,
+                recategorized_at TEXT,
+                profile TEXT NOT NULL DEFAULT '',
+                src_category TEXT,
+                src_account TEXT,
+                src_source TEXT,
+                rule_ids TEXT,
+                UNIQUE(monarch_transaction_id, profile)
+            );
+            INSERT INTO monarch_synced_transactions (monarch_transaction_id, merchant)
+                VALUES ('legacy-1', 'L');
+        """)
+        conn.commit()
+        conn.close()
+
+        init_db(db_path)
+        init_db(db_path)
+
+        names = self._columns(db_path)
+        assert names.count("category_id") == 1
+        assert names.count("tags_out") == 1
+        with get_db(db_path) as conn:
+            row = conn.execute("SELECT * FROM monarch_synced_transactions").fetchone()
+        assert row["category_id"] is None
+        assert row["tags_out"] is None
+
+    def test_track_writes_and_updates_them(self, db):
+        with get_db(db) as conn:
+            track_monarch_transactions_batch(conn, [
+                {"id": "a", "amount": -1, "merchant": "A", "txn_date": "2026-07-01",
+                 "category_id": 4, "tags_out": '["business"]'},
+            ])
+            track_monarch_transactions_batch(conn, [
+                {"id": "a", "amount": -1, "merchant": "A", "txn_date": "2026-07-01",
+                 "category_id": 5, "tags_out": "[]"},
+            ])
+            row = conn.execute("SELECT * FROM monarch_synced_transactions").fetchone()
+        assert row["category_id"] == 5
+        assert row["tags_out"] == "[]"
+
+    def test_coverage_carries_the_latest_rows_category_id(self, db):
+        with get_db(db) as conn:
+            track_monarch_transactions_batch(conn, [
+                {"id": "old", "amount": -1, "merchant": "A", "txn_date": "2026-01-01",
+                 "src_category": "Software", "category_id": 3,
+                 "posted_account": "Expenses:Old"},
+                {"id": "new", "amount": -2, "merchant": "B", "txn_date": "2026-08-01",
+                 "src_category": "Software", "category_id": 9,
+                 "posted_account": "Expenses:Business:Software"},
+                {"id": "none", "amount": -3, "merchant": "C", "txn_date": "2026-08-02",
+                 "src_category": "Widgets", "posted_account": "Expenses:W"},
+            ])
+            values = get_source_value_coverage(conn, field="category")
+        by_value = {v["value"]: v for v in values}
+        assert by_value["Software"]["category_id"] == 9
+        assert by_value["Software"]["posted_account"] == "Expenses:Business:Software"
+        assert by_value["Widgets"]["category_id"] is None
+
+
+class TestRecentSourceRows:
+    """The rule editor's preview input: synced rows rebuilt as transactions."""
+
+    def _seed(self, db):
+        with get_db(db) as conn:
+            track_monarch_transactions_batch(conn, [
+                {"id": "a", "amount": -12.5, "merchant": "Corner Cafe",
+                 "txn_date": "2026-07-01", "tags_json": '["Lunch"]',
+                 "src_category": "Restaurants", "src_account": "Visa",
+                 "src_source": "monarch-api",
+                 "posted_account": "Expenses:Food:Restaurants"},
+                {"id": "b", "amount": 40, "merchant": "Refund Co",
+                 "txn_date": "2026-07-05", "src_account": "Checking",
+                 "posted_account": "Income:Refunds"},
+                # Untraced: no source category and no source account.
+                {"id": "c", "amount": -3, "merchant": "Old Shop",
+                 "txn_date": "2026-07-09", "posted_account": "Expenses:Old"},
+            ])
+
+    def test_rows_come_back_newest_first_as_transactions(self, db):
+        from datetime import date
+
+        self._seed(db)
+        with get_db(db) as conn:
+            rows = get_recent_source_rows(conn)
+        assert [r.source_id for r in rows] == ["b", "a"]
+        cafe = rows[1]
+        assert cafe.date == date(2026, 7, 1)
+        assert cafe.amount == -12.5
+        assert cafe.payee == "Corner Cafe"
+        assert cafe.category == "Restaurants"
+        assert cafe.account_name == "Visa"
+        assert cafe.tags == ["Lunch"]
+        assert cafe.raw["posted_account"] == "Expenses:Food:Restaurants"
+        assert cafe.raw["source"] == "monarch-api"
+
+    def test_the_description_falls_back_to_the_merchant(self, db):
+        """No original statement text is stored, so a description condition
+        sees what the sync path's own fallback gives it."""
+        self._seed(db)
+        with get_db(db) as conn:
+            rows = get_recent_source_rows(conn)
+        assert {r.description for r in rows} == {"Corner Cafe", "Refund Co"}
+
+    def test_payee_and_description_are_the_source_values_not_the_booked_payee(self, db):
+        """A rename rule changes `merchant`; conditions see the source values."""
+        with get_db(db) as conn:
+            track_monarch_transactions_batch(conn, [
+                {"id": "r", "amount": -12, "merchant": "GitHub",
+                 "src_payee": "Github Inc", "src_description": "GITHUB *SPONSORS 4471",
+                 "txn_date": "2026-07-03", "src_category": "Software"},
+            ])
+        with get_db(db) as conn:
+            row = get_recent_source_rows(conn)[0]
+        assert row.payee == "Github Inc"
+        assert row.description == "GITHUB *SPONSORS 4471"
+
+    def test_a_row_with_only_an_account_is_kept_with_an_empty_category(self, db):
+        self._seed(db)
+        with get_db(db) as conn:
+            refund = get_recent_source_rows(conn)[0]
+        assert refund.category == ""
+        assert refund.account_name == "Checking"
+        assert refund.tags == []
+
+    def test_untraced_and_recategorized_rows_are_left_out(self, db):
+        self._seed(db)
+        with get_db(db) as conn:
+            mark_monarch_transaction_recategorized(conn, "b")
+        with get_db(db) as conn:
+            assert [r.source_id for r in get_recent_source_rows(conn)] == ["a"]
+
+    def test_the_limit_bounds_the_list(self, db):
+        self._seed(db)
+        with get_db(db) as conn:
+            assert [r.source_id for r in get_recent_source_rows(conn, limit=1)] == ["b"]
+
+    def test_unreadable_stored_values_do_not_raise(self, db):
+        with get_db(db) as conn:
+            track_monarch_transactions_batch(conn, [
+                {"id": "x", "amount": None, "merchant": None, "txn_date": "not a date",
+                 "src_category": "Misc"},
+                {"id": "y", "amount": -1, "merchant": "Shop", "txn_date": "2026-07-02",
+                 "tags_json": "{not json", "src_category": "Misc"},
+            ])
+        with get_db(db) as conn:
+            rows = get_recent_source_rows(conn)
+        assert [r.source_id for r in rows] == ["y"]
+        assert rows[0].tags == []
+
+    def test_an_empty_table_is_an_empty_list(self, db):
+        with get_db(db) as conn:
+            assert get_recent_source_rows(conn) == []
 
 
 class TestCoverageIsScopedByProfile:

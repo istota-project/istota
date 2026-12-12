@@ -248,6 +248,35 @@ class TestMonarchProfiles:
         assert body["mapping"] == {}
 
 
+class TestMonarchProfileRecategorizedCount:
+    """The profiles card shows how many synced rows each profile recategorized."""
+
+    def test_each_profile_carries_its_own_count(self, ctx, client):
+        from istota.money.db import (
+            get_db, init_db, mark_monarch_transaction_recategorized,
+            track_monarch_transactions_batch,
+        )
+
+        for name in ("acme", "home"):
+            client.post(
+                "/istota/api/money/config/monarch/profiles",
+                json={"name": name, "ledger": name},
+            )
+        init_db(ctx.db_path)
+        with get_db(ctx.db_path) as conn:
+            track_monarch_transactions_batch(conn, [
+                {"id": "a", "amount": -1, "merchant": "A", "txn_date": "2026-07-01"},
+                {"id": "b", "amount": -2, "merchant": "B", "txn_date": "2026-07-02"},
+                {"id": "c", "amount": -3, "merchant": "C", "txn_date": "2026-07-03"},
+            ], profile="acme")
+            mark_monarch_transaction_recategorized(conn, "a")
+            mark_monarch_transaction_recategorized(conn, "b")
+
+        body = client.get("/istota/api/money/config/monarch/profiles").json()
+        counts = {p["name"]: p["recategorized"] for p in body["profiles"]}
+        assert counts == {"acme": 2, "home": 0}
+
+
 class TestMonarchTagFilters:
     def test_replace(self, ctx, client):
         client.post(
@@ -967,502 +996,314 @@ class TestMonarchSyncSettings:
 
 RULES = "/istota/api/money/config/transaction-rules"
 
+SOFTWARE_RULE = {
+    "source": "monarch-api",
+    "conditions": [{"field": "category", "op": "iexact", "value": "Software"}],
+    "actions": [{
+        "type": "book", "ledger": "personal", "slot": "posting",
+        "account": "Expenses:Biz:Software",
+    }],
+}
+
 
 def _rule(client, **fields):
-    """Create one rule through the API and hand back the stored row."""
-    body = {"ledger": "personal", "source": "monarch-api", **fields}
-    resp = client.post(RULES, json=body)
+    """Create one rule through the API and hand back the stored rule."""
+    resp = client.post(RULES, json={**SOFTWARE_RULE, **fields})
     assert resp.status_code == 200, resp.text
     return resp.json()["rule"]
 
 
+def _when(field, op, value):
+    return [{"field": field, "op": op, "value": value}]
+
+
+def _unmigrate(ctx):
+    """Put the database in a failed v2 migration's state: v1 still in force."""
+    import sqlite3
+
+    with sqlite3.connect(ctx.db_path) as conn:
+        conn.execute(
+            "DELETE FROM schema_meta WHERE key = ?",
+            (config_store._RULES_V2_MIGRATION_SENTINEL,),
+        )
+        conn.commit()
+
+
 class TestTransactionRulesList:
-    def test_an_exact_scope_excludes_the_seed_tier(self, client):
-        """``list_transaction_rules`` matches scope exactly, not by wildcard.
-
-        The seeded shipped map lives at ``ledger=''``, and an editor showing
-        one ledger's rules must not fold those in as though the user wrote
-        them there.
-        """
-        _rule(client, field="category", match_value="Software",
-              action="posting_account", target="Expenses:Biz:Software")
-        body = client.get(f"{RULES}?ledger=personal&source=monarch-api").json()
+    def test_every_rule_in_evaluation_order(self, client):
+        late = _rule(client, priority=300)
+        early = _rule(client, priority=5, conditions=_when("payee", "contains", "Cafe"))
+        body = client.get(RULES).json()
         assert body["status"] == "ok"
-        assert [r["match_value"] for r in body["rules"]] == ["Software"]
+        ids = [r["id"] for r in body["rules"]]
+        assert ids.index(early["id"]) < ids.index(late["id"])
+        assert body["rules"][0]["conditions"] == _when("payee", "contains", "Cafe")
 
-    def test_the_global_scope_is_reachable_as_an_empty_ledger(self, client):
-        body = client.get(f"{RULES}?ledger=&source=").json()
-        values = {r["match_value"] for r in body["rules"]}
-        assert "Groceries" in values
-        assert all(r["origin"] == "seed" for r in body["rules"])
+    def test_the_filters(self, client):
+        mine = _rule(client, name="Hosting bills")
+        listed = client.get(f"{RULES}?source=monarch-api&origin=user").json()["rules"]
+        assert [r["id"] for r in listed] == [mine["id"]]
+        assert [r["id"] for r in client.get(f"{RULES}?q=hosting").json()["rules"]] == [
+            mine["id"],
+        ]
+        seeds = client.get(f"{RULES}?source=&origin=seed").json()["rules"]
+        assert seeds and all(r["origin"] == "seed" for r in seeds)
 
-    def test_rules_come_back_in_evaluation_order(self, client):
-        _rule(client, field="category", match_value="B",
-              action="posting_account", target="Expenses:B", priority=200)
-        _rule(client, field="category", match_value="A",
-              action="posting_account", target="Expenses:A", priority=50)
-        body = client.get(f"{RULES}?ledger=personal&source=monarch-api").json()
-        assert [r["match_value"] for r in body["rules"]] == ["A", "B"]
+    def test_disabled_rules_are_listed_unless_asked_not_to(self, client):
+        off = _rule(client, enabled=False)
+        assert off["id"] in [r["id"] for r in client.get(RULES).json()["rules"]]
+        assert off["id"] not in [
+            r["id"] for r in client.get(f"{RULES}?include_disabled=false").json()["rules"]
+        ]
 
-    def test_disabled_rules_are_listed_by_default(self, client):
-        _rule(client, field="category", match_value="Off",
-              action="posting_account", target="Expenses:Off", enabled=False)
-        body = client.get(f"{RULES}?ledger=personal&source=monarch-api").json()
-        assert body["rules"][0]["enabled"] is False
-
-    def test_include_disabled_false_drops_them(self, client):
-        _rule(client, field="category", match_value="On",
-              action="posting_account", target="Expenses:On")
-        _rule(client, field="category", match_value="Off",
-              action="posting_account", target="Expenses:Off", enabled=False)
-        body = client.get(
-            f"{RULES}?ledger=personal&source=monarch-api&include_disabled=false",
-        ).json()
-        assert [r["match_value"] for r in body["rules"]] == ["On"]
+    def test_before_the_migration_the_v1_rules_come_back(self, ctx, client):
+        _unmigrate(ctx)
+        rules = client.get(RULES).json()["rules"]
+        assert all("match_value" in r for r in rules)
 
 
 class TestTransactionRuleCreate:
-    def test_creates_and_returns_the_stored_row(self, ctx, client):
-        rule = _rule(client, field="category", match_value="Software",
-                     action="posting_account", target="Expenses:Biz:Software")
-        assert rule["id"] > 0
-        assert rule["priority"] == 100
-        assert rule["match_kind"] == "iexact"
-        stored = config_store.get_transaction_rule(ctx.db_path, rule["id"])
-        assert stored["target"] == "Expenses:Biz:Software"
+    def test_creates_and_returns_the_stored_rule(self, ctx, client):
+        rule = _rule(client, name="Software")
+        assert rule["origin"] == "user"
+        assert rule["actions"] == SOFTWARE_RULE["actions"]
+        assert config_store.get_transaction_rule(ctx.db_path, rule["id"]) == rule
 
-    def test_ledger_must_be_sent_explicitly(self, client):
-        """Both scope columns default to ``''``, which the engine reads as
-        "any". A create that omits one silently writes a rule applying to
-        every ledger, so the widest scope has to be chosen, not defaulted."""
-        resp = client.post(RULES, json={
-            "source": "monarch-api", "field": "category",
-            "match_value": "Software", "action": "posting_account",
-            "target": "Expenses:Biz:Software",
-        })
+    def test_source_must_be_sent_explicitly(self, ctx, client):
+        body = {k: v for k, v in SOFTWARE_RULE.items() if k != "source"}
+        resp = client.post(RULES, json=body)
         assert resp.status_code == 400
-        assert "ledger" in resp.json()["error"]
-
-    def test_source_must_be_sent_explicitly(self, client):
-        resp = client.post(RULES, json={
-            "ledger": "personal", "field": "category",
-            "match_value": "Software", "action": "posting_account",
-            "target": "Expenses:Biz:Software",
-        })
-        assert resp.status_code == 400
-        assert "source" in resp.json()["error"]
-
-    def test_an_empty_scope_is_legal_when_it_is_sent(self, client):
-        rule = _rule(client, ledger="", source="", field="category",
-                     match_value="Widgets", action="posting_account",
-                     target="Expenses:Widgets")
-        assert rule["ledger"] == "" and rule["source"] == ""
-
-    def test_nothing_is_written_when_the_scope_is_missing(self, ctx, client):
-        """The refusal has to be a refusal, not a 400 over a stored row."""
-        client.post(RULES, json={
-            "field": "category", "match_value": "Software",
-            "action": "posting_account", "target": "Expenses:Biz:Software",
-        })
+        assert resp.json()["field"] == "source"
         assert not [
-            r for r in config_store.list_transaction_rules(ctx.db_path)
-            if r["match_value"] == "Software"
+            r for r in config_store.list_transaction_rules(ctx.db_path, origin="user")
         ]
 
-    def test_a_bad_account_is_a_400(self, client):
+    def test_an_empty_source_is_legal_when_it_is_sent(self, client):
+        assert _rule(client, source="")["source"] == ""
+
+    @pytest.mark.parametrize("change,field", [
+        ({"conditions": []}, "conditions"),
+        ({"conditions": _when("amount", "between", {"min": "9", "max": "1"})},
+         "conditions[0].value"),
+        ({"conditions": _when("colour", "is", "red")}, "conditions[0].field"),
+        ({"actions": [{"type": "book", "slot": "posting", "account": "expenses:nope"}]},
+         "actions[0].account"),
+        ({"actions": [{"type": "category", "category_id": 99999}]},
+         "actions[0].category_id"),
+        ({"priority": -1}, "priority"),
+    ])
+    def test_a_bad_field_is_a_400_naming_its_path(self, client, change, field):
+        resp = client.post(RULES, json={**SOFTWARE_RULE, **change})
+        assert resp.status_code == 400
+        assert resp.json()["field"] == field
+
+    def test_the_refusal_does_not_echo_a_value(self, client):
         resp = client.post(RULES, json={
-            "ledger": "personal", "source": "monarch-api", "field": "category",
-            "match_value": "Software", "action": "posting_account",
-            "target": "Expenses:Biz (Software)",
+            **SOFTWARE_RULE,
+            "conditions": _when("payee", "contains", "Zq7" * 100),
+            "actions": [{"type": "book", "slot": "posting", "account": "nope:Zq9"}],
         })
         assert resp.status_code == 400
+        assert "Zq7" not in resp.text and "Zq9" not in resp.text
 
-    def test_the_refusal_does_not_echo_the_target_or_the_match_value(self, client):
-        """The spec's error-handling rule: a validation message names the
-        field and the constraint, never the value. These reach an HTTP body
-        and, from Stage 6, a Talk-delivered error, and both are the user's
-        own financial data."""
+    def test_the_same_conditions_are_a_400_naming_the_rule(self, client):
+        first = _rule(client)
         resp = client.post(RULES, json={
-            "ledger": "personal", "source": "monarch-api", "field": "category",
-            "match_value": "Consulting fees, Acme", "action": "posting_account",
-            "target": "Expenses:Biz (Software)",
+            **SOFTWARE_RULE, "actions": [{"type": "rename", "payee": "Vendor"}],
         })
         assert resp.status_code == 400
-        error = resp.json()["error"]
-        assert "Expenses:Biz (Software)" not in error
-        assert "Consulting fees, Acme" not in error
-        assert "target" in error
-
-    def test_a_duplicate_lost_to_a_race_is_a_400_not_a_500(self, client, monkeypatch):
-        """The store checks then inserts, which is not atomic across
-        connections; the loser hits the unique index directly."""
-        import sqlite3
-
-        def _race(*args, **kwargs):
-            raise sqlite3.IntegrityError("UNIQUE constraint failed")
-
-        monkeypatch.setattr(config_store, "create_transaction_rule", _race)
-        resp = client.post(RULES, json={
-            "ledger": "personal", "source": "monarch-api", "field": "category",
-            "match_value": "Software", "action": "posting_account",
-            "target": "Expenses:X",
-        })
-        assert resp.status_code == 400
-        assert "already exists" in resp.json()["error"]
-
-    def test_a_bad_field_is_a_400(self, client):
-        resp = client.post(RULES, json={
-            "ledger": "personal", "source": "monarch-api", "field": "amount",
-            "match_value": "5", "action": "posting_account",
-            "target": "Expenses:X",
-        })
-        assert resp.status_code == 400
-
-    def test_a_duplicate_names_the_existing_id_and_not_the_value(self, client):
-        first = _rule(client, field="category", match_value="Software",
-                      action="posting_account", target="Expenses:A")
-        resp = client.post(RULES, json={
-            "ledger": "personal", "source": "monarch-api", "field": "category",
-            "match_kind": "iexact", "match_value": "Software",
-            "action": "posting_account", "target": "Expenses:B",
-        })
-        assert resp.status_code == 400
-        error = resp.json()["error"]
-        assert f"id {first['id']}" in error
-        assert "Software" not in error
+        assert f"(id {first['id']})" in resp.json()["error"]
+        assert resp.json()["field"] == "conditions"
+        assert "Software" not in resp.text
 
     def test_a_body_that_is_not_an_object_is_a_400(self, client):
-        assert client.post(RULES, json=["nope"]).status_code == 400
+        assert client.post(RULES, json=["x"]).status_code == 400
 
-    def test_an_unknown_field_is_a_400(self, client):
-        resp = client.post(RULES, json={
-            "ledger": "personal", "source": "monarch-api", "field": "category",
-            "match_value": "Software", "action": "posting_account",
-            "target": "Expenses:X", "colour": "red",
-        })
+    @pytest.mark.parametrize("key", ["colour", "origin", "id", "db_path"])
+    def test_an_unknown_or_store_owned_field_is_a_400(self, client, key):
+        resp = client.post(RULES, json={**SOFTWARE_RULE, key: "seed"})
         assert resp.status_code == 400
+        assert key in resp.json()["error"]
 
-    def test_the_seed_origin_is_reserved(self, client):
-        resp = client.post(RULES, json={
-            "ledger": "personal", "source": "monarch-api", "field": "category",
-            "match_value": "Software", "action": "posting_account",
-            "target": "Expenses:X", "origin": "seed",
-        })
-        assert resp.status_code == 400
+    def test_before_the_migration_writes_are_a_409(self, ctx, client):
+        _unmigrate(ctx)
+        resp = client.post(RULES, json=SOFTWARE_RULE)
+        assert resp.status_code == 409
+        assert resp.json()["error"] == "transaction rules are not migrated yet"
 
 
 class TestTransactionRuleUpdate:
-    def test_updates_and_returns_the_row(self, client):
-        rule = _rule(client, field="category", match_value="Software",
-                     action="posting_account", target="Expenses:A")
-        resp = client.put(f"{RULES}/{rule['id']}", json={"target": "Expenses:B"})
-        assert resp.status_code == 200
-        assert resp.json()["rule"]["target"] == "Expenses:B"
-
-    def test_a_partial_change_is_validated_against_the_whole_row(self, client):
-        """A ``skip`` action and a target arriving in separate requests are
-        still checked against each other."""
-        rule = _rule(client, field="category", match_value="Software",
-                     action="posting_account", target="Expenses:A")
-        resp = client.put(f"{RULES}/{rule['id']}", json={"action": "skip"})
-        assert resp.status_code == 400
+    def test_replaces_the_whole_rule(self, client):
+        rule = _rule(client, name="Software", note="kept?")
+        resp = client.put(f"{RULES}/{rule['id']}", json={**SOFTWARE_RULE, "priority": 7})
+        assert resp.status_code == 200, resp.text
+        updated = resp.json()["rule"]
+        assert updated["priority"] == 7
+        assert (updated["name"], updated["note"]) == ("", "")
 
     def test_a_missing_rule_is_a_404(self, client):
-        assert client.put(f"{RULES}/99999", json={"target": "Expenses:B"}).status_code == 404
+        assert client.put(f"{RULES}/99999", json=SOFTWARE_RULE).status_code == 404
 
-    def test_a_body_that_is_not_an_object_is_a_400(self, client):
-        rule = _rule(client, field="category", match_value="Software",
-                     action="posting_account", target="Expenses:A")
-        assert client.put(f"{RULES}/{rule['id']}", json="nope").status_code == 400
-
-    def test_an_update_onto_another_rules_identity_is_a_400(self, client):
-        _rule(client, field="category", match_value="A",
-              action="posting_account", target="Expenses:A")
-        second = _rule(client, field="category", match_value="B",
-                       action="posting_account", target="Expenses:B")
-        resp = client.put(f"{RULES}/{second['id']}", json={"match_value": "A"})
+    def test_a_bad_field_is_a_400_naming_its_path(self, client):
+        rule = _rule(client)
+        resp = client.put(f"{RULES}/{rule['id']}", json={**SOFTWARE_RULE, "actions": []})
         assert resp.status_code == 400
+        assert resp.json()["field"] == "actions"
+
+    def test_an_update_onto_another_rules_conditions_is_a_400(self, client):
+        first = _rule(client)
+        second = _rule(client, conditions=_when("payee", "contains", "Cafe"))
+        resp = client.put(f"{RULES}/{second['id']}", json=SOFTWARE_RULE)
+        assert resp.status_code == 400
+        assert f"id {first['id']}" in resp.json()["error"]
+
+    def test_before_the_migration_it_is_a_409(self, ctx, client):
+        rule = _rule(client)
+        _unmigrate(ctx)
+        assert client.put(f"{RULES}/{rule['id']}", json=SOFTWARE_RULE).status_code == 409
 
 
 class TestTransactionRuleDelete:
     def test_removes_the_rule(self, ctx, client):
-        rule = _rule(client, field="category", match_value="Software",
-                     action="posting_account", target="Expenses:A")
+        rule = _rule(client)
         body = client.delete(f"{RULES}/{rule['id']}").json()
         assert body == {"status": "ok", "removed": True}
         assert config_store.get_transaction_rule(ctx.db_path, rule["id"]) is None
 
     def test_a_missing_rule_is_ok_and_not_removed(self, client):
-        """Matching ``delete_monarch_profile``'s existing shape."""
-        resp = client.delete(f"{RULES}/99999")
-        assert resp.status_code == 200
-        assert resp.json() == {"status": "ok", "removed": False}
+        assert client.delete(f"{RULES}/99999").json()["removed"] is False
+
+    def test_before_the_migration_it_is_a_409(self, ctx, client):
+        rule = _rule(client)
+        _unmigrate(ctx)
+        assert client.delete(f"{RULES}/{rule['id']}").status_code == 409
 
 
 class TestTransactionRuleTest:
-    def _preview(self, client, **body):
-        return client.post(f"{RULES}/test", json={
-            "ledger": "personal", "source": "monarch-api", **body,
-        })
+    BODY = {"ledger": "personal", "source": "monarch-api"}
 
-    def test_resolves_against_the_stored_rules(self, client):
-        posting = _rule(client, field="category", match_value="Software",
-                        action="posting_account", target="Expenses:Biz:Software")
-        contra = _rule(client, field="account", match_value="Chase Business",
-                       action="contra_account", target="Assets:Bank:Chase")
-        body = self._preview(
-            client, category="Software", account="Chase Business",
-        ).json()
-        assert body["status"] == "ok"
-        assert body["resolution"]["skip"] is False
-        assert body["resolution"]["posting_account"] == "Expenses:Biz:Software"
-        assert body["resolution"]["contra_account"] == "Assets:Bank:Chase"
-        assert [h["rule_id"] for h in body["resolution"]["hits"]] == [
-            posting["id"], contra["id"],
+    def _test(self, client, **fields):
+        resp = client.post(f"{RULES}/test", json={**self.BODY, **fields})
+        assert resp.status_code == 200, resp.text
+        return resp.json()
+
+    def test_classifies_and_books_for_the_ledger(self, client):
+        rule = _rule(client, conditions=_when("description", "contains", "GITHUB"), actions=[
+            {"type": "rename", "payee": "GitHub"},
+            {"type": "tags", "add": ["business"]},
+            {"type": "book", "ledger": "personal", "slot": "posting",
+             "account": "Expenses:Biz:Software"},
+        ])
+        body = self._test(client, description="GITHUB INC 123", payee="x", amount="-12.50")
+        cls = body["classification"]
+        assert (cls["payee"], cls["tags"]) == ("GitHub", ["business"])
+        assert body["booking"] == {"posting": "Expenses:Biz:Software", "contra": None}
+        (line,) = [t for t in body["trace"] if t["rule_id"] == rule["id"]]
+        assert line["outcome"] == "applied"
+        assert [s["outcome"] for s in line["slots"]] == ["applied"] * 3
+
+    def test_a_seeded_category_books_its_account(self, client):
+        body = self._test(client, category="Groceries")
+        assert body["classification"]["category_label"] == "Food › Groceries"
+        assert body["booking"]["posting"] == "Expenses:Food:Groceries"
+
+    def test_the_trace_names_the_rule_that_shadowed_an_action(self, client):
+        winner = _rule(client, priority=10, conditions=_when("payee", "contains", "Git"),
+                       actions=[{"type": "rename", "payee": "First"}])
+        loser = _rule(client, priority=20, conditions=_when("payee", "exact", "GitHub"),
+                      actions=[{"type": "rename", "payee": "Second"},
+                               {"type": "notes", "notes": "hosting"}])
+        trace = {t["rule_id"]: t for t in self._test(client, payee="GitHub")["trace"]}
+        assert trace[winner["id"]]["outcome"] == "applied"
+        assert trace[loser["id"]]["outcome"] == "partly_applied"
+        assert trace[loser["id"]]["slots"] == [
+            {"slot": "payee", "outcome": "shadowed", "shadowed_by": winner["id"]},
+            {"slot": "notes", "outcome": "applied", "shadowed_by": None},
         ]
 
-    def test_the_trace_names_the_rule_that_shadowed_a_match(self, client):
-        """The shadowing rule is created *second*, so its id is higher and
-        only its priority puts it first. Created in the other order, the
-        assertion would hold just as well against an engine that ignored
-        priority and ordered on id alone."""
-        loser = _rule(client, field="category", match_kind="contains",
-                      match_value="Soft", action="posting_account",
-                      target="Expenses:Second", priority=20)
-        winner = _rule(client, field="category", match_value="Software",
-                       action="posting_account", target="Expenses:First",
-                       priority=10)
-        assert winner["id"] > loser["id"]
-        body = self._preview(client, category="Software").json()
-        assert body["resolution"]["posting_account"] == "Expenses:First"
-        by_id = {t["rule_id"]: t for t in body["trace"]}
-        assert by_id[winner["id"]]["outcome"] == "applied"
-        assert by_id[winner["id"]]["shadowed_by"] is None
-        assert by_id[loser["id"]]["outcome"] == "shadowed"
-        assert by_id[loser["id"]]["shadowed_by"] == winner["id"]
+    def test_a_global_book_shadows_a_later_ledger_book(self, client):
+        wide = _rule(client, priority=10, conditions=_when("payee", "contains", "Git"),
+                     actions=[{"type": "book", "slot": "posting", "account": "Expenses:Wide"}])
+        narrow = _rule(client, priority=20, conditions=_when("payee", "exact", "GitHub"))
+        body = self._test(client, payee="GitHub")
+        assert body["booking"]["posting"] == "Expenses:Wide"
+        line = next(t for t in body["trace"] if t["rule_id"] == narrow["id"])
+        assert line["slots"][0]["shadowed_by"] == wide["id"]
 
-    def test_a_rule_that_fired_before_a_later_skip_is_not_called_shadowed(
-        self, client,
-    ):
-        """`resolve` replaces the hit list with the skip's own entry, so a
-        mapping rule that genuinely fired is retroactively absent from it.
-        Classified against `hits` alone that reads as `shadowed` by nobody —
-        wrong, and unrenderable, since the outcome means `shadowed_by` names
-        the rule that beat it. Priority is the user's to set and nothing
-        obliges a skip to sort first."""
-        posting = _rule(client, field="category", match_value="Software",
-                        action="posting_account", target="Expenses:Biz",
-                        priority=100)
-        skip = _rule(client, field="tag", match_value="Personal",
-                     action="skip", priority=200)
-        body = self._preview(
-            client, category="Software", tags=["Personal"],
-        ).json()
-        assert body["resolution"]["skip"] is True
-        assert body["resolution"]["posting_account"] is None
-        by_id = {t["rule_id"]: t for t in body["trace"]}
-        assert by_id[posting["id"]]["outcome"] == "superseded_by_skip"
-        assert by_id[posting["id"]]["shadowed_by"] is None
-        assert by_id[skip["id"]]["outcome"] == "applied"
+    def test_a_skip_ends_the_pass(self, client):
+        before = _rule(client, priority=5, conditions=_when("payee", "contains", "Git"),
+                       actions=[{"type": "rename", "payee": "Early"}])
+        skip = _rule(client, priority=10, conditions=_when("tag", "iexact", "Personal"),
+                     actions=[{"type": "skip"}])
+        after = _rule(client, priority=20, conditions=_when("payee", "exact", "GitHub"))
+        body = self._test(client, payee="GitHub", tags=["personal"])
+        assert body["classification"]["skip"] is True
+        assert body["booking"] is None
+        trace = {t["rule_id"]: t["outcome"] for t in body["trace"]}
+        assert trace[before["id"]] == "superseded_by_skip"
+        assert trace[skip["id"]] == "applied"
+        assert trace[after["id"]] == "not_evaluated"
 
-    def test_a_shadowed_rule_stays_shadowed_when_a_later_skip_fires(self, client):
-        """The compound case, which is what forced the trace to replay the
-        slot assignment rather than read `resolution.hits`: after the skip
-        wipes the hits there is nothing left in them to say which of the two
-        matching mapping rules had held the slot."""
-        winner = _rule(client, field="category", match_value="Software",
-                       action="posting_account", target="Expenses:First",
-                       priority=10)
-        loser = _rule(client, field="category", match_kind="contains",
-                      match_value="Soft", action="posting_account",
-                      target="Expenses:Second", priority=20)
-        _rule(client, field="tag", match_value="Personal", action="skip",
-              priority=300)
-        body = self._preview(
-            client, category="Software", tags=["Personal"],
-        ).json()
-        by_id = {t["rule_id"]: t for t in body["trace"]}
-        assert by_id[winner["id"]]["outcome"] == "superseded_by_skip"
-        assert by_id[loser["id"]]["outcome"] == "shadowed"
-        assert by_id[loser["id"]]["shadowed_by"] == winner["id"]
-
-    def test_the_replayed_slots_agree_with_the_engines_own_hits(self, client):
-        """Where no skip fires, `resolution.hits` is authoritative and the
-        replay must reproduce it exactly — otherwise the trace has quietly
-        become a second, divergent implementation of `resolve`."""
-        _rule(client, field="category", match_value="Software",
-              action="posting_account", target="Expenses:First", priority=10)
-        _rule(client, field="category", match_kind="contains",
-              match_value="Soft", action="posting_account",
-              target="Expenses:Second", priority=20)
-        _rule(client, field="account", match_value="Chase",
-              action="contra_account", target="Assets:Chase", priority=30)
-        body = self._preview(client, category="Software", account="Chase").json()
-        applied = [
-            t["rule_id"] for t in body["trace"] if t["outcome"] == "applied"
-        ]
-        assert applied == [h["rule_id"] for h in body["resolution"]["hits"]]
-
-    def test_a_skip_ends_the_pass_and_the_rest_are_unevaluated(self, client):
-        skip = _rule(client, field="tag", match_value="Personal",
-                     action="skip", priority=50)
-        later = _rule(client, field="category", match_value="Software",
-                      action="posting_account", target="Expenses:Biz",
-                      priority=100)
-        body = self._preview(
-            client, category="Software", tags=["Personal"],
-        ).json()
-        assert body["resolution"]["skip"] is True
-        assert body["resolution"]["posting_account"] is None
-        assert [h["rule_id"] for h in body["resolution"]["hits"]] == [skip["id"]]
-        by_id = {t["rule_id"]: t for t in body["trace"]}
-        assert by_id[later["id"]]["outcome"] == "not_evaluated"
+    def test_a_ledger_skip_keeps_only_that_ledger_out(self, client):
+        _rule(client, conditions=_when("payee", "exact", "GitHub"),
+              actions=[{"type": "skip", "ledger": "personal"}])
+        assert self._test(client, payee="GitHub")["booking"] is None
+        other = self._test(client, payee="GitHub", ledger="business")
+        assert other["booking"]["posting"] == "Expenses:Uncategorized"
 
     def test_a_rule_that_did_not_match_says_so(self, client):
-        rule = _rule(client, field="category", match_value="Software",
-                     action="posting_account", target="Expenses:Biz")
-        body = self._preview(client, category="Groceries").json()
-        by_id = {t["rule_id"]: t for t in body["trace"]}
-        assert by_id[rule["id"]]["outcome"] == "no_match"
+        rule = _rule(client)
+        trace = self._test(client, category="Rent")["trace"]
+        assert next(t for t in trace if t["rule_id"] == rule["id"])["outcome"] == "no_match"
 
-    def test_the_seed_tier_is_in_scope_for_every_ledger(self, client):
-        """A seeded rule is at ``ledger=''``, which the engine reads as any."""
-        body = self._preview(client, category="Groceries").json()
-        assert body["resolution"]["posting_account"] == "Expenses:Food:Groceries"
-
-    def test_disabled_rules_do_not_fire(self, client):
-        _rule(client, field="category", match_value="Software",
-              action="posting_account", target="Expenses:Biz", enabled=False)
-        body = self._preview(client, category="Software").json()
-        assert body["resolution"]["posting_account"] is None
+    def test_disabled_rules_are_not_in_the_trace(self, client):
+        rule = _rule(client, enabled=False)
+        assert rule["id"] not in [t["rule_id"] for t in self._test(client)["trace"]]
 
     def test_ledger_and_source_must_be_sent(self, client):
-        """An omitted ledger silently previews the global scope alone, which
-        is a wrong answer rather than a missing one."""
-        resp = client.post(f"{RULES}/test", json={"category": "Software"})
+        resp = client.post(f"{RULES}/test", json={"ledger": "personal"})
         assert resp.status_code == 400
+        assert "source" in resp.json()["error"]
 
-    def test_a_non_string_subject_is_a_400(self, client):
-        assert self._preview(client, category=7).status_code == 400
+    @pytest.mark.parametrize("change,field", [
+        ({"payee": 3}, "payee"),
+        ({"tags": "business"}, "tags"),
+        ({"amount": "1.234"}, "amount"),
+        ({"amount": True}, "amount"),
+    ])
+    def test_a_bad_input_is_a_400_naming_it(self, client, change, field):
+        resp = client.post(f"{RULES}/test", json={**self.BODY, **change})
+        assert resp.status_code == 400
+        assert resp.json()["field"] == field
 
-    def test_tags_must_be_a_list_of_strings(self, client):
-        assert self._preview(client, tags="Personal").status_code == 400
-        assert self._preview(client, tags=[1, 2]).status_code == 400
-
-    def test_a_body_that_is_not_an_object_is_a_400(self, client):
-        assert client.post(f"{RULES}/test", json=[]).status_code == 400
-
-    def test_an_unmigrated_deployment_refuses_rather_than_previewing(
-        self, client, monkeypatch,
-    ):
-        """``load_rules_for_run`` answering ``None`` means an import would
-        take the dict path, so a preview drawn from the table would describe
-        behaviour the deployment does not have.
-
-        The missing sentinel is patched rather than deleted: every accessor
-        calls ``init_db``, so a deleted row is rewritten by the very request
-        under test. ``_rules_migrated`` is the predicate the absent sentinel
-        produces, and ``load_rules_for_run`` still computes its ``None`` from
-        it for real.
-        """
-        monkeypatch.setattr(config_store, "_rules_migrated", lambda conn: False)
-        resp = self._preview(client, category="Groceries")
-        assert resp.status_code == 409
-        assert resp.json()["status"] == "error"
-
-    def test_a_healthy_deployment_does_not_take_that_branch(self, client):
-        """The control for the case above: same request, sentinel present."""
-        assert self._preview(client, category="Groceries").status_code == 200
-
-    def _hand_edit(self, ctx, rule_id, column, value):
-        """The only producer the two branches below contemplate.
-
-        Neither is reachable through the API — `validate_rule_fields` refuses
-        both values at every write path — so a row is written through the API
-        and then corrupted directly, which is what a rollback from a release
-        with `regex` back, or an operator with sqlite3, leaves behind.
-        """
-        import sqlite3
-
-        with sqlite3.connect(ctx.db_path) as conn:
-            conn.execute(
-                f"UPDATE transaction_rules SET {column} = ? WHERE id = ?",
-                (value, rule_id),
-            )
+    def test_an_amount_condition_reads_the_amount(self, client):
+        rule = _rule(client, conditions=_when("amount", "gt", "20"),
+                     actions=[{"type": "notes", "notes": "big"}])
+        assert self._test(client, amount=-25)["classification"]["notes"] == "big"
+        line = next(
+            t for t in self._test(client, amount="19.99")["trace"] if t["rule_id"] == rule["id"]
+        )
+        assert line["outcome"] == "no_match"
 
     def test_an_uncompilable_row_is_reported_as_dropped(self, ctx, client):
-        """Dropping a rule is not uniformly safe — a dropped `skip` imports a
-        transaction the user excluded — so the preview names the ids rather
-        than leaving them in a log line."""
-        rule = _rule(client, field="category", match_value="Software",
-                     action="posting_account", target="Expenses:Biz")
-        self._hand_edit(ctx, rule["id"], "match_kind", "regex")
-        body = self._preview(client, category="Software").json()
+        import sqlite3
+
+        rule = _rule(client)
+        with sqlite3.connect(ctx.db_path) as conn:
+            conn.execute(
+                "UPDATE transaction_rules_v2 SET actions_json = '[{\"type\": \"x\"}]' "
+                "WHERE id = ?", (rule["id"],),
+            )
+            conn.commit()
+        body = self._test(client, category="Software")
         assert body["dropped"] == [rule["id"]]
-        # Dropped means dropped: it is gone from the pass, not traced as a
-        # rule that did nothing. The seeded shipped map is in scope too, so
-        # this is an absence from the trace rather than an empty one.
         assert rule["id"] not in [t["rule_id"] for t in body["trace"]]
-        assert body["resolution"]["posting_account"] is None
 
-    def test_an_action_with_no_slot_is_traced_as_ignored(self, ctx, client):
-        rule = _rule(client, field="category", match_value="Software",
-                     action="posting_account", target="Expenses:Biz")
-        self._hand_edit(ctx, rule["id"], "action", "rewrite_payee")
-        body = self._preview(client, category="Software").json()
-        by_id = {t["rule_id"]: t for t in body["trace"]}
-        assert by_id[rule["id"]]["outcome"] == "ignored"
-        assert by_id[rule["id"]]["shadowed_by"] is None
-        assert body["resolution"]["posting_account"] is None
-
-    def test_the_preview_and_the_editor_agree_on_ledger_case(self, client):
-        """Anything the preview can name, the list beside it can show.
-
-        `load_rules_for_run` folds case — deliberately, so a scope written
-        from `monarch_profiles.ledger` still matches a ledger named from the
-        money TOML — and nothing normalizes `ledger` on the way in, so a rule
-        stored as `Personal` is in force for a run on `personal`. This used to
-        pin the divergence: `list_transaction_rules` matched exactly, so the
-        editor filtered to `personal` hid a rule the trace beside it named.
-        The editor gave; the section's claim is that the list is the truth.
-        """
-        odd = _rule(client, ledger="Personal", field="category",
-                    match_value="Software", action="posting_account",
-                    target="Expenses:Biz")
-        listed = client.get(f"{RULES}?ledger=personal&source=monarch-api").json()
-        assert odd["id"] in [r["id"] for r in listed["rules"]]
-        traced = self._preview(client, category="Software").json()
-        assert odd["id"] in [t["rule_id"] for t in traced["trace"]]
-
-    def test_folding_ledger_case_does_not_fold_the_wildcard_scope_in(self, client):
-        """The case fold is not a widening: `''` still means only `''`.
-
-        Without this, a fix reaching for the engine's own scope test —
-        `ledger = '' OR lower(ledger) = lower(?)` — would pass the test above
-        while folding the whole seeded shipped map into every ledger's list.
-
-        **No `source` filter**, which is the whole reason this can fail. The
-        seeded rows are written at `source=''` as well as `ledger=''`, and
-        `source` is still matched exactly, so a query naming a source excludes
-        them before the ledger comparison is reached — and the assertion then
-        holds whatever `ledger` does. The first version of this test named
-        `&source=monarch-api` and was vacuous for exactly that reason.
-        """
-        _rule(client, field="category", match_value="Software",
-              action="posting_account", target="Expenses:Biz")
-        listed = client.get(f"{RULES}?ledger=personal").json()
-        # An empty list would satisfy the `all()` below on its own.
-        assert [r["match_value"] for r in listed["rules"]] == ["Software"]
-        assert all(r["origin"] != "seed" for r in listed["rules"])
-
-    def test_the_source_scope_stays_case_sensitive(self, client):
-        """`source` is an `ImportSource.name`, not a user-typed word, and
-        `load_rules_for_run` compares it exactly — so the list must too, or it
-        would show a scope the engine will never reach."""
-        _rule(client, field="category", match_value="Software",
-              action="posting_account", target="Expenses:Biz")
-        listed = client.get(f"{RULES}?ledger=personal&source=Monarch-API").json()
-        assert listed["rules"] == []
+    def test_before_the_migration_it_is_a_409(self, ctx, client):
+        _unmigrate(ctx)
+        resp = client.post(f"{RULES}/test", json={**self.BODY, "category": "Software"})
+        assert resp.status_code == 409
+        assert resp.json()["error"] == "transaction rules are not migrated yet"
 
 
 class TestTransactionRuleCoverage:
@@ -1522,6 +1363,32 @@ class TestTransactionRuleCoverage:
         self._seed(ctx)
         assert client.get(f"{RULES}/coverage?field=payee").status_code == 400
 
+    def test_a_value_booked_through_a_category_names_it(self, ctx, client):
+        from istota.money import config_store
+        from istota.money.db import get_db, init_db, track_monarch_transactions_batch
+
+        category = config_store.create_category(
+            ctx.db_path, name="Tools", group_name="Business", kind="expense",
+            account="Expenses:Business:Tools",
+        )
+        init_db(ctx.db_path)
+        with get_db(ctx.db_path) as conn:
+            track_monarch_transactions_batch(conn, [
+                {"id": "a", "amount": -1, "merchant": "A", "txn_date": "2026-07-01",
+                 "src_category": "Software", "category_id": category["id"],
+                 "posted_account": "Expenses:Business:Tools"},
+                {"id": "b", "amount": -2, "merchant": "B", "txn_date": "2026-07-02",
+                 "src_category": "Widgets", "posted_account": "Expenses:W"},
+                {"id": "c", "amount": -3, "merchant": "C", "txn_date": "2026-07-03",
+                 "src_category": "Gone", "category_id": 99999,
+                 "posted_account": "Expenses:Uncategorized:Gone"},
+            ])
+        body = client.get(f"{RULES}/coverage?field=category").json()
+        by_value = {v["value"]: v for v in body["values"]}
+        assert by_value["Software"]["category_label"] == "Business › Tools"
+        assert by_value["Widgets"]["category_label"] is None
+        assert by_value["Gone"]["category_label"] is None
+
     def test_an_empty_table_is_an_empty_list(self, ctx, client):
         from istota.money.db import init_db
 
@@ -1560,6 +1427,171 @@ class TestTransactionRuleCoverage:
         assert resp.status_code == 200
 
 
+def _seed_synced(ctx) -> None:
+    from istota.money.db import get_db, init_db, track_monarch_transactions_batch
+
+    init_db(ctx.db_path)
+    with get_db(ctx.db_path) as conn:
+        track_monarch_transactions_batch(conn, [
+            {"id": "a", "amount": -29.99, "merchant": "ACME CLOUD INC",
+             "txn_date": "2026-07-01", "src_category": "Software",
+             "src_account": "Visa", "src_source": "monarch-api",
+             "posted_account": "Expenses:Uncategorized:Software"},
+            {"id": "b", "amount": -650.0, "merchant": "Acme Cloud Enterprise",
+             "txn_date": "2026-07-03", "src_category": "Software",
+             "src_account": "Checking", "src_source": "monarch-api",
+             "posted_account": "Expenses:Software"},
+            {"id": "c", "amount": -12.0, "merchant": "Corner Cafe",
+             "txn_date": "2026-07-04", "src_category": "Restaurants",
+             "src_account": "Visa", "src_source": "monarch-api",
+             "posted_account": "Expenses:Food"},
+            # Untraced, so never scanned.
+            {"id": "d", "amount": -5.0, "merchant": "ACME CLOUD OLD",
+             "txn_date": "2026-06-01", "posted_account": "Expenses:Old"},
+        ])
+
+
+def _synced_counts(ctx) -> tuple[int, int]:
+    import sqlite3
+
+    conn = sqlite3.connect(ctx.db_path)
+    try:
+        synced = conn.execute("SELECT COUNT(*) FROM monarch_synced_transactions").fetchone()[0]
+        meta = conn.execute("SELECT COUNT(*) FROM schema_meta").fetchone()[0]
+    finally:
+        conn.close()
+    return synced, meta
+
+
+class TestTransactionRulePreview:
+    def test_counts_the_matches_over_stored_rows_and_lists_examples(self, ctx, client):
+        _seed_synced(ctx)
+        resp = client.post(f"{RULES}/preview", json={
+            "source": "",
+            "conditions": [{"field": "description", "op": "contains", "value": "acme cloud"}],
+            "actions": [{"type": "rename", "payee": "Acme Cloud"}],
+        })
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["status"] == "ok"
+        assert body["scanned"] == 3
+        assert body["matched"] == 2
+        assert [e["payee"] for e in body["examples"]] == [
+            "Acme Cloud Enterprise", "ACME CLOUD INC",
+        ]
+        assert body["examples"][0] == {
+            "date": "2026-07-03", "payee": "Acme Cloud Enterprise", "amount": -650.0,
+            "posted_account": "Expenses:Software",
+        }
+
+    def test_every_condition_must_match(self, ctx, client):
+        _seed_synced(ctx)
+        body = client.post(f"{RULES}/preview", json={
+            "source": "",
+            "conditions": [
+                {"field": "description", "op": "contains", "value": "acme cloud"},
+                {"field": "amount", "op": "gt", "value": "500"},
+                {"field": "direction", "op": "is", "value": "debit"},
+            ],
+        }).json()
+        assert body["matched"] == 1
+        assert [e["payee"] for e in body["examples"]] == ["Acme Cloud Enterprise"]
+
+    def test_a_rule_scoped_to_another_source_matches_nothing(self, ctx, client):
+        _seed_synced(ctx)
+        body = client.post(f"{RULES}/preview", json={
+            "source": "monarch-csv",
+            "conditions": [{"field": "category", "op": "iexact", "value": "software"}],
+        }).json()
+        assert (body["matched"], body["scanned"]) == (0, 3)
+
+    def test_actions_are_not_needed_while_the_rule_is_being_written(self, ctx, client):
+        """The editor previews as the keyword is typed, before any action."""
+        _seed_synced(ctx)
+        body = client.post(f"{RULES}/preview", json={
+            "conditions": [{"field": "account", "op": "exact", "value": "Visa"}],
+        }).json()
+        assert body["matched"] == 2
+
+    def test_examples_are_capped_at_ten(self, ctx, client):
+        from istota.money.db import get_db, init_db, track_monarch_transactions_batch
+
+        init_db(ctx.db_path)
+        with get_db(ctx.db_path) as conn:
+            track_monarch_transactions_batch(conn, [
+                {"id": f"t{i}", "amount": -1.0, "merchant": "Shop",
+                 "txn_date": f"2026-07-{i + 1:02d}", "src_category": "Misc"}
+                for i in range(12)
+            ])
+        body = client.post(f"{RULES}/preview", json={
+            "conditions": [{"field": "payee", "op": "exact", "value": "Shop"}],
+        }).json()
+        assert body["matched"] == 12
+        assert len(body["examples"]) == 10
+        assert body["examples"][0]["date"] == "2026-07-12"
+
+    def test_a_fresh_deployment_scans_nothing(self, client):
+        body = client.post(f"{RULES}/preview", json={
+            "conditions": [{"field": "payee", "op": "exact", "value": "Shop"}],
+        }).json()
+        assert (body["status"], body["matched"], body["scanned"], body["examples"]) == (
+            "ok", 0, 0, [],
+        )
+
+    def test_it_writes_nothing(self, ctx, client):
+        _seed_synced(ctx)
+        before = _synced_counts(ctx)
+        client.post(f"{RULES}/preview", json={
+            "conditions": [{"field": "payee", "op": "contains", "value": "acme"}],
+        })
+        assert _synced_counts(ctx) == before
+
+    @pytest.mark.parametrize("conditions, field", [
+        ([], "conditions"),
+        ([{"field": "amount", "op": "between", "value": {"min": "9", "max": "1"}}],
+         "conditions[0].value"),
+        ([{"field": "payee", "op": "exact", "value": "x"},
+          {"field": "nope", "op": "exact", "value": "x"}], "conditions[1].field"),
+    ])
+    def test_a_bad_condition_is_a_400_naming_its_path(self, client, conditions, field):
+        resp = client.post(f"{RULES}/preview", json={"conditions": conditions})
+        assert resp.status_code == 400
+        assert resp.json()["field"] == field
+
+    def test_an_unknown_key_or_a_bad_source_is_a_400(self, client):
+        conditions = [{"field": "payee", "op": "exact", "value": "x"}]
+        assert client.post(f"{RULES}/preview", json={
+            "conditions": conditions, "ledger": "personal",
+        }).status_code == 400
+        resp = client.post(f"{RULES}/preview", json={"conditions": conditions, "source": 3})
+        assert resp.status_code == 400
+        assert resp.json()["field"] == "source"
+
+    def test_the_error_never_echoes_a_value(self, client):
+        resp = client.post(f"{RULES}/preview", json={
+            "conditions": [{"field": "amount", "op": "eq", "value": "Zq7"}],
+        })
+        assert resp.status_code == 400
+        assert "Zq7" not in resp.text
+
+
+class TestTransactionRuleVocabulary:
+    def test_it_mirrors_the_engines_vocabularies(self, client):
+        from istota.money.core import categories, rules
+
+        body = client.get(f"{RULES}/vocabulary").json()
+        assert body["status"] == "ok"
+        assert body["fields"] == list(rules.FIELDS_V2)
+        assert body["string_ops"] == list(rules.STRING_OPS)
+        assert body["amount_ops"] == list(rules.AMOUNT_OPS)
+        assert body["actions"] == list(rules.ACTION_TYPES)
+        assert body["kinds"] == list(categories.KINDS)
+        assert body["ops_by_field"]["type"] == ["exact", "iexact"]
+        assert body["ops_by_field"]["direction"] == ["is"]
+        assert body["directions"] == ["debit", "credit"]
+        assert body["book_slots"] == ["posting", "contra"]
+
+
 class TestTransactionRuleMutationsRequireCsrf:
     """Every mutation carries ``verify_origin``; the reads do not."""
 
@@ -1581,29 +1613,18 @@ class TestTransactionRuleMutationsRequireCsrf:
 
     def test_create_blocked(self, ctx, client):
         blocked = self._client(ctx)
-        assert blocked.post(RULES, json={
-            "ledger": "personal", "source": "monarch-api", "field": "category",
-            "match_value": "Software", "action": "posting_account",
-            "target": "Expenses:X",
-        }).status_code == 403
-        assert not [
-            r for r in config_store.list_transaction_rules(ctx.db_path)
-            if r["match_value"] == "Software"
-        ]
+        assert blocked.post(RULES, json=SOFTWARE_RULE).status_code == 403
+        assert config_store.list_transaction_rules(ctx.db_path, origin="user") == []
 
     def test_update_blocked(self, ctx, client):
-        rule = _rule(client, field="category", match_value="Software",
-                     action="posting_account", target="Expenses:A")
+        rule = _rule(client)
         assert self._client(ctx).put(
-            f"{RULES}/{rule['id']}", json={"target": "Expenses:B"},
+            f"{RULES}/{rule['id']}", json={**SOFTWARE_RULE, "priority": 1},
         ).status_code == 403
-        assert config_store.get_transaction_rule(
-            ctx.db_path, rule["id"],
-        )["target"] == "Expenses:A"
+        assert config_store.get_transaction_rule(ctx.db_path, rule["id"]) == rule
 
     def test_delete_blocked(self, ctx, client):
-        rule = _rule(client, field="category", match_value="Software",
-                     action="posting_account", target="Expenses:A")
+        rule = _rule(client)
         assert self._client(ctx).delete(
             f"{RULES}/{rule['id']}",
         ).status_code == 403
@@ -1615,9 +1636,15 @@ class TestTransactionRuleMutationsRequireCsrf:
             "ledger": "personal", "source": "monarch-api", "category": "Groceries",
         }).status_code == 403
 
+    def test_the_rule_preview_is_guarded(self, ctx):
+        assert self._client(ctx).post(f"{RULES}/preview", json={
+            "conditions": [{"field": "payee", "op": "exact", "value": "x"}],
+        }).status_code == 403
+
     def test_the_reads_are_not_blocked(self, ctx):
         blocked = self._client(ctx)
-        assert blocked.get(f"{RULES}?ledger=&source=").status_code == 200
+        assert blocked.get(f"{RULES}?source=").status_code == 200
+        assert blocked.get(f"{RULES}/vocabulary").status_code == 200
 
 
 @pytest.fixture
@@ -1740,3 +1767,265 @@ def test_import_rejects_invalid_detection_pair(client, ctx, dry_run):
     )
     assert response.status_code == 400
     assert config_store.load_invoicing(ctx.db_path).companies == {}
+
+
+# =============================================================================
+# Categories and tags
+# =============================================================================
+
+CATEGORIES = f"{API}/config/categories"
+TAGS = f"{API}/config/tags"
+SOFTWARE = {
+    "name": "Software", "group_name": "Business", "kind": "expense",
+    "account": "Expenses:Business:Software",
+}
+
+
+@pytest.fixture
+def bare_seed(ctx):
+    """The shipped categories, rules and tag taken out: these tests count rows."""
+    import sqlite3
+
+    with sqlite3.connect(ctx.db_path) as conn:
+        conn.execute("DELETE FROM transaction_rules_v2 WHERE origin = 'seed'")
+        conn.execute("DELETE FROM money_categories")
+        conn.execute("DELETE FROM money_tags")
+        conn.commit()
+
+
+def _reference_category_and_tag(ctx, category_id: int, tag: str) -> int:
+    """A v2 rule naming both, written straight into the table the v2 store owns."""
+    import json
+    import sqlite3
+
+    with sqlite3.connect(ctx.db_path) as conn:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS transaction_rules_v2 ("
+            "id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL DEFAULT '', "
+            "source TEXT NOT NULL DEFAULT '', priority INTEGER NOT NULL DEFAULT 100, "
+            "enabled INTEGER NOT NULL DEFAULT 1, origin TEXT NOT NULL DEFAULT 'user', "
+            "note TEXT NOT NULL DEFAULT '', conditions_json TEXT NOT NULL, "
+            "conditions_key TEXT NOT NULL, actions_json TEXT NOT NULL, "
+            "created_at TEXT NOT NULL, updated_at TEXT NOT NULL)",
+        )
+        cur = conn.execute(
+            "INSERT INTO transaction_rules_v2(conditions_json, conditions_key, "
+            "actions_json, created_at, updated_at) VALUES ('[]', 'k', ?, '', '')",
+            (json.dumps([
+                {"type": "category", "category_id": category_id},
+                {"type": "tags", "add": [tag]},
+            ]),),
+        )
+        return cur.lastrowid
+
+
+@pytest.mark.usefixtures("bare_seed")
+class TestCategoryRoutes:
+    def test_create_list_update_delete(self, client):
+        resp = client.post(CATEGORIES, json=SOFTWARE)
+        assert resp.status_code == 200, resp.text
+        category = resp.json()["category"]
+        assert category["label"] == "Business › Software"
+
+        listed = client.get(CATEGORIES).json()
+        assert listed["status"] == "ok"
+        assert [c["id"] for c in listed["categories"]] == [category["id"]]
+
+        resp = client.put(f"{CATEGORIES}/{category['id']}", json={
+            "account": "Expenses:Software",
+            "ledger_accounts": {"Business": "Expenses:Biz:Software"},
+        })
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["category"]["account"] == "Expenses:Software"
+        assert resp.json()["category"]["ledger_accounts"] == {
+            "business": "Expenses:Biz:Software",
+        }
+
+        resp = client.delete(f"{CATEGORIES}/{category['id']}")
+        assert resp.json() == {"status": "ok", "removed": True}
+        assert client.delete(f"{CATEGORIES}/{category['id']}").json()["removed"] is False
+
+    def test_archived_are_listed_unless_asked_not_to(self, client):
+        category = client.post(CATEGORIES, json=SOFTWARE).json()["category"]
+        client.put(f"{CATEGORIES}/{category['id']}", json={"archived": True})
+        assert len(client.get(CATEGORIES).json()["categories"]) == 1
+        assert client.get(f"{CATEGORIES}?include_archived=false").json()["categories"] == []
+
+    @pytest.mark.parametrize("body,field", [
+        ({**SOFTWARE, "kind": "asset"}, "kind"),
+        ({**SOFTWARE, "account": "not an account"}, "account"),
+        ({**SOFTWARE, "ledger_accounts": {"biz": "nope"}}, "ledger_accounts.biz"),
+        ({**SOFTWARE, "name": ""}, "name"),
+    ])
+    def test_a_bad_field_is_a_400_naming_it(self, ctx, client, body, field):
+        resp = client.post(CATEGORIES, json=body)
+        assert resp.status_code == 400
+        assert resp.json()["status"] == "error"
+        assert resp.json()["field"] == field
+        assert "not an account" not in resp.json()["error"]
+        assert config_store.list_categories(ctx.db_path) == []
+
+    def test_a_duplicate_is_a_400_on_the_name_naming_the_id(self, client):
+        first = client.post(CATEGORIES, json=SOFTWARE).json()["category"]
+        resp = client.post(CATEGORIES, json={**SOFTWARE, "name": "software"})
+        assert resp.status_code == 400
+        assert resp.json()["field"] == "name"
+        assert f"id {first['id']}" in resp.json()["error"]
+
+    def test_a_malformed_body_and_an_unknown_id(self, client):
+        assert client.post(CATEGORIES, content=b"[1]").status_code == 400
+        assert client.put(f"{CATEGORIES}/999", json={"note": "x"}).status_code == 404
+
+    def test_a_referenced_category_delete_is_a_409_naming_the_rules(self, ctx, client):
+        category = client.post(CATEGORIES, json=SOFTWARE).json()["category"]
+        rule_id = _reference_category_and_tag(ctx, category["id"], "business")
+        resp = client.delete(f"{CATEGORIES}/{category['id']}")
+        assert resp.status_code == 409
+        assert resp.json() == {
+            "status": "error", "error": "used by 1 rule", "rule_ids": [rule_id],
+        }
+        assert config_store.get_category(ctx.db_path, category["id"]) is not None
+
+
+@pytest.fixture
+def chart_ledger(ctx, tmp_path):
+    path = tmp_path / "household.beancount"
+    path.write_text(
+        "2000-01-01 open Assets:Bank:Checking USD\n"
+        "2000-01-01 open Expenses:Food:Groceries USD\n"
+        "2000-01-01 open Expenses:Shopping USD\n"
+        "2000-01-01 open Income:Salary USD\n"
+    )
+    ctx.ledgers = [{"name": "Household", "path": path}]
+    return path
+
+
+@pytest.mark.usefixtures("bare_seed")
+class TestCategoryImportFromAccounts:
+    URL = f"{CATEGORIES}/import-accounts"
+
+    def test_each_account_becomes_a_derived_category(self, ctx, client, chart_ledger):
+        resp = client.post(self.URL, json={
+            "ledger": "household",
+            "accounts": ["Expenses:Food:Groceries", "Expenses:Shopping", "Income:Salary"],
+        })
+        assert resp.status_code == 200, resp.text
+        created = resp.json()["created"]
+        assert [(c["group_name"], c["name"], c["kind"], c["account"]) for c in created] == [
+            ("Food", "Groceries", "expense", "Expenses:Food:Groceries"),
+            ("", "Shopping", "expense", "Expenses:Shopping"),
+            ("", "Salary", "income", "Income:Salary"),
+        ]
+        assert resp.json()["skipped"] == []
+
+    def test_an_account_a_category_already_uses_is_skipped(self, ctx, client, chart_ledger):
+        existing = client.post(CATEGORIES, json={
+            "name": "Shops", "kind": "expense", "account": "Expenses:Shopping",
+        }).json()["category"]
+        resp = client.post(self.URL, json={
+            "ledger": "Household", "accounts": ["Expenses:Shopping"],
+        })
+        assert resp.status_code == 200
+        assert resp.json()["created"] == []
+        assert resp.json()["skipped"] == [{
+            "account": "Expenses:Shopping", "reason": "used", "category_id": existing["id"],
+        }]
+
+    def test_an_account_the_ledger_has_not_opened_is_refused(self, ctx, client, chart_ledger):
+        resp = client.post(self.URL, json={
+            "ledger": "household", "accounts": ["Expenses:Shopping", "Expenses:Nowhere"],
+        })
+        assert resp.status_code == 400
+        assert resp.json()["field"] == "accounts[1]"
+        assert config_store.list_categories(ctx.db_path) == []
+
+    def test_an_unknown_ledger_is_a_404(self, client, chart_ledger):
+        resp = client.post(self.URL, json={"ledger": "elsewhere", "accounts": []})
+        assert resp.status_code == 404
+
+    def test_the_ledger_must_be_named(self, client, chart_ledger):
+        resp = client.post(self.URL, json={"accounts": ["Expenses:Shopping"]})
+        assert resp.status_code == 400
+        assert resp.json()["field"] == "ledger"
+
+
+@pytest.mark.usefixtures("bare_seed")
+class TestTagRoutes:
+    def test_create_list_update_delete(self, client):
+        resp = client.post(TAGS, json={"name": "Business", "color": "info"})
+        assert resp.status_code == 200, resp.text
+        tag = resp.json()["tag"]
+        assert tag["name"] == "business"
+        assert [t["id"] for t in client.get(TAGS).json()["tags"]] == [tag["id"]]
+        resp = client.put(f"{TAGS}/{tag['id']}", json={"description": "consulting"})
+        assert resp.json()["tag"]["description"] == "consulting"
+        assert client.delete(f"{TAGS}/{tag['id']}").json() == {
+            "status": "ok", "removed": True,
+        }
+
+    def test_a_key_the_store_does_not_take_is_a_400_not_a_500(self, client):
+        """The store is called as f(db_path, **body)."""
+        assert client.post(TAGS, json={"name": "a", "db_path": "x"}).status_code == 400
+        tag = client.post(TAGS, json={"name": "b"}).json()["tag"]
+        assert client.put(f"{TAGS}/{tag['id']}", json={"tag_id": 3}).status_code == 400
+        assert client.post(CATEGORIES, json={**SOFTWARE, "db_path": "x"}).status_code == 400
+        category = client.post(CATEGORIES, json=SOFTWARE).json()["category"]
+        resp = client.put(f"{CATEGORIES}/{category['id']}", json={"category_id": 3})
+        assert resp.status_code == 400
+
+    def test_a_bad_name_is_a_400_naming_the_field(self, client):
+        resp = client.post(TAGS, json={"name": "two words"})
+        assert resp.status_code == 400
+        assert resp.json()["field"] == "name"
+
+    def test_an_unknown_id_is_a_404(self, client):
+        assert client.put(f"{TAGS}/77", json={"color": "info"}).status_code == 404
+
+    def test_a_referenced_tag_delete_is_a_409(self, ctx, client):
+        category = client.post(CATEGORIES, json=SOFTWARE).json()["category"]
+        tag = client.post(TAGS, json={"name": "business"}).json()["tag"]
+        rule_id = _reference_category_and_tag(ctx, category["id"], "business")
+        resp = client.delete(f"{TAGS}/{tag['id']}")
+        assert resp.status_code == 409
+        assert resp.json()["rule_ids"] == [rule_id]
+        resp = client.put(f"{TAGS}/{tag['id']}", json={"name": "biz"})
+        assert resp.status_code == 409
+
+
+@pytest.mark.usefixtures("bare_seed")
+class TestCategoryAndTagMutationsRequireCsrf:
+    def _blocked(self, ctx) -> TestClient:
+        from fastapi import HTTPException
+
+        from istota.money.routes import verify_origin
+
+        app = FastAPI()
+        app.include_router(router, prefix="/istota/api/money")
+        app.dependency_overrides[require_auth] = lambda: {"username": "alice"}
+        app.dependency_overrides[get_user_config] = lambda: ctx
+
+        def _reject():
+            raise HTTPException(403, "bad origin")
+
+        app.dependency_overrides[verify_origin] = _reject
+        return TestClient(app, raise_server_exceptions=False)
+
+    def test_every_mutation_is_guarded_and_the_reads_are_not(self, ctx, client, chart_ledger):
+        category = client.post(CATEGORIES, json=SOFTWARE).json()["category"]
+        tag = client.post(TAGS, json={"name": "business"}).json()["tag"]
+        blocked = self._blocked(ctx)
+        assert blocked.post(CATEGORIES, json={**SOFTWARE, "name": "X"}).status_code == 403
+        assert blocked.put(
+            f"{CATEGORIES}/{category['id']}", json={"note": "x"},
+        ).status_code == 403
+        assert blocked.delete(f"{CATEGORIES}/{category['id']}").status_code == 403
+        assert blocked.post(f"{CATEGORIES}/import-accounts", json={
+            "ledger": "household", "accounts": ["Expenses:Shopping"],
+        }).status_code == 403
+        assert blocked.post(TAGS, json={"name": "travel"}).status_code == 403
+        assert blocked.put(f"{TAGS}/{tag['id']}", json={"color": "info"}).status_code == 403
+        assert blocked.delete(f"{TAGS}/{tag['id']}").status_code == 403
+        assert [c["note"] for c in config_store.list_categories(ctx.db_path)] == [""]
+        assert [t["name"] for t in config_store.list_tags(ctx.db_path)] == ["business"]
+        assert blocked.get(CATEGORIES).status_code == 200
+        assert blocked.get(TAGS).status_code == 200

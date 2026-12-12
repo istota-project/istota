@@ -10,13 +10,13 @@ from __future__ import annotations
 import argparse
 from dataclasses import replace as replace_dataclass
 import json
-import sqlite3
 import sys
 import tomli
 from pathlib import Path
 from typing import Any
 
-from istota.money import config_store
+from istota.money import config_store, rule_clauses
+from istota.money.core import categories as category_model
 from istota.money.core import rules as rule_engine
 
 
@@ -78,6 +78,8 @@ def add_subparser(subparsers: "argparse._SubParsersAction") -> None:
     _add_tax(sub)
     _add_monarch(sub)
     _add_rules(sub)
+    _add_categories(sub)
+    _add_tags(sub)
     _add_operational(sub)
 
 
@@ -1698,21 +1700,19 @@ def _monarch_tag_filter_dispatch(args, istota_config) -> int:
 # =============================================================================
 # Transaction rules -- `istota money rules ...`
 #
-# A top-level group rather than a verb under `monarch`, because a rule is no
-# longer a Monarch concept: it is matched against the `NormalizedTransaction`
-# seam every importer produces, and its scope is a ledger. The three
-# `monarch account-map|category-map|tag-filter` groups stay exactly as they
-# were, serving the dict views over the same table.
+# A top-level group rather than a verb under `monarch`: a rule is matched
+# against the `NormalizedTransaction` every importer produces. The three
+# `monarch account-map|category-map|tag-filter` groups stay, serving the dict
+# views over the same table.
 #
-# The third front end over `config_store`'s rule accessors, after the six HTTP
-# routes and the web section. What it owes them is the same validation and the
-# same refusals, which it gets by calling the same accessors -- and one thing
-# of its own: no *error or state* message may carry the user's `match_value`
-# or `target`, which binds `_print_error` and `_print_rule_state`. They are the
-# user's financial data, this stdout reaches an Ansible log, and
-# `validate_rule_fields` and `_duplicate_rule_error` already answer with a
-# field name and a constraint for that reason. `list` and `test` do print
-# them, and are meant to: reading a rule back is what they are for.
+# The third front end over `config_store`'s rule accessors, after the HTTP
+# routes and the web section, and the twin of the skill's `transaction-rules`.
+# `add` and `update` take the `--when` / `--then` grammar of
+# `money/rule_clauses.py`, which both surfaces share. What every surface owes
+# the others is the same validation, which it gets by calling the same
+# accessors, and no *error or state* message carrying a condition value, a
+# payee or an account: they are the user's financial data and this stdout
+# reaches an Ansible log. `list` and `test` do print them, and are meant to.
 # =============================================================================
 
 
@@ -1720,10 +1720,11 @@ def _add_rules(sub) -> None:
     p = sub.add_parser("rules", help="Manage transaction rules")
     s = p.add_subparsers(dest="rules_action", required=True)
 
-    ls = s.add_parser("list", help="Rules in one scope, in evaluation order")
+    ls = s.add_parser("list", help="Rules in evaluation order")
     ls.add_argument("--user", "-u", required=True)
-    ls.add_argument("--ledger", help="Only this ledger; '' is the any-ledger scope")
-    ls.add_argument("--source", help="Only this source, e.g. monarch-api")
+    ls.add_argument("--source", help="Only this source, e.g. monarch-api; '' is any-source")
+    ls.add_argument("--origin", choices=("user", "migrated", "seed"))
+    ls.add_argument("--search", help="Match names, condition values and action targets")
     ls.add_argument(
         "--enabled-only", action="store_true",
         help="Drop the switched-off rules an import already ignores",
@@ -1731,40 +1732,22 @@ def _add_rules(sub) -> None:
 
     add = s.add_parser("add", help="Write one rule")
     add.add_argument("--user", "-u", required=True)
-    _add_rule_scope(add, required=True)
-    add.add_argument("--field", required=True, choices=rule_engine.FIELDS)
-    add.add_argument("--match-value", required=True,
-                     help="What the field is compared against")
-    add.add_argument("--action", required=True, choices=rule_engine.ACTIONS)
-    # No argparse defaults on the optional columns, deliberately: an unset
-    # flag is omitted from the write and `validate_rule_fields` applies the
-    # store's own default. Restating them here would be a second place for
-    # `iexact` and `100` to live, and the two would drift.
-    add.add_argument("--match-kind", choices=rule_engine.MATCH_KINDS,
-                     help="Default iexact (case-insensitive equality)")
-    add.add_argument("--target",
-                     help="Beancount account to post to; omit for a skip rule")
-    add.add_argument(
-        "--priority", type=int,
-        help="Lower runs first, "
-             f"{rule_engine.MIN_PRIORITY}..{rule_engine.MAX_PRIORITY} "
-             f"(default {rule_engine.DEFAULT_PRIORITY})",
-    )
-    add.add_argument("--note", help="Free text, shown in the editor")
-    add.add_argument("--disabled", action="store_true",
-                     help="Store the rule switched off")
+    # Required, for the reason `routes._explicit_scope` gives: `''` is "any
+    # source", so an omitted flag would be the widest scope arrived at by
+    # saying nothing. `''` stays legal; it just has to be typed.
+    add.add_argument("--source", required=True,
+                     help="Importer name, e.g. monarch-api; '' is any source")
+    rule_clauses.add_clause_arguments(add)
+    add.add_argument("--disabled", action="store_true", help="Store the rule switched off")
 
-    up = s.add_parser("update", help="Change one stored rule")
+    up = s.add_parser(
+        "update",
+        help="Change one rule: --when replaces every condition, --then every action",
+    )
     up.add_argument("--user", "-u", required=True)
     up.add_argument("--id", type=int, required=True, dest="rule_id")
-    _add_rule_scope(up, required=False)
-    up.add_argument("--field", choices=rule_engine.FIELDS)
-    up.add_argument("--match-value")
-    up.add_argument("--action", choices=rule_engine.ACTIONS)
-    up.add_argument("--match-kind", choices=rule_engine.MATCH_KINDS)
-    up.add_argument("--target")
-    up.add_argument("--priority", type=int)
-    up.add_argument("--note")
+    up.add_argument("--source", help="Importer name; '' is any source")
+    rule_clauses.add_clause_arguments(up)
     grp = up.add_mutually_exclusive_group()
     grp.add_argument("--enable", dest="enabled", action="store_true", default=None)
     grp.add_argument("--disable", dest="enabled", action="store_false", default=None)
@@ -1774,100 +1757,52 @@ def _add_rules(sub) -> None:
     rm.add_argument("--id", type=int, required=True, dest="rule_id")
 
     test = s.add_parser(
-        "test", help="Resolve a made-up transaction against the stored rules",
+        "test", help="Classify and book a made-up transaction against the stored rules",
     )
     test.add_argument("--user", "-u", required=True)
-    _add_rule_scope(test, required=True)
-    test.add_argument("--category", default="")
-    test.add_argument("--account", default="", help="Source account display name")
-    test.add_argument("--payee", default="")
-    test.add_argument("--notes", default="", help="The transaction's notes")
-    test.add_argument("--tag", action="append", dest="tags",
-                      help="Repeatable; a tag the transaction carries")
+    test.add_argument("--ledger", required=True, help="The ledger the run would book into")
+    test.add_argument("--source", required=True,
+                      help="The importer the run would be, e.g. monarch-api")
+    rule_clauses.add_test_arguments(test)
 
 
-def _add_rule_scope(p: argparse.ArgumentParser, *, required: bool) -> None:
-    """The two scope columns.
-
-    Required on a write and on a preview, for the reason
-    ``routes._explicit_scope`` gives: both default to ``''`` in the table and
-    the engine reads ``''`` as "any", so an omitted ``--ledger`` on a create is
-    a rule silently applying to every ledger and every source, and an omitted
-    one on a preview answers about a scope the operator is not looking at.
-    ``''`` stays legal; it just has to be typed. On ``update`` neither is
-    required -- the row already carries a scope somebody chose, and omitting
-    one means "leave it".
-    """
-    p.add_argument("--ledger", required=required,
-                   help="Ledger name; '' is the any-ledger scope")
-    p.add_argument("--source", required=required,
-                   help="Importer name, e.g. monarch-api; '' is any source")
-
-
-def _rule_write_fields(args, *, creating: bool) -> dict[str, Any]:
-    """The rule columns this argv names, and only those.
-
-    ``update`` merges into the stored row, so an unset flag must not reach the
-    store as a default that overwrites what is there. ``origin`` is
-    deliberately not settable: a rule written by an operator is a user rule,
-    the store reserves ``seed`` for the shipped set, and a caller-set ``seed``
-    wedges every later map write in that scope.
-    """
-    fields: dict[str, Any] = {}
-    for key in ("ledger", "source", "field", "match_kind", "match_value",
-                "action", "target", "priority", "note"):
+def _rule_changes(args, *, creating: bool) -> dict[str, Any]:
+    """The scalar rule fields this argv names, and only those."""
+    changes: dict[str, Any] = {}
+    for key in ("source", "name", "priority", "note"):
         value = getattr(args, key, None)
         if value is not None:
-            fields[key] = value
+            changes[key] = value
     if creating:
-        fields["origin"] = "user"
-        fields["enabled"] = not args.disabled
+        changes["enabled"] = not args.disabled
     elif args.enabled is not None:
-        fields["enabled"] = args.enabled
-    return fields
+        changes["enabled"] = args.enabled
+    return changes
 
 
 def _rules_dispatch(args, istota_config) -> int:
     a = args.rules_action
     ctx = _load_user_ctx(istota_config, args.user)
-    # Ahead of the `IntegrityError` handlers below, not inside them. Every
-    # accessor calls this itself, and on a first-touch database it runs the
-    # schema migration and seeds ~50 rows -- so a genuine schema fault raised
-    # in there would otherwise be caught by the duplicate handler and reported
-    # to the operator as "a rule with this scope already exists".
-    config_store.init_db(ctx.db_path)
 
     if a == "list":
         for row in config_store.list_transaction_rules(
-            ctx.db_path, ledger=args.ledger, source=args.source,
-            include_disabled=not args.enabled_only,
+            ctx.db_path, source=args.source, q=args.search or None,
+            origin=args.origin, include_disabled=not args.enabled_only,
         ):
             print(json.dumps(row, indent=2, ensure_ascii=False))
         return 0
 
-    if a == "add":
-        try:
-            rule = config_store.create_transaction_rule(
-                ctx.db_path, **_rule_write_fields(args, creating=True),
-            )
-        except sqlite3.IntegrityError:
-            # The store looks for a duplicate and then inserts, which is not
-            # atomic across connections. A concurrent web write or a second
-            # CLI run can take the key in between; answer as the non-racing
-            # path does rather than with a traceback.
-            return _print_error(_DUPLICATE_RULE)
-        return _print_rule_state("created", rule)
-
-    if a == "update":
-        try:
-            rule = config_store.update_transaction_rule(
-                ctx.db_path, args.rule_id, **_rule_write_fields(args, creating=False),
-            )
-        except sqlite3.IntegrityError:
-            return _print_error(_DUPLICATE_RULE)
+    if a in ("add", "update"):
+        creating = a == "add"
+        rule = rule_clauses.write_rule(
+            ctx.db_path, None if creating else args.rule_id,
+            when=args.when, then=args.then,
+            changes=_rule_changes(args, creating=creating),
+        )
         if rule is None:
             return _print_error(f"no rule with id {args.rule_id}")
-        return _print_rule_state("updated", rule)
+        _print_state("created" if creating else "updated", rule_clauses.rule_summary(rule))
+        return 0
 
     if a == "remove":
         removed = config_store.delete_transaction_rule(ctx.db_path, args.rule_id)
@@ -1875,95 +1810,198 @@ def _rules_dispatch(args, istota_config) -> int:
         return 0
 
     if a == "test":
-        return _rules_test(ctx, args)
+        from istota.money.core.transactions import run_rule_test
+
+        txn = rule_engine.rule_test_transaction(rule_clauses.rule_test_fields(args))
+        report = run_rule_test(ctx.db_path, txn, ledger=args.ledger, source=args.source)
+        print(json.dumps({"status": "ok", **report}, indent=2, ensure_ascii=False))
+        return 0
 
     return _print_error(f"unknown rules action: {a}")
 
 
-# Deliberately the store's own refusal minus the id, matching what the HTTP
-# create answers when it loses the same race: looking the id up costs a second
-# query on a path that is already losing one.
-_DUPLICATE_RULE = "a rule with this scope, match and action already exists"
+# =============================================================================
+# Categories and tags -- `istota money categories|tags ...`
+#
+# What a rule classifies into, and the labels it writes onto an entry. The
+# store validates; these verbs only translate flags. State lines name ids and
+# tag names, never an account.
+# =============================================================================
 
 
-def _print_rule_state(state: str, rule: dict) -> int:
-    """Name the id, the field and the action -- never the value or the target.
+def _add_categories(sub) -> None:
+    p = sub.add_parser("categories", help="Manage transaction categories")
+    s = p.add_subparsers(dest="categories_action", required=True)
 
-    The id is what a follow-up ``update`` or ``remove`` needs, and the other
-    two say which rule changed without putting the user's financial data on
-    stdout.
-    """
-    _print_state(
-        state,
-        f"rule id={rule['id']} field={rule['field']} action={rule['action']}",
+    ls = s.add_parser("list", help="Every category, grouped")
+    ls.add_argument("--user", "-u", required=True)
+    ls.add_argument("--active-only", action="store_true", help="Leave out archived ones")
+
+    add = s.add_parser("add", help="Create a category")
+    add.add_argument("--user", "-u", required=True)
+    add.add_argument("--name", required=True)
+    add.add_argument("--group", default="", help="The group above it; empty for none")
+    add.add_argument("--kind", required=True, choices=category_model.KINDS)
+    add.add_argument(
+        "--account",
+        help="Default account; omitted, Expenses:GROUP:NAME or Income:GROUP:NAME "
+             "is suggested (a transfer needs one)",
     )
-    return 0
+    add.add_argument("--note")
+    _add_ledger_account_flag(add)
+
+    up = s.add_parser("update", help="Change a category; unnamed fields are kept")
+    up.add_argument("--user", "-u", required=True)
+    up.add_argument("--id", type=int, required=True, dest="category_id")
+    up.add_argument("--name")
+    up.add_argument("--group")
+    up.add_argument("--kind", choices=category_model.KINDS)
+    up.add_argument("--account", help="New bookings only; booked entries are not moved")
+    up.add_argument("--note")
+    _add_ledger_account_flag(up)
+    up.add_argument("--clear-ledger-account", action="append", default=[],
+                    metavar="LEDGER", help="Drop one ledger's account, repeatable")
+
+    ar = s.add_parser("archive", help="Hide a category from pickers; rules keep it")
+    ar.add_argument("--user", "-u", required=True)
+    ar.add_argument("--id", type=int, required=True, dest="category_id")
+    ar.add_argument("--undo", action="store_true", help="Unarchive it")
 
 
-def _rules_test(ctx, args) -> int:
-    """Resolve a made-up transaction, as ``POST /config/transaction-rules/test``
-    does, and print the resolution.
+def _add_ledger_account_flag(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--ledger-account", action="append", default=[],
+                   metavar="LEDGER=ACCOUNT",
+                   help="The account this category books to in one ledger, repeatable")
 
-    The web section's ordered trace -- every rule in scope, including the ones
-    that matched into a slot already filled -- is not reproduced here. Pair
-    this with ``rules list``, which prints the same rules in the same
-    evaluation order.
-    """
-    from datetime import date
 
-    from istota.money.core.importers.base import NormalizedTransaction
+def _ledger_accounts(pairs: list[str]) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for index, pair in enumerate(pairs, start=1):
+        ledger, separator, account = pair.partition("=")
+        if not separator:
+            raise ValueError(f"--ledger-account {index}: expected LEDGER=ACCOUNT")
+        out[ledger.strip().lower()] = account.strip()
+    return out
 
-    tags = args.tags or []
-    if len(tags) > rule_engine.MAX_PREVIEW_TAGS:
-        # Refused rather than cut, and refused here because the HTTP preview
-        # refuses it: dropping a tag silently changes which rules fire, so the
-        # three `test` surfaces have to answer one input one way.
-        return _print_error(
-            f"--tag: at most {rule_engine.MAX_PREVIEW_TAGS} entries",
+
+def _categories_dispatch(args, istota_config) -> int:
+    a = args.categories_action
+    ctx = _load_user_ctx(istota_config, args.user)
+
+    if a == "list":
+        for row in config_store.list_categories(
+            ctx.db_path, include_archived=not args.active_only,
+        ):
+            print(json.dumps(row, indent=2, ensure_ascii=False))
+        return 0
+
+    if a == "add":
+        fields: dict[str, Any] = {
+            "name": args.name, "group_name": args.group, "kind": args.kind,
+            "ledger_accounts": _ledger_accounts(args.ledger_account),
+        }
+        account = args.account
+        if account is None:
+            account = category_model.suggest_account(args.kind, args.group, args.name)
+        if account is not None:
+            fields["account"] = account
+        if args.note is not None:
+            fields["note"] = args.note
+        row = config_store.create_category(ctx.db_path, **fields)
+        _print_state("created", f"category id={row['id']}")
+        return 0
+
+    if a == "update":
+        current = config_store.get_category(ctx.db_path, args.category_id)
+        if current is None:
+            return _print_error(f"no category with id {args.category_id}")
+        fields = {}
+        for flag, key in (("name", "name"), ("group", "group_name"), ("kind", "kind"),
+                          ("account", "account"), ("note", "note")):
+            value = getattr(args, flag)
+            if value is not None:
+                fields[key] = value
+        if args.ledger_account or args.clear_ledger_account:
+            ledgers = dict(current["ledger_accounts"])
+            ledgers.update(_ledger_accounts(args.ledger_account))
+            for ledger in args.clear_ledger_account:
+                ledgers.pop(ledger.strip().lower(), None)
+            fields["ledger_accounts"] = ledgers
+        row = config_store.update_category(ctx.db_path, args.category_id, **fields)
+        if row is None:
+            return _print_error(f"no category with id {args.category_id}")
+        _print_state("updated", f"category id={row['id']}")
+        return 0
+
+    if a == "archive":
+        row = config_store.archive_category(
+            ctx.db_path, args.category_id, archived=not args.undo,
         )
+        if row is None:
+            return _print_error(f"no category with id {args.category_id}")
+        _print_state("unarchived" if args.undo else "archived", f"category id={row['id']}")
+        return 0
 
-    stored = config_store.load_rules_for_run(ctx.db_path, args.ledger, args.source)
-    if stored is None:
-        # `None` is not "no rules": it says the one-time migration has not
-        # completed, so an import still resolves from the legacy maps. A
-        # preview off the table would describe behaviour this deployment does
-        # not have, which is worse than no preview.
-        return _print_error(
-            "transaction rules are not in force here: the one-time migration "
-            "has not completed, so an import still resolves from the legacy "
-            "maps",
+    return _print_error(f"unknown categories action: {a}")
+
+
+def _add_tags(sub) -> None:
+    p = sub.add_parser("tags", help="Manage the tags rules write onto entries")
+    s = p.add_subparsers(dest="tags_action", required=True)
+
+    ls = s.add_parser("list", help="Every tag")
+    ls.add_argument("--user", "-u", required=True)
+    ls.add_argument("--active-only", action="store_true", help="Leave out archived ones")
+
+    add = s.add_parser("add", help="Create a tag")
+    add.add_argument("--user", "-u", required=True)
+    add.add_argument("--name", required=True, help="Stored lowercased")
+    add.add_argument("--color", choices=category_model.TAG_COLORS)
+    add.add_argument("--description", help="Shown in the tag picker")
+
+    rm = s.add_parser("remove", help="Delete a tag no rule adds")
+    rm.add_argument("--user", "-u", required=True)
+    rm.add_argument("--name", required=True)
+
+
+def _tags_dispatch(args, istota_config) -> int:
+    a = args.tags_action
+    ctx = _load_user_ctx(istota_config, args.user)
+
+    if a == "list":
+        for row in config_store.list_tags(
+            ctx.db_path, include_archived=not args.active_only,
+        ):
+            print(json.dumps(row, indent=2, ensure_ascii=False))
+        return 0
+
+    if a == "add":
+        fields = {"name": args.name}
+        if args.color is not None:
+            fields["color"] = args.color
+        if args.description is not None:
+            fields["description"] = args.description
+        row = config_store.create_tag(ctx.db_path, **fields)
+        _print_state("created", f"tag name={row['name']}")
+        return 0
+
+    if a == "remove":
+        name = category_model.validate_tag_name(args.name)
+        tag = next(
+            (t for t in config_store.list_tags(ctx.db_path) if t["name"] == name), None,
         )
+        if tag is None:
+            _print_state("noop", f"tag name={name}")
+            return 0
+        try:
+            config_store.delete_tag(ctx.db_path, tag["id"])
+        except config_store.InUseError as exc:
+            ids = ", ".join(str(i) for i in exc.rule_ids)
+            return _print_error(f"{exc} (ids {ids})")
+        _print_state("removed", f"tag name={name}")
+        return 0
 
-    cap = rule_engine.MAX_SUBJECT_CHARS
-    txn = NormalizedTransaction(
-        date=date.today(),
-        amount=0.0,
-        payee=args.payee[:cap],
-        category=args.category[:cap],
-        account_name=args.account[:cap],
-        notes=args.notes[:cap],
-        tags=[tag[:cap] for tag in tags],
-    )
-    compiled, dropped = rule_engine.compile_rules_reporting(stored)
-    resolution = rule_engine.resolve(txn, compiled)
-    print(json.dumps({
-        "status": "ok",
-        "resolution": {
-            "skip": resolution.skip,
-            "posting_account": resolution.posting_account,
-            "contra_account": resolution.contra_account,
-            "considered": resolution.considered,
-            "hits": [
-                {"rule_id": h.rule_id, "action": h.action, "target": h.target}
-                for h in resolution.hits
-            ],
-        },
-        # Rows the engine could not compile and skipped. Dropping a `skip`
-        # imports a transaction the user excluded on purpose, so it is
-        # reported rather than left in a log line.
-        "dropped": dropped,
-    }, indent=2, ensure_ascii=False))
-    return 0
+    return _print_error(f"unknown tags action: {a}")
 
 
 # =============================================================================
@@ -1979,6 +2017,8 @@ _DISPATCH = {
     "tax": _tax_dispatch,
     "monarch": _monarch_dispatch,
     "rules": _rules_dispatch,
+    "categories": _categories_dispatch,
+    "tags": _tags_dispatch,
     # Operational commands all forward to the money Click tree.
     **{name: _operational_dispatch for name in _OPERATIONAL_COMMANDS},
 }
