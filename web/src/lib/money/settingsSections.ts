@@ -1,4 +1,12 @@
-import { Plug, ArrowLeftRight, Shapes, Receipt, PieChart, Landmark } from '@lucide/svelte';
+import {
+  Plug,
+  BookOpen,
+  ArrowLeftRight,
+  Shapes,
+  Receipt,
+  PieChart,
+  Landmark,
+} from '@lucide/svelte';
 import type { LucideIcon } from '@lucide/svelte';
 
 /**
@@ -20,6 +28,9 @@ export interface MoneySettingsSection {
 
 export const MONEY_SETTINGS_SECTIONS: MoneySettingsSection[] = [
   { href: '', label: 'Connections', icon: Plug },
+  // Before Transactions: which ledgers exist and what each takes from an
+  // import is decided before how a transaction is classified.
+  { href: '/ledgers', label: 'Ledgers', icon: BookOpen },
   // Between Connections and Invoicing because it is about ingestion, which is
   // what Connections is about: the credentials arrive there, and what an
   // imported transaction becomes is decided here.

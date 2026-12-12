@@ -1,24 +1,19 @@
 <script lang="ts">
-  import { tick } from 'svelte';
   import { SettingsLayout } from '@minot/ui';
+  import { page } from '$app/state';
   import TransactionRulesCard from '$lib/components/money/TransactionRulesCard.svelte';
   import TransactionRuleTestCard from '$lib/components/money/TransactionRuleTestCard.svelte';
   import TransactionRuleCoverageCard from '$lib/components/money/TransactionRuleCoverageCard.svelte';
-  import MonarchProfilesCard from '$lib/components/money/MonarchProfilesCard.svelte';
 
   // Each card loads its own data and owns its own writes, so this page is the
   // frame and nothing else. The order is the working order: the rules, a way
-  // to try them, what the imports actually carried, then the Monarch
-  // profiles. The one thing the page carries between cards is the rule
-  // list's tag-skip filter, which the profiles card asks for.
+  // to try them, then what the imports actually carried. `?rules=tag-skip` is
+  // the Ledgers section's Monarch profiles card linking to the skip rules a
+  // profile's exclude tags became; it sets the list's filter once, on arrival.
 
-  let ruleShape: '' | 'tag-skip' = $state('');
-
-  async function showTagSkips() {
-    ruleShape = 'tag-skip';
-    await tick();
-    document.getElementById('transaction-rules')?.scrollIntoView({ block: 'start' });
-  }
+  let ruleShape: '' | 'tag-skip' = $state(
+    page.url.searchParams.get('rules') === 'tag-skip' ? 'tag-skip' : '',
+  );
 </script>
 
 <SettingsLayout
@@ -28,5 +23,4 @@
   <TransactionRulesCard bind:shape={ruleShape} />
   <TransactionRuleTestCard />
   <TransactionRuleCoverageCard />
-  <MonarchProfilesCard onShowTagSkips={showTagSkips} />
 </SettingsLayout>

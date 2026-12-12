@@ -156,11 +156,12 @@ describe('MonarchProfilesCard', () => {
     expect(message.closest('.field')?.textContent).toContain('Default account');
   });
 
-  it('points at the tag skip rules for the exclude tags', async () => {
-    const onShowTagSkips = vi.fn();
-    await mount({ onShowTagSkips });
-    await fireEvent.click(screen.getByRole('button', { name: 'Show tag skip rules' }));
-    expect(onShowTagSkips).toHaveBeenCalled();
+  it('links to the tag skip rules on Settings, Transactions', async () => {
+    await mount();
+    const link = screen.getByRole('link', { name: 'Show tag skip rules' });
+    const href = new URL(link.getAttribute('href') ?? '', 'http://localhost');
+    expect(href.pathname).toBe('/money/settings/transactions');
+    expect(href.searchParams.get('rules')).toBe('tag-skip');
   });
 
   it('adds a profile on the first ledger, with its include tags', async () => {
