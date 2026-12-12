@@ -2,6 +2,7 @@
   import { onDestroy, onMount, untrack } from 'svelte';
   import { createDrawerClose } from '@minot/ui/ui/drawerClose';
   import { latest } from '@minot/ui/ui/latest';
+  import { base } from '$app/paths';
   import { page } from '$app/state';
   import { createUrlSelection } from '$lib/navigation/urlSelection.svelte';
   import { getAccounts, type AccountRow } from '$lib/money/api';
@@ -15,6 +16,8 @@
   } from '$lib/money/stores/transactions';
   import { selectedLedger } from '$lib/money/stores/ledger';
   import {
+    BackLink,
+    Button,
     CategoryGroup,
     Chip,
     Icon,
@@ -24,7 +27,7 @@
     Select,
     Input,
   } from '@minot/ui';
-  import { Search } from '@lucide/svelte';
+  import { Search, Upload } from '@lucide/svelte';
   import { debounce } from '@minot/ui/ui/debounce';
 
   let { children } = $props();
@@ -44,6 +47,11 @@
 
   let selectionReady = $state(false);
 
+  // The import page sits under Transactions but is not the list: it has no
+  // accounts, year or filter, and the list's URL selection must not write
+  // `?account=` onto its address.
+  const onSubpage = $derived(/\/money\/transactions\/import\/?$/.test(page.url.pathname));
+
   function applySelection(selection: TransactionSelection) {
     selectedAccount.set(selection.account);
     selectedYear.set(selection.year);
@@ -61,7 +69,8 @@
         year: params.year === 'all' ? 0 : validYear ? year : currentYear,
       };
     },
-    read: () => (selectionReady ? { account: $selectedAccount, year: $selectedYear } : null),
+    read: () =>
+      selectionReady && !onSubpage ? { account: $selectedAccount, year: $selectedYear } : null,
     apply: applySelection,
   });
 
@@ -145,78 +154,90 @@
   const selectedYearValue = $derived($selectedYear ? String($selectedYear) : '');
 </script>
 
-<div class="money-section-header">
-  {#if $selectedAccount}
-    <Chip
-      size="xs"
-      removable
-      class="active-filter"
-      removeLabel="Clear the account filter"
-      onremove={() => selectAccount($selectedAccount)}>{$selectedAccount}</Chip
-    >
-  {/if}
-  <div class="money-section-tools control-row">
-    <!-- The one placement that isn't a ShellHeader leading slot: the accounts
+{#if onSubpage}
+  <div class="money-section-header">
+    <BackLink href="{base}/money/transactions" label="Transactions" />
+  </div>
+  <div class="money-section-body">
+    {@render children()}
+  </div>
+{:else}
+  <div class="money-section-header">
+    {#if $selectedAccount}
+      <Chip
+        size="xs"
+        removable
+        class="active-filter"
+        removeLabel="Clear the account filter"
+        onremove={() => selectAccount($selectedAccount)}>{$selectedAccount}</Chip
+      >
+    {/if}
+    <div class="money-section-tools control-row">
+      <!-- The one placement that isn't a ShellHeader leading slot: the accounts
 		     drawer belongs to this sub-route, but the app bar is owned by the money
 		     layout above it. Leading position of this toolbar is the closest
 		     equivalent — and on mobile the toolbar is already a full-width row, so
 		     it costs no extra height either. -->
-    <SidebarToggle
-      open={sidebarOpen}
-      label="Accounts"
-      count={accounts.length}
-      onclick={() => (sidebarOpen = !sidebarOpen)}
-    />
-    <Select
-      value={selectedYearValue}
-      options={yearOptions}
-      onValueChange={(v) => selectedYear.set(v === '' ? 0 : Number(v))}
-      ariaLabel="Year"
-      minChars={4}
-    />
-    {#snippet searchIcon()}<Icon icon={Search} size="sm" />{/snippet}
-    <Input
-      type="search"
-      size="toolbar"
-      clearable
-      prefix={searchIcon}
-      class="money-control-input"
-      aria-label="Filter transactions"
-      placeholder="Filter by tag, payee..."
-      value={$filterText}
-      oninput={(e) => handleFilterInput(e.currentTarget.value)}
-    />
-  </div>
-</div>
-
-<div class="txn-body">
-  <Sidebar open={sidebarOpen} onClose={() => (sidebarOpen = false)}>
-    {#each groups as [top, rows] (top)}
-      <CategoryGroup
-        label={top}
-        count={rows.length}
-        collapsible
-        active={$selectedAccount === top}
-        onSelect={() => selectAccount(top)}
+      <SidebarToggle
+        open={sidebarOpen}
+        label="Accounts"
+        count={accounts.length}
+        onclick={() => (sidebarOpen = !sidebarOpen)}
+      />
+      <Select
+        value={selectedYearValue}
+        options={yearOptions}
+        onValueChange={(v) => selectedYear.set(v === '' ? 0 : Number(v))}
+        ariaLabel="Year"
+        minChars={4}
+      />
+      {#snippet searchIcon()}<Icon icon={Search} size="sm" />{/snippet}
+      <Input
+        type="search"
+        size="toolbar"
+        clearable
+        prefix={searchIcon}
+        class="money-control-input"
+        aria-label="Filter transactions"
+        placeholder="Filter by tag, payee..."
+        value={$filterText}
+        oninput={(e) => handleFilterInput(e.currentTarget.value)}
+      />
+      <Button size="sm" variant="secondary" icon={Upload} href="{base}/money/transactions/import"
+        >Import</Button
       >
-        {#each rows as row (row.account)}
-          <ListRow
-            density="sm"
-            title={row.account}
-            active={$selectedAccount === row.account}
-            onclick={() => selectAccount(row.account)}
-          >
-            {row.label}
-          </ListRow>
-        {/each}
-      </CategoryGroup>
-    {/each}
-  </Sidebar>
-
-  <div class="txn-main">
-    {@render children()}
+    </div>
   </div>
-</div>
+
+  <div class="txn-body">
+    <Sidebar open={sidebarOpen} onClose={() => (sidebarOpen = false)}>
+      {#each groups as [top, rows] (top)}
+        <CategoryGroup
+          label={top}
+          count={rows.length}
+          collapsible
+          active={$selectedAccount === top}
+          onSelect={() => selectAccount(top)}
+        >
+          {#each rows as row (row.account)}
+            <ListRow
+              density="sm"
+              title={row.account}
+              active={$selectedAccount === row.account}
+              onclick={() => selectAccount(row.account)}
+            >
+              {row.label}
+            </ListRow>
+          {/each}
+        </CategoryGroup>
+      {/each}
+    </Sidebar>
+
+    <div class="txn-main">
+      {@render children()}
+    </div>
+  </div>
+{/if}
 
 <style>
   /* The chip precedes the toolbar in the DOM because on a wide screen it sits
