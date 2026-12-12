@@ -1869,12 +1869,13 @@ class TestIngestRows:
         assert flags(db_path, second["id"]) == []
         assert bookings(db_path, second["id"])["household"]["state"] == "booked"
 
-    def test_unmapped_rows_are_counted_and_not_stored(self, db_path):
+    def test_unmapped_rows_are_stored_flagged_and_counted(self, db_path):
         map_monarch(db_path)
         result = ingest(db_path, monarch_rows(monarch_payload("m-1", account_id=OTHER_CARD_ID)))
-        assert (result.inserted, result.unmapped, result.batch_id) == (0, 1, None)
-        assert count(db_path, "money_transactions") == 0
-        assert batches(db_path) == []
+        assert (result.inserted, result.unmapped) == (1, 1)
+        (stored_row,) = stored(db_path)
+        assert json.loads(stored_row["review_flags_json"]) == ["unmapped_account"]
+        assert bookings(db_path, stored_row["id"]) == {}
 
     @pytest.mark.parametrize("source, kind", [
         (MONARCH, "file"), (MONARCH, ""), ("monarch-csv", "sync"),
@@ -2523,3 +2524,443 @@ class TestReclassifyPreviewAtTheBoundary:
         assert (studio["action"], studio["reason"], studio["entry"]) == (
             "excluded", "before_books_from", None,
         )
+
+
+
+# -----------------------------------------------------------------------------
+# Monarch changing a stored transaction: rewritten in place, flagged where the
+# user or a ledger owns the answer, missing rows flagged, re-created ids held,
+# rows on an unmapped account stored and booked once the account is mapped.
+# -----------------------------------------------------------------------------
+
+WINDOW = ("2026-11-01", "2026-12-10")
+THIRD_CARD_ID = "160000000000000303"
+
+
+def monarch_category_rule(db_path, monarch_name, category):
+    return config_store.create_transaction_rule(
+        db_path, source=MONARCH,
+        conditions=[{"field": "category", "op": "iexact", "value": monarch_name}],
+        actions=[{"type": "category", "category_id": category["id"]}],
+    )
+
+
+def apply_changes(db_path, rows, *, window=WINDOW, model_pass=False, **overrides):
+    config = {**setup(db_path), "rules": all_rules(db_path), **overrides}
+    with get_db(db_path) as conn:
+        return intake.apply_source_changes(
+            conn, rows, window_start=window[0], window_end=window[1],
+            model_pass=model_pass, **config,
+        )
+
+
+def detail(db_path, txn_id):
+    return json.loads(row(db_path, txn_id)["review_detail_json"])
+
+
+def ops_ctx(db_path):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(db_path=db_path, ledgers=ledger_files(db_path))
+
+
+def entry_amounts(entry):
+    return {abs(posting.units.number) for posting in entry.postings}
+
+
+@pytest.fixture
+def monarch_categories(db_path):
+    coffee_category = a_category(db_path, name="Coffee", account="Expenses:Example:Coffee")
+    dining = a_category(db_path, name="Dining", account="Expenses:Example:Dining")
+    monarch_category_rule(db_path, "Example Coffee", coffee_category)
+    monarch_category_rule(db_path, "Example Dining", dining)
+    map_monarch(db_path)
+    return {"coffee": coffee_category, "dining": dining}
+
+
+def coffee_payload(txn_id="m-1", **fields):
+    return monarch_payload(txn_id, **{"category": "Example Coffee", **fields})
+
+
+class TestApplySourceChanges:
+    def test_a_recategorized_row_is_rewritten_in_place(self, db_path, monarch_categories):
+        ingest(db_path, monarch_rows(coffee_payload()))
+        (stored_row,) = stored(db_path)
+        txn_id = stored_row["id"]
+        entry_id = monarch_entry(db_path, "household", txn_id).meta["id"]
+        result = apply_changes(db_path, monarch_rows(coffee_payload(category="Example Dining")))
+        assert (result.changed, result.reclassified, result.source_changed) == (1, 1, 0)
+        assert result.booking.replaced == 1
+        changed = row(db_path, txn_id)
+        assert changed["src_category"] == "Example Dining"
+        assert changed["category_id"] == monarch_categories["dining"]["id"]
+        assert changed["class_method"] == "rule"
+        assert flags(db_path, txn_id) == []
+        entry = monarch_entry(db_path, "household", txn_id)
+        assert entry.meta["id"] == entry_id
+        assert "Expenses:Example:Dining" in accounts_of(entry)
+        assert count(db_path, "money_transactions") == 1
+        check_clean(db_path, "household")
+
+    def test_an_unchanged_fetch_writes_nothing(self, db_path, monarch_categories):
+        ingest(db_path, monarch_rows(coffee_payload()))
+        before = (ledger_bytes(db_path), stored(db_path))
+        result = apply_changes(db_path, monarch_rows(coffee_payload()))
+        assert result.changed == 0
+        assert (ledger_bytes(db_path), stored(db_path)) == before
+
+    def test_an_amount_change_takes_the_next_free_occurrence(self, db_path, monarch_categories):
+        ingest(db_path, monarch_rows(coffee_payload("m-1"), coffee_payload("m-2", amount=-5.0)))
+        first, second = stored(db_path)
+        assert first["fingerprint"] != second["fingerprint"]
+        apply_changes(db_path, monarch_rows(
+            coffee_payload("m-1"), coffee_payload("m-2", amount=-4.5),
+        ))
+        moved = row(db_path, second["id"])
+        assert moved["amount"] == "-4.50"
+        assert (moved["fingerprint"], moved["occurrence"]) == (first["fingerprint"], 2)
+        assert entry_amounts(monarch_entry(db_path, "household", second["id"])) == {Decimal("4.50")}
+        check_clean(db_path, "household")
+
+    def test_a_user_classified_row_keeps_its_classification_and_is_flagged(
+        self, db_path, monarch_categories,
+    ):
+        supplies = a_category(db_path)
+        ingest(db_path, monarch_rows(coffee_payload()))
+        txn_id = stored(db_path)[0]["id"]
+        with get_db(db_path) as conn:
+            intake.reclassify(conn, txn_id, {"category_id": supplies["id"]},
+                              **booking_config(db_path))
+        result = apply_changes(db_path, monarch_rows(
+            coffee_payload(category="Example Dining", amount=-6.0),
+        ))
+        assert (result.changed, result.reclassified, result.source_changed) == (1, 0, 1)
+        changed = row(db_path, txn_id)
+        assert (changed["category_id"], changed["class_method"]) == (supplies["id"], "user")
+        assert changed["amount"] == "-6.00"
+        assert flags(db_path, txn_id) == ["source_changed"]
+        flagged = detail(db_path, txn_id)["source_changed"]
+        assert flagged["changes"] == {
+            "amount": {"old": "-4.50", "new": "-6.00"},
+            "src_category": {"old": "Example Coffee", "new": "Example Dining"},
+        }
+        assert flagged["reasons"] == [{"reason": "user_classified"}]
+        # The amount still rebooks; the category stays the user's.
+        entry = monarch_entry(db_path, "household", txn_id)
+        assert entry_amounts(entry) == {Decimal("6.00")}
+        assert "Expenses:Studio:Supplies" in accounts_of(entry)
+
+        # A later change before review folds into the same flag.
+        apply_changes(db_path, monarch_rows(
+            coffee_payload(category="Example Dining", amount=-6.0, notes="Refill"),
+        ))
+        flagged = detail(db_path, txn_id)["source_changed"]
+        assert flagged["changes"]["amount"] == {"old": "-4.50", "new": "-6.00"}
+        assert flagged["changes"]["src_notes"] == {"old": "", "new": "Refill"}
+        with get_db(db_path) as conn:
+            view = intake.get_imported(conn, txn_id, **booking_config(db_path))
+        assert view["review_detail"]["source_changed"] == flagged
+        check_clean(db_path, "household")
+
+    def test_the_guarded_update_loses_to_a_concurrent_reclassify(
+        self, db_path, monarch_categories, monkeypatch,
+    ):
+        supplies = a_category(db_path)
+        ingest(db_path, monarch_rows(coffee_payload()))
+        txn_id = stored(db_path)[0]["id"]
+        real = intake._reset_columns
+
+        def racing(*args, **kwargs):
+            answer = real(*args, **kwargs)
+            # The user's edit lands between the sync's read and its write.
+            with get_db(db_path) as other:
+                intake.reclassify(other, txn_id, {"category_id": supplies["id"]},
+                                  **booking_config(db_path))
+            return answer
+
+        monkeypatch.setattr(intake, "_reset_columns", racing)
+        result = apply_changes(db_path, monarch_rows(coffee_payload(category="Example Dining")))
+        assert result.lost_races == 1
+        changed = row(db_path, txn_id)
+        assert (changed["category_id"], changed["class_method"]) == (supplies["id"], "user")
+        assert changed["src_category"] == "Example Dining"
+        assert flags(db_path, txn_id) == ["source_changed"]
+        assert "Expenses:Studio:Supplies" in accounts_of(
+            monarch_entry(db_path, "household", txn_id),
+        )
+
+    def test_a_diverged_entry_is_never_rewritten(self, db_path, monarch_categories):
+        ingest(db_path, monarch_rows(coffee_payload("m-1"), coffee_payload("m-2", amount=-8.0)))
+        ids = {r["source_id"]: r["id"] for r in stored(db_path)}
+        with get_db(db_path) as conn:
+            conn.execute("UPDATE money_bookings SET state = 'diverged'")
+        before = ledger_bytes(db_path)
+        result = apply_changes(db_path, monarch_rows(
+            coffee_payload("m-1", amount=-6.0),
+            coffee_payload("m-2", amount=-8.0, category="Example Dining"),
+        ))
+        assert result.changed == 2
+        assert ledger_bytes(db_path) == before
+        assert "source_changed" in flags(db_path, ids["m-1"])
+        assert detail(db_path, ids["m-1"])["source_changed"]["reasons"] == [
+            {"reason": "diverged_entry", "ledger": "household"},
+        ]
+        # Not an amount, date or account: nothing in the ledger would be wrong.
+        assert "source_changed" not in flags(db_path, ids["m-2"])
+        assert row(db_path, ids["m-2"])["category_id"] == monarch_categories["dining"]["id"]
+
+    def test_a_legacy_entry_is_never_rewritten_and_flagged(self, db_path):
+        boundary(db_path)
+        studio_tag_rule(db_path)
+        for monarch_id in ("untagged", "amount", "notes"):
+            legacy_synced(db_path, monarch_id, date="2026-12-05")
+        ids = boundary_monarch(
+            db_path, studio_payload("untagged", "2026-12-05"),
+            studio_payload("amount", "2026-12-05", amount=-22.0),
+            studio_payload("notes", "2026-12-05", amount=-23.0),
+        )
+        for txn_id in ids.values():
+            assert studio_state(db_path, txn_id) == ("legacy", "")
+        studio_before = ledger_path(db_path, "studio").read_bytes()
+        notes = studio_payload("notes", "2026-12-05", amount=-23.0)
+        notes["notes"] = "Annual plan"
+        apply_changes(db_path, monarch_rows(
+            studio_payload("untagged", "2026-12-05", tags=()),
+            studio_payload("amount", "2026-12-05", amount=-25.0),
+            notes,
+        ))
+        assert ledger_path(db_path, "studio").read_bytes() == studio_before
+        for monarch_id in ("untagged", "amount"):
+            txn_id = ids[monarch_id]
+            assert studio_state(db_path, txn_id) == ("legacy", "")
+            assert "source_changed" in flags(db_path, txn_id), monarch_id
+            assert detail(db_path, txn_id)["source_changed"]["reasons"] == [
+                {"reason": "legacy_entry", "ledger": "studio"},
+            ]
+        assert "source_changed" not in flags(db_path, ids["notes"])
+        # Household is the store's own entry: rewritten.
+        assert entry_amounts(monarch_entry(db_path, "household", ids["amount"])) == {
+            Decimal("25.00"),
+        }
+        check_clean(db_path, *LEDGERS)
+
+    def test_source_missing_inside_the_window_and_not_at_its_edge(self, db_path):
+        map_monarch(db_path)
+        ingest(db_path, monarch_rows(
+            monarch_payload("inside", date="2026-11-10"),
+            monarch_payload("edge", date="2026-11-03", amount=-5.0),
+            monarch_payload("kept", date="2026-12-05", amount=-6.0),
+        ))
+        ids = {r["source_id"]: r["id"] for r in stored(db_path)}
+        before = ledger_bytes(db_path)
+        kept = monarch_rows(monarch_payload("kept", date="2026-12-05", amount=-6.0))
+        result = apply_changes(db_path, kept)
+        assert result.missing == 1
+        assert flags(db_path, ids["inside"]) == ["source_missing"]
+        assert flags(db_path, ids["edge"]) == []
+        assert flags(db_path, ids["kept"]) == []
+        # Nothing is removed on its own.
+        assert bookings(db_path, ids["inside"])["household"]["state"] == "booked"
+        assert ledger_bytes(db_path) == before
+
+        # "Keep it" clears the flag, and the next sync does not raise it again.
+        with get_db(db_path) as conn:
+            intake.accept(conn, [ids["inside"]], **booking_config(db_path))
+        assert apply_changes(db_path, kept).missing == 0
+        assert flags(db_path, ids["inside"]) == []
+
+        # Back in a fetch, then gone again: flagged again.
+        back = apply_changes(db_path, monarch_rows(
+            monarch_payload("inside", date="2026-11-10"),
+            monarch_payload("kept", date="2026-12-05", amount=-6.0),
+        ))
+        assert back.returned == 1
+        assert "source_missing" not in detail(db_path, ids["inside"])
+        assert apply_changes(db_path, kept).missing == 1
+        assert flags(db_path, ids["inside"]) == ["source_missing"]
+
+    def test_a_row_rules_no_longer_settle_goes_back_to_the_model(
+        self, db_path, monarch_categories,
+    ):
+        result = ingest(db_path, monarch_rows(coffee_payload()))
+        txn_id = stored(db_path)[0]["id"]
+        assert row(db_path, txn_id)["class_method"] == "rule"
+        changes = apply_changes(
+            db_path, monarch_rows(coffee_payload(category="Nothing Known")), model_pass=True,
+        )
+        changed = row(db_path, txn_id)
+        assert changed["class_method"] in intake.MODEL_PASS_METHODS
+        assert changed["model_state"] == "pending"
+        assert changes.pending == [txn_id]
+        assert changes.pending_batches == [result.batch_id]
+        assert batches(db_path)[0]["model_state"] == "pending"
+
+
+class TestReplacedId:
+    @pytest.fixture
+    def replaced(self, db_path):
+        """m-1 stored, then Monarch returns the same transaction as m-2 only."""
+        map_monarch(db_path)
+        ingest(db_path, monarch_rows(monarch_payload("m-1")))
+        result = ingest(db_path, monarch_rows(monarch_payload("m-2")))
+        old, new = stored(db_path)
+        return result, old["id"], new["id"]
+
+    def test_a_new_id_with_a_missing_rows_fingerprint_is_held(self, db_path, replaced):
+        result, old_id, new_id = replaced
+        assert (result.inserted, result.possible_duplicates, result.replaced) == (1, 1, 1)
+        assert flags(db_path, new_id) == ["possible_duplicate"]
+        assert flags(db_path, old_id) == ["source_missing"]
+        assert detail(db_path, old_id)["source_missing"]["replaced_by"] == new_id
+        with get_db(db_path) as conn:
+            view = intake.get_imported(conn, new_id, **booking_config(db_path))
+        assert (view["duplicate_of"]["kind"], view["duplicate_of"]["id"]) == ("replaced", old_id)
+        # Nothing books twice meanwhile.
+        assert bookings(db_path, new_id) == {}
+        assert sum(len(found) for found in imported_entries(db_path, "household").values()) == 1
+
+    def test_an_identical_row_beside_a_fetched_one_is_new(self, db_path):
+        map_monarch(db_path)
+        ingest(db_path, monarch_rows(monarch_payload("m-1")))
+        result = ingest(db_path, monarch_rows(monarch_payload("m-2")), fetched_ids=["m-1", "m-2"])
+        assert (result.inserted, result.possible_duplicates, result.replaced) == (1, 0, 0)
+
+    def test_use_the_new_one(self, db_path, replaced):
+        _result, old_id, new_id = replaced
+        with get_db(db_path) as conn:
+            intake.decide_duplicate(conn, new_id, "replace", **booking_config(db_path))
+        assert row(db_path, old_id)["skip"] == 1
+        assert flags(db_path, old_id) == []
+        assert bookings(db_path, old_id)["household"]["state"] == "removed"
+        assert flags(db_path, new_id) == []
+        assert set(imported_entries(db_path, "household")) == {f"{MONARCH}:{new_id}"}
+        check_clean(db_path, "household")
+
+    def test_keep_both(self, db_path, replaced):
+        _result, old_id, new_id = replaced
+        with get_db(db_path) as conn:
+            intake.decide_duplicate(conn, new_id, "book", **booking_config(db_path))
+        assert flags(db_path, old_id) == []
+        assert flags(db_path, new_id) == []
+        assert set(imported_entries(db_path, "household")) == {
+            f"{MONARCH}:{old_id}", f"{MONARCH}:{new_id}",
+        }
+
+    def test_replace_is_only_for_a_re_created_row(self, db_path, tmp_path):
+        overlap_accounts(db_path)
+        import_rows(db_path, tmp_path, [coffee()])
+        ingest(db_path, monarch_rows(monarch_payload("m-1", date="2026-12-04")))
+        monarch_row = stored(db_path)[1]
+        with get_db(db_path) as conn, pytest.raises(ValueError) as exc:
+            intake.decide_duplicate(conn, monarch_row["id"], "replace", **booking_config(db_path))
+        assert exc.value.field == "decision"
+        assert flags(db_path, monarch_row["id"]) == ["possible_duplicate"]
+
+
+class TestUnmappedAccount:
+    def test_skipped_by_sync_even_with_a_default_contra(self, db_path):
+        config_store.replace_ledger_routes(db_path, [
+            {"ledger": "household", "takes": "all",
+             "default_contra": "Liabilities:Example:Fallback"},
+        ], known_ledgers=LEDGERS)
+        map_monarch(db_path)
+        ingest(db_path, monarch_rows(monarch_payload("m-1", account_id=OTHER_CARD_ID)))
+        txn_id = stored(db_path)[0]["id"]
+        assert bookings(db_path, txn_id) == {}
+        assert sync(db_path, txn_id).waiting_unmapped == 1
+        with get_db(db_path) as conn:
+            intake.accept(conn, [txn_id], **booking_config(db_path))
+        assert flags(db_path, txn_id) == ["unmapped_account"]
+        assert bookings(db_path, txn_id) == {}
+        assert imported_entries(db_path, "household") == {}
+
+    def test_mapping_the_account_books_its_rows(self, db_path):
+        from istota.money import intake_ops
+
+        map_monarch(db_path)
+        ingest(db_path, monarch_rows(
+            monarch_payload("m-1", account_id=OTHER_CARD_ID),
+            monarch_payload("m-2", account_id=OTHER_CARD_ID, date="2026-12-03", amount=-7.0),
+        ))
+        answer = intake_ops.create_import_account(
+            ops_ctx(db_path), source=MONARCH, source_account=OTHER_CARD_ID, label="Other Card",
+            ledgers={"household": "Liabilities:Example:Other"},
+        )
+        assert answer["import_account"]["source_account"] == OTHER_CARD_ID
+        assert answer["rebook"]["booked"] == 2
+        for stored_row in stored(db_path):
+            assert flags(db_path, stored_row["id"]) == []
+            entry = monarch_entry(db_path, "household", stored_row["id"])
+            assert "Liabilities:Example:Other" in accounts_of(entry)
+        check_clean(db_path, "household")
+
+    def test_rows_out_of_range_or_disabled_are_skipped_with_the_reason(self, db_path):
+        from istota.money import intake_ops
+
+        map_monarch(db_path)
+        ingest(db_path, monarch_rows(
+            monarch_payload("early", account_id=OTHER_CARD_ID, date="2026-11-20"),
+            monarch_payload("late", account_id=OTHER_CARD_ID, date="2026-12-05", amount=-7.0),
+            monarch_payload("off", account_id=THIRD_CARD_ID, amount=-8.0),
+        ))
+        ids = {r["source_id"]: r["id"] for r in stored(db_path)}
+        answer = intake_ops.create_import_account(
+            ops_ctx(db_path), source=MONARCH, source_account=OTHER_CARD_ID,
+            starts_on="2026-12-01", ledgers={"household": "Liabilities:Example:Other"},
+        )
+        assert (answer["rebook"]["booked"], answer["rebook"]["skipped"]) == (
+            1, {"before_start": 1},
+        )
+        early = row(db_path, ids["early"])
+        assert (early["skip"], early["class_method"]) == (1, "user")
+        assert flags(db_path, ids["early"]) == []
+        assert detail(db_path, ids["early"]) == {"unmapped_account": {"skipped": "before_start"}}
+        assert bookings(db_path, ids["early"]) == {}
+        monarch_entry(db_path, "household", ids["late"])
+
+        disabled = intake_ops.create_import_account(
+            ops_ctx(db_path), source=MONARCH, source_account=THIRD_CARD_ID, enabled=False,
+            ledgers={"household": "Liabilities:Example:Third"},
+        )
+        assert disabled["rebook"]["skipped"] == {"not_imported": 1}
+        assert row(db_path, ids["off"])["skip"] == 1
+
+    def test_renaming_an_account_onto_the_unmapped_one_books_its_rows(self, db_path):
+        from istota.money import intake_ops
+
+        account = map_monarch(db_path)
+        ingest(db_path, monarch_rows(monarch_payload("m-1", account_id=OTHER_CARD_ID)))
+        answer = intake_ops.update_import_account(
+            ops_ctx(db_path), account["id"], source_account=OTHER_CARD_ID,
+        )
+        assert answer["rebook"]["booked"] == 1
+        monarch_entry(db_path, "household", stored(db_path)[0]["id"])
+
+    def test_a_busy_import_leaves_the_rebook_to_the_next_sync(self, db_path):
+        from istota.money import intake_ops
+
+        map_monarch(db_path)
+        rows = monarch_rows(monarch_payload("m-1", account_id=OTHER_CARD_ID))
+        ingest(db_path, rows)
+        txn_id = stored(db_path)[0]["id"]
+        with intake_ops.import_lock(db_path):
+            answer = intake_ops.create_import_account(
+                ops_ctx(db_path), source=MONARCH, source_account=OTHER_CARD_ID,
+                ledgers={"household": "Liabilities:Example:Other"},
+            )
+        assert answer["rebook"] == {"status": "skipped", "reason": "busy"}
+        assert flags(db_path, txn_id) == ["unmapped_account"]
+        result = apply_changes(db_path, rows)
+        assert result.remapped["booked"] == 1
+        assert flags(db_path, txn_id) == []
+        monarch_entry(db_path, "household", txn_id)
+
+    def test_a_row_moved_onto_an_unmapped_account_waits_for_it(self, db_path):
+        map_monarch(db_path)
+        ingest(db_path, monarch_rows(monarch_payload("m-1")))
+        txn_id = stored(db_path)[0]["id"]
+        before = ledger_bytes(db_path)
+        apply_changes(db_path, monarch_rows(monarch_payload("m-1", account_id=OTHER_CARD_ID)))
+        assert row(db_path, txn_id)["source_account"] == OTHER_CARD_ID
+        assert "unmapped_account" in flags(db_path, txn_id)
+        assert ledger_bytes(db_path) == before

@@ -206,6 +206,8 @@ CREATE TABLE IF NOT EXISTS money_transactions (
     src_tags_json      TEXT NOT NULL DEFAULT '[]',
     -- Ledgers the user released this row into past their `books_from`.
     book_into_json     TEXT NOT NULL DEFAULT '[]',
+    -- What a review flag says beyond its name, keyed by flag (`intake.py`).
+    review_detail_json TEXT NOT NULL DEFAULT '{}',
     UNIQUE (fingerprint, occurrence)
 );
 CREATE INDEX IF NOT EXISTS idx_money_transactions_account_date
@@ -438,7 +440,9 @@ def _migrate_store_source_columns(conn: sqlite3.Connection) -> None:
         conn, "money_import_batches", {"kind": "TEXT NOT NULL DEFAULT 'file'"}, commit=True,
     )
     sqlite_util.add_columns(
-        conn, "money_transactions", {"book_into_json": "TEXT NOT NULL DEFAULT '[]'"},
+        conn, "money_transactions",
+        {"book_into_json": "TEXT NOT NULL DEFAULT '[]'",
+         "review_detail_json": "TEXT NOT NULL DEFAULT '{}'"},
         commit=True,
     )
     sqlite_util.add_columns(

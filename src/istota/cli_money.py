@@ -2403,28 +2403,43 @@ def _import_account_fields(args) -> dict[str, Any]:
     return fields
 
 
+def _rebook_note(rebook: dict | None) -> str:
+    """What saving the account did with the stored rows that waited on it."""
+    if not rebook:
+        return ""
+    if rebook.get("status") == "skipped":
+        return " waiting_rows=left_for_next_sync"
+    skipped = sum((rebook.get("skipped") or {}).values())
+    if not rebook.get("booked") and not skipped:
+        return ""
+    return f" waiting_rows_booked={rebook['booked']} waiting_rows_skipped={skipped}"
+
+
 def _import_accounts_dispatch(args, istota_config) -> int:
+    from istota.money import intake_ops
+
     a = args.import_accounts_action
     ctx = _load_user_ctx(istota_config, args.user)
-    known = [entry["name"].lower() for entry in config_store.order_ledgers(ctx.db_path, ctx.ledgers)]
 
     if a == "list":
         for row in config_store.list_import_accounts(ctx.db_path, source=args.source):
             print(json.dumps(row, indent=2, ensure_ascii=False))
         return 0
     if a == "add":
-        row = config_store.create_import_account(
-            ctx.db_path, known_ledgers=known, **_import_account_fields(args),
+        answer = intake_ops.create_import_account(ctx, **_import_account_fields(args))
+        _print_state(
+            "created", f"import account id={answer['import_account']['id']}"
+            + _rebook_note(answer["rebook"]),
         )
-        _print_state("created", f"import account id={row['id']}")
         return 0
     if a == "update":
-        row = config_store.update_import_account(
-            ctx.db_path, args.id, known_ledgers=known, **_import_account_fields(args),
-        )
-        if row is None:
+        answer = intake_ops.update_import_account(ctx, args.id, **_import_account_fields(args))
+        if answer["import_account"] is None:
             return _print_error(f"no import account with id {args.id}")
-        _print_state("updated", f"import account id={row['id']}")
+        _print_state(
+            "updated", f"import account id={answer['import_account']['id']}"
+            + _rebook_note(answer["rebook"]),
+        )
         return 0
     if a == "remove":
         removed = config_store.delete_import_account(ctx.db_path, args.id)

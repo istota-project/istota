@@ -89,7 +89,7 @@ istota-skill money monarch-profiles remove --name business
 istota-skill money import-file /path/to/Transactions.csv [--source fidelity-fullview-csv] [--map "ACCOUNT=Liabilities:Card"] [--yes]
 
 # Imported transactions waiting for review, and classifying one
-istota-skill money review list [--flag any|possible_duplicate|held|model_unsure|uncategorized|model|diverged] [--batch N] [--limit 50]
+istota-skill money review list [--flag any|possible_duplicate|unmapped_account|source_changed|source_missing|held|model_unsure|uncategorized|model|diverged] [--batch N] [--limit 50]
 istota-skill money classify ID [--category "Group › Name"|ID|none] [--tags a,b] [--payee NAME] [--notes TEXT] [--skip|--no-skip] [--skip-ledger NAME]
 
 # Import a Monarch CSV straight into one ledger
@@ -188,7 +188,7 @@ istota-skill money import-file /path/to/Transactions.csv --map "Everyday Card (E
 
 Run it without `--yes` first. That imports nothing and answers with a preview: how many rows are new, already imported, possible duplicates or before an account's start date, the accounts the file names that are not mapped yet, and the first rows with the classification each would get. Show the user that preview and ask before running it again with `--yes`. An account not mapped yet must be given with `--map ACCOUNT=ACCOUNT`, the account exactly as the file names it and the beancount account it is booked against in the ledger that takes everything; a commit with an unmapped account is refused and names it. Per-ledger accounts, start dates and accounts not to import are set on the web Ledgers settings page.
 
-A row no user rule classified is booked with the category Fidelity gave it, or to `Expenses:Uncategorized:<slug>`, and may be refined later by a background classifier. Rows that need a look are flagged: `possible_duplicate` (near a row already imported or a Monarch booking; not booked until decided on the web Review page), `held` (the classifier tagged it for a tagged ledger; booked there once the user accepts it), `model_unsure`, `uncategorized`, `model` (changed by the classifier) and `diverged` (its entry was edited or deleted in the ledger by hand).
+A row no user rule classified is booked with the category Fidelity gave it, or to `Expenses:Uncategorized:<slug>`, and may be refined later by a background classifier. Rows that need a look are flagged: `possible_duplicate` (near a row already imported or a Monarch booking; not booked until decided on the web Review page), `held` (the classifier tagged it for a tagged ledger; booked there once the user accepts it), `model_unsure`, `uncategorized`, `model` (changed by the classifier), `diverged` (its entry was edited or deleted in the ledger by hand), and for Monarch rows `unmapped_account` (its Monarch account has no import account yet; booked once it is mapped), `source_changed` (Monarch changed a row the user classified, or one whose entry is the user's to correct) and `source_missing` (Monarch no longer returns it; nothing was removed).
 
 `review list` reads those rows, newest first, with their bookings per ledger. `classify ID` sets the user's own classification of one row and rewrites, adds or removes its entry in every ledger to match; rules and the classifier leave it alone from then on. `--category` takes a label from `categories list`, an id, or `none`; `--tags ""` clears the tags; `--skip` books it nowhere. A recurring merchant is better handled by a rule (`transaction-rules set --source fidelity-fullview-csv ...`) than by classifying each row.
 

@@ -216,6 +216,63 @@ def apply_account_mappings(ctx, source: str, mappings: Any) -> list[dict]:
     return written
 
 
+def create_import_account(ctx, **fields) -> dict:
+    """Create an import account, then book the stored rows that waited on it.
+
+    `{"import_account", "rebook"}`. Raises as `config_store.create_import_account`.
+    """
+    account = config_store.create_import_account(
+        ctx.db_path, known_ledgers=ledger_keys(ctx), **fields,
+    )
+    return {"import_account": account, "rebook": rebook_unmapped(ctx, account)}
+
+
+def update_import_account(ctx, account_id: int, **fields) -> dict:
+    """Update an import account, then book the stored rows that waited on it.
+
+    `{"import_account", "rebook"}`, both None for an unknown id. Raises as
+    `config_store.update_import_account`.
+    """
+    account = config_store.update_import_account(
+        ctx.db_path, account_id, known_ledgers=ledger_keys(ctx), **fields,
+    )
+    if account is None:
+        return {"import_account": None, "rebook": None}
+    return {"import_account": account, "rebook": rebook_unmapped(ctx, account)}
+
+
+def rebook_unmapped(ctx, account: dict) -> dict:
+    """Book the stored rows flagged `unmapped_account` on this import account.
+
+    Under the import lock. When an import or a sync holds it, nothing is
+    rebooked here (`{"status": "skipped", "reason": "busy"}`): the next sync's
+    `apply_source_changes` books every row whose account has been mapped.
+    A commit's own mappings (`apply_account_mappings`) do not come here: a
+    file row is never stored unmapped, and the commit holds the lock.
+    """
+    key = (account["source"], account["source_account"])
+    with get_db(ctx.db_path) as conn:
+        waiting = conn.execute(
+            "SELECT 1 FROM money_transactions WHERE source = ? AND source_account = ?"
+            " AND EXISTS (SELECT 1 FROM json_each(review_flags_json)"
+            " WHERE value = 'unmapped_account') LIMIT 1",
+            key,
+        ).fetchone()
+    if waiting is None:
+        return {"status": "ok", "booked": 0, "skipped": {}, "booking": None}
+    config = load_config(ctx, rules=False)
+    try:
+        with import_lock(ctx.db_path):
+            with get_db(ctx.db_path) as conn:
+                result = intake.rebook_unmapped(
+                    conn, source_accounts=[key], **_booking_config(config),
+                )
+    except ImportBusy:
+        logger.info("money_import_unmapped_rebook_skipped reason=busy")
+        return {"status": "skipped", "reason": "busy"}
+    return result.as_dict()
+
+
 def household_mappings(ctx, pairs: list[str]) -> list[dict]:
     """`ACCOUNT=Assets:...` pairs (the CLI's and the skill's `--map`) as
     account mappings onto the ledger that takes everything."""

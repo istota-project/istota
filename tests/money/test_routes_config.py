@@ -2207,12 +2207,21 @@ class TestLedgerRouteRoutes:
 
 @pytest.mark.usefixtures("two_ledgers")
 class TestImportAccountRoutes:
+    @pytest.fixture(autouse=True)
+    def _store(self, ctx):
+        # A save rebooks stored rows waiting on the account, so the store's
+        # tables must exist, as `ensure_initialised` makes them in production.
+        from istota.money.db import init_db
+
+        init_db(ctx.db_path)
+
     def test_create_list_update_delete(self, ctx, client):
         resp = client.post(IMPORT_ACCOUNTS, json=EVERYDAY)
         assert resp.status_code == 200, resp.text
         account = resp.json()["import_account"]
         assert account["ledgers"] == {"household": "Liabilities:Example:Everyday"}
         assert account["missing_ledgers"] == []
+        assert resp.json()["rebook"] == {"status": "ok", "booked": 0, "skipped": {}, "booking": None}
 
         listed = client.get(IMPORT_ACCOUNTS).json()["import_accounts"]
         assert listed == [account]
@@ -2294,6 +2303,14 @@ class TestImportAccountRoutes:
 
 
 class TestLedgerRouteAndImportAccountMutationsRequireCsrf:
+    @pytest.fixture(autouse=True)
+    def _store(self, ctx):
+        # A save rebooks stored rows waiting on the account, so the store's
+        # tables must exist, as `ensure_initialised` makes them in production.
+        from istota.money.db import init_db
+
+        init_db(ctx.db_path)
+
     def _blocked(self, ctx) -> TestClient:
         from fastapi import HTTPException
 

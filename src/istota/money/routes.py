@@ -3925,7 +3925,9 @@ async def api_import_accounts_create(
     user_ctx: UserContext = Depends(get_user_config),
     _csrf: None = Depends(verify_origin),
 ):
-    from istota.money import config_store
+    """Create an import account; ``rebook`` says what became of the stored
+    Monarch rows that waited on it (``intake_ops.rebook_unmapped``)."""
+    from istota.money import config_store, intake_ops
 
     body = await _read_body(request)
     if body is _BODY_INVALID:
@@ -3937,15 +3939,17 @@ async def api_import_accounts_create(
         return refused
     known = _ledger_keys(user_ctx)
     try:
-        account = config_store.create_import_account(
-            user_ctx.db_path, known_ledgers=known, **body,
-        )
+        answer = await asyncio.to_thread(intake_ops.create_import_account, user_ctx, **body)
     except sqlite3.IntegrityError:
         # The uniqueness check and the insert race across processes.
         return _error(_DUPLICATE_IMPORT_ACCOUNT, 400, field="source_account")
     except ValueError as exc:
         return _validation_error(exc)
-    return {"status": "ok", "import_account": _import_account_view(account, set(known))}
+    return {
+        "status": "ok",
+        "import_account": _import_account_view(answer["import_account"], set(known)),
+        "rebook": answer["rebook"],
+    }
 
 
 @router.put("/config/import-accounts/{account_id}")
@@ -3959,8 +3963,9 @@ async def api_import_accounts_update(
 
     ``replaces`` (an import account id) ends that account on this one's
     ``starts_on`` in the same write; ``business`` sets the business switch.
+    ``rebook`` is as for the create.
     """
-    from istota.money import config_store
+    from istota.money import config_store, intake_ops
 
     body = await _read_body(request)
     if body is _BODY_INVALID:
@@ -3972,16 +3977,20 @@ async def api_import_accounts_update(
         return refused
     known = _ledger_keys(user_ctx)
     try:
-        account = config_store.update_import_account(
-            user_ctx.db_path, account_id, known_ledgers=known, **body,
+        answer = await asyncio.to_thread(
+            intake_ops.update_import_account, user_ctx, account_id, **body,
         )
     except sqlite3.IntegrityError:
         return _error(_DUPLICATE_IMPORT_ACCOUNT, 400, field="source_account")
     except ValueError as exc:
         return _validation_error(exc)
-    if account is None:
+    if answer["import_account"] is None:
         return _error(f"import account {account_id} not found", 404)
-    return {"status": "ok", "import_account": _import_account_view(account, set(known))}
+    return {
+        "status": "ok",
+        "import_account": _import_account_view(answer["import_account"], set(known)),
+        "rebook": answer["rebook"],
+    }
 
 
 @router.delete("/config/import-accounts/{account_id}")
@@ -4495,7 +4504,11 @@ async def api_transactions_imported_duplicate(
     user_ctx: UserContext = Depends(get_user_config),
     _csrf: None = Depends(verify_origin),
 ):
-    """``{decision: "book" | "discard"}`` for a possible duplicate."""
+    """``{decision: "book" | "discard" | "replace"}`` for a possible duplicate.
+
+    ``replace`` ("Use the new one") is for a row Monarch re-created under a
+    new id: the new row books and the old one is skipped.
+    """
     from istota.money import intake_ops
 
     body = await _read_body(request)

@@ -1024,6 +1024,7 @@ class TestLedgerBoundaryColumns:
 
     def test_columns_exist_on_a_fresh_db(self, db):
         assert "book_into_json" in self._columns(db, "money_transactions")
+        assert "review_detail_json" in self._columns(db, "money_transactions")
         assert "reason" in self._columns(db, "money_bookings")
 
     def test_an_older_store_gains_them(self, tmp_path):
@@ -1035,9 +1036,11 @@ class TestLedgerBoundaryColumns:
         init_db(db_path)
         init_db(db_path)
         with get_db(db_path) as conn:
-            row = conn.execute("SELECT book_into_json FROM money_transactions").fetchone()
+            row = conn.execute(
+                "SELECT book_into_json, review_detail_json FROM money_transactions"
+            ).fetchone()
             booking = conn.execute("SELECT reason FROM money_bookings").fetchone()
-        assert (row[0], booking[0]) == ("[]", "")
+        assert (row[0], row[1], booking[0]) == ("[]", "{}", "")
 
 
 class TestRecentImportedRows:

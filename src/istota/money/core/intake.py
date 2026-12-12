@@ -14,7 +14,8 @@ ledgers match a stored row (reclassify, ``apply_rule``, ``accept`` and
 A row's state, decided in this order:
 
 - ``unmapped``: its source account has no import account. Commit is refused
-  while any row is unmapped.
+  while any row is unmapped; an API ingest stores the row instead, flagged
+  ``unmapped_account`` and booked nowhere until the account is mapped.
 - ``not_imported``: its import account is disabled. Dropped.
 - ``before_start``: dated before its import account's ``starts_on``. Dropped.
 - ``after_end``: dated on or after its import account's ``ends_on``. Dropped.
@@ -22,7 +23,9 @@ A row's state, decided in this order:
   row carrying the source's own id (``source_id``), that id is. Dropped.
 - ``possible_duplicate``: near a stored row of its own account or of another
   source's account on the same household account (see
-  ``find_near_duplicate``). Stored with the ``possible_duplicate`` flag.
+  ``find_near_duplicate``), or, for an API row, a new id carrying the
+  fingerprint of a stored row the fetch no longer returned (Monarch
+  re-created it). Stored with the ``possible_duplicate`` flag.
 - ``new``: stored.
 
 The near-duplicate check runs over the whole plan before any row is inserted,
@@ -181,6 +184,8 @@ class BookingResult:
     legacy: int = 0
     excluded: int = 0
     waiting_duplicates: int = 0
+    # Rows on an account with no import account, booked once it is mapped.
+    waiting_unmapped: int = 0
     archived: dict[str, int] = field(default_factory=dict)
     missing: dict[str, int] = field(default_factory=dict)
     failed: dict[str, list[str]] = field(default_factory=dict)
@@ -201,8 +206,12 @@ class CommitResult:
     not_imported: int = 0
     possible_duplicates: int = 0
     uncategorized: int = 0
-    # API rows on an account with no import account; a file commit refuses those.
+    # API rows on an account with no import account, stored flagged
+    # `unmapped_account`; a file commit refuses those.
     unmapped: int = 0
+    # API rows held as a possible duplicate of a row Monarch re-created under
+    # a new id; that row is flagged `source_missing`.
+    replaced: int = 0
     by_method: dict[str, int] = field(default_factory=dict)
     parse_errors: int = 0
     booking: BookingResult = field(default_factory=BookingResult)
@@ -591,6 +600,9 @@ class _PlannedRow:
     duplicate_of: dict | None = None
     cls: rule_engine.Classification | None = None
     class_method: str = "none"
+    # Stored although its account has no import account (an API ingest).
+    unmapped: bool = False
+    txn_id: int | None = None
 
 
 def _load_batch(conn: sqlite3.Connection, batch_id: int, *, staged: bool = True) -> dict:
@@ -659,6 +671,41 @@ def _next_occurrence(conn: sqlite3.Connection, fp: str, taken: dict[str, int]) -
     return occurrence
 
 
+def _range_state(account: Mapping, txn_date: str) -> str | None:
+    """Why an import account does not take a row dated `txn_date`, or None when it does."""
+    if not account.get("enabled", True):
+        return "not_imported"
+    if account.get("starts_on") and txn_date < account["starts_on"]:
+        return "before_start"
+    if account.get("ends_on") and txn_date >= account["ends_on"]:
+        return "after_end"
+    return None
+
+
+def _replaced_row(
+    conn: sqlite3.Connection,
+    source: str,
+    fp: str,
+    fetched_ids: Container[str],
+    claimed: set[int],
+) -> dict | None:
+    """A stored row of `source` with this fingerprint whose id the fetch did not
+    return: the transaction Monarch re-created under a new id. A row the user
+    removed, or one already claimed as replaced, is not offered again."""
+    for txn_id, old_id, skip, detail in conn.execute(
+        "SELECT id, source_id, skip, review_detail_json FROM money_transactions"
+        " WHERE source = ? AND fingerprint = ? AND source_id != '' ORDER BY occurrence, id",
+        (source, fp),
+    ):
+        if old_id in fetched_ids or skip or txn_id in claimed:
+            continue
+        if (_json_object(detail).get("source_missing") or {}).get("replaced_by"):
+            continue
+        claimed.add(txn_id)
+        return {"kind": "replaced", "id": txn_id}
+    return None
+
+
 def plan_rows(
     conn: sqlite3.Connection,
     source: str,
@@ -668,16 +715,23 @@ def plan_rows(
     routes: Sequence[dict],
     accounts: Sequence[dict],
     rules: Sequence[rule_engine.CompiledRuleV2],
+    fetched_ids: Container[str] | None = None,
+    keep_unmapped: bool = False,
 ) -> list[_PlannedRow]:
     """What storing `rows` from `source` would do with each, against the store now.
 
     The one planner for a staged file and a fetch; `n` is the row's place
     from 1, the staged numbering. A file row's occurrence is its repeat count
     in the file. A row carrying the source's own id is matched on that id
-    alone, and a new one takes the next occurrence free for its fingerprint,
-    so two identical purchases under two ids both store, in one fetch or
-    across two. Called inside the commit's write transaction, the plan is
-    what the commit stores.
+    alone (before anything else, so a stored id is `already_imported` whatever
+    its account says now), and a new one takes the next occurrence free for
+    its fingerprint, so two identical purchases under two ids both store, in
+    one fetch or across two. With `fetched_ids` (every id the fetch
+    returned), a new id whose fingerprint a stored row carries that the
+    fetch did not return is a possible duplicate of that row. With
+    `keep_unmapped` a row with no import account is planned as any other and
+    marked `unmapped`, for an ingest to store flagged. Called inside the
+    commit's write transaction, the plan is what the commit stores.
     """
     rows = list(rows)
     fingerprints = [fingerprint(txn, source) for txn in rows]
@@ -688,6 +742,7 @@ def plan_rows(
     origins = {compiled.id: compiled.rule.origin for compiled in scoped}
     seen_ids: set[str] = set()
     taken: dict[str, int] = {}
+    claimed: set[int] = set()
 
     plan: list[_PlannedRow] = []
     for n, (txn, fp, file_occurrence) in enumerate(zip(rows, fingerprints, file_occurrences), 1):
@@ -695,30 +750,31 @@ def plan_rows(
         account = by_account.get(txn.account_name)
         row = _PlannedRow(n, txn, fp, 0 if source_id else file_occurrence, "new", account=account)
         txn_date = txn.date.isoformat()
-        if account is None:
-            row.state = "unmapped"
-        elif not account.get("enabled", True):
-            row.state = "not_imported"
-        elif account.get("starts_on") and txn_date < account["starts_on"]:
-            row.state = "before_start"
-        elif account.get("ends_on") and txn_date >= account["ends_on"]:
-            row.state = "after_end"
-        elif source_id and (source_id in seen_ids or conn.execute(
+        out_of_range = _range_state(account, txn_date) if account is not None else None
+        if source_id and (source_id in seen_ids or conn.execute(
             "SELECT 1 FROM money_transactions WHERE source = ? AND source_id = ?",
             (source, source_id),
         ).fetchone() is not None):
             row.state = "already_imported"
+        elif account is None and not keep_unmapped:
+            row.state = "unmapped"
+        elif out_of_range is not None:
+            row.state = out_of_range
         elif not source_id and conn.execute(
             "SELECT 1 FROM money_transactions WHERE fingerprint = ? AND occurrence = ?",
             (fp, file_occurrence),
         ).fetchone() is not None:
             row.state = "already_imported"
         else:
-            row.duplicate_of = find_near_duplicate(
-                conn, source=source, source_account=txn.account_name,
-                txn_date=txn_date, amount=txn.amount, fingerprint=fp, source_id=source_id,
-                peers=_cross_source_peers(account, source, accounts, household),
-            )
+            row.unmapped = account is None
+            if source_id and fetched_ids is not None:
+                row.duplicate_of = _replaced_row(conn, source, fp, fetched_ids, claimed)
+            if row.duplicate_of is None:
+                row.duplicate_of = find_near_duplicate(
+                    conn, source=source, source_account=txn.account_name,
+                    txn_date=txn_date, amount=txn.amount, fingerprint=fp, source_id=source_id,
+                    peers=_cross_source_peers(account, source, accounts, household),
+                )
             if row.duplicate_of is not None:
                 row.state = "possible_duplicate"
         if row.state in _STORED_STATES:
@@ -944,9 +1000,17 @@ def _insert_transaction(
     cls = row.cls or rule_engine.Classification()
     model_state = "pending" if model_pass and row.class_method in MODEL_PASS_METHODS else ""
     txn = row.txn
+    src = _source_columns(txn)
     flags: list[str] = []
+    detail: dict[str, Any] = {}
     if row.state == "possible_duplicate":
         flags.append("possible_duplicate")
+        # The re-created row is not found again by the near-duplicate check,
+        # which an id-bearing row skips; review reads it from here.
+        if (row.duplicate_of or {}).get("kind") == "replaced":
+            detail["possible_duplicate"] = dict(row.duplicate_of)
+    if row.unmapped:
+        flags.append("unmapped_account")
     if _is_uncategorized(cls):
         flags.append("uncategorized")
     cur = conn.execute(
@@ -956,26 +1020,40 @@ def _insert_transaction(
         " source_id, src_payee, src_notes, src_tags_json, fingerprint, occurrence,"
         " payee, category_id, notes, tags_json, rule_tags_json, skip, skip_ledgers_json,"
         " book_json, class_method, rule_ids_json, model_state, review_flags_json,"
-        " created_at, updated_at"
+        " review_detail_json, created_at, updated_at"
         ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,"
-        " ?, ?, ?, ?, ?)",
+        " ?, ?, ?, ?, ?, ?)",
         (
-            batch["id"], batch["source"], txn.account_name, txn.date.isoformat(),
-            _amount_text(txn.amount), txn.description or txn.payee,
-            txn.category, txn.subcategory, txn.txn_type,
-            json.dumps(txn.raw or {}, ensure_ascii=False),
-            txn.source_id or "", txn.payee or "", txn.notes or "",
-            json.dumps([str(tag) for tag in txn.tags or []], ensure_ascii=False),
+            batch["id"], batch["source"], src["source_account"], src["txn_date"],
+            src["amount"], src["description"],
+            src["src_category"], txn.subcategory, txn.txn_type, src["raw_json"],
+            txn.source_id or "", src["src_payee"], src["src_notes"], src["src_tags_json"],
             row.fingerprint, row.occurrence,
             cls.payee, cls.category_id, cls.notes,
             # At commit every tag came from a rule.
             json.dumps(list(cls.tags)), json.dumps(list(cls.tags)), int(cls.skip),
             json.dumps(sorted(cls.skip_ledgers)), json.dumps(_book_dict(cls)),
             row.class_method, json.dumps(_rule_ids(cls)), model_state, json.dumps(flags),
-            now, now,
+            json.dumps(detail), now, now,
         ),
     )
     return cur.lastrowid if cur.rowcount > 0 else None
+
+
+def _source_columns(txn: NormalizedTransaction) -> dict[str, str]:
+    """The stored columns a source supplies, as `_insert_transaction` writes
+    them and `apply_source_changes` compares them."""
+    return {
+        "txn_date": txn.date.isoformat(),
+        "amount": _amount_text(txn.amount),
+        "description": txn.description or txn.payee,
+        "src_payee": txn.payee or "",
+        "src_category": txn.category,
+        "src_notes": txn.notes or "",
+        "src_tags_json": json.dumps([str(tag) for tag in txn.tags or []], ensure_ascii=False),
+        "source_account": txn.account_name,
+        "raw_json": json.dumps(txn.raw or {}, ensure_ascii=False),
+    }
 
 
 def _store_plan(
@@ -1009,11 +1087,16 @@ def _store_plan(
             if txn_id is None:
                 result.already_imported += 1
                 continue
+            row.txn_id = txn_id
             inserted_ids.append(txn_id)
             result.inserted += 1
             methods[row.class_method] += 1
+            if row.unmapped:
+                result.unmapped += 1
             if row.state == "possible_duplicate":
                 result.possible_duplicates += 1
+                if (row.duplicate_of or {}).get("kind") == "replaced":
+                    result.replaced += 1
             if _is_uncategorized(row.cls):
                 result.uncategorized += 1
     result.by_method = dict(methods)
@@ -1117,16 +1200,22 @@ def ingest_rows(
     rules: Sequence[rule_engine.CompiledRuleV2],
     categories: Mapping[int, Category] | None = None,
     model_pass: bool = False,
+    fetched_ids: Iterable[str] | None = None,
 ) -> CommitResult:
     """Store and classify rows an API source fetched, then book them.
 
     `commit_batch` without the staged file, for an unattended sync: it plans
     and stores in one write transaction and refuses nothing for a person to
-    fix. A row on an account with no import account is counted in
-    `unmapped` and not stored. The rows stored go into one committed batch
-    of `kind` (`sync` or `backfill`), with no filename and a sha256 over
-    their sorted source ids; a call that stores nothing makes no batch and
-    answers with `batch_id` None. `model_pass` is as for `commit_batch`.
+    fix. A row on an account with no import account is stored flagged
+    `unmapped_account` and counted in `unmapped`; nothing books it until the
+    account is mapped (`rebook_unmapped`). `fetched_ids` are the ids the
+    fetch returned, the ids of `rows` when not given: a new id carrying the
+    fingerprint of a stored row outside them is held as that row's possible
+    duplicate, and that row is flagged `source_missing`. The rows stored go
+    into one committed batch of `kind` (`sync` or `backfill`), with no
+    filename and a sha256 over their sorted source ids; a call that stores
+    nothing makes no batch and answers with `batch_id` None. `model_pass` is
+    as for `commit_batch`.
     """
     if source not in INTAKE_SOURCES or source in _PARSERS:
         raise ValueError(f"{source} is not a source the store fetches")
@@ -1134,12 +1223,17 @@ def ingest_rows(
         raise ValueError("kind must be one of: " + ", ".join(INGEST_KINDS))
     ledgers = list(ledgers)
     rows = list(rows)
+    if fetched_ids is None:
+        fetched = {txn.source_id for txn in rows if txn.source_id}
+    else:
+        fetched = {str(value) for value in fetched_ids}
     result = CommitResult(batch_id=None)
     inserted_ids: list[int] = []
     counts: dict = {}
     with _write_txn(conn):
         plan = plan_rows(
             conn, source, rows, ledgers=ledgers, routes=routes, accounts=accounts, rules=rules,
+            fetched_ids=fetched, keep_unmapped=True,
         )
         result.overlaps = _plan_overlaps(plan, accounts, routes, ledgers)
         now = _now()
@@ -1153,6 +1247,9 @@ def ingest_rows(
             )
             batch = {"id": cur.lastrowid, "source": source}
         inserted_ids = _store_plan(conn, batch, plan, result, now, model_pass=model_pass)
+        for row in plan:
+            if row.txn_id is not None and (row.duplicate_of or {}).get("kind") == "replaced":
+                _flag_missing(conn, row.duplicate_of["id"], now, replaced_by=row.txn_id)
         if batch is not None and not inserted_ids:
             conn.execute("DELETE FROM money_import_batches WHERE id = ?", (batch["id"],))
             batch = None
@@ -1161,7 +1258,10 @@ def ingest_rows(
             stored_ids = sorted(r[0] for r in conn.execute(
                 "SELECT source_id FROM money_transactions WHERE batch_id = ?", (batch["id"],),
             ))
-            counts = {"rows": len(plan), "unmapped": result.unmapped, **_result_counts(result)}
+            counts = {
+                "rows": len(plan), "unmapped": result.unmapped, "replaced": result.replaced,
+                **_result_counts(result),
+            }
             pending = model_pass and any(
                 result.by_method.get(method) for method in MODEL_PASS_METHODS
             )
@@ -1173,9 +1273,9 @@ def ingest_rows(
             )
     logger.info(
         "money_intake_ingested source=%s kind=%s batch=%s rows=%d inserted=%d already=%d "
-        "unmapped=%d duplicates=%d",
+        "unmapped=%d duplicates=%d replaced=%d",
         source, kind, result.batch_id, len(rows), result.inserted, result.already_imported,
-        result.unmapped, result.possible_duplicates,
+        result.unmapped, result.possible_duplicates, result.replaced,
     )
     if not inserted_ids:
         return result
@@ -1208,6 +1308,9 @@ HELD_REASONS = ("model_tag", "before_books_from", "possible_legacy_duplicate")
 _UNWRITTEN_STATES = ("held", "excluded")
 # Review flags `sync_bookings` derives from the row's booking states.
 _BOOKING_FLAGS = ("held", "diverged")
+# Review flags an accept or a reclassify leaves: each has its own way out
+# (a duplicate decision; mapping the account), and `_sync` books neither.
+_STICKY_FLAGS = ("possible_duplicate", "unmapped_account")
 _ROWS_PER_QUERY = 500
 MONARCH_SOURCE = "monarch-api"
 # The Monarch lookback a route's grace is reckoned from when it names none.
@@ -1285,6 +1388,11 @@ def target_ledgers(
 def _json_list(text: str | None) -> list:
     value = json.loads(text or "[]")
     return value if isinstance(value, list) else []
+
+
+def _json_object(text: str | None) -> dict:
+    value = json.loads(text or "{}")
+    return value if isinstance(value, dict) else {}
 
 
 def _row_classification(row: Mapping) -> rule_engine.Classification:
@@ -1740,8 +1848,13 @@ def _sync(
     touched: list[int] = []
 
     for row in rows:
-        if "possible_duplicate" in _json_list(row["review_flags_json"]):
+        row_flags = _json_list(row["review_flags_json"])
+        if "possible_duplicate" in row_flags:
             result.waiting_duplicates += 1
+            continue
+        # No import account: a route's `default_contra` must not book it.
+        if "unmapped_account" in row_flags:
+            result.waiting_unmapped += 1
             continue
         touched.append(row["id"])
         cls = _row_classification(row)
@@ -1933,7 +2046,8 @@ def accept(
     """Confirm rows as classified, which releases a hold for the model's tag, and book.
 
     The review flags are cleared, except a possible duplicate's, which has its
-    own decision. The classification itself is not changed. A hold before a
+    own decision, and an unmapped account's, which mapping the account clears.
+    The classification itself is not changed. A hold before a
     ledger's `books_from` or near a legacy entry stays; only `book_into`
     releases it.
     """
@@ -1946,7 +2060,7 @@ def accept(
             ).fetchone()
             if found is None:
                 raise TransactionNotFound(f"no imported transaction {txn_id}")
-            kept = [flag for flag in _json_list(found[0]) if flag == "possible_duplicate"]
+            kept = [flag for flag in _json_list(found[0]) if flag in _STICKY_FLAGS]
             conn.execute(
                 "UPDATE money_transactions SET confirmed_at = COALESCE(confirmed_at, ?),"
                 " review_flags_json = ?, updated_at = ? WHERE id = ?",
@@ -2051,8 +2165,7 @@ def leave_out(
         for row in rows:
             skipped = sorted({*map(str, _json_list(row["skip_ledgers_json"])), name})
             kept = [
-                flag for flag in _json_list(row["review_flags_json"])
-                if flag == "possible_duplicate"
+                flag for flag in _json_list(row["review_flags_json"]) if flag in _STICKY_FLAGS
             ]
             conn.execute(
                 "UPDATE money_transactions SET skip_ledgers_json = ?, class_method = 'user',"
@@ -2156,7 +2269,7 @@ def reclassify(
         ).fetchone()
         if found is None:
             raise TransactionNotFound(f"no imported transaction {txn_id}")
-        kept = [flag for flag in _json_list(found[0]) if flag == "possible_duplicate"]
+        kept = [flag for flag in _json_list(found[0]) if flag in _STICKY_FLAGS]
         sets: list[str] = []
         params: list[Any] = []
         for key, value in clean.items():
@@ -2476,9 +2589,11 @@ def undo_batch(conn: sqlite3.Connection, batch_id: int, *, ledgers: Iterable[Any
 
 # The review flags, in the order the review page groups them.
 REVIEW_FLAGS = (
-    "possible_duplicate", "held", "model_unsure", "uncategorized", "model", "diverged",
+    "possible_duplicate", "unmapped_account", "source_changed", "source_missing",
+    "held", "model_unsure", "uncategorized", "model", "diverged",
 )
-DUPLICATE_DECISIONS = ("book", "discard")
+# `replace` is "Use the new one" for a row Monarch re-created under a new id.
+DUPLICATE_DECISIONS = ("book", "discard", "replace")
 MAX_LIST_LIMIT = 500
 
 
@@ -2509,16 +2624,22 @@ def _duplicate_view(
     routes: Sequence[dict],
     accounts: Mapping[tuple, dict],
 ) -> dict | None:
-    """What a stored possible duplicate may duplicate, worked out as staging did."""
-    account = accounts.get((row["source"], row["source_account"]))
-    found = find_near_duplicate(
-        conn, source=row["source"], source_account=row["source_account"],
-        txn_date=row["txn_date"], amount=row["amount"], fingerprint=row["fingerprint"],
-        source_id=row["source_id"],
-        peers=_cross_source_peers(
-            account, row["source"], list(accounts.values()), household_ledger(routes, ledgers),
-        ),
-    )
+    """What a stored possible duplicate may duplicate: the row Monarch
+    re-created, as stored, else worked out as staging did."""
+    recorded = _json_object(row["review_detail_json"]).get("possible_duplicate")
+    if isinstance(recorded, dict) and recorded.get("id") is not None:
+        found = {"kind": recorded.get("kind", "import"), "id": recorded["id"]}
+    else:
+        account = accounts.get((row["source"], row["source_account"]))
+        found = find_near_duplicate(
+            conn, source=row["source"], source_account=row["source_account"],
+            txn_date=row["txn_date"], amount=row["amount"], fingerprint=row["fingerprint"],
+            source_id=row["source_id"],
+            peers=_cross_source_peers(
+                account, row["source"], list(accounts.values()),
+                household_ledger(routes, ledgers),
+            ),
+        )
     if found is None:
         return None
     other = conn.execute(
@@ -2569,6 +2690,11 @@ def _row_view(
         "model_state": row["model_state"],
         "model": model or None,
         "review_flags": flags,
+        # Only what the flags it carries say; a dismissed flag's note stays behind.
+        "review_detail": {
+            flag: note for flag, note in _json_object(row["review_detail_json"]).items()
+            if flag in flags
+        },
         "confirmed_at": row["confirmed_at"],
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
@@ -2686,40 +2812,78 @@ def decide_duplicate(
     accounts: Sequence[dict],
     categories: Mapping[int, Category] | None,
 ) -> BookingResult:
-    """Book a possible duplicate as it stands, or discard it.
+    """Book a possible duplicate as it stands, discard it, or let it replace.
 
     Discard is the user's global skip: the row is kept, so the same row in a
-    later export dedups against it rather than turning up again.
+    later export dedups against it rather than turning up again. For a row
+    Monarch re-created under a new id, `book` is "Keep both" (the old row's
+    `source_missing` flag goes too) and `replace` is "Use the new one": the
+    new row books and the old one is skipped, which takes its entries out.
     """
     if decision not in DUPLICATE_DECISIONS:
-        raise with_field(ValueError("decision must be book or discard"), "decision")
+        raise with_field(
+            ValueError("decision must be one of: " + ", ".join(DUPLICATE_DECISIONS)), "decision",
+        )
     now = _now()
+    synced = [txn_id]
     with _write_txn(conn):
         found = conn.execute(
-            "SELECT review_flags_json FROM money_transactions WHERE id = ?", (txn_id,),
+            "SELECT review_flags_json, review_detail_json FROM money_transactions WHERE id = ?",
+            (txn_id,),
         ).fetchone()
         if found is None:
             raise TransactionNotFound(f"no imported transaction {txn_id}")
         flags = _json_list(found[0])
         if "possible_duplicate" not in flags:
             raise NotADuplicate(f"imported transaction {txn_id} is not a possible duplicate")
+        detail = _json_object(found[1])
+        recorded = detail.pop("possible_duplicate", None)
+        replaced_id = (
+            recorded.get("id")
+            if isinstance(recorded, dict) and recorded.get("kind") == "replaced" else None
+        )
+        if decision == "replace" and replaced_id is None:
+            raise with_field(ValueError(
+                "replace is only for a transaction the source re-created under a new id"
+            ), "decision")
         flags = [flag for flag in flags if flag != "possible_duplicate"]
-        if decision == "book":
-            conn.execute(
-                "UPDATE money_transactions SET review_flags_json = ?, updated_at = ? "
-                "WHERE id = ?",
-                (json.dumps(flags), now, txn_id),
-            )
+        if decision == "discard":
+            _skip_for_user(conn, txn_id, now)
         else:
             conn.execute(
-                "UPDATE money_transactions SET skip = 1, class_method = 'user',"
-                " confirmed_at = COALESCE(confirmed_at, ?), review_flags_json = '[]',"
-                " model_state = CASE WHEN model_state = 'pending' THEN '' ELSE model_state END,"
+                "UPDATE money_transactions SET review_flags_json = ?, review_detail_json = ?,"
                 " updated_at = ? WHERE id = ?",
-                (now, now, txn_id),
+                (json.dumps(flags), json.dumps(detail), now, txn_id),
             )
+        if replaced_id is not None and decision != "discard":
+            old = conn.execute(
+                "SELECT review_flags_json FROM money_transactions WHERE id = ?", (replaced_id,),
+            ).fetchone()
+            if old is not None:
+                if decision == "replace":
+                    _skip_for_user(conn, replaced_id, now)
+                else:
+                    kept = [flag for flag in _json_list(old[0]) if flag != "source_missing"]
+                    conn.execute(
+                        "UPDATE money_transactions SET review_flags_json = ?, updated_at = ?"
+                        " WHERE id = ?",
+                        (json.dumps(kept), now, replaced_id),
+                    )
+                synced.append(replaced_id)
     return _sync(
-        conn, [txn_id], ledgers=ledgers, routes=routes, accounts=accounts, categories=categories,
+        conn, synced, ledgers=ledgers, routes=routes, accounts=accounts, categories=categories,
+    )
+
+
+def _skip_for_user(conn: sqlite3.Connection, txn_id: int, now: str) -> None:
+    """The user's global skip of a row, as a discarded duplicate takes it.
+    Its review detail stays, so a `source_missing` it carried is not raised again."""
+    conn.execute(
+        "UPDATE money_transactions SET skip = 1, class_method = 'user',"
+        " confirmed_at = COALESCE(confirmed_at, ?), review_flags_json = '[]',"
+        " model_state = CASE WHEN model_state = 'pending' THEN '' ELSE model_state END,"
+        " updated_at = ? WHERE id = ?",
+        (now, now, txn_id),
     )
 
 
@@ -2821,7 +2985,7 @@ def preview_reclassify(
 
 def _merge_booking(into: BookingResult, other: BookingResult) -> BookingResult:
     for name in ("appended", "replaced", "unchanged", "removed", "held", "adopted",
-                 "diverged", "legacy", "excluded", "waiting_duplicates"):
+                 "diverged", "legacy", "excluded", "waiting_duplicates", "waiting_unmapped"):
         setattr(into, name, getattr(into, name) + getattr(other, name))
     for name in ("archived", "missing"):
         merged = getattr(into, name)
@@ -2965,14 +3129,40 @@ def reset_to_rules(
     longer confirmed, rules fill what they fill, and the stored model answer
     fills the open slots as it did when it first came back.
     """
-    from istota.money.classifier import CONFIDENCE_FLOOR, ModelAnswer, _applied
-
     categories = categories or {}
     rows = _fetch_rows(conn, [txn_id])
     if not rows:
         raise TransactionNotFound(f"no imported transaction {txn_id}")
     row = dict(rows[0])
     scoped = rule_engine.rules_v2_in_scope(rules, row["source"])
+    new = _reset_columns(row, scoped, categories)
+    now = _now()
+    with _write_txn(conn):
+        sets = ", ".join(f"{column} = ?" for column in new)
+        conn.execute(
+            f"UPDATE money_transactions SET {sets}, confirmed_at = NULL, updated_at = ? "
+            "WHERE id = ?",
+            (*new.values(), now, txn_id),
+        )
+    return _sync(
+        conn, [txn_id], ledgers=ledgers, routes=routes, accounts=accounts, categories=categories,
+    )
+
+
+def _reset_columns(
+    row: Mapping,
+    scoped: Sequence[rule_engine.CompiledRuleV2],
+    categories: Mapping[int, Category],
+) -> dict:
+    """A row classified again from the rules and the model's stored answer.
+
+    The rules fill what they fill and the stored model answer fills the open
+    slots as it did when it first came back; the user's classification is not
+    consulted. What `reset_to_rules` writes, and `apply_source_changes` for a
+    row the source changed.
+    """
+    from istota.money.classifier import CONFIDENCE_FLOOR, ModelAnswer, _applied
+
     new = _rules_columns({**row, "class_method": "none"}, scoped)
     flags = [
         flag for flag in _json_list(new["review_flags_json"])
@@ -3006,17 +3196,484 @@ def reset_to_rules(
         if applied[0] is not None:
             flags = [flag for flag in flags if flag != "uncategorized"]
     new["review_flags_json"] = json.dumps(flags)
+    return new
+
+
+# -----------------------------------------------------------------------------
+# The source changing a stored row (Monarch), and rows waiting on an account
+# -----------------------------------------------------------------------------
+
+# The source columns a fetched row is compared on; each change is one entry
+# in a `source_changed` note.
+COMPARED_SOURCE_FIELDS = (
+    "txn_date", "amount", "description", "src_payee", "src_category", "src_notes",
+    "src_tags_json", "source_account",
+)
+# A change to one of these makes an entry wrong whoever classified the row.
+_ENTRY_FIELDS = ("txn_date", "amount", "source_account")
+# A stored row dated this close after the fetched window's start is not
+# called missing: Monarch may only have moved its date out of the window.
+SOURCE_MISSING_EDGE_DAYS = 3
+_FLAGGED_MISSING = (
+    "(EXISTS (SELECT 1 FROM json_each(review_flags_json) WHERE value = 'source_missing')"
+    " OR json_extract(review_detail_json, '$.source_missing') IS NOT NULL)"
+)
+_FLAGGED_UNMAPPED = (
+    "EXISTS (SELECT 1 FROM json_each(review_flags_json) WHERE value = 'unmapped_account')"
+)
+
+
+@dataclass
+class RebookResult:
+    """What `rebook_unmapped` did with the rows waiting on an import account."""
+
+    booked: int = 0
+    # Per reason (`not_imported`, `before_start`, `after_end`), the rows skipped.
+    skipped: dict[str, int] = field(default_factory=dict)
+    booking: BookingResult = field(default_factory=BookingResult)
+
+    def as_dict(self) -> dict:
+        return {
+            "status": "ok", "booked": self.booked, "skipped": dict(self.skipped),
+            "booking": self.booking.as_dict(),
+        }
+
+
+@dataclass
+class SourceChangesResult:
+    """What `apply_source_changes` did to the stored rows a fetch returned."""
+
+    # Rows whose source fields changed, and of those the ones classified again.
+    changed: int = 0
+    reclassified: int = 0
+    # Rows carrying `source_changed` after this pass.
+    source_changed: int = 0
+    # Guarded writes a concurrent edit won; each was planned again and written.
+    lost_races: int = 0
+    # Rows newly flagged `source_missing`, and rows back in the fetch.
+    missing: int = 0
+    returned: int = 0
+    # Rows sent back to the model pass, and their batches, for the caller to queue.
+    pending: list[int] = field(default_factory=list)
+    pending_batches: list[int] = field(default_factory=list)
+    # `rebook_unmapped` over every mapped account, as a dict.
+    remapped: dict = field(default_factory=dict)
+    booking: BookingResult = field(default_factory=BookingResult)
+
+
+@dataclass
+class _SourceChange:
+    txn_id: int
+    batch_id: int
+    sets: dict[str, Any]
+    # The new fingerprint when it moved; the row then takes its next free occurrence.
+    fingerprint: str | None
+    # Classified again from the rules: the write loses to a user's classification.
+    reclassified: bool
+    flagged: bool
+    pending: bool
+
+
+def _iso_date(value: Any, field_name: str) -> str:
+    try:
+        return date.fromisoformat(str(value)).isoformat()
+    except ValueError:
+        raise with_field(ValueError(f"{field_name} must be a date (YYYY-MM-DD)"), field_name) from None
+
+
+def _posting(cls: rule_engine.Classification, txn: NormalizedTransaction, ledger: str,
+             categories: Mapping[int, Category]) -> str:
+    return rule_engine.book_accounts(
+        cls, txn, ledger=ledger, categories=categories, fallback_contra="",
+    )[0]
+
+
+def _source_field_changes(row: Mapping, new: Mapping[str, str]) -> dict[str, dict]:
+    changes: dict[str, dict] = {}
+    for name in COMPARED_SOURCE_FIELDS:
+        old = row[name]
+        if name == "src_tags_json":
+            same = sorted(map(str, _json_list(old))) == sorted(map(str, _json_list(new[name])))
+        else:
+            same = (old or "") == (new[name] or "")
+        if not same:
+            changes[name] = {"old": old, "new": new[name]}
+    return changes
+
+
+def _plan_source_change(
+    row: Mapping,
+    txn: NormalizedTransaction,
+    bookings: Mapping[str, dict],
+    *,
+    scoped: Sequence[rule_engine.CompiledRuleV2],
+    routes: Sequence[dict],
+    ledgers: list,
+    accounts: Mapping[tuple, dict],
+    categories: Mapping[int, Category],
+    model_pass: bool,
+    now: str,
+) -> _SourceChange | None:
+    """What a fetched row changes in its stored row, or None when nothing.
+
+    A row nobody classified by hand is classified again (`_reset_columns`);
+    a user's classification is kept and the row flagged. Either way a
+    diverged or legacy booking the change would leave wrong flags the row:
+    the ledger is the user's to correct.
+    """
+    new_src = _source_columns(txn)
+    changes = _source_field_changes(row, new_src)
+    if not changes:
+        return None
+    sets: dict[str, Any] = dict(new_src)
+    new_fp = fingerprint(txn, row["source"])
+    updated = {**row, **sets}
+    user = row["class_method"] == "user"
+    pending = False
+    if not user:
+        columns = _reset_columns(updated, scoped, categories)
+        sets.update(columns)
+        updated.update(columns)
+        # A row the model never answered goes to it; a stored answer was reused.
+        pending = (
+            model_pass and columns["class_method"] in MODEL_PASS_METHODS
+            and not _json_object(row["model_json"])
+        )
+        if pending:
+            sets["model_state"] = "pending"
+
+    reasons: list[dict] = [{"reason": "user_classified"}] if user else []
+    entry_moved = any(name in changes for name in _ENTRY_FIELDS)
+    old_cls, new_cls = _row_classification(row), _row_classification(updated)
+    old_txn, new_txn = _row_txn(row), _row_txn(updated)
+    old_routes = set(target_ledgers(old_cls, routes, ledgers).ledgers)
+    new_routes = set(target_ledgers(new_cls, routes, ledgers).ledgers)
+    for ledger, booking in sorted(bookings.items()):
+        if booking["state"] == "diverged" and entry_moved:
+            reasons.append({"reason": "diverged_entry", "ledger": ledger})
+        elif booking["state"] == "legacy" and (
+            entry_moved
+            or (ledger in old_routes and ledger not in new_routes)
+            or _posting(old_cls, old_txn, ledger, categories)
+            != _posting(new_cls, new_txn, ledger, categories)
+        ):
+            reasons.append({"reason": "legacy_entry", "ledger": ledger})
+
+    flags = _json_list(updated["review_flags_json"])
+    if (
+        "source_account" in changes
+        and (row["source"], txn.account_name) not in accounts
+        and "unmapped_account" not in flags
+    ):
+        flags.append("unmapped_account")
+    detail = _json_object(row["review_detail_json"])
+    if reasons:
+        earlier = detail.get("source_changed") if "source_changed" in flags else None
+        if isinstance(earlier, dict):
+            # Not reviewed yet: one note, from the first old value to the last new one.
+            merged = dict(earlier.get("changes") or {})
+            for name, change in changes.items():
+                merged[name] = {"old": (merged.get(name) or change)["old"], "new": change["new"]}
+            known = list(earlier.get("reasons") or [])
+            reasons = known + [reason for reason in reasons if reason not in known]
+            changes = merged
+        detail["source_changed"] = {"changes": changes, "reasons": reasons, "at": now}
+        if "source_changed" not in flags:
+            flags.append("source_changed")
+    sets["review_flags_json"] = json.dumps(flags)
+    sets["review_detail_json"] = json.dumps(detail)
+    return _SourceChange(
+        txn_id=row["id"], batch_id=row["batch_id"], sets=sets,
+        fingerprint=new_fp if new_fp != row["fingerprint"] else None,
+        reclassified=not user, flagged="source_changed" in flags, pending=pending,
+    )
+
+
+def _write_source_change(
+    conn: sqlite3.Connection, change: _SourceChange, now: str, *, updated_at: str | None,
+) -> bool:
+    """Write one planned change; False when the guard (`updated_at`, and for a
+    reclassified row a user's classification since) says another edit won."""
+    sql = ", ".join(f"{column} = ?" for column in change.sets) + ", updated_at = ?"
+    params: list[Any] = [*change.sets.values(), now]
+    if change.fingerprint is not None:
+        sql += (
+            ", fingerprint = ?, occurrence ="
+            " (SELECT COALESCE(MAX(occurrence), 0) + 1 FROM money_transactions"
+            " WHERE fingerprint = ?)"
+        )
+        params += [change.fingerprint, change.fingerprint]
+    where = " WHERE id = ?"
+    params.append(change.txn_id)
+    if updated_at is not None:
+        where += " AND updated_at = ?"
+        params.append(updated_at)
+        if change.reclassified:
+            where += " AND class_method != 'user'"
+    cur = conn.execute(f"UPDATE money_transactions SET {sql}{where}", params)
+    return cur.rowcount == 1
+
+
+def _flag_missing(
+    conn: sqlite3.Connection, txn_id: int, now: str, *, replaced_by: int | None = None,
+) -> None:
+    """Flag a stored row `source_missing`: the source no longer returns it."""
+    found = conn.execute(
+        "SELECT review_flags_json, review_detail_json FROM money_transactions WHERE id = ?",
+        (txn_id,),
+    ).fetchone()
+    if found is None:
+        return
+    flags = _json_list(found[0])
+    if "source_missing" not in flags:
+        flags.append("source_missing")
+    detail = _json_object(found[1])
+    note: dict[str, Any] = {"since": now}
+    if replaced_by is not None:
+        note["replaced_by"] = replaced_by
+    detail["source_missing"] = note
+    conn.execute(
+        "UPDATE money_transactions SET review_flags_json = ?, review_detail_json = ?,"
+        " updated_at = ? WHERE id = ?",
+        (json.dumps(flags), json.dumps(detail), now, txn_id),
+    )
+
+
+def _rows_by_source_id(
+    conn: sqlite3.Connection, source: str, source_ids: Sequence[str],
+) -> dict[str, sqlite3.Row]:
+    out: dict[str, sqlite3.Row] = {}
+    for start in range(0, len(source_ids), _ROWS_PER_QUERY):
+        chunk = list(source_ids[start:start + _ROWS_PER_QUERY])
+        marks = ",".join("?" * len(chunk))
+        for found in conn.execute(
+            f"SELECT * FROM money_transactions WHERE source = ? AND source_id IN ({marks})",
+            (source, *chunk),
+        ):
+            out[found["source_id"]] = found
+    return out
+
+
+def apply_source_changes(
+    conn: sqlite3.Connection,
+    fetched: Iterable[NormalizedTransaction],
+    *,
+    window_start: Any,
+    window_end: Any,
+    ledgers: Iterable[Any],
+    routes: Sequence[dict],
+    accounts: Sequence[dict],
+    rules: Sequence[rule_engine.CompiledRuleV2],
+    categories: Mapping[int, Category] | None = None,
+    model_pass: bool = False,
+    source: str = MONARCH_SOURCE,
+) -> SourceChangesResult:
+    """Bring the stored rows a fetch returned up to date with it, then book them.
+
+    `fetched` is every row the source returned for the window
+    `[window_start, window_end]`, normalized for the store; rows not stored
+    yet are `ingest_rows`'s. For each stored row whose source fields
+    (`COMPARED_SOURCE_FIELDS`) changed, the fields are written, and an
+    amount, date, description or account change moves the fingerprint to its
+    next free occurrence. A row nobody classified by hand is classified again
+    from the current rules, keeping a stored model answer in the slots no
+    rule fills; with `model_pass` a row the model never answered and no user
+    rule settles goes back to `pending`. That write is guarded: it loses to a
+    user's classification made since the row was read, and the row is then
+    planned again under the write lock. A user's classification is kept, and
+    the row is flagged `source_changed` with the old and new values. A
+    diverged booking (edited or deleted by hand) or a legacy one (the old
+    Monarch sync's) is never rewritten: a change that would leave it wrong
+    flags the row `source_changed` with reason `diverged_entry` or
+    `legacy_entry` and the ledger. Every changed row is then synced. A row
+    moved onto an account with no import account is flagged
+    `unmapped_account` and waits for it.
+
+    A stored row of `source` dated inside the window, at least
+    `SOURCE_MISSING_EDGE_DAYS` after its start, that the fetch did not return
+    is flagged `source_missing`; nothing is removed. A row once flagged is not
+    flagged again while its note stands (the user kept it, or removed it);
+    a row back in a fetch loses both. Last, rows waiting on an account that
+    now has an import account are booked (`rebook_unmapped`), which an
+    import-account save does too but may have left to the next sync.
+    """
+    ledgers = list(ledgers)
+    categories = categories or {}
+    start = _iso_date(window_start, "window_start")
+    end = _iso_date(window_end, "window_end")
+    by_id: dict[str, NormalizedTransaction] = {}
+    for txn in fetched:
+        if txn.source_id:
+            by_id[str(txn.source_id)] = txn
+    scoped = rule_engine.rules_v2_in_scope(rules, source)
+    by_key = _accounts_by_key(accounts)
+    plan_config = {
+        "scoped": scoped, "routes": routes, "ledgers": ledgers, "accounts": by_key,
+        "categories": categories, "model_pass": model_pass,
+    }
+    result = SourceChangesResult()
+
+    stored = _rows_by_source_id(conn, source, list(by_id))
+    current = _fetch_bookings(conn, [found["id"] for found in stored.values()])
+    now = _now()
+    planned: list[tuple[_SourceChange, str]] = []
+    for source_id, found in stored.items():
+        change = _plan_source_change(
+            dict(found), by_id[source_id], current.get(found["id"], {}), now=now, **plan_config,
+        )
+        if change is not None:
+            planned.append((change, found["updated_at"]))
+
+    written: list[_SourceChange] = []
+    with _write_txn(conn):
+        for change, updated_at in planned:
+            if not _write_source_change(conn, change, now, updated_at=updated_at):
+                # Another edit landed since the read; under the write lock now,
+                # plan again from the row as it is.
+                result.lost_races += 1
+                fresh = _fetch_rows(conn, [change.txn_id])
+                if not fresh:
+                    continue
+                txn = by_id[fresh[0]["source_id"]]
+                change = _plan_source_change(
+                    dict(fresh[0]), txn,
+                    _fetch_bookings(conn, [change.txn_id]).get(change.txn_id, {}),
+                    now=now, **plan_config,
+                )
+                if change is None:
+                    continue
+                _write_source_change(conn, change, now, updated_at=None)
+            written.append(change)
+        pending = [change for change in written if change.pending]
+        result.pending = sorted(change.txn_id for change in pending)
+        result.pending_batches = sorted({change.batch_id for change in pending})
+        if result.pending_batches:
+            marks = ",".join("?" * len(result.pending_batches))
+            conn.execute(
+                f"UPDATE money_import_batches SET model_state = 'pending' WHERE id IN ({marks})",
+                result.pending_batches,
+            )
+
+        edge = (date.fromisoformat(start) + timedelta(days=SOURCE_MISSING_EDGE_DAYS)).isoformat()
+        for txn_id, source_id, flags_json, detail_json in conn.execute(
+            "SELECT id, source_id, review_flags_json, review_detail_json"
+            " FROM money_transactions WHERE source = ? AND source_id != ''"
+            " AND txn_date BETWEEN ? AND ?",
+            (source, edge, end),
+        ).fetchall():
+            if source_id in by_id:
+                continue
+            if "source_missing" in _json_list(flags_json) or (
+                "source_missing" in _json_object(detail_json)
+            ):
+                continue
+            _flag_missing(conn, txn_id, now)
+            result.missing += 1
+        for txn_id, source_id, flags_json, detail_json in conn.execute(
+            "SELECT id, source_id, review_flags_json, review_detail_json"
+            f" FROM money_transactions WHERE source = ? AND source_id != '' AND {_FLAGGED_MISSING}",
+            (source,),
+        ).fetchall():
+            if source_id not in by_id:
+                continue
+            flags = [flag for flag in _json_list(flags_json) if flag != "source_missing"]
+            detail = _json_object(detail_json)
+            detail.pop("source_missing", None)
+            conn.execute(
+                "UPDATE money_transactions SET review_flags_json = ?, review_detail_json = ?,"
+                " updated_at = ? WHERE id = ?",
+                (json.dumps(flags), json.dumps(detail), now, txn_id),
+            )
+            result.returned += 1
+
+    result.changed = len(written)
+    result.reclassified = sum(1 for change in written if change.reclassified)
+    result.source_changed = sum(1 for change in written if change.flagged)
+    logger.info(
+        "money_intake_source_changes source=%s fetched=%d changed=%d reclassified=%d "
+        "flagged=%d lost_races=%d missing=%d returned=%d pending=%d",
+        source, len(by_id), result.changed, result.reclassified, result.source_changed,
+        result.lost_races, result.missing, result.returned, len(result.pending),
+    )
+    if written:
+        result.booking = _sync(
+            conn, [change.txn_id for change in written], ledgers=ledgers, routes=routes,
+            accounts=accounts, categories=categories,
+        )
+    remapped = rebook_unmapped(
+        conn, ledgers=ledgers, routes=routes, accounts=accounts, categories=categories,
+    )
+    result.remapped = remapped.as_dict()
+    _merge_booking(result.booking, remapped.booking)
+    return result
+
+
+def rebook_unmapped(
+    conn: sqlite3.Connection,
+    *,
+    ledgers: Iterable[Any],
+    routes: Sequence[dict],
+    accounts: Sequence[dict],
+    categories: Mapping[int, Category] | None = None,
+    source_accounts: Iterable[tuple[str, str]] | None = None,
+) -> RebookResult:
+    """Book the stored rows that waited on an import account, now that it exists.
+
+    Every row flagged `unmapped_account` whose `(source, source_account)` has
+    an import account in `accounts` (only those in `source_accounts`, when
+    given) is planned again against it. One it takes loses the flag and is
+    booked. One it does not (disabled, before its `starts_on`, on or after its
+    `ends_on`) loses the flag too and takes the global skip as the user's
+    decision, so no rule rerun books it, with the reason in its review
+    detail. Rows on an account still unmapped keep waiting.
+    """
+    by_key = _accounts_by_key(accounts)
+    wanted = None if source_accounts is None else {tuple(key) for key in source_accounts}
+    result = RebookResult()
+    touched: list[int] = []
     now = _now()
     with _write_txn(conn):
-        sets = ", ".join(f"{column} = ?" for column in new)
-        conn.execute(
-            f"UPDATE money_transactions SET {sets}, confirmed_at = NULL, updated_at = ? "
-            "WHERE id = ?",
-            (*new.values(), now, txn_id),
+        for found in conn.execute(
+            "SELECT id, source, source_account, txn_date, review_flags_json, review_detail_json"
+            f" FROM money_transactions WHERE {_FLAGGED_UNMAPPED} ORDER BY id"
+        ).fetchall():
+            key = (found["source"], found["source_account"])
+            account = by_key.get(key)
+            if account is None or (wanted is not None and key not in wanted):
+                continue
+            flags = [flag for flag in _json_list(found["review_flags_json"])
+                     if flag != "unmapped_account"]
+            detail = _json_object(found["review_detail_json"])
+            detail.pop("unmapped_account", None)
+            state = _range_state(account, found["txn_date"])
+            if state is None:
+                conn.execute(
+                    "UPDATE money_transactions SET review_flags_json = ?, review_detail_json = ?,"
+                    " updated_at = ? WHERE id = ?",
+                    (json.dumps(flags), json.dumps(detail), now, found["id"]),
+                )
+                result.booked += 1
+            else:
+                detail["unmapped_account"] = {"skipped": state}
+                conn.execute(
+                    "UPDATE money_transactions SET skip = 1, class_method = 'user',"
+                    " review_flags_json = ?, review_detail_json = ?,"
+                    " model_state = CASE WHEN model_state = 'pending' THEN '' ELSE model_state END,"
+                    " updated_at = ? WHERE id = ?",
+                    (json.dumps(flags), json.dumps(detail), now, found["id"]),
+                )
+                _count(result.skipped, state)
+            touched.append(found["id"])
+    if touched:
+        result.booking = _sync(
+            conn, touched, ledgers=ledgers, routes=routes, accounts=accounts,
+            categories=categories,
         )
-    return _sync(
-        conn, [txn_id], ledgers=ledgers, routes=routes, accounts=accounts, categories=categories,
-    )
+        logger.info(
+            "money_intake_rebooked_unmapped booked=%d skipped=%d",
+            result.booked, sum(result.skipped.values()),
+        )
+    return result
 
 
 def requeue_failed(conn: sqlite3.Connection) -> tuple[int, list[int]]:
