@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 from fastapi import FastAPI
@@ -2621,3 +2622,86 @@ class TestCategoryConversionRoutes:
         assert config_store.get_transaction_rule(ctx.db_path, rule["id"])["actions"] == (
             rule["actions"]
         )
+
+
+SWITCH = "/istota/api/money/config/monarch/switch"
+INTAKE = "/istota/api/money/config/monarch/intake"
+_FETCH = "istota.money.core.transactions.fetch_monarch_transactions"
+_CARD = "160000000000000101"
+
+
+def _monarch_row(txn_id, account_id=_CARD, account_name="Everyday Card"):
+    from datetime import date
+
+    return {
+        "id": txn_id, "date": date.today().isoformat(), "amount": -4.5, "pending": False,
+        "merchant": {"name": "Riverside Coffee"}, "plaidName": "RIVERSIDE COFFEE",
+        "category": {"name": "Coffee Shops"},
+        "account": {"id": account_id, "displayName": account_name},
+        "notes": "", "tags": [],
+    }
+
+
+class TestMonarchSwitchRoutes:
+    @pytest.fixture(autouse=True)
+    def ready(self, ctx, tmp_path):
+        from istota.money.db import init_db
+
+        init_db(ctx.db_path)
+        for name in ("household", "studio"):
+            path = tmp_path / f"{name}.beancount"
+            path.write_text(f'option "title" "{name}"\noption "operating_currency" "USD"\n')
+            ctx.ledgers.append({"name": name, "path": path})
+        config_store.upsert_monarch_profile(ctx.db_path, "studio", ledger="studio")
+        config_store.create_import_account(
+            ctx.db_path, source="monarch-api", source_account=_CARD, label="Everyday Card",
+            ledgers={"household": "Liabilities:Example:Everyday"},
+        )
+
+    def _post(self, client, body, rows):
+        with patch(_FETCH) as fetch:
+            fetch.return_value = rows
+            return client.post(SWITCH, json=body)
+
+    def test_the_intake_state_reads_profiles_then_store(self, ctx, client):
+        body = client.get(INTAKE).json()
+        assert body["intake_mode"] == "profiles"
+        assert body["conversion"] == {"applied": False, "convertible": 0}
+        assert body["backfill_through"] is None
+        resp = self._post(client, {}, [_monarch_row("m-1")])
+        assert resp.status_code == 200, resp.json()
+        assert client.get(INTAKE).json()["intake_mode"] == "store"
+
+    def test_a_dry_run_answers_the_plan(self, ctx, client):
+        resp = self._post(client, {"dry_run": True}, [_monarch_row("m-1")])
+        assert resp.status_code == 200, resp.json()
+        result = resp.json()["result"]
+        assert result["dry_run"] is True
+        assert result["ready"] is True
+        assert config_store.monarch_intake_mode(ctx.db_path) == "profiles"
+
+    def test_a_refused_apply_is_a_409_with_the_problems(self, ctx, client):
+        resp = self._post(client, {}, [_monarch_row("m-2", "160000000000000202", "Studio Card")])
+        assert resp.status_code == 409
+        assert [p["precondition"] for p in resp.json()["problems"]] == ["accounts"]
+        assert config_store.monarch_intake_mode(ctx.db_path) == "profiles"
+
+    def test_a_bad_body_is_a_400_with_a_field(self, client):
+        assert self._post(client, {"cutover": "2999-01-01"}, []).json()["field"] == "cutover"
+        assert self._post(client, {"cutover": "soon"}, []).status_code == 400
+        assert self._post(client, {"dry_run": "yes"}, []).json()["field"] == "dry_run"
+        assert self._post(client, {"intake_mode": "profiles"}, []).status_code == 400
+
+    def test_a_failed_fetch_is_a_502(self, client):
+        with patch(_FETCH, side_effect=RuntimeError("captcha required")):
+            resp = client.post(SWITCH, json={"dry_run": True})
+        assert resp.status_code == 502
+        assert "captcha required" in resp.json()["error"]
+
+    def test_the_switch_needs_the_origin_check_and_the_state_does_not(self, ctx):
+        blocked = TestLedgerRouteAndImportAccountMutationsRequireCsrf._blocked(None, ctx)
+        with patch(_FETCH) as fetch:
+            fetch.return_value = [_monarch_row("m-1")]
+            assert blocked.post(SWITCH, json={}).status_code == 403
+        assert blocked.get(INTAKE).status_code == 200
+        assert config_store.monarch_intake_mode(ctx.db_path) == "profiles"

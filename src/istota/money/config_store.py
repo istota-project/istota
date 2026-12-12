@@ -6261,35 +6261,40 @@ def replace_ledger_routes(
     init_db(db_path)
     with _connect(db_path) as conn:
         conn.execute("BEGIN IMMEDIATE")
-        tag_names = {
-            row["name"] for row in conn.execute("SELECT name FROM money_tags").fetchall()
-        }
-        clean = validate_ledger_routes(
-            routes, tag_names=tag_names, known_ledgers=known_ledgers,
-            stored=_list_routes(conn),
-        )
-        listed = {route["ledger"] for route in clean}
-        have = {row["ledger"] for row in conn.execute("SELECT ledger FROM ledger_routes")}
-        if listed - have:
-            _pin_order(conn, known_ledgers)
+        return _replace_routes(conn, routes, known_ledgers)
+
+
+def _replace_routes(conn: sqlite3.Connection, routes: Any, known_ledgers) -> list[dict]:
+    """`replace_ledger_routes` inside the caller's write transaction."""
+    tag_names = {
+        row["name"] for row in conn.execute("SELECT name FROM money_tags").fetchall()
+    }
+    clean = validate_ledger_routes(
+        routes, tag_names=tag_names, known_ledgers=known_ledgers,
+        stored=_list_routes(conn),
+    )
+    listed = {route["ledger"] for route in clean}
+    have = {row["ledger"] for row in conn.execute("SELECT ledger FROM ledger_routes")}
+    if listed - have:
+        _pin_order(conn, known_ledgers)
+    conn.execute(
+        "UPDATE ledger_routes SET takes = 'none', tag = '', default_contra = '', "
+        "hold_model_routing = 1",
+    )
+    for route in clean:
+        _insert_settings_row(conn, route["ledger"], _next_sort(conn))
         conn.execute(
-            "UPDATE ledger_routes SET takes = 'none', tag = '', default_contra = '', "
-            "hold_model_routing = 1",
+            "UPDATE ledger_routes SET takes = ?, tag = ?, default_contra = ?, "
+            "hold_model_routing = ? WHERE ledger = ?",
+            (route["takes"], route["tag"], route["default_contra"],
+             int(route["hold_model_routing"]), route["ledger"]),
         )
-        for route in clean:
-            _insert_settings_row(conn, route["ledger"], _next_sort(conn))
+        if "books_from" in route:
             conn.execute(
-                "UPDATE ledger_routes SET takes = ?, tag = ?, default_contra = ?, "
-                "hold_model_routing = ? WHERE ledger = ?",
-                (route["takes"], route["tag"], route["default_contra"],
-                 int(route["hold_model_routing"]), route["ledger"]),
+                "UPDATE ledger_routes SET books_from = ? WHERE ledger = ?",
+                (route["books_from"], route["ledger"]),
             )
-            if "books_from" in route:
-                conn.execute(
-                    "UPDATE ledger_routes SET books_from = ? WHERE ledger = ?",
-                    (route["books_from"], route["ledger"]),
-                )
-        return _list_routes(conn)
+    return _list_routes(conn)
 
 
 def set_ledger_cutover(
@@ -6302,33 +6307,42 @@ def set_ledger_cutover(
     (`all` or `tagged`), and `ValueError` with `field` for a bad value.
     Returns the route.
     """
+    init_db(db_path)
+    with _connect(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        return _set_ledger_cutover(
+            conn, ledger, books_from=books_from, adopts_profile=adopts_profile,
+        )
+
+
+def _set_ledger_cutover(
+    conn: sqlite3.Connection, ledger: Any, *, books_from: Any, adopts_profile: Any,
+) -> dict:
+    """`set_ledger_cutover` inside the caller's write transaction."""
     key = str(ledger or "").strip().lower()
     cutover = _account_date(books_from, "books_from")
     if not isinstance(adopts_profile, str):
         raise category_model.with_field(
             ValueError("adopts_profile is a Monarch profile's name"), "adopts_profile",
         )
-    init_db(db_path)
-    with _connect(db_path) as conn:
-        conn.execute("BEGIN IMMEDIATE")
-        found = conn.execute(
-            "SELECT 1 FROM ledger_routes WHERE ledger = ? AND takes IN ('all', 'tagged')",
-            (key,),
-        ).fetchone()
-        if found is None:
-            raise UnknownLedgerError(f"no route for a ledger named {key or '(empty)'}")
-        if adopts_profile and conn.execute(
-            "SELECT 1 FROM monarch_profiles WHERE id != ? AND name = ?",
-            (GLOBAL_PROFILE_ID, adopts_profile),
-        ).fetchone() is None:
-            raise category_model.with_field(
-                ValueError("no Monarch profile has this name"), "adopts_profile",
-            )
-        conn.execute(
-            "UPDATE ledger_routes SET books_from = ?, adopts_profile = ? WHERE ledger = ?",
-            (cutover, adopts_profile, key),
+    found = conn.execute(
+        "SELECT 1 FROM ledger_routes WHERE ledger = ? AND takes IN ('all', 'tagged')",
+        (key,),
+    ).fetchone()
+    if found is None:
+        raise UnknownLedgerError(f"no route for a ledger named {key or '(empty)'}")
+    if adopts_profile and conn.execute(
+        "SELECT 1 FROM monarch_profiles WHERE id != ? AND name = ?",
+        (GLOBAL_PROFILE_ID, adopts_profile),
+    ).fetchone() is None:
+        raise category_model.with_field(
+            ValueError("no Monarch profile has this name"), "adopts_profile",
         )
-        return _settings_row(conn, key)
+    conn.execute(
+        "UPDATE ledger_routes SET books_from = ?, adopts_profile = ? WHERE ledger = ?",
+        (cutover, adopts_profile, key),
+    )
+    return _settings_row(conn, key)
 
 
 # -----------------------------------------------------------------------------
@@ -6934,11 +6948,35 @@ def _set_business(conn: sqlite3.Connection, account: dict, on: bool) -> None:
             else:
                 conn.execute("DELETE FROM transaction_rules_v2 WHERE id = ?", (row["id"],))
         return
+    _add_business_rule(
+        conn, source=account["source"],
+        conditions=_business_conditions(account["source_account"]),
+        name=account["label"] or account["source_account"], origin=_USER_ORIGIN,
+        field="business", what="this account",
+    )
 
+
+def _add_business_rule(
+    conn: sqlite3.Connection, *, source: str, conditions: list[dict], name: str,
+    origin: str, field: str, what: str,
+) -> int:
+    """An enabled rule on `(source, conditions)` that adds the business tag.
+
+    A rule already holding those conditions takes the tag as one more action
+    rather than getting a second rule beside it. A disabled one with other
+    actions is refused (`field`), since enabling it would switch those on
+    too. Returns the rule's id. Inside the caller's write transaction.
+    """
     _ensure_tag_rows(conn, [BUSINESS_TAG])
+    rows = conn.execute(
+        "SELECT * FROM transaction_rules_v2 WHERE source = ? AND conditions_key = ? "
+        "ORDER BY id",
+        (source, rule_engine.conditions_key(conditions)),
+    ).fetchall()
     holding = [row for row in rows if _adds_business(_json_list(row["actions_json"]))]
-    if any(row["enabled"] for row in holding):
-        return
+    enabled = [row for row in holding if row["enabled"]]
+    if enabled:
+        return enabled[0]["id"]
     if holding:
         target = holding[0]
         actions = _json_list(target["actions_json"])
@@ -6946,26 +6984,24 @@ def _set_business(conn: sqlite3.Connection, account: dict, on: bool) -> None:
         target = rows[0]
         actions = _with_business(_json_list(target["actions_json"]))
     else:
-        name = account["label"] or account["source_account"]
         clean = rule_engine.validate_rule_v2({
             "name": name[:rule_engine.MAX_RULE_NAME_CHARS].strip(),
-            "source": account["source"],
-            "origin": _USER_ORIGIN,
-            "conditions": _business_conditions(account["source_account"]),
+            "source": source,
+            "origin": origin,
+            "conditions": conditions,
             "actions": [{"type": "tags", "add": [BUSINESS_TAG]}],
         }, category_ids=_category_ids(conn))
-        _insert_rule_v2(conn, clean)
-        return
+        return _insert_rule_v2(conn, clean)
     if not target["enabled"] and _without_business(actions):
-        # Turning the switch on must not switch on the rule's other actions.
         raise category_model.with_field(
             ValueError(
-                f"a disabled rule already matches this account (id {target['id']}): "
+                f"a disabled rule already matches {what} (id {target['id']}): "
                 "enable or edit it in Rules",
             ),
-            "business",
+            field,
         )
     _rewrite_rule_actions(conn, target, actions, enable=True)
+    return target["id"]
 
 
 # --- Replacing an import account -----------------------------------------------
@@ -8164,3 +8200,236 @@ def revert_monarch_category_conversion(db_path: Path | str) -> dict:
         )
         logger.info("monarch category conversion reverted: %d rules", len(backup))
         return {"restored": len(backup)}
+
+
+# =============================================================================
+# The switch to the store (`monarch_intake.switch_to_store`)
+# =============================================================================
+#
+# `monarch_intake` decides what the switch writes, with the live fetch it
+# needs; this half writes it, in one transaction, after checking again what
+# could have moved since the plan was made.
+
+
+class SwitchRefused(ValueError):
+    """The switch refused, with every precondition that failed (409).
+
+    `problems` are `{"precondition", "message", ...}`. Nothing was written.
+    """
+
+    def __init__(self, problems: list[dict]):
+        self.problems = problems
+        super().__init__("; ".join(p["message"] for p in problems) or "the switch was refused")
+
+
+def _conversion_state(conn: sqlite3.Connection) -> dict:
+    return {
+        "applied": _conversion_applied(conn),
+        "convertible": len(_conversion_proposal(conn)["entries"]),
+    }
+
+
+def monarch_conversion_state(db_path: Path | str) -> dict:
+    """`{"applied", "convertible"}`: whether the category conversion ran, and
+    how many proposal entries a conversion would make now."""
+    from istota.money import db as money_db
+
+    init_db(db_path)
+    money_db.init_db(db_path)
+    with _connect(db_path) as conn:
+        if not _rules_v2_migrated(conn):
+            return {"applied": False, "convertible": 0}
+        return _conversion_state(conn)
+
+
+def _ledgerless_actions(actions: list) -> list[dict]:
+    return [
+        action for action in actions
+        if isinstance(action, dict) and action.get("type") in ("skip", "book")
+        and not action.get("ledger")
+    ]
+
+
+def _ledgerless_rows(conn: sqlite3.Connection) -> list[dict]:
+    out = []
+    for row in conn.execute(
+        "SELECT * FROM transaction_rules_v2 WHERE enabled = 1 ORDER BY priority, id",
+    ).fetchall():
+        rule = _rule_v2_dict(row)
+        found = _ledgerless_actions(rule["actions"])
+        if found:
+            out.append({
+                "id": rule["id"], "name": rule["name"], "source": rule["source"],
+                "updated_at": rule["updated_at"], "actions": found,
+            })
+    return out
+
+
+def ledgerless_rules(db_path: Path | str) -> list[dict]:
+    """Every enabled rule with a `skip` or `book` naming no ledger.
+
+    Before the switch such a rule acted in whichever ledger a run booked;
+    after it, the household ledger takes every row, so the rule would take
+    rows out of household or book a business-chart account there.
+    """
+    init_db(db_path)
+    with _connect(db_path) as conn:
+        if not _rules_v2_migrated(conn):
+            return []
+        return _ledgerless_rows(conn)
+
+
+def rescoped_actions(actions: list[dict], ledger: str) -> list[dict]:
+    """`actions` with each ledgerless `skip` and `book` scoped to `ledger`.
+
+    A ledgerless action the rule already carries for that ledger (the same
+    `skip`, or a `book` on the same slot) is dropped: the scoped one wins.
+    """
+    key = ledger.lower()
+    scoped = {
+        (action.get("type"), action.get("slot", ""))
+        for action in actions
+        if action.get("type") in ("skip", "book") and action.get("ledger") == key
+    }
+    out = []
+    for action in actions:
+        if _ledgerless_actions([action]):
+            if (action["type"], action.get("slot", "")) in scoped:
+                continue
+            out.append({**action, "ledger": key})
+        else:
+            out.append(action)
+    return out
+
+
+def monarch_switch_routes(
+    stored: list[dict], *, household: str, adopts: dict[str, str],
+    default_contras: dict[str, str], cutover: str,
+) -> list[dict]:
+    """The routes after the switch, each with `books_from` and `adopts_profile`.
+
+    `household` takes everything. Each ledger in `adopts` (ledger to Monarch
+    profile) takes the business tag from `cutover` and adopts that profile's
+    legacy bookings; a ledger that is both takes everything from the cutover.
+    A tagged business route already there keeps its contra and hold, and a
+    new one gets `default_contras[ledger]`. Every other stored route stays.
+    `stored` is `list_ledger_routes`.
+    """
+    by_ledger = {route["ledger"]: route for route in stored}
+    order = list(dict.fromkeys([*by_ledger, household, *adopts]))
+    out = []
+    for ledger in order:
+        current = by_ledger.get(ledger)
+        if ledger == household:
+            route = {
+                "ledger": ledger, "takes": "all", "tag": "",
+                "default_contra": current["default_contra"] if current else "",
+                "hold_model_routing": current["hold_model_routing"] if current else True,
+            }
+        elif ledger in adopts:
+            kept = current if (
+                current and current["takes"] == "tagged" and current["tag"] == BUSINESS_TAG
+            ) else None
+            route = {
+                "ledger": ledger, "takes": "tagged", "tag": BUSINESS_TAG,
+                "default_contra": kept["default_contra"] if kept else default_contras[ledger],
+                "hold_model_routing": kept["hold_model_routing"] if kept else True,
+            }
+        else:
+            route = {key: current[key] for key in LEDGER_ROUTE_FIELDS if key != "books_from"}
+        if ledger in adopts:
+            route["books_from"] = cutover
+            route["adopts_profile"] = adopts[ledger]
+        else:
+            route["books_from"] = current["books_from"] if current else None
+            route["adopts_profile"] = current["adopts_profile"] if current else ""
+        out.append(route)
+    return out
+
+
+def _switch_include_rule(conn: sqlite3.Connection, tag: str) -> int:
+    return _add_business_rule(
+        conn, source="monarch-api",
+        conditions=[{"field": "tag", "op": "iexact", "value": tag}],
+        name=f"Monarch tag {tag}", origin="migrated", field="include_tags",
+        what=f"the Monarch tag {tag}",
+    )
+
+
+def apply_monarch_switch(
+    db_path: Path | str,
+    *,
+    routes: list[dict],
+    adopts: dict[str, str],
+    known_ledgers,
+    include_tags: list[str],
+    rescope: list[dict],
+    rescope_ledger: str | None,
+) -> dict:
+    """Write the switch in one `BEGIN IMMEDIATE` transaction, or nothing.
+
+    `routes` is `monarch_switch_routes`; `adopts` the ledgers whose
+    `books_from` and `adopts_profile` it sets. Then one rule per include tag
+    adding the business tag, the ledgerless rules in `rescope` (`{id,
+    updated_at}` from `ledgerless_rules`) scoped to `rescope_ledger`, and
+    `intake_mode = 'store'`. Raises `SwitchRefused` when the user is already
+    switched, the conversion is pending again, or the ledgerless rules are
+    not the ones the plan saw.
+    """
+    init_db(db_path)
+    with _connect(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if not _rules_v2_migrated(conn):
+            raise RulesNotMigratedError()
+        if _kv_get(conn, "monarch_settings", "intake_mode") == "store":
+            raise SwitchRefused([{
+                "precondition": "intake_mode",
+                "message": "Monarch already feeds the transaction store",
+            }])
+        problems = []
+        state = _conversion_state(conn)
+        if not state["applied"] and state["convertible"]:
+            problems.append({
+                "precondition": "conversion",
+                "message": "convert the Monarch category rules first",
+            })
+        current = {rule["id"]: rule["updated_at"] for rule in _ledgerless_rows(conn)}
+        planned = {int(rule["id"]): rule["updated_at"] for rule in rescope}
+        if current != planned:
+            problems.append({
+                "precondition": "ledgerless_rules",
+                "message": "the rules with no ledger changed since the plan; run the dry run again",
+            })
+        elif current and rescope_ledger is None:
+            problems.append({
+                "precondition": "ledgerless_rules",
+                "message": "scope the rules with no ledger to a ledger first",
+            })
+        if problems:
+            raise SwitchRefused(problems)
+
+        _ensure_tag_rows(conn, [BUSINESS_TAG])
+        written = _replace_routes(conn, [
+            {key: route[key] for key in LEDGER_ROUTE_FIELDS
+             if key != "books_from" or route["ledger"] in adopts}
+            for route in routes
+        ], known_ledgers)
+        for ledger, profile in adopts.items():
+            books_from = next(r["books_from"] for r in routes if r["ledger"] == ledger)
+            _set_ledger_cutover(conn, ledger, books_from=books_from, adopts_profile=profile)
+        include_ids = [_switch_include_rule(conn, tag) for tag in include_tags]
+        rescoped = []
+        for rule_id in sorted(planned):
+            row = conn.execute(
+                "SELECT * FROM transaction_rules_v2 WHERE id = ?", (rule_id,),
+            ).fetchone()
+            _rewrite_rule_actions(
+                conn, row, rescoped_actions(_json_list(row["actions_json"]), rescope_ledger),
+            )
+            rescoped.append(rule_id)
+        _kv_set(conn, "monarch_settings", "intake_mode", "store")
+        logger.info(
+            "money_monarch_switched routes=%d include_rules=%d rescoped=%d",
+            len(written), len(include_ids), len(rescoped),
+        )
+        return {"routes": written, "include_rules": include_ids, "rescoped": rescoped}

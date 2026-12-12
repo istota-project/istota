@@ -425,3 +425,481 @@ class TestScheduledRunOnIntakeMode:
         out = json.loads(result.output)
         assert out["status"] == "error"
         assert "rate limited" in out["error"]
+
+
+# -----------------------------------------------------------------------------
+# The switch: preconditions, the plan, and the apply
+# -----------------------------------------------------------------------------
+
+FULLVIEW = "fidelity-fullview-csv"
+STUDIO_CARD = "Studio Card (Other Bank)"
+EVERYDAY_FILE_CARD = "Everyday Card (Example Bank)"
+STUDIO_CONTRA = "Liabilities:Studio:Card"
+INCLUDE_TAG = "Studio Work"
+
+
+def studio_profile(db_path, name="studio", ledger="studio"):
+    config_store.upsert_monarch_profile(
+        db_path, name, ledger=ledger, default_account="Assets:Studio:Checking",
+    )
+    config_store.add_tag_filter(db_path, name, "include", INCLUDE_TAG)
+
+
+def switch(ctx, payloads, **kwargs):
+    kwargs.setdefault("cutover", date.today().isoformat())
+    with patch(FETCH) as fetch:
+        fetch.return_value = payloads
+        return monarch_intake.switch_to_store(ctx, **kwargs)
+
+
+def bookings(db_path):
+    with get_db(db_path) as conn:
+        return {
+            (r["transaction_id"], r["ledger"]): (r["state"], r["reason"])
+            for r in conn.execute("SELECT * FROM money_bookings")
+        }
+
+
+def routes_by_ledger(db_path):
+    return {r["ledger"]: r for r in config_store.list_ledger_settings(db_path)}
+
+
+class TestSwitchPreconditions:
+    @pytest.fixture
+    def ready(self, db_path):
+        studio_profile(db_path)
+        map_card(db_path)
+        return make_ctx(db_path)
+
+    def test_a_dry_run_reports_the_plan_and_writes_nothing(self, ready, db_path):
+        result = switch(ready, [payload("m-1")], dry_run=True)
+        assert result["ready"] is True, result["problems"]
+        assert result["problems"] == []
+        assert result["household"] == "household"
+        planned = {r["ledger"]: r for r in result["routes"]}
+        assert planned["household"]["takes"] == "all"
+        assert planned["studio"]["takes"] == "tagged"
+        assert planned["studio"]["tag"] == "business"
+        assert planned["studio"]["books_from"] == date.today().isoformat()
+        assert planned["studio"]["adopts_profile"] == "studio"
+        assert planned["studio"]["default_contra"] == "Assets:Studio:Checking"
+        assert [r["tag"] for r in result["include_rules"]] == [INCLUDE_TAG]
+        assert result["first_sync"]["counts"] == {"new": 1}
+        assert config_store.monarch_intake_mode(db_path) == "profiles"
+        assert config_store.list_ledger_routes(db_path) == []
+
+    def test_a_future_cutover_is_refused(self, ready):
+        tomorrow = (date.today() + timedelta(days=1)).isoformat()
+        with pytest.raises(ValueError) as exc:
+            switch(ready, [payload("m-1")], cutover=tomorrow)
+        assert getattr(exc.value, "field", None) == "cutover"
+
+    def test_pending_conversion_is_refused(self, ready, db_path):
+        config_store.create_transaction_rule(
+            db_path, source=MONARCH, origin="migrated",
+            conditions=[{"field": "category", "op": "iexact", "value": "Studio Rent"}],
+            actions=[{"type": "book", "ledger": "studio", "slot": "posting",
+                      "account": "Expenses:Rent"}],
+        )
+        dry = switch(ready, [payload("m-1")], dry_run=True)
+        assert dry["ready"] is False
+        assert [p["precondition"] for p in dry["problems"]] == ["conversion"]
+        with pytest.raises(config_store.SwitchRefused) as exc:
+            switch(ready, [payload("m-1")])
+        assert [p["precondition"] for p in exc.value.problems] == ["conversion"]
+        assert config_store.monarch_intake_mode(db_path) == "profiles"
+
+    def test_no_household_ledger_is_refused(self, db_path):
+        studio_profile(db_path)
+        map_card(db_path)
+        ctx = make_ctx(db_path, ledgers=ledgers(db_path, ("Main", "Studio")))
+        dry = switch(ctx, [payload("m-1")], dry_run=True)
+        assert "household" in [p["precondition"] for p in dry["problems"]]
+        chosen = switch(ctx, [payload("m-1")], dry_run=True, household="main")
+        assert chosen["household"] == "main"
+        assert "household" not in [p["precondition"] for p in chosen["problems"]]
+
+    def test_an_archived_household_is_refused(self, ready, db_path):
+        config_store.set_ledger_order(db_path, ["studio", "household"],
+                                      known_ledgers=["household", "studio"])
+        with get_db(db_path) as conn:
+            conn.execute(
+                "UPDATE ledger_routes SET archived_at = '2026-01-01' WHERE ledger = 'household'"
+            )
+        dry = switch(ready, [payload("m-1")], dry_run=True)
+        assert "household" in [p["precondition"] for p in dry["problems"]]
+
+    def test_an_unmapped_monarch_account_is_refused_with_a_proposal(self, ready, db_path):
+        config_store.set_account_map_entry(db_path, "studio", "Studio Card", STUDIO_CONTRA)
+        dry = switch(ready, [
+            payload("m-1"),
+            payload("m-2", account_id=OTHER_CARD_ID, account_name="Studio Card"),
+        ], dry_run=True)
+        assert [p["precondition"] for p in dry["problems"]] == ["accounts"]
+        assert dry["problems"][0]["accounts"] == ["Studio Card"]
+        proposal = {a["label"]: a for a in dry["accounts"]}
+        studio_card = proposal["Studio Card"]
+        assert studio_card["source_account"] == OTHER_CARD_ID
+        assert studio_card["import_account_id"] is None
+        assert studio_card["ready"] is False
+        assert studio_card["ledgers"]["studio"] == STUDIO_CONTRA
+        assert studio_card["ledgers"]["household"] == "Liabilities:StudioCard"
+        assert set(studio_card["suggested"]) == {"household", "studio"}
+        assert proposal["Everyday Card"]["ready"] is True
+        assert proposal["Everyday Card"]["import_account_id"] is not None
+
+    def test_an_import_account_without_a_household_account_is_refused(self, db_path):
+        studio_profile(db_path)
+        config_store.create_import_account(
+            db_path, source=MONARCH, source_account=CARD_ID, label="Everyday Card",
+            ledgers={"studio": STUDIO_CONTRA},
+        )
+        dry = switch(make_ctx(db_path), [payload("m-1")], dry_run=True)
+        assert [p["precondition"] for p in dry["problems"]] == ["accounts"]
+
+    def test_an_account_map_name_not_seen_is_a_notice(self, ready, db_path):
+        config_store.set_account_map_entry(db_path, "studio", "Old Card", STUDIO_CONTRA)
+        dry = switch(ready, [payload("m-1")], dry_run=True)
+        assert dry["ready"] is True
+        old = next(a for a in dry["accounts"] if a["label"] == "Old Card")
+        assert (old["seen"], old["source_account"]) == (False, None)
+        assert any(n["kind"] == "account_not_seen" for n in dry["notices"])
+
+    def test_ledgerless_rules_with_several_profiles_are_refused(self, ready, db_path):
+        studio_profile(db_path, name="side", ledger="household")
+        config_store.create_transaction_rule(
+            db_path, source="", conditions=[{"field": "tag", "op": "iexact", "value": "Hidden"}],
+            actions=[{"type": "skip"}],
+        )
+        dry = switch(ready, [payload("m-1")], dry_run=True)
+        assert "ledgerless_rules" in [p["precondition"] for p in dry["problems"]]
+
+    def test_a_second_switch_is_refused(self, ready, db_path):
+        switch(ready, [payload("m-1")])
+        with pytest.raises(config_store.SwitchRefused) as exc:
+            switch(ready, [payload("m-1")])
+        assert [p["precondition"] for p in exc.value.problems] == ["intake_mode"]
+
+    def test_a_failed_fetch_is_raised_as_such(self, ready):
+        with patch(FETCH, side_effect=RuntimeError("captcha required")):
+            with pytest.raises(monarch_intake.MonarchFetchFailed) as exc:
+                monarch_intake.switch_to_store(ready, cutover=date.today().isoformat())
+        assert "captcha required" in str(exc.value)
+
+
+class TestSwitchApply:
+    @pytest.fixture
+    def ready(self, db_path):
+        studio_profile(db_path)
+        map_card(db_path)
+        return make_ctx(db_path)
+
+    def test_writes_the_routes_the_include_rule_and_the_mode(self, ready, db_path):
+        cutover = days_ago(2)
+        result = switch(ready, [payload("m-1")], cutover=cutover)
+        assert result["status"] == "ok"
+        routes = routes_by_ledger(db_path)
+        assert routes["household"]["takes"] == "all"
+        studio = routes["studio"]
+        assert (studio["takes"], studio["tag"], studio["books_from"], studio["adopts_profile"]) == (
+            "tagged", "business", cutover, "studio",
+        )
+        assert config_store.monarch_intake_mode(db_path) == "store"
+        (rule,) = [r for r in config_store.list_transaction_rules(db_path, source=MONARCH)
+                   if r["conditions"] == [{"field": "tag", "op": "iexact",
+                                           "value": INCLUDE_TAG}]]
+        assert rule["origin"] == "migrated"
+        assert rule["actions"] == [{"type": "tags", "add": ["business"]}]
+
+    def test_the_next_sync_books_business_rows_into_both_and_adopts_legacy(self, ready, db_path):
+        switch(ready, [payload("m-1")], cutover=days_ago(10))
+        with get_db(db_path) as conn:
+            conn.execute(
+                "INSERT INTO monarch_synced_transactions(monarch_transaction_id, profile,"
+                " posted_account, contra_account, amount, txn_date)"
+                " VALUES ('m-legacy', 'studio', 'Expenses:Software', 'Assets:Studio:Checking',"
+                " -21.0, ?)", (days_ago(4),),
+            )
+        sync(ready, [
+            payload("m-1"),
+            payload("m-biz", amount=-30.0, merchant="Sample Software Co", tags=[INCLUDE_TAG],
+                    when=days_ago(3)),
+            payload("m-legacy", amount=-21.0, merchant="Sample Software Co",
+                    tags=[INCLUDE_TAG], when=days_ago(4)),
+        ])
+        ids = {r["source_id"]: r["id"] for r in stored(db_path)}
+        states = bookings(db_path)
+        assert states[(ids["m-1"], "household")][0] == "booked"
+        assert (ids["m-1"], "studio") not in states
+        assert states[(ids["m-biz"], "studio")][0] == "booked"
+        assert states[(ids["m-biz"], "household")][0] == "booked"
+        assert states[(ids["m-legacy"], "studio")][0] == "legacy"
+        assert states[(ids["m-legacy"], "household")][0] == "booked"
+        studio_entries = ledger_entries(ready.ledgers[1]["path"])
+        assert len(studio_entries) == 1
+
+    def test_one_profile_rescopes_the_ledgerless_rules(self, ready, db_path):
+        skip = config_store.create_transaction_rule(
+            db_path, source="", conditions=[{"field": "tag", "op": "iexact", "value": "Hidden"}],
+            actions=[{"type": "skip"}],
+        )
+        book = config_store.create_transaction_rule(
+            db_path, source=MONARCH,
+            conditions=[{"field": "account", "op": "iexact", "value": "Everyday Card"}],
+            actions=[{"type": "book", "slot": "contra", "account": STUDIO_CONTRA}],
+        )
+        dry = switch(ready, [payload("m-1")], dry_run=True)
+        assert {r["id"] for r in dry["rescope"]} == {skip["id"], book["id"]}
+        switch(ready, [payload("m-1")])
+        assert config_store.get_transaction_rule(db_path, skip["id"])["actions"] == [
+            {"type": "skip", "ledger": "studio"},
+        ]
+        assert config_store.get_transaction_rule(db_path, book["id"])["actions"] == [
+            {"type": "book", "ledger": "studio", "slot": "contra", "account": STUDIO_CONTRA},
+        ]
+
+    def test_a_rule_edited_after_the_plan_refuses_the_apply(self, ready, db_path):
+        rule = config_store.create_transaction_rule(
+            db_path, source="", conditions=[{"field": "tag", "op": "iexact", "value": "Hidden"}],
+            actions=[{"type": "skip"}],
+        )
+        real_list = config_store.ledgerless_rules
+
+        def stale(path):
+            rows = real_list(path)
+            config_store.update_transaction_rule(
+                db_path, rule["id"], source="", priority=60,
+                conditions=rule["conditions"], actions=rule["actions"],
+            )
+            return rows
+
+        with patch.object(config_store, "ledgerless_rules", side_effect=stale):
+            with pytest.raises(config_store.SwitchRefused) as exc:
+                switch(ready, [payload("m-1")])
+        assert [p["precondition"] for p in exc.value.problems] == ["ledgerless_rules"]
+        assert config_store.monarch_intake_mode(db_path) == "profiles"
+        assert config_store.list_ledger_routes(db_path) == []
+
+    def test_the_apply_is_refused_while_an_import_runs(self, ready, db_path):
+        with intake_ops.import_lock(db_path):
+            with pytest.raises(intake_ops.ImportBusy):
+                switch(ready, [payload("m-1")])
+        assert config_store.monarch_intake_mode(db_path) == "profiles"
+
+
+def _fullview_date(iso: str) -> str:
+    return date.fromisoformat(iso).strftime("%b-%d-%Y")
+
+
+class TestSwitchSyncsStoredRowsAgain:
+    """File rows booked before the switch, by the first-ledger fallback, are
+    booked again under the new routes: nothing stays in the business ledger
+    that the routes or its `books_from` would not put there."""
+
+    @pytest.fixture
+    def ctx(self, db_path):
+        from .fullview_export import Row, write_fullview_csv
+
+        studio_profile(db_path)
+        map_card(db_path)
+        # Studio first: with no routes it takes every file row.
+        ctx = make_ctx(db_path, ledgers=ledgers(db_path, ("Studio", "Household")))
+        config_store.set_ledger_order(db_path, ["studio", "household"],
+                                      known_ledgers=["studio", "household"])
+        config_store.create_import_account(
+            db_path, source=FULLVIEW, source_account=EVERYDAY_FILE_CARD, label="Everyday",
+            ledgers={"studio": "Liabilities:Studio:Everyday", "household": HOUSEHOLD_CONTRA},
+        )
+        config_store.create_import_account(
+            db_path, source=FULLVIEW, source_account=STUDIO_CARD, label="Studio card",
+            ledgers={"studio": STUDIO_CONTRA, "household": "Liabilities:Example:Studio"},
+            business=True,
+        )
+        export = write_fullview_csv(db_path.parent / "Transactions.csv", [
+            Row("Corner Bakery Example", _fullview_date(days_ago(5)), "Food", "Groceries",
+                "EXPENSE", EVERYDAY_FILE_CARD, "-12.34"),
+            Row("Sample Software Co", _fullview_date(days_ago(5)), "Business & services",
+                "Software", "EXPENSE", STUDIO_CARD, "-21.00"),
+            Row("Example Hosting", _fullview_date(days_ago(90)), "Business & services",
+                "Software", "EXPENSE", STUDIO_CARD, "-9.00"),
+            Row("Example Domains", _fullview_date(date.today().isoformat()),
+                "Business & services", "Software", "EXPENSE", STUDIO_CARD, "-15.00"),
+        ])
+        staged = intake_ops.stage(ctx, export)
+        intake_ops.commit(ctx, staged["batch_id"], framework_config=None, user_id="alice")
+        return ctx
+
+    def _ids(self, db_path):
+        return {r["src_payee"]: r["id"] for r in stored(db_path)}
+
+    def test_every_row_is_booked_in_studio_before_the_switch(self, ctx, db_path):
+        assert {state for (_, ledger), (state, _) in bookings(db_path).items()
+                if ledger == "studio"} == {"booked"}
+        assert len(ledger_entries(ctx.ledgers[0]["path"])) == 4
+        assert ledger_entries(ctx.ledgers[1]["path"]) == []
+
+    def test_the_dry_run_counts_the_rows_and_what_would_move(self, ctx, db_path):
+        result = switch(ctx, [payload("m-1")], dry_run=True)
+        resync = result["resync"]
+        assert resync["rows"] == 4
+        assert resync["current"] == {"studio": {"booked": 4}}
+        assert resync["would"]["studio"] == {"remove": 3, "held": 1, "excluded": 1}
+        assert resync["would"]["household"] == {"append": 4}
+        assert len(ledger_entries(ctx.ledgers[0]["path"])) == 4
+
+    def test_the_apply_takes_out_what_studio_no_longer_takes(self, ctx, db_path):
+        result = switch(ctx, [payload("m-1")])
+        ids = self._ids(db_path)
+        states = bookings(db_path)
+        # Not business: out of studio, into household.
+        assert states[(ids["Corner Bakery Example"], "studio")] == ("removed", "")
+        # Business, before the cutover: out of studio, held in the grace
+        # window and excluded before it, as a row imported now would be.
+        assert states[(ids["Sample Software Co"], "studio")] == ("held", "before_books_from")
+        assert states[(ids["Example Hosting"], "studio")] == ("excluded", "before_books_from")
+        # Business, on the cutover: stays where it is.
+        assert states[(ids["Example Domains"], "studio")][0] == "booked"
+        for row_id in ids.values():
+            assert states[(row_id, "household")][0] == "booked"
+        studio_entries = ledger_entries(ctx.ledgers[0]["path"])
+        assert [e.payee for e in studio_entries] == ["Example Domains"]
+        assert len(ledger_entries(ctx.ledgers[1]["path"])) == 4
+        held = next(r for r in stored(db_path) if r["id"] == ids["Sample Software Co"])
+        assert "held" in json.loads(held["review_flags_json"])
+        assert result["resync"]["removed"] == 3
+
+    def test_a_later_sync_leaves_the_regated_rows_as_they_are(self, ctx, db_path):
+        from istota.money.core import intake
+
+        switch(ctx, [payload("m-1")])
+        before = bookings(db_path)
+        config = intake_ops.load_config(ctx, rules=False)
+        with get_db(db_path) as conn:
+            result = intake.sync_rows(conn, list(self._ids(db_path).values()), **config)
+        assert bookings(db_path) == before
+        assert (result.appended, result.removed) == (0, 0)
+
+
+# -----------------------------------------------------------------------------
+# The backfill
+# -----------------------------------------------------------------------------
+
+PAGES = "istota.money.core.importers.monarch_api._fetch_all_pages"
+SECRETS = {"monarch": {"session_id": "sid", "csrftoken": "csrf"}}
+
+
+def canned_pages(rows, *, fail_on=None, calls=None):
+    """`_fetch_all_pages` over a canned list: the rows dated in the window."""
+
+    async def fetch(_client, start, end):
+        if calls is not None:
+            calls.append((start.isoformat(), end.isoformat()))
+        if fail_on is not None and start.isoformat() == fail_on:
+            from istota.money._vendor.monarch_client import MonarchAPIError
+
+            raise MonarchAPIError("rate limited")
+        return [r for r in rows if start.isoformat() <= r["date"] <= end.isoformat()]
+
+    return fetch
+
+
+def backfill(ctx, rows, *, fail_on=None, calls=None, **kwargs):
+    with patch(PAGES, side_effect=canned_pages(rows, fail_on=fail_on, calls=calls)):
+        return monarch_intake.backfill(ctx, **kwargs)
+
+
+class TestBackfill:
+    @pytest.fixture
+    def ctx(self, db_path):
+        studio_profile(db_path)
+        map_card(db_path)
+        ctx = make_ctx(db_path, secrets=SECRETS)
+        switch(ctx, [payload("m-now")], cutover=date.today().isoformat())
+        return ctx
+
+    ROWS = [
+        payload("b-1", when="2025-01-20"),
+        payload("b-2", when="2025-02-03", amount=-30.0, merchant="Sample Software Co",
+                tags=[INCLUDE_TAG]),
+        payload("b-3", when="2025-03-05", amount=-8.0),
+    ]
+
+    def _copy(self, ctx):
+        return (ctx.ledgers[0]["path"].parent / "backups"
+                / f"household.pre-backfill-{date.today().isoformat()}.beancount")
+
+    def test_refused_before_the_switch(self, db_path):
+        studio_profile(db_path)
+        with pytest.raises(ValueError) as exc:
+            backfill(make_ctx(db_path, secrets=SECRETS), self.ROWS, since="2025-01-15")
+        assert "switch" in str(exc.value)
+
+    def test_month_by_month_into_household_and_none_into_studio(self, ctx, db_path):
+        calls: list = []
+        studio_before = ctx.ledgers[1]["path"].read_bytes()
+        household_before = ctx.ledgers[0]["path"].read_bytes()
+        result = backfill(ctx, self.ROWS, since="2025-01-15", until="2025-03-10", calls=calls)
+        assert result["status"] == "ok"
+        assert calls == [
+            ("2025-01-15", "2025-01-31"), ("2025-02-01", "2025-02-28"),
+            ("2025-03-01", "2025-03-10"),
+        ]
+        assert result["through"] == "2025-03-10"
+        assert config_store.get_meta(db_path, "monarch_backfill_through") == "2025-03-10"
+        with get_db(db_path) as conn:
+            kinds = [r[0] for r in conn.execute(
+                "SELECT kind FROM money_import_batches WHERE kind = 'backfill' ORDER BY id"
+            )]
+        assert kinds == ["backfill"] * 3
+        ids = {r["source_id"]: r["id"] for r in stored(db_path)}
+        states = bookings(db_path)
+        assert states[(ids["b-2"], "studio")] == ("excluded", "before_books_from")
+        assert all(states[(ids[key], "household")][0] == "booked" for key in ("b-1", "b-2", "b-3"))
+        assert ctx.ledgers[1]["path"].read_bytes() == studio_before
+        assert self._copy(ctx).read_bytes() == household_before
+
+    def test_a_failed_month_stops_and_a_rerun_resumes(self, ctx, db_path):
+        first = backfill(ctx, self.ROWS, since="2025-01-15", until="2025-03-10",
+                         fail_on="2025-02-01")
+        assert first["status"] == "stopped"
+        assert first["through"] == "2025-01-31"
+        assert "rate limited" in first["error"]
+        assert "2025-02" in first["error"]
+        assert [r["source_id"] for r in stored(db_path) if r["source_id"].startswith("b-")] == [
+            "b-1",
+        ]
+        original = self._copy(ctx).read_bytes()
+        calls: list = []
+        second = backfill(ctx, self.ROWS, since="2025-01-15", until="2025-03-10", calls=calls)
+        assert second["status"] == "ok"
+        assert calls == [("2025-02-01", "2025-02-28"), ("2025-03-01", "2025-03-10")]
+        assert self._copy(ctx).read_bytes() == original
+        assert sorted(r["source_id"] for r in stored(db_path)
+                      if r["source_id"].startswith("b-")) == ["b-1", "b-2", "b-3"]
+
+    def test_an_earlier_since_starts_again(self, ctx, db_path):
+        backfill(ctx, self.ROWS, since="2025-02-01", until="2025-03-10")
+        calls: list = []
+        backfill(ctx, self.ROWS, since="2025-01-15", until="2025-03-10", calls=calls)
+        assert calls[0] == ("2025-01-15", "2025-01-31")
+
+    def test_dedups_against_a_regular_sync_and_keeps_identical_rows(self, ctx, db_path):
+        when = days_ago(40)
+        sync(ctx, [payload("b-same", when=when)])
+        twins = [payload("b-twin-1", when=when, amount=-3.0),
+                 payload("b-twin-2", when=when, amount=-3.0),
+                 payload("b-same", when=when)]
+        result = backfill(ctx, twins, since=days_ago(41), until=days_ago(39))
+        assert result["status"] == "ok"
+        rows = [r for r in stored(db_path) if r["source_id"].startswith("b-")]
+        assert sorted(r["source_id"] for r in rows) == ["b-same", "b-twin-1", "b-twin-2"]
+        twin_occurrences = sorted(r["occurrence"] for r in rows if "twin" in r["source_id"])
+        assert twin_occurrences[1] == twin_occurrences[0] + 1
+
+    def test_a_busy_lock_stops_before_the_first_month(self, ctx, db_path):
+        with intake_ops.import_lock(db_path):
+            result = backfill(ctx, self.ROWS, since="2025-01-15", until="2025-03-10")
+        assert result["status"] == "stopped"
+        assert result["reason"] == "busy"
+        assert result["through"] is None
+        assert not any(r["source_id"].startswith("b-") for r in stored(db_path))

@@ -1868,6 +1868,31 @@ def _record_outcome(
     return strays
 
 
+def _record_regated(
+    conn: sqlite3.Connection,
+    ledger: str,
+    regated: Mapping[tuple[int, str], _Gate],
+    result: BookingResult,
+    now: str,
+) -> None:
+    """Give each entry the regate took out of `ledger` the gate's state. One
+    the ledger did not give up (edited by hand) went `diverged` and stays."""
+    for (txn_id, name), gate in regated.items():
+        if name != ledger:
+            continue
+        found = conn.execute(
+            "SELECT state FROM money_bookings WHERE transaction_id = ? AND ledger = ?",
+            (txn_id, ledger),
+        ).fetchone()
+        if found is None or found[0] != "removed":
+            continue
+        _upsert_booking(
+            conn, txn_id, ledger, state=gate.state, entry_id=None, posting=gate.posting,
+            contra=gate.contra, booked_at=None, now=now, reason=gate.reason,
+        )
+        setattr(result, gate.state, getattr(result, gate.state) + 1)
+
+
 def _remove_strays(ledger: str, path: Path, strays: list[str], result: BookingResult) -> None:
     try:
         outcome = ledger_edit.apply_entry_changes(path, remove=strays)
@@ -1889,8 +1914,14 @@ def _sync(
     routes: Sequence[dict],
     accounts: Sequence[dict],
     categories: Mapping[int, Category] | None,
+    regate: bool = False,
 ) -> BookingResult:
-    """`sync_bookings` for several rows, with one checked write per ledger."""
+    """`sync_bookings` for several rows, with one checked write per ledger.
+
+    `regate` puts a booked entry through `_booking_gate` too, as an unbooked
+    one always is, and takes out the entries it refuses, recording the
+    gate's state. Only the switch to the store passes it (`sync_rows`).
+    """
     result = BookingResult()
     ledgers = list(ledgers)
     paths = _ledger_paths(ledgers)
@@ -1908,6 +1939,9 @@ def _sync(
     # (txn id, ledger, state, reason, posting, contra): held, legacy,
     # excluded, and held or excluded let go.
     unwritten: list[tuple[int, str, str, str, str | None, str | None]] = []
+    # Booked entries the gate refused under `regate`, recorded in the gate's
+    # state once their removal is written: (txn id, ledger) -> _Gate.
+    regated: dict[tuple[int, str], _Gate] = {}
     touched: list[int] = []
 
     for row in rows:
@@ -1937,11 +1971,26 @@ def _sync(
             state = booking["state"] if booking else None
             if state in ("diverged", "legacy"):
                 continue
-            # A booked entry stays booked: only a classification change or
-            # the user's Leave out takes it out of a ledger.
-            gate = None if state == "booked" else _booking_gate(
+            # A booked entry stays booked: only a classification change, the
+            # user's Leave out, or the switch's regate takes it out of a ledger.
+            gate = None if state == "booked" and not regate else _booking_gate(
                 conn, row, cls, txn, route, account, categories, rule_tags,
             )
+            if gate is not None and state == "booked":
+                path = paths.get(ledger)
+                if path is None:
+                    result.warnings.append(
+                        f"{ledger}: no ledger file to remove transaction {row['id']} from"
+                    )
+                    continue
+                if gate.state != "legacy":
+                    gate = _Gate(
+                        gate.state, gate.reason, booking["posting_account"],
+                        booking["contra_account"],
+                    )
+                plans.setdefault(ledger, _LedgerPlan(path)).remove[booking["entry_id"]] = row["id"]
+                regated[(row["id"], ledger)] = gate
+                continue
             if gate is not None:
                 if (state, booking["reason"] if booking else None) != (gate.state, gate.reason):
                     legacy = gate.state == "legacy"
@@ -2009,6 +2058,7 @@ def _sync(
             continue
         with _write_txn(conn):
             strays = _record_outcome(conn, ledger, plan, outcome, result, now)
+            _record_regated(conn, ledger, regated, result, now)
         if strays:
             _remove_strays(ledger, plan.path, strays, result)
 
@@ -2070,12 +2120,86 @@ def sync_rows(
     routes: Sequence[dict],
     accounts: Sequence[dict],
     categories: Mapping[int, Category] | None,
+    regate: bool = False,
 ) -> BookingResult:
-    """`sync_bookings` for several stored rows, with one checked write per ledger."""
+    """`sync_bookings` for several stored rows, with one checked write per ledger.
+
+    With `regate`, a booked entry the ledger would not take now (`books_from`,
+    a legacy entry, a model's routing tag) is taken out and recorded held,
+    excluded or legacy, as the same row booked for the first time would be.
+    The switch to the store passes it, so no entry the first-ledger fallback
+    booked stays in a ledger whose new route or cutover would refuse it.
+    """
     return _sync(
         conn, list(txn_ids), ledgers=ledgers, routes=routes, accounts=accounts,
-        categories=categories,
+        categories=categories, regate=regate,
     )
+
+
+def preview_resync(
+    conn: sqlite3.Connection,
+    *,
+    ledgers: Iterable[Any],
+    routes: Sequence[dict],
+    accounts: Sequence[dict],
+    categories: Mapping[int, Category] | None,
+) -> dict:
+    """What `sync_rows(..., regate=True)` over every stored row would do under
+    `routes`, written nowhere.
+
+    `{"rows", "current", "would"}`: the stored rows, their bookings by ledger
+    and state now, and by ledger the entries it would `append` and `remove`,
+    the bookings it would record `held`, `excluded` or `legacy`, and the held
+    or excluded ones it would let go (`dropped`). Rows
+    waiting on a duplicate decision or an account, and rows of an undo, are
+    left out, as `_sync` leaves them.
+    """
+    ledgers = list(ledgers)
+    categories = categories or {}
+    by_account = {(a.get("source"), a.get("source_account")): a for a in accounts}
+    ids = [r[0] for r in conn.execute("SELECT id FROM money_transactions ORDER BY id")]
+    rows = _fetch_rows(conn, ids)
+    frozen = _frozen_rows(conn, ids)
+    existing = _fetch_bookings(conn, ids)
+    current: dict[str, dict[str, int]] = {}
+    would: dict[str, dict[str, int]] = {}
+    for bookings in existing.values():
+        for ledger, booking in bookings.items():
+            _count(current.setdefault(ledger, {}), booking["state"])
+    for row in rows:
+        flags = _json_list(row["review_flags_json"])
+        if row["id"] in frozen or "possible_duplicate" in flags or "unmapped_account" in flags:
+            continue
+        cls = _row_classification(row)
+        txn = _row_txn(row)
+        targets = target_ledgers(cls, routes, ledgers)
+        rule_tags = {str(tag).lower() for tag in _json_list(row["rule_tags_json"])}
+        account = by_account.get((row["source"], row["source_account"]))
+        mine = existing.get(row["id"], {})
+        desired = {route["ledger"]: route for route in targets.routes}
+        for ledger, route in desired.items():
+            state = mine[ledger]["state"] if ledger in mine else None
+            if state in ("diverged", "legacy"):
+                continue
+            gate = _booking_gate(conn, row, cls, txn, route, account, categories, rule_tags)
+            counts = would.setdefault(ledger, {})
+            if gate is None:
+                if state != "booked":
+                    _count(counts, "append")
+                continue
+            if state == "booked":
+                _count(counts, "remove")
+            if state != gate.state:
+                _count(counts, gate.state)
+        passed_over = set(targets.archived) | set(targets.missing)
+        for ledger, booking in mine.items():
+            if ledger in desired or ledger in passed_over:
+                continue
+            if booking["state"] == "booked":
+                _count(would.setdefault(ledger, {}), "remove")
+            elif booking["state"] in _UNWRITTEN_STATES:
+                _count(would.setdefault(ledger, {}), "dropped")
+    return {"rows": len(rows), "current": current, "would": would}
 
 
 def sync_batch(

@@ -2421,3 +2421,98 @@ class TestCategoriesConvertMonarch:
         assert rc == 2
         assert "Categories" in err
         assert config_store.get_category_map(patched_loader.db_path, "studio") == {}
+
+
+class TestMonarchSwitchAndBackfill:
+    """``istota money monarch switch-to-store`` and ``monarch backfill``."""
+
+    _FETCH = "istota.money.core.transactions.fetch_monarch_transactions"
+    _PAGES = "istota.money.core.importers.monarch_api._fetch_all_pages"
+    _CLIENT = "istota.money.core.importers.monarch_api._build_client"
+    _CARD = "160000000000000101"
+
+    def _payload(self, txn_id, when=None):
+        from datetime import date
+
+        return {
+            "id": txn_id, "date": when or date.today().isoformat(), "amount": -4.5,
+            "pending": False, "merchant": {"name": "Riverside Coffee"},
+            "plaidName": "RIVERSIDE COFFEE", "category": {"name": "Coffee Shops"},
+            "account": {"id": self._CARD, "displayName": "Everyday Card"},
+            "notes": "", "tags": [],
+        }
+
+    @pytest.fixture
+    def ready(self, import_ctx):
+        config_store.upsert_monarch_profile(import_ctx.db_path, "studio", ledger="studio")
+        config_store.add_tag_filter(import_ctx.db_path, "studio", "include", "Studio Work")
+        config_store.create_import_account(
+            import_ctx.db_path, source="monarch-api", source_account=self._CARD,
+            label="Everyday Card", ledgers={"household": "Liabilities:Example:Everyday"},
+        )
+        return import_ctx
+
+    def _switch(self, argv, payloads):
+        from datetime import date
+
+        with patch(self._FETCH) as fetch:
+            fetch.return_value = payloads
+            return _run([
+                "money", "monarch", "switch-to-store", "--user", "u1",
+                "--cutover", date.today().isoformat(), *argv,
+            ])
+
+    def test_dry_run_prints_the_plan_and_writes_nothing(self, ready):
+        rc, out, err = self._switch(["--dry-run"], [self._payload("m-1")])
+        assert rc == 0, err
+        plan = json.loads(out)
+        assert plan["ready"] is True
+        assert {r["ledger"] for r in plan["routes"]} == {"household", "studio"}
+        assert config_store.monarch_intake_mode(ready.db_path) == "profiles"
+
+    def test_apply_switches(self, ready):
+        rc, out, err = self._switch([], [self._payload("m-1")])
+        assert rc == 0, err
+        assert "STATE: updated monarch intake_mode=store" in out
+        assert config_store.monarch_intake_mode(ready.db_path) == "store"
+
+    def test_a_refused_apply_names_each_problem(self, ready):
+        other = {**self._payload("m-2"),
+                 "account": {"id": "160000000000000202", "displayName": "Studio Card"}}
+        rc, _, err = self._switch([], [other])
+        assert rc == 2
+        assert "Studio Card" in err
+        assert config_store.monarch_intake_mode(ready.db_path) == "profiles"
+
+    def test_a_future_cutover_is_refused(self, ready):
+        rc, _, err = _run([
+            "money", "monarch", "switch-to-store", "--user", "u1", "--cutover", "2999-01-01",
+        ])
+        assert rc == 2
+        assert "cutover" in err
+        assert config_store.monarch_intake_mode(ready.db_path) == "profiles"
+
+    def test_backfill_refuses_before_the_switch(self, ready):
+        rc, _, err = _run([
+            "money", "monarch", "backfill", "--user", "u1", "--since", "2025-01-01",
+        ])
+        assert rc == 2
+        assert "switch" in err
+
+    def test_backfill_runs_after_the_switch(self, ready):
+        self._switch([], [self._payload("m-1")])
+
+        async def pages(_client, start, end):
+            rows = [self._payload("b-1", "2025-01-20")]
+            return [r for r in rows if start.isoformat() <= r["date"] <= end.isoformat()]
+
+        with patch(self._CLIENT), patch(self._PAGES, side_effect=pages):
+            rc, out, err = _run([
+                "money", "monarch", "backfill", "--user", "u1",
+                "--since", "2025-01-01", "--until", "2025-02-15",
+            ])
+        assert rc == 0, err
+        result = json.loads(out)
+        assert result["status"] == "ok"
+        assert result["through"] == "2025-02-15"
+        assert [m["inserted"] for m in result["months"]] == [1, 0]

@@ -1587,6 +1587,23 @@ def _add_monarch(sub) -> None:
     tflist = tfs.add_parser("list")
     _add_profile_or_global(tflist)
 
+    sw = s.add_parser(
+        "switch-to-store",
+        help="Feed Monarch into the transaction store instead of the profiles; one way",
+    )
+    sw.add_argument("--user", "-u", required=True)
+    sw.add_argument("--cutover", help="The date the business ledgers book from; default today")
+    sw.add_argument("--household", help="The ledger that takes every transaction")
+    sw.add_argument("--dry-run", action="store_true",
+                    help="Print the plan and every failed check, writing nothing")
+
+    bf = s.add_parser(
+        "backfill", help="Fetch Monarch's history into the store, month by month",
+    )
+    bf.add_argument("--user", "-u", required=True)
+    bf.add_argument("--since", required=True, help="The first date to fetch")
+    bf.add_argument("--until", help="The last date to fetch; default today")
+
 
 def _add_profile_or_global(p: argparse.ArgumentParser) -> None:
     p.add_argument("--user", "-u", required=True)
@@ -1611,7 +1628,69 @@ def _monarch_dispatch(args, istota_config) -> int:
         return _monarch_category_map_dispatch(args, istota_config)
     if a == "tag-filter":
         return _monarch_tag_filter_dispatch(args, istota_config)
+    if a == "switch-to-store":
+        return _monarch_switch(args, istota_config)
+    if a == "backfill":
+        return _monarch_backfill(args, istota_config)
     return _print_error(f"unknown monarch action: {a}")
+
+
+def _monarch_ctx(istota_config, user_id: str):
+    """What `monarch_intake` takes: the user's paths, ledgers and Monarch secrets."""
+    from types import SimpleNamespace
+
+    from istota.money import load_user_secrets
+
+    user_ctx = _load_user_ctx(istota_config, user_id)
+    try:
+        secrets = load_user_secrets(user_id, istota_config) or None
+    except Exception:  # noqa: BLE001 - the fetch then says what is missing
+        secrets = None
+    return SimpleNamespace(
+        db_path=user_ctx.db_path, ledgers=list(user_ctx.ledgers), secrets=secrets,
+        framework_config=istota_config, active_user=user_id,
+    )
+
+
+def _monarch_switch(args, istota_config) -> int:
+    from istota.money import monarch_intake
+
+    ctx = _monarch_ctx(istota_config, args.user)
+    try:
+        result = monarch_intake.switch_to_store(
+            ctx, cutover=args.cutover, dry_run=args.dry_run, household=args.household,
+        )
+    except config_store.SwitchRefused as exc:
+        print("error: the switch was refused:", file=sys.stderr)
+        for problem in exc.problems:
+            print(f"  {problem['precondition']}: {problem['message']}", file=sys.stderr)
+        return 2
+    except monarch_intake.MonarchFetchFailed as exc:
+        return _print_error(str(exc))
+    if args.dry_run:
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+        return 0
+    resync = result["resync"]
+    _print_state(
+        "updated",
+        f"monarch intake_mode=store cutover={result['cutover']} "
+        f"household={result['household']} appended={resync['appended']} "
+        f"removed={resync['removed']} held={resync['held']} excluded={resync['excluded']}",
+    )
+    for ledger, errors in resync["failed"].items():
+        print(f"warning: {ledger} refused its entries: {'; '.join(errors)}", file=sys.stderr)
+    return 0
+
+
+def _monarch_backfill(args, istota_config) -> int:
+    from istota.money import monarch_intake
+
+    ctx = _monarch_ctx(istota_config, args.user)
+    result = monarch_intake.backfill(ctx, since=args.since, until=args.until)
+    print(json.dumps(result, indent=2, ensure_ascii=False))
+    if result["status"] != "ok":
+        return _print_error(result.get("error") or "the backfill stopped")
+    return 0
 
 
 def _monarch_profile_dispatch(args, istota_config) -> int:

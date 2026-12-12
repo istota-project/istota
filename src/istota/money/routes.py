@@ -2907,6 +2907,84 @@ async def api_config_monarch_put(
     return {"status": "ok"}
 
 
+@router.get("/config/monarch/intake")
+async def api_config_monarch_intake(user_ctx: UserContext = Depends(get_user_config)):
+    """Which path Monarch syncs take, the category conversion's state, and how
+    far the backfill has come."""
+    from istota.money import config_store, monarch_intake
+
+    def state() -> dict:
+        return {
+            "intake_mode": config_store.monarch_intake_mode(user_ctx.db_path),
+            "conversion": config_store.monarch_conversion_state(user_ctx.db_path),
+            "backfill_through": config_store.get_meta(
+                user_ctx.db_path, monarch_intake.BACKFILL_THROUGH,
+            ),
+        }
+
+    return {"status": "ok", **await asyncio.to_thread(state)}
+
+
+@router.post("/config/monarch/switch")
+async def api_config_monarch_switch(
+    request: Request,
+    user: dict = Depends(require_auth),
+    user_ctx: UserContext = Depends(get_user_config),
+    _csrf: None = Depends(verify_origin),
+):
+    """`{cutover?, dry_run?, household?}`: the switch to the store, or its plan.
+
+    One way: nothing here writes `intake_mode` back. 409 with `problems` for
+    a failed check, 409 while an import runs, 400 with `field` for a bad
+    value, 502 when Monarch did not answer.
+    """
+    from types import SimpleNamespace
+
+    from istota.money import config_store, intake_ops, monarch_intake
+    from istota.money._loader import load_user_secrets
+
+    body = await _read_body(request)
+    if body is _BODY_INVALID:
+        return _bad_body()
+    unknown = sorted(set(body) - {"cutover", "dry_run", "household"})
+    if unknown:
+        return _error(f"unknown keys: {unknown}", 400)
+    dry_run = body.get("dry_run", False)
+    if not isinstance(dry_run, bool):
+        return _error("dry_run must be a boolean", 400, field="dry_run")
+    household = body.get("household")
+    if household is not None and not isinstance(household, str):
+        return _error("household is a ledger's name", 400, field="household")
+    framework = _framework_config(request)
+
+    def run() -> dict:
+        try:
+            secrets = load_user_secrets(user["username"], framework) or None
+        except Exception:  # noqa: BLE001 - the fetch then says what is missing
+            secrets = None
+        ctx = SimpleNamespace(
+            db_path=user_ctx.db_path, ledgers=list(user_ctx.ledgers), secrets=secrets,
+            framework_config=framework, active_user=user["username"],
+        )
+        return monarch_intake.switch_to_store(
+            ctx, cutover=body.get("cutover"), dry_run=dry_run, household=household,
+        )
+
+    try:
+        result = await asyncio.to_thread(run)
+    except config_store.SwitchRefused as exc:
+        return _error(str(exc), 409, problems=exc.problems)
+    except intake_ops.ImportBusy as exc:
+        return _error(str(exc), 409)
+    except monarch_intake.MonarchFetchFailed as exc:
+        return _error(str(exc), 502)
+    except config_store.RulesNotMigratedError as exc:
+        return _error(str(exc), 409)
+    except ValueError as exc:
+        return _validation_error(exc)
+    return {"status": "ok", "result": result}
+
+
 @router.get("/config/monarch/profiles")
 async def api_config_monarch_profiles(
     user_ctx: UserContext = Depends(get_user_config),
