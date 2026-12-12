@@ -329,12 +329,18 @@ class TestInitDbRunsOncePerFile:
             assert "Traceback" not in err, err
         with sqlite3.connect(db_path) as conn:
             seeded = conn.execute(
-                "SELECT COUNT(*) FROM transaction_rules_v2 WHERE origin = 'seed'"
+                "SELECT COUNT(*) FROM transaction_rules_v2 "
+                "WHERE origin = 'seed' AND source = ''"
+            ).fetchone()[0]
+            fidelity = conn.execute(
+                "SELECT COUNT(*) FROM transaction_rules_v2 "
+                "WHERE origin = 'seed' AND source = ?", (cs.FIDELITY_SOURCE,),
             ).fetchone()[0]
             globals_ = conn.execute(
                 "SELECT COUNT(*) FROM monarch_profiles WHERE id = 0"
             ).fetchone()[0]
         assert seeded == len(MONARCH_CATEGORY_MAP)
+        assert fidelity == len(cs.fidelity_category_pairs())
         assert globals_ == 1
 
 
@@ -2054,9 +2060,14 @@ class TestTransactionRuleSeed:
         db_path = tmp_path / "money.db"
         cs.init_db(db_path)
         categories = {c["id"]: c for c in cs.list_categories(db_path)}
-        assert len(categories) == len(set(MONARCH_CATEGORY_MAP.values()))
+        # The Fidelity seed adds the accounts the Monarch map lacks.
+        accounts = {c["account"] for c in categories.values()}
+        assert accounts == (
+            set(MONARCH_CATEGORY_MAP.values())
+            | {p["account"] for p in cs.fidelity_category_pairs()}
+        )
         assert {c["origin"] for c in categories.values()} == {"seed"}
-        seeded = cs.list_transaction_rules(db_path, origin="seed")
+        seeded = cs.list_transaction_rules(db_path, origin="seed", source="")
         assert len(seeded) == len(MONARCH_CATEGORY_MAP)
         for rule in seeded:
             (condition,) = rule["conditions"]
@@ -3734,3 +3745,450 @@ class TestReferencedCategoriesAndTags:
                 "actions_json, created_at, updated_at) VALUES ('[]', 'k', 'not json', '', '')",
             )
         assert cs.delete_category(db_path, category["id"]) is True
+
+
+# =============================================================================
+# Ledger routes and import accounts
+# =============================================================================
+
+
+HOUSEHOLD_ALL = {"ledger": "Household", "takes": "all"}
+STUDIO_TAGGED = {
+    "ledger": "Studio", "takes": "tagged", "tag": "business",
+    "default_contra": "Equity:Owner-Contributions",
+}
+
+
+def routes_db(tmp_path):
+    """A fresh money.db: the seed gives it the `business` tag routes name."""
+    db_path = tmp_path / "money.db"
+    cs.init_db(db_path)
+    return db_path
+
+
+class TestLedgerRoutes:
+    def test_a_fresh_database_has_no_routes(self, tmp_path):
+        assert cs.list_ledger_routes(routes_db(tmp_path)) == []
+
+    def test_replace_stores_the_list_in_order_with_defaults(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        stored = cs.replace_ledger_routes(db_path, [HOUSEHOLD_ALL, STUDIO_TAGGED])
+        assert stored == [
+            {"ledger": "household", "takes": "all", "tag": "",
+             "default_contra": "", "hold_model_routing": True},
+            {"ledger": "studio", "takes": "tagged", "tag": "business",
+             "default_contra": "Equity:Owner-Contributions",
+             "hold_model_routing": True},
+        ]
+        assert cs.list_ledger_routes(db_path) == stored
+
+    def test_replace_is_the_whole_list(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        cs.replace_ledger_routes(db_path, [HOUSEHOLD_ALL, STUDIO_TAGGED])
+        cs.replace_ledger_routes(
+            db_path, [{**STUDIO_TAGGED, "hold_model_routing": False}, HOUSEHOLD_ALL],
+        )
+        listed = cs.list_ledger_routes(db_path)
+        assert [r["ledger"] for r in listed] == ["studio", "household"]
+        assert listed[0]["hold_model_routing"] is False
+        assert cs.replace_ledger_routes(db_path, []) == []
+        assert cs.list_ledger_routes(db_path) == []
+
+    @pytest.mark.parametrize("routes, field", [
+        ([{**STUDIO_TAGGED, "tag": ""}], "routes[0].tag"),
+        ([{k: v for k, v in STUDIO_TAGGED.items() if k != "tag"}], "routes[0].tag"),
+        ([{**STUDIO_TAGGED, "default_contra": ""}], "routes[0].default_contra"),
+        ([{**STUDIO_TAGGED, "tag": "nosuchtag"}], "routes[0].tag"),
+        ([{**HOUSEHOLD_ALL, "tag": "business"}], "routes[0].tag"),
+        ([HOUSEHOLD_ALL, {**HOUSEHOLD_ALL, "ledger": "HOUSEHOLD"}], "routes[1].ledger"),
+        ([{**HOUSEHOLD_ALL, "takes": "some"}], "routes[0].takes"),
+        ([{**HOUSEHOLD_ALL, "ledger": ""}], "routes[0].ledger"),
+        ([{**HOUSEHOLD_ALL, "default_contra": "not an account"}],
+         "routes[0].default_contra"),
+        ([{**STUDIO_TAGGED, "hold_model_routing": "false"}],
+         "routes[0].hold_model_routing"),
+        ([{**HOUSEHOLD_ALL, "sort": 3}], "routes[0]"),
+        (["household"], "routes[0]"),
+    ])
+    def test_a_bad_route_is_refused_with_its_path_and_nothing_is_written(
+        self, tmp_path, routes, field,
+    ):
+        db_path = routes_db(tmp_path)
+        cs.replace_ledger_routes(db_path, [HOUSEHOLD_ALL])
+        with pytest.raises(ValueError) as exc:
+            cs.replace_ledger_routes(db_path, routes)
+        assert exc.value.field == field
+        assert [r["ledger"] for r in cs.list_ledger_routes(db_path)] == ["household"]
+
+    def test_the_list_itself_must_be_a_list(self, tmp_path):
+        with pytest.raises(ValueError) as exc:
+            cs.replace_ledger_routes(routes_db(tmp_path), {"ledger": "household"})
+        assert exc.value.field == "routes"
+
+    def test_an_archived_tag_still_routes(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        business = next(t for t in cs.list_tags(db_path) if t["name"] == "business")
+        cs.update_tag(db_path, business["id"], archived=True)
+        assert cs.replace_ledger_routes(db_path, [STUDIO_TAGGED])[0]["tag"] == "business"
+
+    def test_known_ledgers_refuse_a_new_ledger_and_keep_a_stored_one(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        cs.replace_ledger_routes(db_path, [HOUSEHOLD_ALL, STUDIO_TAGGED])
+        with pytest.raises(ValueError) as exc:
+            cs.replace_ledger_routes(
+                db_path, [HOUSEHOLD_ALL, {**STUDIO_TAGGED, "ledger": "elsewhere"}],
+                known_ledgers=["Household"],
+            )
+        assert exc.value.field == "routes[1].ledger"
+        # Studio is gone from the user's ledgers but already routed: editing
+        # another route must not force it out of the list.
+        stored = cs.replace_ledger_routes(
+            db_path, [{**HOUSEHOLD_ALL, "default_contra": "Assets:Bank:Checking"},
+                      STUDIO_TAGGED],
+            known_ledgers=["Household"],
+        )
+        assert [r["ledger"] for r in stored] == ["household", "studio"]
+
+    def test_a_tag_a_route_names_cannot_be_deleted_or_renamed(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        cs.replace_ledger_routes(db_path, [STUDIO_TAGGED])
+        business = next(t for t in cs.list_tags(db_path) if t["name"] == "business")
+        with pytest.raises(cs.InUseError) as exc:
+            cs.delete_tag(db_path, business["id"])
+        assert exc.value.ledgers == ["studio"]
+        assert exc.value.rule_ids == []
+        assert str(exc.value) == "used by the studio ledger route"
+        with pytest.raises(cs.InUseError):
+            cs.update_tag(db_path, business["id"], name="biz")
+        assert cs.update_tag(db_path, business["id"], color="info")["color"] == "info"
+
+
+CARD = "Everyday Card (Example Bank)"
+
+
+def import_account(**overrides):
+    fields = {
+        "source": "fidelity-fullview-csv",
+        "source_account": CARD,
+        "label": "Everyday card",
+        "ledgers": {"Household": "Liabilities:Example:Everyday"},
+    }
+    fields.update(overrides)
+    return fields
+
+
+class TestImportAccounts:
+    def test_create_read_update_delete(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        created = cs.create_import_account(db_path, **import_account(
+            starts_on="2026-12-01", monarch_account="Everyday Card",
+        ))
+        assert created == {
+            "id": created["id"],
+            "source": "fidelity-fullview-csv",
+            "source_account": CARD,
+            "label": "Everyday card",
+            "starts_on": "2026-12-01",
+            "monarch_account": "Everyday Card",
+            "enabled": True,
+            "ledgers": {"household": "Liabilities:Example:Everyday"},
+        }
+        assert cs.get_import_account(db_path, created["id"]) == created
+        assert cs.list_import_accounts(db_path) == [created]
+
+        # A merge: `ledgers` absent keeps the map, present replaces it whole.
+        renamed = cs.update_import_account(db_path, created["id"], label="Card")
+        assert renamed["label"] == "Card"
+        assert renamed["ledgers"] == created["ledgers"]
+        remapped = cs.update_import_account(db_path, created["id"], ledgers={
+            "studio": "Equity:Owner-Contributions",
+        })
+        assert remapped["ledgers"] == {"studio": "Equity:Owner-Contributions"}
+
+        assert cs.delete_import_account(db_path, created["id"]) is True
+        assert cs.delete_import_account(db_path, created["id"]) is False
+        assert cs.list_import_accounts(db_path) == []
+        with sqlite3.connect(db_path) as conn:
+            assert conn.execute(
+                "SELECT COUNT(*) FROM import_account_ledgers",
+            ).fetchone()[0] == 0
+
+    def test_an_unknown_id_reads_as_absent(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        assert cs.get_import_account(db_path, 9) is None
+        assert cs.update_import_account(db_path, 9, label="x") is None
+        assert cs.delete_import_account(db_path, 9) is False
+
+    def test_the_source_account_is_kept_verbatim(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        created = cs.create_import_account(
+            db_path, **import_account(source_account="Card  (Two Spaces Bank)"),
+        )
+        assert created["source_account"] == "Card  (Two Spaces Bank)"
+
+    def test_defaults(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        created = cs.create_import_account(
+            db_path, source="fidelity-fullview-csv", source_account=CARD,
+        )
+        assert (created["label"], created["starts_on"], created["monarch_account"],
+                created["enabled"], created["ledgers"]) == ("", None, "", True, {})
+
+    def test_a_duplicate_source_account_is_refused_naming_the_id(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        first = cs.create_import_account(db_path, **import_account())
+        with pytest.raises(ValueError, match=f"id {first['id']}") as exc:
+            cs.create_import_account(db_path, **import_account(label="again"))
+        assert exc.value.field == "source_account"
+        # The same string under another source is another account.
+        cs.create_import_account(db_path, **import_account(source="monarch-csv"))
+
+    @pytest.mark.parametrize("overrides, field", [
+        ({"source": "fidelity-positions-csv"}, "source"),
+        ({"source": "monarch-api"}, "source"),
+        ({"source": "nosuch"}, "source"),
+        ({"source_account": "  "}, "source_account"),
+        ({"source_account": "two\nlines"}, "source_account"),
+        ({"label": "a\nb"}, "label"),
+        ({"starts_on": "12/01/2026"}, "starts_on"),
+        ({"starts_on": "2026-02-30"}, "starts_on"),
+        ({"starts_on": 20261201}, "starts_on"),
+        ({"monarch_account": "Everyday Card"}, "monarch_account"),
+        ({"enabled": "yes"}, "enabled"),
+        ({"ledgers": ["Household"]}, "ledgers"),
+        ({"ledgers": {"Household": "not an account"}}, "ledgers.household"),
+        ({"ledgers": {"": "Assets:Bank"}}, "ledgers"),
+        ({"ledgers": {"Household": "Assets:A", "HOUSEHOLD": "Assets:B"}},
+         "ledgers.household"),
+        ({"nosuch": 1}, None),
+    ])
+    def test_a_bad_field_is_refused_with_its_path(self, tmp_path, overrides, field):
+        db_path = routes_db(tmp_path)
+        with pytest.raises(ValueError) as exc:
+            cs.create_import_account(db_path, **import_account(**overrides))
+        assert getattr(exc.value, "field", None) == field
+        assert cs.list_import_accounts(db_path) == []
+
+    def test_two_accounts_cannot_replace_one_monarch_account(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        cs.create_import_account(db_path, **import_account(
+            starts_on="2026-12-01", monarch_account="Everyday Card",
+        ))
+        with pytest.raises(ValueError) as exc:
+            cs.create_import_account(db_path, **import_account(
+                source_account="Other Card (Example Bank)",
+                starts_on="2026-11-01", monarch_account="Everyday Card",
+            ))
+        assert exc.value.field == "monarch_account"
+
+    def test_an_update_is_validated_whole(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        created = cs.create_import_account(db_path, **import_account(
+            starts_on="2026-12-01", monarch_account="Everyday Card",
+        ))
+        with pytest.raises(ValueError) as exc:
+            cs.update_import_account(db_path, created["id"], starts_on=None)
+        assert exc.value.field == "monarch_account"
+        with pytest.raises(ValueError):
+            cs.update_import_account(db_path, created["id"], nosuch=1)
+        assert cs.get_import_account(db_path, created["id"]) == created
+
+    def test_known_ledgers_refuse_a_new_ledger_and_keep_a_stored_one(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        with pytest.raises(ValueError) as exc:
+            cs.create_import_account(
+                db_path, **import_account(ledgers={"Elsewhere": "Assets:Bank"}),
+                known_ledgers=["Household"],
+            )
+        assert exc.value.field == "ledgers.elsewhere"
+        created = cs.create_import_account(
+            db_path, **import_account(ledgers={
+                "Household": "Liabilities:Example:Everyday",
+                "Studio": "Equity:Owner-Contributions",
+            }),
+            known_ledgers=["Household", "Studio"],
+        )
+        updated = cs.update_import_account(
+            db_path, created["id"], known_ledgers=["Household"], ledgers={
+                "household": "Liabilities:Example:Other",
+                "studio": "Equity:Owner-Contributions",
+            },
+        )
+        assert updated["ledgers"]["household"] == "Liabilities:Example:Other"
+        with pytest.raises(ValueError):
+            cs.update_import_account(
+                db_path, created["id"], known_ledgers=["Household"], ledgers={
+                    "studio": "Equity:Changed",
+                },
+            )
+
+    def test_list_filters_by_source(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        cs.create_import_account(db_path, **import_account())
+        cs.create_import_account(db_path, **import_account(source="monarch-csv"))
+        assert [a["source"] for a in cs.list_import_accounts(
+            db_path, source="monarch-csv",
+        )] == ["monarch-csv"]
+
+    def test_monarch_cutovers_name_only_enabled_accounts_that_replace_one(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        cs.create_import_account(db_path, **import_account(
+            starts_on="2026-12-01", monarch_account="Everyday Card",
+        ))
+        cs.create_import_account(db_path, **import_account(
+            source_account="Joint Checking (Example Bank)",
+            starts_on="2026-11-15", monarch_account="Joint Checking", enabled=False,
+        ))
+        cs.create_import_account(db_path, **import_account(
+            source_account="Studio Card (Other Bank)", starts_on="2026-10-01",
+        ))
+        assert cs.monarch_cutovers(db_path) == {"Everyday Card": "2026-12-01"}
+
+
+class TestFidelityCategorySeed:
+    def _fidelity_rules(self, db_path):
+        return [
+            r for r in cs.list_transaction_rules(db_path, origin="seed")
+            if r["source"] == cs.FIDELITY_SOURCE
+        ]
+
+    def test_the_shipped_file_holds_unique_pairs_of_valid_accounts(self):
+        pairs = cs.fidelity_category_pairs()
+        assert len(pairs) >= 40
+        keys = [(p["category"].lower(), p["subcategory"].lower()) for p in pairs]
+        assert len(set(keys)) == len(keys)
+        for pair in pairs:
+            assert set(pair) == {"category", "subcategory", "account"}
+            assert pair["category"].strip() and pair["subcategory"].strip()
+            assert cs._is_account(pair["account"]), pair["account"]
+
+    def test_the_shipped_file_reuses_the_monarch_accounts_where_they_match(self):
+        accounts = {
+            (p["category"], p["subcategory"]): p["account"]
+            for p in cs.fidelity_category_pairs()
+        }
+        assert accounts[("Food & Dining", "Groceries")] == MONARCH_CATEGORY_MAP["Groceries"]
+        assert accounts[("Income", "Paycheck")] == MONARCH_CATEGORY_MAP["Paycheck"]
+        # Transfers book to the clearing account, both legs netting to zero.
+        assert accounts[("Transfer", "Credit Card Payment")] == "Equity:Transfers"
+        shared = set(accounts.values()) & set(MONARCH_CATEGORY_MAP.values())
+        assert len(shared) >= 25
+
+    def test_a_fresh_database_seeds_one_category_rule_per_pair(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        pairs = {
+            (p["category"], p["subcategory"]): p["account"]
+            for p in cs.fidelity_category_pairs()
+        }
+        categories = {c["id"]: c for c in cs.list_categories(db_path)}
+        rules = self._fidelity_rules(db_path)
+        assert len(rules) == len(pairs)
+        for rule in rules:
+            assert (rule["priority"], rule["origin"]) == (900, "seed")
+            category, subcategory = rule["conditions"]
+            assert (category["field"], category["op"]) == ("category", "iexact")
+            assert (subcategory["field"], subcategory["op"]) == ("subcategory", "iexact")
+            (action,) = rule["actions"]
+            assert action["type"] == "category"
+            assert categories[action["category_id"]]["account"] == (
+                pairs[(category["value"], subcategory["value"])]
+            )
+        assert cs.get_meta(db_path, cs._FIDELITY_SEED_SENTINEL) is not None
+
+    def test_the_seed_reuses_the_monarch_seeds_categories(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        accounts = [c["account"] for c in cs.list_categories(db_path)]
+        assert len(accounts) == len(set(accounts))
+        monarch_groceries = next(
+            r for r in cs.list_transaction_rules(db_path, origin="seed")
+            if r["source"] == "" and r["conditions"][0]["value"] == "Groceries"
+        )
+        fidelity_groceries = next(
+            r for r in self._fidelity_rules(db_path)
+            if r["conditions"][1]["value"] == "Groceries"
+        )
+        assert fidelity_groceries["actions"] == monarch_groceries["actions"]
+
+    def test_a_seeded_rule_classifies_a_fidelity_row(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        stored = cs.load_rules_for_run(db_path, "", cs.FIDELITY_SOURCE)
+        compiled, dropped = rule_engine.compile_rules_v2_reporting(stored)
+        assert dropped == []
+        txn = NormalizedTransaction(
+            date=date(2026, 12, 10), amount=Decimal("-12.34"),
+            payee="Corner Bakery Example", description="Corner Bakery Example",
+            category="FOOD & DINING", subcategory="groceries", txn_type="expense",
+            account_name=CARD,
+        )
+        cls = rule_engine.classify(
+            txn, rule_engine.rules_v2_in_scope(compiled, cs.FIDELITY_SOURCE),
+        )
+        groceries = next(
+            c for c in cs.list_categories(db_path)
+            if c["account"] == "Expenses:Food:Groceries"
+        )
+        assert cls.category_id == groceries["id"]
+        # The seed is scoped to its source: a Monarch row is untouched by it.
+        monarch = cs.load_rules_for_run(db_path, "", "monarch-api")
+        assert all(r.source != cs.FIDELITY_SOURCE for r in monarch)
+
+    def test_a_deleted_seed_rule_stays_deleted(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        victim = self._fidelity_rules(db_path)[0]
+        assert cs.delete_transaction_rule(db_path, victim["id"]) is True
+        cs._INITIALISED.clear()
+        cs.init_db(db_path)
+        assert victim["id"] not in [r["id"] for r in self._fidelity_rules(db_path)]
+
+    def _forget_the_seed(self, db_path):
+        with sqlite3.connect(db_path) as conn:
+            conn.execute(
+                "DELETE FROM transaction_rules_v2 WHERE source = ?", (cs.FIDELITY_SOURCE,),
+            )
+            conn.execute(
+                "DELETE FROM schema_meta WHERE key = ?", (cs._FIDELITY_SEED_SENTINEL,),
+            )
+            conn.commit()
+
+    def test_an_existing_database_is_seeded_once_on_upgrade(self, tmp_path):
+        """A database from before this seed has the Monarch seed and no sentinel."""
+        db_path = routes_db(tmp_path)
+        self._forget_the_seed(db_path)
+        before = len(cs.list_categories(db_path))
+        cs._INITIALISED.clear()
+        cs.init_db(db_path)
+        assert len(self._fidelity_rules(db_path)) == len(cs.fidelity_category_pairs())
+        assert len(cs.list_categories(db_path)) == before
+        cs._INITIALISED.clear()
+        cs.init_db(db_path)
+        assert len(self._fidelity_rules(db_path)) == len(cs.fidelity_category_pairs())
+
+    def test_a_pair_a_user_rule_already_covers_is_left_to_that_rule(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        self._forget_the_seed(db_path)
+        mine = cs.create_transaction_rule(
+            db_path, source=cs.FIDELITY_SOURCE,
+            conditions=[
+                {"field": "category", "op": "iexact", "value": "Food & Dining"},
+                {"field": "subcategory", "op": "iexact", "value": "Groceries"},
+            ],
+            actions=[{"type": "tags", "add": ["household"]}],
+        )
+        cs._INITIALISED.clear()
+        cs.init_db(db_path)
+        assert len(self._fidelity_rules(db_path)) == len(cs.fidelity_category_pairs()) - 1
+        assert cs.get_transaction_rule(db_path, mine["id"]) == mine
+
+    def test_a_failed_seed_leaves_nothing_and_retries(self, tmp_path, monkeypatch):
+        db_path = tmp_path / "money.db"
+
+        def broken():
+            raise RuntimeError("unreadable")
+
+        monkeypatch.setattr(cs, "fidelity_category_pairs", broken)
+        cs.init_db(db_path)
+        assert self._fidelity_rules(db_path) == []
+        assert cs.get_meta(db_path, cs._FIDELITY_SEED_SENTINEL) is None
+        monkeypatch.undo()
+        cs.init_db(db_path)
+        assert len(self._fidelity_rules(db_path)) == len(cs.fidelity_category_pairs())

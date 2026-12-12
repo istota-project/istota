@@ -3412,7 +3412,8 @@ def _validation_error(exc: ValueError) -> JSONResponse:
 
 
 def _in_use(exc) -> JSONResponse:
-    return _error(str(exc), 409, rule_ids=exc.rule_ids)
+    extra = {"ledgers": exc.ledgers} if exc.ledgers else {}
+    return _error(str(exc), 409, rule_ids=exc.rule_ids, **extra)
 
 
 _DUPLICATE_CATEGORY = "a category with this group and name already exists"
@@ -3631,6 +3632,175 @@ async def api_tags_delete(
         removed = config_store.delete_tag(user_ctx.db_path, tag_id)
     except config_store.InUseError as exc:
         return _in_use(exc)
+    return {"status": "ok", "removed": removed}
+
+
+# ---------------------------------------------------------------------------
+# Ledger routes and import accounts
+# ---------------------------------------------------------------------------
+
+
+def _ledger_keys(user_ctx: UserContext) -> list[str]:
+    return [entry["name"].lower() for entry in user_ctx.ledgers]
+
+
+def _ledger_routes_view(user_ctx: UserContext) -> dict:
+    """The stored routes, each marked when its ledger or its tag went away.
+
+    With no routes stored the first ledger takes everything, and
+    ``default_route`` says so; it is ``None`` once any route is stored.
+    """
+    from istota.money import config_store
+
+    routes = config_store.list_ledger_routes(user_ctx.db_path)
+    known = set(_ledger_keys(user_ctx))
+    archived = {
+        t["name"] for t in config_store.list_tags(user_ctx.db_path) if t["archived"]
+    }
+    default_route = None
+    if not routes and user_ctx.ledgers:
+        default_route = {
+            "ledger": _ledger_keys(user_ctx)[0], "takes": "all", "tag": "",
+            "default_contra": "", "hold_model_routing": True,
+        }
+    return {
+        "status": "ok",
+        "routes": [
+            {**route, "missing": route["ledger"] not in known,
+             "tag_archived": route["tag"] in archived}
+            for route in routes
+        ],
+        "default_route": default_route,
+    }
+
+
+@router.get("/config/ledger-routes")
+async def api_ledger_routes(user_ctx: UserContext = Depends(get_user_config)):
+    return _ledger_routes_view(user_ctx)
+
+
+@router.put("/config/ledger-routes")
+async def api_ledger_routes_replace(
+    request: Request,
+    user_ctx: UserContext = Depends(get_user_config),
+    _csrf: None = Depends(verify_origin),
+):
+    """Replace the whole route list: ``{"routes": [...]}``, in order."""
+    from istota.money import config_store
+
+    body = await _read_body(request)
+    if body is _BODY_INVALID:
+        return _bad_body()
+    refused = _reject_unknown_rule_keys(body, ("routes",))
+    if refused is not None:
+        return refused
+    if "routes" not in body:
+        return _error("routes is required", 400, field="routes")
+    try:
+        config_store.replace_ledger_routes(
+            user_ctx.db_path, body["routes"], known_ledgers=_ledger_keys(user_ctx),
+        )
+    except ValueError as exc:
+        return _validation_error(exc)
+    return _ledger_routes_view(user_ctx)
+
+
+def _import_account_view(account: dict, known: set[str]) -> dict:
+    return {
+        **account,
+        "missing_ledgers": [name for name in account["ledgers"] if name not in known],
+    }
+
+
+_DUPLICATE_IMPORT_ACCOUNT = "this source account is already mapped"
+
+
+@router.get("/config/import-accounts")
+async def api_import_accounts(
+    source: str | None = None,
+    user_ctx: UserContext = Depends(get_user_config),
+):
+    from istota.money import config_store
+
+    known = set(_ledger_keys(user_ctx))
+    return {
+        "status": "ok",
+        "import_accounts": [
+            _import_account_view(account, known)
+            for account in config_store.list_import_accounts(
+                user_ctx.db_path, source=source,
+            )
+        ],
+    }
+
+
+@router.post("/config/import-accounts")
+async def api_import_accounts_create(
+    request: Request,
+    user_ctx: UserContext = Depends(get_user_config),
+    _csrf: None = Depends(verify_origin),
+):
+    from istota.money import config_store
+
+    body = await _read_body(request)
+    if body is _BODY_INVALID:
+        return _bad_body()
+    refused = _reject_unknown_rule_keys(body, config_store.IMPORT_ACCOUNT_FIELDS)
+    if refused is not None:
+        return refused
+    known = _ledger_keys(user_ctx)
+    try:
+        account = config_store.create_import_account(
+            user_ctx.db_path, known_ledgers=known, **body,
+        )
+    except sqlite3.IntegrityError:
+        # The uniqueness check and the insert race across processes.
+        return _error(_DUPLICATE_IMPORT_ACCOUNT, 400, field="source_account")
+    except ValueError as exc:
+        return _validation_error(exc)
+    return {"status": "ok", "import_account": _import_account_view(account, set(known))}
+
+
+@router.put("/config/import-accounts/{account_id}")
+async def api_import_accounts_update(
+    account_id: int,
+    request: Request,
+    user_ctx: UserContext = Depends(get_user_config),
+    _csrf: None = Depends(verify_origin),
+):
+    """Merge a change onto an import account. ``ledgers`` replaces the whole map."""
+    from istota.money import config_store
+
+    body = await _read_body(request)
+    if body is _BODY_INVALID:
+        return _bad_body()
+    refused = _reject_unknown_rule_keys(body, config_store.IMPORT_ACCOUNT_FIELDS)
+    if refused is not None:
+        return refused
+    known = _ledger_keys(user_ctx)
+    try:
+        account = config_store.update_import_account(
+            user_ctx.db_path, account_id, known_ledgers=known, **body,
+        )
+    except sqlite3.IntegrityError:
+        return _error(_DUPLICATE_IMPORT_ACCOUNT, 400, field="source_account")
+    except ValueError as exc:
+        return _validation_error(exc)
+    if account is None:
+        return _error(f"import account {account_id} not found", 404)
+    return {"status": "ok", "import_account": _import_account_view(account, set(known))}
+
+
+@router.delete("/config/import-accounts/{account_id}")
+async def api_import_accounts_delete(
+    account_id: int,
+    user_ctx: UserContext = Depends(get_user_config),
+    _csrf: None = Depends(verify_origin),
+):
+    """Delete an import account. A missing id is ``removed: false``, not a 404."""
+    from istota.money import config_store
+
+    removed = config_store.delete_import_account(user_ctx.db_path, account_id)
     return {"status": "ok", "removed": removed}
 
 
