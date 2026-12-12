@@ -26,6 +26,7 @@ from fastapi.routing import APIRoute
 from istota.money._loader import UserNotFoundError, resolve_for_user
 from istota.money.cli import UserContext
 from istota.money.config_store import FILING_STATUS_LABELS, FILING_STATUSES
+from istota.money.core.categories import CATEGORY_FIELDS, TAG_FIELDS
 from istota.money.core.tax_data import load_tax_rates
 from istota.money.invoice_files import (
     DEFAULT_INVOICE_OUTPUT,
@@ -3444,6 +3445,9 @@ async def api_categories_create(
     body = await _read_body(request)
     if body is _BODY_INVALID:
         return _bad_body()
+    refused = _reject_unknown_rule_keys(body, CATEGORY_FIELDS)
+    if refused is not None:
+        return refused
     try:
         category = config_store.create_category(user_ctx.db_path, **body)
     except sqlite3.IntegrityError:
@@ -3468,6 +3472,9 @@ async def api_categories_update(
     body = await _read_body(request)
     if body is _BODY_INVALID:
         return _bad_body()
+    refused = _reject_unknown_rule_keys(body, CATEGORY_FIELDS)
+    if refused is not None:
+        return refused
     try:
         category = config_store.update_category(user_ctx.db_path, category_id, **body)
     except sqlite3.IntegrityError:
@@ -3570,6 +3577,9 @@ async def api_tags_create(
     body = await _read_body(request)
     if body is _BODY_INVALID:
         return _bad_body()
+    refused = _reject_unknown_rule_keys(body, TAG_FIELDS)
+    if refused is not None:
+        return refused
     try:
         tag = config_store.create_tag(user_ctx.db_path, **body)
     except sqlite3.IntegrityError:
@@ -3592,6 +3602,9 @@ async def api_tags_update(
     body = await _read_body(request)
     if body is _BODY_INVALID:
         return _bad_body()
+    refused = _reject_unknown_rule_keys(body, TAG_FIELDS)
+    if refused is not None:
+        return refused
     try:
         tag = config_store.update_tag(user_ctx.db_path, tag_id, **body)
     except config_store.InUseError as exc:

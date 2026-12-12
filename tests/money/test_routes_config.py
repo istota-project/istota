@@ -1963,6 +1963,16 @@ class TestTagRoutes:
             "status": "ok", "removed": True,
         }
 
+    def test_a_key_the_store_does_not_take_is_a_400_not_a_500(self, client):
+        """The store is called as f(db_path, **body)."""
+        assert client.post(TAGS, json={"name": "a", "db_path": "x"}).status_code == 400
+        tag = client.post(TAGS, json={"name": "b"}).json()["tag"]
+        assert client.put(f"{TAGS}/{tag['id']}", json={"tag_id": 3}).status_code == 400
+        assert client.post(CATEGORIES, json={**SOFTWARE, "db_path": "x"}).status_code == 400
+        category = client.post(CATEGORIES, json=SOFTWARE).json()["category"]
+        resp = client.put(f"{CATEGORIES}/{category['id']}", json={"category_id": 3})
+        assert resp.status_code == 400
+
     def test_a_bad_name_is_a_400_naming_the_field(self, client):
         resp = client.post(TAGS, json={"name": "two words"})
         assert resp.status_code == 400
