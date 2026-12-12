@@ -62,6 +62,32 @@ class SearchResult:
 # Embedding helpers (lazy-loaded)
 # ---------------------------------------------------------------------------
 
+EMBEDDING_MODEL = "all-MiniLM-L6-v2"
+
+
+def _quiet_model_libraries():
+    """Turn off the Hub's and transformers' progress bars and warnings.
+
+    `memory_search` runs in a fresh process per call, so whatever the load
+    prints reaches the model as tool output, about 30 KB of it (ISSUE-1277). A
+    failed load still raises, and `_get_model` logs that itself. The switches
+    are process-wide, so the daemon's log loses these libraries' warnings too;
+    nothing else in the daemon uses either library. Best effort: a library that
+    moved these switches costs noise, never the load.
+    """
+    try:
+        from huggingface_hub.utils import disable_progress_bars
+        from huggingface_hub.utils import logging as hub_logging
+        from transformers.utils import logging as transformers_logging
+
+        disable_progress_bars()
+        hub_logging.set_verbosity_error()
+        transformers_logging.disable_progress_bar()
+        transformers_logging.set_verbosity_error()
+    except Exception as e:
+        logger.debug("Could not quiet the embedding model's libraries: %s", e)
+
+
 def _get_model():
     """Load sentence-transformers model on first call. Returns None if unavailable.
 
@@ -96,8 +122,23 @@ def _get_model():
         logger.info("Loading embedding model (first use; other callers wait here)")
         try:
             from sentence_transformers import SentenceTransformer
-            _model = SentenceTransformer("all-MiniLM-L6-v2")
-            logger.info("Loaded embedding model: all-MiniLM-L6-v2")
+            _quiet_model_libraries()
+            # A cached copy needs no request, and so draws no server warning.
+            # On a miss the attempt also warns that it is building a model with
+            # mean pooling, which it then discards for the download.
+            st_logger = logging.getLogger("sentence_transformers")
+            st_level = st_logger.level
+            st_logger.setLevel(logging.ERROR)
+            try:
+                _model = SentenceTransformer(EMBEDDING_MODEL, local_files_only=True)
+            except OSError as e:
+                logger.info("Embedding model not in the local cache, downloading: %s", e)
+                _model = None
+            finally:
+                st_logger.setLevel(st_level)
+            if _model is None:
+                _model = SentenceTransformer(EMBEDDING_MODEL)
+            logger.info("Loaded embedding model: %s", EMBEDDING_MODEL)
             return _model
         except ImportError:
             logger.warning("sentence-transformers not installed, vector search unavailable")
@@ -112,7 +153,7 @@ def embed_text(text: str) -> list[float] | None:
     model = _get_model()
     if model is None:
         return None
-    embedding = model.encode(text, normalize_embeddings=True)
+    embedding = model.encode(text, normalize_embeddings=True, show_progress_bar=False)
     return embedding.tolist()
 
 
@@ -123,7 +164,7 @@ def embed_batch(texts: list[str]) -> list[list[float]] | None:
     model = _get_model()
     if model is None:
         return None
-    embeddings = model.encode(texts, normalize_embeddings=True)
+    embeddings = model.encode(texts, normalize_embeddings=True, show_progress_bar=False)
     return [e.tolist() for e in embeddings]
 
 
