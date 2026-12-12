@@ -1026,6 +1026,124 @@ def v1_to_v2(rule: Rule, *, category_id: int | None = None) -> dict:
     }
 
 
+def to_rule_v2(fields: dict) -> RuleV2:
+    """A stored or `v1_to_v2` / `validate_rule_v2` dict as the engine's `RuleV2`."""
+    return RuleV2(
+        id=fields["id"],
+        name=fields["name"],
+        source=fields["source"],
+        priority=fields["priority"],
+        enabled=bool(fields["enabled"]),
+        origin=fields["origin"],
+        note=fields["note"],
+        conditions=tuple(
+            Condition(c.get("field"), c.get("op"), c.get("value"))
+            if isinstance(c, dict) else c
+            for c in fields["conditions"]
+        ),
+        actions=tuple(fields["actions"]),
+    )
+
+
+# -----------------------------------------------------------------------------
+# The v1 bridge
+# -----------------------------------------------------------------------------
+#
+# Temporary, for the callers that still speak v1 until they move: the import
+# paths' `resolve` (Stage 4 of the rules-v2 spec) and the CLI and skill rule
+# verbs (Stage 5). Remove with them.
+
+
+def rule_v1_fields_to_v2(fields: dict) -> dict:
+    """v1-shaped write fields as v2 write fields, validated the v1 way first."""
+    clean = validate_rule_fields(fields)
+    converted = v1_to_v2(Rule(id=0, **clean))
+    del converted["id"]
+    return converted
+
+
+def _v1_condition(condition: Any) -> tuple[str, str, str] | None:
+    if isinstance(condition, Condition):
+        field_name, op, value = condition.field, condition.op, condition.value
+    elif isinstance(condition, dict):
+        field_name, op, value = condition.get("field"), condition.get("op"), condition.get("value")
+    else:
+        return None
+    if field_name not in FIELDS or op not in MATCH_KINDS or not isinstance(value, str):
+        return None
+    return field_name, op, value
+
+
+_V2_BOOK_ACTIONS = {slot: action for action, slot in _V1_BOOK_SLOTS.items()}
+
+
+def rule_v2_as_v1_dict(rule: dict) -> dict | None:
+    """A stored v2 rule as a v1 row, or None when v1 has no row for it.
+
+    v1 has a row for one condition v1 knows and one `book` or `skip` action.
+    """
+    if len(rule["conditions"]) != 1 or len(rule["actions"]) != 1:
+        return None
+    condition = _v1_condition(rule["conditions"][0])
+    action = rule["actions"][0]
+    if condition is None or action.get("type") not in ("book", "skip"):
+        return None
+    out = {"id": rule["id"], "ledger": action.get("ledger", "")}
+    out["source"] = rule["source"]
+    out["field"], out["match_kind"], out["match_value"] = condition
+    if action["type"] == "skip":
+        out["action"], out["target"] = "skip", ""
+    else:
+        out["action"], out["target"] = _V2_BOOK_ACTIONS[action["slot"]], action["account"]
+    for key in ("priority", "enabled", "origin", "note", "created_at", "updated_at"):
+        out[key] = rule[key]
+    return out
+
+
+def rules_v2_as_v1(
+    rules: Iterable[RuleV2], *, ledger: str, categories: Mapping[int, Category],
+) -> tuple[list[Rule], list[int]]:
+    """v2 rules as the v1 rules one ledger's run would have been given.
+
+    Order is kept, so the caller passes rules already in `(priority, id)`
+    order. A rule whose conditions v1 cannot express is dropped and reported.
+    `rename`, `notes` and `tags` have no v1 slot and are left out; a
+    `category` action posts to the category's account for this ledger, so a
+    `book` no longer beats it whatever the priority, which is v1's own order.
+    """
+    key = ledger.lower()
+    out: list[Rule] = []
+    dropped: list[int] = []
+    for rule in rules:
+        condition = _v1_condition(rule.conditions[0]) if len(rule.conditions) == 1 else None
+        if condition is None:
+            dropped.append(rule.id)
+            continue
+        field_name, kind, value = condition
+        for action in rule.actions:
+            kind_of = action.get("type")
+            action_ledger = action.get("ledger", "")
+            if kind_of in ("book", "skip") and action_ledger not in ("", key):
+                continue
+            if kind_of == "skip":
+                v1_action, target = "skip", ""
+            elif kind_of == "book":
+                v1_action, target = _V2_BOOK_ACTIONS[action["slot"]], action["account"]
+            elif kind_of == "category" and action.get("category_id") in categories:
+                v1_action = "posting_account"
+                target = account_for(categories[action["category_id"]], ledger)
+                action_ledger = ""
+            else:
+                continue
+            out.append(Rule(
+                id=rule.id, ledger=action_ledger, source=rule.source, field=field_name,
+                match_kind=kind, match_value=value, action=v1_action, target=target,
+                priority=rule.priority, enabled=rule.enabled, origin=rule.origin,
+                note=rule.note,
+            ))
+    return out, dropped
+
+
 # -----------------------------------------------------------------------------
 # Compilation and scope
 # -----------------------------------------------------------------------------
