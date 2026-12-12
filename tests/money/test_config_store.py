@@ -4406,33 +4406,46 @@ class TestFidelityCategorySeed:
             if r["source"] == cs.FIDELITY_SOURCE
         ]
 
+    def _rule_for(self, db_path, category, subcategory):
+        return next(
+            r for r in cs.list_transaction_rules(db_path)
+            if r["source"] == cs.FIDELITY_SOURCE
+            and [c["value"] for c in r["conditions"]] == [category, subcategory]
+        )
+
     def test_the_shipped_file_holds_unique_pairs_of_valid_accounts(self):
         pairs = cs.fidelity_category_pairs()
-        assert len(pairs) >= 40
+        assert len(pairs) >= 55
         keys = [(p["category"].lower(), p["subcategory"].lower()) for p in pairs]
         assert len(set(keys)) == len(keys)
         for pair in pairs:
-            assert set(pair) == {"category", "subcategory", "account"}
+            assert set(pair) == {"category", "subcategory", "monarch", "account"}
             assert pair["category"].strip() and pair["subcategory"].strip()
+            assert pair["monarch"].strip() == pair["monarch"] != ""
             assert cs._is_account(pair["account"]), pair["account"]
 
-    def test_the_shipped_file_reuses_the_monarch_accounts_where_they_match(self):
-        accounts = {
-            (p["category"], p["subcategory"]): p["account"]
-            for p in cs.fidelity_category_pairs()
-        }
-        assert accounts[("Food & Dining", "Groceries")] == MONARCH_CATEGORY_MAP["Groceries"]
-        assert accounts[("Income", "Paycheck")] == MONARCH_CATEGORY_MAP["Paycheck"]
-        # Transfers book to the clearing account, both legs netting to zero.
-        assert accounts[("Transfer", "Credit Card Payment")] == "Equity:Transfers"
-        shared = set(accounts.values()) & set(MONARCH_CATEGORY_MAP.values())
-        assert len(shared) >= 25
+    def test_one_monarch_name_books_one_account(self):
+        """A name the seed knows books its seed account, so the second and
+        third tiers agree; any other name means one account wherever it is used."""
+        by_name: dict[str, set[str]] = {}
+        for pair in cs.fidelity_category_pairs():
+            by_name.setdefault(pair["monarch"], set()).add(pair["account"])
+        for name, accounts in by_name.items():
+            assert len(accounts) == 1, name
+            if name in MONARCH_CATEGORY_MAP:
+                assert accounts == {MONARCH_CATEGORY_MAP[name]}, name
+        assert len(set(by_name) & set(MONARCH_CATEGORY_MAP)) >= 20
+
+    def test_the_v1_pairs_are_kept_for_the_reseed(self):
+        v1 = cs.fidelity_v1_pairs()
+        assert len(v1) == 90
+        assert ("Food & Dining", "Groceries") in v1
+        assert all(isinstance(c, str) and isinstance(s, str) for c, s in v1)
 
     def test_a_fresh_database_seeds_one_category_rule_per_pair(self, tmp_path):
         db_path = routes_db(tmp_path)
         pairs = {
-            (p["category"], p["subcategory"]): p["account"]
-            for p in cs.fidelity_category_pairs()
+            (p["category"], p["subcategory"]): p for p in cs.fidelity_category_pairs()
         }
         categories = {c["id"]: c for c in cs.list_categories(db_path)}
         rules = self._fidelity_rules(db_path)
@@ -4445,9 +4458,181 @@ class TestFidelityCategorySeed:
             (action,) = rule["actions"]
             assert action["type"] == "category"
             assert categories[action["category_id"]]["account"] == (
-                pairs[(category["value"], subcategory["value"])]
+                pairs[(category["value"], subcategory["value"])]["account"]
             )
         assert cs.get_meta(db_path, cs._FIDELITY_SEED_SENTINEL) is not None
+        assert cs.get_meta(db_path, cs._FIDELITY_V1_SEED_SENTINEL) is None
+
+    def _reseed(self, db_path):
+        self._forget_the_seed(db_path)
+        cs._INITIALISED.clear()
+        cs.init_db(db_path)
+
+    def test_tier_one_a_monarch_rule_category_wins(self, tmp_path):
+        """After conversion the user's own category answers for the name."""
+        db_path = routes_db(tmp_path)
+        mine = cs.create_category(
+            db_path, name="Tools", group_name="Studio", kind="expense",
+            account="Expenses:Studio:Tools",
+        )
+        cs.create_transaction_rule(
+            db_path, source="monarch-api",
+            conditions=[{"field": "category", "op": "iexact", "value": "software"}],
+            actions=[{"type": "category", "category_id": mine["id"]}],
+        )
+        self._reseed(db_path)
+        rule = self._rule_for(db_path, "Business & services", "Software")
+        assert rule["actions"] == [{"type": "category", "category_id": mine["id"]}]
+        assert rule["origin"] == "seed"
+
+    def test_tier_one_ignores_a_book_rule_and_a_disabled_rule(self, tmp_path):
+        """A `book` rule is the unconverted shape, and a disabled rule is not
+        the user's live mapping; both leave the name to the later tiers."""
+        db_path = routes_db(tmp_path)
+        mine = cs.create_category(
+            db_path, name="Tools", group_name="Studio", kind="expense",
+            account="Expenses:Studio:Tools",
+        )
+        cs.create_transaction_rule(
+            db_path, source="monarch-api",
+            conditions=[{"field": "category", "op": "iexact", "value": "Software"}],
+            actions=[{"type": "book", "ledger": "studio", "slot": "posting",
+                      "account": "Expenses:Studio:Tools"}],
+        )
+        cs.create_transaction_rule(
+            db_path, source="monarch-api", enabled=False,
+            conditions=[{"field": "category", "op": "iexact", "value": "Groceries"}],
+            actions=[{"type": "category", "category_id": mine["id"]}],
+        )
+        self._reseed(db_path)
+        software = self._rule_for(db_path, "Business & services", "Software")
+        (action,) = software["actions"]
+        category = cs.get_category(db_path, action["category_id"])
+        assert category["account"] == "Expenses:Software"
+        groceries = self._rule_for(db_path, "Food", "Groceries")
+        assert groceries["actions"][0]["category_id"] != mine["id"]
+
+    def test_tier_two_the_seed_category_for_the_name(self, tmp_path):
+        """The seed rule's category answers by name, even once its account moved."""
+        db_path = routes_db(tmp_path)
+        monarch_groceries = next(
+            r for r in cs.list_transaction_rules(db_path, origin="seed")
+            if r["source"] == "" and r["conditions"][0]["value"] == "Groceries"
+        )
+        (action,) = monarch_groceries["actions"]
+        cs.update_category(db_path, action["category_id"], account="Expenses:Food:Market")
+        self._reseed(db_path)
+        fidelity = self._rule_for(db_path, "Food", "Groceries")
+        assert fidelity["actions"] == [action]
+
+    def test_tier_three_the_pair_account(self, tmp_path):
+        """A name no rule answers for books through the category for its account."""
+        db_path = routes_db(tmp_path)
+        rule = self._rule_for(db_path, "Business & services", "Software")
+        (action,) = rule["actions"]
+        category = cs.get_category(db_path, action["category_id"])
+        assert (category["account"], category["origin"]) == ("Expenses:Software", "seed")
+        # Two names booking one account share the category.
+        cash = {
+            self._rule_for(db_path, "Cash & ATM", sub)["actions"][0]["category_id"]
+            for sub in ("Online payment service", "Checks & ATM")
+        }
+        assert len(cash) == 1
+
+    def _as_v1_database(self, db_path, *, at="2026-11-01T00:00:00+00:00"):
+        """Replace the v2 seed with what the v1 seeder left: its pairs as
+        untouched seed rules and its sentinel, no v2 sentinel."""
+        self._forget_the_seed(db_path)
+        category_id = cs.list_categories(db_path)[0]["id"]
+        with sqlite3.connect(db_path) as conn:
+            conn.row_factory = sqlite3.Row
+            for category, subcategory in cs.fidelity_v1_pairs():
+                cs._insert_rule_v2(conn, {
+                    "name": "", "source": cs.FIDELITY_SOURCE, "priority": 900,
+                    "enabled": True, "origin": "seed", "note": "",
+                    "conditions": [
+                        {"field": "category", "op": "iexact", "value": category},
+                        {"field": "subcategory", "op": "iexact", "value": subcategory},
+                    ],
+                    "actions": [{"type": "category", "category_id": category_id}],
+                }, created_at=at)
+            conn.execute(
+                "INSERT INTO schema_meta(key, value) VALUES (?, ?)",
+                (cs._FIDELITY_V1_SEED_SENTINEL, at),
+            )
+            conn.commit()
+
+    def test_v2_replaces_an_untouched_v1_seed(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        self._as_v1_database(db_path)
+        cs._INITIALISED.clear()
+        cs.init_db(db_path)
+        rules = self._fidelity_rules(db_path)
+        keys = {tuple(c["value"] for c in r["conditions"]) for r in rules}
+        assert keys == {
+            (p["category"], p["subcategory"]) for p in cs.fidelity_category_pairs()
+        }
+        assert cs.get_meta(db_path, cs._FIDELITY_SEED_SENTINEL) is not None
+        cs._INITIALISED.clear()
+        cs.init_db(db_path)
+        assert len(self._fidelity_rules(db_path)) == len(keys)
+
+    def test_the_reseed_keeps_an_edited_v1_rule_and_skips_a_deleted_pair(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        self._as_v1_database(db_path)
+        v1 = {tuple(c["value"] for c in r["conditions"]): r for r in self._fidelity_rules(db_path)}
+        # Both pairs are spelled the same way in v1 and v2.
+        edited = v1[("Home", "Mortgage & Rent")]
+        deleted = v1[("Pets", "Veterinary")]
+        cs.update_transaction_rule(
+            db_path, edited["id"], source=cs.FIDELITY_SOURCE,
+            conditions=edited["conditions"],
+            actions=[{"type": "tags", "add": ["household"]}],
+        )
+        assert cs.delete_transaction_rule(db_path, deleted["id"]) is True
+        cs._INITIALISED.clear()
+        cs.init_db(db_path)
+
+        kept = cs.get_transaction_rule(db_path, edited["id"])
+        assert kept["actions"] == [{"type": "tags", "add": ["household"]}]
+        fidelity = [
+            r for r in cs.list_transaction_rules(db_path)
+            if r["source"] == cs.FIDELITY_SOURCE
+        ]
+        keys = [tuple(c["value"] for c in r["conditions"]) for r in fidelity]
+        assert keys.count(("Home", "Mortgage & Rent")) == 1
+        assert ("Pets", "Veterinary") not in keys
+        # Every other untouched v1 rule is gone; every other v2 pair is there.
+        v1_ids = {r["id"] for r in v1.values()}
+        assert {r["id"] for r in fidelity} & v1_ids == {edited["id"]}
+        expected = {
+            (p["category"], p["subcategory"]) for p in cs.fidelity_category_pairs()
+        } - {("Pets", "Veterinary")}
+        assert set(keys) == expected
+
+    def test_an_edited_v1_rule_spelled_in_another_case_still_covers_its_pair(self, tmp_path):
+        """v1 wrote `Electronics & Software`, the export spells `software`;
+        both match the same rows, so v2 adds no second rule beside the kept one."""
+        db_path = routes_db(tmp_path)
+        self._as_v1_database(db_path)
+        edited = next(
+            r for r in self._fidelity_rules(db_path)
+            if [c["value"] for c in r["conditions"]] == ["Shopping", "Electronics & Software"]
+        )
+        cs.update_transaction_rule(
+            db_path, edited["id"], source=cs.FIDELITY_SOURCE,
+            conditions=edited["conditions"],
+            actions=[{"type": "tags", "add": ["household"]}],
+        )
+        cs._INITIALISED.clear()
+        cs.init_db(db_path)
+        matching = [
+            r for r in cs.list_transaction_rules(db_path)
+            if r["source"] == cs.FIDELITY_SOURCE
+            and [c["value"].lower() for c in r["conditions"]]
+            == ["shopping", "electronics & software"]
+        ]
+        assert [r["id"] for r in matching] == [edited["id"]]
 
     def test_the_seed_reuses_the_monarch_seeds_categories(self, tmp_path):
         db_path = routes_db(tmp_path)
@@ -4471,7 +4656,7 @@ class TestFidelityCategorySeed:
         txn = NormalizedTransaction(
             date=date(2026, 12, 10), amount=Decimal("-12.34"),
             payee="Corner Bakery Example", description="Corner Bakery Example",
-            category="FOOD & DINING", subcategory="groceries", txn_type="expense",
+            category="FOOD", subcategory="groceries", txn_type="expense",
             account_name=CARD,
         )
         cls = rule_engine.classify(
@@ -4523,7 +4708,7 @@ class TestFidelityCategorySeed:
         mine = cs.create_transaction_rule(
             db_path, source=cs.FIDELITY_SOURCE,
             conditions=[
-                {"field": "category", "op": "iexact", "value": "Food & Dining"},
+                {"field": "category", "op": "iexact", "value": "Food"},
                 {"field": "subcategory", "op": "iexact", "value": "Groceries"},
             ],
             actions=[{"type": "tags", "add": ["household"]}],

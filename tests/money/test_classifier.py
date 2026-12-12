@@ -46,8 +46,9 @@ TAGS = [
 
 def prow(line=1, txn_id=101, description="Riverside Coffee", **kw):
     base = dict(
-        line=line, txn_id=txn_id, description=description, src_category="Food & Dining",
-        src_subcategory="Coffee Shops", src_type="expense", account_label="Everyday card",
+        line=line, txn_id=txn_id, description=description, src_category="Food",
+        src_subcategory="Restaurants, convenience & coffee", src_type="expense",
+        account_label="Everyday card",
         amount="-4.50", date="2026-12-02",
     )
     base.update(kw)
@@ -344,7 +345,7 @@ def seed_booked(db_path, tmp_path):
     with get_db(db_path) as conn:
         rule = conn.execute(
             "SELECT id FROM transaction_rules_v2 WHERE origin = 'seed' AND source = ?"
-            " AND conditions_json LIKE '%Coffee Shops%'", (SOURCE,),
+            " AND conditions_json LIKE '%Restaurants, convenience%'", (SOURCE,),
         ).fetchone()
         conn.execute(
             "UPDATE transaction_rules_v2 SET actions_json = ? WHERE id = ?",

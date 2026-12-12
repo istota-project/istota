@@ -33,8 +33,8 @@ LEDGER_TEXT = 'option "title" "{name}"\noption "operating_currency" "USD"\n'
 
 
 def coffee(date="Dec-02-2026", amount="-4.50", account=EVERYDAY):
-    return Row("Riverside Coffee", date, "Food & Dining", "Coffee Shops", "EXPENSE",
-               account, amount)
+    return Row("Riverside Coffee", date, "Food", "Restaurants, convenience & coffee",
+               "EXPENSE", account, amount)
 
 
 def software(date="Dec-03-2026", account=EVERYDAY):
@@ -454,8 +454,8 @@ class TestDuplicates:
         map_everyday(ctx)
         stage_and_commit(client, [coffee()])
         # The same charge, its description changed by the source.
-        renamed = Row("Riverside Coffee Co", "Dec-03-2026", "Food & Dining", "Coffee Shops",
-                      "EXPENSE", EVERYDAY, "-4.50")
+        renamed = Row("Riverside Coffee Co", "Dec-03-2026", "Food",
+                      "Restaurants, convenience & coffee", "EXPENSE", EVERYDAY, "-4.50")
         stage_and_commit(client, [renamed])
         row = stored(ctx)[1]
         assert json.loads(row["review_flags_json"]) == ["possible_duplicate"]

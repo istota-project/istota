@@ -119,8 +119,8 @@ def export(tmp_path, rows, name="Transactions.csv", **kwargs):
 
 def coffee(date="Dec-02-2026", description="Riverside Coffee", amount="-4.50",
            account=EVERYDAY):
-    return Row(description, date, "Food & Dining", "Coffee Shops", "EXPENSE",
-               account, amount)
+    return Row(description, date, "Food", "Restaurants, convenience & coffee",
+               "EXPENSE", account, amount)
 
 
 def txn(**fields):
@@ -571,8 +571,8 @@ class TestCommit:
         assert seeded["source_account"] == EVERYDAY
         assert seeded["txn_date"] == "2026-12-02"
         assert seeded["amount"] == "-4.50"
-        assert seeded["src_category"] == "Food & Dining"
-        assert seeded["src_subcategory"] == "Coffee Shops"
+        assert seeded["src_category"] == "Food"
+        assert seeded["src_subcategory"] == "Restaurants, convenience & coffee"
         assert seeded["src_type"] == "expense"
         assert seeded["class_method"] == "seed"
         assert seeded["category_id"] is not None

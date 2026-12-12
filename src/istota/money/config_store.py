@@ -421,7 +421,7 @@ def init_db(db_path: Path | str) -> None:
         _migrate_transaction_rules_v2(conn)
         seed_transaction_rules_v2(conn)
         # After the Monarch seed, so the Fidelity pairs find its categories
-        # by account rather than making a second set.
+        # by Monarch name rather than making a second set.
         seed_fidelity_category_rules(conn)
         done = (
             _has_meta(conn, _RULES_MIGRATION_SENTINEL)
@@ -4995,15 +4995,127 @@ def seed_transaction_rules_v2(conn: sqlite3.Connection) -> int:
 
 
 FIDELITY_SOURCE = "fidelity-fullview-csv"
-_FIDELITY_SEED_SENTINEL = "fidelity_category_rules_seeded_at"
+_FIDELITY_V1_SEED_SENTINEL = "fidelity_category_rules_seeded_at"
+_FIDELITY_SEED_SENTINEL = "fidelity_category_rules_v2_seeded_at"
 
 
-def fidelity_category_pairs() -> list[dict]:
-    """The shipped `(category, subcategory) -> account` pairs for Full View."""
+def _fidelity_seed_file() -> dict:
     from importlib.resources import files
 
     resource = files("istota.money").joinpath("data/fidelity_categories.json")
-    return json.loads(resource.read_text(encoding="utf-8"))["pairs"]
+    return json.loads(resource.read_text(encoding="utf-8"))
+
+
+def fidelity_category_pairs() -> list[dict]:
+    """The shipped Full View pairs: `category`, `subcategory`, the Monarch
+    category name it means (`monarch`) and its fallback `account`."""
+    return _fidelity_seed_file()["pairs"]
+
+
+def fidelity_v1_pairs() -> list[tuple[str, str]]:
+    """The `(category, subcategory)` pairs the first, guessed seed wrote."""
+    return [(c, s) for c, s in _fidelity_seed_file()["v1_pairs"]]
+
+
+def _monarch_name_categories(
+    conn: sqlite3.Connection, *, sources: tuple[str, ...], seed_only: bool,
+) -> dict[str, int]:
+    """Lowercased Monarch category name -> the category a rule points it at.
+
+    A rule counts when its one condition is `category iexact <name>` and an
+    action is `category` naming an existing category. The first rule in
+    `(priority, id)` order wins, as it would at classification. `seed_only`
+    reads the shipped seed rules, enabled or not, since a seed category is a
+    fact of the seed; otherwise the enabled rules that are not seed rules, the
+    user's live mapping.
+    """
+    placeholders = ", ".join("?" for _ in sources)
+    sql = (
+        "SELECT conditions_json, actions_json FROM transaction_rules_v2 "
+        f"WHERE source IN ({placeholders})"
+    )
+    params: list = [*sources, SEED_ORIGIN]
+    if seed_only:
+        sql += " AND origin = ?"
+    else:
+        sql += " AND enabled = 1 AND origin != ?"
+    existing = _category_ids(conn)
+    found: dict[str, int] = {}
+    for row in conn.execute(sql + " ORDER BY priority, id", params):
+        conditions = _json_list(row["conditions_json"])
+        if len(conditions) != 1 or not isinstance(conditions[0], dict):
+            continue
+        condition = conditions[0]
+        value = condition.get("value")
+        if (
+            condition.get("field") != "category"
+            or condition.get("op") != "iexact"
+            or not isinstance(value, str)
+        ):
+            continue
+        name = value.lower()
+        if name in found:
+            continue
+        for action in _json_list(row["actions_json"]):
+            if (
+                isinstance(action, dict)
+                and action.get("type") == "category"
+                and action.get("category_id") in existing
+            ):
+                found[name] = action["category_id"]
+                break
+    return found
+
+
+def _folded_conditions_key(conditions: list) -> str:
+    """`conditions_key` with `iexact` values lowercased, so two rules matching
+    the same rows (`Electronics & Software`, `Electronics & software`) agree."""
+    folded = []
+    for condition in conditions:
+        if not isinstance(condition, dict):
+            continue
+        value = condition.get("value")
+        if condition.get("op") == "iexact" and isinstance(value, str):
+            value = value.lower()
+        folded.append({
+            "field": condition.get("field"), "op": condition.get("op"), "value": value,
+        })
+    return rule_engine.conditions_key(folded)
+
+
+def _fidelity_folded_keys(conn: sqlite3.Connection) -> set[str]:
+    return {
+        _folded_conditions_key(_json_list(row["conditions_json"]))
+        for row in conn.execute(
+            "SELECT conditions_json FROM transaction_rules_v2 WHERE source = ?",
+            (FIDELITY_SOURCE,),
+        )
+    }
+
+
+def _retire_fidelity_v1_seed(conn: sqlite3.Connection) -> set[tuple[str, str]]:
+    """Delete the v1 seed rules nobody touched; return the v1 pairs a user deleted.
+
+    A rule still in its seeded shape (origin `seed`, never updated) goes, and
+    v2 writes its own pairs in its place. An edited rule stays and keeps its
+    conditions, so v2 leaves that pair to it. A v1 pair with no rule at all
+    was deleted by the user, and v2 does not bring the same pair back.
+    """
+    stored = _fidelity_folded_keys(conn)
+    deleted: set[tuple[str, str]] = set()
+    for category, subcategory in fidelity_v1_pairs():
+        key = _folded_conditions_key([
+            {"field": "category", "op": "iexact", "value": category},
+            {"field": "subcategory", "op": "iexact", "value": subcategory},
+        ])
+        if key not in stored:
+            deleted.add((category.lower(), subcategory.lower()))
+    conn.execute(
+        "DELETE FROM transaction_rules_v2 WHERE source = ? AND origin = ? "
+        "AND updated_at = created_at",
+        (FIDELITY_SOURCE, SEED_ORIGIN),
+    )
+    return deleted
 
 
 def seed_fidelity_category_rules(conn: sqlite3.Connection) -> int:
@@ -5011,11 +5123,17 @@ def seed_fidelity_category_rules(conn: sqlite3.Connection) -> int:
 
     One rule per pair, scoped to `fidelity-fullview-csv`, matching the
     category and subcategory case-insensitively at the seed priority. Each
-    books through the category that already books to the pair's account, or
-    a new seed category, so the two seeds share one chart of accounts. A pair
-    whose conditions another rule already has is left to that rule. Waits for
-    the v2 migration, like the Monarch seed; seeded rows are deletable and a
-    deleted one does not come back.
+    pair's category is, in order: the one an enabled `monarch-api` rule
+    `category iexact <monarch>` points at (the user's own, after the
+    conversion); the seed category for that Monarch name; the category booking
+    to the pair's `account`, or a new seed category. So a Fidelity row and a
+    Monarch row meaning the same thing land in one category. A pair whose
+    conditions another rule already has is left to that rule.
+
+    This is seed v2. On a database the first seed ran on, its untouched rules
+    are replaced and a pair the user deleted stays deleted
+    (`_retire_fidelity_v1_seed`). Waits for the v2 migration, like the Monarch
+    seed; seeded rows are deletable and a deleted one does not come back.
     """
     if not _rules_v2_migrated(conn) or _has_meta(conn, _FIDELITY_SEED_SENTINEL):
         return 0
@@ -5023,19 +5141,31 @@ def seed_fidelity_category_rules(conn: sqlite3.Connection) -> int:
 
     def work() -> int:
         pairs = fidelity_category_pairs()
+        deleted_v1: set[tuple[str, str]] = set()
+        if _has_meta(conn, _FIDELITY_V1_SEED_SENTINEL):
+            deleted_v1 = _retire_fidelity_v1_seed(conn)
+        users = _monarch_name_categories(conn, sources=("monarch-api",), seed_only=False)
+        seeds = _monarch_name_categories(conn, sources=("", "monarch-api"), seed_only=True)
+        taken = _fidelity_folded_keys(conn)
         cache: dict[str, int | None] = {}
         notes: list[dict] = []
         category_ids = _category_ids(conn)
         count = 0
         for pair in pairs:
+            if (pair["category"].lower(), pair["subcategory"].lower()) in deleted_v1:
+                continue
             conditions = [
                 {"field": "category", "op": "iexact", "value": pair["category"]},
                 {"field": "subcategory", "op": "iexact", "value": pair["subcategory"]},
             ]
-            key = rule_engine.conditions_key(conditions)
-            if _rule_with_key(conn, FIDELITY_SOURCE, key, None) is not None:
+            folded = _folded_conditions_key(conditions)
+            if folded in taken:
                 continue
-            category_id = _seed_category_id(conn, pair["account"], cache, notes)
+            taken.add(folded)
+            name = pair["monarch"].lower()
+            category_id = users.get(name) or seeds.get(name)
+            if category_id is None:
+                category_id = _seed_category_id(conn, pair["account"], cache, notes)
             if category_id is None:
                 action: dict = {"type": "book", "slot": "posting", "account": pair["account"]}
             else:

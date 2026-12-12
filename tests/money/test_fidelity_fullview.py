@@ -356,3 +356,103 @@ class TestParseErrors:
         (error,) = result.errors
         assert (error.line, error.column) == (4, "Account")
         assert "Short Row" not in repr(error)
+
+
+# Every (Category, Subcategory) pair a real Spending export was seen to carry,
+# typed as the export spells it. Names only: Fidelity's taxonomy, no merchants.
+EXPORTED_PAIRS = [
+    ("Food", "Restaurants, convenience & coffee"),
+    ("Food", "Groceries"),
+    ("Food", "Alcoholic beverages"),
+    ("Cash & ATM", "Online payment service"),
+    ("Cash & ATM", "Checks & ATM"),
+    ("Shopping", "Shopping"),
+    ("Shopping", "General merchandise"),
+    ("Shopping", "Clothing & accessories"),
+    ("Shopping", "Electronics & software"),
+    ("Business & services", "Internet Services"),
+    ("Business & services", "Professional (legal, accounting & services)"),
+    ("Business & services", "Shipping & handling"),
+    ("Business & services", "Research and Reference"),
+    ("Business & services", "Software"),
+    ("Business & services", "Business Promotion"),
+    ("Business & services", "Guild Membership"),
+    ("Entertainment", "Streaming & subscriptions"),
+    ("Entertainment", "Movies, music, books & games"),
+    ("Entertainment", "Concerts, sports, events & attractions"),
+    ("Entertainment", "Photo development"),
+    ("Auto & transport", "Auto & Transport"),
+    ("Auto & transport", "Gas, fuel, & charging"),
+    ("Auto & transport", "Parts & auto services"),
+    ("Auto & transport", "Public transit"),
+    ("Auto & transport", "Parking, garages & tolls"),
+    ("Auto & transport", "Taxi & rideshare"),
+    ("Auto & transport", "Rentals"),
+    ("Personal care", "Dry cleaning & laundry"),
+    ("Personal care", "Gym & sports equipment"),
+    ("Personal care", "Products & supplements"),
+    ("Personal care", "Services (hair, nails, beauty)"),
+    ("Pets", "Food & supplies"),
+    ("Pets", "Pets"),
+    ("Pets", "Veterinary"),
+    ("Medical", "Doctors & hospitals"),
+    ("Medical", "Wellness & therapy"),
+    ("Medical", "Pharmacy"),
+    ("Medical", "Dental"),
+    ("Medical", "Vision"),
+    ("Insurance premium", "Vehicle insurance premiums"),
+    ("Insurance premium", "Renters Insurance"),
+    ("Travel & vacation", "Flights, trains, & buses"),
+    ("Travel & vacation", "Lodging"),
+    ("Travel & vacation", "Travel agencies"),
+    ("Travel & vacation", "Travel & Vacation"),
+    ("Bills & utilities", "Phone, internet, cable & security"),
+    ("Bills & utilities", "Internet"),
+    ("Bills & utilities", "Heating, electric & gas"),
+    ("Bills & utilities", "Water, sewer & sanitation"),
+    ("Bills & utilities", "Cell Phone"),
+    ("Home", "Home improvement & maintenance"),
+    ("Home", "Mortgage & Rent"),
+    # The typographic apostrophe, U+2019, as exported.
+    ("Family care", "Children’s clothing, supplies & toys"),
+    ("Charity & gifts", "Charity"),
+    ("Taxes", "Federal, Social Security & Medicare tax"),
+]
+
+
+class TestSeedSpelling:
+    """The shipped seed carries every exported pair byte for byte, and a parsed
+    export row reaches its seed rule."""
+
+    def test_the_list_is_the_whole_export(self):
+        assert len(EXPORTED_PAIRS) == len(set(EXPORTED_PAIRS)) == 55
+
+    def test_every_exported_pair_is_in_the_seed_as_spelled(self):
+        from istota.money import config_store as cs
+
+        seeded = {(p["category"], p["subcategory"]) for p in cs.fidelity_category_pairs()}
+        assert set(EXPORTED_PAIRS) <= seeded
+        assert ("Family care", "Children's clothing, supplies & toys") not in seeded
+
+    def test_a_parsed_export_row_reaches_its_seed_rule(self, tmp_path):
+        from istota.money import config_store as cs
+        from istota.money.core import rules as rule_engine
+
+        rows = [
+            Row(f"Example Shop {n}", "Dec-10-2026", category, subcategory)
+            for n, (category, subcategory) in enumerate(EXPORTED_PAIRS)
+        ]
+        parsed = parse_fidelity_fullview_csv(write_fullview_csv(tmp_path / "t.csv", rows))
+        assert parsed.errors == []
+        assert [(r.category, r.subcategory) for r in parsed.rows] == EXPORTED_PAIRS
+
+        db_path = tmp_path / "money.db"
+        cs.init_db(db_path)
+        compiled, dropped = rule_engine.compile_rules_v2_reporting(
+            cs.load_rules_for_run(db_path, "", SOURCE_NAME),
+        )
+        assert dropped == []
+        in_scope = rule_engine.rules_v2_in_scope(compiled, SOURCE_NAME)
+        for txn in parsed.rows:
+            cls = rule_engine.classify(txn, in_scope)
+            assert cls.category_id is not None, (txn.category, txn.subcategory)
