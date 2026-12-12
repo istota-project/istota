@@ -409,7 +409,7 @@ def cmd_transaction_rules_list(args):
     from istota.money import config_store
 
     try:
-        rules = config_store.list_transaction_rules(
+        rules = config_store.list_transaction_rules_v1_view(
             ctx.db_path, ledger=args.ledger, source=args.source,
             include_disabled=not args.enabled_only,
         )
@@ -448,12 +448,12 @@ def cmd_transaction_rules_set(args):
             if bad:
                 _output(bad)
                 return
-            rule = config_store.create_transaction_rule(
+            rule = config_store.create_transaction_rule_from_v1(
                 ctx.db_path, origin="user", **fields,
             )
             state = "created"
         else:
-            rule = config_store.update_transaction_rule(
+            rule = config_store.update_transaction_rule_from_v1(
                 ctx.db_path, args.rule_id, **fields,
             )
             state = "updated"
@@ -490,7 +490,6 @@ def cmd_transaction_rules_test(args):
         return
     from datetime import date
 
-    from istota.money import config_store
     from istota.money.core import rules as rule_engine
     from istota.money.core.importers.base import NormalizedTransaction
 
@@ -504,8 +503,12 @@ def cmd_transaction_rules_test(args):
         })
         return
 
-    stored = config_store.load_rules_for_run(ctx.db_path, args.ledger, args.source)
-    if stored is None:
+    from istota.money.core.transactions import load_import_rules
+
+    # The v1 rules this ledger's run is given (the v2 rules turned back into
+    # v1 until this verb moves to v2), and the ids that would not compile.
+    compiled, dropped = load_import_rules(ctx.db_path, args.ledger, args.source)
+    if compiled is None:
         # `None` is not "no rules": it says the one-time migration has not
         # completed, so an import still resolves from the legacy maps. A
         # preview off the table would describe behaviour this deployment does
@@ -528,7 +531,6 @@ def cmd_transaction_rules_test(args):
         notes=args.notes[:cap],
         tags=[tag[:cap] for tag in tags],
     )
-    compiled, dropped = rule_engine.compile_rules_reporting(stored)
     resolution = rule_engine.resolve(txn, compiled)
     _output({
         "status": "ok",

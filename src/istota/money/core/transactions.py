@@ -304,6 +304,18 @@ def load_import_rules(
         # a rule set carrying none of the user's own map while the
         # `MonarchConfig` beside it was still served from the legacy tables.
         return None, []
+    if stored and isinstance(stored[0], rule_engine.RuleV2):
+        # The import paths still run v1's `resolve` until they move to
+        # `classify` (rules-v2 spec, Stage 4): hand them the v1 rules this
+        # ledger's run would have been given.
+        compiled_v2, dropped = rule_engine.compile_rules_v2_reporting(stored)
+        down, unexpressed = rule_engine.rules_v2_as_v1(
+            [c.rule for c in compiled_v2],
+            ledger=ledger,
+            categories=config_store.load_categories(db_path),
+        )
+        compiled, refused = rule_engine.compile_rules_reporting(down)
+        return compiled, sorted(set(dropped + unexpressed + refused))
     return rule_engine.compile_rules_reporting(stored)
 
 

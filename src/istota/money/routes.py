@@ -3039,35 +3039,32 @@ async def api_config_monarch_tag_filters_put(
 # guards that only exist at this boundary: a scope that must be chosen rather
 # than defaulted into, and a preview whose inputs come off the wire.
 #
-# No error message rendered here may carry the user's `match_value` or
-# `target`. They are the user's own financial data, they reach a response
-# body, and `config_store._duplicate_rule_error` and
-# `rules.validate_rule_fields` already answer with a field name and a
-# constraint for that reason.
+# No error message rendered here may carry a condition value or an account.
+# They are the user's own financial data, they reach a response body, and
+# `config_store._duplicate_rule_error` and `rules.validate_rule_v2` already
+# answer with a field path and a constraint for that reason.
 
-# A preview's subjects are cut to the engine's own cap, which changes no answer
-# (`_subject_matches` truncates to the same length before every comparison) and
-# bounds the work at one slice rather than one per rule. The tag list has no
-# such free cut and is refused instead, at `rules.MAX_PREVIEW_TAGS` -- the
-# engine's bound rather than this route's, so the two CLI `test` verbs refuse
-# the same list this one does.
+_NOT_MIGRATED = "transaction rules are not migrated yet"
 
-# What a lost create/update race answers. Deliberately the same wording the
-# store's own refusal uses, minus the id, so a client cannot tell the two
-# apart and start treating one as retryable.
-_DUPLICATE_RULE = "a rule with this scope, match and action already exists"
+# What a caller writes. `origin` is the store's: `user` on a create, kept on
+# an update.
+_RULE_WRITE_KEYS = frozenset(
+    ("name", "source", "priority", "enabled", "note", "conditions", "actions"),
+)
 
-_PREVIEW_SUBJECTS = ("category", "account", "payee", "notes")
-_PREVIEW_KEYS = frozenset(_PREVIEW_SUBJECTS) | {"ledger", "source", "tags"}
+_TEST_SUBJECTS = (
+    "description", "payee", "category", "subcategory", "type", "account", "notes",
+)
+_TEST_KEYS = frozenset(_TEST_SUBJECTS) | {"ledger", "source", "tags", "amount"}
+_TEST_AMOUNT_RE = re.compile(r"-?[0-9]{1,12}(?:\.[0-9]{1,2})?")
 
 
 def _reject_unknown_rule_keys(body: dict, allowed) -> JSONResponse | None:
     """Refuse a key the store would not take.
 
-    Cheap duplication of `validate_rule_fields`' own check, and not only
-    duplication: the accessors are called as ``f(db_path, **body)``, so a body
-    carrying ``db_path`` raises ``TypeError`` from the call itself and 500s
-    before any validation runs.
+    Not only a nicer message: the accessors are called as
+    ``f(db_path, **body)``, so a body carrying ``db_path`` raises
+    ``TypeError`` from the call itself and 500s before any validation runs.
     """
     unknown = sorted(set(body) - set(allowed))
     if unknown:
@@ -3076,15 +3073,10 @@ def _reject_unknown_rule_keys(body: dict, allowed) -> JSONResponse | None:
 
 
 def _explicit_scope(body: dict):
-    """The two scope columns, which a caller sends rather than defaults into.
+    """The ledger and source a rule test runs for, which a caller sends.
 
-    Both default to ``''`` in the table and the engine reads ``''`` as "any".
-    So an omitted ``ledger`` on a create silently writes a rule applying to
-    every ledger and every source, and an omitted one on a preview silently
-    answers about the global scope alone — in one direction a wider rule than
-    anybody asked for, in the other a preview of a scope the caller is not
-    looking at. Neither is a value somebody chose. ``''`` stays legal; it just
-    has to be sent.
+    ``''`` is "any", so an omitted one would silently answer about a scope the
+    caller is not looking at. ``''`` stays legal; it just has to be sent.
 
     Returns ``(scope, None)`` or ``(None, response)``.
     """
@@ -3101,169 +3093,166 @@ def _explicit_scope(body: dict):
     return (body["ledger"], body["source"]), None
 
 
-def _preview_transaction(body: dict):
-    """Build the transaction a preview is scored against.
+def _test_transaction(body: dict):
+    """The made-up transaction a rule test is scored against.
 
-    ``date`` and ``amount`` are required by the dataclass and are read by no
-    rule — amount matching is an explicit non-goal and no ``field`` names
-    either — so they are placeholders rather than inputs.
-
-    Returns ``(txn, None)`` or ``(None, response)``.
+    Subjects are cut to the engine's own cap, which changes no answer. The tag
+    list is refused past `rules.MAX_PREVIEW_TAGS` rather than cut, since
+    dropping a tag changes which rules fire. Returns ``(txn, None)`` or
+    ``(None, response)``.
     """
     from datetime import date
+    from decimal import Decimal
 
     from istota.money.core import rules as rule_engine
     from istota.money.core.importers.base import NormalizedTransaction
 
     cap = rule_engine.MAX_SUBJECT_CHARS
     subjects = {}
-    for key in _PREVIEW_SUBJECTS:
+    for key in _TEST_SUBJECTS:
         raw = body.get(key, "")
         if not isinstance(raw, str):
-            return None, _error(f"{key} must be a string", 400)
+            return None, _error(f"{key} must be a string", 400, field=key)
         subjects[key] = raw[:cap]
 
     tags = body.get("tags")
     if tags is None:
         tags = []
     if not isinstance(tags, list) or not all(isinstance(t, str) for t in tags):
-        return None, _error("tags must be a list of strings", 400)
+        return None, _error("tags must be a list of strings", 400, field="tags")
     if len(tags) > rule_engine.MAX_PREVIEW_TAGS:
         return None, _error(
-            f"tags: at most {rule_engine.MAX_PREVIEW_TAGS} entries", 400,
+            f"tags: at most {rule_engine.MAX_PREVIEW_TAGS} entries", 400, field="tags",
+        )
+
+    amount = body.get("amount", "0")
+    if isinstance(amount, (int, float)) and not isinstance(amount, bool):
+        amount = str(amount)
+    if not isinstance(amount, str) or not _TEST_AMOUNT_RE.fullmatch(amount):
+        return None, _error(
+            "amount is a number with at most two decimal places, like -19.99",
+            400, field="amount",
         )
 
     return NormalizedTransaction(
         date=date.today(),
-        amount=0.0,
+        amount=Decimal(amount),
         payee=subjects["payee"],
         category=subjects["category"],
         account_name=subjects["account"],
         notes=subjects["notes"],
         tags=[tag[:cap] for tag in tags],
+        description=subjects["description"],
+        subcategory=subjects["subcategory"],
+        txn_type=subjects["type"].lower(),
     ), None
 
 
-def _rule_trace(txn, compiled, resolution) -> list[dict]:
-    """One line per *enabled* rule in scope: what it did, or why it did not.
+def _slot_holder(cls, slot: str) -> int | None:
+    """The rule that filled a slot, counting a global book as filling every ledger's."""
+    for hit in cls.hits:
+        if hit.slot == slot:
+            return hit.rule_id
+    if slot.startswith("book:"):
+        _, _, book_slot = slot.split(":", 2)
+        for hit in cls.hits:
+            if hit.slot == f"book::{book_slot}":
+                return hit.rule_id
+    return None
 
-    Enabled only, because ``load_rules_for_run`` filters in SQL — the same
-    set an import is scored against, which is the set a preview has to
-    describe. So this list is shorter than the editor's beside it, whose
-    ``include_disabled`` defaults to true.
 
-    Built here rather than in the engine because it is this surface's shape,
-    and because it needs the one thing ``resolve`` deliberately does not
-    return. ``Resolution.hits`` is only the rules that *filled* a slot, so a
-    rule that matched into a slot already taken appears nowhere in it — and
-    that is exactly the rule somebody editing priorities needs to see.
-    ``rules.resolve``'s own docstring points here for it: what a rule would
-    have done is recovered by re-running ``matches``.
+def _rule_trace(txn, scoped, cls) -> list[dict]:
+    """One line per enabled rule in scope: what each action did, or why not.
 
-    The half that reading ``hits`` cannot give you is ``superseded_by_skip``.
-    A ``skip`` does not merely end the pass — ``resolve`` *replaces* the hit
-    list with the skip's own entry and nulls both accounts — so a mapping
-    rule that genuinely fired earlier in the pass is retroactively absent
-    from ``hits``. Classified against ``hits`` alone it reads as ``shadowed``
-    by nobody, which is both wrong and unrenderable: the outcome's whole
-    meaning is that ``shadowed_by`` names the rule that beat it. Reachable
-    through the API, since ``priority`` is the user's to set and nothing
-    obliges a skip to sort first.
+    `Classification.hits` lists only the actions that filled a slot, so an
+    action that matched into a slot already taken is recovered by re-running
+    `matches_v2` and naming the slot's holder. A skip everywhere replaces the
+    hits wholesale, so a rule that matched before it is `superseded_by_skip`,
+    not shadowed by nobody.
     """
     from istota.money.core import rules as rule_engine
 
-    slots = ("posting_account", "contra_account")
-
-    # Replay the slot assignment rather than reading it off `resolution.hits`.
-    # `hits` is authoritative only for a pass that ran to the end; where a
-    # skip ended it, `hits` has been replaced wholesale and cannot say which
-    # of two matching rules had held a slot. Replaying answers both shapes
-    # with one rule, and what is being replayed is `resolve` itself, so the
-    # two agree by construction wherever `hits` survives — pinned by
-    # `test_the_replayed_slots_agree_with_the_engines_own_hits`.
-    matched: dict[int, bool] = {}
-    first_for_slot: dict[str, int] = {}
-    for item in compiled[: resolution.considered]:
-        stored = item.rule
-        hit = rule_engine.matches(item, txn)
-        matched[stored.id] = hit
-        if hit and stored.action in slots:
-            first_for_slot.setdefault(stored.action, stored.id)
-
     trace = []
-    for index, item in enumerate(compiled):
-        stored = item.rule
-        shadowed_by = None
-        if index >= resolution.considered:
-            # A `skip` ended the pass before this rule was reached.
+    for index, compiled in enumerate(scoped):
+        rule = compiled.rule
+        actions = []
+        if index >= cls.considered:
             outcome = "not_evaluated"
-        elif not matched[stored.id]:
+        elif not rule_engine.matches_v2(compiled, txn):
             outcome = "no_match"
-        elif stored.action == "skip":
-            # `resolve` returns on the first matching skip, so a matching one
-            # inside `considered` is necessarily the one that ended the pass.
-            outcome = "applied"
-        elif stored.action not in rule_engine.ACTIONS:
-            # `resolve` steps over an action it has no slot for. Only a
-            # hand-edited row can be here, and calling it shadowed would name
-            # no shadowing rule.
-            outcome = "ignored"
-        elif first_for_slot.get(stored.action) != stored.id:
-            outcome = "shadowed"
-            shadowed_by = first_for_slot.get(stored.action)
-        elif resolution.skip:
-            # It held its slot, and then a later skip emptied it. Not
-            # `applied` (nothing is posted) and not `shadowed` (no rule beat
-            # it) — the two outcomes a `hits`-only reading has to choose
-            # between, both of them wrong.
+        elif cls.skip and cls.hits and cls.hits[0].rule_id != rule.id:
             outcome = "superseded_by_skip"
         else:
-            outcome = "applied"
+            own = {hit.slot for hit in cls.hits if hit.rule_id == rule.id}
+            for action in rule.actions:
+                try:
+                    slot = rule_engine.slot_of(action)
+                except (KeyError, TypeError):
+                    actions.append({"slot": None, "outcome": "ignored", "shadowed_by": None})
+                    continue
+                if slot in own:
+                    actions.append({"slot": slot, "outcome": "applied", "shadowed_by": None})
+                else:
+                    actions.append({
+                        "slot": slot, "outcome": "shadowed",
+                        "shadowed_by": _slot_holder(cls, slot),
+                    })
+            applied = sum(a["outcome"] == "applied" for a in actions)
+            if applied == len(actions):
+                outcome = "applied"
+            elif applied == 0:
+                outcome = "shadowed"
+            else:
+                outcome = "partly_applied"
         trace.append({
-            "rule_id": stored.id,
-            "priority": stored.priority,
-            "ledger": stored.ledger,
-            "source": stored.source,
-            "field": stored.field,
-            "match_kind": stored.match_kind,
-            "match_value": stored.match_value,
-            "action": stored.action,
-            "target": stored.target,
-            "origin": stored.origin,
+            "rule_id": rule.id,
+            "name": rule.name,
+            "priority": rule.priority,
+            "source": rule.source,
+            "origin": rule.origin,
+            "conditions": [
+                {"field": c.field, "op": c.op, "value": c.value} for c in rule.conditions
+            ],
+            "actions": list(rule.actions),
             "outcome": outcome,
-            "shadowed_by": shadowed_by,
+            "slots": actions,
         })
     return trace
 
 
 @router.get("/config/transaction-rules")
 async def api_transaction_rules(
-    ledger: str | None = None,
     source: str | None = None,
+    q: str | None = None,
+    origin: str | None = None,
     include_disabled: bool = True,
     user_ctx: UserContext = Depends(get_user_config),
 ):
-    """The rules in one scope, in evaluation order.
+    """Every rule in evaluation order, narrowed by the editor's filters.
 
-    ``ledger`` and ``source`` select one scope, not the engine's wildcard
-    test: an editor showing one ledger's rules must not fold in every
-    ``''``-scoped one as though the user wrote it there. Omitting a parameter
-    drops that filter entirely; ``?ledger=`` selects the any-ledger scope.
-
-    ``ledger`` folds case, as the engine's own scope test does — see
-    :func:`config_store.list_transaction_rules`. ``source`` does not.
+    ``?source=`` is exact (``''`` lists the any-source rules); ``q`` searches
+    names, condition values and action targets. Before the v2 migration this
+    returns the v1 rules unchanged.
     """
     from istota.money import config_store
 
     return {
         "status": "ok",
         "rules": config_store.list_transaction_rules(
-            user_ctx.db_path,
-            ledger=ledger,
-            source=source,
+            user_ctx.db_path, source=source, q=q or None, origin=origin,
             include_disabled=include_disabled,
         ),
     }
+
+
+async def _rule_write_body(request: Request):
+    body = await _read_body(request)
+    if body is _BODY_INVALID:
+        return None, _bad_body()
+    bad = _reject_unknown_rule_keys(body, _RULE_WRITE_KEYS)
+    if bad is not None:
+        return None, bad
+    return body, None
 
 
 @router.post("/config/transaction-rules")
@@ -3272,32 +3261,23 @@ async def api_transaction_rules_create(
     user_ctx: UserContext = Depends(get_user_config),
     _csrf: None = Depends(verify_origin),
 ):
-    """Create one rule. ``ledger`` and ``source`` are required — see
-    :func:`_explicit_scope`."""
+    """Create one rule. ``source`` is required: the widest scope has to be
+    chosen, not defaulted into."""
     from istota.money import config_store
-    from istota.money.core import rules as rule_engine
 
-    body = await _read_body(request)
-    if body is _BODY_INVALID:
-        return _bad_body()
-    bad = _reject_unknown_rule_keys(body, rule_engine.RULE_FIELDS)
-    if bad is not None:
-        return bad
-    _scope, err = _explicit_scope(body)
+    body, err = await _rule_write_body(request)
     if err is not None:
         return err
+    if not isinstance(body.get("source"), str):
+        return _error(
+            "send source explicitly; '' is the any-source value", 400, field="source",
+        )
     try:
         rule = config_store.create_transaction_rule(user_ctx.db_path, **body)
-    except sqlite3.IntegrityError:
-        # The store checks for a duplicate and then inserts, which is not
-        # atomic across connections — the web process and the CLI, or two web
-        # workers, can race onto the same key. The loser hits the unique
-        # index and must answer as the non-racing path does rather than 500.
-        # The id is not named here: looking it up costs a second query on a
-        # path that is already losing a race.
-        return _error(_DUPLICATE_RULE, 400)
+    except config_store.RulesNotMigratedError as exc:
+        return _error(str(exc), 409)
     except ValueError as exc:
-        return _error(str(exc), 400)
+        return _validation_error(exc)
     return {"status": "ok", "rule": rule}
 
 
@@ -3308,29 +3288,19 @@ async def api_transaction_rules_update(
     user_ctx: UserContext = Depends(get_user_config),
     _csrf: None = Depends(verify_origin),
 ):
-    """Merge a partial change onto a stored rule.
-
-    No scope guard here, unlike the create: the row already carries a scope
-    somebody chose, and an omitted ``ledger`` means "leave it" rather than
-    "any". Sending one still moves the rule.
-    """
+    """Replace one rule. The whole rule, not a patch: conditions and actions
+    are lists, and merging two lists has no meaning a user would guess."""
     from istota.money import config_store
-    from istota.money.core import rules as rule_engine
 
-    body = await _read_body(request)
-    if body is _BODY_INVALID:
-        return _bad_body()
-    bad = _reject_unknown_rule_keys(body, rule_engine.RULE_FIELDS)
-    if bad is not None:
-        return bad
+    body, err = await _rule_write_body(request)
+    if err is not None:
+        return err
     try:
-        rule = config_store.update_transaction_rule(
-            user_ctx.db_path, rule_id, **body,
-        )
-    except sqlite3.IntegrityError:
-        return _error(_DUPLICATE_RULE, 400)
+        rule = config_store.update_transaction_rule(user_ctx.db_path, rule_id, **body)
+    except config_store.RulesNotMigratedError as exc:
+        return _error(str(exc), 409)
     except ValueError as exc:
-        return _error(str(exc), 400)
+        return _validation_error(exc)
     if rule is None:
         return _error(f"rule {rule_id} not found", 404)
     return {"status": "ok", "rule": rule}
@@ -3342,18 +3312,14 @@ async def api_transaction_rules_delete(
     user_ctx: UserContext = Depends(get_user_config),
     _csrf: None = Depends(verify_origin),
 ):
-    """Delete one rule.
-
-    A missing id is ``removed: false`` rather than a 404, matching
-    ``delete_monarch_profile``'s existing shape: the caller asked for the rule
-    to be gone and it is.
-    """
+    """Delete one rule. A missing id is ``removed: false``, not a 404."""
     from istota.money import config_store
 
-    return {
-        "status": "ok",
-        "removed": config_store.delete_transaction_rule(user_ctx.db_path, rule_id),
-    }
+    try:
+        removed = config_store.delete_transaction_rule(user_ctx.db_path, rule_id)
+    except config_store.RulesNotMigratedError as exc:
+        return _error(str(exc), 409)
+    return {"status": "ok", "removed": removed}
 
 
 @router.post("/config/transaction-rules/test")
@@ -3362,65 +3328,69 @@ async def api_transaction_rules_test(
     user_ctx: UserContext = Depends(get_user_config),
     _csrf: None = Depends(verify_origin),
 ):
-    """Resolve a made-up transaction against the stored rules.
+    """Classify a made-up transaction and book it for one ledger.
 
-    Body: ``{ledger, source, category, account, payee, notes, tags}``. Returns
-    the resolution and the ordered trace, including the rules that matched
-    into a slot already filled.
-
-    A POST that writes nothing, and it still carries ``verify_origin``: every
-    other POST on this router does, and the exception would be the thing a
-    reader has to check rather than the rule.
-
-    ``load_rules_for_run`` answering ``None`` means the one-time migration did
-    not complete, so an import still resolves from the legacy maps. A preview
-    drawn from the table would then describe behaviour this deployment does
-    not have, which is worse than no preview — so it refuses with a 409 rather
-    than answering.
+    Returns the classification, the booking (``null`` when the transaction is
+    skipped in that ledger) and the trace, including shadowed actions. The
+    contra account is ``null`` when no rule set one: the fallback is the
+    import's (a profile's ``default_account``, a file's ``--account``).
+    Refuses with 409 before the v2 migration, when imports still run v1.
     """
     from istota.money import config_store
+    from istota.money.core import categories as category_model
     from istota.money.core import rules as rule_engine
 
     body = await _read_body(request)
     if body is _BODY_INVALID:
         return _bad_body()
-    bad = _reject_unknown_rule_keys(body, _PREVIEW_KEYS)
+    bad = _reject_unknown_rule_keys(body, _TEST_KEYS)
     if bad is not None:
         return bad
     scope, err = _explicit_scope(body)
     if err is not None:
         return err
-    txn, err = _preview_transaction(body)
+    txn, err = _test_transaction(body)
     if err is not None:
         return err
 
     ledger, source = scope
+    if not config_store.rules_v2_migrated(user_ctx.db_path):
+        return _error(_NOT_MIGRATED, 409)
     stored = config_store.load_rules_for_run(user_ctx.db_path, ledger, source)
-    if stored is None:
-        return _error(
-            "transaction rules are not in force on this deployment: the "
-            "one-time migration has not completed, so an import still "
-            "resolves from the legacy maps",
-            409,
+    compiled, dropped = rule_engine.compile_rules_v2_reporting(stored)
+    scoped = rule_engine.rules_v2_in_scope(compiled, source)
+    cls = rule_engine.classify(txn, scoped)
+    categories = config_store.load_categories(user_ctx.db_path)
+
+    booking = None
+    if not rule_engine.skipped_in(cls, ledger):
+        posting, contra = rule_engine.book_accounts(
+            cls, txn, ledger=ledger, categories=categories, fallback_contra="",
         )
-    compiled, dropped = rule_engine.compile_rules_reporting(stored)
-    resolution = rule_engine.resolve(txn, compiled)
+        booking = {"posting": posting, "contra": contra or None}
+    category = categories.get(cls.category_id) if cls.category_id is not None else None
     return {
         "status": "ok",
-        "resolution": {
-            "skip": resolution.skip,
-            "posting_account": resolution.posting_account,
-            "contra_account": resolution.contra_account,
-            "considered": resolution.considered,
+        "classification": {
+            "skip": cls.skip,
+            "skip_ledgers": sorted(cls.skip_ledgers),
+            "payee": cls.payee,
+            "category_id": cls.category_id,
+            "category_label": (
+                category_model.category_label(category) if category is not None else None
+            ),
+            "notes": cls.notes,
+            "tags": list(cls.tags),
+            "considered": cls.considered,
             "hits": [
-                {"rule_id": h.rule_id, "action": h.action, "target": h.target}
-                for h in resolution.hits
+                {"rule_id": h.rule_id, "slot": h.slot, "value": h.value}
+                for h in cls.hits
             ],
         },
-        "trace": _rule_trace(txn, compiled, resolution),
-        # Rows the engine could not compile. Dropping a `skip` imports a
-        # transaction the user excluded on purpose, so the preview says so
-        # rather than leaving it in a log line.
+        "booking": booking,
+        "trace": _rule_trace(txn, scoped, cls),
+        # Rows the engine could not compile. Dropping a skip imports a
+        # transaction the user excluded on purpose, so it is said here.
         "dropped": dropped,
     }
 

@@ -22,6 +22,7 @@ input.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import logging
 import math
@@ -259,6 +260,32 @@ CREATE TABLE IF NOT EXISTS money_tags (
     created_at  TEXT NOT NULL,
     updated_at  TEXT NOT NULL
 );
+
+-- Rules v2: conditions and actions as JSON, no ledger scope. AUTOINCREMENT
+-- because migrated rows keep their v1 ids and the sequence is carried over:
+-- `monarch_synced_transactions.rule_ids` names rules by id, so an id must
+-- never be handed out twice.
+CREATE TABLE IF NOT EXISTS transaction_rules_v2 (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    name            TEXT NOT NULL DEFAULT '',
+    source          TEXT NOT NULL DEFAULT '',
+    priority        INTEGER NOT NULL DEFAULT 100,
+    enabled         INTEGER NOT NULL DEFAULT 1,
+    origin          TEXT NOT NULL DEFAULT 'user',
+    note            TEXT NOT NULL DEFAULT '',
+    conditions_json TEXT NOT NULL,
+    conditions_key  TEXT NOT NULL,
+    actions_json    TEXT NOT NULL,
+    created_at      TEXT NOT NULL,
+    updated_at      TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_transaction_rules_v2_order
+    ON transaction_rules_v2(source, priority, id);
+-- Not unique: v1's key carried the ledger and the action, so a migrated
+-- database holds rules that share (source, conditions_key). The store refuses
+-- a write that moves a rule onto another rule's key.
+CREATE INDEX IF NOT EXISTS idx_transaction_rules_v2_dedup
+    ON transaction_rules_v2(source, conditions_key);
 """
 
 
@@ -348,18 +375,22 @@ def init_db(db_path: Path | str) -> None:
             "VALUES (?, ?, ?)",
             (GLOBAL_PROFILE_ID, "__global__", ""),
         )
-        # Independent of each other, despite reading like a sequence: a
-        # migrated map rule carries source='monarch-api' and a seeded one '',
-        # so the unique index never sees them as the same row and both always
-        # exist. What separates the tiers is priority alone, 100 against 900 —
-        # the same separation `map_monarch_category_with_config` already had
-        # between the config map and the shipped constant beneath it.
+        # A sequence. The v2 migration reads the v1 table, so v1's migration
+        # off the old maps goes first and v2 waits for its sentinel. The v1
+        # seed is no longer written: it would set the sentinel the v2 seed is
+        # gated on. The v2 seed follows a successful v2 migration, so its new
+        # ids come after every migrated id and the carried-over sequence.
         _migrate_transaction_rules(conn)
-        seed_transaction_rules(conn)
-        done = conn.execute(
-            "SELECT COUNT(*) FROM schema_meta WHERE key IN (?, ?)",
-            (_RULES_MIGRATION_SENTINEL, _RULES_SEED_SENTINEL),
-        ).fetchone()[0] == 2
+        _migrate_transaction_rules_v2(conn)
+        seed_transaction_rules_v2(conn)
+        done = (
+            _has_meta(conn, _RULES_MIGRATION_SENTINEL)
+            and _has_meta(conn, _RULES_V2_MIGRATION_SENTINEL)
+            and (
+                _has_meta(conn, _RULES_SEED_SENTINEL)
+                or _has_meta(conn, _RULES_V2_SEED_SENTINEL)
+            )
+        )
     if done:
         identity = _file_identity(key)
         if identity is not None:
@@ -3692,6 +3723,8 @@ _MAP_VIEWS = {
     "account": ("account", "contra_account"),
     "category": ("category", "posting_account"),
 }
+# Every (field, action) some view owns: the two maps and the exclude tags.
+_VIEW_PAIRS = frozenset(_MAP_VIEWS.values()) | {("tag", "skip")}
 
 _RULE_COLUMNS = (
     "id", "ledger", "source", "field", "match_kind", "match_value",
@@ -3827,7 +3860,9 @@ def _view_rows(
     action: str,
     *,
     enabled_only: bool,
-) -> list[sqlite3.Row]:
+) -> list:
+    if _rules_v2_migrated(conn):
+        return _v2_view_rows(conn, ledger, field, action, enabled_only=enabled_only)
     sql = (
         "SELECT * FROM transaction_rules WHERE ledger = ? AND field = ? "
         "AND action = ? AND source IN (?, ?) AND match_kind IN (?, ?) "
@@ -3843,6 +3878,53 @@ def _view_rows(
     # `iexact` rules a collision group emits for the same key.
     sql += " ORDER BY match_value, priority, id"
     return conn.execute(sql, params).fetchall()
+
+
+def _v2_map_rules(conn: sqlite3.Connection) -> list[dict]:
+    """Every v2 rule a dict view can represent, as its v1 row.
+
+    One condition and one `book` or `skip` (`rules.rule_v2_as_v1_dict`), on a
+    view source and kind, on a field and action pair some view owns, and not
+    seeded. Everything else is left out of every GET and kept by every PUT.
+    """
+    out = []
+    rows = conn.execute(
+        "SELECT * FROM transaction_rules_v2 WHERE origin != 'seed' "
+        "AND source IN (?, ?)",
+        _VIEW_SOURCES,
+    ).fetchall()
+    for row in rows:
+        view = rule_engine.rule_v2_as_v1_dict(_rule_v2_dict(row))
+        if (
+            view is not None
+            and view["match_kind"] in _VIEW_KINDS
+            and (view["field"], view["action"]) in _VIEW_PAIRS
+        ):
+            out.append(view)
+    return out
+
+
+def _v2_view_rows(
+    conn: sqlite3.Connection, ledger: str, field: str, action: str,
+    *, enabled_only: bool,
+) -> list[dict]:
+    """`_view_rows` over v2. Action ledgers are stored lowercased, so the
+    scope folds case, as every run's ledger comparison does."""
+    key = ledger.lower()
+    rows = [
+        view for view in _v2_map_rules(conn)
+        if view["ledger"] == key and view["field"] == field
+        and view["action"] == action and (view["enabled"] or not enabled_only)
+    ]
+    rows.sort(key=lambda r: (r["match_value"], r["priority"], r["id"]))
+    return rows
+
+
+def _v2_map_action(ledger: str, action: str, target: str) -> dict:
+    if action == "skip":
+        return {"type": "skip", "ledger": ledger.lower()}
+    slot = "posting" if action == "posting_account" else "contra"
+    return {"type": "book", "ledger": ledger.lower(), "slot": slot, "account": target}
 
 
 def _map_view(
@@ -3885,6 +3967,9 @@ def _sync_rules(
         (row["source"], row["match_kind"], row["match_value"]): row
         for row in _view_rows(conn, ledger, field, action, enabled_only=False)
     }
+    if _rules_v2_migrated(conn):
+        _sync_rules_v2(conn, ledger, field, action, desired, origin, existing)
+        return
     now = _iso_now()
 
     for key, row in existing.items():
@@ -3918,6 +4003,44 @@ def _sync_rules(
                 "UPDATE transaction_rules SET target = ?, enabled = 1, "
                 "updated_at = ? WHERE id = ?",
                 (target, now, row["id"]),
+            )
+
+
+def _sync_rules_v2(
+    conn: sqlite3.Connection,
+    ledger: str,
+    field: str,
+    action: str,
+    desired: dict[tuple[str, str, str], tuple[str, int]],
+    origin: str,
+    existing: dict,
+) -> None:
+    """`_sync_rules` over v2, with the same keep-what-is-untouched contract.
+
+    A view write names a ledger in its action (`book{ledger}`), never as a
+    scope, and goes past the store's same-conditions refusal: the views
+    write one rule per ledger as v1 did, so a global map entry and a
+    profile's copy of it share their conditions by design.
+    """
+    now = _iso_now()
+    for key, row in existing.items():
+        if key not in desired and row["enabled"]:
+            conn.execute("DELETE FROM transaction_rules_v2 WHERE id = ?", (row["id"],))
+    for (row_source, kind, value), (target, priority) in desired.items():
+        row = existing.get((row_source, kind, value))
+        if row is None:
+            _insert_rule_v2(conn, {
+                "name": "", "source": row_source, "priority": priority,
+                "enabled": True, "origin": origin, "note": "",
+                "conditions": [{"field": field, "op": kind, "value": value}],
+                "actions": [_v2_map_action(ledger, action, target)],
+            }, created_at=now)
+        elif row["target"] != target or not row["enabled"]:
+            conn.execute(
+                "UPDATE transaction_rules_v2 SET actions_json = ?, enabled = 1, "
+                "updated_at = ? WHERE id = ?",
+                (json.dumps([_v2_map_action(ledger, action, target)], ensure_ascii=False),
+                 now, row["id"]),
             )
 
 
@@ -3993,6 +4116,10 @@ def _clear_all_map_views(conn: sqlite3.Connection) -> None:
     are not part of any map a `MonarchConfig` can express, so a wholesale
     rewrite of that config must not take them.
     """
+    if _rules_v2_migrated(conn):
+        for view in _v2_map_rules(conn):
+            conn.execute("DELETE FROM transaction_rules_v2 WHERE id = ?", (view["id"],))
+        return
     conn.execute(
         "DELETE FROM transaction_rules WHERE origin != 'seed' "
         "AND source IN (?, ?) AND match_kind IN (?, ?) AND ("
@@ -4327,7 +4454,7 @@ def seed_transaction_rules(conn: sqlite3.Connection) -> int:
     )
 
 
-# --- CRUD ---------------------------------------------------------------------
+# --- v1 reads, for the failed-migration fallback --------------------------------
 
 
 def _rule_row_to_dict(row: sqlite3.Row) -> dict:
@@ -4336,231 +4463,42 @@ def _rule_row_to_dict(row: sqlite3.Row) -> dict:
     return out
 
 
-def _find_duplicate_rule(conn: sqlite3.Connection, fields: dict) -> int | None:
-    row = conn.execute(
-        "SELECT id FROM transaction_rules WHERE ledger = ? AND source = ? "
-        "AND field = ? AND match_kind = ? AND match_value = ? AND action = ?",
-        (fields["ledger"], fields["source"], fields["field"],
-         fields["match_kind"], fields["match_value"], fields["action"]),
-    ).fetchone()
-    return row["id"] if row is not None else None
-
-
-def _duplicate_rule_error(rule_id: int) -> ValueError:
-    # The id and never the value: this message reaches an HTTP response and a
-    # Talk-delivered error, and `match_value` is the user's financial data.
-    return ValueError(
-        f"a rule with this scope, match and action already exists (id {rule_id})",
-    )
-
-
-def list_transaction_rules(
-    db_path: Path | str,
+def _v1_rule_rows(
+    conn: sqlite3.Connection,
     *,
-    ledger: str | None = None,
-    source: str | None = None,
-    include_disabled: bool = True,
+    source: str | None,
+    origin: str | None,
+    include_disabled: bool,
 ) -> list[dict]:
-    """Every rule in an exact scope, in evaluation order.
-
-    `ledger` and `source` select one scope, not the engine's wildcard test:
-    this is the editor's list, and an editor showing a ledger's rules must not
-    silently fold in every `''`-scoped one as though it belonged there.
-
-    The `ledger` comparison folds case, matching `load_rules_for_run` and every
-    other ledger comparison in the module. Nothing normalizes `ledger` on the
-    way in, so a rule stored as `Personal` is in force for a run on `personal`;
-    matching exactly here would hide it from the editor filtered to that
-    ledger, and a preview could then name a rule id the list beside it does not
-    carry. `source` stays exact — it is an `ImportSource.name`, a code-owned
-    identifier rather than a user-typed one, and `load_rules_for_run` compares
-    it exactly too.
-
-    **The fold closes the case divergence and deliberately not the wildcard
-    one.** A rule at `ledger=''` is in force for every run and is still absent
-    from a list filtered to one ledger, because the editor's job is to say
-    which rules were *written* in a scope and folding the wildcard tier in
-    would present ~50 seeded rows as though the user had put them there. So a
-    filtered list is not the whole set an import is scored against, and any
-    surface rendering one beside a trace has to say so. Two things follow that
-    a reader will otherwise assume: the fold does not make
-    `idx_transaction_rules_dedup` case-insensitive, so `Personal` and
-    `personal` remain two storable rows that are one scope at run time; and
-    `lower()` is not sargable against `idx_transaction_rules_order`, so this
-    read is a scan — irrelevant at the hundreds of rows the table holds, and
-    stated so it is not a surprise later.
-    """
-    init_db(db_path)
     sql = "SELECT * FROM transaction_rules"
     where: list[str] = []
     params: list[Any] = []
-    if ledger is not None:
-        where.append("lower(ledger) = lower(?)")
-        params.append(ledger)
     if source is not None:
         where.append("source = ?")
         params.append(source)
+    if origin is not None:
+        where.append("origin = ?")
+        params.append(origin)
     if not include_disabled:
         where.append("enabled = 1")
     if where:
         sql += " WHERE " + " AND ".join(where)
     sql += " ORDER BY priority, id"
-    with _connect(db_path) as conn:
-        return [_rule_row_to_dict(r) for r in conn.execute(sql, params).fetchall()]
+    return [_rule_row_to_dict(r) for r in conn.execute(sql, params).fetchall()]
 
 
-def get_transaction_rule(db_path: Path | str, rule_id: int) -> dict | None:
-    init_db(db_path)
-    with _connect(db_path) as conn:
-        row = conn.execute(
-            "SELECT * FROM transaction_rules WHERE id = ?", (rule_id,),
-        ).fetchone()
-        return _rule_row_to_dict(row) if row is not None else None
-
-
-SEED_ORIGIN = "seed"
-
-
-def _reject_seed_origin(fields: dict) -> None:
-    """`origin='seed'` is the store's to write, never a caller's.
-
-    `ORIGINS` admits it because the seeder's rows carry it, but the seeder
-    writes them here rather than through the CRUD. A caller-set one is a wedge
-    rather than a mislabel: every dict view excludes `origin='seed'` while the
-    unique index does not, so a seed-labelled row inside a map's scope is
-    invisible to `_sync_rules`, which then takes the INSERT branch and raises a
-    raw `IntegrityError` for that key on every map write afterwards.
-    `_clear_all_map_views` excludes it too, so not even a wholesale
-    `save_monarch` clears the wedge.
-    """
-    if fields.get("origin") == SEED_ORIGIN:
-        raise ValueError(
-            f"origin '{SEED_ORIGIN}' is reserved for the shipped rule set",
-        )
-
-
-def create_transaction_rule(db_path: Path | str, **fields: Any) -> dict:
-    """Validate and store one rule. Raises on a bad field or a duplicate."""
-    _reject_seed_origin(fields)
-    clean = rule_engine.validate_rule_fields(fields)
-    init_db(db_path)
-    now = _iso_now()
-    with _connect(db_path) as conn:
-        duplicate = _find_duplicate_rule(conn, clean)
-        if duplicate is not None:
-            raise _duplicate_rule_error(duplicate)
-        cur = conn.execute(
-            "INSERT INTO transaction_rules("
-            "ledger, source, field, match_kind, match_value, action, target, "
-            "priority, enabled, origin, note, created_at, updated_at"
-            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (clean["ledger"], clean["source"], clean["field"],
-             clean["match_kind"], clean["match_value"], clean["action"],
-             clean["target"], clean["priority"], int(clean["enabled"]),
-             clean["origin"], clean["note"], now, now),
-        )
-        row = conn.execute(
-            "SELECT * FROM transaction_rules WHERE id = ?", (cur.lastrowid,),
-        ).fetchone()
-        return _rule_row_to_dict(row)
-
-
-def update_transaction_rule(
-    db_path: Path | str, rule_id: int, **fields: Any,
-) -> dict | None:
-    """Merge a partial change onto a stored rule, validate the whole, store it.
-
-    The whole record, not the change: a `skip` action and a target arriving in
-    separate requests are still checked against each other. `None` back means
-    no such rule, which the route turns into a 404.
-    """
-    unknown = sorted(set(fields) - set(rule_engine.RULE_FIELDS))
-    if unknown:
-        raise ValueError("unknown rule field(s): " + ", ".join(unknown))
-    _reject_seed_origin(fields)
-    init_db(db_path)
-    with _connect(db_path) as conn:
-        row = conn.execute(
-            "SELECT * FROM transaction_rules WHERE id = ?", (rule_id,),
-        ).fetchone()
-        if row is None:
-            return None
-        merged = {key: row[key] for key in rule_engine.RULE_FIELDS}
-        merged["enabled"] = bool(merged["enabled"])
-        merged.update(fields)
-        clean = rule_engine.validate_rule_fields(merged)
-        duplicate = _find_duplicate_rule(conn, clean)
-        if duplicate is not None and duplicate != rule_id:
-            raise _duplicate_rule_error(duplicate)
-        conn.execute(
-            "UPDATE transaction_rules SET ledger = ?, source = ?, field = ?, "
-            "match_kind = ?, match_value = ?, action = ?, target = ?, "
-            "priority = ?, enabled = ?, origin = ?, note = ?, updated_at = ? "
-            "WHERE id = ?",
-            (clean["ledger"], clean["source"], clean["field"],
-             clean["match_kind"], clean["match_value"], clean["action"],
-             clean["target"], clean["priority"], int(clean["enabled"]),
-             clean["origin"], clean["note"], _iso_now(), rule_id),
-        )
-        updated = conn.execute(
-            "SELECT * FROM transaction_rules WHERE id = ?", (rule_id,),
-        ).fetchone()
-        return _rule_row_to_dict(updated)
-
-
-def delete_transaction_rule(db_path: Path | str, rule_id: int) -> bool:
-    init_db(db_path)
-    with _connect(db_path) as conn:
-        cur = conn.execute(
-            "DELETE FROM transaction_rules WHERE id = ?", (rule_id,),
-        )
-        return cur.rowcount > 0
-
-
-def load_rules_for_run(
-    db_path: Path | str, ledger: str, source: str,
-) -> list[rule_engine.Rule] | None:
-    """The enabled rules one import run is scored against, in evaluation order.
-
-    `''` on either scope column means "any", so this is the engine's own scope
-    test rather than the editor's exact one. Disabled rows never leave here.
-
-    **`None` means the rules table is not authoritative** and every caller must
-    fall back to the dict path, which is the same answer `_rule_scope` gives an
-    accessor for the same reason. It is not `[]`: an empty list says the table
-    was asked and had nothing in scope, and an import path reads that as "no
-    mapping applies", which is a wrong answer rather than a missing one.
-
-    The state that produces it is a migration that did not complete. `init_db`
-    runs the migration and the seed as two independent guarded savepoints, so a
-    failed migration leaves ~50 *seed* rows behind with its own sentinel
-    unwritten — a non-empty list that looks authoritative and carries none of
-    the user's own map. The views already read the sentinel and go on serving
-    the old tables; without this an import run would take the rules path while
-    the `MonarchConfig` beside it was still being served from the legacy
-    tables, and the two halves of one sync would disagree with nothing
-    reporting it. Every transaction would post to the shipped constant's
-    account or to `Expenses:Uncategorized`, and every excluded tag would book.
-
-    The ledger comparison is case-insensitive, matching every other ledger
-    comparison in the module — `resolve_ledger`, `sync_all_profiles`'
-    `ledger_by_name` and `_sync_monarch_ledgers` all fold case. The scope is
-    written from `monarch_profiles.ledger` while some callers can only name a
-    ledger from the money TOML's own list, and the two spellings are allowed
-    to differ; an exact match there silently selects no ledger-scoped rule at
-    all, which reads as "the user has written none".
-    """
-    init_db(db_path)
-    with _connect(db_path) as conn:
-        if not _rules_migrated(conn):
-            return None
-        rows = conn.execute(
-            "SELECT * FROM transaction_rules WHERE enabled = 1 "
-            "AND (ledger = '' OR lower(ledger) = lower(?)) "
-            "AND (source = '' OR source = ?) "
-            "ORDER BY priority, id",
-            (ledger, source),
-        ).fetchall()
+def _v1_rules_for_run(
+    conn: sqlite3.Connection, ledger: str, source: str,
+) -> list[rule_engine.Rule]:
+    """v1's run scope. The ledger comparison folds case, as every other ledger
+    comparison in the module does."""
+    rows = conn.execute(
+        "SELECT * FROM transaction_rules WHERE enabled = 1 "
+        "AND (ledger = '' OR lower(ledger) = lower(?)) "
+        "AND (source = '' OR source = ?) "
+        "ORDER BY priority, id",
+        (ledger, source),
+    ).fetchall()
     return [
         rule_engine.Rule(
             id=r["id"], ledger=r["ledger"], source=r["source"], field=r["field"],
@@ -4573,8 +4511,17 @@ def load_rules_for_run(
 
 
 def get_transaction_rules_migration_notes(db_path: Path | str) -> list[dict]:
-    """What the migration could not carry: dropped duplicates and dead keys."""
-    raw = get_meta(db_path, _RULES_MIGRATION_NOTES)
+    """What the v1 migration could not carry: dropped duplicates and dead keys."""
+    return _meta_json_list(db_path, _RULES_MIGRATION_NOTES)
+
+
+def get_transaction_rules_v2_migration_notes(db_path: Path | str) -> list[dict]:
+    """What the v2 migration reported: seed shadows and rows it could not convert."""
+    return _meta_json_list(db_path, _RULES_V2_MIGRATION_NOTES)
+
+
+def _meta_json_list(db_path: Path | str, key: str) -> list[dict]:
+    raw = get_meta(db_path, key)
     if not raw:
         return []
     try:
@@ -4582,6 +4529,645 @@ def get_transaction_rules_migration_notes(db_path: Path | str) -> list[dict]:
     except (TypeError, ValueError):
         return []
     return parsed if isinstance(parsed, list) else []
+
+
+# =============================================================================
+# Transaction rules v2
+# =============================================================================
+#
+# One row per rule, conditions and actions as JSON, no ledger scope: every
+# ledger effect is an action naming its ledger. The engine is the bottom half
+# of `core/rules.py`.
+#
+# **The v1 table stays and is read until the v2 sentinel is set.** A failed v2
+# migration leaves the sentinel unwritten and its rows rolled back, so
+# `load_rules_for_run` and every read go on answering from v1, and rule writes
+# are refused rather than landing in a table a retried migration would then
+# collide with.
+#
+# **Same conditions, one rule.** A create or update that would give a rule
+# the `(source, conditions_key)` of another is refused naming that rule.
+# The index is not unique, because v1's key carried the ledger and the action
+# and every migrated database holds rules that share a key; those stay as
+# they are and stay editable.
+
+_RULES_V2_MIGRATION_SENTINEL = "transaction_rules_v2_migrated_at"
+_RULES_V2_SEED_SENTINEL = "transaction_rules_v2_seeded_at"
+_RULES_V2_MIGRATION_NOTES = "transaction_rules_v2_migration_notes"
+_SEED_TAG = "business"
+
+SEED_ORIGIN = "seed"
+
+_RULE_V2_COLUMNS = (
+    "id", "name", "source", "priority", "enabled", "origin", "note",
+)
+
+
+class RulesNotMigratedError(ValueError):
+    """A rule write while v1 is still in force. The route answers 409."""
+
+    def __init__(self) -> None:
+        super().__init__("transaction rules are not migrated yet")
+
+
+def _has_meta(conn: sqlite3.Connection, key: str) -> bool:
+    return conn.execute(
+        "SELECT 1 FROM schema_meta WHERE key = ?", (key,),
+    ).fetchone() is not None
+
+
+def _rules_v2_migrated(conn: sqlite3.Connection) -> bool:
+    return _has_meta(conn, _RULES_V2_MIGRATION_SENTINEL)
+
+
+def rules_v2_migrated(db_path: Path | str) -> bool:
+    init_db(db_path)
+    with _connect(db_path) as conn:
+        return _rules_v2_migrated(conn)
+
+
+def _json_list(raw: Any) -> list:
+    try:
+        parsed = json.loads(raw)
+    except (TypeError, ValueError):
+        return []
+    return parsed if isinstance(parsed, list) else []
+
+
+def _rule_v2_dict(row: sqlite3.Row) -> dict:
+    """A stored row as the API's rule. Unparseable JSON reads as an empty list,
+    which the engine then drops at load as uncompilable."""
+    out = {key: row[key] for key in _RULE_V2_COLUMNS}
+    out["enabled"] = bool(out["enabled"])
+    out["conditions"] = _json_list(row["conditions_json"])
+    out["actions"] = _json_list(row["actions_json"])
+    out["created_at"] = row["created_at"]
+    out["updated_at"] = row["updated_at"]
+    return out
+
+
+def _fetch_rule_v2(conn: sqlite3.Connection, rule_id: int) -> dict | None:
+    row = conn.execute(
+        "SELECT * FROM transaction_rules_v2 WHERE id = ?", (rule_id,),
+    ).fetchone()
+    return _rule_v2_dict(row) if row is not None else None
+
+
+def _insert_rule_v2(
+    conn: sqlite3.Connection,
+    rule: dict,
+    *,
+    rule_id: int | None = None,
+    created_at: str | None = None,
+    updated_at: str | None = None,
+) -> int:
+    now = _iso_now()
+    cur = conn.execute(
+        "INSERT INTO transaction_rules_v2(id, name, source, priority, enabled, "
+        "origin, note, conditions_json, conditions_key, actions_json, "
+        "created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (rule_id, rule["name"], rule["source"], rule["priority"],
+         int(bool(rule["enabled"])), rule["origin"], rule["note"],
+         json.dumps(rule["conditions"], ensure_ascii=False),
+         rule_engine.conditions_key(rule["conditions"]),
+         json.dumps(rule["actions"], ensure_ascii=False),
+         created_at or now, updated_at or created_at or now),
+    )
+    return cur.lastrowid
+
+
+def _rule_with_key(
+    conn: sqlite3.Connection, source: str, key: str, exclude_id: int | None,
+) -> int | None:
+    row = conn.execute(
+        "SELECT id FROM transaction_rules_v2 WHERE source = ? AND "
+        "conditions_key = ? AND id IS NOT ? ORDER BY id LIMIT 1",
+        (source, key, exclude_id),
+    ).fetchone()
+    return row["id"] if row is not None else None
+
+
+def _duplicate_rule_error(rule_id: int) -> ValueError:
+    # The id and never a value: this message reaches an HTTP response and a
+    # Talk-delivered error, and a condition value is the user's own data.
+    return category_model.with_field(
+        ValueError(
+            f"a rule with these conditions already exists (id {rule_id}): "
+            "add the action there",
+        ),
+        "conditions",
+    )
+
+
+def _reject_seed_origin(fields: dict) -> None:
+    """`origin='seed'` is the store's to write, never a caller's.
+
+    The seeders write those rows directly, and the dict views leave seeded
+    rows out, so a caller-labelled one would vanish from the map it edits.
+    """
+    if fields.get("origin") == SEED_ORIGIN:
+        raise ValueError(
+            f"origin '{SEED_ORIGIN}' is reserved for the shipped rule set",
+        )
+
+
+def _category_ids(conn: sqlite3.Connection) -> set[int]:
+    return {row["id"] for row in conn.execute("SELECT id FROM money_categories")}
+
+
+def _rule_tags(actions: list[dict]) -> list[str]:
+    names: list[str] = []
+    for action in actions:
+        if action.get("type") == "tags":
+            names.extend(name for name in action["add"] if name not in names)
+    return names
+
+
+# --- Migration and seed -------------------------------------------------------
+
+
+def _seed_category_id(
+    conn: sqlite3.Connection, account: str, cache: dict[str, int | None],
+    notes: list[dict],
+) -> int | None:
+    """The category a seeded account books to: an existing one, or a new seed row.
+
+    `None` when the derived group and name belong to a category booking
+    somewhere else, or the account cannot be derived from; the caller keeps
+    the account as a `book` action and the note says so.
+    """
+    if account in cache:
+        return cache[account]
+    row = conn.execute(
+        "SELECT id FROM money_categories WHERE account = ? ORDER BY id LIMIT 1",
+        (account,),
+    ).fetchone()
+    if row is not None:
+        cache[account] = row["id"]
+        return row["id"]
+    try:
+        group, name, kind = category_model.derive_from_account(account)
+        clean = category_model.validate_category_fields({
+            "name": name, "group_name": group, "kind": kind, "account": account,
+        })
+    except ValueError:
+        notes.append({"reason": "seed-account-not-derivable", "account": account})
+        cache[account] = None
+        return None
+    taken = _find_duplicate_category(conn, clean["group_name"], clean["name"], None)
+    if taken is not None:
+        notes.append({
+            "reason": "seed-category-taken", "account": account, "category_id": taken,
+        })
+        cache[account] = None
+        return None
+    cache[account] = _insert_category(conn, clean, origin=SEED_ORIGIN)
+    return cache[account]
+
+
+def _seed_rule(rule: rule_engine.Rule, category_id: int | None) -> dict:
+    if category_id is not None:
+        return rule_engine.v1_to_v2(rule, category_id=category_id)
+    converted = rule_engine.v1_to_v2(dataclasses.replace(rule, origin=""))
+    converted["origin"] = SEED_ORIGIN
+    return converted
+
+
+def _v1_overlaps_seed(rule: rule_engine.Rule, seed: rule_engine.Rule) -> bool:
+    """Whether a v1 `category` condition matches a category the seed matches."""
+    value, seeded = rule.match_value.lower(), seed.match_value.lower()
+    if rule.match_kind in ("exact", "iexact"):
+        return value == seeded
+    return rule.match_kind == "contains" and value in seeded
+
+
+def _seed_shadow_notes(rules: list[rule_engine.Rule]) -> list[dict]:
+    """The v1 posting rules a seed filled the slot ahead of.
+
+    In v1 the first posting rule in `(priority, id)` order won, so a seed at
+    900 beat a later user rule for the same category; in v2 a `book` beats a
+    category whatever the priority. A `category` rule overlapping a seed is a
+    `seed-shadow` naming it. A posting rule on another field ordered after
+    the seed tier is `after-seed-tier`: it diverges wherever the transaction
+    also carries a seeded category, which the migration cannot know.
+    """
+    seeds = [
+        r for r in rules
+        if r.origin == SEED_ORIGIN and r.action == "posting_account"
+        and r.field == "category" and r.match_kind == "iexact"
+    ]
+    notes: list[dict] = []
+    for rule in rules:
+        if rule.origin == SEED_ORIGIN or rule.action != "posting_account":
+            continue
+        earlier = [s for s in seeds if rule_engine.sort_key(s) < rule_engine.sort_key(rule)]
+        if not earlier:
+            continue
+        if rule.field != "category":
+            notes.append({"rule_id": rule.id, "seed_rule_id": None, "reason": "after-seed-tier"})
+            continue
+        for seed in earlier:
+            if _v1_overlaps_seed(rule, seed):
+                notes.append({
+                    "rule_id": rule.id, "seed_rule_id": seed.id, "reason": "seed-shadow",
+                })
+                break
+    return notes
+
+
+def _carry_rule_sequence(conn: sqlite3.Connection) -> None:
+    """Set the v2 sequence to at least v1's, which counts ids v1 handed out
+    and later deleted. Those ids may still be named in `rule_ids`."""
+    v1 = conn.execute(
+        "SELECT seq FROM sqlite_sequence WHERE name = 'transaction_rules'",
+    ).fetchone()
+    v2 = conn.execute(
+        "SELECT seq FROM sqlite_sequence WHERE name = 'transaction_rules_v2'",
+    ).fetchone()
+    target = max(v1[0] if v1 else 0, v2[0] if v2 else 0)
+    if v2 is None:
+        if target:
+            conn.execute(
+                "INSERT INTO sqlite_sequence(name, seq) VALUES ('transaction_rules_v2', ?)",
+                (target,),
+            )
+    elif target > v2[0]:
+        conn.execute(
+            "UPDATE sqlite_sequence SET seq = ? WHERE name = 'transaction_rules_v2'",
+            (target,),
+        )
+
+
+def _migrate_transaction_rules_v2(conn: sqlite3.Connection) -> int:
+    """Carry every v1 rule into `transaction_rules_v2`, keeping its id. Runs once.
+
+    Waits for the v1 migration, whose rules it reads: a database whose v1
+    migration failed still keeps its maps in the old tables. Seed rows become
+    seed categories plus category rules; every other row becomes one
+    condition and one `book` or `skip` action (`rules.v1_to_v2`). Guarded
+    like the v1 migration, so a failure leaves nothing behind and v1 stays in
+    force.
+    """
+    if _rules_v2_migrated(conn) or not _rules_migrated(conn):
+        return 0
+    notes: list[dict] = []
+    now = _iso_now()
+
+    def work() -> int:
+        rows = conn.execute("SELECT * FROM transaction_rules ORDER BY id").fetchall()
+        rules = [
+            rule_engine.Rule(
+                id=r["id"], ledger=r["ledger"], source=r["source"], field=r["field"],
+                match_kind=r["match_kind"], match_value=r["match_value"],
+                action=r["action"], target=r["target"], priority=r["priority"],
+                enabled=bool(r["enabled"]), origin=r["origin"], note=r["note"],
+            )
+            for r in rows
+        ]
+        cache: dict[str, int | None] = {}
+        for row, rule in zip(rows, rules):
+            try:
+                if rule.origin == SEED_ORIGIN:
+                    converted = _seed_rule(
+                        rule, _seed_category_id(conn, rule.target, cache, notes),
+                    )
+                else:
+                    converted = rule_engine.v1_to_v2(rule)
+            except ValueError:
+                # v1 compiles this row to nothing at load, so dropping it
+                # changes no booking; the note keeps it findable.
+                notes.append({"rule_id": rule.id, "reason": "not-convertible"})
+                continue
+            _insert_rule_v2(
+                conn, converted, rule_id=rule.id,
+                created_at=row["created_at"], updated_at=row["updated_at"],
+            )
+        notes.extend(_seed_shadow_notes(rules))
+        _carry_rule_sequence(conn)
+        if notes:
+            conn.execute(
+                "INSERT OR REPLACE INTO schema_meta(key, value) VALUES (?, ?)",
+                (_RULES_V2_MIGRATION_NOTES, json.dumps(notes)),
+            )
+        conn.execute(
+            "INSERT OR REPLACE INTO schema_meta(key, value) VALUES (?, ?)",
+            (_RULES_V2_MIGRATION_SENTINEL, now),
+        )
+        return len(notes)
+
+    return _run_guarded(
+        conn, "transaction_rules_v2_migration", work,
+        "transaction_rules_v2 migration failed; v1 rules still in use",
+    )
+
+
+def seed_transaction_rules_v2(conn: sqlite3.Connection) -> int:
+    """Write the shipped `MONARCH_CATEGORY_MAP` as categories and rules. Runs once.
+
+    Only on a database that never ran the v1 seed, whose seed rows the v2
+    migration converts instead, and only after the v2 migration succeeded.
+    Also seeds the `business` tag. Seeded rows are deletable and a deleted one
+    does not come back.
+    """
+    if (
+        not _rules_v2_migrated(conn)
+        or _has_meta(conn, _RULES_SEED_SENTINEL)
+        or _has_meta(conn, _RULES_V2_SEED_SENTINEL)
+    ):
+        return 0
+    from istota.money.core.transactions import MONARCH_CATEGORY_MAP
+
+    now = _iso_now()
+
+    def work() -> int:
+        cache: dict[str, int | None] = {}
+        notes: list[dict] = []
+        count = 0
+        for category, account in MONARCH_CATEGORY_MAP.items():
+            rule = rule_engine.Rule(
+                id=0, ledger="", source="", field="category", match_kind="iexact",
+                match_value=category, action="posting_account", target=account,
+                priority=_SEED_PRIORITY, enabled=True, origin=SEED_ORIGIN, note="",
+            )
+            converted = _seed_rule(rule, _seed_category_id(conn, account, cache, notes))
+            del converted["id"]
+            _insert_rule_v2(conn, converted, created_at=now)
+            count += 1
+        for note in notes:
+            logger.warning("transaction rule seed: %s", note["reason"])
+        conn.execute(
+            "INSERT OR IGNORE INTO money_tags(name, origin, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?)",
+            (_SEED_TAG, SEED_ORIGIN, now, now),
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO schema_meta(key, value) VALUES (?, ?)",
+            (_RULES_V2_SEED_SENTINEL, now),
+        )
+        return count
+
+    return _run_guarded(
+        conn, "transaction_rules_v2_seed", work,
+        "transaction_rules_v2 seed failed; no shipped categories",
+    )
+
+
+# --- CRUD ---------------------------------------------------------------------
+
+
+def _rule_search_text(rule: dict, labels: dict[int, str]) -> str:
+    parts = [rule["name"], rule["note"]]
+    for condition in rule["conditions"]:
+        value = condition.get("value") if isinstance(condition, dict) else None
+        if isinstance(value, dict):
+            parts.extend(str(v) for v in value.values())
+        elif value is not None:
+            parts.append(str(value))
+    for action in rule["actions"]:
+        if not isinstance(action, dict):
+            continue
+        for key in ("payee", "notes", "account"):
+            if isinstance(action.get(key), str):
+                parts.append(action[key])
+        if isinstance(action.get("add"), list):
+            parts.extend(str(name) for name in action["add"])
+        if action.get("type") == "category":
+            parts.append(labels.get(action.get("category_id"), ""))
+    return "\n".join(parts).lower()
+
+
+def list_transaction_rules(
+    db_path: Path | str,
+    *,
+    source: str | None = None,
+    q: str | None = None,
+    origin: str | None = None,
+    include_disabled: bool = True,
+) -> list[dict]:
+    """Every rule, in evaluation order, narrowed by the editor's filters.
+
+    `source` is exact: `''` lists the any-source rules, not every rule. `q`
+    matches the rule name, condition values and action targets, category
+    labels included, case-insensitively. Before the v2 migration this lists
+    the v1 rows unchanged (`q` is not applied to them).
+    """
+    init_db(db_path)
+    with _connect(db_path) as conn:
+        if not _rules_v2_migrated(conn):
+            return _v1_rule_rows(
+                conn, source=source, origin=origin, include_disabled=include_disabled,
+            )
+        sql = "SELECT * FROM transaction_rules_v2"
+        where: list[str] = []
+        params: list[Any] = []
+        if source is not None:
+            where.append("source = ?")
+            params.append(source)
+        if origin is not None:
+            where.append("origin = ?")
+            params.append(origin)
+        if not include_disabled:
+            where.append("enabled = 1")
+        if where:
+            sql += " WHERE " + " AND ".join(where)
+        sql += " ORDER BY priority, id"
+        rules = [_rule_v2_dict(r) for r in conn.execute(sql, params).fetchall()]
+        if q:
+            labels = {
+                row["id"]: category_model.category_label(_category_from_dict(
+                    {**dict(row), "ledger_accounts": {}},
+                ))
+                for row in conn.execute("SELECT * FROM money_categories").fetchall()
+            }
+            needle = q.lower()
+            rules = [r for r in rules if needle in _rule_search_text(r, labels)]
+        return rules
+
+
+def get_transaction_rule(db_path: Path | str, rule_id: int) -> dict | None:
+    init_db(db_path)
+    with _connect(db_path) as conn:
+        if not _rules_v2_migrated(conn):
+            row = conn.execute(
+                "SELECT * FROM transaction_rules WHERE id = ?", (rule_id,),
+            ).fetchone()
+            return _rule_row_to_dict(row) if row is not None else None
+        return _fetch_rule_v2(conn, rule_id)
+
+
+def create_transaction_rule(db_path: Path | str, **fields: Any) -> dict:
+    """Validate and store one rule. Raises on a bad field or a duplicate key.
+
+    `origin` defaults to `user`. Tags the rule adds get a row each.
+    """
+    _reject_seed_origin(fields)
+    init_db(db_path)
+    with _connect(db_path) as conn:
+        if not _rules_v2_migrated(conn):
+            raise RulesNotMigratedError()
+        clean = rule_engine.validate_rule_v2(
+            {"origin": _USER_ORIGIN, **fields}, category_ids=_category_ids(conn),
+        )
+        duplicate = _rule_with_key(
+            conn, clean["source"], rule_engine.conditions_key(clean["conditions"]), None,
+        )
+        if duplicate is not None:
+            raise _duplicate_rule_error(duplicate)
+        _ensure_tag_rows(conn, _rule_tags(clean["actions"]))
+        return _fetch_rule_v2(conn, _insert_rule_v2(conn, clean))
+
+
+def update_transaction_rule(
+    db_path: Path | str, rule_id: int, **fields: Any,
+) -> dict | None:
+    """Replace a stored rule with `fields`, validated whole.
+
+    A PUT, not a patch: a field left out takes its default. `origin` is kept
+    from the stored row unless given. The key refusal applies only when the
+    update changes the rule's own `(source, conditions)`, so a migrated rule
+    sharing its key with another stays editable. `None` back means no such
+    rule.
+    """
+    unknown = sorted(set(fields) - set(rule_engine.RULE_V2_FIELDS))
+    if unknown:
+        raise ValueError("unknown rule field(s): " + ", ".join(unknown))
+    _reject_seed_origin(fields)
+    init_db(db_path)
+    with _connect(db_path) as conn:
+        if not _rules_v2_migrated(conn):
+            raise RulesNotMigratedError()
+        row = conn.execute(
+            "SELECT * FROM transaction_rules_v2 WHERE id = ?", (rule_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        clean = rule_engine.validate_rule_v2(
+            {"origin": row["origin"], **fields}, category_ids=_category_ids(conn),
+        )
+        key = rule_engine.conditions_key(clean["conditions"])
+        if (clean["source"], key) != (row["source"], row["conditions_key"]):
+            duplicate = _rule_with_key(conn, clean["source"], key, rule_id)
+            if duplicate is not None:
+                raise _duplicate_rule_error(duplicate)
+        _ensure_tag_rows(conn, _rule_tags(clean["actions"]))
+        conn.execute(
+            "UPDATE transaction_rules_v2 SET name = ?, source = ?, priority = ?, "
+            "enabled = ?, origin = ?, note = ?, conditions_json = ?, "
+            "conditions_key = ?, actions_json = ?, updated_at = ? WHERE id = ?",
+            (clean["name"], clean["source"], clean["priority"],
+             int(clean["enabled"]), clean["origin"], clean["note"],
+             json.dumps(clean["conditions"], ensure_ascii=False), key,
+             json.dumps(clean["actions"], ensure_ascii=False), _iso_now(), rule_id),
+        )
+        return _fetch_rule_v2(conn, rule_id)
+
+
+def delete_transaction_rule(db_path: Path | str, rule_id: int) -> bool:
+    init_db(db_path)
+    with _connect(db_path) as conn:
+        if not _rules_v2_migrated(conn):
+            raise RulesNotMigratedError()
+        cur = conn.execute(
+            "DELETE FROM transaction_rules_v2 WHERE id = ?", (rule_id,),
+        )
+        return cur.rowcount > 0
+
+
+def load_rules_for_run(
+    db_path: Path | str, ledger: str, source: str,
+) -> list[rule_engine.RuleV2] | list[rule_engine.Rule] | None:
+    """The enabled rules one import run is scored against, in evaluation order.
+
+    After the v2 migration: `RuleV2`s for `source` (and the any-source ones),
+    with `ledger` ignored, since a v2 rule has no ledger scope. Before it, v1
+    `Rule`s in v1's `(ledger, source)` scope, so a failed v2 migration keeps
+    every import on v1. Callers branch on the type returned.
+
+    **`None` means no rules table is authoritative**: the v1 migration off the
+    legacy maps did not complete, and every caller falls back to the dict
+    path. It is not `[]`, which says the table was asked and had nothing in
+    scope.
+    """
+    init_db(db_path)
+    with _connect(db_path) as conn:
+        if _rules_v2_migrated(conn):
+            rows = conn.execute(
+                "SELECT * FROM transaction_rules_v2 WHERE enabled = 1 "
+                "AND (source = '' OR source = ?) ORDER BY priority, id",
+                (source,),
+            ).fetchall()
+            return [rule_engine.to_rule_v2(_rule_v2_dict(r)) for r in rows]
+        if not _rules_migrated(conn):
+            return None
+        return _v1_rules_for_run(conn, ledger, source)
+
+
+# --- The v1 shape over v2, for the CLI and skill verbs ------------------------
+#
+# Temporary: `istota money rules` and the skill's `transaction-rules` verbs
+# keep v1's one-condition grammar until Stage 5 of the rules-v2 spec moves
+# them. Remove with them.
+
+
+def list_transaction_rules_v1_view(
+    db_path: Path | str,
+    *,
+    ledger: str | None = None,
+    source: str | None = None,
+    include_disabled: bool = True,
+) -> list[dict]:
+    """Rules as v1 rows where v1 has one; a `ledger` filter folds case.
+
+    A rule v1 has no row for is listed in its v2 shape, and only when no
+    ledger is asked for, since it has no single ledger to match.
+    """
+    rules = list_transaction_rules(
+        db_path, source=source, include_disabled=include_disabled,
+    )
+    out = []
+    for rule in rules:
+        view = rule_engine.rule_v2_as_v1_dict(rule) if "conditions" in rule else rule
+        if view is None:
+            if ledger is None:
+                out.append(rule)
+            continue
+        if ledger is None or view["ledger"].lower() == ledger.lower():
+            out.append(view)
+    return out
+
+
+def create_transaction_rule_from_v1(db_path: Path | str, **fields: Any) -> dict:
+    """Create a rule from v1 write fields, validated the v1 way; return its v1 row."""
+    _reject_seed_origin(fields)
+    rule = create_transaction_rule(db_path, **rule_engine.rule_v1_fields_to_v2(fields))
+    return rule_engine.rule_v2_as_v1_dict(rule)
+
+
+def update_transaction_rule_from_v1(
+    db_path: Path | str, rule_id: int, **fields: Any,
+) -> dict | None:
+    """Merge v1 write fields onto a rule v1 has a row for; return its v1 row."""
+    unknown = sorted(set(fields) - set(rule_engine.RULE_FIELDS))
+    if unknown:
+        raise ValueError("unknown rule field(s): " + ", ".join(unknown))
+    _reject_seed_origin(fields)
+    if not rules_v2_migrated(db_path):
+        raise RulesNotMigratedError()
+    current = get_transaction_rule(db_path, rule_id)
+    if current is None:
+        return None
+    view = rule_engine.rule_v2_as_v1_dict(current)
+    if view is None:
+        raise ValueError(
+            f"rule {rule_id} has more than one condition or action; "
+            "edit it in the web settings",
+        )
+    merged = {key: view[key] for key in rule_engine.RULE_FIELDS}
+    merged.update(fields)
+    converted = rule_engine.rule_v1_fields_to_v2(merged)
+    converted["name"] = current["name"]
+    rule = update_transaction_rule(db_path, rule_id, **converted)
+    return rule_engine.rule_v2_as_v1_dict(rule)
 
 
 # =============================================================================
@@ -5079,15 +5665,20 @@ def ensure_tags(db_path: Path | str, names: list[str]) -> list[str]:
         if clean not in normalized:
             normalized.append(clean)
     init_db(db_path)
-    now = _iso_now()
     with _connect(db_path) as conn:
-        for name in normalized:
-            conn.execute(
-                "INSERT OR IGNORE INTO money_tags(name, origin, created_at, updated_at) "
-                "VALUES (?, ?, ?, ?)",
-                (name, _USER_ORIGIN, now, now),
-            )
+        _ensure_tag_rows(conn, normalized)
     return normalized
+
+
+def _ensure_tag_rows(conn: sqlite3.Connection, names: list[str]) -> None:
+    """A user tag row for each already-normalized name that has none."""
+    now = _iso_now()
+    for name in names:
+        conn.execute(
+            "INSERT OR IGNORE INTO money_tags(name, origin, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?)",
+            (name, _USER_ORIGIN, now, now),
+        )
 
 
 # =============================================================================
@@ -5175,7 +5766,7 @@ def has_monarch_config_rows(db_path: Path | str) -> bool:
         ):
             if conn.execute(sql, params).fetchone() is not None:
                 return True
-        return False
+        return _rules_v2_migrated(conn) and bool(_v2_map_rules(conn))
 
 
 def has_monarch_data(db_path: Path | str) -> bool:

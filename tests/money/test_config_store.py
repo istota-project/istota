@@ -328,7 +328,7 @@ class TestInitDbRunsOncePerFile:
             assert "Traceback" not in err, err
         with sqlite3.connect(db_path) as conn:
             seeded = conn.execute(
-                "SELECT COUNT(*) FROM transaction_rules WHERE origin = 'seed'"
+                "SELECT COUNT(*) FROM transaction_rules_v2 WHERE origin = 'seed'"
             ).fetchone()[0]
             globals_ = conn.execute(
                 "SELECT COUNT(*) FROM monarch_profiles WHERE id = 0"
@@ -1678,8 +1678,13 @@ def legacy_db(
             "DELETE FROM schema_meta WHERE key IN (?, ?)",
             (cs._RULES_MIGRATION_SENTINEL, cs._RULES_MIGRATION_NOTES),
         )
-        if not keep_seed:
-            conn.execute("DELETE FROM transaction_rules")
+        _reset_v2(conn)
+        conn.execute("DELETE FROM transaction_rules")
+        if keep_seed:
+            conn.execute(
+                "DELETE FROM schema_meta WHERE key = ?", (cs._RULES_SEED_SENTINEL,),
+            )
+            cs.seed_transaction_rules(conn)
 
         def write(pid, acc, cat, tg):
             for name, account in (acc or {}).items():
@@ -1720,8 +1725,16 @@ def legacy_db(
 
 
 def rule_rows(db_path, **filters):
-    """Every rule, as plain dicts, with the seeded tier dropped."""
-    out = [r for r in cs.list_transaction_rules(db_path) if r["origin"] != "seed"]
+    """Every rule v1 has a row for, in v1's shape, with the seeded tier dropped.
+
+    The map views are v1-shaped rules over v2 (one condition, one `book` or
+    `skip`), so the v1 tuple is still the clearest thing to assert on.
+    """
+    out = []
+    for rule in cs.list_transaction_rules(db_path):
+        view = rule_engine.rule_v2_as_v1_dict(rule) if "conditions" in rule else rule
+        if view is not None and view["origin"] != "seed":
+            out.append(view)
     for key, value in filters.items():
         out = [r for r in out if r[key] == value]
     return out
@@ -1756,40 +1769,99 @@ def as_profile_config(cfg, profile):
     )
 
 
-VALID_RULE = {
-    "ledger": "acme",
+V2_RULE = {
     "source": "monarch-api",
-    "field": "category",
-    "match_kind": "iexact",
-    "match_value": "Software",
-    "action": "posting_account",
-    "target": "Expenses:Business:Software",
-    "priority": 100,
-    "enabled": True,
-    "origin": "user",
-    "note": "",
+    "conditions": [{"field": "category", "op": "iexact", "value": "Software"}],
+    "actions": [{
+        "type": "book", "ledger": "acme", "slot": "posting",
+        "account": "Expenses:Business:Software",
+    }],
 }
+
+
+def user_rules(db_path, **filters):
+    return [
+        r for r in cs.list_transaction_rules(db_path, **filters)
+        if r["origin"] != "seed"
+    ]
+
+
+def _reset_v2(conn):
+    """Take a money.db back to before the v2 migration ran."""
+    conn.execute(
+        "DELETE FROM schema_meta WHERE key IN (?, ?)",
+        (cs._RULES_V2_MIGRATION_SENTINEL, cs._RULES_V2_MIGRATION_NOTES),
+    )
+    conn.execute("DELETE FROM transaction_rules_v2")
+    conn.execute("DELETE FROM category_ledger_accounts")
+    conn.execute("DELETE FROM money_categories")
+    conn.execute("DELETE FROM sqlite_sequence WHERE name = 'transaction_rules_v2'")
+
+
+def v1_rule_row(**overrides):
+    row = {
+        "ledger": "acme", "source": "monarch-api", "field": "category",
+        "match_kind": "iexact", "match_value": "Software",
+        "action": "posting_account", "target": "Expenses:Business:Software",
+        "priority": 100, "enabled": 1, "origin": "user", "note": "",
+    }
+    row.update(overrides)
+    return row
+
+
+def v1_rules_db(db_path, rows=(), *, seed=False, sequence=None):
+    """A money.db whose v1 rules are in force and whose v2 migration has not run.
+
+    The file is then one this process has not initialised, so the next
+    accessor runs the v2 migration over exactly these rows.
+    """
+    cs.init_db(db_path)
+    cs._INITIALISED.clear()
+    with sqlite3.connect(db_path) as conn:
+        _reset_v2(conn)
+        conn.execute("DELETE FROM transaction_rules")
+        conn.execute(
+            "DELETE FROM schema_meta WHERE key = ?", (cs._RULES_SEED_SENTINEL,),
+        )
+        if seed:
+            cs.seed_transaction_rules(conn)
+        for row in rows:
+            columns = list(row) + ["created_at", "updated_at"]
+            conn.execute(
+                f"INSERT INTO transaction_rules({', '.join(columns)}) "
+                f"VALUES ({', '.join('?' for _ in columns)})",
+                [*row.values(), "2026-01-01T00:00:00", "2026-01-02T00:00:00"],
+            )
+        if sequence is not None:
+            conn.execute(
+                "UPDATE sqlite_sequence SET seq = ? WHERE name = 'transaction_rules'",
+                (sequence,),
+            )
+        conn.commit()
+    return db_path
 
 
 class TestTransactionRuleCrud:
     def test_create_read_update_delete(self, tmp_path):
         db_path = tmp_path / "money.db"
-        created = cs.create_transaction_rule(db_path, **VALID_RULE)
+        created = cs.create_transaction_rule(db_path, name="Software", **V2_RULE)
         assert created["id"] > 0
-        assert created["target"] == "Expenses:Business:Software"
+        assert created["origin"] == "user"
+        assert created["name"] == "Software"
+        assert created["priority"] == 100
         assert created["enabled"] is True
+        assert created["conditions"] == V2_RULE["conditions"]
+        assert created["actions"] == V2_RULE["actions"]
         assert created["created_at"] and created["updated_at"]
-
         assert cs.get_transaction_rule(db_path, created["id"]) == created
 
+        # A PUT replaces the whole rule: the omitted name is cleared.
         updated = cs.update_transaction_rule(
-            db_path, created["id"], target="Expenses:Software", priority=42,
+            db_path, created["id"], **{**V2_RULE, "priority": 42},
         )
-        assert updated["target"] == "Expenses:Software"
         assert updated["priority"] == 42
-        # The merge is over the whole record: untouched fields survive.
-        assert updated["match_value"] == "Software"
-        assert updated["ledger"] == "acme"
+        assert updated["name"] == ""
+        assert updated["origin"] == "user"
 
         assert cs.delete_transaction_rule(db_path, created["id"]) is True
         assert cs.delete_transaction_rule(db_path, created["id"]) is False
@@ -1799,239 +1871,225 @@ class TestTransactionRuleCrud:
         db_path = tmp_path / "money.db"
         cs.init_db(db_path)
         assert cs.get_transaction_rule(db_path, 9999) is None
-        assert cs.update_transaction_rule(db_path, 9999, priority=5) is None
+        assert cs.update_transaction_rule(db_path, 9999, **V2_RULE) is None
         assert cs.delete_transaction_rule(db_path, 9999) is False
 
-    def test_a_duplicate_is_refused_naming_the_existing_id(self, tmp_path):
+    def test_the_same_conditions_twice_are_refused_naming_the_rule(self, tmp_path):
         db_path = tmp_path / "money.db"
-        first = cs.create_transaction_rule(db_path, **VALID_RULE)
+        first = cs.create_transaction_rule(db_path, **V2_RULE)
         with pytest.raises(ValueError) as exc:
+            cs.create_transaction_rule(db_path, **{
+                **V2_RULE, "actions": [{"type": "rename", "payee": "Vendor"}],
+            })
+        message = str(exc.value)
+        assert f"(id {first['id']})" in message
+        assert "add the action there" in message
+        assert exc.value.field == "conditions"
+        # The message reaches an HTTP response and a Talk room; the condition
+        # value is the user's own financial data and stays out of it.
+        assert "Software" not in message
+        assert len(user_rules(db_path)) == 1
+
+    def test_the_key_ignores_condition_order_and_respects_the_source(self, tmp_path):
+        db_path = tmp_path / "money.db"
+        two = [
+            {"field": "payee", "op": "contains", "value": "Git"},
+            {"field": "amount", "op": "gt", "value": "5"},
+        ]
+        first = cs.create_transaction_rule(db_path, **{**V2_RULE, "conditions": two})
+        with pytest.raises(ValueError, match=f"id {first['id']}"):
             cs.create_transaction_rule(
-                db_path, **{**VALID_RULE, "target": "Expenses:Other"},
+                db_path, **{**V2_RULE, "conditions": list(reversed(two))},
             )
-        assert f"(id {first['id']})" in str(exc.value)
-        # The message reaches an HTTP response and a Talk room; the match value
-        # is the user's own financial data and stays out of it.
-        assert "Software" not in str(exc.value)
-        assert len(rule_rows(db_path)) == 1
+        other = cs.create_transaction_rule(
+            db_path, **{**V2_RULE, "conditions": two, "source": "monarch-csv"},
+        )
+        assert other["id"] != first["id"]
 
-    def test_a_rule_may_keep_its_own_identity_on_update(self, tmp_path):
-        """The dedup check must not read the row being edited as its own clash."""
-        db_path = tmp_path / "money.db"
-        rule = cs.create_transaction_rule(db_path, **VALID_RULE)
+    def test_an_update_keeping_its_own_key_succeeds_beside_a_migrated_twin(
+        self, tmp_path,
+    ):
+        """Migration keeps rules that share a key and differ in ledger.
+
+        Both stay editable: only an update that moves a rule onto another
+        rule's key is refused.
+        """
+        db_path = v1_rules_db(tmp_path / "money.db", [
+            v1_rule_row(ledger=""),
+            v1_rule_row(ledger="acme", target="Expenses:Acme:Software"),
+        ])
+        first, second = user_rules(db_path)
         assert cs.update_transaction_rule(
-            db_path, rule["id"], target="Expenses:Other",
-        )["target"] == "Expenses:Other"
+            db_path, first["id"], **{**V2_RULE, "actions": first["actions"], "priority": 7},
+        )["priority"] == 7
+        assert cs.update_transaction_rule(
+            db_path, second["id"], **{**V2_RULE, "actions": second["actions"]},
+        ) is not None
 
-    def test_an_update_onto_another_rules_identity_is_refused(self, tmp_path):
+    def test_an_update_onto_another_rules_key_is_refused(self, tmp_path):
         db_path = tmp_path / "money.db"
-        first = cs.create_transaction_rule(db_path, **VALID_RULE)
+        first = cs.create_transaction_rule(db_path, **V2_RULE)
+        consulting = [{"field": "category", "op": "iexact", "value": "Consulting"}]
         second = cs.create_transaction_rule(
-            db_path, **{**VALID_RULE, "match_value": "Consulting"},
+            db_path, **{**V2_RULE, "conditions": consulting},
         )
         with pytest.raises(ValueError, match=f"id {first['id']}"):
-            cs.update_transaction_rule(db_path, second["id"], match_value="Software")
+            cs.update_transaction_rule(db_path, second["id"], **V2_RULE)
 
     def test_unknown_fields_are_refused_on_both_write_paths(self, tmp_path):
         db_path = tmp_path / "money.db"
-        rule = cs.create_transaction_rule(db_path, **VALID_RULE)
+        rule = cs.create_transaction_rule(db_path, **V2_RULE)
         with pytest.raises(ValueError, match="unknown rule field"):
-            cs.create_transaction_rule(db_path, **{**VALID_RULE, "colour": "red"})
+            cs.create_transaction_rule(db_path, **{**V2_RULE, "colour": "red"})
         with pytest.raises(ValueError, match="unknown rule field"):
-            cs.update_transaction_rule(db_path, rule["id"], colour="red")
+            cs.update_transaction_rule(db_path, rule["id"], colour="red", **V2_RULE)
 
-
-class TestTransactionRuleValidation:
-    @pytest.mark.parametrize("key,value", [
-        ("field", "amount"),
-        ("match_kind", "regex"),
-        ("action", "rewrite_payee"),
-        ("origin", "imported"),
-    ])
-    def test_every_enum_is_closed(self, tmp_path, key, value):
+    def test_the_seed_origin_is_the_stores_own(self, tmp_path):
         db_path = tmp_path / "money.db"
-        with pytest.raises(ValueError, match=key):
-            cs.create_transaction_rule(db_path, **{**VALID_RULE, key: value})
-
-    def test_the_target_goes_through_the_account_check(self, tmp_path):
-        db_path = tmp_path / "money.db"
-        with pytest.raises(cs.InvalidAccountError):
-            cs.create_transaction_rule(
-                db_path, **{**VALID_RULE, "target": "Expenses:Fees (Bank)"},
-            )
-
-    def test_a_skip_rule_takes_no_target(self, tmp_path):
-        db_path = tmp_path / "money.db"
-        with pytest.raises(ValueError, match="skip rule takes no target"):
-            cs.create_transaction_rule(
-                db_path, **{**VALID_RULE, "field": "tag", "action": "skip"},
-            )
-        skip = cs.create_transaction_rule(
-            db_path,
-            **{**VALID_RULE, "field": "tag", "action": "skip",
-               "match_value": "Personal", "target": ""},
+        with pytest.raises(ValueError, match="reserved"):
+            cs.create_transaction_rule(db_path, origin="seed", **V2_RULE)
+        seed = next(r for r in cs.list_transaction_rules(db_path) if r["origin"] == "seed")
+        edited = cs.update_transaction_rule(
+            db_path, seed["id"],
+            conditions=seed["conditions"], actions=seed["actions"], priority=800,
         )
-        assert skip["action"] == "skip"
+        assert edited["origin"] == "seed"
+        assert edited["priority"] == 800
 
-    @pytest.mark.parametrize("priority", [-1, 10_000])
-    def test_priority_is_bounded(self, tmp_path, priority):
+    def test_a_category_action_must_name_a_category(self, tmp_path):
         db_path = tmp_path / "money.db"
-        with pytest.raises(ValueError, match="priority"):
-            cs.create_transaction_rule(db_path, **{**VALID_RULE, "priority": priority})
+        with pytest.raises(ValueError) as exc:
+            cs.create_transaction_rule(db_path, **{
+                **V2_RULE, "actions": [{"type": "category", "category_id": 99999}],
+            })
+        assert exc.value.field == "actions[0].category_id"
 
-    def test_match_value_is_required_and_capped(self, tmp_path):
+    def test_a_tag_a_rule_adds_gets_a_row(self, tmp_path):
         db_path = tmp_path / "money.db"
-        with pytest.raises(ValueError, match="match_value"):
-            cs.create_transaction_rule(db_path, **{**VALID_RULE, "match_value": "   "})
-        with pytest.raises(ValueError, match="match_value"):
-            cs.create_transaction_rule(
-                db_path,
-                **{**VALID_RULE,
-                   "match_value": "x" * (rule_engine.MAX_MATCH_VALUE_CHARS + 1)},
-            )
-
-    def test_enabled_is_never_coerced_from_a_string(self, tmp_path):
-        """`bool("false")` is True, and a rule the user switched off staying
-        live is the one direction this must not fail in."""
-        db_path = tmp_path / "money.db"
-        with pytest.raises(ValueError, match="enabled"):
-            cs.create_transaction_rule(db_path, **{**VALID_RULE, "enabled": "false"})
-        assert rule_rows(db_path) == []
+        cs.create_transaction_rule(db_path, **{
+            **V2_RULE, "actions": [{"type": "tags", "add": ["Travel"]}],
+        })
+        travel = next(t for t in cs.list_tags(db_path) if t["name"] == "travel")
+        assert travel["origin"] == "user"
+        assert travel["rule_count"] == 1
 
     def test_nothing_is_written_when_validation_fails(self, tmp_path):
         db_path = tmp_path / "money.db"
         with pytest.raises(ValueError):
-            cs.create_transaction_rule(db_path, **{**VALID_RULE, "field": "amount"})
-        assert rule_rows(db_path) == []
+            cs.create_transaction_rule(db_path, **{**V2_RULE, "enabled": "false"})
+        with pytest.raises(cs.InvalidAccountError):
+            cs.create_transaction_rule(db_path, **{
+                **V2_RULE,
+                "actions": [{**V2_RULE["actions"][0], "account": "Expenses:Fees (Bank)"}],
+            })
+        assert user_rules(db_path) == []
 
 
 class TestTransactionRuleListing:
-    def test_listing_is_in_evaluation_order_and_scoped_exactly(self, tmp_path):
+    def test_it_is_in_evaluation_order(self, tmp_path):
         db_path = tmp_path / "money.db"
-        low = cs.create_transaction_rule(
-            db_path, **{**VALID_RULE, "match_value": "Late", "priority": 200},
-        )
-        high = cs.create_transaction_rule(
-            db_path, **{**VALID_RULE, "match_value": "Early", "priority": 50},
-        )
-        other = cs.create_transaction_rule(
-            db_path, **{**VALID_RULE, "ledger": "", "match_value": "Wide"},
-        )
-        assert [r["id"] for r in rule_rows(db_path)] == [
-            high["id"], other["id"], low["id"],
+        late = cs.create_transaction_rule(db_path, **{**V2_RULE, "priority": 200})
+        early = cs.create_transaction_rule(db_path, **{
+            **V2_RULE, "priority": 50,
+            "conditions": [{"field": "payee", "op": "contains", "value": "Cafe"}],
+        })
+        assert [r["id"] for r in user_rules(db_path)] == [early["id"], late["id"]]
+
+    def test_source_origin_and_disabled_filters(self, tmp_path):
+        db_path = tmp_path / "money.db"
+        api = cs.create_transaction_rule(db_path, **V2_RULE)
+        off = cs.create_transaction_rule(db_path, **{
+            **V2_RULE, "source": "monarch-csv", "enabled": False,
+        })
+        assert [r["id"] for r in user_rules(db_path, source="monarch-api")] == [api["id"]]
+        assert off["id"] not in [
+            r["id"] for r in cs.list_transaction_rules(db_path, include_disabled=False)
         ]
-        # Exact scope, not the engine's wildcard: an editor showing one
-        # ledger's rules must not fold in every ''-scoped one as if it belonged.
-        scoped = [
-            r for r in cs.list_transaction_rules(db_path, ledger="acme")
-            if r["origin"] != "seed"
-        ]
-        assert [r["id"] for r in scoped] == [high["id"], low["id"]]
+        seeds = cs.list_transaction_rules(db_path, origin="seed")
+        assert seeds and {r["origin"] for r in seeds} == {"seed"}
 
-    def test_the_ledger_scope_folds_case_and_the_source_scope_does_not(self, tmp_path):
-        """The editor reaches every rule the engine does, and no more.
-
-        `load_rules_for_run` folds `ledger` and nothing normalizes the column
-        on the way in, so a rule stored as `Acme` is in force for a run on
-        `acme`; an exact match here would hide it from the editor filtered to
-        that ledger while a preview named it. `source` is an
-        `ImportSource.name` rather than a user-typed word and the engine
-        compares it exactly, so folding it would offer a scope no run reaches.
-        """
+    def test_the_search_reads_names_values_and_targets(self, tmp_path):
         db_path = tmp_path / "money.db"
-        odd = cs.create_transaction_rule(
-            db_path, **{**VALID_RULE, "ledger": "Acme", "match_value": "Odd"},
+        category = cs.create_category(
+            db_path, name="Hosting", group_name="Business", kind="expense",
+            account="Expenses:Business:Hosting",
         )
-        listed = cs.list_transaction_rules(db_path, ledger="acme")
-        assert odd["id"] in [r["id"] for r in listed]
-        # Still one scope, not the engine's wildcard: the seed tier at
-        # ledger='' stays out, or the fold would have widened the filter.
-        assert all(r["origin"] != "seed" for r in listed)
-        assert cs.list_transaction_rules(
-            db_path, ledger="acme", source=VALID_RULE["source"].upper(),
-        ) == []
+        rule = cs.create_transaction_rule(db_path, **{
+            **V2_RULE, "name": "Servers",
+            "conditions": [{"field": "payee", "op": "contains", "value": "DIGITALOCEAN"}],
+            "actions": [
+                {"type": "category", "category_id": category["id"]},
+                {"type": "rename", "payee": "Droplet Co"},
+            ],
+        })
+        for query in ("servers", "digitalocean", "hosting", "droplet"):
+            assert [r["id"] for r in user_rules(db_path, q=query)] == [rule["id"]], query
+        assert user_rules(db_path, q="nothing-like-it") == []
 
-    def test_include_disabled_is_the_editors_flag_and_defaults_on(self, tmp_path):
+    def test_load_rules_for_run_is_the_enabled_rules_for_a_source_in_order(
+        self, tmp_path,
+    ):
         db_path = tmp_path / "money.db"
-        off = cs.create_transaction_rule(
-            db_path, **{**VALID_RULE, "enabled": False},
-        )
-        assert off["id"] in [r["id"] for r in cs.list_transaction_rules(db_path)]
-        visible = cs.list_transaction_rules(db_path, include_disabled=False)
-        assert off["id"] not in [r["id"] for r in visible]
-
-    def test_load_rules_for_run_wildcards_the_scope_and_drops_disabled(self, tmp_path):
-        db_path = tmp_path / "money.db"
-        cs.create_transaction_rule(
-            db_path, **{**VALID_RULE, "ledger": "", "source": "",
-                        "match_value": "Anywhere"},
-        )
-        cs.create_transaction_rule(db_path, **{**VALID_RULE, "match_value": "Here"})
-        cs.create_transaction_rule(
-            db_path, **{**VALID_RULE, "ledger": "other", "match_value": "Elsewhere"},
-        )
-        cs.create_transaction_rule(
-            db_path, **{**VALID_RULE, "match_value": "Off", "enabled": False},
-        )
-        cs.create_transaction_rule(
-            db_path, **{**VALID_RULE, "source": "monarch-csv",
-                        "match_value": "OtherSource"},
-        )
-        loaded = cs.load_rules_for_run(db_path, "acme", "monarch-api")
-        assert [r.match_value for r in loaded if r.origin != "seed"] == [
-            "Anywhere", "Here",
-        ]
-        assert all(isinstance(r, rule_engine.Rule) for r in loaded)
-        assert all(r.enabled for r in loaded)
-
-    def test_load_rules_for_run_returns_them_in_evaluation_order(self, tmp_path):
-        db_path = tmp_path / "money.db"
-        cs.create_transaction_rule(
-            db_path, **{**VALID_RULE, "match_value": "Second", "priority": 100},
-        )
-        cs.create_transaction_rule(
-            db_path, **{**VALID_RULE, "match_value": "First", "priority": 10},
-        )
-        loaded = [
-            r for r in cs.load_rules_for_run(db_path, "acme", "monarch-api")
-            if r.origin != "seed"
-        ]
-        assert [r.match_value for r in loaded] == ["First", "Second"]
+        anywhere = cs.create_transaction_rule(db_path, **{
+            **V2_RULE, "source": "", "priority": 10,
+            "conditions": [{"field": "payee", "op": "contains", "value": "Any"}],
+        })
+        here = cs.create_transaction_rule(db_path, **V2_RULE)
+        cs.create_transaction_rule(db_path, **{**V2_RULE, "source": "monarch-csv"})
+        cs.create_transaction_rule(db_path, **{
+            **V2_RULE, "enabled": False,
+            "conditions": [{"field": "payee", "op": "contains", "value": "Off"}],
+        })
+        loaded = cs.load_rules_for_run(db_path, "ignored-ledger", "monarch-api")
+        assert all(isinstance(r, rule_engine.RuleV2) for r in loaded)
+        user = [r.id for r in loaded if r.origin != "seed"]
+        assert user == [anywhere["id"], here["id"]]
         assert loaded == sorted(loaded, key=rule_engine.sort_key)
+        assert loaded[0].conditions[0] == rule_engine.Condition("payee", "contains", "Any")
 
 
 class TestTransactionRuleSeed:
-    def test_the_shipped_map_is_seeded_behind_everything(self, tmp_path):
+    def test_a_fresh_database_seeds_categories_and_category_rules(self, tmp_path):
         db_path = tmp_path / "money.db"
         cs.init_db(db_path)
-        seeded = {
-            r["match_value"]: r
-            for r in cs.list_transaction_rules(db_path)
-            if r["origin"] == "seed"
-        }
-        assert set(seeded) == set(MONARCH_CATEGORY_MAP)
-        for category, account in MONARCH_CATEGORY_MAP.items():
-            row = seeded[category]
-            assert row["target"] == account
-            assert row["priority"] == 900
-            assert row["ledger"] == ""
-            assert row["source"] == ""
-            assert row["match_kind"] == "iexact"
-            assert row["action"] == "posting_account"
+        categories = {c["id"]: c for c in cs.list_categories(db_path)}
+        assert len(categories) == len(set(MONARCH_CATEGORY_MAP.values()))
+        assert {c["origin"] for c in categories.values()} == {"seed"}
+        seeded = cs.list_transaction_rules(db_path, origin="seed")
+        assert len(seeded) == len(MONARCH_CATEGORY_MAP)
+        for rule in seeded:
+            (condition,) = rule["conditions"]
+            (action,) = rule["actions"]
+            assert condition["field"] == "category" and condition["op"] == "iexact"
+            assert action["type"] == "category"
+            assert categories[action["category_id"]]["account"] == (
+                MONARCH_CATEGORY_MAP[condition["value"]]
+            )
+            assert (rule["priority"], rule["source"]) == (900, "")
+        assert cs.get_meta(db_path, cs._RULES_SEED_SENTINEL) is None
+        with sqlite3.connect(db_path) as conn:
+            assert conn.execute("SELECT COUNT(*) FROM transaction_rules").fetchone()[0] == 0
 
-    def test_a_deleted_seed_row_stays_deleted(self, tmp_path):
+    def test_the_business_tag_is_seeded_and_a_deleted_one_stays_deleted(self, tmp_path):
         db_path = tmp_path / "money.db"
         cs.init_db(db_path)
-        victim = next(
-            r for r in cs.list_transaction_rules(db_path) if r["origin"] == "seed"
-        )
-        assert cs.delete_transaction_rule(db_path, victim["id"]) is True
+        business = next(t for t in cs.list_tags(db_path) if t["name"] == "business")
+        assert business["description"] == ""
+        assert cs.delete_tag(db_path, business["id"]) is True
+        cs._INITIALISED.clear()
         cs.init_db(db_path)
-        remaining = [
-            r["match_value"] for r in cs.list_transaction_rules(db_path)
-            if r["origin"] == "seed"
+        assert "business" not in [t["name"] for t in cs.list_tags(db_path)]
+
+    def test_a_deleted_seed_rule_stays_deleted(self, tmp_path):
+        db_path = tmp_path / "money.db"
+        cs.init_db(db_path)
+        victim = cs.list_transaction_rules(db_path, origin="seed")[0]
+        assert cs.delete_transaction_rule(db_path, victim["id"]) is True
+        cs._INITIALISED.clear()
+        cs.init_db(db_path)
+        assert victim["id"] not in [
+            r["id"] for r in cs.list_transaction_rules(db_path, origin="seed")
         ]
-        assert victim["match_value"] not in remaining
 
     def test_the_seed_is_invisible_to_the_dict_views(self, tmp_path):
         """The shipped map was a module constant and was never in any of these
@@ -2043,24 +2101,198 @@ class TestTransactionRuleSeed:
         assert cs.load_monarch(db_path).categories == {}
         assert cs.has_monarch_config_rows(db_path) is False
 
-    def test_a_migrated_rule_for_a_seeded_category_outranks_it(self, tmp_path):
-        """The two tiers coexist rather than colliding: the migration writes
-        `source='monarch-api'` and the seed writes `''`, so they are different
-        rows under the unique index. Priority is what separates them, and it is
-        the separation `map_monarch_category_with_config` already had."""
-        db_path = tmp_path / "money.db"
-        category = next(iter(MONARCH_CATEGORY_MAP))
-        legacy_db(
-            db_path, categories={category: "Expenses:Override"}, keep_seed=True,
+
+class TestTransactionRuleV2Migration:
+    def test_each_v1_shape_becomes_one_rule_keeping_its_id(self, tmp_path):
+        db_path = v1_rules_db(tmp_path / "money.db", [
+            v1_rule_row(id=5, ledger="Acme", priority=60, note="kept"),
+            v1_rule_row(id=7, field="account", match_value="Card",
+                        action="contra_account", target="Liabilities:Card"),
+            v1_rule_row(id=9, ledger="", source="", field="tag", match_value="Personal",
+                        action="skip", target="", priority=50),
+            v1_rule_row(id=11, ledger="acme", field="tag", match_value="Biz",
+                        action="skip", target="", enabled=0, origin="migrated"),
+        ])
+        posting = cs.get_transaction_rule(db_path, 5)
+        assert posting["conditions"] == [
+            {"field": "category", "op": "iexact", "value": "Software"},
+        ]
+        assert posting["actions"] == [{
+            "type": "book", "ledger": "acme", "slot": "posting",
+            "account": "Expenses:Business:Software",
+        }]
+        assert (posting["priority"], posting["note"], posting["name"]) == (60, "kept", "")
+        assert posting["source"] == "monarch-api"
+        assert posting["created_at"] == "2026-01-01T00:00:00"
+        assert cs.get_transaction_rule(db_path, 7)["actions"] == [{
+            "type": "book", "ledger": "acme", "slot": "contra",
+            "account": "Liabilities:Card",
+        }]
+        assert cs.get_transaction_rule(db_path, 9)["actions"] == [
+            {"type": "skip", "ledger": ""},
+        ]
+        ledger_skip = cs.get_transaction_rule(db_path, 11)
+        assert ledger_skip["actions"] == [{"type": "skip", "ledger": "acme"}]
+        assert ledger_skip["enabled"] is False
+        assert ledger_skip["origin"] == "migrated"
+        assert cs.get_meta(db_path, cs._RULES_V2_MIGRATION_SENTINEL)
+
+    def test_seeds_become_categories_and_category_rules(self, tmp_path):
+        db_path = v1_rules_db(tmp_path / "money.db", seed=True)
+        with sqlite3.connect(db_path) as conn:
+            v1_ids = {
+                value: rid for rid, value in conn.execute(
+                    "SELECT id, match_value FROM transaction_rules WHERE origin = 'seed'",
+                )
+            }
+        categories = {c["id"]: c for c in cs.list_categories(db_path)}
+        assert len(categories) == len(set(MONARCH_CATEGORY_MAP.values()))
+        seeded = cs.list_transaction_rules(db_path, origin="seed")
+        assert len(seeded) == len(MONARCH_CATEGORY_MAP)
+        for rule in seeded:
+            value = rule["conditions"][0]["value"]
+            assert rule["id"] == v1_ids[value]
+            category = categories[rule["actions"][0]["category_id"]]
+            assert category["account"] == MONARCH_CATEGORY_MAP[value]
+            assert category["origin"] == "seed"
+        groceries = next(
+            c for c in categories.values() if c["account"] == "Expenses:Food:Groceries"
         )
-        cs.init_db(db_path)
-        by_origin = {
-            r["origin"]: r
-            for r in cs.list_transaction_rules(db_path)
-            if r["match_value"] == category
+        assert (groceries["group_name"], groceries["name"], groceries["kind"]) == (
+            "Food", "Groceries", "expense",
+        )
+
+    def test_a_seed_deleted_in_v1_produces_nothing(self, tmp_path):
+        db_path = tmp_path / "money.db"
+        v1_rules_db(db_path, seed=True)
+        counts = {}
+        for account in MONARCH_CATEGORY_MAP.values():
+            counts[account] = counts.get(account, 0) + 1
+        victim = next(k for k, a in MONARCH_CATEGORY_MAP.items() if counts[a] == 1)
+        cs._INITIALISED.clear()
+        with sqlite3.connect(db_path) as conn:
+            _reset_v2(conn)
+            conn.execute(
+                "DELETE FROM transaction_rules WHERE origin = 'seed' AND match_value = ?",
+                (victim,),
+            )
+            conn.commit()
+        values = [
+            r["conditions"][0]["value"]
+            for r in cs.list_transaction_rules(db_path, origin="seed")
+        ]
+        assert victim not in values
+        assert MONARCH_CATEGORY_MAP[victim] not in [
+            c["account"] for c in cs.list_categories(db_path)
+        ]
+
+    def test_a_posting_rule_ordered_after_a_seed_is_reported(self, tmp_path):
+        """In v1 the seed filled the slot first; in v2 a `book` beats a category."""
+        category = next(iter(MONARCH_CATEGORY_MAP))
+        db_path = tmp_path / "money.db"
+        v1_rules_db(db_path, seed=True)
+        with sqlite3.connect(db_path) as conn:
+            seed_id = conn.execute(
+                "SELECT id FROM transaction_rules WHERE match_value = ?", (category,),
+            ).fetchone()[0]
+        cs._INITIALISED.clear()
+        with sqlite3.connect(db_path) as conn:
+            _reset_v2(conn)
+            for rid, kind, value, priority, field in (
+                (1001, "iexact", category.upper(), 950, "category"),
+                (1002, "contains", category[:3].lower(), 900, "category"),
+                (1003, "iexact", category, 100, "category"),
+                (1004, "iexact", "Not A Seed", 950, "category"),
+                (1005, "contains", "Cafe", 950, "payee"),
+            ):
+                conn.execute(
+                    "INSERT INTO transaction_rules(id, ledger, source, field, "
+                    "match_kind, match_value, action, target, priority, enabled, "
+                    "origin, note, created_at, updated_at) VALUES (?, '', 'monarch-api', ?, ?, "
+                    "?, 'posting_account', 'Expenses:X', ?, 1, 'user', '', 't', 't')",
+                    (rid, field, kind, value, priority),
+                )
+            conn.commit()
+        notes = cs.get_transaction_rules_v2_migration_notes(db_path)
+        shadows = {n["rule_id"]: n for n in notes}
+        assert shadows[1001] == {
+            "rule_id": 1001, "seed_rule_id": seed_id, "reason": "seed-shadow",
         }
-        assert by_origin["migrated"]["priority"] < by_origin["seed"]["priority"]
-        assert by_origin["migrated"]["target"] == "Expenses:Override"
+        assert shadows[1002]["seed_rule_id"] == seed_id
+        assert shadows[1005]["reason"] == "after-seed-tier"
+        assert 1003 not in shadows and 1004 not in shadows
+
+    def test_a_new_rule_never_reuses_a_v1_id(self, tmp_path):
+        db_path = v1_rules_db(tmp_path / "money.db", [
+            v1_rule_row(id=1),
+            v1_rule_row(id=3, match_value="Consulting"),
+        ], sequence=40)
+        assert cs.delete_transaction_rule(db_path, 3) is True
+        created = cs.create_transaction_rule(db_path, **{
+            **V2_RULE, "conditions": [{"field": "payee", "op": "contains", "value": "New"}],
+        })
+        assert created["id"] > 40
+
+    def test_init_db_three_times_leaves_the_counts_stable(self, tmp_path):
+        db_path = v1_rules_db(tmp_path / "money.db", [v1_rule_row(id=200)], seed=True)
+
+        def counts():
+            with sqlite3.connect(db_path) as conn:
+                return tuple(
+                    conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+                    for table in ("transaction_rules_v2", "money_categories", "money_tags")
+                )
+
+        cs.init_db(db_path)
+        first = counts()
+        for _ in range(2):
+            cs._INITIALISED.clear()
+            cs.init_db(db_path)
+            assert counts() == first
+
+    def test_a_failed_migration_leaves_v1_in_force(self, tmp_path, monkeypatch):
+        db_path = tmp_path / "money.db"
+        v1_rules_db(db_path, [v1_rule_row(id=4)])
+
+        def boom(*args, **kwargs):
+            raise RuntimeError("simulated failure")
+
+        monkeypatch.setattr(cs, "_insert_rule_v2", boom)
+        loaded = cs.load_rules_for_run(db_path, "acme", "monarch-api")
+        assert [type(r) for r in loaded] == [rule_engine.Rule]
+        assert loaded[0].id == 4
+        assert cs.get_meta(db_path, cs._RULES_V2_MIGRATION_SENTINEL) is None
+        assert [r["id"] for r in cs.list_transaction_rules(db_path)] == [4]
+        assert "match_value" in cs.list_transaction_rules(db_path)[0]
+        for write in (
+            lambda: cs.create_transaction_rule(db_path, **V2_RULE),
+            lambda: cs.update_transaction_rule(db_path, 4, **V2_RULE),
+            lambda: cs.delete_transaction_rule(db_path, 4),
+        ):
+            with pytest.raises(cs.RulesNotMigratedError, match="not migrated yet"):
+                write()
+        with sqlite3.connect(db_path) as conn:
+            assert conn.execute(
+                "SELECT COUNT(*) FROM transaction_rules_v2",
+            ).fetchone()[0] == 0
+
+        monkeypatch.undo()
+        cs._INITIALISED.clear()
+        assert isinstance(
+            cs.load_rules_for_run(db_path, "acme", "monarch-api")[0], rule_engine.RuleV2,
+        )
+
+    def test_a_database_whose_v1_migration_failed_waits_for_it(self, tmp_path):
+        db_path = tmp_path / "money.db"
+        v1_rules_db(db_path)
+        with sqlite3.connect(db_path) as conn:
+            conn.execute(
+                "DELETE FROM schema_meta WHERE key = ?", (cs._RULES_MIGRATION_SENTINEL,),
+            )
+            conn.commit()
+        with cs._connect(db_path) as conn:
+            cs._migrate_transaction_rules_v2(conn)
+            assert not cs._rules_v2_migrated(conn)
 
 
 class TestTransactionRuleMigration:
@@ -2337,6 +2569,31 @@ MIGRATION_SHAPES = {
 }
 
 
+def v2_posting(db_path, ledger, category):
+    """The posting account the v2 engine books for one category, or None.
+
+    None when no rule decided it (no `book` and no category), which is where
+    v1's `resolve` left the slot empty for the caller's fallback.
+    """
+    loaded = cs.load_rules_for_run(db_path, ledger, "monarch-api")
+    compiled, dropped = rule_engine.compile_rules_v2_reporting(loaded)
+    assert dropped == []
+    txn = NormalizedTransaction(
+        date=date(2026, 1, 1), payee="Acme", amount=Decimal("1"), category=category,
+    )
+    cls = rule_engine.classify(txn, rule_engine.rules_v2_in_scope(compiled, "monarch-api"))
+    key = ledger.lower()
+    if (
+        (key, "posting") not in cls.book and ("", "posting") not in cls.book
+        and cls.category_id is None
+    ):
+        return None
+    return rule_engine.book_accounts(
+        cls, txn, ledger=ledger, categories=cs.load_categories(db_path),
+        fallback_contra="",
+    )[0]
+
+
 def load_monarch_shape(db_path, shape, *, migrate, monkeypatch):
     """`load_monarch` over one legacy shape, with or without the migration.
 
@@ -2441,19 +2698,9 @@ class TestTheMigratedRulesResolveAsTheOldLookupDid:
 
     @staticmethod
     def _engine_account(db_path, category):
-        loaded = cs.load_rules_for_run(db_path, "", "monarch-api")
-        scoped = rule_engine.rules_in_scope(
-            rule_engine.compile_rules(loaded), "", "monarch-api",
-        )
-        resolution = rule_engine.resolve(
-            NormalizedTransaction(
-                date=date(2026, 1, 1), payee="Acme", amount=Decimal("1"),
-                category=category,
-            ),
-            scoped,
-        )
-        if resolution.posting_account is not None:
-            return resolution.posting_account
+        posting = v2_posting(db_path, "", category)
+        if posting is not None:
+            return posting
         return f"Expenses:Uncategorized:{account_component(category)}"
 
     @pytest.mark.parametrize("name", sorted(MIGRATION_SHAPES))
@@ -2519,18 +2766,7 @@ class TestTheGlobalTierLayersBeneathAProfilesOwn:
 
     @staticmethod
     def _resolved(db_path, ledger, category):
-        loaded = cs.load_rules_for_run(db_path, ledger, "monarch-api")
-        scoped = rule_engine.rules_in_scope(
-            rule_engine.compile_rules(loaded), ledger, "monarch-api",
-        )
-        resolution = rule_engine.resolve(
-            NormalizedTransaction(
-                date=date(2026, 1, 1), payee="Acme", amount=Decimal("1"),
-                category=category,
-            ),
-            scoped,
-        )
-        return resolution.posting_account
+        return v2_posting(db_path, ledger, category)
 
     def test_the_profiles_own_rule_wins_for_a_key_it_carries(self, tmp_path):
         db_path = legacy_db(tmp_path / "money.db", **self.SHAPE)
@@ -2610,6 +2846,25 @@ class TestTheGlobalTierLayersBeneathAProfilesOwn:
         ] == [200, 200, 200]
 
 
+V1_RULE = {
+    "ledger": "acme",
+    "source": "monarch-api",
+    "field": "category",
+    "match_kind": "iexact",
+    "match_value": "Software",
+    "action": "posting_account",
+    "target": "Expenses:Business:Software",
+    "priority": 100,
+    "enabled": True,
+    "origin": "user",
+    "note": "",
+}
+
+
+def v1_row(db_path, rule_id):
+    return rule_engine.rule_v2_as_v1_dict(cs.get_transaction_rule(db_path, rule_id))
+
+
 class TestCompatibilityViews:
     def test_the_category_map_round_trips_through_the_rules(self, tmp_path):
         db_path = tmp_path / "money.db"
@@ -2637,9 +2892,9 @@ class TestCompatibilityViews:
         omitted from GET and preserved by PUT."""
         db_path = tmp_path / "money.db"
         cs.set_category_map_entry(db_path, None, "Software", "Expenses:Software")
-        survivor = cs.create_transaction_rule(
+        survivor = cs.create_transaction_rule_from_v1(
             db_path,
-            **{**VALID_RULE, "ledger": "", "match_kind": "contains",
+            **{**V1_RULE, "ledger": "", "match_kind": "contains",
                "match_value": "coffee", "target": "Expenses:Coffee"},
         )
         assert cs.get_category_map(db_path, None) == {"Software": "Expenses:Software"}
@@ -2647,30 +2902,43 @@ class TestCompatibilityViews:
         assert cs.get_category_map(db_path, None) == {"Rent": "Expenses:Rent"}
         assert cs.get_transaction_rule(db_path, survivor["id"]) is not None
 
+    def test_a_multi_condition_rule_survives_a_full_dict_put(self, tmp_path):
+        db_path = tmp_path / "money.db"
+        cs.set_category_map_entry(db_path, None, "Software", "Expenses:Software")
+        survivor = cs.create_transaction_rule(db_path, source="monarch-api", conditions=[
+            {"field": "category", "op": "iexact", "value": "Software"},
+            {"field": "amount", "op": "gt", "value": "100"},
+        ], actions=[{"type": "book", "ledger": "", "slot": "posting",
+                     "account": "Expenses:Big-Software"}])
+        assert cs.get_category_map(db_path, None) == {"Software": "Expenses:Software"}
+        cs.replace_category_map(db_path, None, {})
+        assert cs.get_category_map(db_path, None) == {}
+        assert cs.get_transaction_rule(db_path, survivor["id"]) == survivor
+
     def test_a_disabled_rule_is_omitted_and_preserved_the_same_way(self, tmp_path):
         db_path = tmp_path / "money.db"
-        off = cs.create_transaction_rule(
+        off = cs.create_transaction_rule_from_v1(
             db_path,
-            **{**VALID_RULE, "ledger": "", "match_value": "Dormant",
+            **{**V1_RULE, "ledger": "", "match_value": "Dormant",
                "enabled": False},
         )
         assert cs.get_category_map(db_path, None) == {}
         cs.replace_category_map(db_path, None, {"Rent": "Expenses:Rent"})
-        assert cs.get_transaction_rule(db_path, off["id"])["enabled"] is False
+        assert v1_row(db_path, off["id"])["enabled"] is False
 
     def test_writing_a_key_a_disabled_rule_holds_switches_it_back_on(self, tmp_path):
         """The unique index covers a disabled row too, so the alternative is a
         second row it would refuse."""
         db_path = tmp_path / "money.db"
-        off = cs.create_transaction_rule(
+        off = cs.create_transaction_rule_from_v1(
             db_path,
-            **{**VALID_RULE, "ledger": "", "match_value": "Dormant",
+            **{**V1_RULE, "ledger": "", "match_value": "Dormant",
                "enabled": False},
         )
         assert cs.set_category_map_entry(
             db_path, None, "Dormant", "Expenses:Awake",
         ) == "created"
-        again = cs.get_transaction_rule(db_path, off["id"])
+        again = v1_row(db_path, off["id"])
         assert again["enabled"] is True
         assert again["target"] == "Expenses:Awake"
 
@@ -2708,13 +2976,13 @@ class TestCompatibilityViews:
 
     def test_an_untouched_rule_keeps_its_id_priority_and_note(self, tmp_path):
         db_path = tmp_path / "money.db"
-        kept = cs.create_transaction_rule(
+        kept = cs.create_transaction_rule_from_v1(
             db_path,
-            **{**VALID_RULE, "ledger": "", "match_value": "Rent",
+            **{**V1_RULE, "ledger": "", "match_value": "Rent",
                "target": "Expenses:Rent", "priority": 7, "note": "hand-tuned"},
         )
         cs.set_category_map_entry(db_path, None, "Software", "Expenses:Software")
-        assert cs.get_transaction_rule(db_path, kept["id"]) == kept
+        assert v1_row(db_path, kept["id"]) == kept
 
     def test_the_set_entry_states_are_unchanged(self, tmp_path):
         db_path = tmp_path / "money.db"
@@ -2917,7 +3185,7 @@ class TestARuleTheViewCannotSeeDoesNotWedgeTheMapWriters:
         key and updated or deleted the wrong one."""
         db_path = tmp_path / "money.db"
         cs.set_category_map_entry(db_path, None, "Zzz", "Expenses:B")
-        cs.create_transaction_rule(
+        cs.create_transaction_rule_from_v1(
             db_path, ledger="", source="", field="category", match_kind="iexact",
             match_value="Zzz", action="posting_account", target="Expenses:A",
             priority=10, origin="user",
@@ -2937,34 +3205,33 @@ class TestARuleTheViewCannotSeeDoesNotWedgeTheMapWriters:
         """
         db_path = tmp_path / "money.db"
         with pytest.raises(ValueError, match="reserved"):
-            cs.create_transaction_rule(
+            cs.create_transaction_rule_from_v1(
                 db_path, ledger="", source="monarch-api", field="category",
                 match_kind="iexact", match_value="Zzz",
                 action="posting_account", target="Expenses:A", origin="seed",
             )
-        rule = cs.create_transaction_rule(
+        rule = cs.create_transaction_rule_from_v1(
             db_path, ledger="", source="monarch-api", field="category",
             match_kind="iexact", match_value="Zzz", action="posting_account",
             target="Expenses:A", origin="user",
         )
         with pytest.raises(ValueError, match="reserved"):
-            cs.update_transaction_rule(db_path, rule["id"], origin="seed")
+            cs.update_transaction_rule_from_v1(db_path, rule["id"], origin="seed")
 
-    def test_a_map_write_takes_over_a_row_the_view_cannot_see(self, tmp_path):
-        """Defence in depth behind that refusal: however a shadowing row got
-        there, the scope's map is authoritative for its index tuple, so the
-        write adopts the row rather than raising a raw IntegrityError."""
+    def test_a_map_write_beside_a_row_the_view_cannot_see(self, tmp_path):
+        """However a seed-labelled rule with a map's conditions got there, the
+        view leaves it out and a map write adds its own rule beside it rather
+        than raising: the v2 key index is not unique."""
         db_path = tmp_path / "money.db"
         cs.init_db(db_path)
-        with sqlite3.connect(db_path) as conn:
-            conn.execute(
-                "INSERT INTO transaction_rules(ledger, source, field, "
-                "match_kind, match_value, action, target, priority, enabled, "
-                "origin, note, created_at, updated_at) VALUES "
-                "('', 'monarch-api', 'category', 'iexact', 'Zzz', "
-                "'posting_account', 'Expenses:A', 100, 1, 'seed', '', 'x', 'x')",
-            )
-            conn.commit()
+        with cs._connect(db_path) as conn:
+            cs._insert_rule_v2(conn, {
+                "name": "", "source": "monarch-api", "priority": 100,
+                "enabled": True, "origin": "seed", "note": "",
+                "conditions": [{"field": "category", "op": "iexact", "value": "Zzz"}],
+                "actions": [{"type": "book", "ledger": "", "slot": "posting",
+                             "account": "Expenses:A"}],
+            })
         assert cs.get_category_map(db_path, None) == {}
         assert cs.set_category_map_entry(
             db_path, None, "Zzz", "Expenses:B",
@@ -3140,9 +3407,24 @@ def insert_rule_v2(db_path, actions: list[dict], *, key: str) -> int:
         return cur.lastrowid
 
 
+def bare_db(tmp_path):
+    """A money.db with the shipped categories, rules and tag taken out.
+
+    The category and tag tests count rows, and a fresh database is seeded.
+    """
+    db_path = tmp_path / "money.db"
+    cs.init_db(db_path)
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("DELETE FROM transaction_rules_v2 WHERE origin = 'seed'")
+        conn.execute("DELETE FROM money_categories")
+        conn.execute("DELETE FROM money_tags")
+        conn.commit()
+    return db_path
+
+
 class TestCategoryCrud:
     def test_create_read_update_delete(self, tmp_path):
-        db_path = tmp_path / "money.db"
+        db_path = bare_db(tmp_path)
         created = cs.create_category(db_path, **SOFTWARE)
         assert created["id"] > 0
         assert created["label"] == "Business › Software"
@@ -3164,7 +3446,7 @@ class TestCategoryCrud:
         assert cs.get_category(db_path, created["id"]) is None
 
     def test_an_unknown_id_reads_as_absent(self, tmp_path):
-        db_path = tmp_path / "money.db"
+        db_path = bare_db(tmp_path)
         cs.init_db(db_path)
         assert cs.get_category(db_path, 999) is None
         assert cs.update_category(db_path, 999, note="x") is None
@@ -3172,7 +3454,7 @@ class TestCategoryCrud:
         assert cs.set_category_ledger_account(db_path, 999, "biz", "Expenses:X") is None
 
     def test_group_and_name_are_unique_without_case_naming_the_id(self, tmp_path):
-        db_path = tmp_path / "money.db"
+        db_path = bare_db(tmp_path)
         first = cs.create_category(db_path, **SOFTWARE)
         with pytest.raises(ValueError) as exc:
             cs.create_category(
@@ -3183,13 +3465,13 @@ class TestCategoryCrud:
         assert "SOFTWARE" not in str(exc.value)
 
     def test_the_same_name_in_another_group_is_another_category(self, tmp_path):
-        db_path = tmp_path / "money.db"
+        db_path = bare_db(tmp_path)
         cs.create_category(db_path, **SOFTWARE)
         other = cs.create_category(db_path, **{**SOFTWARE, "group_name": "Home"})
         assert other["label"] == "Home › Software"
 
     def test_an_update_onto_another_categorys_name_is_refused(self, tmp_path):
-        db_path = tmp_path / "money.db"
+        db_path = bare_db(tmp_path)
         first = cs.create_category(db_path, **SOFTWARE)
         second = cs.create_category(db_path, **{**SOFTWARE, "name": "Hosting"})
         with pytest.raises(ValueError, match=f"id {first['id']}"):
@@ -3198,7 +3480,7 @@ class TestCategoryCrud:
         assert cs.update_category(db_path, first["id"], name="Software")["id"] == first["id"]
 
     def test_validation_runs_before_any_write(self, tmp_path):
-        db_path = tmp_path / "money.db"
+        db_path = bare_db(tmp_path)
         with pytest.raises(cs.InvalidAccountError):
             cs.create_category(db_path, **{**SOFTWARE, "account": "bad"})
         assert cs.list_categories(db_path) == []
@@ -3208,12 +3490,12 @@ class TestCategoryCrud:
         assert cs.get_category(db_path, created["id"])["kind"] == "expense"
 
     def test_origin_cannot_be_set_by_a_caller(self, tmp_path):
-        db_path = tmp_path / "money.db"
+        db_path = bare_db(tmp_path)
         with pytest.raises(ValueError, match="unknown category field"):
             cs.create_category(db_path, **SOFTWARE, origin="seed")
 
     def test_archive_hides_from_the_unarchived_list_and_stays_resolvable(self, tmp_path):
-        db_path = tmp_path / "money.db"
+        db_path = bare_db(tmp_path)
         created = cs.create_category(db_path, **SOFTWARE)
         assert cs.archive_category(db_path, created["id"])["archived"] is True
         assert cs.list_categories(db_path, include_archived=False) == []
@@ -3222,7 +3504,7 @@ class TestCategoryCrud:
         assert cs.archive_category(db_path, created["id"], archived=False)["archived"] is False
 
     def test_the_list_is_grouped_then_sorted(self, tmp_path):
-        db_path = tmp_path / "money.db"
+        db_path = bare_db(tmp_path)
         cs.create_category(db_path, name="Rent", group_name="Housing", kind="expense",
                            account="Expenses:Housing:Rent")
         cs.create_category(db_path, name="Fees", group_name="", kind="expense",
@@ -3238,7 +3520,7 @@ class TestCategoryCrud:
 
 class TestCategoryLedgerAccounts:
     def test_set_replace_and_clear_one_ledger(self, tmp_path):
-        db_path = tmp_path / "money.db"
+        db_path = bare_db(tmp_path)
         created = cs.create_category(db_path, **SOFTWARE)
         got = cs.set_category_ledger_account(
             db_path, created["id"], "Business", "Expenses:Biz:Software",
@@ -3252,7 +3534,7 @@ class TestCategoryLedgerAccounts:
         assert got["ledger_accounts"] == {}
 
     def test_a_bad_account_or_ledger_is_refused(self, tmp_path):
-        db_path = tmp_path / "money.db"
+        db_path = bare_db(tmp_path)
         created = cs.create_category(db_path, **SOFTWARE)
         with pytest.raises(cs.InvalidAccountError):
             cs.set_category_ledger_account(db_path, created["id"], "biz", "nope")
@@ -3260,7 +3542,7 @@ class TestCategoryLedgerAccounts:
             cs.set_category_ledger_account(db_path, created["id"], "  ", "Expenses:X")
 
     def test_create_and_update_carry_the_whole_map(self, tmp_path):
-        db_path = tmp_path / "money.db"
+        db_path = bare_db(tmp_path)
         created = cs.create_category(
             db_path, **SOFTWARE, ledger_accounts={"Business": "Expenses:Biz:Software"},
         )
@@ -3277,7 +3559,7 @@ class TestCategoryLedgerAccounts:
     def test_load_categories_feeds_account_for(self, tmp_path):
         from istota.money.core.categories import account_for
 
-        db_path = tmp_path / "money.db"
+        db_path = bare_db(tmp_path)
         created = cs.create_category(
             db_path, **SOFTWARE, ledger_accounts={"business": "Expenses:Biz:Software"},
         )
@@ -3286,7 +3568,7 @@ class TestCategoryLedgerAccounts:
         assert account_for(loaded, "household") == "Expenses:Business:Software"
 
     def test_deleting_a_category_takes_its_ledger_accounts(self, tmp_path):
-        db_path = tmp_path / "money.db"
+        db_path = bare_db(tmp_path)
         created = cs.create_category(
             db_path, **SOFTWARE, ledger_accounts={"business": "Expenses:Biz:Software"},
         )
@@ -3299,7 +3581,7 @@ class TestCategoryLedgerAccounts:
 
 class TestTagCrud:
     def test_create_read_update_delete(self, tmp_path):
-        db_path = tmp_path / "money.db"
+        db_path = bare_db(tmp_path)
         created = cs.create_tag(db_path, name="Business", description="consulting")
         assert created["name"] == "business"
         assert created["color"] == "neutral"
@@ -3315,21 +3597,21 @@ class TestTagCrud:
         assert cs.delete_tag(db_path, created["id"]) is False
 
     def test_a_duplicate_name_is_refused_naming_the_id(self, tmp_path):
-        db_path = tmp_path / "money.db"
+        db_path = bare_db(tmp_path)
         first = cs.create_tag(db_path, name="business")
         with pytest.raises(ValueError, match=f"id {first['id']}") as exc:
             cs.create_tag(db_path, name="BUSINESS")
         assert exc.value.field == "name"
 
     def test_an_unknown_id_reads_as_absent(self, tmp_path):
-        db_path = tmp_path / "money.db"
+        db_path = bare_db(tmp_path)
         cs.init_db(db_path)
         assert cs.get_tag(db_path, 5) is None
         assert cs.update_tag(db_path, 5, color="info") is None
         assert cs.delete_tag(db_path, 5) is False
 
     def test_ensure_tags_creates_only_what_is_missing(self, tmp_path):
-        db_path = tmp_path / "money.db"
+        db_path = bare_db(tmp_path)
         existing = cs.create_tag(db_path, name="business", color="info")
         assert cs.ensure_tags(db_path, ["Business", "travel", "travel"]) == [
             "business", "travel",
@@ -3341,7 +3623,7 @@ class TestTagCrud:
         assert tags["travel"]["origin"] == "user"
 
     def test_ensure_tags_refuses_a_bad_name_and_writes_nothing(self, tmp_path):
-        db_path = tmp_path / "money.db"
+        db_path = bare_db(tmp_path)
         with pytest.raises(ValueError):
             cs.ensure_tags(db_path, ["fine", "not fine"])
         assert cs.list_tags(db_path) == []
@@ -3354,15 +3636,15 @@ class TestReferencedCategoriesAndTags:
     category or a tag, and the reference check answers none.
     """
 
-    def test_without_the_rules_table_nothing_is_referenced(self, tmp_path):
-        db_path = tmp_path / "money.db"
+    def test_a_row_no_rule_names_can_be_deleted(self, tmp_path):
+        db_path = bare_db(tmp_path)
         category = cs.create_category(db_path, **SOFTWARE)
         tag = cs.create_tag(db_path, name="business")
         assert cs.delete_category(db_path, category["id"]) is True
         assert cs.delete_tag(db_path, tag["id"]) is True
 
     def test_a_referenced_category_cannot_be_deleted_only_archived(self, tmp_path):
-        db_path = tmp_path / "money.db"
+        db_path = bare_db(tmp_path)
         category = cs.create_category(db_path, **SOFTWARE)
         make_rules_v2_table(db_path)
         rule_a = insert_rule_v2(
@@ -3383,7 +3665,7 @@ class TestReferencedCategoriesAndTags:
         assert cs.archive_category(db_path, category["id"])["archived"] is True
 
     def test_a_referenced_tag_cannot_be_deleted_or_renamed(self, tmp_path):
-        db_path = tmp_path / "money.db"
+        db_path = bare_db(tmp_path)
         tag = cs.create_tag(db_path, name="business")
         make_rules_v2_table(db_path)
         rule = insert_rule_v2(
@@ -3401,7 +3683,7 @@ class TestReferencedCategoriesAndTags:
         assert cs.update_tag(db_path, tag["id"], archived=True)["archived"] is True
 
     def test_a_malformed_actions_row_is_not_a_reference(self, tmp_path):
-        db_path = tmp_path / "money.db"
+        db_path = bare_db(tmp_path)
         category = cs.create_category(db_path, **SOFTWARE)
         make_rules_v2_table(db_path)
         with sqlite3.connect(db_path) as conn:

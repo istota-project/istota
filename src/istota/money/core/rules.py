@@ -878,7 +878,7 @@ def _normalize_action(
     return {"type": "book", "ledger": ledger, "slot": slot, "account": account}
 
 
-def _slot_of(action: dict) -> str:
+def slot_of(action: dict) -> str:
     kind = action["type"]
     if kind == "skip":
         return f"skip:{action['ledger']}" if action["ledger"] else "skip"
@@ -948,7 +948,7 @@ def validate_rule_v2(fields: dict, *, category_ids: Container[int]) -> dict:
     ]
     seen: set[str] = set()
     for i, action in enumerate(normalized):
-        slot = _slot_of(action)
+        slot = slot_of(action)
         if slot in seen:
             raise with_field(
                 ValueError("two actions in this rule fill the same slot"), f"actions[{i}]",

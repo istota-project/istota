@@ -1838,7 +1838,7 @@ def _rules_dispatch(args, istota_config) -> int:
     config_store.init_db(ctx.db_path)
 
     if a == "list":
-        for row in config_store.list_transaction_rules(
+        for row in config_store.list_transaction_rules_v1_view(
             ctx.db_path, ledger=args.ledger, source=args.source,
             include_disabled=not args.enabled_only,
         ):
@@ -1847,7 +1847,7 @@ def _rules_dispatch(args, istota_config) -> int:
 
     if a == "add":
         try:
-            rule = config_store.create_transaction_rule(
+            rule = config_store.create_transaction_rule_from_v1(
                 ctx.db_path, **_rule_write_fields(args, creating=True),
             )
         except sqlite3.IntegrityError:
@@ -1860,7 +1860,7 @@ def _rules_dispatch(args, istota_config) -> int:
 
     if a == "update":
         try:
-            rule = config_store.update_transaction_rule(
+            rule = config_store.update_transaction_rule_from_v1(
                 ctx.db_path, args.rule_id, **_rule_write_fields(args, creating=False),
             )
         except sqlite3.IntegrityError:
@@ -1870,7 +1870,10 @@ def _rules_dispatch(args, istota_config) -> int:
         return _print_rule_state("updated", rule)
 
     if a == "remove":
-        removed = config_store.delete_transaction_rule(ctx.db_path, args.rule_id)
+        try:
+            removed = config_store.delete_transaction_rule(ctx.db_path, args.rule_id)
+        except config_store.RulesNotMigratedError as exc:
+            return _print_error(str(exc))
         _print_state("removed" if removed else "noop", f"rule id={args.rule_id}")
         return 0
 
@@ -1922,8 +1925,12 @@ def _rules_test(ctx, args) -> int:
             f"--tag: at most {rule_engine.MAX_PREVIEW_TAGS} entries",
         )
 
-    stored = config_store.load_rules_for_run(ctx.db_path, args.ledger, args.source)
-    if stored is None:
+    from istota.money.core.transactions import load_import_rules
+
+    # The v1 rules this ledger's run is given (the v2 rules turned back into
+    # v1 until this verb moves to v2), and the ids that would not compile.
+    compiled, dropped = load_import_rules(ctx.db_path, args.ledger, args.source)
+    if compiled is None:
         # `None` is not "no rules": it says the one-time migration has not
         # completed, so an import still resolves from the legacy maps. A
         # preview off the table would describe behaviour this deployment does
@@ -1944,7 +1951,6 @@ def _rules_test(ctx, args) -> int:
         notes=args.notes[:cap],
         tags=[tag[:cap] for tag in tags],
     )
-    compiled, dropped = rule_engine.compile_rules_reporting(stored)
     resolution = rule_engine.resolve(txn, compiled)
     print(json.dumps({
         "status": "ok",

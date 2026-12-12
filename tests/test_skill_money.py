@@ -1078,6 +1078,7 @@ class TestTransactionRules:
         from istota.money import config_store
 
         monkeypatch.setattr(config_store, "_rules_migrated", lambda conn: False)
+        monkeypatch.setattr(config_store, "_rules_v2_migrated", lambda conn: False)
         body, code = run([
             "transaction-rules", "test",
             "--ledger", "personal", "--source", "monarch-api",

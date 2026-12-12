@@ -2262,7 +2262,7 @@ class TestSyncMonarchLoadsRules:
         }
 
     def _rule(self, db_path, ledger, target):
-        config_store.create_transaction_rule(
+        config_store.create_transaction_rule_from_v1(
             db_path, ledger=ledger, source="monarch-api", field="category",
             match_kind="iexact", match_value="Meals",
             action="posting_account", target=target, priority=10,
@@ -2370,7 +2370,7 @@ class TestSyncMonarchLoadsRules:
         obj = _make_context(
             tmp_path, ledgers=[{"name": "personal", "path": ledger}],
         )
-        config_store.create_transaction_rule(
+        config_store.create_transaction_rule_from_v1(
             obj.db_path, ledger="personal", source="", field="category",
             match_kind="iexact", match_value="Meals",
             action="posting_account", target="Expenses:Business:Meals",

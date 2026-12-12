@@ -758,7 +758,7 @@ class TestTransactionRules:
         ])
 
     def _rules(self, ctx) -> list[dict]:
-        return config_store.list_transaction_rules(
+        return config_store.list_transaction_rules_v1_view(
             ctx.db_path, ledger="personal", source="monarch-api",
         )
 
@@ -812,7 +812,7 @@ class TestTransactionRules:
             "--field", "tag", "--match-value", "Personal", "--action", "skip",
         ])
         assert rc == 0
-        stored = config_store.list_transaction_rules(
+        stored = config_store.list_transaction_rules_v1_view(
             patched_loader.db_path, ledger="", source="",
         )
         assert [r["match_value"] for r in stored if r["origin"] == "user"] == [
@@ -931,7 +931,10 @@ class TestTransactionRules:
             "--ledger", "", "--priority", "0", "--note", "",
         ])
         assert rc == 0, err
-        row = config_store.get_transaction_rule(patched_loader.db_path, rule_id)
+        row = next(
+            r for r in config_store.list_transaction_rules_v1_view(patched_loader.db_path)
+            if r["id"] == rule_id
+        )
         assert row["ledger"] == ""
         assert row["priority"] == 0
         assert row["source"] == "monarch-api"
@@ -1049,6 +1052,7 @@ class TestTransactionRules:
         behaviour this deployment does not have. The HTTP route answers 409;
         this one refuses rather than printing a fiction."""
         monkeypatch.setattr(config_store, "_rules_migrated", lambda conn: False)
+        monkeypatch.setattr(config_store, "_rules_v2_migrated", lambda conn: False)
         rc, out, err = _run([
             "money", "rules", "test", "--user", "u1",
             "--ledger", "personal", "--source", "monarch-api",

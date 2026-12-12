@@ -2475,11 +2475,11 @@ class TestSyncMonarchWithRules:
     def test_an_unmigrated_store_leaves_the_dict_path_standing(self, tmp_path):
         """The one thing that makes a failed migration safe.
 
-        `init_db` runs the migration and the seed as two independent guarded
-        savepoints, so a migration that fails leaves the seed rows behind with
-        its own sentinel unwritten. Handing those on would run the import
-        against a rule set carrying none of the user's own map while the
-        `MonarchConfig` beside it was still served from the legacy tables.
+        A v1 migration that fails leaves its sentinel unwritten, and the v2
+        migration and seed wait for it, so no rules table is authoritative.
+        Handing any rules on would run the import against a rule set carrying
+        none of the user's own map while the `MonarchConfig` beside it was
+        still served from the legacy tables.
         """
         import sqlite3
 
@@ -2502,14 +2502,14 @@ class TestSyncMonarchWithRules:
             )
 
         conn = sqlite3.connect(str(db_path))
-        seeded = conn.execute(
-            "SELECT COUNT(*) FROM transaction_rules"
+        v2_rows = conn.execute(
+            "SELECT COUNT(*) FROM transaction_rules_v2"
         ).fetchone()[0]
         sentinel = conn.execute(
             "SELECT 1 FROM schema_meta WHERE key = 'transaction_rules_migrated_at'"
         ).fetchone()
         conn.close()
-        assert seeded > 0, "the seed must have run for this to be the real shape"
+        assert v2_rows == 0
         assert sentinel is None
 
         assert rules is None
@@ -2553,7 +2553,7 @@ class TestSyncMonarchWithRules:
         ledger.write_text("")
         db_path = tmp_path / "money.db"
         config_store.init_db(db_path)
-        created = config_store.create_transaction_rule(
+        created = config_store.create_transaction_rule_from_v1(
             db_path, ledger="", source="", field="category",
             match_kind="iexact", match_value="Meals", action="skip",
             target="", priority=50, enabled=True, origin="user", note="",
@@ -2561,7 +2561,8 @@ class TestSyncMonarchWithRules:
         # Reach past validation the way a hand edit or a rollback would.
         conn = sqlite3.connect(str(db_path))
         conn.execute(
-            "UPDATE transaction_rules SET match_kind = 'regex' WHERE id = ?",
+            "UPDATE transaction_rules_v2 SET conditions_json = "
+            "replace(conditions_json, 'iexact', 'regex') WHERE id = ?",
             (created["id"],),
         )
         conn.commit()
@@ -2600,7 +2601,7 @@ class TestSyncAllProfilesLoadsRules:
         ledgers = self._ledgers(tmp_path)
         db_path = tmp_path / "money.db"
         config_store.init_db(db_path)
-        config_store.create_transaction_rule(
+        config_store.create_transaction_rule_from_v1(
             db_path, ledger="business", source="monarch-api", field="category",
             match_kind="iexact", match_value="Meals", action="posting_account",
             target="Expenses:Business:Meals", priority=10, enabled=True,
@@ -2631,17 +2632,17 @@ class TestSyncAllProfilesLoadsRules:
         ]
         db_path = tmp_path / "money.db"
         config_store.init_db(db_path)
+        # One v2 rule booking per ledger: v2 refuses a second rule with the
+        # same conditions, which is what v1's two ledger-scoped rules were.
         config_store.create_transaction_rule(
-            db_path, ledger="business", source="monarch-api", field="category",
-            match_kind="iexact", match_value="Meals", action="posting_account",
-            target="Expenses:Business:Meals", priority=10, enabled=True,
-            origin="user", note="",
-        )
-        config_store.create_transaction_rule(
-            db_path, ledger="personal", source="monarch-api", field="category",
-            match_kind="iexact", match_value="Meals", action="posting_account",
-            target="Expenses:Personal:Meals", priority=10, enabled=True,
-            origin="user", note="",
+            db_path, source="monarch-api", priority=10,
+            conditions=[{"field": "category", "op": "iexact", "value": "Meals"}],
+            actions=[
+                {"type": "book", "ledger": "business", "slot": "posting",
+                 "account": "Expenses:Business:Meals"},
+                {"type": "book", "ledger": "personal", "slot": "posting",
+                 "account": "Expenses:Personal:Meals"},
+            ],
         )
         config = MonarchConfig(
             credentials=MonarchCredentials(session_id="s", csrftoken="c"),
@@ -2946,7 +2947,7 @@ class TestImportCSVResolvesRules:
         ledger.write_text("")
         db_path = tmp_path / "money.db"
         config_store.init_db(db_path)
-        config_store.create_transaction_rule(
+        config_store.create_transaction_rule_from_v1(
             db_path, ledger="main", source="", field="category",
             match_kind="iexact", match_value="Meals", action="posting_account",
             target="Expenses:Business:Meals", priority=10, enabled=True,
