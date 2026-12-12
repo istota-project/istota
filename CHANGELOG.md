@@ -12,6 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Transaction categories, tags and multi-condition rules.** A rule can match description, payee, amount and more at once, then rename the payee, set a category with its own account per ledger, or add `#tags`, which Monarch sync and CSV import now write. Existing rules move over unchanged; Settings gains Categories and a rule editor, and the CLI and skill take `--when` / `--then`. See docs/features/money.md.
 - **Add and delete Monarch profiles in the web UI.** Settings, Transactions has an Add profile button, so a second ledger can get its own Monarch sync without the CLI, and each profile's menu has Delete, which says what is removed with it. Adding a profile under a name that is already taken is now refused instead of silently changing the existing profile.
 
+### Changed
+
+- **Section bars in the web UI are tighter.** The links in a section's bar (Money, Health, Location) sat 1.5rem apart and read as scattered words; they are now 1rem apart. The dropdown that replaces the bar on a phone is unchanged.
+
 ## [0.55.0] - 2026-12-12
 
 You can sign in to the Istota iPhone app by scanning a code from Settings, Devices. Assignments can be steered from your private WhatsApp chat and paused by text, each one posts its notices to a home room you choose, and a reply there knows which assignment it answers. Replies lead with the answer and drop more of the habits that read as machine-written, and every briefing now loads a new writing skill. Recurring meetings you are invited to by mail list on every date, and cancelling one occurrence no longer cancels the series.
