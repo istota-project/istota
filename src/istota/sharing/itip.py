@@ -47,7 +47,7 @@ import hashlib
 import logging
 import re
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timezone
 
 from istota.sharing import events, ics
@@ -101,6 +101,7 @@ class ItipMessage:
     all_day: bool = False
     components: tuple[InvitationComponent, ...] = ()
     timezones: tuple[tuple[str, bytes], ...] = ()   # (TZID, serialized VTIMEZONE)
+    dropped_rules: int = 0   # RRULEs that match no date, left out of the master
 
 
 # --- parsing ---------------------------------------------------------------
@@ -251,10 +252,17 @@ def _identity(vevent) -> tuple[str | None, bool, int, str | None]:
 
 
 def _components(cal, method: str, uid: str, organizer: str | None,
-                ) -> tuple[tuple[InvitationComponent, ...], tuple[tuple[str, bytes], ...]]:
-    """The message's VEVENTs for ``uid`` and ``organizer``, and the zones they name."""
+                ) -> tuple[tuple[InvitationComponent, ...], tuple[tuple[str, bytes], ...], int]:
+    """The message's VEVENTs for ``uid`` and ``organizer``, the zones they name, and the rules dropped.
+
+    The master kept has its rules that match no date dropped
+    (`ics.drop_barren_rules`), once, after the loop: a part may repeat the
+    master, and each check can cost a fraction of a second. A master with
+    more of them than a listing checks is not kept.
+    """
     kept: dict[str | None, InvitationComponent] = {}
     named: set[str] = set()
+    master_vevent = None
     for vevent in cal.walk("VEVENT"):
         if str(vevent.get("UID", "") or "").strip() != uid:
             continue
@@ -277,6 +285,22 @@ def _components(cal, method: str, uid: str, organizer: str | None,
         kept.pop(recurrence_id, None)
         kept[recurrence_id] = component
         named |= zones
+        if recurrence_id is None:
+            master_vevent = vevent
+
+    dropped = 0
+    if None in kept:
+        try:
+            barren = ics.drop_barren_rules(master_vevent)
+        except Exception:  # noqa: BLE001 - an unreadable master is left out, as in the loop
+            barren = None
+        if barren is None:
+            del kept[None]
+        elif barren:
+            master = kept[None]
+            kept[None] = replace(master, ical=_component_copy(
+                master_vevent, uid=uid, sequence=master.sequence, cancelled=master.cancelled))
+            dropped = barren
 
     timezones: dict[str, bytes] = {}
     for vtimezone in cal.walk("VTIMEZONE"):
@@ -288,10 +312,10 @@ def _components(cal, method: str, uid: str, organizer: str | None,
             continue
         timezones[tzid] = vtimezone.to_ical()
     master = [kept.pop(None)] if None in kept else []
-    return tuple(master + list(kept.values())), tuple(timezones.items())
+    return tuple(master + list(kept.values())), tuple(timezones.items()), dropped
 
 
-def parse_itip(part: bytes) -> ItipMessage | None:
+def parse_itip(part: bytes, *, components: bool = True) -> ItipMessage | None:
     """One calendar part as an iTIP message, or None when it is not one we read.
 
     Only ``REQUEST``, ``REPLY`` and ``CANCEL`` with a ``VEVENT`` carrying a
@@ -303,9 +327,7 @@ def parse_itip(part: bytes) -> ItipMessage | None:
     if not isinstance(part, (bytes, bytearray)) or not part or len(part) > MAX_PART_BYTES:
         return None
     try:
-        from icalendar import Calendar
-
-        cal = Calendar.from_ical(bytes(part))
+        cal = ics.parse_calendar(bytes(part))
         if getattr(cal, "name", "") != "VCALENDAR":
             return None
         method = str(cal.get("METHOD", "") or "").strip().upper()
@@ -325,9 +347,9 @@ def parse_itip(part: bytes) -> ItipMessage | None:
         dtstart, all_day = _stored_time(vevent.get("DTSTART"))
         dtend, _ = _stored_time(vevent.get("DTEND"))
         organizer = _address(vevent.get("ORGANIZER"))
-        components, timezones = ((), ())
-        if method != "REPLY":
-            components, timezones = _components(cal, method, uid, organizer)
+        found, timezones, dropped = (), (), 0
+        if components and method != "REPLY":
+            found, timezones, dropped = _components(cal, method, uid, organizer)
         return ItipMessage(
             method=method, uid=uid, sequence=sequence,
             organizer=organizer,
@@ -337,7 +359,7 @@ def parse_itip(part: bytes) -> ItipMessage | None:
                               multiline=True),
             location=_text(vevent.get("LOCATION"), events.LOCATION_MAX_CHARS),
             dtstart=dtstart, dtend=dtend, all_day=all_day,
-            components=components, timezones=timezones,
+            components=found, timezones=timezones, dropped_rules=dropped,
         )
     except Exception:  # noqa: BLE001 - third-party bytes; anything unreadable is not iTIP
         return None
@@ -538,7 +560,7 @@ def deliver_invitations(config, user_id: str, uids: list[str]) -> None:
 def find_reply(conn: sqlite3.Connection, parts) -> tuple[ItipMessage, events.IstotaEvent] | None:
     """The first ``REPLY`` among ``parts`` whose UID is one of our events, with that event."""
     for part in parts or ():
-        parsed = parse_itip(part)
+        parsed = parse_itip(part, components=False)
         if parsed is None or parsed.method != "REPLY":
             continue
         row = conn.execute(
@@ -886,6 +908,9 @@ def record_invitations(conn: sqlite3.Connection, user_id: str, parts, *, sender:
         parsed = parse_itip(part)
         if parsed is None:
             continue
+        if parsed.dropped_rules:
+            logger.info("Invitation for user %s: left out %d recurrence rules that match no date",
+                        user_id, parsed.dropped_rules)
         if record_invitation(conn, user_id, parsed, sender=sender, message_id=message_id):
             written += 1
     return written

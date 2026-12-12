@@ -344,13 +344,14 @@ def get_events(
     local_start_date = start.date() if isinstance(start, datetime) else start
     local_end_date = end.date() if isinstance(end, datetime) else end
 
-    from istota.sharing.ics import private_zones
+    from istota.sharing.ics import parse_calendar, private_zones
 
     result = []
     for event in events:
         # Read only: a sender-defined zone renamed by its content, as feeds
-        # are, so one cached earlier under the same TZID cannot move it (#1271).
-        ical = private_zones(Calendar.from_ical(event.data))
+        # are, so one cached earlier under the same TZID cannot move it (#1271);
+        # parsed as feeds are, so one bad alarm cannot fail the listing (#1275).
+        ical = private_zones(parse_calendar(event.data))
         series = _is_series(*_series_parts(ical))
         for component in recurring_ical_events.of(ical).between(start, end):
             if component.name == "VEVENT":
