@@ -3135,6 +3135,29 @@ class TestCompatibilityViews:
         assert cs.get_category_map(db_path, "beta") == {"Software": "Expenses:Shared"}
 
 
+class TestDeletingAProfileAfterTheSwitch:
+    """Once Monarch feeds the store, a profile's ledger-scoped rules are the
+    store's (contras, the re-scoped exclude-tag skips): deleting the profile
+    leaves them."""
+
+    def test_the_rules_stay(self, tmp_path):
+        db_path = tmp_path / "money.db"
+        cs.upsert_monarch_profile(db_path, "acme", ledger="acme")
+        cs.set_account_map_entry(db_path, "acme", "Acme Card", "Liabilities:Acme:Card")
+        cs.set_category_map_entry(db_path, "acme", "Software", "Expenses:Acme")
+        cs.add_tag_filter(db_path, "acme", "exclude", "Personal")
+        with sqlite3.connect(db_path) as conn:
+            conn.execute(
+                "INSERT INTO monarch_settings(key, value) VALUES ('intake_mode', '\"store\"')"
+                " ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+            )
+        before = rule_rows(db_path, ledger="acme")
+        assert len(before) == 3
+        assert cs.delete_monarch_profile(db_path, "acme") is True
+        assert rule_rows(db_path, ledger="acme") == before
+        assert [p.name for p in cs.load_monarch(db_path).profiles] == []
+
+
 class TestAProfileWithNoLedgerHasNoRuleScope:
     """A ledger-scoped store cannot hold a map for a profile with no ledger.
 
@@ -3790,10 +3813,12 @@ class TestLedgerRoutes:
         stored = cs.replace_ledger_routes(db_path, [HOUSEHOLD_ALL, STUDIO_TAGGED])
         assert stored == [
             {"ledger": "household", "takes": "all", "tag": "",
-             "default_contra": "", "hold_model_routing": True, "archived_at": None},
+             "default_contra": "", "hold_model_routing": True, "archived_at": None,
+             "books_from": None, "adopts_profile": ""},
             {"ledger": "studio", "takes": "tagged", "tag": "business",
              "default_contra": "Equity:Owner-Contributions",
-             "hold_model_routing": True, "archived_at": None},
+             "hold_model_routing": True, "archived_at": None,
+             "books_from": None, "adopts_profile": ""},
         ]
         assert cs.list_ledger_routes(db_path) == stored
 
@@ -3931,6 +3956,7 @@ class TestLedgerSettingsColumn:
         assert cs.list_ledger_routes(db_path) == [{
             "ledger": "household", "takes": "all", "tag": "", "default_contra": "",
             "hold_model_routing": True, "archived_at": None,
+            "books_from": None, "adopts_profile": "",
         }]
 
 
@@ -4156,6 +4182,108 @@ class TestArchiveLedger:
         assert cs.ledger_references(db_path, "studio", known_ledgers=self.KNOWN) == []
 
 
+class TestLedgerCutover:
+    """`books_from` and `adopts_profile`: where a ledger's own imports start,
+    and the legacy Monarch profile whose bookings it already holds."""
+
+    def test_books_from_round_trips_through_the_route_list(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        (stored,) = cs.replace_ledger_routes(
+            db_path, [{**STUDIO_TAGGED, "books_from": "2026-12-01"}],
+        )
+        assert stored["books_from"] == "2026-12-01"
+        # A list that leaves the key out (the page before it knew the field)
+        # keeps it; null clears it.
+        (kept,) = cs.replace_ledger_routes(
+            db_path, [{**STUDIO_TAGGED, "hold_model_routing": False}],
+        )
+        assert (kept["books_from"], kept["hold_model_routing"]) == ("2026-12-01", False)
+        (cleared,) = cs.replace_ledger_routes(db_path, [{**STUDIO_TAGGED, "books_from": None}])
+        assert cleared["books_from"] is None
+
+    @pytest.mark.parametrize("value", ["2026-13-01", "Dec 1", 20261201])
+    def test_a_bad_books_from_is_refused_with_its_path(self, tmp_path, value):
+        db_path = routes_db(tmp_path)
+        with pytest.raises(ValueError) as exc:
+            cs.replace_ledger_routes(db_path, [{**STUDIO_TAGGED, "books_from": value}])
+        assert exc.value.field == "routes[0].books_from"
+        assert cs.list_ledger_routes(db_path) == []
+
+    def test_adopts_profile_is_not_a_route_list_field(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        with pytest.raises(ValueError) as exc:
+            cs.replace_ledger_routes(db_path, [{**STUDIO_TAGGED, "adopts_profile": "x"}])
+        assert exc.value.field == "routes[0]"
+
+    def test_set_ledger_cutover_round_trips_and_a_route_replace_keeps_it(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        cs.replace_ledger_routes(db_path, [HOUSEHOLD_ALL, STUDIO_TAGGED])
+        cs.upsert_monarch_profile(db_path, "studio-monarch", ledger="studio")
+        route = cs.set_ledger_cutover(
+            db_path, "Studio", books_from="2026-12-01", adopts_profile="studio-monarch",
+        )
+        assert (route["books_from"], route["adopts_profile"]) == ("2026-12-01", "studio-monarch")
+        cs.replace_ledger_routes(db_path, [HOUSEHOLD_ALL, STUDIO_TAGGED])
+        rows = {r["ledger"]: r for r in cs.list_ledger_routes(db_path)}
+        assert (rows["studio"]["books_from"], rows["studio"]["adopts_profile"]) == (
+            "2026-12-01", "studio-monarch",
+        )
+        assert (rows["household"]["books_from"], rows["household"]["adopts_profile"]) == (
+            None, "",
+        )
+
+    @pytest.mark.parametrize("ledger, fields, field", [
+        ("studio", {"books_from": "soon"}, "books_from"),
+        ("studio", {"books_from": "2026-12-01", "adopts_profile": "nobody"}, "adopts_profile"),
+    ])
+    def test_set_ledger_cutover_refuses_bad_values(self, tmp_path, ledger, fields, field):
+        db_path = routes_db(tmp_path)
+        cs.replace_ledger_routes(db_path, [STUDIO_TAGGED])
+        with pytest.raises(ValueError) as exc:
+            cs.set_ledger_cutover(db_path, ledger, **fields)
+        assert exc.value.field == field
+        assert cs.list_ledger_routes(db_path)[0]["books_from"] is None
+
+    def test_set_ledger_cutover_needs_a_route(self, tmp_path):
+        with pytest.raises(cs.UnknownLedgerError):
+            cs.set_ledger_cutover(routes_db(tmp_path), "studio", books_from="2026-12-01")
+
+    def test_the_settings_carry_the_adopted_profiles_lookback(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        cs.replace_ledger_routes(db_path, [HOUSEHOLD_ALL, STUDIO_TAGGED])
+        cs.set_monarch_sync(db_path, lookback_days=14)
+        cs.upsert_monarch_profile(db_path, "studio-monarch", ledger="studio", lookback_days=5)
+        rows = {r["ledger"]: r for r in cs.list_ledger_settings(db_path)}
+        assert rows["household"]["lookback_days"] == 14
+        assert rows["studio"]["lookback_days"] == 14
+        cs.set_ledger_cutover(
+            db_path, "studio", books_from="2026-12-01", adopts_profile="studio-monarch",
+        )
+        rows = {r["ledger"]: r for r in cs.list_ledger_settings(db_path)}
+        assert rows["studio"]["lookback_days"] == 5
+
+    def test_the_columns_are_added_to_a_database_made_before_them(self, tmp_path):
+        db_path = tmp_path / "money.db"
+        with sqlite3.connect(db_path) as conn:
+            conn.execute(
+                "CREATE TABLE ledger_routes (ledger TEXT PRIMARY KEY, takes TEXT NOT NULL, "
+                "tag TEXT NOT NULL DEFAULT '', default_contra TEXT NOT NULL DEFAULT '', "
+                "hold_model_routing INTEGER NOT NULL DEFAULT 1, sort INTEGER NOT NULL DEFAULT 0, "
+                "archived_at TEXT)",
+            )
+            conn.execute("INSERT INTO ledger_routes(ledger, takes) VALUES ('household', 'all')")
+        cs.init_db(db_path)
+        (route,) = cs.list_ledger_routes(db_path)
+        assert (route["books_from"], route["adopts_profile"]) == (None, "")
+
+    def test_ledger_counts_know_the_legacy_and_excluded_states(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        _book(db_path, "studio", "legacy", txn_id=1)
+        _book(db_path, "studio", "excluded", txn_id=2)
+        counts = cs.ledger_counts(db_path)["studio"]["bookings"]
+        assert (counts["legacy"], counts["excluded"]) == (1, 1)
+
+
 class TestReplaceRoutesKeepsLedgerSettings:
     KNOWN = ["household", "studio"]
 
@@ -4209,7 +4337,8 @@ class TestLedgerCounts:
         counts = cs.ledger_counts(db_path)
         assert counts["studio"] == {
             "monarch_profiles": 1, "import_accounts": 1, "category_overrides": 1,
-            "bookings": {"booked": 1, "held": 0, "removed": 1, "diverged": 0},
+            "bookings": {"booked": 1, "held": 0, "removed": 1, "diverged": 0,
+                         "legacy": 0, "excluded": 0},
         }
         assert "household" not in counts
         fresh = tmp_path / "fresh"
@@ -4243,8 +4372,10 @@ class TestImportAccounts:
             "source_account": CARD,
             "label": "Everyday card",
             "starts_on": "2026-12-01",
+            "ends_on": None,
             "monarch_account": "Everyday Card",
             "enabled": True,
+            "business": False,
             "ledgers": {"household": "Liabilities:Example:Everyday"},
         }
         assert cs.get_import_account(db_path, created["id"]) == created
@@ -4299,7 +4430,6 @@ class TestImportAccounts:
 
     @pytest.mark.parametrize("overrides, field", [
         ({"source": "fidelity-positions-csv"}, "source"),
-        ({"source": "monarch-api"}, "source"),
         ({"source": "nosuch"}, "source"),
         ({"source_account": "  "}, "source_account"),
         ({"source_account": "two\nlines"}, "source_account"),
@@ -4399,6 +4529,204 @@ class TestImportAccounts:
         assert cs.monarch_cutovers(db_path) == {"Everyday Card": "2026-12-01"}
 
 
+class TestImportAccountEndsOn:
+    def test_ends_on_round_trips_and_defaults_to_none(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        created = cs.create_import_account(db_path, **import_account())
+        assert created["ends_on"] is None
+        updated = cs.update_import_account(
+            db_path, created["id"], starts_on="2026-01-01", ends_on="2026-07-01",
+        )
+        assert (updated["starts_on"], updated["ends_on"]) == ("2026-01-01", "2026-07-01")
+        assert cs.get_import_account(db_path, created["id"]) == updated
+        cleared = cs.update_import_account(db_path, created["id"], ends_on=None)
+        assert cleared["ends_on"] is None
+
+    def test_an_end_alone_is_allowed(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        created = cs.create_import_account(db_path, **import_account(ends_on="2026-07-01"))
+        assert (created["starts_on"], created["ends_on"]) == (None, "2026-07-01")
+
+    @pytest.mark.parametrize("fields", [
+        {"ends_on": "07/01/2026"},
+        {"ends_on": "2026-02-30"},
+        {"starts_on": "2026-07-01", "ends_on": "2026-07-01"},
+        {"starts_on": "2026-07-02", "ends_on": "2026-07-01"},
+    ])
+    def test_a_bad_or_empty_range_is_refused_on_ends_on(self, tmp_path, fields):
+        db_path = routes_db(tmp_path)
+        with pytest.raises(ValueError) as exc:
+            cs.create_import_account(db_path, **import_account(**fields))
+        assert exc.value.field == "ends_on"
+        assert cs.list_import_accounts(db_path) == []
+
+    def test_an_update_moving_the_start_past_the_end_is_refused(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        created = cs.create_import_account(db_path, **import_account(ends_on="2026-07-01"))
+        with pytest.raises(ValueError) as exc:
+            cs.update_import_account(db_path, created["id"], starts_on="2026-08-01")
+        assert exc.value.field == "ends_on"
+        assert cs.get_import_account(db_path, created["id"])["starts_on"] is None
+
+    def test_an_older_database_gains_the_column(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        with sqlite3.connect(db_path) as conn:
+            conn.execute("ALTER TABLE import_accounts DROP COLUMN ends_on")
+        cs._INITIALISED.clear()
+        cs.init_db(db_path)
+        with sqlite3.connect(db_path) as conn:
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(import_accounts)")}
+        assert "ends_on" in columns
+
+
+MONARCH_CARD_ID = "160000000000000101"
+
+
+class TestImportAccountReplaces:
+    def _monarch(self, db_path, **fields):
+        return cs.create_import_account(db_path, **import_account(
+            source="monarch-api", source_account=MONARCH_CARD_ID, label="Everyday Card",
+            **fields,
+        ))
+
+    def test_a_new_account_replacing_an_old_one_sets_both_dates_in_one_write(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        old = self._monarch(db_path)
+        new = cs.create_import_account(
+            db_path, **import_account(starts_on="2026-06-01"), replaces=old["id"],
+        )
+        assert new["starts_on"] == "2026-06-01"
+        assert cs.get_import_account(db_path, old["id"])["ends_on"] == "2026-06-01"
+
+    def test_an_update_can_replace_too(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        old = self._monarch(db_path, starts_on="2025-01-01", ends_on="2027-01-01")
+        new = cs.create_import_account(db_path, **import_account())
+        updated = cs.update_import_account(
+            db_path, new["id"], starts_on="2026-06-01", replaces=old["id"],
+        )
+        assert updated["starts_on"] == "2026-06-01"
+        assert cs.get_import_account(db_path, old["id"])["ends_on"] == "2026-06-01"
+
+    @pytest.mark.parametrize("case", ["no_start", "unknown", "starts_later", "not_an_id"])
+    def test_a_refusal_writes_neither_side(self, tmp_path, case):
+        db_path = routes_db(tmp_path)
+        old = self._monarch(db_path, starts_on="2026-01-01")
+        fields = import_account(starts_on="2026-06-01")
+        replaces: object = old["id"]
+        if case == "no_start":
+            fields.pop("starts_on")
+        elif case == "unknown":
+            replaces = old["id"] + 100
+        elif case == "starts_later":
+            fields["starts_on"] = "2026-01-01"
+        else:
+            replaces = "one"
+        with pytest.raises(ValueError) as exc:
+            cs.create_import_account(db_path, **fields, replaces=replaces)
+        assert exc.value.field == "replaces"
+        assert [a["id"] for a in cs.list_import_accounts(db_path)] == [old["id"]]
+        assert cs.get_import_account(db_path, old["id"])["ends_on"] is None
+
+    def test_an_account_cannot_replace_itself(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        account = cs.create_import_account(db_path, **import_account())
+        with pytest.raises(ValueError) as exc:
+            cs.update_import_account(
+                db_path, account["id"], starts_on="2026-06-01", replaces=account["id"],
+            )
+        assert exc.value.field == "replaces"
+        assert cs.get_import_account(db_path, account["id"])["starts_on"] is None
+
+
+def business_rules(db_path, source_account=CARD):
+    return [
+        r for r in cs.list_transaction_rules(db_path, include_disabled=True)
+        if any(c["field"] == "account" and c["value"] == source_account
+               for c in r["conditions"])
+    ]
+
+
+class TestImportAccountBusinessSwitch:
+    def test_on_writes_an_ordinary_rule_and_off_deletes_it(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        account = cs.create_import_account(db_path, **import_account(), business=True)
+        assert account["business"] is True
+        (rule,) = business_rules(db_path)
+        assert rule["source"] == "fidelity-fullview-csv"
+        assert rule["origin"] == "user"
+        assert rule["name"] == "Everyday card"
+        assert rule["conditions"] == [{"field": "account", "op": "exact", "value": CARD}]
+        assert rule["actions"] == [{"type": "tags", "add": ["business"]}]
+        assert cs.list_import_accounts(db_path)[0]["business"] is True
+
+        again = cs.update_import_account(db_path, account["id"], business=True)
+        assert again["business"] is True
+        assert len(business_rules(db_path)) == 1
+
+        off = cs.update_import_account(db_path, account["id"], business=False)
+        assert off["business"] is False
+        assert business_rules(db_path) == []
+
+    def test_an_account_without_the_rule_is_not_business(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        account = cs.create_import_account(db_path, **import_account())
+        assert account["business"] is False
+        # The same account string under another source is another account's rule.
+        cs.create_transaction_rule(
+            db_path, source="monarch-api",
+            conditions=[{"field": "account", "op": "exact", "value": CARD}],
+            actions=[{"type": "tags", "add": ["business"]}],
+        )
+        assert cs.get_import_account(db_path, account["id"])["business"] is False
+
+    def test_a_rule_already_on_the_account_takes_the_tag_and_keeps_its_actions(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        existing = cs.create_transaction_rule(
+            db_path, source="fidelity-fullview-csv", name="Card notes",
+            conditions=[{"field": "account", "op": "exact", "value": CARD}],
+            actions=[{"type": "notes", "notes": "Card spend"}],
+        )
+        account = cs.create_import_account(db_path, **import_account())
+        on = cs.update_import_account(db_path, account["id"], business=True)
+        assert on["business"] is True
+        (rule,) = business_rules(db_path)
+        assert rule["id"] == existing["id"]
+        assert rule["name"] == "Card notes"
+        assert rule["actions"] == [
+            {"type": "notes", "notes": "Card spend"},
+            {"type": "tags", "add": ["business"]},
+        ]
+
+        cs.update_import_account(db_path, account["id"], business=False)
+        (rule,) = business_rules(db_path)
+        assert rule["actions"] == [{"type": "notes", "notes": "Card spend"}]
+
+    def test_renaming_the_source_account_moves_the_rule(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        account = cs.create_import_account(db_path, **import_account(), business=True)
+        renamed = cs.update_import_account(
+            db_path, account["id"], source_account="Everyday Card (New Number)",
+        )
+        assert renamed["business"] is True
+        assert business_rules(db_path) == []
+        assert len(business_rules(db_path, "Everyday Card (New Number)")) == 1
+
+    def test_a_refused_account_write_leaves_no_rule(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        with pytest.raises(ValueError):
+            cs.create_import_account(
+                db_path, **import_account(starts_on="bad"), business=True,
+            )
+        assert business_rules(db_path) == []
+
+    def test_business_must_be_a_bool(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        with pytest.raises(ValueError) as exc:
+            cs.create_import_account(db_path, **import_account(), business="yes")
+        assert exc.value.field == "business"
+
+
 class TestFidelityCategorySeed:
     def _fidelity_rules(self, db_path):
         return [
@@ -4406,33 +4734,46 @@ class TestFidelityCategorySeed:
             if r["source"] == cs.FIDELITY_SOURCE
         ]
 
+    def _rule_for(self, db_path, category, subcategory):
+        return next(
+            r for r in cs.list_transaction_rules(db_path)
+            if r["source"] == cs.FIDELITY_SOURCE
+            and [c["value"] for c in r["conditions"]] == [category, subcategory]
+        )
+
     def test_the_shipped_file_holds_unique_pairs_of_valid_accounts(self):
         pairs = cs.fidelity_category_pairs()
-        assert len(pairs) >= 40
+        assert len(pairs) >= 55
         keys = [(p["category"].lower(), p["subcategory"].lower()) for p in pairs]
         assert len(set(keys)) == len(keys)
         for pair in pairs:
-            assert set(pair) == {"category", "subcategory", "account"}
+            assert set(pair) == {"category", "subcategory", "monarch", "account"}
             assert pair["category"].strip() and pair["subcategory"].strip()
+            assert pair["monarch"].strip() == pair["monarch"] != ""
             assert cs._is_account(pair["account"]), pair["account"]
 
-    def test_the_shipped_file_reuses_the_monarch_accounts_where_they_match(self):
-        accounts = {
-            (p["category"], p["subcategory"]): p["account"]
-            for p in cs.fidelity_category_pairs()
-        }
-        assert accounts[("Food & Dining", "Groceries")] == MONARCH_CATEGORY_MAP["Groceries"]
-        assert accounts[("Income", "Paycheck")] == MONARCH_CATEGORY_MAP["Paycheck"]
-        # Transfers book to the clearing account, both legs netting to zero.
-        assert accounts[("Transfer", "Credit Card Payment")] == "Equity:Transfers"
-        shared = set(accounts.values()) & set(MONARCH_CATEGORY_MAP.values())
-        assert len(shared) >= 25
+    def test_one_monarch_name_books_one_account(self):
+        """A name the seed knows books its seed account, so the second and
+        third tiers agree; any other name means one account wherever it is used."""
+        by_name: dict[str, set[str]] = {}
+        for pair in cs.fidelity_category_pairs():
+            by_name.setdefault(pair["monarch"], set()).add(pair["account"])
+        for name, accounts in by_name.items():
+            assert len(accounts) == 1, name
+            if name in MONARCH_CATEGORY_MAP:
+                assert accounts == {MONARCH_CATEGORY_MAP[name]}, name
+        assert len(set(by_name) & set(MONARCH_CATEGORY_MAP)) >= 20
+
+    def test_the_v1_pairs_are_kept_for_the_reseed(self):
+        v1 = cs.fidelity_v1_pairs()
+        assert len(v1) == 90
+        assert ("Food & Dining", "Groceries") in v1
+        assert all(isinstance(c, str) and isinstance(s, str) for c, s in v1)
 
     def test_a_fresh_database_seeds_one_category_rule_per_pair(self, tmp_path):
         db_path = routes_db(tmp_path)
         pairs = {
-            (p["category"], p["subcategory"]): p["account"]
-            for p in cs.fidelity_category_pairs()
+            (p["category"], p["subcategory"]): p for p in cs.fidelity_category_pairs()
         }
         categories = {c["id"]: c for c in cs.list_categories(db_path)}
         rules = self._fidelity_rules(db_path)
@@ -4445,9 +4786,181 @@ class TestFidelityCategorySeed:
             (action,) = rule["actions"]
             assert action["type"] == "category"
             assert categories[action["category_id"]]["account"] == (
-                pairs[(category["value"], subcategory["value"])]
+                pairs[(category["value"], subcategory["value"])]["account"]
             )
         assert cs.get_meta(db_path, cs._FIDELITY_SEED_SENTINEL) is not None
+        assert cs.get_meta(db_path, cs._FIDELITY_V1_SEED_SENTINEL) is None
+
+    def _reseed(self, db_path):
+        self._forget_the_seed(db_path)
+        cs._INITIALISED.clear()
+        cs.init_db(db_path)
+
+    def test_tier_one_a_monarch_rule_category_wins(self, tmp_path):
+        """After conversion the user's own category answers for the name."""
+        db_path = routes_db(tmp_path)
+        mine = cs.create_category(
+            db_path, name="Tools", group_name="Studio", kind="expense",
+            account="Expenses:Studio:Tools",
+        )
+        cs.create_transaction_rule(
+            db_path, source="monarch-api",
+            conditions=[{"field": "category", "op": "iexact", "value": "software"}],
+            actions=[{"type": "category", "category_id": mine["id"]}],
+        )
+        self._reseed(db_path)
+        rule = self._rule_for(db_path, "Business & services", "Software")
+        assert rule["actions"] == [{"type": "category", "category_id": mine["id"]}]
+        assert rule["origin"] == "seed"
+
+    def test_tier_one_ignores_a_book_rule_and_a_disabled_rule(self, tmp_path):
+        """A `book` rule is the unconverted shape, and a disabled rule is not
+        the user's live mapping; both leave the name to the later tiers."""
+        db_path = routes_db(tmp_path)
+        mine = cs.create_category(
+            db_path, name="Tools", group_name="Studio", kind="expense",
+            account="Expenses:Studio:Tools",
+        )
+        cs.create_transaction_rule(
+            db_path, source="monarch-api",
+            conditions=[{"field": "category", "op": "iexact", "value": "Software"}],
+            actions=[{"type": "book", "ledger": "studio", "slot": "posting",
+                      "account": "Expenses:Studio:Tools"}],
+        )
+        cs.create_transaction_rule(
+            db_path, source="monarch-api", enabled=False,
+            conditions=[{"field": "category", "op": "iexact", "value": "Groceries"}],
+            actions=[{"type": "category", "category_id": mine["id"]}],
+        )
+        self._reseed(db_path)
+        software = self._rule_for(db_path, "Business & services", "Software")
+        (action,) = software["actions"]
+        category = cs.get_category(db_path, action["category_id"])
+        assert category["account"] == "Expenses:Software"
+        groceries = self._rule_for(db_path, "Food", "Groceries")
+        assert groceries["actions"][0]["category_id"] != mine["id"]
+
+    def test_tier_two_the_seed_category_for_the_name(self, tmp_path):
+        """The seed rule's category answers by name, even once its account moved."""
+        db_path = routes_db(tmp_path)
+        monarch_groceries = next(
+            r for r in cs.list_transaction_rules(db_path, origin="seed")
+            if r["source"] == "" and r["conditions"][0]["value"] == "Groceries"
+        )
+        (action,) = monarch_groceries["actions"]
+        cs.update_category(db_path, action["category_id"], account="Expenses:Food:Market")
+        self._reseed(db_path)
+        fidelity = self._rule_for(db_path, "Food", "Groceries")
+        assert fidelity["actions"] == [action]
+
+    def test_tier_three_the_pair_account(self, tmp_path):
+        """A name no rule answers for books through the category for its account."""
+        db_path = routes_db(tmp_path)
+        rule = self._rule_for(db_path, "Business & services", "Software")
+        (action,) = rule["actions"]
+        category = cs.get_category(db_path, action["category_id"])
+        assert (category["account"], category["origin"]) == ("Expenses:Software", "seed")
+        # Two names booking one account share the category.
+        cash = {
+            self._rule_for(db_path, "Cash & ATM", sub)["actions"][0]["category_id"]
+            for sub in ("Online payment service", "Checks & ATM")
+        }
+        assert len(cash) == 1
+
+    def _as_v1_database(self, db_path, *, at="2026-11-01T00:00:00+00:00"):
+        """Replace the v2 seed with what the v1 seeder left: its pairs as
+        untouched seed rules and its sentinel, no v2 sentinel."""
+        self._forget_the_seed(db_path)
+        category_id = cs.list_categories(db_path)[0]["id"]
+        with sqlite3.connect(db_path) as conn:
+            conn.row_factory = sqlite3.Row
+            for category, subcategory in cs.fidelity_v1_pairs():
+                cs._insert_rule_v2(conn, {
+                    "name": "", "source": cs.FIDELITY_SOURCE, "priority": 900,
+                    "enabled": True, "origin": "seed", "note": "",
+                    "conditions": [
+                        {"field": "category", "op": "iexact", "value": category},
+                        {"field": "subcategory", "op": "iexact", "value": subcategory},
+                    ],
+                    "actions": [{"type": "category", "category_id": category_id}],
+                }, created_at=at)
+            conn.execute(
+                "INSERT INTO schema_meta(key, value) VALUES (?, ?)",
+                (cs._FIDELITY_V1_SEED_SENTINEL, at),
+            )
+            conn.commit()
+
+    def test_v2_replaces_an_untouched_v1_seed(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        self._as_v1_database(db_path)
+        cs._INITIALISED.clear()
+        cs.init_db(db_path)
+        rules = self._fidelity_rules(db_path)
+        keys = {tuple(c["value"] for c in r["conditions"]) for r in rules}
+        assert keys == {
+            (p["category"], p["subcategory"]) for p in cs.fidelity_category_pairs()
+        }
+        assert cs.get_meta(db_path, cs._FIDELITY_SEED_SENTINEL) is not None
+        cs._INITIALISED.clear()
+        cs.init_db(db_path)
+        assert len(self._fidelity_rules(db_path)) == len(keys)
+
+    def test_the_reseed_keeps_an_edited_v1_rule_and_skips_a_deleted_pair(self, tmp_path):
+        db_path = routes_db(tmp_path)
+        self._as_v1_database(db_path)
+        v1 = {tuple(c["value"] for c in r["conditions"]): r for r in self._fidelity_rules(db_path)}
+        # Both pairs are spelled the same way in v1 and v2.
+        edited = v1[("Home", "Mortgage & Rent")]
+        deleted = v1[("Pets", "Veterinary")]
+        cs.update_transaction_rule(
+            db_path, edited["id"], source=cs.FIDELITY_SOURCE,
+            conditions=edited["conditions"],
+            actions=[{"type": "tags", "add": ["household"]}],
+        )
+        assert cs.delete_transaction_rule(db_path, deleted["id"]) is True
+        cs._INITIALISED.clear()
+        cs.init_db(db_path)
+
+        kept = cs.get_transaction_rule(db_path, edited["id"])
+        assert kept["actions"] == [{"type": "tags", "add": ["household"]}]
+        fidelity = [
+            r for r in cs.list_transaction_rules(db_path)
+            if r["source"] == cs.FIDELITY_SOURCE
+        ]
+        keys = [tuple(c["value"] for c in r["conditions"]) for r in fidelity]
+        assert keys.count(("Home", "Mortgage & Rent")) == 1
+        assert ("Pets", "Veterinary") not in keys
+        # Every other untouched v1 rule is gone; every other v2 pair is there.
+        v1_ids = {r["id"] for r in v1.values()}
+        assert {r["id"] for r in fidelity} & v1_ids == {edited["id"]}
+        expected = {
+            (p["category"], p["subcategory"]) for p in cs.fidelity_category_pairs()
+        } - {("Pets", "Veterinary")}
+        assert set(keys) == expected
+
+    def test_an_edited_v1_rule_spelled_in_another_case_still_covers_its_pair(self, tmp_path):
+        """v1 wrote `Electronics & Software`, the export spells `software`;
+        both match the same rows, so v2 adds no second rule beside the kept one."""
+        db_path = routes_db(tmp_path)
+        self._as_v1_database(db_path)
+        edited = next(
+            r for r in self._fidelity_rules(db_path)
+            if [c["value"] for c in r["conditions"]] == ["Shopping", "Electronics & Software"]
+        )
+        cs.update_transaction_rule(
+            db_path, edited["id"], source=cs.FIDELITY_SOURCE,
+            conditions=edited["conditions"],
+            actions=[{"type": "tags", "add": ["household"]}],
+        )
+        cs._INITIALISED.clear()
+        cs.init_db(db_path)
+        matching = [
+            r for r in cs.list_transaction_rules(db_path)
+            if r["source"] == cs.FIDELITY_SOURCE
+            and [c["value"].lower() for c in r["conditions"]]
+            == ["shopping", "electronics & software"]
+        ]
+        assert [r["id"] for r in matching] == [edited["id"]]
 
     def test_the_seed_reuses_the_monarch_seeds_categories(self, tmp_path):
         db_path = routes_db(tmp_path)
@@ -4471,7 +4984,7 @@ class TestFidelityCategorySeed:
         txn = NormalizedTransaction(
             date=date(2026, 12, 10), amount=Decimal("-12.34"),
             payee="Corner Bakery Example", description="Corner Bakery Example",
-            category="FOOD & DINING", subcategory="groceries", txn_type="expense",
+            category="FOOD", subcategory="groceries", txn_type="expense",
             account_name=CARD,
         )
         cls = rule_engine.classify(
@@ -4523,7 +5036,7 @@ class TestFidelityCategorySeed:
         mine = cs.create_transaction_rule(
             db_path, source=cs.FIDELITY_SOURCE,
             conditions=[
-                {"field": "category", "op": "iexact", "value": "Food & Dining"},
+                {"field": "category", "op": "iexact", "value": "Food"},
                 {"field": "subcategory", "op": "iexact", "value": "Groceries"},
             ],
             actions=[{"type": "tags", "add": ["household"]}],
@@ -4546,3 +5059,494 @@ class TestFidelityCategorySeed:
         monkeypatch.undo()
         cs.init_db(db_path)
         assert len(self._fidelity_rules(db_path)) == len(cs.fidelity_category_pairs())
+
+
+# =============================================================================
+# The Monarch category conversion
+# =============================================================================
+
+
+def monarch_book_rule(db_path, name, account, *, ledger="studio", **fields):
+    """A migrated Monarch map rule: `category iexact <name>` books `ledger`'s posting."""
+    return cs.create_transaction_rule(
+        db_path, source="monarch-api", origin="migrated",
+        conditions=[{"field": "category", "op": "iexact", "value": name}],
+        actions=[{"type": "book", "ledger": ledger, "slot": "posting", "account": account}],
+        **fields,
+    )
+
+
+def conversion_db(tmp_path):
+    db_path = routes_db(tmp_path)
+    cs.upsert_monarch_profile(db_path, "studio", ledger="studio")
+    return db_path
+
+
+def seed_category_for(db_path, monarch_name):
+    rule = next(
+        r for r in cs.list_transaction_rules(db_path, origin="seed")
+        if r["source"] == "" and r["conditions"][0]["value"] == monarch_name
+    )
+    return rule["actions"][0]["category_id"]
+
+
+def entry_named(proposal, name):
+    return next(e for e in proposal["entries"] if name in e["monarch_names"])
+
+
+def monarch_posting(db_path, category, *, ledger="studio", payee="Example Payee"):
+    """The posting a legacy Monarch sync would book for one row, through the
+    same loader and booker it uses."""
+    from istota.money.core.transactions import _classify_and_book, load_import_rules
+
+    loaded, dropped = load_import_rules(db_path, ledger, "monarch-api")
+    assert dropped == []
+    txn = NormalizedTransaction(
+        date=date(2026, 12, 1), amount=-10.0, payee=payee, category=category,
+    )
+    return _classify_and_book(
+        txn, loaded.rules, loaded.categories, ledger, "Assets:Example:Checking",
+    ).posting
+
+
+def track_synced(db_path, rows, *, profile="studio"):
+    from istota.money import db as money_db
+
+    money_db.init_db(db_path)
+    with money_db.get_db(db_path) as conn:
+        money_db.track_monarch_transactions_batch(conn, [
+            {"txn_date": "2026-11-01", "amount": -10.0, "src_source": "monarch-api",
+             **row}
+            for row in rows
+        ], profile=profile)
+
+
+class TestMonarchCategoryConversionProposal:
+    def test_names_differing_only_in_spelling_collapse_when_accounts_agree(self, tmp_path):
+        db_path = conversion_db(tmp_path)
+        monarch_book_rule(db_path, "Postage & Delivery", "Expenses:Postage")
+        monarch_book_rule(db_path, "Postage and Delivery", "Expenses:Postage")
+        monarch_book_rule(db_path, "Gifts & Donations", "Expenses:Gifts")
+        monarch_book_rule(db_path, "Gifts and Donations", "Expenses:Donations")
+        proposal = cs.convert_monarch_category_rules(db_path)
+        postage = entry_named(proposal, "Postage & Delivery")
+        assert sorted(postage["monarch_names"]) == ["Postage & Delivery", "Postage and Delivery"]
+        assert len(postage["rule_ids"]) == 2
+        assert entry_named(proposal, "Gifts and Donations")["monarch_names"] == [
+            "Gifts and Donations",
+        ]
+        assert entry_named(proposal, "Gifts & Donations")["monarch_names"] == [
+            "Gifts & Donations",
+        ]
+
+    def test_a_seed_name_resolves_to_its_seed_category_and_keeps_its_default(self, tmp_path):
+        db_path = conversion_db(tmp_path)
+        rule = monarch_book_rule(db_path, "Groceries", "Expenses:Personal-Expense")
+        proposal = cs.convert_monarch_category_rules(db_path)
+        entry = entry_named(proposal, "Groceries")
+        assert entry["category"]["id"] == seed_category_for(db_path, "Groceries")
+        assert entry["account"] == "Expenses:Food:Groceries"
+        assert entry["ledger_accounts"] == {"studio": "Expenses:Personal-Expense"}
+        assert entry["rule_ids"] == [{"id": rule["id"], "updated_at": rule["updated_at"]}]
+
+    def test_a_second_name_on_one_seed_category_with_other_accounts_gets_a_new_one(
+        self, tmp_path,
+    ):
+        db_path = conversion_db(tmp_path)
+        monarch_book_rule(db_path, "Income", "Income:Consulting")
+        monarch_book_rule(db_path, "Paycheck", "Income:Wages")
+        proposal = cs.convert_monarch_category_rules(db_path)
+        salary = seed_category_for(db_path, "Income")
+        assert entry_named(proposal, "Income")["category"]["id"] == salary
+        paycheck = entry_named(proposal, "Paycheck")
+        assert paycheck["category"]["id"] is None
+        assert (paycheck["category"]["name"], paycheck["category"]["kind"]) == (
+            "Paycheck", "income",
+        )
+        # Suggested from the category, never copied from the studio account.
+        assert paycheck["account"] == "Income:Paycheck"
+        assert paycheck["ledger_accounts"] == {"studio": "Income:Wages"}
+
+    def test_a_new_category_takes_its_kind_from_the_account_root(self, tmp_path):
+        db_path = conversion_db(tmp_path)
+        monarch_book_rule(db_path, "Owner Draw", "Equity:Owner-Draws")
+        monarch_book_rule(db_path, "Studio Rent", "Expenses:Rent")
+        proposal = cs.convert_monarch_category_rules(db_path)
+        draw = entry_named(proposal, "Owner Draw")
+        assert draw["category"]["kind"] == "transfer"
+        assert cs._is_account(draw["account"])
+        assert draw["account"] != "Equity:Owner-Draws"
+        rent = entry_named(proposal, "Studio Rent")
+        assert (rent["category"]["kind"], rent["account"]) == ("expense", "Expenses:StudioRent")
+
+    def test_an_existing_category_of_the_same_name_is_reused(self, tmp_path):
+        """The Fidelity seed made `Software` from its account; the conversion
+        takes it rather than making a second one."""
+        db_path = conversion_db(tmp_path)
+        monarch_book_rule(db_path, "Software", "Expenses:Software")
+        proposal = cs.convert_monarch_category_rules(db_path)
+        existing = next(
+            c for c in cs.list_categories(db_path)
+            if (c["group_name"], c["name"]) == ("", "Software")
+        )
+        assert entry_named(proposal, "Software")["category"]["id"] == existing["id"]
+
+    def test_a_seed_category_another_rule_books_through_is_not_moved(self, tmp_path):
+        """Pointing the studio account at Groceries would move what the user's
+        own rule books there, so the proposal makes a new category."""
+        db_path = conversion_db(tmp_path)
+        cs.create_transaction_rule(
+            db_path, source="monarch-api",
+            conditions=[{"field": "payee", "op": "contains", "value": "Market"}],
+            actions=[{"type": "category",
+                      "category_id": seed_category_for(db_path, "Groceries")}],
+        )
+        monarch_book_rule(db_path, "Groceries", "Expenses:Personal-Expense")
+        entry = entry_named(cs.convert_monarch_category_rules(db_path), "Groceries")
+        assert entry["category"]["id"] is None
+        assert entry["category"]["name"] == "Groceries"
+
+    def test_rules_it_cannot_convert_are_listed_with_the_reason(self, tmp_path):
+        db_path = conversion_db(tmp_path)
+        disabled = monarch_book_rule(db_path, "Hobbies", "Expenses:Hobbies", enabled=False)
+        two = cs.create_transaction_rule(
+            db_path, source="monarch-api",
+            conditions=[{"field": "category", "op": "iexact", "value": "Travel"},
+                        {"field": "payee", "op": "contains", "value": "Air"}],
+            actions=[{"type": "book", "ledger": "studio", "slot": "posting",
+                      "account": "Expenses:Travel"}],
+        )
+        tagged = cs.create_transaction_rule(
+            db_path, source="monarch-api",
+            conditions=[{"field": "category", "op": "iexact", "value": "Meals"}],
+            actions=[{"type": "book", "ledger": "studio", "slot": "posting",
+                      "account": "Expenses:Meals"},
+                     {"type": "tags", "add": ["business"]}],
+        )
+        ledgerless = cs.create_transaction_rule(
+            db_path, source="monarch-api",
+            conditions=[{"field": "category", "op": "iexact", "value": "Fees"}],
+            actions=[{"type": "book", "slot": "posting", "account": "Expenses:Fees"}],
+        )
+        contra = cs.create_transaction_rule(
+            db_path, source="monarch-api",
+            conditions=[{"field": "account", "op": "iexact", "value": "Checking"}],
+            actions=[{"type": "book", "ledger": "studio", "slot": "contra",
+                      "account": "Assets:Checking"}],
+        )
+        proposal = cs.convert_monarch_category_rules(db_path)
+        assert proposal["entries"] == []
+        reasons = {row["id"]: row["reason"] for row in proposal["not_converted"]}
+        assert reasons == {
+            disabled["id"]: "disabled",
+            two["id"]: "conditions",
+            tagged["id"]: "actions",
+            ledgerless["id"]: "no_ledger",
+        }
+        assert contra["id"] not in reasons
+
+
+def apply_proposal(db_path, plan=None):
+    if plan is None:
+        plan = cs.convert_monarch_category_rules(db_path)
+    return cs.convert_monarch_category_rules(db_path, plan=plan, apply=True)
+
+
+class TestMonarchCategoryConversionApply:
+    def test_apply_rewrites_the_rules_in_place_and_books_as_before(self, tmp_path):
+        db_path = conversion_db(tmp_path)
+        groceries = monarch_book_rule(db_path, "Groceries", "Expenses:Personal-Expense")
+        studio_rent = monarch_book_rule(db_path, "Studio Rent", "Expenses:Rent")
+        before = {
+            name: monarch_posting(db_path, name)
+            for name in ("Groceries", "Studio Rent", "Coffee Shops")
+        }
+        result = apply_proposal(db_path)
+        assert result["converted"] == 2
+        assert cs.get_meta(db_path, cs._CONVERSION_SENTINEL) is not None
+
+        rewritten = cs.get_transaction_rule(db_path, groceries["id"])
+        assert rewritten["conditions"] == groceries["conditions"]
+        assert rewritten["priority"] == groceries["priority"]
+        assert rewritten["source"] == "monarch-api"
+        assert rewritten["actions"] == [
+            {"type": "category", "category_id": seed_category_for(db_path, "Groceries")},
+        ]
+        rent_id = cs.get_transaction_rule(db_path, studio_rent["id"])["actions"][0]["category_id"]
+        rent = cs.get_category(db_path, rent_id)
+        assert (rent["name"], rent["account"], rent["ledger_accounts"]) == (
+            "Studio Rent", "Expenses:StudioRent", {"studio": "Expenses:Rent"},
+        )
+        assert {name: monarch_posting(db_path, name) for name in before} == before
+
+        backup = json.loads(cs.get_meta(db_path, cs._CONVERSION_BACKUP))
+        assert backup[str(groceries["id"])]["actions"] == groceries["actions"]
+
+    def test_an_edited_default_account_is_written(self, tmp_path):
+        db_path = conversion_db(tmp_path)
+        monarch_book_rule(db_path, "Studio Rent", "Expenses:Rent")
+        plan = cs.convert_monarch_category_rules(db_path)
+        entry_named(plan, "Studio Rent")["account"] = "Expenses:Home:Rent"
+        entry_named(plan, "Studio Rent")["category"]["group_name"] = "Home"
+        apply_proposal(db_path, plan)
+        rent = next(c for c in cs.list_categories(db_path) if c["name"] == "Studio Rent")
+        assert (rent["group_name"], rent["account"]) == ("Home", "Expenses:Home:Rent")
+        assert monarch_posting(db_path, "Studio Rent") == "Expenses:Rent"
+
+    def test_a_rule_edited_after_the_proposal_refuses_and_writes_nothing(self, tmp_path):
+        db_path = conversion_db(tmp_path)
+        rule = monarch_book_rule(db_path, "Studio Rent", "Expenses:Rent")
+        plan = cs.convert_monarch_category_rules(db_path)
+        cs.update_transaction_rule(
+            db_path, rule["id"], source="monarch-api", origin="migrated",
+            priority=120, conditions=rule["conditions"], actions=rule["actions"],
+        )
+        categories = len(cs.list_categories(db_path))
+        with pytest.raises(cs.ConversionConflict) as exc:
+            apply_proposal(db_path, plan)
+        assert exc.value.rule_id == rule["id"]
+        assert str(rule["id"]) in str(exc.value)
+        assert cs.get_transaction_rule(db_path, rule["id"])["actions"] == rule["actions"]
+        assert cs.get_meta(db_path, cs._CONVERSION_SENTINEL) is None
+        assert len(cs.list_categories(db_path)) == categories
+
+    def test_revert_restores_the_rules_and_keeps_the_categories(self, tmp_path):
+        db_path = conversion_db(tmp_path)
+        rule = monarch_book_rule(db_path, "Studio Rent", "Expenses:Rent")
+        apply_proposal(db_path)
+        categories = len(cs.list_categories(db_path))
+        result = cs.revert_monarch_category_conversion(db_path)
+        assert result["restored"] == 1
+        assert cs.get_transaction_rule(db_path, rule["id"])["actions"] == rule["actions"]
+        assert cs.get_meta(db_path, cs._CONVERSION_SENTINEL) is None
+        assert cs.get_meta(db_path, cs._CONVERSION_BACKUP) is None
+        assert len(cs.list_categories(db_path)) == categories
+        with pytest.raises(ValueError):
+            cs.revert_monarch_category_conversion(db_path)
+
+    def test_revert_puts_an_existing_categorys_accounts_back(self, tmp_path):
+        db_path = conversion_db(tmp_path)
+        monarch_book_rule(db_path, "Groceries", "Expenses:Personal-Expense")
+        groceries_id = seed_category_for(db_path, "Groceries")
+        before = cs.get_category(db_path, groceries_id)
+        plan = cs.convert_monarch_category_rules(db_path)
+        entry_named(plan, "Groceries")["account"] = "Expenses:Food:Market"
+        apply_proposal(db_path, plan)
+        converted = cs.get_category(db_path, groceries_id)
+        assert converted["account"] == "Expenses:Food:Market"
+        assert converted["ledger_accounts"]["studio"] == "Expenses:Personal-Expense"
+        cs.revert_monarch_category_conversion(db_path)
+        after = cs.get_category(db_path, groceries_id)
+        assert (after["account"], after["ledger_accounts"]) == (
+            before["account"], before["ledger_accounts"],
+        )
+
+    def test_revert_keeps_a_category_edited_since_the_conversion(self, tmp_path):
+        db_path = conversion_db(tmp_path)
+        monarch_book_rule(db_path, "Groceries", "Expenses:Personal-Expense")
+        groceries_id = seed_category_for(db_path, "Groceries")
+        apply_proposal(db_path)
+        cs.update_category(db_path, groceries_id, account="Expenses:Food:Edited")
+        result = cs.revert_monarch_category_conversion(db_path)
+        assert result["categories_kept"] == [groceries_id]
+        assert cs.get_category(db_path, groceries_id)["account"] == "Expenses:Food:Edited"
+
+    def test_revert_refuses_a_rule_edited_since_the_conversion(self, tmp_path):
+        db_path = conversion_db(tmp_path)
+        rule = monarch_book_rule(db_path, "Studio Rent", "Expenses:Rent")
+        other = monarch_book_rule(db_path, "Studio Supplies", "Expenses:Supplies")
+        apply_proposal(db_path)
+        converted = cs.get_transaction_rule(db_path, rule["id"])
+        cs.update_transaction_rule(
+            db_path, rule["id"], source="monarch-api", origin="migrated",
+            priority=150, conditions=converted["conditions"],
+            actions=converted["actions"],
+        )
+        with pytest.raises(cs.ConversionConflict) as exc:
+            cs.revert_monarch_category_conversion(db_path)
+        assert exc.value.rule_id == rule["id"]
+        assert cs.get_meta(db_path, cs._CONVERSION_SENTINEL) is not None
+        assert cs.get_transaction_rule(db_path, other["id"])["actions"][0]["type"] == "category"
+
+    def test_a_second_conversion_keeps_the_first_ones_backup(self, tmp_path):
+        db_path = conversion_db(tmp_path)
+        first = monarch_book_rule(db_path, "Studio Rent", "Expenses:Rent")
+        apply_proposal(db_path)
+        second = monarch_book_rule(db_path, "Studio Supplies", "Expenses:Supplies")
+        apply_proposal(db_path)
+        cs.revert_monarch_category_conversion(db_path)
+        assert cs.get_transaction_rule(db_path, first["id"])["actions"] == first["actions"]
+        assert cs.get_transaction_rule(db_path, second["id"])["actions"] == second["actions"]
+
+    def test_the_plan_is_validated_before_anything_is_checked(self, tmp_path):
+        db_path = conversion_db(tmp_path)
+        monarch_book_rule(db_path, "Studio Rent", "Expenses:Rent")
+        plan = cs.convert_monarch_category_rules(db_path)
+        plan["entries"][0]["account"] = "not an account"
+        with pytest.raises(ValueError) as exc:
+            apply_proposal(db_path, plan)
+        assert getattr(exc.value, "field", "").startswith("entries[0]")
+        assert cs.get_meta(db_path, cs._CONVERSION_SENTINEL) is None
+
+
+class TestMonarchCategoryConversionChecks:
+    def test_a_check_without_apply_passes_and_writes_nothing(self, tmp_path):
+        db_path = conversion_db(tmp_path)
+        rule = monarch_book_rule(db_path, "Groceries", "Expenses:Personal-Expense")
+        track_synced(db_path, [{"id": "t1", "src_category": "Groceries",
+                                "src_payee": "Example Market"}])
+        plan = cs.convert_monarch_category_rules(db_path)
+        result = cs.convert_monarch_category_rules(db_path, plan=plan)
+        assert result["checked"] is True
+        assert result["rows_checked"] == 1
+        assert cs.get_transaction_rule(db_path, rule["id"])["actions"] == rule["actions"]
+        assert cs.get_meta(db_path, cs._CONVERSION_SENTINEL) is None
+
+    def test_a_merge_whose_accounts_disagree_is_refused(self, tmp_path):
+        db_path = conversion_db(tmp_path)
+        monarch_book_rule(db_path, "Gifts & Donations", "Expenses:Gifts")
+        monarch_book_rule(db_path, "Gifts and Donations", "Expenses:Donations")
+        plan = cs.convert_monarch_category_rules(db_path)
+        keep, drop = plan["entries"]
+        keep["monarch_names"] += drop["monarch_names"]
+        keep["rule_ids"] += drop["rule_ids"]
+        plan["entries"] = [keep]
+        with pytest.raises(cs.ConversionRefused) as exc:
+            apply_proposal(db_path, plan)
+        assert exc.value.cases
+        assert cs.get_meta(db_path, cs._CONVERSION_SENTINEL) is None
+
+    def test_an_earlier_rule_filling_the_category_is_refused(self, tmp_path):
+        db_path = conversion_db(tmp_path)
+        tools = cs.create_category(
+            db_path, name="Tools", kind="expense", account="Expenses:Tools",
+        )
+        cs.create_transaction_rule(
+            db_path, source="monarch-api", priority=10,
+            conditions=[{"field": "category", "op": "exact", "value": "Software"}],
+            actions=[{"type": "category", "category_id": tools["id"]}],
+        )
+        monarch_book_rule(db_path, "Software", "Expenses:Software")
+        with pytest.raises(cs.ConversionRefused) as exc:
+            apply_proposal(db_path)
+        assert "Software" in str(exc.value)
+        assert cs.get_meta(db_path, cs._CONVERSION_SENTINEL) is None
+
+    def test_a_category_another_rule_books_through_is_refused(self, tmp_path):
+        db_path = conversion_db(tmp_path)
+        groceries = seed_category_for(db_path, "Groceries")
+        cs.create_transaction_rule(
+            db_path, source="monarch-api",
+            conditions=[{"field": "payee", "op": "contains", "value": "Market"}],
+            actions=[{"type": "category", "category_id": groceries}],
+        )
+        monarch_book_rule(db_path, "Groceries", "Expenses:Personal-Expense")
+        plan = cs.convert_monarch_category_rules(db_path)
+        entry_named(plan, "Groceries")["category"] = {"id": groceries}
+        with pytest.raises(cs.ConversionRefused):
+            apply_proposal(db_path, plan)
+
+    def test_the_row_check_catches_what_the_structure_cannot_see(self, tmp_path):
+        """An earlier payee rule only fires on real rows: the synced row shows
+        the studio account would move, and the refusal names the category and
+        both accounts, never the payee or the amount."""
+        db_path = conversion_db(tmp_path)
+        tools = cs.create_category(
+            db_path, name="Tools", kind="expense", account="Expenses:Tools",
+        )
+        cs.create_transaction_rule(
+            db_path, source="monarch-api", priority=10,
+            conditions=[{"field": "payee", "op": "contains", "value": "Acme"}],
+            actions=[{"type": "category", "category_id": tools["id"]}],
+        )
+        monarch_book_rule(db_path, "Software", "Expenses:Software")
+        track_synced(db_path, [
+            {"id": "t1", "src_category": "Software", "src_payee": "ACME CLOUD EXAMPLE",
+             "amount": -29.99},
+        ])
+        plan = cs.convert_monarch_category_rules(db_path)
+        with pytest.raises(cs.ConversionRefused) as exc:
+            apply_proposal(db_path, plan)
+        message = str(exc.value)
+        assert "Software" in message
+        assert "Expenses:Software" in message and "Expenses:Tools" in message
+        assert "ACME" not in message and "29.99" not in message
+        (case,) = exc.value.cases
+        assert case["ledger"] == "studio" and case["rows"] == 1
+        assert cs.get_meta(db_path, cs._CONVERSION_SENTINEL) is None
+
+
+class TestCategoryMapWritesAfterConversion:
+    def _converted(self, tmp_path):
+        db_path = conversion_db(tmp_path)
+        monarch_book_rule(db_path, "Studio Rent", "Expenses:Rent")
+        apply_proposal(db_path)
+        return db_path
+
+    def test_every_category_map_writer_refuses(self, tmp_path):
+        db_path = self._converted(tmp_path)
+        with pytest.raises(cs.CategoryMapConvertedError):
+            cs.set_category_map_entry(db_path, "studio", "Hobbies", "Expenses:Hobbies")
+        with pytest.raises(cs.CategoryMapConvertedError):
+            cs.unset_category_map_entry(db_path, "studio", "Hobbies")
+        with pytest.raises(cs.CategoryMapConvertedError):
+            cs.replace_category_map(db_path, "studio", {"Hobbies": "Expenses:Hobbies"})
+        assert cs.get_category_map(db_path, "studio") == {}
+        assert "Categories" in str(cs.CategoryMapConvertedError())
+
+    def test_a_writer_works_before_the_conversion(self, tmp_path):
+        db_path = conversion_db(tmp_path)
+        assert cs.set_category_map_entry(
+            db_path, "studio", "Hobbies", "Expenses:Hobbies",
+        ) == "created"
+
+    def test_a_config_import_naming_a_converted_name_refuses(self, tmp_path):
+        db_path = self._converted(tmp_path)
+        cfg = cs.load_monarch(db_path)
+        cfg.profiles[0].categories = {"studio rent": "Expenses:Rent"}
+        with pytest.raises(cs.CategoryMapConvertedError):
+            cs.save_monarch(db_path, cfg, replace_collections=False)
+        assert cs.get_category_map(db_path, "studio") == {}
+
+    def test_a_config_import_of_other_names_still_saves(self, tmp_path):
+        db_path = self._converted(tmp_path)
+        cfg = cs.load_monarch(db_path)
+        cfg.profiles[0].categories = {"Hobbies": "Expenses:Hobbies"}
+        cs.save_monarch(db_path, cfg, replace_collections=True)
+        assert cs.get_category_map(db_path, "studio") == {"Hobbies": "Expenses:Hobbies"}
+
+
+class TestFidelityRepointAfterConversion:
+    def _fidelity_rule(self, db_path, category, subcategory):
+        return next(
+            r for r in cs.list_transaction_rules(db_path)
+            if r["source"] == cs.FIDELITY_SOURCE
+            and [c["value"] for c in r["conditions"]] == [category, subcategory]
+        )
+
+    def test_an_untouched_seed_rule_follows_the_converted_category(self, tmp_path):
+        db_path = conversion_db(tmp_path)
+        monarch_book_rule(db_path, "Groceries", "Expenses:Personal-Expense")
+        monarch_book_rule(db_path, "Rent", "Expenses:Rent")
+        coffee = self._fidelity_rule(db_path, "Food", "Restaurants, convenience & coffee")
+        mortgage = self._fidelity_rule(db_path, "Home", "Mortgage & Rent")
+        cs.update_transaction_rule(
+            db_path, mortgage["id"], source=cs.FIDELITY_SOURCE,
+            conditions=mortgage["conditions"], actions=mortgage["actions"],
+            note="mine",
+        )
+        result = apply_proposal(db_path)
+        assert result["fidelity_repointed"] == 1
+
+        groceries = self._fidelity_rule(db_path, "Food", "Groceries")
+        assert groceries["actions"] == [
+            {"type": "category", "category_id": seed_category_for(db_path, "Groceries")},
+        ]
+        assert groceries["origin"] == "migrated"
+        # A pair whose Monarch name was not converted stays seeded.
+        assert self._fidelity_rule(
+            db_path, "Food", "Restaurants, convenience & coffee",
+        ) == coffee
+        # An edited seed rule is the user's, and is left alone.
+        kept = self._fidelity_rule(db_path, "Home", "Mortgage & Rent")
+        assert (kept["origin"], kept["actions"]) == ("seed", mortgage["actions"])

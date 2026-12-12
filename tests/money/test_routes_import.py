@@ -33,8 +33,8 @@ LEDGER_TEXT = 'option "title" "{name}"\noption "operating_currency" "USD"\n'
 
 
 def coffee(date="Dec-02-2026", amount="-4.50", account=EVERYDAY):
-    return Row("Riverside Coffee", date, "Food & Dining", "Coffee Shops", "EXPENSE",
-               account, amount)
+    return Row("Riverside Coffee", date, "Food", "Restaurants, convenience & coffee",
+               "EXPENSE", account, amount)
 
 
 def software(date="Dec-03-2026", account=EVERYDAY):
@@ -168,7 +168,7 @@ class TestStaging:
         assert body["batch"]["state"] == "staged"
         assert body["preview"]["counts"]["new"] == 1
         assert [row["ledgers"] for row in body["preview"]["rows"]] == [
-            [{"ledger": "household", "held": False}],
+            [{"ledger": "household", "held": False, "state": "book", "reason": ""}],
         ]
 
     def test_an_undetectable_file_is_400(self, client):
@@ -343,6 +343,41 @@ class TestUndo:
         assert ledger_text(ctx, "household").count("import-ref:") == 1
 
 
+class TestRecentImports:
+    def _sync_batch(self, ctx):
+        with get_db(ctx.db_path) as conn:
+            cur = conn.execute(
+                "INSERT INTO money_import_batches(source, sha256, state, created_at,"
+                " committed_at, kind) VALUES ('monarch-api', 'x', 'committed',"
+                " '2026-12-10T09:00:00Z', '2026-12-10T09:00:00Z', 'sync')",
+            )
+            conn.commit()
+            return cur.lastrowid
+
+    def test_lists_committed_batches_with_their_kind_and_not_a_staged_one(self, ctx, client):
+        map_everyday(ctx)
+        file_batch, _ = stage_and_commit(client, [coffee()])
+        sync_batch = self._sync_batch(ctx)
+        upload(client, [mystery()], name="Later.csv")
+        resp = client.get(f"{API}/transactions/import", params={"limit": 5})
+        assert resp.status_code == 200, resp.text
+        listed = resp.json()["batches"]
+        assert [(b["id"], b["kind"]) for b in listed] == [
+            (sync_batch, "sync"), (file_batch, "file"),
+        ]
+        assert listed[0]["source_label"] == "Monarch"
+
+    def test_a_bad_limit_is_refused(self, ctx, client):
+        resp = client.get(f"{API}/transactions/import", params={"limit": 0})
+        assert resp.status_code == 400
+        assert resp.json()["field"] == "limit"
+
+    def test_a_sync_batch_cannot_be_undone(self, ctx, client):
+        sync_batch = self._sync_batch(ctx)
+        resp = client.delete(f"{API}/transactions/import/{sync_batch}")
+        assert resp.status_code == 409
+
+
 class TestReview:
     def test_list_and_summary(self, ctx, client):
         map_everyday(ctx)
@@ -448,14 +483,99 @@ class TestReview:
         assert resp.status_code == 400
 
 
+class TestLedgerRelease:
+    """Book into and Leave out: the per-ledger decisions on a held row."""
+
+    @pytest.fixture
+    def held(self, ctx, client):
+        from istota.money.core import intake
+
+        map_everyday(ctx)
+        stage_and_commit(client, [mystery(), mystery("Dec-05-2026"), mystery("Dec-06-2026")])
+        ids = [row["id"] for row in stored(ctx)]
+        # As the classifier leaves a row: its tag, no rule's.
+        with get_db(ctx.db_path) as conn:
+            conn.execute(
+                "UPDATE money_transactions SET tags_json = '[\"business\"]',"
+                " class_method = 'model'"
+            )
+            conn.commit()
+            intake.sync_rows(conn, ids, **intake_ops._booking_config(intake_ops.load_config(ctx)))
+        assert all(bookings(ctx, i)["studio"]["state"] == "held" for i in ids)
+        assert all(bookings(ctx, i)["studio"]["reason"] == "model_tag" for i in ids)
+        return ids
+
+    def test_book_into_one_row_then_several(self, ctx, client, held):
+        resp = client.post(
+            f"{API}/transactions/imported/{held[0]}/book-into", json={"ledger": "studio"},
+        )
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert body["booking"]["appended"] == 1
+        (row,) = body["transactions"]
+        assert row["book_into"] == ["studio"]
+        studio = next(b for b in row["bookings"] if b["ledger"] == "studio")
+        assert (studio["state"], studio["reason"]) == ("booked", "")
+        resp = client.post(
+            f"{API}/transactions/imported/{held[1]}/book-into",
+            json={"ledger": "Studio", "ids": held[1:]},
+        )
+        assert resp.status_code == 200, resp.text
+        assert [r["id"] for r in resp.json()["transactions"]] == held[1:]
+        assert all(bookings(ctx, i)["studio"]["state"] == "booked" for i in held)
+        assert "Equity:Owner-Contributions" in ledger_text(ctx, "studio")
+
+    def test_leave_out_several_rows(self, ctx, client, held):
+        resp = client.post(
+            f"{API}/transactions/imported/{held[0]}/leave-out",
+            json={"ledger": "studio", "ids": held},
+        )
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["booking"]["removed"] == 3
+        for row in stored(ctx):
+            assert json.loads(row["skip_ledgers_json"]) == ["studio"]
+            assert row["class_method"] == "user"
+        assert all(bookings(ctx, i)["studio"]["state"] == "removed" for i in held)
+
+    def test_a_ledger_the_row_does_not_route_into_is_409_and_nothing_moves(
+        self, ctx, client, held,
+    ):
+        resp = client.post(
+            f"{API}/transactions/imported/{held[0]}/book-into",
+            json={"ledger": "elsewhere", "ids": held},
+        )
+        assert resp.status_code == 409
+        assert all(bookings(ctx, i)["studio"]["state"] == "held" for i in held)
+        assert all(json.loads(r["book_into_json"]) == [] for r in stored(ctx))
+
+    @pytest.mark.parametrize("path", ["book-into", "leave-out"])
+    @pytest.mark.parametrize("body, field", [
+        ({}, "ledger"),
+        ({"ledger": ""}, "ledger"),
+        ({"ledger": "studio", "ids": ["x"]}, "ids"),
+        ({"ledger": "studio", "extra": 1}, "extra"),
+    ])
+    def test_a_bad_body_is_400_with_its_field(self, client, held, path, body, field):
+        resp = client.post(f"{API}/transactions/imported/{held[0]}/{path}", json=body)
+        assert resp.status_code == 400, resp.text
+        assert resp.json()["field"] == field
+
+    def test_an_unknown_row_is_404(self, client, held):
+        resp = client.post(
+            f"{API}/transactions/imported/{held[0]}/book-into",
+            json={"ledger": "studio", "ids": [999]},
+        )
+        assert resp.status_code == 404
+
+
 class TestDuplicates:
     @pytest.fixture
     def duplicate(self, ctx, client):
         map_everyday(ctx)
         stage_and_commit(client, [coffee()])
         # The same charge, its description changed by the source.
-        renamed = Row("Riverside Coffee Co", "Dec-03-2026", "Food & Dining", "Coffee Shops",
-                      "EXPENSE", EVERYDAY, "-4.50")
+        renamed = Row("Riverside Coffee Co", "Dec-03-2026", "Food",
+                      "Restaurants, convenience & coffee", "EXPENSE", EVERYDAY, "-4.50")
         stage_and_commit(client, [renamed])
         row = stored(ctx)[1]
         assert json.loads(row["review_flags_json"]) == ["possible_duplicate"]
@@ -654,6 +774,8 @@ class TestEveryMutationRequiresTheOrigin:
         ("post", "/transactions/imported/1/accept"),
         ("post", "/transactions/imported/1/duplicate"),
         ("post", "/transactions/imported/1/reset"),
+        ("post", "/transactions/imported/1/book-into"),
+        ("post", "/transactions/imported/1/leave-out"),
         ("post", "/transactions/imported/reclassify-failed"),
         ("post", "/config/transaction-rules/1/apply"),
     ]
@@ -677,3 +799,4 @@ class TestEveryMutationRequiresTheOrigin:
         client = TestClient(app)
         assert client.get(f"{API}/transactions/imported").status_code == 200
         assert client.get(f"{API}/transactions/imported/summary").status_code == 200
+        assert client.get(f"{API}/transactions/import").status_code == 200

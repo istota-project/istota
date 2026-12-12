@@ -31,7 +31,10 @@ from istota.money.db import get_db
 logger = logging.getLogger(__name__)
 
 DEFAULT_SOURCE = "fidelity-fullview-csv"
-MAPPING_FIELDS = ("source_account", "label", "starts_on", "monarch_account", "enabled", "ledgers")
+MAPPING_FIELDS = (
+    "source_account", "label", "starts_on", "ends_on", "monarch_account", "enabled", "ledgers",
+    "replaces",
+)
 
 
 class ImportBusy(RuntimeError):
@@ -120,7 +123,7 @@ def preview_view(preview: intake.Preview) -> dict:
 
 _SUMMARY_KEYS = (
     "batch_id", "source", "filename", "title", "previously_imported_at", "counts",
-    "unmapped_accounts", "not_imported", "parse_errors", "notices",
+    "unmapped_accounts", "not_imported", "out_of_range", "overlaps", "parse_errors", "notices",
 )
 
 
@@ -145,6 +148,12 @@ def batch_answer(ctx, batch_id: int) -> dict:
     return {"batch": batch, "preview": preview}
 
 
+def recent_batches(ctx, *, limit: int = 20) -> dict:
+    """`{"batches"}`: the batches past staging, newest first, for the Import page."""
+    with get_db(ctx.db_path) as conn:
+        return {"batches": intake.recent_batches(conn, limit=limit)}
+
+
 def _known_tags(db_path) -> set[str]:
     return {tag["name"] for tag in config_store.list_tags(db_path)}
 
@@ -167,7 +176,9 @@ def stage(ctx, path: Path | str, *, source: str | None = None, filename: str | N
 def apply_account_mappings(ctx, source: str, mappings: Any) -> list[dict]:
     """Create or update the import accounts a commit maps, before it runs.
 
-    Each mapping is an import account without `source` (the batch's).
+    Each mapping is an import account without `source` (the batch's), and
+    may carry `replaces`, the id of an import account it takes over from its
+    `starts_on` (a Fidelity card replacing a Monarch account, say).
     Raises `ValueError` with `field` as `account_mappings[i].<field>`.
     """
     if mappings is None:
@@ -209,6 +220,63 @@ def apply_account_mappings(ctx, source: str, mappings: Any) -> list[dict]:
             raise with_field(exc, f"{prefix}.{inner}" if inner else prefix) from None
         written.append(account)
     return written
+
+
+def create_import_account(ctx, **fields) -> dict:
+    """Create an import account, then book the stored rows that waited on it.
+
+    `{"import_account", "rebook"}`. Raises as `config_store.create_import_account`.
+    """
+    account = config_store.create_import_account(
+        ctx.db_path, known_ledgers=ledger_keys(ctx), **fields,
+    )
+    return {"import_account": account, "rebook": rebook_unmapped(ctx, account)}
+
+
+def update_import_account(ctx, account_id: int, **fields) -> dict:
+    """Update an import account, then book the stored rows that waited on it.
+
+    `{"import_account", "rebook"}`, both None for an unknown id. Raises as
+    `config_store.update_import_account`.
+    """
+    account = config_store.update_import_account(
+        ctx.db_path, account_id, known_ledgers=ledger_keys(ctx), **fields,
+    )
+    if account is None:
+        return {"import_account": None, "rebook": None}
+    return {"import_account": account, "rebook": rebook_unmapped(ctx, account)}
+
+
+def rebook_unmapped(ctx, account: dict) -> dict:
+    """Book the stored rows flagged `unmapped_account` on this import account.
+
+    Under the import lock. When an import or a sync holds it, nothing is
+    rebooked here (`{"status": "skipped", "reason": "busy"}`): the next sync's
+    `apply_source_changes` books every row whose account has been mapped.
+    A commit's own mappings (`apply_account_mappings`) do not come here: a
+    file row is never stored unmapped, and the commit holds the lock.
+    """
+    key = (account["source"], account["source_account"])
+    with get_db(ctx.db_path) as conn:
+        waiting = conn.execute(
+            "SELECT 1 FROM money_transactions WHERE source = ? AND source_account = ?"
+            " AND EXISTS (SELECT 1 FROM json_each(review_flags_json)"
+            " WHERE value = 'unmapped_account') LIMIT 1",
+            key,
+        ).fetchone()
+    if waiting is None:
+        return {"status": "ok", "booked": 0, "skipped": {}, "booking": None}
+    config = load_config(ctx, rules=False)
+    try:
+        with import_lock(ctx.db_path):
+            with get_db(ctx.db_path) as conn:
+                result = intake.rebook_unmapped(
+                    conn, source_accounts=[key], **_booking_config(config),
+                )
+    except ImportBusy:
+        logger.info("money_import_unmapped_rebook_skipped reason=busy")
+        return {"status": "skipped", "reason": "busy"}
+    return result.as_dict()
 
 
 def household_mappings(ctx, pairs: list[str]) -> list[dict]:
@@ -261,7 +329,7 @@ def commit(ctx, batch_id: int, *, framework_config, user_id: str, account_mappin
             logger.warning("money_import_classifier_queue_failed batch=%s", batch_id, exc_info=True)
     return {
         "batch": batch,
-        "result": asdict(result),
+        "result": {**asdict(result), "booking": result.booking.as_dict()},
         "mapped_accounts": [account["id"] for account in mapped],
         "classifier_queued": queued,
     }
@@ -355,6 +423,29 @@ def accept(ctx, txn_ids: list[int]) -> dict:
         booking = intake.accept(conn, txn_ids, **_booking_config(config))
         rows = [intake.get_imported(conn, i, **_booking_config(config)) for i in txn_ids]
     return {"transactions": rows, "booking": booking.as_dict()}
+
+
+def _release(ctx, fn, txn_ids: list[int], ledger: Any) -> dict:
+    config = load_config(ctx, rules=False)
+    with get_db(ctx.db_path) as conn:
+        booking = fn(conn, txn_ids, ledger, **_booking_config(config))
+        rows = [intake.get_imported(conn, i, **_booking_config(config)) for i in txn_ids]
+    return {"transactions": rows, "booking": booking.as_dict()}
+
+
+def book_into(ctx, txn_ids: list[int], ledger: Any) -> dict:
+    """Book rows into a ledger past `books_from` and its holds ("Book into").
+
+    Like accept, no import lock: the release is one row write, then the sync.
+    Raises `intake.ReleaseRefused`, `intake.TransactionNotFound` and
+    `ValueError` with `field` `ledger`.
+    """
+    return _release(ctx, intake.book_into, txn_ids, ledger)
+
+
+def leave_out(ctx, txn_ids: list[int], ledger: Any) -> dict:
+    """Keep rows out of a ledger for good ("Leave out"); raises as `book_into`."""
+    return _release(ctx, intake.leave_out, txn_ids, ledger)
 
 
 def decide_duplicate(ctx, txn_id: int, decision: Any) -> dict:

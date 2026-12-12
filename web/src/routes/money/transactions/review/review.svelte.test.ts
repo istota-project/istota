@@ -5,16 +5,22 @@ import {
   ApiError,
   acceptImportedTransactions,
   applyTransactionRule,
+  bookImportedInto,
+  createImportAccount,
   createTransactionRule,
   decideImportedDuplicate,
+  getAccounts,
   getCategories,
+  getImportAccounts,
   getImportedTransactions,
+  getLedgerSettings,
   getLedgers,
   getTags,
   getTransactionRuleCoverage,
   getTransactionRules,
   previewTransactionRule,
   reclassifyFailedImports,
+  reclassifyImportedTransaction,
   type ImportedTransaction,
   type TransactionRule,
 } from '$lib/money/api';
@@ -31,16 +37,22 @@ vi.mock('$lib/money/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('$lib/money/api')>()),
   acceptImportedTransactions: vi.fn(),
   applyTransactionRule: vi.fn(),
+  bookImportedInto: vi.fn(),
+  createImportAccount: vi.fn(),
   createTransactionRule: vi.fn(),
   decideImportedDuplicate: vi.fn(),
+  getAccounts: vi.fn(),
   getCategories: vi.fn(),
+  getImportAccounts: vi.fn(),
   getImportedTransactions: vi.fn(),
+  getLedgerSettings: vi.fn(),
   getLedgers: vi.fn(),
   getTags: vi.fn(),
   getTransactionRuleCoverage: vi.fn(),
   getTransactionRules: vi.fn(),
   previewTransactionRule: vi.fn(),
   reclassifyFailedImports: vi.fn(),
+  reclassifyImportedTransaction: vi.fn(),
   resetImportedTransaction: vi.fn(),
 }));
 vi.mock('@minot/ui/stores/notices', () => ({
@@ -77,6 +89,41 @@ const GROCER = importedRow({
     description: 'CORNER GROCER',
     amount: '-12.50',
   },
+});
+
+const HELD = importedRow({
+  id: 5,
+  description: 'NIMBUS DESIGN TOOLS 0041',
+  review_flags: ['held'],
+  tags: ['business'],
+  bookings: [
+    {
+      ledger: 'studio',
+      state: 'held',
+      reason: 'before_books_from',
+      entry_id: null,
+      posting_account: null,
+      contra_account: null,
+      booked_at: null,
+    },
+  ],
+});
+const MISSING = importedRow({
+  id: 6,
+  source: 'monarch-api',
+  description: 'MERIDIAN MARKET',
+  review_flags: ['source_missing'],
+  review_detail: { source_missing: { since: '2026-12-10T09:00:00Z' } },
+});
+const UNMAPPED = importedRow({
+  id: 7,
+  source: 'monarch-api',
+  source_account: 'acct-303',
+  source_account_name: 'Example Travel Card',
+  account_label: '',
+  description: 'SKYLINE AIR 2231',
+  review_flags: ['unmapped_account'],
+  bookings: [],
 });
 
 function listing(rows: ImportedTransaction[]) {
@@ -201,5 +248,101 @@ describe('Review page', () => {
     expect(screen.getByRole('link', { name: 'Import a file' }).getAttribute('href')).toBe(
       '/istota/money/transactions/import',
     );
+  });
+
+  it('books a held row into its ledger', async () => {
+    vi.mocked(getImportedTransactions).mockResolvedValue(listing([HELD]));
+    vi.mocked(bookImportedInto).mockResolvedValue({
+      status: 'ok',
+      transactions: [HELD],
+      booking: { ...NO_BOOKING, appended: 1 },
+    });
+    render(Page);
+    await screen.findByText('NIMBUS DESIGN TOOLS 0041');
+    await fireEvent.click(screen.getByRole('button', { name: 'Book into studio' }));
+    await waitFor(() => expect(bookImportedInto).toHaveBeenCalledWith(5, 'studio', undefined));
+    expect(notifySuccess).toHaveBeenCalledWith(
+      'Booked 1 transaction into studio',
+      expect.anything(),
+    );
+  });
+
+  it('removes a row Monarch no longer returns by skipping it', async () => {
+    vi.mocked(getImportedTransactions).mockResolvedValue(listing([MISSING]));
+    vi.mocked(reclassifyImportedTransaction).mockResolvedValue({
+      status: 'ok',
+      transaction: MISSING,
+      booking: { ...NO_BOOKING, removed: 1 },
+    });
+    render(Page);
+    await screen.findByText('MERIDIAN MARKET');
+    await fireEvent.click(screen.getByRole('button', { name: 'Remove it' }));
+    await waitFor(() =>
+      expect(reclassifyImportedTransaction).toHaveBeenCalledWith(6, { skip: true }),
+    );
+  });
+
+  it('maps the Monarch account rows wait on, then reads the queue again', async () => {
+    vi.mocked(getImportedTransactions).mockResolvedValue(listing([UNMAPPED]));
+    vi.mocked(getLedgerSettings).mockResolvedValue({
+      status: 'ok',
+      ledgers: [
+        {
+          name: 'main',
+          file: 'main.beancount',
+          default: true,
+          archived_at: null,
+          takes: 'all',
+          tag: '',
+          default_contra: '',
+          hold_model_routing: true,
+          counts: {
+            monarch_profiles: 0,
+            import_accounts: 0,
+            category_overrides: 0,
+            bookings: { booked: 0, held: 0, removed: 0, diverged: 0, legacy: 0, excluded: 0 },
+          },
+        },
+      ],
+    });
+    vi.mocked(getImportAccounts).mockResolvedValue({ status: 'ok', import_accounts: [] });
+    vi.mocked(getAccounts).mockResolvedValue({ status: 'ok', accounts: [] });
+    vi.mocked(createImportAccount).mockResolvedValue({
+      status: 'ok',
+      import_account: {
+        id: 9,
+        source: 'monarch-api',
+        source_account: 'acct-303',
+        label: 'Example Travel Card',
+        starts_on: null,
+        ends_on: null,
+        monarch_account: '',
+        enabled: true,
+        business: false,
+        ledgers: { main: 'Liabilities:Card:Travel' },
+        missing_ledgers: [],
+      },
+      rebook: { status: 'ok', booked: 1, skipped: {} },
+    });
+    render(Page);
+    const title = await screen.findByRole('heading', { name: 'Example Travel Card' });
+    const card = title.closest('section') as HTMLElement;
+    await fireEvent.input(await within(card).findByLabelText(/Account in main/), {
+      target: { value: 'Liabilities:Card:Travel' },
+    });
+    vi.mocked(getImportedTransactions).mockResolvedValue(listing([]));
+    await fireEvent.click(within(card).getByRole('button', { name: 'Save mapping' }));
+    await waitFor(() =>
+      expect(createImportAccount).toHaveBeenCalledWith({
+        source: 'monarch-api',
+        source_account: 'acct-303',
+        label: 'Example Travel Card',
+        enabled: true,
+        ledgers: { main: 'Liabilities:Card:Travel' },
+        starts_on: null,
+        monarch_account: '',
+      }),
+    );
+    expect(await screen.findByText(/Nothing to review/)).toBeTruthy();
   });
 });

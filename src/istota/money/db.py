@@ -158,7 +158,8 @@ CREATE TABLE IF NOT EXISTS money_import_batches (
     model_state   TEXT NOT NULL DEFAULT '',    -- '' | pending | running | done | failed
     counts_json   TEXT NOT NULL DEFAULT '{}',
     created_at    TEXT NOT NULL,
-    committed_at  TEXT
+    committed_at  TEXT,
+    kind          TEXT NOT NULL DEFAULT 'file'  -- file | sync | backfill
 );
 CREATE TABLE IF NOT EXISTS money_import_staged_rows (
     batch_id  INTEGER NOT NULL REFERENCES money_import_batches(id) ON DELETE CASCADE,
@@ -197,6 +198,16 @@ CREATE TABLE IF NOT EXISTS money_transactions (
     confirmed_at       TEXT,
     created_at         TEXT NOT NULL,
     updated_at         TEXT NOT NULL,
+    -- The source's own id (Monarch's transaction id); '' for a file row.
+    source_id          TEXT NOT NULL DEFAULT '',
+    -- What a rule can match that the columns above do not keep.
+    src_payee          TEXT NOT NULL DEFAULT '',
+    src_notes          TEXT NOT NULL DEFAULT '',
+    src_tags_json      TEXT NOT NULL DEFAULT '[]',
+    -- Ledgers the user released this row into past their `books_from`.
+    book_into_json     TEXT NOT NULL DEFAULT '[]',
+    -- What a review flag says beyond its name, keyed by flag (`intake.py`).
+    review_detail_json TEXT NOT NULL DEFAULT '{}',
     UNIQUE (fingerprint, occurrence)
 );
 CREATE INDEX IF NOT EXISTS idx_money_transactions_account_date
@@ -209,9 +220,12 @@ CREATE TABLE IF NOT EXISTS money_bookings (
     entry_id        TEXT,                     -- the entry's id: metadata; NULL while held
     posting_account TEXT,
     contra_account  TEXT,
-    state           TEXT NOT NULL,            -- booked | held | removed | diverged
+    -- booked | held | removed | diverged | legacy | excluded
+    state           TEXT NOT NULL,
     booked_at       TEXT,
     updated_at      TEXT NOT NULL,
+    -- Why it is held or excluded: model_tag | before_books_from | possible_legacy_duplicate
+    reason          TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (transaction_id, ledger)
 );
 CREATE INDEX IF NOT EXISTS idx_money_bookings_entry ON money_bookings(entry_id);
@@ -255,6 +269,7 @@ def init_db(db_path: Path | str) -> None:
             conn, "invoices", {"income_lines": "TEXT NOT NULL DEFAULT '{}'"}, commit=True,
         )
         sqlite_util.add_columns(conn, "invoice_lines", {"line": "TEXT"}, commit=True)
+        _migrate_store_source_columns(conn)
         # Portfolio schema family (runtime import: portfolio pulls in the
         # importers package, which must not load at db-module import time).
         from istota.money import portfolio
@@ -396,6 +411,51 @@ class MonarchSyncedTransaction:
     posted_account: str | None
     txn_date: str | None
     contra_account: str | None = None
+
+
+_STORE_PAYEE_BACKFILL = (
+    "FROM money_transactions WHERE src_payee = '' AND description != ''"
+    " AND source != 'monarch-api'"
+)
+
+
+def _migrate_store_source_columns(conn: sqlite3.Connection) -> None:
+    """The store's columns for API rows, on a store made before them.
+
+    A file row's source payee is its description, so the backfill copies it
+    over; a Monarch row's is the merchant, which only the sync knows. The
+    backfill reads before it writes, so a store already filled takes no write
+    lock on the every-request path. The unique index needs `source_id`, so it
+    is created here rather than in `SCHEMA`.
+    """
+    sqlite_util.add_columns(
+        conn, "money_transactions",
+        {"source_id": "TEXT NOT NULL DEFAULT ''",
+         "src_payee": "TEXT NOT NULL DEFAULT ''",
+         "src_notes": "TEXT NOT NULL DEFAULT ''",
+         "src_tags_json": "TEXT NOT NULL DEFAULT '[]'"},
+        commit=True,
+    )
+    sqlite_util.add_columns(
+        conn, "money_import_batches", {"kind": "TEXT NOT NULL DEFAULT 'file'"}, commit=True,
+    )
+    sqlite_util.add_columns(
+        conn, "money_transactions",
+        {"book_into_json": "TEXT NOT NULL DEFAULT '[]'",
+         "review_detail_json": "TEXT NOT NULL DEFAULT '{}'"},
+        commit=True,
+    )
+    sqlite_util.add_columns(
+        conn, "money_bookings", {"reason": "TEXT NOT NULL DEFAULT ''"}, commit=True,
+    )
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_money_transactions_source_id"
+        " ON money_transactions(source, source_id) WHERE source_id != ''"
+    )
+    if conn.execute(f"SELECT EXISTS (SELECT 1 {_STORE_PAYEE_BACKFILL})").fetchone()[0]:
+        conn.execute(f"UPDATE money_transactions SET src_payee = description WHERE id IN"
+                     f" (SELECT id {_STORE_PAYEE_BACKFILL})")
+    conn.commit()
 
 
 def is_monarch_transaction_synced(
@@ -628,7 +688,9 @@ def get_untraced_synced_count(
     return row["n"] if row else 0
 
 
-def get_recent_source_rows(conn: sqlite3.Connection, *, limit: int = 500) -> list:
+def get_recent_source_rows(
+    conn: sqlite3.Connection, *, limit: int | None = 500, exclude_stored: bool = False,
+) -> list:
     """Recent synced rows rebuilt as `NormalizedTransaction`s, newest first.
 
     The rule editor's preview runs an unsaved rule over these, so only what
@@ -642,29 +704,44 @@ def get_recent_source_rows(conn: sqlite3.Connection, *, limit: int = 500) -> lis
     Rows with neither a source category nor a source account are left out, as
     the coverage card leaves out untraced rows, and so are recategorized rows
     and any row whose date or amount does not read back.
+
+    `limit=None` reads every row, for the category conversion's check, which
+    has to see the whole history rather than the preview's sample; `raw`
+    also carries the row's `profile` for it.
+
+    `exclude_stored` leaves out a row whose Monarch id the transaction store
+    holds, so the rule preview, which reads both, counts it once.
     """
     from datetime import date
 
     from istota.money.core.importers.base import NormalizedTransaction
 
-    try:
-        limit = int(limit)
-    except (TypeError, ValueError):
-        raise ValueError("limit must be an integer") from None
-    limit = max(1, min(limit, 5000))
+    if limit is None:
+        limit = -1
+    else:
+        try:
+            limit = int(limit)
+        except (TypeError, ValueError):
+            raise ValueError("limit must be an integer") from None
+        limit = max(1, min(limit, 5000))
 
+    # SQLite reads a negative LIMIT as no limit.
     rows = conn.execute(
         """
         SELECT monarch_transaction_id, tags_json, amount, merchant,
                posted_account, txn_date, src_category, src_account, src_source,
-               src_payee, src_description
-        FROM monarch_synced_transactions
+               src_payee, src_description, profile
+        FROM monarch_synced_transactions m
         WHERE recategorized_at IS NULL
           AND (src_category IS NOT NULL OR src_account IS NOT NULL)
+          AND (? = 0 OR NOT EXISTS (
+                SELECT 1 FROM money_transactions t
+                 WHERE t.source = 'monarch-api'
+                   AND t.source_id = m.monarch_transaction_id))
         ORDER BY txn_date DESC, id DESC
         LIMIT ?
         """,
-        (limit,),
+        (int(exclude_stored), limit),
     ).fetchall()
     out = []
     for row in rows:
@@ -694,6 +771,7 @@ def get_recent_source_rows(conn: sqlite3.Connection, *, limit: int = 500) -> lis
             raw={
                 "posted_account": row["posted_account"],
                 "source": row["src_source"] or "",
+                "profile": row["profile"] or "",
             },
             description=description,
         ))
@@ -706,7 +784,9 @@ def get_recent_imported_rows(conn: sqlite3.Connection, *, limit: int = 500) -> l
 
     `raw` carries the `source` and a `posted_account`, the posting account of
     the row's booking in the first ledger it is booked into (by name), or None
-    while it is booked nowhere.
+    while it is booked nowhere. Payee, notes and tags are the source's
+    (`src_payee`, `src_notes`, `src_tags_json`), so a tag rule previews on a
+    Monarch row as it classifies one.
     """
     from datetime import date
     from decimal import Decimal
@@ -720,8 +800,9 @@ def get_recent_imported_rows(conn: sqlite3.Connection, *, limit: int = 500) -> l
     limit = max(1, min(limit, 5000))
     rows = conn.execute(
         """
-        SELECT t.source, t.source_account, t.txn_date, t.amount, t.description,
-               t.src_category, t.src_subcategory, t.src_type,
+        SELECT t.source, t.source_id, t.source_account, t.txn_date, t.amount,
+               t.description, t.src_category, t.src_subcategory, t.src_type,
+               t.src_payee, t.src_notes, t.src_tags_json,
                (SELECT b.posting_account FROM money_bookings b
                  WHERE b.transaction_id = t.id AND b.state = 'booked'
                  ORDER BY b.ledger LIMIT 1) AS posted_account
@@ -738,12 +819,21 @@ def get_recent_imported_rows(conn: sqlite3.Connection, *, limit: int = 500) -> l
             amount = float(Decimal(row["amount"]))
         except (ValueError, ArithmeticError):
             continue
+        try:
+            tags = json.loads(row["src_tags_json"] or "[]")
+        except ValueError:
+            tags = []
+        if not isinstance(tags, list):
+            tags = []
         out.append(NormalizedTransaction(
             date=txn_date,
             amount=amount,
-            payee=row["description"],
+            payee=row["src_payee"] or row["description"],
             category=row["src_category"],
             account_name=row["source_account"],
+            notes=row["src_notes"],
+            tags=[tag for tag in tags if isinstance(tag, str)],
+            source_id=row["source_id"],
             raw={"posted_account": row["posted_account"], "source": row["source"]},
             description=row["description"],
             subcategory=row["src_subcategory"],

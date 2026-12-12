@@ -71,23 +71,9 @@ def _resolve_today(request: Request, username: str):
     Pacific-time user past the boundary a day early — on June 15 evening Pacific
     the server already saw June 16 and jumped to Q3. Use the user's own tz.
     """
-    from datetime import date, datetime
+    from istota.money._loader import user_today
 
-    istota_config = getattr(request.app.state, "istota_config", None)
-    tz_name = "UTC"
-    if istota_config is not None:
-        try:
-            uc = istota_config.get_user(username)
-            if uc is not None and getattr(uc, "timezone", None):
-                tz_name = uc.timezone
-        except Exception:
-            pass
-    try:
-        from zoneinfo import ZoneInfo
-
-        return datetime.now(ZoneInfo(tz_name)).date()
-    except Exception:
-        return date.today()
+    return user_today(username, getattr(request.app.state, "istota_config", None))
 
 
 def _load_invoicing_config(user_ctx: UserContext):
@@ -3068,6 +3054,89 @@ async def api_config_monarch_put(
     return {"status": "ok"}
 
 
+@router.get("/config/monarch/intake")
+async def api_config_monarch_intake(user_ctx: UserContext = Depends(get_user_config)):
+    """Which path Monarch syncs take, the category conversion's state, and how
+    far the backfill has come."""
+    from istota.money import config_store, monarch_intake
+
+    def state() -> dict:
+        return {
+            "intake_mode": config_store.monarch_intake_mode(user_ctx.db_path),
+            "conversion": config_store.monarch_conversion_state(user_ctx.db_path),
+            "backfill_through": config_store.get_meta(
+                user_ctx.db_path, monarch_intake.BACKFILL_THROUGH,
+            ),
+        }
+
+    return {"status": "ok", **await asyncio.to_thread(state)}
+
+
+@router.post("/config/monarch/switch")
+async def api_config_monarch_switch(
+    request: Request,
+    user: dict = Depends(require_auth),
+    user_ctx: UserContext = Depends(get_user_config),
+    _csrf: None = Depends(verify_origin),
+):
+    """`{cutover?, dry_run?, household?}`: the switch to the store, or its plan.
+
+    One way: nothing here writes `intake_mode` back. 409 with `problems` for
+    a failed check, 409 while an import runs, 400 with `field` for a bad
+    value, 502 when Monarch did not answer. An apply whose booking pass did
+    not complete answers `status: partial`: the switch stands, and the next
+    store sync finishes the pass.
+    """
+    from types import SimpleNamespace
+
+    from istota.money import config_store, intake_ops, monarch_intake
+    from istota.money._loader import load_user_secrets
+
+    body = await _read_body(request)
+    if body is _BODY_INVALID:
+        return _bad_body()
+    unknown = sorted(set(body) - {"cutover", "dry_run", "household"})
+    if unknown:
+        return _error(f"unknown keys: {unknown}", 400)
+    dry_run = body.get("dry_run", False)
+    if not isinstance(dry_run, bool):
+        return _error("dry_run must be a boolean", 400, field="dry_run")
+    household = body.get("household")
+    if household is not None and not isinstance(household, str):
+        return _error("household is a ledger's name", 400, field="household")
+    framework = _framework_config(request)
+    # The page defaults the cutover to the browser's date, so "today" is the user's.
+    today = _resolve_today(request, user["username"])
+
+    def run() -> dict:
+        try:
+            secrets = load_user_secrets(user["username"], framework) or None
+        except Exception:  # noqa: BLE001 - the fetch then says what is missing
+            secrets = None
+        ctx = SimpleNamespace(
+            db_path=user_ctx.db_path, ledgers=list(user_ctx.ledgers), secrets=secrets,
+            framework_config=framework, active_user=user["username"],
+        )
+        return monarch_intake.switch_to_store(
+            ctx, cutover=body.get("cutover"), dry_run=dry_run, household=household,
+            today=today,
+        )
+
+    try:
+        result = await asyncio.to_thread(run)
+    except config_store.SwitchRefused as exc:
+        return _error(str(exc), 409, problems=exc.problems)
+    except intake_ops.ImportBusy as exc:
+        return _error(str(exc), 409)
+    except monarch_intake.MonarchFetchFailed as exc:
+        return _error(str(exc), 502)
+    except config_store.RulesNotMigratedError as exc:
+        return _error(str(exc), 409)
+    except ValueError as exc:
+        return _validation_error(exc)
+    return {"status": result.get("status", "ok"), "result": result}
+
+
 @router.get("/config/monarch/profiles")
 async def api_config_monarch_profiles(
     user_ctx: UserContext = Depends(get_user_config),
@@ -3211,6 +3280,8 @@ async def api_config_monarch_category_map_put(
         )
     try:
         config_store.replace_category_map(user_ctx.db_path, p, body)
+    except config_store.CategoryMapConvertedError as exc:
+        return _error(str(exc), 409)
     except ValueError as exc:
         return JSONResponse({"status": "error", "error": str(exc)}, 400)
     return {"status": "ok"}
@@ -3698,6 +3769,68 @@ async def api_categories_import_accounts(
     return {"status": "ok", "created": created, "skipped": skipped}
 
 
+def _conversion_error(exc: ValueError) -> JSONResponse:
+    from istota.money import config_store
+
+    if isinstance(exc, config_store.ConversionConflict):
+        return _error(str(exc), 409, rule_id=exc.rule_id)
+    if isinstance(exc, config_store.RulesNotMigratedError):
+        return _error(str(exc), 409)
+    if isinstance(exc, config_store.ConversionRefused):
+        return _error(str(exc), 400, cases=exc.cases)
+    return _validation_error(exc)
+
+
+@router.get("/config/categories/convert-monarch")
+async def api_categories_convert_monarch_proposal(
+    user_ctx: UserContext = Depends(get_user_config),
+):
+    """The proposal: one entry per Monarch name group, and the rules left as they are."""
+    from istota.money import config_store
+
+    try:
+        proposal = await asyncio.to_thread(
+            config_store.convert_monarch_category_rules, user_ctx.db_path,
+        )
+    except ValueError as exc:
+        return _conversion_error(exc)
+    return {"status": "ok", "proposal": proposal}
+
+
+@router.post("/config/categories/convert-monarch")
+async def api_categories_convert_monarch(
+    request: Request,
+    user_ctx: UserContext = Depends(get_user_config),
+    _csrf: None = Depends(verify_origin),
+):
+    """`{plan}` applies an edited proposal; `{plan, check: true}` only checks it.
+
+    409 for a rule changed since the proposal, 400 with `cases` for a case
+    that would book differently, 400 with `field` for a malformed plan.
+    """
+    from istota.money import config_store
+
+    body = await _read_body(request)
+    if body is _BODY_INVALID:
+        return _bad_body()
+    unknown = sorted(set(body) - {"plan", "check"})
+    if unknown:
+        return _error(f"unknown keys: {unknown}", 400)
+    if "plan" not in body:
+        return _error("plan is required", 400, field="plan")
+    check = body.get("check", False)
+    if not isinstance(check, bool):
+        return _error("check must be a boolean", 400, field="check")
+    try:
+        result = await asyncio.to_thread(
+            config_store.convert_monarch_category_rules, user_ctx.db_path,
+            plan=body["plan"], apply=not check,
+        )
+    except ValueError as exc:
+        return _conversion_error(exc)
+    return {"status": "ok", "result": result}
+
+
 @router.get("/config/tags")
 async def api_tags(
     include_archived: bool = True,
@@ -3998,15 +4131,21 @@ async def api_import_accounts(
 ):
     from istota.money import config_store
 
+    from istota.money.core import intake
+
     known = set(_ledger_keys(user_ctx))
+    accounts = config_store.list_import_accounts(user_ctx.db_path)
     return {
         "status": "ok",
         "import_accounts": [
             _import_account_view(account, known)
-            for account in config_store.list_import_accounts(
-                user_ctx.db_path, source=source,
-            )
+            for account in accounts
+            if source is None or account["source"] == source
         ],
+        # Over every account, whatever `source` filters: an overlap is two sources.
+        "overlaps": intake.source_overlaps(
+            accounts, config_store.list_ledger_settings(user_ctx.db_path), user_ctx.ledgers,
+        ),
     }
 
 
@@ -4016,25 +4155,31 @@ async def api_import_accounts_create(
     user_ctx: UserContext = Depends(get_user_config),
     _csrf: None = Depends(verify_origin),
 ):
-    from istota.money import config_store
+    """Create an import account; ``rebook`` says what became of the stored
+    Monarch rows that waited on it (``intake_ops.rebook_unmapped``)."""
+    from istota.money import config_store, intake_ops
 
     body = await _read_body(request)
     if body is _BODY_INVALID:
         return _bad_body()
-    refused = _reject_unknown_rule_keys(body, config_store.IMPORT_ACCOUNT_FIELDS)
+    refused = _reject_unknown_rule_keys(
+        body, config_store.IMPORT_ACCOUNT_FIELDS + config_store.IMPORT_ACCOUNT_WRITE_OPTIONS,
+    )
     if refused is not None:
         return refused
     known = _ledger_keys(user_ctx)
     try:
-        account = config_store.create_import_account(
-            user_ctx.db_path, known_ledgers=known, **body,
-        )
+        answer = await asyncio.to_thread(intake_ops.create_import_account, user_ctx, **body)
     except sqlite3.IntegrityError:
         # The uniqueness check and the insert race across processes.
         return _error(_DUPLICATE_IMPORT_ACCOUNT, 400, field="source_account")
     except ValueError as exc:
         return _validation_error(exc)
-    return {"status": "ok", "import_account": _import_account_view(account, set(known))}
+    return {
+        "status": "ok",
+        "import_account": _import_account_view(answer["import_account"], set(known)),
+        "rebook": answer["rebook"],
+    }
 
 
 @router.put("/config/import-accounts/{account_id}")
@@ -4044,27 +4189,38 @@ async def api_import_accounts_update(
     user_ctx: UserContext = Depends(get_user_config),
     _csrf: None = Depends(verify_origin),
 ):
-    """Merge a change onto an import account. ``ledgers`` replaces the whole map."""
-    from istota.money import config_store
+    """Merge a change onto an import account. ``ledgers`` replaces the whole map.
+
+    ``replaces`` (an import account id) ends that account on this one's
+    ``starts_on`` in the same write; ``business`` sets the business switch.
+    ``rebook`` is as for the create.
+    """
+    from istota.money import config_store, intake_ops
 
     body = await _read_body(request)
     if body is _BODY_INVALID:
         return _bad_body()
-    refused = _reject_unknown_rule_keys(body, config_store.IMPORT_ACCOUNT_FIELDS)
+    refused = _reject_unknown_rule_keys(
+        body, config_store.IMPORT_ACCOUNT_FIELDS + config_store.IMPORT_ACCOUNT_WRITE_OPTIONS,
+    )
     if refused is not None:
         return refused
     known = _ledger_keys(user_ctx)
     try:
-        account = config_store.update_import_account(
-            user_ctx.db_path, account_id, known_ledgers=known, **body,
+        answer = await asyncio.to_thread(
+            intake_ops.update_import_account, user_ctx, account_id, **body,
         )
     except sqlite3.IntegrityError:
         return _error(_DUPLICATE_IMPORT_ACCOUNT, 400, field="source_account")
     except ValueError as exc:
         return _validation_error(exc)
-    if account is None:
+    if answer["import_account"] is None:
         return _error(f"import account {account_id} not found", 404)
-    return {"status": "ok", "import_account": _import_account_view(account, set(known))}
+    return {
+        "status": "ok",
+        "import_account": _import_account_view(answer["import_account"], set(known)),
+        "rebook": answer["rebook"],
+    }
 
 
 @router.delete("/config/import-accounts/{account_id}")
@@ -4254,7 +4410,7 @@ def _intake_error(exc: Exception) -> JSONResponse:
         return _error(str(exc), 409)
     if isinstance(exc, config_store.RulesNotMigratedError):
         return _error(_NOT_MIGRATED, 409)
-    if isinstance(exc, (intake.BatchStateError, intake.NotADuplicate)):
+    if isinstance(exc, (intake.BatchStateError, intake.NotADuplicate, intake.ReleaseRefused)):
         return _error(str(exc), 409)
     if isinstance(exc, intake.StagingError):
         return _error(str(exc), 400)
@@ -4313,6 +4469,26 @@ async def api_transactions_import(
         )
     finally:
         tmp_path.unlink(missing_ok=True)
+    if err is not None:
+        return err
+    return {"status": "ok", **answer}
+
+
+@router.get("/transactions/import")
+async def api_transactions_import_recent(
+    limit: int = 20,
+    user_ctx: UserContext = Depends(get_user_config),
+):
+    """``{batches}``: the batches past staging, newest first, at most ``limit``
+    (1 to 100). File imports, Monarch syncs and backfill months, by ``kind``."""
+    from istota.money import intake_ops
+    from istota.money.core import intake
+
+    if not 1 <= limit <= intake.RECENT_BATCHES_MAX:
+        return _error(
+            f"limit must be between 1 and {intake.RECENT_BATCHES_MAX}", 400, field="limit",
+        )
+    answer, err = await _intake_call(intake_ops.recent_batches, user_ctx, limit=limit)
     if err is not None:
         return err
     return {"status": "ok", **answer}
@@ -4521,6 +4697,56 @@ async def api_transactions_imported_accept(
     return {"status": "ok", **answer}
 
 
+async def _ledger_release(request: Request, user_ctx: UserContext, txn_id: int, action):
+    """``{ledger, ids?}`` for Book into and Leave out: this row, plus ``ids`` for bulk.
+
+    A row that does not route into the ledger (Book into) or whose booking
+    there is the old Monarch sync's is 409, and then no row is changed.
+    """
+    body = await _read_body(request)
+    if body is _BODY_INVALID:
+        return _bad_body()
+    unknown = sorted(set(body) - {"ledger", "ids"})
+    if unknown:
+        return _error("unknown field(s): " + ", ".join(unknown), 400, field=unknown[0])
+    ids = body.get("ids", [])
+    if not isinstance(ids, list) or not all(
+        isinstance(i, int) and not isinstance(i, bool) for i in ids
+    ):
+        return _error("ids must be a list of transaction ids", 400, field="ids")
+    wanted = list(dict.fromkeys([txn_id, *ids]))
+    answer, err = await _intake_call(action, user_ctx, wanted, body.get("ledger"))
+    if err is not None:
+        return err
+    return {"status": "ok", **answer}
+
+
+@router.post("/transactions/imported/{txn_id:int}/book-into")
+async def api_transactions_imported_book_into(
+    txn_id: int,
+    request: Request,
+    user_ctx: UserContext = Depends(get_user_config),
+    _csrf: None = Depends(verify_origin),
+):
+    """Book rows into a ledger they are held or excluded from: ``{ledger, ids?}``."""
+    from istota.money import intake_ops
+
+    return await _ledger_release(request, user_ctx, txn_id, intake_ops.book_into)
+
+
+@router.post("/transactions/imported/{txn_id:int}/leave-out")
+async def api_transactions_imported_leave_out(
+    txn_id: int,
+    request: Request,
+    user_ctx: UserContext = Depends(get_user_config),
+    _csrf: None = Depends(verify_origin),
+):
+    """Keep rows out of a ledger for good: ``{ledger, ids?}``."""
+    from istota.money import intake_ops
+
+    return await _ledger_release(request, user_ctx, txn_id, intake_ops.leave_out)
+
+
 @router.post("/transactions/imported/{txn_id:int}/duplicate")
 async def api_transactions_imported_duplicate(
     txn_id: int,
@@ -4528,7 +4754,11 @@ async def api_transactions_imported_duplicate(
     user_ctx: UserContext = Depends(get_user_config),
     _csrf: None = Depends(verify_origin),
 ):
-    """``{decision: "book" | "discard"}`` for a possible duplicate."""
+    """``{decision: "book" | "discard" | "replace"}`` for a possible duplicate.
+
+    ``replace`` ("Use the new one") is for a row Monarch re-created under a
+    new id: the new row books and the old one is skipped.
+    """
     from istota.money import intake_ops
 
     body = await _read_body(request)

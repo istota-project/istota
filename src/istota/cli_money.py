@@ -1603,6 +1603,23 @@ def _add_monarch(sub) -> None:
     tflist = tfs.add_parser("list")
     _add_profile_or_global(tflist)
 
+    sw = s.add_parser(
+        "switch-to-store",
+        help="Feed Monarch into the transaction store instead of the profiles; one way",
+    )
+    sw.add_argument("--user", "-u", required=True)
+    sw.add_argument("--cutover", help="The date the business ledgers book from; default today")
+    sw.add_argument("--household", help="The ledger that takes every transaction")
+    sw.add_argument("--dry-run", action="store_true",
+                    help="Print the plan and every failed check, writing nothing")
+
+    bf = s.add_parser(
+        "backfill", help="Fetch Monarch's history into the store, month by month",
+    )
+    bf.add_argument("--user", "-u", required=True)
+    bf.add_argument("--since", required=True, help="The first date to fetch")
+    bf.add_argument("--until", help="The last date to fetch; default today")
+
 
 def _add_profile_or_global(p: argparse.ArgumentParser) -> None:
     p.add_argument("--user", "-u", required=True)
@@ -1627,7 +1644,84 @@ def _monarch_dispatch(args, istota_config) -> int:
         return _monarch_category_map_dispatch(args, istota_config)
     if a == "tag-filter":
         return _monarch_tag_filter_dispatch(args, istota_config)
+    if a == "switch-to-store":
+        return _monarch_switch(args, istota_config)
+    if a == "backfill":
+        return _monarch_backfill(args, istota_config)
     return _print_error(f"unknown monarch action: {a}")
+
+
+def _monarch_ctx(istota_config, user_id: str):
+    """What `monarch_intake` takes: the user's paths, ledgers and Monarch secrets."""
+    from types import SimpleNamespace
+
+    from istota.money import load_user_secrets
+
+    user_ctx = _load_user_ctx(istota_config, user_id)
+    try:
+        secrets = load_user_secrets(user_id, istota_config) or None
+    except Exception:  # noqa: BLE001 - the fetch then says what is missing
+        secrets = None
+    return SimpleNamespace(
+        db_path=user_ctx.db_path, ledgers=list(user_ctx.ledgers), secrets=secrets,
+        framework_config=istota_config, active_user=user_id,
+    )
+
+
+def _monarch_switch(args, istota_config) -> int:
+    from istota.money import _loader, monarch_intake
+
+    ctx = _monarch_ctx(istota_config, args.user)
+    try:
+        result = monarch_intake.switch_to_store(
+            ctx, cutover=args.cutover, dry_run=args.dry_run, household=args.household,
+            today=_loader.user_today(args.user, istota_config),
+        )
+    except config_store.SwitchRefused as exc:
+        print("error: the switch was refused:", file=sys.stderr)
+        for problem in exc.problems:
+            print(f"  {problem['precondition']}: {problem['message']}", file=sys.stderr)
+        return 2
+    except monarch_intake.MonarchFetchFailed as exc:
+        return _print_error(str(exc))
+    if args.dry_run:
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+        return 0
+    resync = result["resync"]
+    counts = (
+        f" appended={resync['appended']} removed={resync['removed']} "
+        f"flagged={resync['flagged']} held={resync['held']} excluded={resync['excluded']}"
+        if resync is not None else ""
+    )
+    _print_state(
+        "updated",
+        f"monarch intake_mode=store cutover={result['cutover']} "
+        f"household={result['household']}{counts}",
+    )
+    for ledger, errors in (resync or {}).get("failed", {}).items():
+        print(f"warning: {ledger} refused its entries: {'; '.join(errors)}", file=sys.stderr)
+    if result["status"] == "partial":
+        if result.get("error"):
+            print(f"warning: booking the stored transactions failed: {result['error']}",
+                  file=sys.stderr)
+        print("warning: the switch is done; the next Monarch sync books the stored "
+              "transactions again under the new routes", file=sys.stderr)
+        return 1
+    return 0
+
+
+def _monarch_backfill(args, istota_config) -> int:
+    from istota.money import _loader, monarch_intake
+
+    ctx = _monarch_ctx(istota_config, args.user)
+    result = monarch_intake.backfill(
+        ctx, since=args.since, until=args.until,
+        today=_loader.user_today(args.user, istota_config),
+    )
+    print(json.dumps(result, indent=2, ensure_ascii=False))
+    if result["status"] != "ok":
+        return _print_error(result.get("error") or "the backfill stopped")
+    return 0
 
 
 def _monarch_profile_dispatch(args, istota_config) -> int:
@@ -1939,6 +2033,20 @@ def _add_categories(sub) -> None:
     imp.add_argument("--account", action="append", required=True, dest="accounts",
                      help="An account open in that ledger, repeatable")
 
+    conv = s.add_parser(
+        "convert-monarch",
+        help="Turn the Monarch category map rules into categories with an account "
+             "per ledger; with no flag, print the proposal",
+    )
+    conv.add_argument("--user", "-u", required=True)
+    mode = conv.add_mutually_exclusive_group()
+    mode.add_argument("--check", metavar="PLAN.json",
+                      help="Run the checks over an edited proposal, writing nothing")
+    mode.add_argument("--apply", metavar="PLAN.json",
+                      help="Check an edited proposal and apply it")
+    mode.add_argument("--revert", action="store_true",
+                      help="Put back every rule the conversion rewrote")
+
 
 def _add_ledger_account_flag(p: argparse.ArgumentParser) -> None:
     p.add_argument("--ledger-account", action="append", default=[],
@@ -2025,7 +2133,50 @@ def _categories_dispatch(args, istota_config) -> int:
             print(json.dumps(row, ensure_ascii=False))
         return 0
 
+    if a == "convert-monarch":
+        return _convert_monarch(ctx, args)
+
     return _print_error(f"unknown categories action: {a}")
+
+
+def _read_plan(path: str) -> Any:
+    try:
+        return json.loads(Path(path).read_text(encoding="utf-8"))
+    except OSError as exc:
+        raise ValueError(f"cannot read the plan: {exc.strerror or exc}") from None
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"the plan is not JSON: line {exc.lineno}") from None
+
+
+def _convert_monarch(ctx, args) -> int:
+    if args.revert:
+        result = config_store.revert_monarch_category_conversion(ctx.db_path)
+        _print_state("updated", f"restored {result['restored']} rules")
+        return 0
+    if not (args.check or args.apply):
+        proposal = config_store.convert_monarch_category_rules(ctx.db_path)
+        print(json.dumps(proposal, indent=2, ensure_ascii=False))
+        return 0
+    plan = _read_plan(args.check or args.apply)
+    try:
+        result = config_store.convert_monarch_category_rules(
+            ctx.db_path, plan=plan, apply=bool(args.apply),
+        )
+    except config_store.ConversionRefused as exc:
+        print("error: the conversion would change how Monarch rows book:", file=sys.stderr)
+        for case in exc.cases:
+            print(f"  {config_store._case_line(case)}", file=sys.stderr)
+        return 2
+    if args.check:
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+        return 0
+    _print_state(
+        "updated",
+        f"converted {result['converted']} rules, created "
+        f"{len(result['categories_created'])} categories, re-pointed "
+        f"{result['fidelity_repointed']} Fidelity rules",
+    )
+    return 0
 
 
 def _add_tags(sub) -> None:
@@ -2328,8 +2479,18 @@ def _add_import_accounts(sub) -> None:
                  "on update the list replaces the stored one",
         )
         a.add_argument("--starts-on", help="YYYY-MM-DD; rows before it are not imported")
+        a.add_argument("--ends-on",
+                       help="YYYY-MM-DD; rows on or after it are not imported")
+        a.add_argument("--replaces", type=int, metavar="ID",
+                       help="The import account this one takes over from --starts-on; "
+                            "that account's --ends-on is set to the same date")
         a.add_argument("--monarch-account",
                        help="The Monarch account this replaces from --starts-on")
+        business = a.add_mutually_exclusive_group()
+        business.add_argument("--business", dest="business", action="store_true", default=None,
+                              help="Tag every row from this account business, with a rule")
+        business.add_argument("--not-business", dest="business", action="store_false",
+                              help="Remove this account's business rule")
         enabled = a.add_mutually_exclusive_group()
         enabled.add_argument("--enabled", dest="enabled", action="store_true", default=None)
         enabled.add_argument("--disabled", dest="enabled", action="store_false",
@@ -2342,7 +2503,8 @@ def _add_import_accounts(sub) -> None:
 
 def _import_account_fields(args) -> dict[str, Any]:
     fields: dict[str, Any] = {}
-    for key in ("source", "source_account", "label", "starts_on", "monarch_account", "enabled"):
+    for key in ("source", "source_account", "label", "starts_on", "ends_on", "monarch_account",
+                "enabled", "replaces", "business"):
         value = getattr(args, key, None)
         if value is not None:
             fields[key] = value
@@ -2351,28 +2513,43 @@ def _import_account_fields(args) -> dict[str, Any]:
     return fields
 
 
+def _rebook_note(rebook: dict | None) -> str:
+    """What saving the account did with the stored rows that waited on it."""
+    if not rebook:
+        return ""
+    if rebook.get("status") == "skipped":
+        return " waiting_rows=left_for_next_sync"
+    skipped = sum((rebook.get("skipped") or {}).values())
+    if not rebook.get("booked") and not skipped:
+        return ""
+    return f" waiting_rows_booked={rebook['booked']} waiting_rows_skipped={skipped}"
+
+
 def _import_accounts_dispatch(args, istota_config) -> int:
+    from istota.money import intake_ops
+
     a = args.import_accounts_action
     ctx = _load_user_ctx(istota_config, args.user)
-    known = [entry["name"].lower() for entry in config_store.order_ledgers(ctx.db_path, ctx.ledgers)]
 
     if a == "list":
         for row in config_store.list_import_accounts(ctx.db_path, source=args.source):
             print(json.dumps(row, indent=2, ensure_ascii=False))
         return 0
     if a == "add":
-        row = config_store.create_import_account(
-            ctx.db_path, known_ledgers=known, **_import_account_fields(args),
+        answer = intake_ops.create_import_account(ctx, **_import_account_fields(args))
+        _print_state(
+            "created", f"import account id={answer['import_account']['id']}"
+            + _rebook_note(answer["rebook"]),
         )
-        _print_state("created", f"import account id={row['id']}")
         return 0
     if a == "update":
-        row = config_store.update_import_account(
-            ctx.db_path, args.id, known_ledgers=known, **_import_account_fields(args),
-        )
-        if row is None:
+        answer = intake_ops.update_import_account(ctx, args.id, **_import_account_fields(args))
+        if answer["import_account"] is None:
             return _print_error(f"no import account with id {args.id}")
-        _print_state("updated", f"import account id={row['id']}")
+        _print_state(
+            "updated", f"import account id={answer['import_account']['id']}"
+            + _rebook_note(answer["rebook"]),
+        )
         return 0
     if a == "remove":
         removed = config_store.delete_import_account(ctx.db_path, args.id)

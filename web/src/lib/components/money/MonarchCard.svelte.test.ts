@@ -1,15 +1,17 @@
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
 import { render, cleanup, screen, fireEvent, waitFor, within } from '@testing-library/svelte';
-import MonarchProfilesCard from './MonarchProfilesCard.svelte';
+import MonarchCard from './MonarchCard.svelte';
 import {
   ApiError,
   createMonarchProfile,
   deleteMonarchProfile,
   getLedgers,
+  getMonarchIntake,
   getMonarchProfiles,
   getMonarchTagFilters,
   replaceMonarchTagFilters,
   updateMonarchProfile,
+  type MonarchIntakeState,
   type MonarchProfile,
 } from '$lib/money/api';
 
@@ -18,6 +20,7 @@ vi.mock('$lib/money/api', async (importOriginal) => ({
   createMonarchProfile: vi.fn(),
   deleteMonarchProfile: vi.fn(),
   getLedgers: vi.fn(),
+  getMonarchIntake: vi.fn(),
   getMonarchProfiles: vi.fn(),
   getMonarchTagFilters: vi.fn(),
   replaceMonarchTagFilters: vi.fn(),
@@ -51,8 +54,23 @@ const PROFILES: MonarchProfile[] = [
   },
 ];
 
+const PROFILES_PATH: MonarchIntakeState = {
+  status: 'ok',
+  intake_mode: 'profiles',
+  conversion: { applied: false, convertible: 3 },
+  backfill_through: null,
+};
+
+const STORE_PATH: MonarchIntakeState = {
+  status: 'ok',
+  intake_mode: 'store',
+  conversion: { applied: true, convertible: 0 },
+  backfill_through: '2025-06-30',
+};
+
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.mocked(getMonarchIntake).mockResolvedValue(PROFILES_PATH);
   vi.mocked(getLedgers).mockResolvedValue(['Personal', 'Business']);
   vi.mocked(getMonarchProfiles).mockResolvedValue({ status: 'ok', profiles: PROFILES });
   vi.mocked(getMonarchTagFilters).mockImplementation(async (name: string) => ({
@@ -83,7 +101,7 @@ afterEach(async () => {
 });
 
 async function mount(props: Record<string, unknown> = {}) {
-  render(MonarchProfilesCard, props);
+  render(MonarchCard, props);
   await screen.findByRole('heading', { name: 'business' });
 }
 
@@ -102,17 +120,39 @@ async function openAdd() {
   return screen.findByRole('dialog', { name: 'Add Monarch profile' });
 }
 
-describe('MonarchProfilesCard', () => {
-  it('shows each profile with its include tags and recategorized count', async () => {
+describe('MonarchCard', () => {
+  it('shows each profile on one line: its ledger and include tags', async () => {
     await mount();
     const business = screen.getByRole('heading', { name: 'business' }).closest('li')!;
-    expect(within(business).getByText('Assets:Business:Checking')).toBeTruthy();
-    expect(within(business).getByText('#business')).toBeTruthy();
-    expect(business.textContent).toContain('4 transactions');
+    expect(
+      within(business).getByText('Books into Business: transactions tagged #business'),
+    ).toBeTruthy();
+    // The accounts and lookback are in the edit dialog, not the list.
+    expect(business.textContent).not.toContain('Assets:Business:Checking');
     expect(business.textContent).not.toContain('personal');
     const household = screen.getByRole('heading', { name: 'household' }).closest('li')!;
-    expect(household.textContent).toContain('global setting');
-    expect(household.textContent).toContain('every transaction');
+    expect(within(household).getByText('Books into Personal: every transaction')).toBeTruthy();
+  });
+
+  it('links to the switch page while Monarch syncs through its profiles', async () => {
+    await mount();
+    expect(screen.getByRole('button', { name: 'Add profile' })).toBeTruthy();
+    const link = screen.getByRole('link', { name: 'Move Monarch into the store…' });
+    expect(new URL(link.getAttribute('href') ?? '', 'http://localhost').pathname).toBe(
+      '/money/settings/ledgers/monarch',
+    );
+  });
+
+  it('shows the store path with the old profiles collapsed, and no way to add one', async () => {
+    vi.mocked(getMonarchIntake).mockResolvedValue(STORE_PATH);
+    render(MonarchCard);
+    expect(await screen.findByText(/syncs into the transaction store/)).toBeTruthy();
+    expect(screen.getByText(/stored through 2025-06-30/)).toBeTruthy();
+    const old = screen.getByText('Old profiles (2)').closest('details')!;
+    expect(old.open).toBe(false);
+    expect(within(old).getByRole('heading', { name: 'business', hidden: true })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Add profile' })).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Move Monarch into the store…' })).toBeNull();
   });
 
   it("sends only that profile's changed fields", async () => {

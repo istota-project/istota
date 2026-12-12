@@ -4,12 +4,16 @@ import Page from './+page.svelte';
 import {
   ApiError,
   commitTransactionImport,
+  createImportAccount,
   getAccounts,
+  getImportAccounts,
   getLedgerSettings,
+  getRecentTransactionImports,
   getTransactionImport,
   stageTransactionImport,
   undoTransactionImport,
   type BookingResult,
+  type ImportAccount,
   type ImportBatch,
   type ImportCommitResult,
   type LedgerSettingsRow,
@@ -19,8 +23,11 @@ import { preview } from '$lib/components/money/importFixtures';
 vi.mock('$lib/money/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('$lib/money/api')>()),
   commitTransactionImport: vi.fn(),
+  createImportAccount: vi.fn(),
   getAccounts: vi.fn(),
+  getImportAccounts: vi.fn(),
   getLedgerSettings: vi.fn(),
+  getRecentTransactionImports: vi.fn(),
   getTransactionImport: vi.fn(),
   retryTransactionImport: vi.fn(),
   stageTransactionImport: vi.fn(),
@@ -37,7 +44,7 @@ const COUNTS = {
   monarch_profiles: 0,
   import_accounts: 0,
   category_overrides: 0,
-  bookings: { booked: 0, held: 0, removed: 0, diverged: 0 },
+  bookings: { booked: 0, held: 0, removed: 0, diverged: 0, legacy: 0, excluded: 0 },
 };
 const LEDGERS: LedgerSettingsRow[] = [
   {
@@ -75,6 +82,7 @@ function batch(over: Partial<ImportBatch> = {}): ImportBatch {
     id: 7,
     source: 'fidelity-fullview-csv',
     source_label: 'Fidelity Full View',
+    kind: 'file',
     filename: 'Transactions_example.csv',
     sha256: 'abc',
     state: 'staged',
@@ -104,9 +112,28 @@ function committed(model_state: ImportBatch['model_state'], model: ImportBatch['
   return batch({ state: 'committed', committed_at: COMMITTED_AT, model_state, model });
 }
 
+const MONARCH_CARD: ImportAccount = {
+  id: 5,
+  source: 'monarch-api',
+  source_account: 'acct-101',
+  label: 'Example Daily Card',
+  starts_on: null,
+  ends_on: null,
+  monarch_account: '',
+  enabled: true,
+  business: false,
+  ledgers: { main: 'Liabilities:Card:Daily' },
+  missing_ledgers: [],
+};
+
 beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(getLedgerSettings).mockResolvedValue({ status: 'ok', ledgers: LEDGERS });
+  vi.mocked(getRecentTransactionImports).mockResolvedValue({ status: 'ok', batches: [] });
+  vi.mocked(getImportAccounts).mockResolvedValue({
+    status: 'ok',
+    import_accounts: [MONARCH_CARD],
+  });
   vi.mocked(getAccounts).mockResolvedValue({
     status: 'ok',
     accounts: [{ account: 'Liabilities:Card:Daily', 'sum(position)': '' }],
@@ -265,5 +292,84 @@ describe('the transaction import page', () => {
       )!,
     );
     await waitFor(() => expect(undoTransactionImport).toHaveBeenCalledWith(7));
+  });
+
+  it('lists recent imports, with Undo only for a file', async () => {
+    vi.mocked(getRecentTransactionImports).mockResolvedValue({
+      status: 'ok',
+      batches: [
+        batch({
+          id: 12,
+          kind: 'sync',
+          source: 'monarch-api',
+          source_label: 'Monarch',
+          filename: '',
+          state: 'committed',
+          committed_at: COMMITTED_AT,
+          counts: { inserted: 9 },
+        }),
+        batch({
+          id: 11,
+          state: 'committed',
+          committed_at: COMMITTED_AT,
+          counts: { inserted: 4, uncategorized: 1 },
+        }),
+      ],
+    });
+    render(Page);
+    expect(await screen.findByText(/Monarch sync ·/)).toBeTruthy();
+    expect(screen.getByText(/9 imported/)).toBeTruthy();
+    expect(screen.queryByLabelText('More for Monarch')).toBeNull();
+    expect(screen.getByText(/A Monarch sync or backfill cannot be undone/)).toBeTruthy();
+    await fireEvent.keyDown(screen.getByLabelText('More for Transactions_example.csv'), {
+      key: 'Enter',
+    });
+    await fireEvent.click(await screen.findByRole('menuitem', { name: 'Undo import' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Undo import' });
+    await fireEvent.click(
+      Array.from(dialog.querySelectorAll('button')).find(
+        (b) => b.textContent?.trim() === 'Undo import',
+      )!,
+    );
+    await waitFor(() => expect(undoTransactionImport).toHaveBeenCalledWith(11));
+    await waitFor(() => expect(getRecentTransactionImports).toHaveBeenCalledTimes(2));
+  });
+
+  it('maps a new account that replaces a Monarch account from its start date', async () => {
+    vi.mocked(createImportAccount).mockResolvedValue({
+      status: 'ok',
+      import_account: { ...MONARCH_CARD, id: 9, source: 'fidelity-fullview-csv' },
+    });
+    vi.mocked(stageTransactionImport).mockResolvedValue({
+      status: 'ok',
+      batch_id: 7,
+      batch: batch(),
+      preview: preview(),
+    });
+    vi.mocked(getTransactionImport).mockResolvedValue({
+      status: 'ok',
+      batch: batch(),
+      preview: preview({ unmapped_accounts: [] }),
+    });
+    render(Page);
+    await dropFile();
+    const account = await screen.findByLabelText(/Account in main/);
+    await fireEvent.input(account, { target: { value: 'Liabilities:Card:Travel' } });
+    await fireEvent.input(screen.getByLabelText(/Starts on/), {
+      target: { value: '2026-12-01' },
+    });
+    const trigger = screen.getByRole('button', { name: /^Replaces/ });
+    await fireEvent.pointerDown(trigger, { pointerType: 'mouse', button: 0 });
+    await fireEvent.pointerUp(trigger, { pointerType: 'mouse', button: 0 });
+    await fireEvent.click(trigger);
+    const choice = await screen.findByRole('option', { name: /Example Daily Card/ });
+    await fireEvent.pointerUp(choice, { pointerType: 'mouse', button: 0 });
+    await fireEvent.click(choice);
+    await fireEvent.click(screen.getByRole('button', { name: 'Save mapping' }));
+    await waitFor(() =>
+      expect(createImportAccount).toHaveBeenCalledWith(
+        expect.objectContaining({ starts_on: '2026-12-01', replaces: 5 }),
+      ),
+    );
   });
 });

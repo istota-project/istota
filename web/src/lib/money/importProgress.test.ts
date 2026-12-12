@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import type { BookingResult, ImportBatch, ImportCommitResult } from './api';
-import { CLASSIFIER_START_GRACE_MS, classifierLine, commitSummary } from './importProgress';
+import {
+  CLASSIFIER_START_GRACE_MS,
+  batchKindLabel,
+  batchSummary,
+  canUndo,
+  classifierLine,
+  commitSummary,
+} from './importProgress';
 
 const COMMITTED = '2026-12-12T10:00:00Z';
 const AT = Date.parse(COMMITTED);
@@ -10,6 +17,7 @@ function batch(over: Partial<ImportBatch> = {}): ImportBatch {
     id: 7,
     source: 'fidelity-fullview-csv',
     source_label: 'Fidelity Full View',
+    kind: 'file',
     filename: 'export.csv',
     sha256: 'x',
     state: 'committed',
@@ -123,5 +131,28 @@ describe('commitSummary', () => {
     expect(commitSummary(result({ already_imported: 131 }))).toBe(
       'Nothing new: 131 already imported.',
     );
+  });
+});
+
+describe('recent imports', () => {
+  it('offers undo for a committed file and never for a Monarch batch', () => {
+    expect(canUndo(batch({ kind: 'file' }))).toBe(true);
+    expect(canUndo(batch({ kind: 'file', state: 'undoing' }))).toBe(true);
+    expect(canUndo(batch({ kind: 'file', state: 'undone' }))).toBe(false);
+    expect(canUndo(batch({ kind: 'sync' }))).toBe(false);
+    expect(canUndo(batch({ kind: 'backfill' }))).toBe(false);
+  });
+
+  it('names the kind and sums what was imported', () => {
+    expect(batchKindLabel(batch({ kind: 'backfill' }))).toBe('Monarch backfill');
+    expect(
+      batchSummary(
+        batch({
+          kind: 'sync',
+          counts: { inserted: 9, possible_duplicates: 1, uncategorized: 2 },
+        }),
+      ),
+    ).toBe('9 imported · 3 to review');
+    expect(batchSummary(batch({ state: 'undone' }))).toBe('Undone');
   });
 });

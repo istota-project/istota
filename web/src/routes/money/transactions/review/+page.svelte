@@ -7,25 +7,41 @@
   import {
     ApiError,
     acceptImportedTransactions,
+    bookImportedInto,
     decideImportedDuplicate,
+    getAccounts,
     getCategories,
+    getImportAccounts,
     getImportedTransactions,
+    getLedgerSettings,
     getLedgers,
     getTags,
     getTransactionRules,
+    leaveImportedOutOf,
     reclassifyFailedImports,
+    reclassifyImportedTransaction,
     resetImportedTransaction,
     type BookingResult,
     type Category,
+    type DuplicateDecision,
+    type ImportAccount,
     type ImportedTransaction,
+    type LedgerSettingsRow,
     type Tag,
     type TransactionRule,
   } from '$lib/money/api';
+  import {
+    balanceSheetAccounts,
+    householdLedger,
+    otherLedgerNames,
+    unmappedSourceAccounts,
+  } from '$lib/money/importAccounts';
   import { ruleDraftFromRow } from '$lib/money/review';
   import ClassifyDrawer from '$lib/components/money/ClassifyDrawer.svelte';
   import ReviewList from '$lib/components/money/ReviewList.svelte';
   import RuleApplyOffer from '$lib/components/money/RuleApplyOffer.svelte';
   import TransactionRuleEditor from '$lib/components/money/TransactionRuleEditor.svelte';
+  import UnmappedAccountCard from '$lib/components/money/UnmappedAccountCard.svelte';
 
   /**
    * The review queue for imported transactions: every stored row carrying a
@@ -49,6 +65,16 @@
   let ledgers: string[] = $state([]);
   let rules: TransactionRule[] = $state([]);
 
+  // For mapping an account rows wait on; loaded only when some row does.
+  let ledgerSettings: LedgerSettingsRow[] = $state([]);
+  let importAccounts: ImportAccount[] = $state([]);
+  let accountOptions: string[] = $state([]);
+  let mappingLoaded = false;
+
+  const unmapped = $derived(unmappedSourceAccounts(rows));
+  const household = $derived(householdLedger(ledgerSettings));
+  const otherLedgers = $derived(otherLedgerNames(ledgerSettings, household));
+
   let classifying: ImportedTransaction | null = $state(null);
   let ruleDraft: TransactionRule | null = $state(null);
   let offering: TransactionRule | null = $state(null);
@@ -64,12 +90,39 @@
       rows = resp.transactions;
       total = resp.total;
       loadError = '';
+      if (!mappingLoaded && unmappedSourceAccounts(rows).length > 0) void loadMapping();
     } catch (e) {
       if (!current()) return;
       loadError = e instanceof Error ? e.message : 'Failed to load the review queue';
     } finally {
       if (current()) loading = false;
     }
+  }
+
+  async function loadMapping() {
+    mappingLoaded = true;
+    const [settingsResp, accountsResp] = await Promise.allSettled([
+      getLedgerSettings(),
+      getImportAccounts(),
+    ]);
+    if (settingsResp.status === 'fulfilled') ledgerSettings = settingsResp.value.ledgers;
+    if (accountsResp.status === 'fulfilled') importAccounts = accountsResp.value.import_accounts;
+    if (!household) return;
+    try {
+      accountOptions = balanceSheetAccounts((await getAccounts({ ledger: household })).accounts);
+    } catch {
+      // The picker still takes a typed account name.
+      accountOptions = [];
+    }
+  }
+
+  async function mapped() {
+    try {
+      importAccounts = (await getImportAccounts()).import_accounts;
+    } catch {
+      // Replaces offers what it had; the queue is what matters here.
+    }
+    await load();
   }
 
   onMount(async () => {
@@ -120,11 +173,53 @@
     selected = [];
   }
 
-  function decide(row: ImportedTransaction, decision: 'book' | 'discard') {
+  const DECIDED: Record<DuplicateDecision, string> = {
+    book: 'Booked it',
+    discard: 'Discarded it; a later export will not bring it back',
+    replace: 'Booked the new one and removed the old',
+  };
+
+  function decide(row: ImportedTransaction, decision: DuplicateDecision) {
     void run(
       [row.id],
       async () => (await decideImportedDuplicate(row.id, decision)).booking,
-      decision === 'book' ? 'Booked it' : 'Discarded it; a later export will not bring it back',
+      DECIDED[decision],
+    );
+  }
+
+  function plural(n: number): string {
+    return `${n} ${n === 1 ? 'transaction' : 'transactions'}`;
+  }
+
+  function bookInto(ids: number[], ledger: string) {
+    if (ids.length === 0) return;
+    const [first, ...rest] = ids;
+    void run(
+      ids,
+      async () =>
+        (await bookImportedInto(first, ledger, rest.length > 0 ? rest : undefined)).booking,
+      `Booked ${plural(ids.length)} into ${ledger}`,
+    );
+    selected = selected.filter((id) => !ids.includes(id));
+  }
+
+  function leaveOut(ids: number[], ledger: string) {
+    if (ids.length === 0) return;
+    const [first, ...rest] = ids;
+    void run(
+      ids,
+      async () =>
+        (await leaveImportedOutOf(first, ledger, rest.length > 0 ? rest : undefined)).booking,
+      `Left ${plural(ids.length)} out of ${ledger}`,
+    );
+    selected = selected.filter((id) => !ids.includes(id));
+  }
+
+  function remove(row: ImportedTransaction) {
+    void run(
+      [row.id],
+      async () => (await reclassifyImportedTransaction(row.id, { skip: true })).booking,
+      'Removed it from every ledger',
     );
   }
 
@@ -226,7 +321,29 @@
       onRule={openRule}
       onDuplicate={decide}
       onReset={reset}
-    />
+      onBookInto={bookInto}
+      onLeaveOut={leaveOut}
+      onRemove={remove}
+    >
+      {#snippet groupExtra(group)}
+        {#if group.key === 'unmapped_account'}
+          <div class="vstack unmapped">
+            {#each unmapped as account (`${account.source}:${account.source_account}`)}
+              <UnmappedAccountCard
+                {account}
+                source={account.source}
+                name={account.name}
+                {household}
+                {otherLedgers}
+                {accountOptions}
+                {importAccounts}
+                onMapped={mapped}
+              />
+            {/each}
+          </div>
+        {/if}
+      {/snippet}
+    </ReviewList>
   </LoadState>
 </div>
 
@@ -239,6 +356,7 @@
     onSaved={classified}
     onCancel={() => (classifying = null)}
     onCategoryCreated={(c) => (categories = [...categories, c])}
+    onBooked={() => void load()}
   />
 {/if}
 
@@ -270,5 +388,9 @@
 
   .review-bar {
     justify-content: space-between;
+  }
+
+  .unmapped {
+    --vstack-gap: var(--space-2);
   }
 </style>

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 from fastapi import FastAPI
@@ -2134,7 +2135,7 @@ class TestLedgerRouteRoutes:
         assert body["routes"] == []
         assert body["default_route"] == {
             "ledger": "household", "takes": "all", "tag": "",
-            "default_contra": "", "hold_model_routing": True,
+            "default_contra": "", "hold_model_routing": True, "books_from": None,
         }
 
     def test_a_ledger_taking_nothing_leaves_the_first_ledger_taking_everything(self, client):
@@ -2207,12 +2208,21 @@ class TestLedgerRouteRoutes:
 
 @pytest.mark.usefixtures("two_ledgers")
 class TestImportAccountRoutes:
+    @pytest.fixture(autouse=True)
+    def _store(self, ctx):
+        # A save rebooks stored rows waiting on the account, so the store's
+        # tables must exist, as `ensure_initialised` makes them in production.
+        from istota.money.db import init_db
+
+        init_db(ctx.db_path)
+
     def test_create_list_update_delete(self, ctx, client):
         resp = client.post(IMPORT_ACCOUNTS, json=EVERYDAY)
         assert resp.status_code == 200, resp.text
         account = resp.json()["import_account"]
         assert account["ledgers"] == {"household": "Liabilities:Example:Everyday"}
         assert account["missing_ledgers"] == []
+        assert resp.json()["rebook"] == {"status": "ok", "booked": 0, "skipped": {}, "booking": None}
 
         listed = client.get(IMPORT_ACCOUNTS).json()["import_accounts"]
         assert listed == [account]
@@ -2230,6 +2240,35 @@ class TestImportAccountRoutes:
         assert client.delete(
             f"{IMPORT_ACCOUNTS}/{account['id']}",
         ).json()["removed"] is False
+
+    def test_replaces_business_and_the_overlap_notice(self, ctx, client):
+        monarch = client.post(IMPORT_ACCOUNTS, json={
+            "source": "monarch-api", "source_account": "160000000000000101",
+            "label": "Everyday Card", "ledgers": {"Household": "Liabilities:Example:Everyday"},
+        }).json()["import_account"]
+        fidelity = {**EVERYDAY, "monarch_account": "", "starts_on": None, "business": True}
+        resp = client.post(IMPORT_ACCOUNTS, json=fidelity)
+        assert resp.status_code == 200, resp.text
+        created = resp.json()["import_account"]
+        assert created["business"] is True
+        listed = client.get(IMPORT_ACCOUNTS).json()
+        (notice,) = listed["overlaps"]
+        assert [side["id"] for side in notice["import_accounts"]] == [monarch["id"], created["id"]]
+        # The notice covers every source even when the list is filtered.
+        filtered = client.get(f"{IMPORT_ACCOUNTS}?source=monarch-api").json()
+        assert [a["id"] for a in filtered["import_accounts"]] == [monarch["id"]]
+        assert filtered["overlaps"] == listed["overlaps"]
+
+        resp = client.put(f"{IMPORT_ACCOUNTS}/{created['id']}", json={
+            "starts_on": "2026-06-01", "replaces": monarch["id"],
+        })
+        assert resp.status_code == 200, resp.text
+        assert config_store.get_import_account(ctx.db_path, monarch["id"])["ends_on"] == "2026-06-01"
+        assert client.get(IMPORT_ACCOUNTS).json()["overlaps"] == []
+
+        resp = client.put(f"{IMPORT_ACCOUNTS}/{created['id']}", json={"replaces": 999})
+        assert resp.status_code == 400
+        assert resp.json()["field"] == "replaces"
 
     def test_a_ledger_that_went_away_is_listed(self, ctx, client):
         config_store.create_import_account(
@@ -2265,6 +2304,14 @@ class TestImportAccountRoutes:
 
 
 class TestLedgerRouteAndImportAccountMutationsRequireCsrf:
+    @pytest.fixture(autouse=True)
+    def _store(self, ctx):
+        # A save rebooks stored rows waiting on the account, so the store's
+        # tables must exist, as `ensure_initialised` makes them in production.
+        from istota.money.db import init_db
+
+        init_db(ctx.db_path)
+
     def _blocked(self, ctx) -> TestClient:
         from fastapi import HTTPException
 
@@ -2340,7 +2387,8 @@ class TestLedgersList:
         ]
         assert rows[0]["counts"] == {
             "monarch_profiles": 0, "import_accounts": 0, "category_overrides": 0,
-            "bookings": {"booked": 0, "held": 0, "removed": 0, "diverged": 0},
+            "bookings": {"booked": 0, "held": 0, "removed": 0, "diverged": 0,
+                         "legacy": 0, "excluded": 0},
         }
 
     def test_routes_order_and_archive_show(self, ctx, client):
@@ -2483,3 +2531,201 @@ def test_every_ledger_mutation_requires_the_origin_check(ctx, real_ledgers):
     assert not (ctx.data_dir / "ledgers" / "aside.beancount").exists()
     assert config_store.list_ledger_settings(ctx.db_path) == []
     assert blocked.get(LEDGERS).status_code == 200
+
+
+CONVERT = "/istota/api/money/config/categories/convert-monarch"
+CATEGORY_MAP = "/istota/api/money/config/monarch/category-map?profile=studio"
+
+
+class TestCategoryConversionRoutes:
+    def _rule(self, ctx, name, account):
+        return config_store.create_transaction_rule(
+            ctx.db_path, source="monarch-api", origin="migrated",
+            conditions=[{"field": "category", "op": "iexact", "value": name}],
+            actions=[{"type": "book", "ledger": "studio", "slot": "posting",
+                      "account": account}],
+        )
+
+    @pytest.fixture
+    def rule(self, ctx):
+        config_store.upsert_monarch_profile(ctx.db_path, "studio", ledger="studio")
+        return self._rule(ctx, "Studio Rent", "Expenses:Rent")
+
+    def test_proposal_check_then_apply(self, ctx, client, rule):
+        resp = client.get(CONVERT)
+        assert resp.status_code == 200
+        plan = resp.json()["proposal"]
+        assert [e["monarch_names"] for e in plan["entries"]] == [["Studio Rent"]]
+
+        resp = client.post(CONVERT, json={"plan": plan, "check": True})
+        assert resp.status_code == 200, resp.json()
+        assert resp.json()["result"]["checked"] is True
+        assert config_store.get_transaction_rule(ctx.db_path, rule["id"])["actions"] == (
+            rule["actions"]
+        )
+
+        resp = client.post(CONVERT, json={"plan": plan})
+        assert resp.status_code == 200, resp.json()
+        assert resp.json()["result"]["converted"] == 1
+        assert config_store.get_transaction_rule(
+            ctx.db_path, rule["id"],
+        )["actions"][0]["type"] == "category"
+
+    def test_a_stale_plan_is_a_409_naming_the_rule(self, ctx, client, rule):
+        plan = client.get(CONVERT).json()["proposal"]
+        config_store.update_transaction_rule(
+            ctx.db_path, rule["id"], source="monarch-api", origin="migrated",
+            priority=120, conditions=rule["conditions"], actions=rule["actions"],
+        )
+        resp = client.post(CONVERT, json={"plan": plan})
+        assert resp.status_code == 409
+        assert resp.json()["rule_id"] == rule["id"]
+
+    def test_a_refused_check_is_a_400_with_the_cases(self, ctx, client, rule):
+        self._rule(ctx, "Studio Rent and Utilities", "Expenses:Utilities")
+        plan = client.get(CONVERT).json()["proposal"]
+        keep, drop = plan["entries"]
+        keep["monarch_names"] += drop["monarch_names"]
+        keep["rule_ids"] += drop["rule_ids"]
+        plan["entries"] = [keep]
+        resp = client.post(CONVERT, json={"plan": plan})
+        assert resp.status_code == 400
+        assert resp.json()["cases"]
+        assert config_store.get_meta(ctx.db_path, config_store._CONVERSION_SENTINEL) is None
+
+    def test_a_bad_plan_is_a_400_with_a_field(self, client, rule):
+        plan = client.get(CONVERT).json()["proposal"]
+        plan["entries"][0]["account"] = "nope"
+        resp = client.post(CONVERT, json={"plan": plan})
+        assert resp.status_code == 400
+        assert resp.json()["field"].startswith("entries[0]")
+        assert client.post(CONVERT, json={"plan": plan, "extra": 1}).status_code == 400
+        assert client.post(CONVERT, json={}).status_code == 400
+
+    def test_the_category_map_put_refuses_after_conversion(self, ctx, client, rule):
+        assert client.put(CATEGORY_MAP, json={"Hobbies": "Expenses:Hobbies"}).status_code == 200
+        plan = client.get(CONVERT).json()["proposal"]
+        assert client.post(CONVERT, json={"plan": plan}).status_code == 200
+        resp = client.put(CATEGORY_MAP, json={"Crafts": "Expenses:Crafts"})
+        assert resp.status_code == 409
+        assert "Categories" in resp.json()["error"]
+        # Both map rules were converted, so the dict view no longer holds them.
+        assert client.get(CATEGORY_MAP).json()["mapping"] == {}
+
+    def test_the_apply_needs_the_origin_check_and_the_proposal_does_not(
+        self, ctx, client, rule,
+    ):
+        blocked = TestLedgerRouteAndImportAccountMutationsRequireCsrf._blocked(None, ctx)
+        plan = client.get(CONVERT).json()["proposal"]
+        assert blocked.post(CONVERT, json={"plan": plan}).status_code == 403
+        assert blocked.get(CONVERT).status_code == 200
+        assert config_store.get_transaction_rule(ctx.db_path, rule["id"])["actions"] == (
+            rule["actions"]
+        )
+
+
+SWITCH = "/istota/api/money/config/monarch/switch"
+INTAKE = "/istota/api/money/config/monarch/intake"
+_FETCH = "istota.money.core.transactions.fetch_monarch_transactions"
+_CARD = "160000000000000101"
+
+
+def _monarch_row(txn_id, account_id=_CARD, account_name="Everyday Card"):
+    from datetime import date
+
+    return {
+        "id": txn_id, "date": date.today().isoformat(), "amount": -4.5, "pending": False,
+        "merchant": {"name": "Riverside Coffee"}, "plaidName": "RIVERSIDE COFFEE",
+        "category": {"name": "Coffee Shops"},
+        "account": {"id": account_id, "displayName": account_name},
+        "notes": "", "tags": [],
+    }
+
+
+class TestMonarchSwitchRoutes:
+    @pytest.fixture(autouse=True)
+    def ready(self, ctx, tmp_path):
+        from istota.money.db import init_db
+
+        init_db(ctx.db_path)
+        for name in ("household", "studio"):
+            path = tmp_path / f"{name}.beancount"
+            path.write_text(f'option "title" "{name}"\noption "operating_currency" "USD"\n')
+            ctx.ledgers.append({"name": name, "path": path})
+        config_store.upsert_monarch_profile(ctx.db_path, "studio", ledger="studio")
+        config_store.create_import_account(
+            ctx.db_path, source="monarch-api", source_account=_CARD, label="Everyday Card",
+            ledgers={"household": "Liabilities:Example:Everyday"},
+        )
+
+    def _post(self, client, body, rows):
+        with patch(_FETCH) as fetch:
+            fetch.return_value = rows
+            return client.post(SWITCH, json=body)
+
+    def test_the_intake_state_reads_profiles_then_store(self, ctx, client):
+        body = client.get(INTAKE).json()
+        assert body["intake_mode"] == "profiles"
+        assert body["conversion"] == {"applied": False, "convertible": 0}
+        assert body["backfill_through"] is None
+        resp = self._post(client, {}, [_monarch_row("m-1")])
+        assert resp.status_code == 200, resp.json()
+        assert client.get(INTAKE).json()["intake_mode"] == "store"
+
+    def test_a_dry_run_answers_the_plan(self, ctx, client):
+        resp = self._post(client, {"dry_run": True}, [_monarch_row("m-1")])
+        assert resp.status_code == 200, resp.json()
+        result = resp.json()["result"]
+        assert result["dry_run"] is True
+        assert result["ready"] is True
+        assert config_store.monarch_intake_mode(ctx.db_path) == "profiles"
+
+    def test_an_unfinished_booking_pass_answers_partial(self, ctx, client):
+        from istota.money.core import intake
+
+        with patch.object(intake, "sync_rows", side_effect=RuntimeError("disk full")):
+            resp = self._post(client, {}, [_monarch_row("m-1")])
+        assert resp.status_code == 200, resp.json()
+        body = resp.json()
+        assert body["status"] == "partial"
+        assert "disk full" in body["result"]["error"]
+        assert config_store.monarch_intake_mode(ctx.db_path) == "store"
+
+    def test_a_refused_apply_is_a_409_with_the_problems(self, ctx, client):
+        resp = self._post(client, {}, [_monarch_row("m-2", "160000000000000202", "Studio Card")])
+        assert resp.status_code == 409
+        assert [p["precondition"] for p in resp.json()["problems"]] == ["accounts"]
+        assert config_store.monarch_intake_mode(ctx.db_path) == "profiles"
+
+    def test_today_is_the_users_date(self, ctx, client):
+        """The page defaults the cutover to the browser's date; a user ahead of
+        the server's day must be able to switch on it."""
+        from datetime import date, timedelta
+
+        from istota.money import routes
+
+        theirs = date.today() + timedelta(days=1)
+        with patch.object(routes, "_resolve_today", return_value=theirs):
+            resp = self._post(client, {"cutover": theirs.isoformat()}, [_monarch_row("m-1")])
+        assert resp.status_code == 200, resp.json()
+        assert resp.json()["result"]["cutover"] == theirs.isoformat()
+
+    def test_a_bad_body_is_a_400_with_a_field(self, client):
+        assert self._post(client, {"cutover": "2999-01-01"}, []).json()["field"] == "cutover"
+        assert self._post(client, {"cutover": "soon"}, []).status_code == 400
+        assert self._post(client, {"dry_run": "yes"}, []).json()["field"] == "dry_run"
+        assert self._post(client, {"intake_mode": "profiles"}, []).status_code == 400
+
+    def test_a_failed_fetch_is_a_502(self, client):
+        with patch(_FETCH, side_effect=RuntimeError("captcha required")):
+            resp = client.post(SWITCH, json={"dry_run": True})
+        assert resp.status_code == 502
+        assert "captcha required" in resp.json()["error"]
+
+    def test_the_switch_needs_the_origin_check_and_the_state_does_not(self, ctx):
+        blocked = TestLedgerRouteAndImportAccountMutationsRequireCsrf._blocked(None, ctx)
+        with patch(_FETCH) as fetch:
+            fetch.return_value = [_monarch_row("m-1")]
+            assert blocked.post(SWITCH, json={}).status_code == 403
+        assert blocked.get(INTAKE).status_code == 200
+        assert config_store.monarch_intake_mode(ctx.db_path) == "profiles"

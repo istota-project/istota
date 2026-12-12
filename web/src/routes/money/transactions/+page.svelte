@@ -431,6 +431,7 @@
     onCategoryCreated={(c) => {
       if (pickLists) pickLists.categories = [...pickLists.categories, c];
     }}
+    onBooked={() => void load(currentOpts(currentPage))}
   />
 {/if}
 

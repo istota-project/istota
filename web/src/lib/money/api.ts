@@ -2151,7 +2151,15 @@ export async function deleteTag(id: number): Promise<{ status: string; removed: 
 /** `all` and `tagged` route; `none` takes nothing from imports. */
 export type LedgerTakes = 'all' | 'tagged' | 'none';
 
-export type BookingState = 'booked' | 'held' | 'removed' | 'diverged';
+/**
+ * `legacy` is an entry the old Monarch sync booked, which the store never
+ * rewrites; `excluded` is a row dated before the ledger's `books_from`,
+ * left out until the user books it there.
+ */
+export type BookingState = 'booked' | 'held' | 'removed' | 'diverged' | 'legacy' | 'excluded';
+
+/** Why a booking is held or excluded; '' for the other states. */
+export type BookingReason = '' | 'model_tag' | 'before_books_from' | 'possible_legacy_duplicate';
 
 export interface LedgerSettingsRow {
   name: string;
@@ -2229,10 +2237,22 @@ export interface LedgerRouteInput {
   /** Required for a tagged route. */
   default_contra?: string;
   hold_model_routing?: boolean;
+  /**
+   * The ledger's cutover: an imported row dated before it is held or left out
+   * there rather than booked. Left out of a write, the stored one is kept;
+   * null clears it.
+   */
+  books_from?: string | null;
 }
 
-export interface LedgerRoute extends Required<LedgerRouteInput> {
+type StoredRoute = Required<Omit<LedgerRouteInput, 'books_from'>> & {
+  books_from?: string | null;
+};
+
+export interface LedgerRoute extends StoredRoute {
   archived_at: string | null;
+  /** The legacy Monarch profile whose entries this ledger already holds; '' for none. Read-only. */
+  adopts_profile?: string;
   /** No ledger file has this name any more. */
   missing: boolean;
   tag_archived: boolean;
@@ -2242,7 +2262,7 @@ export interface LedgerRoutesView {
   status: string;
   routes: LedgerRoute[];
   /** The first ledger taking everything because nothing routes; else null. */
-  default_route: Required<LedgerRouteInput> | null;
+  default_route: StoredRoute | null;
 }
 
 export async function getLedgerRoutes(): Promise<LedgerRoutesView> {
@@ -2261,11 +2281,20 @@ export interface ImportAccountInput {
   label?: string;
   /** Rows dated before it are not imported. `YYYY-MM-DD` or null. */
   starts_on?: string | null;
+  /** Rows dated on or after it are not imported. `YYYY-MM-DD` or null. */
+  ends_on?: string | null;
   /** The Monarch account this one replaces from `starts_on`. */
   monarch_account?: string;
   enabled?: boolean;
   /** Contra account per ledger; on an update the whole map is replaced. */
   ledgers?: Record<string, string>;
+  /**
+   * Another import account's id, ended on this one's `starts_on` in the same
+   * write. Not stored; needs `starts_on`.
+   */
+  replaces?: number;
+  /** The business switch: a rule tagging every row of this account #business. */
+  business?: boolean;
 }
 
 export interface ImportAccount {
@@ -2274,30 +2303,68 @@ export interface ImportAccount {
   source_account: string;
   label: string;
   starts_on: string | null;
+  ends_on: string | null;
   monarch_account: string;
   enabled: boolean;
+  /** An enabled rule in its source tags every row of this account #business. */
+  business: boolean;
   ledgers: Record<string, string>;
   /** Ledgers in `ledgers` that no longer exist. */
   missing_ledgers: string[];
 }
 
+/** One side of a source overlap, as the import account was when listed. */
+export interface SourceOverlapSide {
+  id: number;
+  source: string;
+  source_account: string;
+  label: string;
+  starts_on: string | null;
+  ends_on: string | null;
+}
+
+/**
+ * Two enabled import accounts of different sources mapped to one household
+ * account over overlapping dates. A notice, not a refusal: both still import,
+ * and rows near each other are held as possible duplicates. `from` and
+ * `until` are null where the overlap is open.
+ */
+export interface SourceOverlap {
+  ledger: string;
+  account: string;
+  from: string | null;
+  until: string | null;
+  import_accounts: SourceOverlapSide[];
+}
+
 export async function getImportAccounts(opts?: {
   source?: string;
-}): Promise<{ status: string; import_accounts: ImportAccount[] }> {
+}): Promise<{ status: string; import_accounts: ImportAccount[]; overlaps?: SourceOverlap[] }> {
   const qs = opts?.source ? `?source=${encodeURIComponent(opts.source)}` : '';
   return apiFetch(`/config/import-accounts${qs}`);
 }
 
+/**
+ * What saving an import account did with the stored rows that waited on it
+ * (a Monarch account the sync met before it was mapped): booked, or skipped
+ * by reason (`before_start`, `after_end`, `not_imported`). `skipped` with
+ * reason `busy` when an import held the lock; the next sync books them.
+ */
+export type ImportAccountRebook =
+  | { status: 'ok'; booked: number; skipped: Record<string, number> }
+  | { status: 'skipped'; reason: string }
+  | null;
+
 export async function createImportAccount(
   input: ImportAccountInput & { source: string; source_account: string },
-): Promise<{ status: string; import_account: ImportAccount }> {
+): Promise<{ status: string; import_account: ImportAccount; rebook?: ImportAccountRebook }> {
   return writeJson('/config/import-accounts', 'POST', input);
 }
 
 export async function updateImportAccount(
   id: number,
   patch: ImportAccountInput,
-): Promise<{ status: string; import_account: ImportAccount }> {
+): Promise<{ status: string; import_account: ImportAccount; rebook?: ImportAccountRebook }> {
   return writeJson(`/config/import-accounts/${id}`, 'PUT', patch);
 }
 
@@ -2305,6 +2372,213 @@ export async function deleteImportAccount(
   id: number,
 ): Promise<{ status: string; removed: boolean }> {
   return apiFetch(`/config/import-accounts/${id}`, { method: 'DELETE' });
+}
+
+// =============================================================================
+// Monarch into the transaction store
+// =============================================================================
+//
+// The category conversion turns the Monarch-category `book` rules into
+// categories with an account per ledger; the switch moves the Monarch sync
+// from the legacy profiles to the store. Both are previewed before they write.
+// The switch is one way: nothing here writes `intake_mode` back.
+
+export type MonarchIntakeMode = 'profiles' | 'store';
+
+export interface MonarchIntakeState {
+  status: string;
+  intake_mode: MonarchIntakeMode;
+  conversion: { applied: boolean; convertible: number };
+  /** The last day the backfill stored, `YYYY-MM-DD`, or null. */
+  backfill_through: string | null;
+}
+
+export async function getMonarchIntake(): Promise<MonarchIntakeState> {
+  return apiFetch('/config/monarch/intake');
+}
+
+/** One failed switch precondition. */
+export interface SwitchProblem {
+  precondition: string;
+  message: string;
+  accounts?: string[];
+  rule_ids?: number[];
+}
+
+export interface SwitchNotice {
+  kind: string;
+  message: string;
+}
+
+/** One Monarch account, with what its import account books or would book. */
+export interface SwitchAccountProposal {
+  /** Monarch's account id; null for an account-map name no fetched row showed. */
+  source_account: string | null;
+  label: string;
+  /** Seen in a row of the lookback window. */
+  seen: boolean;
+  import_account_id: number | null;
+  enabled: boolean | null;
+  /** Its account per ledger, suggestions included. */
+  ledgers: Record<string, string>;
+  /** The ledgers in `ledgers` that are suggestions rather than stored. */
+  suggested: string[];
+  /** It has an import account with a household account, or a disabled one. */
+  ready: boolean;
+}
+
+export interface SwitchRoute {
+  ledger: string;
+  takes: LedgerTakes;
+  tag: string;
+  default_contra: string;
+  hold_model_routing: boolean;
+  books_from: string | null;
+  adopts_profile: string;
+}
+
+export interface SwitchPlan {
+  status: string;
+  dry_run: true;
+  ready: boolean;
+  problems: SwitchProblem[];
+  notices: SwitchNotice[];
+  cutover: string;
+  household: string | null;
+  routes: SwitchRoute[];
+  accounts: SwitchAccountProposal[];
+  include_rules: { tag: string }[];
+  rescope: { id: number; name: string; ledger: string }[];
+  first_sync: { fetched: number; counts?: Record<string, number> };
+  resync: { rows: number };
+}
+
+export interface SwitchResult {
+  /** `partial` when booking the stored rows again did not finish; the next sync finishes it. */
+  status: 'ok' | 'partial';
+  error?: string;
+  dry_run: false;
+  intake_mode: 'store';
+  cutover: string;
+  household: string;
+  notices: SwitchNotice[];
+}
+
+export interface SwitchInput {
+  /** `YYYY-MM-DD`, on or before today; today when left out. */
+  cutover?: string;
+  household?: string;
+}
+
+/**
+ * The switch's plan, written nowhere. 400 with `field: 'cutover'` for a bad or
+ * future date, 502 when Monarch did not answer.
+ */
+export async function planMonarchSwitch(input: SwitchInput): Promise<SwitchPlan> {
+  const resp = await writeJson<{ status: string; result: SwitchPlan }>(
+    '/config/monarch/switch',
+    'POST',
+    { ...input, dry_run: true },
+  );
+  return resp.result;
+}
+
+/** 409 with `problems: SwitchProblem[]` when a check fails, and while an import runs. */
+export async function applyMonarchSwitch(input: SwitchInput): Promise<SwitchResult> {
+  const resp = await writeJson<{ status: string; result: SwitchResult }>(
+    '/config/monarch/switch',
+    'POST',
+    { ...input, dry_run: false },
+  );
+  return resp.result;
+}
+
+/** The category an entry converts into: an existing one (`id`), or a new one (`id: null`). */
+export interface ConversionCategory {
+  id: number | null;
+  name: string;
+  group_name: string;
+  kind: CategoryKind;
+  label: string;
+}
+
+export interface ConversionEntry {
+  /** The Monarch category names collapsed into this entry. */
+  monarch_names: string[];
+  category: ConversionCategory;
+  /** The category's default account: what a ledger with no account of its own books. */
+  account: string;
+  /** Lowercased ledger → the account the replaced rules booked there. */
+  ledger_accounts: Record<string, string>;
+  /** The rules it replaces, each with the `updated_at` the proposal read. */
+  rule_ids: { id: number; updated_at: string }[];
+}
+
+export type ConversionSkipReason = 'disabled' | 'conditions' | 'actions' | 'no_ledger';
+
+export interface ConversionProposal {
+  /** When the conversion was applied, or null. */
+  converted_at: string | null;
+  ledgers: string[];
+  entries: ConversionEntry[];
+  not_converted: { id: number; reason: ConversionSkipReason }[];
+}
+
+/** One case the converted rules would book differently (a 400's `cases`). */
+export interface ConversionCase {
+  reason: string;
+  monarch_category?: string;
+  ledger?: string;
+  was?: string;
+  would_be?: string;
+  rows?: number;
+  by_rule?: number;
+  category_id?: number;
+  rule_ids?: number[];
+}
+
+export interface ConversionResult {
+  converted: number;
+  categories_created: number[];
+  categories_updated: number[];
+  fidelity_repointed: number;
+  converted_at: string;
+}
+
+export async function getMonarchConversion(): Promise<ConversionProposal> {
+  const resp = await apiFetch<{ status: string; proposal: ConversionProposal }>(
+    '/config/categories/convert-monarch',
+  );
+  return resp.proposal;
+}
+
+/**
+ * The checks over an edited plan, writing nothing. 409 for a rule changed
+ * since the proposal; 400 with `cases` for a case that would book
+ * differently, or with `field` for a malformed plan.
+ */
+export async function checkMonarchConversion(entries: ConversionEntry[]): Promise<{
+  checked: boolean;
+  rules: number;
+  rows_checked: number;
+}> {
+  const resp = await writeJson<{
+    status: string;
+    result: { checked: boolean; rules: number; rows_checked: number };
+  }>('/config/categories/convert-monarch', 'POST', { plan: { entries }, check: true });
+  return resp.result;
+}
+
+/** The checks, then the conversion in one transaction. Refuses as the check does. */
+export async function applyMonarchConversion(
+  entries: ConversionEntry[],
+): Promise<ConversionResult> {
+  const resp = await writeJson<{ status: string; result: ConversionResult }>(
+    '/config/categories/convert-monarch',
+    'POST',
+    { plan: { entries } },
+  );
+  return resp.result;
 }
 
 // =============================================================================
@@ -2320,7 +2594,15 @@ export async function deleteImportAccount(
 export type ClassMethod = 'user' | 'rule' | 'seed' | 'model' | 'none';
 export type ModelState = '' | 'pending' | 'running' | 'done' | 'failed';
 export type ReviewFlag =
-  'possible_duplicate' | 'held' | 'model_unsure' | 'uncategorized' | 'model' | 'diverged';
+  | 'possible_duplicate'
+  | 'unmapped_account'
+  | 'source_changed'
+  | 'source_missing'
+  | 'held'
+  | 'model_unsure'
+  | 'uncategorized'
+  | 'model'
+  | 'diverged';
 
 export interface BookingResult {
   appended: number;
@@ -2330,7 +2612,13 @@ export interface BookingResult {
   held: number;
   adopted: number;
   diverged: number;
+  /** Entries the old Monarch sync booked, left as they are. */
+  legacy?: number;
+  /** Rows dated before a ledger's cutover, left out of it. */
+  excluded?: number;
   waiting_duplicates: number;
+  /** Rows on an account no import account maps yet. */
+  waiting_unmapped?: number;
   archived: Record<string, number>;
   missing: Record<string, number>;
   /** A ledger's errors when its write was refused; none of its changes were made. */
@@ -2352,10 +2640,14 @@ export interface ModelCounts {
   updated: number;
 }
 
+/** `file` is an uploaded export; `sync` and `backfill` come from the Monarch API and have no undo. */
+export type ImportBatchKind = 'file' | 'sync' | 'backfill';
+
 export interface ImportBatch {
   id: number;
   source: string;
   source_label: string;
+  kind: ImportBatchKind;
   filename: string;
   sha256: string;
   /** `undoing` while an undo runs, or after one was cut short: undo it again. */
@@ -2463,8 +2755,11 @@ export interface AccountMapping {
   label?: string;
   ledgers?: Record<string, string>;
   starts_on?: string | null;
+  ends_on?: string | null;
   monarch_account?: string;
   enabled?: boolean;
+  /** Another import account's id, ended on this one's `starts_on`. */
+  replaces?: number;
 }
 
 /** Stage an export. Writes no ledger. 400 when no source recognises the file. */
@@ -2519,7 +2814,18 @@ export interface ImportUndoResult {
   failed: Record<string, string[]>;
 }
 
-/** Undo a committed batch; a staged one is simply deleted. */
+/** The batches past staging, newest first: file imports, Monarch syncs and backfill months. */
+export async function getRecentTransactionImports(opts?: {
+  limit?: number;
+}): Promise<{ status: string; batches: ImportBatch[] }> {
+  const qs = opts?.limit != null ? `?limit=${opts.limit}` : '';
+  return apiFetch(`/transactions/import${qs}`);
+}
+
+/**
+ * Undo a committed batch; a staged one is simply deleted. 409 for a Monarch
+ * sync or backfill batch: the next sync would store the same rows again.
+ */
 export async function undoTransactionImport(
   batchId: number,
 ): Promise<{ status: string; result: ImportUndoResult }> {
@@ -2528,11 +2834,45 @@ export async function undoTransactionImport(
 
 // Imported rows: the review queue and reclassification.
 
+/**
+ * One field Monarch changed on a stored row, keyed by its column
+ * (`txn_date`, `amount`, `src_payee`, `src_tags_json` as JSON text, ...):
+ * the first old value and the last new one.
+ */
+export interface SourceFieldChange {
+  old: string | null;
+  new: string | null;
+}
+
+/**
+ * Why a change from Monarch wants a decision: the user had classified the
+ * row, or a ledger's entry is one Istota does not rewrite (edited by hand,
+ * or booked by the old Monarch sync).
+ */
+export type SourceChangeReason =
+  | { reason: 'user_classified' }
+  | { reason: 'diverged_entry'; ledger: string }
+  | { reason: 'legacy_entry'; ledger: string };
+
+/** What each review flag a row carries has to say, keyed by flag. */
+export interface ReviewDetail {
+  source_changed?: {
+    changes: Record<string, SourceFieldChange>;
+    reasons: SourceChangeReason[];
+    at: string;
+  };
+  /** `replaced_by` is the row Monarch re-created this one as. */
+  source_missing?: { since: string; replaced_by?: number };
+  possible_duplicate?: { kind: 'replaced'; id: number };
+}
+
 export interface ImportedTransaction {
   id: number;
   batch_id: number;
   source: string;
   source_account: string;
+  /** The account as the source names it, where `source_account` is an id (Monarch); else ''. */
+  source_account_name: string;
   account_label: string;
   date: string;
   amount: string;
@@ -2547,6 +2887,8 @@ export interface ImportedTransaction {
   notes: string | null;
   skip: boolean;
   skip_ledgers: string[];
+  /** Ledgers the user booked the row into past their cutover or a hold ("Book into"). */
+  book_into: string[];
   class_method: ClassMethod;
   rule_ids: number[];
   model_state: ModelState;
@@ -2559,25 +2901,36 @@ export interface ImportedTransaction {
     reason: string;
   } | null;
   review_flags: ReviewFlag[];
+  /** Only for the flags the row carries now. */
+  review_detail: ReviewDetail;
   confirmed_at: string | null;
   created_at: string;
   updated_at: string;
-  bookings: {
-    ledger: string;
-    state: BookingState;
-    entry_id: string | null;
-    posting_account: string | null;
-    contra_account: string | null;
-    booked_at: string | null;
-  }[];
+  bookings: ImportedBooking[];
+  /**
+   * What a possible duplicate may duplicate. `replaced` is the row Monarch
+   * re-created this one from, under a new id.
+   */
   duplicate_of: {
-    kind: 'import' | 'monarch';
+    kind: 'import' | 'monarch' | 'replaced';
     id: number;
+    source?: string;
     date: string;
     description: string;
     amount: string;
     posted_account?: string;
   } | null;
+}
+
+export interface ImportedBooking {
+  ledger: string;
+  state: BookingState;
+  /** Why it is held or excluded; '' otherwise. */
+  reason: BookingReason;
+  entry_id: string | null;
+  posting_account: string | null;
+  contra_account: string | null;
+  booked_at: string | null;
 }
 
 export interface ReclassifyInput {
@@ -2630,9 +2983,15 @@ export interface ReclassifyPreview {
   status: string;
   classification: Omit<ImportClassification, 'class_method' | 'rule_ids'>;
   waiting_duplicate: boolean;
+  /**
+   * Each ledger the row routes into. `legacy` (the old Monarch sync's entry)
+   * and `diverged` are left as they are; `held` and `excluded` carry their
+   * `reason`, and a reclassify releases neither: only Book into does.
+   */
   ledgers: {
     ledger: string;
-    action: 'append' | 'replace' | 'diverged';
+    action: 'append' | 'replace' | 'diverged' | 'legacy' | 'held' | 'excluded';
+    reason: BookingReason;
     entry: string | null;
     posting_account: string | null;
     contra_account: string | null;
@@ -2658,11 +3017,47 @@ export async function acceptImportedTransactions(
   return writeJson(`/transactions/imported/${id}/accept`, 'POST', ids ? { ids } : {});
 }
 
+/**
+ * `book` books it as it stands (for a row Monarch re-created, "Keep both"),
+ * `discard` skips it everywhere, and `replace` ("Use the new one") is only for
+ * a re-created row: it books and the old one is skipped.
+ */
+export type DuplicateDecision = 'book' | 'discard' | 'replace';
+
 export async function decideImportedDuplicate(
   id: number,
-  decision: 'book' | 'discard',
+  decision: DuplicateDecision,
 ): Promise<{ status: string; transaction: ImportedTransaction; booking: BookingResult }> {
   return writeJson(`/transactions/imported/${id}/duplicate`, 'POST', { decision });
+}
+
+/**
+ * "Book into <ledger>": books the row (and `ids`) there past the ledger's
+ * cutover and any hold, through every later reclassify. 409 when a row does
+ * not route into the ledger or its entry there is the old Monarch sync's;
+ * then no row is changed.
+ */
+export async function bookImportedInto(
+  id: number,
+  ledger: string,
+  ids?: number[],
+): Promise<{ status: string; transactions: ImportedTransaction[]; booking: BookingResult }> {
+  return writeJson(`/transactions/imported/${id}/book-into`, 'POST', {
+    ledger,
+    ...(ids ? { ids } : {}),
+  });
+}
+
+/** "Leave out of <ledger>": keeps the row (and `ids`) out of it for good. 409 as Book into. */
+export async function leaveImportedOutOf(
+  id: number,
+  ledger: string,
+  ids?: number[],
+): Promise<{ status: string; transactions: ImportedTransaction[]; booking: BookingResult }> {
+  return writeJson(`/transactions/imported/${id}/leave-out`, 'POST', {
+    ledger,
+    ...(ids ? { ids } : {}),
+  });
 }
 
 /** `ledger` rewrites diverged entries; `rules` recomputes the classification. */

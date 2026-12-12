@@ -9,6 +9,15 @@ export const IMPORT_SOURCES = [
   { value: 'monarch-csv', label: 'Monarch CSV' },
 ];
 
+/**
+ * Sources an import account can have that the add form does not offer: a
+ * Monarch import account keys on Monarch's account id, which only the Monarch
+ * card's mapping knows, so it is made there.
+ */
+const OTHER_SOURCE_LABELS: Record<string, string> = { 'monarch-api': 'Monarch' };
+
 export function sourceLabel(source: string): string {
-  return IMPORT_SOURCES.find((s) => s.value === source)?.label ?? source;
+  return (
+    IMPORT_SOURCES.find((s) => s.value === source)?.label ?? OTHER_SOURCE_LABELS[source] ?? source
+  );
 }

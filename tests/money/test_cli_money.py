@@ -2217,6 +2217,31 @@ class TestImportAccountsVerbs:
         assert "STATE: removed" in out
         assert config_store.list_import_accounts(import_ctx.db_path) == []
 
+    def test_ends_on_replaces_and_business(self, import_ctx):
+        old = config_store.create_import_account(
+            import_ctx.db_path, source="monarch-api", source_account="160000000000000101",
+        )
+        rc, out, err = _run([
+            "money", "import-accounts", "add", "--user", "u1",
+            "--source-account", _EVERYDAY, "--starts-on", "2026-06-01",
+            "--ends-on", "2027-01-01", "--replaces", str(old["id"]), "--business",
+        ])
+        assert rc == 0, err
+        new = next(a for a in config_store.list_import_accounts(import_ctx.db_path)
+                   if a["source"] == _FULLVIEW)
+        assert (new["starts_on"], new["ends_on"], new["business"]) == (
+            "2026-06-01", "2027-01-01", True,
+        )
+        assert config_store.get_import_account(import_ctx.db_path, old["id"])["ends_on"] == (
+            "2026-06-01"
+        )
+        rc, _, err = _run([
+            "money", "import-accounts", "update", "--user", "u1", "--id", str(new["id"]),
+            "--not-business",
+        ])
+        assert rc == 0, err
+        assert config_store.get_import_account(import_ctx.db_path, new["id"])["business"] is False
+
     def test_an_unknown_ledger_is_refused(self, import_ctx):
         rc, _, err = _run([
             "money", "import-accounts", "add", "--user", "u1", "--source-account", _EVERYDAY,
@@ -2262,3 +2287,256 @@ class TestLedgerRoutesVerbs:
         ])
         assert rc == 2
         assert config_store.list_ledger_routes(import_ctx.db_path) == []
+
+
+class TestCategoriesConvertMonarch:
+    """``istota money categories convert-monarch``: proposal, check, apply, revert."""
+
+    def _rule(self, ctx, name, account):
+        return config_store.create_transaction_rule(
+            ctx.db_path, source="monarch-api", origin="migrated",
+            conditions=[{"field": "category", "op": "iexact", "value": name}],
+            actions=[{"type": "book", "ledger": "studio", "slot": "posting",
+                      "account": account}],
+        )
+
+    def _setup(self, ctx):
+        config_store.upsert_monarch_profile(ctx.db_path, "studio", ledger="studio")
+        return self._rule(ctx, "Studio Rent", "Expenses:Rent")
+
+    def _proposal(self):
+        rc, out, err = _run(["money", "categories", "convert-monarch", "--user", "u1"])
+        assert rc == 0, err
+        return json.loads(out)
+
+    def test_proposal_check_apply_and_revert(self, patched_loader, tmp_path):
+        rule = self._setup(patched_loader)
+        plan = self._proposal()
+        assert [e["monarch_names"] for e in plan["entries"]] == [["Studio Rent"]]
+        plan_path = tmp_path / "plan.json"
+        plan_path.write_text(json.dumps(plan))
+
+        rc, out, err = _run([
+            "money", "categories", "convert-monarch", "--user", "u1",
+            "--check", str(plan_path),
+        ])
+        assert rc == 0, err
+        assert json.loads(out)["checked"] is True
+        assert config_store.get_transaction_rule(
+            patched_loader.db_path, rule["id"],
+        )["actions"] == rule["actions"]
+
+        rc, out, err = _run([
+            "money", "categories", "convert-monarch", "--user", "u1",
+            "--apply", str(plan_path),
+        ])
+        assert rc == 0, err
+        assert "STATE: updated" in out and "1 rules" in out
+        converted = config_store.get_transaction_rule(patched_loader.db_path, rule["id"])
+        assert converted["actions"][0]["type"] == "category"
+
+        rc, out, err = _run([
+            "money", "categories", "convert-monarch", "--user", "u1", "--revert",
+        ])
+        assert rc == 0, err
+        assert "STATE: updated" in out
+        assert config_store.get_transaction_rule(
+            patched_loader.db_path, rule["id"],
+        )["actions"] == rule["actions"]
+
+    def test_a_stale_plan_is_refused_naming_the_rule(self, patched_loader, tmp_path):
+        rule = self._setup(patched_loader)
+        plan_path = tmp_path / "plan.json"
+        plan_path.write_text(json.dumps(self._proposal()))
+        config_store.update_transaction_rule(
+            patched_loader.db_path, rule["id"], source="monarch-api", origin="migrated",
+            priority=120, conditions=rule["conditions"], actions=rule["actions"],
+        )
+        rc, _, err = _run([
+            "money", "categories", "convert-monarch", "--user", "u1",
+            "--apply", str(plan_path),
+        ])
+        assert rc == 2
+        assert f"rule {rule['id']}" in err
+
+    def test_a_refused_check_prints_each_case(self, patched_loader, tmp_path):
+        self._setup(patched_loader)
+        self._rule(patched_loader, "Studio Rent and Utilities", "Expenses:Utilities")
+        plan = self._proposal()
+        keep, drop = plan["entries"]
+        keep["monarch_names"] += drop["monarch_names"]
+        keep["rule_ids"] += drop["rule_ids"]
+        plan["entries"] = [keep]
+        plan_path = tmp_path / "plan.json"
+        plan_path.write_text(json.dumps(plan))
+        rc, _, err = _run([
+            "money", "categories", "convert-monarch", "--user", "u1",
+            "--check", str(plan_path),
+        ])
+        assert rc == 2
+        assert "Studio Rent and Utilities" in err
+
+    def test_an_unreadable_plan_is_an_error(self, patched_loader, tmp_path):
+        self._setup(patched_loader)
+        plan_path = tmp_path / "plan.json"
+        plan_path.write_text("{not json")
+        rc, _, err = _run([
+            "money", "categories", "convert-monarch", "--user", "u1",
+            "--apply", str(plan_path),
+        ])
+        assert rc == 2
+        assert "plan" in err
+
+    def test_category_map_verbs_and_import_refuse_after_conversion(
+        self, patched_loader, tmp_path,
+    ):
+        self._setup(patched_loader)
+        plan_path = tmp_path / "plan.json"
+        plan_path.write_text(json.dumps(self._proposal()))
+        assert _run([
+            "money", "categories", "convert-monarch", "--user", "u1",
+            "--apply", str(plan_path),
+        ])[0] == 0
+
+        for argv in (
+            ["set", "--category", "Hobbies", "--account", "Expenses:Hobbies"],
+            ["unset", "--category", "Hobbies"],
+        ):
+            rc, _, err = _run([
+                "money", "monarch", "category-map", argv[0], "--user", "u1",
+                "--profile", "studio", *argv[1:],
+            ])
+            assert rc == 2
+            assert "Categories" in err
+
+        toml_path = tmp_path / "monarch.toml"
+        toml_path.write_text(
+            '[monarch.profiles.studio]\nledger = "studio"\n'
+            '[monarch.profiles.studio.categories]\n"Studio Rent" = "Expenses:Rent"\n',
+        )
+        rc, _, err = _run([
+            "money", "config", "import", "--user", "u1",
+            "--file", str(toml_path), "--section", "monarch",
+        ])
+        assert rc == 2
+        assert "Categories" in err
+        assert config_store.get_category_map(patched_loader.db_path, "studio") == {}
+
+
+class TestMonarchSwitchAndBackfill:
+    """``istota money monarch switch-to-store`` and ``monarch backfill``."""
+
+    _FETCH = "istota.money.core.transactions.fetch_monarch_transactions"
+    _PAGES = "istota.money.core.importers.monarch_api._fetch_all_pages"
+    _CLIENT = "istota.money.core.importers.monarch_api._build_client"
+    _CARD = "160000000000000101"
+
+    def _payload(self, txn_id, when=None):
+        from datetime import date
+
+        return {
+            "id": txn_id, "date": when or date.today().isoformat(), "amount": -4.5,
+            "pending": False, "merchant": {"name": "Riverside Coffee"},
+            "plaidName": "RIVERSIDE COFFEE", "category": {"name": "Coffee Shops"},
+            "account": {"id": self._CARD, "displayName": "Everyday Card"},
+            "notes": "", "tags": [],
+        }
+
+    @pytest.fixture
+    def ready(self, import_ctx):
+        config_store.upsert_monarch_profile(import_ctx.db_path, "studio", ledger="studio")
+        config_store.add_tag_filter(import_ctx.db_path, "studio", "include", "Studio Work")
+        config_store.create_import_account(
+            import_ctx.db_path, source="monarch-api", source_account=self._CARD,
+            label="Everyday Card", ledgers={"household": "Liabilities:Example:Everyday"},
+        )
+        return import_ctx
+
+    def _switch(self, argv, payloads):
+        # No --cutover: it defaults to today in the user's timezone, which
+        # the machine's date need not be.
+        with patch(self._FETCH) as fetch:
+            fetch.return_value = payloads
+            return _run(["money", "monarch", "switch-to-store", "--user", "u1", *argv])
+
+    def test_dry_run_prints_the_plan_and_writes_nothing(self, ready):
+        rc, out, err = self._switch(["--dry-run"], [self._payload("m-1")])
+        assert rc == 0, err
+        plan = json.loads(out)
+        assert plan["ready"] is True
+        assert {r["ledger"] for r in plan["routes"]} == {"household", "studio"}
+        assert config_store.monarch_intake_mode(ready.db_path) == "profiles"
+
+    def test_apply_switches(self, ready):
+        rc, out, err = self._switch([], [self._payload("m-1")])
+        assert rc == 0, err
+        assert "STATE: updated monarch intake_mode=store" in out
+        assert config_store.monarch_intake_mode(ready.db_path) == "store"
+
+    def test_an_unfinished_booking_pass_exits_non_zero(self, ready):
+        from istota.money.core import intake
+
+        with patch.object(intake, "sync_rows", side_effect=RuntimeError("disk full")):
+            rc, out, err = self._switch([], [self._payload("m-1")])
+        assert rc == 1
+        assert "STATE: updated monarch intake_mode=store" in out
+        assert "disk full" in err
+        assert "next Monarch sync" in err
+        assert config_store.monarch_intake_mode(ready.db_path) == "store"
+        assert config_store.get_meta(ready.db_path, config_store.SWITCH_RESYNC_PENDING)
+
+    def test_a_refused_apply_names_each_problem(self, ready):
+        other = {**self._payload("m-2"),
+                 "account": {"id": "160000000000000202", "displayName": "Studio Card"}}
+        rc, _, err = self._switch([], [other])
+        assert rc == 2
+        assert "Studio Card" in err
+        assert config_store.monarch_intake_mode(ready.db_path) == "profiles"
+
+    def test_the_cutover_is_checked_against_the_users_date(self, ready):
+        from datetime import date, timedelta
+
+        theirs = date.today() + timedelta(days=1)
+        with patch("istota.money._loader.user_today", return_value=theirs) as today, \
+                patch(self._FETCH) as fetch:
+            fetch.return_value = [self._payload("m-1")]
+            rc, out, err = _run([
+                "money", "monarch", "switch-to-store", "--user", "u1",
+                "--cutover", theirs.isoformat(),
+            ])
+        assert rc == 0, err
+        assert today.call_args.args[0] == "u1"
+        assert f"cutover={theirs.isoformat()}" in out
+
+    def test_a_future_cutover_is_refused(self, ready):
+        rc, _, err = _run([
+            "money", "monarch", "switch-to-store", "--user", "u1", "--cutover", "2999-01-01",
+        ])
+        assert rc == 2
+        assert "cutover" in err
+        assert config_store.monarch_intake_mode(ready.db_path) == "profiles"
+
+    def test_backfill_refuses_before_the_switch(self, ready):
+        rc, _, err = _run([
+            "money", "monarch", "backfill", "--user", "u1", "--since", "2025-01-01",
+        ])
+        assert rc == 2
+        assert "switch" in err
+
+    def test_backfill_runs_after_the_switch(self, ready):
+        self._switch([], [self._payload("m-1")])
+
+        async def pages(_client, start, end):
+            rows = [self._payload("b-1", "2025-01-20")]
+            return [r for r in rows if start.isoformat() <= r["date"] <= end.isoformat()]
+
+        with patch(self._CLIENT), patch(self._PAGES, side_effect=pages):
+            rc, out, err = _run([
+                "money", "monarch", "backfill", "--user", "u1",
+                "--since", "2025-01-01", "--until", "2025-02-15",
+            ])
+        assert rc == 0, err
+        result = json.loads(out)
+        assert result["status"] == "ok"
+        assert result["through"] == "2025-02-15"
+        assert [m["inserted"] for m in result["months"]] == [1, 0]

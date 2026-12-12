@@ -62,3 +62,35 @@ export function commitSummary(result: ImportCommitResult): string {
   if (toReview > 0) parts.push(`${toReview} to review`);
   return parts.join(' · ');
 }
+
+const BATCH_KIND_LABELS: Record<ImportBatch['kind'], string> = {
+  file: 'File',
+  sync: 'Monarch sync',
+  backfill: 'Monarch backfill',
+};
+
+export function batchKindLabel(batch: ImportBatch): string {
+  return BATCH_KIND_LABELS[batch.kind] ?? batch.kind;
+}
+
+/**
+ * Only an uploaded file can be undone: a Monarch sync or backfill month would
+ * be stored again by the next sync, so the server refuses it (409).
+ */
+export function canUndo(batch: ImportBatch): boolean {
+  return batch.kind === 'file' && (batch.state === 'committed' || batch.state === 'undoing');
+}
+
+/** A recent import's line: "12 imported · 2 to review", or that it was undone. */
+export function batchSummary(batch: ImportBatch): string {
+  if (batch.state === 'undone') return 'Undone';
+  if (batch.state === 'undoing') return 'Undo not finished; undo it again';
+  const inserted = batch.counts.inserted ?? 0;
+  const toReview =
+    (batch.counts.possible_duplicates ?? 0) +
+    (batch.counts.uncategorized ?? 0) +
+    (batch.counts.booking?.held ?? 0);
+  const parts = [`${inserted} imported`];
+  if (toReview > 0) parts.push(`${toReview} to review`);
+  return parts.join(' · ');
+}

@@ -17,6 +17,8 @@ import {
   type LedgerSettingsRow,
 } from '$lib/money/api';
 
+vi.mock('$app/paths', () => ({ base: '/istota' }));
+
 vi.mock('$lib/money/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('$lib/money/api')>()),
   archiveLedger: vi.fn(),
@@ -38,7 +40,7 @@ vi.mock('@minot/ui/stores/notices', () => ({
   notifyWarning: vi.fn(),
 }));
 
-const BOOKINGS = { booked: 0, held: 0, removed: 0, diverged: 0 };
+const BOOKINGS = { booked: 0, held: 0, removed: 0, diverged: 0, legacy: 0, excluded: 0 };
 
 function row(over: Partial<LedgerSettingsRow>): LedgerSettingsRow {
   return {
@@ -144,16 +146,19 @@ async function menuItem(ledger: string, label: string) {
 }
 
 describe('LedgersCard', () => {
-  it('shows the default ledger taking everything by default, and what uses it', async () => {
+  it('shows one line per ledger: what it takes, its file and what it booked', async () => {
     await mount();
     const main = screen.getByRole('heading', { name: 'main' }).closest('li')!;
     expect(within(main).getByText('Default')).toBeTruthy();
-    expect(within(main).getByText('Everything (default)')).toBeTruthy();
+    expect(within(main).getByText('Everything')).toBeTruthy();
     expect(within(main).getByText('main.beancount')).toBeTruthy();
-    expect(within(main).getByRole('link', { name: '2 import accounts' }).getAttribute('href')).toBe(
-      '#import-accounts',
-    );
-    expect(within(main).getByText('12 booked')).toBeTruthy();
+    expect(
+      within(main)
+        .getByText(/12 booked/)
+        .textContent?.trim(),
+    ).toBe('main.beancount · 12 booked');
+    // What uses it is on the ledger's own page now.
+    expect(within(main).queryByRole('link', { name: '2 import accounts' })).toBeNull();
     const studio = screen.getByRole('heading', { name: 'studio' }).closest('li')!;
     expect(within(studio).getByText('Nothing')).toBeTruthy();
     expect(await within(studio).findByText('2 errors')).toBeTruthy();
@@ -195,6 +200,65 @@ describe('LedgersCard', () => {
         tag: 'business',
         default_contra: 'Equity:Owner-Contributions',
         hold_model_routing: true,
+      },
+    ]);
+  });
+
+  it('links each ledger to its own page and says what it takes from its cutover', async () => {
+    vi.mocked(getLedgerSettings).mockResolvedValue({
+      status: 'ok',
+      ledgers: [
+        LEDGERS[0],
+        {
+          ...LEDGERS[1],
+          takes: 'tagged',
+          tag: 'business',
+          default_contra: 'Equity:Owner-Contributions',
+        },
+      ],
+    });
+    vi.mocked(getLedgerRoutes).mockResolvedValue({
+      status: 'ok',
+      routes: [
+        {
+          ledger: 'studio',
+          takes: 'tagged',
+          tag: 'business',
+          default_contra: 'Equity:Owner-Contributions',
+          hold_model_routing: true,
+          books_from: '2026-12-01',
+          adopts_profile: 'studio-monarch',
+          archived_at: null,
+          missing: false,
+          tag_archived: false,
+        },
+      ],
+      default_route: null,
+    });
+    await mount();
+    const studio = screen.getByRole('heading', { name: 'studio' }).closest('li')!;
+    expect(within(studio).getByRole('link', { name: 'studio' }).getAttribute('href')).toBe(
+      '/istota/money/settings/ledgers/ledger?name=studio',
+    );
+    expect(within(studio).getByText('Tagged #business from 2026-12-01')).toBeTruthy();
+    expect(within(studio).queryByText(/studio-monarch/)).toBeNull();
+
+    await fireEvent.click(await menuItem('studio', 'Edit'));
+    const dialog = await screen.findByRole('dialog', { name: 'Edit studio' });
+    expect((within(dialog).getByLabelText(/Books from/) as HTMLInputElement).value).toBe(
+      '2026-12-01',
+    );
+    await fireEvent.input(within(dialog).getByLabelText(/Books from/), { target: { value: '' } });
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(replaceLedgerRoutes).toHaveBeenCalled());
+    expect(vi.mocked(replaceLedgerRoutes).mock.calls[0][0]).toEqual([
+      {
+        ledger: 'studio',
+        takes: 'tagged',
+        tag: 'business',
+        default_contra: 'Equity:Owner-Contributions',
+        hold_model_routing: true,
+        books_from: null,
       },
     ]);
   });

@@ -271,6 +271,24 @@ def _normalize_monarch_txn(txn: dict) -> NormalizedTransaction | None:
     )
 
 
+def normalize_monarch_for_store(txn: dict) -> NormalizedTransaction | None:
+    """One Monarch payload as the transaction store takes it, or None to drop it.
+
+    `_normalize_monarch_txn` with the account id as `account_name`, so an
+    import account keys on an id a rename in Monarch does not change; the
+    display name stays in `raw`, which is the payload. A pending row is
+    dropped, as `sync_monarch` drops it (ISSUE-160): Monarch replaces it with
+    a new id when it settles.
+    """
+    if txn.get("pending"):
+        return None
+    row = _normalize_monarch_txn(txn)
+    if row is None:
+        return None
+    row.account_name = str((txn.get("account") or {}).get("id") or "")
+    return row
+
+
 def _monarch_description(txn: dict, merchant: str) -> str:
     """`plaidName` is the statement text the bank sent, the field the GraphQL
     query in `_vendor/monarch_client` asks for; a row without one (manual
@@ -469,7 +487,8 @@ def rule_preview(db_path, *, source: str, conditions) -> dict:
     """How many recent rows an unsaved rule's conditions match, with examples.
 
     The rows are the newest of Monarch's synced rows and the transaction
-    store's imported rows together. Only `source` and `conditions` decide a
+    store's imported rows together, a Monarch row the store holds counted
+    once, as the store's. Only `source` and `conditions` decide a
     match, so no actions are taken. The one implementation behind the HTTP
     preview, `istota money rules preview` and the skill's `transaction-rules
     preview`. Raises `ValueError` (with a field path) for a bad condition.
@@ -489,7 +508,9 @@ def rule_preview(db_path, *, source: str, conditions) -> dict:
     # `get_db` alone would create an empty file with no tables.
     money_db.init_db(db_path)
     with money_db.get_db(db_path) as conn:
-        rows = money_db.get_recent_source_rows(conn, limit=RULE_PREVIEW_SCAN)
+        rows = money_db.get_recent_source_rows(
+            conn, limit=RULE_PREVIEW_SCAN, exclude_stored=True,
+        )
         rows += money_db.get_recent_imported_rows(conn, limit=RULE_PREVIEW_SCAN)
     rows.sort(key=lambda txn: txn.date, reverse=True)
     rows = rows[:RULE_PREVIEW_SCAN]
@@ -1101,17 +1122,15 @@ def backup_ledger(ledger_path: Path, max_backups: int = 10) -> Path | None:
     some FUSE workspace mounts (#694), and a failed backup blocks the ledger
     write behind it.
     """
-    data = _read_ledger_bytes(ledger_path)
-    if data is None:
-        return None
-    mode = stat.S_IMODE(os.stat(ledger_path, follow_symlinks=False).st_mode)
-    from istota.workspace.writes import open_or_create_dirs  # noqa: PLC0415
-
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     name = f"{ledger_path.name}.{timestamp}"
+    copy = save_ledger_copy(ledger_path, name)
+    if copy is None:
+        return None
+    from istota.workspace.writes import open_or_create_dirs  # noqa: PLC0415
+
     fd = open_or_create_dirs(ledger_path.parent, ["backups"])
     try:
-        replace_at(fd, name, data, mode=mode)
         prefix = f"{ledger_path.name}."
         existing = sorted(
             (n for n in os.listdir(fd) if n.startswith(prefix)), reverse=True,
@@ -1125,6 +1144,34 @@ def backup_ledger(ledger_path: Path, max_backups: int = 10) -> Path | None:
     finally:
         os.close(fd)
 
+    return copy
+
+
+def save_ledger_copy(ledger_path: Path, name: str, *, keep_existing: bool = False) -> Path | None:
+    """A copy of the ledger as `backups/<name>`, None when there is no ledger.
+
+    The same no-follow descriptor walk as `backup_ledger`, which prunes only
+    names starting with the ledger's file name, so a copy named otherwise
+    is kept. With `keep_existing`, a copy already under that name is left as
+    it is.
+    """
+    data = _read_ledger_bytes(ledger_path)
+    if data is None:
+        return None
+    mode = stat.S_IMODE(os.stat(ledger_path, follow_symlinks=False).st_mode)
+    from istota.workspace.writes import open_or_create_dirs  # noqa: PLC0415
+
+    fd = open_or_create_dirs(ledger_path.parent, ["backups"])
+    try:
+        exists = True
+        try:
+            os.stat(name, dir_fd=fd, follow_symlinks=False)
+        except FileNotFoundError:
+            exists = False
+        if not (exists and keep_existing):
+            replace_at(fd, name, data, mode=mode)
+    finally:
+        os.close(fd)
     return ledger_path.parent / "backups" / name
 
 

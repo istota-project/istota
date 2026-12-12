@@ -3,6 +3,7 @@
   import {
     Alert,
     Badge,
+    Button,
     Checkbox,
     Field,
     FormModal,
@@ -14,8 +15,9 @@
   import { createDraft } from '@minot/ui/ui/draft.svelte';
   import { debounce } from '@minot/ui/ui/debounce';
   import { latest } from '@minot/ui/ui/latest';
-  import { notifyError, notifyWarning } from '@minot/ui/stores/notices';
+  import { notifyError, notifySuccess, notifyWarning } from '@minot/ui/stores/notices';
   import {
+    bookImportedInto,
     createCategory,
     previewImportedTransaction,
     reclassifyImportedTransaction,
@@ -32,6 +34,7 @@
     fieldError,
     groupNames,
   } from '$lib/money/categories';
+  import { heldReasonText } from '$lib/money/review';
   import CategoryForm from './CategoryForm.svelte';
 
   /**
@@ -40,6 +43,10 @@
    * entry as the change would leave it, read from the server 300 ms after the
    * last edit and written nowhere. Saving sends only the fields that changed;
    * the server marks the row as the user's and brings every ledger into line.
+   *
+   * A ledger whose entry the old Monarch sync booked, or that the row is held
+   * or excluded from, shows that read-only: a reclassify changes none of them.
+   * "Book into" on a held or excluded ledger writes at once, apart from Save.
    *
    * Shared by the Review page and the transactions list's "Classify…" item. It
    * is a dialog: minot has no side drawer, and the name is the spec's.
@@ -53,10 +60,20 @@
     onSaved: (transaction: ImportedTransaction) => void;
     onCancel: () => void;
     onCategoryCreated?: (category: Category) => void;
+    /** After Book into wrote: the row as it is now. The dialog stays open. */
+    onBooked?: (transaction: ImportedTransaction) => void;
   }
 
-  let { transaction, categories, tags, ledgers, onSaved, onCancel, onCategoryCreated }: Props =
-    $props();
+  let {
+    transaction,
+    categories,
+    tags,
+    ledgers,
+    onSaved,
+    onCancel,
+    onCategoryCreated,
+    onBooked,
+  }: Props = $props();
 
   const PREVIEW_DELAY_MS = 300;
   const NOTICE = { key: 'money:classify' };
@@ -86,6 +103,7 @@
   let errors: Record<string, string> = $state({});
   let preview: ReclassifyPreview | null = $state(null);
   let previewFailed = $state(false);
+  let booking: string | null = $state(null);
   const previews = latest();
 
   const categoryOptions = $derived(
@@ -177,6 +195,29 @@
     draft.value.skip_ledgers = skipped ? [...rest, ledger].sort() : rest;
   }
 
+  async function bookInto(ledger: string) {
+    booking = ledger;
+    try {
+      const resp = await bookImportedInto(row.id, ledger);
+      const failed = Object.keys(resp.booking.failed);
+      if (failed.length > 0) {
+        notifyWarning(
+          `${failed.join(', ')} refused the entry; it is written again on the import's Retry booking.`,
+          NOTICE,
+        );
+      } else {
+        notifySuccess(`Booked into ${ledger}`, NOTICE);
+      }
+      const updated = resp.transactions.find((t) => t.id === row.id);
+      if (updated) onBooked?.(updated);
+      await runPreview(changeBody);
+    } catch (e) {
+      notifyError(e instanceof Error ? e.message : `Could not book it into ${ledger}`, NOTICE);
+    } finally {
+      booking = null;
+    }
+  }
+
   async function submit() {
     errors = {};
     try {
@@ -199,8 +240,22 @@
     }
   }
 
-  const ACTION_LABEL = { append: 'new entry', replace: 'rewritten', diverged: 'edited by hand' };
-  const ACTION_VARIANT = { append: 'success', replace: 'info', diverged: 'warn' } as const;
+  const ACTION_LABEL = {
+    append: 'new entry',
+    replace: 'rewritten',
+    diverged: 'edited by hand',
+    legacy: 'old Monarch sync',
+    held: 'held',
+    excluded: 'left out',
+  };
+  const ACTION_VARIANT = {
+    append: 'success',
+    replace: 'info',
+    diverged: 'warn',
+    legacy: 'neutral',
+    held: 'warn',
+    excluded: 'neutral',
+  } as const;
 </script>
 
 <FormModal
@@ -302,6 +357,35 @@
               <p class="caption">
                 The entry in this ledger was edited by hand, so saving leaves it as it is.
               </p>
+            {:else if entry.action === 'legacy'}
+              <p class="caption">
+                Booked by the old Monarch sync{entry.posting_account
+                  ? ` to ${entry.posting_account}`
+                  : ''}. Saving leaves it as it is; change it in the ledger.
+              </p>
+            {:else if entry.action === 'excluded' || entry.action === 'held'}
+              <div class="hstack wrap release">
+                <p class="caption">
+                  {#if entry.action === 'excluded'}
+                    Before {entry.ledger}'s cutover, so it is left out there. Saving does not change
+                    that.
+                  {:else}
+                    Held: {heldReasonText(entry.reason, entry.ledger)}. Saving does not book it
+                    there.
+                  {/if}
+                </p>
+                <!-- Book into acts on the row as saved; with edits pending it waits for Save. -->
+                {#if !draft.dirty}
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    loading={booking === entry.ledger}
+                    loadingLabel="Booking…"
+                    disabled={booking !== null}
+                    onclick={() => bookInto(entry.ledger)}>Book into {entry.ledger}</Button
+                  >
+                {/if}
+              </div>
             {:else if entry.entry}
               <pre class="mono entry-text">{entry.entry}</pre>
             {/if}
@@ -362,6 +446,10 @@
 
   .entry-head {
     --hstack-gap: var(--space-2);
+  }
+
+  .release {
+    justify-content: space-between;
   }
 
   .entry-text {
