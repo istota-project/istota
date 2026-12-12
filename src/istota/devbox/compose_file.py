@@ -3,10 +3,10 @@
 Compose cannot loop over users, so ``istota devbox compose-file`` renders a
 second compose file, ``compose.devbox.yml``, which ``istota-stack`` passes as a
 second ``-f`` beside ``docker/docker-compose.yml``. One ``devbox-<user>``
-service per ``[devbox] users`` entry, carrying what the Ansible role's
-``docker-compose.devbox.yml.j2`` renders today: the build at uid and gid 10001,
-the ownership label, the limits, the network, the supervisor as the command and
-its environment, and the mounts.
+service per ``[devbox] users`` entry: the ownership label, the limits, the
+network, the supervisor as the command and its environment, and the mounts.
+Every service runs one image, built at uid and gid 10001 by the first user's
+service alone; the others name it with ``pull_policy: never``.
 
 The mounts are where this differs from the role, and they are the boundary:
 
@@ -62,6 +62,9 @@ DEVBOX_SUPERVISOR = "/usr/local/bin/istota-exec-run"
 #: The build context, relative to the first compose file's directory, which is
 #: what compose resolves every `-f` file's paths against.
 BUILD_CONTEXT = "devbox"
+
+#: Built only locally, by the first user's service, and never pulled.
+IMAGE = "istota-devbox:${ISTOTA_TAG:-local}"
 
 NETWORK = "devbox"
 
@@ -122,6 +125,16 @@ def _volume(source: str, target: str, **extra) -> dict:
     return entry
 
 
+def _build() -> dict:
+    return {
+        "context": BUILD_CONTEXT,
+        "dockerfile": "Dockerfile",
+        # APT_MIRROR with no value: compose passes host.env's mirror
+        # when istota-stack exports one, and leaves the arg out when not.
+        "args": {"DEV_UID": str(ISTOTA_UID), "DEV_GID": str(ISTOTA_UID), "APT_MIRROR": None},
+    }
+
+
 def build_document(config, state_dir: str | None = None) -> dict:
     """The compose document as a dict. Raises `ComposeFileError`.
 
@@ -175,14 +188,7 @@ def build_document(config, state_dir: str | None = None) -> dict:
             daemon_mounts.append(_volume(cred_volume, str(cred_root / user)))
 
         service: dict = {
-            "build": {
-                "context": BUILD_CONTEXT,
-                "dockerfile": "Dockerfile",
-                # APT_MIRROR with no value: compose passes host.env's mirror
-                # when istota-stack exports one, and leaves the arg out when not.
-                "args": {"DEV_UID": str(ISTOTA_UID), "DEV_GID": str(ISTOTA_UID), "APT_MIRROR": None},
-            },
-            "image": "istota-devbox:${ISTOTA_TAG:-local}",
+            "image": IMAGE,
             "hostname": name,
             "restart": "unless-stopped",
             "labels": {"com.istota.user_id": user},
@@ -206,6 +212,13 @@ def build_document(config, state_dir: str | None = None) -> dict:
             "command": [DEVBOX_SUPERVISOR],
             "volumes": mounts,
         }
+        # One image for every user (ISSUE-1273): with a build on each service,
+        # compose exported and tagged it once per user. Compose builds this one
+        # before it creates any of them.
+        if not services:
+            service["build"] = _build()
+        else:
+            service["pull_policy"] = "never"
         if repos_root is not None:
             user_repos = repos_root / user
             relative = user_repos.relative_to(STATE_MOUNT)

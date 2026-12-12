@@ -65,6 +65,51 @@ class TestOneServicePerUser:
         assert (SHIPPED_COMPOSE.parent / service["build"]["context"] / "Dockerfile").is_file()
         assert service["build"]["args"] == {"DEV_UID": "10001", "DEV_GID": "10001", "APT_MIRROR": None}
 
+    def test_one_service_builds_the_image_every_devbox_runs(self):
+        """ISSUE-1273: a build on every service exported one image once per user."""
+        services = _doc(_config(users=("alice", "bob", "carol")))["services"]
+        devboxes = {name: s for name, s in services.items() if name != "daemon"}
+        builders = [name for name, s in devboxes.items() if "build" in s]
+        assert builders == ["devbox-alice"], "the first user in config order builds"
+        assert {s["image"] for s in devboxes.values()} == {"istota-devbox:${ISTOTA_TAG:-local}"}
+        for name in ("devbox-bob", "devbox-carol"):
+            assert devboxes[name]["pull_policy"] == "never", name
+        assert "pull_policy" not in devboxes["devbox-alice"]
+
+    def test_a_single_user_still_builds(self):
+        service = _doc(_config(users=("bob",)))["services"]["devbox-bob"]
+        assert service["build"]["context"] == "devbox"
+        assert "pull_policy" not in service
+
+    def test_compose_reads_the_shared_image_shape(self, tmp_path):
+        """compose itself, not the dict: one build, one image, nothing pulled."""
+        import json
+        import shutil
+
+        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "ISTOTA_TAG": "t1"}
+        for name in ("HOME", "DOCKER_CONFIG"):
+            if name in os.environ:
+                env[name] = os.environ[name]
+        if shutil.which("docker") is None or subprocess.run(
+            ["docker", "compose", "version"], capture_output=True, env=env, timeout=30,
+        ).returncode != 0:
+            pytest.skip("the docker compose CLI is not installed")
+        (tmp_path / "base.yml").write_text(yaml.safe_dump({"services": {"daemon": {
+            "image": "busybox", "healthcheck": {"test": ["CMD", "true"]},
+        }}, "volumes": {compose_file.STATE_VOLUME: {}}}))
+        (tmp_path / "devbox.yml").write_text(
+            compose_file.render_devbox_compose(_config(users=("alice", "bob"))))
+        result = subprocess.run(
+            ["docker", "compose", "-p", "shared-image", "-f", "base.yml", "-f", "devbox.yml",
+             "config", "--format", "json"],
+            cwd=tmp_path, capture_output=True, text=True, timeout=60, env=env,
+        )
+        assert result.returncode == 0, result.stderr
+        services = json.loads(result.stdout)["services"]
+        assert "build" in services["devbox-alice"] and "build" not in services["devbox-bob"]
+        assert services["devbox-alice"]["image"] == services["devbox-bob"]["image"] == "istota-devbox:t1"
+        assert services["devbox-bob"]["pull_policy"] == "never"
+
     def test_the_label_names_the_owner(self):
         service = _doc(_config())["services"]["devbox-bob"]
         assert service["labels"] == {"com.istota.user_id": "bob"}
