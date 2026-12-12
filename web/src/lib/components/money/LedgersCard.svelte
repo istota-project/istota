@@ -6,7 +6,6 @@
     Badge,
     Button,
     Card,
-    Checkbox,
     ConfirmDialog,
     Disclosure,
     Field,
@@ -18,7 +17,6 @@
     type KebabItem,
   } from '@minot/ui';
   import { createConfirm } from '@minot/ui/ui/confirm.svelte';
-  import { createDraft } from '@minot/ui/ui/draft.svelte';
   import { notifyError, notifySuccess } from '@minot/ui/stores/notices';
   import {
     ApiError,
@@ -29,29 +27,25 @@
     getLedgerSettings,
     getLedgers,
     getTags,
-    replaceLedgerRoutes,
     setLedgerOrder,
     unarchiveLedger,
     type LedgerReference,
-    type LedgerRouteInput,
+    type LedgerRoute,
     type LedgerRoutesView,
     type LedgerSettingsRow,
-    type LedgerTakes,
     type Tag,
   } from '$lib/money/api';
   import { availableLedgers } from '$lib/money/stores/ledger';
   import { fieldError } from '$lib/money/categories';
+  import LedgerRouteForm from './LedgerRouteForm.svelte';
 
   /**
    * The user's ledgers, in order: which one is the default, what each takes
    * from an import, and what points at it.
    *
    * A ledger is a file; this card creates one, orders them, edits a ledger's
-   * route and archives it. The route list is written whole, so an edit sends
-   * every stored route back with this ledger's replaced. While nothing routes,
-   * the first ledger takes everything by default; a first route written for
-   * another ledger writes that default down too, or it would stop taking
-   * anything the moment the other ledger started taking something.
+   * route (`LedgerRouteForm`) and archives it. Each ledger's name opens its
+   * own page, which shows the same data as that ledger sees it.
    */
 
   const NOTICE = { key: 'money:ledgers' };
@@ -156,82 +150,20 @@
   // ----- edit route -----
 
   let editing = $state<LedgerSettingsRow | null>(null);
-  let editOpen = $state(false);
-  let editErrors: Record<string, string> = $state({});
-  const routeDraft = createDraft({
-    takes: 'none' as LedgerTakes,
-    tag: '',
-    default_contra: '',
-    hold_model_routing: true,
-  });
 
-  const takesOptions = [
-    { value: 'all', label: 'Everything' },
-    { value: 'tagged', label: 'Transactions with a tag' },
-    { value: 'none', label: 'Nothing' },
-  ];
-
-  const tagOptions = $derived.by(() => {
-    const names = tags.map((t) => t.name);
-    const current = routeDraft.value.tag;
-    if (current && !names.includes(current)) names.push(current);
-    return names.map((name) => ({ value: name, label: `#${name}` }));
-  });
-
-  function startEdit(row: LedgerSettingsRow) {
-    editErrors = {};
-    routeDraft.reset({
-      takes: row.takes,
-      tag: row.tag,
-      default_contra: row.default_contra,
-      hold_model_routing: row.hold_model_routing,
-    });
-    editing = row;
-    editOpen = true;
-  }
-
-  /** The stored routes as the PUT takes them. */
-  function storedRoutes(): LedgerRouteInput[] {
-    return (routesView?.routes ?? []).map((r) => ({
-      ledger: r.ledger,
-      takes: r.takes,
-      tag: r.tag,
-      default_contra: r.default_contra,
-      hold_model_routing: r.hold_model_routing,
-    }));
-  }
-
-  async function saveRoute() {
-    const row = editing;
-    if (!row) return;
-    editErrors = {};
-    const key = row.name.toLowerCase();
-    const value = routeDraft.value;
-    const routes = storedRoutes().filter((r) => r.ledger !== key);
-    if (defaultRoute && defaultRoute.ledger !== key) routes.push({ ...defaultRoute });
-    if (value.takes !== 'none') {
-      routes.push({
-        ledger: key,
-        takes: value.takes,
-        tag: value.takes === 'tagged' ? value.tag : '',
-        default_contra: value.default_contra.trim(),
-        hold_model_routing: value.hold_model_routing,
-      });
-    }
-    try {
-      routesView = await replaceLedgerRoutes(routes);
-    } catch (e) {
-      const refusal = fieldError(e);
-      if (refusal) {
-        const field = refusal.field.split('.').pop() ?? refusal.field;
-        editErrors = { [field]: refusal.message };
-        return false;
-      }
-      throw e;
-    }
-    notifySuccess(`Saved what ${row.name} takes from imports`, NOTICE);
+  async function routeSaved(view: LedgerRoutesView) {
+    routesView = view;
     editing = null;
     await load();
+  }
+
+  function routeOf(row: LedgerSettingsRow): LedgerRoute | null {
+    const key = row.name.toLowerCase();
+    return routesView?.routes.find((r) => r.ledger === key) ?? null;
+  }
+
+  function pageHref(row: LedgerSettingsRow): string {
+    return `${base}/money/settings/ledgers/ledger?name=${encodeURIComponent(row.name)}`;
   }
 
   // ----- add -----
@@ -346,7 +278,8 @@
         disabled: index === active.length - 1 || moving,
         onSelect: () => move(row, 1),
       },
-      { label: 'Edit', onSelect: () => startEdit(row) },
+      { label: 'Edit', onSelect: () => (editing = row) },
+      { label: 'Open its page', href: pageHref(row) },
       { label: 'Archive', danger: true, onSelect: () => askArchive(row) },
     ];
   }
@@ -409,7 +342,9 @@
         <li class="ledger-row">
           <div class="ledger-head">
             <div class="hstack wrap">
-              <h3 class="title-card ledger-name">{row.name}</h3>
+              <h3 class="title-card ledger-name">
+                <a class="link-quiet" href={pageHref(row)}>{row.name}</a>
+              </h3>
               {#if row.default}<Badge size="sm" variant="info">Default</Badge>{/if}
               {@render checkBadge(row.name)}
             </div>
@@ -423,6 +358,14 @@
             {#if row.takes !== 'none' && row.default_contra}
               <dt>Default contra</dt>
               <dd><code class="code-chip">{row.default_contra}</code></dd>
+            {/if}
+            {#if row.takes !== 'none' && routeOf(row)?.books_from}
+              <dt>Books from</dt>
+              <dd>{routeOf(row)?.books_from}</dd>
+            {/if}
+            {#if routeOf(row)?.adopts_profile}
+              <dt>Adopts</dt>
+              <dd>The Monarch profile {routeOf(row)?.adopts_profile}</dd>
             {/if}
             {#if row.takes === 'tagged'}
               <dt>Classifier tags</dt>
@@ -460,60 +403,15 @@
 </Card>
 
 {#if editing}
-  <FormModal
-    bind:open={editOpen}
-    title="Edit {editing.name}"
-    description="What this ledger takes from a transaction import."
-    width="440px"
-    canSubmit={routeDraft.dirty &&
-      (routeDraft.value.takes !== 'tagged' ||
-        (!!routeDraft.value.tag && !!routeDraft.value.default_contra.trim()))}
-    onSubmit={saveRoute}
-    onCancel={() => (editing = null)}
-  >
-    <div class="vstack" style:--vstack-gap="var(--space-2)">
-      <Field label="Takes" error={editErrors.takes}>
-        <Select bind:value={routeDraft.value.takes} options={takesOptions} fullWidth />
-      </Field>
-      {#if routeDraft.value.takes === 'tagged'}
-        <Field
-          label="Tag"
-          error={editErrors.tag}
-          description={tagOptions.length === 0 ? 'Create a tag under Categories first.' : undefined}
-        >
-          <Select
-            bind:value={routeDraft.value.tag}
-            options={tagOptions}
-            placeholder="Pick a tag"
-            fullWidth
-          />
-        </Field>
-      {/if}
-      {#if routeDraft.value.takes !== 'none'}
-        <Field
-          label="Default contra account"
-          error={editErrors.default_contra}
-          optional={routeDraft.value.takes !== 'tagged'}
-          description="Where the other side books when an import account names no account for this ledger."
-        >
-          <Input
-            bind:value={routeDraft.value.default_contra}
-            monospace
-            autocomplete="off"
-            placeholder="Equity:Owner-Contributions"
-            invalid={!!editErrors.default_contra}
-          />
-        </Field>
-      {/if}
-      {#if routeDraft.value.takes === 'tagged'}
-        <Checkbox
-          bind:checked={routeDraft.value.hold_model_routing}
-          label="Hold a tag the classifier added until I accept it"
-          description="A tag from one of your rules always books at once."
-        />
-      {/if}
-    </div>
-  </FormModal>
+  {#key editing.name}
+    <LedgerRouteForm
+      ledger={editing}
+      {routesView}
+      {tags}
+      onSaved={routeSaved}
+      onCancel={() => (editing = null)}
+    />
+  {/key}
 {/if}
 
 {#if adding}

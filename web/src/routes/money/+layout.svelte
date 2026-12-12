@@ -130,10 +130,12 @@
 
   // `/money/settings` is a prefix of every settings sub-route, so the index
   // section matches exactly rather than by prefix — otherwise Connections stays
-  // lit on every section.
+  // lit on every section. Any other section also covers the pages under it
+  // (a ledger's page under Ledgers).
   function settingsSectionActive(href: string): boolean {
     const path = page.url.pathname.replace(/\/$/, '');
-    return path === `${moneyBase}/settings${href}`.replace(/\/$/, '');
+    const section = `${moneyBase}/settings${href}`.replace(/\/$/, '');
+    return path === section || (href !== '' && path.startsWith(`${section}/`));
   }
 </script>
 

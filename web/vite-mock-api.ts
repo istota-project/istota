@@ -317,6 +317,21 @@ const mockImportedRows: any[] = [];
 let mockCategoryInfo: (id: number) => { label: string; account: string } | null = () => null;
 
 /**
+ * The Monarch category conversion and the switch to the store. The categories
+ * mock converts; the Monarch mock reads whether it has, and which Monarch
+ * accounts the import-account mock has mapped.
+ */
+const mockMonarchIntake = {
+  convertedAt: null as string | null,
+  convertible: 5,
+  mode: 'profiles' as 'profiles' | 'store',
+};
+let mockMappedMonarchAccounts: () => Record<
+  string,
+  { id: number; enabled: boolean; ledgers: Record<string, string> }
+> = () => ({});
+
+/**
  * `VITE_MOCK_LATENCY_MS=1500` holds every mock response that long. Off
  * localhost a load finishes inside the loader's fade-in, so without it the page
  * loader (ISSUE-752) and every other loading state cannot be looked at.
@@ -16619,6 +16634,173 @@ const handlers: MockHandler[] = [
           c.group_name.toLowerCase() === group.toLowerCase(),
       );
 
+    // The Monarch category conversion (/money/settings/ledgers/convert). Five
+    // invented Monarch categories booked into `business`: two spellings of one
+    // that can be merged, one that resolves to an existing category, and a
+    // rule left alone. A check refuses a plan whose entry books `business`
+    // differently from the rules it replaces, as the server's structural check
+    // does; a merge the page offers never does.
+    const CONVERSION_STAMP = '2026-12-01T09:00:00Z';
+    const conversionEntries = () => [
+      conversionEntry(['Software'], null, 'expense', 'Expenses:Software', 'Expenses:Software', 901),
+      conversionEntry(
+        ['Groceries'],
+        categoryId('Groceries'),
+        'expense',
+        'Expenses:Food:Groceries',
+        'Expenses:Personal-Expense',
+        902,
+      ),
+      conversionEntry(
+        ['Postage & Delivery'],
+        null,
+        'expense',
+        'Expenses:Postage',
+        'Expenses:Postage-and-Delivery',
+        903,
+      ),
+      conversionEntry(
+        ['Postage and Delivery'],
+        null,
+        'expense',
+        'Expenses:Postage-2',
+        'Expenses:Postage-and-Delivery',
+        904,
+      ),
+      conversionEntry(
+        ['Clothing'],
+        null,
+        'expense',
+        'Expenses:Clothing',
+        'Expenses:Personal-Expense',
+        905,
+      ),
+    ];
+    function conversionEntry(
+      names: string[],
+      id: number | null,
+      kind: string,
+      account: string,
+      business: string,
+      ruleId: number,
+    ) {
+      const existing = id === null ? null : categories.find((c) => c.id === id)!;
+      return {
+        monarch_names: names,
+        category: existing
+          ? {
+              id: existing.id,
+              name: existing.name,
+              group_name: existing.group_name,
+              kind: existing.kind,
+              label: label(existing),
+            }
+          : { id: null, name: names[0], group_name: '', kind, label: names[0] },
+        account,
+        ledger_accounts: { business },
+        rule_ids: [{ id: ruleId, updated_at: CONVERSION_STAMP }],
+      };
+    }
+    const bookedBy = () => {
+      const out: Record<number, string> = {};
+      for (const e of conversionEntries()) out[e.rule_ids[0].id] = e.ledger_accounts.business;
+      return out;
+    };
+
+    function handleConversion(method: string, body: any) {
+      if (method === 'GET') {
+        const done = mockMonarchIntake.convertedAt !== null;
+        return {
+          status: 'ok',
+          proposal: {
+            converted_at: mockMonarchIntake.convertedAt,
+            ledgers: ['business'],
+            entries: done ? [] : conversionEntries(),
+            not_converted: [{ id: 906, reason: 'no_ledger' }],
+          },
+        };
+      }
+      if (method !== 'POST') return undefined;
+      if (mockMonarchIntake.convertedAt !== null) {
+        return refuse('the Monarch category rules are already converted', 'plan');
+      }
+      const entries: any[] = Array.isArray(body?.plan?.entries) ? body.plan.entries : [];
+      if (entries.length === 0) return refuse('the plan must have entries', 'entries');
+      const booked = bookedBy();
+      const cases: Record<string, unknown>[] = [];
+      for (const [i, e] of entries.entries()) {
+        if (typeof e.account !== 'string' || !ACCOUNT_RE.test(e.account)) {
+          return refuse('not a beancount account like Expenses:Food', `entries[${i}].account`);
+        }
+        if (e.category?.id === null && !String(e.category?.name ?? '').trim()) {
+          return refuse('name must not be empty', `entries[${i}].category.name`);
+        }
+        for (const r of e.rule_ids ?? []) {
+          if (booked[r.id] !== e.ledger_accounts?.business) {
+            cases.push({
+              reason: 'structure',
+              monarch_category: e.monarch_names?.[0] ?? '',
+              ledger: 'business',
+              was: booked[r.id],
+              would_be: e.ledger_accounts?.business,
+            });
+          }
+        }
+      }
+      if (cases.length > 0) {
+        return {
+          __status: 400,
+          status: 'error',
+          error: 'the conversion would change how Monarch rows book',
+          cases,
+        };
+      }
+      const rulesInPlan = entries.reduce((n, e) => n + (e.rule_ids?.length ?? 0), 0);
+      if (body?.check === true) {
+        return { status: 'ok', result: { checked: true, rules: rulesInPlan, rows_checked: 128 } };
+      }
+      const created: number[] = [];
+      const updated: number[] = [];
+      for (const e of entries) {
+        if (e.category.id === null) {
+          const stamp = now();
+          const row: MockCategory = {
+            id: nextCategoryId++,
+            name: e.category.name.trim(),
+            group_name: String(e.category.group_name ?? '').trim(),
+            kind: e.category.kind,
+            account: e.account,
+            archived: false,
+            origin: 'user',
+            sort: 0,
+            note: '',
+            ledger_accounts: { ...e.ledger_accounts },
+            created_at: stamp,
+            updated_at: stamp,
+          };
+          categories.push(row);
+          created.push(row.id);
+        } else {
+          const row = categories.find((c) => c.id === e.category.id)!;
+          row.account = e.account;
+          row.ledger_accounts = { ...row.ledger_accounts, ...e.ledger_accounts };
+          updated.push(row.id);
+        }
+      }
+      mockMonarchIntake.convertedAt = now();
+      mockMonarchIntake.convertible = 0;
+      return {
+        status: 'ok',
+        result: {
+          converted: rulesInPlan,
+          categories_created: created,
+          categories_updated: updated,
+          fidelity_repointed: 2,
+          converted_at: mockMonarchIntake.convertedAt,
+        },
+      };
+    }
+
     function cleanCategory(merged: Record<string, any>, selfId: number | null) {
       const name = typeof merged.name === 'string' ? merged.name.trim() : '';
       if (!name) return refuse('name must not be empty', 'name');
@@ -17651,6 +17833,11 @@ const handlers: MockHandler[] = [
       const ruleAnswer = handleRules(path, method, body, parsed.searchParams);
       if (ruleAnswer !== undefined) return ruleAnswer;
 
+      if (path === '/categories/convert-monarch') {
+        const answer = handleConversion(method, body);
+        if (answer !== undefined) return answer;
+      }
+
       if (path === '/categories' && method === 'GET') {
         const listed = ordered().filter((c) => withArchived || !c.archived);
         return { status: 'ok', categories: listed.map(view) };
@@ -17807,6 +17994,151 @@ const handlers: MockHandler[] = [
       const parsed = new URL(url, 'http://mock');
       const path = parsed.pathname.slice(PREFIX.length);
 
+      // ----- the switch to the store -----
+      // Two invented Monarch accounts, one mapped already. The dry run fails
+      // until the categories are converted and the second account is mapped.
+      if (path === '/intake' && method === 'GET') {
+        return {
+          status: 'ok',
+          intake_mode: mockMonarchIntake.mode,
+          conversion: {
+            applied: mockMonarchIntake.convertedAt !== null,
+            convertible: mockMonarchIntake.convertible,
+          },
+          backfill_through: mockMonarchIntake.mode === 'store' ? '2025-06-30' : null,
+        };
+      }
+      if (path === '/switch' && method === 'POST') {
+        if (mockMonarchIntake.mode === 'store') {
+          return {
+            __status: 409,
+            status: 'error',
+            error: 'Monarch already feeds the transaction store',
+            problems: [
+              {
+                precondition: 'intake_mode',
+                message: 'Monarch already feeds the transaction store',
+              },
+            ],
+          };
+        }
+        const today = new Date().toISOString().slice(0, 10);
+        const cutover = body?.cutover || today;
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(cutover)) {
+          return {
+            __status: 400,
+            status: 'error',
+            error: 'cutover is a date like 2026-12-01',
+            field: 'cutover',
+          };
+        }
+        if (cutover > today) {
+          return {
+            __status: 400,
+            status: 'error',
+            error:
+              'cutover must be on or before today: neither the old sync nor the store would book the days in between',
+            field: 'cutover',
+          };
+        }
+        const mapped = mockMappedMonarchAccounts();
+        const proposal = (id: string, label: string, household: string) => {
+          const stored = mapped[id];
+          const ledgers = { ...(stored?.ledgers ?? {}) };
+          const suggested = ledgers.main ? [] : ['main'];
+          if (!ledgers.main) ledgers.main = household;
+          return {
+            source_account: id,
+            label,
+            seen: true,
+            import_account_id: stored?.id ?? null,
+            enabled: stored?.enabled ?? null,
+            ledgers,
+            suggested,
+            ready: !!stored && (!stored.enabled || !!stored.ledgers.main),
+          };
+        };
+        const accounts = [
+          proposal('mock-acct-101', 'Example Daily Card', 'Liabilities:ExampleDailyCard'),
+          proposal('mock-acct-102', 'Example Studio Card', 'Liabilities:ExampleStudioCard'),
+        ];
+        const problems: { precondition: string; message: string; accounts?: string[] }[] = [];
+        if (mockMonarchIntake.convertedAt === null) {
+          problems.push({
+            precondition: 'conversion',
+            message: `convert the Monarch category rules first (${mockMonarchIntake.convertible} to convert)`,
+          });
+        }
+        const missing = accounts.filter((a) => !a.ready).map((a) => a.label);
+        if (missing.length > 0) {
+          problems.push({
+            precondition: 'accounts',
+            message: `map each Monarch account to an import account with a main account: ${missing.join(', ')}`,
+            accounts: missing,
+          });
+        }
+        if (body?.dry_run) {
+          return {
+            status: 'ok',
+            result: {
+              status: 'ok',
+              dry_run: true,
+              ready: problems.length === 0,
+              problems,
+              notices: [],
+              cutover,
+              household: 'main',
+              intake_mode: 'store',
+              routes: [
+                {
+                  ledger: 'main',
+                  takes: 'all',
+                  tag: '',
+                  default_contra: '',
+                  hold_model_routing: true,
+                  books_from: null,
+                  adopts_profile: '',
+                },
+                {
+                  ledger: 'business',
+                  takes: 'tagged',
+                  tag: 'business',
+                  default_contra: 'Assets:Business:Checking',
+                  hold_model_routing: true,
+                  books_from: cutover,
+                  adopts_profile: 'business',
+                },
+              ],
+              accounts,
+              include_rules: filters.business.include.map((tag) => ({ tag })),
+              rescope: [{ id: 101, name: 'Skip ignored rows', ledger: 'business' }],
+              first_sync: { fetched: 37, pending_skipped_count: 2, unparseable_count: 0 },
+              resync: { rows: 0 },
+            },
+          };
+        }
+        if (problems.length > 0) {
+          return {
+            __status: 409,
+            status: 'error',
+            error: problems.map((p) => p.message).join('; '),
+            problems,
+          };
+        }
+        mockMonarchIntake.mode = 'store';
+        return {
+          status: 'ok',
+          result: {
+            status: 'ok',
+            dry_run: false,
+            intake_mode: 'store',
+            cutover,
+            household: 'main',
+            notices: [],
+          },
+        };
+      }
+
       if (path === '/profiles' && method === 'GET') return { status: 'ok', profiles };
       if (path === '/profiles' && method === 'POST') {
         const name = String(body?.name ?? '').trim();
@@ -17915,6 +18247,10 @@ const handlers: MockHandler[] = [
       default_contra: string;
       hold_model_routing: boolean;
       archived_at: string | null;
+      /** The ledger's cutover; kept when a route list leaves it out. */
+      books_from?: string | null;
+      /** Written by the switch alone; read-only to the routes. */
+      adopts_profile?: string;
     };
     const files = ['main', 'business', 'archive-2024'];
     const settings: Record<string, Settings> = {
@@ -17931,6 +18267,8 @@ const handlers: MockHandler[] = [
         default_contra: 'Equity:Owner-Contributions',
         hold_model_routing: true,
         archived_at: null,
+        books_from: '2026-12-01',
+        adopts_profile: 'business',
       },
       'archive-2024': {
         takes: 'none',
@@ -17961,8 +18299,10 @@ const handlers: MockHandler[] = [
       source_account: string;
       label: string;
       starts_on: string | null;
+      ends_on: string | null;
       monarch_account: string;
       enabled: boolean;
+      business: boolean;
       ledgers: Record<string, string>;
     };
     const accounts: Account[] = [
@@ -17972,8 +18312,10 @@ const handlers: MockHandler[] = [
         source_account: 'Daily Card (Example Bank)',
         label: 'Daily card',
         starts_on: '2026-11-01',
+        ends_on: null,
         monarch_account: 'Example Daily Card',
         enabled: true,
+        business: false,
         ledgers: { main: 'Liabilities:Card:Daily' },
       },
       {
@@ -17982,8 +18324,10 @@ const handlers: MockHandler[] = [
         source_account: 'Checking (Example Credit Union)',
         label: 'Checking',
         starts_on: null,
+        ends_on: null,
         monarch_account: '',
         enabled: true,
+        business: false,
         ledgers: { main: 'Assets:Bank:Checking' },
       },
       {
@@ -17992,8 +18336,10 @@ const handlers: MockHandler[] = [
         source_account: 'Studio Card (Example Bank)',
         label: 'Studio card',
         starts_on: null,
+        ends_on: null,
         monarch_account: '',
         enabled: true,
+        business: true,
         ledgers: { main: 'Liabilities:Card:Studio', business: 'Liabilities:Card:Studio' },
       },
       {
@@ -18002,9 +18348,25 @@ const handlers: MockHandler[] = [
         source_account: 'Old Savings (Example Bank)',
         label: 'Old savings',
         starts_on: null,
+        ends_on: null,
         monarch_account: '',
         enabled: false,
+        business: false,
         ledgers: {},
+      },
+      // A Monarch account on the same card as the Daily card export, with no
+      // end date: the two overlap from the export's start.
+      {
+        id: 5,
+        source: 'monarch-api',
+        source_account: 'mock-acct-101',
+        label: 'Example Daily Card',
+        starts_on: null,
+        ends_on: null,
+        monarch_account: '',
+        enabled: true,
+        business: false,
+        ledgers: { main: 'Liabilities:Card:Daily' },
       },
     ];
     let nextAccountId = accounts.length + 1;
@@ -18012,6 +18374,46 @@ const handlers: MockHandler[] = [
       ...a,
       missing_ledgers: Object.keys(a.ledgers).filter((l) => !files.includes(l)),
     });
+    mockMappedMonarchAccounts = () =>
+      Object.fromEntries(
+        accounts
+          .filter((a) => a.source === 'monarch-api')
+          .map((a) => [a.source_account, { id: a.id, enabled: a.enabled, ledgers: a.ledgers }]),
+      );
+
+    /** Pairs of enabled accounts of two sources on one `main` account over shared dates. */
+    function overlaps() {
+      const side = (a: Account) => ({
+        id: a.id,
+        source: a.source,
+        source_account: a.source_account,
+        label: a.label,
+        starts_on: a.starts_on,
+        ends_on: a.ends_on,
+      });
+      const mapped = accounts.filter((a) => a.enabled && a.ledgers.main);
+      const out: Record<string, unknown>[] = [];
+      for (const [i, first] of mapped.entries()) {
+        for (const second of mapped.slice(i + 1)) {
+          if (first.ledgers.main !== second.ledgers.main || first.source === second.source) {
+            continue;
+          }
+          const starts = [first.starts_on, second.starts_on].filter(Boolean) as string[];
+          const ends = [first.ends_on, second.ends_on].filter(Boolean) as string[];
+          const from = starts.length ? starts.sort().at(-1)! : null;
+          const until = ends.length ? ends.sort()[0] : null;
+          if (from && until && from >= until) continue;
+          out.push({
+            ledger: 'main',
+            account: first.ledgers.main,
+            from,
+            until,
+            import_accounts: [side(first), side(second)],
+          });
+        }
+      }
+      return out;
+    }
 
     const BOOKINGS = { booked: 0, held: 0, removed: 0, diverged: 0 };
     function ledgersView() {
@@ -18053,6 +18455,8 @@ const handlers: MockHandler[] = [
             tag: s.tag,
             default_contra: s.default_contra,
             hold_model_routing: s.hold_model_routing,
+            books_from: s.books_from ?? null,
+            adopts_profile: s.adopts_profile ?? '',
             archived_at: s.archived_at,
             missing: false,
             tag_archived: s.tag !== '' && !tagNames.includes(s.tag),
@@ -18875,6 +19279,12 @@ const handlers: MockHandler[] = [
               `routes[${i}].default_contra`,
             );
           }
+          if (r.books_from && !/^\d{4}-\d{2}-\d{2}$/.test(r.books_from)) {
+            return refuse('books_from is a date like 2026-12-01', `routes[${i}].books_from`);
+          }
+          if ('adopts_profile' in r) {
+            return refuse('unknown route field(s): adopts_profile', `routes[${i}]`);
+          }
         }
         for (const f of files) {
           Object.assign(settingsOf(f), {
@@ -18890,6 +19300,8 @@ const handlers: MockHandler[] = [
             tag: r.takes === 'tagged' ? r.tag : '',
             default_contra: r.default_contra ?? '',
             hold_model_routing: r.hold_model_routing ?? true,
+            // Left out, the stored cutover stays; null clears it.
+            ...('books_from' in r ? { books_from: r.books_from || null } : {}),
           });
         }
         return routesView();
@@ -18897,8 +19309,29 @@ const handlers: MockHandler[] = [
 
       // ----- import accounts -----
       if (path === '/config/import-accounts' && method === 'GET') {
-        return { status: 'ok', import_accounts: accounts.map(accountView) };
+        const source = parsed.searchParams.get('source');
+        return {
+          status: 'ok',
+          import_accounts: accounts.filter((a) => !source || a.source === source).map(accountView),
+          overlaps: overlaps(),
+        };
       }
+      /** `replaces` ends that account on this one's start date; a refusal or null. */
+      const applyReplaces = (fields: Record<string, any>, selfId: number | null) => {
+        if (fields.replaces === undefined || fields.replaces === null) return null;
+        const replaced = accounts.find((a) => a.id === Number(fields.replaces));
+        if (!replaced || replaced.id === selfId) {
+          return refuse('replaces names another import account', 'replaces');
+        }
+        const startsOn =
+          fields.starts_on ?? accounts.find((a) => a.id === selfId)?.starts_on ?? null;
+        if (!startsOn) return refuse('a replacement needs a start date', 'replaces');
+        if (replaced.starts_on && replaced.starts_on >= startsOn) {
+          return refuse('the replaced account starts on or after this date', 'replaces');
+        }
+        replaced.ends_on = startsOn;
+        return null;
+      };
       const checkAccount = (fields: Record<string, any>, selfId: number | null) => {
         if (fields.source_account !== undefined) {
           if (typeof fields.source_account !== 'string' || !fields.source_account.trim()) {
@@ -18918,6 +19351,14 @@ const handlers: MockHandler[] = [
         if (fields.starts_on && !/^\d{4}-\d{2}-\d{2}$/.test(fields.starts_on)) {
           return refuse('starts_on is a date like 2026-12-01', 'starts_on');
         }
+        if (fields.ends_on && !/^\d{4}-\d{2}-\d{2}$/.test(fields.ends_on)) {
+          return refuse('ends_on is a date like 2027-01-01', 'ends_on');
+        }
+        const startsOn = fields.starts_on ?? accounts.find((a) => a.id === selfId)?.starts_on;
+        const endsOn = fields.ends_on ?? accounts.find((a) => a.id === selfId)?.ends_on;
+        if (startsOn && endsOn && endsOn <= startsOn) {
+          return refuse('ends_on must be after starts_on', 'ends_on');
+        }
         return null;
       };
       if (path === '/config/import-accounts' && method === 'POST') {
@@ -18926,18 +19367,22 @@ const handlers: MockHandler[] = [
         if (body?.monarch_account && !body?.starts_on) {
           return refuse('a Monarch account to replace needs a start date', 'monarch_account');
         }
+        const replaced = applyReplaces(body ?? {}, null);
+        if (replaced) return replaced;
         const account: Account = {
           id: nextAccountId++,
           source: body?.source ?? SOURCE,
           source_account: body.source_account,
           label: body?.label ?? '',
           starts_on: body?.starts_on || null,
+          ends_on: body?.ends_on || null,
           monarch_account: body?.monarch_account ?? '',
           enabled: body?.enabled ?? true,
+          business: body?.business ?? false,
           ledgers: body?.ledgers ?? {},
         };
         accounts.push(account);
-        return { status: 'ok', import_account: accountView(account) };
+        return { status: 'ok', import_account: accountView(account), rebook: null };
       }
       const accountMatch = path.match(/^\/config\/import-accounts\/(\d+)$/);
       if (accountMatch) {
@@ -18947,8 +19392,12 @@ const handlers: MockHandler[] = [
           if (!account) return refuse(`import account ${id} not found`, undefined, 404);
           const refusal = checkAccount(body ?? {}, id);
           if (refusal) return refusal;
-          Object.assign(account, body ?? {});
-          return { status: 'ok', import_account: accountView(account) };
+          const replaced = applyReplaces(body ?? {}, id);
+          if (replaced) return replaced;
+          // `replaces` is a write option, never stored.
+          const { replaces: _replaces, ...fields } = body ?? {};
+          Object.assign(account, fields);
+          return { status: 'ok', import_account: accountView(account), rebook: null };
         }
         if (method === 'DELETE') {
           if (!account) return { status: 'ok', removed: false };

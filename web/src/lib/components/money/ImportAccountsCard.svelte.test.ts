@@ -10,6 +10,7 @@ import {
   updateImportAccount,
   type ImportAccount,
   type LedgerSettingsRow,
+  type SourceOverlap,
 } from '$lib/money/api';
 
 vi.mock('$lib/money/api', async (importOriginal) => ({
@@ -53,10 +54,51 @@ const CARD: ImportAccount = {
   source_account: 'Travel Card (Example Bank)',
   label: 'Travel card',
   starts_on: '2026-12-01',
+  ends_on: null,
   monarch_account: 'Example Travel Card',
   enabled: true,
+  business: false,
   ledgers: { main: 'Liabilities:Card:Travel', gone: 'Liabilities:Old' },
   missing_ledgers: ['gone'],
+};
+
+const MONARCH_CARD: ImportAccount = {
+  id: 6,
+  source: 'monarch-api',
+  source_account: 'acc-77',
+  label: 'Travel card in Monarch',
+  starts_on: null,
+  ends_on: '2027-01-01',
+  monarch_account: '',
+  enabled: true,
+  business: true,
+  ledgers: { main: 'Liabilities:Card:Travel' },
+  missing_ledgers: [],
+};
+
+const OVERLAP: SourceOverlap = {
+  ledger: 'main',
+  account: 'Liabilities:Card:Travel',
+  from: '2026-12-01',
+  until: '2027-01-01',
+  import_accounts: [
+    {
+      id: 4,
+      source: 'fidelity-fullview-csv',
+      source_account: 'Travel Card (Example Bank)',
+      label: 'Travel card',
+      starts_on: '2026-12-01',
+      ends_on: null,
+    },
+    {
+      id: 6,
+      source: 'monarch-api',
+      source_account: 'acc-77',
+      label: 'Travel card in Monarch',
+      starts_on: null,
+      ends_on: '2027-01-01',
+    },
+  ],
 };
 
 const SKIPPED: ImportAccount = {
@@ -65,8 +107,10 @@ const SKIPPED: ImportAccount = {
   source_account: 'Old Savings (Example Bank)',
   label: '',
   starts_on: null,
+  ends_on: null,
   monarch_account: '',
   enabled: false,
+  business: false,
   ledgers: {},
   missing_ledgers: [],
 };
@@ -92,6 +136,17 @@ afterEach(async () => {
 async function mount() {
   render(ImportAccountsCard);
   await screen.findByRole('heading', { name: 'Travel card' });
+}
+
+async function pick(container: HTMLElement, label: RegExp, optionName: string) {
+  await fireEvent.keyDown(within(container).getByRole('button', { name: label }), {
+    key: 'Enter',
+  });
+  // bits-ui select items commit on pointerup, not click.
+  const option = await screen.findByRole('option', { name: optionName });
+  await fireEvent.pointerDown(option, { pointerType: 'mouse' });
+  await fireEvent.pointerUp(option, { pointerType: 'mouse' });
+  await fireEvent.click(option);
 }
 
 async function menuItem(name: string, label: string) {
@@ -158,6 +213,62 @@ describe('ImportAccountsCard', () => {
       ledgers: { main: 'nope' },
       starts_on: null,
     });
+  });
+
+  it('shows an end date, the business switch and the Monarch source', async () => {
+    vi.mocked(getImportAccounts).mockResolvedValue({
+      status: 'ok',
+      import_accounts: [CARD, MONARCH_CARD],
+      overlaps: [],
+    });
+    await mount();
+    const monarch = screen.getByRole('heading', { name: 'Travel card in Monarch' }).closest('li')!;
+    expect(within(monarch).getByText('2027-01-01')).toBeTruthy();
+    expect(within(monarch).getByText('Business')).toBeTruthy();
+    expect(within(monarch).getByText('Monarch')).toBeTruthy();
+  });
+
+  it('sends an end date, a replacement and the business switch it changed', async () => {
+    vi.mocked(getImportAccounts).mockResolvedValue({
+      status: 'ok',
+      import_accounts: [CARD, MONARCH_CARD],
+      overlaps: [],
+    });
+    await mount();
+    await fireEvent.click(await menuItem('Travel card', 'Edit'));
+    const dialog = await screen.findByRole('dialog', { name: 'Edit Travel card' });
+    await fireEvent.input(within(dialog).getByLabelText(/Ends on/), {
+      target: { value: '2027-06-01' },
+    });
+    await pick(dialog, /^Replaces/, 'Travel card in Monarch');
+    await fireEvent.click(within(dialog).getByLabelText(/Business account/));
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(updateImportAccount).toHaveBeenCalled());
+    expect(vi.mocked(updateImportAccount).mock.calls[0]).toEqual([
+      4,
+      { ends_on: '2027-06-01', replaces: 6, business: true },
+    ]);
+  });
+
+  it('shows overlapping sources and opens the replacement for the newer account', async () => {
+    vi.mocked(getImportAccounts).mockResolvedValue({
+      status: 'ok',
+      import_accounts: [CARD, MONARCH_CARD],
+      overlaps: [OVERLAP],
+    });
+    await mount();
+    expect(screen.getByText('Overlapping sources')).toBeTruthy();
+    expect(
+      screen.getByText(
+        /both post to Liabilities:Card:Travel in main from 2026-12-01 until 2027-01-01/,
+      ),
+    ).toBeTruthy();
+    await fireEvent.click(screen.getByRole('button', { name: 'Set a replacement date' }));
+    // The account with the later start takes over from the other.
+    const dialog = await screen.findByRole('dialog', { name: 'Edit Travel card' });
+    expect(within(dialog).getByRole('button', { name: /^Replaces/ }).textContent).toMatch(
+      /Travel card in Monarch/,
+    );
   });
 
   it('deletes after confirming', async () => {

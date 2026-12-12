@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import {
+    Alert,
     Badge,
     Button,
     Card,
@@ -26,23 +27,30 @@
     type ImportAccount,
     type ImportAccountInput,
     type LedgerSettingsRow,
+    type SourceOverlap,
+    type SourceOverlapSide,
   } from '$lib/money/api';
   import { fieldError } from '$lib/money/categories';
   import { IMPORT_SOURCES, sourceLabel } from '$lib/money/importSources';
 
   /**
-   * The accounts a transaction export names, each mapped to the account its
-   * rows book against in every ledger that takes them.
+   * The accounts a transaction export or the Monarch sync names, each mapped
+   * to the account its rows book against in every ledger that takes them.
    *
-   * The source account is the export's own string and is matched exactly. A
-   * ledger with no account here falls back to its route's default contra. The
-   * start date and the Monarch account are the cutover: rows before the date
-   * are not imported, and Monarch stops booking that account from it.
+   * The source account is the source's own string (a Monarch account's id)
+   * and is matched exactly. A ledger with no account here falls back to its
+   * route's default contra. The start and end dates bound what imports, so
+   * one source covers a real account at a time; "Replaces" ends another
+   * account on this one's start date in the same write. "Business account" is
+   * a rule tagging every row #business, kept in the Rules list like any other.
+   * Two sources on one household account over the same dates are a notice,
+   * not a refusal.
    */
 
   const NOTICE = { key: 'money:import-accounts' };
 
   let accounts: ImportAccount[] = $state([]);
+  let overlaps: SourceOverlap[] = $state([]);
   let ledgers: LedgerSettingsRow[] = $state([]);
   let loaded = $state(false);
   let loadError = $state('');
@@ -53,6 +61,7 @@
     try {
       const [resp, settings] = await Promise.all([getImportAccounts(), getLedgerSettings()]);
       accounts = resp.import_accounts;
+      overlaps = resp.overlaps ?? [];
       ledgers = settings.ledgers;
       loadError = '';
     } catch (e) {
@@ -69,8 +78,12 @@
     source_account: string;
     label: string;
     starts_on: string;
+    ends_on: string;
     monarch_account: string;
     enabled: boolean;
+    business: boolean;
+    /** The id of the import account this one replaces, '' for none. Not stored. */
+    replaces: string;
     ledgers: Record<string, string>;
   }
 
@@ -86,11 +99,26 @@
       source_account: '',
       label: '',
       starts_on: '',
+      ends_on: '',
       monarch_account: '',
       enabled: true,
+      business: false,
+      replaces: '',
       ledgers: {},
     };
   }
+
+  /** The other accounts this one could take over from. */
+  const replaceOptions = $derived([
+    { value: '', label: 'None' },
+    ...accounts
+      .filter((a) => !editing || a.id !== editing.id)
+      .map((a) => ({
+        value: String(a.id),
+        label: title(a),
+        description: sourceLabel(a.source),
+      })),
+  ]);
 
   /** Every ledger the form shows: the unarchived ones, then any the account still names. */
   const formLedgers = $derived.by(() => {
@@ -106,19 +134,50 @@
     editOpen = true;
   }
 
-  function startEdit(account: ImportAccount) {
+  function startEdit(account: ImportAccount, replaces: number | null = null) {
     errors = {};
     form = {
       source: account.source,
       source_account: account.source_account,
       label: account.label,
       starts_on: account.starts_on ?? '',
+      ends_on: account.ends_on ?? '',
       monarch_account: account.monarch_account,
       enabled: account.enabled,
+      business: account.business,
+      replaces: replaces === null ? '' : String(replaces),
       ledgers: { ...account.ledgers },
     };
     editing = account;
     editOpen = true;
+  }
+
+  // ----- overlapping sources -----
+
+  function sideName(side: SourceOverlapSide): string {
+    return `${side.label || side.source_account} (${sourceLabel(side.source)})`;
+  }
+
+  function overlapText(overlap: SourceOverlap): string {
+    const [a, b] = overlap.import_accounts;
+    const from = overlap.from ? ` from ${overlap.from}` : '';
+    const until = overlap.until ? ` until ${overlap.until}` : '';
+    return `${sideName(a)} and ${sideName(b)} both post to ${overlap.account} in ${overlap.ledger}${from}${until}.`;
+  }
+
+  /**
+   * Opens the account that starts later, replacing the other: the newer
+   * source takes over from its start date. With the same start, the one
+   * added later.
+   */
+  function setReplacement(overlap: SourceOverlap) {
+    const [a, b] = overlap.import_accounts;
+    const aStart = a.starts_on ?? '';
+    const bStart = b.starts_on ?? '';
+    const newer = aStart > bStart || (aStart === bStart && a.id > b.id) ? a : b;
+    const older = newer === a ? b : a;
+    const account = accounts.find((x) => x.id === newer.id);
+    if (account) startEdit(account, older.id);
   }
 
   function cleanLedgers(map: Record<string, string>): Record<string, string> {
@@ -143,6 +202,7 @@
     errors = {};
     const account = editing;
     const ledgerMap = cleanLedgers(form.ledgers);
+    const replaces = form.replaces ? Number(form.replaces) : undefined;
     try {
       if (account === null) {
         await createImportAccount({
@@ -150,9 +210,12 @@
           source_account: form.source_account,
           label: form.label.trim(),
           starts_on: form.starts_on || null,
+          ends_on: form.ends_on || null,
           monarch_account: form.monarch_account.trim(),
           enabled: form.enabled,
+          business: form.business,
           ledgers: ledgerMap,
+          ...(replaces !== undefined ? { replaces } : {}),
         });
       } else if (account) {
         const patch: ImportAccountInput = {};
@@ -162,10 +225,13 @@
         if (form.label.trim() !== account.label) patch.label = form.label.trim();
         if ((form.starts_on || null) !== account.starts_on)
           patch.starts_on = form.starts_on || null;
+        if ((form.ends_on || null) !== account.ends_on) patch.ends_on = form.ends_on || null;
         if (form.monarch_account.trim() !== account.monarch_account) {
           patch.monarch_account = form.monarch_account.trim();
         }
         if (form.enabled !== account.enabled) patch.enabled = form.enabled;
+        if (form.business !== account.business) patch.business = form.business;
+        if (replaces !== undefined) patch.replaces = replaces;
         if (!sameMap(ledgerMap, account.ledgers)) patch.ledgers = ledgerMap;
         if (Object.keys(patch).length > 0) await updateImportAccount(account.id, patch);
       }
@@ -216,6 +282,24 @@
     <Button variant="primary" size="sm" onclick={startAdd} disabled={!loaded}>Add account</Button>
   {/snippet}
   <LoadState scope="card" loading={!loaded} error={loadError} onRetry={load}>
+    {#if overlaps.length > 0}
+      <Alert appearance="inline" variant="warn" title="Overlapping sources">
+        <p class="overlap-lead">
+          Both sources import these dates, so a transaction seen by both is held as a possible
+          duplicate. Ending one source where the other starts keeps each account to one source.
+        </p>
+        <ul class="list-reset overlap-list">
+          {#each overlaps as overlap, i (i)}
+            <li class="overlap-row">
+              <span>{overlapText(overlap)}</span>
+              <Button variant="secondary" size="sm" onclick={() => setReplacement(overlap)}
+                >Set a replacement date</Button
+              >
+            </li>
+          {/each}
+        </ul>
+      </Alert>
+    {/if}
     {#if accounts.length === 0}
       <EmptyState size="sm"
         >No import accounts yet. An import asks for each new account it finds.</EmptyState
@@ -228,6 +312,7 @@
               <div class="hstack wrap">
                 <h3 class="title-card account-name">{title(account)}</h3>
                 {#if !account.enabled}<Badge size="sm" variant="neutral">Not imported</Badge>{/if}
+                {#if account.business}<Badge size="sm" variant="info">Business</Badge>{/if}
               </div>
               <KebabMenu items={menu(account)} ariaLabel="Actions for {title(account)}" />
             </div>
@@ -251,6 +336,10 @@
                     >every date</span
                   >{/if}
               </dd>
+              {#if account.ends_on}
+                <dt>Ends on</dt>
+                <dd>{account.ends_on}</dd>
+              {/if}
               {#if account.monarch_account}
                 <dt>Replaces in Monarch</dt>
                 <dd>{account.monarch_account}</dd>
@@ -315,6 +404,24 @@
         <Input type="date" bind:value={form.starts_on} invalid={!!errors.starts_on} />
       </Field>
       <Field
+        label="Ends on"
+        optional
+        error={errors.ends_on}
+        description="Rows dated on or after it are not imported."
+      >
+        <Input type="date" bind:value={form.ends_on} invalid={!!errors.ends_on} />
+      </Field>
+      {#if replaceOptions.length > 1}
+        <Field
+          label="Replaces"
+          optional
+          error={errors.replaces}
+          description="Ends the chosen account on this one's start date, so one source imports the account at a time. Needs a start date."
+        >
+          <Select bind:value={form.replaces} options={replaceOptions} fullWidth />
+        </Field>
+      {/if}
+      <Field
         label="Replaces Monarch account"
         optional
         error={errors.monarch_account}
@@ -327,6 +434,12 @@
         />
       </Field>
       <Checkbox bind:checked={form.enabled} label="Import this account's rows" />
+      <Checkbox
+        bind:checked={form.business}
+        label="Business account"
+        description="Adds a rule tagging every row of this account #business, so it books into the business ledger as well. The rule is listed with your other rules."
+      />
+      {#if errors.business}<p class="form-error business-error">{errors.business}</p>{/if}
     </div>
   </FormModal>
 {/if}
@@ -362,5 +475,25 @@
 
   .account-facts {
     font-size: var(--text-sm);
+  }
+
+  .overlap-lead,
+  .business-error {
+    margin: 0;
+  }
+
+  .overlap-list {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    margin-top: var(--space-2);
+  }
+
+  .overlap-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
   }
 </style>

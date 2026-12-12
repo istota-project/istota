@@ -17,6 +17,8 @@ import {
   type LedgerSettingsRow,
 } from '$lib/money/api';
 
+vi.mock('$app/paths', () => ({ base: '/istota' }));
+
 vi.mock('$lib/money/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('$lib/money/api')>()),
   archiveLedger: vi.fn(),
@@ -195,6 +197,65 @@ describe('LedgersCard', () => {
         tag: 'business',
         default_contra: 'Equity:Owner-Contributions',
         hold_model_routing: true,
+      },
+    ]);
+  });
+
+  it('links each ledger to its own page and shows a cutover and the profile it adopts', async () => {
+    vi.mocked(getLedgerSettings).mockResolvedValue({
+      status: 'ok',
+      ledgers: [
+        LEDGERS[0],
+        {
+          ...LEDGERS[1],
+          takes: 'tagged',
+          tag: 'business',
+          default_contra: 'Equity:Owner-Contributions',
+        },
+      ],
+    });
+    vi.mocked(getLedgerRoutes).mockResolvedValue({
+      status: 'ok',
+      routes: [
+        {
+          ledger: 'studio',
+          takes: 'tagged',
+          tag: 'business',
+          default_contra: 'Equity:Owner-Contributions',
+          hold_model_routing: true,
+          books_from: '2026-12-01',
+          adopts_profile: 'studio-monarch',
+          archived_at: null,
+          missing: false,
+          tag_archived: false,
+        },
+      ],
+      default_route: null,
+    });
+    await mount();
+    const studio = screen.getByRole('heading', { name: 'studio' }).closest('li')!;
+    expect(within(studio).getByRole('link', { name: 'studio' }).getAttribute('href')).toBe(
+      '/istota/money/settings/ledgers/ledger?name=studio',
+    );
+    expect(within(studio).getByText('2026-12-01')).toBeTruthy();
+    expect(within(studio).getByText(/studio-monarch/)).toBeTruthy();
+
+    await fireEvent.click(await menuItem('studio', 'Edit'));
+    const dialog = await screen.findByRole('dialog', { name: 'Edit studio' });
+    expect((within(dialog).getByLabelText(/Books from/) as HTMLInputElement).value).toBe(
+      '2026-12-01',
+    );
+    await fireEvent.input(within(dialog).getByLabelText(/Books from/), { target: { value: '' } });
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(replaceLedgerRoutes).toHaveBeenCalled());
+    expect(vi.mocked(replaceLedgerRoutes).mock.calls[0][0]).toEqual([
+      {
+        ledger: 'studio',
+        takes: 'tagged',
+        tag: 'business',
+        default_contra: 'Equity:Owner-Contributions',
+        hold_model_routing: true,
+        books_from: null,
       },
     ]);
   });

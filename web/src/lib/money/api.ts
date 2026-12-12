@@ -2147,10 +2147,22 @@ export interface LedgerRouteInput {
   /** Required for a tagged route. */
   default_contra?: string;
   hold_model_routing?: boolean;
+  /**
+   * The ledger's cutover: an imported row dated before it is held or left out
+   * there rather than booked. Left out of a write, the stored one is kept;
+   * null clears it.
+   */
+  books_from?: string | null;
 }
 
-export interface LedgerRoute extends Required<LedgerRouteInput> {
+type StoredRoute = Required<Omit<LedgerRouteInput, 'books_from'>> & {
+  books_from?: string | null;
+};
+
+export interface LedgerRoute extends StoredRoute {
   archived_at: string | null;
+  /** The legacy Monarch profile whose entries this ledger already holds; '' for none. Read-only. */
+  adopts_profile?: string;
   /** No ledger file has this name any more. */
   missing: boolean;
   tag_archived: boolean;
@@ -2160,7 +2172,7 @@ export interface LedgerRoutesView {
   status: string;
   routes: LedgerRoute[];
   /** The first ledger taking everything because nothing routes; else null. */
-  default_route: Required<LedgerRouteInput> | null;
+  default_route: StoredRoute | null;
 }
 
 export async function getLedgerRoutes(): Promise<LedgerRoutesView> {
@@ -2179,11 +2191,20 @@ export interface ImportAccountInput {
   label?: string;
   /** Rows dated before it are not imported. `YYYY-MM-DD` or null. */
   starts_on?: string | null;
+  /** Rows dated on or after it are not imported. `YYYY-MM-DD` or null. */
+  ends_on?: string | null;
   /** The Monarch account this one replaces from `starts_on`. */
   monarch_account?: string;
   enabled?: boolean;
   /** Contra account per ledger; on an update the whole map is replaced. */
   ledgers?: Record<string, string>;
+  /**
+   * Another import account's id, ended on this one's `starts_on` in the same
+   * write. Not stored; needs `starts_on`.
+   */
+  replaces?: number;
+  /** The business switch: a rule tagging every row of this account #business. */
+  business?: boolean;
 }
 
 export interface ImportAccount {
@@ -2192,16 +2213,43 @@ export interface ImportAccount {
   source_account: string;
   label: string;
   starts_on: string | null;
+  ends_on: string | null;
   monarch_account: string;
   enabled: boolean;
+  /** An enabled rule in its source tags every row of this account #business. */
+  business: boolean;
   ledgers: Record<string, string>;
   /** Ledgers in `ledgers` that no longer exist. */
   missing_ledgers: string[];
 }
 
+/** One side of a source overlap, as the import account was when listed. */
+export interface SourceOverlapSide {
+  id: number;
+  source: string;
+  source_account: string;
+  label: string;
+  starts_on: string | null;
+  ends_on: string | null;
+}
+
+/**
+ * Two enabled import accounts of different sources mapped to one household
+ * account over overlapping dates. A notice, not a refusal: both still import,
+ * and rows near each other are held as possible duplicates. `from` and
+ * `until` are null where the overlap is open.
+ */
+export interface SourceOverlap {
+  ledger: string;
+  account: string;
+  from: string | null;
+  until: string | null;
+  import_accounts: SourceOverlapSide[];
+}
+
 export async function getImportAccounts(opts?: {
   source?: string;
-}): Promise<{ status: string; import_accounts: ImportAccount[] }> {
+}): Promise<{ status: string; import_accounts: ImportAccount[]; overlaps?: SourceOverlap[] }> {
   const qs = opts?.source ? `?source=${encodeURIComponent(opts.source)}` : '';
   return apiFetch(`/config/import-accounts${qs}`);
 }
@@ -2223,6 +2271,211 @@ export async function deleteImportAccount(
   id: number,
 ): Promise<{ status: string; removed: boolean }> {
   return apiFetch(`/config/import-accounts/${id}`, { method: 'DELETE' });
+}
+
+// =============================================================================
+// Monarch into the transaction store
+// =============================================================================
+//
+// The category conversion turns the Monarch-category `book` rules into
+// categories with an account per ledger; the switch moves the Monarch sync
+// from the legacy profiles to the store. Both are previewed before they write.
+// The switch is one way: nothing here writes `intake_mode` back.
+
+export type MonarchIntakeMode = 'profiles' | 'store';
+
+export interface MonarchIntakeState {
+  status: string;
+  intake_mode: MonarchIntakeMode;
+  conversion: { applied: boolean; convertible: number };
+  /** The last day the backfill stored, `YYYY-MM-DD`, or null. */
+  backfill_through: string | null;
+}
+
+export async function getMonarchIntake(): Promise<MonarchIntakeState> {
+  return apiFetch('/config/monarch/intake');
+}
+
+/** One failed switch precondition. */
+export interface SwitchProblem {
+  precondition: string;
+  message: string;
+  accounts?: string[];
+  rule_ids?: number[];
+}
+
+export interface SwitchNotice {
+  kind: string;
+  message: string;
+}
+
+/** One Monarch account, with what its import account books or would book. */
+export interface SwitchAccountProposal {
+  /** Monarch's account id; null for an account-map name no fetched row showed. */
+  source_account: string | null;
+  label: string;
+  /** Seen in a row of the lookback window. */
+  seen: boolean;
+  import_account_id: number | null;
+  enabled: boolean | null;
+  /** Its account per ledger, suggestions included. */
+  ledgers: Record<string, string>;
+  /** The ledgers in `ledgers` that are suggestions rather than stored. */
+  suggested: string[];
+  /** It has an import account with a household account, or a disabled one. */
+  ready: boolean;
+}
+
+export interface SwitchRoute {
+  ledger: string;
+  takes: LedgerTakes;
+  tag: string;
+  default_contra: string;
+  hold_model_routing: boolean;
+  books_from: string | null;
+  adopts_profile: string;
+}
+
+export interface SwitchPlan {
+  status: string;
+  dry_run: true;
+  ready: boolean;
+  problems: SwitchProblem[];
+  notices: SwitchNotice[];
+  cutover: string;
+  household: string | null;
+  routes: SwitchRoute[];
+  accounts: SwitchAccountProposal[];
+  include_rules: { tag: string }[];
+  rescope: { id: number; name: string; ledger: string }[];
+  first_sync: { fetched: number; counts?: Record<string, number> };
+  resync: { rows: number };
+}
+
+export interface SwitchResult {
+  status: string;
+  dry_run: false;
+  intake_mode: 'store';
+  cutover: string;
+  household: string;
+  notices: SwitchNotice[];
+}
+
+export interface SwitchInput {
+  /** `YYYY-MM-DD`, on or before today; today when left out. */
+  cutover?: string;
+  household?: string;
+}
+
+/**
+ * The switch's plan, written nowhere. 400 with `field: 'cutover'` for a bad or
+ * future date, 502 when Monarch did not answer.
+ */
+export async function planMonarchSwitch(input: SwitchInput): Promise<SwitchPlan> {
+  const resp = await writeJson<{ status: string; result: SwitchPlan }>(
+    '/config/monarch/switch',
+    'POST',
+    { ...input, dry_run: true },
+  );
+  return resp.result;
+}
+
+/** 409 with `problems: SwitchProblem[]` when a check fails, and while an import runs. */
+export async function applyMonarchSwitch(input: SwitchInput): Promise<SwitchResult> {
+  const resp = await writeJson<{ status: string; result: SwitchResult }>(
+    '/config/monarch/switch',
+    'POST',
+    { ...input, dry_run: false },
+  );
+  return resp.result;
+}
+
+/** The category an entry converts into: an existing one (`id`), or a new one (`id: null`). */
+export interface ConversionCategory {
+  id: number | null;
+  name: string;
+  group_name: string;
+  kind: CategoryKind;
+  label: string;
+}
+
+export interface ConversionEntry {
+  /** The Monarch category names collapsed into this entry. */
+  monarch_names: string[];
+  category: ConversionCategory;
+  /** The category's default account: what a ledger with no account of its own books. */
+  account: string;
+  /** Lowercased ledger → the account the replaced rules booked there. */
+  ledger_accounts: Record<string, string>;
+  /** The rules it replaces, each with the `updated_at` the proposal read. */
+  rule_ids: { id: number; updated_at: string }[];
+}
+
+export type ConversionSkipReason = 'disabled' | 'conditions' | 'actions' | 'no_ledger';
+
+export interface ConversionProposal {
+  /** When the conversion was applied, or null. */
+  converted_at: string | null;
+  ledgers: string[];
+  entries: ConversionEntry[];
+  not_converted: { id: number; reason: ConversionSkipReason }[];
+}
+
+/** One case the converted rules would book differently (a 400's `cases`). */
+export interface ConversionCase {
+  reason: string;
+  monarch_category?: string;
+  ledger?: string;
+  was?: string;
+  would_be?: string;
+  rows?: number;
+  by_rule?: number;
+  category_id?: number;
+  rule_ids?: number[];
+}
+
+export interface ConversionResult {
+  converted: number;
+  categories_created: number[];
+  categories_updated: number[];
+  fidelity_repointed: number;
+  converted_at: string;
+}
+
+export async function getMonarchConversion(): Promise<ConversionProposal> {
+  const resp = await apiFetch<{ status: string; proposal: ConversionProposal }>(
+    '/config/categories/convert-monarch',
+  );
+  return resp.proposal;
+}
+
+/**
+ * The checks over an edited plan, writing nothing. 409 for a rule changed
+ * since the proposal; 400 with `cases` for a case that would book
+ * differently, or with `field` for a malformed plan.
+ */
+export async function checkMonarchConversion(entries: ConversionEntry[]): Promise<{
+  checked: boolean;
+  rules: number;
+  rows_checked: number;
+}> {
+  const resp = await writeJson<{
+    status: string;
+    result: { checked: boolean; rules: number; rows_checked: number };
+  }>('/config/categories/convert-monarch', 'POST', { plan: { entries }, check: true });
+  return resp.result;
+}
+
+/** The checks, then the conversion in one transaction. Refuses as the check does. */
+export async function applyMonarchConversion(
+  entries: ConversionEntry[],
+): Promise<ConversionResult> {
+  const resp = await writeJson<{ status: string; result: ConversionResult }>(
+    '/config/categories/convert-monarch',
+    'POST',
+    { plan: { entries } },
+  );
+  return resp.result;
 }
 
 // =============================================================================
