@@ -32,6 +32,7 @@ from urllib.parse import unquote, urlsplit
 from zoneinfo import ZoneInfo
 
 from istota.lib.dav_xml import principal_beside, principal_user
+from istota.lib.timezones import offset_name
 from istota.skills._cli import parse_and_resolve, run_skill_cli
 
 try:
@@ -85,14 +86,6 @@ def _zone_named(name: str | None, default: tzinfo | None) -> tzinfo | None:
         return datetime.fromisoformat("2000-01-01T00:00:00" + name.removeprefix("UTC")).tzinfo
     except (ValueError, TypeError):
         return None
-
-
-def _offset_name(offset: timedelta) -> str:
-    """``UTC+HH:MM`` for an offset, the form :func:`_zone_named` reads back."""
-    minutes = int(offset.total_seconds() // 60)
-    sign = "-" if minutes < 0 else "+"
-    hours, minutes = divmod(abs(minutes), 60)
-    return f"UTC{sign}{hours:02d}:{minutes:02d}"
 
 
 def event_tzinfo(event: CalendarEvent, default: tzinfo) -> tzinfo | None:
@@ -171,7 +164,7 @@ def _stored_zone_name(dtstart, start_dt) -> str | None:
     else:
         name = str(start_dt.tzinfo)
     if _zone_named(name, None) is None and start_dt.utcoffset() is not None:
-        return _offset_name(start_dt.utcoffset())
+        return offset_name(start_dt.utcoffset())
     return name
 
 
@@ -351,9 +344,14 @@ def get_events(
     local_start_date = start.date() if isinstance(start, datetime) else start
     local_end_date = end.date() if isinstance(end, datetime) else end
 
+    from istota.sharing.ics import parse_calendar, private_zones
+
     result = []
     for event in events:
-        ical = Calendar.from_ical(event.data)
+        # Read only: a sender-defined zone renamed by its content, as feeds
+        # are, so one cached earlier under the same TZID cannot move it (#1271);
+        # parsed as feeds are, so one bad alarm cannot fail the listing (#1275).
+        ical = private_zones(parse_calendar(event.data))
         series = _is_series(*_series_parts(ical))
         for component in recurring_ical_events.of(ical).between(start, end):
             if component.name == "VEVENT":
@@ -1250,13 +1248,15 @@ def _note_truncated(notes: dict, calendar: str) -> None:
     notes["occurrence_limit"] = ics.MAX_OCCURRENCES
 
 
-def _feed_events(feeds: list[SharedFeed], start: datetime, end: datetime) -> tuple[list[dict], dict]:
-    """Every feed's occurrences in the window, against one shared cap."""
+def _feed_events(feeds: list[SharedFeed], start: datetime, end: datetime, *,
+                 walk=None) -> tuple[list[dict], dict]:
+    """Every feed's occurrences in the window, against one shared cap and one `ics.WalkBudget`."""
     from istota.sharing import ics
 
     events: list[dict] = []
     notes: dict = {}
     budget = ics.MAX_OCCURRENCES
+    walk = ics.WalkBudget() if walk is None else walk
     for feed in feeds:
         if feed.state == "error" or feed.body is None:
             notes.setdefault("feed_errors", []).append({
@@ -1265,7 +1265,7 @@ def _feed_events(feeds: list[SharedFeed], start: datetime, end: datetime) -> tup
             })
         if feed.body is None:
             continue
-        found, cut = ics.expand(feed.body, start, end, limit=max(budget, 0))
+        found, cut = ics.expand(feed.body, start, end, limit=max(budget, 0), walk=walk)
         budget -= len(found)
         if cut:
             _note_truncated(notes, feed.calendar)
@@ -1378,14 +1378,15 @@ def is_invitations_calendar(calendar: str | None) -> bool:
 
 
 def received_invitations(user_id: str, start: datetime, end: datetime, tz: str | None, *,
-                         limit: int | None = None) -> tuple[list[dict], bool] | None:
+                         limit: int | None = None, walk=None) -> tuple[list[dict], bool] | None:
     """Invitations other people sent the user (`sharing.itip`), expanded in the window, fenced.
 
     ``(rows, cut)``, or None where the calendar scope is not in reach, the
     gate Istota's own calendar uses. Each stored series is expanded in the
     display zone (``tz``, else UTC), oldest row first, against one budget of
-    ``limit`` occurrences (`ics.MAX_OCCURRENCES` when None); ``cut`` says it
-    ran out. Every text field and the organizer are third-party text.
+    ``limit`` occurrences (`ics.MAX_OCCURRENCES` when None) and one
+    ``walk`` (`ics.WalkBudget`, a fresh one when None); ``cut`` says one ran
+    out. Every text field and the organizer are third-party text.
     """
     reach = _istota_reach(user_id)
     if reach is None:
@@ -1400,6 +1401,7 @@ def received_invitations(user_id: str, start: datetime, end: datetime, tz: str |
     window_start = start if start.tzinfo is not None else start.replace(tzinfo=zone)
     window_end = end if end.tzinfo is not None else end.replace(tzinfo=zone)
     budget = ics.MAX_OCCURRENCES if limit is None else limit
+    walk = ics.WalkBudget() if walk is None else walk
     with db.get_db(context.db_path) as conn:
         rows = itip.invitations_for_user(conn, user_id)
     shown = []
@@ -1408,7 +1410,7 @@ def received_invitations(user_id: str, start: datetime, end: datetime, tz: str |
         if row.calendar is None:
             continue
         found, row_cut = ics.expand(row.calendar, window_start, window_end,
-                                    limit=max(budget, 0), display_zone=zone)
+                                    limit=max(budget, 0), display_zone=zone, walk=walk)
         budget -= len(found)
         cut = cut or row_cut
         organizer = frame_untrusted(row.organizer, FEED_LABEL)
@@ -1634,15 +1636,16 @@ def cmd_list(args) -> dict:
             "event_count": len(events), "events": events, **notes,
         }
 
+    from istota.sharing import ics
+
     feeds = [] if args.calendar else shared_feeds(user_id)
     own = None if args.calendar else istota_events(user_id, start, end, args.tz)
-    feed_events, notes = _feed_events(feeds, start, end)
+    walk = ics.WalkBudget()
+    feed_events, notes = _feed_events(feeds, start, end, walk=walk)
     if own is not None:
-        from istota.sharing import ics
-
-        # Invitations spend what the feeds left of the one occurrence budget.
+        # Invitations spend what the feeds left of the occurrence and walk budgets.
         remaining = max(ics.MAX_OCCURRENCES - len(feed_events), 0)
-        received = received_invitations(user_id, start, end, args.tz, limit=remaining)
+        received = received_invitations(user_id, start, end, args.tz, limit=remaining, walk=walk)
         if received is not None:
             rows, cut = received
             own = own + rows

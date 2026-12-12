@@ -482,8 +482,8 @@ END:VEVENT
         )
         assert len(events) == 2000 and truncated
 
-    def test_a_cache_that_no_longer_parses_reads_as_no_events(self):
-        assert ics.expand(HTML, datetime(2026, 1, 1), datetime(2027, 1, 1)) == ([], False)
+    def test_a_cache_that_no_longer_parses_reads_as_no_events_and_cut(self):
+        assert ics.expand(HTML, datetime(2026, 1, 1), datetime(2027, 1, 1)) == ([], True)
 
     def test_a_cancelled_occurrence_is_left_out(self):
         raw = _vcal("""
@@ -650,6 +650,163 @@ END:VEVENT
         assert [(e.uid, e.recurring) for e in events] == [
             ("once@example", False), ("weekly@example", True), ("instance@example", True)]
 
+    @staticmethod
+    def _daily(dtstart: str, uid: str = "old@example") -> str:
+        return f"""
+BEGIN:VEVENT
+UID:{uid}
+DTSTAMP:20261001T000000Z
+DTSTART{dtstart}
+DURATION:PT30M
+RRULE:FREQ=DAILY
+SUMMARY:Daily
+END:VEVENT
+"""
+
+    _DAY = (datetime(2026, 12, 11, tzinfo=timezone.utc), datetime(2026, 12, 12, tzinfo=timezone.utc))
+
+    def test_a_series_from_year_one_is_cut_rather_than_walked(self):
+        """#1272: 739,960 skipped occurrences took 1.5 s per listing."""
+        events, truncated = ics.expand(_vcal(self._daily(":00010101T090000Z")), *self._DAY)
+        assert events == [] and truncated
+
+    def test_a_daily_series_from_1900_still_lists(self):
+        events, truncated = ics.expand(_vcal(self._daily(":19000101T090000Z")), *self._DAY)
+        assert [e.start for e in events] == [datetime(2026, 12, 11, 9, 0)] and not truncated
+
+    def test_a_series_past_the_walk_budget_leaves_the_others_listed(self):
+        raw = _vcal(self._daily(":20260101T100000Z", uid="newer@example")
+                    + self._daily(":20250101T090000Z", uid="older@example")
+                    + self._daily(":20261211T110000Z", uid="starts-today@example") + """
+BEGIN:VEVENT
+UID:once@example
+DTSTAMP:20261001T000000Z
+DTSTART:20261211T120000Z
+DURATION:PT30M
+SUMMARY:Once
+END:VEVENT
+""")
+        events, truncated = ics.expand(raw, *self._DAY, walk=ics.WalkBudget(400))
+        assert [e.uid for e in events] == ["newer@example", "starts-today@example", "once@example"]
+        assert truncated
+
+    def test_a_cut_is_charged_what_it_walked(self):
+        walk = ics.WalkBudget(400)
+        ics.expand(_vcal(self._daily(":20250101T090000Z")), *self._DAY, walk=walk)
+        assert walk.remaining == 0
+        assert ics.expand(_vcal(self._daily(":20261210T090000Z")), *self._DAY, walk=walk) == ([], True)
+
+    def test_one_series_past_its_own_cap_leaves_the_listing_budget_to_the_rest(self, monkeypatch):
+        monkeypatch.setattr(ics, "MAX_WALKED_PER_SERIES", 400)
+        walk = ics.WalkBudget(1000)
+        raw = _vcal(self._daily(":20250101T090000Z", uid="older@example")
+                    + self._daily(":20260101T100000Z", uid="newer@example"))
+        events, truncated = ics.expand(raw, *self._DAY, walk=walk)
+        assert [e.uid for e in events] == ["newer@example"] and truncated
+        assert walk.remaining == 1000 - 401 - 344
+
+    def test_one_walk_budget_spans_several_bodies(self):
+        walk = ics.WalkBudget(400)
+        first, first_cut = ics.expand(_vcal(self._daily(":20260101T090000Z")), *self._DAY, walk=walk)
+        second, second_cut = ics.expand(_vcal(self._daily(":20260101T090000Z")), *self._DAY, walk=walk)
+        assert (len(first), first_cut) == (1, False)
+        assert (second, second_cut) == ([], True)
+
+    def test_an_all_day_series_counts_its_dates_against_the_budget(self):
+        raw = _vcal(self._daily(";VALUE=DATE:20260101"))
+        assert ics.expand(raw, *self._DAY, walk=ics.WalkBudget(300)) == ([], True)
+        events, truncated = ics.expand(raw, *self._DAY, walk=ics.WalkBudget(400))
+        assert len(events) == 1 and not truncated
+
+    def test_a_long_window_walks_an_old_series_once(self):
+        """The library's `after()` re-walked the history once per step: 16 s for 400 days."""
+        import time
+
+        first = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        raw = _vcal(self._daily(":19000101T090000Z")
+                    + self._daily(":20260101T000000Z", uid="hourly@example").replace("DAILY", "HOURLY"))
+        began = time.monotonic()
+        events, truncated = ics.expand(raw, first, first + timedelta(days=31))
+        assert time.monotonic() - began < 4
+        assert not truncated
+        assert len([e for e in events if e.uid == "old@example"]) == 31
+        events, truncated = ics.expand(_vcal(self._daily(":19000101T090000Z")),
+                                       first, first + timedelta(days=400))
+        assert len(events) == 400 and not truncated
+        assert time.monotonic() - began < 8
+
+    def test_a_dense_window_is_listed_in_order_and_cut_at_the_limit(self):
+        raw = _vcal(self._daily(":20261211T120000Z", uid="noon@example") + """
+BEGIN:VEVENT
+UID:fast@example
+DTSTAMP:20261001T000000Z
+DTSTART:20261211T000000Z
+DURATION:PT1S
+RRULE:FREQ=SECONDLY
+SUMMARY:tick
+END:VEVENT
+""")
+        events, truncated = ics.expand(raw, self._DAY[0], self._DAY[0] + timedelta(days=31), limit=50)
+        assert truncated and len(events) == 50
+        assert [e.start for e in events] == [datetime(2026, 12, 11, 0, 0, s) for s in range(50)]
+
+    def test_a_rule_that_ended_before_its_start_lists_nothing(self):
+        raw = _vcal("""
+BEGIN:VEVENT
+UID:ended@example
+DTSTAMP:20261001T000000Z
+DTSTART:20261211T090000Z
+DURATION:PT30M
+RRULE:FREQ=DAILY;UNTIL=20261201T000000Z
+RDATE:20261211T150000Z
+SUMMARY:Deleted from here on
+END:VEVENT
+""")
+        events, _ = ics.expand(raw, *self._DAY)
+        assert [e.start for e in events] == [datetime(2026, 12, 11, 15, 0)]
+
+    def test_overrides_carrying_a_rule_are_not_counted(self):
+        overrides = "".join(f"""
+BEGIN:VEVENT
+UID:o@example
+DTSTAMP:20261001T000000Z
+RECURRENCE-ID:200001{day:02d}T090000Z
+DTSTART:200001{day:02d}T100000Z
+DURATION:PT30M
+RRULE:FREQ=DAILY
+SUMMARY:Moved
+END:VEVENT
+""" for day in range(4, 25))
+        raw = _vcal(self._daily(":20000103T090000Z", uid="o@example") + overrides)
+        events, truncated = ics.expand(raw, *self._DAY, walk=ics.WalkBudget(20_000))
+        assert [e.uid for e in events] == ["o@example"] and not truncated
+
+    def test_a_rule_matching_no_date_is_dropped_and_its_start_still_lists(self):
+        import recurring_ical_events
+
+        raw = _vcal("""
+BEGIN:VEVENT
+UID:never@example
+DTSTAMP:20261001T000000Z
+DTSTART:20261211T090000Z
+DURATION:PT30M
+RRULE:FREQ=YEARLY;BYMONTH=4;BYMONTHDAY=31
+SUMMARY:Never again
+END:VEVENT
+""")
+        handed = []
+        real_of = recurring_ical_events.of
+
+        def spy(calendar, **kwargs):
+            handed.append([c.get("RRULE") for c in calendar.walk("VEVENT")])
+            return real_of(calendar, **kwargs)
+
+        with mock.patch.object(recurring_ical_events, "of", spy):
+            events, truncated = ics.expand(raw, *self._DAY)
+        assert handed == [[None]]
+        assert [(e.start, e.recurring) for e in events] == [(datetime(2026, 12, 11, 9, 0), True)]
+        assert not truncated
+
     def test_recurring_reaches_the_skill_row(self):
         from istota.skills.calendar import _feed_event_dict
 
@@ -679,3 +836,285 @@ END:VEVENT
     assert summary.count("[END UNTRUSTED CALENDAR FEED]") == 1
     assert summary.endswith("[END UNTRUSTED CALENDAR FEED]")
     assert MARKER_REDACTION in summary
+
+
+FEED_TZID = "Customized Time Zone (feed test)"
+
+
+def custom_zone_feed(offset: str, uid: str) -> bytes:
+    """An Outlook-style feed whose zone TZID no zone database knows, at ``offset``."""
+    return _vcal(f"""
+BEGIN:VTIMEZONE
+TZID:{FEED_TZID}
+BEGIN:STANDARD
+DTSTART:16010101T000000
+TZOFFSETFROM:{offset}
+TZOFFSETTO:{offset}
+END:STANDARD
+END:VTIMEZONE
+BEGIN:VEVENT
+UID:{uid}
+DTSTAMP:20261001T000000Z
+DTSTART;TZID={FEED_TZID}:20261207T090000
+DTEND;TZID={FEED_TZID}:20261207T093000
+RRULE:FREQ=WEEKLY
+SUMMARY:Standup
+END:VEVENT
+""")
+
+
+class TestFeedGuards:
+    """#1271: the invitation path's guards, applied to every body `expand` reads."""
+
+    DAY = (datetime(2026, 12, 14, tzinfo=timezone.utc), datetime(2026, 12, 15, tzinfo=timezone.utc))
+
+    def test_an_override_whose_recurrence_id_does_not_parse_is_dropped(self):
+        raw = _vcal("""
+BEGIN:VEVENT
+UID:weekly@example
+DTSTAMP:20261001T000000Z
+DTSTART:20261207T090000Z
+DTEND:20261207T093000Z
+RRULE:FREQ=WEEKLY
+SUMMARY:Standup
+END:VEVENT
+BEGIN:VEVENT
+UID:weekly@example
+DTSTAMP:20261002T000000Z
+SEQUENCE:1
+RECURRENCE-ID:junk
+DTSTART:20261214T150000Z
+DTEND:20261214T153000Z
+SUMMARY:Moved
+END:VEVENT
+""")
+        events, _ = ics.expand(raw, *self.DAY)
+        assert [(e.start, e.summary) for e in events] == [(datetime(2026, 12, 14, 9, 0), "Standup")]
+
+    def test_two_feeds_with_one_custom_tzid_list_at_their_own_times(self):
+        utc = ZoneInfo("UTC")
+        listed = {}
+        for offset in ("+0100", "-0800", "+0100"):
+            events, _ = ics.expand(custom_zone_feed(offset, f"{offset}@example"), *self.DAY, display_zone=utc)
+            listed.setdefault(offset, []).append([e.start for e in events])
+        assert listed == {"+0100": [[datetime(2026, 12, 14, 8, 0)]] * 2,
+                          "-0800": [[datetime(2026, 12, 14, 17, 0)]]}
+
+    def test_a_custom_zone_is_named_by_its_offset(self):
+        berlin, _ = ics.expand(custom_zone_feed("+0100", "a@example"), *self.DAY)
+        seattle, _ = ics.expand(custom_zone_feed("-0800", "b@example"), *self.DAY)
+        assert [(e.start, e.timezone) for e in berlin + seattle] == [
+            (datetime(2026, 12, 14, 9, 0), "UTC+01:00"), (datetime(2026, 12, 14, 9, 0), "UTC-08:00")]
+
+    def test_a_calendar_with_only_public_zones_is_not_parsed_again(self):
+        calendar = ics._parse(FASTMAIL)
+        assert ics.private_zones(calendar) is calendar
+
+    def test_a_sub_daily_feed_rule_is_kept(self):
+        raw = _vcal("""
+BEGIN:VEVENT
+UID:hourly@example
+DTSTAMP:20261001T000000Z
+DTSTART:20261214T000000Z
+DURATION:PT5M
+RRULE:FREQ=HOURLY
+SUMMARY:Ping
+END:VEVENT
+""")
+        events, truncated = ics.expand(raw, *self.DAY)
+        assert len(events) == 24 and not truncated
+
+    @pytest.mark.parametrize("freq", ["MINUTELY", "SECONDLY"])
+    def test_a_dense_feed_rule_from_years_back_ends_the_listing_promptly(self, freq):
+        """It took 9 s (MINUTELY) and did not finish in 90 s (SECONDLY) during #1166's review."""
+        import time
+
+        raw = _vcal(f"""
+BEGIN:VEVENT
+UID:dense@example
+DTSTAMP:20261001T000000Z
+DTSTART:20200101T000000Z
+DURATION:PT1S
+RRULE:FREQ={freq}
+SUMMARY:tick
+END:VEVENT
+""")
+        began = time.monotonic()
+        assert ics.expand(raw, *self.DAY) == ([], True)
+        assert time.monotonic() - began < 4
+
+
+def _walk_starts(monkeypatch) -> list[int]:
+    """The DTSTART year of every dateutil walk begun while it is installed."""
+    from dateutil import rrule
+
+    years: list[int] = []
+    real_iter = rrule.rrule._iter
+
+    def spy(self):
+        years.append(self._dtstart.year)
+        return real_iter(self)
+
+    monkeypatch.setattr(rrule.rrule, "_iter", spy)
+    return years
+
+
+def _series(rrule: str, *, uid: str = "never@example", dtstart: str = "20200101T090000Z") -> str:
+    return f"""
+BEGIN:VEVENT
+UID:{uid}
+DTSTAMP:20261001T000000Z
+DTSTART:{dtstart}
+DURATION:PT30M
+RRULE:{rrule}
+SUMMARY:Rare
+END:VEVENT
+"""
+
+
+class TestRulesMatchingNoDate:
+    """#1274: dateutil walks a rule that never yields to year 9999, and nothing can stop it."""
+
+    DAY = (datetime(2026, 12, 14, tzinfo=timezone.utc), datetime(2026, 12, 15, tzinfo=timezone.utc))
+
+    @pytest.mark.parametrize("rule", [
+        "FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=30",
+        "FREQ=DAILY;BYMONTH=2;BYMONTHDAY=30",
+        "FREQ=HOURLY;BYMONTH=4;BYMONTHDAY=31",
+        "FREQ=MONTHLY;BYDAY=MO;BYSETPOS=6",
+        "FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=30;UNTIL=24200101T000000Z",
+        "FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=30;COUNT=3",
+        "FREQ=YEARLY;INTERVAL=4;BYMONTH=2;BYMONTHDAY=29",
+    ])
+    def test_it_is_never_walked_from_its_start(self, monkeypatch, rule):
+        """2 to 5 s per listing from 2021; UNTIL and COUNT do not stop a walk that yields nothing."""
+        import recurring_ical_events
+
+        handed = []
+        real_of = recurring_ical_events.of
+
+        def spy(calendar, **kwargs):
+            handed.append([c.get("RRULE") for c in calendar.walk("VEVENT")])
+            return real_of(calendar, **kwargs)
+
+        starts = _walk_starts(monkeypatch)
+        raw = _vcal(_series(rule, dtstart="20210101T090000Z"))
+        with mock.patch.object(recurring_ical_events, "of", spy):
+            assert ics.expand(raw, *self.DAY) == ([], False)
+        assert handed == [[None]]
+        assert starts and min(starts) > 9000
+
+    @pytest.mark.parametrize(("rule", "day"), [
+        ("FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=29", date(2028, 2, 29)),
+        ("FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=29;BYDAY=MO", date(2044, 2, 29)),
+        ("FREQ=YEARLY;INTERVAL=4;BYMONTH=2;BYMONTHDAY=29", date(2024, 2, 29)),
+        ("FREQ=WEEKLY;INTERVAL=3;BYDAY=TU;BYMONTH=2;BYMONTHDAY=29", date(2028, 2, 29)),
+    ])
+    def test_a_rare_rule_is_kept(self, rule, day):
+        start = datetime.combine(day, datetime.min.time(), tzinfo=timezone.utc)
+        events, truncated = ics.expand(_vcal(_series(rule)), start, start + timedelta(days=1))
+        assert [(e.start, e.recurring) for e in events] == [(datetime.combine(day, datetime.min.time()).replace(hour=9), True)]
+        assert not truncated
+
+    @pytest.mark.parametrize("rule", [
+        "FREQ=HOURLY;BYSETPOS=2", "FREQ=MINUTELY;BYSETPOS=-2", "FREQ=SECONDLY;BYSETPOS=2,3",
+        "FREQ=HOURLY;BYMINUTE=0,30;BYSETPOS=3",
+    ])
+    def test_a_sub_daily_position_past_its_period_is_decided_without_a_walk(self, monkeypatch, rule):
+        """One candidate an hour, walked over 400 years, took 13 s for HOURLY and longer below it."""
+        starts = _walk_starts(monkeypatch)
+        assert ics.expand(_vcal(_series(rule, dtstart="20210101T090000Z")), *self.DAY) == ([], False)
+        assert starts == []
+
+    def test_a_sub_daily_position_inside_its_period_is_kept(self):
+        raw = _vcal(_series("FREQ=HOURLY;BYMINUTE=0,30;BYSETPOS=2", dtstart="20261214T090000Z"))
+        events, _ = ics.expand(raw, *self.DAY)
+        assert [(e.start.hour, e.start.minute) for e in events][:3] == [(9, 0), (9, 30), (10, 30)]
+
+    def test_a_listing_checks_only_so_many(self, monkeypatch):
+        """Each such rule costs a walk of one Gregorian cycle, so their number is what bounds a listing."""
+        starts = _walk_starts(monkeypatch)
+        rules = "".join(_series("FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=30", uid=f"never-{n}@example")
+                        for n in range(10))
+        once = """
+BEGIN:VEVENT
+UID:once@example
+DTSTAMP:20261001T000000Z
+DTSTART:20261214T150000Z
+DURATION:PT30M
+SUMMARY:Once
+END:VEVENT
+"""
+        raw = _vcal(rules + _series("FREQ=DAILY", uid="daily@example", dtstart="20261214T120000Z") + once)
+        events, truncated = ics.expand(raw, *self.DAY)
+        assert len(starts) == ics.MAX_BARREN_RULES
+        assert [e.uid for e in events] == ["once@example"] and truncated
+
+    def test_one_listing_shares_the_allowance_across_bodies(self):
+        walk = ics.WalkBudget(barren_left=1)
+        barren = _vcal(_series("FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=30"))
+        assert ics.expand(barren, *self.DAY, walk=walk) == ([], False)
+        assert walk.barren_left == 0 and walk.remaining == ics.MAX_WALKED
+        assert ics.expand(barren, *self.DAY, walk=walk) == ([], True)
+
+
+class TestUnreadComponents:
+    """#1275: icalendar parses everything but a VEVENT strictly, so one bad VALARM hid a whole feed."""
+
+    DAY = (datetime(2026, 12, 14, tzinfo=timezone.utc), datetime(2026, 12, 15, tzinfo=timezone.utc))
+
+    @staticmethod
+    def _two_events(extra: str) -> bytes:
+        return _vcal(f"""
+BEGIN:VEVENT
+UID:plain@example
+DTSTAMP:20261001T000000Z
+DTSTART:20261214T090000Z
+DTEND:20261214T093000Z
+SUMMARY:Plain
+END:VEVENT
+BEGIN:VEVENT
+UID:alarmed@example
+DTSTAMP:20261001T000000Z
+DTSTART:20261214T100000Z
+DTEND:20261214T103000Z
+SUMMARY:Alarmed
+{extra}
+END:VEVENT
+""")
+
+    @pytest.mark.parametrize("alarm", [
+        "BEGIN:VALARM\nACTION:DISPLAY\nTRIGGER:junk\nEND:VALARM",
+        "BEGIN:VAL\n ARM\nACTION:DISPLAY\nTRIGGER:-PT15X\nEND:VALARM",
+        "BEGIN:VALARM\nACTION:DISPLAY\nTRIGGER:junk\nBEGIN:X-NESTED\nEND:X-NESTED\nEND:VALARM",
+    ])
+    def test_an_unreadable_alarm_hides_nothing(self, alarm):
+        raw = self._two_events(alarm)
+        events, truncated = ics.expand(raw, *self.DAY)
+        assert [e.summary for e in events] == ["Plain", "Alarmed"] and not truncated
+        assert ics.validate_feed(raw).name is None
+
+    def test_an_unreadable_todo_hides_nothing(self):
+        raw = self._two_events("") .replace(b"END:VCALENDAR", b"BEGIN:VTODO\r\nUID:t@example\r\n"
+                                                               b"DUE:junk\r\nEND:VTODO\r\nEND:VCALENDAR")
+        events, _ = ics.expand(raw, *self.DAY)
+        assert [e.summary for e in events] == ["Plain", "Alarmed"]
+
+    def test_an_event_whose_start_does_not_parse_hides_nothing(self):
+        """icalendar drops the DTSTART, and the expansion library then refused the whole body."""
+        raw = self._two_events("").replace(b"DTSTART:20261214T100000Z", b"DTSTART:junk")
+        events, truncated = ics.expand(raw, *self.DAY)
+        assert [e.summary for e in events] == ["Plain"] and not truncated
+
+    def test_a_zone_is_still_read(self):
+        events, _ = ics.expand(FASTMAIL, datetime(2026, 10, 26, tzinfo=timezone.utc),
+                               datetime(2026, 10, 27, tzinfo=timezone.utc))
+        assert events and events[0].timezone == "America/New_York"
+
+    def test_a_body_that_still_does_not_parse_reads_as_cut(self):
+        """Not empty and complete: the listing has to say something was left out."""
+        raw = self._two_events("").replace(b"BEGIN:VEVENT", b"BEGIN:VTIMEZONE\r\nTZID:Broken\r\n"
+                                           b"BEGIN:STANDARD\r\nDTSTART:19701025T030000\r\n"
+                                           b"TZOFFSETFROM:junk\r\nTZOFFSETTO:+0100\r\nEND:STANDARD\r\n"
+                                           b"END:VTIMEZONE\r\nBEGIN:VEVENT", 1)
+        assert ics.expand(raw, *self.DAY) == ([], True)
