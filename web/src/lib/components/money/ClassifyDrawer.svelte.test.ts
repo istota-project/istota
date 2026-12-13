@@ -87,15 +87,18 @@ function mount() {
   return screen.getByRole('dialog', { name: 'Classify transaction' });
 }
 
-async function pick(dialog: HTMLElement, name: RegExp, option: string) {
-  const trigger = within(dialog).getByRole('button', { name });
-  await fireEvent.pointerDown(trigger, { pointerType: 'mouse', button: 0 });
-  await fireEvent.pointerUp(trigger, { pointerType: 'mouse', button: 0 });
-  await fireEvent.click(trigger);
-  const choice = await screen.findByRole('option', { name: option });
-  await fireEvent.pointerUp(choice, { pointerType: 'mouse', button: 0 });
-  await fireEvent.click(choice);
+function categoryField(dialog: HTMLElement): HTMLInputElement {
+  return within(dialog).getByRole('combobox', { name: /^Category/ }) as HTMLInputElement;
 }
+
+async function pickCategory(dialog: HTMLElement, typed: string, option: string) {
+  const input = categoryField(dialog);
+  await fireEvent.focus(input);
+  await fireEvent.input(input, { target: { value: typed } });
+  await fireEvent.mouseDown(await screen.findByRole('option', { name: option }));
+}
+
+const optionNames = () => screen.getAllByRole('option').map((o) => (o.textContent ?? '').trim());
 
 describe('ClassifyDrawer', () => {
   it('says which ledgers the transaction is in now, and follows a Book into', async () => {
@@ -162,7 +165,7 @@ describe('ClassifyDrawer', () => {
     await fireEvent.input(within(dialog).getByLabelText(/Payee/), {
       target: { value: 'Codehost' },
     });
-    await pick(dialog, /^Category/, 'Business › Software');
+    await pickCategory(dialog, 'soft', 'Business › Software');
     await waitFor(() =>
       expect(within(dialog).getByText(/"Codehost"/).textContent).toContain(
         'Expenses:Business:Software',
@@ -173,6 +176,36 @@ describe('ClassifyDrawer', () => {
       category_id: 12,
     });
     expect(within(dialog).getByText('rewritten')).toBeTruthy();
+  });
+
+  it('searches the categories by typing, and leaving the field keeps a real one', async () => {
+    const dialog = mount();
+    const input = categoryField(dialog);
+    expect(input.value).toBe('Food › Groceries');
+    await fireEvent.focus(input);
+    expect(optionNames()).toEqual([
+      'No category',
+      'Food › Groceries',
+      'Business › Software',
+      'Income › Salary',
+      'New category…',
+    ]);
+
+    await fireEvent.input(input, { target: { value: 'busi soft' } });
+    expect(optionNames()).toEqual(['Business › Software', 'New category…']);
+    await fireEvent.input(input, { target: { value: 'income:sal' } });
+    expect(optionNames()).toEqual(['Income › Salary', 'New category…']);
+
+    await fireEvent.input(input, { target: { value: 'nothing like it' } });
+    await fireEvent.blur(input);
+    expect(input.value).toBe('Food › Groceries');
+
+    await fireEvent.input(input, { target: { value: 'income › salary' } });
+    await fireEvent.blur(input);
+    await waitFor(() =>
+      expect(previewImportedTransaction).toHaveBeenLastCalledWith(41, { category_id: 22 }),
+    );
+    expect(input.value).toBe('Income › Salary');
   });
 
   it('sends only what changed, and hands the saved row back', async () => {

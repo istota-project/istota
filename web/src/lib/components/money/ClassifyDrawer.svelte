@@ -9,7 +9,6 @@
     FormModal,
     Input,
     MultiSelect,
-    Select,
     type SelectOption,
   } from '@minot/ui';
   import { createDraft } from '@minot/ui/ui/draft.svelte';
@@ -29,14 +28,10 @@
     type ReclassifyPreview,
     type Tag,
   } from '$lib/money/api';
-  import {
-    NEW_CATEGORY,
-    categorySelectOptions,
-    fieldError,
-    groupNames,
-  } from '$lib/money/categories';
+  import { fieldError, groupNames } from '$lib/money/categories';
   import { heldReasonText } from '$lib/money/review';
   import CategoryForm from './CategoryForm.svelte';
+  import CategoryPicker from './CategoryPicker.svelte';
 
   /**
    * Change one imported transaction's classification: payee, category, tags,
@@ -125,9 +120,6 @@
   let booking: string | null = $state(null);
   const previews = latest();
 
-  const categoryOptions = $derived(
-    categorySelectOptions(localCategories, { selectedId: draft.value.category_id }),
-  );
   const tagOptions = $derived.by((): SelectOption[] =>
     tags
       .filter((t) => !t.archived || draft.value.tags.includes(t.name))
@@ -191,14 +183,6 @@
         });
       }
     }
-  }
-
-  function setCategory(value: string) {
-    if (value === NEW_CATEGORY) {
-      creatingCategory = true;
-      return;
-    }
-    draft.value.category_id = value === '' ? null : Number(value);
   }
 
   async function saveCategory(input: CategoryInput) {
@@ -317,11 +301,12 @@
 
     <Field label="Category" optional wide error={errors.category_id}>
       <div class="fill">
-        <Select
-          value={draft.value.category_id === null ? '' : String(draft.value.category_id)}
-          options={categoryOptions}
-          onValueChange={setCategory}
-          fullWidth
+        <CategoryPicker
+          categories={localCategories}
+          selectedId={draft.value.category_id}
+          invalid={!!errors.category_id}
+          onChange={(id) => (draft.value.category_id = id)}
+          onNew={() => (creatingCategory = true)}
         />
       </div>
     </Field>

@@ -61,6 +61,31 @@ def test_extracted_query_preserves_route_rows(ledger, params, ids):
         assert client.get("/transactions?filter=[").status_code == 500
 
 
+def test_route_rows_carry_tags_as_a_list(ledger):
+    with ledger.open("a") as file:
+        file.write(
+            '\n2024-03-02 * "Acme" "Beans" #work #trip-2024\n'
+            '  id: "txn-beans"\n'
+            '  Expenses:Food:Coffee   9.00 USD\n'
+            '  Assets:Bank:Checking\n'
+        )
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[require_auth] = lambda: {"username": "alice"}
+    app.dependency_overrides[get_user_config] = lambda: UserContext(
+        data_dir=ledger.parent, ledgers=[{"name": "main", "path": ledger}],
+    )
+    with TestClient(app) as client:
+        rows = client.get("/transactions").json()["transactions"]
+    tags = {row["id"]: row["tags"] for row in rows}
+    assert tags == {
+        "txn-beans": ["trip-2024", "work"],
+        "txn-refill": ["work"],
+        "txn-pay": [],
+        "txn-coffee": [],
+    }
+
+
 def test_exact_account_matches_only_that_account_and_its_subtree(tmp_path):
     ledger = tmp_path / "main.beancount"
     ledger.write_text(

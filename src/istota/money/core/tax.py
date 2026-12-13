@@ -1209,7 +1209,7 @@ def query_se_income(
         # disjunction would be a BQL syntax error.
         if not patterns:
             return Decimal(0)
-        # Anchor with ^ to avoid matching e.g. Assets:SK-Income-Fidelity. The
+        # Anchor with ^ to avoid matching e.g. Assets:Joint-Checking-Fidelity. The
         # group holds the anchor over an alternation in a pattern.
         matches = " OR ".join(
             f"account ~ {bql_regex('^(?:' + acct + ')')}" for acct in patterns

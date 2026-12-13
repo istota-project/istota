@@ -180,7 +180,7 @@
       <Field
         label="Amount"
         layout="compact"
-        description="Negative for money out."
+        hint="Negative for money out."
         error={fieldErrors.amount}
       >
         <Input
