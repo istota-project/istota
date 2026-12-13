@@ -1,5 +1,12 @@
 import type { SelectOption } from '@minot/ui';
-import { ApiError, type AccountRow, type Category, type CategoryKind, type TagColor } from './api';
+import {
+  ApiError,
+  type AccountRow,
+  type Category,
+  type CategoryKind,
+  type Tag,
+  type TagColor,
+} from './api';
 
 /**
  * Pure helpers for the Categories settings section.
@@ -32,6 +39,12 @@ export const TAG_COLOR_OPTIONS: { value: TagColor; label: string }[] = [
   { value: 'info', label: 'Blue' },
   { value: 'partial', label: 'Purple' },
 ];
+
+/** A tag's configured colour, by name as a rule or a ledger entry spells it; an unknown one is grey. */
+export function tagColor(tags: readonly Pick<Tag, 'name' | 'color'>[], name: string): TagColor {
+  const wanted = name.toLowerCase();
+  return tags.find((t) => t.name === wanted)?.color ?? 'neutral';
+}
 
 const LABEL_SEPARATOR = ' › ';
 const KIND_ROOTS: Partial<Record<CategoryKind, string>> = { expense: 'Expenses', income: 'Income' };

@@ -11,6 +11,7 @@ import type {
   TransactionRule,
   TransactionRuleInput,
 } from './api';
+import { tagColor } from './categories';
 
 /**
  * Transaction rules v2 for the Transactions settings section: the vocabulary,
@@ -208,7 +209,7 @@ export function describeAction(
           label: '',
           value: `#${name}`,
           style: 'tag',
-          color: tags.find((t) => t.name === name.toLowerCase())?.color ?? 'neutral',
+          color: tagColor(tags, name),
         }),
       );
     case 'skip':

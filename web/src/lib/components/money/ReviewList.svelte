@@ -11,7 +11,8 @@
     ToggleGroup,
     type KebabItem,
   } from '@minot/ui';
-  import type { DuplicateDecision, ImportedTransaction } from '$lib/money/api';
+  import type { DuplicateDecision, ImportedTransaction, Tag } from '$lib/money/api';
+  import { tagColor } from '$lib/money/categories';
   import {
     SELECTABLE_GROUPS,
     acceptBooks,
@@ -58,6 +59,8 @@
     groupExtra?: Snippet<[ReviewGroup]>;
     /** Category id → kind, which colours the category chip. */
     categoryKinds?: Record<number, string>;
+    /** The configured tags, which colour each tag badge. */
+    tags?: Tag[];
   }
 
   let {
@@ -74,6 +77,7 @@
     onRemove,
     groupExtra,
     categoryKinds = {},
+    tags = [],
   }: Props = $props();
 
   const groups = $derived(groupReviewRows(rows));
@@ -347,7 +351,8 @@
                       >{label.split(' › ').at(-1)}</span
                     >
                     {#each row.tags as tag (tag)}
-                      <Badge size="sm" tone="subtle" uppercase={false}>#{tag}</Badge>
+                      <Badge size="sm" variant={tagColor(tags, tag)} uppercase={false}>#{tag}</Badge
+                      >
                     {/each}
                   </span>
                   {#if sourceCategory(row)}<span class="detail">{sourceCategory(row)}</span>{/if}

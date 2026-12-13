@@ -35,6 +35,7 @@
     type KebabItem,
   } from '@minot/ui';
   import { notifyError, notifySuccess } from '@minot/ui/stores/notices';
+  import { tagColor } from '$lib/money/categories';
   import ClassifyDrawer from '$lib/components/money/ClassifyDrawer.svelte';
   import TransactionForm from '$lib/components/money/TransactionForm.svelte';
   import PaymentLinkDialog from '$lib/components/money/PaymentLinkDialog.svelte';
@@ -98,6 +99,12 @@
   // row, and what the dialog picks from, read when it is first opened.
   let classifying: ImportedTransaction | null = $state(null);
   let pickLists: { categories: Category[]; tags: Tag[]; ledgers: string[] } | null = $state(null);
+
+  // The configured tags, read once for the badges' colours; without them every badge is grey.
+  let tagList: Tag[] = $state([]);
+  getTags()
+    .then((resp) => (tagList = resp.tags))
+    .catch(() => {});
 
   async function openClassify(importedId: number) {
     try {
@@ -370,7 +377,9 @@
                 <span class="txn-narration">Paid {txn.paid_invoice}</span>
               {/if}
               {#each txn.tags ?? [] as tag (tag)}
-                <Badge size="sm" tone="subtle" uppercase={false} class="txn-tag">{tag}</Badge>
+                <Badge size="sm" variant={tagColor(tagList, tag)} uppercase={false} class="txn-tag"
+                  >{tag}</Badge
+                >
               {/each}
             </div>
             <button

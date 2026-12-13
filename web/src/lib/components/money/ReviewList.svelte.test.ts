@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte';
 import ReviewList from './ReviewList.svelte';
-import { importedRow } from './reviewFixtures';
+import { REVIEW_TAGS, importedRow } from './reviewFixtures';
 
 const ROWS = [
   importedRow({
@@ -217,11 +217,16 @@ describe('ReviewList', () => {
       importedRow({ id: 32, description: 'EXAMPLE KIOSK', review_flags: ['uncategorized'] }),
       importedRow({ id: 33, description: 'EXAMPLE SKIPPED', review_flags: ['model'], skip: true }),
     ];
-    render(ReviewList, { rows, categoryKinds: { 22: 'income' }, ...handlers });
+    render(ReviewList, {
+      rows,
+      categoryKinds: { 22: 'income' },
+      tags: [{ ...REVIEW_TAGS[0], name: 'business', color: 'success' }],
+      ...handlers,
+    });
     const chip = screen.getByText('Salary');
     expect(chip.getAttribute('title')).toBe('Income › Salary');
     expect(chip.classList.contains('tone-income')).toBe(true);
-    expect(screen.getByText('#business')).toBeTruthy();
+    expect(screen.getByText('#business').classList.contains('badge-success')).toBe(true);
     expect(screen.getAllByText('Fidelity: Food & Dining › Groceries')).toHaveLength(3);
     expect(screen.getByText('No category').classList.contains('tone-none')).toBe(true);
     expect(screen.getByText('Not imported').classList.contains('tone-skipped')).toBe(true);

@@ -198,6 +198,14 @@ describe('transaction tags', () => {
     const untagged = screen.getByText('Hand entry').closest('.record-row') as HTMLElement;
     expect(untagged.querySelectorAll('.txn-tag')).toHaveLength(0);
   });
+
+  it('draws a tag in its configured colour, and an unknown one grey', async () => {
+    mount();
+    const tagged = (await screen.findByText('Corner Grocer')).closest('.record-row') as HTMLElement;
+    const [business, trip] = Array.from(tagged.querySelectorAll('.txn-tag'));
+    await waitFor(() => expect(business.classList.contains('badge-info')).toBe(true));
+    expect(trip.classList.contains('badge-neutral')).toBe(true);
+  });
 });
 
 describe('invoice payments', () => {

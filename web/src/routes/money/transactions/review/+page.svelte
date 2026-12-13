@@ -365,6 +365,7 @@
       {rows}
       {busy}
       {categoryKinds}
+      {tags}
       bind:selected
       onAccept={accept}
       onChange={(row) => (classifying = row)}

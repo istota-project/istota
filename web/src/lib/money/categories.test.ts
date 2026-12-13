@@ -10,6 +10,7 @@ import {
   groupCategories,
   groupNames,
   importCandidates,
+  tagColor,
   suggestAccount,
 } from './categories';
 
@@ -165,5 +166,15 @@ describe('fieldError', () => {
     expect(fieldError(new ApiError(400, { error: 'bad body' }))).toBeNull();
     expect(fieldError(new ApiError(409, { error: 'used by 2 rules', field: 'name' }))).toBeNull();
     expect(fieldError(new Error('network'))).toBeNull();
+  });
+});
+
+describe('tagColor', () => {
+  const tags = [{ name: 'business', color: 'info' as const }];
+
+  it('finds a tag by name as a ledger entry spells it, and greys an unknown one', () => {
+    expect(tagColor(tags, 'Business')).toBe('info');
+    expect(tagColor(tags, 'trip-2026')).toBe('neutral');
+    expect(tagColor([], 'business')).toBe('neutral');
   });
 });
