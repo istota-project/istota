@@ -497,7 +497,8 @@ def post_texts(
     carries: the row on web, markdown with absolute links on Talk (none when
     the web UI has no public address), plain text on WhatsApp and SMS. The
     wake's words keep their line breaks and are escaped, never stripped, so
-    nothing a wake wrote becomes a link; the only links are built here.
+    nothing a wake wrote becomes a labelled link, and on web no link at all;
+    Talk still autolinks a bare URL (`.claude/rules/assignments.md`).
     """
     from istota.rooms.surfaces import assurance
     from istota.webui.origin import WEB_UI_BASE_PATH, web_ui_url
