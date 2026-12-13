@@ -20,6 +20,12 @@ one row per object: `handoff:<id>:<action id>` and `report:<id>:<event id>`.
 A pause, a proposal or a budget warning that comes back after the user cleared
 it reopens its row, and a reopen delivers.
 
+**Dismiss is offered on every kind** (`NotificationView.dismissible`,
+ISSUE-1297). The three actions are links, so none of them answers a row, and
+an object-backed row would otherwise stay in the bell until its condition
+cleared, with nothing there to clear it. Dismissing hides the row and changes
+nothing on the assignment.
+
 **What a push may carry** (`.claude/rules/notifications.md`, #638). The title
 names the assignment, which the user set. The body may carry a wake's words (a
 hand-off step, a report, a summary, the evidence for a completion) flattened
@@ -38,8 +44,10 @@ the pointer push as before. The bell row is always written.
 
 Producers: `wakes.finish_wake` (every kind a wake can cause), the pre-wake
 budget pause in `wakes.dispatch_due`, the failed-finish pause, and
-`lifecycle.close --completed`, which writes the `closed` row without alert
-delivery or a post, since the user is in the chat that closed it.
+`lifecycle.close --completed` and the last `item confirm`, which write the
+`closed` row without alert delivery or a post, since the user is in the chat
+that closed it. A last confirmation made during a wake completes at the wake's
+end, later, so that `closed` row is the wake's and is delivered.
 """
 
 from __future__ import annotations
@@ -95,11 +103,24 @@ _SEVERITY = {
     "report": "info",
     "closed": "success",
 }
+#: Each ends with what Dismiss does, since none of the row's actions closes it.
 _STATUS_NOTE = {
-    "handoff": "Clears when you report the step done, on its page or in chat.",
-    "paused": "Clears when the assignment is resumed, topped up or abandoned.",
-    "completion": "Clears when you confirm the completion or say what is missing, on its page or in chat.",
-    "budget_low": "Clears when the budget is topped up or the assignment ends.",
+    "handoff": (
+        "Clears when you report the step done, on its page or in chat. "
+        "Dismiss only hides it here: the step stays open on the assignment's page."
+    ),
+    "paused": (
+        "Clears when the assignment is resumed, topped up or abandoned. "
+        "Dismiss only hides it here: the assignment stays paused."
+    ),
+    "completion": (
+        "Clears when you confirm the completion or say what is missing, on its page or in chat. "
+        "Dismiss only hides it here: the assignment keeps waiting for your answer."
+    ),
+    "budget_low": (
+        "Clears when the budget is topped up or the assignment ends. "
+        "Dismiss only hides it here."
+    ),
 }
 _PAUSE_TEXT = {
     "budget": "Its budget is spent, or too little is left for another wake. Top it up on its page or in chat to resume it, or close or abandon it.",
@@ -625,6 +646,8 @@ class AssignmentResolver:
             severity=row.severity,
             actions=_actions(conn, assignment),
             status_note=_STATUS_NOTE.get(kind),
+            # Every action is a link, so none of them answers the row (ISSUE-1297).
+            dismissible=True,
         )
 
 

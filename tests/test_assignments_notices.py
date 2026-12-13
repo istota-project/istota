@@ -436,6 +436,22 @@ class TestTheViewLinksToTheChatAndTheFolder:
         [chat] = [action for action in _view(config, "handoff").actions if action.id == "open-chat"]
         assert chat.href == f"/chat/r/{home}"
 
+    def test_every_kind_offers_dismiss_and_dismissing_changes_nothing_else(self, config, notify):
+        # ISSUE-1297: the actions are links, so nothing in the bell cleared a hand-off.
+        a = self._handed_off(config)
+        state_before = _get(config, a).state
+        view = _view(config, "handoff")
+        assert view.dismissible is True
+        assert view.to_dict()["dismissible"] is True
+        assert "Dismiss only hides it" in view.status_note
+        with db.get_db(config.db_path) as conn:
+            assert bell.dismiss(conn, view.id, "alice")
+            listed = bell.list_open(config, conn, "alice")[0]
+            [handoff] = store.list_actions(conn, a, status="open")
+        assert view.id not in [item.id for item in listed]
+        assert handoff.status == "open"
+        assert _get(config, a).state == state_before
+
     def test_a_handoff_now_counts_as_needing_action(self, config, notify):
         # The stored row was always actionable; with no actions the view was not.
         self._handed_off(config)

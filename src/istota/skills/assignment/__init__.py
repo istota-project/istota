@@ -441,6 +441,14 @@ def cmd_abandon(ctx: _Ctx, args) -> dict:
     )
 
 
+def cmd_reopen(ctx: _Ctx, args) -> dict:
+    from istota.assignments import lifecycle
+
+    _require_user_turn(ctx)
+    assignment = _resolve(ctx, args.id)
+    return _state_result(ctx, lifecycle.reopen(ctx.conn, ctx.cfg, assignment.id, user_id=ctx.user_id))
+
+
 def cmd_wake(ctx: _Ctx, args) -> dict:
     from istota.assignments import lifecycle
 
@@ -743,6 +751,8 @@ def build_parser() -> argparse.ArgumentParser:
     for name in ("pause", "resume", "wake"):
         p = sub.add_parser(name)
         p.add_argument("id")
+    p = sub.add_parser("reopen", help="Take a completed assignment back to paused")
+    p.add_argument("id")
     p = sub.add_parser("abandon")
     p.add_argument("id")
     p.add_argument("--reason")
@@ -827,6 +837,7 @@ COMMANDS = {
     "pause": cmd_pause,
     "resume": cmd_resume,
     "abandon": cmd_abandon,
+    "reopen": cmd_reopen,
     "wake": cmd_wake,
     "topup": cmd_topup,
     "note": cmd_note,

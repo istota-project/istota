@@ -135,6 +135,10 @@ class NotificationView:
     actions: tuple[NotificationAction, ...] = ()
     link: str | None = None
     status_note: str | None = None
+    # Dismiss beside the actions. The bell offers it only on a row with none,
+    # since an answering action is what closes a row; a source whose actions
+    # are all links, and so answer nothing, sets this (ISSUE-1297).
+    dismissible: bool = False
 
 
 @dataclass(frozen=True)

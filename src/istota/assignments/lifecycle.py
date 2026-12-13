@@ -12,14 +12,22 @@ item or hand-off that is not this assignment's), `bad_state` (with the current
 state), `invalid_input` (an empty or overlong note or report),
 `deadline_passed` and `confirmation_pending` (from `hold_activation`),
 `not_a_wake` (a wake's write on a wake that is not this task's or has ended),
-`not_met` and `items_changed` (from `close --completed` with no proposal), and
-the `CharterError` codes passed through from the checks.
+`not_met`, `items_changed` and `wake_running` (from `close --completed` with no
+proposal), and the `CharterError` codes passed through from the checks.
 
 **The user's own "done" needs no wake** (ISSUE-853). Confirming the last open
 confirmed item, or `close --completed` with no proposal, completes the
 assignment when every mechanical item passes. The checks run before the
 transaction opens (no file I/O under the writer lock), and the transaction
 applies them only to the same done-when list (`validators.items_key`).
+
+**Not while a wake runs** (ISSUE-1297). A wake still writing to the folder
+would land its files in a closed assignment, and the checks recorded at close
+would describe files it then changed. So a last confirmation made during a wake
+waits for it: `wakes._finish` completes the assignment for the user once the
+wake ends, on the checks run then (`wakes.user_completion_pending`).
+`close --completed` with no proposal is refused `wake_running`. `reopen` takes
+a completed assignment back to paused, its ledger and history kept.
 
 Trusted inbox events are written here for what the user did after activation,
 so the next wake sees it. A draft has no wakes yet, and its charter is the
@@ -37,7 +45,8 @@ change while the request is held cancels it (`cancel_held_activation`, from
 shown. There is no clean-turn release.
 
 The system's transitions around a wake (`wake_created`, `pause_for_budget`,
-`wake_ended`, `wake_waits`, `pause_after_wake`, `complete_after_wake`) are here too, so this module stays the one writer of the state;
+`wake_ended`, `wake_waits`, `pause_after_wake`, `complete_after_wake`,
+`complete_for_user_after_wake`) are here too, so this module stays the one writer of the state;
 `wakes` decides when they happen and calls them inside its own transaction.
 """
 
@@ -599,18 +608,35 @@ def _failing(items: list[store.Item], checked: _Checked) -> list[int]:
 
 def _complete_by_user(
     conn: sqlite3.Connection, assignment_id: int, now: str, *, via: str | None,
+    confirmed: tuple[int, ...] = (),
 ) -> None:
-    """→ completed on the user's word: every open confirmed item confirmed."""
+    """→ completed on the user's word: every open confirmed item confirmed.
+
+    The `completed` event names the confirmations this completion rests on,
+    `confirmed`, which is what `reopen` undoes.
+    """
+    confirmed_ids = list(confirmed)
     for item in store.list_items(conn, assignment_id):
         if item.kind == "confirmed" and item.status != "confirmed":
             store.set_item_status(conn, item.id, "confirmed", detail="confirmed at close", checked_at=now)
+            confirmed_ids.append(item.id)
     store.set_state(conn, assignment_id, "completed", reason="user")
     store.update_assignment(conn, assignment_id, next_wake_at=None, closed_at=now)
-    store.insert_event(
-        conn, assignment_id, kind="completed", actor="user", payload={"via": via} if via else None,
-    )
+    payload: dict[str, Any] = {"confirmed": confirmed_ids}
+    if via:
+        payload["via"] = via
+    store.insert_event(conn, assignment_id, kind="completed", actor="user", payload=payload)
     # The bell row only, no alert delivery: the user is in the chat that closed it.
     notices.write_notices(conn, assignment_id, [("closed", None)])
+
+
+def _refuse_while_waking(conn: sqlite3.Connection, assignment: store.Assignment) -> None:
+    if store.running_wake(conn, assignment.id) is not None:
+        raise TransitionError(
+            "wake_running",
+            "a wake is running; complete it once the wake has ended",
+            state=assignment.state,
+        )
 
 
 def close(
@@ -641,7 +667,13 @@ def close(
         now = db.iso_utc_now()
         if _proposal_pending(assignment):
             pass
-        elif completed and assignment.state in CLOSE_EARLY_STATES:
+        elif completed and (assignment.state in CLOSE_EARLY_STATES or assignment.state == "active"):
+            # `active` only to say why: a running wake, not a missing proposal.
+            _refuse_while_waking(conn, assignment)
+            if assignment.state not in CLOSE_EARLY_STATES:
+                raise TransitionError(
+                    "bad_state", "this assignment has not proposed completion", state=assignment.state,
+                )
             items = store.list_items(conn, assignment_id)
             if checked is None or checked.key != validators.items_key(items):
                 raise TransitionError(
@@ -677,6 +709,45 @@ def close(
         return store.get_assignment(conn, assignment_id)
 
 
+def reopen(
+    conn: sqlite3.Connection, cfg: "AssignmentsConfig", assignment_id: int, *, user_id: str,
+) -> store.Assignment:
+    """completed → paused (user), with the same ledger, wakes and folder (ISSUE-1297).
+
+    Paused rather than due, so reopening spends nothing until the user resumes
+    it, and `resume` keeps its own budget check. The confirmations the
+    completion rested on are set back to open, since one of them is usually
+    the mistake being undone, and a trusted note tells the next wake.
+    """
+    with write_transaction(conn):
+        assignment = _load(conn, assignment_id, user_id)
+        _require(assignment, ("completed",), "reopen")
+        try:
+            budget.check_active_limit(conn, cfg, user_id, assignment_id)
+        except charter.CharterError as exc:
+            raise _charter_error(exc) from None
+        completed = [e for e in store.list_events(conn, assignment_id) if e.kind == "completed"]
+        undo = set((completed[-1].payload or {}).get("confirmed") or []) if completed else set()
+        reopened: list[str] = []
+        reopened_ids: list[int] = []
+        for item in store.list_items(conn, assignment_id):
+            if item.id in undo and item.kind == "confirmed" and item.status == "confirmed":
+                store.set_item_status(conn, item.id, "open")
+                reopened.append(item.text)
+                reopened_ids.append(item.id)
+        store.set_state(conn, assignment_id, "paused", reason="user")
+        store.update_assignment(conn, assignment_id, next_wake_at=None, closed_at=None)
+        text = "The user reopened this assignment after it was completed."
+        if reopened:
+            text += " These done-when items are open again: " + "; ".join(reopened) + "."
+        store.insert_inbox_event(conn, assignment_id, kind="user_note", trusted=True, payload={"text": text})
+        store.insert_event(
+            conn, assignment_id, kind="reopened", actor="user", payload={"reopened_items": reopened_ids},
+        )
+        notices.settle(conn, assignment_id)
+        return store.get_assignment(conn, assignment_id)
+
+
 # ---------------------------------------------------------------------------
 # The user's other inputs
 # ---------------------------------------------------------------------------
@@ -697,11 +768,13 @@ def confirm_item(
     The last open confirmed item, on an activated assignment whose mechanical
     items all pass now, completes it: the user's confirmation is the answer a
     proposal would ask for, so no wake is spent proposing it (ISSUE-853).
-    Otherwise the next wake reads an `item_confirmed` inbox event.
+    Otherwise the next wake reads an `item_confirmed` inbox event. While a wake
+    runs, that event is what completes it once the wake ends (ISSUE-1297).
     """
     checked = None
     found = store.get_assignment(conn, assignment_id, user_id=user_id)
     if (found is not None and found.state not in ("draft", *TERMINAL_STATES)
+            and store.running_wake(conn, assignment_id) is None
             and _last_open_confirmed(conn, assignment_id, item_id)):
         checked = _check_mechanical(conn, config, assignment_id, user_id)
     with write_transaction(conn):
@@ -723,9 +796,10 @@ def confirm_item(
             return store.get_item(conn, assignment_id, item_id)
         items = store.list_items(conn, assignment_id)
         if (checked is not None and checked.key == validators.items_key(items)
+                and store.running_wake(conn, assignment_id) is None
                 and _last_open_confirmed(conn, assignment_id, item_id) and not _failing(items, checked)):
             record_item_results(conn, assignment_id, checked.results, now)
-            _complete_by_user(conn, assignment_id, now, via="item_confirm")
+            _complete_by_user(conn, assignment_id, now, via="item_confirm", confirmed=(item.id,))
             notices.settle(conn, assignment_id)
         else:
             store.insert_inbox_event(
@@ -906,6 +980,31 @@ def complete_after_wake(conn: sqlite3.Connection, assignment_id: int, *, wake_id
         store.set_state(conn, assignment_id, "completed", reason="auto")
         store.update_assignment(conn, assignment_id, next_wake_at=None, closed_at=now)
         store.insert_event(conn, assignment_id, kind="completed", actor="system", wake_id=wake_id)
+        return True
+
+
+#: Where a confirmation made during a wake can complete it at the wake's end.
+USER_COMPLETION_STATES = ("active", "sleeping")
+
+
+def complete_for_user_after_wake(
+    conn: sqlite3.Connection, assignment_id: int, *, wake_id: int, confirmed: list[int],
+) -> bool:
+    """active → completed (user), when the user confirmed the last item while
+    this wake ran and every item is met at its end (ISSUE-1297). Also from
+    `sleeping`, which a pause and resume during the wake leaves it in. False,
+    and nothing written, from any other state: a pause the user set stands."""
+    with write_transaction(conn):
+        assignment = _load_any(conn, assignment_id)
+        if assignment.state not in USER_COMPLETION_STATES or _superseded(conn, assignment_id, wake_id):
+            return False
+        now = db.iso_utc_now()
+        store.set_state(conn, assignment_id, "completed", reason="user")
+        store.update_assignment(conn, assignment_id, next_wake_at=None, closed_at=now)
+        store.insert_event(
+            conn, assignment_id, kind="completed", actor="user", wake_id=wake_id,
+            payload={"via": "item_confirm", "after_wake": True, "confirmed": list(confirmed)},
+        )
         return True
 
 

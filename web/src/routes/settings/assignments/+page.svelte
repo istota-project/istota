@@ -16,11 +16,13 @@
     budgetLine,
     budgetUsedPercent,
     isFinished,
+    proposesCompletion,
     reasonText,
   } from '$lib/settings/assignmentState';
   import { getCurrentUser } from '$lib/userContext';
   import {
     Badge,
+    Button,
     Card,
     Disclosure,
     EmptyState,
@@ -36,7 +38,7 @@
   const LIST_HREF = `${base}/settings/assignments`;
   const CHAT_HREF = `${base}/chat`;
   const CHAT_NOTE =
-    'Assignments are started and changed in chat. Here you can see the active ones and steer them.';
+    'Goals Istota carries across days. They are started and changed in chat; here you can follow them and steer them.';
   const GONE = 'This assignment is not available.';
   const FALLBACK_LOAD_ERROR = 'Assignments could not be loaded.';
 
@@ -133,10 +135,6 @@
   });
 </script>
 
-{#snippet chatNote()}
-  <p class="caption">{CHAT_NOTE} <a href={CHAT_HREF}>Open chat</a></p>
-{/snippet}
-
 {#snippet listRow(row: AssignmentListRow)}
   {@const reason = reasonText(row)}
   <li class="assignment-row vstack">
@@ -151,6 +149,9 @@
         <Badge size="sm" variant="info" uppercase={false}>
           {row.open_handoffs === 1 ? '1 step for you' : `${row.open_handoffs} steps for you`}
         </Badge>
+      {/if}
+      {#if proposesCompletion(row)}
+        <Badge size="sm" variant="info" uppercase={false}>Says it is done</Badge>
       {/if}
     </div>
     {#if reason}<p class="caption assignment-text">{reason}</p>{/if}
@@ -179,18 +180,15 @@
   {#if unavailable}
     <EmptyState>Assignments are not available on your account.</EmptyState>
   {:else if shownDetail}
-    {@const assignment = shownDetail.assignment}
-    <PageHeader
-      title={assignment.title}
-      back={{ href: LIST_HREF, label: 'Assignments' }}
-      align="start"
-    />
-    {@render chatNote()}
-    {#key assignment.id}
-      <AssignmentDetail detail={shownDetail} onChanged={() => refresh()} />
+    {#key shownDetail.assignment.id}
+      <AssignmentDetail detail={shownDetail} backHref={LIST_HREF} onChanged={() => refresh()} />
     {/key}
   {:else if rows}
-    {@render chatNote()}
+    <PageHeader title="Assignments" description={CHAT_NOTE}>
+      {#snippet actions()}
+        <Button size="sm" variant="secondary" href={CHAT_HREF}>Open chat</Button>
+      {/snippet}
+    </PageHeader>
     {#if rows.length === 0}
       <EmptyState>You have no assignments yet. Start one in chat.</EmptyState>
     {:else}

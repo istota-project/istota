@@ -6078,6 +6078,8 @@ export interface ResolvedNotification {
   object_id: string | null;
   actions: NotificationAction[];
   status_note: string | null;
+  /** Dismiss beside the actions, on a row whose actions are all links (ISSUE-1297). */
+  dismissible?: boolean;
 }
 
 export interface NotificationCounts {
@@ -6792,6 +6794,8 @@ export interface AssignmentItem {
   status: 'open' | 'passing' | 'failing' | 'confirmed';
   detail: string | null;
   checked_at: string | null;
+  /** The last open confirmed item: confirming it may complete the assignment. */
+  completes?: boolean;
 }
 export interface AssignmentHandoff {
   id: number;
@@ -6814,6 +6818,10 @@ export interface AssignmentWake {
 export interface AssignmentDetail {
   assignment: AssignmentSummary;
   wake_due: string | null;
+  /** A wake is running now. */
+  wake_running?: boolean;
+  /** The user confirmed the last item during the running wake, so it completes as the wake ends. */
+  completion_after_wake?: boolean;
   charter: string;
   ledger: AssignmentLedger;
   items: AssignmentItem[];
@@ -6900,6 +6908,9 @@ export function sendBackAssignment(id: number, reject: string): Promise<unknown>
 /** Sets the room notices are posted to, or `null` for the bell only. */
 export function setAssignmentHomeRoom(id: number, token: string | null): Promise<unknown> {
   return postAssignment(id, 'home', { token });
+}
+export function reopenAssignment(id: number): Promise<unknown> {
+  return postAssignment(id, 'reopen');
 }
 export function confirmAssignmentItem(id: number, itemId: number): Promise<unknown> {
   return postAssignment(id, `items/${itemId}/confirm`);

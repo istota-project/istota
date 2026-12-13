@@ -178,22 +178,36 @@ def home_room_choices(conn, user_id: str) -> list[dict]:
     return choices
 
 
+def _completes_on_confirm(assignment, items) -> set[int]:
+    """The item whose confirmation would complete the assignment: the last open
+    confirmed one of an activated, live assignment. Whether it does also takes
+    the mechanical checks, run fresh at the time, so this is "may complete",
+    which is what the page warns about before the click (ISSUE-1297)."""
+    if assignment.state in ("draft", "completed", "abandoned"):
+        return set()
+    open_confirmed = [i.id for i in items if i.kind == "confirmed" and i.status != "confirmed"]
+    return set(open_confirmed) if len(open_confirmed) == 1 else set()
+
+
 def show(conn, config, assignment, *, wake_count: int | None = None) -> dict:
-    from istota.assignments import charter, store
+    from istota.assignments import charter, store, wakes
     from istota.assignments.prompt import UNTRUSTED_NOTICE
 
     limit = max(0, min(wake_count if wake_count is not None else DEFAULT_SHOW_WAKES, MAX_SHOW_WAKES))
     items = store.list_items(conn, assignment.id)
     frozen = store.list_frozen(conn, assignment.id)
     recent = store.list_wakes(conn, assignment.id, limit=limit) if limit else []
+    completes = _completes_on_confirm(assignment, items)
     return {
         "assignment": summary(assignment),
         "wake_due": wake_due(conn, config, assignment.id),
+        "wake_running": store.running_wake(conn, assignment.id) is not None,
+        "completion_after_wake": wakes.user_completion_pending(conn, assignment.id),
         "charter": charter.render(assignment, items, frozen),
         "ledger": ledger(conn, assignment),
         "items": [
             {"id": i.id, "position": i.position, "kind": i.kind, "text": i.text, "status": i.status,
-             "detail": i.detail, "checked_at": i.checked_at}
+             "detail": i.detail, "checked_at": i.checked_at, "completes": i.id in completes}
             for i in items
         ],
         "frozen": [{"id": f.id, "name": f.name, "value": f.value} for f in frozen],

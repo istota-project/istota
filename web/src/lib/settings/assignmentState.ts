@@ -3,7 +3,12 @@
  * the detail. The steering rules mirror `assignments/lifecycle.py`, which decides: a
  * button here only saves a refusal.
  */
-import type { AssignmentLedger, AssignmentState, AssignmentSummary } from '$lib/api';
+import type {
+  AssignmentItem,
+  AssignmentLedger,
+  AssignmentState,
+  AssignmentSummary,
+} from '$lib/api';
 
 export const ASSIGNMENT_STATE_LABEL: Record<AssignmentState, string> = {
   draft: 'Draft',
@@ -83,6 +88,37 @@ export function wakeDueText(due: string | null): string | null {
   return due ? (WAKE_DUE[due] ?? 'It wakes on the next check.') : null;
 }
 
+/** One line under the title: what it is doing now, in words. */
+export function statusLine(
+  assignment: AssignmentSummary,
+  { wakeDue = null, wakeRunning = false }: { wakeDue?: string | null; wakeRunning?: boolean } = {},
+): string {
+  const { state } = assignment;
+  if (state === 'draft') return 'Not started yet. Continue it in chat to activate it.';
+  if (state === 'completed')
+    return `Completed${assignment.state_reason === 'user' ? ' when you marked it done' : ''}. Reopen puts it back, paused, with its budget and history.`;
+  if (state === 'abandoned') return 'Abandoned. It will not wake again.';
+  if (state === 'active' || wakeRunning) return 'A wake is running now.';
+  const reason = reasonText(assignment);
+  if (reason) return reason;
+  return wakeDueText(wakeDue) ?? 'Sleeping until its next wake.';
+}
+
+/** What an item's badge says. A checked item is the host's; a confirmed one is the user's. */
+export function itemStatus(item: AssignmentItem): {
+  label: string;
+  variant: 'neutral' | 'success' | 'danger' | 'warn';
+} {
+  if (item.kind === 'confirmed') {
+    return item.status === 'confirmed'
+      ? { label: 'Confirmed', variant: 'success' }
+      : { label: 'Yours to confirm', variant: 'warn' };
+  }
+  if (item.status === 'passing') return { label: 'Passing', variant: 'success' };
+  if (item.status === 'failing') return { label: 'Failing', variant: 'danger' };
+  return { label: 'Not checked yet', variant: 'neutral' };
+}
+
 export function firedByText(firedBy: string): string {
   return FIRED_BY[firedBy] ?? firedBy;
 }
@@ -101,6 +137,8 @@ export function steering(assignment: AssignmentSummary) {
     resume: state === 'paused' && state_reason !== 'budget',
     wake: state === 'sleeping' || (state === 'waiting' && !proposesCompletion(assignment)),
     abandon: live,
+    // `lifecycle.reopen`: a completed one, back to paused (ISSUE-1297).
+    reopen: state === 'completed',
     live,
   };
 }

@@ -198,6 +198,32 @@ def _resolved_model_brain(
     return model or None, effort or None, admitted or None
 
 
+def _confirmed_during_wake(
+    conn: sqlite3.Connection, assignment_id: int, items: list[store.Item],
+) -> list[int]:
+    """The items whose confirmation is still unread, when no confirmed item is
+    open; else nothing. Pickup claims every unread event, so while a wake is
+    open an unread `item_confirmed` was written during it."""
+    if any(item.kind == "confirmed" and item.status != "confirmed" for item in items):
+        return []
+    ids: list[int] = []
+    for event in store.list_inbox(conn, assignment_id, unconsumed=True):
+        item_id = (event.payload or {}).get("item_id") if event.kind == "item_confirmed" else None
+        if isinstance(item_id, int) and item_id not in ids:
+            ids.append(item_id)
+    return ids
+
+
+def user_completion_pending(conn: sqlite3.Connection, assignment_id: int) -> bool:
+    """Whether the user confirmed the last open item while a wake runs, so the
+    wake's end completes the assignment when every check passes then (ISSUE-1297)."""
+    assignment = store.get_assignment(conn, assignment_id)
+    if (assignment is None or assignment.state not in lifecycle.USER_COMPLETION_STATES
+            or store.running_wake(conn, assignment_id) is None):
+        return False
+    return bool(_confirmed_during_wake(conn, assignment_id, store.list_items(conn, assignment_id)))
+
+
 def wake_due(
     conn: sqlite3.Connection, config: "Config", assignment: store.Assignment,
     *, now: datetime | None = None,
@@ -698,11 +724,18 @@ def _finish(
     budget_spent = budget.is_spent(assignment, spent)
 
     # 6 and 7. Completion first, then the pauses, then `next` or the default.
-    completion = None
-    if wake.complete_request:
+    # The user's confirmation made during this wake comes before the wake's
+    # own request: it is the answer a proposal would ask for (ISSUE-1297).
+    confirmed_by_user: list[int] = []
+    if task_outcome == "completed" and not any(
+        item.kind == "mechanical" and item.status != "passing" for item in items
+    ):
+        confirmed_by_user = _confirmed_during_wake(conn, assignment.id, items)
+    completion = "user" if confirmed_by_user else None
+    if completion is None and wake.complete_request:
         completion = _decide_completion(conn, assignment, wake, items, task_outcome)
     pause = None
-    if completion not in ("completed", "proposed"):
+    if completion not in ("completed", "proposed", "user"):
         pause = _decide_pause(
             conn, cfg, assignment, wake, task, task_outcome, signals, thrash_target, budget_spent,
         )
@@ -724,7 +757,13 @@ def _finish(
         progress_signals=signals, cost_usd=budget.wake_cost(conn, wake.id),
     )
 
-    if completion == "completed":
+    if completion == "user":
+        # False when paused or abandoned while the wake ran: the user's state wins.
+        if lifecycle.complete_for_user_after_wake(
+            conn, assignment.id, wake_id=wake.id, confirmed=confirmed_by_user,
+        ):
+            notices.append(("closed", None))
+    elif completion == "completed":
         if lifecycle.complete_after_wake(conn, assignment.id, wake_id=wake.id):
             notices.append(("closed", None))
     elif completion == "proposed":
