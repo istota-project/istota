@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - **Section bars in the web UI are tighter.** The links in a section's bar (Money, Health, Location) sat 1.5rem apart and read as scattered words; they are now 1rem apart. The buttons in Money's section headers (Work and Invoices, for one) keep their gap. The dropdown that replaces the bar on a phone is unchanged.
+- **Uncategorized money coming in books to Income, not Expenses.** A transaction no rule or category covers used to post to `Expenses:Uncategorized:<category>` whatever its sign, so a paycheck, dividends or freelance income with no rule landed in expenses. A credit now posts to `Income:Uncategorized:<category>`; a debit posts to Expenses as before. A refund in an unmapped category therefore reads as income until you categorize it, and the row is flagged uncategorized either way.
 
 ### Fixed
 
