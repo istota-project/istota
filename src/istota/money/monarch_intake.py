@@ -656,6 +656,7 @@ def switch_to_store(
         "status": view["status"], "dry_run": False, "intake_mode": "store",
         "cutover": cutover, "household": household, "routes": written["routes"],
         "include_rules": written["include_rules"], "rescoped": written["rescoped"],
+        "retired": written["retired"], "resolved": written["resolved"],
         "notices": notices, "resync": view["booking"],
     }
     if "error" in view:
@@ -688,6 +689,8 @@ def _switch_preview(
             {"id": rule["id"], "name": rule["name"], "ledger": rescope_ledger}
             for rule in ledgerless
         ] if rescope_ledger else [],
+        # Rules naming a Monarch account by display name, which no store row carries.
+        **config_store.store_account_rule_changes(ctx.db_path),
         "first_sync": {
             "fetched": len(payloads), "pending_skipped_count": pending,
             "unparseable_count": unparseable, **first_sync,

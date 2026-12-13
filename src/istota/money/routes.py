@@ -3245,6 +3245,8 @@ async def api_config_monarch_account_map_put(
         )
     try:
         config_store.replace_account_map(user_ctx.db_path, p, body)
+    except config_store.AccountMapRetiredError as exc:
+        return _error(str(exc), 409)
     except ValueError as exc:
         return JSONResponse({"status": "error", "error": str(exc)}, 400)
     return {"status": "ok"}
@@ -3522,6 +3524,8 @@ async def api_transaction_rules_test(
         report = run_rule_test(user_ctx.db_path, txn, ledger=ledger, source=source)
     except config_store.RulesNotMigratedError:
         return _error(_NOT_MIGRATED, 409)
+    except ValueError as exc:
+        return _validation_error(exc)
     return {"status": "ok", **report}
 
 

@@ -432,6 +432,7 @@ def init_db(db_path: Path | str) -> None:
         # After the Monarch seed, so the Fidelity pairs find its categories
         # by Monarch name rather than making a second set.
         seed_fidelity_category_rules(conn)
+        _settle_store_account_rules_once(conn)
         done = (
             _has_meta(conn, _RULES_MIGRATION_SENTINEL)
             and _has_meta(conn, _RULES_V2_MIGRATION_SENTINEL)
@@ -440,6 +441,7 @@ def init_db(db_path: Path | str) -> None:
                 or _has_meta(conn, _RULES_V2_SEED_SENTINEL)
             )
             and _has_meta(conn, _FIDELITY_SEED_SENTINEL)
+            and _account_rules_settled(conn)
         )
     if done:
         identity = _file_identity(key)
@@ -3047,6 +3049,10 @@ def save_monarch(
         _refuse_converted_category_map(
             conn, [cfg.categories, *(p.categories for p in cfg.profiles)],
         )
+        _refuse_name_keyed_account_map(conn, [
+            key for mapping in [cfg.accounts, *(p.accounts for p in cfg.profiles)]
+            for key in (mapping or {})
+        ])
         _kv_set(conn, "monarch_settings",
                 "sync.lookback_days", cfg.sync.lookback_days)
         _kv_set(conn, "monarch_settings",
@@ -3578,6 +3584,7 @@ def set_account_map_entry(
     _check_map_account("account-map", monarch_name, beancount_account)
     init_db(db_path)
     with _connect(db_path) as conn:
+        _refuse_name_keyed_account_map(conn, [monarch_name])
         pid = _resolve_profile_id(conn, profile)
         return _set_map_entry(conn, pid, "account", monarch_name, beancount_account)
 
@@ -3605,6 +3612,7 @@ def replace_account_map(
 ) -> None:
     init_db(db_path)
     with _connect(db_path) as conn:
+        _refuse_name_keyed_account_map(conn, mapping or {})
         pid = _resolve_profile_id(conn, profile)
         _replace_account_map(conn, pid, mapping, clear=True)
 
@@ -5333,6 +5341,9 @@ def create_transaction_rule(db_path: Path | str, **fields: Any) -> dict:
         clean = rule_engine.validate_rule_v2(
             {"origin": _USER_ORIGIN, **fields}, category_ids=_category_ids(conn),
         )
+        clean["conditions"] = _resolve_account_conditions(
+            conn, clean["source"], clean["conditions"], strict=True,
+        )
         duplicate = _rule_with_key(
             conn, clean["source"], rule_engine.conditions_key(clean["conditions"]), None,
         )
@@ -5373,6 +5384,9 @@ def update_transaction_rule(
         stored_origin = _USER_ORIGIN if row["origin"] == SEED_ORIGIN else row["origin"]
         clean = rule_engine.validate_rule_v2(
             {"origin": stored_origin, **fields}, category_ids=_category_ids(conn),
+        )
+        clean["conditions"] = _resolve_account_conditions(
+            conn, clean["source"], clean["conditions"], strict=True,
         )
         key = rule_engine.conditions_key(clean["conditions"])
         if (clean["source"], key) != (row["source"], row["conditions_key"]):
@@ -8414,6 +8428,296 @@ def _restore_categories(
 # could have moved since the plan was made.
 
 
+# --- Monarch accounts in store mode (ISSUE-1288) ------------------------------
+#
+# A store row's `account` subject is Monarch's account id
+# (`normalize_monarch_for_store`); the legacy sync's is the display name. Import
+# accounts take over what the account map did, so in store mode the map's rules,
+# all keyed on display names, could never match and are retired; a map key must
+# be an id; and an account condition saved or tested with a display name is
+# resolved to the id. Resolution covers `monarch-api` rules only: an any-source
+# rule's account may be a file's account string, which a Monarch name could
+# shadow.
+
+_ACCOUNT_RULES_RETIRED = "monarch_account_rules_retired"
+_ACCOUNT_RULES_RETIRED_AT = "monarch_account_rules_retired_at"
+_ACCOUNT_RULES_RESOLVED = "monarch_account_rules_resolved"
+_RESOLVED_ACCOUNT_OPS = ("exact", "iexact")
+
+
+class AccountMapRetiredError(ValueError):
+    """An account-map key that is not a Monarch account id, in store mode (409)."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "Monarch feeds the transaction store, which knows an account by its Monarch id; "
+            "set its contra account in Money → Settings → Import accounts",
+        )
+
+
+def _store_mode(conn: sqlite3.Connection) -> bool:
+    return _kv_get(conn, "monarch_settings", "intake_mode") == "store"
+
+
+def _monarch_account_ids(conn: sqlite3.Connection) -> tuple[set[str], dict[str, set[str]]]:
+    """Every Monarch account id this store knows, and the ids each name has had.
+
+    From the import accounts (a label is the name when it was mapped) and the
+    stored rows' payloads, so the name Monarch shows now resolves as well as an
+    older one. Names are keyed casefolded.
+    """
+    ids: set[str] = set()
+    by_name: dict[str, set[str]] = {}
+    pairs = [
+        (row["source_account"], row["label"])
+        for row in conn.execute(
+            "SELECT source_account, label FROM import_accounts WHERE source = ?",
+            (_MAP_SOURCE,),
+        )
+    ]
+    if conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'money_transactions'",
+    ).fetchone() is not None:
+        pairs += [
+            (row[0], row[1])
+            for row in conn.execute(
+                "SELECT DISTINCT source_account, "
+                "CASE WHEN json_valid(raw_json) "
+                "THEN json_extract(raw_json, '$.account.displayName') END "
+                "FROM money_transactions WHERE source = ?",
+                (_MAP_SOURCE,),
+            )
+        ]
+    for account_id, name in pairs:
+        if not account_id:
+            continue
+        ids.add(account_id)
+        if isinstance(name, str) and name:
+            by_name.setdefault(name.casefold(), set()).add(account_id)
+    return ids, by_name
+
+
+def _resolve_monarch_account(
+    value: str, known: tuple[set[str], dict[str, set[str]]], field: str, *, strict: bool,
+) -> str:
+    """`value` as a Monarch account id, when it is a name one account has had.
+
+    `strict` refuses a name no account has had rather than keep it, which can
+    never match. All digits passes as an id the store has not seen yet.
+    """
+    ids, by_name = known
+    if value in ids:
+        return value
+    found = by_name.get(value.casefold(), set())
+    if len(found) > 1:
+        raise category_model.with_field(ValueError(
+            f"{len(found)} Monarch accounts have been named {value!r}; name one by its id: "
+            + ", ".join(sorted(found)),
+        ), field)
+    if found:
+        return next(iter(found))
+    if strict and not value.isdigit():
+        raise category_model.with_field(ValueError(
+            f"no Monarch account has been named {value!r}; name the account by its "
+            "Monarch id, as the transaction store does",
+        ), field)
+    return value
+
+
+def _account_conditions_as_ids(
+    conn: sqlite3.Connection, conditions: list, *, strict: bool, field: str | None = None,
+) -> list:
+    """`conditions` with each `exact`/`iexact` account display name as its id.
+
+    `field` names the value in an error; by default the condition's own path.
+    """
+    known = None
+    out = []
+    for index, condition in enumerate(conditions):
+        value = condition.get("value") if isinstance(condition, dict) else None
+        if (
+            isinstance(value, str) and condition.get("field") == "account"
+            and condition.get("op") in _RESOLVED_ACCOUNT_OPS
+        ):
+            if known is None:
+                known = _monarch_account_ids(conn)
+            resolved = _resolve_monarch_account(
+                value, known, field or f"conditions[{index}].value", strict=strict,
+            )
+            if resolved != value:
+                condition = {**condition, "op": "exact", "value": resolved}
+        out.append(condition)
+    return out
+
+
+def _resolve_account_conditions(
+    conn: sqlite3.Connection, source: str, conditions: list,
+    *, strict: bool = False, field: str | None = None,
+) -> list:
+    """`_account_conditions_as_ids` for a `monarch-api` rule in store mode."""
+    if source != _MAP_SOURCE or not _store_mode(conn):
+        return conditions
+    return _account_conditions_as_ids(conn, conditions, strict=strict, field=field)
+
+
+def resolve_rule_account(db_path: Path | str, source: str, value: str) -> str:
+    """The `account` subject a run of `source` would see for `value`.
+
+    In store mode a `monarch-api` row carries the account id, so a display name
+    is resolved to it; otherwise `value` unchanged. Raises `ValueError` with
+    field `account` for a name more than one account has had.
+    """
+    init_db(db_path)
+    with _connect(db_path) as conn:
+        conditions = _resolve_account_conditions(
+            conn, source, [{"field": "account", "op": "exact", "value": value}],
+            field="account",
+        )
+    return conditions[0]["value"]
+
+
+def resolve_rule_conditions(db_path: Path | str, source: str, conditions: list) -> list:
+    """`_resolve_account_conditions` for a caller holding no connection."""
+    init_db(db_path)
+    with _connect(db_path) as conn:
+        return _resolve_account_conditions(conn, source, conditions)
+
+
+def _refuse_name_keyed_account_map(conn: sqlite3.Connection, keys) -> None:
+    """Refuse a new account-map key that is not an id. A key the map already
+    has passes, so the map read back and saved unchanged is not refused: an
+    any-source rule's key may be a file's account string."""
+    keys = list(keys)
+    if not keys or not _store_mode(conn):
+        return
+    ids, _ = _monarch_account_ids(conn)
+    present = {
+        view["match_value"] for view in _v2_map_rules(conn)
+        if (view["field"], view["action"]) == _MAP_VIEWS["account"]
+    }
+    if any(key not in ids and key not in present for key in keys):
+        raise AccountMapRetiredError()
+
+
+def _name_keyed_account_rules(conn: sqlite3.Connection) -> list[dict]:
+    """The account-map rules no store row can match: keyed on anything but an id."""
+    ids, _ = _monarch_account_ids(conn)
+    return [
+        view for view in _v2_map_rules(conn)
+        if view["source"] == _MAP_SOURCE
+        and (view["field"], view["action"]) == _MAP_VIEWS["account"]
+        and view["match_value"] not in ids
+    ]
+
+
+def _account_rules_to_resolve(conn: sqlite3.Connection) -> list[tuple[dict, list]]:
+    """Each stored `monarch-api` rule naming an account by display name that
+    resolves, with its conditions as ids, leaving out what the switch retires.
+
+    A rule that books a contra account is left as it is: resolved, it would
+    start to beat the import account's contra for that account's rows.
+    """
+    retired = {view["id"] for view in _name_keyed_account_rules(conn)}
+    out = []
+    for row in conn.execute(
+        "SELECT * FROM transaction_rules_v2 WHERE source = ? ORDER BY id", (_MAP_SOURCE,),
+    ).fetchall():
+        rule = _rule_v2_dict(row)
+        if rule["id"] in retired or any(
+            isinstance(a, dict) and a.get("type") == "book" and a.get("slot") == "contra"
+            for a in rule["actions"]
+        ):
+            continue
+        conditions = _account_conditions_as_ids(conn, rule["conditions"], strict=False)
+        if conditions != rule["conditions"]:
+            out.append((rule, conditions))
+    return out
+
+
+def store_account_rule_changes(db_path: Path | str) -> dict:
+    """What the switch does to account rules, for its dry run: `retire` and
+    `resolve`, each a list of `{id, name}`."""
+    init_db(db_path)
+    with _connect(db_path) as conn:
+        if not _rules_v2_migrated(conn):
+            return {"retire": [], "resolve": []}
+        retired = sorted({view["id"] for view in _name_keyed_account_rules(conn)})
+        return {
+            "retire": [
+                {"id": rule["id"], "name": rule["name"]}
+                for rule_id in retired
+                if (rule := _fetch_rule_v2(conn, rule_id)) is not None
+            ],
+            "resolve": [
+                {"id": rule["id"], "name": rule["name"]}
+                for rule, _ in _account_rules_to_resolve(conn)
+            ],
+        }
+
+
+def _append_meta_list(conn: sqlite3.Connection, key: str, items: list) -> None:
+    stored = json.loads(_meta_value(conn, key) or "[]")
+    conn.execute(
+        "INSERT OR REPLACE INTO schema_meta(key, value) VALUES (?, ?)",
+        (key, json.dumps(stored + items, ensure_ascii=False)),
+    )
+
+
+def _settle_store_account_rules(conn: sqlite3.Connection) -> dict:
+    """Retire the account-map rules store mode cannot match, and put every
+    other `monarch-api` rule's account display names as ids. Runs once.
+
+    Each rule is kept whole in `schema_meta` as it was, so one can be put back
+    by hand. Once only, because the known ids move: an id-keyed rule live
+    today would look name-keyed to a later pass after its import account went.
+    """
+    dead = sorted({view["id"] for view in _name_keyed_account_rules(conn)})
+    if dead:
+        _append_meta_list(conn, _ACCOUNT_RULES_RETIRED, [
+            rule for rule_id in dead if (rule := _fetch_rule_v2(conn, rule_id))
+        ])
+        conn.executemany(
+            "DELETE FROM transaction_rules_v2 WHERE id = ?", [(rule_id,) for rule_id in dead],
+        )
+    resolve = _account_rules_to_resolve(conn)
+    if resolve:
+        _append_meta_list(conn, _ACCOUNT_RULES_RESOLVED, [rule for rule, _ in resolve])
+        now = _iso_now()
+        for rule, conditions in resolve:
+            conn.execute(
+                "UPDATE transaction_rules_v2 SET conditions_json = ?, conditions_key = ?, "
+                "updated_at = ? WHERE id = ?",
+                (json.dumps(conditions, ensure_ascii=False),
+                 rule_engine.conditions_key(conditions), now, rule["id"]),
+            )
+    conn.execute(
+        "INSERT OR REPLACE INTO schema_meta(key, value) VALUES (?, ?)",
+        (_ACCOUNT_RULES_RETIRED_AT, _iso_now()),
+    )
+    logger.info(
+        "money_monarch_account_rules_settled retired=%d resolved=%d", len(dead), len(resolve),
+    )
+    return {"retired": dead, "resolved": [rule["id"] for rule, _ in resolve]}
+
+
+def _account_rules_settled(conn: sqlite3.Connection) -> bool:
+    return (
+        not _rules_v2_migrated(conn) or not _store_mode(conn)
+        or _has_meta(conn, _ACCOUNT_RULES_RETIRED_AT)
+    )
+
+
+def _settle_store_account_rules_once(conn: sqlite3.Connection) -> int:
+    """`init_db`'s half, for a database switched before the switch did it."""
+    if _account_rules_settled(conn):
+        return 0
+    return _run_guarded(
+        conn, "monarch_account_rules_settle",
+        lambda: len(_settle_store_account_rules(conn)["retired"]),
+        "settling the Monarch account rules failed; name-keyed ones stay and match nothing",
+    )
+
+
 class SwitchRefused(ValueError):
     """The switch refused, with every precondition that failed (409).
 
@@ -8454,10 +8758,14 @@ def _ledgerless_actions(actions: list) -> list[dict]:
 
 
 def _ledgerless_rows(conn: sqlite3.Connection) -> list[dict]:
+    """Left out: the account-map rules the switch retires rather than scopes."""
+    retired = {view["id"] for view in _name_keyed_account_rules(conn)}
     out = []
     for row in conn.execute(
         "SELECT * FROM transaction_rules_v2 WHERE enabled = 1 ORDER BY priority, id",
     ).fetchall():
+        if row["id"] in retired:
+            continue
         rule = _rule_v2_dict(row)
         found = _ledgerless_actions(rule["actions"])
         if found:
@@ -8638,6 +8946,7 @@ def apply_monarch_switch(
             )
             rescoped.append(rule_id)
         _kv_set(conn, "monarch_settings", "intake_mode", "store")
+        settled = _settle_store_account_rules(conn)
         conn.execute(
             "INSERT OR REPLACE INTO schema_meta(key, value) VALUES (?, ?)",
             (SWITCH_RESYNC_PENDING, _iso_now()),
@@ -8646,4 +8955,7 @@ def apply_monarch_switch(
             "money_monarch_switched routes=%d include_rules=%d rescoped=%d",
             len(written), len(include_ids), len(rescoped),
         )
-        return {"routes": written, "include_rules": include_ids, "rescoped": rescoped}
+        return {
+            "routes": written, "include_rules": include_ids, "rescoped": rescoped,
+            "retired": settled["retired"], "resolved": settled["resolved"],
+        }
