@@ -698,7 +698,7 @@ class TestSwitchApply:
         )
         book = config_store.create_transaction_rule(
             db_path, source=MONARCH,
-            conditions=[{"field": "account", "op": "iexact", "value": "Everyday Card"}],
+            conditions=[{"field": "account", "op": "exact", "value": CARD_ID}],
             actions=[{"type": "book", "slot": "contra", "account": STUDIO_CONTRA}],
         )
         dry = switch(ready, [payload("m-1")], dry_run=True)
@@ -738,6 +738,246 @@ class TestSwitchApply:
             with pytest.raises(intake_ops.ImportBusy):
                 switch(ready, [payload("m-1")])
         assert config_store.monarch_intake_mode(db_path) == "profiles"
+
+
+# -----------------------------------------------------------------------------
+# ISSUE-1288: store rows carry Monarch's account id, not its display name
+# -----------------------------------------------------------------------------
+
+
+def account_rules(db_path):
+    return [r for r in config_store.list_transaction_rules(db_path, source=MONARCH)
+            if any(c["field"] == "account" for c in r["conditions"])]
+
+
+def retired_backup(db_path):
+    with get_db(db_path) as conn:
+        row = conn.execute(
+            "SELECT value FROM schema_meta WHERE key = 'monarch_account_rules_retired'"
+        ).fetchone()
+    return json.loads(row["value"]) if row else []
+
+
+class TestAccountMapRulesRetireInStoreMode:
+    @pytest.fixture
+    def ready(self, db_path):
+        studio_profile(db_path)
+        map_card(db_path)
+        return make_ctx(db_path)
+
+    def test_the_switch_retires_display_name_map_rules_and_keeps_id_rules(self, ready, db_path):
+        config_store.set_account_map_entry(db_path, "studio", "Everyday Card", STUDIO_CONTRA)
+        kept = config_store.create_transaction_rule(
+            db_path, source=MONARCH,
+            conditions=[{"field": "account", "op": "exact", "value": CARD_ID}],
+            actions=[{"type": "book", "ledger": "studio", "slot": "contra",
+                      "account": STUDIO_CONTRA}],
+        )
+        (named,) = [r for r in account_rules(db_path) if r["id"] != kept["id"]]
+        dry = switch(ready, [payload("m-1")], dry_run=True)
+        assert [r["id"] for r in dry["retire"]] == [named["id"]]
+        result = switch(ready, [payload("m-1")])
+        assert result["status"] == "ok"
+        assert result["retired"] == [named["id"]]
+        assert [r["id"] for r in account_rules(db_path)] == [kept["id"]]
+        assert config_store.get_account_map(db_path, "studio") == {CARD_ID: STUDIO_CONTRA}
+        assert [r["id"] for r in retired_backup(db_path)] == [named["id"]]
+
+    def test_a_switched_database_retires_them_once_at_init(self, db_path):
+        studio_profile(db_path)
+        map_card(db_path)
+        config_store.set_account_map_entry(db_path, "studio", "Everyday Card", STUDIO_CONTRA)
+        store_mode(db_path)
+        config_store._INITIALISED.clear()
+        config_store.init_db(db_path)
+        assert account_rules(db_path) == []
+        assert len(retired_backup(db_path)) == 1
+
+        # Once only: the known ids can change later, and a rule that was live
+        # when the retirement ran must not be taken by a second pass.
+        late = config_store.create_transaction_rule(
+            db_path, source=MONARCH,
+            conditions=[{"field": "account", "op": "exact", "value": OTHER_CARD_ID}],
+            actions=[{"type": "book", "ledger": "studio", "slot": "contra",
+                      "account": STUDIO_CONTRA}],
+        )
+        config_store._INITIALISED.clear()
+        config_store.init_db(db_path)
+        assert [r["id"] for r in account_rules(db_path)] == [late["id"]]
+
+    def test_the_switch_resolves_other_rules_and_leaves_a_contra_rule(self, ready, db_path):
+        tag = config_store.create_transaction_rule(
+            db_path, source=MONARCH,
+            conditions=[{"field": "account", "op": "iexact", "value": "Everyday Card"}],
+            actions=[{"type": "tags", "add": ["card-a"]}],
+        )
+        contra = config_store.create_transaction_rule(
+            db_path, source=MONARCH,
+            conditions=[{"field": "account", "op": "iexact", "value": "Everyday Card"},
+                        {"field": "payee", "op": "contains", "value": "Coffee"}],
+            actions=[{"type": "book", "ledger": "studio", "slot": "contra",
+                      "account": STUDIO_CONTRA}],
+        )
+        dry = switch(ready, [payload("m-1")], dry_run=True)
+        assert [r["id"] for r in dry["resolve"]] == [tag["id"]]
+        result = switch(ready, [payload("m-1")])
+        assert result["resolved"] == [tag["id"]]
+        assert config_store.get_transaction_rule(db_path, tag["id"])["conditions"] == [
+            {"field": "account", "op": "exact", "value": CARD_ID},
+        ]
+        assert config_store.get_transaction_rule(db_path, contra["id"])["conditions"] == (
+            contra["conditions"]
+        )
+        sync(ready, [payload("m-2")])
+        (row,) = [r for r in stored(db_path) if r["source_id"] == "m-2"]
+        assert "card-a" in json.loads(row["tags_json"])
+
+    def test_profiles_mode_keeps_them(self, ready, db_path):
+        config_store.set_account_map_entry(db_path, "studio", "Everyday Card", STUDIO_CONTRA)
+        config_store._INITIALISED.clear()
+        config_store.init_db(db_path)
+        assert config_store.get_account_map(db_path, "studio") == {
+            "Everyday Card": STUDIO_CONTRA,
+        }
+
+
+class TestAccountMapWritesInStoreMode:
+    @pytest.fixture
+    def switched(self, db_path):
+        studio_profile(db_path)
+        map_card(db_path)
+        store_mode(db_path)
+        return db_path
+
+    def test_a_display_name_key_is_refused(self, switched):
+        with pytest.raises(config_store.AccountMapRetiredError):
+            config_store.set_account_map_entry(
+                switched, "studio", "Everyday Card", STUDIO_CONTRA,
+            )
+        with pytest.raises(config_store.AccountMapRetiredError):
+            config_store.replace_account_map(
+                switched, "studio", {"Everyday Card": STUDIO_CONTRA},
+            )
+        assert account_rules(switched) == []
+
+    def test_an_account_id_key_is_written(self, switched):
+        assert config_store.set_account_map_entry(
+            switched, "studio", CARD_ID, STUDIO_CONTRA,
+        ) == "created"
+
+    def test_a_config_import_keeps_id_keys_and_refuses_names(self, switched):
+        config_store.set_account_map_entry(switched, "studio", CARD_ID, STUDIO_CONTRA)
+        cfg = config_store.load_monarch(switched)
+        config_store.save_monarch(switched, cfg, replace_collections=False)
+        assert config_store.get_account_map(switched, "studio") == {CARD_ID: STUDIO_CONTRA}
+        cfg.accounts = {"Everyday Card": HOUSEHOLD_CONTRA}
+        with pytest.raises(config_store.AccountMapRetiredError):
+            config_store.save_monarch(switched, cfg, replace_collections=False)
+
+    def test_an_any_source_account_rule_reads_back_and_saves(self, switched):
+        config_store.create_transaction_rule(
+            switched, source="",
+            conditions=[{"field": "account", "op": "iexact", "value": "Brokerage X1"}],
+            actions=[{"type": "book", "slot": "contra", "account": "Assets:Brokerage"}],
+        )
+        config_store.save_monarch(
+            switched, config_store.load_monarch(switched), replace_collections=False,
+        )
+        config_store.replace_account_map(
+            switched, None, config_store.get_account_map(switched, None),
+        )
+        assert config_store.get_account_map(switched, None) == {
+            "Brokerage X1": "Assets:Brokerage",
+        }
+
+    def test_the_switch_does_not_ask_to_scope_a_rule_it_retires(self, db_path):
+        studio_profile(db_path)
+        studio_profile(db_path, name="workshop", ledger="workshop")
+        map_card(db_path)
+        config_store.set_account_map_entry(db_path, None, "Everyday Card", STUDIO_CONTRA)
+        assert config_store.ledgerless_rules(db_path) == []
+
+    def test_profiles_mode_still_takes_display_names(self, db_path):
+        studio_profile(db_path)
+        assert config_store.set_account_map_entry(
+            db_path, "studio", "Everyday Card", STUDIO_CONTRA,
+        ) == "created"
+
+
+class TestAccountConditionsResolveInStoreMode:
+    TAG_RULE = {
+        "source": MONARCH,
+        "conditions": [{"field": "account", "op": "iexact", "value": "everyday card"}],
+        "actions": [{"type": "tags", "add": ["card-a"]}],
+    }
+
+    def test_a_saved_display_name_becomes_the_account_id(self, db_path):
+        map_card(db_path)
+        store_mode(db_path)
+        rule = config_store.create_transaction_rule(db_path, **self.TAG_RULE)
+        assert rule["conditions"] == [{"field": "account", "op": "exact", "value": CARD_ID}]
+        updated = config_store.update_transaction_rule(db_path, rule["id"], **self.TAG_RULE)
+        assert updated["conditions"] == rule["conditions"]
+
+    def test_profiles_mode_saves_the_display_name(self, db_path):
+        map_card(db_path)
+        rule = config_store.create_transaction_rule(db_path, **self.TAG_RULE)
+        assert rule["conditions"] == self.TAG_RULE["conditions"]
+
+    def test_a_name_two_accounts_share_is_refused(self, db_path):
+        map_card(db_path)
+        config_store.create_import_account(
+            db_path, source=MONARCH, source_account=OTHER_CARD_ID, label="Everyday Card",
+            ledgers={"household": HOUSEHOLD_CONTRA},
+        )
+        store_mode(db_path)
+        with pytest.raises(ValueError, match=OTHER_CARD_ID):
+            config_store.create_transaction_rule(db_path, **self.TAG_RULE)
+
+    def test_a_name_no_account_has_had_is_refused_and_an_unseen_id_kept(self, db_path):
+        map_card(db_path)
+        store_mode(db_path)
+        with pytest.raises(ValueError) as exc:
+            config_store.create_transaction_rule(db_path, **{
+                **self.TAG_RULE,
+                "conditions": [{"field": "account", "op": "exact", "value": "Evryday Card"}],
+            })
+        assert exc.value.field == "conditions[0].value"
+        rule = config_store.create_transaction_rule(db_path, **{
+            **self.TAG_RULE,
+            "conditions": [{"field": "account", "op": "exact", "value": OTHER_CARD_ID}],
+        })
+        assert rule["conditions"][0]["value"] == OTHER_CARD_ID
+
+    def test_the_current_name_from_a_stored_row_resolves(self, db_path):
+        map_card(db_path)
+        store_mode(db_path)
+        sync(make_ctx(db_path), [payload("m-1", account_name="Renamed Card")])
+        rule = config_store.create_transaction_rule(db_path, **{
+            **self.TAG_RULE,
+            "conditions": [{"field": "account", "op": "exact", "value": "Renamed Card"}],
+        })
+        assert rule["conditions"][0]["value"] == CARD_ID
+
+    def test_the_rule_test_matches_what_the_run_will(self, db_path):
+        from istota.money.core import rules as rule_engine
+        from istota.money.core.transactions import run_rule_test
+
+        map_card(db_path)
+        store_mode(db_path)
+        config_store.create_transaction_rule(db_path, **self.TAG_RULE)
+        txn = rule_engine.rule_test_transaction({"account": "Everyday Card", "amount": "-4.50"})
+        report = run_rule_test(db_path, txn, ledger="household", source=MONARCH)
+        assert report["classification"]["tags"] == ["card-a"]
+        assert report["account"] == {"given": "Everyday Card", "matched_as": CARD_ID}
+
+    def test_a_display_name_rule_tags_the_next_sync(self, db_path):
+        map_card(db_path)
+        store_mode(db_path)
+        config_store.create_transaction_rule(db_path, **self.TAG_RULE)
+        sync(make_ctx(db_path), [payload("m-1")])
+        (row,) = stored(db_path)
+        assert "card-a" in json.loads(row["tags_json"])
 
 
 def _fullview_date(iso: str) -> str:

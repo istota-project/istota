@@ -470,6 +470,10 @@ def run_rule_test(db_path, txn: NormalizedTransaction, *, ledger: str, source: s
     `config_store.RulesNotMigratedError` before the v2 migration, when imports
     still run the v1 engine and a v2 answer would describe behaviour this
     deployment does not have.
+
+    The account is matched as the run would see it: once Monarch feeds the
+    store, a `monarch-api` row carries the account id, so a display name is
+    resolved to it, and `account` in the report says what it was matched as.
     """
     from istota.money import config_store
     from . import rules as rule_engine
@@ -477,9 +481,15 @@ def run_rule_test(db_path, txn: NormalizedTransaction, *, ledger: str, source: s
     loaded, dropped = load_import_rules(db_path, ledger, source)
     if not isinstance(loaded, ImportRulesV2):
         raise config_store.RulesNotMigratedError()
-    return rule_engine.rule_test_report(
+    given = txn.account_name
+    if given:
+        txn.account_name = config_store.resolve_rule_account(db_path, source, given)
+    report = rule_engine.rule_test_report(
         txn, loaded.rules, categories=loaded.categories, ledger=ledger, dropped=dropped,
     )
+    if given:
+        report["account"] = {"given": given, "matched_as": txn.account_name}
+    return report
 
 
 RULE_PREVIEW_SCAN = 500
@@ -495,11 +505,15 @@ def rule_preview(db_path, *, source: str, conditions) -> dict:
     match, so no actions are taken. The one implementation behind the HTTP
     preview, `istota money rules preview` and the skill's `transaction-rules
     preview`. Raises `ValueError` (with a field path) for a bad condition.
-    Reads stored rows and writes nothing.
+    Reads stored rows and writes nothing. An account display name is resolved
+    as saving the rule would resolve it (`config_store.resolve_rule_conditions`).
     """
+    from istota.money import config_store
     from istota.money import db as money_db
     from . import rules as rule_engine
 
+    if isinstance(conditions, list):
+        conditions = config_store.resolve_rule_conditions(db_path, source, conditions)
     compiled = rule_engine.compile_conditions(conditions)
     candidate = rule_engine.CompiledRuleV2(
         rule=rule_engine.RuleV2(
