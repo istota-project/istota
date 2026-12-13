@@ -642,27 +642,37 @@ def cancel_conversion(ctx, conversion_id: int) -> dict:
     return {"removed": True}
 
 
-def conversion_csv(ctx, conversion_id: int) -> tuple[str, str]:
+def conversion_csv(
+    ctx, conversion_id: int, *, account: str | None = None, flip_signs: bool = False,
+) -> tuple[str, str]:
     """`(filename, text)`: a conversion's rows as a standard CSV download.
 
-    The account column is empty when the file named no account. Raises
-    `store.ConversionNotFound`, and `store.ConversionStateError` when there
-    are no rows to give (not converted yet, failed, or committed).
+    `account` and `flip_signs` are applied as `stage_conversion` applies
+    them, so the file is what Continue would stage; with no `account` the
+    column stays empty when the file named none. Raises
+    `store.ConversionNotFound`, `store.ConversionStateError` when there are
+    no rows to give (not converted yet, failed, or committed), and
+    `ConversionError` for an account that is not one line.
     """
     from istota.lib.filenames import safe_filename
     from istota.money.core.conversion import store
 
+    if account is not None and not isinstance(account, str):
+        raise with_field(ValueError("account must be text"), "account")
+    if not isinstance(flip_signs, bool):
+        raise with_field(ValueError("flip_signs must be true or false"), "flip_signs")
     with get_db(ctx.db_path) as conn:
         row = store.get_conversion(conn, conversion_id)
     if not row["csv_text"]:
         raise store.ConversionStateError(
             f"This conversion is {row['state']} and has no rows to download"
         )
+    text = store.conversion_csv_text(row, account=account or "", flip_signs=flip_signs)
     stem = Path(row["filename"] or "statement").stem
     name = safe_filename(
         f"{stem}.standard.csv", ascii_only=True, fallback="statement.standard.csv",
     )
-    return name, row["csv_text"]
+    return name, text
 
 
 def import_file(

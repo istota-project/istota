@@ -78,12 +78,16 @@ def _one_line(text: str) -> str:
     return " ".join(text.split())
 
 
-def _read_row(cells: dict[str, str]) -> tuple[NormalizedTransaction | None, list[tuple[str, str]]]:
+def _read_row(
+    cells: dict[str, str], *, require_account: bool = True,
+) -> tuple[NormalizedTransaction | None, list[tuple[str, str]]]:
     """One row's cells by column name, as a transaction or its errors.
 
     Shared by the parser and the writer, so the writer refuses exactly what
     the parser would report. An error is `(column, message)`; the message
-    never holds the cell.
+    never holds the cell. With ``require_account`` false an empty account is
+    not an error: a conversion keeps its rows that way until the user names
+    the account.
     """
     errors: list[tuple[str, str]] = []
     txn_date = _parse_date(cells.get("date", ""))
@@ -101,7 +105,8 @@ def _read_row(cells: dict[str, str]) -> tuple[NormalizedTransaction | None, list
         errors.append(("description", "The description is empty"))
     account = cells.get("account", "").strip()
     if not account:
-        errors.append(("account", "The account is empty"))
+        if require_account:
+            errors.append(("account", "The account is empty"))
     elif "\n" in account or "\r" in account:
         errors.append(("account", "The account must be one line"))
     currency = cells.get("currency", "").strip()
@@ -213,16 +218,23 @@ def parse_standard_csv(file_path: Path) -> StandardCsvParse:
         ) from exc
 
 
-def parse_standard_csv_text(text: str, *, default_account: str = "") -> StandardCsvParse:
+def parse_standard_csv_text(
+    text: str, *, default_account: str = "", require_account: bool = True,
+) -> StandardCsvParse:
     """Parse standard CSV text, as `parse_standard_csv` parses a file.
 
     A row whose account cell is empty takes ``default_account``: a converted
-    statement that names no account is stored that way until the user names one.
+    statement that names no account is stored that way until the user names
+    one. With ``require_account`` false a row left with no account is read
+    rather than reported, as `write_standard_csv` writes it.
     """
-    return _parse(io.StringIO(text, newline=""), default_account=default_account)
+    return _parse(
+        io.StringIO(text, newline=""),
+        default_account=default_account, require_account=require_account,
+    )
 
 
-def _parse(fh: TextIO, *, default_account: str) -> StandardCsvParse:
+def _parse(fh: TextIO, *, default_account: str, require_account: bool = True) -> StandardCsvParse:
     result = StandardCsvParse()
     try:
         reader = csv.reader(fh)
@@ -247,7 +259,7 @@ def _parse(fh: TextIO, *, default_account: str) -> StandardCsvParse:
             by_name = _cells_by_name(cells, columns)
             if default_account and not by_name["account"].strip():
                 by_name["account"] = default_account
-            txn, errors = _read_row(by_name)
+            txn, errors = _read_row(by_name, require_account=require_account)
             for column, message in errors:
                 result.errors.append(ParseError(line, column, message))
             if txn is not None:
@@ -301,9 +313,7 @@ def write_standard_csv(
     table = []
     for number, txn in enumerate(rows, 1):
         cells = _row_cells(txn)
-        _txn, errors = _read_row(cells)
-        if not require_account and not cells["account"].strip():
-            errors = [error for error in errors if error[0] != "account"]
+        _txn, errors = _read_row(cells, require_account=require_account)
         if errors:
             column, message = errors[0]
             raise ValueError(f"Row {number} would not read back ({column}: {message})")

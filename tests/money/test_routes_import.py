@@ -1380,6 +1380,29 @@ class TestConversionRoutes:
         parsed = standard_csv.parse_standard_csv_text(resp.text, default_account=CHECKING)
         assert len(parsed.rows) == 5 and parsed.errors == []
 
+    def test_the_csv_download_takes_the_account_and_the_flip(self, ctx, converting):
+        from istota.money.core.importers import standard_csv
+
+        save_checking_layout(ctx, account="")
+        conversion_id = drop(converting, checking_bytes(), "Checking.csv").json()["conversion"]["id"]
+        url = f"{API}/transactions/conversions/{conversion_id}/csv"
+
+        bare = standard_csv.parse_standard_csv_text(converting.get(url).text)
+        assert bare.rows == [] and {e.column for e in bare.errors} == {"account"}
+
+        resp = converting.get(url, params={"account": CHECKING, "flip_signs": "true"})
+        assert resp.status_code == 200, resp.text
+        parsed = standard_csv.parse_standard_csv_text(resp.text)
+        assert parsed.errors == []
+        assert {row.account_name for row in parsed.rows} == {CHECKING}
+        amounts = {row.description: format(row.amount, "f") for row in parsed.rows}
+        assert amounts["Riverside Coffee 123"] == "4.50"
+        assert amounts["Payroll Example Inc"] == "-2450.00"
+
+        refused = converting.get(url, params={"account": "two\nlines"})
+        assert refused.status_code == 422
+        assert conversion_rows(ctx)[0]["state"] == "done"
+
     def test_the_csv_of_a_pending_conversion_is_409(self, converting):
         conversion_id = drop(converting, PDF_BYTES, "November.pdf").json()["conversion"]["id"]
         resp = converting.get(f"{API}/transactions/conversions/{conversion_id}/csv")

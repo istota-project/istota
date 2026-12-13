@@ -316,6 +316,48 @@ def _staging_file(rows) -> Path:
     return Path(name)
 
 
+def _converted_rows(
+    conversion: dict, *, account: str, flip_signs: bool, require_account: bool = True,
+) -> tuple[list, str]:
+    """A conversion's rows with the account filled and every sign flipped when
+    asked, and the account used: `stage_conversion` and the download read them
+    alike.
+
+    `account` fills every row unless the file named its accounts, and is then
+    ignored. With `require_account` false a blank `account` leaves the column
+    empty rather than being refused.
+    """
+    checks = json.loads(conversion["checks_json"] or "{}")
+    if checks.get("accounts_in_file"):
+        account = ""
+    elif require_account or account.strip():
+        account = _account(account)
+    else:
+        account = ""
+    parsed = standard_csv.parse_standard_csv_text(
+        conversion["csv_text"] or "", default_account=account, require_account=require_account,
+    )
+    if parsed.errors:
+        raise ConversionError(parsed.errors[0].message)
+    rows = parsed.rows
+    if flip_signs:
+        for row in rows:
+            row.amount = _negated(row.amount)
+    return rows, account
+
+
+def conversion_csv_text(conversion: dict, *, account: str = "", flip_signs: bool = False) -> str:
+    """A conversion's rows as standard CSV text for a download, with the
+    account and the sign the page shows, as staging would apply them. A blank
+    `account` leaves the column empty when the file named none."""
+    rows, _used = _converted_rows(
+        conversion, account=account, flip_signs=flip_signs, require_account=False,
+    )
+    out = io.StringIO()
+    standard_csv.write_standard_csv(rows, out, require_account=False)
+    return out.getvalue()
+
+
 def _remember(
     conn: sqlite3.Connection,
     conversion: dict,
@@ -375,18 +417,7 @@ def stage_conversion(
             raise ConversionStateError("This conversion is already staged")
         if conversion["state"] != "done":
             raise ConversionStateError(f"This conversion is {conversion['state']}, not done")
-        checks = json.loads(conversion["checks_json"] or "{}")
-        in_file = bool(checks.get("accounts_in_file"))
-        account = "" if in_file else _account(account)
-        parsed = standard_csv.parse_standard_csv_text(
-            conversion["csv_text"] or "", default_account=account,
-        )
-        if parsed.errors:
-            raise ConversionError(parsed.errors[0].message)
-        rows = parsed.rows
-        if flip_signs:
-            for row in rows:
-                row.amount = _negated(row.amount)
+        rows, account = _converted_rows(conversion, account=account, flip_signs=flip_signs)
         layout_id = _remember(
             conn, conversion, account=account, flip_signs=flip_signs,
             remember_layout=remember_layout, layout_label=layout_label,

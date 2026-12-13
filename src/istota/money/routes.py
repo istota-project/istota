@@ -4655,12 +4655,19 @@ async def api_transactions_conversion_stage(
 @router.get("/transactions/conversions/{conversion_id:int}/csv")
 async def api_transactions_conversion_csv(
     conversion_id: int,
+    account: str | None = None,
+    flip_signs: bool = False,
     user_ctx: UserContext = Depends(get_user_config),
 ):
-    """The converted rows as a standard CSV attachment."""
+    """The converted rows as a standard CSV attachment. ``?account=`` and
+    ``?flip_signs=`` apply as staging applies them, so the download matches
+    what the page shows."""
     from istota.money import intake_ops
 
-    answer, err = await _intake_call(intake_ops.conversion_csv, user_ctx, conversion_id)
+    answer, err = await _intake_call(
+        intake_ops.conversion_csv, user_ctx, conversion_id,
+        account=account, flip_signs=flip_signs,
+    )
     if err is not None:
         return err
     filename, text = answer
