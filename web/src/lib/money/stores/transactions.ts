@@ -11,19 +11,21 @@ export const selectedYear = writable(new Date().getFullYear());
 /** Free-text filter for payee/narration, or #tag for tag filter. */
 export const filterText = writable('');
 
-export type TransactionSelection = { account: string; year: number };
+/** `ledger` is '' when the address names none, which keeps the ledger already picked. */
+export type TransactionSelection = { account: string; year: number; ledger: string };
 
 export function encodeTransactionSelection(
   selection: TransactionSelection,
 ): Record<string, string> {
   const params: Record<string, string> = {};
+  if (selection.ledger) params.ledger = selection.ledger;
   if (selection.account) params.account = selection.account;
   params.year = selection.year ? String(selection.year) : 'all';
   return params;
 }
 
 export function transactionsUrl(account: string, year: number): string {
-  const query = new URLSearchParams(encodeTransactionSelection({ account, year }));
+  const query = new URLSearchParams(encodeTransactionSelection({ account, year, ledger: '' }));
   return `${base}/money/transactions/?${query}`;
 }
 

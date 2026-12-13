@@ -21,6 +21,7 @@
     createCategory,
     previewImportedTransaction,
     reclassifyImportedTransaction,
+    type BookingState,
     type Category,
     type CategoryInput,
     type ImportedTransaction,
@@ -98,6 +99,24 @@
   });
 
   let open = $state(true);
+
+  // Where the transaction is now, apart from what saving would do: a Book
+  // into replaces it with the row the server answers.
+  let bookings = $state(row.bookings.filter((b) => b.state !== 'removed'));
+  const PRESENT_LABEL: Record<Exclude<BookingState, 'removed'>, string> = {
+    booked: 'booked',
+    held: 'held',
+    excluded: 'left out',
+    legacy: 'old Monarch sync',
+    diverged: 'edited by hand',
+  };
+  const PRESENT_VARIANT = {
+    booked: 'success',
+    held: 'warn',
+    excluded: 'neutral',
+    legacy: 'neutral',
+    diverged: 'warn',
+  } as const;
   let localCategories: Category[] = $state(untrack(() => [...categories]));
   let creatingCategory = $state(false);
   let errors: Record<string, string> = $state({});
@@ -209,7 +228,10 @@
         notifySuccess(`Booked into ${ledger}`, NOTICE);
       }
       const updated = resp.transactions.find((t) => t.id === row.id);
-      if (updated) onBooked?.(updated);
+      if (updated) {
+        bookings = updated.bookings.filter((b) => b.state !== 'removed');
+        onBooked?.(updated);
+      }
       await runPreview(changeBody);
     } catch (e) {
       notifyError(e instanceof Error ? e.message : `Could not book it into ${ledger}`, NOTICE);
@@ -269,6 +291,21 @@
   {onCancel}
 >
   <div class="vstack classify" style:--vstack-gap="var(--space-3)">
+    <div class="hstack wrap present" role="group" aria-label="In ledgers">
+      <span class="caption">In ledgers</span>
+      {#each bookings as b (b.ledger)}
+        <Badge
+          size="sm"
+          tone="subtle"
+          uppercase={false}
+          variant={PRESENT_VARIANT[b.state as Exclude<BookingState, 'removed'>]}
+          >{b.ledger}: {PRESENT_LABEL[b.state as Exclude<BookingState, 'removed'>]}</Badge
+        >
+      {:else}
+        <span class="caption">none</span>
+      {/each}
+    </div>
+
     <Field label="Payee" optional wide error={errors.payee}>
       <Input
         bind:value={draft.value.payee}
@@ -424,6 +461,10 @@
   /* minot caps a full-width Select at 26.4rem; here it ends with the inputs. */
   .fill :global(.ui-select-trigger--full) {
     max-width: none;
+  }
+
+  .present {
+    --hstack-gap: var(--space-2);
   }
 
   .result {

@@ -4572,16 +4572,18 @@ async def api_transactions_import_undo(
 async def api_transactions_imported(
     flag: str | None = None,
     batch: int | None = None,
+    ledger: str | None = None,
     limit: int = 100,
     offset: int = 0,
     user_ctx: UserContext = Depends(get_user_config),
 ):
-    """Stored rows, newest first. ``flag`` is a review flag or ``any``."""
+    """Stored rows, newest first. ``flag`` is a review flag or ``any``;
+    ``ledger`` keeps the rows booked, held or excluded in that ledger."""
     from istota.money import intake_ops
 
     answer, err = await _intake_call(
         intake_ops.list_imported, user_ctx, flag=flag or None, batch_id=batch,
-        limit=limit, offset=offset,
+        ledger=ledger or None, limit=limit, offset=offset,
     )
     if err is not None:
         return err

@@ -98,6 +98,63 @@ async function pick(dialog: HTMLElement, name: RegExp, option: string) {
 }
 
 describe('ClassifyDrawer', () => {
+  it('says which ledgers the transaction is in now, and follows a Book into', async () => {
+    const studio = (state: 'excluded' | 'booked') => ({
+      ledger: 'studio',
+      state,
+      reason: state === 'excluded' ? ('before_books_from' as const) : ('' as const),
+      entry_id: state === 'booked' ? 'entry-2' : null,
+      posting_account: null,
+      contra_account: null,
+      booked_at: null,
+    });
+    const row = importedRow({ ...ROW, bookings: [...ROW.bookings, studio('excluded')] });
+    vi.mocked(previewImportedTransaction).mockResolvedValue({
+      status: 'ok',
+      classification: {
+        payee: null,
+        category_id: 1,
+        category_label: null,
+        tags: [],
+        notes: null,
+        skip: false,
+        skip_ledgers: [],
+      },
+      waiting_duplicate: false,
+      ledgers: [
+        {
+          ledger: 'studio',
+          action: 'excluded',
+          reason: 'before_books_from',
+          entry: null,
+          posting_account: null,
+          contra_account: null,
+        },
+      ],
+      removed_from: [],
+      archived: [],
+      missing: [],
+    });
+    vi.mocked(bookImportedInto).mockResolvedValue({
+      status: 'ok',
+      transactions: [importedRow({ ...row, bookings: [...ROW.bookings, studio('booked')] })],
+      booking: { ...NO_BOOKING, appended: 1 },
+    });
+    render(ClassifyDrawer, {
+      transaction: row,
+      categories: REVIEW_CATEGORIES,
+      tags: REVIEW_TAGS,
+      ledgers: ['main', 'studio'],
+      onSaved,
+      onCancel,
+    });
+    const present = screen.getByRole('group', { name: 'In ledgers' });
+    expect(within(present).getByText('main: booked')).toBeTruthy();
+    expect(within(present).getByText('studio: left out')).toBeTruthy();
+    await fireEvent.click(await screen.findByRole('button', { name: 'Book into studio' }));
+    await waitFor(() => expect(within(present).getByText('studio: booked')).toBeTruthy());
+  });
+
   it('shows the entry the row has now, then the one an edit would write', async () => {
     const dialog = mount();
     expect(await within(dialog).findByText(/Expenses:Food:Groceries/)).toBeTruthy();

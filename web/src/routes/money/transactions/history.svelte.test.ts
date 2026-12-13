@@ -246,6 +246,30 @@ describe('transaction selection history', () => {
     expect(get(selectedAccount)).toBe('Assets:Savings');
   });
 
+  it('restores the ledger from a reload without dropping the account', async () => {
+    selectedLedger.set('main');
+    __history.reset(
+      '/istota/money/transactions/?ledger=studio&account=Assets%3AChecking&year=2025',
+    );
+    mount();
+    await waitFor(() =>
+      expect(getTransactions).toHaveBeenCalledWith(
+        expect.objectContaining({ ledger: 'studio', exact_account: 'Assets:Checking', year: 2025 }),
+      ),
+    );
+    expect(get(selectedLedger)).toBe('studio');
+    expect(get(selectedAccount)).toBe('Assets:Checking');
+  });
+
+  it('writes the picked ledger into the address without a history entry', async () => {
+    selectedLedger.set('main');
+    mount();
+    await waitFor(() => expect(currentUrl()).toContain('ledger=main'));
+    selectedLedger.set('studio');
+    await waitFor(() => expect(currentUrl()).toContain('ledger=studio'));
+    expect(__history.entries).toHaveLength(1);
+  });
+
   it('shows a valid linked year outside the recent-year menu', async () => {
     __history.reset('/istota/money/transactions/?year=1900');
     mount();

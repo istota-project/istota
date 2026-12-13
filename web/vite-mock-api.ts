@@ -19654,6 +19654,7 @@ const handlers: MockHandler[] = [
         const q = parsed.searchParams;
         const flag = q.get('flag');
         const batchId = q.get('batch');
+        const ledger = q.get('ledger')?.toLowerCase() ?? null;
         const limit = Math.min(500, Math.max(1, Number(q.get('limit') ?? 100)));
         const offset = Math.max(0, Number(q.get('offset') ?? 0));
         const listed = mockImportedRows
@@ -19665,6 +19666,11 @@ const handlers: MockHandler[] = [
                 : r.review_flags.includes(flag),
           )
           .filter((r) => batchId === null || r.batch_id === Number(batchId))
+          .filter(
+            (r) =>
+              ledger === null ||
+              r.bookings.some((b: any) => b.ledger === ledger && b.state !== 'removed'),
+          )
           .sort((a, b) => b.date.localeCompare(a.date) || b.id - a.id);
         return {
           status: 'ok',

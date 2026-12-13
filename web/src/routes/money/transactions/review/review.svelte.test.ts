@@ -270,6 +270,34 @@ describe('Review page', () => {
     );
   });
 
+  it('narrows the queue to one ledger and back', async () => {
+    render(Page);
+    await screen.findByText('BLUE HERON CAFE 12');
+    expect(getImportedTransactions).toHaveBeenLastCalledWith(
+      expect.objectContaining({ flag: 'any', ledger: undefined }),
+    );
+    vi.mocked(getImportedTransactions).mockResolvedValue(listing([]));
+    const trigger = screen.getByRole('button', { name: /^Ledger/ });
+    await fireEvent.keyDown(trigger, { key: 'Enter' });
+    const option = await screen.findByRole('option', { name: 'studio' });
+    await fireEvent.pointerDown(option, { pointerType: 'mouse' });
+    await fireEvent.pointerUp(option, { pointerType: 'mouse' });
+    await fireEvent.click(option);
+    await waitFor(() =>
+      expect(getImportedTransactions).toHaveBeenLastCalledWith(
+        expect.objectContaining({ ledger: 'studio' }),
+      ),
+    );
+    expect(await screen.findByText('Nothing to review in studio.')).toBeTruthy();
+    vi.mocked(getImportedTransactions).mockResolvedValue(listing([CAFE]));
+    await fireEvent.click(screen.getByRole('button', { name: 'Show all ledgers' }));
+    await waitFor(() =>
+      expect(getImportedTransactions).toHaveBeenLastCalledWith(
+        expect.objectContaining({ ledger: undefined }),
+      ),
+    );
+  });
+
   it('books a held row into its ledger', async () => {
     vi.mocked(getImportedTransactions).mockResolvedValue(listing([HELD]));
     vi.mocked(bookImportedInto).mockResolvedValue({

@@ -2946,12 +2946,15 @@ export interface ReclassifyInput {
 export async function getImportedTransactions(opts?: {
   flag?: ReviewFlag | 'any';
   batch?: number;
+  /** Only rows booked, held or excluded in this ledger. */
+  ledger?: string;
   limit?: number;
   offset?: number;
 }): Promise<{ status: string; total: number; transactions: ImportedTransaction[] }> {
   const params = new URLSearchParams();
   if (opts?.flag) params.set('flag', opts.flag);
   if (opts?.batch != null) params.set('batch', String(opts.batch));
+  if (opts?.ledger) params.set('ledger', opts.ledger);
   if (opts?.limit != null) params.set('limit', String(opts.limit));
   if (opts?.offset != null) params.set('offset', String(opts.offset));
   const qs = params.toString();

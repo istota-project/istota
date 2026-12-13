@@ -74,14 +74,25 @@
     untrack(() => void loadSummary());
   });
 
+  let prevLedger = $state($selectedLedger);
+
   function applySelection(selection: TransactionSelection) {
+    // A subpage's query is its own: Review's `?ledger=` filters the queue and
+    // is not the ledger picked for the list.
+    if (onSubpage) return;
+    if (selection.ledger && selection.ledger !== $selectedLedger) {
+      // Ahead of the store, so the ledger change below does not clear the
+      // account the same address names.
+      prevLedger = selection.ledger;
+      selectedLedger.set(selection.ledger);
+    }
     selectedAccount.set(selection.account);
     selectedYear.set(selection.year);
   }
 
   const transactionSel = createUrlSelection<TransactionSelection>({
     key: 'transactions',
-    params: ['account', 'year'],
+    params: ['ledger', 'account', 'year'],
     encode: encodeTransactionSelection,
     decode(params) {
       const year = Number(params.year);
@@ -89,10 +100,13 @@
       return {
         account: params.account ?? '',
         year: params.year === 'all' ? 0 : validYear ? year : currentYear,
+        ledger: params.ledger ?? '',
       };
     },
     read: () =>
-      selectionReady && !onSubpage ? { account: $selectedAccount, year: $selectedYear } : null,
+      selectionReady && !onSubpage
+        ? { account: $selectedAccount, year: $selectedYear, ledger: $selectedLedger }
+        : null,
     apply: applySelection,
   });
 
@@ -130,7 +144,9 @@
   });
 
   function navigateToAccount(account: string) {
-    drawer.run(() => transactionSel.push({ account, year: $selectedYear }));
+    drawer.run(() =>
+      transactionSel.push({ account, year: $selectedYear, ledger: $selectedLedger }),
+    );
   }
   setTransactionNavigation(navigateToAccount);
 
@@ -151,8 +167,6 @@
       // page handles its own loading/error
     }
   }
-
-  let prevLedger = $state($selectedLedger);
 
   $effect(() => {
     loadAccounts($selectedLedger);
@@ -233,8 +247,8 @@
         variant="secondary"
         icon={ListChecks}
         href="{base}/money/transactions/review"
-        ariaLabel={toReview > 0 ? `Review, ${toReview} to review` : undefined}
-        >Review <CountPill count={toReview} title="{toReview} to review" /></Button
+        ariaLabel={toReview > 0 ? `Review, ${toReview} to review across ledgers` : undefined}
+        >Review <CountPill count={toReview} title="{toReview} to review across ledgers" /></Button
       >
     </div>
   </div>

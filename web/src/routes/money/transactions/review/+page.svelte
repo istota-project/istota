@@ -1,7 +1,8 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
   import { base } from '$app/paths';
-  import { Button, EmptyState, LoadState } from '@minot/ui';
+  import { Button, EmptyState, LoadState, Select } from '@minot/ui';
+  import { createUrlSelection } from '$lib/navigation/urlSelection.svelte';
   import { latest } from '@minot/ui/ui/latest';
   import { notifyError, notifySuccess, notifyWarning } from '@minot/ui/stores/notices';
   import {
@@ -76,6 +77,33 @@
   const household = $derived(householdLedger(ledgerSettings));
   const otherLedgers = $derived(otherLedgerNames(ledgerSettings, household));
 
+  // '' for every ledger. A transaction has one classification for all of
+  // them, so the queue starts whole; the filter narrows it to the rows booked,
+  // held or excluded in one ledger.
+  let ledgerFilter = $state('');
+  let filterReady = $state(false);
+  const ledgerOptions = $derived([
+    { value: '', label: 'All ledgers' },
+    ...(ledgerFilter && !ledgers.includes(ledgerFilter) ? [ledgerFilter, ...ledgers] : ledgers).map(
+      (l) => ({ value: l, label: l }),
+    ),
+  ]);
+
+  const filterSel = createUrlSelection<{ ledger: string }>({
+    key: 'review',
+    params: ['ledger'],
+    encode: (sel): Record<string, string> => (sel.ledger ? { ledger: sel.ledger } : {}),
+    decode: (params) => ({ ledger: params.ledger ?? '' }),
+    read: () => (filterReady ? { ledger: ledgerFilter } : null),
+    apply: (sel) => {
+      if (sel.ledger === ledgerFilter) return;
+      ledgerFilter = sel.ledger;
+      selected = [];
+      void load();
+    },
+  });
+  filterSel.start();
+
   let classifying: ImportedTransaction | null = $state(null);
   let ruleDraft: TransactionRule | null = $state(null);
   let offering: TransactionRule | null = $state(null);
@@ -86,7 +114,11 @@
   async function load() {
     const current = loads.next();
     try {
-      const resp = await getImportedTransactions({ flag: 'any', limit: LIMIT });
+      const resp = await getImportedTransactions({
+        flag: 'any',
+        ledger: ledgerFilter || undefined,
+        limit: LIMIT,
+      });
       if (!current()) return;
       rows = resp.transactions;
       total = resp.total;
@@ -127,6 +159,8 @@
   }
 
   onMount(async () => {
+    ledgerFilter = filterSel.current()?.ledger ?? '';
+    filterReady = true;
     void load();
     // The classify dialog and the rule editor work without these: no category
     // or tag names to pick from, no ledgers to keep a row out of.
@@ -303,15 +337,29 @@
             {total} to review
           {/if}
         </span>
-        <Button size="sm" variant="secondary" onclick={classifyAgain} loading={requeueing}
-          >Classify again</Button
-        >
+        <div class="control-row">
+          <Select
+            value={ledgerFilter}
+            options={ledgerOptions}
+            onValueChange={(v) => filterSel.push({ ledger: v })}
+            ariaLabel="Ledger"
+          />
+          <Button size="sm" variant="secondary" onclick={classifyAgain} loading={requeueing}
+            >Classify again</Button
+          >
+        </div>
       </div>
     {/snippet}
     {#snippet emptyState()}
-      <EmptyState actionLabel="Import a file" actionHref="{base}/money/transactions/import">
-        Nothing to review. Imported transactions that need a decision show here.
-      </EmptyState>
+      {#if ledgerFilter}
+        <EmptyState actionLabel="Show all ledgers" onaction={() => filterSel.push({ ledger: '' })}>
+          Nothing to review in {ledgerFilter}.
+        </EmptyState>
+      {:else}
+        <EmptyState actionLabel="Import a file" actionHref="{base}/money/transactions/import">
+          Nothing to review. Imported transactions that need a decision show here.
+        </EmptyState>
+      {/if}
     {/snippet}
     <ReviewList
       {rows}

@@ -2921,6 +2921,7 @@ def list_imported(
     *,
     flag: str | None = None,
     batch_id: int | None = None,
+    ledger: str | None = None,
     limit: int = 100,
     offset: int = 0,
     ledgers: Iterable[Any],
@@ -2931,6 +2932,8 @@ def list_imported(
     """Stored rows, newest first: `{"total", "transactions"}`.
 
     `flag` is one of `REVIEW_FLAGS`, or `any` for rows carrying at least one.
+    `ledger` keeps the rows with a booking there in any state but `removed`,
+    so a row held or excluded there counts and a row never routed there does not.
     """
     if flag is not None and flag != "any" and flag not in REVIEW_FLAGS:
         raise with_field(ValueError(
@@ -2948,6 +2951,12 @@ def list_imported(
     if batch_id is not None:
         where.append("batch_id = ?")
         params.append(int(batch_id))
+    if ledger is not None:
+        where.append(
+            "EXISTS (SELECT 1 FROM money_bookings b WHERE b.transaction_id = money_transactions.id"
+            " AND b.ledger = ? AND b.state != 'removed')"
+        )
+        params.append(validate_ledger_name(ledger, "ledger"))
     clause = (" WHERE " + " AND ".join(where)) if where else ""
     total = conn.execute(
         f"SELECT COUNT(*) FROM money_transactions{clause}", params,

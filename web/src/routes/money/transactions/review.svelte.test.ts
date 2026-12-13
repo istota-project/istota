@@ -143,7 +143,7 @@ async function openRowMenu(payee: string) {
 describe('transactions review entry points', () => {
   it('links to Review with the count of rows to review', async () => {
     mount();
-    const link = await screen.findByRole('link', { name: 'Review, 3 to review' });
+    const link = await screen.findByRole('link', { name: 'Review, 3 to review across ledgers' });
     expect(link.getAttribute('href')).toBe('/istota/money/transactions/review');
   });
 

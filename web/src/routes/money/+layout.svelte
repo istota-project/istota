@@ -52,7 +52,7 @@
     try {
       const ledgers = await getLedgers();
       availableLedgers.set(ledgers);
-      if (ledgers.length > 0 && !$selectedLedger) {
+      if (ledgers.length > 0 && !ledgers.includes($selectedLedger)) {
         selectedLedger.set(ledgers[0]);
       }
     } catch (e) {
@@ -121,6 +121,9 @@
   // Portfolio is snapshot-backed, not ledger-scoped, so the picker is inert
   // there for the same reason it is on settings.
   const onPortfolio = $derived(page.url.pathname.startsWith(`${moneyBase}/portfolio`));
+  // Import books into every ledger a row routes to and Review spans them all,
+  // with its own ledger filter, so neither takes the picker.
+  const onIntake = $derived(/\/money\/transactions\/(import|review)\/?$/.test(page.url.pathname));
 
   function toggleSettings() {
     if (onSettings) goto(`${moneyBase}/transactions`);
@@ -169,7 +172,7 @@
         {#snippet tools()}
           <!-- Not on settings: nothing there is scoped to a ledger, so the
 				     picker is inert and only crowds the bar beside the Save button. -->
-          {#if !onSettings && !onPortfolio && $availableLedgers.length > 1}
+          {#if !onSettings && !onPortfolio && !onIntake && $availableLedgers.length > 1}
             <Select
               value={$selectedLedger}
               options={ledgerOptions}

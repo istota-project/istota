@@ -401,6 +401,20 @@ class TestReview:
         one = client.get(f"{API}/transactions/imported/{row['id']}").json()
         assert one["transaction"]["id"] == row["id"]
 
+    def test_the_ledger_filter_keeps_rows_booked_there(self, ctx, client):
+        map_everyday(ctx)
+        software_rule(ctx)
+        stage_and_commit(client, [coffee(), software()])
+        everywhere = client.get(f"{API}/transactions/imported").json()
+        assert everywhere["total"] == 2
+
+        studio = client.get(f"{API}/transactions/imported", params={"ledger": "Studio"}).json()
+        assert studio["total"] == 1
+        assert [r["description"] for r in studio["transactions"]] == ["Sample Software Co"]
+
+        household = client.get(f"{API}/transactions/imported", params={"ledger": "household"})
+        assert household.json()["total"] == 2
+
     def test_an_unknown_flag_is_400(self, client):
         resp = client.get(f"{API}/transactions/imported", params={"flag": "bogus"})
         assert resp.status_code == 400
