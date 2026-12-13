@@ -34,6 +34,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from istota.lib import pdf_text
 from istota.lib.llm_json import candidate_json_blocks
 from istota.health._brain_call import call_health_brain
 from istota.health import db as health_db
@@ -92,24 +93,15 @@ def _staged_source(ctx: HealthContext, panel: Panel, config=None):
 
 
 def _pdftotext(path: Path) -> str | None:
-    if not shutil.which("pdftotext"):
+    read = pdf_text.extract(path)
+    if read.error == pdf_text.MISSING:
         # Not silent: without poppler every PDF drops to a fallback, and
         # nothing else on the route would say why.
         logger.warning(
             "health_pdftotext_missing path=%s: install poppler-utils; "
             "PDF text extraction is unavailable", path,
         )
-        return None
-    try:
-        out = subprocess.run(
-            ["pdftotext", "-layout", str(path), "-"],
-            capture_output=True, text=True, timeout=30,
-        )
-        if out.returncode != 0:
-            return None
-        return out.stdout
-    except (OSError, subprocess.TimeoutExpired):
-        return None
+    return read.text
 
 
 def _ocr_image(path: Path) -> str | None:
