@@ -4438,6 +4438,9 @@ def _intake_error(exc: Exception) -> JSONResponse:
         return _error(str(exc), 409)
     if isinstance(exc, intake_ops.TooManyConversions):
         return _error(str(exc), 429)
+    if isinstance(exc, intake_ops.NeedsModel):
+        # The one refusal where reading the file as a named source can help.
+        return _error(str(exc), 422, needs_model=True)
     if isinstance(exc, (ConversionError, layouts.LayoutError)):
         return _error(str(exc), 422)
     if isinstance(exc, intake.UnmappedAccountsError):

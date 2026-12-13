@@ -602,14 +602,31 @@ describe('a statement that needs converting', () => {
     expect(await screen.findByRole('button', { name: 'Continue to preview' })).toBeTruthy();
   });
 
-  it('shows a refusal to convert beside the file, without the source picker', async () => {
+  it('offers the source picker beside a file that needs the model', async () => {
     vi.mocked(stageTransactionImport).mockRejectedValue(
-      new ApiError(422, { status: 'error', error: 'Statement conversion is turned off.' }),
+      new ApiError(422, {
+        status: 'error',
+        error: 'Statement conversion is turned off.',
+        needs_model: true,
+      }),
     );
     render(Page);
     await dropFile();
     expect(await screen.findByText('Statement conversion is turned off.')).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'Read it as this source' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Read it as this source' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Choose another file' })).toBeTruthy();
+  });
+
+  it('offers no source picker beside a positions export', async () => {
+    vi.mocked(stageTransactionImport).mockRejectedValue(
+      new ApiError(400, {
+        status: 'error',
+        error: 'fidelity-positions-csv is a positions source: import it as a portfolio snapshot',
+      }),
+    );
+    render(Page);
+    await dropFile();
+    expect(await screen.findByText(/is a positions source/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Read it as this source' })).toBeNull();
   });
 });

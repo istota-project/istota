@@ -187,6 +187,7 @@ class TestStaging:
         )
         assert resp.status_code == 422
         assert resp.json()["error"].startswith("Statement conversion is turned off")
+        assert resp.json()["needs_model"] is True
 
     def test_a_file_nothing_reads_is_422(self, client):
         resp = client.post(
@@ -195,6 +196,7 @@ class TestStaging:
         )
         assert resp.status_code == 422
         assert resp.json()["error"].startswith("Not a file Istota can read")
+        assert "needs_model" not in resp.json()
 
     def test_a_named_source_that_does_not_read_the_file_is_400(self, client):
         resp = client.post(
@@ -1414,6 +1416,7 @@ class TestReceive:
         resp = drop(converting, fixture.read_bytes(), "Portfolio_Positions.csv")
         assert resp.status_code == 400, resp.text
         assert "positions source" in resp.json()["error"]
+        assert "needs_model" not in resp.json()
         assert conversion_rows(ctx) == []
 
 

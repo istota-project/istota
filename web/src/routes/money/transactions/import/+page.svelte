@@ -182,9 +182,10 @@
     } catch (e) {
       // A file nothing reads (400), one that needs the model while it is off
       // (422) and a full queue (429) are about this file: say so beside it.
+      // Only a file that needs the model may be a native export detection missed.
       if (e instanceof ApiError && [400, 422, 429].includes(e.status)) {
         stageError = e.message;
-        offerSource = e.status === 400;
+        offerSource = e.payload?.needs_model === true;
         return;
       }
       file = null;

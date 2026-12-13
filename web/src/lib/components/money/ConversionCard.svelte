@@ -278,9 +278,12 @@
           description="The next file with the same columns is read without the model."
         />
         {#if remember}
-          <Field label="Layout name" layout="compact">
-            <Input bind:value={layoutLabel} maxlength={120} autocomplete="off" />
-          </Field>
+          <!-- A compact Field's flex basis is a row width; in this column it became a height. -->
+          <div>
+            <Field label="Layout name" layout="compact">
+              <Input bind:value={layoutLabel} maxlength={120} autocomplete="off" />
+            </Field>
+          </div>
         {/if}
       {/if}
     </div>

@@ -136,8 +136,8 @@
       />
     </div>
     <p class="caption note">
-      Rows no rule of yours classified book with Fidelity's category for now; when the classifier is
-      on it refines them after the import.
+      Rows no rule of yours classified book with the file's own category for now; when the
+      classifier is on it refines them after the import.
     </p>
     <div class="table-scroll">
       <table class="table table--fixed preview-table">
