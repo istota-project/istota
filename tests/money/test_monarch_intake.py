@@ -583,6 +583,24 @@ class TestSwitchPreconditions:
         assert proposal["Everyday Card"]["ready"] is True
         assert proposal["Everyday Card"]["import_account_id"] is not None
 
+    def test_a_card_is_suggested_as_a_liability_in_household(self, ready, db_path):
+        """The root follows what the account map books the account to, then the
+        card words in its name, so "Example (Travel Visa)" is not an asset."""
+        config_store.set_account_map_entry(
+            db_path, "studio", "Example (Travel Visa)", "Liabilities:Visa-Travel",
+        )
+        dry = switch(ready, [
+            payload("m-1"),
+            payload("m-2", account_id=OTHER_CARD_ID, account_name="Example (Travel Visa)"),
+            payload("m-3", account_id="acct-amex", account_name="Amex (Example)"),
+            payload("m-4", account_id="acct-savings", account_name="Example Savings"),
+        ], dry_run=True)
+        household = {a["label"]: a["ledgers"]["household"] for a in dry["accounts"]
+                     if not a["import_account_id"]}
+        assert household["Example (Travel Visa)"].startswith("Liabilities:")
+        assert household["Amex (Example)"].startswith("Liabilities:")
+        assert household["Example Savings"].startswith("Assets:")
+
     def test_an_import_account_without_a_household_account_is_refused(self, db_path):
         studio_profile(db_path)
         config_store.create_import_account(

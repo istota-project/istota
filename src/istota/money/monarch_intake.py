@@ -305,13 +305,26 @@ def _resync_view(outcome: dict) -> dict:
 # -----------------------------------------------------------------------------
 
 
-def _household_suggestion(label: str) -> str:
-    """An account for a Monarch account in the household ledger, to be edited:
-    a card is a liability, anything else an asset."""
+_CARD_WORDS = ("card", "credit", "visa", "mastercard", "amex", "discover")
+
+
+def _household_suggestion(label: str, known_accounts=()) -> str:
+    """An account for a Monarch account in the household ledger, to be edited.
+
+    The root follows what an account map already books this account to,
+    when that is an asset or a liability; otherwise a card word in the name
+    makes it a liability, and anything else an asset.
+    """
     from istota.money.core.transactions import account_component
 
-    lowered = label.lower()
-    root = "Liabilities" if "card" in lowered or "credit" in lowered else "Assets"
+    roots = {account.split(":", 1)[0] for account in known_accounts}
+    if roots & {"Assets", "Liabilities"} == {"Liabilities"}:
+        root = "Liabilities"
+    elif roots & {"Assets", "Liabilities"} == {"Assets"}:
+        root = "Assets"
+    else:
+        lowered = label.lower()
+        root = "Liabilities" if any(word in lowered for word in _CARD_WORDS) else "Assets"
     return f"{root}:{account_component(label or 'Monarch')}"
 
 
@@ -331,12 +344,17 @@ def _proposal(
 ) -> dict:
     ledgers = dict(existing["ledgers"]) if existing else {}
     suggested = []
+    mapped = [
+        (ledger, account) for ledger, mapping in profile_maps
+        if (account := _map_lookup(mapping, label))
+    ]
     if household and household not in ledgers:
-        ledgers[household] = _household_suggestion(label)
+        ledgers[household] = _household_suggestion(
+            label, [account for _, account in mapped],
+        )
         suggested.append(household)
-    for ledger, mapping in profile_maps:
-        account = _map_lookup(mapping, label)
-        if ledger not in ledgers and account:
+    for ledger, account in mapped:
+        if ledger not in ledgers:
             ledgers[ledger] = account
             suggested.append(ledger)
     ready = existing is not None and (
