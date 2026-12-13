@@ -154,8 +154,10 @@ def resolve_for_user(
     ensure_initialised(ctx)
     # The user's order, archived ledgers last: `ledgers[0]` is the default
     # every route without a ledger falls back to.
-    from istota.money.config_store import order_ledgers  # noqa: PLC0415
+    from istota.money.config_store import order_ledgers, seed_tax_ledger  # noqa: PLC0415
     ctx.ledgers = order_ledgers(ctx.db_path, ctx.ledgers)
+    # Needs the ordered ledger files, which `ensure_initialised` has not got.
+    seed_tax_ledger(ctx.db_path, ctx.ledgers)
     return ctx
 
 

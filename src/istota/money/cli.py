@@ -563,10 +563,19 @@ def list_ledgers(ctx):
     """List available ledgers."""
     _require_active_user(ctx)
     if ctx.ledgers:
+        tax_ledger = None
+        if ctx.db_path is not None:
+            from istota.money.config_store import get_tax_ledger
+
+            tax_ledger = get_tax_ledger(ctx.db_path)
         _output({
             "status": "ok",
             "ledger_count": len(ctx.ledgers),
-            "ledgers": [{"name": e["name"], "path": str(e["path"])} for e in ctx.ledgers],
+            "ledgers": [
+                {"name": e["name"], "path": str(e["path"]),
+                 "tax_ledger": str(e["name"]).lower() == tax_ledger}
+                for e in ctx.ledgers
+            ],
         })
     else:
         _output({"status": "error", "error": "No ledgers configured"})

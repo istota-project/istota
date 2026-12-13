@@ -52,6 +52,7 @@ function row(over: Partial<LedgerSettingsRow>): LedgerSettingsRow {
     tag: '',
     default_contra: '',
     hold_model_routing: true,
+    tax_ledger: false,
     counts: { monarch_profiles: 0, import_accounts: 0, category_overrides: 0, bookings: BOOKINGS },
     ...over,
   };

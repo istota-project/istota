@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
   import {
     ApiError,
     getTaxEstimate,
@@ -11,7 +11,6 @@
     type TaxEstimateInputs,
     type TaxEstimateResponse,
   } from '$lib/money/api';
-  import { selectedLedger } from '$lib/money/stores/ledger';
   import { base } from '$app/paths';
   import {
     Alert,
@@ -36,7 +35,7 @@
   let error = $state('');
 
   // Editable inputs, filled from what is stored (`inputs` on the response).
-  // Your SE income is not among them: it is the ledger's.
+  // Your SE income is not among them: it is the tax ledger's.
   const NO_W2: EarnerInputs = {
     wages: 0,
     ss_wages: null,
@@ -72,7 +71,7 @@
     loading = true;
     error = '';
     try {
-      const resp = await getTaxEstimate({ ledger: $selectedLedger || undefined });
+      const resp = await getTaxEstimate();
       data = resp;
       you = { ...resp.inputs.you };
       spouse = { ...resp.inputs.spouse };
@@ -135,9 +134,7 @@
     const current = recalcs.next();
     error = '';
     try {
-      const resp = await recalculateTaxEstimate(editedInputs(groups), {
-        ledger: $selectedLedger || undefined,
-      });
+      const resp = await recalculateTaxEstimate(editedInputs(groups));
       if (!current()) return;
       data = resp;
     } catch (e) {
@@ -150,10 +147,11 @@
     }
   }
 
-  $effect(() => {
-    $selectedLedger;
-    loadInitial();
-  });
+  // SE income comes from the tax ledger, so the header's ledger picker does not
+  // change this page.
+  onMount(() => void loadInitial());
+
+  let uncounted = $derived(data?.se_accounts_uncounted ?? []);
 
   const fmt = formatDecimal;
 
@@ -555,6 +553,25 @@
         </Alert>
       {/if}
 
+      {#if !data.se_income_available}
+        <Alert appearance="inline" variant="warn" class="page-notice">
+          {#if data.se_income_unavailable_reason === 'tax_ledger_missing'}
+            The tax ledger, {data.se_income_ledger}, has no file any more, so your self-employment
+            income is not counted.
+          {:else}
+            No ledger is used for tax calculations, so your self-employment income is not counted.
+          {/if}
+          <a href="{base}/money/settings/ledgers">Choose one under Ledgers</a>
+        </Alert>
+      {:else if uncounted.length > 0}
+        <Alert appearance="inline" variant="info" class="page-notice">
+          {uncounted.length === 1 ? 'One account' : `${uncounted.length} accounts`} in {data.se_income_ledger}
+          with postings this year {uncounted.length === 1 ? 'is' : 'are'} not counted as self-employment:
+          {uncounted.map((a) => a.account).join(', ')}.
+          <a href="{base}/money/settings/taxes">Review the counted accounts</a>
+        </Alert>
+      {/if}
+
       {#if priorAgiMissing}
         <Alert appearance="inline" variant="warn" class="page-notice">
           Last year's adjusted gross income is not entered, so the required annual payment counts
@@ -705,7 +722,8 @@
                   value={data.se_income_through}
                   options={{ month: 'short', day: 'numeric' }}
                   title={false}
-                />)</span
+                />){#if data.se_income_available}
+                  {' '}<span class="caption">from {data.se_income_ledger}</span>{/if}</span
               >
               <span class="breakdown-val num">{fmtDollar(data.earners.you.se_income_ytd)}</span>
               {#if showState}<span class="breakdown-val num"></span>{/if}

@@ -514,14 +514,21 @@ irreversible: confirm with the user first.
 ## Estimated taxes
 
 The quarterly estimate lives on the web page at `/money/taxes`, and its rates
-are managed at `/money/settings/taxes`. The only skill subcommand is for the
-accounts it counts as self-employment:
+are managed at `/money/settings/taxes`. Self-employment income is read from one
+ledger, the one marked "Use for tax calculations" (`list` shows it as
+`tax_ledger`); the user changes that on the ledger's settings page. The skill
+subcommands are for the accounts it counts as self-employment:
 
 ```bash
+istota-skill money tax accounts [--year 2026]
 istota-skill money tax pattern list
 istota-skill money tax pattern add --kind se_income --pattern Income:Consulting
 istota-skill money tax pattern remove --kind se_income --pattern Income
 ```
+
+`tax accounts` lists the tax ledger's accounts, what each pattern matches with
+its total, and `uncounted`: accounts with postings this year that no pattern
+counts. Show the user that list before suggesting a pattern change.
 
 `--kind` is `se_income` or `se_expense`. A pattern is a regular expression
 anchored at the start of the account name, so `Income:Consulting` includes its

@@ -964,6 +964,13 @@ export interface TaxEstimateResponse {
   annualization_period_months: number;
   se_income_through: string;
   se_income_in_progress: { through: string; amount: number } | null;
+  /** The tax ledger SE income is read from; null when no ledger is set. */
+  se_income_ledger: string | null;
+  /** False when there is no tax ledger to read, or its file is gone. */
+  se_income_available: boolean;
+  se_income_unavailable_reason: TaxLedgerUnavailable | null;
+  /** The tax ledger's accounts with postings this year that no pattern counts; null when unread. */
+  se_accounts_uncounted: TaxAccountTotal[] | null;
   se_income_ytd: number;
   se_income_annualized: number;
   w2_income: number;
@@ -1115,21 +1122,15 @@ export interface TaxEstimateInputs {
   state_estimated_paid?: number;
 }
 
-export async function getTaxEstimate(opts?: { ledger?: string }): Promise<TaxEstimateResponse> {
-  const params = new URLSearchParams();
-  if (opts?.ledger) params.set('ledger', opts.ledger);
-  const qs = params.toString();
-  return apiFetch<TaxEstimateResponse>(`/tax/estimate${qs ? '?' + qs : ''}`);
+/** SE income always comes from the tax ledger, whatever ledger the header selects. */
+export async function getTaxEstimate(): Promise<TaxEstimateResponse> {
+  return apiFetch<TaxEstimateResponse>('/tax/estimate');
 }
 
 export async function recalculateTaxEstimate(
   inputs: TaxEstimateInputs,
-  opts?: { ledger?: string },
 ): Promise<TaxEstimateResponse> {
-  const params = new URLSearchParams();
-  if (opts?.ledger) params.set('ledger', opts.ledger);
-  const qs = params.toString();
-  return apiFetch<TaxEstimateResponse>(`/tax/estimate${qs ? '?' + qs : ''}`, {
+  return apiFetch<TaxEstimateResponse>('/tax/estimate', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(inputs),
@@ -1539,6 +1540,51 @@ export interface TaxSchedule {
 export interface TaxPatterns {
   se_income: string[];
   se_expense: string[];
+}
+
+export type TaxLedgerUnavailable = 'no_tax_ledger' | 'tax_ledger_missing';
+
+/** An account and its total for the year in USD; income is negated, so revenue is positive. */
+export interface TaxAccountTotal {
+  account: string;
+  amount: number;
+}
+
+export interface TaxAccount extends TaxAccountTotal {
+  /** Has postings in the year (an open account with none is listed with 0). */
+  posted: boolean;
+  /** The kinds whose saved patterns count it. */
+  counted_as: (keyof TaxPatterns)[];
+  /** Currencies it holds with no USD rate, which the estimate refuses. */
+  unconverted: string[];
+}
+
+export interface TaxPatternMatches {
+  pattern: string;
+  /** The account a picked pattern names, or null for a hand-written one. */
+  account: string | null;
+  subtree: boolean | null;
+  accounts: TaxAccountTotal[];
+  amount: number;
+}
+
+/** `GET /config/tax/accounts`: `ledger` null (with `reason`) when there is none to read. */
+export type TaxAccountsView =
+  | { status: string; ledger: string | null; reason: TaxLedgerUnavailable }
+  | {
+      status: string;
+      ledger: string;
+      reason: null;
+      year: number;
+      accounts: TaxAccount[];
+      patterns: Record<keyof TaxPatterns, TaxPatternMatches[]>;
+      uncounted: TaxAccountTotal[];
+    };
+
+/** The tax ledger's Income and Expenses accounts, as the saved patterns count them. */
+export async function getTaxAccounts(year?: number): Promise<TaxAccountsView> {
+  const qs = year ? `?year=${year}` : '';
+  return apiFetch<TaxAccountsView>(`/config/tax/accounts${qs}`);
 }
 
 export async function getTaxPatterns(): Promise<TaxPatterns> {
@@ -2209,6 +2255,8 @@ export interface LedgerSettingsRow {
   tag: string;
   default_contra: string;
   hold_model_routing: boolean;
+  /** The one ledger tax calculations read SE income from. */
+  tax_ledger: boolean;
   counts: {
     monarch_profiles: number;
     import_accounts: number;
@@ -2261,6 +2309,14 @@ export async function archiveLedger(name: string): Promise<{ status: string }> {
 
 export async function unarchiveLedger(name: string): Promise<{ status: string }> {
   return apiFetch(`/config/ledgers/${encodeURIComponent(name)}/unarchive`, { method: 'POST' });
+}
+
+/** Turning it on moves "use for tax calculations" from any other ledger. */
+export async function setTaxLedger(
+  name: string,
+  enabled: boolean,
+): Promise<{ status: string; ledgers: LedgerSettingsRow[] }> {
+  return writeJson(`/config/ledgers/${encodeURIComponent(name)}/tax`, 'PUT', { enabled });
 }
 
 export interface LedgerRouteInput {
