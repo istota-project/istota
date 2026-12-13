@@ -136,9 +136,14 @@
     margin: 0;
     padding: var(--space-2) var(--space-3);
   }
+  /* Mobile text autosizing enlarges the cells it judges to hold long text
+     (most often the quoted ones) in a table this wide, so cells in one table
+     would otherwise come out at different sizes. */
   .csv-table {
     width: max-content;
     min-width: 100%;
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
   }
   /* Once a column has been resized every width is explicit, so a column can
      be narrower than its content and the table no larger than its columns. */
