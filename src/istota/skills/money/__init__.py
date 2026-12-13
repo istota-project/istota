@@ -674,7 +674,7 @@ def cmd_tags_add(args):
 
 
 def _change_tag(args, fields: dict, state: str) -> None:
-    from istota.money import config_store
+    from istota.money import config_store, intake_ops
 
     _, _, ctx, err = _resolve_context()
     if err:
@@ -685,16 +685,23 @@ def _change_tag(args, fields: dict, state: str) -> None:
         if tag is None:
             _output({"status": "error", "error": f"no tag named {args.name}"})
             return
-        tag = config_store.update_tag(ctx.db_path, tag["id"], **fields)
+        answer = intake_ops.update_tag(ctx, tag["id"], **fields)
+    except intake_ops.ImportBusy as exc:
+        _output({"status": "error", "error": str(exc), "busy": True})
+        return
     except ValueError as exc:
         _output(_store_error(exc))
         return
-    _output({"status": "ok", "state": state, "tag": tag})
+    if answer["tag"] is None:
+        _output({"status": "error", "error": f"no tag named {args.name}"})
+        return
+    _output({"status": "ok", "state": state, "tag": answer["tag"],
+             "booking": answer["booking"]})
 
 
 def cmd_tags_update(args):
-    """Change what the argv names. A rename is refused while a rule adds the
-    tag, since rules name a tag by its name."""
+    """Change what the argv names. A rename carries the rules, routes and
+    booked entries that name the tag with it."""
     named = {"name": args.rename, "color": args.color, "description": args.description}
     fields = {k: v for k, v in named.items() if v is not None}
     if not fields:
@@ -1595,7 +1602,10 @@ def build_parser():
                            help="What the tag means; the classifier reads it as guidance")
     p_tag_up = tag_sub.add_parser("update", help="Change a tag; unnamed fields are kept")
     p_tag_up.add_argument("--name", required=True, help="The tag to change")
-    p_tag_up.add_argument("--rename", help="A new name; refused while a rule adds the tag")
+    p_tag_up.add_argument(
+        "--rename",
+        help="A new name; the rules, routes and booked entries that carry the tag follow it",
+    )
     p_tag_up.add_argument("--color", choices=TAG_COLORS)
     p_tag_up.add_argument("--description")
     p_tag_ar = tag_sub.add_parser("archive", help="Hide a tag from pickers; rules keep it")

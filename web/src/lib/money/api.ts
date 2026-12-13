@@ -2125,10 +2125,11 @@ export async function createTag(input: TagInput): Promise<{ status: string; tag:
 }
 
 /** Merges onto the stored tag. Renaming a tag a rule adds is a 409, as a delete is. */
+/** `booking` is the re-booking a rename ran, null when the name stayed. */
 export async function updateTag(
   id: number,
   patch: TagInput,
-): Promise<{ status: string; tag: Tag }> {
+): Promise<{ status: string; tag: Tag; booking: BookingResult | null }> {
   return apiFetch(`/config/tags/${id}`, {
     method: 'PUT',
     headers: JSON_HEADERS,

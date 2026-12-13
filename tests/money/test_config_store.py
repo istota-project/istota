@@ -3773,7 +3773,7 @@ class TestReferencedCategoriesAndTags:
         assert cs.get_category(db_path, category["id"])["rule_count"] == 2
         assert cs.archive_category(db_path, category["id"])["archived"] is True
 
-    def test_a_referenced_tag_cannot_be_deleted_or_renamed(self, tmp_path):
+    def test_a_referenced_tag_cannot_be_deleted(self, tmp_path):
         db_path = bare_db(tmp_path)
         tag = cs.create_tag(db_path, name="business")
         make_rules_v2_table(db_path)
@@ -3785,11 +3785,49 @@ class TestReferencedCategoriesAndTags:
             cs.delete_tag(db_path, tag["id"])
         assert exc.value.rule_ids == [rule]
         assert str(exc.value) == "used by 1 rule"
-        # A rule names a tag by its name, so a rename would orphan the rule.
-        with pytest.raises(cs.InUseError):
-            cs.update_tag(db_path, tag["id"], name="biz")
-        assert cs.get_tag(db_path, tag["id"])["rule_count"] == 1
         assert cs.update_tag(db_path, tag["id"], archived=True)["archived"] is True
+
+    def test_a_rename_rewrites_the_rules_that_add_the_tag(self, tmp_path):
+        db_path = bare_db(tmp_path)
+        tag = cs.create_tag(db_path, name="business")
+        make_rules_v2_table(db_path)
+        rule = insert_rule_v2(
+            db_path,
+            [{"type": "rename", "payee": "Shop"},
+             {"type": "tags", "add": ["travel", "Business"]}],
+            key="a",
+        )
+        other = insert_rule_v2(db_path, [{"type": "tags", "add": ["travel"]}], key="b")
+        renamed = cs.update_tag(db_path, tag["id"], name="consulting")
+        assert renamed["name"] == "consulting"
+        assert renamed["rule_count"] == 1
+        with sqlite3.connect(db_path) as conn:
+            stored = {
+                row[0]: json.loads(row[1]) for row in conn.execute(
+                    "SELECT id, actions_json FROM transaction_rules_v2"
+                )
+            }
+        assert stored[rule] == [
+            {"type": "rename", "payee": "Shop"},
+            {"type": "tags", "add": ["travel", "consulting"]},
+        ]
+        assert stored[other] == [{"type": "tags", "add": ["travel"]}]
+
+    def test_a_rename_onto_another_tags_name_changes_nothing(self, tmp_path):
+        db_path = bare_db(tmp_path)
+        tag = cs.create_tag(db_path, name="business")
+        cs.create_tag(db_path, name="travel")
+        make_rules_v2_table(db_path)
+        rule = insert_rule_v2(db_path, [{"type": "tags", "add": ["business"]}], key="a")
+        with pytest.raises(ValueError) as exc:
+            cs.update_tag(db_path, tag["id"], name="travel")
+        assert exc.value.field == "name"
+        assert cs.get_tag(db_path, tag["id"])["name"] == "business"
+        with sqlite3.connect(db_path) as conn:
+            actions = conn.execute(
+                "SELECT actions_json FROM transaction_rules_v2 WHERE id = ?", (rule,),
+            ).fetchone()[0]
+        assert json.loads(actions) == [{"type": "tags", "add": ["business"]}]
 
     def test_a_malformed_actions_row_is_not_a_reference(self, tmp_path):
         db_path = bare_db(tmp_path)
@@ -3925,7 +3963,9 @@ class TestLedgerRoutes:
         )
         assert [r["ledger"] for r in stored] == ["household", "studio"]
 
-    def test_a_tag_a_route_names_cannot_be_deleted_or_renamed(self, tmp_path):
+    def test_a_tag_a_route_names_cannot_be_deleted_and_a_rename_moves_the_route(
+        self, tmp_path,
+    ):
         db_path = routes_db(tmp_path)
         cs.replace_ledger_routes(db_path, [STUDIO_TAGGED])
         business = next(t for t in cs.list_tags(db_path) if t["name"] == "business")
@@ -3934,9 +3974,9 @@ class TestLedgerRoutes:
         assert exc.value.ledgers == ["studio"]
         assert exc.value.rule_ids == []
         assert str(exc.value) == "used by the studio ledger route"
-        with pytest.raises(cs.InUseError):
-            cs.update_tag(db_path, business["id"], name="biz")
         assert cs.update_tag(db_path, business["id"], color="info")["color"] == "info"
+        cs.update_tag(db_path, business["id"], name="biz")
+        assert cs.list_ledger_routes(db_path)[0]["tag"] == "biz"
 
 
 def _ledger(name, filename=None):
