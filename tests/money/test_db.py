@@ -1146,6 +1146,79 @@ class TestRecentImportedRows:
             assert {r.source_id for r in get_recent_source_rows(conn, limit=None)} == {"m-1", "m-2"}
 
 
+class TestRulePreviewScope:
+    """ISSUE-1292: the preview counts every stored row in scope, and pages its examples."""
+
+    CONDITIONS = [{"field": "description", "op": "contains", "value": "coffee"}]
+
+    def _seed(self, db):
+        with get_db(db) as conn:
+            for day in range(1, 6):
+                _store_row(
+                    conn, source="fidelity-fullview-csv", source_id=f"c-{day}",
+                    description=f"Riverside Coffee {day}", txn_date=f"2026-12-0{day}",
+                )
+            _store_row(conn, source="fidelity-fullview-csv", source_id="t-1",
+                       description="Hardware Store", txn_date="2026-12-06")
+
+    def test_matches_past_the_sample_are_counted(self, db, monkeypatch):
+        from istota.money.core import transactions
+
+        self._seed(db)
+        monkeypatch.setattr(transactions, "RULE_PREVIEW_SCAN", 2)
+        answer = transactions.rule_preview(db, source="", conditions=self.CONDITIONS)
+        assert (answer["matched"], answer["scanned"], answer["sample"]) == (5, 6, False)
+        assert answer["total"] == 5
+
+    def test_a_sample_says_so(self, db, monkeypatch):
+        from istota.money.core import transactions
+
+        self._seed(db)
+        monkeypatch.setattr(transactions, "RULE_PREVIEW_SCAN", 2)
+        answer = transactions.rule_preview(
+            db, source="", conditions=self.CONDITIONS, sample=True,
+        )
+        assert (answer["matched"], answer["scanned"], answer["sample"]) == (1, 2, True)
+
+    def test_pages_list_every_match_once_newest_first(self, db):
+        from istota.money.core.transactions import rule_preview
+
+        self._seed(db)
+        seen = []
+        offset = 0
+        while True:
+            page = rule_preview(
+                db, source="", conditions=self.CONDITIONS, limit=2, offset=offset,
+            )
+            assert (page["limit"], page["offset"]) == (2, offset)
+            if not page["examples"]:
+                break
+            seen += [e["date"] for e in page["examples"]]
+            offset += 2
+        assert seen == [f"2026-12-0{day}" for day in range(5, 0, -1)]
+        assert len(seen) == page["total"]
+
+    def test_since_bounds_the_scan(self, db):
+        from datetime import date
+
+        from istota.money.core.transactions import rule_preview
+
+        self._seed(db)
+        answer = rule_preview(
+            db, source="", conditions=self.CONDITIONS, since=date(2026, 12, 4),
+        )
+        assert (answer["matched"], answer["scanned"]) == (2, 3)
+
+    def test_paging_is_bounded(self, db):
+        from istota.money.core.transactions import rule_preview
+
+        self._seed(db)
+        answer = rule_preview(
+            db, source="", conditions=self.CONDITIONS, limit=10_000, offset=-3,
+        )
+        assert (answer["limit"], answer["offset"]) == (500, 0)
+
+
 class TestCoverageIsScopedByProfile:
     """A multi-profile deployment syncs several ledgers into one table.
 

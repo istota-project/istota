@@ -127,13 +127,21 @@ _SUMMARY_KEYS = (
 )
 
 
-def preview_summary(preview: dict, *, rows: int = 0) -> dict:
-    """A preview without its row list, or with the first `rows` of it: what a
-    terminal or a chat reply can carry."""
+def preview_summary(preview: dict, *, rows: int = 0, offset: int = 0) -> dict:
+    """A preview without its row list, or with one page of it: what a terminal
+    or a chat reply can carry.
+
+    With `rows`, the page is `rows` rows from `offset` in the preview's own
+    order (the file's), beside `total`, `offset` and `limit`, so a caller can
+    page through every staged row.
+    """
     out = {key: preview[key] for key in _SUMMARY_KEYS}
     if rows:
-        out["rows"] = preview["rows"][:rows]
-        out["rows_omitted"] = max(0, len(preview["rows"]) - rows)
+        limit, offset = intake.page_bounds(rows, offset)
+        out["rows"] = preview["rows"][offset:offset + limit]
+        out["total"] = len(preview["rows"])
+        out["offset"] = offset
+        out["limit"] = limit
     return out
 
 

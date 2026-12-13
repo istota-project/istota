@@ -1783,6 +1783,11 @@ export interface RulePreview {
   status: string;
   matched: number;
   scanned: number;
+  /** True when only the newest rows were read, as the editor's live preview does. */
+  sample: boolean;
+  total: number;
+  offset: number;
+  limit: number;
   examples: RulePreviewExample[];
 }
 
@@ -1867,7 +1872,10 @@ export async function testTransactionRule(input: RuleTestInput): Promise<RuleTes
   });
 }
 
-/** How many recent synced rows an unsaved rule's conditions match. Writes nothing. */
+/**
+ * How many of the newest stored rows an unsaved rule's conditions match: a
+ * sample, which the answer says (`sample`). Writes nothing.
+ */
 export async function previewTransactionRule(rule: {
   source: string;
   conditions: RuleCondition[];

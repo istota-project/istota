@@ -2886,6 +2886,12 @@ DUPLICATE_DECISIONS = ("book", "discard", "replace")
 MAX_LIST_LIMIT = 500
 
 
+def page_bounds(limit: Any, offset: Any) -> tuple[int, int]:
+    """`limit` clamped to 1..MAX_LIST_LIMIT and `offset` to 0 or more, as every
+    paged list and preview in the intake reads them."""
+    return max(1, min(int(limit), MAX_LIST_LIMIT)), max(0, int(offset))
+
+
 class NotADuplicate(ValueError):
     """A duplicate decision for a row that is not held as a possible duplicate."""
 
@@ -3071,8 +3077,7 @@ def list_imported(
         raise with_field(ValueError(
             "flag must be one of: any, " + ", ".join(REVIEW_FLAGS)
         ), "flag")
-    limit = max(1, min(int(limit), MAX_LIST_LIMIT))
-    offset = max(0, int(offset))
+    limit, offset = page_bounds(limit, offset)
     where: list[str] = []
     params: list[Any] = []
     if flag == "any":
