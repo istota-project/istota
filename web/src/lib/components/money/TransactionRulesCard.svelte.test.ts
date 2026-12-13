@@ -1,6 +1,7 @@
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
 import { render, cleanup, screen, fireEvent, waitFor, within } from '@testing-library/svelte';
 import TransactionRulesCard from './TransactionRulesCard.svelte';
+import { notifyError } from '@minot/ui/stores/notices';
 import {
   applyTransactionRule,
   deleteTransactionRule,
@@ -170,6 +171,20 @@ describe('TransactionRulesCard', () => {
     await pick(/^Filter by source/, 'All sources');
     await pick(/^Filter by origin/, 'Seed');
     expect(listedIds()).toEqual([50]);
+  });
+
+  it('opens the editor for a rule another page links to', async () => {
+    await mount(FIXTURE, { openRule: 40 });
+    const dialog = await screen.findByRole('dialog', { name: 'Edit transaction rule' });
+    expect(within(dialog).getByDisplayValue('personal')).toBeTruthy();
+  });
+
+  it('says so when a linked rule is gone', async () => {
+    await mount(FIXTURE, { openRule: 999 });
+    await waitFor(() =>
+      expect(notifyError).toHaveBeenCalledWith('Rule 999 no longer exists', expect.anything()),
+    );
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 
   it('narrows to the tag skip rules when another card asks', async () => {

@@ -43,13 +43,16 @@
    * and never re-sorted: the list is the pass. The filters narrow it on the
    * client, over one read. `shape` is a filter another card can set: the
    * Monarch profiles card points here for the tag skip rules a profile's
-   * exclude tags became.
+   * exclude tags became. `openRule` opens that rule's editor once the list
+   * has loaded, for a page linking to one rule.
    */
   interface Props {
     shape?: '' | 'tag-skip';
+    openRule?: number | null;
   }
 
-  let { shape = $bindable('') }: Props = $props();
+  let { shape = $bindable(''), openRule = null }: Props = $props();
+  let ruleOpened = false;
 
   const NOTICE = { key: 'money:transaction-rule' };
 
@@ -102,6 +105,12 @@
       categories = categoryResp.categories;
       tags = tagResp.tags;
       loadError = '';
+      if (openRule !== null && !ruleOpened) {
+        ruleOpened = true;
+        const target = rules.find((r) => r.id === openRule);
+        if (target) editing = { rule: target, mode: 'edit' };
+        else notifyError(`Rule ${openRule} no longer exists`, NOTICE);
+      }
     } catch (e) {
       if (!current()) return;
       loadError = e instanceof Error ? e.message : 'Failed to load transaction rules';

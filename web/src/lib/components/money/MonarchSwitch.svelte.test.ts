@@ -184,6 +184,41 @@ describe('MonarchSwitch', () => {
     );
   });
 
+  it('says how to fix each failed check and links to where', async () => {
+    vi.mocked(planMonarchSwitch).mockResolvedValueOnce(
+      plan({
+        ready: false,
+        problems: [
+          { precondition: 'conversion', message: 'convert the Monarch category rules first' },
+          {
+            precondition: 'accounts',
+            message: 'map each Monarch account to an import account with a household account: X',
+            accounts: ['X'],
+          },
+          {
+            precondition: 'ledgerless_rules',
+            message: '2 enabled rule(s) name no ledger',
+            rule_ids: [1, 7],
+          },
+        ],
+      }),
+    );
+    await mount();
+    await fireEvent.click(screen.getByRole('button', { name: 'Dry run' }));
+    // The facts row above links to the conversion as well.
+    await screen.findByText(/so household can book it too/);
+    for (const link of screen.getAllByRole('link', { name: 'Convert categories' })) {
+      expect(link.getAttribute('href')).toBe('/istota/money/settings/ledgers/convert');
+    }
+    expect(
+      screen.getByRole('link', { name: 'Go to the Monarch accounts' }).getAttribute('href'),
+    ).toBe('#monarch-accounts');
+    expect(screen.getByRole('link', { name: 'Open rule 7' }).getAttribute('href')).toBe(
+      '/istota/money/settings/transactions?rule=7',
+    );
+    expect(screen.getByText(/open each rule and pick its ledger/)).toBeTruthy();
+  });
+
   it('shows the plan and switches after confirming', async () => {
     await mount();
     await fireEvent.input(screen.getByLabelText(/Cutover/), { target: { value: '2026-12-10' } });

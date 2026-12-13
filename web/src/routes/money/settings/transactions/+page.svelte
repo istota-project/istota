@@ -10,17 +10,20 @@
   // to try them, then what the imports actually carried. `?rules=tag-skip` is
   // the Ledgers section's Monarch profiles card linking to the skip rules a
   // profile's exclude tags became; it sets the list's filter once, on arrival.
+  // `?rule=<id>` opens one rule's editor, for the Monarch switch's problems.
 
   let ruleShape: '' | 'tag-skip' = $state(
     page.url.searchParams.get('rules') === 'tag-skip' ? 'tag-skip' : '',
   );
+  const ruleParam = Number(page.url.searchParams.get('rule'));
+  const openRule = Number.isInteger(ruleParam) && ruleParam > 0 ? ruleParam : null;
 </script>
 
 <SettingsLayout
   title="Transactions"
   description="How an imported transaction is classified and where it books. One ordered pass of rules per transaction, shared by the API sync and a CSV import."
 >
-  <TransactionRulesCard bind:shape={ruleShape} />
+  <TransactionRulesCard bind:shape={ruleShape} {openRule} />
   <TransactionRuleTestCard />
   <TransactionRuleCoverageCard />
 </SettingsLayout>

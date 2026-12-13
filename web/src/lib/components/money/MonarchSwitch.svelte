@@ -32,6 +32,7 @@
     type SwitchRoute,
   } from '$lib/money/api';
   import { fieldError } from '$lib/money/categories';
+  import { SWITCH_ACCOUNTS_ANCHOR, switchProblemHelp } from '$lib/money/switchProblems';
 
   /**
    * The switch of the Monarch sync from the legacy profiles to the
@@ -218,6 +219,27 @@
   }
 </script>
 
+{#snippet problemList(problems: SwitchProblem[])}
+  <ul class="list-reset problem-list">
+    {#each problems as problem, i (i)}
+      {@const help = switchProblemHelp(problem, base)}
+      <li class="vstack" style:--vstack-gap="var(--space-1)">
+        <span>{sentence(problem.message)}</span>
+        {#if help}
+          <span class="caption">{help.detail}</span>
+          {#if help.links.length > 0}
+            <span class="hstack wrap">
+              {#each help.links as link (link.href)}
+                <a class="link-quiet" href={link.href}>{link.label}</a>
+              {/each}
+            </span>
+          {/if}
+        {/if}
+      </li>
+    {/each}
+  </ul>
+{/snippet}
+
 <LoadState loading={!loaded} error={loadError} onRetry={load}>
   {#if intake?.intake_mode === 'store'}
     <Alert variant="success" title="Monarch syncs into the store">
@@ -272,9 +294,7 @@
         {/if}
         {#if plan.problems.length > 0}
           <Alert appearance="inline" variant="danger" title="Not ready to switch">
-            <ul class="list-reset">
-              {#each plan.problems as problem, i (i)}<li>{sentence(problem.message)}</li>{/each}
-            </ul>
+            {@render problemList(plan.problems)}
           </Alert>
         {/if}
         {#if plan.notices.length > 0}
@@ -313,7 +333,7 @@
         </p>
 
         {#if plan.accounts.length > 0}
-          <h3>Monarch accounts</h3>
+          <h3 id={SWITCH_ACCOUNTS_ANCHOR}>Monarch accounts</h3>
           <ul class="divided-list">
             {#each plan.accounts as account, i (account.source_account ?? `name-${i}`)}
               <li class="account-row">
@@ -373,9 +393,7 @@
   {#snippet body()}
     {#if applyProblems.length > 0}
       <Alert appearance="inline" variant="danger" title="The switch was refused">
-        <ul class="list-reset">
-          {#each applyProblems as problem, i (i)}<li>{sentence(problem.message)}</li>{/each}
-        </ul>
+        {@render problemList(applyProblems)}
       </Alert>
     {:else}
       <p class="confirm-text">
@@ -429,6 +447,12 @@
   .confirm-text,
   .map-error {
     margin: 0;
+  }
+
+  .problem-list {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
   }
 
   .switch-form {
