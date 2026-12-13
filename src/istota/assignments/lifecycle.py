@@ -511,7 +511,7 @@ def abandon(
             conn, assignment_id, kind="abandoned", actor="user",
             payload={"from": assignment.state, "reason": clean},
         )
-        notices.settle(conn, assignment_id)
+        notices.settle(conn, assignment_id, ended_by_user=True)
         return store.get_assignment(conn, assignment_id)
 
 
@@ -651,8 +651,8 @@ def _complete_by_user(
     if via:
         payload["via"] = via
     store.insert_event(conn, assignment_id, kind="completed", actor="user", payload=payload)
-    # The bell row only, no alert delivery: the user is in the chat that closed it.
-    notices.write_notices(conn, assignment_id, [("closed", None)])
+    # No `closed` notice: the user ended it, and the bell has nothing to tell them (ISSUE-1302).
+    notices.settle(conn, assignment_id, ended_by_user=True)
 
 
 def _refuse_while_waking(conn: sqlite3.Connection, assignment: store.Assignment) -> None:
@@ -714,7 +714,6 @@ def close(
                 )
             record_item_results(conn, assignment_id, checked.results, now)
             _complete_by_user(conn, assignment_id, now, via="close")
-            notices.settle(conn, assignment_id)
             return store.get_assignment(conn, assignment_id)
         else:
             raise TransitionError(
@@ -825,7 +824,6 @@ def confirm_item(
                 and _last_open_confirmed(conn, assignment_id, item_id) and not _failing(items, checked)):
             record_item_results(conn, assignment_id, checked.results, now)
             _complete_by_user(conn, assignment_id, now, via="item_confirm", confirmed=(item.id,))
-            notices.settle(conn, assignment_id)
         else:
             store.insert_inbox_event(
                 conn, assignment_id, kind="item_confirmed", trusted=True,

@@ -29,6 +29,7 @@
   } from '$lib/api';
   import { NetworkAccessCard } from '$lib/components/settings';
   import { renderUntrustedMarkdown } from '$lib/markdown';
+  import { invalidateNotificationCounts } from '$lib/stores/notifications';
   import {
     ASSIGNMENT_STATE_LABEL,
     ASSIGNMENT_STATE_VARIANT,
@@ -107,6 +108,13 @@
     return (e as { status?: number }).status;
   }
 
+  /** After any action: an action can close bell rows, so the badge reads again now
+   *  rather than at its next poll (ISSUE-1302). */
+  async function changed() {
+    invalidateNotificationCounts();
+    await onChanged();
+  }
+
   /** Runs one action, then reads again whatever it answered, since a refusal usually means
    *  the state moved. `besideField` takes a 400, a verdict on what was typed. */
   async function act(work: () => Promise<unknown>, besideField?: (message: string) => void) {
@@ -125,7 +133,7 @@
       } else if (statusOf(e) === 400 && besideField) besideField(message);
       else notifyError(message);
     } finally {
-      await onChanged();
+      await changed();
       busy = false;
     }
     return done;
@@ -142,7 +150,7 @@
       }
       if (statusOf(e) !== 404) throw e;
     } finally {
-      await onChanged();
+      await changed();
     }
   }
 
@@ -634,7 +642,7 @@
     subject={detail.network}
     showJobText={false}
     externalSkills={detail.external_skills}
-    {onChanged}
+    onChanged={changed}
   />
 {/if}
 
