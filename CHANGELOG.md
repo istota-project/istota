@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Rename a ledger account everywhere at once with `istota money rename-account OLD NEW`.** It renames the account and its subaccounts in the ledger and in every setting and import record that names it, so a bank or card account can be renamed without the next sync failing or booking transactions twice. `--dry-run` shows what would change, `--merge` folds one account into another, and `--all-ledgers` renames it in every ledger that uses it; see docs/features/money.md.
 - **Link an invoice to the payment that settled it.** When automatic matching misses a payment, choose the credit from the invoice (Match payment…) or the invoice from the transaction (Mark as payment for…), or use `istota money invoice match`. The invoice is marked paid on the payment's date, and each side then shows the other. Matching itself now looks through the whole ledger, so a payment imported before its invoice was recorded, or during a sync that skipped matching, is settled on the next sync as long as it is dated on or after the invoice. See docs/features/money.md.
+- **Money's Transactions list shows each entry's tags.** A tagged entry carries its tags as small badges after its description, so you can see which entries are `#business` without opening them. Filtering by `#tag` works as before.
 
 ### Changed
 

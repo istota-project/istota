@@ -279,7 +279,8 @@ def search_transactions(
     """Read the same posting rows for the transactions page and global search.
 
     ``account`` is a regular expression; ``exact_account`` is an account name
-    and matches that account and its subtree only.
+    and matches that account and its subtree only. ``tags`` is a list of tag
+    names, empty for an untagged entry.
     """
     conditions = []
     if account:
@@ -310,6 +311,9 @@ def search_transactions(
         rows = run_bean_query(ledger_path, bql)
     else:
         rows = run_bean_query(ledger_path, bql, timeout=timeout)
+    for row in rows:
+        # The CSV joins the set with commas, which no tag name can contain.
+        row["tags"] = [tag for tag in (row.get("tags") or "").split(",") if tag]
     return rows[offset:offset + limit] if limit is not None else rows[offset:]
 
 
