@@ -7914,6 +7914,23 @@ def _shown(booking: tuple[bool, str | None]) -> str:
     return "skipped" if booking[0] else str(booking[1])
 
 
+_UNCATEGORIZED_ROOTS = ("Expenses:Uncategorized", "Income:Uncategorized")
+
+
+def _gains_an_account(
+    old: tuple[bool, str | None], new: tuple[bool, str | None], ledger: str, booked: set[str],
+) -> bool:
+    """A ledger the converted rule never booked, which fell back to an
+    uncategorized account and now gets the category's. That is the change
+    the conversion exists to make (a household profile beside a business
+    one), so neither check refuses it."""
+    if ledger in booked or old[0] or new[0] or not old[1]:
+        return False
+    return any(
+        old[1] == root or old[1].startswith(root + ":") for root in _UNCATEGORIZED_ROOTS
+    )
+
+
 def _compile_scope(rules: list[dict], source: str) -> list[rule_engine.CompiledRuleV2]:
     compiled, _ = rule_engine.compile_rules_v2_reporting(
         rule_engine.to_rule_v2(r) for r in rules if r["enabled"]
@@ -8020,7 +8037,7 @@ def _prepare_conversion(conn: sqlite3.Connection, plan: Any) -> dict:
                 expected = info["books"].get(ledger)
                 if not old[0] and expected is not None:
                     old = (False, expected)
-                if new != old:
+                if new != old and not _gains_an_account(old, new, ledger, set(info["books"])):
                     cases.append({
                         "reason": "account", "monarch_category": info["name"],
                         "rule_id": rule_id, "ledger": ledger,
@@ -8063,10 +8080,14 @@ def _prepare_conversion(conn: sqlite3.Connection, plan: Any) -> dict:
         row_ledgers = [profile_ledger] if profile_ledger else sorted(ledgers)
         old_cls = rule_engine.classify(txn, old_rules)
         new_cls = rule_engine.classify(txn, new_rules_scoped)
+        converted_hits = [hit.rule_id for hit in old_cls.hits if hit.rule_id in infos]
+        booked = {ledger for rid in converted_hits for ledger in infos[rid]["books"]}
         for ledger in row_ledgers:
             old = _booking(old_cls, txn, ledger, old_categories)
             new = _booking(new_cls, txn, ledger, new_categories)
-            if old != new:
+            if old != new and not (
+                converted_hits and _gains_an_account(old, new, ledger, booked)
+            ):
                 key = (ledger, txn.category, _shown(old), _shown(new))
                 differing[key] = differing.get(key, 0) + 1
     if differing:

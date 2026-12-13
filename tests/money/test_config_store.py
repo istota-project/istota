@@ -5433,6 +5433,30 @@ class TestMonarchCategoryConversionChecks:
         assert exc.value.cases
         assert cs.get_meta(db_path, cs._CONVERSION_SENTINEL) is None
 
+    def test_a_ledger_the_rule_never_booked_gains_the_category_account(self, tmp_path):
+        """A second profile on another ledger fell back to an uncategorized
+        account for a name the rule booked only in studio. Giving that ledger
+        the category's account is what the conversion is for, not a change to
+        refuse; studio still books as before."""
+        db_path = conversion_db(tmp_path)
+        cs.upsert_monarch_profile(db_path, "home", ledger="home")
+        monarch_book_rule(db_path, "Advertising & Promotion", "Expenses:Marketing")
+        track_synced(db_path, [
+            {"id": "t1", "src_category": "Advertising & Promotion"},
+        ], profile="home")
+        track_synced(db_path, [
+            {"id": "t2", "src_category": "Advertising & Promotion"},
+        ])
+        assert monarch_posting(db_path, "Advertising & Promotion", ledger="home") == (
+            "Expenses:Uncategorized:AdvertisingPromotion"
+        )
+        result = apply_proposal(db_path)
+        assert result["converted"] == 1
+        assert monarch_posting(db_path, "Advertising & Promotion") == "Expenses:Marketing"
+        assert monarch_posting(db_path, "Advertising & Promotion", ledger="home") == (
+            "Expenses:AdvertisingPromotion"
+        )
+
     def test_an_earlier_rule_filling_the_category_is_refused(self, tmp_path):
         db_path = conversion_db(tmp_path)
         tools = cs.create_category(
