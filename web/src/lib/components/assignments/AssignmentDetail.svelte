@@ -495,37 +495,41 @@
     </p>
   {/if}
   {#if can.live}
-    <div class="divided-list top-up">
-      <Field label="Top up" layout="inline">
-        <ToggleGroup
-          label="Top up"
-          options={[
-            { value: 'usd', label: 'Dollars' },
-            { value: 'wakes', label: 'Wakes' },
-          ]}
-          bind:value={topUpKind}
-          onValueChange={() => (topUpError = '')}
-        />
-      </Field>
-      <Field
-        label={topUpKind === 'usd' ? 'Dollars to add' : 'Wakes to add'}
-        layout="inline"
-        error={topUpError}
-      >
-        <Input
-          bind:value={topUpText}
-          inputmode={topUpKind === 'usd' ? 'decimal' : 'numeric'}
-          autocomplete="off"
-          invalid={Boolean(topUpError)}
-          onkeydown={(e: KeyboardEvent) => {
-            if (e.key === 'Enter') {
-              e.preventDefault();
-              void topUp();
-            }
-          }}
-        />
-      </Field>
-    </div>
+    <ul class="list-reset divided-list top-up">
+      <li>
+        <Field label="Top up" layout="inline">
+          <ToggleGroup
+            label="Top up"
+            options={[
+              { value: 'usd', label: 'Dollars' },
+              { value: 'wakes', label: 'Wakes' },
+            ]}
+            bind:value={topUpKind}
+            onValueChange={() => (topUpError = '')}
+          />
+        </Field>
+      </li>
+      <li>
+        <Field
+          label={topUpKind === 'usd' ? 'Dollars to add' : 'Wakes to add'}
+          layout="inline"
+          error={topUpError}
+        >
+          <Input
+            bind:value={topUpText}
+            inputmode={topUpKind === 'usd' ? 'decimal' : 'numeric'}
+            autocomplete="off"
+            invalid={Boolean(topUpError)}
+            onkeydown={(e: KeyboardEvent) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                void topUp();
+              }
+            }}
+          />
+        </Field>
+      </li>
+    </ul>
     {#if stillPaused}
       <Alert appearance="inline" variant="warn" role="status">
         It is still paused. That leaves {usd(stillPaused.remaining.cost_usd)} and
