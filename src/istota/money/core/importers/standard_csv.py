@@ -15,6 +15,7 @@ line and a column and never the cell's value, as Full View's do.
 from __future__ import annotations
 
 import csv
+import io
 import re
 from dataclasses import dataclass, field
 from datetime import date
@@ -22,8 +23,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Iterable, TextIO
 
-from .base import NormalizedTransaction
-from .fidelity_fullview import ParseError
+from .base import NormalizedTransaction, ParseError
 
 SOURCE_NAME = "standard-csv"
 
@@ -204,34 +204,55 @@ def parse_standard_csv(file_path: Path) -> StandardCsvParse:
     line and column and the rest import; so does a row with more non-empty
     cells than the header. A short row reads its missing cells as empty.
     """
-    result = StandardCsvParse()
     try:
         with open(file_path, encoding="utf-8-sig", newline="") as fh:
-            reader = csv.reader(fh)
-            header = next(reader, None)
-            if header is None:
-                raise StandardCsvParseError("Not a standard CSV: the file is empty")
-            columns = _header_columns(header)
-            result.ignored_columns = [
-                cell.strip() for cell in header
-                if cell.strip() and cell.strip().lower() not in COLUMNS
-            ]
-            width = len(header)
-            for cells in reader:
-                if _is_blank(cells):
-                    continue
-                line = reader.line_num
-                if len(cells) > width and any(cell.strip() for cell in cells[width:]):
-                    result.errors.append(
-                        ParseError(line, "", "The row has more cells than the header")
-                    )
-                    continue
-                txn, errors = _read_row(_cells_by_name(cells, columns))
-                for column, message in errors:
-                    result.errors.append(ParseError(line, column, message))
-                if txn is not None:
-                    result.rows.append(txn)
-    except (OSError, UnicodeDecodeError, csv.Error) as exc:
+            return _parse(fh, default_account="")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise StandardCsvParseError(
+            f"Cannot read the file as a standard CSV ({type(exc).__name__})"
+        ) from exc
+
+
+def parse_standard_csv_text(text: str, *, default_account: str = "") -> StandardCsvParse:
+    """Parse standard CSV text, as `parse_standard_csv` parses a file.
+
+    A row whose account cell is empty takes ``default_account``: a converted
+    statement that names no account is stored that way until the user names one.
+    """
+    return _parse(io.StringIO(text, newline=""), default_account=default_account)
+
+
+def _parse(fh: TextIO, *, default_account: str) -> StandardCsvParse:
+    result = StandardCsvParse()
+    try:
+        reader = csv.reader(fh)
+        header = next(reader, None)
+        if header is None:
+            raise StandardCsvParseError("Not a standard CSV: the file is empty")
+        columns = _header_columns(header)
+        result.ignored_columns = [
+            cell.strip() for cell in header
+            if cell.strip() and cell.strip().lower() not in COLUMNS
+        ]
+        width = len(header)
+        for cells in reader:
+            if _is_blank(cells):
+                continue
+            line = reader.line_num
+            if len(cells) > width and any(cell.strip() for cell in cells[width:]):
+                result.errors.append(
+                    ParseError(line, "", "The row has more cells than the header")
+                )
+                continue
+            by_name = _cells_by_name(cells, columns)
+            if default_account and not by_name["account"].strip():
+                by_name["account"] = default_account
+            txn, errors = _read_row(by_name)
+            for column, message in errors:
+                result.errors.append(ParseError(line, column, message))
+            if txn is not None:
+                result.rows.append(txn)
+    except csv.Error as exc:
         raise StandardCsvParseError(
             f"Cannot read the file as a standard CSV ({type(exc).__name__})"
         ) from exc
@@ -265,17 +286,24 @@ def _row_cells(txn: NormalizedTransaction) -> dict[str, str]:
     }
 
 
-def write_standard_csv(rows: Iterable[NormalizedTransaction], out: TextIO) -> int:
+def write_standard_csv(
+    rows: Iterable[NormalizedTransaction], out: TextIO, *, require_account: bool = True,
+) -> int:
     """Write rows as a standard CSV and answer how many were written.
 
     Columns go in ``COLUMNS`` order; an optional column empty on every row is
     left out. A row the parser would report as an error raises ``ValueError``
-    naming its position and column, and nothing is written.
+    naming its position and column, and nothing is written. With
+    ``require_account`` false an empty account is allowed: a conversion keeps
+    its rows that way until the user names the account, and fills it on
+    reading (`parse_standard_csv_text`'s ``default_account``).
     """
     table = []
     for number, txn in enumerate(rows, 1):
         cells = _row_cells(txn)
         _txn, errors = _read_row(cells)
+        if not require_account and not cells["account"].strip():
+            errors = [error for error in errors if error[0] != "account"]
         if errors:
             column, message = errors[0]
             raise ValueError(f"Row {number} would not read back ({column}: {message})")

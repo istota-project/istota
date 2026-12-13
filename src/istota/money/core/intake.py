@@ -580,12 +580,15 @@ def stage_file(
     *,
     source: str | None = None,
     filename: str | None = None,
+    conversion: Mapping[str, Any] | None = None,
 ) -> StagedBatch:
     """Parse a file into a staged batch. Writes nothing to the store.
 
     `source` is detected from the header when not given. A file no reader
     takes raises `StagingError` naming the sources tried; a parse error on
     some rows does not, and those rows are reported by line and column.
+    `conversion` (`id`, `method`, `filename`, `sha256`, `layout_id`) is kept
+    in the batch's counts when the file is a converted statement.
     """
     path = Path(path)
     try:
@@ -626,6 +629,8 @@ def stage_file(
     ignored = list(getattr(parsed, "ignored_columns", None) or [])
     if ignored:
         stage_counts["ignored_columns"] = ignored
+    if conversion is not None:
+        stage_counts["conversion"] = dict(conversion)
     with _write_txn(conn):
         cur = conn.execute(
             "INSERT INTO money_import_batches(source, filename, sha256, state, "
@@ -1312,6 +1317,10 @@ def commit_batch(
             (now, json.dumps(counts), "pending" if pending else "", batch_id),
         )
         conn.execute("DELETE FROM money_import_staged_rows WHERE batch_id = ?", (batch_id,))
+        # The store holds the rows now; the conversion keeps its sha256 only.
+        conn.execute(
+            "UPDATE money_import_conversions SET csv_text = NULL WHERE batch_id = ?", (batch_id,),
+        )
     logger.info(
         "money_intake_committed batch=%s inserted=%d already=%d duplicates=%d",
         batch_id, result.inserted, result.already_imported, result.possible_duplicates,

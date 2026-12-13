@@ -1725,7 +1725,8 @@ def _apply_monarch_status(out: dict, monarch_result: dict | None) -> None:
 
 
 def _sweep_import_staging(ctx) -> int | None:
-    """Delete staged import batches older than a day; None when there is no DB.
+    """Delete staged import batches and unstaged statement conversions older
+    than a day, and answer how many; None when there is no DB.
 
     The user's answered classifier requests older than a day go too, from the
     framework database. A failure is logged and skipped, so it never stops
@@ -1735,6 +1736,7 @@ def _sweep_import_staging(ctx) -> int | None:
 
     from istota.money import classify_requests
     from istota.money.core import intake
+    from istota.money.core.conversion import store as conversion_store
 
     framework = ctx.framework_config
     if framework is not None and getattr(framework, "db_path", None) and ctx.active_user:
@@ -1749,7 +1751,8 @@ def _sweep_import_staging(ctx) -> int | None:
     if conn is None:
         return None
     try:
-        return intake.sweep_stale_batches(conn)
+        swept = intake.sweep_stale_batches(conn)
+        return swept + conversion_store.sweep_stale_conversions(conn)
     except sqlite3.Error as exc:
         logging.getLogger("istota.money.cli").warning(
             "money_intake_sweep_failed error=%s", type(exc).__name__,

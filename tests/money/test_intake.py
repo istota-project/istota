@@ -475,6 +475,75 @@ class TestStandardCsv:
         assert STANDARD in str(exc.value)
 
 
+class TestConvertedFile:
+    """A bank export converted to a standard CSV, then staged like any file."""
+
+    account = "Example Checking 0042"
+
+    def conversion_id(self, db_path, tmp_path):
+        """The second month of a bank: its saved layout converts the file, no model."""
+        from istota.money.core.conversion import convert, layouts
+        from istota.money.core.conversion import store as conversion_store
+
+        from . import statement_files as sf
+
+        layout = layouts.validate_layout(sf.checking_layout(), sf.CHECKING_HEADER)
+        path = sf.write(tmp_path / "Checking.csv", sf.checking_csv())
+        with get_db(db_path) as conn:
+            conversion_store.save_layout(
+                conn, signature=layouts.signature(",", sf.CHECKING_HEADER),
+                label="Example Bank checking CSV", layout=layout, account=self.account,
+            )
+            result = convert.convert_deterministic(conn, path, convert.classify_file(path))
+            return conversion_store.create_conversion(
+                conn, filename=path.name, data=path.read_bytes(), kind="delimited",
+                result=result,
+            )
+
+    def test_stage_file_records_the_conversion_in_counts(self, db_path, tmp_path):
+        path = standard_csv(tmp_path, [("2026-12-02", "-4.50", "Riverside Coffee")])
+        conversion = {
+            "id": 7, "method": "layout", "filename": "Checking.csv",
+            "sha256": "0" * 64, "layout_id": 3,
+        }
+        batch = stage(db_path, path, source=STANDARD, filename="Checking.csv",
+                      conversion=conversion)
+        assert batch.filename == "Checking.csv"
+        plain = stage(db_path, path)
+        with get_db(db_path) as conn:
+            assert intake.batch_status(conn, batch.batch_id)["counts"]["conversion"] == conversion
+            assert "conversion" not in intake.batch_status(conn, plain.batch_id)["counts"]
+
+    def test_staged_previewed_committed_and_its_csv_cleared(self, db_path, tmp_path):
+        from istota.money.core.conversion import store as conversion_store
+
+        conversion_id = self.conversion_id(db_path, tmp_path)
+        with get_db(db_path) as conn:
+            batch = conversion_store.stage_conversion(conn, conversion_id, account=self.account)
+        assert (batch.source, batch.filename) == (STANDARD, "Checking.csv")
+
+        result = preview(db_path, batch.batch_id)
+        assert result.unmapped_accounts[0]["source_account"] == self.account
+        config_store.create_import_account(
+            db_path, source=STANDARD, source_account=self.account,
+            ledgers={"household": "Assets:Example:Checking"},
+        )
+        assert preview(db_path, batch.batch_id).counts["new"] == 5
+        assert commit(db_path, batch.batch_id).inserted == 5
+        rows = stored(db_path)
+        assert {(r["source"], r["source_account"]) for r in rows} == {(STANDARD, self.account)}
+        assert sorted(r["amount"] for r in rows)[0] == "-1021.07"
+        assert "Assets:Example:Checking" in ledger_path(db_path, "household").read_text()
+
+        with get_db(db_path) as conn:
+            converted = conversion_store.get_conversion(conn, conversion_id)
+            assert converted["csv_text"] is None
+            assert converted["state"] == "staged"
+            again = self.conversion_id(db_path, tmp_path)
+            view = conversion_store.conversion_view(conn, again)
+        assert view["previously_imported_at"] is not None
+
+
 class TestDuplicateCheck:
     def test_a_renamed_row_near_a_stored_one_is_a_possible_duplicate(self, db_path, tmp_path):
         map_account(db_path, EVERYDAY)

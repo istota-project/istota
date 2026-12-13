@@ -6,6 +6,29 @@ from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
 
+# English month abbreviations by hand: strptime's %b follows LC_TIME. Shared
+# by Full View and the conversion layouts (`conversion/layouts.py`).
+MONTHS = {
+    name: number
+    for number, name in enumerate(
+        ("jan", "feb", "mar", "apr", "may", "jun",
+         "jul", "aug", "sep", "oct", "nov", "dec"),
+        start=1,
+    )
+}
+
+
+@dataclass(frozen=True)
+class ParseError:
+    """One row that was not imported. ``line`` is 1-based in the file.
+
+    The message never holds the cell's value: the value is financial data
+    and the errors reach a page.
+    """
+    line: int
+    column: str
+    message: str
+
 
 @dataclass
 class NormalizedTransaction:

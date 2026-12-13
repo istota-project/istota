@@ -25,7 +25,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
 
-from .base import NormalizedTransaction
+from .base import MONTHS, NormalizedTransaction, ParseError
 
 SOURCE_NAME = "fidelity-fullview-csv"
 
@@ -33,15 +33,6 @@ _REQUIRED = ("description", "date", "category", "subcategory", "type", "account"
 _HEADER_SEARCH_LINES = 5
 _DETECT_LINE_CAP = 64 * 1024
 
-# English month abbreviations by hand: strptime's %b follows LC_TIME.
-_MONTHS = {
-    name: number
-    for number, name in enumerate(
-        ("jan", "feb", "mar", "apr", "may", "jun",
-         "jul", "aug", "sep", "oct", "nov", "dec"),
-        start=1,
-    )
-}
 _NAMED_DATE_RE = re.compile(r"([A-Za-z]{3})-(\d{1,2})-(\d{4})")
 _NUMERIC_DATE_RE = re.compile(r"\d{1,2}/\d{1,2}/\d{4}")
 _AMOUNT_RE = re.compile(r"[+-]?\d+(?:\.\d{1,2})?")
@@ -50,14 +41,6 @@ _CENTS = Decimal("0.01")
 
 class FullViewParseError(ValueError):
     """The file is not a Full View transactions export, or cannot be read."""
-
-
-@dataclass(frozen=True)
-class ParseError:
-    """One row that was not imported. ``line`` is 1-based in the file."""
-    line: int
-    column: str
-    message: str
 
 
 @dataclass
@@ -97,7 +80,7 @@ def _parse_date(text: str) -> date | None:
     match = _NAMED_DATE_RE.fullmatch(text)
     try:
         if match:
-            month = _MONTHS.get(match.group(1).lower())
+            month = MONTHS.get(match.group(1).lower())
             if month is None:
                 return None
             return date(int(match.group(3)), month, int(match.group(2)))
