@@ -18,7 +18,7 @@
     getTags,
     getTransactionRules,
     leaveImportedOutOf,
-    reclassifyFailedImports,
+    classifyImportsAgain,
     reclassifyImportedTransaction,
     resetImportedTransaction,
     type BookingResult,
@@ -265,9 +265,9 @@
   async function classifyAgain() {
     requeueing = true;
     try {
-      const resp = await reclassifyFailedImports();
+      const resp = await classifyImportsAgain();
       if (resp.requeued === 0) {
-        notifySuccess('No transactions are waiting on the classifier', NOTICE);
+        notifySuccess('No failed or uncategorized transactions to classify', NOTICE);
       } else {
         notifySuccess(
           `Sent ${resp.requeued} ${resp.requeued === 1 ? 'transaction' : 'transactions'} to the classifier again`,
@@ -304,7 +304,7 @@
           {/if}
         </span>
         <Button size="sm" variant="secondary" onclick={classifyAgain} loading={requeueing}
-          >Classify failed rows again</Button
+          >Classify again</Button
         >
       </div>
     {/snippet}

@@ -4034,29 +4034,43 @@ def rebook_unmapped(
     return result
 
 
-def requeue_failed(conn: sqlite3.Connection) -> tuple[int, list[int]]:
-    """Put the rows the classifier failed on back to `pending`, and their batches.
+def requeue_for_classifier(conn: sqlite3.Connection) -> tuple[int, list[int]]:
+    """Put the rows the classifier may still settle back to `pending`, and their batches.
+
+    That is every row it failed on, and every uncategorized row no rule or
+    person settled (`MODEL_PASS_METHODS`, unconfirmed, not skipped), whatever
+    the classifier answered before: a category added since, a conversion
+    among them, is something a second pass can use. Rows already pending or
+    running, and rows of a batch being undone, are left alone.
 
     Returns the row count and the batch ids, for the caller to queue.
     """
+    methods = ",".join("?" * len(MODEL_PASS_METHODS))
     with _write_txn(conn):
-        failed = conn.execute(
-            "SELECT id, batch_id FROM money_transactions WHERE model_state = 'failed'"
+        rows = conn.execute(
+            "SELECT id, batch_id FROM money_transactions"
+            " WHERE model_state NOT IN ('pending', 'running')"
+            " AND batch_id NOT IN (SELECT id FROM money_import_batches WHERE state = 'undoing')"
+            " AND (model_state = 'failed' OR ("
+            f"  class_method IN ({methods}) AND confirmed_at IS NULL AND skip = 0"
+            "  AND EXISTS (SELECT 1 FROM json_each(review_flags_json)"
+            "              WHERE value = 'uncategorized')))",
+            MODEL_PASS_METHODS,
         ).fetchall()
-        if not failed:
+        if not rows:
             return 0, []
-        batches = sorted({r["batch_id"] for r in failed})
-        conn.execute(
-            "UPDATE money_transactions SET model_state = 'pending', updated_at = ? "
-            "WHERE model_state = 'failed'",
-            (_now(),),
+        now = _now()
+        conn.executemany(
+            "UPDATE money_transactions SET model_state = 'pending', updated_at = ? WHERE id = ?",
+            [(now, r["id"]) for r in rows],
         )
+        batches = sorted({r["batch_id"] for r in rows})
         marks = ",".join("?" * len(batches))
         conn.execute(
             f"UPDATE money_import_batches SET model_state = 'pending' WHERE id IN ({marks})",
             batches,
         )
-    return len(failed), batches
+    return len(rows), batches
 
 
 def batch_status(conn: sqlite3.Connection, batch_id: int) -> dict:

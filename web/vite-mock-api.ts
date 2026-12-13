@@ -19675,8 +19675,17 @@ const handlers: MockHandler[] = [
       if (path === '/transactions/imported/summary' && method === 'GET') {
         return { status: 'ok', counts: summaryCounts() };
       }
-      if (path === '/transactions/imported/reclassify-failed' && method === 'POST') {
-        const failed = mockImportedRows.filter((r) => r.model_state === 'failed');
+      if (path === '/transactions/imported/classify-again' && method === 'POST') {
+        const failed = mockImportedRows.filter(
+          (r) =>
+            r.model_state === 'failed' ||
+            (r.model_state !== 'pending' &&
+              r.model_state !== 'running' &&
+              (r.class_method === 'seed' || r.class_method === 'none') &&
+              !r.confirmed_at &&
+              !r.skip &&
+              r.review_flags.includes('uncategorized')),
+        );
         for (const r of failed) r.model_state = 'pending';
         const batchIds = [...new Set(failed.map((r) => r.batch_id))];
         return {

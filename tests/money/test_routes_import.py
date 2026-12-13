@@ -689,9 +689,9 @@ class TestReset:
         assert resp.json()["field"] == "to"
 
 
-class TestReclassifyFailed:
+class TestClassifyAgain:
     def test_off_is_409(self, ctx, client):
-        assert client.post(f"{API}/transactions/imported/reclassify-failed").status_code == 409
+        assert client.post(f"{API}/transactions/imported/classify-again").status_code == 409
 
     def test_failed_rows_go_back_to_pending_and_are_queued(self, ctx, framework):
         client = TestClient(_app(ctx, framework))
@@ -704,12 +704,43 @@ class TestReclassifyFailed:
             conn.commit()
         with framework_db.get_db(framework.db_path) as conn:
             conn.execute("DELETE FROM shared_kv WHERE namespace = '_money_classify'")
-        resp = client.post(f"{API}/transactions/imported/reclassify-failed")
+        resp = client.post(f"{API}/transactions/imported/classify-again")
         assert resp.status_code == 200, resp.text
         assert resp.json() == {"status": "ok", "requeued": 1, "batches": [batch_id], "queued": 1}
         assert stored(ctx)[0]["model_state"] == "pending"
         assert client.get(f"{API}/transactions/import/{batch_id}").json()[
             "batch"]["model_state"] == "pending"
+
+    def test_uncategorized_rows_go_too_unless_someone_settled_them(self, ctx, framework):
+        """An uncategorized row the classifier answered, or never saw, can use a second pass."""
+        client = TestClient(_app(ctx, framework))
+        map_everyday(ctx)
+        stage_and_commit(client, [
+            mystery("Dec-04-2026"), mystery("Dec-05-2026"),
+            mystery("Dec-06-2026"), mystery("Dec-07-2026"),
+        ])
+        ids = [row["id"] for row in stored(ctx)]
+        with get_db(ctx.db_path) as conn:
+            conn.execute("UPDATE money_transactions SET model_state = 'done'")
+            conn.execute("UPDATE money_transactions SET model_state = '' WHERE id = ?", (ids[1],))
+            conn.execute(
+                "UPDATE money_transactions SET class_method = 'user' WHERE id = ?", (ids[2],),
+            )
+            conn.execute(
+                "UPDATE money_transactions SET confirmed_at = '2026-12-13T00:00:00Z'"
+                " WHERE id = ?", (ids[3],),
+            )
+            conn.execute("UPDATE money_import_batches SET model_state = 'done'")
+            conn.commit()
+        with framework_db.get_db(framework.db_path) as conn:
+            conn.execute("DELETE FROM shared_kv WHERE namespace = '_money_classify'")
+
+        resp = client.post(f"{API}/transactions/imported/classify-again")
+
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["requeued"] == 2
+        states = {row["id"]: row["model_state"] for row in stored(ctx)}
+        assert [states[i] for i in ids] == ["pending", "pending", "done", "done"]
 
 
 class TestApplyRule:
@@ -776,7 +807,7 @@ class TestEveryMutationRequiresTheOrigin:
         ("post", "/transactions/imported/1/reset"),
         ("post", "/transactions/imported/1/book-into"),
         ("post", "/transactions/imported/1/leave-out"),
-        ("post", "/transactions/imported/reclassify-failed"),
+        ("post", "/transactions/imported/classify-again"),
         ("post", "/config/transaction-rules/1/apply"),
     ]
 

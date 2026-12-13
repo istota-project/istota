@@ -19,7 +19,7 @@ import {
   getTransactionRuleCoverage,
   getTransactionRules,
   previewTransactionRule,
-  reclassifyFailedImports,
+  classifyImportsAgain,
   reclassifyImportedTransaction,
   type ImportedTransaction,
   type TransactionRule,
@@ -51,7 +51,7 @@ vi.mock('$lib/money/api', async (importOriginal) => ({
   getTransactionRuleCoverage: vi.fn(),
   getTransactionRules: vi.fn(),
   previewTransactionRule: vi.fn(),
-  reclassifyFailedImports: vi.fn(),
+  classifyImportsAgain: vi.fn(),
   reclassifyImportedTransaction: vi.fn(),
   resetImportedTransaction: vi.fn(),
 }));
@@ -247,12 +247,12 @@ describe('Review page', () => {
   });
 
   it('says when the classifier is off rather than failing', async () => {
-    vi.mocked(reclassifyFailedImports).mockRejectedValue(
+    vi.mocked(classifyImportsAgain).mockRejectedValue(
       new ApiError(409, { status: 'error', error: 'the classifier is switched off' }),
     );
     render(Page);
     await screen.findByText('BLUE HERON CAFE 12');
-    await fireEvent.click(screen.getByRole('button', { name: 'Classify failed rows again' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Classify again' }));
     await waitFor(() =>
       expect(notifyWarning).toHaveBeenCalledWith(
         'the classifier is switched off',

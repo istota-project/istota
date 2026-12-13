@@ -4599,18 +4599,18 @@ async def api_transactions_imported_summary(user_ctx: UserContext = Depends(get_
     return {"status": "ok", "counts": answer}
 
 
-@router.post("/transactions/imported/reclassify-failed")
-async def api_transactions_imported_reclassify_failed(
+@router.post("/transactions/imported/classify-again")
+async def api_transactions_imported_classify_again(
     request: Request,
     user: dict = Depends(require_auth),
     user_ctx: UserContext = Depends(get_user_config),
     _csrf: None = Depends(verify_origin),
 ):
-    """Send the rows the classifier failed on to it again. 409 when it is off."""
+    """Send the failed and uncategorized rows to the classifier again. 409 when it is off."""
     from istota.money import intake_ops
 
     answer, err = await _intake_call(
-        intake_ops.requeue_failed, user_ctx,
+        intake_ops.requeue_for_classifier, user_ctx,
         framework_config=_framework_config(request), user_id=user["username"],
     )
     if err is not None:

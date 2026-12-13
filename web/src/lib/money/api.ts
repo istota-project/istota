@@ -3069,13 +3069,14 @@ export async function resetImportedTransaction(
 }
 
 /** 409 while the classifier is switched off. */
-export async function reclassifyFailedImports(): Promise<{
+/** Send the failed and uncategorized rows to the classifier again. */
+export async function classifyImportsAgain(): Promise<{
   status: string;
   requeued: number;
   batches: number[];
   queued: number;
 }> {
-  return apiFetch('/transactions/imported/reclassify-failed', { method: 'POST' });
+  return apiFetch('/transactions/imported/classify-again', { method: 'POST' });
 }
 
 interface RuleApplySide {

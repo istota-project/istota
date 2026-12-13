@@ -477,8 +477,8 @@ class ClassifierOff(RuntimeError):
     pass
 
 
-def requeue_failed(ctx, *, framework_config, user_id: str) -> dict:
-    """Send the rows the classifier failed on to it again.
+def requeue_for_classifier(ctx, *, framework_config, user_id: str) -> dict:
+    """Send the classifier the rows it failed on and the uncategorized ones.
 
     Raises `ClassifierOff` when `[money] classifier` is off.
     """
@@ -487,7 +487,7 @@ def requeue_failed(ctx, *, framework_config, user_id: str) -> dict:
     if not classifier_on(framework_config):
         raise ClassifierOff("the classifier is switched off")
     with get_db(ctx.db_path) as conn:
-        count, batches = intake.requeue_failed(conn)
+        count, batches = intake.requeue_for_classifier(conn)
     queued = 0
     for batch_id in batches:
         if classify_requests.queue_classification(framework_config, user_id, batch_id):
