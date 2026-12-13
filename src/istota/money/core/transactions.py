@@ -1052,7 +1052,10 @@ def adopt_loose_audit_copies(ledgers_dir: Path) -> int:
         with os.scandir(imports_fd) as it:
             for entry in it:
                 if entry.name.endswith(".beancount") and entry.is_file(follow_symlinks=False):
-                    ids = _read_entry_ids(imports_fd, entry.name)
+                    try:
+                        ids = _read_entry_ids(imports_fd, entry.name)
+                    except OSError:
+                        continue
                     if ids:
                         loose[entry.name] = ids
         if not loose:
@@ -1516,6 +1519,26 @@ def _unclaimed_ledger_matches(
     return unclaimed
 
 
+def _track_monarch_sync(db_conn, profile, synced_data, recategorized_ids, category_change_updates):
+    from istota.money.db import (
+        mark_monarch_transaction_recategorized,
+        track_monarch_transactions_batch,
+        update_monarch_transaction_posted_account,
+    )
+
+    if synced_data:
+        track_monarch_transactions_batch(db_conn, synced_data, profile=profile)
+    for txn_id in recategorized_ids:
+        mark_monarch_transaction_recategorized(db_conn, txn_id, profile=profile)
+    for update in category_change_updates:
+        update_monarch_transaction_posted_account(
+            db_conn,
+            update["monarch_transaction_id"],
+            update["posted_account"],
+            profile=profile,
+        )
+
+
 def sync_monarch(
     ledger_path: Path,
     config: MonarchConfig,
@@ -1964,28 +1987,26 @@ def sync_monarch(
     # Staging files go after the append, for the reason import_transactions
     # gives: dedup reads them as ledger (ISSUE-1030).
     batch = entries + recategorized_entries + category_change_entries
-    opened = append_to_ledger(ledger_path, batch, open_accounts=posting_accounts(batch))
+    # The rows are recorded first, under a savepoint the append's failure rolls
+    # back: recorded after it, a refused insert left entries no row tracked,
+    # and the caller commits what was written before the failure.
+    if db_conn is not None:
+        db_conn.execute("SAVEPOINT monarch_sync_profile")
+    try:
+        if db_conn is not None:
+            _track_monarch_sync(
+                db_conn, profile, synced_data, recategorized_ids, category_change_updates,
+            )
+        opened = append_to_ledger(ledger_path, batch, open_accounts=posting_accounts(batch))
+    except BaseException:
+        if db_conn is not None:
+            db_conn.execute("ROLLBACK TO monarch_sync_profile")
+            db_conn.execute("RELEASE monarch_sync_profile")
+        raise
+    if db_conn is not None:
+        db_conn.execute("RELEASE monarch_sync_profile")
     if opened:
         result["accounts_opened"] = opened
-
-    # Track in DB
-    if db_conn is not None:
-        from istota.money.db import (
-            track_monarch_transactions_batch,
-            mark_monarch_transaction_recategorized,
-            update_monarch_transaction_posted_account,
-        )
-        if synced_data:
-            track_monarch_transactions_batch(db_conn, synced_data, profile=profile)
-        for txn_id in recategorized_ids:
-            mark_monarch_transaction_recategorized(db_conn, txn_id, profile=profile)
-        for update in category_change_updates:
-            update_monarch_transaction_posted_account(
-                db_conn,
-                update["monarch_transaction_id"],
-                update["posted_account"],
-                profile=profile,
-            )
 
     # Write new transactions to staging file
     if entries:

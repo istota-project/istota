@@ -18,8 +18,9 @@ from istota.lib import sqlite_util
 logger = logging.getLogger(__name__)
 
 
-SCHEMA = """\
-CREATE TABLE IF NOT EXISTS monarch_synced_transactions (
+# The table's body, shared by `SCHEMA` and the rebuild in
+# `_rebuild_single_id_unique`.
+_MONARCH_SYNCED_BODY = """\
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     monarch_transaction_id TEXT NOT NULL,
     synced_at TEXT DEFAULT (datetime('now')),
@@ -46,7 +47,12 @@ CREATE TABLE IF NOT EXISTS monarch_synced_transactions (
     category_id INTEGER,
     tags_out TEXT,
     UNIQUE(monarch_transaction_id, profile)
-);
+"""
+
+SCHEMA = (
+    "CREATE TABLE IF NOT EXISTS monarch_synced_transactions (\n"
+    + _MONARCH_SYNCED_BODY
+    + """);
 
 CREATE INDEX IF NOT EXISTS idx_monarch_synced_active ON monarch_synced_transactions(id)
     WHERE recategorized_at IS NULL;
@@ -230,6 +236,7 @@ CREATE TABLE IF NOT EXISTS money_bookings (
 );
 CREATE INDEX IF NOT EXISTS idx_money_bookings_entry ON money_bookings(entry_id);
 """
+)
 
 
 @contextmanager
@@ -393,6 +400,75 @@ def _migrate_monarch_synced_columns(conn: sqlite3.Connection) -> None:
         },
         commit=True,
     )
+    _rebuild_single_id_unique(conn)
+
+
+def _single_id_unique(conn: sqlite3.Connection) -> bool:
+    """Does a unique index cover `monarch_transaction_id` alone?"""
+    for index in conn.execute("PRAGMA index_list(monarch_synced_transactions)").fetchall():
+        if not index[2]:
+            continue
+        columns = [r[2] for r in conn.execute(f'PRAGMA index_info("{index[1]}")')]
+        if columns == ["monarch_transaction_id"]:
+            return True
+    return False
+
+
+def _rebuild_single_id_unique(conn: sqlite3.Connection) -> None:
+    """Rebuild a table created with `UNIQUE(monarch_transaction_id)` inline.
+
+    SQLite cannot drop the autoindex behind an inline constraint, so the index
+    swap leaves it in place and a second profile's row for the same Monarch
+    transaction still fails. The rebuild copies every row with its id, keeps
+    the AUTOINCREMENT sequence, and runs in one write transaction that
+    re-checks the shape, so concurrent `init_db` calls converge.
+    """
+    if not _single_id_unique(conn):
+        return
+    conn.commit()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        if not _single_id_unique(conn):
+            conn.rollback()
+            return
+        old_columns = [
+            r[1] for r in conn.execute("PRAGMA table_info(monarch_synced_transactions)")
+        ]
+        seq = conn.execute(
+            "SELECT seq FROM sqlite_sequence WHERE name = 'monarch_synced_transactions'"
+        ).fetchone()
+        conn.execute(
+            "CREATE TABLE monarch_synced_transactions_rebuild (\n"
+            + _MONARCH_SYNCED_BODY + ")"
+        )
+        new_columns = {
+            r[1] for r in conn.execute("PRAGMA table_info(monarch_synced_transactions_rebuild)")
+        }
+        shared = ", ".join(f'"{c}"' for c in old_columns if c in new_columns)
+        conn.execute(
+            f"INSERT INTO monarch_synced_transactions_rebuild ({shared})"
+            f" SELECT {shared} FROM monarch_synced_transactions"
+        )
+        conn.execute("DROP TABLE monarch_synced_transactions")
+        conn.execute(
+            "ALTER TABLE monarch_synced_transactions_rebuild"
+            " RENAME TO monarch_synced_transactions"
+        )
+        if seq is not None:
+            conn.execute(
+                "UPDATE sqlite_sequence SET seq = MAX(seq, ?)"
+                " WHERE name = 'monarch_synced_transactions'",
+                (seq[0],),
+            )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_monarch_synced_active"
+            " ON monarch_synced_transactions(id) WHERE recategorized_at IS NULL"
+        )
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+    logger.info("money: rebuilt monarch_synced_transactions for per-profile rows")
 
 
 # =============================================================================

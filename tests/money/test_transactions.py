@@ -2005,6 +2005,36 @@ class TestOneTransactionInTwoLedgers:
         assert _ledger_balances(ledgers[0]["path"])["Expenses:Software"] == pytest.approx(21.0)
         assert _ledger_balances(ledgers[1]["path"])["Expenses:Business:Software"] == pytest.approx(21.0)
 
+    def test_both_ledgers_book_it_on_a_table_from_before_profiles(self, ledgers, tmp_path):
+        """A table created with `UNIQUE(monarch_transaction_id)` inline, as old installs were."""
+        import sqlite3
+
+        from istota.money.db import init_db
+
+        db_path = tmp_path / "old.db"
+        seed = sqlite3.connect(str(db_path))
+        seed.execute(
+            "CREATE TABLE monarch_synced_transactions ("
+            "id INTEGER PRIMARY KEY AUTOINCREMENT, monarch_transaction_id TEXT NOT NULL,"
+            " synced_at TEXT DEFAULT (datetime('now')), tags_json TEXT, amount REAL,"
+            " merchant TEXT, posted_account TEXT, txn_date TEXT, content_hash TEXT,"
+            " recategorized_at TEXT, UNIQUE(monarch_transaction_id))"
+        )
+        seed.commit()
+        seed.close()
+        init_db(db_path)
+        conn = sqlite3.connect(str(db_path))
+        conn.row_factory = sqlite3.Row
+        try:
+            result = self._sync(ledgers, conn, self._txn())
+            rows = self._rows(conn)
+        finally:
+            conn.close()
+
+        assert result["household"]["transaction_count"] == 1
+        assert result["business"]["transaction_count"] == 1
+        assert set(rows) == {"household", "business"}
+
     def test_a_category_change_is_booked_in_both(self, ledgers, conn):
         self._sync(ledgers, conn, self._txn())
 
@@ -2096,6 +2126,30 @@ class TestAdoptLooseAuditCopies:
         assert sorted(p.name for p in imports.glob("*.beancount")) == [
             "both.beancount", "no_ids.beancount", "unknown.beancount",
         ]
+
+    def test_an_unreadable_copy_stays_and_the_rest_move(self, tmp_path, monkeypatch):
+        """An rclone cache entry answering EIO for one copy does not stop the move."""
+        from istota.money.core import transactions as txn_mod
+
+        (tmp_path / "household.beancount").write_text(
+            self.ENTRY.format(id="a") + "\n" + self.ENTRY.format(id="b"),
+        )
+        imports = tmp_path / "imports"
+        imports.mkdir()
+        (imports / "good.beancount").write_text(self.ENTRY.format(id="a"))
+        (imports / "bad.beancount").write_text(self.ENTRY.format(id="b"))
+        real = txn_mod._read_entry_ids
+
+        def read(dir_fd, name):
+            if name == "bad.beancount":
+                raise OSError(5, "Input/output error")
+            return real(dir_fd, name)
+
+        monkeypatch.setattr(txn_mod, "_read_entry_ids", read)
+
+        assert txn_mod.adopt_loose_audit_copies(tmp_path) == 1
+        assert (imports / "household" / "good.beancount").is_file()
+        assert (imports / "bad.beancount").is_file()
 
 
 class TestSyncMonarchNullAccountName:

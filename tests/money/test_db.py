@@ -393,6 +393,60 @@ class TestTheProfileUniqueIndex:
 
         assert self._index_columns(path) == ["monarch_transaction_id", "profile"]
 
+    def test_an_inline_single_column_constraint_is_rebuilt(self, tmp_path):
+        """A table created with `UNIQUE(monarch_transaction_id)` inline.
+
+        SQLite's autoindex for an inline constraint cannot be dropped, so the
+        index swap above left it standing beside the two-column index and a
+        second profile's row for the same transaction still failed. Only a
+        table rebuild removes it; the rows, their ids and the sequence stay.
+        """
+        import sqlite3
+
+        path = tmp_path / "money.db"
+        conn = sqlite3.connect(str(path))
+        conn.executescript(
+            f"CREATE TABLE monarch_synced_transactions ({self._COLUMNS}, "
+            "profile TEXT NOT NULL DEFAULT '', UNIQUE(monarch_transaction_id));"
+            "CREATE UNIQUE INDEX idx_monarch_synced_unique "
+            "ON monarch_synced_transactions(monarch_transaction_id, profile);"
+            "INSERT INTO monarch_synced_transactions (monarch_transaction_id, profile)"
+            " VALUES ('m-1', 'cynium'), ('m-2', 'cynium'), ('m-3', 'cynium');"
+            "DELETE FROM monarch_synced_transactions WHERE monarch_transaction_id = 'm-3';"
+        )
+        conn.commit()
+        conn.close()
+
+        init_db(path)
+        init_db(path)
+
+        conn = sqlite3.connect(str(path))
+        try:
+            conn.execute(
+                "INSERT INTO monarch_synced_transactions (monarch_transaction_id, profile)"
+                " VALUES ('m-1', 'household')"
+            )
+            rows = conn.execute(
+                "SELECT id, monarch_transaction_id, profile FROM monarch_synced_transactions"
+                " ORDER BY id"
+            ).fetchall()
+            indexes = {
+                r[0] for r in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'index'"
+                    " AND tbl_name = 'monarch_synced_transactions'"
+                )
+            }
+            with pytest.raises(sqlite3.IntegrityError):
+                conn.execute(
+                    "INSERT INTO monarch_synced_transactions (monarch_transaction_id, profile)"
+                    " VALUES ('m-2', 'cynium')"
+                )
+        finally:
+            conn.close()
+
+        assert rows == [(1, "m-1", "cynium"), (2, "m-2", "cynium"), (4, "m-1", "household")]
+        assert "idx_monarch_synced_active" in indexes
+
     def test_a_fresh_database_gains_no_named_index(self, tmp_path):
         """`SCHEMA` declares the constraint inline, so SQLite names it itself.
 

@@ -136,6 +136,40 @@ class TestAMonarchSync:
         assert tracked == 1
 
 
+    def test_a_failed_tracking_write_leaves_the_ledger_as_it_was(self, tmp_path, monkeypatch):
+        """The rows are recorded before the append, so a refused record books nothing.
+
+        Recording after the append left entries in the ledger that no row
+        tracked when the insert failed, and the caller's commit kept the rows
+        written before the failure.
+        """
+        from istota.money import db as money_db
+
+        ledger = _ledger(tmp_path)
+        before = ledger.read_bytes()
+        db_path = tmp_path / "money.db"
+        money_init_db(db_path)
+        conn = sqlite3.connect(str(db_path))
+        real = money_db.track_monarch_transactions_batch
+
+        def track_then_refuse(db_conn, txns, profile=""):
+            real(db_conn, txns, profile=profile)
+            raise sqlite3.IntegrityError("UNIQUE constraint failed")
+
+        monkeypatch.setattr(money_db, "track_monarch_transactions_batch", track_then_refuse)
+        try:
+            with pytest.raises(sqlite3.IntegrityError):
+                sync_monarch(ledger, self._config(), db_conn=conn, transactions=[self._txn()])
+            conn.commit()
+            tracked = conn.execute("SELECT COUNT(*) FROM monarch_synced_transactions").fetchone()[0]
+        finally:
+            conn.close()
+
+        assert ledger.read_bytes() == before
+        assert _staging_files(ledger) == []
+        assert tracked == 0
+
+
 class TestTheAuditCopy:
     def test_a_failed_audit_copy_reports_and_keeps_the_booked_rows(self, tmp_path, monkeypatch):
         ledger = _ledger(tmp_path)
