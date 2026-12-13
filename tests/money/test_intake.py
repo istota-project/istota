@@ -1098,6 +1098,24 @@ class TestSyncBookings:
         assert (result.appended, result.replaced, result.removed) == (0, 0, 0)
         assert ledger_bytes(db_path) == before
 
+    def test_a_renamed_contra_account_leaves_the_next_sync_nothing_to_do(self, db_path, booked):
+        from istota.money.account_rename import rename_account
+
+        old, new = "Liabilities:Example:Everyday", "Liabilities:Example:Daily-Card"
+        result = rename_account(db_path, ledger_files(db_path), "household", old, new)
+        assert result["status"] == "ok", result
+        assert result["rows"]["money_bookings"] == 1
+        before = ledger_bytes(db_path)
+        assert old.encode() not in before["household"]
+
+        synced = sync(db_path, booked)
+
+        assert synced.unchanged == 2
+        assert (synced.appended, synced.replaced, synced.removed) == (0, 0, 0)
+        assert ledger_bytes(db_path) == before
+        assert bookings(db_path, booked)["household"]["contra_account"] == new
+        check_clean(db_path, *LEDGERS)
+
     def test_a_changed_classification_rewrites_each_entry_under_its_id(self, db_path, booked):
         before = {name: one_entry(db_path, name, booked).meta["id"] for name in LEDGERS}
         category = a_category(db_path)
