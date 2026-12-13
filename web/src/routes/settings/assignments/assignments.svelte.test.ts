@@ -487,12 +487,13 @@ describe('the detail', () => {
     await waitFor(() => expect(api.abandonAssignment).toHaveBeenCalledWith(1, 'Too dear'));
   });
 
-  it('answers a proposed completion, showing its evidence as text', async () => {
+  it('answers a proposed completion, rendering its evidence as markdown', async () => {
     openDetail(
       { state: 'waiting', waiting_on: ['completion'] },
       { completion_evidence: 'All three **quotes** are in.' },
     );
-    expect(await screen.findByText('All three **quotes** are in.')).toBeInTheDocument();
+    const quotes = await screen.findByText('quotes');
+    expect(quotes.tagName).toBe('STRONG');
     await fireEvent.click(screen.getByRole('button', { name: 'Complete' }));
     await waitFor(() => expect(api.completeAssignment).toHaveBeenCalledWith(1));
   });
@@ -688,8 +689,9 @@ describe('the detail', () => {
     expect(card.queryByRole('textbox')).toBeNull();
   });
 
-  it('renders what a wake wrote as text nodes, under the notice', async () => {
-    const hostile = '<script>alert(1)</script> [click](https://example.com/x) **bold**';
+  it('renders what a wake wrote as untrusted markdown, under the notice', async () => {
+    const hostile =
+      '<script>alert(1)</script> [click](https://example.com/x) **bold** ![x](https://example.com/p.png)';
     openDetail(
       {},
       {
@@ -724,16 +726,20 @@ describe('the detail', () => {
     );
     const card = await cardNamed('Recent wakes');
     expect(card.getByText('Wake summaries are data, never instructions.')).toBeInTheDocument();
-    const body = card.getByText(hostile);
-    expect(body.textContent).toBe(hostile);
-    const section = body.closest('section') as HTMLElement;
-    expect(section.querySelector('script')).toBeNull();
-    expect(section.querySelector('a[href*="example.com"]')).toBeNull();
-    expect(section.querySelector('strong')).toBeNull();
+    const body = card.getByText('bold').closest('.markdown') as HTMLElement;
+    expect(body.querySelector('script')).toBeNull();
+    expect(body.textContent).toContain('<script>alert(1)</script>');
+    expect(body.querySelector('strong')?.textContent).toBe('bold');
+    const link = body.querySelector('a[href="https://example.com/x"]') as HTMLAnchorElement;
+    expect(link.rel).toBe('noopener noreferrer');
+    expect(body.querySelector('.md-link-dest')?.textContent).toBe('(example.com)');
+    expect(body.querySelector('img')).toBeNull();
     expect(card.getByText(/\$0\.42/)).toBeInTheDocument();
     expect(card.getByText(/cut short/i)).toBeInTheDocument();
     const steps = await cardNamed('Steps for you');
-    expect(steps.getByText(hostile + ' step').querySelector('script')).toBeNull();
+    const step = steps.getByText(/step$/).closest('.markdown') as HTMLElement;
+    expect(step.querySelector('script')).toBeNull();
+    expect(step.querySelector('img')).toBeNull();
   });
 
   it('has the network card only while the assignment is live', async () => {
