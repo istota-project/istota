@@ -142,6 +142,20 @@ istota money import-file -u USER statement.csv                         # preview
 istota money import-file -u USER statement.csv --map "Example Card 4821=Liabilities:Example:Card" --yes
 ```
 
+### Converting other statements
+
+Transactions → Import takes any statement file. A Full View export or a standard CSV goes straight to the preview. Anything else is first converted into a standard CSV, and the conversion step shows the rows found, the dates, the totals, the checks and the account the statement is for before the preview:
+
+- **An OFX or QFX file** is read directly. Its account is suggested from the bank's name and the last four digits of the account number.
+- **A bank's own CSV or TSV** is read with a layout: a short description of which column holds the date, how dates are written, how the amount is signed and where the rows end. The first time Istota sees a bank's header, the model writes the layout from the header and a sample of rows, and code then reads every row with it, so the model never writes an amount or a date. Staging saves the layout under that header, with the account you picked, and the next export from the same bank converts with no model call. Saved layouts can be renamed or deleted.
+- **A PDF statement with a text layer** is read by the model page by page. A row is kept only when its amount is printed on the page it came from, and the opening and closing balances, when the model finds them, are checked against the sum of the rows. A scanned PDF is refused.
+
+Files that need the model wait for the daemon, which runs the conversion with `[money] statement_model`; with `[money] statement_conversion = false` they are refused. A converted file can be downloaded as a standard CSV, edited and imported again. `istota money import-file` and the assistant call no model: they convert an OFX file or a CSV with a saved layout and take the account with `--account`, and refuse anything else with the standard CSV's columns.
+
+```bash
+istota money import-file -u USER statement.qfx --account "Example Card 4821"   # preview only
+```
+
 ### Monarch into the store
 
 A new install starts here: with no Monarch profile and nothing the old sync booked, Monarch feeds the store from the first sync, with no switch to run. Connect Monarch under Money settings → Connections; the daily sync then brings its transactions in, and a Monarch account no import account maps waits in Review until you pick the account it books against. Adding a Monarch profile before that first sync puts the install on the old sync instead. An install that already books Monarch through its profiles, as described under Transaction sync, keeps doing so until it switches. Either way Monarch can feed the same store as the Fidelity import: each Monarch transaction is stored once by its Monarch id, classified once by the shared rules, and booked into every ledger that takes it. A household ledger can then take every transaction while a business ledger takes those tagged `#business`, each with its own account per category. The move is one way and has three steps, each previewed before it writes.

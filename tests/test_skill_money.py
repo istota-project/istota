@@ -1977,6 +1977,56 @@ class TestImportAndReview:
         assert code == 1
         assert "at least one" in body["error"]
 
+    def _workspace_file(self, tmp_path, name, data):
+        workspace = tmp_path / "mount" / "Users" / "alice"
+        workspace.mkdir(parents=True, exist_ok=True)
+        path = workspace / name
+        path.write_bytes(data)
+        return path
+
+    def _conversions(self, ctx):
+        from istota.money.db import get_db
+
+        with get_db(ctx.db_path) as conn:
+            return conn.execute("SELECT COUNT(*) FROM money_import_conversions").fetchone()[0]
+
+    def test_an_ofx_file_needs_an_account_and_imports_with_it(self, ctx, tmp_path, run):
+        from tests.money import statement_files as sf
+
+        statement = self._workspace_file(tmp_path, "statement.ofx", sf.ofx_sgml().encode())
+        body, code = run("import-file", str(statement))
+        assert code == 1
+        assert "--account" in body["error"]
+        assert body["account_hint"] == "Example Bank …4821"
+        assert (self._batches(ctx), self._conversions(ctx)) == (0, 0)
+
+        body, code = run("import-file", str(statement), "--account", "Example Card 4821")
+        assert code == 0, body
+        preview = body["preview"]
+        assert preview["source"] == "standard-csv"
+        assert preview["conversion"]["method"] == "ofx"
+        assert preview["unmapped_accounts"][0]["source_account"] == "Example Card 4821"
+        assert preview["conversion_checks"]["rows"] == 5
+        assert (self._batches(ctx), self._conversions(ctx)) == (0, 0)
+
+        body, code = run(
+            "import-file", str(statement), "--account", "Example Card 4821", "--yes",
+            "--map", "Example Card 4821=Liabilities:Example:Card",
+        )
+        assert code == 0, body
+        assert body["result"]["inserted"] == 5
+        assert {r["source"] for r in self._stored(ctx)} == {"standard-csv"}
+        assert "Liabilities:Example:Card" in ctx.ledgers[0]["path"].read_text()
+
+    def test_a_pdf_is_refused_with_the_standard_csv_columns(self, ctx, tmp_path, run):
+        statement = self._workspace_file(tmp_path, "November.pdf", b"%PDF-1.4\n% synthetic\n")
+        body, code = run("import-file", str(statement), "--yes")
+        assert code == 1
+        assert "needs the model" in body["error"]
+        assert "standard CSV" in body["error"]
+        assert body["columns"][:4] == ["date", "amount", "description", "account"]
+        assert (self._batches(ctx), self._conversions(ctx), self._stored(ctx)) == (0, 0, [])
+
 
 class TestDispatch:
     """One flat table, and the two fallbacks argparse used to reach.
