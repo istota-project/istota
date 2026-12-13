@@ -92,8 +92,8 @@ istota-skill money monarch-profiles add --name business --ledger business [--loo
 istota-skill money monarch-profiles update --name business [--ledger ...] [--lookback-days N] [--default-account ...] [--include-tag TAG] [--drop-include-tag TAG]
 istota-skill money monarch-profiles remove --name business
 
-# Import a Fidelity Full View export: previews without --yes, imports with it
-istota-skill money import-file /path/to/Transactions.csv [--source fidelity-fullview-csv] [--map "ACCOUNT=Liabilities:Card"] [--limit N] [--offset N] [--yes]
+# Import a Fidelity Full View export or a standard CSV: previews without --yes, imports with it
+istota-skill money import-file /path/to/Transactions.csv [--source fidelity-fullview-csv|standard-csv] [--map "ACCOUNT=Liabilities:Card"] [--limit N] [--offset N] [--yes]
 
 # Imported transactions waiting for review: the web Review page's actions
 istota-skill money review list [--flag any|possible_duplicate|unmapped_account|source_changed|source_missing|held|model_unsure|uncategorized|model|diverged] [--batch N] [--ledger NAME] [--limit 50] [--offset 0]
@@ -129,7 +129,7 @@ All output is JSON with `status: ok|error`.
 Never manually type amounts into ledger files. Use CLI commands:
 
 - **User tells you a specific amount**: use `add-transaction` with exact amount
-- **Import a Fidelity Full View export**: use `import-file` (see Transaction import below)
+- **Import a Fidelity Full View export, or any other bank or card statement**: use `import-file` (see Transaction import below); a statement in another format is first written as a standard CSV
 - **Import from a Monarch export**: use `import-csv` or `sync-monarch` (syncs all profiles when no `--ledger` specified)
 - **Check balances/transactions**: use `query` or `balances`
 
@@ -202,7 +202,7 @@ Profiles belong to the old Monarch sync, which books each profile's ledger strai
 
 ## Transaction import
 
-A Fidelity Full View export (the CSV from its Spending page) is imported into a store of transactions and booked from there into every ledger it routes to: the ledger that takes everything, and a ledger that takes transactions with a tag (such as `#business`) when the rules give it that tag. Each transaction is classified once, by the rules, and each ledger gets its own entry with that ledger's accounts. Importing the same file twice, or an export that overlaps an earlier one, books nothing twice.
+A Fidelity Full View export (the CSV from its Spending page) or a standard CSV (below) is imported into a store of transactions and booked from there into every ledger it routes to: the ledger that takes everything, and a ledger that takes transactions with a tag (such as `#business`) when the rules give it that tag. Each transaction is classified once, by the rules, and each ledger gets its own entry with that ledger's accounts. Importing the same file twice, or an export that overlaps an earlier one, books nothing twice.
 
 ```bash
 istota-skill money import-file /path/to/Transactions.csv
@@ -213,7 +213,7 @@ Run it without `--yes` first. That imports nothing and answers with a preview: h
 
 A row no user rule classified is booked with the category Fidelity gave it, or to `Expenses:Uncategorized:<slug>` (`Income:Uncategorized:<slug>` for money coming in), and may be refined later by a background classifier. Rows that need a look are flagged: `possible_duplicate` (near a row already imported or a Monarch booking; not booked until decided with `review duplicate` or on the web Review page), `held` (the classifier tagged it for a tagged ledger; booked there once the user accepts it), `model_unsure`, `uncategorized`, `model` (changed by the classifier), `diverged` (its entry was edited or deleted in the ledger by hand), and for Monarch rows `unmapped_account` (its Monarch account has no import account yet; booked once it is mapped), `source_changed` (Monarch changed a row the user classified, or one whose entry is the user's to correct) and `source_missing` (Monarch no longer returns it; nothing was removed).
 
-`review list` reads those rows, newest first, with their bookings per ledger. `classify ID` sets the user's own classification of one row and rewrites, adds or removes its entry in every ledger to match; rules and the classifier leave it alone from then on. `--category` takes a label from `categories list`, an id, or `none`; `--tags ""` clears the tags; `--skip` books it nowhere. A recurring merchant is better handled by a rule (`transaction-rules set --source fidelity-fullview-csv ...`) than by classifying each row. `classify ID ... --dry-run` answers with the entry each ledger would get and writes nothing.
+`review list` reads those rows, newest first, with their bookings per ledger. `classify ID` sets the user's own classification of one row and rewrites, adds or removes its entry in every ledger to match; rules and the classifier leave it alone from then on. `--category` takes a label from `categories list`, an id, or `none`; `--tags ""` clears the tags; `--skip` books it nowhere. A recurring merchant is better handled by a rule (`transaction-rules set --source fidelity-fullview-csv ...`, `--source standard-csv` for a standard CSV's rows, or `--source ""` for both) than by classifying each row. `classify ID ... --dry-run` answers with the entry each ledger would get and writes nothing.
 
 The other actions are the web Review page's, with the same results. Each bulk verb takes several ids, so "select all and accept" is `review list --flag held --limit 500`, then `review accept` with every id it returned; a bulk answer lists each row's flags and per-ledger bookings in short form, and `review show ID` gives the whole row. Read `booking.failed` in every write's answer: a ledger named there refused its write (a failed bean-check), and `import-batch retry BATCH` books that batch again once the ledger is fixed.
 
@@ -225,6 +225,37 @@ The other actions are the web Review page's, with the same results. Each bulk ve
 - `review summary` counts rows per flag; `total` is the number the web Review button shows.
 
 `import-batch list` shows recent imports, Monarch syncs and backfill months with their state and counts. `import-batch undo BATCH` without `--yes` shows the batch and changes nothing; with `--yes` it removes the batch's ledger entries and rows, keeping rows the user classified or edited by hand (listed under `kept`). Show the user the batch and ask before `--yes`. Only a file import can be undone; a Monarch batch would be stored again by the next sync.
+
+### The standard CSV
+
+Any other bank or card statement goes in as a standard CSV. When the user sends a statement in another format (a PDF, a bank's own CSV, an OFX file), read it yourself, write each transaction as one row of a standard CSV in the user's workspace, and run `import-file` on that file. Copy every date, amount and description from the statement exactly; never estimate or round one.
+
+The file is UTF-8, comma-separated, with quotes around any cell holding a comma, a quote or a line break (a quote inside is written twice). The first line is the header; columns may come in any order.
+
+| column | required | content |
+|---|---|---|
+| `date` | yes | the transaction date, `YYYY-MM-DD` |
+| `amount` | yes | signed decimal: `.` for the decimal point, at most two places, no thousands separator, no currency sign |
+| `description` | yes | the statement text for the row, as printed |
+| `account` | yes | the account, named the same way in every file for that account (for example `Example Card 4821`) |
+| `payee` | no | a cleaned merchant name; empty means the description |
+| `category`, `subcategory` | no | the statement's own category, if it has one |
+| `type` | no | the statement's transaction type (`debit`, `credit`, `check`) |
+| `notes` | no | a memo |
+| `currency` | no | empty or `USD`; any other currency is refused |
+| `reference` | no | the statement's own id for the row, such as a check number |
+| `posted_date` | no | the posting date, `YYYY-MM-DD` |
+
+**The sign is the account's view: negative is money leaving the account, positive is money arriving.** On a card, a purchase is negative and a payment or refund positive, whatever the statement prints. On a bank account, a withdrawal is negative and a deposit positive.
+
+```csv
+date,amount,description,account,payee
+2026-11-03,-4.50,EXAMPLE COFFEE 123,Example Card 4821,Example Coffee
+2026-11-05,-1210.00,"EXAMPLE FURNITURE, INC",Example Card 4821,
+2026-11-20,250.00,PAYMENT THANK YOU,Example Card 4821,
+```
+
+Any other column is ignored and named in the preview's `notices`. A row with a bad date, amount or currency, or an empty description or account, is listed in `parse_errors` by line and column and the rest import; fix the file and run it again. The `account` string is what `--map` names, so use the same one every month or the next file arrives as a new account.
 
 ## Invoice commands
 

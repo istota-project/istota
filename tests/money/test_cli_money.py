@@ -2155,6 +2155,24 @@ class TestImportFile:
         accounts = config_store.list_import_accounts(import_ctx.db_path)
         assert accounts[0]["ledgers"] == {"household": "Liabilities:Example:Everyday"}
 
+    def test_a_standard_csv_imports(self, import_ctx, tmp_path):
+        statement = tmp_path / "statement.csv"
+        statement.write_text(
+            "date,amount,description,account\n"
+            "2026-12-04,-7.00,EXAMPLE VENDOR 0042,Example Card 4821\n",
+            encoding="utf-8",
+        )
+        rc, out, err = _run([
+            "money", "import-file", "--user", "u1", str(statement),
+            "--map", "Example Card 4821=Liabilities:Example:Card", "--yes",
+        ])
+        assert rc == 0, err
+        assert "inserted=1" in out
+        accounts = config_store.list_import_accounts(import_ctx.db_path)
+        assert [(a["source"], a["source_account"]) for a in accounts] == [
+            ("standard-csv", "Example Card 4821"),
+        ]
+
     def test_yes_with_an_account_unmapped_refuses_and_keeps_nothing(self, import_ctx, tmp_path):
         rc, _, err = _run([
             "money", "import-file", "--user", "u1", str(_export(tmp_path)), "--yes",

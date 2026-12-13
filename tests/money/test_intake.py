@@ -389,6 +389,92 @@ class TestDedup:
         ]
 
 
+STANDARD = "standard-csv"
+STANDARD_CARD = "Example Card 4821"
+
+
+def standard_csv(tmp_path, rows, name="statement.csv", extra_header=""):
+    """A hand-written standard CSV: `(date, amount, description)` per row."""
+    header = "date,amount,description,account" + extra_header
+    filler = "," * extra_header.count(",")
+    lines = [header] + [
+        f"{day},{amount},{description},{STANDARD_CARD}{filler}"
+        for day, amount, description in rows
+    ]
+    path = tmp_path / name
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return path
+
+
+class TestStandardCsv:
+    """A standard CSV goes through the same staging, preview and commit as Full View."""
+
+    def map_card(self, db_path):
+        return config_store.create_import_account(
+            db_path, source=STANDARD, source_account=STANDARD_CARD,
+            ledgers={"household": "Liabilities:Example:Card"},
+        )
+
+    def test_staged_previewed_and_committed(self, db_path, tmp_path):
+        path = standard_csv(tmp_path, [
+            ("2026-12-02", "-4.50", "Riverside Coffee"),
+            ("2026-12-03", "-21.07", "Example Grocer"),
+            ("2026-12-04", "bad", "Example Books"),
+        ])
+        batch = stage(db_path, path)
+        assert (batch.source, batch.row_count) == (STANDARD, 2)
+        assert [(e["line"], e["column"]) for e in batch.errors] == [(4, "amount")]
+
+        result = preview(db_path, batch.batch_id)
+        assert result.unmapped_accounts[0]["source_account"] == STANDARD_CARD
+        assert result.notices == []
+
+        self.map_card(db_path)
+        assert preview(db_path, batch.batch_id).counts["new"] == 2
+        assert commit(db_path, batch.batch_id).inserted == 2
+        rows = stored(db_path)
+        assert {r["source"] for r in rows} == {STANDARD}
+        assert {r["source_account"] for r in rows} == {STANDARD_CARD}
+        text = ledger_path(db_path, "household").read_text()
+        assert "Liabilities:Example:Card" in text
+        assert "21.07 USD" in text
+
+    def test_an_overlapping_file_stores_nothing_twice(self, db_path, tmp_path):
+        self.map_card(db_path)
+        november = standard_csv(tmp_path, [
+            ("2026-11-28", "-4.50", "Riverside Coffee"),
+            ("2026-12-01", "-9.00", "Example Bakery"),
+        ], name="november.csv")
+        december = standard_csv(tmp_path, [
+            ("2026-12-01", "-9.00", "Example Bakery"),
+            ("2026-12-05", "-12.00", "Example Books"),
+        ], name="december.csv")
+        assert commit(db_path, stage(db_path, november).batch_id).inserted == 2
+        batch = stage(db_path, december)
+        result = preview(db_path, batch.batch_id)
+        assert (result.counts["already_imported"], result.counts["new"]) == (1, 1)
+        assert commit(db_path, batch.batch_id).inserted == 1
+        assert count(db_path, "money_transactions") == 3
+
+    def test_ignored_columns_are_named_in_a_notice(self, db_path, tmp_path):
+        path = standard_csv(
+            tmp_path, [("2026-12-02", "-4.50", "Riverside Coffee")],
+            extra_header=",Balance,Memo",
+        )
+        batch = stage(db_path, path)
+        notices = preview(db_path, batch.batch_id).notices
+        assert len(notices) == 1
+        assert "Balance, Memo" in notices[0]
+
+    def test_a_refused_file_names_both_sources(self, db_path, tmp_path):
+        path = tmp_path / "notes.csv"
+        path.write_text("Date,Amount,Description,Account\n12/01/2026,-4.50,x,y\n")
+        with pytest.raises(intake.StagingError) as exc:
+            stage(db_path, path)
+        assert SOURCE in str(exc.value)
+        assert STANDARD in str(exc.value)
+
+
 class TestDuplicateCheck:
     def test_a_renamed_row_near_a_stored_one_is_a_possible_duplicate(self, db_path, tmp_path):
         map_account(db_path, EVERYDAY)
@@ -1814,7 +1900,7 @@ class TestMonarchStoreRow:
 
 class TestIntakeSources:
     def test_monarch_is_an_intake_source_but_not_a_file_to_stage(self, db_path, tmp_path):
-        assert intake.INTAKE_SOURCES == (SOURCE, MONARCH)
+        assert intake.INTAKE_SOURCES == (SOURCE, "standard-csv", MONARCH)
         with pytest.raises(intake.StagingError):
             stage(db_path, export(tmp_path, [coffee()]), source=MONARCH)
 

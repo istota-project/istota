@@ -1920,7 +1920,8 @@ def build_parser():
 
     p_if = sub.add_parser(
         "import-file",
-        help="Import a Fidelity Full View export: previews without --yes, imports with it",
+        help="Import a Fidelity Full View export or a standard CSV: previews without --yes, "
+             "imports with it",
     )
     host_path(p_if, "file", mode=READ, help="The exported CSV file")
     p_if.add_argument("--source", help="Importer name (detected from the header when absent)")

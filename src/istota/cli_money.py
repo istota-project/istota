@@ -2360,7 +2360,8 @@ def _ledgers_dispatch(args, istota_config) -> int:
 
 def _add_import_file(sub) -> None:
     p = sub.add_parser(
-        "import-file", help="Import a Fidelity Full View export through the transaction store",
+        "import-file",
+        help="Import a Fidelity Full View export or a standard CSV through the transaction store",
     )
     p.add_argument("--user", "-u", required=True)
     p.add_argument("path", help="The exported CSV file")

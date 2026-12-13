@@ -86,6 +86,9 @@ RENAMED_NOTICE = (
     "differently; Istota's duplicate check catches that, but rules now belong "
     "in Istota."
 )
+IGNORED_COLUMNS_NOTICE = (
+    "Ignored columns: {names}. A standard CSV reads only its own columns."
+)
 
 _CENTS = Decimal("0.01")
 _TIME_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
@@ -97,14 +100,28 @@ def _parse_fidelity_fullview(path: Path):
     return parse_fidelity_fullview_csv(path)
 
 
+def _parse_standard_csv(path: Path):
+    from .importers.standard_csv import parse_standard_csv
+
+    return parse_standard_csv(path)
+
+
 # The sources this intake reads, and the name a message gives each. A parser
 # returns an object with `rows`, `errors`, `renamed_by_fidelity` and `title`,
-# and raises `ValueError` for a file it cannot read at all.
-_PARSERS = {"fidelity-fullview-csv": _parse_fidelity_fullview}
-_SOURCE_LABELS = {"fidelity-fullview-csv": "Fidelity Full View", "monarch-api": "Monarch"}
+# and optionally `ignored_columns`, and raises `ValueError` for a file it
+# cannot read at all.
+_PARSERS = {
+    "fidelity-fullview-csv": _parse_fidelity_fullview,
+    "standard-csv": _parse_standard_csv,
+}
+_SOURCE_LABELS = {
+    "fidelity-fullview-csv": "Fidelity Full View",
+    "standard-csv": "Standard CSV",
+    "monarch-api": "Monarch",
+}
 # The sources a stored row can come from, for callers loading their rules:
 # the files above, and the API source `ingest_rows` takes.
-INTAKE_SOURCES = ("fidelity-fullview-csv", "monarch-api")
+INTAKE_SOURCES = ("fidelity-fullview-csv", "standard-csv", "monarch-api")
 # What an API batch is: a scheduled sync, or one month of a backfill.
 INGEST_KINDS = ("sync", "backfill")
 
@@ -606,6 +623,9 @@ def stage_file(
         "title": parsed.title,
         "parse_errors": errors,
     }
+    ignored = list(getattr(parsed, "ignored_columns", None) or [])
+    if ignored:
+        stage_counts["ignored_columns"] = ignored
     with _write_txn(conn):
         cur = conn.execute(
             "INSERT INTO money_import_batches(source, filename, sha256, state, "
@@ -1084,6 +1104,9 @@ def preview(
         (batch["sha256"], batch_id),
     ).fetchone()
     notices = [RENAMED_NOTICE.format(n=renamed)] if renamed else []
+    ignored = stage_counts.get("ignored_columns") or []
+    if ignored:
+        notices.append(IGNORED_COLUMNS_NOTICE.format(names=", ".join(ignored)))
     return Preview(
         batch_id=batch_id,
         source=batch["source"],

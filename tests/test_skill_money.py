@@ -1877,6 +1877,34 @@ class TestImportAndReview:
         assert body["result"]["inserted"] == 1
         assert "Liabilities:Example:Everyday" in ctx.ledgers[0]["path"].read_text()
 
+    def test_a_standard_csv_imports_end_to_end(self, ctx, tmp_path, run):
+        workspace = tmp_path / "mount" / "Users" / "alice"
+        workspace.mkdir(parents=True)
+        statement = workspace / "statement.csv"
+        statement.write_text(
+            "date,amount,description,account,payee\n"
+            "2026-12-04,-7.00,EXAMPLE VENDOR 0042,Example Card 4821,Example Vendor\n"
+            "2026-12-05,150.00,PAYMENT THANK YOU,Example Card 4821,\n",
+            encoding="utf-8",
+        )
+        body, code = run("import-file", str(statement))
+        assert code == 0, body
+        assert body["preview"]["source"] == "standard-csv"
+        assert body["preview"]["unmapped_accounts"][0]["source_account"] == "Example Card 4821"
+        assert self._stored(ctx) == []
+
+        body, code = run(
+            "import-file", str(statement), "--yes",
+            "--map", "Example Card 4821=Liabilities:Example:Card",
+        )
+        assert code == 0, body
+        assert body["result"]["inserted"] == 2
+        rows = self._stored(ctx)
+        assert {r["source"] for r in rows} == {"standard-csv"}
+        ledger = ctx.ledgers[0]["path"].read_text()
+        assert "Liabilities:Example:Card" in ledger
+        assert "Example Vendor" in ledger
+
     def test_yes_with_an_account_unmapped_is_an_error(self, ctx, export, run):
         body, code = run("import-file", str(export), "--yes")
         assert code == 1
