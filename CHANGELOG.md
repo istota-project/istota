@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - **Money's Accounts page is gone; the income statement and balance sheet do its job.** It showed the same accounts and figures as the two statements, without their totals. Both statements now filter by account name, collapse a branch, and can show accounts with nothing in the period, and Money opens on Transactions.
+- **Edit transaction on an imported transaction now edits its payee, category, tags and notes.** It used to open the ledger entry editor, so tags, which decide which ledgers a transaction books into, were easy to miss under a separate Classify item. Adding `#business` there sends a transaction to the business ledger. The ledger entry editor is still in the menu as Edit ledger entry.
 - **Section bars in the web UI are tighter.** The links in a section's bar (Money, Health, Location) sat 1.5rem apart and read as scattered words; they are now 1rem apart. The buttons in Money's section headers (Work and Invoices, for one) keep their gap. The dropdown that replaces the bar on a phone is unchanged.
 
 ### Fixed

@@ -138,11 +138,16 @@
   }
 
   function rowMenu(txn: TransactionRow): KebabItem[] {
-    const items: KebabItem[] = [{ label: 'Edit transaction', onSelect: () => openEdit(txn) }];
+    // An imported entry is edited through its classification (payee, category,
+    // tags, which route it between ledgers); a hand edit of the entry diverges it.
     const importedId = txn.imported_id;
-    if (importedId != null) {
-      items.unshift({ label: 'Classify…', onSelect: () => void openClassify(importedId) });
-    }
+    const items: KebabItem[] =
+      importedId != null
+        ? [
+            { label: 'Edit transaction', onSelect: () => void openClassify(importedId) },
+            { label: 'Edit ledger entry…', onSelect: () => openEdit(txn) },
+          ]
+        : [{ label: 'Edit transaction', onSelect: () => openEdit(txn) }];
     // An income posting is the side of a payment this page lists.
     const id = txn.id;
     if (id && !txn.paid_invoice && txn.account.startsWith('Income:')) {

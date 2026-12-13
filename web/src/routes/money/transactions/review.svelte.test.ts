@@ -155,20 +155,31 @@ describe('transactions review entry points', () => {
     expect(link.textContent?.trim()).toBe('Review');
   });
 
-  it('offers Classify… on an entry booked from an imported transaction', async () => {
+  it('edits an imported entry through its classification, tags included', async () => {
     mount();
     await openRowMenu('Corner Grocer');
-    await fireEvent.click(await screen.findByRole('menuitem', { name: 'Classify…' }));
+    await fireEvent.click(await screen.findByRole('menuitem', { name: 'Edit transaction' }));
     const dialog = await screen.findByRole('dialog', { name: 'Classify transaction' });
     expect(within(dialog).getAllByText(/CORNER GROCER 114/).length).toBeGreaterThan(0);
+    expect(within(dialog).getByText('Tags')).toBeTruthy();
     expect(getImportedTransaction).toHaveBeenCalledWith(41);
   });
 
-  it('does not offer it on an entry made by hand', async () => {
+  it('keeps the ledger entry edit as its own item on an imported entry', async () => {
+    mount();
+    await openRowMenu('Corner Grocer');
+    await fireEvent.click(await screen.findByRole('menuitem', { name: 'Edit ledger entry…' }));
+    expect(await screen.findByRole('dialog', { name: 'Edit transaction' })).toBeTruthy();
+    expect(getImportedTransaction).not.toHaveBeenCalled();
+  });
+
+  it('edits an entry made by hand as a ledger entry', async () => {
     mount();
     await openRowMenu('Hand entry');
-    expect(await screen.findByRole('menuitem', { name: 'Edit transaction' })).toBeTruthy();
-    expect(screen.queryByRole('menuitem', { name: 'Classify…' })).toBeNull();
+    await fireEvent.click(await screen.findByRole('menuitem', { name: 'Edit transaction' }));
+    expect(await screen.findByRole('dialog', { name: 'Edit transaction' })).toBeTruthy();
+    expect(screen.queryByRole('menuitem', { name: 'Edit ledger entry…' })).toBeNull();
+    expect(getImportedTransaction).not.toHaveBeenCalled();
   });
 });
 
