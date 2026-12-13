@@ -748,6 +748,8 @@ class TestDivergedEntries:
         assert household["posting_account"] == booking["posting_account"]
         assert household["in_ledger"] == {
             "status": "present", "accounts": [REBOOKED, HOUSEHOLD_CONTRA],
+            "payee": "Unlisted Vendor", "narration": "Uncharted", "tags": [],
+            "differs": [{"field": "payee", "stored": "Renamed", "ledger": "Unlisted Vendor"}],
         }
         listed = client.get(f"{API}/transactions/imported", params={"flag": "diverged"}).json()
         (listed_row,) = listed["transactions"]
@@ -1047,6 +1049,115 @@ class TestTagRename:
         assert "#studio-work" in studio
         assert "#business" not in studio
         assert config_store.get_tag_by_name(ctx.db_path, "business") is None
+        # Both entries carry the tag: household's and studio's.
+        assert resp.json()["entries"] == {"rebooked": 2, "in_place": 0, "left": []}
+
+    def _booked_software(self, ctx, client):
+        map_everyday(ctx)
+        software_rule(ctx)
+        stage_and_commit(client, [software()])
+        txn_id = stored(ctx)[0]["id"]
+        return txn_id, bookings(ctx, txn_id)["studio"]
+
+    def _assert_renamed_by_hand(self, ctx, resp, rebooked=1):
+        assert resp.status_code == 200, resp.text
+        studio = ledger_text(ctx, "studio")
+        assert "#studio-work" in studio
+        assert "#business" not in studio
+        # The hand edit stays: the stamp and everything else.
+        assert 'edited: "2026-12-12"' in studio
+        # Household's entry is booked, so the pass rewrites it; studio's is the hand edit.
+        assert resp.json()["entries"] == {"rebooked": rebooked, "in_place": 1, "left": []}
+
+    def test_a_rename_reaches_an_entry_edited_by_hand(self, ctx, client):
+        """ISSUE-1294: an `edited:` entry kept `#old` while its row said `new`."""
+        txn_id, studio = self._booked_software(ctx, client)
+        path = ctx.data_dir / "ledgers" / "studio.beancount"
+        posting = f"  {studio['posting_account']}  21.00 USD\n"
+        assert posting in path.read_text()
+        path.write_text(
+            "2020-01-01 open Expenses:Studio-Tools\n"
+            + path.read_text().replace(posting, "  Expenses:Studio-Tools  21.00 USD\n")
+        )
+        _stamp_edited(ctx, "studio", studio["entry_id"])
+
+        resp = self._rename(ctx, client, "studio-work")
+
+        self._assert_renamed_by_hand(ctx, resp)
+        assert "  Expenses:Studio-Tools  21.00 USD" in ledger_text(ctx, "studio")
+        assert bookings(ctx, txn_id)["studio"]["state"] == "diverged"
+
+    def test_a_rename_reaches_an_accepted_edit(self, ctx, client):
+        txn_id, studio = self._booked_software(ctx, client)
+        _stamp_edited(ctx, "studio", studio["entry_id"])
+        client.patch(f"{API}/transactions/imported/{txn_id}", json={"payee": "Renamed"})
+        accepted = client.post(f"{API}/transactions/imported/{txn_id}/accept", json={})
+        assert accepted.status_code == 200, accepted.text
+        assert bookings(ctx, txn_id)["studio"]["reason"] == "accepted"
+
+        resp = self._rename(ctx, client, "studio-work")
+
+        self._assert_renamed_by_hand(ctx, resp)
+        assert '"Sample Software"' in ledger_text(ctx, "studio")
+        assert bookings(ctx, txn_id)["studio"]["reason"] == "accepted"
+
+    def test_a_rename_reaches_a_legacy_entry(self, ctx, client):
+        """The legacy sync's entry has no booking the store rewrites, nor `id:`."""
+        software_rule(ctx)
+        path = ctx.data_dir / "ledgers" / "studio.beancount"
+        path.write_text(path.read_text() + (
+            "2000-01-01 open Expenses:Software\n"
+            f"2000-01-01 open {BUSINESS_CONTRA}\n"
+            '2026-11-02 * "Sample Software" "Software" #business\n'
+            '  monarch-id: "m-1"\n'
+            '  edited: "2026-12-12"\n'
+            "  Expenses:Software  21.00 USD\n"
+            f"  {BUSINESS_CONTRA}\n"
+        ))
+
+        resp = self._rename(ctx, client, "studio-work")
+
+        self._assert_renamed_by_hand(ctx, resp, rebooked=0)
+
+    def test_a_ledger_that_refuses_names_the_entries_left_behind(self, ctx, client):
+        txn_id, studio = self._booked_software(ctx, client)
+        _stamp_edited(ctx, "studio", studio["entry_id"])
+        path = ctx.data_dir / "ledgers" / "studio.beancount"
+        path.write_text(path.read_text() + (
+            '\n2026-11-03 * "Typed" "Unopened"\n  Expenses:Nowhere  1.00 USD\n'
+            f"  {BUSINESS_CONTRA}\n"
+        ))
+        before = path.read_text()
+
+        resp = self._rename(ctx, client, "studio-work")
+
+        assert resp.status_code == 200, resp.text
+        assert path.read_text() == before
+        entries = resp.json()["entries"]
+        assert entries["in_place"] == 0
+        assert entries["left"] == [
+            {"ledger": "studio", "entry": studio["entry_id"], "reason": "invalid"},
+        ]
+
+    def test_a_diverged_entry_shows_tags_the_store_did_not_book(self, ctx, client):
+        txn_id, studio = self._booked_software(ctx, client)
+        path = ctx.data_dir / "ledgers" / "studio.beancount"
+        path.write_text(path.read_text().replace("#business", "#business #side"))
+        _stamp_edited(ctx, "studio", studio["entry_id"])
+        # A pass meeting the stamp, as the next sync would; nothing else changes.
+        with get_db(ctx.db_path) as conn:
+            intake_ops.intake.sync_rows(
+                conn, [txn_id],
+                **intake_ops._booking_config(intake_ops.load_config(ctx, rules=False)),
+            )
+        assert bookings(ctx, txn_id)["studio"]["state"] == "diverged"
+
+        row = client.get(f"{API}/transactions/imported/{txn_id}").json()["transaction"]
+        (view,) = [b["in_ledger"] for b in row["bookings"] if b["ledger"] == "studio"]
+        assert view["tags"] == ["business", "side"]
+        assert view["differs"] == [
+            {"field": "tags", "stored": ["business"], "ledger": ["business", "side"]},
+        ]
 
     def test_a_rename_refuses_while_an_import_holds_the_lock(self, ctx, client):
         software_rule(ctx)

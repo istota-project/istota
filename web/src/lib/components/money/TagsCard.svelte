@@ -83,10 +83,18 @@
       if (editing) {
         const before = editing.name;
         const resp = await updateTag(editing.id, input);
-        const failed = Object.keys(resp.booking?.failed ?? {});
-        if (failed.length > 0) {
+        // An empty `entry` is a ledger that could not be read or written at all.
+        const left = resp.entries?.left ?? [];
+        const ledgersOf = (rows: typeof left) => [...new Set(rows.map((row) => row.ledger))];
+        const stale = ledgersOf(left.filter((row) => row.entry !== ''));
+        const unchecked = ledgersOf(left.filter((row) => row.entry === ''));
+        const parts = [
+          stale.length > 0 ? `entries in ${stale.join(', ')} still read #${before}` : '',
+          unchecked.length > 0 ? `${unchecked.join(', ')} could not be checked` : '',
+        ].filter(Boolean);
+        if (parts.length > 0) {
           notifyWarning(
-            `Renamed #${before} to #${resp.tag.name}, but ${failed.join(', ')} refused the change; entries there still read #${before}.`,
+            `Renamed #${before} to #${resp.tag.name}, but ${parts.join(', and ')}.`,
             NOTICE,
           );
         } else {

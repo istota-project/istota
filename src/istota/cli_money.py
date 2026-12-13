@@ -2260,6 +2260,15 @@ def _tags_dispatch(args, istota_config) -> int:
         _print_state(state, f"tag name={row['name']}")
         if answer["booking"] is not None:
             print(json.dumps(answer["booking"], indent=2, ensure_ascii=False))
+        entries = answer["entries"]
+        if entries is not None:
+            print(json.dumps({"entries": entries}, indent=2, ensure_ascii=False))
+            stale = [row for row in entries["left"] if row["entry"]]
+            unchecked = sorted({row["ledger"] for row in entries["left"] if not row["entry"]})
+            if stale:
+                return _print_error(f"{len(stale)} ledger entries still carry the old name")
+            if unchecked:
+                return _print_error(f"could not check ledgers: {', '.join(unchecked)}")
         return 0
 
     if a == "remove":

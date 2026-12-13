@@ -126,7 +126,9 @@ describe('TagsCard', () => {
     vi.mocked(updateTag).mockResolvedValue({
       status: 'ok',
       tag: { ...FIXTURE[0], name: 'consulting' },
-      booking: null,
+      // The booking pass refused studio, but the text pass reached its entries.
+      booking: { failed: { studio: ['bean-check failed'] } } as never,
+      entries: { rebooked: 0, in_place: 1, left: [] },
     });
     await openMenu('business');
     await fireEvent.click(await screen.findByRole('menuitem', { name: 'Edit' }));
@@ -151,6 +153,14 @@ describe('TagsCard', () => {
       status: 'ok',
       tag: { ...FIXTURE[0], name: 'consulting' },
       booking: { failed: { studio: ['bean-check failed'] } } as never,
+      entries: {
+        rebooked: 0,
+        in_place: 0,
+        left: [
+          { ledger: 'studio', entry: 'e-1', reason: 'invalid' },
+          { ledger: 'archive', entry: '', reason: 'unreadable' },
+        ],
+      },
     });
     await openMenu('business');
     await fireEvent.click(await screen.findByRole('menuitem', { name: 'Edit' }));
@@ -160,7 +170,7 @@ describe('TagsCard', () => {
     await fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
     await waitFor(() =>
       expect(notifyWarning).toHaveBeenCalledWith(
-        expect.stringContaining('studio refused the change; entries there still read #business'),
+        'Renamed #business to #consulting, but entries in studio still read #business, and archive could not be checked.',
         expect.anything(),
       ),
     );

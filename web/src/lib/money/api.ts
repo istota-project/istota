@@ -2140,12 +2140,26 @@ export async function createTag(input: TagInput): Promise<{ status: string; tag:
   });
 }
 
-/** Merges onto the stored tag. Renaming a tag a rule adds is a 409, as a delete is. */
-/** `booking` is the re-booking a rename ran, null when the name stayed. */
+/** What a rename did to ledger entries: one in `left` still carries the old name. */
+export interface TagRenameEntries {
+  rebooked: number;
+  in_place: number;
+  left: { ledger: string; entry: string; reason: string }[];
+}
+
+/**
+ * Merges onto the stored tag. `booking` is the re-booking a rename ran, null
+ * when no stored row carries the tag; `entries` is null when the name stayed.
+ */
 export async function updateTag(
   id: number,
   patch: TagInput,
-): Promise<{ status: string; tag: Tag; booking: BookingResult | null }> {
+): Promise<{
+  status: string;
+  tag: Tag;
+  booking: BookingResult | null;
+  entries: TagRenameEntries | null;
+}> {
   return apiFetch(`/config/tags/${id}`, {
     method: 'PUT',
     headers: JSON_HEADERS,
@@ -2964,13 +2978,23 @@ export interface ImportedBooking {
 
 /**
  * An entry read from a ledger by its id: `present` with its posting
- * accounts, `missing` (deleted by hand), `ambiguous` (more than one entry
- * carries the id) or `unreadable`.
+ * accounts and header, `missing` (deleted by hand), `ambiguous` (more than
+ * one entry carries the id) or `unreadable`. On a review row, `differs`
+ * lists each header field where the ledger's entry and the stored row's
+ * own entry disagree.
  */
 export interface LedgerEntryView {
   status: 'present' | 'missing' | 'ambiguous' | 'unreadable';
   accounts: string[];
+  payee?: string;
+  narration?: string;
+  tags?: string[];
+  differs?: LedgerEntryDifference[];
 }
+
+export type LedgerEntryDifference =
+  | { field: 'payee' | 'narration'; stored: string; ledger: string }
+  | { field: 'tags'; stored: string[]; ledger: string[] };
 
 /**
  * What "Reset the ledger entry" would do in one ledger. `replace` rewrites

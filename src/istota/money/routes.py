@@ -3919,7 +3919,10 @@ async def api_tags_update(
         return _validation_error(exc)
     if answer["tag"] is None:
         return _error(f"tag {tag_id} not found", 404)
-    return {"status": "ok", "tag": answer["tag"], "booking": answer["booking"]}
+    return {
+        "status": "ok", "tag": answer["tag"], "booking": answer["booking"],
+        "entries": answer["entries"],
+    }
 
 
 @router.delete("/config/tags/{tag_id}")

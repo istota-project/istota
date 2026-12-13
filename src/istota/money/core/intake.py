@@ -1764,6 +1764,21 @@ class _LedgerPlan:
     remove: dict[str, int] = field(default_factory=dict)
 
 
+def _entry_header(
+    row: Mapping, cls: rule_engine.Classification, categories: Mapping[int, Category],
+) -> tuple[str, str]:
+    """The payee and narration an entry for this row is written with."""
+    category = categories.get(cls.category_id) if cls.category_id is not None else None
+    narration = (
+        cls.notes
+        or row["src_notes"]
+        or (category_label(category) if category is not None else "")
+        or row["src_category"]
+        or "Imported transaction"
+    )
+    return cls.payee or row["src_payee"] or row["description"], narration
+
+
 def _build_entry(
     row: Mapping,
     cls: rule_engine.Classification,
@@ -1781,15 +1796,7 @@ def _build_entry(
     )
     if not contra:
         return None
-    category = categories.get(cls.category_id) if cls.category_id is not None else None
-    narration = (
-        cls.notes
-        or row["src_notes"]
-        or (category_label(category) if category is not None else "")
-        or row["src_category"]
-        or "Imported transaction"
-    )
-    payee = cls.payee or row["src_payee"] or row["description"]
+    payee, narration = _entry_header(row, cls, categories)
     text = format_beancount_transaction(
         txn_date=txn.date,
         payee=payee,
@@ -3204,7 +3211,9 @@ class NotADuplicate(ValueError):
 
 
 def _booking_views(
-    bookings: Mapping[str, dict], in_ledger: Mapping[str, dict] | None = None,
+    bookings: Mapping[str, dict],
+    in_ledger: Mapping[str, dict] | None = None,
+    header: Mapping[str, Any] | None = None,
 ) -> list[dict]:
     in_ledger = in_ledger or {}
     return [
@@ -3216,10 +3225,31 @@ def _booking_views(
             "contra_account": booking["contra_account"],
             "booked_at": booking["booked_at"],
             "reason": booking["reason"],
-            "in_ledger": in_ledger.get(ledger),
+            "in_ledger": _with_differences(in_ledger.get(ledger), header),
         }
         for ledger, booking in sorted(bookings.items())
     ]
+
+
+def _with_differences(view: dict | None, header: Mapping[str, Any] | None) -> dict | None:
+    """A present entry's view plus `differs`: each header field (`payee`,
+    `narration`, `tags`) where the ledger's entry and the row's own entry
+    disagree, as `{field, stored, ledger}`. The page compares accounts."""
+    if view is None or header is None or view.get("status") != "present":
+        return view
+    differs = [
+        {"field": name, "stored": header[name], "ledger": view.get(name)}
+        for name in ("payee", "narration", "tags")
+        if view.get(name) != header[name]
+    ]
+    return {**view, "differs": differs}
+
+
+def _stored_header(row: Mapping, categories: Mapping[int, Category]) -> dict:
+    """The header the row's own entry is written with, in `read_entries`' shape."""
+    cls = _row_classification(row)
+    payee, narration = _entry_header(row, cls, categories)
+    return {"payee": payee, "narration": narration, "tags": sorted(cls.tags)}
 
 
 def _diverged_entries(
@@ -3350,7 +3380,9 @@ def _row_view(
         "confirmed_at": row["confirmed_at"],
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
-        "bookings": _booking_views(bookings, in_ledger),
+        "bookings": _booking_views(
+            bookings, in_ledger, _stored_header(row, categories) if in_ledger else None,
+        ),
         "duplicate_of": (
             _duplicate_view(conn, row, ledgers=ledgers, routes=routes, accounts=accounts)
             if "possible_duplicate" in flags else None

@@ -721,7 +721,7 @@ def _change_tag(args, fields: dict, state: str) -> None:
         _output({"status": "error", "error": f"no tag named {args.name}"})
         return
     _output({"status": "ok", "state": state, "tag": answer["tag"],
-             "booking": answer["booking"]})
+             "booking": answer["booking"], "entries": answer["entries"]})
 
 
 def cmd_tags_update(args):

@@ -369,6 +369,37 @@ describe('divergedLine', () => {
     ).toBe('Edited in household, on the accounts it was booked to.');
   });
 
+  it('names tags the ledger holds that the store did not book (ISSUE-1294)', () => {
+    expect(
+      divergedLine({
+        ...diverged,
+        in_ledger: {
+          status: 'present',
+          accounts: ['Expenses:ResearchReference', 'Liabilities:Card'],
+          differs: [{ field: 'tags', stored: ['consulting'], ledger: ['business'] }],
+        },
+      }),
+    ).toBe('Edited in household: the ledger has #business, the transaction #consulting.');
+  });
+
+  it('puts a header difference after an account one', () => {
+    expect(
+      divergedLine({
+        ...diverged,
+        in_ledger: {
+          status: 'present',
+          accounts: ['Expenses:Subscriptions-and-Apps', 'Liabilities:Card'],
+          differs: [
+            { field: 'payee', stored: 'Renamed', ledger: 'Old Name' },
+            { field: 'tags', stored: [], ledger: ['side'] },
+          ],
+        },
+      }),
+    ).toBe(
+      'Edited in household: booked to Expenses:ResearchReference, the ledger now has Expenses:Subscriptions-and-Apps; the ledger\'s payee is "Old Name", the transaction\'s "Renamed"; the ledger has #side, the transaction no tags.',
+    );
+  });
+
   it('says an entry was removed by hand', () => {
     expect(divergedLine({ ...diverged, in_ledger: { status: 'missing', accounts: [] } })).toBe(
       'Removed from household by hand; it was booked to Expenses:ResearchReference and Liabilities:Card.',
