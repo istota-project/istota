@@ -34,7 +34,7 @@ from pathlib import Path
 from istota.money.core import intake
 from istota.money.core.importers import standard_csv
 
-from . import layouts
+from . import hints, layouts
 from .result import ConversionError, ConvertResult
 
 logger = logging.getLogger(__name__)
@@ -179,21 +179,41 @@ def _previously_imported_at(conn: sqlite3.Connection, conversion: dict) -> str |
     return row[0] if row is not None else None
 
 
-def conversion_view(conn: sqlite3.Connection, conversion_id: int) -> dict:
-    """A conversion as the page reads it: no bytes, the first rows, the checks.
+def _standard_accounts(conn: sqlite3.Connection) -> list[str]:
+    try:
+        rows = conn.execute(
+            "SELECT source_account FROM import_accounts WHERE source = ? ORDER BY id",
+            (standard_csv.SOURCE_NAME,),
+        ).fetchall()
+    except sqlite3.OperationalError:
+        return []
+    return [row[0] for row in rows]
 
-    `account_hint` is the saved layout's account when the conversion used one
-    that names an account, else the converter's hint.
-    """
-    conversion = get_conversion(conn, conversion_id)
-    checks = json.loads(conversion["checks_json"] or "{}")
-    hint = checks.get("account_hint") or ""
+
+def _account_hint(conn: sqlite3.Connection, conversion: dict, checks: dict) -> str:
+    """The saved layout's account, else the converter's hint, else one read
+    off the filename, else the layout's label."""
+    if checks.get("accounts_in_file"):
+        return ""
     if conversion["layout_id"] is not None:
         saved = conn.execute(
             "SELECT account FROM money_import_layouts WHERE id = ?", (conversion["layout_id"],),
         ).fetchone()
         if saved is not None and saved[0]:
-            hint = saved[0]
+            return saved[0]
+    hint = checks.get("account_hint") or ""
+    if hint and hint != conversion["label"]:
+        return hint
+    from_name = hints.from_filename(conversion["filename"], _standard_accounts(conn))
+    return from_name or hint or (conversion["label"] or "")
+
+
+def conversion_view(conn: sqlite3.Connection, conversion_id: int) -> dict:
+    """A conversion as the page reads it: no bytes, the first rows, the checks,
+    and the account it is suggested for (`_account_hint`)."""
+    conversion = get_conversion(conn, conversion_id)
+    checks = json.loads(conversion["checks_json"] or "{}")
+    hint = _account_hint(conn, conversion, checks) if conversion["state"] == "done" else ""
     return {
         "id": conversion["id"],
         "filename": conversion["filename"],
