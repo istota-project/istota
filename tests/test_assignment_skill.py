@@ -1195,6 +1195,49 @@ class TestHandoffReportAttemptComplete:
         code, out = _run("handoff", "done", str(wake["assignment_id"]), str(action_id), "--report", "x")
         assert out["error"] == "not_a_user_turn"
 
+    def _folder(self, config, assignment_id):
+        with db.get_db(config.db_path) as conn:
+            assignment = store.get_assignment(conn, assignment_id)
+        folder = config.workspace_root("alice") / config.bot_dir_name / assignment.dir_relpath
+        folder.mkdir(parents=True, exist_ok=True)
+        return folder
+
+    def test_handoff_records_the_files_it_names(self, config, wake):
+        folder = self._folder(config, wake["assignment_id"])
+        (folder / "options.csv").write_text("a,b\n")
+        (folder / "data").mkdir()
+        (folder / "data" / "notes.md").write_text("x")
+        code, out = _run("handoff", "pick one", "--report", "the row",
+                         "--file", "options.csv", "--file", "data/notes.md", "--file", "options.csv")
+        assert code == 0, out
+        (event,) = _events(config, wake["assignment_id"], "handoff_created")
+        assert event.payload["files"] == ["options.csv", "data/notes.md"]
+
+    def test_report_records_the_files_it_names(self, config, wake):
+        (self._folder(config, wake["assignment_id"]) / "plan.md").write_text("# Plan\n")
+        code, out = _run("report", "plan drafted", "--file", "plan.md")
+        assert code == 0, out
+        (event,) = _events(config, wake["assignment_id"], "report")
+        assert event.payload == {"text": "plan drafted", "files": ["plan.md"]}
+
+    def test_a_file_outside_the_folder_is_refused_at_handoff(self, config, wake, tmp_path):
+        folder = self._folder(config, wake["assignment_id"])
+        outside = config.workspace_root("alice") / "elsewhere.csv"
+        outside.write_text("secret")
+        (folder / "linked.csv").symlink_to(outside)
+        (folder / "dir").mkdir()
+        for name in ("missing.csv", "../elsewhere.csv", str(outside), "linked.csv", "dir", "a//b"):
+            code, out = _run("handoff", "pick one", "--report", "x", "--file", name)
+            assert out["error"] == "invalid_input", (name, out)
+        with db.get_db(config.db_path) as conn:
+            assert store.list_actions(conn, wake["assignment_id"]) == []
+
+    def test_a_file_outside_the_folder_is_refused_at_report(self, config, wake):
+        self._folder(config, wake["assignment_id"])
+        code, out = _run("report", "done", "--file", "../x.md")
+        assert out["error"] == "invalid_input"
+        assert _events(config, wake["assignment_id"], "report") == []
+
     def test_a_quoted_step_starting_with_done_is_a_handoff(self, config, wake):
         code, out = _run("handoff", "done 4 7", "--report", "x")
         assert code == 0, out

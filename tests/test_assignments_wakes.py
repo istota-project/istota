@@ -2195,7 +2195,8 @@ class TestEveryProducerPostsToTheHomeRoom:
         [post] = _posts(config, home)
         assert "Two installers replied." in post["body"]
         assert whatsapp_sends.await_count == 1
-        assert whatsapp_sends.await_args.kwargs["text"] == post["body"]
+        # The chat gets plain text; the row is the markdown web shows.
+        assert "Two installers replied." in whatsapp_sends.await_args.kwargs["text"]
         assert pushes.call_count == 0
 
     def test_the_pre_wake_budget_pause_posts(self, config, whatsapp_sends, pushes):

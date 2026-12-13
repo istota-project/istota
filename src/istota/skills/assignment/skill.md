@@ -97,6 +97,7 @@ istota-skill assignment complete --evidence "quotes.csv has three quotes with so
 - `next` is a request the host applies when the wake ends. A later `next` in the same wake replaces it. A time sooner than the minimum interval is moved to it, and one past a deadline still ahead to the deadline; the answer says which (`clamped`). `--progress` is kept with the wake and is not evidence.
 - `complete` is a proposal too: the host checks the done-when items after the wake, refuses it while a mechanical item fails, and otherwise asks the user unless the charter completes on its own.
 - `handoff` returns the hand-off's id. Quote the step as one argument.
+- `handoff` and `report` take `--file NAME`, repeatable, up to five: a file in the assignment's folder (a path below it, such as `options.csv` or `data/plan.md`) that the user's notice links to. A name that is missing, not a regular file or outside the folder is refused with `invalid_input`. Name the files the step or report is about rather than describing where they are.
 - `report` and `handoff` are refused once the assignment is completed or abandoned.
 
 Error codes: `feature_disabled`, `not_admin`, `not_found`, `not_a_user_turn`, `weak_surface`, `not_a_wake`, `wrong_assignment`, `bad_state` (with `state`), `over_ceiling`, `too_many_active`, `invalid_charter`, `invalid_validator`, `invalid_duration`, `invalid_input`, `deadline_passed`, `confirmation_pending`, `no_home_room`.
