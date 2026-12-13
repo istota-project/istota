@@ -293,6 +293,7 @@
         priority: rule.priority,
         enabled: rule.enabled,
         note: rule.note,
+        hint: rule.hint,
         conditions: rule.conditions,
         actions: rule.actions.map((a) => scoped(a, ledger)),
       });

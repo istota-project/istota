@@ -198,6 +198,9 @@ CREATE TABLE IF NOT EXISTS money_transactions (
     book_json          TEXT NOT NULL DEFAULT '{}',
     class_method       TEXT NOT NULL DEFAULT 'none',
     rule_ids_json      TEXT NOT NULL DEFAULT '[]',
+    -- The slots a firm (non-hint) rule filled, which the model leaves alone.
+    -- NULL on a row stored before there were hints: `intake.firm_slots_of`.
+    firm_slots_json    TEXT,
     model_state        TEXT NOT NULL DEFAULT '',
     model_json         TEXT NOT NULL DEFAULT '{}',
     review_flags_json  TEXT NOT NULL DEFAULT '[]',
@@ -523,6 +526,9 @@ def _migrate_store_source_columns(conn: sqlite3.Connection) -> None:
     )
     sqlite_util.add_columns(
         conn, "money_bookings", {"reason": "TEXT NOT NULL DEFAULT ''"}, commit=True,
+    )
+    sqlite_util.add_columns(
+        conn, "money_transactions", {"firm_slots_json": "TEXT"}, commit=True,
     )
     conn.execute(
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_money_transactions_source_id"

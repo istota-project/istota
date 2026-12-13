@@ -64,6 +64,7 @@ function rule(overrides: Partial<TransactionRule> = {}): TransactionRule {
     enabled: true,
     origin: 'user',
     note: '',
+    hint: false,
     conditions: [{ field: 'description', op: 'contains', value: 'GITHUB' }],
     actions: [{ type: 'category', category_id: 4 }],
     created_at: '',
@@ -241,9 +242,20 @@ describe('TransactionRulesCard', () => {
       priority: 100,
       enabled: false,
       note: '',
+      hint: false,
       conditions: FIXTURE[1].conditions,
       actions: FIXTURE[1].actions,
     });
+  });
+
+  it('marks a suggestion and keeps it one when switched off', async () => {
+    const hinted = rule({ id: 31, hint: true });
+    await mount([hinted]);
+    expect(screen.getByText('suggestion')).toBeTruthy();
+    vi.mocked(updateTransactionRule).mockResolvedValue({ status: 'ok', rule: hinted });
+    await openMenu(31);
+    await fireEvent.click(await screen.findByRole('menuitem', { name: 'Disable' }));
+    expect(vi.mocked(updateTransactionRule).mock.calls[0][1].hint).toBe(true);
   });
 
   it('deletes after confirmation', async () => {

@@ -1811,8 +1811,9 @@ def user_rules(db_path, **filters):
 def _reset_v2(conn):
     """Take a money.db back to before the v2 migration ran."""
     conn.execute(
-        "DELETE FROM schema_meta WHERE key IN (?, ?)",
-        (cs._RULES_V2_MIGRATION_SENTINEL, cs._RULES_V2_MIGRATION_NOTES),
+        "DELETE FROM schema_meta WHERE key IN (?, ?, ?, ?)",
+        (cs._RULES_V2_MIGRATION_SENTINEL, cs._RULES_V2_MIGRATION_NOTES,
+         cs._RULES_V2_HINTS_SENTINEL, cs._RULES_V2_HINTS_MARKED),
     )
     conn.execute("DELETE FROM transaction_rules_v2")
     conn.execute("DELETE FROM category_ledger_accounts")
@@ -2145,6 +2146,140 @@ class TestTransactionRuleSeed:
         assert cs.get_category_map(db_path, None) == {}
         assert cs.load_monarch(db_path).categories == {}
         assert cs.has_monarch_config_rows(db_path) is False
+
+
+class TestHintRules:
+    """A rule the model may overrule: `hint`, set by the caller, implied by `seed`."""
+
+    def _rule(self, db_path, **fields):
+        return cs.create_transaction_rule(
+            db_path, source="monarch-api",
+            conditions=[{"field": "description", "op": "contains", "value": "ACME"}],
+            actions=[{"type": "rename", "payee": "Acme"}], **fields,
+        )
+
+    def test_a_rule_is_firm_unless_it_says_otherwise(self, tmp_path):
+        db_path = tmp_path / "money.db"
+        assert self._rule(db_path)["hint"] is False
+
+    def test_hint_is_stored_listed_and_updated(self, tmp_path):
+        db_path = tmp_path / "money.db"
+        rule = self._rule(db_path, hint=True)
+        assert rule["hint"] is True
+        listed = next(r for r in cs.list_transaction_rules(db_path) if r["id"] == rule["id"])
+        assert listed["hint"] is True
+        fields = {k: rule[k] for k in rule_engine.RULE_V2_FIELDS if k != "origin"}
+        updated = cs.update_transaction_rule(db_path, rule["id"], **{**fields, "hint": False})
+        assert updated["hint"] is False
+
+    def test_hint_must_be_a_boolean(self, tmp_path):
+        db_path = tmp_path / "money.db"
+        with pytest.raises(ValueError) as exc:
+            self._rule(db_path, hint="yes")
+        assert exc.value.field == "hint"
+
+    def test_a_shipped_rule_is_a_hint(self, tmp_path):
+        db_path = tmp_path / "money.db"
+        seeded = cs.list_transaction_rules(db_path, origin="seed")
+        assert seeded and all(r["hint"] for r in seeded)
+
+    def test_hint_rule_ids_names_seeds_and_hints(self, tmp_path):
+        db_path = tmp_path / "money.db"
+        hint = self._rule(db_path, hint=True)
+        firm = cs.create_transaction_rule(
+            db_path, source="monarch-api",
+            conditions=[{"field": "payee", "op": "iexact", "value": "Acme"}],
+            actions=[{"type": "notes", "notes": "x"}],
+        )
+        ids = cs.hint_rule_ids(db_path)
+        assert hint["id"] in ids and firm["id"] not in ids
+        assert {r["id"] for r in cs.list_transaction_rules(db_path, origin="seed")} <= ids
+
+    def test_the_engine_reads_hint_from_a_stored_rule(self, tmp_path):
+        db_path = tmp_path / "money.db"
+        rule = self._rule(db_path, hint=True)
+        loaded = cs.load_rules_for_run(db_path, "", "monarch-api")
+        engine = next(r for r in loaded if r.id == rule["id"])
+        assert rule_engine.is_hint(engine)
+
+
+class TestSourceCategoryHintMigration:
+    """Rules keyed only on the source's category become hints, once."""
+
+    def test_source_category_rules_become_hints_and_the_rest_stay_firm(self, tmp_path):
+        db_path = v1_rules_db(tmp_path / "money.db", [
+            v1_rule_row(id=5),
+            v1_rule_row(id=7, field="account", match_value="Card",
+                        action="contra_account", target="Liabilities:Card"),
+            v1_rule_row(id=9, ledger="", source="", field="tag", match_value="Personal",
+                        action="skip", target="", priority=50),
+            v1_rule_row(id=11, field="payee", match_value="Acme"),
+        ])
+        hints = {r["id"]: r["hint"] for r in cs.list_transaction_rules(db_path)}
+        assert hints[5] is True
+        assert (hints[7], hints[9], hints[11]) == (False, False, False)
+        assert json.loads(cs.get_meta(db_path, cs._RULES_V2_HINTS_MARKED)) == [5]
+        assert cs.get_meta(db_path, cs._RULES_V2_HINTS_SENTINEL)
+
+    def test_a_category_and_subcategory_rule_is_a_hint_and_a_mixed_one_is_not(
+        self, tmp_path,
+    ):
+        db_path = tmp_path / "money.db"
+        cs.init_db(db_path)
+        both = cs.create_transaction_rule(
+            db_path, source="fidelity-fullview-csv",
+            conditions=[{"field": "category", "op": "iexact", "value": "Food"},
+                        {"field": "subcategory", "op": "iexact", "value": "Coffee"},
+                        {"field": "type", "op": "iexact", "value": "EXPENSE"}],
+            actions=[{"type": "notes", "notes": "x"}],
+        )
+        mixed = cs.create_transaction_rule(
+            db_path, source="fidelity-fullview-csv",
+            conditions=[{"field": "category", "op": "iexact", "value": "Food"},
+                        {"field": "amount", "op": "gt", "value": "100"}],
+            actions=[{"type": "notes", "notes": "y"}],
+        )
+        with sqlite3.connect(db_path) as conn:
+            conn.execute("DELETE FROM schema_meta WHERE key = ?", (cs._RULES_V2_HINTS_SENTINEL,))
+            conn.commit()
+        cs._INITIALISED.clear()
+        hints = {r["id"]: r["hint"] for r in cs.list_transaction_rules(db_path)}
+        assert (hints[both["id"]], hints[mixed["id"]]) == (True, False)
+
+    def test_it_runs_once(self, tmp_path):
+        db_path = tmp_path / "money.db"
+        cs.init_db(db_path)
+        later = cs.create_transaction_rule(
+            db_path, source="monarch-api",
+            conditions=[{"field": "category", "op": "iexact", "value": "Shopping"}],
+            actions=[{"type": "notes", "notes": "x"}],
+        )
+        cs._INITIALISED.clear()
+        cs.init_db(db_path)
+        assert cs.get_transaction_rule(db_path, later["id"])["hint"] is False
+
+    def test_it_changes_no_stored_transaction(self, tmp_path):
+        from istota.money.db import get_db, init_db
+
+        db_path = v1_rules_db(tmp_path / "money.db", [v1_rule_row(id=5)])
+        init_db(db_path)
+        with get_db(db_path) as conn:
+            conn.execute(
+                "INSERT INTO money_import_batches(source, filename, sha256, state, created_at)"
+                " VALUES ('monarch-api', 'x', 'y', 'committed', '2026-01-01')",
+            )
+            conn.execute(
+                "INSERT INTO money_transactions(batch_id, source, source_account, txn_date,"
+                " amount, description, fingerprint, occurrence, class_method, rule_ids_json,"
+                " created_at, updated_at) VALUES (1, 'monarch-api', 'a', '2026-01-01',"
+                " '-1.00', 'd', 'f', 1, 'rule', '[5]', 't', 't')",
+            )
+            before = [dict(r) for r in conn.execute("SELECT * FROM money_transactions")]
+        cs.list_transaction_rules(db_path)
+        with get_db(db_path) as conn:
+            after = [dict(r) for r in conn.execute("SELECT * FROM money_transactions")]
+        assert cs.get_transaction_rule(db_path, 5)["hint"] is True
+        assert after == before
 
 
 class TestTransactionRuleV2Migration:

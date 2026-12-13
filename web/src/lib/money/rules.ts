@@ -362,6 +362,8 @@ export interface RuleForm {
   /** Text, so a half-typed number is held as typed. */
   priority: string;
   enabled: boolean;
+  /** What the rule sets is a suggestion the classifier may replace. */
+  hint: boolean;
   note: string;
   keyword: string;
   /** How the keyword matches the description: anywhere, at the start, or all of it. Case is ignored. */
@@ -393,6 +395,7 @@ export function emptyForm(): RuleForm {
     source: '',
     priority: String(DEFAULT_PRIORITY),
     enabled: true,
+    hint: false,
     note: '',
     keyword: '',
     keywordOp: 'contains',
@@ -437,6 +440,7 @@ export function ruleToForm(
     source: string;
     priority: number;
     enabled: boolean;
+    hint?: boolean;
     note: string;
     conditions: RuleCondition[];
     actions: RuleAction[];
@@ -449,6 +453,7 @@ export function ruleToForm(
   form.source = rule.source ?? '';
   form.priority = String(rule.priority ?? DEFAULT_PRIORITY);
   form.enabled = rule.enabled !== false;
+  form.hint = rule.hint === true;
   form.note = rule.note ?? '';
 
   let keyword = false;
@@ -612,6 +617,7 @@ export function formToRule(form: RuleForm): BuiltRule {
       source: form.source,
       priority,
       enabled: form.enabled,
+      hint: form.hint,
       note: form.note.trim(),
       conditions,
       actions,
@@ -639,7 +645,7 @@ export function errorKey(
     const keys = m[1] === 'conditions' ? conditionKeys : actionKeys;
     return keys[Number(m[2])] ?? null;
   }
-  if (['name', 'source', 'priority', 'enabled', 'note'].includes(path)) return path;
+  if (['name', 'source', 'priority', 'enabled', 'hint', 'note'].includes(path)) return path;
   return null;
 }
 
@@ -654,6 +660,7 @@ export function hasRuleSettings(form: RuleForm): boolean {
   return (
     form.priority.trim() !== String(DEFAULT_PRIORITY) ||
     !form.enabled ||
+    form.hint ||
     !!form.name.trim() ||
     !!form.note.trim()
   );

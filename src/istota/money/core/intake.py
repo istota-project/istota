@@ -230,6 +230,8 @@ class CommitResult:
     # a new id; that row is flagged `source_missing`.
     replaced: int = 0
     by_method: dict[str, int] = field(default_factory=dict)
+    # Rows stored `model_state='pending'`; not recorded in `counts_json`.
+    model_pending: int = 0
     parse_errors: int = 0
     booking: BookingResult = field(default_factory=BookingResult)
     out_of_range: list[dict] = field(default_factory=list)
@@ -617,6 +619,7 @@ class _PlannedRow:
     duplicate_of: dict | None = None
     cls: rule_engine.Classification | None = None
     class_method: str = "none"
+    firm_slots: list[str] = field(default_factory=list)
     # Stored although its account has no import account (an API ingest).
     unmapped: bool = False
     txn_id: int | None = None
@@ -645,14 +648,76 @@ def _staged_rows(conn: sqlite3.Connection, batch_id: int) -> list[tuple[int, Nor
     ]
 
 
-def _class_method(cls: rule_engine.Classification, origins: Mapping[int, str]) -> str:
-    """`rule` when any hit is from a rule not seeded, `seed` when all are, `none` when none."""
+def _class_method(cls: rule_engine.Classification, hints: Container[int]) -> str:
+    """`rule` when any hit is from a rule that is not a hint, `seed` when every
+    hit is a hint's (a shipped rule's or one the user marked), `none` when none."""
     rule_ids = {hit.rule_id for hit in cls.hits}
     if not rule_ids:
         return "none"
-    if any(origins.get(rule_id) != "seed" for rule_id in rule_ids):
+    if any(rule_id not in hints for rule_id in rule_ids):
         return "rule"
     return "seed"
+
+
+def _firm_slots(cls: rule_engine.Classification, hints: Container[int]) -> list[str]:
+    """The slots a rule that is not a hint filled, which the model leaves alone.
+
+    A skip everywhere closes everything, whoever set it: a skipped row books
+    nowhere and the model does not un-skip one.
+    """
+    if cls.skip:
+        return ["skip"]
+    return sorted({hit.slot for hit in cls.hits if hit.rule_id not in hints})
+
+
+def _legacy_firm_slots(row: Mapping) -> set[str]:
+    """What a row stored before `firm_slots_json` had firm, from its own columns.
+
+    Then every rule but a seed was firm, so a `rule` row's rule-filled columns
+    are firm and a `seed`, `none` or `model` row has nothing firm. A seed's
+    category beside a firm rule's tags reads as firm too: the safe side.
+    """
+    if row["skip"]:
+        return {"skip"}
+    if row["class_method"] != "rule":
+        return set()
+    firm: set[str] = set()
+    if row["category_id"] is not None:
+        firm.add("category")
+    if row["payee"] is not None:
+        firm.add("payee")
+    if row["notes"] is not None:
+        firm.add("notes")
+    if _json_list(row["rule_tags_json"]):
+        firm.add("tags")
+    for ledger, slots in _json_object(row["book_json"]).items():
+        for slot in slots:
+            firm.add(f"book:{ledger}:{slot}")
+    return firm
+
+
+def firm_slots_of(row: Mapping) -> set[str]:
+    """A stored row's firm slots: `firm_slots_json`, or derived for an older row."""
+    raw = row["firm_slots_json"] if "firm_slots_json" in row.keys() else None
+    if raw is None:
+        return _legacy_firm_slots(row)
+    return {str(slot) for slot in _json_list(raw)}
+
+
+# What closes a row's category to the model: a firm category, a firm posting
+# in every ledger (`rules.book_accounts` takes it before the category), a skip.
+_CATEGORY_CLOSERS = frozenset({"category", "book::posting", "skip"})
+
+
+def category_open(firm: Iterable[str]) -> bool:
+    """Whether the model may set or replace a row's category."""
+    return not (_CATEGORY_CLOSERS & set(firm))
+
+
+def wants_model(class_method: str, firm: Iterable[str]) -> bool:
+    """Whether a row goes to the model pass: no person classified it, and no
+    firm rule decided its category."""
+    return class_method in MODEL_PASS_METHODS and category_open(firm)
 
 
 def _rule_ids(cls: rule_engine.Classification) -> list[int]:
@@ -762,7 +827,7 @@ def plan_rows(
     by_account = {a["source_account"]: a for a in accounts if a.get("source") == source}
     household = household_ledger(routes, list(ledgers))
     scoped = rule_engine.rules_v2_in_scope(rules, source)
-    origins = {compiled.id: compiled.rule.origin for compiled in scoped}
+    hints = rule_engine.hint_ids(scoped)
     seen_ids: set[str] = set()
     taken: dict[str, int] = {}
     claimed: set[int] = set()
@@ -805,7 +870,8 @@ def plan_rows(
                 seen_ids.add(source_id)
                 row.occurrence = _next_occurrence(conn, fp, taken)
             row.cls = rule_engine.classify(txn, scoped)
-            row.class_method = _class_method(row.cls, origins)
+            row.class_method = _class_method(row.cls, hints)
+            row.firm_slots = _firm_slots(row.cls, hints)
         plan.append(row)
     return plan
 
@@ -1012,8 +1078,9 @@ def preview(
 # -----------------------------------------------------------------------------
 
 
-# Rows the model pass may improve: no user rule classified them.
-MODEL_PASS_METHODS = ("seed", "none")
+# The provenances a model pass may act on, for a row whose category no firm
+# rule decided (`wants_model`). `user` and `model` rows are never sent.
+MODEL_PASS_METHODS = ("seed", "none", "rule")
 
 
 def _insert_transaction(
@@ -1021,7 +1088,7 @@ def _insert_transaction(
 ) -> int | None:
     """Store one planned row; its id, or None when its (fingerprint, occurrence) is taken."""
     cls = row.cls or rule_engine.Classification()
-    model_state = "pending" if model_pass and row.class_method in MODEL_PASS_METHODS else ""
+    model_state = "pending" if model_pass and wants_model(row.class_method, row.firm_slots) else ""
     txn = row.txn
     src = _source_columns(txn)
     flags: list[str] = []
@@ -1042,10 +1109,10 @@ def _insert_transaction(
         " src_category, src_subcategory, src_type, raw_json,"
         " source_id, src_payee, src_notes, src_tags_json, fingerprint, occurrence,"
         " payee, category_id, notes, tags_json, rule_tags_json, skip, skip_ledgers_json,"
-        " book_json, class_method, rule_ids_json, model_state, review_flags_json,"
-        " review_detail_json, created_at, updated_at"
+        " book_json, class_method, rule_ids_json, firm_slots_json, model_state,"
+        " review_flags_json, review_detail_json, created_at, updated_at"
         ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,"
-        " ?, ?, ?, ?, ?, ?)",
+        " ?, ?, ?, ?, ?, ?, ?)",
         (
             batch["id"], batch["source"], src["source_account"], src["txn_date"],
             src["amount"], src["description"],
@@ -1056,8 +1123,8 @@ def _insert_transaction(
             # At commit every tag came from a rule.
             json.dumps(list(cls.tags)), json.dumps(list(cls.tags)), int(cls.skip),
             json.dumps(sorted(cls.skip_ledgers)), json.dumps(_book_dict(cls)),
-            row.class_method, json.dumps(_rule_ids(cls)), model_state, json.dumps(flags),
-            json.dumps(detail), now, now,
+            row.class_method, json.dumps(_rule_ids(cls)), json.dumps(row.firm_slots),
+            model_state, json.dumps(flags), json.dumps(detail), now, now,
         ),
     )
     return cur.lastrowid if cur.rowcount > 0 else None
@@ -1114,6 +1181,8 @@ def _store_plan(
             inserted_ids.append(txn_id)
             result.inserted += 1
             methods[row.class_method] += 1
+            if model_pass and wants_model(row.class_method, row.firm_slots):
+                result.model_pending += 1
             if row.unmapped:
                 result.unmapped += 1
             if row.state == "possible_duplicate":
@@ -1183,9 +1252,7 @@ def commit_batch(
         now = _now()
         inserted_ids = _store_plan(conn, batch, plan, result, now, model_pass=model_pass)
         counts = {**batch["counts"], **_result_counts(result)}
-        pending = model_pass and any(
-            result.by_method.get(method) for method in MODEL_PASS_METHODS
-        )
+        pending = result.model_pending > 0
         conn.execute(
             "UPDATE money_import_batches SET state = 'committed', committed_at = ?, "
             "counts_json = ?, model_state = ? WHERE id = ?",
@@ -1286,9 +1353,7 @@ def ingest_rows(
                 "rows": len(plan), "unmapped": result.unmapped, "replaced": result.replaced,
                 **_result_counts(result),
             }
-            pending = model_pass and any(
-                result.by_method.get(method) for method in MODEL_PASS_METHODS
-            )
+            pending = result.model_pending > 0
             conn.execute(
                 "UPDATE money_import_batches SET sha256 = ?, counts_json = ?, model_state = ?"
                 " WHERE id = ?",
@@ -2511,36 +2576,37 @@ class ApplyRuleResult:
 def _rules_columns(row: Mapping, scoped: Sequence[rule_engine.CompiledRuleV2]) -> dict:
     """A stored row classified again by the rules, keeping what the model filled.
 
-    A slot the model filled stays unless a rule other than a seed now fills
+    A slot the model filled stays unless a rule that is not a hint now fills
     it, as when the model first answered; a tag only the model supplied stays.
     """
-    origins = {compiled.id: compiled.rule.origin for compiled in scoped}
+    hints = rule_engine.hint_ids(scoped)
     cls = rule_engine.classify(_row_txn(row), scoped)
-    method = _class_method(cls, origins)
+    method = _class_method(cls, hints)
+    firm = _firm_slots(cls, hints)
     rule_tags = sorted(cls.tags)
     tags = set(cls.tags)
     if row["class_method"] == "model" and not cls.skip:
         model = json.loads(row["model_json"] or "{}")
-        filled = {hit.slot for hit in cls.hits if origins.get(hit.rule_id) != "seed"}
+        filled = set(firm)
         kept = False
         if "payee" not in filled and row["payee"] is not None and row["payee"] == model.get("payee"):
             cls.payee = row["payee"]
             kept = True
         if (
-            "category" not in filled
+            category_open(filled)
             and row["category_id"] is not None
             and row["category_id"] == model.get("category_id")
         ):
             cls.category_id = row["category_id"]
-            # A posting a seed booked would win over the model's category.
+            # A posting a hint booked would win over the model's category.
             for hit in cls.hits:
-                seeded = origins.get(hit.rule_id) == "seed"
-                if seeded and hit.slot.startswith("book:") and hit.slot.endswith(":posting"):
+                if hit.slot not in filled and hit.slot.startswith("book:") \
+                        and hit.slot.endswith(":posting"):
                     ledger = hit.slot[len("book:"):-len(":posting")]
                     cls.book.pop((ledger, "posting"), None)
             kept = True
         model_tags = set(_json_list(row["tags_json"])) - set(_json_list(row["rule_tags_json"]))
-        if model_tags:
+        if model_tags and "tags" not in filled:
             tags |= model_tags
             kept = True
         if kept:
@@ -2559,8 +2625,28 @@ def _rules_columns(row: Mapping, scoped: Sequence[rule_engine.CompiledRuleV2]) -
         "book_json": json.dumps(_book_dict(cls)),
         "class_method": method,
         "rule_ids_json": json.dumps(_rule_ids(cls)),
+        "firm_slots_json": json.dumps(firm),
         "review_flags_json": json.dumps(flags),
     }
+
+
+def _rules_columns_unchanged(row: Mapping, new: Mapping) -> bool:
+    """Whether `_rules_columns` changes nothing on `row`.
+
+    A row stored before `firm_slots_json` reads NULL there; when what its
+    columns imply is what the rules give now, writing the column changes
+    nothing either, and would bump `updated_at` on every older row in scope.
+    """
+    for column, value in new.items():
+        if row[column] == value:
+            continue
+        if (
+            column == "firm_slots_json" and row[column] is None
+            and set(json.loads(value)) == _legacy_firm_slots(row)
+        ):
+            continue
+        return False
+    return True
 
 
 def _slots_view(category_id: Any, tags_json: str, payee: Any, categories: Mapping) -> dict:
@@ -2614,7 +2700,7 @@ def apply_rule(
             scoped = rule_engine.rules_v2_in_scope(rules, row["source"])
             scoped_by_source[row["source"]] = scoped
         new = _rules_columns(row, scoped)
-        if all(row[column] == value for column, value in new.items()):
+        if _rules_columns_unchanged(row, new):
             continue
         updates.append((row["id"], new))
         if any(row[column] != new[column] for column in _BOOKED_COLUMNS):
@@ -3432,7 +3518,7 @@ def _reset_columns(
         before = {
             "category_id": new["category_id"], "tags_json": new["tags_json"],
             "payee": new["payee"], "class_method": new["class_method"],
-            "book_json": new["book_json"],
+            "book_json": new["book_json"], "firm_slots_json": new["firm_slots_json"],
         }
         applied = _applied(before, answer)
         if applied != (
@@ -3598,7 +3684,8 @@ def _plan_source_change(
         updated.update(columns)
         # A row the model never answered goes to it; a stored answer was reused.
         pending = (
-            model_pass and columns["class_method"] in MODEL_PASS_METHODS
+            model_pass
+            and wants_model(columns["class_method"], json.loads(columns["firm_slots_json"]))
             and not _json_object(row["model_json"])
         )
         if pending:
@@ -4056,18 +4143,19 @@ def rebook_unmapped(
 def requeue_for_classifier(conn: sqlite3.Connection) -> tuple[int, list[int]]:
     """Put the rows the classifier may still settle back to `pending`, and their batches.
 
-    That is every row it failed on, and every uncategorized row no rule or
-    person settled (`MODEL_PASS_METHODS`, unconfirmed, not skipped), whatever
-    the classifier answered before: a category added since, a conversion
-    among them, is something a second pass can use. Rows already pending or
-    running, and rows of a batch being undone, are left alone.
+    That is every row it failed on, and every uncategorized row whose
+    category no firm rule or person settled (`wants_model`, unconfirmed, not
+    skipped), whatever the classifier answered before: a category added
+    since, a conversion among them, is something a second pass can use. Rows
+    already pending or running, and rows of a batch being undone, are left
+    alone.
 
     Returns the row count and the batch ids, for the caller to queue.
     """
     methods = ",".join("?" * len(MODEL_PASS_METHODS))
     with _write_txn(conn):
-        rows = conn.execute(
-            "SELECT id, batch_id FROM money_transactions"
+        candidates = conn.execute(
+            "SELECT * FROM money_transactions"
             " WHERE model_state NOT IN ('pending', 'running')"
             " AND batch_id NOT IN (SELECT id FROM money_import_batches WHERE state = 'undoing')"
             " AND (model_state = 'failed' OR ("
@@ -4076,6 +4164,10 @@ def requeue_for_classifier(conn: sqlite3.Connection) -> tuple[int, list[int]]:
             "              WHERE value = 'uncategorized')))",
             MODEL_PASS_METHODS,
         ).fetchall()
+        rows = [
+            r for r in candidates
+            if r["model_state"] == "failed" or wants_model(r["class_method"], firm_slots_of(r))
+        ]
         if not rows:
             return 0, []
         now = _now()

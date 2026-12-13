@@ -232,10 +232,12 @@ def _apply(db_path, answers, sent):
 
 
 class TestApplyAnswers:
-    def test_commit_marks_only_unsettled_rows_pending(self, committed):
+    def test_commit_marks_every_row_with_an_open_category_pending(self, committed):
         assert committed["Riverside Coffee"]["model_state"] == "pending"
         assert committed["Mystery Shop"]["model_state"] == "pending"
-        assert committed["Sample Software Co"]["model_state"] == ""
+        # A rule set its tags and payee, not its category.
+        assert committed["Sample Software Co"]["class_method"] == "rule"
+        assert committed["Sample Software Co"]["model_state"] == "pending"
 
     def test_a_confident_answer_fills_an_unclassified_row(self, db_path, committed):
         row = committed["Mystery Shop"]
@@ -274,24 +276,28 @@ class TestApplyAnswers:
         _apply(db_path, {row["id"]: _answer(other)}, [row["id"]])
         assert _stored(db_path)["Riverside Coffee"]["category_id"] == other
 
-    def test_the_model_never_overrides_a_rule(self, db_path, committed):
-        # A rule-classified row is not sent, but an answer for it must still
-        # leave the rule's rename and tags alone.
+    def test_the_model_fills_only_what_a_rule_left_open(self, db_path, committed):
         row = committed["Sample Software Co"]
-        category = next(iter(_categories(db_path)))
+        category = next(c for c in _categories(db_path) if c != row["category_id"])
         _apply(db_path, {row["id"]: _answer(category, ["travel"], "Other Name")}, [row["id"]])
         after = _stored(db_path)["Sample Software Co"]
         assert after["payee"] == "Studio Supplier"
         assert json.loads(after["tags_json"]) == ["business"]
-        assert after["class_method"] == "rule"
+        assert after["category_id"] == category
+        assert after["class_method"] == "model"
 
-    def test_a_rule_rename_on_a_seed_row_is_kept(self, db_path, committed):
+    def test_a_hints_rename_gives_way_only_to_a_confident_answer(self, db_path, committed):
         row = committed["Riverside Coffee"]
         with get_db(db_path) as conn:
             conn.execute("UPDATE money_transactions SET payee = 'Renamed' WHERE id = ?",
                          (row["id"],))
-        _apply(db_path, {row["id"]: _answer(payee="Model Name")}, [row["id"]])
+        _apply(db_path, {row["id"]: _answer(payee="Unsure Name", confidence=0.5)}, [row["id"]])
         assert _stored(db_path)["Riverside Coffee"]["payee"] == "Renamed"
+        with get_db(db_path) as conn:
+            conn.execute("UPDATE money_transactions SET model_state = 'pending' WHERE id = ?",
+                         (row["id"],))
+        _apply(db_path, {row["id"]: _answer(payee="Model Name")}, [row["id"]])
+        assert _stored(db_path)["Riverside Coffee"]["payee"] == "Model Name"
 
     def test_nothing_valid_left_is_unsure(self, db_path, committed):
         row = committed["Mystery Shop"]
@@ -426,9 +432,344 @@ class TestSeedBook:
 
 
 class TestExamples:
-    def test_examples_are_rule_and_user_rows_most_recent_first(self, db_path, committed):
+    def test_a_rule_that_left_the_category_open_makes_no_example(self, db_path, committed):
         with get_db(db_path) as conn:
+            assert classifier.load_examples(conn, _categories(db_path)) == []
+            intake.reclassify(
+                conn, committed["Sample Software Co"]["id"],
+                {"category_id": next(iter(_categories(db_path)))}, **booking_config(db_path),
+            )
             examples = classifier.load_examples(conn, _categories(db_path))
         assert [e["description"] for e in examples] == ["Sample Software Co"]
         assert examples[0]["payee"] == "Studio Supplier"
         assert examples[0]["tags"] == ["business"]
+
+
+def _cafes(db_path):
+    return config_store.create_category(
+        db_path, name="Cafes", group_name="Food", kind="expense", account="Expenses:Food:Cafes",
+    )["id"]
+
+
+def _commit_rows(db_path, tmp_path, rows, name="Transactions.csv"):
+    batch = stage(db_path, export(tmp_path, rows, name=name))
+    with get_db(db_path) as conn:
+        intake.commit_batch(conn, batch.batch_id, **setup(db_path), model_pass=True)
+    return _stored(db_path)
+
+
+def _food_hint(db_path, action):
+    return config_store.create_transaction_rule(
+        db_path, source=SOURCE, priority=10, hint=True,
+        conditions=[{"field": "category", "op": "iexact", "value": "Food"}],
+        actions=[action],
+    )
+
+
+MYSTERY = Row("Mystery Shop", "Dec-04-2026", "Uncharted", "Nothing Known", "EXPENSE",
+              EVERYDAY, "-3.00")
+
+
+class TestHintRules:
+    """A hint rule's category is raw material: the model may replace it.
+
+    A rule that is not a hint is final for the fields it set, and only those.
+    """
+
+    def test_a_row_matched_only_by_a_hint_gets_a_model_pass(self, db_path, tmp_path):
+        map_account(db_path, EVERYDAY)
+        cafes = _cafes(db_path)
+        _food_hint(db_path, {"type": "category", "category_id": cafes})
+        row = _commit_rows(db_path, tmp_path, [coffee()])["Riverside Coffee"]
+        assert (row["category_id"], row["class_method"]) == (cafes, "seed")
+        assert row["model_state"] == "pending"
+
+        other = next(c for c in _categories(db_path) if c != cafes)
+        result = _apply(db_path, {row["id"]: _answer(other)}, [row["id"]])
+        after = _stored(db_path)["Riverside Coffee"]
+        assert result.changed == [row["id"]]
+        assert (after["category_id"], after["class_method"]) == (other, "model")
+
+    def test_an_unsure_answer_keeps_the_hints_category(self, db_path, tmp_path):
+        map_account(db_path, EVERYDAY)
+        cafes = _cafes(db_path)
+        _food_hint(db_path, {"type": "category", "category_id": cafes})
+        row = _commit_rows(db_path, tmp_path, [coffee()])["Riverside Coffee"]
+        other = next(c for c in _categories(db_path) if c != cafes)
+        _apply(db_path, {row["id"]: _answer(other, confidence=0.5)}, [row["id"]])
+        assert _stored(db_path)["Riverside Coffee"]["category_id"] == cafes
+
+    def test_a_firm_description_rule_is_never_recategorized(self, db_path, tmp_path):
+        map_account(db_path, EVERYDAY)
+        cafes = _cafes(db_path)
+        config_store.create_transaction_rule(
+            db_path, source=SOURCE, priority=10,
+            conditions=[{"field": "description", "op": "contains", "value": "Riverside"}],
+            actions=[{"type": "category", "category_id": cafes}],
+        )
+        row = _commit_rows(db_path, tmp_path, [coffee()])["Riverside Coffee"]
+        assert (row["category_id"], row["class_method"]) == (cafes, "rule")
+        assert row["model_state"] == ""
+
+        other = next(c for c in _categories(db_path) if c != cafes)
+        result = _apply(db_path, {row["id"]: _answer(other, ["travel"], "Elsewhere")},
+                        [row["id"]])
+        after = _stored(db_path)["Riverside Coffee"]
+        assert result.changed == []
+        assert (after["category_id"], after["class_method"]) == (cafes, "rule")
+        assert json.loads(after["tags_json"]) == []
+
+    def test_a_hint_beside_a_firm_tag_rule_still_takes_the_models_category(
+        self, db_path, tmp_path,
+    ):
+        map_account(db_path, EVERYDAY)
+        cafes = _cafes(db_path)
+        _food_hint(db_path, {"type": "category", "category_id": cafes})
+        config_store.create_transaction_rule(
+            db_path, source=SOURCE, priority=20,
+            conditions=[{"field": "account", "op": "exact", "value": EVERYDAY}],
+            actions=[{"type": "tags", "add": ["travel"]}],
+        )
+        row = _commit_rows(db_path, tmp_path, [coffee()])["Riverside Coffee"]
+        assert row["class_method"] == "rule"
+        assert row["model_state"] == "pending"
+
+        other = next(c for c in _categories(db_path) if c != cafes)
+        _apply(db_path, {row["id"]: _answer(other, ["business"])}, [row["id"]])
+        after = _stored(db_path)["Riverside Coffee"]
+        assert after["category_id"] == other
+        # The firm rule set the tags, so the model adds none.
+        assert json.loads(after["tags_json"]) == ["travel"]
+
+    def test_a_hints_booked_posting_goes_and_a_firm_rules_stays(self, db_path, tmp_path):
+        map_account(db_path, EVERYDAY)
+        _food_hint(db_path, {"type": "book", "slot": "posting", "account": "Expenses:Hinted"})
+        # Ahead of the hint: a posting for every ledger leaves no ledger's slot
+        # to a later rule (`rules._apply_action`).
+        config_store.create_transaction_rule(
+            db_path, source=SOURCE, priority=5,
+            conditions=[{"field": "account", "op": "exact", "value": EVERYDAY}],
+            actions=[{"type": "book", "ledger": "studio", "slot": "posting",
+                      "account": "Expenses:Studio:Firm"}],
+        )
+        row = _commit_rows(db_path, tmp_path, [coffee()])["Riverside Coffee"]
+        assert row["model_state"] == "pending"
+        cafes = _cafes(db_path)
+        _apply(db_path, {row["id"]: _answer(cafes)}, [row["id"]])
+        after = _stored(db_path)["Riverside Coffee"]
+        assert after["category_id"] == cafes
+        assert json.loads(after["book_json"]) == {
+            "studio": {"posting": "Expenses:Studio:Firm"},
+        }
+
+    def test_applying_a_rule_again_keeps_the_models_category_over_a_hint(
+        self, db_path, tmp_path,
+    ):
+        map_account(db_path, EVERYDAY)
+        cafes = _cafes(db_path)
+        hint = _food_hint(db_path, {"type": "category", "category_id": cafes})
+        row = _commit_rows(db_path, tmp_path, [coffee()])["Riverside Coffee"]
+        other = next(c for c in _categories(db_path) if c != cafes)
+        _apply(db_path, {row["id"]: _answer(other)}, [row["id"]])
+        with get_db(db_path) as conn:
+            intake.apply_rule(conn, hint["id"], dry_run=False, **setup(db_path))
+        after = _stored(db_path)["Riverside Coffee"]
+        assert (after["category_id"], after["class_method"]) == (other, "model")
+
+    def test_a_firm_rule_added_later_takes_the_category_back(self, db_path, tmp_path):
+        map_account(db_path, EVERYDAY)
+        cafes = _cafes(db_path)
+        row = _commit_rows(db_path, tmp_path, [coffee()])["Riverside Coffee"]
+        other = next(c for c in _categories(db_path) if c != cafes)
+        _apply(db_path, {row["id"]: _answer(other)}, [row["id"]])
+        firm = config_store.create_transaction_rule(
+            db_path, source=SOURCE, priority=10,
+            conditions=[{"field": "description", "op": "contains", "value": "Riverside"}],
+            actions=[{"type": "category", "category_id": cafes}],
+        )
+        with get_db(db_path) as conn:
+            intake.apply_rule(conn, firm["id"], dry_run=False, **setup(db_path))
+        after = _stored(db_path)["Riverside Coffee"]
+        assert (after["category_id"], after["class_method"]) == (cafes, "rule")
+
+
+class TestApplyRuleWithHints:
+    def test_a_firm_tag_rule_drops_the_models_tags_as_reset_does(self, db_path, tmp_path):
+        map_account(db_path, EVERYDAY)
+        row = _commit_rows(db_path, tmp_path, [MYSTERY])["Mystery Shop"]
+        _apply(db_path, {row["id"]: _answer(next(iter(_categories(db_path))), ["travel"])},
+               [row["id"]])
+        assert json.loads(_stored(db_path)["Mystery Shop"]["tags_json"]) == ["travel"]
+        firm = config_store.create_transaction_rule(
+            db_path, source=SOURCE, priority=10,
+            conditions=[{"field": "description", "op": "contains", "value": "Mystery"}],
+            actions=[{"type": "tags", "add": ["business"]}],
+        )
+        with get_db(db_path) as conn:
+            intake.apply_rule(conn, firm["id"], dry_run=False, **setup(db_path))
+        assert json.loads(_stored(db_path)["Mystery Shop"]["tags_json"]) == ["business"]
+
+    def test_a_row_stored_before_hints_is_not_rewritten_for_nothing(self, db_path, tmp_path):
+        map_account(db_path, EVERYDAY)
+        config_store.create_transaction_rule(
+            db_path, source=SOURCE, priority=10,
+            conditions=[{"field": "description", "op": "contains", "value": "Riverside"}],
+            actions=[{"type": "category", "category_id": _cafes(db_path)}],
+        )
+        row = _commit_rows(db_path, tmp_path, [coffee()])["Riverside Coffee"]
+        with get_db(db_path) as conn:
+            conn.execute(
+                "UPDATE money_transactions SET firm_slots_json = NULL,"
+                " updated_at = '2026-01-01T00:00:00Z' WHERE id = ?", (row["id"],),
+            )
+        unrelated = config_store.create_transaction_rule(
+            db_path, source=SOURCE,
+            conditions=[{"field": "description", "op": "contains", "value": "Nothing Here"}],
+            actions=[{"type": "rename", "payee": "Unused"}],
+        )
+        with get_db(db_path) as conn:
+            intake.apply_rule(conn, unrelated["id"], dry_run=False, **setup(db_path))
+        after = _stored(db_path)["Riverside Coffee"]
+        assert after["updated_at"] == "2026-01-01T00:00:00Z"
+        assert after["firm_slots_json"] is None
+
+
+class TestRequeue:
+    def _tag_rule(self, db_path):
+        config_store.create_transaction_rule(
+            db_path, source=SOURCE, priority=10,
+            conditions=[{"field": "account", "op": "exact", "value": EVERYDAY}],
+            actions=[{"type": "tags", "add": ["travel"]}],
+        )
+
+    def test_classify_again_takes_an_uncategorized_row_a_tag_rule_matched(
+        self, db_path, tmp_path,
+    ):
+        map_account(db_path, EVERYDAY)
+        self._tag_rule(db_path)
+        row = _commit_rows(db_path, tmp_path, [MYSTERY])["Mystery Shop"]
+        assert (row["class_method"], row["model_state"]) == ("rule", "pending")
+        _apply(db_path, {row["id"]: _answer()}, [row["id"]])
+        assert _stored(db_path)["Mystery Shop"]["model_state"] == "done"
+        with get_db(db_path) as conn:
+            count, _ = intake.requeue_for_classifier(conn)
+        assert count == 1
+        assert _stored(db_path)["Mystery Shop"]["model_state"] == "pending"
+
+    def test_a_row_stored_before_hints_with_only_rule_tags_is_open(self, db_path, tmp_path):
+        """No `firm_slots_json`: a `rule` row's own columns say what its rules set."""
+        map_account(db_path, EVERYDAY)
+        self._tag_rule(db_path)
+        row = _commit_rows(db_path, tmp_path, [MYSTERY])["Mystery Shop"]
+        with get_db(db_path) as conn:
+            conn.execute(
+                "UPDATE money_transactions SET firm_slots_json = NULL, model_state = 'done'"
+                " WHERE id = ?", (row["id"],),
+            )
+            count, _ = intake.requeue_for_classifier(conn)
+        assert count == 1
+
+    def test_a_row_stored_before_hints_keeps_a_firm_rules_category(self, db_path, tmp_path):
+        map_account(db_path, EVERYDAY)
+        cafes = _cafes(db_path)
+        config_store.create_transaction_rule(
+            db_path, source=SOURCE, priority=10,
+            conditions=[{"field": "description", "op": "contains", "value": "Riverside"}],
+            actions=[{"type": "category", "category_id": cafes}],
+        )
+        row = _commit_rows(db_path, tmp_path, [coffee()])["Riverside Coffee"]
+        with get_db(db_path) as conn:
+            conn.execute(
+                "UPDATE money_transactions SET firm_slots_json = NULL WHERE id = ?",
+                (row["id"],),
+            )
+        other = next(c for c in _categories(db_path) if c != cafes)
+        _apply(db_path, {row["id"]: _answer(other)}, [row["id"]])
+        assert _stored(db_path)["Riverside Coffee"]["category_id"] == cafes
+
+
+class TestExampleSelection:
+    def test_a_row_classified_by_a_hint_alone_is_no_example(self, db_path, tmp_path):
+        map_account(db_path, EVERYDAY)
+        _food_hint(db_path, {"type": "category", "category_id": _cafes(db_path)})
+        _commit_rows(db_path, tmp_path, [coffee()])
+        with get_db(db_path) as conn:
+            assert classifier.load_examples(conn, _categories(db_path)) == []
+
+    def test_a_row_stored_before_hints_by_a_rule_now_a_hint_is_no_example(
+        self, db_path, tmp_path,
+    ):
+        map_account(db_path, EVERYDAY)
+        rule = config_store.create_transaction_rule(
+            db_path, source=SOURCE, priority=10,
+            conditions=[{"field": "category", "op": "iexact", "value": "Food"}],
+            actions=[{"type": "category", "category_id": _cafes(db_path)}],
+        )
+        _commit_rows(db_path, tmp_path, [coffee()])
+        with get_db(db_path) as conn:
+            conn.execute("UPDATE money_transactions SET firm_slots_json = NULL")
+            assert len(classifier.load_examples(conn, _categories(db_path))) == 1
+            examples = classifier.load_examples(
+                conn, _categories(db_path), hint_rule_ids={rule["id"]},
+            )
+        assert examples == []
+
+    def test_each_merchant_gets_an_example_before_one_gets_a_second(self, db_path, tmp_path):
+        map_account(db_path, EVERYDAY)
+        shops = ["Alpha Shop", "Beta Shop", "Gamma Shop"]
+
+        def shop(name, day):
+            return Row(name, day, "Uncharted", "Nothing Known", "EXPENSE", EVERYDAY, "-3.00")
+
+        _commit_rows(db_path, tmp_path, [
+            shop(name, day) for name in shops for day in ("Nov-02-2026", "Nov-03-2026")
+        ], name="a.csv")
+        with get_db(db_path) as conn:
+            conn.execute("UPDATE money_transactions SET class_method = 'user'")
+        batch = stage(db_path, export(tmp_path, [shop(n, "Dec-05-2026") for n in shops],
+                                      name="b.csv"))
+        with get_db(db_path) as conn:
+            intake.commit_batch(conn, batch.batch_id, **setup(db_path), model_pass=True)
+            pending = conn.execute(
+                "SELECT * FROM money_transactions WHERE model_state = 'pending'"
+                " AND class_method != 'user' ORDER BY id"
+            ).fetchall()
+            examples = classifier.load_examples(
+                conn, _categories(db_path), rows=pending, limit=3,
+            )
+        assert len(pending) == 3
+        assert sorted(e["description"] for e in examples) == shops
+
+    def test_the_same_merchant_comes_before_recent_rows(self, db_path, tmp_path):
+        map_account(db_path, EVERYDAY)
+        map_account(db_path, STUDIO_CARD)
+        cafes = _cafes(db_path)
+        first = _commit_rows(db_path, tmp_path, [coffee(date="Nov-02-2026")], name="a.csv")
+        with get_db(db_path) as conn:
+            intake.reclassify(conn, first["Riverside Coffee"]["id"], {"category_id": cafes},
+                              **booking_config(db_path))
+        config_store.create_transaction_rule(
+            db_path, source=SOURCE, priority=10,
+            conditions=[{"field": "account", "op": "exact", "value": STUDIO_CARD}],
+            actions=[{"type": "category", "category_id": cafes}],
+        )
+        later = [
+            Row("Sample Software Co", "Dec-03-2026", "Business", "Software", "EXPENSE",
+                STUDIO_CARD, "-21.00"),
+            coffee(date="Dec-05-2026"),
+        ]
+        batch = stage(db_path, export(tmp_path, later, name="b.csv"))
+        with get_db(db_path) as conn:
+            intake.commit_batch(conn, batch.batch_id, **setup(db_path), model_pass=True)
+            pending = conn.execute(
+                "SELECT * FROM money_transactions WHERE model_state = 'pending'"
+                " AND class_method != 'user'"
+            ).fetchall()
+            recent = classifier.load_examples(conn, _categories(db_path), limit=1)
+            examples = classifier.load_examples(
+                conn, _categories(db_path), rows=pending, limit=1,
+            )
+        assert [r["description"] for r in pending] == ["Riverside Coffee"]
+        assert [e["description"] for e in recent] == ["Sample Software Co"]
+        assert [e["description"] for e in examples] == ["Riverside Coffee"]
+        assert examples[0]["category_label"] == "Food › Cafes"

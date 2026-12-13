@@ -3342,7 +3342,7 @@ _NOT_MIGRATED = "transaction rules are not migrated yet"
 # What a caller writes. `origin` is the store's: `user` on a create, kept on
 # an update.
 _RULE_WRITE_KEYS = frozenset(
-    ("name", "source", "priority", "enabled", "note", "conditions", "actions"),
+    ("name", "source", "priority", "enabled", "note", "hint", "conditions", "actions"),
 )
 
 _TEST_KEYS = frozenset((

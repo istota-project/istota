@@ -3548,6 +3548,23 @@ class TestLoadImportRulesV2:
             "applied",
         ]
 
+    def test_the_rule_test_says_which_hits_were_hints(self, tmp_path):
+        db_path = _v2_db(tmp_path)
+        firm = _github_rule(db_path, _software(db_path)["id"])
+        hint = config_store.create_transaction_rule(
+            db_path, source="monarch-api", hint=True,
+            conditions=[{"field": "category", "op": "iexact", "value": "Software"}],
+            actions=[{"type": "notes", "notes": "From the source"}],
+        )
+        txn = rule_engine.rule_test_transaction({
+            "description": "GITHUB *SPONSORS", "category": "Software", "amount": "-12",
+        })
+        report = run_rule_test(db_path, txn, ledger="main", source="monarch-api")
+        hits = {h["rule_id"]: h["hint"] for h in report["classification"]["hits"]}
+        assert (hits[firm["id"]], hits[hint["id"]]) == (False, True)
+        trace = {line["rule_id"]: line["hint"] for line in report["trace"]}
+        assert (trace[firm["id"]], trace[hint["id"]]) == (False, True)
+
     def test_the_rule_test_refuses_while_imports_run_v1(self, tmp_path):
         db_path = _v2_db(tmp_path)
         txn = rule_engine.rule_test_transaction({})

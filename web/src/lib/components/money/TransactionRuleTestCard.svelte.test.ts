@@ -37,6 +37,7 @@ function trace(overrides: Partial<RuleTraceEntry> = {}): RuleTraceEntry {
     priority: 100,
     source: '',
     origin: 'user',
+    hint: false,
     conditions: [{ field: 'description', op: 'contains', value: 'GITHUB' }],
     actions: [{ type: 'category', category_id: 4 }],
     outcome: 'applied',
@@ -55,7 +56,7 @@ function classification(overrides: Partial<Classification> = {}): Classification
     notes: null,
     tags: ['business'],
     considered: 3,
-    hits: [{ rule_id: 31, slot: 'category', value: 4 }],
+    hits: [{ rule_id: 31, slot: 'category', value: 4, hint: false }],
     ...overrides,
   };
 }

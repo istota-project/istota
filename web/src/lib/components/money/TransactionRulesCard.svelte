@@ -151,6 +151,7 @@
         priority: rule.priority,
         enabled,
         note: rule.note,
+        hint: rule.hint,
         conditions: rule.conditions,
         actions: rule.actions,
       });
@@ -268,6 +269,9 @@
                   {/if}
                   {#if rule.origin && rule.origin !== 'user'}
                     <Badge size="sm" variant="info" uppercase={false}>{rule.origin}</Badge>
+                  {/if}
+                  {#if rule.hint}
+                    <Badge size="sm" tone="subtle" uppercase={false}>suggestion</Badge>
                   {/if}
                   {#if !rule.enabled}
                     <Badge size="sm" variant="warn" uppercase={false}>disabled</Badge>

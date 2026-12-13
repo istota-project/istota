@@ -305,6 +305,7 @@ def classify_pending(
     accounts: list[dict],
     categories: dict,
     tags: list[dict],
+    hint_rule_ids: frozenset[int] = frozenset(),
 ) -> RunResult:
     """One run over the pending rows in a user's `money.db`.
 
@@ -326,13 +327,15 @@ def classify_pending(
             refresh_batches(conn, running=True)
         open_categories = {cid: c for cid, c in categories.items() if not c.archived}
         open_tags = [t for t in tags if not t.get("archived")]
-        examples = classifier.load_examples(conn, categories)
         for start in range(0, len(ids), CHUNK_ROWS):
             chunk = ids[start:start + CHUNK_ROWS]
             marks = ",".join("?" * len(chunk))
             rows = conn.execute(
                 f"SELECT * FROM money_transactions WHERE id IN ({marks}) ORDER BY id", chunk,
             ).fetchall()
+            examples = classifier.load_examples(
+                conn, categories, rows=rows, hint_rule_ids=hint_rule_ids,
+            )
             prompt_rows = classifier.prompt_rows(rows, accounts)
             prompt = classifier.build_prompt(prompt_rows, open_categories, open_tags, examples)
             try:
@@ -393,11 +396,13 @@ def answer_user(
         accounts = config_store.list_import_accounts(ctx.db_path)
         categories = config_store.load_categories(ctx.db_path)
         tags = config_store.list_tags(ctx.db_path)
+        hint_rule_ids = config_store.hint_rule_ids(ctx.db_path)
         with get_db(ctx.db_path) as conn:
             result = classify_pending(
                 conn, completer or _narrow_completer(config, user_id),
                 max_rows=settings.classifier_max_rows, ledgers=ctx.ledgers,
                 routes=routes, accounts=accounts, categories=categories, tags=tags,
+                hint_rule_ids=hint_rule_ids,
             )
     except Exception:  # noqa: BLE001 - a background run; the request stays for the next tick
         logger.error("money_classify_run_failed user=%s", user_id, exc_info=True)

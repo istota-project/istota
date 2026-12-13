@@ -1627,6 +1627,7 @@ class TestValidateRuleV2:
             "enabled": True,
             "origin": "",
             "note": "",
+            "hint": False,
             "conditions": [{"field": "description", "op": "contains", "value": "GITHUB"}],
             "actions": [
                 {"type": "rename", "payee": "GitHub"},
@@ -1813,6 +1814,7 @@ class TestV1ToV2:
             "enabled": False,
             "origin": "migrated",
             "note": "hi",
+            "hint": False,
             "conditions": [{"field": "category", "op": "iexact", "value": "Groceries"}],
             "actions": [{"type": "book", "ledger": "acme", "slot": "posting",
                          "account": "Expenses:Food:Groceries"}],

@@ -791,6 +791,23 @@ class TestTransactionRules:
             "business", "software",
         }
 
+    def test_hint_is_set_by_add_and_cleared_by_update(self, patched_loader):
+        rc, _, err = self._add([*self.GITHUB, "--hint"])
+        assert rc == 0, err
+        (rule,) = self._user_rules(patched_loader)
+        assert rule["hint"] is True
+        rc, _, err = _run([
+            "money", "rules", "update", "--user", "u1", "--id", str(rule["id"]),
+            "--priority", "40",
+        ])
+        assert rc == 0, err
+        assert config_store.get_transaction_rule(patched_loader.db_path, rule["id"])["hint"]
+        rc, _, err = _run([
+            "money", "rules", "update", "--user", "u1", "--id", str(rule["id"]), "--no-hint",
+        ])
+        assert rc == 0, err
+        assert not config_store.get_transaction_rule(patched_loader.db_path, rule["id"])["hint"]
+
     def test_the_state_line_names_types_and_never_values(self, patched_loader):
         rc, out, _ = self._add()
         assert rc == 0

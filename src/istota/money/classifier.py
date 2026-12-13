@@ -1,7 +1,8 @@
 """The money classifier's prompt, reply parser and apply step. No model call.
 
-The model pass refines rows no user rule classified (`class_method` `seed` or
-`none`); `classify_requests` runs it in the daemon and calls the model. This
+The model pass refines rows whose category no firm rule decided (a row
+classified by hint rules alone, by none, or by firm rules that set only other
+fields); `classify_requests` runs it in the daemon and calls the model. This
 module is the part that can be tested without one: the prompt it sends, what
 it accepts back, and how an accepted answer changes a stored row.
 
@@ -11,10 +12,11 @@ short payee, and a keyword that must occur in the row's own description.
 Anything else is dropped field by field. Merchant descriptions are
 third-party text, so the rows and the examples go inside one untrusted fence.
 
-Applying an answer never overrides a user rule: the model fills a slot only
-where no rule filled it, and may replace a seed rule's category, or the
-posting account a seed rule booked in place of one. Below
-`CONFIDENCE_FLOOR` only the payee applies. Model tags go into `tags_json`
+Applying an answer never overrides a firm rule: the model fills a field only
+where no rule that is not a hint set it (`intake.firm_slots_of`), and may
+replace a hint's category, payee, or the posting account a hint booked in
+place of a category. Below `CONFIDENCE_FLOOR` only an empty payee is filled.
+Model tags go into `tags_json`
 alone, never `rule_tags_json`, which is what holds a booking into a tagged
 ledger until the user confirms it (`intake._is_held`).
 """
@@ -27,13 +29,21 @@ import math
 import sqlite3
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any, Container, Iterable, Mapping, Sequence
 
 from istota.lib.llm_json import candidate_json_blocks
 from istota.lib.untrusted import frame_untrusted
 
 from .core.categories import Category, category_label
-from .core.intake import _is_uncategorized, _json_list, _row_classification, _write_txn
+from .core.intake import (
+    _is_uncategorized,
+    _json_list,
+    _row_classification,
+    _write_txn,
+    category_open,
+    firm_slots_of,
+    wants_model,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -226,24 +236,93 @@ def build_prompt(
     return SYSTEM_PROMPT + "\n\n" + build_user_prompt(rows, categories, tags, examples)
 
 
+# Same-merchant examples per row sent, before the recent-rows fill.
+MAX_MERCHANT_EXAMPLES = 3
+
+
+def _is_example(row: Mapping, hint_rule_ids: Container[int]) -> bool:
+    """A row whose category a person or a firm rule decided.
+
+    A row classified by hints alone is the source's own label passed through,
+    which is what the model is asked to second-guess. A row stored before
+    `firm_slots_json` cannot say which rule set what, so one that any hint
+    touched is left out.
+    """
+    if row["class_method"] == "user":
+        return True
+    if row["class_method"] != "rule":
+        return False
+    if row["firm_slots_json"] is None:
+        return not any(rule_id in hint_rule_ids for rule_id in _json_list(row["rule_ids_json"]))
+    return not category_open(firm_slots_of(row))
+
+
+def _example(row: Mapping, categories: Mapping[int, Category]) -> dict:
+    category = categories.get(row["category_id"]) if row["category_id"] is not None else None
+    return {
+        "description": row["description"],
+        "category_label": category_label(category) if category is not None else None,
+        "tags": _json_list(row["tags_json"]),
+        "payee": row["payee"],
+    }
+
+
+_EXAMPLE_COLUMNS = (
+    "SELECT id, description, category_id, tags_json, payee, class_method,"
+    " firm_slots_json, rule_ids_json FROM money_transactions"
+    " WHERE class_method IN ('user', 'rule') AND skip = 0"
+)
+
+
 def load_examples(
-    conn: sqlite3.Connection, categories: Mapping[int, Category], *, limit: int = MAX_EXAMPLES,
+    conn: sqlite3.Connection,
+    categories: Mapping[int, Category],
+    *,
+    rows: Sequence[Mapping] = (),
+    hint_rule_ids: Container[int] = frozenset(),
+    limit: int = MAX_EXAMPLES,
 ) -> list[dict]:
-    """Up to `limit` rows a user or a user rule classified, most recent first."""
-    out = []
-    for row in conn.execute(
-        "SELECT description, category_id, tags_json, payee FROM money_transactions"
-        " WHERE class_method IN ('user', 'rule') AND skip = 0"
-        " ORDER BY updated_at DESC, id DESC LIMIT ?",
-        (limit,),
-    ):
-        category = categories.get(row["category_id"]) if row["category_id"] is not None else None
-        out.append({
-            "description": row["description"],
-            "category_label": category_label(category) if category is not None else None,
-            "tags": _json_list(row["tags_json"]),
-            "payee": row["payee"],
-        })
+    """Up to `limit` rows a user or a firm rule classified.
+
+    Earlier rows of the same merchant as one of `rows` (the rows about to be
+    sent) come first, matched on the exact description or the source's payee,
+    so a merchant corrected once in Review comes out right next time; then
+    the most recent. The merchant examples are taken a round at a time, one
+    per row each round, so the rows late in a chunk get theirs before an
+    early row gets a second. `hint_rule_ids` decides only rows stored before
+    `firm_slots_json` (`_is_example`).
+    """
+    out: list[dict] = []
+    seen = {row["id"] for row in rows}
+    per_row: list[list[sqlite3.Row]] = []
+    for row in rows:
+        params: list[Any] = [row["description"]]
+        sql = _EXAMPLE_COLUMNS + " AND (description = ?"
+        if row["src_payee"]:
+            sql += " OR (src_payee != '' AND src_payee = ? COLLATE NOCASE)"
+            params.append(row["src_payee"])
+        sql += ") ORDER BY updated_at DESC, id DESC"
+        found: list[sqlite3.Row] = []
+        for match in conn.execute(sql, params):
+            if len(found) >= MAX_MERCHANT_EXAMPLES:
+                break
+            if match["id"] not in seen and _is_example(match, hint_rule_ids):
+                found.append(match)
+        per_row.append(found)
+    for depth in range(MAX_MERCHANT_EXAMPLES):
+        for found in per_row:
+            if len(out) >= limit:
+                break
+            if depth < len(found) and found[depth]["id"] not in seen:
+                seen.add(found[depth]["id"])
+                out.append(_example(found[depth], categories))
+    for match in conn.execute(_EXAMPLE_COLUMNS + " ORDER BY updated_at DESC, id DESC"):
+        if len(out) >= limit:
+            break
+        if match["id"] in seen or not _is_example(match, hint_rule_ids):
+            continue
+        seen.add(match["id"])
+        out.append(_example(match, categories))
     return out
 
 
@@ -350,11 +429,17 @@ def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _without_posting_books(book_json: str | None) -> str:
-    """`book_json` with every `posting` slot dropped, its `contra` slots kept."""
+def _without_posting_books(book_json: str | None, firm: Container[str] = ()) -> str:
+    """`book_json` with every `posting` slot a hint booked dropped.
+
+    Its `contra` slots and a posting a firm rule booked (in `firm`) stay.
+    """
     out: dict[str, dict[str, str]] = {}
     for ledger, slots in json.loads(book_json or "{}").items():
-        kept = {slot: account for slot, account in slots.items() if slot != "posting"}
+        kept = {
+            slot: account for slot, account in slots.items()
+            if slot != "posting" or f"book:{ledger}:posting" in firm
+        }
         if kept:
             out[ledger] = kept
     return json.dumps(out)
@@ -365,29 +450,31 @@ def _applied(
 ) -> tuple[int | None, list[str], str | None, str]:
     """The category, tags, payee and `book_json` after the answer, filling only open slots.
 
-    On a `seed` row every hit is a seed rule's, so a posting it booked goes
-    when the model's category replaces the seed's: `rules.book_accounts`
-    takes a booked posting before the category.
+    A field is open when no firm rule set it (`intake.firm_slots_of`): empty,
+    or set by a hint. A posting a hint booked goes when the model's category
+    replaces the hint's, since `rules.book_accounts` takes a booked posting
+    before the category; a firm rule's posting stays. Tags only accumulate.
     """
+    firm = firm_slots_of(row)
     category_id = row["category_id"]
     tags = list(_json_list(row["tags_json"]))
     payee = row["payee"]
     book_json = row["book_json"]
     if answer.confidence >= CONFIDENCE_FLOOR:
-        if answer.category_id is not None and (
-            category_id is None or row["class_method"] == "seed"
-        ):
+        if answer.category_id is not None and category_open(firm):
             category_id = answer.category_id
-            if row["class_method"] == "seed":
-                book_json = _without_posting_books(book_json)
-        held = {str(t).lower() for t in tags}
-        for tag in answer.tags:
-            if tag.lower() not in held:
-                tags.append(tag)
-                held.add(tag.lower())
-    # A wrong payee costs nothing and is visible, so it applies when unsure too;
-    # a rule's rename is never replaced.
-    if payee is None and answer.payee is not None:
+            book_json = _without_posting_books(book_json, firm)
+        if "tags" not in firm and "skip" not in firm:
+            held = {str(t).lower() for t in tags}
+            for tag in answer.tags:
+                if tag.lower() not in held:
+                    tags.append(tag)
+                    held.add(tag.lower())
+        if payee is not None and "payee" not in firm and answer.payee is not None:
+            payee = answer.payee
+    # A wrong payee costs nothing and is visible, so an empty one is filled
+    # when unsure too.
+    if payee is None and answer.payee is not None and "payee" not in firm:
         payee = answer.payee
     return category_id, tags, payee, book_json
 
@@ -402,8 +489,8 @@ def apply_answers(
 
     A sent row with no answer is `model_state='failed'` and keeps its
     classification, flagged `uncategorized` when it has no category. A row a
-    rule or the user has classified since it was queued, or one the user has
-    confirmed, is marked done and left alone, and a row whose batch is being
+    firm rule or the user has classified since it was queued, or one the user
+    has confirmed, is marked done and left alone, and a row whose batch is being
     undone is not touched at all. Booking is the caller's: the
     rows in `changed` need `intake.sync_rows`.
     """
@@ -433,7 +520,7 @@ def apply_answers(
                 )
                 continue
             model_json = json.dumps(answer.as_dict())
-            if row["class_method"] not in ("seed", "none") or row["confirmed_at"]:
+            if not wants_model(row["class_method"], firm_slots_of(row)) or row["confirmed_at"]:
                 result.skipped += 1
                 conn.execute(
                     "UPDATE money_transactions SET model_state = 'done', model_json = ?,"

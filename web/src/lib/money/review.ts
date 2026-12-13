@@ -281,6 +281,7 @@ export function ruleDraftFromRow(row: ImportedTransaction): TransactionRule {
     enabled: true,
     origin: 'user',
     note: '',
+    hint: false,
     conditions: [{ field: 'description', op: 'contains', value: keyword }],
     actions,
     created_at: '',

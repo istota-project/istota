@@ -35,7 +35,9 @@ from istota.money.core.rules import BOOK_SLOTS, DEFAULT_PRIORITY, MAX_PRIORITY, 
 
 # The rule keys a command line writes. `origin` is not one: a rule written
 # here is a user rule, and an update keeps the stored origin.
-_WRITE_KEYS = ("name", "source", "priority", "enabled", "note", "conditions", "actions")
+_WRITE_KEYS = (
+    "name", "source", "priority", "enabled", "note", "hint", "conditions", "actions",
+)
 
 _CLAUSE_PATH = re.compile(r"^(conditions|actions)\[(\d+)\]")
 _CLAUSE_FLAGS = {"conditions": "--when", "actions": "--then"}
@@ -241,6 +243,14 @@ def add_clause_arguments(parser: argparse.ArgumentParser) -> None:
         help=f"Lower runs first, {MIN_PRIORITY}..{MAX_PRIORITY} (default {DEFAULT_PRIORITY})",
     )
     parser.add_argument("--note", help="Free text, shown in the settings editor")
+    hint = parser.add_mutually_exclusive_group()
+    hint.add_argument(
+        "--hint", dest="hint", action="store_true", default=None,
+        help="What the rule sets is a suggestion: when it is confident, the classifier "
+             "may replace its category or payee and add tags",
+    )
+    hint.add_argument("--no-hint", dest="hint", action="store_false", default=None,
+                      help="What the rule sets is final (the default)")
 
 
 def add_test_arguments(parser: argparse.ArgumentParser) -> None:

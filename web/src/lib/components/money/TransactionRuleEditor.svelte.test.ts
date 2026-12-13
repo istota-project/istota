@@ -85,6 +85,7 @@ function stored(overrides: Partial<TransactionRule> = {}): TransactionRule {
     enabled: true,
     origin: 'user',
     note: '',
+    hint: false,
     conditions: [],
     actions: [],
     created_at: '',
@@ -186,6 +187,7 @@ describe('TransactionRuleEditor', () => {
       source: '',
       priority: 100,
       enabled: true,
+      hint: false,
       note: '',
       conditions: [{ field: 'description', op: 'contains', value: 'GITHUB' }],
       actions: [
@@ -298,6 +300,34 @@ describe('TransactionRuleEditor', () => {
     const message = await screen.findByText('name is too long');
     expect(settings.open).toBe(true);
     expect(message.closest('.field')?.textContent).toContain('Name');
+  });
+
+  it('saves a rule as a suggestion when asked', async () => {
+    vi.mocked(createTransactionRule).mockResolvedValue({ status: 'ok', rule: stored() });
+    mount();
+    await type('Keyword', 'GITHUB');
+    await type(/^Rename payee to/, 'GitHub');
+    await fireEvent.click(screen.getByRole('checkbox', { name: /^Suggestion only/ }));
+    await save();
+
+    await waitFor(() => expect(createTransactionRule).toHaveBeenCalled());
+    expect(vi.mocked(createTransactionRule).mock.calls[0][0].hint).toBe(true);
+  });
+
+  it('opens the rule settings on a suggestion and sends it back unchanged', async () => {
+    const rule = stored({
+      hint: true,
+      conditions: [{ field: 'description', op: 'contains', value: 'ACME' }],
+      actions: [{ type: 'rename', payee: 'Acme' }],
+    });
+    vi.mocked(updateTransactionRule).mockResolvedValue({ status: 'ok', rule });
+    mount({ rule });
+    const settings = screen.getByText('Rule settings').closest('details') as HTMLDetailsElement;
+    expect(settings.open).toBe(true);
+    await save();
+
+    await waitFor(() => expect(updateTransactionRule).toHaveBeenCalled());
+    expect(vi.mocked(updateTransactionRule).mock.calls[0][1].hint).toBe(true);
   });
 
   it('matches the description exactly when asked', async () => {

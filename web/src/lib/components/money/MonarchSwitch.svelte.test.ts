@@ -160,6 +160,7 @@ function rule(over: Partial<TransactionRule> = {}): TransactionRule {
     enabled: true,
     origin: 'user',
     note: '',
+    hint: false,
     conditions: [{ field: 'description', op: 'contains', value: 'GITHUB' }],
     actions: [],
     created_at: '',
@@ -367,6 +368,7 @@ describe('MonarchSwitch', () => {
       priority: 100,
       enabled: true,
       note: '',
+      hint: false,
       conditions: [{ field: 'description', op: 'contains', value: 'GITHUB' }],
       actions: [
         { type: 'skip', ledger: 'studio' },

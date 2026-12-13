@@ -365,7 +365,7 @@ def _rule_changes(args) -> dict:
     """
     changes = {
         key: getattr(args, key)
-        for key in ("source", "name", "priority", "note")
+        for key in ("source", "name", "priority", "note", "hint")
         if getattr(args, key, None) is not None
     }
     if args.enabled is not None:
