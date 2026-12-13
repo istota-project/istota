@@ -18,7 +18,14 @@ _CENTS = Decimal("0.01")
 
 
 class ConversionError(ValueError):
-    """A file that cannot be converted. The message is safe to show."""
+    """A file that cannot be converted. The message is safe to show.
+
+    `reason` is a fixed code for the daemon's log line, never the message.
+    """
+
+    def __init__(self, message: str, *, reason: str = "conversion"):
+        super().__init__(message)
+        self.reason = reason
 
 
 @dataclass
@@ -36,6 +43,14 @@ class ConvertResult:
     layout_json: str | None = None
     layout_id: int | None = None
     signature: str = ""
+
+
+def failed_share(result: ConvertResult) -> float:
+    """The share of data lines that did not read: lines with an error over
+    those plus the rows read."""
+    failed = len({error.line for error in result.errors})
+    total = failed + len(result.rows)
+    return failed / total if total else 0.0
 
 
 def error_dicts(errors: Iterable[ParseError]) -> list[dict]:

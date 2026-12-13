@@ -5,6 +5,9 @@ reads as it is), `pdf`, `ofx`, `delimited` or `unknown`. `convert_deterministic`
 converts what code alone can: an OFX or QFX statement, and a delimited file
 whose header signature has a saved layout. It answers None when the file needs
 the model, and raises `ConversionError` for a file nothing can read.
+`convert_with_model` is the daemon's half for such a file
+(`money/convert_requests.py`): the model writes a layout and code reads the
+rows with it.
 """
 
 from __future__ import annotations
@@ -13,12 +16,13 @@ import json
 import sqlite3
 from dataclasses import replace
 from pathlib import Path
+from typing import Callable
 
 from istota.money.core import intake
 from istota.money.core.importers import detect_source, ofx
 
-from . import layouts, store
-from .result import ConversionError, ConvertResult
+from . import layouts, store, transcribe
+from .result import ConversionError, ConvertResult, failed_share
 
 NATIVE = "native"
 OFX = "ofx"
@@ -29,6 +33,7 @@ UNKNOWN = "unknown"
 
 UNREADABLE = "Not a file Istota can read: export the statement as CSV, OFX or PDF."
 NO_TRANSACTIONS = "No transactions found in the file"
+PDF_NOT_YET = "PDF statements cannot be converted yet"
 # A saved layout under which more rows than this fail no longer fits the
 # file (the same header, cells in another format): the file goes to the model.
 SAVED_LAYOUT_MAX_FAILED = 0.2
@@ -62,15 +67,12 @@ def require_transactions(result: ConvertResult) -> None:
     """Refuse a conversion with no rows, or only zero amounts. With no rows and
     some errors, the first error says why."""
     if not result.rows and result.errors:
-        raise ConversionError(f"No transactions could be read: {result.errors[0].message}")
+        raise ConversionError(
+            f"No transactions could be read: {result.errors[0].message}",
+            reason="no_transactions",
+        )
     if not result.rows or all(not row.amount for row in result.rows):
-        raise ConversionError(NO_TRANSACTIONS)
-
-
-def _failed_share(result: ConvertResult) -> float:
-    failed = len({error.line for error in result.errors})
-    total = failed + len(result.rows)
-    return failed / total if total else 0.0
+        raise ConversionError(NO_TRANSACTIONS, reason="no_transactions")
 
 
 def _saved_layout(
@@ -110,7 +112,7 @@ def _saved_layout(
 def _convert_delimited(conn: sqlite3.Connection, path: Path) -> ConvertResult | None:
     text_file = layouts.sniff_text(_read(path))
     if text_file is None:
-        raise ConversionError(UNREADABLE)
+        raise ConversionError(UNREADABLE, reason="unreadable")
     found = _saved_layout(conn, text_file)
     if found is None:
         return None
@@ -119,7 +121,7 @@ def _convert_delimited(conn: sqlite3.Connection, path: Path) -> ConvertResult | 
         result = layouts.apply_layout(text_file, layout)
     except layouts.LayoutError:
         return None
-    if _failed_share(result) > SAVED_LAYOUT_MAX_FAILED:
+    if failed_share(result) > SAVED_LAYOUT_MAX_FAILED:
         return None
     require_transactions(result)
     store.touch_layout(conn, saved["id"])
@@ -147,4 +149,41 @@ def convert_deterministic(
         return None
     if kind == NATIVE:
         raise ValueError("a native file is staged as it is, not converted")
-    raise ConversionError(UNREADABLE)
+    raise ConversionError(UNREADABLE, reason="unreadable")
+
+
+def _delimited_with_model(
+    data: bytes, completer: Callable[[str], str | None],
+) -> ConvertResult:
+    text_file = layouts.sniff_text(data)
+    if text_file is None:
+        raise ConversionError(UNREADABLE, reason="unreadable")
+    inferred = transcribe.infer_layout(text_file, completer)
+    result = inferred.result
+    require_transactions(result)
+    result.method = "model_layout"
+    result.layout_json = layouts.layout_to_json(inferred.layout)
+    result.layout_id = None
+    result.signature = inferred.signature
+    result.label = inferred.label
+    if not result.accounts_in_file:
+        result.account_hint = inferred.account_hint or inferred.label
+    return result
+
+
+def convert_with_model(
+    data: bytes, kind: str, completer: Callable[[str], str | None],
+) -> ConvertResult:
+    """Convert an upload no saved layout or parser reads, with the model.
+
+    `data` is the upload's bytes (`source_blob`). `completer` makes one model
+    call per invocation and answers None on failure. Raises
+    `ConversionError` with a message safe to show.
+    """
+    if kind == DELIMITED:
+        return _delimited_with_model(data, completer)
+    if kind == PDF:
+        # The page-text transcription is its own stage: `pdftotext` needs the
+        # bytes as a file in the daemon's private staging directory.
+        raise ConversionError(PDF_NOT_YET, reason="pdf_unsupported")
+    raise ConversionError(UNREADABLE, reason="unreadable")

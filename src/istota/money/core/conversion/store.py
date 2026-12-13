@@ -234,6 +234,27 @@ def claim_pending(conn: sqlite3.Connection) -> dict | None:
     return get_conversion(conn, row[0])
 
 
+def pending_ids(conn: sqlite3.Connection) -> list[int]:
+    """The ids of conversions waiting on the daemon, oldest first."""
+    return [row[0] for row in conn.execute(
+        "SELECT id FROM money_import_conversions WHERE state = 'pending' ORDER BY id",
+    )]
+
+
+def requeue_running(conn: sqlite3.Connection) -> int:
+    """Put every `running` conversion back to `pending`, its bytes kept.
+
+    For a run that starts after a daemon restart cut the last one short. Safe
+    only where no other run for the user can hold one, which the daemon's
+    one-run-per-user gate ensures. Returns how many.
+    """
+    with intake._write_txn(conn):
+        return conn.execute(
+            "UPDATE money_import_conversions SET state = 'pending', started_at = NULL"
+            " WHERE state = 'running'",
+        ).rowcount
+
+
 def finish_conversion(conn: sqlite3.Connection, conversion_id: int, result: ConvertResult) -> bool:
     """Record a run's rows. False when the conversion is no longer running
     (cancelled meanwhile): nothing is written."""

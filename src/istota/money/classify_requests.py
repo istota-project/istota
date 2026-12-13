@@ -46,7 +46,7 @@ logger = logging.getLogger(__name__)
 NAMESPACE = "_money_classify"
 _LOG_PREFIX = "money_classify"
 GATE_PREFIX = "money-classify-request:"
-SOURCE_TYPE = "money"
+SOURCE_TYPE = kv_requests.SOURCE_TYPE
 ORIGIN = "money_classifier"
 LABEL = "Money transaction classifier"
 #: Requests one user may hold. A further commit's rows still go into the next
@@ -183,19 +183,10 @@ def _clear_pending(conn: sqlite3.Connection) -> None:
 def _narrow_completer(config: "Config", user_id: str) -> Callable[[str], str | None]:
     """One completer per call: a native provider closes after its call."""
     settings = _settings(config)
-
-    def _call(prompt: str) -> str | None:
-        from istota import executor
-
-        completer = executor.build_narrow_completer(
-            config, user_id=user_id, source_type=SOURCE_TYPE,
-            model=settings.classifier_model,
-            timeout=settings.classifier_timeout_seconds,
-            origin=ORIGIN, label=LABEL,
-        )
-        return completer(prompt)
-
-    return _call
+    return kv_requests.narrow_completer(
+        config, user_id, model=settings.classifier_model,
+        timeout=settings.classifier_timeout_seconds, origin=ORIGIN, label=LABEL,
+    )
 
 
 def classify_pending(

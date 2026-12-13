@@ -22,7 +22,7 @@ import logging
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Callable
 
 if TYPE_CHECKING:
     from istota.config import Config
@@ -37,6 +37,27 @@ ANSWER_RETENTION = timedelta(hours=24)
 _POLL_BUSY_MS = 2000
 # shared_kv.updated_at is written by SQLite's datetime('now').
 _KV_TIME_FORMAT = "%Y-%m-%d %H:%M:%S"
+
+
+SOURCE_TYPE = "money"
+
+
+def narrow_completer(
+    config: "Config", user_id: str, *, model: str, timeout: float, origin: str, label: str,
+) -> Callable[[str], str | None]:
+    """A completer that builds `executor.build_narrow_completer` afresh for
+    each call, since a native provider closes after its call."""
+
+    def _call(prompt: str) -> str | None:
+        from istota import executor
+
+        completer = executor.build_narrow_completer(
+            config, user_id=user_id, source_type=SOURCE_TYPE, model=model,
+            timeout=timeout, origin=origin, label=label,
+        )
+        return completer(prompt)
+
+    return _call
 
 
 def now() -> str:

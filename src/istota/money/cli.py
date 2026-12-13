@@ -1728,24 +1728,28 @@ def _sweep_import_staging(ctx) -> int | None:
     """Delete staged import batches and unstaged statement conversions older
     than a day, and answer how many; None when there is no DB.
 
-    The user's answered classifier requests older than a day go too, from the
-    framework database. A failure is logged and skipped, so it never stops
-    the invoice half.
+    The user's answered classifier and conversion requests older than a day
+    go too, from the framework database. A failure is logged and skipped, so
+    it never stops the invoice half.
     """
     import sqlite3
 
-    from istota.money import classify_requests
+    from istota.money import classify_requests, convert_requests
     from istota.money.core import intake
     from istota.money.core.conversion import store as conversion_store
 
     framework = ctx.framework_config
     if framework is not None and getattr(framework, "db_path", None) and ctx.active_user:
-        try:
-            classify_requests.sweep_answered(framework, ctx.active_user)
-        except sqlite3.Error as exc:
-            logging.getLogger("istota.money.cli").warning(
-                "money_classify_sweep_failed error=%s", type(exc).__name__,
-            )
+        for requests, event in (
+            (classify_requests, "money_classify_sweep_failed"),
+            (convert_requests, "money_convert_sweep_failed"),
+        ):
+            try:
+                requests.sweep_answered(framework, ctx.active_user)
+            except sqlite3.Error as exc:
+                logging.getLogger("istota.money.cli").warning(
+                    "%s error=%s", event, type(exc).__name__,
+                )
 
     conn = _get_db_conn(ctx)
     if conn is None:
