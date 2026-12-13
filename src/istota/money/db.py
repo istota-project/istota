@@ -916,7 +916,10 @@ def get_recent_imported_rows(conn: sqlite3.Connection, *, limit: int = 500) -> l
             notes=row["src_notes"],
             tags=[tag for tag in tags if isinstance(tag, str)],
             source_id=row["source_id"],
-            raw={"posted_account": row["posted_account"], "source": row["source"]},
+            raw={
+                "posted_account": row["posted_account"], "source": row["source"],
+                "stored": True,
+            },
             description=row["description"],
             subcategory=row["src_subcategory"],
             txn_type=row["src_type"],

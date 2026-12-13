@@ -204,7 +204,9 @@ def write_rule(
         raise ValueError(clause_message(exc, when=bool(when), then=bool(then))) from exc
 
 
-def preview_rule(db_path: Path | str, *, source: str, when: Sequence[str]) -> dict:
+def preview_rule(
+    db_path: Path | str, *, source: str, when: Sequence[str], ledgers: Sequence = (),
+) -> dict:
     """`transactions.rule_preview` over `--when` clauses, for `rules preview`
     and the skill's `transaction-rules preview`. A refusal names the clause by
     position, as `write_rule`'s do."""
@@ -212,7 +214,7 @@ def preview_rule(db_path: Path | str, *, source: str, when: Sequence[str]) -> di
 
     try:
         conditions = [parse_when(text, i) for i, text in enumerate(when)]
-        return rule_preview(db_path, source=source, conditions=conditions)
+        return rule_preview(db_path, source=source, conditions=conditions, ledgers=ledgers)
     except ValueError as exc:
         raise ValueError(clause_message(exc, then=False)) from exc
 
@@ -266,6 +268,11 @@ def add_test_arguments(parser: argparse.ArgumentParser) -> None:
              "(a name is matched as its id once Monarch feeds the store)",
     )
     parser.add_argument("--notes", default="", help="The transaction's notes")
+    parser.add_argument(
+        "--ledger-account", default="", dest="ledger_account",
+        help="The account the row books against in the household ledger, "
+             "like Assets:Example-Bank:Checking (its import account's mapping)",
+    )
     parser.add_argument("--amount", default="0", help="Signed, like -19.99 for a debit")
     parser.add_argument("--tag", action="append", dest="tags",
                         help="Repeatable; a tag the transaction carries")
@@ -281,6 +288,7 @@ def rule_test_fields(args: argparse.Namespace) -> dict[str, Any]:
         "type": args.txn_type,
         "account": args.account,
         "notes": args.notes,
+        "ledger_account": args.ledger_account,
         "amount": args.amount,
         "tags": args.tags or [],
     }

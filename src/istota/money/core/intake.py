@@ -49,7 +49,7 @@ import logging
 import sqlite3
 from collections import Counter
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
@@ -338,6 +338,31 @@ def household_ledger(routes: Sequence[dict], ledgers: Iterable[Any]) -> str | No
     """The ledger that takes everything, lowercased, or None when none does."""
     route = _household_route(routes, ledgers)
     return str(route["ledger"]).lower() if route is not None else None
+
+
+def ledger_accounts_by_key(
+    routes: Sequence[dict], ledgers: Iterable[Any], accounts: Sequence[dict],
+) -> dict[tuple[str, str], str]:
+    """`(source, source_account)` to the account its rows book against in the
+    household ledger: the import account's mapping there, else the route's
+    `default_contra`. What a `ledger_account` rule condition reads.
+
+    Resolved from the import accounts as they are now and never stored on a
+    row, so remapping an import account and applying a rule follows the new
+    mapping. Empty when no ledger takes everything; an account with no import
+    account has no entry, and its rows match no `ledger_account` condition.
+    """
+    route = _household_route(routes, list(ledgers))
+    if route is None:
+        return {}
+    household = str(route["ledger"]).lower()
+    default = route.get("default_contra") or ""
+    out: dict[tuple[str, str], str] = {}
+    for account in accounts:
+        mapped = (account.get("ledgers") or {}).get(household) or default
+        if mapped:
+            out[(account.get("source"), account.get("source_account"))] = mapped
+    return out
 
 
 def _explicit_household_account(account: Mapping | None, household: str | None) -> str | None:
@@ -825,7 +850,9 @@ def plan_rows(
     fingerprints = [fingerprint(txn, source) for txn in rows]
     file_occurrences = number_occurrences(fingerprints)
     by_account = {a["source_account"]: a for a in accounts if a.get("source") == source}
-    household = household_ledger(routes, list(ledgers))
+    ledgers = list(ledgers)
+    household = household_ledger(routes, ledgers)
+    ledger_accounts = ledger_accounts_by_key(routes, ledgers, accounts)
     scoped = rule_engine.rules_v2_in_scope(rules, source)
     hints = rule_engine.hint_ids(scoped)
     seen_ids: set[str] = set()
@@ -869,7 +896,10 @@ def plan_rows(
             if source_id:
                 seen_ids.add(source_id)
                 row.occurrence = _next_occurrence(conn, fp, taken)
-            row.cls = rule_engine.classify(txn, scoped)
+            subject = replace(
+                txn, ledger_account=ledger_accounts.get((source, txn.account_name), ""),
+            )
+            row.cls = rule_engine.classify(subject, scoped)
             row.class_method = _class_method(row.cls, hints)
             row.firm_slots = _firm_slots(row.cls, hints)
         plan.append(row)
@@ -1542,9 +1572,13 @@ def _row_classification(row: Mapping) -> rule_engine.Classification:
     )
 
 
-def _row_txn(row: Mapping) -> NormalizedTransaction:
+def _row_txn(row: Mapping, ledger_account: str = "") -> NormalizedTransaction:
     """A stored row as the transaction its first classification saw, so a
-    rule matching payee, notes or a tag matches it again on every rerun."""
+    rule matching payee, notes or a tag matches it again on every rerun.
+
+    `ledger_account` is not stored: a rerun passes it from
+    `ledger_accounts_by_key`, so a remapped import account counts.
+    """
     return NormalizedTransaction(
         date=date.fromisoformat(row["txn_date"]),
         amount=Decimal(row["amount"]),
@@ -1558,7 +1592,12 @@ def _row_txn(row: Mapping) -> NormalizedTransaction:
         description=row["description"],
         subcategory=row["src_subcategory"],
         txn_type=row["src_type"],
+        ledger_account=ledger_account,
     )
+
+
+def _row_ledger_account(row: Mapping, ledger_accounts: Mapping[tuple, str]) -> str:
+    return ledger_accounts.get((row["source"], row["source_account"]), "")
 
 
 def _import_ref(row: Mapping) -> str:
@@ -2555,32 +2594,307 @@ def reclassify(
 # Apply a rule to stored rows
 # -----------------------------------------------------------------------------
 
-APPLY_PREVIEW_LIMIT = 20
+APPLY_PAGE_LIMIT = 100
+APPLY_MAX_LIMIT = 500
 # Columns whose change alters an entry; the others are provenance.
 _BOOKED_COLUMNS = (
     "payee", "category_id", "notes", "tags_json", "skip", "skip_ledgers_json", "book_json",
 )
 
 
+class ApplyPreviewStale(ValueError):
+    """The change set differs from the one the dry run's token describes."""
+
+
 @dataclass
 class ApplyRuleResult:
     rule_id: int
     dry_run: bool
+    include_user: bool = False
+    # Rows the rule's conditions match, user rows included.
     in_scope: int = 0
     changed: int = 0
-    # The first APPLY_PREVIEW_LIMIT changes: before and after category, tags, payee.
+    # Counts over every change, not only the page: see `apply_summary`.
+    summary: dict = field(default_factory=dict)
+    # One page of the changes, `offset` onward.
     changes: list[dict] = field(default_factory=list)
+    limit: int = APPLY_PAGE_LIMIT
+    offset: int = 0
+    # What a commit must send back: a digest of every change.
+    token: str = ""
     booking: BookingResult | None = None
 
 
-def _rules_columns(row: Mapping, scoped: Sequence[rule_engine.CompiledRuleV2]) -> dict:
+@dataclass
+class _RuleChange:
+    row: Mapping
+    new: dict
+    user: bool
+
+
+def _model_filled(row: Mapping, column: str, model: Mapping) -> bool:
+    """Whether the model's answer is what fills `column` on a stored row."""
+    if row["class_method"] != "model" or row[column] is None:
+        return False
+    return row[column] == model.get(column)
+
+
+def _model_left(row: Mapping, new: Mapping, model: Mapping) -> bool:
+    """Whether anything the model filled on `row` is still there after `new`."""
+    for column in ("category_id", "payee"):
+        if _model_filled(row, column, model) and new[column] == row[column]:
+            return True
+    model_tags = set(_json_list(row["tags_json"])) - set(_json_list(row["rule_tags_json"]))
+    return bool(model_tags & set(_json_list(new["tags_json"])))
+
+
+def _apply_target(
+    row: Mapping,
+    target: rule_engine.CompiledRuleV2,
+    scoped: Sequence[rule_engine.CompiledRuleV2],
+    ledger_account: str,
+) -> dict | None:
+    """What `target`'s own actions change on one row it matches, or None.
+
+    An action applies where the rule would win its slot on an import of the
+    row (`rules.classify` over every rule in scope), so a slot an earlier rule
+    fills stays as stored. Tags are added. A replacing action never touches a
+    user's row, and a hint never replaces a firm rule's slot or what the model
+    filled (ISSUE-1289's rule, as on import). Every other column stays as
+    stored, so applying one rule never reclassifies the row by the others.
+    """
+    user = row["class_method"] == "user"
+    cls = rule_engine.classify(_row_txn(row, ledger_account), scoped)
+    hits = [hit for hit in cls.hits if hit.rule_id == target.id]
+    if not hits:
+        return None
+    hint = rule_engine.is_hint(target)
+    firm = firm_slots_of(row)
+    model = json.loads(row["model_json"] or "{}")
+    payee, notes, category_id = row["payee"], row["notes"], row["category_id"]
+    skip = bool(row["skip"])
+    skip_ledgers = {str(name).lower() for name in _json_list(row["skip_ledgers_json"])}
+    tags = set(_json_list(row["tags_json"]))
+    rule_tags = set(_json_list(row["rule_tags_json"]))
+    book = _json_object(row["book_json"])
+    applied: list[str] = []
+    for hit in hits:
+        slot = hit.slot
+        if slot == "tags":
+            tags.update(hit.value)
+            rule_tags.update(hit.value)
+            applied.append(slot)
+            continue
+        if user:
+            continue
+        model_category = _model_filled(row, "category_id", model)
+        if hint and (
+            slot in firm
+            or (slot == "category" and model_category)
+            or (slot == "payee" and _model_filled(row, "payee", model))
+            # A posting beats the category in `rules.book_accounts`, so a hint's
+            # would undo the model's category, which `_rules_columns` drops too.
+            or (model_category and slot.startswith("book:") and slot.endswith(":posting"))
+        ):
+            continue
+        if slot == "payee":
+            payee = hit.value
+        elif slot == "notes":
+            notes = hit.value
+        elif slot == "category":
+            category_id = hit.value
+        elif slot == "skip":
+            skip = True
+        elif slot.startswith("skip:"):
+            skip_ledgers.add(slot[len("skip:"):])
+        elif slot.startswith("book:"):
+            _, ledger, book_slot = slot.split(":", 2)
+            book.setdefault(ledger, {})[book_slot] = hit.value
+        else:
+            continue
+        applied.append(slot)
+    if not applied:
+        return None
+    new = {
+        "payee": payee,
+        "category_id": category_id,
+        "notes": notes,
+        "tags_json": json.dumps(sorted(tags)),
+        "skip": int(skip),
+        "skip_ledgers_json": json.dumps(sorted(skip_ledgers)),
+        "book_json": json.dumps({ledger: book[ledger] for ledger in sorted(book)}),
+    }
+    if all(row[column] == new[column] for column in _BOOKED_COLUMNS):
+        return None
+    new["rule_tags_json"] = json.dumps(sorted(rule_tags))
+    rule_ids = _json_list(row["rule_ids_json"])
+    if target.id not in rule_ids:
+        new["rule_ids_json"] = json.dumps([*rule_ids, target.id])
+    method = row["class_method"]
+    if method == "none":
+        new["class_method"] = "seed" if hint else "rule"
+    elif method == "seed" and not hint:
+        new["class_method"] = "rule"
+    elif method == "model" and not hint and not _model_left(row, new, model):
+        new["class_method"] = "rule"
+    if not hint and not user:
+        new["firm_slots_json"] = json.dumps(sorted(firm | set(applied)))
+    if category_id is not None or skip or "book::posting" in applied:
+        flags = [flag for flag in _json_list(row["review_flags_json"]) if flag != "uncategorized"]
+        new["review_flags_json"] = json.dumps(flags)
+    return new
+
+
+def _rule_changes(
+    conn: sqlite3.Connection,
+    target: rule_engine.CompiledRuleV2,
+    rules: Sequence[rule_engine.CompiledRuleV2],
+    ledger_accounts: Mapping[tuple, str],
+    *,
+    include_user: bool,
+) -> tuple[int, int, list[_RuleChange]]:
+    """`(matched, user rows left, changes)` for every stored row `target` matches."""
+    sql = (
+        "SELECT * FROM money_transactions WHERE batch_id NOT IN"
+        " (SELECT id FROM money_import_batches WHERE state = 'undoing')"
+    )
+    params: tuple = ()
+    if target.source:
+        sql += " AND source = ?"
+        params = (target.source,)
+    matched = left_user = 0
+    changes: list[_RuleChange] = []
+    scoped_by_source: dict[str, list] = {}
+    for row in conn.execute(sql + " ORDER BY txn_date, id", params).fetchall():
+        ledger_account = _row_ledger_account(row, ledger_accounts)
+        if not rule_engine.matches_v2(target, _row_txn(row, ledger_account)):
+            continue
+        matched += 1
+        user = row["class_method"] == "user"
+        if user and not include_user:
+            left_user += 1
+            continue
+        scoped = scoped_by_source.get(row["source"])
+        if scoped is None:
+            scoped = rule_engine.rules_v2_in_scope(rules, row["source"])
+            scoped_by_source[row["source"]] = scoped
+        new = _apply_target(row, target, scoped, ledger_account)
+        if new is not None:
+            changes.append(_RuleChange(row, new, user))
+    return matched, left_user, changes
+
+
+def _apply_token(rule_id: int, include_user: bool, changes: Sequence[_RuleChange]) -> str:
+    """A digest of what a commit would write, so a commit writes what was previewed."""
+    payload = [rule_id, include_user, [
+        [change.row["id"], {column: change.new[column] for column in _BOOKED_COLUMNS}]
+        for change in changes
+    ]]
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()[:32]
+
+
+def _bookings_by_ledger(
+    row: Mapping,
+    routes: Sequence[dict],
+    ledgers: list,
+    by_key: Mapping[tuple, dict],
+    categories: Mapping[int, Category],
+) -> dict[str, dict]:
+    """`{ledger: {posting, contra}}` for the ledgers a row's classification books into.
+
+    The classification's routing: a ledger's cutover gate (`_booking_gate`) is
+    not consulted, so a row it holds or excludes is still listed there.
+    """
+    cls = _row_classification(row)
+    txn = _row_txn(row)
+    account = by_key.get((row["source"], row["source_account"]))
+    out: dict[str, dict] = {}
+    for route in target_ledgers(cls, routes, ledgers).routes:
+        ledger = route["ledger"]
+        fallback = (
+            ((account or {}).get("ledgers") or {}).get(ledger) or route.get("default_contra") or ""
+        )
+        posting, contra = rule_engine.book_accounts(
+            cls, txn, ledger=ledger, categories=categories, fallback_contra=fallback,
+        )
+        out[ledger] = {"posting": posting, "contra": contra or None}
+    return out
+
+
+def _change_view(
+    change: _RuleChange,
+    routes: Sequence[dict],
+    ledgers: list,
+    by_key: Mapping[tuple, dict],
+    categories: Mapping[int, Category],
+    frozen: Mapping[str, str],
+) -> dict:
+    """One change as the preview shows it. `frozen` names the ledgers whose
+    entry nothing rewrites (`diverged`, `legacy`), left out of `bookings`."""
+    row, new = change.row, change.new
+    after_row = {**row, **new}
+    kinds: list[str] = []
+    if set(_json_list(new["tags_json"])) - set(_json_list(row["tags_json"])):
+        kinds.append("tag_added")
+    for column, kind in (
+        ("category_id", "category_changed"), ("payee", "payee_changed"),
+        ("notes", "notes_changed"),
+    ):
+        if row[column] != new[column]:
+            kinds.append(kind)
+    if bool(row["skip"]) != bool(new["skip"]) or row["skip_ledgers_json"] != new["skip_ledgers_json"]:
+        kinds.append("skipped")
+    before_books = _bookings_by_ledger(row, routes, ledgers, by_key, categories)
+    after_books = _bookings_by_ledger(after_row, routes, ledgers, by_key, categories)
+    # `_sync` books neither a possible duplicate nor a row waiting on an account.
+    waiting = set(_json_list(row["review_flags_json"])) & {"possible_duplicate", "unmapped_account"}
+    bookings = [] if waiting else [
+        {"ledger": ledger, "before": before_books.get(ledger), "after": after_books.get(ledger)}
+        for ledger in sorted(set(before_books) | set(after_books))
+        if before_books.get(ledger) != after_books.get(ledger) and ledger not in frozen
+    ]
+    return {
+        "id": row["id"],
+        "date": row["txn_date"],
+        "description": row["description"],
+        "amount": row["amount"],
+        "source": row["source"],
+        "user": change.user,
+        "kinds": kinds,
+        "before": _slots_view(row["category_id"], row["tags_json"], row["payee"], categories),
+        "after": _slots_view(new["category_id"], new["tags_json"], new["payee"], categories),
+        "notes": {"before": row["notes"], "after": new["notes"]},
+        "bookings": bookings,
+    }
+
+
+def apply_summary(views: Sequence[dict], *, left_user: int) -> dict:
+    """Counts by kind over every change, and the booking moves per ledger."""
+    counts = Counter(kind for view in views for kind in view["kinds"])
+    moved = Counter(booking["ledger"] for view in views for booking in view["bookings"])
+    return {
+        "tag_added": counts["tag_added"],
+        "category_changed": counts["category_changed"],
+        "payee_changed": counts["payee_changed"],
+        "notes_changed": counts["notes_changed"],
+        "skipped": counts["skipped"],
+        "booking_moved": dict(sorted(moved.items())),
+        "user_rows": sum(1 for view in views if view["user"]),
+        "user_rows_left": left_user,
+    }
+
+
+def _rules_columns(
+    row: Mapping, scoped: Sequence[rule_engine.CompiledRuleV2], ledger_account: str = "",
+) -> dict:
     """A stored row classified again by the rules, keeping what the model filled.
 
     A slot the model filled stays unless a rule that is not a hint now fills
     it, as when the model first answered; a tag only the model supplied stays.
     """
     hints = rule_engine.hint_ids(scoped)
-    cls = rule_engine.classify(_row_txn(row), scoped)
+    cls = rule_engine.classify(_row_txn(row, ledger_account), scoped)
     method = _class_method(cls, hints)
     firm = _firm_slots(cls, hints)
     rule_tags = sorted(cls.tags)
@@ -2630,25 +2944,6 @@ def _rules_columns(row: Mapping, scoped: Sequence[rule_engine.CompiledRuleV2]) -
     }
 
 
-def _rules_columns_unchanged(row: Mapping, new: Mapping) -> bool:
-    """Whether `_rules_columns` changes nothing on `row`.
-
-    A row stored before `firm_slots_json` reads NULL there; when what its
-    columns imply is what the rules give now, writing the column changes
-    nothing either, and would bump `updated_at` on every older row in scope.
-    """
-    for column, value in new.items():
-        if row[column] == value:
-            continue
-        if (
-            column == "firm_slots_json" and row[column] is None
-            and set(json.loads(value)) == _legacy_firm_slots(row)
-        ):
-            continue
-        return False
-    return True
-
-
 def _slots_view(category_id: Any, tags_json: str, payee: Any, categories: Mapping) -> dict:
     category = categories.get(category_id) if category_id is not None else None
     return {
@@ -2669,65 +2964,78 @@ def apply_rule(
     routes: Sequence[dict],
     accounts: Sequence[dict],
     categories: Mapping[int, Category] | None,
+    include_user: bool = False,
+    limit: int = APPLY_PAGE_LIMIT,
+    offset: int = 0,
+    token: str | None = None,
 ) -> ApplyRuleResult:
-    """Run the rules again over the stored rows a rule covers, and rebook those that change.
+    """Apply one rule's own actions to the stored rows it matches, and rebook those.
 
-    The scope is every stored row not classified by the user whose source the
-    rule covers. Each is classified again by all of `rules`; a dry run reports
-    the count and the first changes and writes nothing.
+    The scope is every stored row whose source the rule covers and whose
+    conditions match it, with `ledger_account` resolved as an import resolves
+    it. Only the rule's actions are applied (`_apply_target`); a row the user
+    classified gets the rule's tags with `include_user` and nothing else.
+    Running every rule again is `reset_to_rules`, a different operation.
+
+    A dry run returns every change a page at a time (`limit` from `offset`),
+    the summary over all of them and a `token` digesting them; it writes
+    nothing. A commit given a `token` recomputes the change set inside its
+    write transaction and raises `ApplyPreviewStale` when it differs, so a
+    sync landing between preview and commit cannot widen what is written.
     """
     target = next((compiled for compiled in rules if compiled.id == rule_id), None)
     if target is None:
         raise RuleNotFound(f"no transaction rule {rule_id} among the rules given")
     categories = categories or {}
-    sql = (
-        "SELECT * FROM money_transactions WHERE class_method != 'user' AND batch_id NOT IN"
-        " (SELECT id FROM money_import_batches WHERE state = 'undoing')"
+    ledgers = list(ledgers)
+    ledger_accounts = ledger_accounts_by_key(routes, ledgers, accounts)
+    result = ApplyRuleResult(
+        rule_id=rule_id, dry_run=dry_run, include_user=include_user, limit=limit, offset=offset,
     )
-    params: tuple = ()
-    if target.source:
-        sql += " AND source = ?"
-        params = (target.source,)
-    rows = conn.execute(sql + " ORDER BY id", params).fetchall()
-    result = ApplyRuleResult(rule_id=rule_id, dry_run=dry_run, in_scope=len(rows))
 
-    scoped_by_source: dict[str, list] = {}
-    updates: list[tuple[int, dict]] = []
-    changed_ids: list[int] = []
-    for row in rows:
-        scoped = scoped_by_source.get(row["source"])
-        if scoped is None:
-            scoped = rule_engine.rules_v2_in_scope(rules, row["source"])
-            scoped_by_source[row["source"]] = scoped
-        new = _rules_columns(row, scoped)
-        if _rules_columns_unchanged(row, new):
-            continue
-        updates.append((row["id"], new))
-        if any(row[column] != new[column] for column in _BOOKED_COLUMNS):
-            changed_ids.append(row["id"])
-            if len(result.changes) < APPLY_PREVIEW_LIMIT:
-                result.changes.append({
-                    "id": row["id"],
-                    "date": row["txn_date"],
-                    "description": row["description"],
-                    "amount": row["amount"],
-                    "before": _slots_view(row["category_id"], row["tags_json"], row["payee"], categories),
-                    "after": _slots_view(new["category_id"], new["tags_json"], new["payee"], categories),
-                })
-    result.changed = len(changed_ids)
     if dry_run:
+        matched, left_user, changes = _rule_changes(
+            conn, target, rules, ledger_accounts, include_user=include_user,
+        )
+        by_key = _accounts_by_key(accounts)
+        existing = _fetch_bookings(conn, [change.row["id"] for change in changes])
+        views = [
+            _change_view(change, routes, ledgers, by_key, categories, {
+                ledger: booking["state"]
+                for ledger, booking in existing.get(change.row["id"], {}).items()
+                if booking["state"] in ("diverged", "legacy")
+            })
+            for change in changes
+        ]
+        result.in_scope = matched
+        result.changed = len(changes)
+        result.summary = apply_summary(views, left_user=left_user)
+        result.changes = views[offset:offset + limit]
+        result.token = _apply_token(rule_id, include_user, changes)
         return result
 
     now = _now()
     with _write_txn(conn):
-        for txn_id, new in updates:
-            sets = ", ".join(f"{column} = ?" for column in new)
+        matched, _left_user, changes = _rule_changes(
+            conn, target, rules, ledger_accounts, include_user=include_user,
+        )
+        current = _apply_token(rule_id, include_user, changes)
+        if token is not None and token != current:
+            raise ApplyPreviewStale(
+                "the transactions changed since the preview; preview the rule again"
+            )
+        for change in changes:
+            sets = ", ".join(f"{column} = ?" for column in change.new)
             conn.execute(
                 f"UPDATE money_transactions SET {sets}, updated_at = ? WHERE id = ?",
-                (*new.values(), now, txn_id),
+                (*change.new.values(), now, change.row["id"]),
             )
+    result.in_scope = matched
+    result.changed = len(changes)
+    result.token = current
     result.booking = _sync(
-        conn, changed_ids, ledgers=ledgers, routes=routes, accounts=accounts, categories=categories,
+        conn, [change.row["id"] for change in changes],
+        ledgers=ledgers, routes=routes, accounts=accounts, categories=categories,
     )
     return result
 
@@ -3631,12 +3939,14 @@ def reset_to_rules(
     fills the open slots as it did when it first came back.
     """
     categories = categories or {}
+    ledgers = list(ledgers)
     rows = _fetch_rows(conn, [txn_id])
     if not rows:
         raise TransactionNotFound(f"no imported transaction {txn_id}")
     row = dict(rows[0])
     scoped = rule_engine.rules_v2_in_scope(rules, row["source"])
-    new = _reset_columns(row, scoped, categories)
+    ledger_account = _row_ledger_account(row, ledger_accounts_by_key(routes, ledgers, accounts))
+    new = _reset_columns(row, scoped, categories, ledger_account)
     now = _now()
     with _write_txn(conn):
         sets = ", ".join(f"{column} = ?" for column in new)
@@ -3654,6 +3964,7 @@ def _reset_columns(
     row: Mapping,
     scoped: Sequence[rule_engine.CompiledRuleV2],
     categories: Mapping[int, Category],
+    ledger_account: str = "",
 ) -> dict:
     """A row classified again from the rules and the model's stored answer.
 
@@ -3664,7 +3975,7 @@ def _reset_columns(
     """
     from istota.money.classifier import CONFIDENCE_FLOOR, ModelAnswer, _applied
 
-    new = _rules_columns({**row, "class_method": "none"}, scoped)
+    new = _rules_columns({**row, "class_method": "none"}, scoped, ledger_account)
     flags = [
         flag for flag in _json_list(new["review_flags_json"])
         if flag not in ("model", "model_unsure")
@@ -3821,6 +4132,7 @@ def _plan_source_change(
     routes: Sequence[dict],
     ledgers: list,
     accounts: Mapping[tuple, dict],
+    ledger_accounts: Mapping[tuple, str],
     categories: Mapping[int, Category],
     model_pass: bool,
     now: str,
@@ -3842,7 +4154,9 @@ def _plan_source_change(
     user = row["class_method"] == "user"
     pending = False
     if not user:
-        columns = _reset_columns(updated, scoped, categories)
+        columns = _reset_columns(
+            updated, scoped, categories, _row_ledger_account(updated, ledger_accounts),
+        )
         sets.update(columns)
         updated.update(columns)
         # A row the model never answered goes to it; a stored answer was reused.
@@ -4101,6 +4415,7 @@ def apply_source_changes(
     by_key = _accounts_by_key(accounts)
     plan_config = {
         "scoped": scoped, "routes": routes, "ledgers": ledgers, "accounts": by_key,
+        "ledger_accounts": ledger_accounts_by_key(routes, ledgers, accounts),
         "categories": categories, "model_pass": model_pass,
     }
     result = SourceChangesResult()

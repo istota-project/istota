@@ -6,6 +6,7 @@ import {
   errorKey,
   formToRule,
   hasRuleSettings,
+  householdLedger,
   isTagSkip,
   ledgersInRules,
   matchesSearch,
@@ -376,5 +377,41 @@ describe('the list helpers', () => {
 
   it('lists the ledgers rules name', () => {
     expect(ledgersInRules(rules)).toEqual(['business']);
+  });
+});
+
+describe('householdLedger', () => {
+  const route = (ledger: string, takes: 'all' | 'tagged' | 'none', over = {}) => ({
+    ledger,
+    takes,
+    tag: '',
+    default_contra: '',
+    hold_model_routing: true,
+    archived_at: null,
+    missing: false,
+    tag_archived: false,
+    ...over,
+  });
+
+  it('is the live route that takes everything', () => {
+    expect(
+      householdLedger({
+        status: 'ok',
+        routes: [
+          route('old', 'all', { archived_at: '2026-01-01' }),
+          route('studio', 'tagged'),
+          route('home', 'all'),
+        ],
+        default_route: null,
+      }),
+    ).toBe('home');
+  });
+
+  it('is the default route when nothing routes, and null when nothing takes everything', () => {
+    const fallback = route('first', 'all');
+    expect(householdLedger({ status: 'ok', routes: [], default_route: fallback })).toBe('first');
+    expect(
+      householdLedger({ status: 'ok', routes: [route('studio', 'tagged')], default_route: null }),
+    ).toBeNull();
   });
 });

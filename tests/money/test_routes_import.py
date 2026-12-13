@@ -939,10 +939,46 @@ class TestApplyRule:
         assert dry.json()["changes"][0]["after"]["payee"] == "Sample Software"
         assert stored(ctx)[0]["payee"] is None
 
-        real = client.post(url, json={"dry_run": False})
+        real = client.post(url, json={"dry_run": False, "token": dry.json()["token"]})
+        assert real.status_code == 200, real.text
         assert real.json()["booking"]["appended"] == 1
         assert stored(ctx)[0]["payee"] == "Sample Software"
         assert "Sample Software" in ledger_text(ctx, "studio")
+
+    def test_applying_without_the_token_is_400(self, ctx, client):
+        map_everyday(ctx)
+        stage_and_commit(client, [software()])
+        rule = software_rule(ctx)
+        resp = client.post(
+            f"{API}/config/transaction-rules/{rule['id']}/apply", json={"dry_run": False},
+        )
+        assert resp.status_code == 400
+        assert resp.json()["field"] == "token"
+        assert stored(ctx)[0]["payee"] is None
+
+    def test_a_stale_token_is_409(self, ctx, client):
+        map_everyday(ctx)
+        stage_and_commit(client, [software()])
+        rule = software_rule(ctx)
+        resp = client.post(
+            f"{API}/config/transaction-rules/{rule['id']}/apply",
+            json={"dry_run": False, "token": "0" * 32},
+        )
+        assert resp.status_code == 409
+        assert resp.json()["stale"] is True
+        assert stored(ctx)[0]["payee"] is None
+
+    def test_the_dry_run_takes_a_page(self, ctx, client):
+        map_everyday(ctx)
+        stage_and_commit(client, [software(), software(date="Dec-05-2026")])
+        rule = software_rule(ctx)
+        resp = client.post(
+            f"{API}/config/transaction-rules/{rule['id']}/apply",
+            json={"dry_run": True, "limit": 1, "offset": 1},
+        )
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert (body["changed"], len(body["changes"]), body["offset"]) == (2, 1, 1)
 
     def test_an_unknown_rule_is_404(self, client):
         resp = client.post(f"{API}/config/transaction-rules/9999/apply", json={"dry_run": True})

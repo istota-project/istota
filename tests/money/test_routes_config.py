@@ -1274,6 +1274,17 @@ class TestTransactionRuleTest:
         assert line["outcome"] == "applied"
         assert [s["outcome"] for s in line["slots"]] == ["applied"] * 3
 
+    def test_a_ledger_account_condition_reads_the_ledger_account_field(self, client):
+        rule = _rule(
+            client, source="",
+            conditions=_when("ledger_account", "starts_with", "Assets:Example-Bank:"),
+            actions=[{"type": "tags", "add": ["business"]}],
+        )
+        hit = self._test(client, ledger_account="Assets:Example-Bank:Checking")
+        assert [h["rule_id"] for h in hit["classification"]["hits"]] == [rule["id"]]
+        miss = self._test(client, account="Assets:Example-Bank:Checking")
+        assert rule["id"] not in [h["rule_id"] for h in miss["classification"]["hits"]]
+
     def test_a_seeded_category_books_its_account(self, client):
         body = self._test(client, category="Groceries")
         assert body["classification"]["category_label"] == "Food › Groceries"

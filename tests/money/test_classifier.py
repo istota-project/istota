@@ -594,7 +594,9 @@ class TestHintRules:
 
 
 class TestApplyRuleWithHints:
-    def test_a_firm_tag_rule_drops_the_models_tags_as_reset_does(self, db_path, tmp_path):
+    def test_a_firm_tag_rule_adds_its_tag_and_keeps_the_models(self, db_path, tmp_path):
+        # Applying one rule applies its own actions only (ISSUE-1291); dropping
+        # the model's tags is what Reset to rules does.
         map_account(db_path, EVERYDAY)
         row = _commit_rows(db_path, tmp_path, [MYSTERY])["Mystery Shop"]
         _apply(db_path, {row["id"]: _answer(next(iter(_categories(db_path))), ["travel"])},
@@ -607,7 +609,9 @@ class TestApplyRuleWithHints:
         )
         with get_db(db_path) as conn:
             intake.apply_rule(conn, firm["id"], dry_run=False, **setup(db_path))
-        assert json.loads(_stored(db_path)["Mystery Shop"]["tags_json"]) == ["business"]
+        assert json.loads(_stored(db_path)["Mystery Shop"]["tags_json"]) == [
+            "business", "travel",
+        ]
 
     def test_a_row_stored_before_hints_is_not_rewritten_for_nothing(self, db_path, tmp_path):
         map_account(db_path, EVERYDAY)

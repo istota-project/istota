@@ -271,7 +271,10 @@ it('applies a rule to the stored rows it would change, dry run first', async () 
   const dry = await request('POST', `/config/transaction-rules/${id}/apply`, { dry_run: true });
   expect(dry.body.changed).toBe(1);
   expect(dry.body.booking).toBeNull();
-  const real = await request('POST', `/config/transaction-rules/${id}/apply`, { dry_run: false });
+  const real = await request('POST', `/config/transaction-rules/${id}/apply`, {
+    dry_run: false,
+    token: dry.body.token,
+  });
   expect(real.body.changed).toBe(1);
   const after = await request('POST', `/config/transaction-rules/${id}/apply`, { dry_run: true });
   expect(after.body.changed).toBe(0);

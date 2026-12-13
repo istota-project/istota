@@ -496,7 +496,7 @@ RULE_PREVIEW_SCAN = 500
 RULE_PREVIEW_EXAMPLES = 10
 
 
-def rule_preview(db_path, *, source: str, conditions) -> dict:
+def rule_preview(db_path, *, source: str, conditions, ledgers=()) -> dict:
     """How many recent rows an unsaved rule's conditions match, with examples.
 
     The rows are the newest of Monarch's synced rows and the transaction
@@ -507,6 +507,9 @@ def rule_preview(db_path, *, source: str, conditions) -> dict:
     preview`. Raises `ValueError` (with a field path) for a bad condition.
     Reads stored rows and writes nothing. An account display name is resolved
     as saving the rule would resolve it (`config_store.resolve_rule_conditions`).
+    A store row's `ledger_account` is resolved as an import resolves it, from
+    `ledgers` (the user's) and the import accounts
+    (`intake.ledger_accounts_by_key`); a legacy synced row has none.
     """
     from istota.money import config_store
     from istota.money import db as money_db
@@ -531,6 +534,15 @@ def rule_preview(db_path, *, source: str, conditions) -> dict:
         rows += money_db.get_recent_imported_rows(conn, limit=RULE_PREVIEW_SCAN)
     rows.sort(key=lambda txn: txn.date, reverse=True)
     rows = rows[:RULE_PREVIEW_SCAN]
+    from .intake import ledger_accounts_by_key
+
+    ledger_accounts = ledger_accounts_by_key(
+        config_store.list_ledger_settings(db_path), list(ledgers),
+        config_store.list_import_accounts(db_path),
+    )
+    for txn in rows:
+        if txn.raw.get("stored"):
+            txn.ledger_account = ledger_accounts.get((txn.raw.get("source"), txn.account_name), "")
     matched = [
         txn for txn in rows
         if (not source or txn.raw.get("source") == source)

@@ -1,4 +1,10 @@
-import type { BookingResult, Category, ImportedTransaction, Tag } from '$lib/money/api';
+import type {
+  BookingResult,
+  Category,
+  ImportedTransaction,
+  RuleApplyResult,
+  Tag,
+} from '$lib/money/api';
 
 /** Synthetic stored rows for the review component tests: invented merchants only. */
 export function importedRow(over: Partial<ImportedTransaction> = {}): ImportedTransaction {
@@ -126,3 +132,31 @@ export const REVIEW_TAGS: Tag[] = [
     updated_at: '',
   },
 ];
+
+/** A dry run of applying a rule that changes nothing; override what a test needs. */
+export function ruleApplyResult(over: Partial<RuleApplyResult> = {}): RuleApplyResult {
+  return {
+    status: 'ok',
+    rule_id: 31,
+    dry_run: true,
+    include_user: false,
+    in_scope: 0,
+    changed: 0,
+    summary: {
+      tag_added: 0,
+      category_changed: 0,
+      payee_changed: 0,
+      notes_changed: 0,
+      skipped: 0,
+      booking_moved: {},
+      user_rows: 0,
+      user_rows_left: 0,
+    },
+    changes: [],
+    limit: 50,
+    offset: 0,
+    token: 'token-1',
+    booking: null,
+    ...over,
+  };
+}

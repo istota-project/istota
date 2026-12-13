@@ -548,23 +548,61 @@ def requeue_for_classifier(ctx, *, framework_config, user_id: str) -> dict:
     return {"requeued": count, "batches": batches, "queued": queued}
 
 
-def apply_rule(ctx, rule_id: int, *, dry_run: bool) -> dict | None:
-    """Run the rules again over the stored rows a rule covers. None: no such rule.
+def _apply_page(value: Any, name: str, *, low: int, high: int | None) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < low or (
+        high is not None and value > high
+    ):
+        bound = f"{low}..{high}" if high is not None else f"{low} or more"
+        raise with_field(ValueError(f"{name} must be a whole number, {bound}"), name)
+    return value
 
-    A rule that exists but meets no stored row (switched off, or for a
-    source the intake does not read) answers with nothing in scope.
+
+def apply_rule(
+    ctx,
+    rule_id: int,
+    *,
+    dry_run: bool,
+    include_user: bool = False,
+    limit: int = intake.APPLY_PAGE_LIMIT,
+    offset: int = 0,
+    token: str | None = None,
+) -> dict | None:
+    """Apply one rule's own actions to the stored rows it matches. None: no such rule.
+
+    A dry run answers every change a page at a time and a `token`; applying
+    needs that token back (`intake.ApplyPreviewStale` when the change set
+    moved since) and takes the import lock, so no commit or sync writes rows
+    meanwhile. A rule that exists but meets no stored row (switched off, or
+    for a source the intake does not read) answers with nothing in scope.
+    Each ledger the commit rewrites is backed up first by the ledger write.
     """
+    limit = _apply_page(limit, "limit", low=1, high=intake.APPLY_MAX_LIMIT)
+    offset = _apply_page(offset, "offset", low=0, high=None)
+    if not isinstance(include_user, bool):
+        raise with_field(ValueError("include_user must be true or false"), "include_user")
+    if not dry_run and not (isinstance(token, str) and token):
+        raise with_field(
+            ValueError("applying needs the token the dry run returned"), "token",
+        )
     if config_store.get_transaction_rule(ctx.db_path, rule_id) is None:
         return None
     config = load_config(ctx)
     if not any(compiled.id == rule_id for compiled in config["rules"]):
-        return {"rule_id": rule_id, "dry_run": dry_run, "in_scope": 0, "changed": 0,
-                "changes": [], "booking": None}
-    with get_db(ctx.db_path) as conn:
-        result = intake.apply_rule(
-            conn, rule_id, dry_run=dry_run, rules=config["rules"],
-            **_booking_config(config),
+        empty = intake.ApplyRuleResult(
+            rule_id=rule_id, dry_run=dry_run, include_user=include_user,
+            limit=limit, offset=offset, summary=intake.apply_summary([], left_user=0),
         )
+        return {**asdict(empty), "booking": None}
+    kwargs = {
+        "dry_run": dry_run, "rules": config["rules"], "include_user": include_user,
+        "limit": limit, "offset": offset, "token": token, **_booking_config(config),
+    }
+    if dry_run:
+        with get_db(ctx.db_path) as conn:
+            result = intake.apply_rule(conn, rule_id, **kwargs)
+    else:
+        with import_lock(ctx.db_path), get_db(ctx.db_path) as conn:
+            result = intake.apply_rule(conn, rule_id, **kwargs)
     out = asdict(result)
     out["booking"] = result.booking.as_dict() if result.booking is not None else None
     return out

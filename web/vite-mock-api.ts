@@ -17069,6 +17069,11 @@ const handlers: MockHandler[] = [
       ),
       rule(800, [when('type', 'iexact', 'transfer')], [setCategory('Transfer')]),
       rule(
+        650,
+        [when('ledger_account', 'starts_with', 'Assets:Example:')],
+        [{ type: 'tags', add: ['review'] }],
+      ),
+      rule(
         500,
         [when('category', 'iexact', 'Mystery Spend')],
         [{ type: 'category', category_id: 999 }],
@@ -17625,26 +17630,37 @@ const handlers: MockHandler[] = [
         rules.push(row);
         return { status: 'ok', rule: row };
       }
-      // Apply a rule to stored imported rows: the rows it reaches that the
-      // user did not classify, with the slots its actions fill rewritten.
+      // Apply one rule's own actions to the stored rows it matches. A row the
+      // user classified is left alone unless include_user, and then gets only
+      // the rule's tags.
       const applyMatch = path.match(/^\/transaction-rules\/(\d+)\/apply$/);
       if (applyMatch && method === 'POST') {
         const id = Number(applyMatch[1]);
         const row = rules.find((r) => r.id === id);
         if (!row) return { __status: 404, status: 'error', error: `rule ${id} not found` };
         const dryRun = body?.dry_run !== false;
+        const includeUser = body?.include_user === true;
+        const limit = Number(body?.limit ?? 100);
+        const offset = Number(body?.offset ?? 0);
+        if (!dryRun && !body?.token) {
+          return {
+            __status: 400,
+            status: 'error',
+            error: 'applying needs the token the dry run returned',
+            field: 'token',
+          };
+        }
         const side = (t: any) => ({
           category_id: t.category_id,
           category_label: t.category_label,
           tags: [...t.tags],
           payee: t.payee,
         });
-        const inScope = mockImportedRows.filter(
-          (t) => t.class_method !== 'user' && (!row.source || row.source === t.source),
-        );
         const changes: any[] = [];
-        for (const t of inScope) {
-          if (!row.enabled) break;
+        let inScope = 0;
+        let userLeft = 0;
+        for (const t of mockImportedRows) {
+          if (!row.enabled || (row.source && row.source !== t.source)) continue;
           const matched = ruleMatches(row, {
             description: t.description,
             payee: t.payee ?? '',
@@ -17658,43 +17674,67 @@ const handlers: MockHandler[] = [
             source: t.source,
           });
           if (!matched) continue;
+          inScope += 1;
+          const user = t.class_method === 'user';
+          if (user && !includeUser) {
+            userLeft += 1;
+            continue;
+          }
           const after = side(t);
           for (const a of row.actions) {
+            if (a.type === 'tags') after.tags = [...new Set([...after.tags, ...a.add])];
+            if (user) continue;
             if (a.type === 'rename') after.payee = a.payee;
             if (a.type === 'category') {
               const cat = categories.find((c) => c.id === a.category_id);
               after.category_id = a.category_id;
               after.category_label = cat ? label(cat) : null;
             }
-            if (a.type === 'tags') after.tags = [...new Set([...after.tags, ...a.add])];
           }
           if (JSON.stringify(after) === JSON.stringify(side(t))) continue;
+          const kinds: string[] = [];
+          if (after.tags.length > t.tags.length) kinds.push('tag_added');
+          if (after.category_id !== t.category_id) kinds.push('category_changed');
+          if (after.payee !== t.payee) kinds.push('payee_changed');
           changes.push({
             id: t.id,
             date: t.date,
             description: t.description,
             amount: t.amount,
+            source: t.source,
+            user,
+            kinds,
             before: side(t),
             after,
+            notes: { before: t.notes ?? null, after: t.notes ?? null },
+            bookings: [],
           });
           if (!dryRun) {
-            Object.assign(t, after, {
-              class_method: 'rule',
-              rule_ids: [id],
-              review_flags: t.review_flags.filter(
-                (f: string) => !['model', 'model_unsure', 'uncategorized'].includes(f),
-              ),
-              updated_at: now(),
-            });
+            Object.assign(t, after, { rule_ids: [id], updated_at: now() });
           }
         }
+        const count = (kind: string) => changes.filter((c) => c.kinds.includes(kind)).length;
         return {
           status: 'ok',
           rule_id: id,
           dry_run: dryRun,
-          in_scope: inScope.length,
+          include_user: includeUser,
+          in_scope: inScope,
           changed: changes.length,
-          changes: changes.slice(0, 20),
+          summary: {
+            tag_added: count('tag_added'),
+            category_changed: count('category_changed'),
+            payee_changed: count('payee_changed'),
+            notes_changed: 0,
+            skipped: 0,
+            booking_moved: {},
+            user_rows: changes.filter((c) => c.user).length,
+            user_rows_left: userLeft,
+          },
+          changes: changes.slice(offset, offset + limit),
+          limit,
+          offset,
+          token: `mock-${id}-${includeUser}-${changes.map((c) => c.id).join('.')}`,
           booking: dryRun
             ? null
             : {
