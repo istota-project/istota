@@ -708,11 +708,15 @@ What it IS: a one-way push channel (bot → device) used by heartbeat alerts and
 
 ## Money
 
-Money is a **module** (on by default; opt out per user via `disabled_modules = ["money"]`). Per-user money settings live in the per-user money DB, not in `config.toml`; the one instance-level setting is in `[money]`:
+Money is a **module** (on by default; opt out per user via `disabled_modules = ["money"]`). Per-user money settings live in the per-user money DB, not in `config.toml`; the instance-level settings are in `[money]`:
 
 | Setting | Default | Purpose |
 |---|---|---|
 | `autoclass_lookup` | `true` | Let the portfolio module look up ticker metadata from a third-party quote API when classifying a newly imported symbol. The request carries the symbol, which is private financial data, and runs in the unsandboxed web or daemon process, outside the CONNECT allowlist. Off falls back to offline description heuristics, which need no network |
+| `classifier` | `true` | Run a model pass over imported transactions no rule of the user's classified, refining the category, tags and payee. It sends each such transaction's description, amount, date, source category and import-account label, with the user's category and tag names and up to 30 earlier classified descriptions as examples, to the provider chat already uses; no account numbers or ledger account names. Off, imports book from rules alone and nothing is sent |
+| `classifier_model` | `"fast"` | Role alias or model id for that pass |
+| `classifier_timeout_seconds` | `60.0` | Seconds one classifier call may take |
+| `classifier_max_rows` | `400` | Rows one run sends; the rest wait for the next run |
 
 The bot auto-discovers `*.beancount` files at the top level of `{user_workspace}/ledgers/` — no per-resource path is required. Monarch credentials are a cookie pair in the encrypted `secrets` table — provision both keys (`session_id` and `csrftoken`) via the CLI or the web settings UI:
 
