@@ -43,9 +43,24 @@ afterEach(async () => {
   await new Promise((resolve) => setTimeout(resolve, 0));
 });
 
-function mount(onchange = vi.fn()) {
-  render(CategoryConversionTable, { entries: ENTRIES, ledgers: ['studio'], onchange });
+interface Extra {
+  ledgers?: string[];
+  query?: string;
+  defaultLabel?: string;
+  errors?: Record<string, string>;
+}
+
+function mount(props: Extra = {}, onchange = vi.fn()) {
+  render(CategoryConversionTable, { entries: ENTRIES, ledgers: ['studio'], onchange, ...props });
   return onchange;
+}
+
+function row(name: string): HTMLElement {
+  return screen.getByLabelText(`Default account for ${name}`).closest('tr')!;
+}
+
+function headings(): string[] {
+  return screen.getAllByRole('columnheader').map((th) => th.textContent?.trim() ?? '');
 }
 
 async function menuItem(name: string, label: string) {
@@ -56,37 +71,60 @@ async function menuItem(name: string, label: string) {
 describe('CategoryConversionTable', () => {
   it('shows each entry with its category, default account and account per ledger', () => {
     mount();
-    const software = screen.getByText('Software', { selector: 'td *, td' }).closest('tr')!;
+    const software = row('Software');
     expect(within(software).getByText('New')).toBeTruthy();
     expect(within(software).getByText('Expenses:Software')).toBeTruthy();
-    const groceries = screen.getByText('Food › Groceries').closest('tr')!;
-    expect(within(groceries).getByText('Existing')).toBeTruthy();
+    const groceries = row('Groceries');
+    expect(within(groceries).getByText('Food › Groceries')).toBeTruthy();
+    expect(within(groceries).queryByText('New')).toBeNull();
     expect(
-      (within(groceries).getByLabelText(/Default account for Groceries/) as HTMLInputElement).value,
+      (within(groceries).getByLabelText('Default account for Groceries') as HTMLInputElement).value,
     ).toBe('Expenses:Food:Groceries');
-    // An existing category keeps its name; only a new one can be renamed.
-    expect(within(groceries).queryByLabelText(/Name for Groceries/)).toBeNull();
+    // The names are text; renaming is in the menu.
+    expect(within(software).queryByRole('textbox', { name: /Name/ })).toBeNull();
+    expect(headings()).toEqual([
+      'Monarch category',
+      'Becomes',
+      'Default account',
+      'In studio',
+      'Actions',
+    ]);
   });
 
-  it('renames a new category and edits a default account through onchange', async () => {
+  it('renames and groups a new category from its menu', async () => {
     const onchange = mount();
-    await fireEvent.input(screen.getByLabelText(/Name for Software/), {
-      target: { value: 'Software & Apps' },
+    await fireEvent.click(await menuItem('Software', 'Rename or group…'));
+    const dialog = await screen.findByRole('dialog', { name: 'Rename Software' });
+    await fireEvent.input(within(dialog).getByLabelText('Name'), {
+      target: { value: ' Software & Apps ' },
     });
-    expect(onchange).toHaveBeenLastCalledWith(
-      expect.arrayContaining([
-        expect.objectContaining({
-          monarch_names: ['Software'],
-          category: expect.objectContaining({ id: null, name: 'Software & Apps' }),
-        }),
-      ]),
-    );
-    await fireEvent.input(screen.getByLabelText(/Default account for Groceries/), {
+    await fireEvent.input(within(dialog).getByLabelText(/Group/), { target: { value: 'Work' } });
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(onchange).toHaveBeenCalled());
+    const next = onchange.mock.calls.at(-1)![0] as ConversionEntry[];
+    expect(next[0].category).toEqual({
+      id: null,
+      name: 'Software & Apps',
+      group_name: 'Work',
+      kind: 'expense',
+      label: 'Work › Software & Apps',
+    });
+    // The original list is left alone.
+    expect(ENTRIES[0].category.name).toBe('Software');
+  });
+
+  it('keeps an existing category name out of reach', async () => {
+    mount();
+    expect(await menuItem('Groceries', 'Rename or group…')).toHaveAttribute('data-disabled');
+  });
+
+  it('edits a default account through onchange', async () => {
+    const onchange = mount();
+    await fireEvent.input(screen.getByLabelText('Default account for Groceries'), {
       target: { value: 'Expenses:Food' },
     });
     const last = onchange.mock.calls.at(-1)![0] as ConversionEntry[];
     expect(last[1].account).toBe('Expenses:Food');
-    // The original list is left alone.
     expect(ENTRIES[1].account).toBe('Expenses:Food:Groceries');
   });
 
@@ -112,14 +150,31 @@ describe('CategoryConversionTable', () => {
     expect(into.rule_ids.map((r) => r.id)).toEqual([3, 4]);
   });
 
+  it('shows only the entries matching the query', () => {
+    mount({ query: ' postage ' });
+    expect(screen.getByLabelText('Default account for Postage & Delivery')).toBeTruthy();
+    expect(screen.getByLabelText('Default account for Postage and Shipping')).toBeTruthy();
+    expect(screen.queryByLabelText('Default account for Software')).toBeNull();
+    cleanup();
+    // Accounts match too, in any ledger.
+    mount({ query: 'expenses:software' });
+    expect(screen.getAllByRole('textbox')).toHaveLength(1);
+    cleanup();
+    mount({ query: 'nowhere' });
+    expect(screen.getByText('Nothing matches.')).toBeTruthy();
+  });
+
+  it('drops a ledger column no entry books, and one the default column already is', () => {
+    mount({ ledgers: ['studio', 'press'] });
+    expect(headings()).not.toContain('In press');
+    expect(headings()).toContain('In studio');
+    cleanup();
+    mount({ ledgers: ['studio', 'press'], defaultLabel: 'In studio' });
+    expect(headings()).toEqual(['Monarch category', 'Becomes', 'In studio', 'Actions']);
+  });
+
   it('puts a refused field beside its input', () => {
-    render(CategoryConversionTable, {
-      entries: ENTRIES,
-      ledgers: ['studio'],
-      onchange: vi.fn(),
-      errors: { 'entries[0].account': 'not an account' },
-    });
-    const software = screen.getByLabelText(/Default account for Software/).closest('tr')!;
-    expect(within(software).getByText('not an account')).toBeTruthy();
+    mount({ errors: { 'entries[0].account': 'not an account' } });
+    expect(within(row('Software')).getByText('not an account')).toBeTruthy();
   });
 });

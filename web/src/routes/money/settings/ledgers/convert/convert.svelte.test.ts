@@ -4,9 +4,10 @@ import Page from './+page.svelte';
 import {
   ApiError,
   applyMonarchConversion,
-  checkMonarchConversion,
+  getLedgerSettings,
   getMonarchConversion,
   type ConversionProposal,
+  type LedgerSettingsRow,
 } from '$lib/money/api';
 
 vi.mock('$app/paths', () => ({ base: '/istota' }));
@@ -14,7 +15,7 @@ vi.mock('$app/paths', () => ({ base: '/istota' }));
 vi.mock('$lib/money/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('$lib/money/api')>()),
   applyMonarchConversion: vi.fn(),
-  checkMonarchConversion: vi.fn(),
+  getLedgerSettings: vi.fn(),
   getMonarchConversion: vi.fn(),
 }));
 
@@ -25,9 +26,30 @@ vi.mock('@minot/ui/stores/notices', async (importOriginal) => ({
   notifySuccess: notices.notifySuccess,
 }));
 
+const COUNTS = {
+  monarch_profiles: 0,
+  import_accounts: 0,
+  category_overrides: 0,
+  bookings: { booked: 0, held: 0, removed: 0, diverged: 0, legacy: 0, excluded: 0 },
+};
+
+function ledger(name: string, takes: LedgerSettingsRow['takes']): LedgerSettingsRow {
+  return {
+    name,
+    file: `${name}.beancount`,
+    default: takes === 'all',
+    archived_at: null,
+    takes,
+    tag: takes === 'tagged' ? name : '',
+    default_contra: '',
+    hold_model_routing: true,
+    counts: COUNTS,
+  };
+}
+
 const PROPOSAL: ConversionProposal = {
   converted_at: null,
-  ledgers: ['studio'],
+  ledgers: ['home', 'studio'],
   entries: [
     {
       monarch_names: ['Software'],
@@ -59,10 +81,9 @@ const PROPOSAL: ConversionProposal = {
 beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(getMonarchConversion).mockResolvedValue(structuredClone(PROPOSAL));
-  vi.mocked(checkMonarchConversion).mockResolvedValue({
-    checked: true,
-    rules: 2,
-    rows_checked: 140,
+  vi.mocked(getLedgerSettings).mockResolvedValue({
+    status: 'ok',
+    ledgers: [ledger('home', 'all'), ledger('studio', 'tagged')],
   });
   vi.mocked(applyMonarchConversion).mockResolvedValue({
     converted: 2,
@@ -81,13 +102,24 @@ afterEach(async () => {
 
 async function mount() {
   render(Page);
-  await screen.findByLabelText(/Name for Software/);
+  await screen.findByLabelText('Default account for Software');
+}
+
+async function convert() {
+  await fireEvent.click(screen.getByRole('button', { name: 'Convert' }));
+  const dialog = await screen.findByRole('dialog', { name: 'Convert the Monarch categories' });
+  await fireEvent.click(within(dialog).getByRole('button', { name: 'Convert' }));
+  await waitFor(() => expect(applyMonarchConversion).toHaveBeenCalled());
 }
 
 describe('the category conversion page', () => {
-  it('lists the proposal and the rules it leaves alone, with their reasons', async () => {
+  it('lists the proposal and the rules it leaves alone, naming the ledgers', async () => {
     await mount();
     expect(screen.getByText('Shopping › Clothing')).toBeTruthy();
+    expect(screen.getByText(/The studio ledger keeps booking exactly the account/)).toBeTruthy();
+    expect(screen.getByText(/what the home ledger books for it/)).toBeTruthy();
+    // The default account is the column of the ledger that takes everything.
+    expect(screen.getByRole('columnheader', { name: 'In home' })).toBeTruthy();
     const left = screen
       .getByRole('heading', { name: 'Rules left as they are' })
       .closest('section')!;
@@ -97,23 +129,44 @@ describe('the category conversion page', () => {
     expect(screen.getByRole('link', { name: 'Ledgers' }).getAttribute('href')).toBe(
       '/istota/money/settings/ledgers',
     );
+    expect(screen.queryByRole('button', { name: 'Check' })).toBeNull();
   });
 
-  it('checks the edited plan and says how much it checked', async () => {
+  it('filters the rows by the search', async () => {
     await mount();
-    await fireEvent.input(screen.getByLabelText(/Name for Software/), {
-      target: { value: 'Software and apps' },
+    await fireEvent.input(screen.getByLabelText('Search categories and accounts'), {
+      target: { value: 'clothing' },
     });
-    await fireEvent.click(screen.getByRole('button', { name: 'Check' }));
-    await waitFor(() => expect(checkMonarchConversion).toHaveBeenCalled());
-    const sent = vi.mocked(checkMonarchConversion).mock.calls[0][0];
-    expect(sent[0].category.name).toBe('Software and apps');
-    expect(sent[1].category.id).toBe(9);
-    expect(await screen.findByText(/2 rules over 140 synced transactions/)).toBeTruthy();
+    expect(screen.queryByLabelText('Default account for Software')).toBeNull();
+    expect(screen.getByLabelText('Default account for Clothing')).toBeTruthy();
   });
 
-  it('shows each case the check refused, by Monarch category and account', async () => {
-    vi.mocked(checkMonarchConversion).mockRejectedValueOnce(
+  it('converts the edited plan after confirming, then shows the conversion as done', async () => {
+    vi.mocked(getMonarchConversion)
+      .mockResolvedValueOnce(structuredClone(PROPOSAL))
+      .mockResolvedValueOnce({
+        ...PROPOSAL,
+        entries: [],
+        converted_at: '2026-12-12T10:00:00Z',
+      });
+    await mount();
+    await fireEvent.input(screen.getByLabelText('Default account for Software'), {
+      target: { value: 'Expenses:Apps' },
+    });
+    await convert();
+    const sent = vi.mocked(applyMonarchConversion).mock.calls[0][0];
+    expect(sent).toHaveLength(2);
+    expect(sent[0].account).toBe('Expenses:Apps');
+    expect(sent[1].category.id).toBe(9);
+    expect(await screen.findByText(/--revert/)).toBeTruthy();
+    expect(notices.notifySuccess).toHaveBeenCalledWith(
+      'Converted 2 rules into categories',
+      expect.anything(),
+    );
+  });
+
+  it('shows each case the checks refused in a table, and writes nothing', async () => {
+    vi.mocked(applyMonarchConversion).mockRejectedValueOnce(
       new ApiError(400, {
         error: 'the conversion would change how Monarch rows book',
         cases: [
@@ -125,44 +178,48 @@ describe('the category conversion page', () => {
             would_be: 'Expenses:Shopping:Clothing',
             rows: 4,
           },
+          { reason: 'category_shadowed', monarch_category: 'Software', by_rule: 5 },
         ],
       }),
     );
     await mount();
-    await fireEvent.click(screen.getByRole('button', { name: 'Check' }));
+    await convert();
+    expect(await screen.findByText(/^Nothing was converted/)).toBeTruthy();
+    const table = screen.getByRole('columnheader', { name: 'Would book' }).closest('table')!;
+    const cells = within(table)
+      .getAllByRole('cell')
+      .map((c) => c.textContent?.trim());
+    expect(cells).toEqual([
+      'Clothing',
+      'studio',
+      'Expenses:Personal-Expense',
+      'Expenses:Shopping:Clothing',
+    ]);
+    // A case with no account pair is said in words.
     expect(
-      await screen.findByText(
-        "'Clothing' in studio: Expenses:Personal-Expense would become Expenses:Shopping:Clothing (4 synced rows)",
-      ),
+      screen.getByText("'Software': rule 5 sets the category before the converted rule"),
     ).toBeTruthy();
+    expect(getMonarchConversion).toHaveBeenCalledTimes(1);
+  });
+
+  it('puts a refused field beside its input', async () => {
+    vi.mocked(applyMonarchConversion).mockRejectedValueOnce(
+      new ApiError(400, { error: 'not an account', field: 'entries[1].account' }),
+    );
+    await mount();
+    await convert();
+    const row = screen.getByLabelText('Default account for Clothing').closest('tr')!;
+    expect(await within(row).findByText('not an account')).toBeTruthy();
   });
 
   it('says to reload when a rule changed since the proposal', async () => {
-    vi.mocked(checkMonarchConversion).mockRejectedValueOnce(
+    vi.mocked(applyMonarchConversion).mockRejectedValueOnce(
       new ApiError(409, { error: 'rule 11 changed since the proposal; ask for a new one' }),
     );
     await mount();
-    await fireEvent.click(screen.getByRole('button', { name: 'Check' }));
+    await convert();
     expect(await screen.findByText(/rule 11 changed since the proposal/)).toBeTruthy();
     await fireEvent.click(screen.getByRole('button', { name: 'Load a new proposal' }));
     await waitFor(() => expect(getMonarchConversion).toHaveBeenCalledTimes(2));
-  });
-
-  it('converts after confirming, then shows the conversion as done', async () => {
-    vi.mocked(getMonarchConversion)
-      .mockResolvedValueOnce(structuredClone(PROPOSAL))
-      .mockResolvedValueOnce({
-        ...PROPOSAL,
-        entries: [],
-        converted_at: '2026-12-12T10:00:00Z',
-      });
-    await mount();
-    await fireEvent.click(screen.getByRole('button', { name: 'Convert' }));
-    const dialog = await screen.findByRole('dialog', { name: 'Convert the Monarch categories' });
-    await fireEvent.click(within(dialog).getByRole('button', { name: 'Convert' }));
-    await waitFor(() => expect(applyMonarchConversion).toHaveBeenCalled());
-    expect(vi.mocked(applyMonarchConversion).mock.calls[0][0]).toHaveLength(2);
-    expect(await screen.findByText(/--revert/)).toBeTruthy();
-    expect(notices.notifySuccess).toHaveBeenCalled();
   });
 });

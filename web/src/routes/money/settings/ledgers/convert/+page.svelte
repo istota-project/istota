@@ -7,16 +7,19 @@
     Card,
     ConfirmDialog,
     EmptyState,
+    Icon,
+    Input,
     LoadState,
     PageHeader,
     SettingsLayout,
     Timestamp,
   } from '@minot/ui';
+  import { Search } from '@lucide/svelte';
   import { notifySuccess } from '@minot/ui/stores/notices';
   import {
     ApiError,
     applyMonarchConversion,
-    checkMonarchConversion,
+    getLedgerSettings,
     getMonarchConversion,
     type ConversionCase,
     type ConversionEntry,
@@ -26,9 +29,9 @@
   import CategoryConversionTable from '$lib/components/money/CategoryConversionTable.svelte';
 
   /**
-   * The Monarch category conversion: the proposal, edited, checked and
-   * applied. Check and Convert run the same server checks; Convert writes
-   * only when they pass. Revert is the CLI's alone.
+   * The Monarch category conversion: the proposal, edited and applied.
+   * Convert runs the server's checks first and writes only when they pass,
+   * so there is no separate check step. Revert is the CLI's alone.
    */
 
   const NOTICE = { key: 'money:convert-monarch' };
@@ -39,17 +42,28 @@
   let loadError = $state('');
 
   let busy = $state(false);
-  let checked = $state<{ rules: number; rows_checked: number } | null>(null);
+  let query = $state('');
   let cases: ConversionCase[] = $state([]);
   let refusal = $state('');
   let conflict = $state('');
   let fieldErrors: Record<string, string> = $state({});
   let confirmOpen = $state(false);
 
+  /** The ledger that takes everything, or would: named in the text, never assumed. */
+  let allName = $state('');
+
   async function load() {
     loading = true;
     try {
-      proposal = await getMonarchConversion();
+      const [next, settings] = await Promise.all([getMonarchConversion(), getLedgerSettings()]);
+      proposal = next;
+      const active = settings.ledgers.filter((l) => l.archived_at === null);
+      const booked = new Set(
+        next.entries.flatMap((e) => Object.keys(e.ledger_accounts).map((l) => l.toLowerCase())),
+      );
+      const takesAll = active.find((l) => l.takes === 'all');
+      const other = active.find((l) => !booked.has(l.name.toLowerCase()));
+      allName = (takesAll ?? other)?.name ?? '';
       entries = proposal.entries;
       loadError = '';
     } catch (e) {
@@ -63,7 +77,6 @@
   onMount(load);
 
   function clearOutcome() {
-    checked = null;
     cases = [];
     refusal = '';
     conflict = '';
@@ -85,7 +98,8 @@
     }
     if (e.status === 400 && Array.isArray(e.payload?.cases)) {
       cases = e.payload.cases;
-      refusal = 'The converted rules would book these differently, so nothing was written.';
+      refusal =
+        'Nothing was converted: these would book differently in a ledger your rules already book into.';
       return;
     }
     if (e.status === 400 && typeof e.payload?.field === 'string') {
@@ -94,23 +108,6 @@
       return;
     }
     throw e;
-  }
-
-  async function check() {
-    clearOutcome();
-    busy = true;
-    try {
-      const result = await checkMonarchConversion(entries);
-      checked = { rules: result.rules, rows_checked: result.rows_checked };
-    } catch (e) {
-      try {
-        refused(e);
-      } catch (other) {
-        refusal = other instanceof Error ? other.message : 'The check failed';
-      }
-    } finally {
-      busy = false;
-    }
   }
 
   async function convert() {
@@ -132,7 +129,22 @@
   }
 
   const done = $derived(!!proposal?.converted_at);
+  const caseRows = $derived(cases.filter((c) => c.was !== undefined && c.monarch_category));
+  const caseOthers = $derived(cases.filter((c) => !(c.was !== undefined && c.monarch_category)));
   const ledgers = $derived(proposal?.ledgers ?? []);
+  /** The ledgers the old rules book into, which must book exactly as before. */
+  const taggedName = $derived(
+    ledgers.filter((l) => entries.some((e) => !!e.ledger_accounts[l])).join(' and ') ||
+      'the ledgers your rules book',
+  );
+  const allText = $derived(allName ? `the ${allName} ledger` : 'every other ledger');
+  const taggedPhrase = $derived.by(() => {
+    const booked = ledgers.filter((l) => entries.some((e) => !!e.ledger_accounts[l]));
+    if (booked.length === 0) return 'Each ledger your rules book keeps';
+    return booked.length === 1
+      ? `The ${booked[0]} ledger keeps`
+      : `The ${booked.join(' and ')} ledgers keep`;
+  });
 </script>
 
 <SettingsLayout>
@@ -140,7 +152,7 @@
     title="Convert Monarch categories"
     back={{ href: `${base}/money/settings/ledgers`, label: 'Ledgers' }}
     align="start"
-    description="Each Monarch category your rules book into an account becomes a category with an account per ledger. Household books the category's default account; each other ledger keeps the account it booked before."
+    description="Each Monarch category your rules map to an account becomes a category. {taggedPhrase} booking exactly the account it books today. The default account is what {allText} books for it."
   />
 
   <LoadState {loading} error={loadError} onRetry={load}>
@@ -161,32 +173,18 @@
         {/if}
       {:else}
         <Card
-          title="Proposal"
-          description="Rename or group a new category, change a default account, or merge two entries that book the same accounts. Check runs the server's checks without writing anything."
+          title="{entries.length} categories to convert"
+          description="Check the default accounts, rename or group a new category from its menu, or merge two that book the same accounts."
         >
           {#snippet actions()}
-            <div class="hstack">
-              <Button
-                variant="secondary"
-                size="sm"
-                onclick={check}
-                loading={busy}
-                loadingLabel="Checking…">Check</Button
-              >
-              <Button
-                variant="primary"
-                size="sm"
-                onclick={() => (confirmOpen = true)}
-                disabled={busy}>Convert</Button
-              >
-            </div>
+            <Button
+              variant="primary"
+              size="sm"
+              onclick={() => (confirmOpen = true)}
+              loading={busy}
+              loadingLabel="Converting…">Convert</Button
+            >
           {/snippet}
-          {#if checked}
-            <Alert appearance="inline" variant="success">
-              Checked {checked.rules} rules over {checked.rows_checked} synced transactions: every case
-              books as it does now.
-            </Alert>
-          {/if}
           {#if conflict}
             <Alert appearance="inline" variant="warn" title="The rules changed">
               {conflict}
@@ -198,16 +196,53 @@
           {#if refusal}
             <Alert appearance="inline" variant="danger">
               <p class="refusal-lead">{refusal}</p>
-              {#if cases.length > 0}
+              {#if caseRows.length > 0}
+                <div class="table-scroll">
+                  <table class="table table--dense">
+                    <thead>
+                      <tr
+                        ><th>Monarch category</th><th>Ledger</th><th>Books now</th><th
+                          >Would book</th
+                        ></tr
+                      >
+                    </thead>
+                    <tbody>
+                      {#each caseRows as c, i (i)}
+                        <tr>
+                          <td>{c.monarch_category}</td>
+                          <td>{c.ledger}</td>
+                          <td><code>{c.was}</code></td>
+                          <td><code>{c.would_be}</code></td>
+                        </tr>
+                      {/each}
+                    </tbody>
+                  </table>
+                </div>
+              {/if}
+              {#if caseOthers.length > 0}
                 <ul class="list-reset">
-                  {#each cases as c, i (i)}<li>{describeCase(c)}</li>{/each}
+                  {#each caseOthers as c, i (i)}<li>{describeCase(c)}</li>{/each}
                 </ul>
               {/if}
             </Alert>
           {/if}
+          <div class="toolbar control-row">
+            <Input
+              type="search"
+              size="toolbar"
+              clearable
+              bind:value={query}
+              placeholder="Search categories and accounts"
+              aria-label="Search categories and accounts"
+            >
+              {#snippet prefix()}<Icon icon={Search} size="xs" />{/snippet}
+            </Input>
+          </div>
           <CategoryConversionTable
             {entries}
             {ledgers}
+            {query}
+            defaultLabel={allName ? `In ${allName}` : 'Default account'}
             onchange={edited}
             errors={fieldErrors}
             disabled={busy}
@@ -234,7 +269,7 @@
 <ConfirmDialog
   bind:open={confirmOpen}
   title="Convert the Monarch categories"
-  message="Are you sure you want to convert {entries.length} entries into categories? The checks run again first, and nothing is written if any case would book differently. Reverting is a command-line step."
+  message="Are you sure you want to convert {entries.length} Monarch categories? The checks run first, and nothing is written if {taggedName} would book anything differently. Reverting is a command-line step."
   confirmLabel="Convert"
   onConfirm={convert}
 />

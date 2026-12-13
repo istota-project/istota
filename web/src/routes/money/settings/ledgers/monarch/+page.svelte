@@ -9,7 +9,7 @@
     title="Move Monarch into the store"
     back={{ href: `${base}/money/settings/ledgers`, label: 'Ledgers' }}
     align="start"
-    description="In the store, each Monarch transaction is classified once, like a file import, and booked into every ledger that takes it. The Monarch profiles stop syncing, and there is no switching back."
+    description="Today each Monarch profile syncs into one ledger on its own. After this, Monarch transactions are stored once, given one category, and booked into every ledger that wants them, the same way a Fidelity import is. Work through the steps in order; each one is checked against Monarch as you go."
   />
   <MonarchSwitch />
 </SettingsLayout>

@@ -8,10 +8,11 @@
    * Monarch names it collapses, the category it becomes, that category's
    * default account and what it books in each ledger.
    *
-   * A new category can be renamed and grouped; an existing one keeps its
-   * name. The account per ledger is what the replaced rules booked and is not
-   * edited here, because the server's checks require it. Every edit goes out
-   * through `onchange` as a new list.
+   * A new category can be renamed and grouped from its menu; an existing one
+   * keeps its name. The account per ledger is what the replaced rules booked
+   * and is not edited here, because the server's checks require it. A ledger
+   * no entry has an account for books the default everywhere, so it gets no
+   * column. Every edit goes out through `onchange` as a new list.
    */
   interface Props {
     entries: ConversionEntry[];
@@ -20,9 +21,48 @@
     /** Refusals by field path (`entries[2].account`). */
     errors?: Record<string, string>;
     disabled?: boolean;
+    /** Shows only the entries whose names or accounts contain it. */
+    query?: string;
+    /** The default account's column heading, naming the ledger that books it. */
+    defaultLabel?: string;
   }
 
-  let { entries, ledgers, onchange, errors = {}, disabled = false }: Props = $props();
+  let {
+    entries,
+    ledgers,
+    onchange,
+    errors = {},
+    disabled = false,
+    query = '',
+    defaultLabel = 'Default account',
+  }: Props = $props();
+
+  // The default column already is the ledger that books the default.
+  const shownLedgers = $derived(
+    ledgers.filter(
+      (ledger) =>
+        `in ${ledger}`.toLowerCase() !== defaultLabel.toLowerCase() &&
+        entries.some((e) => !!e.ledger_accounts[ledger]),
+    ),
+  );
+
+  function matches(entry: ConversionEntry): boolean {
+    const q = query.trim().toLowerCase();
+    if (!q) return true;
+    const text = [
+      ...entry.monarch_names,
+      entry.category.label,
+      entry.account,
+      ...Object.values(entry.ledger_accounts),
+    ]
+      .join(' ')
+      .toLowerCase();
+    return text.includes(q);
+  }
+
+  const rows = $derived(
+    entries.map((entry, index) => ({ entry, index })).filter((r) => matches(r.entry)),
+  );
 
   function rowError(index: number): string {
     const prefix = `entries[${index}]`;
@@ -35,18 +75,6 @@
 
   function setAccount(index: number, account: string) {
     onchange(updateEntry(entries, index, (e) => ({ ...e, account })));
-  }
-
-  function setCategory(index: number, field: 'name' | 'group_name', value: string) {
-    onchange(
-      updateEntry(entries, index, (e) => {
-        const category = { ...e.category, [field]: value };
-        category.label = category.group_name
-          ? `${category.group_name} › ${category.name}`
-          : category.name;
-        return { ...e, category };
-      }),
-    );
   }
 
   // ----- merge -----
@@ -80,8 +108,47 @@
     merging = null;
   }
 
+  // ----- rename -----
+
+  let renaming = $state<number | null>(null);
+  let renameOpen = $state(false);
+  let renameForm = $state({ name: '', group_name: '' });
+
+  function startRename(index: number) {
+    renaming = index;
+    renameForm = {
+      name: entries[index].category.name,
+      group_name: entries[index].category.group_name,
+    };
+    renameOpen = true;
+  }
+
+  function rename() {
+    if (renaming === null) return;
+    const index = renaming;
+    onchange(
+      updateEntry(entries, index, (e) => {
+        const category = {
+          ...e.category,
+          name: renameForm.name.trim(),
+          group_name: renameForm.group_name.trim(),
+        };
+        category.label = category.group_name
+          ? `${category.group_name} › ${category.name}`
+          : category.name;
+        return { ...e, category };
+      }),
+    );
+    renaming = null;
+  }
+
   function menu(index: number): KebabItem[] {
     return [
+      {
+        label: 'Rename or group…',
+        disabled: disabled || entries[index].category.id !== null,
+        onSelect: () => startRename(index),
+      },
       {
         label: 'Merge into…',
         disabled: disabled || mergeTargets(entries, index).length === 0,
@@ -95,60 +162,35 @@
   <table class="table table--dense conversion-table">
     <thead>
       <tr>
-        <th>Monarch categories</th>
-        <th>Category</th>
-        <th>Default account</th>
-        {#each ledgers as ledger (ledger)}
+        <th>Monarch category</th>
+        <th>Becomes</th>
+        <th>{defaultLabel}</th>
+        {#each shownLedgers as ledger (ledger)}
           <th>In {ledger}</th>
         {/each}
         <th class="col-actions"><span class="visually-hidden">Actions</span></th>
       </tr>
     </thead>
     <tbody>
-      {#each entries as entry, i (entry.rule_ids[0]?.id ?? i)}
+      {#each rows as { entry, index: i } (entry.rule_ids[0]?.id ?? i)}
         {@const name = entryName(entry)}
+        {@const nameError =
+          errors[`entries[${i}].category.name`] || errors[`entries[${i}].category.group_name`]}
         <tr>
           <td class="cell-wrap">
-            {name}
+            {entry.monarch_names.join(', ')}
             {#if rowError(i)}<span class="cell-error">{rowError(i)}</span>{/if}
           </td>
-          <td class="cell-wrap">
-            {#if entry.category.id === null}
-              <div class="vstack" style:--vstack-gap="var(--space-1)">
-                <span><Badge size="sm" variant="info">New</Badge></span>
-                <Input
-                  dense
-                  value={entry.category.name}
-                  oninput={(e) => setCategory(i, 'name', e.currentTarget.value)}
-                  aria-label="Name for {name}"
-                  invalid={!!errors[`entries[${i}].category.name`]}
-                  {disabled}
-                />
-                {#if errors[`entries[${i}].category.name`]}
-                  <span class="cell-error">{errors[`entries[${i}].category.name`]}</span>
-                {/if}
-                <Input
-                  dense
-                  value={entry.category.group_name}
-                  oninput={(e) => setCategory(i, 'group_name', e.currentTarget.value)}
-                  aria-label="Group for {name}"
-                  placeholder="No group"
-                  invalid={!!errors[`entries[${i}].category.group_name`]}
-                  {disabled}
-                />
-                {#if errors[`entries[${i}].category.group_name`]}
-                  <span class="cell-error">{errors[`entries[${i}].category.group_name`]}</span>
-                {/if}
-              </div>
-            {:else}
-              <div class="vstack" style:--vstack-gap="var(--space-1)">
-                <span><Badge size="sm" variant="neutral">Existing</Badge></span>
-                <span>{entry.category.label}</span>
-              </div>
-            {/if}
-            <span class="caption">{entry.category.kind}</span>
+          <td class="cell-wrap" data-label="Becomes">
+            <span class="hstack wrap becomes">
+              <span>{entry.category.label}</span>
+              {#if entry.category.id === null}
+                <Badge size="sm" variant="info">New</Badge>
+              {/if}
+            </span>
+            {#if nameError}<span class="cell-error">{nameError}</span>{/if}
           </td>
-          <td>
+          <td data-label={defaultLabel}>
             <Input
               dense
               monospace
@@ -162,8 +204,8 @@
               <span class="cell-error">{errors[`entries[${i}].account`]}</span>
             {/if}
           </td>
-          {#each ledgers as ledger (ledger)}
-            <td>
+          {#each shownLedgers as ledger (ledger)}
+            <td data-label="In {ledger}">
               {#if entry.ledger_accounts[ledger]}
                 <code class="code-chip">{entry.ledger_accounts[ledger]}</code>
               {:else}
@@ -175,10 +217,36 @@
             <KebabMenu items={menu(i)} ariaLabel="Actions for {name}" />
           </td>
         </tr>
+      {:else}
+        <tr>
+          <td colspan={4 + shownLedgers.length} class="muted">Nothing matches.</td>
+        </tr>
       {/each}
     </tbody>
   </table>
 </div>
+
+{#if renaming !== null}
+  <FormModal
+    bind:open={renameOpen}
+    title="Rename {entryName(entries[renaming])}"
+    description="The name and group of the new category."
+    width="440px"
+    submitLabel="Save"
+    canSubmit={renameForm.name.trim() !== ''}
+    onSubmit={rename}
+    onCancel={() => (renaming = null)}
+  >
+    <div class="vstack" style:--vstack-gap="var(--space-2)">
+      <Field label="Name">
+        <Input bind:value={renameForm.name} autocomplete="off" />
+      </Field>
+      <Field label="Group" optional>
+        <Input bind:value={renameForm.group_name} autocomplete="off" placeholder="No group" />
+      </Field>
+    </div>
+  </FormModal>
+{/if}
 
 {#if merging !== null}
   <FormModal
@@ -203,9 +271,66 @@
 {/if}
 
 <style>
+  .becomes {
+    gap: var(--space-1);
+  }
+
   .conversion-table .cell-error {
     display: block;
     font-size: var(--text-xs);
     color: var(--status-danger-fg);
+  }
+
+  /* On a phone each row stacks: its name, then each field with its column's
+     name above it, full width. */
+  @media (max-width: 640px) {
+    .conversion-table,
+    .conversion-table tbody {
+      display: block;
+    }
+
+    .conversion-table thead {
+      display: none;
+    }
+
+    .conversion-table tr {
+      display: flex;
+      flex-direction: column;
+      gap: var(--space-1);
+      padding-block: var(--space-2);
+      border-bottom: 1px solid var(--border-subtle);
+    }
+
+    .conversion-table td {
+      display: block;
+      width: auto;
+      padding: 0;
+      border: 0;
+      text-align: left;
+    }
+
+    .conversion-table td[data-label]::before {
+      content: attr(data-label);
+      display: block;
+      font-size: var(--text-xs);
+      color: var(--text-muted);
+    }
+  }
+
+  @media (max-width: 640px) {
+    .conversion-table tr {
+      position: relative;
+    }
+
+    .conversion-table td:first-child {
+      font-weight: 500;
+      padding-right: var(--space-6);
+    }
+
+    .conversion-table .col-actions {
+      position: absolute;
+      top: var(--space-2);
+      right: 0;
+    }
   }
 </style>
