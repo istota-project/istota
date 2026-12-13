@@ -310,7 +310,7 @@ class TestClassifyAgain:
 
 
 class TestApplyRule:
-    def test_without_yes_it_is_a_dry_run(self, ctx, commit, run):
+    def test_without_confirm_it_is_a_dry_run(self, ctx, commit, run):
         map_everyday(ctx)
         commit([software()])
         rule = software_rule(ctx)
@@ -319,14 +319,28 @@ class TestApplyRule:
         assert (body["dry_run"], body["in_scope"], body["changed"]) == (True, 1, 1)
         assert stored(ctx)[0]["payee"] is None
 
-    def test_yes_applies_it(self, ctx, commit, run):
+    def test_confirm_with_the_token_applies_it(self, ctx, commit, run):
         map_everyday(ctx)
         commit([software()])
         rule = software_rule(ctx)
-        body, code = run("transaction-rules", "apply", "--id", str(rule["id"]), "--yes")
+        dry, _ = run("transaction-rules", "apply", "--id", str(rule["id"]))
+        body, code = run(
+            "transaction-rules", "apply", "--id", str(rule["id"]), "--confirm", dry["token"],
+        )
         assert code == 0, body
         assert body["booking"]["appended"] == 1
         assert stored(ctx)[0]["payee"] == "Sample Software"
+
+    def test_a_stale_token_is_an_error_and_applies_nothing(self, ctx, commit, run):
+        map_everyday(ctx)
+        commit([software()])
+        rule = software_rule(ctx)
+        body, code = run(
+            "transaction-rules", "apply", "--id", str(rule["id"]), "--confirm", "0" * 32,
+        )
+        assert code == 1
+        assert "preview" in body["error"]
+        assert stored(ctx)[0]["payee"] is None
 
     def test_an_unknown_rule_is_an_error(self, run):
         body, code = run("transaction-rules", "apply", "--id", "9999")

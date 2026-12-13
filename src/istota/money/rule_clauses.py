@@ -212,6 +212,7 @@ def preview_rule(
     limit: int | None = None,
     offset: int = 0,
     since: str | None = None,
+    ledgers: Sequence = (),
 ) -> dict:
     """`transactions.rule_preview` over `--when` clauses, for `rules preview`
     and the skill's `transaction-rules preview`, over every stored row in
@@ -231,7 +232,7 @@ def preview_rule(
         return rule_preview(
             db_path, source=source, conditions=conditions,
             limit=RULE_PREVIEW_EXAMPLES if limit is None else limit,
-            offset=offset, since=since_date,
+            offset=offset, since=since_date, ledgers=ledgers,
         )
     except ValueError as exc:
         raise ValueError(clause_message(exc, then=False)) from exc
@@ -303,6 +304,11 @@ def add_test_arguments(parser: argparse.ArgumentParser) -> None:
              "(a name is matched as its id once Monarch feeds the store)",
     )
     parser.add_argument("--notes", default="", help="The transaction's notes")
+    parser.add_argument(
+        "--ledger-account", default="", dest="ledger_account",
+        help="The account the row books against in the household ledger, "
+             "like Assets:Example-Bank:Checking (its import account's mapping)",
+    )
     parser.add_argument("--amount", default="0", help="Signed, like -19.99 for a debit")
     parser.add_argument("--tag", action="append", dest="tags",
                         help="Repeatable; a tag the transaction carries")
@@ -318,6 +324,7 @@ def rule_test_fields(args: argparse.Namespace) -> dict[str, Any]:
         "type": args.txn_type,
         "account": args.account,
         "notes": args.notes,
+        "ledger_account": args.ledger_account,
         "amount": args.amount,
         "tags": args.tags or [],
     }

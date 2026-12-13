@@ -4,6 +4,7 @@ import type {
   BookSlot,
   Category,
   CategoryKind,
+  LedgerRoutesView,
   RuleAction,
   RuleCondition,
   Tag,
@@ -41,6 +42,7 @@ export const OPS_BY_FIELD: Record<string, string[]> = {
   tag: STRING_OPS,
   amount: AMOUNT_OPS,
   direction: ['is'],
+  ledger_account: STRING_OPS,
 };
 
 export const FIELDS = Object.keys(OPS_BY_FIELD);
@@ -56,6 +58,7 @@ export const FIELD_LABELS: Record<string, string> = {
   tag: 'Tag',
   amount: 'Amount',
   direction: 'Direction',
+  ledger_account: 'Ledger account',
 };
 
 /** `exact` is the case-sensitive one; every other string op ignores case. */
@@ -108,6 +111,15 @@ export function formatAmount(value: string): string {
   if (!AMOUNT_RE.test(text)) return text;
   const [whole, cents] = text.split('.');
   return cents === undefined ? `$${whole}` : `$${whole}.${cents.padEnd(2, '0')}`;
+}
+
+/**
+ * The ledger a `ledger_account` condition reads: the route taking everything,
+ * or the first ledger when nothing routes (`intake.household_ledger`).
+ */
+export function householdLedger(view: LedgerRoutesView): string | null {
+  const route = view.routes.find((r) => r.takes === 'all' && !r.archived_at && !r.missing);
+  return route?.ledger ?? (view.default_route?.takes === 'all' ? view.default_route.ledger : null);
 }
 
 // -----------------------------------------------------------------------------

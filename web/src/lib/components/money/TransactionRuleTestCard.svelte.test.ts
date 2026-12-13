@@ -110,6 +110,7 @@ describe('TransactionRuleTestCard', () => {
         Subcategory: 'Dev',
         Type: 'debit',
         Account: 'Business Checking',
+        'Ledger account': 'Assets:Bank:Checking',
         Notes: 'n',
         Tags: 'a, b',
       },
@@ -124,6 +125,7 @@ describe('TransactionRuleTestCard', () => {
       subcategory: 'Dev',
       type: 'debit',
       account: 'Business Checking',
+      ledger_account: 'Assets:Bank:Checking',
       notes: 'n',
       tags: ['a', 'b'],
     });

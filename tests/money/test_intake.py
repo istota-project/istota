@@ -1434,13 +1434,20 @@ class TestApplyRule:
         before_rows = stored(db_path)
         before = ledger_bytes(db_path)
         result = self.apply(db_path, rule["id"], dry_run=True)
-        assert result.in_scope == 2
+        # The scope is the rows the rule matches, not every row of its source.
+        assert result.in_scope == 1
         assert result.changed == 1
         change = result.changes[0]
         assert change["id"] == imported["mystery"]
         assert change["before"]["category_id"] is None
         assert change["after"]["category_id"] == category["id"]
         assert change["after"]["payee"] == "Mystery Goods"
+        assert change["kinds"] == ["category_changed", "payee_changed"]
+        (booking,) = change["bookings"]
+        assert booking["ledger"] == "household"
+        assert booking["after"]["posting"] == "Expenses:Studio:Odds"
+        assert result.summary["booking_moved"] == {"household": 1}
+        assert result.token
         assert result.booking is None
         assert stored(db_path) == before_rows
         assert ledger_bytes(db_path) == before
@@ -1474,6 +1481,7 @@ class TestApplyRule:
         result = self.apply(db_path, rule["id"], dry_run=False)
         assert result.in_scope == 1
         assert result.changed == 0
+        assert self.apply(db_path, rule["id"], dry_run=True).summary["user_rows_left"] == 1
         assert row(db_path, imported["mystery"])["payee"] == "Mine"
         assert ledger_bytes(db_path) == before
 

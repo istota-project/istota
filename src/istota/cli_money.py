@@ -1963,7 +1963,7 @@ def _rules_dispatch(args, istota_config) -> int:
     if a == "preview":
         answer = rule_clauses.preview_rule(
             ctx.db_path, source=args.source, when=args.when,
-            limit=args.limit, offset=args.offset, since=args.since,
+            limit=args.limit, offset=args.offset, since=args.since, ledgers=ctx.ledgers,
         )
         print(json.dumps({"status": "ok", **answer}, indent=2, ensure_ascii=False))
         return 0

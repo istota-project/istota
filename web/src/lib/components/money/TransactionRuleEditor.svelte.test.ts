@@ -5,6 +5,8 @@ import {
   ApiError,
   createCategory,
   createTransactionRule,
+  getAccounts,
+  getLedgerRoutes,
   getTransactionRuleCoverage,
   previewTransactionRule,
   updateTransactionRule,
@@ -19,6 +21,8 @@ vi.mock('$lib/money/api', async (importOriginal) => ({
   updateTransactionRule: vi.fn(),
   previewTransactionRule: vi.fn(),
   getTransactionRuleCoverage: vi.fn(),
+  getLedgerRoutes: vi.fn(),
+  getAccounts: vi.fn(),
   createCategory: vi.fn(),
 }));
 
@@ -387,5 +391,58 @@ describe('TransactionRuleEditor', () => {
       { type: 'book', ledger: 'Business', slot: 'posting', account: 'Expenses:Software' },
     ]);
     expect(body.priority).toBe(900);
+  });
+});
+
+describe('a ledger account condition', () => {
+  it('offers the household ledger accounts as it is typed', async () => {
+    vi.mocked(getLedgerRoutes).mockResolvedValue({
+      status: 'ok',
+      routes: [
+        {
+          ledger: 'Business',
+          takes: 'tagged',
+          tag: 'business',
+          default_contra: '',
+          hold_model_routing: true,
+          archived_at: null,
+          missing: false,
+          tag_archived: false,
+        },
+        {
+          ledger: 'Personal',
+          takes: 'all',
+          tag: '',
+          default_contra: '',
+          hold_model_routing: true,
+          archived_at: null,
+          missing: false,
+          tag_archived: false,
+        },
+      ],
+      default_route: null,
+    });
+    vi.mocked(getAccounts).mockResolvedValue({
+      status: 'ok',
+      accounts: [
+        { account: 'Assets:Example-Bank:Savings', 'sum(position)': '' },
+        { account: 'Assets:Example-Bank:Checking', 'sum(position)': '' },
+        { account: 'Expenses:Food', 'sum(position)': '' },
+      ],
+    });
+    mount({
+      rule: stored({
+        conditions: [{ field: 'ledger_account', op: 'starts_with', value: '' }],
+        actions: [{ type: 'tags', add: ['business'] }],
+      }),
+    });
+    await waitFor(() => expect(getAccounts).toHaveBeenCalledWith({ ledger: 'Personal' }));
+    const input = screen.getByRole('combobox', { name: 'Condition 1 value' });
+    await fireEvent.focus(input);
+    await fireEvent.input(input, { target: { value: 'example' } });
+    expect(
+      await screen.findByRole('option', { name: 'Assets:Example-Bank:Checking' }),
+    ).toBeTruthy();
+    expect(screen.queryByRole('option', { name: 'Expenses:Food' })).toBeNull();
   });
 });

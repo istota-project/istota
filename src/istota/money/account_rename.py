@@ -43,6 +43,8 @@ from istota.money.core.edit import (
     restore_snapshots,
 )
 from istota.money.core.intake import _now as _store_now
+from istota.money.core.intake import household_ledger
+from istota.money.core.rules import conditions_key
 from istota.money.core.ledger import run_bean_check
 from istota.money.core.transactions import _read_ledger_bytes, backup_ledger
 from istota.money.intake_ops import ImportBusy, import_lock
@@ -236,6 +238,41 @@ def _rename_rule_actions(conn, ledgers, old, new) -> tuple[int, int]:
     return changed, neutral
 
 
+# A `ledger_account` condition names an account in the household ledger, or
+# with `starts_with` a prefix of one; `contains` matches a fragment and is left.
+_LEDGER_ACCOUNT_OPS = ("exact", "iexact", "starts_with")
+
+
+def _rename_rule_conditions(conn, old, new) -> int:
+    """Rules v2 `ledger_account` conditions naming `old` or under it."""
+    changed = 0
+    for row in conn.execute("SELECT id, conditions_json FROM transaction_rules_v2"):
+        conditions = json.loads(row["conditions_json"] or "[]")
+        touched = False
+        for condition in conditions:
+            if not isinstance(condition, dict) or condition.get("field") != "ledger_account":
+                continue
+            if condition.get("op") not in _LEDGER_ACCOUNT_OPS:
+                continue
+            value = condition.get("value")
+            if condition.get("op") == "iexact" and isinstance(value, str):
+                # Matched case-blind, so renamed case-blind; written in the new spelling.
+                value = renamed_account(value.casefold(), old.casefold(), new)
+            else:
+                value = renamed_account(value, old, new)
+            if value is not None:
+                condition["value"] = value
+                touched = True
+        if touched:
+            conn.execute(
+                "UPDATE transaction_rules_v2 SET conditions_json = ?, conditions_key = ?,"
+                " updated_at = ? WHERE id = ?",
+                (json.dumps(conditions), conditions_key(conditions), iso_now(), row["id"]),
+            )
+            changed += 1
+    return changed
+
+
 def _rename_income_lines(conn, old, new) -> int:
     """An invoice's `{income account: amount}`, which its payment posts.
 
@@ -272,8 +309,14 @@ def _rename_settings(conn, table, keys, old, new) -> int:
     return changed
 
 
-def _rename_rows(conn, ledgers: list[str], old, new) -> tuple[dict[str, int], dict[str, int]]:
-    """Rename in every store; return the rows changed per table, and the neutral ones."""
+def _rename_rows(
+    conn, ledgers: list[str], old, new, household: str | None = None,
+) -> tuple[dict[str, int], dict[str, int]]:
+    """Rename in every store; return the rows changed per table, and the neutral ones.
+
+    `household` is the ledger that takes everything: a `ledger_account`
+    condition reads that ledger alone, so it is renamed only with it.
+    """
     rows: Counter[str] = Counter()
     neutral: Counter[str] = Counter()
     for table, columns, scope, is_neutral in _COLUMNS:
@@ -291,6 +334,8 @@ def _rename_rows(conn, ledgers: list[str], old, new) -> tuple[dict[str, int], di
         changed, neutral_changed = rename(conn, set(ledgers), old, new)
         rows[table] += changed
         neutral[table] += neutral_changed
+    if household is not None and household in ledgers:
+        rows["transaction_rules_v2"] += _rename_rule_conditions(conn, old, new)
     for table, count in (
         ("invoices", _rename_income_lines(conn, old, new)),
         ("invoicing_settings", _rename_settings(
@@ -426,6 +471,7 @@ def rename_account(
 
     config_store.init_db(db_path)
     db.init_db(db_path)
+    household = household_ledger(config_store.list_ledger_settings(db_path), ledgers)
     try:
         with import_lock(db_path), db.get_db(db_path) as conn, ExitStack() as locks:
             conn.execute("BEGIN IMMEDIATE")
@@ -433,6 +479,7 @@ def rename_account(
                 locks.enter_context(_ledger_lock(Path(entry["path"])))
             return _rename_locked(
                 conn, targets, old, new, merge=merge, dry_run=dry_run, also_in=also_in,
+                household=household,
             )
     except (ImportBusy, LedgerLocked) as exc:
         return {"status": "error", "error": str(exc) or "a ledger is locked by another writer"}
@@ -443,7 +490,7 @@ def _refuse(conn, error: str, **detail) -> dict:
     return {"status": "error", "error": error, **detail}
 
 
-def _rename_locked(conn, targets, old, new, *, merge, dry_run, also_in) -> dict:
+def _rename_locked(conn, targets, old, new, *, merge, dry_run, also_in, household=None) -> dict:
     snapshots: dict[Path, bytes | None] = {}
     new_texts: dict[Path, str] = {}
     accounts_renamed: dict[str, dict[str, str]] = {}
@@ -483,7 +530,9 @@ def _rename_locked(conn, targets, old, new, *, merge, dry_run, also_in) -> dict:
         if taken:
             merged[name] = taken
 
-    rows, neutral = _rename_rows(conn, [t["name"].lower() for t in targets], old, new)
+    rows, neutral = _rename_rows(
+        conn, [t["name"].lower() for t in targets], old, new, household=household,
+    )
     if neutral and also_in:
         return _refuse(
             conn,

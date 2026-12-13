@@ -523,3 +523,65 @@ class TestThroughTheSkill:
         assert code == 1
         assert out["status"] == "error"
         assert "--merge" in out["error"]
+
+
+def _ledger_account_rule(dbp):
+    return config_store.create_transaction_rule(
+        dbp, source="",
+        conditions=[
+            {"field": "ledger_account", "op": "starts_with", "value": f"{OLD}:"},
+            {"field": "ledger_account", "op": "contains", "value": OLD},
+        ],
+        actions=[{"type": "tags", "add": ["business"]}],
+    )
+
+
+def _takes(dbp, **takes):
+    with db.get_db(dbp) as conn:
+        for ledger, value in takes.items():
+            conn.execute("UPDATE ledger_routes SET takes = ? WHERE ledger = ?", (value, ledger))
+
+
+def test_a_ledger_account_condition_follows_a_rename_of_the_household_ledger(workspace):
+    from istota.money.core.rules import conditions_key
+
+    obj, _household, _business, dbp = workspace
+    _takes(dbp, business="none")
+    rule = _ledger_account_rule(dbp)
+
+    _result, out = _run(obj, OLD, NEW, "--ledger", "household")
+
+    assert out["status"] == "ok", out
+    stored = config_store.get_transaction_rule(dbp, rule["id"])["conditions"]
+    # `contains` matches a fragment, not an account, and is left.
+    assert [c["value"] for c in stored] == [f"{NEW}:", OLD]
+    assert _rows(dbp, f"SELECT conditions_key FROM transaction_rules_v2 WHERE id = {rule['id']}") == [
+        (conditions_key(stored),),
+    ]
+
+
+def test_a_ledger_account_condition_stays_when_another_ledger_is_renamed(workspace):
+    obj, _household, _business, dbp = workspace
+    _takes(dbp, household="none")
+    rule = _ledger_account_rule(dbp)
+
+    _result, out = _run(obj, OLD, NEW, "--ledger", "household")
+
+    assert out["status"] == "ok", out
+    stored = config_store.get_transaction_rule(dbp, rule["id"])["conditions"]
+    assert [c["value"] for c in stored] == [f"{OLD}:", OLD]
+
+
+def test_an_iexact_ledger_account_condition_is_renamed_whatever_its_case(workspace):
+    obj, _household, _business, dbp = workspace
+    _takes(dbp, business="none")
+    rule = config_store.create_transaction_rule(
+        dbp, source="",
+        conditions=[{"field": "ledger_account", "op": "iexact", "value": OLD.lower()}],
+        actions=[{"type": "tags", "add": ["business"]}],
+    )
+
+    _result, out = _run(obj, OLD, NEW, "--ledger", "household")
+
+    assert out["status"] == "ok", out
+    assert config_store.get_transaction_rule(dbp, rule["id"])["conditions"][0]["value"] == NEW

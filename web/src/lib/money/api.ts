@@ -1756,6 +1756,8 @@ export interface RuleTestInput {
   subcategory?: string;
   type?: string;
   account?: string;
+  /** The account it books against in the household ledger, for a `ledger_account` condition. */
+  ledger_account?: string;
   notes?: string;
   tags?: string[];
   /** Signed, negative for money out, at most two places. */
@@ -3160,27 +3162,80 @@ interface RuleApplySide {
   payee: string | null;
 }
 
+export interface RuleApplyBooking {
+  posting: string;
+  contra: string | null;
+}
+
+export type RuleApplyKind =
+  'tag_added' | 'category_changed' | 'payee_changed' | 'notes_changed' | 'skipped';
+
 export interface RuleApplyChange {
   id: number;
   date: string;
   description: string;
   amount: string;
+  source: string;
+  /** A row the user classified; only the rule's tags reach it. */
+  user: boolean;
+  kinds: RuleApplyKind[];
   before: RuleApplySide;
   after: RuleApplySide;
+  notes: { before: string | null; after: string | null };
+  /** Each ledger whose posting or contra moves; null where it books nowhere. */
+  bookings: { ledger: string; before: RuleApplyBooking | null; after: RuleApplyBooking | null }[];
 }
 
-/** Re-run the rules over stored rows the rule covers; a dry run changes nothing. */
-export async function applyTransactionRule(
-  id: number,
-  opts: { dryRun: boolean },
-): Promise<{
+export interface RuleApplySummary {
+  tag_added: number;
+  category_changed: number;
+  payee_changed: number;
+  notes_changed: number;
+  skipped: number;
+  booking_moved: Record<string, number>;
+  /** Rows the user classified that the rule touches (with `includeUser`). */
+  user_rows: number;
+  /** Rows the user classified that the rule matches and leaves alone. */
+  user_rows_left: number;
+}
+
+export interface RuleApplyResult {
   status: string;
   rule_id: number;
   dry_run: boolean;
+  include_user: boolean;
+  /** Rows the rule's conditions match, user rows included. */
   in_scope: number;
   changed: number;
+  summary: RuleApplySummary;
+  /** One page of the changes, `offset` onward. */
   changes: RuleApplyChange[];
+  limit: number;
+  offset: number;
+  /** What applying must send back. */
+  token: string;
   booking: BookingResult | null;
-}> {
-  return writeJson(`/config/transaction-rules/${id}/apply`, 'POST', { dry_run: opts.dryRun });
+}
+
+/**
+ * Apply one rule's own actions to the imported rows it matches. A dry run
+ * changes nothing and answers a page of changes and a `token`; applying needs
+ * the token, and answers 409 with `stale` when the rows changed since.
+ */
+export async function applyTransactionRule(
+  id: number,
+  opts: {
+    dryRun: boolean;
+    includeUser?: boolean;
+    limit?: number;
+    offset?: number;
+    token?: string;
+  },
+): Promise<RuleApplyResult> {
+  const body: Record<string, unknown> = { dry_run: opts.dryRun };
+  if (opts.includeUser) body.include_user = true;
+  if (opts.limit !== undefined) body.limit = opts.limit;
+  if (opts.offset !== undefined) body.offset = opts.offset;
+  if (opts.token !== undefined) body.token = opts.token;
+  return writeJson(`/config/transaction-rules/${id}/apply`, 'POST', body);
 }

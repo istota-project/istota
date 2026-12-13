@@ -461,7 +461,7 @@ def cmd_transaction_rules_test(args):
 
 
 def cmd_transaction_rules_apply(args):
-    """The web editor's "apply to imported rows": rows the user classified are left alone."""
+    """The web editor's "apply to imported rows": a dry run without `--confirm`."""
     from istota.money import intake_ops
 
     _, _, ctx, err = _resolve_context()
@@ -469,7 +469,10 @@ def cmd_transaction_rules_apply(args):
         _output(err)
         return
     def _apply():
-        answer = intake_ops.apply_rule(ctx, args.rule_id, dry_run=not args.yes)
+        answer = intake_ops.apply_rule(
+            ctx, args.rule_id, dry_run=args.confirm is None, include_user=args.include_user,
+            limit=args.limit, offset=args.offset, token=args.confirm,
+        )
         if answer is None:
             raise LookupError(f"no rule with id {args.rule_id}")
         return answer
@@ -524,7 +527,7 @@ def cmd_transaction_rules_preview(args):
     try:
         answer = rule_clauses.preview_rule(
             ctx.db_path, source=args.source, when=args.when,
-            limit=args.limit, offset=args.offset, since=args.since,
+            limit=args.limit, offset=args.offset, since=args.since, ledgers=ctx.ledgers,
         )
     except ValueError as exc:
         _output({"status": "error", "error": str(exc)})
@@ -1767,12 +1770,27 @@ def build_parser():
 
     p_tr_apply = tr_sub.add_parser(
         "apply",
-        help="Run the rules again over the imported rows one rule covers: "
-             "a dry run without --yes",
+        help="Apply one rule's own actions to the imported rows it matches: "
+             "a dry run without --confirm",
     )
     p_tr_apply.add_argument("--id", type=int, required=True, dest="rule_id")
-    p_tr_apply.add_argument("--yes", action="store_true",
-                            help="Apply; only after the user has seen the dry run")
+    p_tr_apply.add_argument(
+        "--confirm", metavar="TOKEN",
+        help="Apply, with the token the dry run returned; only after the user has seen "
+             "every change",
+    )
+    p_tr_apply.add_argument(
+        "--include-user", action="store_true",
+        help="Also add the rule's tags to rows the user classified (nothing else changes)",
+    )
+    p_tr_apply.add_argument(
+        "--limit", type=int, default=100,
+        help="Changes per page of the dry run, 1..500 (default 100)",
+    )
+    p_tr_apply.add_argument(
+        "--offset", type=int, default=0,
+        help="The first change to list; page until it reaches `changed`",
+    )
 
     from istota.money.db import COVERAGE_FIELDS
 

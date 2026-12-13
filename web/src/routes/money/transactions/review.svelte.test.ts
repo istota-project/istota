@@ -59,6 +59,7 @@ import {
   REVIEW_CATEGORIES,
   REVIEW_TAGS,
   importedRow,
+  ruleApplyResult,
 } from '$lib/components/money/reviewFixtures';
 import Layout from './+layout.svelte';
 import Page from './+page.svelte';
@@ -222,15 +223,7 @@ describe('transactions review entry points', () => {
       status: 'ok',
       rule: { ...categoryMap, id: 80, priority: 49 },
     });
-    vi.mocked(applyTransactionRule).mockResolvedValue({
-      status: 'ok',
-      rule_id: 80,
-      dry_run: true,
-      in_scope: 0,
-      changed: 0,
-      changes: [],
-      booking: null,
-    });
+    vi.mocked(applyTransactionRule).mockResolvedValue(ruleApplyResult({ rule_id: 80 }));
     mount();
     await openRowMenu('Corner Grocer');
     await fireEvent.click(await screen.findByRole('menuitem', { name: 'Edit transaction' }));
@@ -253,7 +246,12 @@ describe('transactions review entry points', () => {
     expect(sent.priority).toBe(49);
     expect(sent.conditions).toEqual([{ field: 'payee', op: 'iexact', value: 'Corner Grocer' }]);
     expect(sent.actions).toContainEqual({ type: 'category', category_id: 12 });
-    await waitFor(() => expect(applyTransactionRule).toHaveBeenCalledWith(80, { dryRun: true }));
+    await waitFor(() =>
+      expect(applyTransactionRule).toHaveBeenCalledWith(
+        80,
+        expect.objectContaining({ dryRun: true }),
+      ),
+    );
     await waitFor(() =>
       expect(screen.queryByRole('dialog', { name: 'New transaction rule' })).toBeNull(),
     );

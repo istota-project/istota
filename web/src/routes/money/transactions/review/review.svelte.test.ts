@@ -32,6 +32,7 @@ import {
   REVIEW_CATEGORIES,
   REVIEW_TAGS,
   importedRow,
+  ruleApplyResult,
 } from '$lib/components/money/reviewFixtures';
 
 vi.mock('$app/paths', () => ({ base: '/istota' }));
@@ -222,15 +223,9 @@ describe('Review page', () => {
   it('opens the rule editor prefilled from the row, then offers to apply the saved rule', async () => {
     const saved = { id: 77, name: '', source: 'fidelity-fullview-csv' } as TransactionRule;
     vi.mocked(createTransactionRule).mockResolvedValue({ status: 'ok', rule: saved });
-    vi.mocked(applyTransactionRule).mockResolvedValue({
-      status: 'ok',
-      rule_id: 77,
-      dry_run: true,
-      in_scope: 4,
-      changed: 3,
-      changes: [],
-      booking: null,
-    });
+    vi.mocked(applyTransactionRule).mockResolvedValue(
+      ruleApplyResult({ rule_id: 77, in_scope: 4, changed: 3 }),
+    );
     render(Page);
     await screen.findByText('BLUE HERON CAFE 12');
     await fireEvent.keyDown(screen.getByLabelText('More for BLUE HERON CAFE 12'), {
@@ -250,7 +245,10 @@ describe('Review page', () => {
       ]),
     );
     expect(await screen.findByText(/Apply to 3 imported transactions\?/)).toBeTruthy();
-    expect(applyTransactionRule).toHaveBeenCalledWith(77, { dryRun: true });
+    expect(applyTransactionRule).toHaveBeenCalledWith(
+      77,
+      expect.objectContaining({ dryRun: true }),
+    );
   });
 
   it('says when the classifier is off rather than failing', async () => {

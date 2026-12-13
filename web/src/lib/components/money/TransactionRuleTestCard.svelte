@@ -51,6 +51,7 @@
   let subcategory = $state('');
   let type = $state('');
   let account = $state('');
+  let ledgerAccount = $state('');
   let notes = $state('');
   let tagText = $state('');
   let amount = $state('');
@@ -104,6 +105,7 @@
         subcategory: subcategory.trim(),
         type: type.trim(),
         account: account.trim(),
+        ledger_account: ledgerAccount.trim(),
         notes: notes.trim(),
         tags: tagList(),
         amount: amount.trim() || '0',
@@ -201,6 +203,14 @@
       </Field>
       <Field label="Account" layout="compact" error={fieldErrors.account}>
         <Input bind:value={account} placeholder="Business Checking" />
+      </Field>
+      <Field
+        label="Ledger account"
+        layout="compact"
+        hint="What it books against in the household ledger."
+        error={fieldErrors.ledger_account}
+      >
+        <Input bind:value={ledgerAccount} monospace placeholder="Assets:Bank:Checking" />
       </Field>
       <Field label="Notes" layout="compact" error={fieldErrors.notes}>
         <Input bind:value={notes} />

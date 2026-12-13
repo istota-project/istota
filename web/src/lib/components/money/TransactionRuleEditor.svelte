@@ -25,6 +25,8 @@
     ApiError,
     createCategory,
     createTransactionRule,
+    getAccounts,
+    getLedgerRoutes,
     getTransactionRuleCoverage,
     previewTransactionRule,
     updateTransactionRule,
@@ -45,6 +47,7 @@
     errorKey,
     formToRule,
     hasRuleSettings,
+    householdLedger,
     isIntegerText,
     isRuleSettingKey,
     ledgersInRules,
@@ -112,6 +115,9 @@
   let tagDraft = $state('');
   let creatingCategory = $state(false);
   let accountSuggestions: string[] = $state([]);
+  /** The household ledger's accounts, for a `ledger_account` condition; loaded on first use. */
+  let ledgerAccounts: string[] = $state([]);
+  let ledgerAccountsLoaded = false;
 
   let preview: RulePreview | null = $state(null);
   let previewNote = $state('');
@@ -155,7 +161,22 @@
       .slice(0, 8);
   });
 
+  async function loadLedgerAccounts() {
+    if (ledgerAccountsLoaded) return;
+    ledgerAccountsLoaded = true;
+    try {
+      const household = householdLedger(await getLedgerRoutes());
+      if (!household) return;
+      const resp = await getAccounts({ ledger: household });
+      ledgerAccounts = resp.accounts.map((a) => a.account).sort();
+    } catch {
+      // Suggestions only; the field takes typed text either way.
+      ledgerAccounts = [];
+    }
+  }
+
   onMount(async () => {
+    if (form.more.some((row) => row.field === 'ledger_account')) void loadLedgerAccounts();
     try {
       const coverage = await getTransactionRuleCoverage({ field: 'account', limit: 200 });
       accountSuggestions = coverage.values.map((v) => v.value);
@@ -256,6 +277,7 @@
     row.field = field;
     const ops = OPS_BY_FIELD[field] ?? [];
     if (!ops.includes(row.op)) row.op = ops[0] ?? 'contains';
+    if (field === 'ledger_account') void loadLedgerAccounts();
   }
 
   function addCondition() {
@@ -446,6 +468,17 @@
                     bind:value={row.max}
                     inputmode="decimal"
                     aria-label="Condition {i + 1} highest"
+                  />
+                </div>
+              {:else if row.field === 'ledger_account'}
+                <div class="grow">
+                  <AutocompleteInput
+                    bind:value={row.value}
+                    options={ledgerAccounts}
+                    monospace
+                    placeholder="Assets:Bank:"
+                    ariaLabel="Condition {i + 1} value"
+                    invalid={!!errors[`more.${i}`]}
                   />
                 </div>
               {:else}

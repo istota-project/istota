@@ -31,3 +31,7 @@ class NormalizedTransaction:
     description: str = ""
     subcategory: str = ""
     txn_type: str = ""
+    # The account this row books against in the household ledger: its import
+    # account's mapping there, else the route's default contra. Set by the
+    # store's classify paths for a `ledger_account` rule condition; '' elsewhere.
+    ledger_account: str = ""

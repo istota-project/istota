@@ -1093,6 +1093,7 @@ V2_STRING_SUBJECTS = {
     "subcategory": "subcategory",
     "account": "account_name",
     "notes": "notes",
+    "ledger_account": "ledger_account",
 }
 
 
@@ -1100,7 +1101,7 @@ class TestV2Vocabulary:
     def test_the_vocabularies_are_what_the_spec_names(self):
         assert FIELDS_V2 == (
             "description", "payee", "category", "subcategory", "type",
-            "account", "notes", "tag", "amount", "direction",
+            "account", "notes", "tag", "amount", "direction", "ledger_account",
         )
         assert STRING_OPS == ("exact", "iexact", "contains", "starts_with")
         assert AMOUNT_OPS == ("eq", "gt", "gte", "lt", "lte", "between")

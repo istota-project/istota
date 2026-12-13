@@ -3359,7 +3359,7 @@ _RULE_WRITE_KEYS = frozenset(
 
 _TEST_KEYS = frozenset((
     "description", "payee", "category", "subcategory", "type", "account", "notes",
-    "ledger", "source", "tags", "amount",
+    "ledger_account", "ledger", "source", "tags", "amount",
 ))
 
 
@@ -3612,7 +3612,7 @@ async def api_transaction_rules_preview(
     try:
         answer = rule_preview(
             user_ctx.db_path, source=source, conditions=body.get("conditions"),
-            limit=limit, offset=offset, sample=not full,
+            limit=limit, offset=offset, sample=not full, ledgers=user_ctx.ledgers,
         )
     except ValueError as exc:
         return _validation_error(exc)
@@ -4436,6 +4436,8 @@ def _intake_error(exc: Exception) -> JSONResponse:
         return _error(_NOT_MIGRATED, 409)
     if isinstance(exc, (intake.BatchStateError, intake.NotADuplicate, intake.ReleaseRefused)):
         return _error(str(exc), 409)
+    if isinstance(exc, intake.ApplyPreviewStale):
+        return _error(str(exc), 409, stale=True)
     if isinstance(exc, intake.StagingError):
         return _error(str(exc), 400)
     if isinstance(exc, ValueError):
@@ -4847,22 +4849,38 @@ async def api_transaction_rules_apply(
     user_ctx: UserContext = Depends(get_user_config),
     _csrf: None = Depends(verify_origin),
 ):
-    """Run the rules again over the imported rows a rule covers: ``{dry_run}``.
+    """Apply one rule's own actions to the imported rows it matches.
 
-    The dry run answers the count and the first changes and writes nothing.
+    ``{dry_run, include_user, limit, offset, token}``. The dry run answers
+    every change a page at a time (``limit`` from ``offset``), a summary over
+    all of them and a ``token``, and writes nothing. Applying needs that token
+    back: 409 with ``stale`` when the change set moved since the preview, 400
+    without one. ``include_user`` lets the rule add its tags to rows the user
+    classified; nothing else of theirs changes.
     """
     from istota.money import intake_ops
+    from istota.money.core import intake
 
     body = await _read_body(request)
     if body is _BODY_INVALID:
         return _bad_body()
-    refused = _reject_unknown_rule_keys(body, ("dry_run",))
+    refused = _reject_unknown_rule_keys(
+        body, ("dry_run", "include_user", "limit", "offset", "token"),
+    )
     if refused is not None:
         return refused
     dry_run = body.get("dry_run", True)
     if not isinstance(dry_run, bool):
         return _error("dry_run must be true or false", 400, field="dry_run")
-    answer, err = await _intake_call(intake_ops.apply_rule, user_ctx, rule_id, dry_run=dry_run)
+    token = body.get("token")
+    if token is not None and not isinstance(token, str):
+        return _error("token must be text", 400, field="token")
+    answer, err = await _intake_call(
+        intake_ops.apply_rule, user_ctx, rule_id, dry_run=dry_run,
+        include_user=body.get("include_user", False),
+        limit=body.get("limit", intake.APPLY_PAGE_LIMIT), offset=body.get("offset", 0),
+        token=token,
+    )
     if err is not None:
         return err
     if answer is None:

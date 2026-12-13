@@ -563,7 +563,7 @@ def _check_priority(priority: Any) -> int:
 
 FIELDS_V2 = (
     "description", "payee", "category", "subcategory", "type",
-    "account", "notes", "tag", "amount", "direction",
+    "account", "notes", "tag", "amount", "direction", "ledger_account",
 )
 STRING_OPS = ("exact", "iexact", "contains", "starts_with")
 AMOUNT_OPS = ("eq", "gt", "gte", "lt", "lte", "between")
@@ -583,6 +583,7 @@ OPS_BY_FIELD: dict[str, tuple[str, ...]] = {
     "tag": STRING_OPS,
     "amount": AMOUNT_OPS,
     "direction": DIRECTION_OPS,
+    "ledger_account": STRING_OPS,
 }
 
 # Which NormalizedTransaction attribute each scalar string field reads. `tag`,
@@ -595,6 +596,7 @@ _SUBJECT_ATTRS_V2 = {
     "type": "txn_type",
     "account": "account_name",
     "notes": "notes",
+    "ledger_account": "ledger_account",
 }
 
 # Bounds on what one rule may carry. A rule is walked once per transaction in
@@ -1457,6 +1459,7 @@ def book_accounts(
 
 RULE_TEST_SUBJECTS = (
     "description", "payee", "category", "subcategory", "type", "account", "notes",
+    "ledger_account",
 )
 _RULE_TEST_AMOUNT_RE = re.compile(r"-?[0-9]{1,12}(?:\.[0-9]{1,2})?")
 
@@ -1508,6 +1511,7 @@ def rule_test_transaction(fields: Mapping[str, Any]) -> NormalizedTransaction:
         description=subjects["description"],
         subcategory=subjects["subcategory"],
         txn_type=subjects["type"].lower(),
+        ledger_account=subjects["ledger_account"],
     )
 
 

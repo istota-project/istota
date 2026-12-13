@@ -1,6 +1,7 @@
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
 import { render, cleanup, screen, fireEvent, waitFor, within } from '@testing-library/svelte';
 import TransactionRulesCard from './TransactionRulesCard.svelte';
+import { ruleApplyResult } from './reviewFixtures';
 import { notifyError } from '@minot/ui/stores/notices';
 import {
   applyTransactionRule,
@@ -211,20 +212,17 @@ describe('TransactionRulesCard', () => {
   it('offers to apply a saved rule to the imported transactions it would change', async () => {
     await mount();
     vi.mocked(updateTransactionRule).mockResolvedValue({ status: 'ok', rule: FIXTURE[1] });
-    vi.mocked(applyTransactionRule).mockResolvedValue({
-      status: 'ok',
-      rule_id: 31,
-      dry_run: true,
-      in_scope: 14,
-      changed: 14,
-      changes: [],
-      booking: null,
-    });
+    vi.mocked(applyTransactionRule).mockResolvedValue(
+      ruleApplyResult({ in_scope: 14, changed: 14 }),
+    );
     await fireEvent.click(screen.getByRole('button', { name: 'Edit rule 31' }));
     const editor = await screen.findByRole('dialog', { name: 'Edit transaction rule' });
     await fireEvent.click(within(editor).getByRole('button', { name: 'Save rule' }));
     expect(await screen.findByText(/Apply to 14 imported transactions\?/)).toBeTruthy();
-    expect(applyTransactionRule).toHaveBeenCalledWith(31, { dryRun: true });
+    expect(applyTransactionRule).toHaveBeenCalledWith(
+      31,
+      expect.objectContaining({ dryRun: true }),
+    );
   });
 
   it('duplicates into a new rule', async () => {
