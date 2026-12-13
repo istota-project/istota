@@ -44,7 +44,7 @@ Places (named geofences) are stored in the database. Full CRUD via CLI:
 - **`places`**: list all saved places (includes `id` and `visit_count` for each); `--near`, `--at`, `--within-km` and `--search` narrow it (below)
 - **`learn`**: save a named place, at given coordinates or (with none) at the current GPS position
 - **`update`**: modify an existing place (category, name, radius, coordinates, notes)
-- **`delete`**: remove a place (also clears place assignment from historical pings)
+- **`delete`**: remove a place. Its pings lose the place, past visits stay in history under its name, and a visit open there is closed at the last ping inside it
 - **`place-stats`**: visit count, first/last/longest visit, total time spent (derived from pings)
 
 Changes take effect on the next incoming GPS ping (no restart needed).
