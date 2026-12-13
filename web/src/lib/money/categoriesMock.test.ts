@@ -73,7 +73,16 @@ it('refuses to delete a category or tag a rule uses', async () => {
   const tags: Tag[] = (await request('GET', '/tags')).body.tags;
   const business = tags.find((t) => t.name === 'business')!;
   expect((await request('DELETE', `/tags/${business.id}`)).status).toBe(409);
-  expect((await request('PUT', `/tags/${business.id}`, { name: 'work' })).status).toBe(409);
+});
+
+it('renames a tag a rule uses, and the rules follow', async () => {
+  const tags: Tag[] = (await request('GET', '/tags')).body.tags;
+  const business = tags.find((t) => t.name === 'business')!;
+  const renamed = await request('PUT', `/tags/${business.id}`, { name: 'work' });
+  expect(renamed.status).toBe(200);
+  expect(renamed.body.tag.rule_count).toBe(business.rule_count);
+  // Put it back: later tests read the shipped tag.
+  expect((await request('PUT', `/tags/${business.id}`, { name: 'business' })).status).toBe(200);
 });
 
 it('imports an account and skips one a category already books to', async () => {

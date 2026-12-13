@@ -25,7 +25,7 @@ from typing import Any
 
 from istota.money import config_store
 from istota.money.core import intake
-from istota.money.core.categories import category_label, with_field
+from istota.money.core.categories import category_label, validate_tag_name, with_field
 from istota.money.db import get_db
 
 logger = logging.getLogger(__name__)
@@ -277,6 +277,52 @@ def rebook_unmapped(ctx, account: dict) -> dict:
         logger.info("money_import_unmapped_rebook_skipped reason=busy")
         return {"status": "skipped", "reason": "busy"}
     return result.as_dict()
+
+
+def update_tag(ctx, tag_id: int, **fields) -> dict:
+    """Change a tag; a rename also re-books every stored row that carries it.
+
+    `{"tag", "booking"}`: `tag` None for an unknown id, `booking` None when
+    the name stayed. A rename holds the import lock across the store rewrite
+    and the booking pass, so a commit or sync classifying under the old name
+    cannot land between them; `ImportBusy` when one holds it. Raises as
+    `config_store.update_tag` otherwise.
+    """
+    current = config_store.get_tag(ctx.db_path, tag_id)
+    if current is None:
+        return {"tag": None, "booking": None}
+    if "name" not in fields or not _renames(current["name"], fields["name"]):
+        return {"tag": config_store.update_tag(ctx.db_path, tag_id, **fields), "booking": None}
+    with import_lock(ctx.db_path):
+        tag = config_store.update_tag(ctx.db_path, tag_id, **fields)
+        if tag is None:
+            return {"tag": None, "booking": None}
+        config = load_config(ctx, rules=False)
+        with get_db(ctx.db_path) as conn:
+            stored = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'money_transactions'"
+            ).fetchone()
+            if stored is None:
+                return {"tag": tag, "booking": None}
+            ids = [row[0] for row in conn.execute(
+                "SELECT id FROM money_transactions t WHERE"
+                " EXISTS (SELECT 1 FROM json_each(t.tags_json) WHERE value = ?) OR"
+                " EXISTS (SELECT 1 FROM json_each(t.rule_tags_json) WHERE value = ?)",
+                (tag["name"], tag["name"]),
+            )]
+            if not ids:
+                return {"tag": tag, "booking": None}
+            result = intake.sync_rows(conn, ids, **_booking_config(config))
+    return {"tag": tag, "booking": result.as_dict()}
+
+
+def _renames(stored: str, requested: Any) -> bool:
+    """Whether a requested name is a valid one other than the stored one. An
+    invalid one is not, so the store refuses it without waiting on the lock."""
+    try:
+        return validate_tag_name(requested) != stored
+    except ValueError:
+        return False
 
 
 def household_mappings(ctx, pairs: list[str]) -> list[dict]:
