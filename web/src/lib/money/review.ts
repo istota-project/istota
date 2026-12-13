@@ -5,10 +5,12 @@ import type {
   ImportedTransaction,
   ResetPreviewLedger,
   ReviewFlag,
+  RuleAction,
+  RuleCondition,
   SourceChangeReason,
   TransactionRule,
 } from './api';
-import { DEFAULT_PRIORITY } from './rules';
+import { DEFAULT_PRIORITY, MIN_PRIORITY } from './rules';
 
 /**
  * A review group is a flag, except `replaced`: the possible duplicates that
@@ -336,13 +338,27 @@ export function sourceChangeReasons(row: ImportedTransaction): string[] {
 }
 
 /**
- * A new rule drawn from a reviewed row, for "Always do this": the model's
- * keyword (else the description) as the match, and the row's payee, category
- * and tags as what the rule sets. The editor opens it as a new rule, so
- * nothing here is saved until the user saves it.
+ * What a rule drawn from a row matches on. The source's payee when it is not
+ * just the description again (Monarch's merchant, which a card statement such
+ * as "POS PURCHASE 03/14 #4417" does not contain), else the model's keyword,
+ * else the whole description.
+ */
+function draftCondition(row: ImportedTransaction): RuleCondition {
+  // Untrimmed: `iexact` compares the stored value as it is.
+  const srcPayee = row.src_payee ?? '';
+  if (srcPayee.trim() && srcPayee.toLowerCase() !== row.description.toLowerCase()) {
+    return { field: 'payee', op: 'iexact', value: srcPayee };
+  }
+  const keyword = (row.model?.keyword || row.description).trim();
+  return { field: 'description', op: 'contains', value: keyword };
+}
+
+/**
+ * A new rule drawn from a reviewed row, for "Always do this": `draftCondition`
+ * as the match, and the row's payee, category and tags as what the rule sets.
+ * The editor opens it, so nothing here is saved until the user saves it.
  */
 export function ruleDraftFromRow(row: ImportedTransaction): TransactionRule {
-  const keyword = (row.model?.keyword || row.description).trim();
   const actions: TransactionRule['actions'] = [];
   const payee = row.payee ?? row.model?.payee ?? null;
   if (payee) actions.push({ type: 'rename', payee });
@@ -357,9 +373,90 @@ export function ruleDraftFromRow(row: ImportedTransaction): TransactionRule {
     origin: 'user',
     note: '',
     hint: false,
-    conditions: [{ field: 'description', op: 'contains', value: keyword }],
+    conditions: [draftCondition(row)],
     actions,
     created_at: '',
     updated_at: '',
+  };
+}
+
+export interface RuleProposal {
+  mode: 'new' | 'edit';
+  rule: TransactionRule;
+  /** The rule that set the row's category, which a new rule is put ahead of. */
+  decidedBy: TransactionRule | null;
+  /** `decidedBy` still runs first: it is at the lowest priority already. */
+  shadowed: boolean;
+}
+
+/**
+ * The rule that set the row's category: classification fills each slot from
+ * the first matching rule in (priority, id) order, so it is the first of the
+ * row's hits that carries a category action. Read from the rules as they are
+ * now, so a rule edited since the row was classified can be named wrongly; the
+ * editor's preview is what the user checks.
+ */
+function categoryRule(row: ImportedTransaction, rules: TransactionRule[]): TransactionRule | null {
+  const hits = rules
+    .filter((r) => row.rule_ids.includes(r.id) && r.actions.some((a) => a.type === 'category'))
+    .sort((a, b) => a.priority - b.priority || a.id - b.id);
+  return hits[0] ?? null;
+}
+
+function sameMatch(a: TransactionRule, b: TransactionRule): boolean {
+  return a.source === b.source && JSON.stringify(a.conditions) === JSON.stringify(b.conditions);
+}
+
+/**
+ * The deciding rule's actions changed the way the row was: its category, its
+ * rename where it already renames (a row's payee may be another rule's rename),
+ * and the row's tags added to what it tags.
+ */
+function mergedActions(rule: TransactionRule, draft: TransactionRule): RuleAction[] {
+  const category = draft.actions.find((a) => a.type === 'category');
+  const rename = draft.actions.find((a) => a.type === 'rename');
+  const tags = draft.actions.find((a) => a.type === 'tags');
+  const out: RuleAction[] = rule.actions.map((a) => {
+    if (a.type === 'category' && category) return category;
+    if (a.type === 'rename' && rename) return rename;
+    if (a.type === 'tags' && tags?.type === 'tags') {
+      return { type: 'tags', add: [...new Set([...a.add, ...tags.add])] };
+    }
+    return a;
+  });
+  if (category && !out.some((a) => a.type === 'category')) out.push(category);
+  if (tags && !out.some((a) => a.type === 'tags')) out.push(tags);
+  return out;
+}
+
+/**
+ * What "Always do this" opens for a row. A rule whose category another rule
+ * set would lose to that rule (first fill wins), so: when the deciding rule
+ * matches exactly as the draft would, edit it rather than add a second copy;
+ * when it matches some other way (a category map, a wider keyword), put the new
+ * rule just ahead of it rather than change what it does to every other row.
+ * A deciding rule at the lowest priority leaves no room ahead: the new rule
+ * goes in at that priority with `shadowed` set, and the caller says so.
+ */
+export function ruleProposal(row: ImportedTransaction, rules: TransactionRule[]): RuleProposal {
+  const draft = ruleDraftFromRow(row);
+  const decidedBy = categoryRule(row, rules);
+  if (!decidedBy) return { mode: 'new', rule: draft, decidedBy: null, shadowed: false };
+  if (sameMatch(decidedBy, draft)) {
+    return {
+      mode: 'edit',
+      rule: { ...decidedBy, actions: mergedActions(decidedBy, draft) },
+      decidedBy,
+      shadowed: false,
+    };
+  }
+  if (decidedBy.priority <= MIN_PRIORITY) {
+    return { mode: 'new', rule: { ...draft, priority: MIN_PRIORITY }, decidedBy, shadowed: true };
+  }
+  return {
+    mode: 'new',
+    rule: { ...draft, priority: decidedBy.priority - 1 },
+    decidedBy,
+    shadowed: false,
   };
 }

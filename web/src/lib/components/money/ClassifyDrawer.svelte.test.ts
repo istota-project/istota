@@ -230,6 +230,76 @@ describe('ClassifyDrawer', () => {
     });
   });
 
+  it('saves a category change and hands the saved row on to make a rule', async () => {
+    const saved = importedRow({ ...ROW, category_id: 12, class_method: 'user' });
+    vi.mocked(reclassifyImportedTransaction).mockResolvedValue({
+      status: 'ok',
+      transaction: saved,
+      booking: NO_BOOKING,
+    });
+    const onMakeRule = vi.fn();
+    render(ClassifyDrawer, {
+      transaction: ROW,
+      categories: REVIEW_CATEGORIES,
+      tags: REVIEW_TAGS,
+      ledgers: ['main'],
+      onSaved,
+      onCancel,
+      onMakeRule,
+    });
+    const dialog = screen.getByRole('dialog', { name: 'Classify transaction' });
+    expect(within(dialog).getByRole('button', { name: 'Make a rule…' })).toBeTruthy();
+    await pickCategory(dialog, 'soft', 'Business › Software');
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Save and make a rule…' }));
+    await waitFor(() => expect(onMakeRule).toHaveBeenCalledWith(saved, true));
+    expect(reclassifyImportedTransaction).toHaveBeenCalledWith(41, { category_id: 12 });
+    expect(onSaved).not.toHaveBeenCalled();
+  });
+
+  it('makes a rule from the row as it is when nothing was changed', async () => {
+    const onMakeRule = vi.fn();
+    render(ClassifyDrawer, {
+      transaction: ROW,
+      categories: REVIEW_CATEGORIES,
+      tags: REVIEW_TAGS,
+      ledgers: ['main'],
+      onSaved,
+      onCancel,
+      onMakeRule,
+    });
+    await fireEvent.click(screen.getByRole('button', { name: 'Make a rule…' }));
+    expect(onMakeRule).toHaveBeenCalledWith(ROW, false);
+    expect(reclassifyImportedTransaction).not.toHaveBeenCalled();
+  });
+
+  it('offers no rule without a caller to take it, or without a category', async () => {
+    const dialog = mount();
+    expect(within(dialog).queryByRole('button', { name: /make a rule/i })).toBeNull();
+    cleanup();
+    render(ClassifyDrawer, {
+      transaction: importedRow({ ...ROW, category_id: null, category_label: null }),
+      categories: REVIEW_CATEGORIES,
+      tags: REVIEW_TAGS,
+      ledgers: ['main'],
+      onSaved,
+      onCancel,
+      onMakeRule: vi.fn(),
+    });
+    expect(screen.queryByRole('button', { name: /make a rule/i })).toBeNull();
+  });
+
+  it("shows the source's payee as what an empty Payee books", () => {
+    render(ClassifyDrawer, {
+      transaction: importedRow({ ...ROW, payee: null, src_payee: 'Codehost' }),
+      categories: REVIEW_CATEGORIES,
+      tags: REVIEW_TAGS,
+      ledgers: ['main'],
+      onSaved,
+      onCancel,
+    });
+    expect(screen.getByLabelText(/Payee/).getAttribute('placeholder')).toBe('Codehost');
+  });
+
   it('keeps a ledger out of the preview when it is not to be booked there', async () => {
     const dialog = mount();
     await within(dialog).findByText(/Expenses:Food:Groceries/);

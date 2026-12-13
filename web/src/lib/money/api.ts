@@ -2897,6 +2897,8 @@ export interface ImportedTransaction {
   date: string;
   amount: string;
   description: string;
+  /** The payee the source gave (Monarch's merchant), apart from any rename; may be ''. */
+  src_payee: string;
   src_category: string;
   src_subcategory: string;
   src_type: string;

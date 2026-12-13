@@ -18862,6 +18862,7 @@ const handlers: MockHandler[] = [
         date: day(id * 3),
         amount: amount(id * 7),
         description: `EXAMPLE MERCHANT ${id}`,
+        src_payee: '',
         src_category: 'Food & Dining',
         src_subcategory: 'Groceries',
         src_type: 'expense',

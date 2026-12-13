@@ -46,6 +46,9 @@
    *
    * Shared by the Review page and the transactions list's "Classify…" item. It
    * is a dialog: minot has no side drawer, and the name is the spec's.
+   *
+   * With `onMakeRule`, a second button saves the change and hands the saved row
+   * on, so the caller can open "Always do this" with it (`RuleFromRow`).
    */
   interface Props {
     transaction: ImportedTransaction;
@@ -58,6 +61,11 @@
     onCategoryCreated?: (category: Category) => void;
     /** After Book into wrote: the row as it is now. The dialog stays open. */
     onBooked?: (transaction: ImportedTransaction) => void;
+    /**
+     * After "Make a rule…": the row, and whether the pending edits were saved
+     * first. The dialog is closed.
+     */
+    onMakeRule?: (transaction: ImportedTransaction, saved: boolean) => void;
   }
 
   let {
@@ -69,6 +77,7 @@
     onCancel,
     onCategoryCreated,
     onBooked,
+    onMakeRule,
   }: Props = $props();
 
   const PREVIEW_DELAY_MS = 300;
@@ -84,6 +93,8 @@
   }
 
   const row = untrack(() => transaction);
+  // An empty Payee books the source's payee, else the description
+  // (`intake._build_entry`'s order), so that is what the field shows.
   const draft = createDraft<ClassifyForm>({
     payee: row.payee ?? '',
     category_id: row.category_id,
@@ -118,6 +129,8 @@
   let preview: ReclassifyPreview | null = $state(null);
   let previewFailed = $state(false);
   let booking: string | null = $state(null);
+  let savingForRule = $state(false);
+  let formError = $state('');
   const previews = latest();
 
   const tagOptions = $derived.by((): SelectOption[] =>
@@ -224,8 +237,10 @@
     }
   }
 
-  async function submit() {
+  /** The row as saved, or false for a refusal shown beside its field. */
+  async function save(): Promise<ImportedTransaction | false> {
     errors = {};
+    formError = '';
     try {
       const resp = await reclassifyImportedTransaction(row.id, changes());
       const failed = Object.keys(resp.booking.failed);
@@ -235,7 +250,7 @@
           NOTICE,
         );
       }
-      onSaved(resp.transaction);
+      return resp.transaction;
     } catch (e) {
       const refusal = fieldError(e);
       if (refusal && refusal.field in draft.value) {
@@ -243,6 +258,41 @@
         return false;
       }
       throw e;
+    }
+  }
+
+  // FormModal keeps its own pending state; this one disables the rule button too.
+  let submitting = $state(false);
+
+  async function submit() {
+    submitting = true;
+    try {
+      const saved = await save();
+      if (saved === false) return false;
+      onSaved(saved);
+    } finally {
+      submitting = false;
+    }
+  }
+
+  // Nothing to save means the rule is drawn from the row as it is.
+  async function saveAndMakeRule() {
+    if (!onMakeRule) return;
+    if (!draft.dirty) {
+      open = false;
+      onMakeRule(row, false);
+      return;
+    }
+    savingForRule = true;
+    try {
+      const saved = await save();
+      if (saved === false) return;
+      open = false;
+      onMakeRule(saved, true);
+    } catch (e) {
+      formError = e instanceof Error ? e.message : 'Could not save the classification';
+    } finally {
+      savingForRule = false;
     }
   }
 
@@ -271,8 +321,11 @@
   width="640px"
   submitLabel="Save"
   canSubmit={draft.dirty}
+  busy={savingForRule}
+  error={formError}
   onSubmit={submit}
   {onCancel}
+  extraActions={onMakeRule && draft.value.category_id !== null ? ruleAction : undefined}
 >
   <div class="vstack classify" style:--vstack-gap="var(--space-3)">
     <div class="hstack wrap present" role="group" aria-label="In ledgers">
@@ -294,7 +347,7 @@
       <Input
         bind:value={draft.value.payee}
         autocomplete="off"
-        placeholder={row.description}
+        placeholder={row.src_payee || row.description}
         invalid={!!errors.payee}
       />
     </Field>
@@ -431,6 +484,17 @@
     </section>
   </div>
 </FormModal>
+
+{#snippet ruleAction()}
+  <Button
+    variant="secondary"
+    loading={savingForRule}
+    loadingLabel="Saving…"
+    disabled={savingForRule || submitting || booking !== null}
+    onclick={() => void saveAndMakeRule()}
+    >{draft.dirty ? 'Save and make a rule…' : 'Make a rule…'}</Button
+  >
+{/snippet}
 
 {#if creatingCategory}
   <CategoryForm

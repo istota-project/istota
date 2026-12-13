@@ -19,6 +19,11 @@ vi.mock('$lib/money/api', async (original) => ({
   getTags: vi.fn(),
   getLedgers: vi.fn(),
   previewImportedTransaction: vi.fn(),
+  reclassifyImportedTransaction: vi.fn(),
+  getTransactionRules: vi.fn(),
+  createTransactionRule: vi.fn(),
+  previewTransactionRule: vi.fn(),
+  applyTransactionRule: vi.fn(),
   getInvoiceCandidates: vi.fn(),
   linkInvoicePayment: vi.fn(),
 }));
@@ -29,6 +34,8 @@ vi.mock('@minot/ui/stores/notices', () => ({
 }));
 
 import {
+  applyTransactionRule,
+  createTransactionRule,
   getAccounts,
   getCategories,
   getImportedSummary,
@@ -37,14 +44,22 @@ import {
   getLedgers,
   getTags,
   getTransactions,
+  getTransactionRules,
   linkInvoicePayment,
   previewImportedTransaction,
+  reclassifyImportedTransaction,
+  type TransactionRule,
 } from '$lib/money/api';
 import { selectedAccount, selectedYear, filterText } from '$lib/money/stores/transactions';
 import { selectedLedger } from '$lib/money/stores/ledger';
 import type { User } from '$lib/api';
 import Harness from '$lib/currentUserHarness.test.svelte';
-import { REVIEW_CATEGORIES, REVIEW_TAGS, importedRow } from '$lib/components/money/reviewFixtures';
+import {
+  NO_BOOKING,
+  REVIEW_CATEGORIES,
+  REVIEW_TAGS,
+  importedRow,
+} from '$lib/components/money/reviewFixtures';
 import Layout from './+layout.svelte';
 import Page from './+page.svelte';
 
@@ -164,6 +179,84 @@ describe('transactions review entry points', () => {
     expect(within(dialog).getAllByText(/CORNER GROCER 114/).length).toBeGreaterThan(0);
     expect(within(dialog).getByText('Tags')).toBeTruthy();
     expect(getImportedTransaction).toHaveBeenCalledWith(41);
+  });
+
+  it('saves a new category and makes a rule that runs ahead of the one that set the old', async () => {
+    // A category map from the migration set Groceries; the card statement does
+    // not name the merchant, the source's payee does.
+    const categoryMap = {
+      id: 7,
+      name: '',
+      source: '',
+      priority: 50,
+      enabled: true,
+      origin: 'migrated',
+      note: '',
+      hint: false,
+      conditions: [{ field: 'category', op: 'iexact', value: 'Groceries' }],
+      actions: [{ type: 'category', category_id: 1 }],
+      created_at: '',
+      updated_at: '',
+    } as TransactionRule;
+    const row = importedRow({
+      id: 41,
+      source: 'monarch-api',
+      description: 'POS PURCHASE 03/14 #4417',
+      src_payee: 'Corner Grocer',
+      category_id: 1,
+      category_label: 'Food › Groceries',
+      rule_ids: [7],
+    });
+    vi.mocked(getImportedTransaction).mockResolvedValue({ status: 'ok', transaction: row });
+    const saved = importedRow({ ...row, category_id: 12, class_method: 'user' });
+    vi.mocked(reclassifyImportedTransaction).mockResolvedValue({
+      status: 'ok',
+      transaction: saved,
+      booking: NO_BOOKING,
+    });
+    vi.mocked(getTransactionRules).mockResolvedValue({
+      status: 'ok',
+      rules: [categoryMap],
+    } as never);
+    vi.mocked(createTransactionRule).mockResolvedValue({
+      status: 'ok',
+      rule: { ...categoryMap, id: 80, priority: 49 },
+    });
+    vi.mocked(applyTransactionRule).mockResolvedValue({
+      status: 'ok',
+      rule_id: 80,
+      dry_run: true,
+      in_scope: 0,
+      changed: 0,
+      changes: [],
+      booking: null,
+    });
+    mount();
+    await openRowMenu('Corner Grocer');
+    await fireEvent.click(await screen.findByRole('menuitem', { name: 'Edit transaction' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Classify transaction' });
+    expect(within(dialog).getByLabelText(/Payee/).getAttribute('placeholder')).toBe(
+      'Corner Grocer',
+    );
+    const category = within(dialog).getByRole('combobox', { name: /^Category/ });
+    await fireEvent.focus(category);
+    await fireEvent.input(category, { target: { value: 'soft' } });
+    await fireEvent.mouseDown(await screen.findByRole('option', { name: 'Business › Software' }));
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Save and make a rule…' }));
+
+    const editor = await screen.findByRole('dialog', { name: 'New transaction rule' });
+    expect(reclassifyImportedTransaction).toHaveBeenCalledWith(41, { category_id: 12 });
+    await fireEvent.click(within(editor).getByRole('button', { name: 'Save rule' }));
+    await waitFor(() => expect(createTransactionRule).toHaveBeenCalled());
+    const sent = vi.mocked(createTransactionRule).mock.calls[0][0];
+    expect(sent.source).toBe('monarch-api');
+    expect(sent.priority).toBe(49);
+    expect(sent.conditions).toEqual([{ field: 'payee', op: 'iexact', value: 'Corner Grocer' }]);
+    expect(sent.actions).toContainEqual({ type: 'category', category_id: 12 });
+    await waitFor(() => expect(applyTransactionRule).toHaveBeenCalledWith(80, { dryRun: true }));
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog', { name: 'New transaction rule' })).toBeNull(),
+    );
   });
 
   it('keeps the ledger entry edit as its own item on an imported entry', async () => {
