@@ -3055,14 +3055,26 @@ async def api_config_monarch_put(
 
 
 @router.get("/config/monarch/intake")
-async def api_config_monarch_intake(user_ctx: UserContext = Depends(get_user_config)):
-    """Which path Monarch syncs take, the category conversion's state, and how
-    far the backfill has come."""
+async def api_config_monarch_intake(
+    request: Request,
+    user: dict = Depends(require_auth),
+    user_ctx: UserContext = Depends(get_user_config),
+):
+    """Which path Monarch syncs take, whether a Monarch session is stored, the
+    category conversion's state, and how far the backfill has come."""
+    from istota.credentials.store import secret_exists
     from istota.money import config_store, monarch_intake
 
+    framework = _framework_config(request)
+
     def state() -> dict:
+        db_path = getattr(framework, "db_path", None)
+        connected = bool(db_path) and secret_exists(
+            db_path, user["username"], "monarch", "session_id",
+        )
         return {
             "intake_mode": config_store.monarch_intake_mode(user_ctx.db_path),
+            "connected": connected,
             "conversion": config_store.monarch_conversion_state(user_ctx.db_path),
             "backfill_through": config_store.get_meta(
                 user_ctx.db_path, monarch_intake.BACKFILL_THROUGH,
@@ -3564,17 +3576,23 @@ async def api_transaction_rules_coverage(
 @router.post("/config/transaction-rules/preview")
 async def api_transaction_rules_preview(
     request: Request,
+    limit: int = Query(10, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+    full: bool = Query(False),
     user_ctx: UserContext = Depends(get_user_config),
     _csrf: None = Depends(verify_origin),
 ):
-    """How many recent rows an unsaved rule's conditions match.
+    """How many rows an unsaved rule's conditions match, with a page of them.
 
-    The rows are the newest of Monarch's synced rows and the transaction
-    store's imported rows together. Takes the rule as the editor holds it.
-    Only ``source`` and ``conditions`` decide a match, so actions are neither
-    required nor checked: the editor previews while the keyword is still
-    being typed. ``enabled`` is ignored too, since the question is what the
-    rule would match. Reads stored rows and writes nothing
+    The rows are Monarch's synced rows and the transaction store's imported
+    rows together. The editor previews on every edit, so by default only the
+    newest rows are read and the answer says it sampled (``sample: true``);
+    ``full=true`` reads every stored row, as the CLI and the skill do.
+    ``limit`` and ``offset`` page the examples. Takes the rule as the editor
+    holds it. Only ``source`` and ``conditions`` decide a match, so actions
+    are neither required nor checked: the editor previews while the keyword
+    is still being typed. ``enabled`` is ignored too, since the question is
+    what the rule would match. Reads stored rows and writes nothing
     (:func:`transactions.rule_preview`, shared with the CLI and the skill).
     """
     from istota.money.core import rules as rule_engine
@@ -3594,7 +3612,7 @@ async def api_transaction_rules_preview(
     try:
         answer = rule_preview(
             user_ctx.db_path, source=source, conditions=body.get("conditions"),
-            ledgers=user_ctx.ledgers,
+            limit=limit, offset=offset, sample=not full, ledgers=user_ctx.ledgers,
         )
     except ValueError as exc:
         return _validation_error(exc)

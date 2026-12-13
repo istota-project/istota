@@ -1362,6 +1362,20 @@ class TestRulePreviewAndCoverage:
         ])
         assert body["matched"] == 1
 
+    def test_preview_pages_its_examples(self, run):
+        """ISSUE-1292: --limit and --offset reach every match, with --since bounding the scan."""
+        argv = ["transaction-rules", "preview", "--source", "",
+                "--when", "description:contains:acme cloud"]
+        body, code = run([*argv, "--limit", "1", "--offset", "1"])
+        assert code == 0, body
+        assert [e["payee"] for e in body["examples"]] == ["ACME CLOUD INC"]
+        assert (body["total"], body["limit"], body["offset"], body["sample"]) == (2, 1, 1, False)
+        body, _ = run([*argv, "--since", "2026-07-02"])
+        assert (body["matched"], body["scanned"]) == (1, 2)
+        body, code = run([*argv, "--since", "July"])
+        assert code == 1
+        assert "--since" in body["error"]
+
     def test_preview_names_a_bad_clause_by_position_without_its_value(self, run):
         body, code = run([
             "transaction-rules", "preview", "--source", "",
@@ -1820,7 +1834,37 @@ class TestImportAndReview:
         body, code = run("import-file", str(export))
         assert code == 0
         assert [r["description"] for r in body["preview"]["rows"]] == ["Unlisted Vendor"]
-        assert body["preview"]["rows_omitted"] == 0
+        assert (body["preview"]["total"], body["preview"]["offset"]) == (1, 0)
+        assert self._stored(ctx) == []
+
+    def test_the_preview_pages_through_every_staged_row(self, ctx, tmp_path, run):
+        """ISSUE-1292: rows past the first page are reachable with --offset."""
+        from istota.money import config_store
+        from tests.money.fullview_export import Row, write_fullview_csv
+
+        config_store.create_import_account(
+            ctx.db_path, source="fidelity-fullview-csv", source_account=self.EVERYDAY,
+            ledgers={"household": "Liabilities:Example:Everyday"},
+        )
+        names = [f"Vendor {n}" for n in range(1, 6)]
+        workspace = tmp_path / "mount" / "Users" / "alice"
+        workspace.mkdir(parents=True)
+        export = write_fullview_csv(
+            workspace / "Five.csv",
+            [Row(name, f"Dec-0{n}-2026", "Uncharted", "Nothing Known", "EXPENSE",
+                 self.EVERYDAY, f"-{n}.00") for n, name in enumerate(names, start=1)],
+        )
+        seen = []
+        for offset in (0, 2, 4, 6):
+            body, code = run("import-file", str(export), "--limit", "2", "--offset", str(offset))
+            assert code == 0, body
+            preview = body["preview"]
+            assert (preview["total"], preview["limit"], preview["offset"]) == (5, 2, offset)
+            seen += [r["description"] for r in preview["rows"]]
+        assert sorted(seen) == names
+        assert len(seen) == len(set(seen))
+        body, _ = run("import-file", str(export), "--limit", "0")
+        assert (body["preview"]["limit"], len(body["preview"]["rows"])) == (1, 1)
         assert self._stored(ctx) == []
 
     def test_yes_with_map_imports(self, ctx, export, run):

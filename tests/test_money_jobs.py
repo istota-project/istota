@@ -95,6 +95,16 @@ def _make_app_config(
     )
 
 
+def _store_monarch_session(framework_db: Path, user_id: str) -> None:
+    import sqlite3
+    with sqlite3.connect(framework_db) as conn:
+        conn.execute(
+            "INSERT INTO secrets(user_id, service, key, encrypted_value) "
+            "VALUES (?, 'monarch', 'session_id', x'00')",
+            (user_id,),
+        )
+
+
 # ---------------------------------------------------------------------------
 # jobs_for_user — pure logic
 # ---------------------------------------------------------------------------
@@ -124,6 +134,21 @@ class TestJobsForUser:
         jobs = jobs_for_user(uctx, "alice")
         assert jobs == []
 
+    def test_store_user_with_a_monarch_session_gets_run_scheduled(self, tmp_path):
+        uctx = _make_user_context(tmp_path, with_invoicing=False, with_monarch=False)
+        framework = tmp_path / "istota.db"
+        db.init_db(framework)
+        _store_monarch_session(framework, "alice")
+        jobs = jobs_for_user(uctx, "alice", framework)
+        assert [j["name"] for j in jobs] == [f"{MODULE_PREFIX}run_scheduled"]
+
+    def test_store_user_without_a_monarch_session_gets_nothing(self, tmp_path):
+        uctx = _make_user_context(tmp_path, with_invoicing=False, with_monarch=False)
+        framework = tmp_path / "istota.db"
+        db.init_db(framework)
+        _store_monarch_session(framework, "bob")
+        assert jobs_for_user(uctx, "alice", framework) == []
+
     def test_dispatch_shape_is_skill_task(self, tmp_path):
         """Phase 1.3: jobs are skill-tasks, not shell command-tasks."""
         import json
@@ -152,6 +177,18 @@ class TestSyncMoneyModuleJobs:
             ("alice",),
         ).fetchall()
         names = [r[0] for r in rows]
+        assert names == [f"{MODULE_PREFIX}run_scheduled"]
+
+    def test_seeds_run_scheduled_for_a_store_user_with_no_profile(self, tmp_path):
+        mount = tmp_path / "mount"
+        _make_workspace(mount, "alice", with_invoicing=False, with_monarch=False)
+        app_config = _make_app_config(tmp_path, ["alice"], mount=mount)
+        conn = _conn(tmp_path)
+        _store_monarch_session(app_config.db_path, "alice")
+        _sync_money_module_jobs(conn, app_config)
+        names = [r[0] for r in conn.execute(
+            "SELECT name FROM scheduled_jobs WHERE user_id = ?", ("alice",),
+        )]
         assert names == [f"{MODULE_PREFIX}run_scheduled"]
 
     def test_user_with_module_disabled_has_no_module_jobs(self, tmp_path):

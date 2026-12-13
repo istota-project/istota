@@ -112,6 +112,10 @@ beforeEach(() => {
     status: 'ok',
     matched: 3,
     scanned: 500,
+    sample: true,
+    total: 3,
+    offset: 0,
+    limit: 10,
     examples: [],
   });
 });
@@ -256,6 +260,10 @@ describe('TransactionRuleEditor', () => {
       status: 'ok',
       matched: 0,
       scanned: 0,
+      sample: true,
+      total: 0,
+      offset: 0,
+      limit: 10,
       examples: [],
     });
     mount();

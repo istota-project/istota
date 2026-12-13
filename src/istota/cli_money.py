@@ -1893,12 +1893,12 @@ def _add_rules(sub) -> None:
     rule_clauses.add_test_arguments(test)
 
     pv = s.add_parser(
-        "preview", help="How many recent imported rows these conditions match, with examples",
+        "preview", help="How many stored rows these conditions match, with a page of them",
     )
     pv.add_argument("--user", "-u", required=True)
     pv.add_argument("--source", required=True,
                     help="Importer name, e.g. monarch-api; '' is any source")
-    rule_clauses.add_when_argument(pv)
+    rule_clauses.add_preview_arguments(pv)
 
     cov = s.add_parser(
         "coverage", help="The source values recent imports carried, and what each posted to",
@@ -1962,7 +1962,8 @@ def _rules_dispatch(args, istota_config) -> int:
 
     if a == "preview":
         answer = rule_clauses.preview_rule(
-            ctx.db_path, source=args.source, when=args.when, ledgers=ctx.ledgers,
+            ctx.db_path, source=args.source, when=args.when,
+            limit=args.limit, offset=args.offset, since=args.since, ledgers=ctx.ledgers,
         )
         print(json.dumps({"status": "ok", **answer}, indent=2, ensure_ascii=False))
         return 0

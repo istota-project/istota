@@ -1327,7 +1327,7 @@ class TestDebugMonarchCommand:
 
     def _run(
         self, tmp_path, *, session_id="SID-x", csrftoken="CSRF-y",
-        with_creds=True,
+        with_creds=True, with_profile=True,
     ):
         import tomllib
 
@@ -1340,7 +1340,7 @@ class TestDebugMonarchCommand:
         toml_text = (
             "[monarch]\n\n"
             "[monarch.sync]\nlookback_days = 7\n\n"
-            '[monarch.profiles.default]\nledger = "default"\n'
+            + ('[monarch.profiles.default]\nledger = "default"\n' if with_profile else "")
         )
         config_store.save_monarch(
             db_path,
@@ -1368,6 +1368,13 @@ class TestDebugMonarchCommand:
             "status": "ok", "auth_ok": True,
             "who": {"id": "u-1", "email": "bob@example.com"},
         }
+
+    def test_checks_a_store_user_with_no_profile(self, monkeypatch, tmp_path):
+        _install_fake_session(monkeypatch, body=json.dumps({
+            "data": {"me": {"id": "u-1", "email": "bob@example.com"}},
+        }))
+        result = self._run(tmp_path, with_profile=False)
+        assert json.loads(result.output)["auth_ok"] is True, result.output
 
     def test_returns_error_envelope_on_403(self, monkeypatch, tmp_path):
         _install_fake_session(

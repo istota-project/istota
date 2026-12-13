@@ -370,12 +370,10 @@ class TestThroughIntakeOps:
         assert answer["changed"] == 2
         assert answer["booking"]["replaced"] == 2
 
-    @pytest.mark.parametrize("field,kwargs", [
-        ("limit", {"limit": 0}), ("limit", {"limit": 501}), ("offset", {"offset": -1}),
-        ("limit", {"limit": True}),
+    @pytest.mark.parametrize("kwargs,page", [
+        ({"limit": 0}, (1, 0)), ({"limit": 501}, (500, 0)), ({"offset": -1}, (100, 0)),
     ])
-    def test_a_bad_page_is_refused(self, db_path, field, kwargs):
+    def test_a_page_out_of_bounds_is_clamped_as_every_intake_list_is(self, db_path, kwargs, page):
         rule = tag_rule(db_path)
-        with pytest.raises(ValueError) as exc:
-            intake_ops.apply_rule(ops_ctx(db_path), rule["id"], dry_run=True, **kwargs)
-        assert getattr(exc.value, "field", None) == field
+        answer = intake_ops.apply_rule(ops_ctx(db_path), rule["id"], dry_run=True, **kwargs)
+        assert (answer["limit"], answer["offset"]) == page

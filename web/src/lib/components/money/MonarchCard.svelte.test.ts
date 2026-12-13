@@ -57,6 +57,7 @@ const PROFILES: MonarchProfile[] = [
 const PROFILES_PATH: MonarchIntakeState = {
   status: 'ok',
   intake_mode: 'profiles',
+  connected: true,
   conversion: { applied: false, convertible: 3 },
   backfill_through: null,
 };
@@ -64,6 +65,7 @@ const PROFILES_PATH: MonarchIntakeState = {
 const STORE_PATH: MonarchIntakeState = {
   status: 'ok',
   intake_mode: 'store',
+  connected: true,
   conversion: { applied: true, convertible: 0 },
   backfill_through: '2025-06-30',
 };
@@ -141,6 +143,20 @@ describe('MonarchCard', () => {
     expect(new URL(link.getAttribute('href') ?? '', 'http://localhost').pathname).toBe(
       '/money/settings/ledgers/monarch',
     );
+  });
+
+  it('points a new user on the store at Connections until Monarch is connected', async () => {
+    vi.mocked(getMonarchIntake).mockResolvedValue({
+      ...STORE_PATH,
+      connected: false,
+      backfill_through: null,
+    });
+    vi.mocked(getMonarchProfiles).mockResolvedValue({ status: 'ok', profiles: [] });
+    render(MonarchCard);
+    const link = await screen.findByRole('link', { name: 'Connect Monarch' });
+    expect(link.getAttribute('href')).toMatch(/\/money\/settings$/);
+    expect(screen.queryByText(/syncs into the transaction store/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Add profile' })).toBeNull();
   });
 
   it('shows the store path with the old profiles collapsed, and no way to add one', async () => {

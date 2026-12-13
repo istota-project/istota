@@ -55,6 +55,32 @@ def _normalize(payloads: list[dict]) -> tuple[list, int, int]:
     return rows, pending, unparseable
 
 
+def _account_pairs(payloads: list[dict]) -> list[tuple[str, str]]:
+    """`(Monarch account id, display name)` for every account the payloads name."""
+    pairs = set()
+    for payload in payloads:
+        account = payload.get("account") or {}
+        account_id = account.get("id")
+        if account_id:
+            pairs.add((str(account_id), str(account.get("displayName") or "")))
+    return sorted(pairs)
+
+
+def _take_store_intake(ctx, payloads: list[dict]) -> str:
+    """`config_store.record_store_intake` for a sync about to store `payloads`."""
+    outcome = config_store.record_store_intake(ctx.db_path, _account_pairs(payloads))
+    if outcome == "refused":
+        logger.info("money_monarch_store_sync_skipped reason=intake_mode")
+    return outcome
+
+
+_REFUSED = {
+    "status": "skipped", "reason": "intake_mode",
+    "error": "A Monarch profile was added before the first store sync, so Monarch "
+             "syncs through the profiles; nothing was stored.",
+}
+
+
 def _fetch(ctx) -> tuple[list[dict], int]:
     """Monarch's rows over the lookback window, and the lookback in days."""
     from istota.money.core import transactions
@@ -211,6 +237,18 @@ def _sync(ctx, *, dry_run: bool) -> dict:
     if dry_run:
         return _dry_run(ctx, config, rows, pending, unparseable, len(payloads))
 
+    # Before anything is stored: the first sync settles the account rules, so
+    # its own rows are classified by them, and a profile added during the
+    # fetch stops it rather than leaving the store and the legacy sync both on.
+    outcome = _take_store_intake(ctx, payloads)
+    if outcome == "refused":
+        return dict(_REFUSED)
+    if outcome == "written":
+        try:
+            config = intake_ops.load_config(ctx)
+        except Exception as exc:  # noqa: BLE001 - as the load above
+            logger.warning("money_monarch_store_config_failed error=%s", type(exc).__name__)
+            return {"status": "error", "error": f"Could not load the money config: {exc}"}
     model_pass = intake_ops.classifier_on(getattr(ctx, "framework_config", None))
     try:
         with get_db(ctx.db_path) as conn:
@@ -374,13 +412,18 @@ def _proposal(
 
 
 def _default_household(ctx, settings: list[dict], profile_ledgers=()) -> str | None:
-    """The ledger an `all` route names (not a profile's), else one named household."""
+    """The ledger an `all` route names (not a profile's), else one named household,
+    else the ledger the routes send everything to (`intake.household_ledger`)."""
     names = [entry["name"].lower() for entry in ctx.ledgers]
     for route in settings:
         ledger = route["ledger"]
         if route["takes"] == "all" and ledger in names and ledger not in profile_ledgers:
             return ledger
-    return "household" if "household" in names else None
+    if "household" in names:
+        return "household"
+    ordered = config_store.order_ledgers(ctx.db_path, list(ctx.ledgers))
+    fallback = intake.household_ledger(settings, ordered)
+    return fallback if fallback is not None and fallback not in profile_ledgers else None
 
 
 def propose_import_accounts(
@@ -806,6 +849,8 @@ def backfill(ctx, *, since, until=None, today: date | None = None) -> dict:
             return {**result, "status": "stopped", "reason": "fetch_failed",
                     "error": f"stopped at {label}: {type(exc).__name__}: {exc}"}
         rows, pending, _unparseable = _normalize(payloads)
+        if _take_store_intake(ctx, payloads) == "refused":
+            return {**result, **_REFUSED, "status": "stopped"}
         try:
             with intake_ops.import_lock(ctx.db_path):
                 config = intake_ops.load_config(ctx)

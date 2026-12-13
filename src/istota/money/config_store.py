@@ -31,6 +31,7 @@ import os
 import re
 import sqlite3
 import time
+from collections.abc import Iterable
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -3168,16 +3169,68 @@ def set_monarch_sync(db_path: Path | str, **fields: Any) -> dict:
 
 # `profiles`: the legacy sync books each profile's ledger straight from Monarch.
 # `store`: Monarch feeds the transaction store (`money/monarch_intake.py`).
-# Only the switch writes `store`, and nothing writes `profiles` back.
+# The switch and a store sync write `store`, and nothing writes `profiles` back.
 INTAKE_MODES = ("profiles", "store")
 
 
+def _intake_mode(conn: sqlite3.Connection) -> str:
+    """The stored mode, else the one this database starts in.
+
+    A database with no Monarch profile and nothing the legacy sync booked
+    starts in `store`, so a new user never meets the profiles; one with either
+    stays on `profiles` until the switch. This decides which sync runs. The
+    write guards read `_store_mode`, which is true only once the first store
+    sync writes `store` down (`record_store_intake`); until then a profile
+    still takes the user back to the legacy sync.
+    """
+    mode = _kv_get(conn, "monarch_settings", "intake_mode")
+    if mode in INTAKE_MODES:
+        return mode
+    profile = conn.execute(
+        "SELECT 1 FROM monarch_profiles WHERE id != ? LIMIT 1", (GLOBAL_PROFILE_ID,),
+    ).fetchone()
+    if profile is not None:
+        return "profiles"
+    if _has_table(conn, "monarch_synced_transactions") and conn.execute(
+        "SELECT 1 FROM monarch_synced_transactions LIMIT 1",
+    ).fetchone() is not None:
+        return "profiles"
+    return "store"
+
+
 def monarch_intake_mode(db_path: Path | str) -> str:
-    """Which path a Monarch sync takes for this user; `profiles` unless switched."""
+    """Which path a Monarch sync takes for this user (`_intake_mode`)."""
     init_db(db_path)
     with _connect(db_path) as conn:
-        mode = _kv_get(conn, "monarch_settings", "intake_mode")
-    return mode if mode in INTAKE_MODES else "profiles"
+        return _intake_mode(conn)
+
+
+def record_store_intake(
+    db_path: Path | str, accounts: Iterable[tuple[str, str]] = (),
+) -> str:
+    """Write `store` down for a database that starts in it, before a store sync
+    stores anything.
+
+    Answers `written` (this call wrote it), `stored` (it was already) or
+    `refused` (the database does not start in `store`: a profile or a legacy
+    booking arrived since the caller looked, and the store must not book).
+    A write settles the account rules in the same transaction, as the switch
+    does, with `accounts` (the fetch's `(id, name)` pairs) among the known
+    ids, so a display name saved before the first sync resolves in time for
+    that sync's own rows.
+    """
+    init_db(db_path)
+    with _connect(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        stored = _kv_get(conn, "monarch_settings", "intake_mode")
+        if stored == "store":
+            return "stored"
+        if stored in INTAKE_MODES or _intake_mode(conn) != "store":
+            return "refused"
+        _kv_set(conn, "monarch_settings", "intake_mode", "store")
+        if _rules_v2_migrated(conn):
+            _settle_store_account_rules(conn, accounts)
+        return "written"
 
 
 def _upsert_profile_row(
@@ -3443,7 +3496,7 @@ def delete_monarch_profile(db_path: Path | str, name: str) -> bool:
             "DELETE FROM monarch_profiles WHERE name = ? AND id != ?",
             (name, GLOBAL_PROFILE_ID),
         )
-        if _kv_get(conn, "monarch_settings", "intake_mode") == "store":
+        if _store_mode(conn):
             return cur.rowcount > 0
         ledger = row["ledger"] or ""
         still_used = conn.execute(
@@ -8536,19 +8589,24 @@ class AccountMapRetiredError(ValueError):
 
 
 def _store_mode(conn: sqlite3.Connection) -> bool:
+    """Whether `store` is written down. The write guards read this rather than
+    `_intake_mode`, which a profile written mid-save would change under them."""
     return _kv_get(conn, "monarch_settings", "intake_mode") == "store"
 
 
-def _monarch_account_ids(conn: sqlite3.Connection) -> tuple[set[str], dict[str, set[str]]]:
+def _monarch_account_ids(
+    conn: sqlite3.Connection, accounts: Iterable[tuple[str, str]] = (),
+) -> tuple[set[str], dict[str, set[str]]]:
     """Every Monarch account id this store knows, and the ids each name has had.
 
-    From the import accounts (a label is the name when it was mapped) and the
-    stored rows' payloads, so the name Monarch shows now resolves as well as an
+    From the import accounts (a label is the name when it was mapped), the
+    stored rows' payloads and `accounts`, `(id, name)` pairs a fetch not yet
+    stored returned, so the name Monarch shows now resolves as well as an
     older one. Names are keyed casefolded.
     """
     ids: set[str] = set()
     by_name: dict[str, set[str]] = {}
-    pairs = [
+    pairs = list(accounts) + [
         (row["source_account"], row["label"])
         for row in conn.execute(
             "SELECT source_account, label FROM import_accounts WHERE source = ?",
@@ -8606,6 +8664,7 @@ def _resolve_monarch_account(
 
 def _account_conditions_as_ids(
     conn: sqlite3.Connection, conditions: list, *, strict: bool, field: str | None = None,
+    accounts: Iterable[tuple[str, str]] = (),
 ) -> list:
     """`conditions` with each `exact`/`iexact` account display name as its id.
 
@@ -8620,7 +8679,7 @@ def _account_conditions_as_ids(
             and condition.get("op") in _RESOLVED_ACCOUNT_OPS
         ):
             if known is None:
-                known = _monarch_account_ids(conn)
+                known = _monarch_account_ids(conn, accounts)
             resolved = _resolve_monarch_account(
                 value, known, field or f"conditions[{index}].value", strict=strict,
             )
@@ -8679,9 +8738,11 @@ def _refuse_name_keyed_account_map(conn: sqlite3.Connection, keys) -> None:
         raise AccountMapRetiredError()
 
 
-def _name_keyed_account_rules(conn: sqlite3.Connection) -> list[dict]:
+def _name_keyed_account_rules(
+    conn: sqlite3.Connection, accounts: Iterable[tuple[str, str]] = (),
+) -> list[dict]:
     """The account-map rules no store row can match: keyed on anything but an id."""
-    ids, _ = _monarch_account_ids(conn)
+    ids, _ = _monarch_account_ids(conn, accounts)
     return [
         view for view in _v2_map_rules(conn)
         if view["source"] == _MAP_SOURCE
@@ -8690,14 +8751,16 @@ def _name_keyed_account_rules(conn: sqlite3.Connection) -> list[dict]:
     ]
 
 
-def _account_rules_to_resolve(conn: sqlite3.Connection) -> list[tuple[dict, list]]:
+def _account_rules_to_resolve(
+    conn: sqlite3.Connection, accounts: Iterable[tuple[str, str]] = (),
+) -> list[tuple[dict, list]]:
     """Each stored `monarch-api` rule naming an account by display name that
     resolves, with its conditions as ids, leaving out what the switch retires.
 
     A rule that books a contra account is left as it is: resolved, it would
     start to beat the import account's contra for that account's rows.
     """
-    retired = {view["id"] for view in _name_keyed_account_rules(conn)}
+    retired = {view["id"] for view in _name_keyed_account_rules(conn, accounts)}
     out = []
     for row in conn.execute(
         "SELECT * FROM transaction_rules_v2 WHERE source = ? ORDER BY id", (_MAP_SOURCE,),
@@ -8708,7 +8771,9 @@ def _account_rules_to_resolve(conn: sqlite3.Connection) -> list[tuple[dict, list
             for a in rule["actions"]
         ):
             continue
-        conditions = _account_conditions_as_ids(conn, rule["conditions"], strict=False)
+        conditions = _account_conditions_as_ids(
+            conn, rule["conditions"], strict=False, accounts=accounts,
+        )
         if conditions != rule["conditions"]:
             out.append((rule, conditions))
     return out
@@ -8743,15 +8808,20 @@ def _append_meta_list(conn: sqlite3.Connection, key: str, items: list) -> None:
     )
 
 
-def _settle_store_account_rules(conn: sqlite3.Connection) -> dict:
+def _settle_store_account_rules(
+    conn: sqlite3.Connection, accounts: Iterable[tuple[str, str]] = (),
+) -> dict:
     """Retire the account-map rules store mode cannot match, and put every
     other `monarch-api` rule's account display names as ids. Runs once.
 
+    `accounts` are `(id, name)` pairs a fetch returned that nothing stores
+    yet, for the first store sync, which settles before its rows land.
     Each rule is kept whole in `schema_meta` as it was, so one can be put back
     by hand. Once only, because the known ids move: an id-keyed rule live
     today would look name-keyed to a later pass after its import account went.
     """
-    dead = sorted({view["id"] for view in _name_keyed_account_rules(conn)})
+    accounts = list(accounts)
+    dead = sorted({view["id"] for view in _name_keyed_account_rules(conn, accounts)})
     if dead:
         _append_meta_list(conn, _ACCOUNT_RULES_RETIRED, [
             rule for rule_id in dead if (rule := _fetch_rule_v2(conn, rule_id))
@@ -8759,7 +8829,7 @@ def _settle_store_account_rules(conn: sqlite3.Connection) -> dict:
         conn.executemany(
             "DELETE FROM transaction_rules_v2 WHERE id = ?", [(rule_id,) for rule_id in dead],
         )
-    resolve = _account_rules_to_resolve(conn)
+    resolve = _account_rules_to_resolve(conn, accounts)
     if resolve:
         _append_meta_list(conn, _ACCOUNT_RULES_RESOLVED, [rule for rule, _ in resolve])
         now = _iso_now()
@@ -8979,7 +9049,7 @@ def apply_monarch_switch(
         conn.execute("BEGIN IMMEDIATE")
         if not _rules_v2_migrated(conn):
             raise RulesNotMigratedError()
-        if _kv_get(conn, "monarch_settings", "intake_mode") == "store":
+        if _intake_mode(conn) == "store":
             raise SwitchRefused([{
                 "precondition": "intake_mode",
                 "message": "Monarch already feeds the transaction store",

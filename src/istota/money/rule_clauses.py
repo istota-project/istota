@@ -205,18 +205,54 @@ def write_rule(
 
 
 def preview_rule(
-    db_path: Path | str, *, source: str, when: Sequence[str], ledgers: Sequence = (),
+    db_path: Path | str,
+    *,
+    source: str,
+    when: Sequence[str],
+    limit: int | None = None,
+    offset: int = 0,
+    since: str | None = None,
+    ledgers: Sequence = (),
 ) -> dict:
     """`transactions.rule_preview` over `--when` clauses, for `rules preview`
-    and the skill's `transaction-rules preview`. A refusal names the clause by
-    position, as `write_rule`'s do."""
-    from istota.money.core.transactions import rule_preview
+    and the skill's `transaction-rules preview`, over every stored row in
+    scope. A refusal names the clause by position, as `write_rule`'s do."""
+    from datetime import date
 
+    from istota.money.core.transactions import RULE_PREVIEW_EXAMPLES, rule_preview
+
+    since_date = None
+    if since:
+        try:
+            since_date = date.fromisoformat(since)
+        except ValueError:
+            raise ValueError("--since must be a date, YYYY-MM-DD") from None
     try:
         conditions = [parse_when(text, i) for i, text in enumerate(when)]
-        return rule_preview(db_path, source=source, conditions=conditions, ledgers=ledgers)
+        return rule_preview(
+            db_path, source=source, conditions=conditions,
+            limit=RULE_PREVIEW_EXAMPLES if limit is None else limit,
+            offset=offset, since=since_date, ledgers=ledgers,
+        )
     except ValueError as exc:
         raise ValueError(clause_message(exc, then=False)) from exc
+
+
+def add_preview_arguments(parser: argparse.ArgumentParser) -> None:
+    """`--when` plus the paging flags `preview_rule` takes."""
+    add_when_argument(parser)
+    parser.add_argument(
+        "--limit", type=int, default=None,
+        help="Matches listed per page, at most 500 (default 10)",
+    )
+    parser.add_argument(
+        "--offset", type=int, default=0,
+        help="Matches to skip, to page past the first",
+    )
+    parser.add_argument(
+        "--since", metavar="YYYY-MM-DD",
+        help="Only rows dated on or after this day (default: every stored row)",
+    )
 
 
 def add_when_argument(parser: argparse.ArgumentParser) -> None:

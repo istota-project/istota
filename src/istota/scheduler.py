@@ -10185,7 +10185,7 @@ def _sync_money_module_jobs(conn, app_config: Config) -> None:
         module_name="money",
         module_prefix=MODULE_PREFIX,
         resolve_for_user=resolve_for_user,
-        jobs_for_user=jobs_for_user,
+        jobs_for_user=lambda ctx, user_id: jobs_for_user(ctx, user_id, app_config.db_path),
         user_not_found_exc=UserNotFoundError,
     )
 

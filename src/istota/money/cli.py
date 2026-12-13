@@ -808,6 +808,25 @@ def _run_monarch_sync(
     return result
 
 
+def _monarch_session_present(ctx) -> bool:
+    """A Monarch session to sync with: read into `ctx.secrets`, or stored for
+    the user but unreadable here, so the sync runs and its failure is reported
+    rather than the daily run skipping Monarch without a word."""
+    monarch = (getattr(ctx, "secrets", None) or {}).get("monarch") or {}
+    if monarch.get("session_id"):
+        return True
+    framework_db = getattr(ctx, "framework_db_path", None)
+    user_id = getattr(ctx, "active_user", None)
+    if framework_db is None or not user_id:
+        return False
+    from istota.credentials.store import secret_exists
+
+    try:
+        return secret_exists(framework_db, user_id, "monarch", "session_id")
+    except Exception:  # noqa: BLE001 - no readable framework DB is no session
+        return False
+
+
 def _sync_monarch_ledgers(ctx, dry_run: bool, ledger: str | None) -> dict:
     """Run the Monarch sync itself, across profiles or a single ledger.
 
@@ -1123,7 +1142,10 @@ def debug_monarch(ctx):
         MonarchAuthError, MonarchClient, MonarchCookieAuth,
     )
 
-    if ctx.db_path is None or not config_store.has_monarch_data(ctx.db_path):
+    if ctx.db_path is None or not (
+        config_store.has_monarch_data(ctx.db_path)
+        or config_store.monarch_intake_mode(ctx.db_path) == "store"
+    ):
         _output({
             "status": "error", "auth_ok": False,
             "error": "No monarch config in the DB for this user",
@@ -1757,7 +1779,8 @@ def run_scheduled(ctx, dry_run, skip_monarch, match_invoices, tolerance):
     ``--dry-run``.
 
     Meant to be called periodically by cron. The monarch sync runs first
-    when Monarch profiles are configured in the DB; the invoice scheduler checks each
+    when Monarch is configured: a legacy profile in the DB, or a Monarch
+    session for a user on the store. The invoice scheduler checks each
     client's invoicing schedule and generates invoices when due. Either
     half is optional — users with only one feature configured get only
     that step.
@@ -1779,10 +1802,13 @@ def run_scheduled(ctx, dry_run, skip_monarch, match_invoices, tolerance):
 
     monarch_result: dict | None = None
     # A switched user's profiles are kept but may be deleted; the store sync
-    # does not need them.
+    # does not need them, only a Monarch session to fetch with.
     if not skip_monarch and ctx.db_path and (
         config_store.has_monarch_data(ctx.db_path)
-        or config_store.monarch_intake_mode(ctx.db_path) == "store"
+        or (
+            config_store.monarch_intake_mode(ctx.db_path) == "store"
+            and _monarch_session_present(ctx)
+        )
     ):
         monarch_result = _run_monarch_sync(
             ctx, dry_run=dry_run, ledger=None,

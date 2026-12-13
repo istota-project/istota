@@ -127,13 +127,21 @@ _SUMMARY_KEYS = (
 )
 
 
-def preview_summary(preview: dict, *, rows: int = 0) -> dict:
-    """A preview without its row list, or with the first `rows` of it: what a
-    terminal or a chat reply can carry."""
+def preview_summary(preview: dict, *, rows: int = 0, offset: int = 0) -> dict:
+    """A preview without its row list, or with one page of it: what a terminal
+    or a chat reply can carry.
+
+    With `rows`, the page is `rows` rows from `offset` in the preview's own
+    order (the file's), beside `total`, `offset` and `limit`, so a caller can
+    page through every staged row.
+    """
     out = {key: preview[key] for key in _SUMMARY_KEYS}
     if rows:
-        out["rows"] = preview["rows"][:rows]
-        out["rows_omitted"] = max(0, len(preview["rows"]) - rows)
+        limit, offset = intake.page_bounds(rows, offset)
+        out["rows"] = preview["rows"][offset:offset + limit]
+        out["total"] = len(preview["rows"])
+        out["offset"] = offset
+        out["limit"] = limit
     return out
 
 
@@ -548,15 +556,6 @@ def requeue_for_classifier(ctx, *, framework_config, user_id: str) -> dict:
     return {"requeued": count, "batches": batches, "queued": queued}
 
 
-def _apply_page(value: Any, name: str, *, low: int, high: int | None) -> int:
-    if isinstance(value, bool) or not isinstance(value, int) or value < low or (
-        high is not None and value > high
-    ):
-        bound = f"{low}..{high}" if high is not None else f"{low} or more"
-        raise with_field(ValueError(f"{name} must be a whole number, {bound}"), name)
-    return value
-
-
 def apply_rule(
     ctx,
     rule_id: int,
@@ -576,8 +575,7 @@ def apply_rule(
     for a source the intake does not read) answers with nothing in scope.
     Each ledger the commit rewrites is backed up first by the ledger write.
     """
-    limit = _apply_page(limit, "limit", low=1, high=intake.APPLY_MAX_LIMIT)
-    offset = _apply_page(offset, "offset", low=0, high=None)
+    limit, offset = intake.page_bounds(limit, offset)
     if not isinstance(include_user, bool):
         raise with_field(ValueError("include_user must be true or false"), "include_user")
     if not dry_run and not (isinstance(token, str) and token):

@@ -60,7 +60,7 @@ istota-skill money backfill-ids [--ledger NAME]
 # every other ledger whose files use OLD (needed when a shared setting names OLD).
 istota-skill money rename-account OLD NEW [--ledger NAME] [--merge] [--all-ledgers] [--dry-run]
 
-# Sync from Monarch Money (syncs all configured profiles by default)
+# Sync from Monarch Money: into the transaction store for a user on it (every new user), else each profile's ledger
 istota-skill money sync-monarch [--dry-run] [--ledger NAME] [--no-match-invoices] [--tolerance 5]
 
 # Read or set which beancount account a Monarch category posts to
@@ -73,7 +73,7 @@ istota-skill money transaction-rules set --source "" --when description:contains
 istota-skill money transaction-rules set --id 7 --then book:business:posting:Expenses:Business:Tools
 istota-skill money transaction-rules delete --id 7
 istota-skill money transaction-rules test --ledger personal --source monarch-api [--description TEXT] [--payee NAME] [--category NAME] [--subcategory NAME] [--type TYPE] [--account NAME] [--ledger-account ACCOUNT] [--notes TEXT] [--amount -12.00] [--tag TAG]
-istota-skill money transaction-rules preview --source "" --when description:contains:GITHUB [--when ...]
+istota-skill money transaction-rules preview --source "" --when description:contains:GITHUB [--when ...] [--since YYYY-MM-DD] [--limit N] [--offset N]
 istota-skill money transaction-rules coverage [--field category|account] [--limit 500] [--profile NAME]
 istota-skill money transaction-rules apply --id 7 [--include-user] [--limit 100] [--offset 0] [--confirm TOKEN]
 istota-skill money categories list [--active-only]
@@ -93,7 +93,7 @@ istota-skill money monarch-profiles update --name business [--ledger ...] [--loo
 istota-skill money monarch-profiles remove --name business
 
 # Import a Fidelity Full View export: previews without --yes, imports with it
-istota-skill money import-file /path/to/Transactions.csv [--source fidelity-fullview-csv] [--map "ACCOUNT=Liabilities:Card"] [--yes]
+istota-skill money import-file /path/to/Transactions.csv [--source fidelity-fullview-csv] [--map "ACCOUNT=Liabilities:Card"] [--limit N] [--offset N] [--yes]
 
 # Imported transactions waiting for review: the web Review page's actions
 istota-skill money review list [--flag any|possible_duplicate|unmapped_account|source_changed|source_missing|held|model_unsure|uncategorized|model|diverged] [--batch N] [--ledger NAME] [--limit 50] [--offset 0]
@@ -178,7 +178,7 @@ istota-skill money transaction-rules test --ledger personal --source monarch-api
 
 `test` classifies a transaction you describe, books it for `--ledger`, and returns the classification, the two accounts and a trace of every rule considered, including the ones whose slot another rule had already taken. `booking` is null when the transaction is skipped in that ledger. `contra` is null when no rule books one, and `contra_source` is then `import_default`: the import's own contra account applies (a Monarch profile's account map, then its default account; a Fidelity export's mapped account; a CSV import's `--account`). That is the normal case, not an error. It imports nothing. Use it before a sync when a rule is not behaving as expected.
 
-**Check a rule against past imports before saving it.** `preview` takes the `--source` and `--when` clauses you would give `set` and runs them over the newest 500 imported rows (Monarch syncs and the transaction store together). It returns `matched`, `scanned` and up to ten `examples` with their date, payee, amount and the account each posted to. A pattern that matches far more than the user meant shows up here. It writes nothing.
+**Check a rule against past imports before saving it.** `preview` takes the `--source` and `--when` clauses you would give `set` and runs them over every stored row (Monarch syncs and the transaction store together), or over the rows dated on or after `--since`. It returns `matched` (every stored row the conditions match, including rows the user classified by hand, which applying a rule leaves alone), `scanned`, and one page of `examples`, newest first, with their date, payee, amount and the account each posted to, beside `total`, `offset` and `limit`. The page is ten matches unless `--limit` says otherwise (at most 500); while `offset + limit` is below `total`, run it again with `--offset` to see the rest. A pattern that matches far more than the user meant shows up here. It writes nothing.
 
 **Find what Monarch syncs are not categorizing.** `coverage` lists the distinct source categories recent Monarch syncs carried (`--field account` for source accounts), how often each appeared, when it was last seen, the account the newest one posted to and its category label. `untraced` counts synced rows that carried no source category. A value posting to `Expenses:Uncategorized:...` or `Income:Uncategorized:...` is the one to propose a rule for. It reads Monarch's synced rows only: an empty answer says nothing about Fidelity imports, whose uncategorized rows `review list --flag uncategorized` shows. `--profile NAME` reads one Monarch profile's rows, since profiles book into different ledgers; `--profile ""` reads rows a profile-less sync wrote.
 
@@ -198,7 +198,7 @@ Tags are named by `--name`, stored lowercased. Give a tag a `--description` when
 
 ### Monarch profiles
 
-A profile syncs Monarch transactions into one ledger. `add` needs `--name` and `--ledger`; `--default-account` is the contra account when no rule books one. `--include-tag TAG` (repeatable) limits the profile to rows carrying one of those Monarch tags, spelled as Monarch spells them; with none set, every row syncs. `update --name N` changes what it names, adds `--include-tag`s and removes `--drop-include-tag`s, and is refused for a name that does not exist. `list` shows each profile with its `include_tags`. Each profile syncs by its own include tags alone; `global_include_tags` is used only by a sync with no profiles at all. Excluding a tag is a rule, not a profile setting: `transaction-rules set --source monarch-api --when tag:iexact:Personal --then skip`. `remove` deletes a profile and the category and account maps only it held. Profiles change rarely; confirm with the user before adding or removing one.
+Profiles belong to the old Monarch sync, which books each profile's ledger straight from Monarch. A new user is on the transaction store and needs no profile: connecting Monarch under Money settings → Connections is all it takes, and each new Monarch account waits in Review for its import account. Adding a profile before that user's first store sync moves them back to the old sync, so do not add one to "set up Monarch". For a user on the old sync, a profile syncs Monarch transactions into one ledger. `add` needs `--name` and `--ledger`; `--default-account` is the contra account when no rule books one. `--include-tag TAG` (repeatable) limits the profile to rows carrying one of those Monarch tags, spelled as Monarch spells them; with none set, every row syncs. `update --name N` changes what it names, adds `--include-tag`s and removes `--drop-include-tag`s, and is refused for a name that does not exist. `list` shows each profile with its `include_tags`. Each profile syncs by its own include tags alone; `global_include_tags` is used only by a sync with no profiles at all. Excluding a tag is a rule, not a profile setting: `transaction-rules set --source monarch-api --when tag:iexact:Personal --then skip`. `remove` deletes a profile and the category and account maps only it held. Profiles change rarely; confirm with the user before adding or removing one.
 
 ## Transaction import
 
@@ -209,7 +209,7 @@ istota-skill money import-file /path/to/Transactions.csv
 istota-skill money import-file /path/to/Transactions.csv --map "Everyday Card (Example Bank)=Liabilities:Example:Everyday" --yes
 ```
 
-Run it without `--yes` first. That imports nothing and answers with a preview: how many rows are new, already imported, possible duplicates or before an account's start date, the accounts the file names that are not mapped yet, and the first rows with the classification each would get. Show the user that preview and ask before running it again with `--yes`. An account not mapped yet must be given with `--map ACCOUNT=ACCOUNT`, the account exactly as the file names it and the beancount account it is booked against in the ledger that takes everything; a commit with an unmapped account is refused and names it. Per-ledger accounts, start dates and accounts not to import are set on the web Ledgers settings page.
+Run it without `--yes` first. That imports nothing and answers with a preview: how many rows are new, already imported, possible duplicates or before an account's start date, the accounts the file names that are not mapped yet, and one page of rows with the classification each would get, beside `total`, `offset` and `limit`. The page is 20 rows unless `--limit` says otherwise (at most 500). While `offset + limit` is below `total`, page through the rest with `--offset` before asking the user to confirm, so nothing they approve went unseen. Show the user that preview and ask before running it again with `--yes`. An account not mapped yet must be given with `--map ACCOUNT=ACCOUNT`, the account exactly as the file names it and the beancount account it is booked against in the ledger that takes everything; a commit with an unmapped account is refused and names it. Per-ledger accounts, start dates and accounts not to import are set on the web Ledgers settings page.
 
 A row no user rule classified is booked with the category Fidelity gave it, or to `Expenses:Uncategorized:<slug>` (`Income:Uncategorized:<slug>` for money coming in), and may be refined later by a background classifier. Rows that need a look are flagged: `possible_duplicate` (near a row already imported or a Monarch booking; not booked until decided with `review duplicate` or on the web Review page), `held` (the classifier tagged it for a tagged ledger; booked there once the user accepts it), `model_unsure`, `uncategorized`, `model` (changed by the classifier), `diverged` (its entry was edited or deleted in the ledger by hand), and for Monarch rows `unmapped_account` (its Monarch account has no import account yet; booked once it is mapped), `source_changed` (Monarch changed a row the user classified, or one whose entry is the user's to correct) and `source_missing` (Monarch no longer returns it; nothing was removed).
 

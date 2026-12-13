@@ -17839,11 +17839,17 @@ const handlers: MockHandler[] = [
             source: 'monarch-api',
           }),
         );
+        const limit = Math.min(500, Math.max(1, Number(query.get('limit') ?? 10) || 10));
+        const offset = Math.max(0, Number(query.get('offset') ?? 0) || 0);
         return {
           status: 'ok',
           matched: matched.length,
           scanned: synced.length,
-          examples: matched.slice(0, 10).map((row) => ({
+          sample: query.get('full') !== 'true',
+          total: matched.length,
+          offset,
+          limit,
+          examples: matched.slice(offset, offset + limit).map((row) => ({
             date: row.date,
             payee: row.payee,
             amount: row.amount,
@@ -18071,6 +18077,7 @@ const handlers: MockHandler[] = [
         return {
           status: 'ok',
           intake_mode: mockMonarchIntake.mode,
+          connected: true,
           conversion: {
             applied: mockMonarchIntake.convertedAt !== null,
             convertible: mockMonarchIntake.convertible,

@@ -860,9 +860,9 @@ def get_recent_source_rows(
     return out
 
 
-def get_recent_imported_rows(conn: sqlite3.Connection, *, limit: int = 500) -> list:
+def get_recent_imported_rows(conn: sqlite3.Connection, *, limit: int | None = 500) -> list:
     """Recent rows from the transaction store, as `get_recent_source_rows` gives
-    Monarch's: source values only, newest first.
+    Monarch's: source values only, newest first. `limit=None` reads every row.
 
     `raw` carries the `source` and a `posted_account`, the posting account of
     the row's booking in the first ledger it is booked into (by name), or None
@@ -875,11 +875,15 @@ def get_recent_imported_rows(conn: sqlite3.Connection, *, limit: int = 500) -> l
 
     from istota.money.core.importers.base import NormalizedTransaction
 
-    try:
-        limit = int(limit)
-    except (TypeError, ValueError):
-        raise ValueError("limit must be an integer") from None
-    limit = max(1, min(limit, 5000))
+    if limit is None:
+        limit = -1
+    else:
+        try:
+            limit = int(limit)
+        except (TypeError, ValueError):
+            raise ValueError("limit must be an integer") from None
+        limit = max(1, min(limit, 5000))
+    # SQLite reads a negative LIMIT as no limit.
     rows = conn.execute(
         """
         SELECT t.source, t.source_id, t.source_account, t.txn_date, t.amount,

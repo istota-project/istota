@@ -150,6 +150,10 @@ beforeEach(() => {
     status: 'ok',
     matched: 1,
     scanned: 10,
+    sample: true,
+    total: 1,
+    offset: 0,
+    limit: 10,
     examples: [],
   });
 });
