@@ -105,7 +105,7 @@ istota money ledger-routes list|set -u USER ...
 istota money ledgers list|add|order|archive|unarchive -u USER ...
 ```
 
-The assistant's verbs are `istota-skill money import-file` (a preview without `--yes`, which it shows you before importing), `review list` and `classify`.
+The assistant's verbs are `istota-skill money import-file` (a preview without `--yes`, which it shows you before importing), `classify` (with `--dry-run` for the entries it would write), every action on the Review page as `review list|summary|show|accept|book-into|leave-out|duplicate|reset|classify-again`, `import-batch list|show|retry|undo` (an undo shows the batch without `--yes`), and `transaction-rules apply` (a dry run without `--yes`). The bulk actions take several ids, so the assistant can accept or book a whole flagged list at once.
 
 ### Monarch into the store
 
