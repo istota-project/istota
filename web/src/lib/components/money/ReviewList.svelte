@@ -307,15 +307,15 @@
                 <td class="col-merchant cell-wrap">
                   <span class="merchant">{merchant(row)}</span>
                   {#if row.payee && row.payee !== row.description}
-                    <span class="detail">{row.description}</span>
+                    <span class="description detail">{row.description}</span>
                   {/if}
                   {#if group.key === 'replaced' && row.duplicate_of}
-                    <span class="detail why">
+                    <span class="description detail why">
                       Re-created from {row.duplicate_of.date} · {row.duplicate_of.description} · {row
                         .duplicate_of.amount}, which Monarch no longer returns.
                     </span>
                   {:else if group.key === 'possible_duplicate' && row.duplicate_of}
-                    <span class="detail why">
+                    <span class="description detail why">
                       Same as {row.duplicate_of.kind === 'monarch'
                         ? 'a Monarch booking'
                         : 'an imported transaction'}? {row.duplicate_of.date} · {row.duplicate_of
@@ -324,22 +324,22 @@
                   {/if}
                   {#if row.review_flags.includes('source_changed')}
                     {#each [...sourceChangeLines(row), ...sourceChangeReasons(row)] as line, i (i)}
-                      <span class="detail why">{line}</span>
+                      <span class="description detail why">{line}</span>
                     {/each}
                   {/if}
                   {#if group.key === 'source_missing' && row.review_detail?.source_missing?.replaced_by}
-                    <span class="detail why">
+                    <span class="description detail why">
                       Monarch re-created it under a new id; decide under Replaced by Monarch.
                     </span>
                   {/if}
                   {#each held as booking (booking.ledger)}
-                    <span class="detail why">{heldLine(booking)}</span>
+                    <span class="description detail why">{heldLine(booking)}</span>
                   {/each}
                   {#each row.bookings.filter((b) => b.state === 'diverged') as booking (booking.ledger)}
-                    <span class="detail why">{divergedLine(booking)}</span>
+                    <span class="description detail why">{divergedLine(booking)}</span>
                   {/each}
                   {#if row.model?.reason}
-                    <span class="detail">{row.model.reason}</span>
+                    <span class="description detail">{row.model.reason}</span>
                   {/if}
                 </td>
                 <td class="col-cat cell-wrap">
@@ -352,9 +352,12 @@
                       >
                     {/each}
                   </span>
-                  {#if sourceCategory(row)}<span class="detail">{sourceCategory(row)}</span>{/if}
+                  {#if sourceCategory(row)}<span class="description detail"
+                      >{sourceCategory(row)}</span
+                    >{/if}
                 </td>
-                <td class="col-account cell-wrap"><span class="detail">{accountName(row)}</span></td
+                <td class="col-account cell-wrap"
+                  ><span class="description detail">{accountName(row)}</span></td
                 >
                 <td class="col-amount num"><SignedValue value={Number(row.amount)} /></td>
                 <td class="col-act">
@@ -443,10 +446,10 @@
     font-weight: 500;
   }
 
+  /* `.description` is the type; its 60ch cap would wrap a wide column early. */
   .detail {
     display: block;
-    font-size: var(--text-sm);
-    color: var(--text-muted);
+    max-width: none;
   }
 
   .detail.why {
@@ -568,7 +571,6 @@
     .review-table .col-date {
       grid-area: date;
       width: auto;
-      font-size: var(--text-sm);
       color: var(--text-muted);
     }
 

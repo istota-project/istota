@@ -76,9 +76,9 @@
   gap: var(--space-2);
 }
 
-/* The toolbar's text filter is `Input size="toolbar"`; this is its share of
-   the bar, under the tools row so it outranks the primitive's own width. */
-.money-section-tools .money-control-input {
+/* The filter is `Input size="toolbar"`. Three classes to outrank Input's
+   scoped `.ui-input-box` (two), whose `width: 100%` otherwise wins. */
+.money-section-header .money-section-tools .money-control-input {
   width: auto;
   min-width: 12rem;
 }
@@ -138,7 +138,7 @@
 
   .money-section-tools {
     width: 100%;
-    flex-wrap: nowrap;
+    flex-wrap: wrap;
   }
 
   /* Reports opts its header out of that full-width tools row: its only tool
@@ -171,8 +171,11 @@
     margin-left: 0;
   }
 
-  .money-section-tools .money-control-input {
-    flex: 1 1 auto;
-    min-width: 0;
+  /* Floored so its placeholder stays readable; ordered last, so a row too
+     narrow for it wraps it onto a line of its own. */
+  .money-section-header .money-section-tools .money-control-input {
+    flex: 1 1 8rem;
+    min-width: 8rem;
+    order: 1;
   }
 }
