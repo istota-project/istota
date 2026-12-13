@@ -1,4 +1,4 @@
-import type { ImportBatch, ImportCommitResult, ModelState } from './api';
+import type { ConversionMethod, ImportBatch, ImportCommitResult, ModelState } from './api';
 
 /** How long a queued classifier run may wait before the page says it has not started. */
 export const CLASSIFIER_START_GRACE_MS = 10 * 60 * 1000;
@@ -71,6 +71,18 @@ const BATCH_KIND_LABELS: Record<ImportBatch['kind'], string> = {
 
 export function batchKindLabel(batch: ImportBatch): string {
   return BATCH_KIND_LABELS[batch.kind] ?? batch.kind;
+}
+
+const CONVERTED_FROM: Record<string, string> = {
+  layout: 'Converted from a CSV',
+  model_layout: 'Converted from a CSV',
+  ofx: 'Converted from OFX',
+  pdf: 'Converted from PDF',
+};
+
+/** What a converted batch was made from, for Recent imports: "Converted from PDF". */
+export function convertedFrom(method: ConversionMethod): string {
+  return CONVERTED_FROM[method] ?? 'Converted';
 }
 
 /**

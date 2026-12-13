@@ -101,6 +101,48 @@ it('refuses a file it does not recognise, as staging does', async () => {
   expect(refused.body.error).toMatch(/doesn't look like/);
 });
 
+it('converts any other statement: OFX and a saved layout at once, a PDF after two reads', async () => {
+  const ofx = (await request('POST', '/transactions/import', upload('statement.qfx'))).body;
+  expect([ofx.conversion.state, ofx.conversion.method]).toEqual(['done', 'ofx']);
+  const saved = (await request('POST', '/transactions/import', upload('bank-layout.csv'))).body;
+  expect([saved.conversion.state, saved.conversion.method]).toEqual(['done', 'layout']);
+
+  const pdf = (await request('POST', '/transactions/import', upload('November.pdf'))).body;
+  expect(pdf.conversion.state).toBe('pending');
+  const id = pdf.conversion.id;
+  expect((await request('GET', `/transactions/conversions/${id}`)).body.conversion.state).toBe(
+    'running',
+  );
+  const done = (await request('GET', `/transactions/conversions/${id}`)).body.conversion;
+  expect([done.state, done.method, done.checks.pages]).toEqual(['done', 'pdf', 4]);
+
+  const refused = await request('POST', `/transactions/conversions/${id}/stage`, {});
+  expect(refused.status).toBe(422);
+  const staged = await request('POST', `/transactions/conversions/${id}/stage`, {
+    account: 'Example Bank …0042',
+  });
+  expect(staged.status).toBe(200);
+  expect(staged.body.batch.conversion.method).toBe('pdf');
+  expect((await request('POST', `/transactions/conversions/${id}/stage`, {})).status).toBe(409);
+});
+
+it('fails a statement named so, and keeps saved layouts to rename and delete', async () => {
+  const failing = (await request('POST', '/transactions/import', upload('fail.csv'))).body;
+  const id = failing.conversion.id;
+  await request('GET', `/transactions/conversions/${id}`);
+  const failed = (await request('GET', `/transactions/conversions/${id}`)).body.conversion;
+  expect(failed.state).toBe('failed');
+  expect(failed.error).toBeTruthy();
+
+  const layouts = (await request('GET', '/config/import-layouts')).body.layouts;
+  expect(layouts.length).toBeGreaterThan(0);
+  const renamed = await request('PATCH', `/config/import-layouts/${layouts[0].id}`, {
+    label: 'Checking',
+  });
+  expect(renamed.body.layout.label).toBe('Checking');
+  expect((await request('DELETE', `/config/import-layouts/${layouts[0].id}`)).status).toBe(200);
+});
+
 it('lists what keeps the default ledger from being archived', async () => {
   const refused = await request('POST', '/config/ledgers/main/archive');
   expect(refused.status).toBe(409);
