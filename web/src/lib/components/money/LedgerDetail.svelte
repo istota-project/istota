@@ -1,8 +1,17 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { base } from '$app/paths';
-  import { Button, Card, EmptyState, Field, FormModal, Input, LoadState } from '@minot/ui';
-  import { notifySuccess } from '@minot/ui/stores/notices';
+  import {
+    Button,
+    Card,
+    Checkbox,
+    EmptyState,
+    Field,
+    FormModal,
+    Input,
+    LoadState,
+  } from '@minot/ui';
+  import { notifyError, notifySuccess } from '@minot/ui/stores/notices';
   import {
     getCategories,
     getImportAccounts,
@@ -11,6 +20,7 @@
     getLedgers,
     getTags,
     getTransactionRules,
+    setTaxLedger,
     updateCategory,
     updateImportAccount,
     type Category,
@@ -133,6 +143,33 @@
     routesView = view;
     editingRoute = false;
     await load();
+  }
+
+  // ----- taxes -----
+
+  const otherTaxLedger = $derived(
+    ledgers.find((l) => l.tax_ledger && l.name.toLowerCase() !== key) ?? null,
+  );
+  let savingTax = $state(false);
+
+  async function toggleTaxLedger(enabled: boolean) {
+    if (!ledger) return;
+    savingTax = true;
+    try {
+      const view = await setTaxLedger(ledger.name, enabled);
+      ledgers = view.ledgers;
+      notifySuccess(
+        enabled
+          ? `Tax calculations now read ${ledger.name}`
+          : `No ledger is used for tax calculations`,
+        NOTICE,
+      );
+    } catch (e) {
+      notifyError(e instanceof Error ? e.message : 'Failed to change the tax ledger', NOTICE);
+      await load();
+    } finally {
+      savingTax = false;
+    }
   }
 
   // ----- account mapping -----
@@ -291,6 +328,32 @@
           </dd>
         {/if}
       </dl>
+    </Card>
+
+    <Card
+      title="Taxes"
+      description="The quarterly tax estimate reads self-employment income from one ledger, whatever ledger the header has selected."
+    >
+      <Checkbox
+        label="Use for tax calculations"
+        description={ledger.archived_at
+          ? 'An archived ledger cannot be used for tax calculations.'
+          : !ledger.tax_ledger && otherTaxLedger
+            ? `Now ${otherTaxLedger.name}. Turning this on moves it here.`
+            : ledger.tax_ledger
+              ? undefined
+              : 'No ledger is used now, so the estimate counts no self-employment income.'}
+        checked={ledger.tax_ledger}
+        disabled={savingTax || !!ledger.archived_at}
+        onchange={(checked: boolean) => void toggleTaxLedger(checked)}
+      />
+      {#if ledger.tax_ledger}
+        <p class="caption">
+          <a class="link-quiet" href="{base}/money/settings/taxes"
+            >Choose which of its accounts count as self-employment</a
+          >
+        </p>
+      {/if}
     </Card>
 
     <Card

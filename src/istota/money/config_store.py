@@ -413,7 +413,13 @@ def init_db(db_path: Path | str) -> None:
             "archived_at": "TEXT",
             "books_from": "TEXT",
             "adopts_profile": "TEXT NOT NULL DEFAULT ''",
+            "tax_ledger": "INTEGER NOT NULL DEFAULT 0",
         })
+        # At most one ledger is the tax ledger (ISSUE-1296).
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_ledger_routes_tax_ledger "
+            "ON ledger_routes(tax_ledger) WHERE tax_ledger = 1",
+        )
         sqlite_util.add_columns(conn, "import_accounts", {"ends_on": "TEXT"})
         sqlite_util.add_columns(
             conn, "transaction_rules_v2", {"hint": "INTEGER NOT NULL DEFAULT 0"},
@@ -6291,7 +6297,7 @@ def _route_dict(row: sqlite3.Row) -> dict:
 
 
 def _settings_dict(row: sqlite3.Row) -> dict:
-    return {**_route_dict(row), "sort": row["sort"]}
+    return {**_route_dict(row), "sort": row["sort"], "tax_ledger": bool(row["tax_ledger"])}
 
 
 def _lookback_days(conn: sqlite3.Connection) -> tuple[int, dict[str, int]]:
@@ -6795,7 +6801,8 @@ def archive_ledger(db_path: Path | str, ledger: Any, *, known_ledgers) -> dict:
         _pin_order(conn, known)
         _insert_settings_row(conn, key, _next_sort(conn))
         conn.execute(
-            "UPDATE ledger_routes SET archived_at = ? WHERE ledger = ?", (_iso_now(), key),
+            "UPDATE ledger_routes SET archived_at = ?, tax_ledger = 0 WHERE ledger = ?",
+            (_iso_now(), key),
         )
         return _settings_row(conn, key)
 
@@ -6813,7 +6820,7 @@ def unarchive_ledger(db_path: Path | str, ledger: Any, *, known_ledgers) -> dict
             return {
                 "ledger": key, "takes": "none", "tag": "", "default_contra": "",
                 "hold_model_routing": True, "archived_at": None, "sort": None,
-                "books_from": None, "adopts_profile": "",
+                "books_from": None, "adopts_profile": "", "tax_ledger": False,
             }
         return _settings_dict(row)
 
@@ -6831,11 +6838,129 @@ def place_new_ledger(db_path: Path | str, ledger: str, *, known_ledgers) -> dict
         conn.execute("BEGIN IMMEDIATE")
         _pin_order(conn, [n for n in known_ledgers if str(n).lower() != key])
         _insert_settings_row(conn, key, 0)
+        # Nor is it the tax ledger an earlier file of the same name was.
         conn.execute(
-            "UPDATE ledger_routes SET sort = ?, archived_at = NULL WHERE ledger = ?",
+            "UPDATE ledger_routes SET sort = ?, archived_at = NULL, tax_ledger = 0 "
+            "WHERE ledger = ?",
             (_next_sort(conn), key),
         )
         return _settings_row(conn, key)
+
+
+# -----------------------------------------------------------------------------
+# The tax ledger
+# -----------------------------------------------------------------------------
+#
+# The one ledger the tax estimate reads SE income from (ISSUE-1296). The SE
+# patterns are global because exactly one ledger is counted; reading them
+# against whichever ledger the page had selected counted a household ledger's
+# salary and groceries as self-employment.
+
+TAX_LEDGER_SEEDED_KEY = "tax_ledger_seeded_at"
+
+
+def get_tax_ledger(db_path: Path | str) -> str | None:
+    """The lowercased name of the tax ledger, or None when no ledger is."""
+    init_db(db_path)
+    with _connect(db_path) as conn:
+        return _current_tax_ledger(conn)
+
+
+def resolve_tax_ledger(
+    db_path: Path | str, ledgers: list[dict] | None,
+) -> tuple[str | None, Path | None, str | None]:
+    """`(name, path, reason)` for the ledger the estimate reads SE income from.
+
+    `ledgers` are the user's discovered ledgers. The name is the flagged
+    ledger's as its entry spells it, or the stored key when its file is gone;
+    `reason` is `no_tax_ledger` or `tax_ledger_missing` when there is no path
+    to read. Never falls back to another ledger.
+    """
+    key = get_tax_ledger(db_path)
+    if key is None:
+        return None, None, "no_tax_ledger"
+    for entry in ledgers or []:
+        if str(entry["name"]).lower() == key:
+            return str(entry["name"]), Path(entry["path"]), None
+    return key, None, "tax_ledger_missing"
+
+
+def set_tax_ledger(db_path: Path | str, ledger: Any, *, known_ledgers) -> str | None:
+    """Make `ledger` the tax ledger, clearing it on any other; None clears it.
+
+    Raises `UnknownLedgerError` for a name that is not one of `known_ledgers`
+    and `ValueError` (field `ledger`) for an archived ledger. Pass
+    `known_ledgers` in the current order so a ledger's first row does not move
+    it. Returns the tax ledger after the write.
+    """
+    key = None
+    known: list[str] = []
+    if ledger is not None:
+        key, known = _known_or_refuse(ledger, known_ledgers)
+    init_db(db_path)
+    with _connect(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if key is not None and key in _archived_set(conn):
+            raise category_model.with_field(
+                ValueError("an archived ledger cannot be the tax ledger"), "ledger",
+            )
+        conn.execute("UPDATE ledger_routes SET tax_ledger = 0 WHERE tax_ledger = 1")
+        if key is None:
+            return None
+        _pin_order(conn, known)
+        _insert_settings_row(conn, key, _next_sort(conn))
+        conn.execute("UPDATE ledger_routes SET tax_ledger = 1 WHERE ledger = ?", (key,))
+        return key
+
+
+def seed_tax_ledger(db_path: Path | str, ledgers: list[dict]) -> str | None:
+    """Once per database, make the first unarchived ledger the tax ledger.
+
+    `ledgers` is `order_ledgers`' answer. Before ISSUE-1296 the estimate read
+    the first ledger, so marking it keeps an existing estimate unchanged. It
+    runs once, so a tax ledger the user cleared stays cleared, and waits while
+    there is no ledger to mark. A flag already set is kept. Returns the tax
+    ledger, or None.
+    """
+    init_db(db_path)
+    with _connect(db_path) as conn:
+        # Read before the write lock: this runs on every money request, and a
+        # lock taken each time races every writer (the `init_db` rule).
+        if _tax_ledger_seeded(conn):
+            return _current_tax_ledger(conn)
+        conn.execute("BEGIN IMMEDIATE")
+        current = _current_tax_ledger(conn)
+        if _tax_ledger_seeded(conn):
+            return current
+        archived = _archived_set(conn)
+        known = [str(entry["name"]).lower() for entry in ledgers]
+        live = [name for name in known if name not in archived]
+        if current is None and not live:
+            return None
+        if current is None:
+            _pin_order(conn, known)
+            _insert_settings_row(conn, live[0], _next_sort(conn))
+            conn.execute(
+                "UPDATE ledger_routes SET tax_ledger = 1 WHERE ledger = ?", (live[0],),
+            )
+        conn.execute(
+            "INSERT INTO schema_meta(key, value) VALUES (?, ?)",
+            (TAX_LEDGER_SEEDED_KEY, _iso_now()),
+        )
+        return live[0] if current is None else current
+
+
+def _tax_ledger_seeded(conn: sqlite3.Connection) -> bool:
+    return conn.execute(
+        "SELECT 1 FROM schema_meta WHERE key = ?", (TAX_LEDGER_SEEDED_KEY,),
+    ).fetchone() is not None
+
+
+def _current_tax_ledger(conn: sqlite3.Connection) -> str | None:
+    row = conn.execute(
+        "SELECT ledger FROM ledger_routes WHERE tax_ledger = 1 AND archived_at IS NULL",
+    ).fetchone()
+    return None if row is None else row["ledger"]
 
 
 def ledger_counts(db_path: Path | str) -> dict[str, dict]:
@@ -6920,6 +7045,7 @@ def ledgers_view(db_path: Path | str, ledgers: list[dict]) -> list[dict]:
             "tag": row.get("tag", ""),
             "default_contra": row.get("default_contra", ""),
             "hold_model_routing": bool(row.get("hold_model_routing", True)),
+            "tax_ledger": bool(row.get("tax_ledger")) and archived_at is None,
             "counts": counts.get(key, empty),
         })
     return out

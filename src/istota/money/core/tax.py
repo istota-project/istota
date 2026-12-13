@@ -14,6 +14,7 @@ indexed* (they do not change each January) or are pure calculation policy.
 
 from __future__ import annotations
 
+import re
 from calendar import monthrange
 from dataclasses import dataclass
 from datetime import date
@@ -1180,6 +1181,162 @@ def payment_quarter_from_date(today: date, tax_year: int | None = None) -> int:
     return 4
 
 
+# Grouped by the posting's own currency and by what convert() made of it. A
+# USD posting counts as posted, even with a price in another currency.
+# convert() hands back a posting it has no rate for in the currency it started
+# from, and the group finds those even when they net to zero, which a sum over
+# the span would hide. BQL has no CASE.
+_IN_USD = f"convert(weight, '{TAX_CURRENCY}', date)"
+_USD_COLUMNS = (
+    f"currency(units(position)) AS posted, currency({_IN_USD}) AS converted, "
+    f"sum(number(units(position))) AS posted_total, "
+    f"sum(number({_IN_USD})) AS converted_total"
+)
+
+
+def _fold_usd_row(row: dict, unconverted: set[str]) -> Decimal:
+    """One `_USD_COLUMNS` group in USD, or 0 with its currency added to `unconverted`."""
+    posted = row["posted"].strip()
+    converted = row["converted"].strip()
+    if posted == TAX_CURRENCY:
+        return Decimal(row["posted_total"].strip())
+    if converted == TAX_CURRENCY:
+        return Decimal(row["converted_total"].strip())
+    if converted == posted:
+        unconverted.add(posted)
+    else:
+        unconverted.add(f"{posted} priced in {converted}")
+    return Decimal(0)
+
+
+SE_KINDS = ("se_income", "se_expense")
+# What `se_account_pattern` writes, read back: the account escaped and held
+# case-sensitive, then its end or the start of a subaccount.
+_PICKED_PATTERN_RE = re.compile(r"\(\?-i:(?P<escaped>.+)\)(?P<tail>\$|\(\?::\|\$\))")
+
+
+def se_account_pattern(account: str, *, subtree: bool) -> str:
+    """The stored SE pattern for one account, and its subaccounts with `subtree`.
+
+    Stored patterns are wrapped as ``^(?:pattern)`` and BQL's ``~`` ignores
+    case, so the name is escaped and held case-sensitive here.
+    """
+    tail = "(?::|$)" if subtree else "$"
+    return f"(?-i:{re.escape(account)}){tail}"
+
+
+def parse_se_account_pattern(pattern: str) -> tuple[str, bool] | None:
+    """`(account, subtree)` for a pattern `se_account_pattern` wrote, else None."""
+    found = _PICKED_PATTERN_RE.fullmatch(pattern)
+    if found is None:
+        return None
+    escaped = found["escaped"]
+    account = re.sub(r"\\(.)", r"\1", escaped)
+    if re.escape(account) != escaped:
+        return None
+    return account, found["tail"] != "$"
+
+
+def pattern_matches(pattern: str, account: str) -> bool:
+    """Whether the estimate's query counts `account` under `pattern`.
+
+    The same reading as BQL's ``account ~ '^(?:pattern)'``: `re.search` with
+    case ignored.
+    """
+    try:
+        return re.search(f"^(?:{pattern})", account, re.IGNORECASE) is not None
+    except re.error:
+        return False
+
+
+def se_accounts_view(ledger_path: Path, config: TaxConfig, year: int) -> dict:
+    """The tax ledger's accounts for one year, as the SE patterns count them.
+
+    `accounts` is every open `Income:`/`Expenses:` account and every account
+    with postings this year that a pattern matches, each with its total in USD
+    (income negated, so revenue is positive), the kinds that count it, and the
+    currencies it has no USD rate for. `patterns` lists, per kind, each stored
+    pattern with the accounts it matches and their total. `uncounted` is the
+    `Income:`/`Expenses:` accounts with postings this year that no pattern
+    matches: a new account shows up as a decision rather than an omission.
+    """
+    from beancount.core.data import Close, Open
+
+    from istota.money.core.bean_guard import load_ledger
+    from istota.money.core.ledger import bql_regex, run_bean_query
+
+    patterns = {
+        "se_income": list(config.se_income_accounts or []),
+        "se_expense": list(config.se_expense_accounts or []),
+    }
+    matches = ["account ~ '^(Income|Expenses):'"] + [
+        f"account ~ {bql_regex('^(?:' + p + ')')}"
+        for kind in SE_KINDS for p in patterns[kind]
+    ]
+    rows = run_bean_query(
+        ledger_path,
+        f"SELECT account, {_USD_COLUMNS} "
+        f"WHERE ({' OR '.join(matches)}) AND year = {int(year)} "
+        f"GROUP BY account, posted, converted",
+    )
+    totals: dict[str, Decimal] = {}
+    unconverted: dict[str, set[str]] = {}
+    for row in rows:
+        account = row["account"].strip()
+        missing = unconverted.setdefault(account, set())
+        totals[account] = totals.get(account, Decimal(0)) + _fold_usd_row(row, missing)
+    posted = set(totals)
+    # Open at some point in the year: opened before it ends, not closed before it starts.
+    entries, _errors, _options = load_ledger(ledger_path)
+    opened = {e.account for e in entries if isinstance(e, Open) and e.date.year <= int(year)}
+    closed = {e.account for e in entries if isinstance(e, Close) and e.date.year < int(year)}
+    for account in opened - closed:
+        if account.startswith(("Income:", "Expenses:")):
+            totals.setdefault(account, Decimal(0))
+
+    def shown(account: str) -> Decimal:
+        return -totals[account] if account.startswith("Income:") else totals[account]
+
+    accounts = []
+    for account in sorted(totals):
+        counted_as = [
+            kind for kind in SE_KINDS
+            if any(pattern_matches(p, account) for p in patterns[kind])
+        ]
+        accounts.append({
+            "account": account,
+            "amount": float(shown(account)),
+            "posted": account in posted,
+            "counted_as": counted_as,
+            "unconverted": sorted(unconverted.get(account, ())),
+        })
+    by_pattern = {}
+    for kind in SE_KINDS:
+        sign = -1 if kind == "se_income" else 1
+        listed = []
+        for pattern in patterns[kind]:
+            picked = parse_se_account_pattern(pattern)
+            matched = [a for a in accounts if pattern_matches(pattern, a["account"])]
+            listed.append({
+                "pattern": pattern,
+                "account": picked[0] if picked else None,
+                "subtree": picked[1] if picked else None,
+                "accounts": [{"account": a["account"], "amount": a["amount"]} for a in matched],
+                "amount": float(sum(
+                    (sign * totals[a["account"]] for a in matched), Decimal(0),
+                )),
+            })
+        by_pattern[kind] = listed
+    uncounted = [
+        {"account": a["account"], "amount": a["amount"]}
+        for a in accounts
+        if a["posted"] and not a["counted_as"]
+        and a["account"].startswith(("Income:", "Expenses:"))
+    ]
+    return {"year": int(year), "accounts": accounts, "patterns": by_pattern,
+            "uncounted": uncounted}
+
+
 def query_se_income(
     ledger_path: Path, config: TaxConfig, through_month: int, from_month: int = 1,
 ) -> float:
@@ -1202,7 +1359,6 @@ def query_se_income(
 
     year = config.tax_year
     end_month = max(1, min(12, through_month))
-    in_usd = f"convert(weight, '{TAX_CURRENCY}', date)"
 
     def total(patterns: list[str], kind: str) -> Decimal:
         # A ledger with no patterns stored matches nothing; an empty
@@ -1214,33 +1370,17 @@ def query_se_income(
         matches = " OR ".join(
             f"account ~ {bql_regex('^(?:' + acct + ')')}" for acct in patterns
         )
-        # Grouped by the posting's own currency and by what convert() made of
-        # it. A USD posting counts as posted, even with a price in another
-        # currency. convert() hands back a posting it has no rate for in the
-        # currency it started from, and the group finds those even when they
-        # net to zero, which a sum over the span would hide. BQL has no CASE.
-        units = "units(position)"
         rows = run_bean_query(
             ledger_path,
-            f"SELECT currency({units}) AS posted, currency({in_usd}) AS converted, "
-            f"sum(number({units})) AS posted_total, sum(number({in_usd})) AS converted_total "
+            f"SELECT {_USD_COLUMNS} "
             f"WHERE ({matches}) "
             f"AND year = {year} AND month >= {int(from_month)} AND month <= {end_month} "
             f"GROUP BY posted, converted",
         )
         amount = Decimal(0)
-        unconverted = set()
+        unconverted: set[str] = set()
         for row in rows:
-            posted = row["posted"].strip()
-            converted = row["converted"].strip()
-            if posted == TAX_CURRENCY:
-                amount += Decimal(row["posted_total"].strip())
-            elif converted == TAX_CURRENCY:
-                amount += Decimal(row["converted_total"].strip())
-            elif converted == posted:
-                unconverted.add(posted)
-            else:
-                unconverted.add(f"{posted} priced in {converted}")
+            amount += _fold_usd_row(row, unconverted)
         if unconverted:
             names = ", ".join(sorted(unconverted))
             raise UnconvertedCurrencyError(

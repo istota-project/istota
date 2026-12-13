@@ -18,6 +18,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ROOM_COLORS } from './src/lib/roomColors';
+import { patternMatches } from './src/lib/money/taxPatterns';
 
 /**
  * The dev server's vault state, mutated by the two write routes below.
@@ -18352,6 +18353,8 @@ const handlers: MockHandler[] = [
       books_from?: string | null;
       /** Written by the switch alone; read-only to the routes. */
       adopts_profile?: string;
+      /** The one ledger tax calculations read. */
+      tax_ledger?: boolean;
     };
     const files = ['main', 'business', 'archive-2024'];
     const settings: Record<string, Settings> = {
@@ -18361,6 +18364,7 @@ const handlers: MockHandler[] = [
         default_contra: '',
         hold_model_routing: true,
         archived_at: null,
+        tax_ledger: true,
       },
       business: {
         takes: 'tagged',
@@ -18576,6 +18580,7 @@ const handlers: MockHandler[] = [
           tag: s.tag,
           default_contra: s.default_contra,
           hold_model_routing: s.hold_model_routing,
+          tax_ledger: !!s.tax_ledger && !s.archived_at,
           counts: {
             monarch_profiles: name === 'main' || name === 'business' ? 1 : 0,
             import_accounts: accounts.filter((a) => a.ledgers[name]).length,
@@ -19952,11 +19957,29 @@ const handlers: MockHandler[] = [
             return { __status: 409, status: 'error', error: 'the ledger is in use', references };
           }
           s.archived_at ??= isoNow();
+          s.tax_ledger = false;
         } else {
           s.archived_at = null;
         }
         syncHeader();
         return { status: 'ok', ledger: { ledger: name, ...s } };
+      }
+
+      const taxFlag = path.match(/^\/config\/ledgers\/([^/]+)\/tax$/);
+      if (taxFlag && method === 'PUT') {
+        const name = decodeURIComponent(taxFlag[1]).toLowerCase();
+        if (!files.includes(name)) return refuse(`no ledger named ${name}`, undefined, 404);
+        if (typeof body?.enabled !== 'boolean')
+          return refuse('enabled is true or false', 'enabled');
+        const s = settingsOf(name);
+        if (body.enabled) {
+          if (s.archived_at) return refuse('an archived ledger cannot be the tax ledger', 'ledger');
+          for (const f of files) settingsOf(f).tax_ledger = false;
+          s.tax_ledger = true;
+        } else {
+          s.tax_ledger = false;
+        }
+        return { status: 'ok', ledgers: ledgersView() };
       }
 
       // ----- ledger routes -----
@@ -21497,6 +21520,13 @@ const handlers: MockHandler[] = [
         annualization_period_months: ANNUALIZATION_PERIOD_END_MONTH[opts.quarter] ?? 12,
         se_income_through: `${config.tax_year}-${String(months).padStart(2, '0')}-${new Date(config.tax_year, months, 0).getDate()}`,
         se_income_in_progress: null,
+        se_income_ledger: 'main',
+        se_income_available: true,
+        se_income_unavailable_reason: null,
+        se_accounts_uncounted: TAX_ACCOUNTS.filter(
+          (a) =>
+            !Object.values(patterns).some((list) => list.some((p) => patternMatches(p, a.account))),
+        ).map(({ account, amount }) => ({ account, amount })),
         se_income_ytd: seIncomeYtd,
         se_income_annualized: seAnnualized,
         w2_income: w2Income,
@@ -21675,10 +21705,59 @@ const handlers: MockHandler[] = [
       se_income: ['Income:Consulting'],
       se_expense: ['Expenses:Business'],
     };
+    // The tax ledger's year, for `/config/tax/accounts`: income negated, so revenue is positive.
+    const TAX_ACCOUNTS = [
+      { account: 'Expenses:Business', amount: 3200 },
+      { account: 'Expenses:Business:Software', amount: 640 },
+      { account: 'Expenses:Travel', amount: 410 },
+      { account: 'Income:Consulting', amount: 52000 },
+      { account: 'Income:Consulting:Retainer', amount: 6000 },
+      { account: 'Income:Interest', amount: 42 },
+    ];
 
     function handleConfig(url: string, method: string, body: any): unknown | undefined {
       const path = url.split('?')[0];
       const params = new URLSearchParams(url.split('?')[1] ?? '');
+
+      if (path === `${CONFIG_PATH}/accounts` && method === 'GET') {
+        const year = Number(params.get('year')) || new Date().getFullYear();
+        const counts = (account: string) =>
+          Object.keys(patterns).filter((kind) =>
+            patterns[kind].some((p) => patternMatches(p, account)),
+          );
+        const accounts = TAX_ACCOUNTS.map((a) => ({
+          ...a,
+          posted: true,
+          counted_as: counts(a.account),
+          unconverted: [],
+        }));
+        const byPattern = Object.fromEntries(
+          Object.entries(patterns).map(([kind, list]) => [
+            kind,
+            list.map((pattern) => {
+              const matched = accounts.filter((a) => patternMatches(pattern, a.account));
+              return {
+                pattern,
+                account: null,
+                subtree: null,
+                accounts: matched.map(({ account, amount }) => ({ account, amount })),
+                amount: matched.reduce((sum, a) => sum + a.amount, 0),
+              };
+            }),
+          ]),
+        );
+        return {
+          status: 'ok',
+          ledger: 'main',
+          reason: null,
+          year,
+          accounts,
+          patterns: byPattern,
+          uncounted: accounts
+            .filter((a) => !a.counted_as.length)
+            .map(({ account, amount }) => ({ account, amount })),
+        };
+      }
 
       if (path === `${CONFIG_PATH}/patterns`) {
         if (method === 'GET') return { status: 'ok', patterns };

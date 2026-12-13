@@ -11,6 +11,7 @@ import {
   getTransactionRuleCoverage,
   getTransactionRules,
   replaceLedgerRoutes,
+  setTaxLedger,
   updateCategory,
   updateImportAccount,
   type Category,
@@ -34,6 +35,7 @@ vi.mock('$lib/money/api', async (importOriginal) => ({
   getTransactionRules: vi.fn(),
   previewTransactionRule: vi.fn(),
   replaceLedgerRoutes: vi.fn(),
+  setTaxLedger: vi.fn(),
   updateCategory: vi.fn(),
   updateImportAccount: vi.fn(),
 }));
@@ -62,6 +64,7 @@ const LEDGERS: LedgerSettingsRow[] = [
     tag: '',
     default_contra: '',
     hold_model_routing: true,
+    tax_ledger: false,
     counts: COUNTS,
   },
   {
@@ -73,6 +76,7 @@ const LEDGERS: LedgerSettingsRow[] = [
     tag: 'business',
     default_contra: 'Equity:Owner-Contributions',
     hold_model_routing: true,
+    tax_ledger: false,
     counts: COUNTS,
   },
 ];
@@ -369,5 +373,25 @@ describe('LedgerDetail', () => {
   it('says so for a ledger that does not exist', async () => {
     render(LedgerDetail, { name: 'nowhere' });
     expect(await screen.findByText(/No ledger is named nowhere/)).toBeTruthy();
+  });
+});
+
+describe('LedgerDetail tax ledger', () => {
+  it('turns "use for tax calculations" on, moving it from another ledger', async () => {
+    const before = LEDGERS.map((l) => ({ ...l, tax_ledger: l.name === 'household' }));
+    vi.mocked(getLedgerSettings).mockResolvedValue({ status: 'ok', ledgers: before });
+    const after = LEDGERS.map((l) => ({ ...l, tax_ledger: l.name === 'studio' }));
+    vi.mocked(setTaxLedger).mockResolvedValue({ status: 'ok', ledgers: after });
+    await mount();
+    const taxes = section('Taxes');
+    const box = within(taxes).getByRole('checkbox', {
+      name: 'Use for tax calculations',
+    }) as HTMLInputElement;
+    expect(box.checked).toBe(false);
+    expect(within(taxes).getByText('Now household. Turning this on moves it here.')).toBeTruthy();
+    await fireEvent.click(box);
+    expect(setTaxLedger).toHaveBeenCalledWith('studio', true);
+    await waitFor(() => expect(box.checked).toBe(true));
+    expect(within(taxes).getByRole('link', { name: /Choose which of its accounts/ })).toBeTruthy();
   });
 });
