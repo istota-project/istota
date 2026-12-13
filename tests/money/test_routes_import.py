@@ -48,6 +48,11 @@ def mystery(date="Dec-04-2026"):
 
 @pytest.fixture
 def ctx(tmp_path, monkeypatch) -> UserContext:
+    return make_ctx(tmp_path, monkeypatch)
+
+
+def make_ctx(tmp_path, monkeypatch) -> UserContext:
+    """Two real ledgers: household takes everything, studio takes `#business`."""
     monkeypatch.setenv("ISTOTA_MONEY_SKIP_DEFAULT_SEED", "1")
     data_dir = tmp_path / "money"
     db_path = data_dir / "data" / "money.db"
@@ -71,6 +76,10 @@ def ctx(tmp_path, monkeypatch) -> UserContext:
 
 @pytest.fixture
 def framework(tmp_path):
+    return make_framework(tmp_path)
+
+
+def make_framework(tmp_path) -> Config:
     """The istota config the routes read the classifier switch and the
     request queue from; the classifier is on by default."""
     cfg = Config(

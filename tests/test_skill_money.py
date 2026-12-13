@@ -1176,7 +1176,7 @@ class TestTransactionRules:
             "transaction-rules"
         ]
         assert set(rules._subparsers._group_actions[0].choices) == {
-            "list", "set", "test", "delete", "preview", "coverage",
+            "list", "set", "test", "delete", "preview", "coverage", "apply",
         }
 
     def test_test_says_when_the_imports_default_contra_applies(self, run):
