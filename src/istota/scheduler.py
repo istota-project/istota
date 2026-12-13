@@ -6673,6 +6673,18 @@ def poll_money_classify_requests(config: Config, inflight: dict) -> None:
     )
 
 
+def poll_money_convert_requests(config: Config, inflight: dict) -> None:
+    """The `money-convert-request` gate: the classifier gate's shape, for a
+    statement conversion that needs the model. One thread per user with a
+    request, named for the user. Never raises."""
+    from istota.money import convert_requests
+
+    convert_requests.poll_money_convert_requests(
+        config,
+        lambda name, fn: _spawn_background_check(name, fn, inflight, overlap_expected=True),
+    )
+
+
 def poll_mail_account_test_requests(config: Config, inflight: dict) -> None:
     """The `mail-account-test-request` gate: one read on the dispatch loop, and
     the connection tests on a thread only when Settings asked for one. Here
@@ -11242,6 +11254,9 @@ def build_interval_gates(
     def _money_classify_request(now: float) -> None:
         poll_money_classify_requests(config, keeper)
 
+    def _money_convert_request(now: float) -> None:
+        poll_money_convert_requests(config, keeper)
+
     def _mail_account_test_request(now: float) -> None:
         poll_mail_account_test_requests(config, keeper)
 
@@ -11406,6 +11421,13 @@ def build_interval_gates(
             run=_money_classify_request,
             fixed_interval=1,
             on_error="Error polling money classifier requests: %s",
+        ),
+        # A statement conversion that needs the model, the same shape.
+        IntervalGate(
+            name="money-convert-request",
+            run=_money_convert_request,
+            fixed_interval=1,
+            on_error="Error polling money conversion requests: %s",
         ),
         # A connected mail account's connection test, the same shape: the
         # web process makes no sign-in to a host a user typed.

@@ -16,22 +16,30 @@
   import { notifyError, notifySuccess, notifyWarning } from '@minot/ui/stores/notices';
   import {
     ApiError,
+    cancelConversion,
     commitTransactionImport,
+    getConversion,
     getAccounts,
     getImportAccounts,
     getLedgerSettings,
     getRecentTransactionImports,
     getTransactionImport,
+    isConversionAnswer,
     retryTransactionImport,
+    stageConversion,
     stageTransactionImport,
     undoTransactionImport,
     type BookingResult,
+    type Conversion,
     type ImportBatch,
     type ImportAccount,
     type ImportCommitResult,
     type ImportPreview as ImportPreviewData,
     type LedgerSettingsRow,
+    type StageConversionInput,
+    type StagedImport,
   } from '$lib/money/api';
+  import { conversionOpen } from '$lib/money/statementConversion';
   import { IMPORT_SOURCES } from '$lib/money/importSources';
   import {
     balanceSheetAccounts,
@@ -43,15 +51,23 @@
     batchSummary,
     canUndo,
     classifierLine,
+    convertedFrom,
     classifierOpen,
     commitSummary,
   } from '$lib/money/importProgress';
   import ImportPreview from '$lib/components/money/ImportPreview.svelte';
   import UnmappedAccountCard from '$lib/components/money/UnmappedAccountCard.svelte';
+  import ConversionCard from '$lib/components/money/ConversionCard.svelte';
 
   /**
    * Import a transaction export: drop the file, read the preview, map any
    * account the export names for the first time, then commit.
+   *
+   * A statement no store source reads comes back as a conversion: done at
+   * once (OFX, a CSV or XLSX file with a saved layout), or read by the
+   * daemon's model, which this page follows every two seconds. A done one
+   * shows what was found and asks for the account and the sign before
+   * Continue stages it into the same preview.
    *
    * The commit's answer is final for the import: every row is booked, or held
    * for a stated reason, by the time it returns. When the classifier was
@@ -61,12 +77,31 @@
 
   const NOTICE = { key: 'money:transaction-import' };
   const POLL_MS = 2000;
+  const ACCEPT = [
+    '.csv',
+    '.tsv',
+    '.txt',
+    '.ofx',
+    '.qfx',
+    '.pdf',
+    '.xlsx',
+    'text/csv',
+    'text/tab-separated-values',
+    'text/plain',
+    'application/x-ofx',
+    'application/vnd.intu.qfx',
+    'application/pdf',
+    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  ].join(',');
 
   let file = $state<File | null>(null);
   let staging = $state(false);
   let stageError = $state('');
+  // A file no source recognised (400) may still be one when named; a refusal to convert is not.
+  let offerSource = $state(false);
   let source = $state(IMPORT_SOURCES[0].value);
 
+  let conversion = $state<Conversion | null>(null);
   let batch = $state<ImportBatch | null>(null);
   let preview = $state<ImportPreviewData | null>(null);
   let result = $state<ImportCommitResult | null>(null);
@@ -125,18 +160,31 @@
 
   // ----- staging -----
 
+  function showStaged(resp: StagedImport) {
+    conversion = null;
+    batch = resp.batch;
+    preview = resp.preview;
+    result = null;
+    commitRefusal = '';
+  }
+
   async function stage(picked: File, opts?: { source?: string }) {
     staging = true;
     stageError = '';
     try {
       const resp = await stageTransactionImport(picked, opts);
-      batch = resp.batch;
-      preview = resp.preview;
-      result = null;
-      commitRefusal = '';
+      if (isConversionAnswer(resp)) {
+        conversion = resp.conversion;
+        if (conversionOpen(resp.conversion)) schedulePoll(() => pollConversion(resp.conversion.id));
+      } else {
+        showStaged(resp);
+      }
     } catch (e) {
-      if (e instanceof ApiError && e.status === 400) {
+      // A file nothing reads (400), one that needs the model while it is off
+      // (422) and a full queue (429) are about this file: say so beside it.
+      if (e instanceof ApiError && [400, 422, 429].includes(e.status)) {
         stageError = e.message;
+        offerSource = e.status === 400;
         return;
       }
       file = null;
@@ -147,7 +195,7 @@
   }
 
   $effect(() => {
-    if (file && !staging && !batch && !stageError) void stage(file);
+    if (file && !staging && !batch && !conversion && !stageError) void stage(file);
   });
 
   function retryWithSource() {
@@ -174,6 +222,7 @@
     stopPolling();
     if (result) void loadRecent();
     file = null;
+    conversion = null;
     batch = null;
     preview = null;
     result = null;
@@ -189,6 +238,68 @@
       await undoTransactionImport(staged.id);
     } catch {
       // A staged batch nobody commits is swept after a day anyway.
+    }
+  }
+
+  // ----- a converted statement -----
+
+  async function pollConversion(id: number) {
+    try {
+      const resp = await getConversion(id);
+      if (destroyed || conversion?.id !== id) return;
+      conversion = resp.conversion;
+    } catch (e) {
+      if (destroyed || conversion?.id !== id) return;
+      if (e instanceof ApiError && e.status === 404) {
+        reset();
+        notifyWarning('That statement was cancelled elsewhere.', NOTICE);
+        return;
+      }
+      // A missed read keeps the last state; the next one tries again.
+    }
+    if (conversion && conversionOpen(conversion)) schedulePoll(() => pollConversion(id));
+  }
+
+  async function continueConversion(input: StageConversionInput) {
+    if (!conversion) return;
+    const id = conversion.id;
+    try {
+      showStaged(await stageConversion(id, input));
+    } catch (e) {
+      // 422 is about the choices (the account); the card shows it beside them.
+      if (e instanceof ApiError && e.status === 422) throw e;
+      notifyError(e instanceof Error ? e.message : 'Could not stage the statement', NOTICE);
+      try {
+        const resp = await getConversion(id);
+        if (conversion?.id === id) conversion = resp.conversion;
+      } catch {
+        // The card keeps what it showed.
+      }
+    }
+  }
+
+  async function cancelConversionStep() {
+    const target = conversion;
+    reset();
+    if (!target) return;
+    try {
+      await cancelConversion(target.id);
+    } catch {
+      // A conversion nobody stages is swept after a day anyway.
+    }
+  }
+
+  // Clearing the conversion while the file is still picked uploads it again
+  // (the effect above); the failed one is removed beside it.
+  async function retryConversion() {
+    const target = conversion;
+    stopPolling();
+    conversion = null;
+    if (!target) return;
+    try {
+      await cancelConversion(target.id);
+    } catch {
+      // A failed conversion is swept after a day anyway.
     }
   }
 
@@ -208,7 +319,8 @@
       preview = null;
       now = Date.now();
       if (resp.classifier_queued || classifierOpen(resp.batch.model_state)) {
-        schedulePoll(resp.batch.id);
+        const batchId = resp.batch.id;
+        schedulePoll(() => pollOnce(batchId));
       }
     } catch (e) {
       if (
@@ -247,7 +359,7 @@
     }
   }
 
-  // ----- the classifier line -----
+  // ----- polling: a conversion the daemon is reading, then the classifier line -----
 
   let pollTimer: ReturnType<typeof setTimeout> | null = null;
   let destroyed = false;
@@ -257,13 +369,15 @@
     pollTimer = null;
   }
 
-  function schedulePoll(batchId: number) {
+  function schedulePoll(read: () => Promise<void>) {
     stopPolling();
-    pollTimer = setTimeout(() => void pollOnce(batchId), POLL_MS);
+    pollTimer = setTimeout(() => {
+      pollTimer = null;
+      void read();
+    }, POLL_MS);
   }
 
   async function pollOnce(batchId: number) {
-    pollTimer = null;
     try {
       const resp = await getTransactionImport(batchId);
       if (destroyed || batch?.id !== batchId) return;
@@ -273,7 +387,7 @@
     }
     if (destroyed || batch?.id !== batchId) return;
     now = Date.now();
-    if (classifierOpen(batch.model_state)) schedulePoll(batchId);
+    if (classifierOpen(batch.model_state)) schedulePoll(() => pollOnce(batchId));
   }
 
   onDestroy(() => {
@@ -315,29 +429,74 @@
 </script>
 
 <div class="import-frame">
-  {#if !result}
+  {#if !result && !(conversion && conversion.state === 'done')}
     <Card variant="flat" padding="sm">
-      <FileDropZone bind:file accept=".csv,text/csv" disabled={staging || !!batch} onClear={reset}>
+      <FileDropZone
+        bind:file
+        accept={ACCEPT}
+        disabled={staging || !!batch || !!conversion}
+        onClear={conversion ? cancelConversionStep : reset}
+      >
         {#if staging}
           Reading the file…
         {:else}
-          Drop a Fidelity Full View transactions export here, or pick a file.
+          Drop a bank or card statement here (CSV, TSV, XLSX, OFX, QFX or PDF), or pick a file.
           <span class="hint"
             >Nothing is booked until you import. A file imported before stores nothing twice.</span
           >
         {/if}
       </FileDropZone>
+      {#if conversion && conversionOpen(conversion)}
+        <div class="hstack wrap reading">
+          <p class="caption note reading-line" role="status">
+            <Spinner size="sm" />
+            {conversion.kind === 'pdf'
+              ? 'Reading the statement… a PDF can take a minute or two.'
+              : 'Reading the statement…'}
+          </p>
+          <Button variant="secondary" size="sm" onclick={cancelConversionStep}>Cancel</Button>
+        </div>
+      {:else if conversion && conversion.state === 'failed'}
+        <Alert variant="danger" title="This statement could not be read" role="alert">
+          <p class="note">{conversion.error || 'Conversion failed'}</p>
+          <p class="note caption">
+            You can also write the transactions as a standard CSV (date, amount, description,
+            account) and import that.
+          </p>
+          {#snippet actions()}
+            <Button variant="secondary" size="sm" onclick={retryConversion}>Try again</Button>
+          {/snippet}
+        </Alert>
+        <div class="form-actions">
+          <Button variant="secondary" size="sm" onclick={cancelConversionStep}
+            >Choose another file</Button
+          >
+        </div>
+      {/if}
       {#if stageError}
         <Alert appearance="inline" variant="danger">{stageError}</Alert>
         <div class="hstack wrap control-row source-row">
-          <Field label="Source" layout="compact">
-            <Select bind:value={source} options={IMPORT_SOURCES.slice(0, 1)} size="md" />
-          </Field>
-          <Button variant="secondary" onclick={retryWithSource}>Read it as this source</Button>
+          {#if offerSource}
+            <Field label="Source" layout="compact">
+              <Select bind:value={source} options={IMPORT_SOURCES.slice(0, 1)} size="md" />
+            </Field>
+            <Button variant="secondary" onclick={retryWithSource}>Read it as this source</Button>
+          {/if}
           <Button variant="secondary" onclick={reset}>Choose another file</Button>
         </div>
       {/if}
     </Card>
+  {/if}
+
+  {#if conversion && conversion.state === 'done'}
+    {#key conversion.id}
+      <ConversionCard
+        {conversion}
+        {importAccounts}
+        onContinue={continueConversion}
+        onCancel={cancelConversionStep}
+      />
+    {/key}
   {/if}
 
   {#if preview && batch}
@@ -388,7 +547,7 @@
     </div>
   {/if}
 
-  {#if !batch && !staging}
+  {#if !batch && !staging && !conversion}
     <Card title="Recent imports" variant="flat" padding="sm">
       {#if recentError}
         <Alert appearance="inline" variant="danger">{recentError}</Alert>
@@ -402,6 +561,7 @@
                 <span class="title-card truncate">{item.filename || item.source_label}</span>
                 <span class="caption">
                   {batchKindLabel(item)} ·
+                  {#if item.conversion}{convertedFrom(item.conversion.method)} ·{/if}
                   <Timestamp value={item.committed_at ?? item.created_at} format="datetime" /> ·
                   {batchSummary(item)}
                 </span>
@@ -513,6 +673,17 @@
 
   .source-row {
     margin-top: var(--space-2);
+  }
+
+  .reading {
+    justify-content: space-between;
+    margin-top: var(--space-2);
+  }
+
+  .reading-line {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
   }
 
   .model-line {

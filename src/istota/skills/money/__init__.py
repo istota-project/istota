@@ -923,16 +923,25 @@ def cmd_import_file(args):
         return
     try:
         with stage_resolved(args.file) as source:
-            staged = intake_ops.stage(
+            staged = intake_ops.import_file(
                 ctx, source, source=args.source, filename=Path(args.file).name,
+                account=args.account, framework_config=istota_cfg, user_id=user_id,
             )
-    except intake.StagingError as exc:
+    except intake_ops.NeedsModel as exc:
+        _output({"status": "error", "error": str(exc), "columns": list(exc.columns)})
+        return
+    except intake_ops.AccountRequired as exc:
+        _output({"status": "error", "error": str(exc), "account_hint": exc.account_hint})
+        return
+    except (intake.StagingError, ValueError) as exc:
         _output({"status": "error", "error": str(exc)})
         return
     batch_id = staged["batch_id"]
     preview = intake_ops.preview_summary(
         staged["preview"], rows=max(1, args.limit), offset=args.offset,
     )
+    if "conversion" in staged:
+        preview["conversion_checks"] = staged["conversion"]["checks"]
     if not args.yes:
         intake_ops.discard(ctx, batch_id)
         _output({
@@ -1920,10 +1929,16 @@ def build_parser():
 
     p_if = sub.add_parser(
         "import-file",
-        help="Import a Fidelity Full View export: previews without --yes, imports with it",
+        help="Import a standard CSV, a Fidelity Full View export, an OFX or QFX statement, or "
+             "a CSV or XLSX file whose layout is saved: previews without --yes, imports with it",
     )
-    host_path(p_if, "file", mode=READ, help="The exported CSV file")
+    host_path(p_if, "file", mode=READ, help="The exported statement file")
     p_if.add_argument("--source", help="Importer name (detected from the header when absent)")
+    p_if.add_argument(
+        "--account",
+        help="The account a converted statement (OFX, saved layout) is for, as its import "
+             "account names it; needed when the file names none",
+    )
     p_if.add_argument(
         "--map", action="append", metavar="ACCOUNT=Assets:...",
         help="Map an unmapped account to its account in the ledger that takes "
