@@ -1912,7 +1912,7 @@ def _add_rules(sub) -> None:
 def _rule_changes(args, *, creating: bool) -> dict[str, Any]:
     """The scalar rule fields this argv names, and only those."""
     changes: dict[str, Any] = {}
-    for key in ("source", "name", "priority", "note"):
+    for key in ("source", "name", "priority", "note", "hint"):
         value = getattr(args, key, None)
         if value is not None:
             changes[key] = value

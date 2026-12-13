@@ -274,6 +274,8 @@ CREATE TABLE IF NOT EXISTS transaction_rules_v2 (
     enabled         INTEGER NOT NULL DEFAULT 1,
     origin          TEXT NOT NULL DEFAULT 'user',
     note            TEXT NOT NULL DEFAULT '',
+    -- 1: what this rule sets is a suggestion the model may overrule (#1289).
+    hint            INTEGER NOT NULL DEFAULT 0,
     conditions_json TEXT NOT NULL,
     conditions_key  TEXT NOT NULL,
     actions_json    TEXT NOT NULL,
@@ -412,6 +414,9 @@ def init_db(db_path: Path | str) -> None:
             "adopts_profile": "TEXT NOT NULL DEFAULT ''",
         })
         sqlite_util.add_columns(conn, "import_accounts", {"ends_on": "TEXT"})
+        sqlite_util.add_columns(
+            conn, "transaction_rules_v2", {"hint": "INTEGER NOT NULL DEFAULT 0"},
+        )
         conn.execute(
             "INSERT OR IGNORE INTO schema_meta(key, value) VALUES (?, ?)",
             ("schema_version", SCHEMA_VERSION),
@@ -432,6 +437,7 @@ def init_db(db_path: Path | str) -> None:
         # After the Monarch seed, so the Fidelity pairs find its categories
         # by Monarch name rather than making a second set.
         seed_fidelity_category_rules(conn)
+        _mark_source_category_hints(conn)
         _settle_store_account_rules_once(conn)
         done = (
             _has_meta(conn, _RULES_MIGRATION_SENTINEL)
@@ -441,6 +447,7 @@ def init_db(db_path: Path | str) -> None:
                 or _has_meta(conn, _RULES_V2_SEED_SENTINEL)
             )
             and _has_meta(conn, _FIDELITY_SEED_SENTINEL)
+            and _has_meta(conn, _RULES_V2_HINTS_SENTINEL)
             and _account_rules_settled(conn)
         )
     if done:
@@ -4667,12 +4674,15 @@ def _meta_json_list(db_path: Path | str, key: str) -> list[dict]:
 _RULES_V2_MIGRATION_SENTINEL = "transaction_rules_v2_migrated_at"
 _RULES_V2_SEED_SENTINEL = "transaction_rules_v2_seeded_at"
 _RULES_V2_MIGRATION_NOTES = "transaction_rules_v2_migration_notes"
+_RULES_V2_HINTS_SENTINEL = "transaction_rules_v2_hints_marked_at"
+# The ids that migration marked, kept so the change can be read back or undone.
+_RULES_V2_HINTS_MARKED = "transaction_rules_v2_hints_marked"
 _SEED_TAG = "business"
 
 SEED_ORIGIN = "seed"
 
 _RULE_V2_COLUMNS = (
-    "id", "name", "source", "priority", "enabled", "origin", "note",
+    "id", "name", "source", "priority", "enabled", "origin", "note", "hint",
 )
 
 
@@ -4712,6 +4722,8 @@ def _rule_v2_dict(row: sqlite3.Row) -> dict:
     which the engine then drops at load as uncompilable."""
     out = {key: row[key] for key in _RULE_V2_COLUMNS}
     out["enabled"] = bool(out["enabled"])
+    # A shipped rule is a hint whatever its column says (`rules.is_hint`).
+    out["hint"] = bool(out["hint"]) or out["origin"] == SEED_ORIGIN
     out["conditions"] = _json_list(row["conditions_json"])
     out["actions"] = _json_list(row["actions_json"])
     out["created_at"] = row["created_at"]
@@ -4737,10 +4749,11 @@ def _insert_rule_v2(
     now = _iso_now()
     cur = conn.execute(
         "INSERT INTO transaction_rules_v2(id, name, source, priority, enabled, "
-        "origin, note, conditions_json, conditions_key, actions_json, "
-        "created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "origin, note, hint, conditions_json, conditions_key, actions_json, "
+        "created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (rule_id, rule["name"], rule["source"], rule["priority"],
          int(bool(rule["enabled"])), rule["origin"], rule["note"],
+         int(bool(rule.get("hint", False))),
          json.dumps(rule["conditions"], ensure_ascii=False),
          rule_engine.conditions_key(rule["conditions"]),
          json.dumps(rule["actions"], ensure_ascii=False),
@@ -5040,6 +5053,72 @@ def seed_transaction_rules_v2(conn: sqlite3.Connection) -> int:
         conn, "transaction_rules_v2_seed", work,
         "transaction_rules_v2 seed failed; no shipped categories",
     )
+
+
+# A rule keyed on nothing but these says what the source called the row, which
+# is a suggestion rather than an answer once nobody maintains it there (#1289).
+_SOURCE_CATEGORY_FIELDS = frozenset({"category", "subcategory", "type"})
+
+
+def _mark_source_category_hints(conn: sqlite3.Connection) -> int:
+    """Mark every rule whose conditions are only source category, subcategory
+    or type a hint. Runs once, after the v2 migration and seeds.
+
+    Rules with any other condition stay firm, and nothing is deleted or
+    reclassified, so every stored row and booking stays as it is; the model
+    replaces a category only on a row classified again. The ids marked are
+    kept in `schema_meta`.
+    """
+    if not _rules_v2_migrated(conn) or _has_meta(conn, _RULES_V2_HINTS_SENTINEL):
+        return 0
+
+    def work() -> int:
+        marked = []
+        for row in conn.execute(
+            "SELECT id, conditions_json FROM transaction_rules_v2"
+            " WHERE hint = 0 AND origin != ? ORDER BY id",
+            (SEED_ORIGIN,),
+        ).fetchall():
+            conditions = _json_list(row["conditions_json"])
+            if conditions and all(
+                isinstance(c, dict) and c.get("field") in _SOURCE_CATEGORY_FIELDS
+                for c in conditions
+            ):
+                marked.append(row["id"])
+        conn.executemany(
+            "UPDATE transaction_rules_v2 SET hint = 1 WHERE id = ?",
+            [(rule_id,) for rule_id in marked],
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO schema_meta(key, value) VALUES (?, ?)",
+            (_RULES_V2_HINTS_MARKED, json.dumps(marked)),
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO schema_meta(key, value) VALUES (?, ?)",
+            (_RULES_V2_HINTS_SENTINEL, _iso_now()),
+        )
+        if marked:
+            logger.info("transaction rules: %d source-category rules marked hints", len(marked))
+        return len(marked)
+
+    return _run_guarded(
+        conn, "transaction_rules_v2_hints", work,
+        "marking source-category rules as hints failed; they stay firm",
+    )
+
+
+def hint_rule_ids(db_path: Path | str) -> frozenset[int]:
+    """The ids of every rule the model may overrule: hints and shipped rules."""
+    init_db(db_path)
+    with _connect(db_path) as conn:
+        if not _rules_v2_migrated(conn):
+            return frozenset()
+        return frozenset(
+            row["id"] for row in conn.execute(
+                "SELECT id FROM transaction_rules_v2 WHERE hint = 1 OR origin = ?",
+                (SEED_ORIGIN,),
+            )
+        )
 
 
 FIDELITY_SOURCE = "fidelity-fullview-csv"
@@ -5379,8 +5458,9 @@ def update_transaction_rule(
         ).fetchone()
         if row is None:
             return None
-        # An edited seed rule is the user's: a seed rule's rows are `seed`,
-        # which the model pass may replace, and the user's edit must stand.
+        # An edited seed rule is the user's. Whether the model may still
+        # overrule it is the `hint` the caller sends, which the editor and
+        # `rule_clauses.write_rule` carry from the stored rule, a seed's as true.
         stored_origin = _USER_ORIGIN if row["origin"] == SEED_ORIGIN else row["origin"]
         clean = rule_engine.validate_rule_v2(
             {"origin": stored_origin, **fields}, category_ids=_category_ids(conn),
@@ -5396,10 +5476,10 @@ def update_transaction_rule(
         _ensure_tag_rows(conn, _rule_tags(clean["actions"]))
         conn.execute(
             "UPDATE transaction_rules_v2 SET name = ?, source = ?, priority = ?, "
-            "enabled = ?, origin = ?, note = ?, conditions_json = ?, "
+            "enabled = ?, origin = ?, note = ?, hint = ?, conditions_json = ?, "
             "conditions_key = ?, actions_json = ?, updated_at = ? WHERE id = ?",
             (clean["name"], clean["source"], clean["priority"],
-             int(clean["enabled"]), clean["origin"], clean["note"],
+             int(clean["enabled"]), clean["origin"], clean["note"], int(clean["hint"]),
              json.dumps(clean["conditions"], ensure_ascii=False), key,
              json.dumps(clean["actions"], ensure_ascii=False), _iso_now(), rule_id),
         )

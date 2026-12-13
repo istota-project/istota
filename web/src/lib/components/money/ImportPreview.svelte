@@ -43,7 +43,7 @@
   const FILTERS: { value: Filter; label: string }[] = [
     { value: 'all', label: 'All' },
     { value: 'rule', label: 'Your rules' },
-    { value: 'seed', label: 'Fidelity category' },
+    { value: 'seed', label: 'Suggestions only' },
     { value: 'none', label: 'Uncategorized' },
     { value: 'duplicate', label: 'Possible duplicates' },
     { value: 'held', label: 'Needs review' },
@@ -175,7 +175,7 @@
                     {#if kind(row) === 'rule'}
                       <Badge size="sm" variant="success" tone="subtle">rule</Badge>
                     {:else if kind(row) === 'seed'}
-                      <Badge size="sm" variant="neutral" tone="subtle">Fidelity category</Badge>
+                      <Badge size="sm" variant="neutral" tone="subtle">suggestion</Badge>
                     {:else}
                       <Badge size="sm" variant="warn" tone="subtle">uncategorized</Badge>
                     {/if}

@@ -986,6 +986,19 @@ class TestTransactionRules:
     def test_a_rule_the_model_writes_is_a_user_rule(self, run):
         body, _ = run(self.SET)
         assert body["rule"]["origin"] == "user"
+        assert body["rule"]["hint"] is False
+
+    def test_set_marks_and_unmarks_a_hint(self, run):
+        created, code = run([*self.SET, "--hint"])
+        assert code == 0, created
+        assert created["rule"]["hint"] is True
+        rule_id = str(created["rule"]["id"])
+        body, _ = run(["transaction-rules", "set", "--id", rule_id, "--priority", "40"])
+        assert body["rule"]["hint"] is True
+        body, _ = run(["transaction-rules", "set", "--id", rule_id, "--no-hint"])
+        assert body["rule"]["hint"] is False
+        listed, _ = run(["transaction-rules", "list", "--origin", "user"])
+        assert [r["hint"] for r in listed["rules"]] == [False]
 
     def test_the_source_must_be_sent_rather_than_defaulted_into(self, run):
         """`''` is "any source". Not argparse's refusal, since `--id` makes the

@@ -60,6 +60,7 @@ function rule(conditions: RuleCondition[], actions: RuleAction[]): TransactionRu
     enabled: true,
     origin: 'user',
     note: '',
+    hint: false,
     conditions,
     actions,
     created_at: '',
@@ -209,6 +210,7 @@ describe('the editor form', () => {
       source: '',
       priority: 100,
       enabled: true,
+      hint: false,
       note: '',
       conditions: [{ field: 'description', op: 'contains', value: 'GITHUB' }],
       actions: [

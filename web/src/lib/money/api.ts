@@ -1673,6 +1673,8 @@ export interface TransactionRule {
   /** 'seed' | 'migrated' | 'user'. */
   origin: string;
   note: string;
+  /** What it sets is a suggestion the classifier may overrule. True for every shipped rule. */
+  hint: boolean;
   conditions: RuleCondition[];
   actions: RuleAction[];
   created_at: string;
@@ -1686,6 +1688,7 @@ export interface TransactionRuleInput {
   priority: number;
   enabled: boolean;
   note: string;
+  hint: boolean;
   conditions: RuleCondition[];
   actions: RuleAction[];
 }
@@ -1696,6 +1699,8 @@ export interface RuleSlotHit {
   slot: string;
   /** The slot's value: a payee, a category id, the rule's tags, an account. */
   value: unknown;
+  /** Filled by a hint, which the classifier may replace. */
+  hint: boolean;
 }
 
 export interface Classification {
@@ -1734,6 +1739,7 @@ export interface RuleTraceEntry {
   priority: number;
   source: string;
   origin: string;
+  hint: boolean;
   conditions: RuleCondition[];
   actions: RuleAction[];
   outcome:

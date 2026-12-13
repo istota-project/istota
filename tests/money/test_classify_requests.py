@@ -235,6 +235,27 @@ class TestTheRun:
         assert CARD not in completer.prompts[0]
         assert "Liabilities:" not in completer.prompts[0]
 
+    def test_a_row_a_hint_classified_before_hints_is_no_example(self, config, tmp_path, scripted):
+        ctx = _ctx(config)
+        rule = config_store.create_transaction_rule(
+            ctx.db_path, source=SOURCE,
+            conditions=[{"field": "category", "op": "iexact", "value": "Uncharted"}],
+            actions=[{"type": "category", "category_id": _groceries(ctx)}],
+        )
+        _commit(config, tmp_path, [unknown("Corner Bakery", 2)], model_pass=False, name="a.csv")
+        fields = {k: rule[k] for k in ("name", "source", "priority", "enabled", "note",
+                                       "conditions", "actions")}
+        config_store.update_transaction_rule(ctx.db_path, rule["id"], **fields, hint=True)
+        with get_db(ctx.db_path) as conn:
+            # As a row stored before hints existed: its rule is a hint only now.
+            conn.execute("UPDATE money_transactions SET firm_slots_json = NULL")
+        _, batch_id = _commit(config, tmp_path, [unknown("Mystery Shop", 9)], name="b.csv")
+        classify_requests.queue_classification(config, "alice", batch_id)
+        scripted["completer"] = completer = Scripted(None)
+        _run_gate(config)
+        assert "Mystery Shop" in completer.prompts[0]
+        assert "Corner Bakery" not in completer.prompts[0]
+
     def test_the_row_cap_continues_on_the_next_tick(self, config, tmp_path, scripted):
         config.money = MoneyModuleConfig(classifier_max_rows=2)
         ctx, batch_id = _commit(

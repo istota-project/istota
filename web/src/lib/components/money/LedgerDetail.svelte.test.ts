@@ -179,6 +179,7 @@ function rule(over: Partial<TransactionRule>): TransactionRule {
     enabled: true,
     origin: 'user',
     note: '',
+    hint: false,
     conditions: [{ field: 'payee', op: 'iexact', value: 'Example Hosting' }],
     actions: [],
     created_at: '',

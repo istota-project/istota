@@ -312,6 +312,9 @@
                 <span class="trace-rule num">rule {entry.rule_id}</span>
                 <span class="trace-prio muted">p{entry.priority}</span>
                 <Badge size="sm" variant={outcome.variant} uppercase={false}>{outcome.label}</Badge>
+                {#if entry.hint}
+                  <Badge size="sm" tone="subtle" uppercase={false}>suggestion</Badge>
+                {/if}
                 {#if outcomeDetail(entry)}
                   <span class="caption">{outcomeDetail(entry)}</span>
                 {/if}

@@ -645,6 +645,15 @@
           <Field label="Enabled" checkbox>
             <Checkbox bind:checked={form.enabled} />
           </Field>
+
+          <Field
+            label="Suggestion only"
+            checkbox
+            error={errors.hint}
+            description="When it is confident, the classifier may replace this rule's category or payee and add tags. Leave off for a rule that should always win."
+          >
+            <Checkbox bind:checked={form.hint} />
+          </Field>
         </div>
       </Disclosure>
     </div>

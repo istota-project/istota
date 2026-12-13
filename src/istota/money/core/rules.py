@@ -607,7 +607,7 @@ MAX_PAYEE_CHARS = 120
 MAX_NOTES_CHARS = 500
 
 RULE_V2_FIELDS = (
-    "name", "source", "priority", "enabled", "origin", "note",
+    "name", "source", "priority", "enabled", "origin", "note", "hint",
     "conditions", "actions",
 )
 _RULE_V2_DEFAULTS: dict[str, Any] = {
@@ -617,6 +617,7 @@ _RULE_V2_DEFAULTS: dict[str, Any] = {
     "enabled": True,
     "origin": "",
     "note": "",
+    "hint": False,
 }
 
 # (required keys, optional keys) per action type. `ledger` is optional on the
@@ -660,6 +661,23 @@ class RuleV2:
     note: str
     conditions: tuple[Condition, ...]
     actions: tuple[dict, ...]
+    # The model may replace what a hint set (`is_hint`); see `intake._firm_slots`.
+    hint: bool = False
+
+
+def is_hint(rule: RuleV2 | CompiledRuleV2) -> bool:
+    """Whether what this rule sets is a suggestion the model may overrule.
+
+    A shipped rule is one by definition, flagged or not.
+    """
+    if isinstance(rule, CompiledRuleV2):
+        rule = rule.rule
+    return rule.hint or rule.origin == "seed"
+
+
+def hint_ids(rules: Iterable[RuleV2 | CompiledRuleV2]) -> frozenset[int]:
+    """The ids of the hints among `rules`."""
+    return frozenset(rule.id for rule in rules if is_hint(rule))
 
 
 @dataclass(frozen=True)
@@ -936,6 +954,7 @@ def validate_rule_v2(fields: dict, *, category_ids: Container[int]) -> dict:
     except ValueError as exc:
         raise with_field(exc, "priority") from None
     out["enabled"] = _strict_bool(out["enabled"], "enabled")
+    out["hint"] = _strict_bool(out["hint"], "hint")
 
     conditions = _rule_list(out, "conditions", "condition", MAX_CONDITIONS)
     out["conditions"] = [
@@ -1021,6 +1040,7 @@ def v1_to_v2(rule: Rule, *, category_id: int | None = None) -> dict:
         "enabled": rule.enabled,
         "origin": rule.origin,
         "note": rule.note,
+        "hint": False,
         "conditions": [condition],
         "actions": [action],
     }
@@ -1042,6 +1062,7 @@ def to_rule_v2(fields: dict) -> RuleV2:
             for c in fields["conditions"]
         ),
         actions=tuple(fields["actions"]),
+        hint=bool(fields.get("hint", False)),
     )
 
 
@@ -1552,6 +1573,7 @@ def rule_trace(
             "priority": rule.priority,
             "source": rule.source,
             "origin": rule.origin,
+            "hint": is_hint(rule),
             "conditions": [
                 {"field": c.field, "op": c.op, "value": c.value} for c in rule.conditions
             ],
@@ -1582,6 +1604,7 @@ def rule_test_report(
     from .categories import category_label
 
     cls = classify(txn, scoped)
+    hints = hint_ids(scoped)
     booking = None
     if not skipped_in(cls, ledger):
         posting, contra = book_accounts(
@@ -1604,7 +1627,8 @@ def rule_test_report(
             "tags": list(cls.tags),
             "considered": cls.considered,
             "hits": [
-                {"rule_id": h.rule_id, "slot": h.slot, "value": h.value}
+                {"rule_id": h.rule_id, "slot": h.slot, "value": h.value,
+                 "hint": h.rule_id in hints}
                 for h in cls.hits
             ],
         },

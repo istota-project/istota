@@ -217,6 +217,7 @@
       enabled: true,
       origin: 'user',
       note: '',
+      hint: false,
       conditions: [],
       actions: [{ type: 'book', ledger: ledger?.name ?? name, slot: 'posting', account: '' }],
       created_at: now,
