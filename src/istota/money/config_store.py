@@ -5348,7 +5348,8 @@ def update_transaction_rule(
     """Replace a stored rule with `fields`, validated whole.
 
     A PUT, not a patch: a field left out takes its default. `origin` is kept
-    from the stored row unless given. The key refusal applies only when the
+    from the stored row unless given, except that an edited seed rule becomes
+    the user's. The key refusal applies only when the
     update changes the rule's own `(source, conditions)`, so a migrated rule
     sharing its key with another stays editable. `None` back means no such
     rule.
@@ -5367,8 +5368,11 @@ def update_transaction_rule(
         ).fetchone()
         if row is None:
             return None
+        # An edited seed rule is the user's: a seed rule's rows are `seed`,
+        # which the model pass may replace, and the user's edit must stand.
+        stored_origin = _USER_ORIGIN if row["origin"] == SEED_ORIGIN else row["origin"]
         clean = rule_engine.validate_rule_v2(
-            {"origin": row["origin"], **fields}, category_ids=_category_ids(conn),
+            {"origin": stored_origin, **fields}, category_ids=_category_ids(conn),
         )
         key = rule_engine.conditions_key(clean["conditions"])
         if (clean["source"], key) != (row["source"], row["conditions_key"]):

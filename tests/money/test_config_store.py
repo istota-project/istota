@@ -1975,7 +1975,7 @@ class TestTransactionRuleCrud:
             db_path, seed["id"],
             conditions=seed["conditions"], actions=seed["actions"], priority=800,
         )
-        assert edited["origin"] == "seed"
+        assert edited["origin"] == "user"
         assert edited["priority"] == 800
 
     def test_a_category_action_must_name_a_category(self, tmp_path):
@@ -2106,6 +2106,24 @@ class TestTransactionRuleSeed:
         cs._INITIALISED.clear()
         cs.init_db(db_path)
         assert "business" not in [t["name"] for t in cs.list_tags(db_path)]
+
+    def test_an_edited_seed_rule_becomes_the_users(self, tmp_path):
+        """A seed rule's rows are `seed`, which the model pass may replace, so
+        an edit the user made would be overridden unless the rule is theirs."""
+        db_path = tmp_path / "money.db"
+        cs.init_db(db_path)
+        rule = cs.list_transaction_rules(db_path, origin="seed", source="")[0]
+        other = next(
+            c for c in cs.list_categories(db_path)
+            if c["id"] != rule["actions"][0]["category_id"]
+        )
+        updated = cs.update_transaction_rule(
+            db_path, rule["id"], source=rule["source"], priority=rule["priority"],
+            conditions=rule["conditions"],
+            actions=[{"type": "category", "category_id": other["id"]}],
+        )
+        assert updated["origin"] == "user"
+        assert cs.get_transaction_rule(db_path, rule["id"])["origin"] == "user"
 
     def test_a_deleted_seed_rule_stays_deleted(self, tmp_path):
         db_path = tmp_path / "money.db"
@@ -5578,4 +5596,4 @@ class TestFidelityRepointAfterConversion:
         ) == coffee
         # An edited seed rule is the user's, and is left alone.
         kept = self._fidelity_rule(db_path, "Home", "Mortgage & Rent")
-        assert (kept["origin"], kept["actions"]) == ("seed", mortgage["actions"])
+        assert (kept["origin"], kept["actions"]) == ("user", mortgage["actions"])
