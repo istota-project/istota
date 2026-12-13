@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { ApiError, type Category } from './api';
 import {
+  NEW_CATEGORY,
   accountComponent,
+  categoryChoices,
   deriveFromAccount,
+  filterCategoryChoices,
   fieldError,
   groupCategories,
   groupNames,
@@ -107,6 +110,50 @@ describe('importCandidates', () => {
     ].map((account) => ({ account, 'sum(position)': '' }));
     const used = [category({ ledger_accounts: { business: 'Expenses:Software' } })];
     expect(importCandidates(rows, used)).toEqual(['Expenses:Pets:Vet', 'Income:Rental']);
+  });
+});
+
+describe('categoryChoices', () => {
+  const cats = [
+    category({ id: 1 }),
+    category({ id: 2, name: 'Refunds', label: 'Refunds', account: 'Expenses:Refunds' }),
+    category({
+      id: 3,
+      name: 'Refunds',
+      kind: 'income',
+      label: 'Refunds',
+      account: 'Income:Refunds',
+    }),
+  ];
+
+  it('maps each choice back to its value, naming a shared label by its account', () => {
+    const choices = categoryChoices(cats, { selectedId: null });
+    expect(choices.labels).toEqual([
+      'No category',
+      'Business › Software',
+      'Refunds (Expenses:Refunds)',
+      'Refunds (Income:Refunds)',
+      'New category…',
+    ]);
+    expect(choices.valueOf.get('Refunds (Income:Refunds)')).toBe('3');
+    expect(choices.valueOf.get('No category')).toBe('');
+    expect(choices.valueOf.get('New category…')).toBe(NEW_CATEGORY);
+  });
+
+  it('matches every typed word against label or account, keeping New category last', () => {
+    const choices = categoryChoices(cats, { selectedId: 1 });
+    expect(filterCategoryChoices(choices, 'Business › Software', 'Business › Software')).toEqual(
+      choices.labels,
+    );
+    expect(filterCategoryChoices(choices, 'soft busi', 'Business › Software')).toEqual([
+      'Business › Software',
+      'New category…',
+    ]);
+    expect(filterCategoryChoices(choices, 'income:', '')).toEqual([
+      'Refunds (Income:Refunds)',
+      'New category…',
+    ]);
+    expect(filterCategoryChoices(choices, '  ', '')).toEqual(choices.labels);
   });
 });
 

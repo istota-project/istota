@@ -35,12 +35,7 @@
     type Tag,
     type TransactionRule,
   } from '$lib/money/api';
-  import {
-    NEW_CATEGORY,
-    categorySelectOptions,
-    fieldError,
-    groupNames,
-  } from '$lib/money/categories';
+  import { fieldError, groupNames } from '$lib/money/categories';
   import {
     FIELD_OPTIONS,
     KEYWORD_OP_OPTIONS,
@@ -61,6 +56,7 @@
   } from '$lib/money/rules';
   import { ledgerScopeOptions, sourceScopeOptions } from '$lib/money/ruleScopes';
   import CategoryForm from './CategoryForm.svelte';
+  import CategoryPicker from './CategoryPicker.svelte';
 
   /**
    * Add or edit one transaction rule, in two parts: "When a transaction
@@ -144,10 +140,6 @@
     { value: 'contra', label: 'Contra account' },
   ];
 
-  const categoryOptions = $derived(
-    categorySelectOptions(localCategories, { selectedId: form.categoryId, kind: form.kind }),
-  );
-
   const sourceOptions = $derived(sourceScopeOptions(rules, { keep: form.source }));
   const ruleLedgers = $derived(ledgersInRules(rules));
 
@@ -223,14 +215,6 @@
     form.kind = value as '' | CategoryKind;
     const current = localCategories.find((c) => c.id === form.categoryId);
     if (current && form.kind && current.kind !== form.kind) form.categoryId = null;
-  }
-
-  function setCategory(value: string) {
-    if (value === NEW_CATEGORY) {
-      creatingCategory = true;
-      return;
-    }
-    form.categoryId = value === '' ? null : Number(value);
   }
 
   async function saveCategory(input: CategoryInput) {
@@ -518,12 +502,14 @@
               onValueChange={(v) => setKind(String(v))}
               label="Type"
             />
-            <Select
-              value={form.categoryId === null ? '' : String(form.categoryId)}
-              options={categoryOptions}
-              onValueChange={setCategory}
+            <CategoryPicker
+              categories={localCategories}
+              selectedId={form.categoryId}
+              kind={form.kind}
+              invalid={!!errors.category}
               ariaLabel="Category"
-              fullWidth
+              onChange={(id) => (form.categoryId = id)}
+              onNew={() => (creatingCategory = true)}
             />
           </div>
         </Field>

@@ -164,6 +164,66 @@ export function categorySelectOptions(
   ];
 }
 
+/**
+ * `categorySelectOptions` as text for the searchable picker, whose
+ * `AutocompleteInput` takes strings only. Each option's text maps back to its
+ * value; a label two categories share takes its account in brackets, so the
+ * text still names one category.
+ */
+export interface CategoryChoices {
+  labels: string[];
+  valueOf: Map<string, string>;
+  accountOf: Map<string, string>;
+}
+
+export function categoryChoices(
+  categories: Category[],
+  opts: { selectedId: number | null; kind?: '' | CategoryKind },
+): CategoryChoices {
+  const options = categorySelectOptions(categories, opts);
+  const uses = new Map<string, number>();
+  for (const o of options) uses.set(o.label, (uses.get(o.label) ?? 0) + 1);
+  const labels: string[] = [];
+  const valueOf = new Map<string, string>();
+  const accountOf = new Map<string, string>();
+  for (const o of options) {
+    const shared = (uses.get(o.label) ?? 0) > 1 && o.description;
+    const text = shared ? `${o.label} (${o.description})` : o.label;
+    labels.push(text);
+    valueOf.set(text, o.value);
+    if (o.description) accountOf.set(text, o.description);
+  }
+  return { labels, valueOf, accountOf };
+}
+
+/**
+ * The picker's suggestions for what is typed: every word must appear in the
+ * label or the account, so "food groc" finds "Food › Groceries" and
+ * "expenses:soft" finds a category by its account. "New category…" is always
+ * last. The whole list shows while the field is empty or still holds the
+ * selected category's text, so opening the menu on a filled field browses
+ * rather than showing that one category.
+ */
+export function filterCategoryChoices(
+  choices: CategoryChoices,
+  query: string,
+  selectedText: string,
+): string[] {
+  const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (words.length === 0 || query === selectedText) return choices.labels;
+  const found: string[] = [];
+  let create: string | null = null;
+  for (const text of choices.labels) {
+    if (choices.valueOf.get(text) === NEW_CATEGORY) {
+      create = text;
+      continue;
+    }
+    const haystack = `${text} ${choices.accountOf.get(text) ?? ''}`.toLowerCase();
+    if (words.every((w) => haystack.includes(w))) found.push(text);
+  }
+  return create === null ? found : [...found, create];
+}
+
 /** Ledger pickers: the configured names, as configured. */
 export function ledgerOptions(ledgers: string[]): SelectOption[] {
   return ledgers.map((name) => ({ value: name, label: name }));
