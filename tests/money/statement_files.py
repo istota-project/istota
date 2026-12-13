@@ -3,7 +3,8 @@
 Delimited exports in the dialects banks write: title lines above the header,
 semicolons and decimal commas, split debit and credit columns, a type column
 carrying the sign, footer rows, a running balance. Each dialect comes with the
-layout that reads it, as the model would write it. Every bank, merchant,
+layout that reads it, as the model would write it. OFX statements come as one
+tree rendered either as 1.x SGML or as 2.x XML. Every bank, merchant,
 account and figure here is invented; a real statement never goes into the
 repository.
 """
@@ -266,3 +267,169 @@ def typed_layout(**overrides) -> dict:
     }
     layout.update(overrides)
     return layout
+
+
+# -- OFX and QFX: one tree, rendered as 1.x SGML or 2.x XML -----------------
+
+OFX_ORG = "Example Bank"
+OFX_ACCTID = "000123454821"
+
+
+@dataclass
+class OfxTxn:
+    posted: date
+    amount: Decimal
+    name: str
+    memo: str = ""
+    trntype: str = ""
+    fitid: str = ""
+    checknum: str = ""
+
+
+@dataclass
+class OfxStatement:
+    """One statement aggregate. `card` makes it a `CCSTMTRS`."""
+    acctid: str = OFX_ACCTID
+    card: bool = False
+    accttype: str = "CHECKING"
+    txns: list[OfxTxn] | None = None
+    ledger_balance: Decimal | None = None
+    curdef: str = "USD"
+
+
+def ofx_txns(lines: list[Line] | None = None, *, fitid_prefix: str = "FIT") -> list[OfxTxn]:
+    lines = sample_lines() if lines is None else lines
+    return [
+        OfxTxn(line.date, line.amount, line.description, fitid=f"{fitid_prefix}{index:04d}")
+        for index, line in enumerate(lines, start=1)
+    ]
+
+
+def ofx_statement(**overrides) -> OfxStatement:
+    """The sample lines as a checking statement closing on their last balance."""
+    lines = sample_lines()
+    fields = {"txns": ofx_txns(lines), "ledger_balance": lines[-1].balance}
+    fields.update(overrides)
+    return OfxStatement(**fields)
+
+
+def _ofx_time(day: date) -> str:
+    return day.strftime("%Y%m%d") + "120000[-5:EST]"
+
+
+def _ofx_amount(value: Decimal) -> str:
+    return f"{value:.2f}"
+
+
+def _stmttrn(txn: OfxTxn) -> tuple:
+    leaves = [
+        ("TRNTYPE", txn.trntype or ("DEBIT" if txn.amount < 0 else "CREDIT")),
+        ("DTPOSTED", _ofx_time(txn.posted)),
+        ("TRNAMT", _ofx_amount(txn.amount)),
+        ("FITID", txn.fitid),
+    ]
+    if txn.checknum:
+        leaves.append(("CHECKNUM", txn.checknum))
+    leaves.append(("NAME", txn.name))
+    if txn.memo:
+        leaves.append(("MEMO", txn.memo))
+    return ("STMTTRN", leaves)
+
+
+def _stmtrs(statement: OfxStatement) -> tuple:
+    txns = statement.txns if statement.txns is not None else ofx_txns()
+    days = [txn.posted for txn in txns] or [date(2026, 11, 1)]
+    if statement.card:
+        account = ("CCACCTFROM", [("ACCTID", statement.acctid)])
+    else:
+        account = ("BANKACCTFROM", [
+            ("BANKID", "123456789"), ("ACCTID", statement.acctid),
+            ("ACCTTYPE", statement.accttype),
+        ])
+    body = [
+        ("CURDEF", statement.curdef),
+        account,
+        ("BANKTRANLIST", [
+            ("DTSTART", _ofx_time(min(days))), ("DTEND", _ofx_time(max(days))),
+            *(_stmttrn(txn) for txn in txns),
+        ]),
+    ]
+    if statement.ledger_balance is not None:
+        body.append(("LEDGERBAL", [
+            ("BALAMT", _ofx_amount(statement.ledger_balance)),
+            ("DTASOF", _ofx_time(max(days))),
+        ]))
+    wrapper = "CCSTMTTRNRS" if statement.card else "STMTTRNRS"
+    return (wrapper, [
+        ("TRNUID", "1"),
+        ("STATUS", [("CODE", "0"), ("SEVERITY", "INFO")]),
+        ("CCSTMTRS" if statement.card else "STMTRS", body),
+    ])
+
+
+def ofx_tree(
+    statements: list[OfxStatement] | None = None,
+    *,
+    org: str | None = OFX_ORG,
+    qfx: bool = False,
+) -> tuple:
+    statements = [ofx_statement()] if statements is None else statements
+    sonrs = [
+        ("STATUS", [("CODE", "0"), ("SEVERITY", "INFO")]),
+        ("DTSERVER", "20261201120000"),
+        ("LANGUAGE", "ENG"),
+    ]
+    if org is not None:
+        sonrs.append(("FI", [("ORG", org), ("FID", "10898")]))
+    if qfx:
+        sonrs.append(("INTU.BID", "10898"))
+    messages = [("SIGNONMSGSRSV1", [("SONRS", sonrs)])]
+    bank = [_stmtrs(s) for s in statements if not s.card]
+    card = [_stmtrs(s) for s in statements if s.card]
+    if bank:
+        messages.append(("BANKMSGSRSV1", bank))
+    if card:
+        messages.append(("CREDITCARDMSGSRSV1", card))
+    return ("OFX", messages)
+
+
+def _ofx_escape(text: str) -> str:
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def _render(node: tuple, *, close_leaves: bool, out: list[str]) -> None:
+    tag, content = node
+    if isinstance(content, str):
+        closing = f"</{tag}>" if close_leaves else ""
+        out.append(f"<{tag}>{_ofx_escape(content)}{closing}")
+        return
+    out.append(f"<{tag}>")
+    for child in content:
+        _render(child, close_leaves=close_leaves, out=out)
+    out.append(f"</{tag}>")
+
+
+OFX_SGML_HEADER = (
+    "OFXHEADER:100\r\nDATA:OFXSGML\r\nVERSION:102\r\nSECURITY:NONE\r\n"
+    "ENCODING:USASCII\r\nCHARSET:1252\r\nCOMPRESSION:NONE\r\n"
+    "OLDFILEUID:NONE\r\nNEWFILEUID:NONE\r\n\r\n"
+)
+OFX_XML_HEADER = (
+    '<?xml version="1.0" encoding="UTF-8" standalone="no"?>\n'
+    '<?OFX OFXHEADER="200" VERSION="220" SECURITY="NONE" '
+    'OLDFILEUID="NONE" NEWFILEUID="NONE"?>\n'
+)
+
+
+def ofx_sgml(statements: list[OfxStatement] | None = None, **tree_options) -> str:
+    """An OFX 1.x file: a colon header, leaf tags never closed."""
+    out: list[str] = []
+    _render(ofx_tree(statements, **tree_options), close_leaves=False, out=out)
+    return OFX_SGML_HEADER + "\r\n".join(out) + "\r\n"
+
+
+def ofx_xml(statements: list[OfxStatement] | None = None, **tree_options) -> str:
+    """An OFX 2.x file: an XML prolog, every tag closed."""
+    out: list[str] = []
+    _render(ofx_tree(statements, **tree_options), close_leaves=True, out=out)
+    return OFX_XML_HEADER + "\n".join(out) + "\n"

@@ -1,10 +1,10 @@
 """Where a dropped file goes, and the conversions that need no model.
 
 `classify_file` names a file's kind: `native` (a source `intake.stage_file`
-reads as it is), `pdf`, `delimited` or `unknown`. `convert_deterministic`
-converts what code alone can: a delimited file whose header signature has a
-saved layout. It answers None when the file needs the model, and raises
-`ConversionError` for a file nothing can read.
+reads as it is), `pdf`, `ofx`, `delimited` or `unknown`. `convert_deterministic`
+converts what code alone can: an OFX or QFX statement, and a delimited file
+whose header signature has a saved layout. It answers None when the file needs
+the model, and raises `ConversionError` for a file nothing can read.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from istota.money.core import intake
-from istota.money.core.importers import detect_source
+from istota.money.core.importers import detect_source, ofx
 
 from . import layouts, store
 from .result import ConversionError, ConvertResult
@@ -51,13 +51,18 @@ def classify_file(path: Path | str) -> str:
         return NATIVE
     if data[:_HEAD_BYTES].startswith(b"%PDF-"):
         return PDF
+    if ofx.detect_ofx(path):
+        return OFX
     if layouts.sniff_text(data) is not None:
         return DELIMITED
     return UNKNOWN
 
 
 def require_transactions(result: ConvertResult) -> None:
-    """Refuse a conversion with no rows, or only zero amounts."""
+    """Refuse a conversion with no rows, or only zero amounts. With no rows and
+    some errors, the first error says why."""
+    if not result.rows and result.errors:
+        raise ConversionError(f"No transactions could be read: {result.errors[0].message}")
     if not result.rows or all(not row.amount for row in result.rows):
         raise ConversionError(NO_TRANSACTIONS)
 
@@ -134,6 +139,10 @@ def convert_deterministic(
     path = Path(path)
     if kind == DELIMITED:
         return _convert_delimited(conn, path)
+    if kind == OFX:
+        result = ofx.parse_ofx(path)
+        require_transactions(result)
+        return result
     if kind in (PDF, XLSX):
         return None
     if kind == NATIVE:

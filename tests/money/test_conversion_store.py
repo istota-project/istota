@@ -274,6 +274,73 @@ class TestSavedLayout:
             assert convert.convert_deterministic(conn, path, "pdf") is None
 
 
+class TestOfx:
+    def convert(self, db_path, path):
+        with get_db(db_path) as conn:
+            kind = convert.classify_file(path)
+            result = convert.convert_deterministic(conn, path, kind)
+            conversion_id = store.create_conversion(
+                conn, filename=path.name, data=path.read_bytes(), kind=kind, result=result,
+            )
+        return kind, conversion_id
+
+    @pytest.mark.parametrize("render", [sf.ofx_sgml, sf.ofx_xml])
+    def test_classified_as_ofx_whatever_its_name(self, tmp_path, render):
+        assert convert.classify_file(sf.write(tmp_path / "export.csv", render())) == "ofx"
+
+    def test_converted_and_staged_with_the_account_named(self, db_path, tmp_path):
+        kind, conversion_id = self.convert(db_path, sf.write(tmp_path / "Nov.qfx", sf.ofx_sgml()))
+        assert kind == "ofx"
+        with get_db(db_path) as conn:
+            view = store.conversion_view(conn, conversion_id)
+        assert (view["state"], view["method"], view["kind"]) == ("done", "ofx", "ofx")
+        assert view["account_hint"] == "Example Bank …4821"
+        assert view["accounts_in_file"] is False
+        assert view["checks"]["reconciliation"]["closing"] == "2563.99"
+        assert view["rows"][0]["reference"] == "FIT0001"
+        assert row(db_path, conversion_id)["source_blob"] is None
+
+        batch = stage(db_path, conversion_id, account="Example Bank …4821")
+        assert (batch.source, batch.filename, batch.row_count) == ("standard-csv", "Nov.qfx", 5)
+        rows = staged_rows(db_path, batch.batch_id)
+        assert {r["account_name"] for r in rows} == {"Example Bank …4821"}
+        assert [r["amount"] for r in rows][:3] == ["-4.50", "-1021.07", "2450.00"]
+        with get_db(db_path) as conn:
+            counts = intake.batch_status(conn, batch.batch_id)["counts"]
+        assert counts["conversion"]["method"] == "ofx"
+        assert counts["conversion"]["layout_id"] is None
+        assert saved_layouts(db_path) == []
+
+    def test_two_statements_stage_under_their_own_accounts(self, db_path, tmp_path):
+        statements = [
+            sf.ofx_statement(),
+            sf.ofx_statement(
+                card=True, acctid="XXXXXXXXXXXX7710",
+                txns=sf.ofx_txns(sf.sample_lines()[:2], fitid_prefix="CARD"),
+            ),
+        ]
+        _kind, conversion_id = self.convert(
+            db_path, sf.write(tmp_path / "all.ofx", sf.ofx_xml(statements)),
+        )
+        batch = stage(db_path, conversion_id)
+        accounts = [r["account_name"] for r in staged_rows(db_path, batch.batch_id)]
+        assert sorted(set(accounts)) == ["Example Bank …4821", "Example Bank …7710"]
+        assert len(accounts) == 7
+
+    def test_a_non_usd_statement_says_why_nothing_was_read(self, db_path, tmp_path):
+        path = sf.write(tmp_path / "s.ofx", sf.ofx_sgml([sf.ofx_statement(curdef="EUR")]))
+        with get_db(db_path) as conn:
+            with pytest.raises(ConversionError) as raised:
+                convert.convert_deterministic(conn, path, convert.classify_file(path))
+        assert str(raised.value) == "No transactions could be read: Only USD is supported"
+
+    def test_an_empty_statement_has_no_transactions(self, db_path, tmp_path):
+        path = sf.write(tmp_path / "s.ofx", sf.ofx_sgml([sf.ofx_statement(txns=[])]))
+        with get_db(db_path) as conn:
+            with pytest.raises(ConversionError, match="No transactions found"):
+                convert.convert_deterministic(conn, path, convert.classify_file(path))
+
+
 # -----------------------------------------------------------------------------
 # Staging a conversion
 # -----------------------------------------------------------------------------
