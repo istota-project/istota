@@ -12,7 +12,9 @@
     PageHeader,
     Select,
     Spinner,
+    Steps,
     Timestamp,
+    type StepItem,
   } from '@minot/ui';
   import { notifyError, notifySuccess, notifyWarning } from '@minot/ui/stores/notices';
   import {
@@ -59,7 +61,6 @@
   import ImportPreview from '$lib/components/money/ImportPreview.svelte';
   import UnmappedAccountCard from '$lib/components/money/UnmappedAccountCard.svelte';
   import ConversionCard from '$lib/components/money/ConversionCard.svelte';
-  import ImportSteps, { type ImportStep } from '$lib/components/money/ImportSteps.svelte';
 
   /**
    * Import a transaction export: drop the file, read the preview, map any
@@ -400,10 +401,21 @@
 
   const modelLine = $derived(batch && result ? classifierLine(batch, now) : null);
 
-  const step: ImportStep = $derived(
+  const IMPORT_STEPS: StepItem[] = [
+    { id: 'file', label: 'Choose a file' },
+    { id: 'statement', label: 'Check the statement' },
+    { id: 'review', label: 'Map accounts and preview' },
+    { id: 'done', label: 'Imported' },
+  ];
+  const step = $derived(
     result ? 'done' : batch ? 'review' : conversion?.state === 'done' ? 'statement' : 'file',
   );
-  const converted = $derived(!!(conversion || batch?.conversion));
+  // The statement step is only there for a file that needed converting.
+  const steps = $derived(
+    conversion || batch?.conversion
+      ? IMPORT_STEPS
+      : IMPORT_STEPS.filter((s) => s.id !== 'statement'),
+  );
 
   // ----- undo -----
 
@@ -442,7 +454,7 @@
       title="Import transactions"
       description="Bring in a bank or card statement. Nothing is booked until you import, and a file imported before stores nothing twice."
     />
-    <ImportSteps current={step} {converted} />
+    <Steps {steps} current={step} complete={step === 'done'} ariaLabel="Import steps" />
   </div>
 
   {#if step === 'file'}

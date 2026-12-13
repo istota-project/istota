@@ -366,6 +366,7 @@
   </div>
 
   <div class="history-body">
+    <!-- design-lint-allow: a chart panel -->
     <Card as="div" variant="flat" padding="sm" class="chart-container">
       <div class="chart-canvas"><canvas bind:this={chartCanvas}></canvas></div>
     </Card>

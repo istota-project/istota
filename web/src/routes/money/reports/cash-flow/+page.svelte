@@ -325,6 +325,7 @@
     <EmptyState>No data for the selected period.</EmptyState>
   {/snippet}
   <div class="cashflow-page">
+    <!-- design-lint-allow: a chart panel -->
     <Card as="div" variant="flat" padding="sm" class="chart-container">
       <canvas bind:this={chartCanvas}></canvas>
     </Card>
