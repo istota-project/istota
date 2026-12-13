@@ -17959,10 +17959,22 @@ const handlers: MockHandler[] = [
           if (!row) return { __status: 404, status: 'error', error: `tag ${id} not found` };
           const clean = cleanTag({ ...row, ...(body ?? {}) }, id);
           if (isRefusal(clean)) return clean;
-          const used = tagRules(row.name);
-          if (clean.name !== row.name && used.length > 0) return inUse(used);
+          // A rename carries the rules with it, as the store does; the mock
+          // keeps no ledger, so there is nothing to re-book.
+          const renamed = clean.name !== row.name;
+          if (renamed) {
+            for (const r of rules) {
+              for (const a of r.actions) {
+                if (a.type !== 'tags') continue;
+                const names = (a.add as string[]).map((t) =>
+                  t.toLowerCase() === row.name ? clean.name : t,
+                );
+                a.add = [...new Set(names)];
+              }
+            }
+          }
           Object.assign(row, clean, { updated_at: now() });
-          return { status: 'ok', tag: tagView(row) };
+          return { status: 'ok', tag: tagView(row), booking: null };
         }
         if (method === 'DELETE') {
           if (!row) return { status: 'ok', removed: false };

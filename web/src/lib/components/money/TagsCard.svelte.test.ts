@@ -1,5 +1,6 @@
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
 import { render, cleanup, screen, fireEvent, waitFor, within } from '@testing-library/svelte';
+import { notifySuccess, notifyWarning } from '@minot/ui/stores/notices';
 import TagsCard from './TagsCard.svelte';
 import { ApiError, createTag, getTags, updateTag, type Tag } from '$lib/money/api';
 
@@ -17,6 +18,7 @@ vi.mock('@minot/ui/stores/notices', () => ({
   notifyError: vi.fn(),
   notifyInfo: vi.fn(),
   notifySuccess: vi.fn(),
+  notifyWarning: vi.fn(),
 }));
 
 function tag(overrides: Partial<Tag> = {}): Tag {
@@ -119,21 +121,48 @@ describe('TagsCard', () => {
     expect(message.closest('.field')).toBe(name.closest('.field'));
   });
 
-  it('locks the name of a tag rules add, and does not send it', async () => {
+  it('renames a tag rules add', async () => {
     await mount();
-    vi.mocked(updateTag).mockResolvedValue({ status: 'ok', tag: FIXTURE[0] });
+    vi.mocked(updateTag).mockResolvedValue({
+      status: 'ok',
+      tag: { ...FIXTURE[0], name: 'consulting' },
+      booking: null,
+    });
     await openMenu('business');
     await fireEvent.click(await screen.findByRole('menuitem', { name: 'Edit' }));
     const dialog = await screen.findByRole('dialog', { name: 'Edit #business' });
     const name = within(dialog).getByRole('textbox', { name: 'Name' }) as HTMLInputElement;
-    expect(name.disabled).toBe(true);
-    expect(within(dialog).getByText(/cannot be renamed while 2 rules use it/)).toBeTruthy();
+    expect(name.disabled).toBe(false);
+    await fireEvent.input(name, { target: { value: 'consulting' } });
     await fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
     await waitFor(() =>
       expect(updateTag).toHaveBeenCalledWith(1, {
+        name: 'consulting',
         color: 'info',
         description: 'Spending for the consulting business.',
       }),
+    );
+    expect(notifySuccess).toHaveBeenCalledWith('Saved #consulting', expect.anything());
+  });
+
+  it('warns when a ledger refused the rename', async () => {
+    await mount();
+    vi.mocked(updateTag).mockResolvedValue({
+      status: 'ok',
+      tag: { ...FIXTURE[0], name: 'consulting' },
+      booking: { failed: { studio: ['bean-check failed'] } } as never,
+    });
+    await openMenu('business');
+    await fireEvent.click(await screen.findByRole('menuitem', { name: 'Edit' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Edit #business' });
+    const name = within(dialog).getByRole('textbox', { name: 'Name' });
+    await fireEvent.input(name, { target: { value: 'consulting' } });
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+    await waitFor(() =>
+      expect(notifyWarning).toHaveBeenCalledWith(
+        expect.stringContaining('studio refused the change; entries there still read #business'),
+        expect.anything(),
+      ),
     );
   });
 });

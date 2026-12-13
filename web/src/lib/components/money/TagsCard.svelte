@@ -16,7 +16,7 @@
     TextArea,
     type KebabItem,
   } from '@minot/ui';
-  import { notifyError, notifySuccess } from '@minot/ui/stores/notices';
+  import { notifyError, notifySuccess, notifyWarning } from '@minot/ui/stores/notices';
   import {
     createTag,
     deleteTag,
@@ -28,9 +28,9 @@
   } from '$lib/money/api';
   import { TAG_COLOR_OPTIONS, fieldError, ruleCount } from '$lib/money/categories';
 
-  // Tags a rule adds to a booked entry, written as `#name`. A rule names a tag
-  // by its name, so a tag a rule adds can be neither deleted nor renamed, only
-  // archived; the menu and the form say so before the server refuses.
+  // Tags a rule adds to a booked entry, written as `#name`. A tag a rule adds
+  // cannot be deleted, only archived; the menu says so before the server
+  // refuses. A rename carries the rules, routes and booked entries with it.
 
   const NOTICE = { key: 'money:tags' };
   const FORM_FIELDS = ['name', 'color', 'description'];
@@ -47,8 +47,6 @@
   let description = $state('');
   let errors: Record<string, string> = $state({});
   const confirmDelete = createConfirm<Tag>();
-
-  const nameLocked = $derived((editing?.rule_count ?? 0) > 0);
 
   async function load() {
     try {
@@ -80,12 +78,20 @@
 
   async function save() {
     errors = {};
-    const input: TagInput = { color, description: description.trim() };
-    if (!nameLocked) input.name = name.trim();
+    const input: TagInput = { name: name.trim(), color, description: description.trim() };
     try {
       if (editing) {
+        const before = editing.name;
         const resp = await updateTag(editing.id, input);
-        notifySuccess(`Saved #${resp.tag.name}`, NOTICE);
+        const failed = Object.keys(resp.booking?.failed ?? {});
+        if (failed.length > 0) {
+          notifyWarning(
+            `Renamed #${before} to #${resp.tag.name}, but ${failed.join(', ')} refused the change; entries there still read #${before}.`,
+            NOTICE,
+          );
+        } else {
+          notifySuccess(`Saved #${resp.tag.name}`, NOTICE);
+        }
       } else {
         const resp = await createTag(input);
         notifySuccess(`Added #${resp.tag.name}`, NOTICE);
@@ -179,7 +185,7 @@
     bind:open={formOpen}
     title={editing ? `Edit #${editing.name}` : 'Add tag'}
     width="420px"
-    canSubmit={nameLocked || !!name.trim()}
+    canSubmit={!!name.trim()}
     onSubmit={save}
     onCancel={closeForm}
   >
@@ -187,8 +193,8 @@
       <Field
         label="Name"
         error={errors.name}
-        description={nameLocked
-          ? `Rules add this tag by name, so it cannot be renamed while ${ruleCount(editing?.rule_count ?? 0)} use it.`
+        description={editing
+          ? 'Letters, digits and - _ / . only. A new name replaces the old one in rules, ledger routes and booked entries.'
           : 'Letters, digits and - _ / . only. Stored in lowercase.'}
       >
         <Input
@@ -196,7 +202,6 @@
           placeholder="business"
           monospace
           autocomplete="off"
-          disabled={nameLocked}
           invalid={!!errors.name}
         />
       </Field>
