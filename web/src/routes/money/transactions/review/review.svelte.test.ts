@@ -165,6 +165,23 @@ describe('Review page', () => {
     expect(screen.getByText('2 to review')).toBeTruthy();
   });
 
+  it('colours the category chip by the kind of the category it names', async () => {
+    const PAY = importedRow({
+      id: 8,
+      description: 'EXAMPLE PAYROLL',
+      review_flags: ['model'],
+      category_id: 22,
+      category_label: 'Income › Salary',
+    });
+    vi.mocked(getImportedTransactions).mockResolvedValue(listing([CAFE, PAY]));
+    render(Page);
+    const salary = await screen.findByText('Salary');
+    expect(salary.getAttribute('title')).toBe('Income › Salary');
+    // The categories load beside the rows, so the colour may land a tick later.
+    await waitFor(() => expect(salary.classList.contains('tone-income')).toBe(true));
+    expect(screen.getByText('Groceries').classList.contains('tone-expense')).toBe(true);
+  });
+
   it('accepts a row and reads the queue again, which drops it', async () => {
     vi.mocked(acceptImportedTransactions).mockResolvedValue({
       status: 'ok',
@@ -188,7 +205,10 @@ describe('Review page', () => {
     });
     render(Page);
     await screen.findByText('CORNER GROCER 114');
-    await fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
+    await fireEvent.keyDown(screen.getByLabelText('More for CORNER GROCER 114'), { key: 'Enter' });
+    await fireEvent.click(
+      await screen.findByRole('menuitem', { name: 'Discard, it is a duplicate' }),
+    );
     await waitFor(() => expect(decideImportedDuplicate).toHaveBeenCalledWith(3, 'discard'));
   });
 
@@ -276,7 +296,8 @@ describe('Review page', () => {
     });
     render(Page);
     await screen.findByText('MERIDIAN MARKET');
-    await fireEvent.click(screen.getByRole('button', { name: 'Remove it' }));
+    await fireEvent.keyDown(screen.getByLabelText('More for MERIDIAN MARKET'), { key: 'Enter' });
+    await fireEvent.click(await screen.findByRole('menuitem', { name: 'Remove it everywhere' }));
     await waitFor(() =>
       expect(reclassifyImportedTransaction).toHaveBeenCalledWith(6, { skip: true }),
     );

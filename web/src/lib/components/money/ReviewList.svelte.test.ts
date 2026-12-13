@@ -150,32 +150,52 @@ const MONARCH_ROWS = [
 beforeEach(() => vi.clearAllMocks());
 afterEach(() => cleanup());
 
+function titles() {
+  return screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent?.trim());
+}
+
+/** A group's card, found by its title. */
 function section(name: string) {
-  return screen.getByRole('region', { name: new RegExp(`^${name}`) });
+  const heading = screen.getByRole('heading', { level: 2, name: new RegExp(`^${name} · `) });
+  return heading.closest('section') as HTMLElement;
 }
 
 async function openMenu(description: string) {
   await fireEvent.keyDown(screen.getByLabelText(`More for ${description}`), { key: 'Enter' });
 }
 
+async function pick(description: string, item: string) {
+  await openMenu(description);
+  await fireEvent.click(await screen.findByRole('menuitem', { name: item }));
+}
+
+async function menuItems(description: string): Promise<string[]> {
+  await openMenu(description);
+  await screen.findAllByRole('menuitem');
+  const items = screen.getAllByRole('menuitem').map((el) => el.textContent?.trim() ?? '');
+  await fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+  return items;
+}
+
 describe('ReviewList', () => {
   it('groups rows by flag in the page order, each row once', () => {
     render(ReviewList, { rows: ROWS, ...handlers });
-    const titles = screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent?.trim());
-    expect(titles).toEqual([
-      'Possible duplicates 1',
-      'Held for a ledger 1',
-      'Classified by the classifier 1',
-      'Edited in the ledger 1',
+    expect(titles()).toEqual([
+      'Possible duplicates · 1',
+      'Held for a ledger · 1',
+      'Classified by the classifier · 1',
+      'Edited in the ledger · 1',
     ]);
-    expect(within(section('Held for a ledger')).getByText('CODEHOST INC 4471')).toBeTruthy();
-    expect(
-      within(section('Held for a ledger')).getByText(/Held for studio: proposed by the classifier/),
-    ).toBeTruthy();
-    // Accept books a classifier's hold, so there is no Book into beside it.
-    expect(
-      within(section('Held for a ledger')).queryByRole('button', { name: 'Book into studio' }),
-    ).toBeNull();
+    for (const row of ROWS) expect(screen.getAllByText(row.description)).toHaveLength(1);
+    const heldGroup = section('Held for a ledger');
+    expect(within(heldGroup).getByText(/These wait before booking into a ledger/)).toBeTruthy();
+    // The payee leads, with the bank's description under it.
+    expect(within(heldGroup).getByText('Codehost')).toBeTruthy();
+    expect(within(heldGroup).getByText('CODEHOST INC 4471')).toBeTruthy();
+    expect(within(heldGroup).getByText(/Held for studio: proposed by the classifier/)).toBeTruthy();
+    // Accept books a classifier's hold, so Accept stays the row's button.
+    expect(within(heldGroup).getByRole('button', { name: 'Accept' })).toBeTruthy();
+    expect(within(heldGroup).queryByRole('button', { name: 'Book into studio' })).toBeNull();
     expect(within(section('Classified by the classifier')).getByText('A cafe name')).toBeTruthy();
     expect(
       within(section('Edited in the ledger')).getByText(
@@ -184,14 +204,57 @@ describe('ReviewList', () => {
     ).toBeTruthy();
   });
 
-  it('books or discards a possible duplicate, and names what it may duplicate', async () => {
+  it('shows the category as one chip with its last segment, tags and the source category', () => {
+    const rows = [
+      importedRow({
+        id: 31,
+        description: 'EXAMPLE PAYROLL',
+        review_flags: ['model'],
+        category_id: 22,
+        category_label: 'Income › Salary',
+        tags: ['business'],
+      }),
+      importedRow({ id: 32, description: 'EXAMPLE KIOSK', review_flags: ['uncategorized'] }),
+      importedRow({ id: 33, description: 'EXAMPLE SKIPPED', review_flags: ['model'], skip: true }),
+    ];
+    render(ReviewList, { rows, categoryKinds: { 22: 'income' }, ...handlers });
+    const chip = screen.getByText('Salary');
+    expect(chip.getAttribute('title')).toBe('Income › Salary');
+    expect(chip.classList.contains('tone-income')).toBe(true);
+    expect(screen.getByText('#business')).toBeTruthy();
+    expect(screen.getAllByText('Fidelity: Food & Dining › Groceries')).toHaveLength(3);
+    expect(screen.getByText('No category').classList.contains('tone-none')).toBe(true);
+    expect(screen.getByText('Not imported').classList.contains('tone-skipped')).toBe(true);
+  });
+
+  it('writes a date short, with the year only when it is not this one', () => {
+    const year = new Date().getFullYear();
+    const rows = [
+      importedRow({
+        id: 41,
+        description: 'THIS YEAR',
+        review_flags: ['model'],
+        date: `${year}-11-20`,
+      }),
+      importedRow({ id: 42, description: 'LONG AGO', review_flags: ['model'], date: '2019-11-20' }),
+    ];
+    render(ReviewList, { rows, ...handlers });
+    const recent = screen.getByTitle(`${year}-11-20`);
+    expect(recent.textContent).not.toContain(String(year));
+    expect(recent.textContent).toMatch(/20/);
+    expect(screen.getByTitle('2019-11-20').textContent).toContain('2019');
+  });
+
+  it('books a possible duplicate, or discards it from the menu, and names what it may duplicate', async () => {
     render(ReviewList, { rows: ROWS, ...handlers });
     const dupes = section('Possible duplicates');
-    expect(within(dupes).getByText(/May be the same as a Monarch booking/)).toBeTruthy();
+    expect(
+      within(dupes).getByText(/Same as a Monarch booking\? 2026-12-02 · Corner Grocer · -12.50/),
+    ).toBeTruthy();
     expect(within(dupes).queryByRole('button', { name: 'Accept' })).toBeNull();
     await fireEvent.click(within(dupes).getByRole('button', { name: 'Book it' }));
     expect(handlers.onDuplicate).toHaveBeenCalledWith(ROWS[2], 'book');
-    await fireEvent.click(within(dupes).getByRole('button', { name: 'Discard' }));
+    await pick('CORNER GROCER 114', 'Discard, it is a duplicate');
     expect(handlers.onDuplicate).toHaveBeenLastCalledWith(ROWS[2], 'discard');
   });
 
@@ -201,67 +264,99 @@ describe('ReviewList', () => {
       within(section('Held for a ledger')).getByRole('button', { name: 'Accept' }),
     );
     expect(handlers.onAccept).toHaveBeenCalledWith([2]);
+    expect(screen.getByLabelText('Select all')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /^Accept \d/ })).toBeNull();
     await fireEvent.click(screen.getByLabelText('Select BLUE HERON CAFE 12'));
     await fireEvent.click(screen.getByLabelText('Select PINE STREET HARDWARE'));
-    await fireEvent.click(screen.getByRole('button', { name: 'Accept 2 selected' }));
+    expect(screen.getByLabelText('2 selected')).toBeTruthy();
+    await fireEvent.click(screen.getByRole('button', { name: 'Accept 2' }));
     expect(handlers.onAccept).toHaveBeenLastCalledWith([1, 4]);
-    await fireEvent.click(screen.getByLabelText('Select all'));
-    await fireEvent.click(screen.getByRole('button', { name: 'Accept 3 selected' }));
+    await fireEvent.click(screen.getByLabelText('2 selected'));
+    await fireEvent.click(screen.getByRole('button', { name: 'Accept 3' }));
     expect(handlers.onAccept).toHaveBeenLastCalledWith([2, 1, 4]);
   });
 
   it('opens the classify dialog, the rule editor and the resets from the row menu', async () => {
     render(ReviewList, { rows: ROWS, ...handlers });
-    await openMenu('BLUE HERON CAFE 12');
-    await fireEvent.click(await screen.findByRole('menuitem', { name: 'Change…' }));
+    await pick('BLUE HERON CAFE 12', 'Change category…');
     expect(handlers.onChange).toHaveBeenCalledWith(ROWS[0]);
-    await openMenu('BLUE HERON CAFE 12');
-    await fireEvent.click(await screen.findByRole('menuitem', { name: 'Always do this…' }));
+    await pick('BLUE HERON CAFE 12', 'Always do this…');
     expect(handlers.onRule).toHaveBeenCalledWith(ROWS[0]);
-    await openMenu('PINE STREET HARDWARE');
-    await fireEvent.click(await screen.findByRole('menuitem', { name: 'Reset the ledger entry' }));
-    expect(handlers.onReset).toHaveBeenCalledWith(ROWS[3], 'ledger');
+    await pick('BLUE HERON CAFE 12', 'Reset to rules');
+    expect(handlers.onReset).toHaveBeenCalledWith(ROWS[0], 'rules');
+    await pick('PINE STREET HARDWARE', 'Reset the ledger entry');
+    expect(handlers.onReset).toHaveBeenLastCalledWith(ROWS[3], 'ledger');
+  });
+
+  it('offers no reset on a possible duplicate', async () => {
+    render(ReviewList, { rows: ROWS, ...handlers });
+    expect(await menuItems('CORNER GROCER 114')).toEqual([
+      'Discard, it is a duplicate',
+      'Change category…',
+      'Always do this…',
+    ]);
+  });
+
+  it('narrows to one group, and falls back to all once that group empties', async () => {
+    const view = render(ReviewList, { rows: ROWS, ...handlers });
+    expect(screen.getByRole('radio', { name: 'All 4' })).toBeTruthy();
+    await fireEvent.click(screen.getByRole('radio', { name: 'Held for a ledger 1' }));
+    expect(titles()).toEqual(['Held for a ledger · 1']);
+    await view.rerender({ rows: ROWS.filter((r) => r.id !== 2) });
+    expect(titles()).toEqual([
+      'Possible duplicates · 1',
+      'Classified by the classifier · 1',
+      'Edited in the ledger · 1',
+    ]);
+  });
+
+  it('shows no filter when there is only one group', () => {
+    render(ReviewList, { rows: [ROWS[0]], ...handlers });
+    expect(screen.queryByRole('radio')).toBeNull();
   });
 
   it('shows the Monarch groups in the page order', () => {
     render(ReviewList, { rows: MONARCH_ROWS, ...handlers });
-    const titles = screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent?.trim());
-    expect(titles).toEqual([
-      'Replaced by Monarch 1',
-      'Unmapped account 1',
-      'Changed in Monarch 1',
-      'Missing from Monarch 1',
-      'Held for a ledger 2',
+    expect(titles()).toEqual([
+      'Replaced by Monarch · 1',
+      'Unmapped account · 1',
+      'Changed in Monarch · 1',
+      'Missing from Monarch · 1',
+      'Held for a ledger · 2',
     ]);
   });
 
-  it('uses the re-created row or keeps both', async () => {
+  it('uses the re-created row, or keeps both from the menu', async () => {
     render(ReviewList, { rows: MONARCH_ROWS, ...handlers });
     const replaced = section('Replaced by Monarch');
     expect(within(replaced).getByText(/which Monarch no longer returns/)).toBeTruthy();
     await fireEvent.click(within(replaced).getByRole('button', { name: 'Use the new one' }));
     expect(handlers.onDuplicate).toHaveBeenCalledWith(MONARCH_ROWS[0], 'replace');
-    await fireEvent.click(within(replaced).getByRole('button', { name: 'Keep both' }));
+    await pick('HARBOR BAKERY 77', 'Keep both');
     expect(handlers.onDuplicate).toHaveBeenLastCalledWith(MONARCH_ROWS[0], 'book');
   });
 
-  it('removes or keeps a row missing from Monarch', async () => {
+  it('keeps a row missing from Monarch, or removes it from the menu', async () => {
     render(ReviewList, { rows: MONARCH_ROWS, ...handlers });
     const missing = section('Missing from Monarch');
-    await fireEvent.click(within(missing).getByRole('button', { name: 'Remove it' }));
-    expect(handlers.onRemove).toHaveBeenCalledWith(MONARCH_ROWS[1]);
     await fireEvent.click(within(missing).getByRole('button', { name: 'Keep it' }));
     expect(handlers.onAccept).toHaveBeenCalledWith([12]);
+    await pick('MERIDIAN MARKET', 'Remove it everywhere');
+    expect(handlers.onRemove).toHaveBeenCalledWith(MONARCH_ROWS[1]);
   });
 
-  it('names an unmapped account by its Monarch name and offers nothing to accept', () => {
+  it('names an unmapped account by its Monarch name and offers nothing to accept', async () => {
     render(ReviewList, { rows: MONARCH_ROWS, ...handlers });
     const unmapped = section('Unmapped account');
+    expect(within(unmapped).getByText('Example Travel Card')).toBeTruthy();
+    // The row's only control is its menu.
     expect(
-      within(unmapped).getByText(/On Example Travel Card, which no import account/),
-    ).toBeTruthy();
-    expect(within(unmapped).queryByRole('button', { name: 'Accept' })).toBeNull();
+      within(unmapped)
+        .getAllByRole('button')
+        .map((b) => b.getAttribute('aria-label')),
+    ).toEqual(['More for SKYLINE AIR 2231']);
     expect(screen.queryByLabelText('Select SKYLINE AIR 2231')).toBeNull();
+    expect(await menuItems('SKYLINE AIR 2231')).not.toContain('Accept');
   });
 
   it('says what Monarch changed and why the ledger is left to the user', () => {
@@ -271,6 +366,7 @@ describe('ReviewList', () => {
     expect(
       within(changed).getByText('Booked by the old Monarch sync; correct studio by hand.'),
     ).toBeTruthy();
+    expect(within(changed).getByText('Monarch: Food & Dining › Groceries')).toBeTruthy();
   });
 
   it('books a held row into its ledger or leaves it out, one or several at a time', async () => {
@@ -279,14 +375,16 @@ describe('ReviewList', () => {
     expect(
       within(heldGroup).getAllByText(/Held for studio: dated just before studio's cutover/),
     ).toHaveLength(2);
+    // Accept would not release this hold, so Book into is the button and Accept is in the menu.
+    expect(within(heldGroup).queryByRole('button', { name: 'Accept' })).toBeNull();
     await fireEvent.click(
       within(heldGroup).getAllByRole('button', { name: 'Book into studio' })[0],
     );
     expect(handlers.onBookInto).toHaveBeenCalledWith([15], 'studio');
-    await fireEvent.click(
-      within(heldGroup).getAllByRole('button', { name: 'Leave out of studio' })[1],
-    );
+    await pick('TALLY CLOUD HOSTING 61', 'Leave out of studio');
     expect(handlers.onLeaveOut).toHaveBeenCalledWith([16], 'studio');
+    await pick('TALLY CLOUD HOSTING 61', 'Accept');
+    expect(handlers.onAccept).toHaveBeenCalledWith([16]);
     await fireEvent.click(screen.getByLabelText('Select NIMBUS DESIGN TOOLS 0041'));
     await fireEvent.click(screen.getByLabelText('Select TALLY CLOUD HOSTING 61'));
     await fireEvent.click(screen.getByRole('button', { name: 'Book 2 into studio' }));
@@ -320,7 +418,14 @@ describe('ReviewList', () => {
     ).toBeTruthy();
     await fireEvent.click(within(heldGroup).getByRole('button', { name: 'Keep in studio' }));
     expect(handlers.onBookInto).toHaveBeenLastCalledWith([21], 'studio');
-    await fireEvent.click(within(heldGroup).getByRole('button', { name: 'Leave out of studio' }));
+    expect(await menuItems('EXAMPLE HOSTING 9')).toEqual([
+      'Accept',
+      'Leave out of studio',
+      'Change category…',
+      'Always do this…',
+      'Reset to rules',
+    ]);
+    await pick('EXAMPLE HOSTING 9', 'Leave out of studio');
     expect(handlers.onLeaveOut).toHaveBeenLastCalledWith([21], 'studio');
   });
 });

@@ -72,6 +72,7 @@
   let mappingLoaded = false;
 
   const unmapped = $derived(unmappedSourceAccounts(rows));
+  const categoryKinds = $derived(Object.fromEntries(categories.map((c) => [c.id, c.kind])));
   const household = $derived(householdLedger(ledgerSettings));
   const otherLedgers = $derived(otherLedgerNames(ledgerSettings, household));
 
@@ -315,6 +316,7 @@
     <ReviewList
       {rows}
       {busy}
+      {categoryKinds}
       bind:selected
       onAccept={accept}
       onChange={(row) => (classifying = row)}
