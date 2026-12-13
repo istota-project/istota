@@ -492,26 +492,46 @@ def run_rule_test(db_path, txn: NormalizedTransaction, *, ledger: str, source: s
     return report
 
 
+# The web editor's live preview reads this many of the newest rows, as a sample.
 RULE_PREVIEW_SCAN = 500
 RULE_PREVIEW_EXAMPLES = 10
 
 
-def rule_preview(db_path, *, source: str, conditions) -> dict:
-    """How many recent rows an unsaved rule's conditions match, with examples.
+def rule_preview(
+    db_path,
+    *,
+    source: str,
+    conditions,
+    limit: int = RULE_PREVIEW_EXAMPLES,
+    offset: int = 0,
+    since: date | None = None,
+    sample: bool = False,
+) -> dict:
+    """How many stored rows an unsaved rule's conditions match, with one page of them.
 
-    The rows are the newest of Monarch's synced rows and the transaction
-    store's imported rows together, a Monarch row the store holds counted
-    once, as the store's. Only `source` and `conditions` decide a
-    match, so no actions are taken. The one implementation behind the HTTP
-    preview, `istota money rules preview` and the skill's `transaction-rules
-    preview`. Raises `ValueError` (with a field path) for a bad condition.
-    Reads stored rows and writes nothing. An account display name is resolved
-    as saving the rule would resolve it (`config_store.resolve_rule_conditions`).
+    The rows are Monarch's synced rows and the transaction store's imported
+    rows together, a Monarch row the store holds counted once, as the store's;
+    `since` leaves out rows dated before it. By default every row in scope is
+    read, so `matched` counts every stored row the conditions match. `sample` reads
+    only the newest `RULE_PREVIEW_SCAN` rows, for the rule editor's live
+    preview, and says so in the answer.
+
+    `examples` is the page of matches from `offset`, `limit` long (at most
+    `intake.MAX_LIST_LIMIT`), newest first in a stable order (date, then each
+    table's own newest-first order), beside `total`, `offset` and `limit`.
+    Only `source` and `conditions` decide a match, so no actions are taken.
+    The one implementation behind the HTTP preview, `istota money rules
+    preview` and the skill's `transaction-rules preview`. Raises `ValueError`
+    (with a field path) for a bad condition. Reads stored rows and writes
+    nothing. An account display name is resolved as saving the rule would
+    resolve it (`config_store.resolve_rule_conditions`).
     """
     from istota.money import config_store
     from istota.money import db as money_db
     from . import rules as rule_engine
+    from .intake import page_bounds
 
+    limit, offset = page_bounds(limit, offset)
     if isinstance(conditions, list):
         conditions = config_store.resolve_rule_conditions(db_path, source, conditions)
     compiled = rule_engine.compile_conditions(conditions)
@@ -522,15 +542,18 @@ def rule_preview(db_path, *, source: str, conditions) -> dict:
         ),
         conditions=compiled,
     )
+    scan = RULE_PREVIEW_SCAN if sample else None
     # `get_db` alone would create an empty file with no tables.
     money_db.init_db(db_path)
     with money_db.get_db(db_path) as conn:
-        rows = money_db.get_recent_source_rows(
-            conn, limit=RULE_PREVIEW_SCAN, exclude_stored=True,
-        )
-        rows += money_db.get_recent_imported_rows(conn, limit=RULE_PREVIEW_SCAN)
+        rows = money_db.get_recent_source_rows(conn, limit=scan, exclude_stored=True)
+        rows += money_db.get_recent_imported_rows(conn, limit=scan)
+    # A stable sort keeps each table's own newest-first order within a date.
     rows.sort(key=lambda txn: txn.date, reverse=True)
-    rows = rows[:RULE_PREVIEW_SCAN]
+    if since is not None:
+        rows = [txn for txn in rows if txn.date >= since]
+    if scan is not None:
+        rows = rows[:scan]
     matched = [
         txn for txn in rows
         if (not source or txn.raw.get("source") == source)
@@ -539,6 +562,10 @@ def rule_preview(db_path, *, source: str, conditions) -> dict:
     return {
         "matched": len(matched),
         "scanned": len(rows),
+        "sample": sample,
+        "total": len(matched),
+        "offset": offset,
+        "limit": limit,
         "examples": [
             {
                 "date": txn.date.isoformat(),
@@ -546,7 +573,7 @@ def rule_preview(db_path, *, source: str, conditions) -> dict:
                 "amount": txn.amount,
                 "posted_account": txn.raw.get("posted_account"),
             }
-            for txn in matched[:RULE_PREVIEW_EXAMPLES]
+            for txn in matched[offset:offset + limit]
         ],
     }
 

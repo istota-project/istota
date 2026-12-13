@@ -35,6 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A rule preview now counts every stored transaction the rule matches, not only those among the newest 500, and both the rule preview and the assistant's import preview can page through every row instead of stopping at the first 10 or 20. The settings page's live preview still reads the newest 500 and now says so.
 - **Deleting the old Monarch profiles after the switch to the store no longer stops the daily sync.** It used to remove the daily sync job without a word, so new Monarch transactions stopped arriving. The switch to the store also picks the first ledger as the one that takes everything, as the import page does, instead of refusing when no ledger is named household.
 - Once Monarch feeds the transaction store, a rule that names a Monarch account by its display name now matches. The switch turns the name in existing rules into the account's id, which is what stored transactions carry, and saving, testing or previewing a rule does the same. The switch deletes the old account-map rules: they could never match, and import accounts already book those transactions.
 - Review now shows what a hand-edited ledger entry changed, and Reset the ledger entry asks first. Each row under Edited in the ledger names the account Istota booked beside the one the ledger holds now. Reset lists the entry it would write in each ledger, or that it would remove one, so a rewrite back to a category's default account is visible before it lands.

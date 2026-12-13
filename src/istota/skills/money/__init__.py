@@ -514,7 +514,7 @@ def _store_error(exc: Exception) -> dict:
 
 
 def cmd_transaction_rules_preview(args):
-    """How many recent imported rows these conditions match, before saving."""
+    """How many stored rows these conditions match, before saving."""
     _, _, ctx, err = _resolve_context()
     if err:
         _output(err)
@@ -522,7 +522,10 @@ def cmd_transaction_rules_preview(args):
     from istota.money import rule_clauses
 
     try:
-        answer = rule_clauses.preview_rule(ctx.db_path, source=args.source, when=args.when)
+        answer = rule_clauses.preview_rule(
+            ctx.db_path, source=args.source, when=args.when,
+            limit=args.limit, offset=args.offset, since=args.since,
+        )
     except ValueError as exc:
         _output({"status": "error", "error": str(exc)})
         return
@@ -924,15 +927,19 @@ def cmd_import_file(args):
         _output({"status": "error", "error": str(exc)})
         return
     batch_id = staged["batch_id"]
-    preview = intake_ops.preview_summary(staged["preview"], rows=IMPORT_PREVIEW_ROWS)
+    preview = intake_ops.preview_summary(
+        staged["preview"], rows=max(1, args.limit), offset=args.offset,
+    )
     if not args.yes:
         intake_ops.discard(ctx, batch_id)
         _output({
             "status": "ok",
             "committed": False,
             "preview": preview,
-            "next": "Show the user this preview. Nothing was imported; run again with "
-                    "--yes (and --map for each unmapped account) to import.",
+            "next": "Show the user this preview. Nothing was imported. While "
+                    "offset + limit is below total, run again with --offset to read the "
+                    "rest; then run with --yes (and --map for each unmapped account) "
+                    "to import.",
         })
         return
     try:
@@ -1751,12 +1758,12 @@ def build_parser():
 
     p_tr_preview = tr_sub.add_parser(
         "preview",
-        help="How many recent imported rows these conditions match, with examples; "
+        help="How many stored rows these conditions match, with a page of them; "
              "writes nothing",
     )
     p_tr_preview.add_argument("--source", required=True,
                               help="Importer name, e.g. monarch-api; '' is any source")
-    rule_clauses.add_when_argument(p_tr_preview)
+    rule_clauses.add_preview_arguments(p_tr_preview)
 
     p_tr_apply = tr_sub.add_parser(
         "apply",
@@ -1906,6 +1913,10 @@ def build_parser():
     )
     p_if.add_argument("--yes", action="store_true",
                       help="Import; only after the user has seen the preview")
+    p_if.add_argument("--limit", type=int, default=IMPORT_PREVIEW_ROWS,
+                      help=f"Preview rows per page, at most 500 (default {IMPORT_PREVIEW_ROWS})")
+    p_if.add_argument("--offset", type=int, default=0,
+                      help="Preview rows to skip, to page past the first")
 
     from istota.money.core.intake import DUPLICATE_DECISIONS, REVIEW_FLAGS
 
