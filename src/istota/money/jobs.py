@@ -42,12 +42,14 @@ DEFAULT_JOBS: tuple[ModuleJob, ...] = (
 )
 
 
-def jobs_for_user(user_context, user_id: str) -> list[dict]:
+def jobs_for_user(user_context, user_id: str, framework_db_path=None) -> list[dict]:
     """Render module job definitions for a specific user.
 
     Returns dicts with ``name``, ``cron``, ``skill``, ``skill_args``
     (JSON-encoded ``list[str]``). Skips ``run-scheduled`` entirely when
     neither monarch nor invoicing is configured (nothing periodic to do).
+    Monarch is configured by a legacy profile, or, for a user on the store,
+    by a Monarch session in the framework DB's secrets.
     """
     has_periodic_work = bool(
         user_context.monarch_config_path or user_context.invoicing_config_path
@@ -57,6 +59,7 @@ def jobs_for_user(user_context, user_id: str) -> list[dict]:
         has_periodic_work = (
             has_monarch_data(user_context.db_path)
             or has_invoicing_data(user_context.db_path)
+            or _store_sync_configured(user_context.db_path, user_id, framework_db_path)
         )
     if not has_periodic_work:
         return []
@@ -69,3 +72,12 @@ def jobs_for_user(user_context, user_id: str) -> list[dict]:
         }
         for j in DEFAULT_JOBS
     ]
+
+
+def _store_sync_configured(db_path, user_id: str, framework_db_path) -> bool:
+    from istota.credentials.store import secret_exists
+    from istota.money.config_store import monarch_intake_mode
+
+    if framework_db_path is None or monarch_intake_mode(db_path) != "store":
+        return False
+    return secret_exists(framework_db_path, user_id, "monarch", "session_id")

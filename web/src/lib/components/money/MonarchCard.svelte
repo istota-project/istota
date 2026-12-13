@@ -306,7 +306,15 @@
     {/if}
   {/snippet}
   <LoadState scope="card" loading={!loaded} error={loadError} onRetry={load}>
-    {#if intake && inStore}
+    {#if intake && inStore && !intake.connected && profiles.length === 0}
+      <div class="hstack wrap card-foot">
+        <p class="caption">
+          Connect Monarch under Connections. The daily sync then brings its transactions in, and
+          each Monarch account waits in Review until you pick the account it books against.
+        </p>
+        <Button variant="secondary" size="sm" href="{base}/money/settings">Connect Monarch</Button>
+      </div>
+    {:else if intake && inStore}
       <div class="vstack store-status" style:--vstack-gap="var(--space-1)">
         <p>Monarch syncs into the transaction store, like a file import.</p>
         <p class="caption">

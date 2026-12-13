@@ -18031,6 +18031,7 @@ const handlers: MockHandler[] = [
         return {
           status: 'ok',
           intake_mode: mockMonarchIntake.mode,
+          connected: true,
           conversion: {
             applied: mockMonarchIntake.convertedAt !== null,
             convertible: mockMonarchIntake.convertible,

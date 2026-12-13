@@ -25,6 +25,7 @@ beforeEach(() => {
   vi.mocked(getMonarchIntake).mockResolvedValue({
     status: 'ok',
     intake_mode: 'profiles',
+    connected: true,
     conversion: { applied: true, convertible: 0 },
     backfill_through: null,
   });

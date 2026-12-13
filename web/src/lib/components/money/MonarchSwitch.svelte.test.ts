@@ -71,6 +71,7 @@ const LEDGERS: LedgerSettingsRow[] = [
 const LEGACY: MonarchIntakeState = {
   status: 'ok',
   intake_mode: 'profiles',
+  connected: true,
   conversion: { applied: false, convertible: 3 },
   backfill_through: null,
 };

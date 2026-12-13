@@ -3055,14 +3055,26 @@ async def api_config_monarch_put(
 
 
 @router.get("/config/monarch/intake")
-async def api_config_monarch_intake(user_ctx: UserContext = Depends(get_user_config)):
-    """Which path Monarch syncs take, the category conversion's state, and how
-    far the backfill has come."""
+async def api_config_monarch_intake(
+    request: Request,
+    user: dict = Depends(require_auth),
+    user_ctx: UserContext = Depends(get_user_config),
+):
+    """Which path Monarch syncs take, whether a Monarch session is stored, the
+    category conversion's state, and how far the backfill has come."""
+    from istota.credentials.store import secret_exists
     from istota.money import config_store, monarch_intake
 
+    framework = _framework_config(request)
+
     def state() -> dict:
+        db_path = getattr(framework, "db_path", None)
+        connected = bool(db_path) and secret_exists(
+            db_path, user["username"], "monarch", "session_id",
+        )
         return {
             "intake_mode": config_store.monarch_intake_mode(user_ctx.db_path),
+            "connected": connected,
             "conversion": config_store.monarch_conversion_state(user_ctx.db_path),
             "backfill_through": config_store.get_meta(
                 user_ctx.db_path, monarch_intake.BACKFILL_THROUGH,

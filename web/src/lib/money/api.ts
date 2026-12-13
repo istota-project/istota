@@ -2398,6 +2398,8 @@ export type MonarchIntakeMode = 'profiles' | 'store';
 export interface MonarchIntakeState {
   status: string;
   intake_mode: MonarchIntakeMode;
+  /** A Monarch session is stored, from Connections. */
+  connected: boolean;
   conversion: { applied: boolean; convertible: number };
   /** The last day the backfill stored, `YYYY-MM-DD`, or null. */
   backfill_through: string | null;

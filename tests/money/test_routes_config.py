@@ -2661,6 +2661,34 @@ class TestCategoryConversionRoutes:
         )
 
 
+class TestMonarchIntakeConnected:
+    def test_a_fresh_user_is_on_the_store_and_not_connected(self, client):
+        body = client.get("/istota/api/money/config/monarch/intake").json()
+        assert body["intake_mode"] == "store"
+        assert body["connected"] is False
+
+    def test_a_stored_monarch_session_reads_connected(self, ctx, tmp_path):
+        import sqlite3
+        from types import SimpleNamespace
+
+        from istota import db
+
+        framework_db = tmp_path / "istota.db"
+        db.init_db(framework_db)
+        with sqlite3.connect(framework_db) as conn:
+            conn.execute(
+                "INSERT INTO secrets(user_id, service, key, encrypted_value) "
+                "VALUES ('alice', 'monarch', 'session_id', x'00')"
+            )
+        app = FastAPI()
+        app.include_router(router, prefix="/istota/api/money")
+        app.dependency_overrides[require_auth] = lambda: {"username": "alice"}
+        app.dependency_overrides[get_user_config] = lambda: ctx
+        app.state.istota_config = SimpleNamespace(db_path=framework_db)
+        body = TestClient(app).get("/istota/api/money/config/monarch/intake").json()
+        assert body["connected"] is True
+
+
 SWITCH = "/istota/api/money/config/monarch/switch"
 INTAKE = "/istota/api/money/config/monarch/intake"
 _FETCH = "istota.money.core.transactions.fetch_monarch_transactions"
@@ -2703,6 +2731,7 @@ class TestMonarchSwitchRoutes:
     def test_the_intake_state_reads_profiles_then_store(self, ctx, client):
         body = client.get(INTAKE).json()
         assert body["intake_mode"] == "profiles"
+        assert body["connected"] is False
         assert body["conversion"] == {"applied": False, "convertible": 0}
         assert body["backfill_through"] is None
         resp = self._post(client, {}, [_monarch_row("m-1")])

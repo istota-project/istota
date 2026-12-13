@@ -211,6 +211,7 @@ def _sync(ctx, *, dry_run: bool) -> dict:
     if dry_run:
         return _dry_run(ctx, config, rows, pending, unparseable, len(payloads))
 
+    config_store.record_store_intake(ctx.db_path)
     model_pass = intake_ops.classifier_on(getattr(ctx, "framework_config", None))
     try:
         with get_db(ctx.db_path) as conn:
@@ -374,13 +375,18 @@ def _proposal(
 
 
 def _default_household(ctx, settings: list[dict], profile_ledgers=()) -> str | None:
-    """The ledger an `all` route names (not a profile's), else one named household."""
+    """The ledger an `all` route names (not a profile's), else one named household,
+    else the ledger the routes send everything to (`intake.household_ledger`)."""
     names = [entry["name"].lower() for entry in ctx.ledgers]
     for route in settings:
         ledger = route["ledger"]
         if route["takes"] == "all" and ledger in names and ledger not in profile_ledgers:
             return ledger
-    return "household" if "household" in names else None
+    if "household" in names:
+        return "household"
+    ordered = config_store.order_ledgers(ctx.db_path, list(ctx.ledgers))
+    fallback = intake.household_ledger(settings, ordered)
+    return fallback if fallback is not None and fallback not in profile_ledgers else None
 
 
 def propose_import_accounts(
@@ -795,6 +801,7 @@ def backfill(ctx, *, since, until=None, today: date | None = None) -> dict:
     if not resuming:
         result["copies"] = _pre_backfill_copies(ctx, today)
 
+    config_store.record_store_intake(ctx.db_path)
     model_pass = intake_ops.classifier_on(getattr(ctx, "framework_config", None))
     for month_start, month_end in _months(first, end):
         label = month_start.strftime("%Y-%m")

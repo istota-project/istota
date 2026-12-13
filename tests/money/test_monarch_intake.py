@@ -111,13 +111,67 @@ def ledger_entries(path):
     return [e for e in entries if isinstance(e, Transaction)]
 
 
+def add_profile(db_path, name="default", ledger="household"):
+    with get_db(db_path) as conn:
+        conn.execute(
+            "INSERT INTO monarch_profiles(name, ledger) VALUES (?, ?)", (name, ledger),
+        )
+
+
 class TestIntakeMode:
-    def test_defaults_to_profiles(self, db_path):
-        assert config_store.monarch_intake_mode(db_path) == "profiles"
+    def test_a_fresh_database_starts_in_store(self, db_path):
+        assert config_store.monarch_intake_mode(db_path) == "store"
 
     def test_reads_store(self, db_path):
         store_mode(db_path)
+        add_profile(db_path)
         assert config_store.monarch_intake_mode(db_path) == "store"
+
+    def test_a_profile_keeps_the_legacy_sync(self, db_path):
+        add_profile(db_path)
+        assert config_store.monarch_intake_mode(db_path) == "profiles"
+
+    def test_a_legacy_booking_keeps_the_legacy_sync(self, db_path):
+        with get_db(db_path) as conn:
+            conn.execute(
+                "INSERT INTO monarch_synced_transactions(monarch_transaction_id) "
+                "VALUES ('mon-legacy-1')"
+            )
+        assert config_store.monarch_intake_mode(db_path) == "profiles"
+
+    def test_the_first_store_sync_writes_store_down(self, db_path):
+        ctx = make_ctx(db_path)
+        result = sync(ctx, [payload("mon-1")])
+        assert result["status"] == "ok", result
+        add_profile(db_path)
+        assert config_store.monarch_intake_mode(db_path) == "store"
+
+    def test_the_first_store_sync_resolves_an_account_name_saved_before_it(self, db_path):
+        map_card(db_path)
+        rule = config_store.create_transaction_rule(
+            db_path, **TestAccountConditionsResolveInStoreMode.TAG_RULE,
+        )
+        assert rule["conditions"][0]["value"] == "everyday card"
+        sync(make_ctx(db_path), [payload("mon-1")])
+        conditions = config_store.get_transaction_rule(db_path, rule["id"])["conditions"]
+        assert conditions == [{"field": "account", "op": "exact", "value": CARD_ID}]
+
+    def test_a_dry_run_writes_nothing_down(self, db_path):
+        sync(make_ctx(db_path), [payload("mon-1")], dry_run=True)
+        add_profile(db_path)
+        assert config_store.monarch_intake_mode(db_path) == "profiles"
+
+
+class TestDefaultHousehold:
+    def test_the_only_ledger_takes_everything(self, db_path):
+        ctx = make_ctx(db_path, ledgers=ledgers(db_path, ("Main",)))
+        settings = config_store.list_ledger_settings(db_path)
+        assert monarch_intake._default_household(ctx, settings) == "main"
+
+    def test_a_profile_ledger_is_not_the_household(self, db_path):
+        ctx = make_ctx(db_path, ledgers=ledgers(db_path, ("Main",)))
+        settings = config_store.list_ledger_settings(db_path)
+        assert monarch_intake._default_household(ctx, settings, ("main",)) is None
 
 
 class TestUserToday:
@@ -335,6 +389,7 @@ def _cli_ctx(tmp_path, *, profiles=True):
         data_dir=tmp_path, ledgers=[{"name": "Default", "path": ledger}], db_path=db_path,
     )
     obj.activate_user("default")
+    obj.secrets = {"monarch": {"session_id": "sid", "csrftoken": "csrf"}}
     cfg = config_store.monarch_config_from_toml_dict(tomllib.loads(_MONARCH_TOML))
     config_store.save_monarch(db_path, cfg, replace_collections=True)
     invoicing = config_store.invoicing_config_from_toml_dict(tomllib.loads(
@@ -412,6 +467,16 @@ class TestScheduledRunOnIntakeMode:
         assert result.exit_code == 0, result.output
         assert json.loads(result.output)["monarch"]["status"] == "ok"
         assert len(stored(obj.db_path)) == 1
+
+    def test_store_mode_without_a_monarch_session_skips_the_sync(self, tmp_path):
+        obj = _cli_ctx(tmp_path, profiles=False)
+        obj.secrets = None
+        with patch(FETCH) as fetch:
+            result = _invoke(obj, ["run-scheduled"])
+        assert result.exit_code == 0, result.output
+        fetch.assert_not_called()
+        assert json.loads(result.output).get("monarch") is None
+        assert stored(obj.db_path) == []
 
     def test_profiles_mode_still_runs_the_legacy_sync(self, tmp_path):
         obj = _cli_ctx(tmp_path)
@@ -547,6 +612,10 @@ class TestSwitchPreconditions:
     def test_no_household_ledger_is_refused(self, db_path):
         studio_profile(db_path)
         map_card(db_path)
+        # The first ledger takes everything when nothing routes, and here it
+        # is the profile's, which cannot be the household.
+        config_store.set_ledger_order(db_path, ["studio", "main"],
+                                      known_ledgers=["main", "studio"])
         ctx = make_ctx(db_path, ledgers=ledgers(db_path, ("Main", "Studio")))
         dry = switch(ctx, [payload("m-1")], dry_run=True)
         assert "household" in [p["precondition"] for p in dry["problems"]]

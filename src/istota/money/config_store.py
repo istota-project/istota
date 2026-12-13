@@ -3168,16 +3168,59 @@ def set_monarch_sync(db_path: Path | str, **fields: Any) -> dict:
 
 # `profiles`: the legacy sync books each profile's ledger straight from Monarch.
 # `store`: Monarch feeds the transaction store (`money/monarch_intake.py`).
-# Only the switch writes `store`, and nothing writes `profiles` back.
+# The switch and a store sync write `store`, and nothing writes `profiles` back.
 INTAKE_MODES = ("profiles", "store")
 
 
+def _intake_mode(conn: sqlite3.Connection) -> str:
+    """The stored mode, else the one this database starts in.
+
+    A database with no Monarch profile and nothing the legacy sync booked
+    starts in `store`, so a new user never meets the profiles; one with either
+    stays on `profiles` until the switch. This decides which sync runs. The
+    write guards read `_store_mode`, which is true only once the first store
+    sync writes `store` down (`record_store_intake`); until then a profile
+    still takes the user back to the legacy sync.
+    """
+    mode = _kv_get(conn, "monarch_settings", "intake_mode")
+    if mode in INTAKE_MODES:
+        return mode
+    profile = conn.execute(
+        "SELECT 1 FROM monarch_profiles WHERE id != ? LIMIT 1", (GLOBAL_PROFILE_ID,),
+    ).fetchone()
+    if profile is not None:
+        return "profiles"
+    if _has_table(conn, "monarch_synced_transactions") and conn.execute(
+        "SELECT 1 FROM monarch_synced_transactions LIMIT 1",
+    ).fetchone() is not None:
+        return "profiles"
+    return "store"
+
+
 def monarch_intake_mode(db_path: Path | str) -> str:
-    """Which path a Monarch sync takes for this user; `profiles` unless switched."""
+    """Which path a Monarch sync takes for this user (`_intake_mode`)."""
     init_db(db_path)
     with _connect(db_path) as conn:
-        mode = _kv_get(conn, "monarch_settings", "intake_mode")
-    return mode if mode in INTAKE_MODES else "profiles"
+        return _intake_mode(conn)
+
+
+def record_store_intake(db_path: Path | str) -> bool:
+    """Write `store` down for a database that starts in it. True when written.
+
+    Settles the account rules in the same transaction, as the switch does, so
+    a display name saved before the first sync is resolved to its Monarch id.
+    """
+    init_db(db_path)
+    with _connect(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if _kv_get(conn, "monarch_settings", "intake_mode") in INTAKE_MODES:
+            return False
+        if _intake_mode(conn) != "store":
+            return False
+        _kv_set(conn, "monarch_settings", "intake_mode", "store")
+        if _rules_v2_migrated(conn):
+            _settle_store_account_rules(conn)
+        return True
 
 
 def _upsert_profile_row(
@@ -3443,7 +3486,7 @@ def delete_monarch_profile(db_path: Path | str, name: str) -> bool:
             "DELETE FROM monarch_profiles WHERE name = ? AND id != ?",
             (name, GLOBAL_PROFILE_ID),
         )
-        if _kv_get(conn, "monarch_settings", "intake_mode") == "store":
+        if _store_mode(conn):
             return cur.rowcount > 0
         ledger = row["ledger"] or ""
         still_used = conn.execute(
@@ -8536,6 +8579,8 @@ class AccountMapRetiredError(ValueError):
 
 
 def _store_mode(conn: sqlite3.Connection) -> bool:
+    """Whether `store` is written down. The write guards read this rather than
+    `_intake_mode`, which a profile written mid-save would change under them."""
     return _kv_get(conn, "monarch_settings", "intake_mode") == "store"
 
 
@@ -8979,7 +9024,7 @@ def apply_monarch_switch(
         conn.execute("BEGIN IMMEDIATE")
         if not _rules_v2_migrated(conn):
             raise RulesNotMigratedError()
-        if _kv_get(conn, "monarch_settings", "intake_mode") == "store":
+        if _intake_mode(conn) == "store":
             raise SwitchRefused([{
                 "precondition": "intake_mode",
                 "message": "Monarch already feeds the transaction store",
