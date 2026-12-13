@@ -15,6 +15,7 @@ Nothing here logs a description, payee, amount or account string.
 
 from __future__ import annotations
 
+import contextlib
 import fcntl
 import logging
 import os
@@ -26,6 +27,7 @@ from typing import Any
 from istota.money import config_store
 from istota.money.core import intake
 from istota.money.core.categories import category_label, validate_tag_name, with_field
+from istota.money.core.conversion.result import ConversionError
 from istota.money.db import get_db
 
 logger = logging.getLogger(__name__)
@@ -124,6 +126,7 @@ def preview_view(preview: intake.Preview) -> dict:
 _SUMMARY_KEYS = (
     "batch_id", "source", "filename", "title", "previously_imported_at", "counts",
     "unmapped_accounts", "not_imported", "out_of_range", "overlaps", "parse_errors", "notices",
+    "conversion",
 )
 
 
@@ -171,14 +174,18 @@ def _known_tags(db_path) -> set[str]:
 # -----------------------------------------------------------------------------
 
 
+def _staged_answer(conn, batch_id: int, config: dict) -> dict:
+    preview = intake.preview(conn, batch_id, **config)
+    batch = intake.batch_status(conn, batch_id)
+    return {"batch_id": batch_id, "batch": batch, "preview": preview_view(preview)}
+
+
 def stage(ctx, path: Path | str, *, source: str | None = None, filename: str | None = None) -> dict:
     """Stage a file and answer with its preview. Raises `intake.StagingError`."""
     config = load_config(ctx)
     with get_db(ctx.db_path) as conn:
         staged = intake.stage_file(conn, path, source=source, filename=filename)
-        preview = intake.preview(conn, staged.batch_id, **config)
-        batch = intake.batch_status(conn, staged.batch_id)
-    return {"batch_id": staged.batch_id, "batch": batch, "preview": preview_view(preview)}
+        return _staged_answer(conn, staged.batch_id, config)
 
 
 def apply_account_mappings(ctx, source: str, mappings: Any) -> list[dict]:
@@ -421,6 +428,316 @@ def retry(ctx, batch_id: int) -> dict:
             booking = intake.sync_batch(conn, batch_id, **_booking_config(config))
             batch = intake.batch_status(conn, batch_id)
     return {"batch": batch, "booking": booking.as_dict()}
+
+
+# -----------------------------------------------------------------------------
+# Statement conversion
+#
+# A dropped file a store source reads is staged as it is. Anything else
+# becomes a conversion (`core/conversion/store.py`): converted here when code
+# alone can read it (OFX, a delimited file with a saved layout), else handed
+# to the daemon's model with its bytes. `receive` and `stage_conversion` write
+# no ledger, so neither takes the import lock.
+# -----------------------------------------------------------------------------
+
+STAGE_CONVERSION_FIELDS = ("account", "flip_signs", "remember_layout", "layout_label")
+LAYOUT_FIELDS = ("label", "account")
+_LAYOUT_VIEW_KEYS = ("id", "label", "account", "created_at", "last_used_at", "use_count")
+
+
+class NeedsModel(ConversionError):
+    """The file needs the model, and this call may not use it. `columns` are
+    the standard CSV's, for a caller pointing at the format."""
+
+    def __init__(self, message: str, columns: tuple[str, ...]):
+        super().__init__(message, reason="needs_model")
+        self.columns = columns
+
+
+class TooManyConversions(RuntimeError):
+    """The user already has `MAX_PENDING_CONVERSIONS` conversions waiting or running."""
+
+
+class AccountRequired(ValueError):
+    """A converted statement names no account and the caller gave none."""
+
+    def __init__(self, account_hint: str):
+        super().__init__(
+            "This statement does not name its account: give the account it is for with --account"
+        )
+        self.account_hint = account_hint
+
+
+def statement_conversion_on(framework_config) -> bool:
+    if framework_config is None:
+        return False
+    settings = getattr(framework_config, "money", None)
+    return bool(getattr(settings, "statement_conversion", False))
+
+
+def _needs_model(*, conversion_off: bool) -> NeedsModel:
+    from istota.money.core.importers import standard_csv
+
+    required = ", ".join(standard_csv.REQUIRED)
+    optional = ", ".join(c for c in standard_csv.COLUMNS if c not in standard_csv.REQUIRED)
+    why = (
+        "Statement conversion is turned off" if conversion_off
+        else "Reading this file's columns needs the model, which this command does not call"
+    )
+    return NeedsModel(
+        f"{why}. Without it Istota reads a standard CSV, an OFX or QFX file, a Fidelity Full "
+        "View export, or a CSV whose layout was saved on the Import page. Write the "
+        f"transactions as a standard CSV (columns {required}; optional {optional}; a negative "
+        "amount is money leaving the account) and import that.",
+        standard_csv.COLUMNS,
+    )
+
+
+def _other_source(source: str) -> str:
+    """Why a file of a source the store does not read is refused."""
+    from istota.money.core.importers import IMPORT_SOURCES
+
+    if IMPORT_SOURCES[source].kind == "positions":
+        return (
+            f"{source} is a positions source: import it as a portfolio snapshot "
+            "(the Portfolio page's Import, or `portfolio import`), not as transactions"
+        )
+    return (
+        f"{source} is read by `import-csv`, which imports into a ledger directly, "
+        "not through the transaction import"
+    )
+
+
+def receive(
+    ctx,
+    path: Path | str,
+    *,
+    filename: str,
+    framework_config,
+    user_id: str,
+    source: str | None = None,
+    allow_model: bool = True,
+) -> dict:
+    """The one entry for a dropped file.
+
+    A file a store source reads (or `source` names) is staged and answered as
+    `stage` answers. An OFX file, or a delimited file whose header has a saved
+    layout, is converted here and answered as `{"conversion": view}`, `done`.
+    Anything else needs the model: with `[money] statement_conversion` on and
+    `allow_model`, a `pending` conversion holds the bytes, the daemon is asked
+    to run it and the answer is that conversion.
+
+    Raises `intake.StagingError` for a file of a source the store does not
+    read, `ConversionError` for a file nothing reads, `NeedsModel` when the
+    model is off or not allowed, and `TooManyConversions`.
+    """
+    from istota.money import convert_requests
+    from istota.money.core.conversion import convert, store
+    from istota.money.core.importers import detect_source
+
+    if source is not None:
+        return stage(ctx, path, source=source, filename=filename)
+    path = Path(path)
+    kind = convert.classify_file(path)
+    if kind == convert.NATIVE:
+        return stage(ctx, path, filename=filename)
+    detected = detect_source(path)
+    if detected is not None:
+        raise intake.StagingError(_other_source(detected))
+    try:
+        data = path.read_bytes()
+    except OSError as exc:
+        raise ConversionError(f"Cannot read the file ({type(exc).__name__})") from exc
+    with get_db(ctx.db_path) as conn:
+        result = convert.convert_deterministic(conn, path, kind)
+        if result is not None:
+            conversion_id = store.create_conversion(
+                conn, filename=filename, data=data, kind=kind, result=result,
+            )
+            logger.info(
+                "money_convert_done user=%s conversion=%s method=%s rows=%d errors=%d",
+                user_id, conversion_id, result.method, len(result.rows), len(result.errors),
+            )
+            return {"conversion": store.conversion_view(conn, conversion_id)}
+    if not allow_model or not statement_conversion_on(framework_config):
+        raise _needs_model(conversion_off=allow_model)
+    with get_db(ctx.db_path) as conn:
+        with intake._write_txn(conn):
+            if store.active_count(conn) >= convert_requests.MAX_PENDING_CONVERSIONS:
+                raise TooManyConversions(
+                    f"{convert_requests.MAX_PENDING_CONVERSIONS} statements are already being "
+                    "read; wait for one to finish or cancel one"
+                )
+            conversion_id = store.create_conversion(conn, filename=filename, data=data, kind=kind)
+    try:
+        convert_requests.queue_conversion(framework_config, user_id, conversion_id)
+    except Exception:  # noqa: BLE001 - a conversion nobody runs must not sit pending
+        logger.warning("money_convert_queue_failed conversion=%s", conversion_id, exc_info=True)
+        with get_db(ctx.db_path) as conn:
+            store.fail_conversion(
+                conn, conversion_id, "Could not hand the file to the daemon; try again",
+            )
+    with get_db(ctx.db_path) as conn:
+        return {"conversion": store.conversion_view(conn, conversion_id)}
+
+
+def conversion(ctx, conversion_id: int) -> dict:
+    """`{"conversion"}`. Raises `store.ConversionNotFound`."""
+    from istota.money.core.conversion import store
+
+    with get_db(ctx.db_path) as conn:
+        return {"conversion": store.conversion_view(conn, conversion_id)}
+
+
+def _bool_option(options: dict, name: str, default: bool) -> bool:
+    value = options.get(name, default)
+    if not isinstance(value, bool):
+        raise with_field(ValueError(f"{name} must be true or false"), name)
+    return value
+
+
+def _stage_options(options: dict) -> dict:
+    unknown = sorted(str(key) for key in options if key not in STAGE_CONVERSION_FIELDS)
+    if unknown:
+        raise with_field(ValueError("unknown field(s): " + ", ".join(unknown)), unknown[0])
+    account = options.get("account")
+    if account is None:
+        account = ""
+    if not isinstance(account, str):
+        raise with_field(ValueError("account must be text"), "account")
+    label = options.get("layout_label")
+    if label is not None and not isinstance(label, str):
+        raise with_field(ValueError("layout_label must be text"), "layout_label")
+    return {
+        "account": account,
+        "flip_signs": _bool_option(options, "flip_signs", False),
+        "remember_layout": _bool_option(options, "remember_layout", True),
+        "layout_label": label,
+    }
+
+
+def stage_conversion(ctx, conversion_id: int, **options) -> dict:
+    """Stage a `done` conversion and answer as `stage` does.
+
+    Options are `STAGE_CONVERSION_FIELDS`. Raises `ValueError` with `field`
+    for a bad option, `store.ConversionNotFound`, `store.ConversionStateError`,
+    `ConversionError` (an account that is not one line) and
+    `intake.StagingError`.
+    """
+    from istota.money.core.conversion import store
+
+    validated = _stage_options(options)
+    config = load_config(ctx)
+    with get_db(ctx.db_path) as conn:
+        staged = store.stage_conversion(conn, conversion_id, **validated)
+        return _staged_answer(conn, staged.batch_id, config)
+
+
+def cancel_conversion(ctx, conversion_id: int) -> dict:
+    """Delete a conversion that is not staged. Raises as `store.delete_conversion`."""
+    from istota.money.core.conversion import store
+
+    with get_db(ctx.db_path) as conn:
+        store.delete_conversion(conn, conversion_id)
+    return {"removed": True}
+
+
+def conversion_csv(ctx, conversion_id: int) -> tuple[str, str]:
+    """`(filename, text)`: a conversion's rows as a standard CSV download.
+
+    The account column is empty when the file named no account. Raises
+    `store.ConversionNotFound`, and `store.ConversionStateError` when there
+    are no rows to give (not converted yet, failed, or committed).
+    """
+    from istota.lib.filenames import safe_filename
+    from istota.money.core.conversion import store
+
+    with get_db(ctx.db_path) as conn:
+        row = store.get_conversion(conn, conversion_id)
+    if not row["csv_text"]:
+        raise store.ConversionStateError(
+            f"This conversion is {row['state']} and has no rows to download"
+        )
+    stem = Path(row["filename"] or "statement").stem
+    name = safe_filename(
+        f"{stem}.standard.csv", ascii_only=True, fallback="statement.standard.csv",
+    )
+    return name, row["csv_text"]
+
+
+def import_file(
+    ctx,
+    path: Path | str,
+    *,
+    filename: str,
+    account: str | None,
+    framework_config,
+    user_id: str,
+    source: str | None = None,
+) -> dict:
+    """Stage a file for the CLI and the skill, which call no model.
+
+    `receive` with `allow_model=False`; a conversion it answers (OFX, a saved
+    layout) is staged at once with `account`, which a statement naming no
+    account needs. Answers as `stage`, plus `conversion` (the view before
+    staging) for a converted file. A conversion that cannot be staged is
+    deleted. Raises as `receive` and `stage_conversion`, and `AccountRequired`.
+    """
+    answer = receive(
+        ctx, path, filename=filename, framework_config=framework_config, user_id=user_id,
+        source=source, allow_model=False,
+    )
+    view = answer.get("conversion")
+    if view is None:
+        return answer
+    try:
+        if not view["accounts_in_file"] and not (account or "").strip():
+            raise AccountRequired(view["account_hint"])
+        staged = stage_conversion(ctx, view["id"], account=account or "")
+    except Exception:
+        with contextlib.suppress(Exception):
+            cancel_conversion(ctx, view["id"])
+        raise
+    return {**staged, "conversion": view}
+
+
+def _layout_view(layout: dict) -> dict:
+    return {key: layout[key] for key in _LAYOUT_VIEW_KEYS}
+
+
+def layouts(ctx) -> dict:
+    """`{"layouts"}`: saved file layouts, most recently used first."""
+    from istota.money.core.conversion import store
+
+    with get_db(ctx.db_path) as conn:
+        return {"layouts": [_layout_view(layout) for layout in store.list_layouts(conn)]}
+
+
+def update_layout(ctx, layout_id: int, **fields) -> dict:
+    """Rename a saved layout or change the account it pre-fills. `{"layout"}`.
+
+    Raises `ValueError` with `field`, `store.LayoutNotFound` and
+    `ConversionError` (a label or account that is not one line).
+    """
+    from istota.money.core.conversion import store
+
+    unknown = sorted(str(key) for key in fields if key not in LAYOUT_FIELDS)
+    if unknown:
+        raise with_field(ValueError("unknown field(s): " + ", ".join(unknown)), unknown[0])
+    for name in LAYOUT_FIELDS:
+        if name in fields and not isinstance(fields[name], str):
+            raise with_field(ValueError(f"{name} must be text"), name)
+    with get_db(ctx.db_path) as conn:
+        return {"layout": _layout_view(store.update_layout(conn, layout_id, **fields))}
+
+
+def delete_layout(ctx, layout_id: int) -> dict:
+    """Delete a saved layout. Raises `store.LayoutNotFound`."""
+    from istota.money.core.conversion import store
+
+    with get_db(ctx.db_path) as conn:
+        store.delete_layout(conn, layout_id)
+    return {"removed": True}
 
 
 # -----------------------------------------------------------------------------

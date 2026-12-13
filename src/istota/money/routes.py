@@ -4423,9 +4423,20 @@ def _intake_error(exc: Exception) -> JSONResponse:
     """The response for an intake refusal. Subclasses of ValueError come first."""
     from istota.money import config_store, intake_ops
     from istota.money.core import intake
+    from istota.money.core.conversion import layouts, store
+    from istota.money.core.conversion.result import ConversionError
 
-    if isinstance(exc, (intake.BatchNotFound, intake.TransactionNotFound)):
+    if isinstance(exc, (
+        intake.BatchNotFound, intake.TransactionNotFound,
+        store.ConversionNotFound, store.LayoutNotFound,
+    )):
         return _error(str(exc), 404)
+    if isinstance(exc, store.ConversionStateError):
+        return _error(str(exc), 409)
+    if isinstance(exc, intake_ops.TooManyConversions):
+        return _error(str(exc), 429)
+    if isinstance(exc, (ConversionError, layouts.LayoutError)):
+        return _error(str(exc), 422)
     if isinstance(exc, intake.UnmappedAccountsError):
         return _error(str(exc), 409, unmapped_accounts=exc.accounts)
     if isinstance(exc, intake_ops.ImportBusy):
@@ -4464,16 +4475,21 @@ def _framework_config(request: Request):
 async def api_transactions_import(
     request: Request,
     source: str | None = None,
+    user: dict = Depends(require_auth),
     user_ctx: UserContext = Depends(get_user_config),
     _csrf: None = Depends(verify_origin),
 ):
-    """Stage an uploaded export and answer with its preview. Writes no ledger.
+    """Take a dropped statement. Writes no ledger.
 
     Multipart, one part named ``file``. ``?source=`` names the importer when
-    detection should not decide. Answers ``{batch_id, batch, preview}``.
+    detection should not decide. A file a store source reads answers
+    ``{batch_id, batch, preview}``; any other statement answers
+    ``{conversion}`` (`intake_ops.receive`): ``done`` when converted here,
+    ``pending`` while the daemon's model reads it.
     """
     import tempfile
 
+    from istota.lib.filenames import filename_parts
     from istota.money import intake_ops
 
     try:
@@ -4485,13 +4501,15 @@ async def api_transactions_import(
         return _error(exc.message, exc.status)
     if not upload.data:
         return _error("empty upload", 400)
-    with tempfile.NamedTemporaryFile(suffix=".csv", delete=False) as tmp:
+    _stem, suffix = filename_parts(upload.filename, ascii_only=True)
+    with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
         tmp.write(upload.data)
         tmp_path = Path(tmp.name)
     try:
         answer, err = await _intake_call(
-            intake_ops.stage, user_ctx, tmp_path, source=source or None,
-            filename=upload.filename or "upload.csv",
+            intake_ops.receive, user_ctx, tmp_path, source=source or None,
+            filename=upload.filename or "upload",
+            framework_config=_framework_config(request), user_id=user["username"],
         )
     finally:
         tmp_path.unlink(missing_ok=True)
@@ -4589,6 +4607,132 @@ async def api_transactions_import_undo(
     from istota.money import intake_ops
 
     answer, err = await _intake_call(intake_ops.undo, user_ctx, batch_id)
+    if err is not None:
+        return err
+    return {"status": "ok", **answer}
+
+
+@router.get("/transactions/conversions/{conversion_id:int}")
+async def api_transactions_conversion(
+    conversion_id: int,
+    user_ctx: UserContext = Depends(get_user_config),
+):
+    """``{conversion}``: its state, checks and first rows; the page polls it."""
+    from istota.money import intake_ops
+
+    answer, err = await _intake_call(intake_ops.conversion, user_ctx, conversion_id)
+    if err is not None:
+        return err
+    return {"status": "ok", **answer}
+
+
+@router.post("/transactions/conversions/{conversion_id:int}/stage")
+async def api_transactions_conversion_stage(
+    conversion_id: int,
+    request: Request,
+    user_ctx: UserContext = Depends(get_user_config),
+    _csrf: None = Depends(verify_origin),
+):
+    """Stage a ``done`` conversion: ``{account?, flip_signs?, remember_layout?,
+    layout_label?}``. Answers as the upload of a native file does; 409 when
+    the conversion is not ``done`` (a second stage among them)."""
+    from istota.money import intake_ops
+
+    body = await _read_body(request)
+    if body is _BODY_INVALID:
+        return _bad_body()
+    refused = _reject_unknown_rule_keys(body, intake_ops.STAGE_CONVERSION_FIELDS)
+    if refused is not None:
+        return refused
+    answer, err = await _intake_call(
+        intake_ops.stage_conversion, user_ctx, conversion_id, **body,
+    )
+    if err is not None:
+        return err
+    return {"status": "ok", **answer}
+
+
+@router.get("/transactions/conversions/{conversion_id:int}/csv")
+async def api_transactions_conversion_csv(
+    conversion_id: int,
+    user_ctx: UserContext = Depends(get_user_config),
+):
+    """The converted rows as a standard CSV attachment."""
+    from istota.money import intake_ops
+
+    answer, err = await _intake_call(intake_ops.conversion_csv, user_ctx, conversion_id)
+    if err is not None:
+        return err
+    filename, text = answer
+    return Response(
+        text.encode("utf-8"),
+        media_type="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@router.delete("/transactions/conversions/{conversion_id:int}")
+async def api_transactions_conversion_delete(
+    conversion_id: int,
+    user_ctx: UserContext = Depends(get_user_config),
+    _csrf: None = Depends(verify_origin),
+):
+    """Cancel a conversion; a staged one is refused (discard its preview)."""
+    from istota.money import intake_ops
+
+    answer, err = await _intake_call(intake_ops.cancel_conversion, user_ctx, conversion_id)
+    if err is not None:
+        return err
+    return {"status": "ok", **answer}
+
+
+@router.get("/config/import-layouts")
+async def api_import_layouts(user_ctx: UserContext = Depends(get_user_config)):
+    """``{layouts}``: saved file layouts, most recently used first."""
+    from istota.money import intake_ops
+
+    answer, err = await _intake_call(intake_ops.layouts, user_ctx)
+    if err is not None:
+        return err
+    return {"status": "ok", **answer}
+
+
+@router.patch("/config/import-layouts/{layout_id:int}")
+async def api_import_layouts_update(
+    layout_id: int,
+    request: Request,
+    user_ctx: UserContext = Depends(get_user_config),
+    _csrf: None = Depends(verify_origin),
+):
+    """Rename a saved layout or change its account: ``{label?, account?}``."""
+    from istota.money import intake_ops
+
+    body = await _read_body(request)
+    if body is _BODY_INVALID:
+        return _bad_body()
+    refused = _reject_unknown_rule_keys(body, intake_ops.LAYOUT_FIELDS)
+    if refused is not None:
+        return refused
+    answer, err = await _intake_call(intake_ops.update_layout, user_ctx, layout_id, **body)
+    if err is not None:
+        return err
+    return {"status": "ok", **answer}
+
+
+@router.delete("/config/import-layouts/{layout_id:int}")
+async def api_import_layouts_delete(
+    layout_id: int,
+    user_ctx: UserContext = Depends(get_user_config),
+    _csrf: None = Depends(verify_origin),
+):
+    """Delete a saved layout; the next file with its header goes to the model."""
+    from istota.money import intake_ops
+
+    answer, err = await _intake_call(intake_ops.delete_layout, user_ctx, layout_id)
     if err is not None:
         return err
     return {"status": "ok", **answer}

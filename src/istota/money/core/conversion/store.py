@@ -241,6 +241,13 @@ def pending_ids(conn: sqlite3.Connection) -> list[int]:
     )]
 
 
+def active_count(conn: sqlite3.Connection) -> int:
+    """How many conversions wait on the daemon or run there."""
+    return conn.execute(
+        "SELECT COUNT(*) FROM money_import_conversions WHERE state IN ('pending', 'running')",
+    ).fetchone()[0]
+
+
 def requeue_running(conn: sqlite3.Connection) -> int:
     """Put every `running` conversion back to `pending`, its bytes kept.
 

@@ -181,6 +181,8 @@ class Preview:
     out_of_range: list[dict] = field(default_factory=list)
     # The `source_overlaps` notices naming an account this file's rows are on.
     overlaps: list[dict] = field(default_factory=list)
+    # The statement this batch was converted from (`stage_file`'s `conversion`).
+    conversion: dict | None = None
 
 
 @dataclass
@@ -1128,6 +1130,7 @@ def preview(
         notices=notices,
         out_of_range=_out_of_range(plan),
         overlaps=_plan_overlaps(plan, accounts, routes, ledgers),
+        conversion=_conversion_of(stage_counts),
     )
 
 
@@ -4699,6 +4702,13 @@ def requeue_for_classifier(conn: sqlite3.Connection) -> tuple[int, list[int]]:
     return len(rows), batches
 
 
+def _conversion_of(counts: Mapping[str, Any]) -> dict | None:
+    """The converted statement a batch came from (`id`, `method`, `filename`,
+    `sha256`, `layout_id`), or None for a file staged as it was."""
+    conversion = counts.get("conversion")
+    return dict(conversion) if isinstance(conversion, Mapping) else None
+
+
 def batch_status(conn: sqlite3.Connection, batch_id: int) -> dict:
     """A batch row as the Import page reads it. Raises `BatchNotFound`."""
     batch = _load_batch(conn, batch_id, staged=False)
@@ -4716,6 +4726,7 @@ def batch_status(conn: sqlite3.Connection, batch_id: int) -> dict:
         "committed_at": batch["committed_at"],
         "counts": counts,
         "model": counts.get("model"),
+        "conversion": _conversion_of(counts),
     }
 
 
