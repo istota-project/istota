@@ -149,6 +149,20 @@ async function pick(name: RegExp, option: string) {
   await fireEvent.click(choice);
 }
 
+function categoryField(): HTMLInputElement {
+  return screen.getByRole('combobox', { name: /^Category/ }) as HTMLInputElement;
+}
+
+async function openCategories() {
+  await fireEvent.focus(categoryField());
+}
+
+async function pickCategory(typed: string, option: string) {
+  await openCategories();
+  await fireEvent.input(categoryField(), { target: { value: typed } });
+  await fireEvent.mouseDown(await screen.findByRole('option', { name: option }));
+}
+
 async function save() {
   await fireEvent.click(screen.getByRole('button', { name: 'Save rule' }));
 }
@@ -159,7 +173,7 @@ describe('TransactionRuleEditor', () => {
     mount();
     await type('Keyword', 'GITHUB');
     await type(/^Rename payee to/, 'GitHub');
-    await pick(/^Category/, 'Business › Software');
+    await pickCategory('soft', 'Business › Software');
     const tagInput = screen.getByLabelText('Add a tag');
     await fireEvent.input(tagInput, { target: { value: 'Work' } });
     await fireEvent.keyDown(tagInput, { key: 'Enter' });
@@ -185,14 +199,15 @@ describe('TransactionRuleEditor', () => {
 
   it('filters the categories by type, leaving archived ones out', async () => {
     mount();
-    await openSelect(/^Category/);
+    await openCategories();
     expect(await screen.findByRole('option', { name: 'Business › Software' })).toBeTruthy();
     expect(screen.getByRole('option', { name: 'Income › Consulting' })).toBeTruthy();
     expect(screen.queryByRole('option', { name: 'Food › Old Diner' })).toBeNull();
-    await fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+    await fireEvent.keyDown(categoryField(), { key: 'Escape' });
+    await fireEvent.blur(categoryField());
 
     await fireEvent.click(screen.getByRole('radio', { name: 'Income' }));
-    await openSelect(/^Category/);
+    await openCategories();
     expect(await screen.findByRole('option', { name: 'Income › Consulting' })).toBeTruthy();
     expect(screen.queryByRole('option', { name: 'Business › Software' })).toBeNull();
   });
@@ -203,18 +218,14 @@ describe('TransactionRuleEditor', () => {
       category: category({ id: 30, group_name: 'Business', name: 'Hosting' }),
     });
     mount();
-    await pick(/^Category/, 'New category…');
+    await pickCategory('', 'New category…');
     const dialog = await screen.findByRole('dialog', { name: 'Add category' });
     await fireEvent.input(within(dialog).getByLabelText('Name'), { target: { value: 'Hosting' } });
     await fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
 
     await waitFor(() => expect(createCategory).toHaveBeenCalled());
     expect(vi.mocked(createCategory).mock.calls[0][0]).toMatchObject({ name: 'Hosting' });
-    await waitFor(() =>
-      expect(screen.getByRole('button', { name: /^Category/ }).textContent).toContain(
-        'Business › Hosting',
-      ),
-    );
+    await waitFor(() => expect(categoryField().value).toBe('Business › Hosting'));
   });
 
   it('debounces the preview and reports the count', async () => {
