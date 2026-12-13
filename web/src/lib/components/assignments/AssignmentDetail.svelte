@@ -2,8 +2,10 @@
   /**
    * One assignment's page, after the task page skeleton: a header with its state and the
    * steering, then what needs the user (a proposed completion, steps handed to them),
-   * then the rest. Everything a wake wrote (summaries, hand-off text, evidence) is drawn
-   * as a text node, never as markdown or a link: it may quote a page or a mail.
+   * then the rest. The prose a wake wrote (summaries, hand-off steps, evidence) and the
+   * charter go through the untrusted markdown renderer, as a mail body does, since they may
+   * quote a page or a mail: no inline images, and a labelled link names where it goes.
+   * Short fields (items, reports, commitments) stay text nodes.
    */
   import { base } from '$app/paths';
   import {
@@ -26,6 +28,7 @@
     type AssignmentTopUpResult,
   } from '$lib/api';
   import { NetworkAccessCard } from '$lib/components/settings';
+  import { renderUntrustedMarkdown } from '$lib/markdown';
   import {
     ASSIGNMENT_STATE_LABEL,
     ASSIGNMENT_STATE_VARIANT,
@@ -310,7 +313,7 @@
     description="Its wake believes every item is met. Complete it, or send it back with what is missing and it carries on."
   >
     {#if detail.completion_evidence}
-      <p class="wake-text">{detail.completion_evidence}</p>
+      {@render prose(detail.completion_evidence)}
     {/if}
     <Field
       label="What is missing"
@@ -341,7 +344,7 @@
     <ul class="divided-list">
       {#each detail.open_handoffs as handoff (handoff.id)}
         <li class="vstack handoff">
-          <p class="wake-text step">{handoff.text}</p>
+          {@render prose(handoff.text, 'step')}
           {#if handoff.report || handoff.due_at}
             <p class="caption wake-text">
               {#if handoff.report}Report back: {handoff.report}{/if}{#if handoff.report && handoff.due_at}{' · '}{/if}{#if handoff.due_at}Due
@@ -492,37 +495,41 @@
     </p>
   {/if}
   {#if can.live}
-    <div class="divided-list top-up">
-      <Field label="Top up" layout="inline">
-        <ToggleGroup
-          label="Top up"
-          options={[
-            { value: 'usd', label: 'Dollars' },
-            { value: 'wakes', label: 'Wakes' },
-          ]}
-          bind:value={topUpKind}
-          onValueChange={() => (topUpError = '')}
-        />
-      </Field>
-      <Field
-        label={topUpKind === 'usd' ? 'Dollars to add' : 'Wakes to add'}
-        layout="inline"
-        error={topUpError}
-      >
-        <Input
-          bind:value={topUpText}
-          inputmode={topUpKind === 'usd' ? 'decimal' : 'numeric'}
-          autocomplete="off"
-          invalid={Boolean(topUpError)}
-          onkeydown={(e: KeyboardEvent) => {
-            if (e.key === 'Enter') {
-              e.preventDefault();
-              void topUp();
-            }
-          }}
-        />
-      </Field>
-    </div>
+    <ul class="list-reset divided-list top-up">
+      <li>
+        <Field label="Top up" layout="inline">
+          <ToggleGroup
+            label="Top up"
+            options={[
+              { value: 'usd', label: 'Dollars' },
+              { value: 'wakes', label: 'Wakes' },
+            ]}
+            bind:value={topUpKind}
+            onValueChange={() => (topUpError = '')}
+          />
+        </Field>
+      </li>
+      <li>
+        <Field
+          label={topUpKind === 'usd' ? 'Dollars to add' : 'Wakes to add'}
+          layout="inline"
+          error={topUpError}
+        >
+          <Input
+            bind:value={topUpText}
+            inputmode={topUpKind === 'usd' ? 'decimal' : 'numeric'}
+            autocomplete="off"
+            invalid={Boolean(topUpError)}
+            onkeydown={(e: KeyboardEvent) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                void topUp();
+              }
+            }}
+          />
+        </Field>
+      </li>
+    </ul>
     {#if stillPaused}
       <Alert appearance="inline" variant="warn" role="status">
         It is still paused. That leaves {usd(stillPaused.remaining.cost_usd)} and
@@ -532,6 +539,10 @@
     {/if}
   {/if}
 </Card>
+
+{#snippet prose(text: string, extra = '')}
+  <div class="markdown wake-prose {extra}">{@html renderUntrustedMarkdown(text)}</div>
+{/snippet}
 
 {#snippet topUpFooter()}
   <Button size="sm" variant="secondary" disabled={busy || !topUpText.trim()} onclick={topUp}
@@ -573,9 +584,9 @@
     </div>
   {/snippet}
   <h3>Goal</h3>
-  <p class="wake-text">{detail.goal}</p>
+  {@render prose(detail.goal)}
   <h3>What it may do without asking</h3>
-  <p class="wake-text">{detail.autonomy}</p>
+  {@render prose(detail.autonomy)}
   {#if detail.frozen.length > 0}
     <h3>Frozen commitments</h3>
     <dl class="kv">
@@ -605,7 +616,7 @@
           </p>
           {#if wake.summary}
             <Disclosure summary="Summary" open={index === 0}>
-              <p class="wake-text">{wake.summary}</p>
+              {@render prose(wake.summary)}
               {#if wake.summary_truncated}
                 <p class="caption">Cut short here.</p>
               {/if}
@@ -678,6 +689,12 @@
     margin: 0;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
+  }
+  .wake-prose {
+    overflow-wrap: anywhere;
+  }
+  .wake-prose :global(.md-link-dest) {
+    color: var(--text-muted);
   }
   .step {
     font-weight: var(--weight-medium);
