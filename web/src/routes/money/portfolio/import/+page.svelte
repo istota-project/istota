@@ -29,7 +29,7 @@
 </script>
 
 <div class="import-body">
-  <Card variant="flat" padding="sm" class="import-card">
+  <Card padding="sm" class="import-card">
     <Field label="Source">
       <Select
         value={sourceValue}

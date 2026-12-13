@@ -23,5 +23,10 @@ export default {
       exempt: ['src/routes/money/+layout.svelte'],
       hint: 'the money table shell is lib/styles/moneyTable.css — do not redefine a .money-* class',
     },
+    {
+      id: 'flat-section',
+      test: /\bvariant="flat"/,
+      hint: 'a section of text or controls is a default Card; flat is for a panel holding one chart or figure (mark it with design-lint-allow). See the task page skeleton in @minot/ui AGENTS.md',
+    },
   ],
 };

@@ -207,14 +207,17 @@
       </div>
 
       <div class="donut-grid">
+        <!-- design-lint-allow: a donut chart panel -->
         <Card as="div" variant="flat" padding="sm" class="donut-card">
           <div class="micro-label">Asset class</div>
           <div class="donut-canvas"><canvas bind:this={classCanvas}></canvas></div>
         </Card>
+        <!-- design-lint-allow: a donut chart panel -->
         <Card as="div" variant="flat" padding="sm" class="donut-card">
           <div class="micro-label">Account type</div>
           <div class="donut-canvas"><canvas bind:this={typeCanvas}></canvas></div>
         </Card>
+        <!-- design-lint-allow: a donut chart panel -->
         <Card as="div" variant="flat" padding="sm" class="donut-card">
           <div class="micro-label">Geography</div>
           <div class="donut-canvas"><canvas bind:this={geoCanvas}></canvas></div>
