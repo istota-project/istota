@@ -135,6 +135,7 @@ _OPERATIONAL_COMMANDS = {
     "lots": "Show tax lots (experimental: money_tax)",
     "wash-sales": "Detect wash sales (experimental: money_wash_sales)",
     "backfill-ids": "Backfill stable transaction ids",
+    "rename-account": "Rename an account in a ledger and every money store",
     "add-transaction": "Append a transaction to a ledger",
     "edit-transaction": "Edit a transaction in place by id",
     "import-csv": "Import transactions from a CSV file",

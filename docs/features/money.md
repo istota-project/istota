@@ -21,6 +21,19 @@ istota-skill money import-csv …
 
 The same operations are reachable operator-side as `istota money <op> -u USER`. See the [CLI reference](../reference/cli.md#money).
 
+### Renaming an account
+
+An account's name is in the ledger and in money's settings and import records: import accounts, ledger routes, categories, rules, Monarch profiles and the rows they synced, the transaction store's bookings, and invoicing. Renaming it in the ledger file alone leaves those on the old name, and the next import either fails the ledger check or books a transaction again. Rename it with the operator CLI instead:
+
+```bash
+istota money rename-account -u USER Assets:JointChecking Assets:Joint-Checking --ledger household --dry-run
+istota money rename-account -u USER Assets:JointChecking Assets:Joint-Checking --ledger household
+```
+
+Subaccounts move with it. `--dry-run` reports how many places in the ledger and how many rows per table would change, and writes nothing. The ledger and the database change together: if the renamed ledger fails `bean-check`, its files are put back and no row is changed. A rename keeps the account's root (an asset stays an asset). If the new name is already in the ledger, the rename is refused unless `--merge` is given. A merge keeps the earlier `open` date.
+
+Settings that belong to one ledger (its import accounts, route, Monarch profiles, bookings) change only for the ledger named. Some settings apply to every ledger: a category's default account, a rule that books to an account in any ledger, the Monarch sync's default accounts, and invoicing. If one of those names the old account while another ledger's files still use it, the rename is refused, because changing the setting would move that ledger too. Add `--all-ledgers` to rename every ledger that uses the account in the same change. A merge that keeps both accounts in use also keeps the merged account open: its `close` stays only when both accounts were closed. Tax account patterns are listed when the new name would no longer match them, and are left for you to edit.
+
 Ledgers are read outside the sandbox, by the web process, the skill CLI and the scheduler, while a task can write the ledger folder. So a ledger may not run code. Money refuses, saying why, a ledger that names a plugin other than beancount's own (`beancount.plugins.*`), sets `insert_pythonpath` or `documents`, passes a non-literal config to `check_average_cost`, `check_commodity` or `commodity_attr`, or includes a file outside the ledger's folder. No pickle cache is read or written. `money query` accepts only `SELECT`, `BALANCES`, `JOURNAL` and `PRINT` statements.
 
 ## Transaction sync

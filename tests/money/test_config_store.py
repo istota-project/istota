@@ -42,7 +42,7 @@ next_invoice_number = 236
 
 default_entity = "ochotona"
 default_ar_account = "Assets:Accounts-Receivable"
-default_bank_account = "Assets:SK-Income-Fidelity"
+default_bank_account = "Assets:Joint-Checking-Fidelity"
 currency = "USD"
 
 [companies.ochotona]
@@ -51,7 +51,7 @@ address = "1 Sample St\\nCity, State 12345"
 email = "billing@example.com"
 payment_instructions = "Pay via ACH"
 ar_account = "Assets:Accounts-Receivable"
-bank_account = "Assets:SK-Income-Fidelity"
+bank_account = "Assets:Joint-Checking-Fidelity"
 currency = "USD"
 
 [companies.personal]
@@ -355,11 +355,11 @@ class TestInvoicingRoundTrip:
         assert loaded.accounting_path == "."
         assert loaded.next_invoice_number == 236
         assert loaded.default_entity == "ochotona"
-        assert loaded.default_bank_account == "Assets:SK-Income-Fidelity"
+        assert loaded.default_bank_account == "Assets:Joint-Checking-Fidelity"
         assert loaded.currency == "USD"
 
         assert set(loaded.companies) == {"ochotona", "personal"}
-        assert loaded.companies["ochotona"].bank_account == "Assets:SK-Income-Fidelity"
+        assert loaded.companies["ochotona"].bank_account == "Assets:Joint-Checking-Fidelity"
         assert loaded.company.key == "ochotona"
 
         assert set(loaded.clients) == {"acme", "globex"}

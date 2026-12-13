@@ -653,6 +653,39 @@ def backfill_ids(ctx, ledger):
     _output(backfill_ledger_ids(resolve_ledger(ledger, ctx.ledgers)))
 
 
+@cli.command("rename-account")
+@click.argument("old")
+@click.argument("new")
+@click.option("--ledger", "-l", help="Ledger name")
+@click.option("--merge", is_flag=True, help="Merge into NEW when the ledger already has it")
+@click.option(
+    "--all-ledgers", is_flag=True, help="Also rename every other ledger whose files use OLD",
+)
+@click.option("--dry-run", is_flag=True, help="Count what would change and write nothing")
+@pass_ctx
+def rename_account(ctx, old, new, ledger, merge, all_ledgers, dry_run):
+    """Rename an account and its subaccounts in a ledger and in every money store.
+
+    The ledger's files, its import accounts, routes, categories, rules,
+    Monarch profiles and synced rows, the store's bookings and invoicing
+    change together; a ledger that fails ``bean-check`` afterwards is put
+    back and the database is left as it was. A setting that applies to every
+    ledger is renamed only when no other ledger still uses OLD, or with
+    ``--all-ledgers``.
+    """
+    from istota.money.account_rename import rename_account as do_rename
+
+    _require_active_user(ctx)
+    resolve_ledger(ledger, ctx.ledgers)
+    if ctx.db_path is None:
+        raise click.ClickException("No money database for this user")
+    name = _ledger_scope_name(ledger, ctx.ledgers)
+    _output(do_rename(
+        ctx.db_path, ctx.ledgers, name, old, new,
+        merge=merge, all_ledgers=all_ledgers, dry_run=dry_run,
+    ))
+
+
 @cli.command("add-transaction")
 @click.option("--date", "-d", "txn_date", required=True, help="Transaction date (YYYY-MM-DD)")
 @click.option("--payee", "-p", required=True, help="Payee name")

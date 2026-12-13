@@ -443,6 +443,7 @@ istota money report -u USER                   # financial report
 istota money add-transaction -u USER ...      # append a transaction
 istota money edit-transaction -u USER ...     # edit a transaction in place by id
 istota money backfill-ids -u USER             # backfill stable transaction ids
+istota money rename-account -u USER OLD NEW   # rename an account in a ledger and every money store (--merge, --all-ledgers, --dry-run)
 istota money import-csv -u USER ...           # import transactions from CSV
 istota money sync-monarch -u USER             # sync from Monarch Money (auto-matches payments to open invoices)
 istota money debug-monarch -u USER            # health-check Monarch credentials
