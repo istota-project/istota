@@ -176,6 +176,19 @@ def cmd_backfill_ids(args):
     _output(_run(cli_args))
 
 
+def cmd_rename_account(args):
+    cli_args = ["rename-account", args.old, args.new]
+    if args.ledger:
+        cli_args += ["--ledger", args.ledger]
+    if args.merge:
+        cli_args.append("--merge")
+    if args.all_ledgers:
+        cli_args.append("--all-ledgers")
+    if args.dry_run:
+        cli_args.append("--dry-run")
+    _output(_run(cli_args))
+
+
 def cmd_add_transaction(args):
     cli_args = [
         "add-transaction",
@@ -1372,7 +1385,25 @@ def build_parser():
     p_backfill = sub.add_parser("backfill-ids", help="Stamp stable ids on transactions")
     p_backfill.add_argument("--ledger", "-l", help="Ledger name")
 
-    p_add = sub.add_parser("add-transaction", help="Add a transaction")
+    p_rename = sub.add_parser(
+        "rename-account", help="Rename an account in a ledger and every money store",
+    )
+    p_rename.add_argument("old", help="Account to rename (its subaccounts follow)")
+    p_rename.add_argument("new", help="New account name, under the same root")
+    p_rename.add_argument("--ledger", "-l", help="Ledger name")
+    p_rename.add_argument(
+        "--merge", action="store_true", help="Merge into NEW when the ledger already has it",
+    )
+    p_rename.add_argument(
+        "--all-ledgers", dest="all_ledgers", action="store_true",
+        help="Also rename every other ledger whose files use OLD",
+    )
+    p_rename.add_argument(
+        "--dry-run", dest="dry_run", action="store_true",
+        help="Count what would change and write nothing",
+    )
+
+    p_add =sub.add_parser("add-transaction", help="Add a transaction")
     p_add.add_argument("--date", "-d", dest="txn_date", required=True, help="Date (YYYY-MM-DD)")
     p_add.add_argument("--payee", "-p", required=True, help="Payee name")
     p_add.add_argument("--narration", "-n", required=True, help="Description")
@@ -1879,6 +1910,7 @@ def commands() -> dict:
         "lots": cmd_lots,
         "wash-sales": cmd_wash_sales,
         "backfill-ids": cmd_backfill_ids,
+        "rename-account": cmd_rename_account,
         "add-transaction": cmd_add_transaction,
         "edit-transaction": cmd_edit_transaction,
         "sync-monarch": cmd_sync_monarch,

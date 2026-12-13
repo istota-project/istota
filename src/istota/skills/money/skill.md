@@ -54,6 +54,12 @@ istota-skill money edit-transaction --id <id> [--old-account Expenses:Food [--ol
 # Backfill stable ids onto legacy transactions (one-time, idempotent; runs automatically)
 istota-skill money backfill-ids [--ledger NAME]
 
+# Rename an account and its subaccounts in a ledger and in every money store.
+# Run --dry-run first and show the user the counts. NEW keeps OLD's root (Assets, Expenses, ...).
+# --merge folds OLD into an account the ledger already has; --all-ledgers also renames
+# every other ledger whose files use OLD (needed when a shared setting names OLD).
+istota-skill money rename-account OLD NEW [--ledger NAME] [--merge] [--all-ledgers] [--dry-run]
+
 # Sync from Monarch Money (syncs all configured profiles by default)
 istota-skill money sync-monarch [--dry-run] [--ledger NAME] [--no-match-invoices] [--tolerance 5]
 
@@ -101,7 +107,7 @@ istota-skill money run-scheduled [--dry-run] [--skip-monarch] [--no-match-invoic
 
 All output is JSON with `status: ok|error`.
 
-**Concurrency rule:** mutation commands (`add-transaction`, `edit-transaction`, `backfill-ids`, `sync-monarch`, `import-csv`, `import-file`, `classify`, `run-scheduled`, `work add/update/remove`, `invoice generate/paid/unpaid/void/record-void/create`, `monarch-category-map set`, `transaction-rules set/delete`, `categories add/update/archive/delete/import-accounts`, `tags add/update/archive/delete`, `monarch-profiles add/update/remove`, `tax pattern add/remove`, `portfolio import/delete-snapshot/classify/unclassify`, and `portfolio accounts` when it carries a `--set-*`/`--exclude`/`--include` flag) must be called sequentially, never in parallel. Running concurrent writes causes duplicate entries and race conditions. Read-only commands (`list`, `check`, `balances`, `query`, `report`, `lots`, `wash-sales`, `work list`, `work export`, `invoice list`, `monarch-category-map list`, `tax pattern list`, `transaction-rules list/test/preview/coverage`, `categories list`, `tags list`, `monarch-profiles list`, `review list`, `portfolio snapshots/summary/history/diff/symbol/classifications`, and bare `portfolio accounts`) are safe to parallelize.
+**Concurrency rule:** mutation commands (`add-transaction`, `edit-transaction`, `backfill-ids`, `rename-account`, `sync-monarch`, `import-csv`, `import-file`, `classify`, `run-scheduled`, `work add/update/remove`, `invoice generate/paid/unpaid/void/record-void/create`, `monarch-category-map set`, `transaction-rules set/delete`, `categories add/update/archive/delete/import-accounts`, `tags add/update/archive/delete`, `monarch-profiles add/update/remove`, `tax pattern add/remove`, `portfolio import/delete-snapshot/classify/unclassify`, and `portfolio accounts` when it carries a `--set-*`/`--exclude`/`--include` flag) must be called sequentially, never in parallel. Running concurrent writes causes duplicate entries and race conditions. Read-only commands (`list`, `check`, `balances`, `query`, `report`, `lots`, `wash-sales`, `work list`, `work export`, `invoice list`, `monarch-category-map list`, `tax pattern list`, `transaction-rules list/test/preview/coverage`, `categories list`, `tags list`, `monarch-profiles list`, `review list`, `portfolio snapshots/summary/history/diff/symbol/classifications`, and bare `portfolio accounts`) are safe to parallelize.
 
 ## Adding transactions
 
