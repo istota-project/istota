@@ -712,6 +712,167 @@ class TestReset:
         assert resp.json()["field"] == "to"
 
 
+REBOOKED = "Expenses:Subscriptions-and-Apps"
+
+
+def _rebook_by_hand(ctx, ledger, booking, account=REBOOKED):
+    """Move the entry's posting to `account` and stamp it `edited:`, as a
+    person rebooking it in the ledger would (ISSUE-1290)."""
+    path = ctx.data_dir / "ledgers" / f"{ledger}.beancount"
+    text = path.read_text()
+    assert booking["posting_account"] in text
+    text = text.replace(booking["posting_account"], account)
+    path.write_text(f"2020-01-01 open {account}\n" + text)
+    _stamp_edited(ctx, ledger, booking["entry_id"])
+
+
+class TestDivergedEntries:
+    """What a diverged entry holds now, beside what the store booked, and
+    what Reset would write in its place (ISSUE-1290)."""
+
+    @pytest.fixture
+    def rebooked(self, ctx, client):
+        map_everyday(ctx)
+        stage_and_commit(client, [mystery()])
+        txn_id = stored(ctx)[0]["id"]
+        booking = bookings(ctx, txn_id)["household"]
+        _rebook_by_hand(ctx, "household", booking)
+        client.patch(f"{API}/transactions/imported/{txn_id}", json={"payee": "Renamed"})
+        assert bookings(ctx, txn_id)["household"]["state"] == "diverged"
+        return txn_id, booking
+
+    def test_the_review_row_shows_the_entry_as_the_ledger_holds_it(self, ctx, client, rebooked):
+        txn_id, booking = rebooked
+        row = client.get(f"{API}/transactions/imported/{txn_id}").json()["transaction"]
+        (household,) = [b for b in row["bookings"] if b["ledger"] == "household"]
+        assert household["posting_account"] == booking["posting_account"]
+        assert household["in_ledger"] == {
+            "status": "present", "accounts": [REBOOKED, HOUSEHOLD_CONTRA],
+        }
+        listed = client.get(f"{API}/transactions/imported", params={"flag": "diverged"}).json()
+        (listed_row,) = listed["transactions"]
+        assert listed_row["bookings"] == row["bookings"]
+
+    def test_a_booked_entry_is_not_read_from_the_ledger(self, ctx, client):
+        map_everyday(ctx)
+        stage_and_commit(client, [mystery()])
+        txn_id = stored(ctx)[0]["id"]
+        row = client.get(f"{API}/transactions/imported/{txn_id}").json()["transaction"]
+        assert [b["in_ledger"] for b in row["bookings"]] == [None]
+
+    def test_reset_preview_names_what_reset_would_write_and_writes_nothing(
+        self, ctx, client, rebooked,
+    ):
+        txn_id, booking = rebooked
+        before = ledger_text(ctx, "household")
+        resp = client.get(f"{API}/transactions/imported/{txn_id}/reset-preview")
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert body["blocked"] is None
+        (household,) = body["ledgers"]
+        assert household["ledger"] == "household"
+        assert household["action"] == "replace"
+        assert household["stored"] == {
+            "posting_account": booking["posting_account"],
+            "contra_account": HOUSEHOLD_CONTRA,
+        }
+        assert household["in_ledger"]["accounts"] == [REBOOKED, HOUSEHOLD_CONTRA]
+        # The fallback the issue was about: Reset books from the row, not the edit.
+        assert household["posting_account"] == booking["posting_account"]
+        assert household["contra_account"] == HOUSEHOLD_CONTRA
+        assert booking["entry_id"] in household["entry"]
+        assert ledger_text(ctx, "household") == before
+
+        reset = client.post(f"{API}/transactions/imported/{txn_id}/reset", json={"to": "ledger"})
+        assert "diverged" not in reset.json()["transaction"]["review_flags"]
+        assert bookings(ctx, txn_id)["household"]["state"] == "booked"
+        # Only the hand-added `open` still names it; the entry no longer does.
+        assert ledger_text(ctx, "household").count(REBOOKED) == 1
+
+    def test_reset_preview_removes_where_the_row_no_longer_routes(self, ctx, client):
+        map_everyday(ctx)
+        software_rule(ctx)
+        stage_and_commit(client, [software()])
+        txn_id = stored(ctx)[0]["id"]
+        studio = bookings(ctx, txn_id)["studio"]
+        _rebook_by_hand(ctx, "studio", studio)
+        client.patch(f"{API}/transactions/imported/{txn_id}", json={"tags": []})
+        assert bookings(ctx, txn_id)["studio"]["state"] == "diverged"
+
+        (entry,) = client.get(
+            f"{API}/transactions/imported/{txn_id}/reset-preview",
+        ).json()["ledgers"]
+        assert (entry["ledger"], entry["action"], entry["entry"]) == ("studio", "remove", None)
+        assert entry["in_ledger"]["status"] == "present"
+
+    def test_reset_preview_books_again_an_entry_deleted_by_hand(self, ctx, client):
+        map_everyday(ctx)
+        stage_and_commit(client, [mystery()])
+        txn_id = stored(ctx)[0]["id"]
+        household = ctx.data_dir / "ledgers" / "household.beancount"
+        household.write_text(LEDGER_TEXT.format(name="household"))
+        client.patch(f"{API}/transactions/imported/{txn_id}", json={"payee": "Renamed"})
+
+        (entry,) = client.get(
+            f"{API}/transactions/imported/{txn_id}/reset-preview",
+        ).json()["ledgers"]
+        assert entry["action"] == "book"
+        assert entry["in_ledger"] == {"status": "missing", "accounts": []}
+        assert entry["posting_account"] == bookings(ctx, txn_id)["household"]["posting_account"]
+        # The sync picks the new id, so no text is shown with one that never lands.
+        assert entry["entry"] is None
+
+    def test_reset_leaves_a_row_on_an_unmapped_account_alone(self, ctx, client, rebooked):
+        txn_id, _ = rebooked
+        with get_db(ctx.db_path) as conn:
+            conn.execute(
+                "UPDATE money_transactions SET review_flags_json = ? WHERE id = ?",
+                (json.dumps(["diverged", "unmapped_account"]), txn_id),
+            )
+            conn.commit()
+        before = ledger_text(ctx, "household")
+        body = client.get(f"{API}/transactions/imported/{txn_id}/reset-preview").json()
+        assert body["blocked"] == "unmapped_account"
+        assert [(e["action"], e["reason"]) for e in body["ledgers"]] == [("none", "blocked")]
+
+        resp = client.post(f"{API}/transactions/imported/{txn_id}/reset", json={"to": "ledger"})
+        assert resp.status_code == 200, resp.text
+        assert bookings(ctx, txn_id)["household"]["state"] == "diverged"
+        assert ledger_text(ctx, "household") == before
+
+    def test_several_rows_read_each_ledger_once(self, ctx, client, monkeypatch):
+        from istota.money.core import edit, intake
+
+        map_everyday(ctx)
+        stage_and_commit(client, [mystery(), mystery(date="Dec-05-2026")])
+        ids = [r["id"] for r in stored(ctx)]
+        for txn_id in ids:
+            _stamp_edited(ctx, "household", bookings(ctx, txn_id)["household"]["entry_id"])
+            client.patch(f"{API}/transactions/imported/{txn_id}", json={"payee": "Renamed"})
+        reads = []
+        real = edit.read_entries
+        monkeypatch.setattr(
+            intake.ledger_edit, "read_entries",
+            lambda path, wanted: reads.append(path) or real(path, wanted),
+        )
+        config = intake_ops._booking_config(intake_ops.load_config(ctx, rules=False))
+        with get_db(ctx.db_path) as conn:
+            rows = intake.get_imported_rows(conn, ids, **config)
+        assert [r["id"] for r in rows] == ids
+        assert all(r["bookings"][0]["in_ledger"]["status"] == "present" for r in rows)
+        assert len(reads) == 1
+
+    def test_reset_preview_of_a_row_with_nothing_diverged_is_empty(self, ctx, client):
+        map_everyday(ctx)
+        stage_and_commit(client, [mystery()])
+        txn_id = stored(ctx)[0]["id"]
+        body = client.get(f"{API}/transactions/imported/{txn_id}/reset-preview").json()
+        assert body["ledgers"] == []
+
+    def test_reset_preview_of_an_unknown_row_is_404(self, client):
+        assert client.get(f"{API}/transactions/imported/999/reset-preview").status_code == 404
+
+
 class TestClassifyAgain:
     def test_off_is_409(self, ctx, client):
         assert client.post(f"{API}/transactions/imported/classify-again").status_code == 409

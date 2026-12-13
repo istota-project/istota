@@ -3,6 +3,7 @@ import type {
   BookingState,
   ImportedBooking,
   ImportedTransaction,
+  ResetPreviewLedger,
   ReviewFlag,
   SourceChangeReason,
   TransactionRule,
@@ -70,7 +71,7 @@ export const REVIEW_GROUPS: { key: ReviewGroupKey; title: string; note: string }
   {
     key: 'diverged',
     title: 'Edited in the ledger',
-    note: 'An entry was changed or removed by hand in a ledger, so Istota leaves it alone. Accept keeps the edit; Reset the ledger entry puts it back.',
+    note: 'An entry was changed or removed by hand in a ledger, so Istota leaves it alone. Each row says what it booked and what the ledger holds now. Accept keeps the edit. Reset the ledger entry books it again from the category and tags shown here, which describe the transaction, not the edited entry, and shows what it would write first.',
   },
 ];
 
@@ -187,6 +188,80 @@ export function heldLine(booking: ImportedBooking): string {
     return `Booked in ${booking.ledger}, though ${bookedReasonText(booking.reason, booking.ledger)}.`;
   }
   return `Held for ${booking.ledger}: ${heldReasonText(booking.reason, booking.ledger)}.`;
+}
+
+function joinAccounts(accounts: string[]): string {
+  return accounts.join(' and ');
+}
+
+function storedAccounts(booking: {
+  posting_account: string | null;
+  contra_account: string | null;
+}): string[] {
+  return [booking.posting_account, booking.contra_account].filter((a): a is string => !!a);
+}
+
+/**
+ * The line under a row for one diverged booking: what Istota booked beside
+ * what the ledger holds now, naming only the accounts that differ.
+ */
+export function divergedLine(booking: ImportedBooking): string {
+  const view = booking.in_ledger;
+  const stored = storedAccounts(booking);
+  if (view?.status === 'missing') {
+    return `Removed from ${booking.ledger} by hand; it was booked to ${joinAccounts(stored)}.`;
+  }
+  if (view?.status !== 'present') return `Edited in ${booking.ledger} by hand.`;
+  const was = stored.filter((a) => !view.accounts.includes(a));
+  const now = view.accounts.filter((a) => !stored.includes(a));
+  if (was.length === 0 && now.length === 0) {
+    return `Edited in ${booking.ledger}, on the accounts it was booked to.`;
+  }
+  if (was.length === 0)
+    return `Edited in ${booking.ledger}: the ledger now also has ${joinAccounts(now)}.`;
+  if (now.length === 0)
+    return `Edited in ${booking.ledger}: the ledger no longer has ${joinAccounts(was)}.`;
+  return `Edited in ${booking.ledger}: booked to ${joinAccounts(was)}, the ledger now has ${joinAccounts(now)}.`;
+}
+
+/** What Reset would do in one ledger, as one sentence for its confirmation. */
+export function resetLine(item: ResetPreviewLedger): string {
+  const { ledger } = item;
+  const writes = storedAccounts(item);
+  switch (item.action) {
+    case 'replace': {
+      const replaced = item.in_ledger.accounts.filter((a) => !writes.includes(a));
+      const same =
+        replaced.length === 0 && writes.every((a) => item.in_ledger.accounts.includes(a));
+      const tail = same
+        ? 'the accounts it has now'
+        : replaced.length > 0
+          ? `replacing ${joinAccounts(replaced)}`
+          : `where it has ${joinAccounts(item.in_ledger.accounts)}`;
+      return `${ledger}: rewrites the entry to ${joinAccounts(writes)}, ${tail}.`;
+    }
+    case 'remove':
+      return `${ledger}: removes the entry, since the transaction no longer books into ${ledger}.`;
+    case 'book':
+      return `${ledger}: books it again under a new id, to ${joinAccounts(writes)}.`;
+    case 'legacy':
+      return `${ledger}: writes nothing, since the old Monarch sync already booked it there.`;
+    case 'held':
+    case 'excluded':
+      return `${ledger}: writes nothing, since ${ledger} would not take it now (${heldReasonText(item.reason as BookingReason, ledger)}).`;
+  }
+  switch (item.reason) {
+    case 'no_contra':
+      return `${ledger}: writes nothing; there is no contra account to book it against.`;
+    case 'gone':
+      return `${ledger}: writes nothing; the entry is gone and the transaction no longer books there.`;
+    case 'ambiguous':
+      return `${ledger}: writes nothing; more than one entry carries its id, so fix it there by hand.`;
+    case 'unreadable':
+      return `${ledger}: could not be read, so Reset would fail there.`;
+    default:
+      return `${ledger}: writes nothing while the transaction waits on another decision.`;
+  }
 }
 
 /** Only the classifier's hold is released by Accept; the others need Book into. */

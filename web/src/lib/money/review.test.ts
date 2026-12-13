@@ -3,13 +3,16 @@ import {
   REVIEW_GROUPS,
   bookingLedgers,
   classificationChips,
+  divergedLine,
   groupReviewRows,
   heldLedgers,
+  resetLine,
   ruleDraftFromRow,
   sourceChangeLines,
   sourceChangeReasons,
 } from './review';
 import { importedRow } from '$lib/components/money/reviewFixtures';
+import type { ResetPreviewLedger } from './api';
 
 describe('groupReviewRows', () => {
   it('puts each row in the first group its flags reach, in the page order', () => {
@@ -196,5 +199,108 @@ describe('heldLedgers', () => {
       { ledger: 'archive', ids: [2] },
       { ledger: 'studio', ids: [1, 2] },
     ]);
+  });
+});
+
+describe('divergedLine', () => {
+  const diverged = {
+    ledger: 'household',
+    state: 'diverged' as const,
+    reason: '' as const,
+    entry_id: 'e1',
+    posting_account: 'Expenses:ResearchReference',
+    contra_account: 'Liabilities:Card',
+    booked_at: '2026-12-01T10:00:00Z',
+  };
+
+  it('names the stored account beside the one the ledger holds now', () => {
+    expect(
+      divergedLine({
+        ...diverged,
+        in_ledger: {
+          status: 'present',
+          accounts: ['Expenses:Subscriptions-and-Apps', 'Liabilities:Card'],
+        },
+      }),
+    ).toBe(
+      'Edited in household: booked to Expenses:ResearchReference, the ledger now has Expenses:Subscriptions-and-Apps.',
+    );
+  });
+
+  it('says so when the edit kept the same accounts', () => {
+    expect(
+      divergedLine({
+        ...diverged,
+        in_ledger: {
+          status: 'present',
+          accounts: ['Liabilities:Card', 'Expenses:ResearchReference'],
+        },
+      }),
+    ).toBe('Edited in household, on the accounts it was booked to.');
+  });
+
+  it('says an entry was removed by hand', () => {
+    expect(divergedLine({ ...diverged, in_ledger: { status: 'missing', accounts: [] } })).toBe(
+      'Removed from household by hand; it was booked to Expenses:ResearchReference and Liabilities:Card.',
+    );
+  });
+
+  it('falls back when the ledger was not read', () => {
+    expect(divergedLine({ ...diverged, in_ledger: null })).toBe('Edited in household by hand.');
+    expect(divergedLine({ ...diverged, in_ledger: { status: 'unreadable', accounts: [] } })).toBe(
+      'Edited in household by hand.',
+    );
+  });
+});
+
+describe('resetLine', () => {
+  const base: ResetPreviewLedger = {
+    ledger: 'household',
+    accepted: false,
+    stored: { posting_account: 'Expenses:ResearchReference', contra_account: 'Liabilities:Card' },
+    in_ledger: {
+      status: 'present',
+      accounts: ['Expenses:Subscriptions-and-Apps', 'Liabilities:Card'],
+    },
+    action: 'replace',
+    reason: '',
+    entry: '2026-12-01 * "Vendor"\n  id: "e1"',
+    posting_account: 'Expenses:Research-and-Reference',
+    contra_account: 'Liabilities:Card',
+  };
+
+  it('names the accounts a rewrite books, and what it replaces', () => {
+    expect(resetLine(base)).toBe(
+      'household: rewrites the entry to Expenses:Research-and-Reference and Liabilities:Card, replacing Expenses:Subscriptions-and-Apps.',
+    );
+  });
+
+  it('says when a rewrite matches what the ledger holds', () => {
+    expect(resetLine({ ...base, posting_account: 'Expenses:Subscriptions-and-Apps' })).toBe(
+      'household: rewrites the entry to Expenses:Subscriptions-and-Apps and Liabilities:Card, the accounts it has now.',
+    );
+  });
+
+  it('says a removal, a fresh booking and each case that writes nothing', () => {
+    expect(resetLine({ ...base, action: 'remove', entry: null })).toBe(
+      'household: removes the entry, since the transaction no longer books into household.',
+    );
+    expect(
+      resetLine({ ...base, action: 'book', in_ledger: { status: 'missing', accounts: [] } }),
+    ).toBe(
+      'household: books it again under a new id, to Expenses:Research-and-Reference and Liabilities:Card.',
+    );
+    expect(resetLine({ ...base, action: 'held', reason: 'before_books_from', entry: null })).toBe(
+      "household: writes nothing, since household would not take it now (dated just before household's cutover).",
+    );
+    expect(resetLine({ ...base, action: 'legacy', reason: '', entry: null })).toBe(
+      'household: writes nothing, since the old Monarch sync already booked it there.',
+    );
+    expect(resetLine({ ...base, action: 'none', reason: 'no_contra', entry: null })).toBe(
+      'household: writes nothing; there is no contra account to book it against.',
+    );
+    expect(resetLine({ ...base, action: 'none', reason: 'gone', entry: null })).toBe(
+      'household: writes nothing; the entry is gone and the transaction no longer books there.',
+    );
   });
 });

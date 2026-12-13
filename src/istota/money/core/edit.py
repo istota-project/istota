@@ -48,6 +48,7 @@ __all__ = [
     "new_txn_id",
     "backfill_ledger_ids",
     "edit_transaction",
+    "read_entries",
     "remove_entry",
     "replace_entry",
 ]
@@ -956,3 +957,36 @@ def remove_entry(ledger_path: Path, txn_id: str) -> dict:
     Answers as :func:`replace_entry` does.
     """
     return _single_entry_result(apply_entry_changes(ledger_path, remove=[txn_id]), txn_id)
+
+
+def read_entries(ledger_path: Path, txn_ids) -> dict[str, dict] | None:
+    """The entries carrying these ids as the ledger holds them now. Writes nothing.
+
+    ``{id: {"status", "accounts"}}``: ``status`` is ``present``, ``missing``
+    or ``ambiguous`` (more than one entry carries the id), and ``accounts``
+    the present entry's posting accounts in order, each once. None when the
+    ledger is not there or refused to load.
+    """
+    from beancount.core.data import Transaction
+
+    from .bean_guard import is_refusal, load_ledger
+
+    ledger_path = Path(ledger_path)
+    wanted = set(txn_ids)
+    if not ledger_path.is_file():
+        return None
+    entries, load_errors, _ = load_ledger(ledger_path)
+    if any(is_refusal(error) for error in load_errors):
+        return None
+    found: dict[str, list] = {txn_id: [] for txn_id in wanted}
+    for entry in entries:
+        if isinstance(entry, Transaction) and entry.meta.get("id") in wanted:
+            found[entry.meta["id"]].append(entry)
+    out: dict[str, dict] = {}
+    for txn_id, matches in found.items():
+        if len(matches) == 1:
+            accounts = list(dict.fromkeys(p.account for p in matches[0].postings))
+            out[txn_id] = {"status": "present", "accounts": accounts}
+        else:
+            out[txn_id] = {"status": "ambiguous" if matches else "missing", "accounts": []}
+    return out

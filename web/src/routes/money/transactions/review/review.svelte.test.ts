@@ -18,9 +18,11 @@ import {
   getTags,
   getTransactionRuleCoverage,
   getTransactionRules,
+  previewResetImportedTransaction,
   previewTransactionRule,
   classifyImportsAgain,
   reclassifyImportedTransaction,
+  resetImportedTransaction,
   type ImportedTransaction,
   type TransactionRule,
 } from '$lib/money/api';
@@ -50,6 +52,7 @@ vi.mock('$lib/money/api', async (importOriginal) => ({
   getTags: vi.fn(),
   getTransactionRuleCoverage: vi.fn(),
   getTransactionRules: vi.fn(),
+  previewResetImportedTransaction: vi.fn(),
   previewTransactionRule: vi.fn(),
   classifyImportsAgain: vi.fn(),
   reclassifyImportedTransaction: vi.fn(),
@@ -313,6 +316,78 @@ describe('Review page', () => {
       'Booked 1 transaction into studio',
       expect.anything(),
     );
+  });
+
+  it('shows what Reset would write and resets only once confirmed', async () => {
+    const edited = importedRow({
+      id: 8,
+      description: 'ORBIT JOURNAL SUBSCRIPTION',
+      review_flags: ['diverged'],
+      bookings: [
+        {
+          ledger: 'main',
+          state: 'diverged',
+          reason: '',
+          entry_id: 'e8',
+          posting_account: 'Expenses:ResearchReference',
+          contra_account: 'Liabilities:Card:Daily',
+          booked_at: '2026-12-03T10:00:00Z',
+          in_ledger: {
+            status: 'present',
+            accounts: ['Expenses:Subscriptions-and-Apps', 'Liabilities:Card:Daily'],
+          },
+        },
+      ],
+    });
+    vi.mocked(getImportedTransactions).mockResolvedValue(listing([edited]));
+    vi.mocked(previewResetImportedTransaction).mockResolvedValue({
+      status: 'ok',
+      blocked: null,
+      ledgers: [
+        {
+          ledger: 'main',
+          accepted: false,
+          stored: {
+            posting_account: 'Expenses:ResearchReference',
+            contra_account: 'Liabilities:Card:Daily',
+          },
+          in_ledger: {
+            status: 'present',
+            accounts: ['Expenses:Subscriptions-and-Apps', 'Liabilities:Card:Daily'],
+          },
+          action: 'replace',
+          reason: '',
+          entry: '2026-12-03 * "Orbit Journal"\n  id: "e8"',
+          posting_account: 'Expenses:Research-and-Reference',
+          contra_account: 'Liabilities:Card:Daily',
+        },
+      ],
+    });
+    vi.mocked(resetImportedTransaction).mockResolvedValue({
+      status: 'ok',
+      transaction: edited,
+      booking: { ...NO_BOOKING, replaced: 1 },
+    });
+    render(Page);
+    expect(
+      await screen.findByText(
+        'Edited in main: booked to Expenses:ResearchReference, the ledger now has Expenses:Subscriptions-and-Apps.',
+      ),
+    ).toBeTruthy();
+    await fireEvent.keyDown(screen.getByLabelText('More for ORBIT JOURNAL SUBSCRIPTION'), {
+      key: 'Enter',
+    });
+    await fireEvent.click(await screen.findByRole('menuitem', { name: 'Reset the ledger entry' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Reset the ledger entry' });
+    expect(previewResetImportedTransaction).toHaveBeenCalledWith(8);
+    expect(
+      within(dialog).getByText(
+        'main: rewrites the entry to Expenses:Research-and-Reference and Liabilities:Card:Daily, replacing Expenses:Subscriptions-and-Apps.',
+      ),
+    ).toBeTruthy();
+    expect(resetImportedTransaction).not.toHaveBeenCalled();
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Reset' }));
+    await waitFor(() => expect(resetImportedTransaction).toHaveBeenCalledWith(8, 'ledger'));
   });
 
   it('removes a row Monarch no longer returns by skipping it', async () => {

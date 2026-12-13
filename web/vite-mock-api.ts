@@ -19077,6 +19077,10 @@ const handlers: MockHandler[] = [
         review_flags: ['diverged'],
       });
       edited.bookings = [booking('main', 'diverged', `imp-${edited.id}-main`, edited)];
+      edited.bookings[0].in_ledger = {
+        status: 'present',
+        accounts: ['Expenses:Home:Tools', edited.bookings[0].contra_account],
+      };
       seed.push(edited);
       const codehost = stored({
         description: 'CODEHOST INC 4471',
@@ -19723,7 +19727,7 @@ const handlers: MockHandler[] = [
         };
       }
       const importedMatch = path.match(
-        /^\/transactions\/imported\/(\d+)(?:\/(preview|accept|duplicate|reset|book-into|leave-out))?$/,
+        /^\/transactions\/imported\/(\d+)(?:\/(preview|accept|duplicate|reset|reset-preview|book-into|leave-out))?$/,
       );
       if (importedMatch) {
         const id = Number(importedMatch[1]);
@@ -19891,9 +19895,35 @@ const handlers: MockHandler[] = [
           }
           return { status: 'ok', transactions: rows, booking: result };
         }
+        if (verb === 'reset-preview' && method === 'GET') {
+          const blocked =
+            ['possible_duplicate', 'unmapped_account'].find((f) => row.review_flags.includes(f)) ??
+            null;
+          const ledgers = row.bookings
+            .filter((b: any) => b.state === 'diverged')
+            .map((b: any) => {
+              const posting = mockCategoryInfo(row.category_id)?.account ?? UNCATEGORIZED;
+              return {
+                ledger: b.ledger,
+                accepted: b.reason === 'accepted',
+                stored: { posting_account: b.posting_account, contra_account: b.contra_account },
+                in_ledger: b.in_ledger ?? { status: 'present', accounts: [] },
+                action: blocked ? 'none' : 'replace',
+                reason: blocked ? 'blocked' : '',
+                entry: blocked ? null : entryText(row, row, b.ledger, b.entry_id),
+                posting_account: blocked ? null : posting,
+                contra_account: blocked ? null : b.contra_account,
+              };
+            });
+          return { status: 'ok', blocked, ledgers };
+        }
         if (verb === 'reset' && method === 'POST') {
           if (body?.to === 'ledger') {
-            for (const b of row.bookings) if (b.state === 'diverged') b.state = 'booked';
+            for (const b of row.bookings) {
+              if (b.state !== 'diverged') continue;
+              b.state = 'booked';
+              b.in_ledger = null;
+            }
             row.review_flags = row.review_flags.filter((f: string) => f !== 'diverged');
           } else {
             Object.assign(row, {
