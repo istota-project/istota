@@ -2158,8 +2158,9 @@ export type LedgerTakes = 'all' | 'tagged' | 'none';
  */
 export type BookingState = 'booked' | 'held' | 'removed' | 'diverged' | 'legacy' | 'excluded';
 
-/** Why a booking is held or excluded; '' for the other states. */
-export type BookingReason = '' | 'model_tag' | 'before_books_from' | 'possible_legacy_duplicate';
+/** Why a booking is held or excluded, or `accepted` on a diverged one whose hand edit was accepted; '' otherwise. */
+export type BookingReason =
+  '' | 'model_tag' | 'before_books_from' | 'possible_legacy_duplicate' | 'accepted';
 
 export interface LedgerSettingsRow {
   name: string;

@@ -1367,6 +1367,9 @@ def ingest_preview(
 BOOKING_STATES = ("booked", "held", "removed", "diverged", "legacy", "excluded")
 # Why a booking is held (the first three) or excluded (`before_books_from`).
 HELD_REASONS = ("model_tag", "before_books_from", "possible_legacy_duplicate")
+# A diverged booking's reason once the user accepted the hand edit: the
+# booking stays diverged, and stops raising the `diverged` review flag.
+ACCEPTED_EDIT = "accepted"
 # The states no ledger write stands behind, which a pass may let go.
 _UNWRITTEN_STATES = ("held", "excluded")
 # Review flags `sync_bookings` derives from the row's booking states.
@@ -1798,6 +1801,7 @@ def _refresh_booking_flags(conn: sqlite3.Connection, txn_ids: Iterable[int], now
             for state, reason in conn.execute(
                 "SELECT state, reason FROM money_bookings WHERE transaction_id = ?", (txn_id,),
             )
+            if not (state == "diverged" and reason == ACCEPTED_EDIT)
         }
         wanted = [flag for flag in current if flag not in _BOOKING_FLAGS]
         wanted += [flag for flag in _BOOKING_FLAGS if flag in states]
@@ -2240,7 +2244,8 @@ def accept(
     own decision, and an unmapped account's, which mapping the account clears.
     The classification itself is not changed. A hold before a
     ledger's `books_from` or near a legacy entry stays; only `book_into`
-    releases it.
+    releases it. A diverged booking is marked `ACCEPTED_EDIT`, so the hand
+    edit stays and no longer flags the row; Reset still rewrites it.
     """
     ids = list(txn_ids)
     now = _now()
@@ -2256,6 +2261,11 @@ def accept(
                 "UPDATE money_transactions SET confirmed_at = COALESCE(confirmed_at, ?),"
                 " review_flags_json = ?, updated_at = ? WHERE id = ?",
                 (now, json.dumps(kept), now, txn_id),
+            )
+            conn.execute(
+                "UPDATE money_bookings SET reason = ?, updated_at = ?"
+                " WHERE transaction_id = ? AND state = 'diverged'",
+                (ACCEPTED_EDIT, now, txn_id),
             )
     return _sync(conn, ids, ledgers=ledgers, routes=routes, accounts=accounts, categories=categories)
 
