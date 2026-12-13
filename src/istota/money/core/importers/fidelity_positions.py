@@ -79,7 +79,7 @@ def detect_fidelity_positions_csv(file_path: Path) -> bool:
     try:
         with open(file_path, encoding="utf-8-sig") as fh:
             first = fh.readline().rstrip("\r\n")
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return False
     return _header_matches(first)
 

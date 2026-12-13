@@ -149,6 +149,17 @@ The child that turns one GIF-as-MP4 into one JPEG of up to four frames, tiled in
 - **Two passes, so memory holds four thumbnails.** The first demuxes and counts packets without decoding; the second decodes in order, keeps only `chosen_indexes`, shrinks each to `CELL_EDGE` at once, and stops after the last.
 - Writes its output `O_CREAT | O_EXCL | O_NOFOLLOW`, 0600, so an existing file is never overwritten; prints one JSON object (`status`, and `error` from a fixed set the runner checks); never raises past `main`.
 
+## lib/pdf_text.py
+
+`extract(path, *, first, last, timeout)` runs `pdftotext -layout` (poppler-utils) over a file or a page range of it and answers a `PdfText`: the text, or None with one of `MISSING`, `TIMEOUT`, `PROTECTED` or `FAILED`. `pdftotext(...)` is the same call answering the text or None. Health's three extractors (`ocr.py`, `encounter_ocr.py`, `immunization_ocr.py`) each ran the binary themselves with no page range, and money's PDF statements (`money/core/conversion/pdf_text.py`) need one and need to tell a password-protected PDF from a broken one, so the four callers share this. The health helpers keep their own `health_pdftotext_missing` line and their old answers (`ocr.py` the text even when empty, the other two `None` for empty); the two that did not catch `OSError` now answer None for it.
+
+- **Protected** is exit status 3 (poppler's permissions error) or a failure whose stderr mentions a password. Anything else non-zero is `FAILED`. A PDF with only an owner password reads normally.
+- **The timeout is hard**, `subprocess.run(timeout=)`, which kills the binary; poppler has no option of its own for it. A timeout is reported, not raised.
+- **Poppler ends every page with a form feed**, so a caller wanting pages splits on `"\f"` and drops the piece after the last one. `-l` past the document's end is clamped by poppler, so a caller reading one page past a limit learns whether the limit was exceeded without reading the rest.
+- **Nothing logs**: the path names a user's file and poppler's stderr can quote the document.
+
+Tests: `tests/test_pdf_text.py`, with a stand-in `pdftotext` script on `PATH` (`tests/support/pdf_files.py`) for the exit statuses and the timeout, and real-binary cases marked `linux` that skip where poppler is absent. stdlib-only leaf, imports nothing from istota, never raises.
+
 ## webui/map_basemap.py
 
 Where the map's background tiles come from, decided in one place (ISSUE-334). `LocationMap.svelte` hardcoded `basemaps.cartocdn.com`, which now watermarks unauthenticated tiles. A provider name plus a few `[web.map]` strings resolve to the concrete URLs the browser fetches; adding a provider is a row in `PROVIDERS`.

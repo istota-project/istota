@@ -2155,6 +2155,24 @@ class TestImportFile:
         accounts = config_store.list_import_accounts(import_ctx.db_path)
         assert accounts[0]["ledgers"] == {"household": "Liabilities:Example:Everyday"}
 
+    def test_a_standard_csv_imports(self, import_ctx, tmp_path):
+        statement = tmp_path / "statement.csv"
+        statement.write_text(
+            "date,amount,description,account\n"
+            "2026-12-04,-7.00,EXAMPLE VENDOR 0042,Example Card 4821\n",
+            encoding="utf-8",
+        )
+        rc, out, err = _run([
+            "money", "import-file", "--user", "u1", str(statement),
+            "--map", "Example Card 4821=Liabilities:Example:Card", "--yes",
+        ])
+        assert rc == 0, err
+        assert "inserted=1" in out
+        accounts = config_store.list_import_accounts(import_ctx.db_path)
+        assert [(a["source"], a["source_account"]) for a in accounts] == [
+            ("standard-csv", "Example Card 4821"),
+        ]
+
     def test_yes_with_an_account_unmapped_refuses_and_keeps_nothing(self, import_ctx, tmp_path):
         rc, _, err = _run([
             "money", "import-file", "--user", "u1", str(_export(tmp_path)), "--yes",
@@ -2165,12 +2183,39 @@ class TestImportFile:
         assert _stored_rows(import_ctx.db_path) == []
         assert _batch_count(import_ctx.db_path) == 0
 
-    def test_a_file_that_is_not_an_export_is_refused(self, import_ctx, tmp_path):
+    def test_a_file_that_needs_the_model_is_refused(self, import_ctx, tmp_path):
         bogus = tmp_path / "bogus.csv"
         bogus.write_text("a,b\n1,2\n")
         rc, _, err = _run(["money", "import-file", "--user", "u1", str(bogus), "--yes"])
         assert rc == 2
-        assert "doesn't look like" in err
+        assert "needs the model" in err
+        assert "standard CSV (columns date, amount, description, account;" in err
+        assert _batch_count(import_ctx.db_path) == 0
+
+    def test_an_ofx_statement_imports_with_an_account(self, import_ctx, tmp_path):
+        from . import statement_files as sf
+
+        statement = tmp_path / "statement.qfx"
+        statement.write_text(sf.ofx_sgml())
+        rc, _, err = _run(["money", "import-file", "--user", "u1", str(statement)])
+        assert rc == 2
+        assert "--account" in err
+        assert "Example Bank …4821" in err
+
+        rc, out, err = _run([
+            "money", "import-file", "--user", "u1", str(statement),
+            "--account", "Example Card 4821",
+            "--map", "Example Card 4821=Liabilities:Example:Card", "--yes",
+        ])
+        assert rc == 0, err
+        preview = next(_json_objects(out.split("STATE:")[0]))
+        assert preview["conversion"]["method"] == "ofx"
+        assert preview["conversion_checks"]["rows"] == 5
+        assert "inserted=5" in out
+        accounts = config_store.list_import_accounts(import_ctx.db_path)
+        assert [(a["source"], a["source_account"]) for a in accounts] == [
+            ("standard-csv", "Example Card 4821"),
+        ]
 
     def test_a_preview_while_another_import_runs_discards_its_batch(self, import_ctx, tmp_path):
         from istota.money import intake_ops

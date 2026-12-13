@@ -238,6 +238,43 @@ CREATE TABLE IF NOT EXISTS money_bookings (
     PRIMARY KEY (transaction_id, ledger)
 );
 CREATE INDEX IF NOT EXISTS idx_money_bookings_entry ON money_bookings(entry_id);
+
+-- Statement conversion (`core/conversion/store.py`): a file being turned into
+-- a standard CSV, before there is a batch to stage. A staged conversion goes
+-- with its batch when a discard or the sweep deletes the batch.
+CREATE TABLE IF NOT EXISTS money_import_conversions (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    filename       TEXT NOT NULL DEFAULT '',
+    sha256         TEXT NOT NULL,             -- of the uploaded file
+    kind           TEXT NOT NULL,             -- ofx | pdf | delimited | xlsx
+    state          TEXT NOT NULL,             -- pending | running | done | failed | staged
+    method         TEXT NOT NULL DEFAULT '',  -- layout | model_layout | ofx | pdf
+    source_blob    BLOB,                      -- the upload, until a run ends
+    layout_id      INTEGER,                   -- the saved layout used, if any
+    layout_json    TEXT,                      -- the layout applied (model_layout and layout)
+    signature      TEXT NOT NULL DEFAULT '',  -- the header signature a layout is saved under
+    label          TEXT NOT NULL DEFAULT '',
+    csv_text       TEXT,                      -- the converted rows, standard CSV
+    checks_json    TEXT NOT NULL DEFAULT '{}',
+    error          TEXT NOT NULL DEFAULT '',
+    batch_id       INTEGER REFERENCES money_import_batches(id) ON DELETE CASCADE,
+    created_at     TEXT NOT NULL,
+    started_at     TEXT,
+    finished_at    TEXT
+);
+CREATE INDEX IF NOT EXISTS money_import_conversions_state ON money_import_conversions(state);
+CREATE INDEX IF NOT EXISTS money_import_conversions_sha ON money_import_conversions(sha256);
+CREATE TABLE IF NOT EXISTS money_import_layouts (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    signature      TEXT NOT NULL UNIQUE,
+    label          TEXT NOT NULL DEFAULT '',
+    layout_json    TEXT NOT NULL,
+    -- An import account's `source_account` string, not a ledger account.
+    account        TEXT NOT NULL DEFAULT '',
+    created_at     TEXT NOT NULL,
+    last_used_at   TEXT,
+    use_count      INTEGER NOT NULL DEFAULT 0
+);
 """
 )
 

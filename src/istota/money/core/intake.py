@@ -86,6 +86,9 @@ RENAMED_NOTICE = (
     "differently; Istota's duplicate check catches that, but rules now belong "
     "in Istota."
 )
+IGNORED_COLUMNS_NOTICE = (
+    "Ignored columns: {names}. A standard CSV reads only its own columns."
+)
 
 _CENTS = Decimal("0.01")
 _TIME_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
@@ -97,14 +100,28 @@ def _parse_fidelity_fullview(path: Path):
     return parse_fidelity_fullview_csv(path)
 
 
+def _parse_standard_csv(path: Path):
+    from .importers.standard_csv import parse_standard_csv
+
+    return parse_standard_csv(path)
+
+
 # The sources this intake reads, and the name a message gives each. A parser
 # returns an object with `rows`, `errors`, `renamed_by_fidelity` and `title`,
-# and raises `ValueError` for a file it cannot read at all.
-_PARSERS = {"fidelity-fullview-csv": _parse_fidelity_fullview}
-_SOURCE_LABELS = {"fidelity-fullview-csv": "Fidelity Full View", "monarch-api": "Monarch"}
+# and optionally `ignored_columns`, and raises `ValueError` for a file it
+# cannot read at all.
+_PARSERS = {
+    "fidelity-fullview-csv": _parse_fidelity_fullview,
+    "standard-csv": _parse_standard_csv,
+}
+_SOURCE_LABELS = {
+    "fidelity-fullview-csv": "Fidelity Full View",
+    "standard-csv": "Standard CSV",
+    "monarch-api": "Monarch",
+}
 # The sources a stored row can come from, for callers loading their rules:
 # the files above, and the API source `ingest_rows` takes.
-INTAKE_SOURCES = ("fidelity-fullview-csv", "monarch-api")
+INTAKE_SOURCES = ("fidelity-fullview-csv", "standard-csv", "monarch-api")
 # What an API batch is: a scheduled sync, or one month of a backfill.
 INGEST_KINDS = ("sync", "backfill")
 
@@ -164,6 +181,8 @@ class Preview:
     out_of_range: list[dict] = field(default_factory=list)
     # The `source_overlaps` notices naming an account this file's rows are on.
     overlaps: list[dict] = field(default_factory=list)
+    # The statement this batch was converted from (`stage_file`'s `conversion`).
+    conversion: dict | None = None
 
 
 @dataclass
@@ -563,12 +582,15 @@ def stage_file(
     *,
     source: str | None = None,
     filename: str | None = None,
+    conversion: Mapping[str, Any] | None = None,
 ) -> StagedBatch:
     """Parse a file into a staged batch. Writes nothing to the store.
 
     `source` is detected from the header when not given. A file no reader
     takes raises `StagingError` naming the sources tried; a parse error on
     some rows does not, and those rows are reported by line and column.
+    `conversion` (`id`, `method`, `filename`, `sha256`, `layout_id`) is kept
+    in the batch's counts when the file is a converted statement.
     """
     path = Path(path)
     try:
@@ -606,6 +628,11 @@ def stage_file(
         "title": parsed.title,
         "parse_errors": errors,
     }
+    ignored = list(getattr(parsed, "ignored_columns", None) or [])
+    if ignored:
+        stage_counts["ignored_columns"] = ignored
+    if conversion is not None:
+        stage_counts["conversion"] = dict(conversion)
     with _write_txn(conn):
         cur = conn.execute(
             "INSERT INTO money_import_batches(source, filename, sha256, state, "
@@ -1084,6 +1111,9 @@ def preview(
         (batch["sha256"], batch_id),
     ).fetchone()
     notices = [RENAMED_NOTICE.format(n=renamed)] if renamed else []
+    ignored = stage_counts.get("ignored_columns") or []
+    if ignored:
+        notices.append(IGNORED_COLUMNS_NOTICE.format(names=", ".join(ignored)))
     return Preview(
         batch_id=batch_id,
         source=batch["source"],
@@ -1100,6 +1130,7 @@ def preview(
         notices=notices,
         out_of_range=_out_of_range(plan),
         overlaps=_plan_overlaps(plan, accounts, routes, ledgers),
+        conversion=_conversion_of(stage_counts),
     )
 
 
@@ -1289,6 +1320,10 @@ def commit_batch(
             (now, json.dumps(counts), "pending" if pending else "", batch_id),
         )
         conn.execute("DELETE FROM money_import_staged_rows WHERE batch_id = ?", (batch_id,))
+        # The store holds the rows now; the conversion keeps its sha256 only.
+        conn.execute(
+            "UPDATE money_import_conversions SET csv_text = NULL WHERE batch_id = ?", (batch_id,),
+        )
     logger.info(
         "money_intake_committed batch=%s inserted=%d already=%d duplicates=%d",
         batch_id, result.inserted, result.already_imported, result.possible_duplicates,
@@ -4667,6 +4702,13 @@ def requeue_for_classifier(conn: sqlite3.Connection) -> tuple[int, list[int]]:
     return len(rows), batches
 
 
+def _conversion_of(counts: Mapping[str, Any]) -> dict | None:
+    """The converted statement a batch came from (`id`, `method`, `filename`,
+    `sha256`, `layout_id`), or None for a file staged as it was."""
+    conversion = counts.get("conversion")
+    return dict(conversion) if isinstance(conversion, Mapping) else None
+
+
 def batch_status(conn: sqlite3.Connection, batch_id: int) -> dict:
     """A batch row as the Import page reads it. Raises `BatchNotFound`."""
     batch = _load_batch(conn, batch_id, staged=False)
@@ -4684,6 +4726,7 @@ def batch_status(conn: sqlite3.Connection, batch_id: int) -> dict:
         "committed_at": batch["committed_at"],
         "counts": counts,
         "model": counts.get("model"),
+        "conversion": _conversion_of(counts),
     }
 
 

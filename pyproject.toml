@@ -36,6 +36,10 @@ dependencies = [
     # master key is set, so every install that backs up needs it; the
     # credential backup export uses it too. One abi3 wheel, no dependencies.
     "pyrage>=1.4,<2",
+    # Bank statements exported as XLSX are read into the money import's
+    # layout path (`money/core/conversion/xlsx.py`) in the web process and the
+    # daemon alike. Pure Python, one pure-Python dependency.
+    "openpyxl>=3.1",
 ]
 
 [project.optional-dependencies]

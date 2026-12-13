@@ -371,11 +371,12 @@ class TestPdfTextExtraction:
 
     def test_a_missing_pdftotext_is_logged(self, tmp_path, monkeypatch, caplog):
         from istota.health import encounter_ocr, immunization_ocr
+        from istota.lib import pdf_text
 
         pdf = tmp_path / "report.pdf"
         _text_pdf(pdf, "Hemoglobin 14.8 g/dL")
+        monkeypatch.setattr(pdf_text.shutil, "which", lambda name: None)
         for mod in (health_ocr, encounter_ocr, immunization_ocr):
-            monkeypatch.setattr(mod.shutil, "which", lambda name: None)
             caplog.clear()
             with caplog.at_level("WARNING", logger=mod.__name__):
                 assert mod._pdftotext(pdf) is None

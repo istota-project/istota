@@ -2360,11 +2360,18 @@ def _ledgers_dispatch(args, istota_config) -> int:
 
 def _add_import_file(sub) -> None:
     p = sub.add_parser(
-        "import-file", help="Import a Fidelity Full View export through the transaction store",
+        "import-file",
+        help="Import a standard CSV, a Fidelity Full View export, an OFX or QFX statement, or "
+             "a CSV whose layout is saved, through the transaction store",
     )
     p.add_argument("--user", "-u", required=True)
-    p.add_argument("path", help="The exported CSV file")
+    p.add_argument("path", help="The exported statement file")
     p.add_argument("--source", help="Importer name (detected from the header when absent)")
+    p.add_argument(
+        "--account",
+        help="The account a converted statement (OFX, saved layout) is for; needed when the "
+             "file names none",
+    )
     p.add_argument("--dry-run", action="store_true", help="Print the preview, write nothing")
     p.add_argument(
         "--map", action="append", default=[], metavar="ACCOUNT=Assets:...",
@@ -2381,11 +2388,20 @@ def _import_file_dispatch(args, istota_config) -> int:
     ctx = _load_user_ctx(istota_config, args.user)
     mappings = intake_ops.household_mappings(ctx, args.map)
     try:
-        staged = intake_ops.stage(ctx, args.path, source=args.source)
-    except intake.StagingError as exc:
+        staged = intake_ops.import_file(
+            ctx, args.path, source=args.source, filename=Path(args.path).name,
+            account=args.account, framework_config=istota_config, user_id=args.user,
+        )
+    except intake_ops.AccountRequired as exc:
+        hint = f" (suggested: {exc.account_hint})" if exc.account_hint else ""
+        return _print_error(f"{exc}{hint}")
+    except (intake.StagingError, ValueError) as exc:
         return _print_error(str(exc))
     batch_id = staged["batch_id"]
-    print(json.dumps(intake_ops.preview_summary(staged["preview"]), indent=2, ensure_ascii=False))
+    summary = intake_ops.preview_summary(staged["preview"])
+    if "conversion" in staged:
+        summary["conversion_checks"] = staged["conversion"]["checks"]
+    print(json.dumps(summary, indent=2, ensure_ascii=False))
     if args.dry_run or not args.yes:
         intake_ops.discard(ctx, batch_id)
         _print_state("noop", f"import batch={batch_id} previewed; re-run with --yes to import")
