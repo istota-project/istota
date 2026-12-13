@@ -65,6 +65,16 @@
   const rows = $derived(preview.rows.filter((r) => matches(r, activeFilter)));
 
   const c = $derived(preview.counts);
+  // Only the counts something is in; New stays, since zero there is the news.
+  const otherTiles = $derived(
+    [
+      { label: 'Already imported', value: c.already_imported },
+      { label: 'Before start date', value: c.before_start },
+      { label: 'Possible duplicates', value: c.possible_duplicate },
+      { label: 'Unmapped accounts', value: preview.unmapped_accounts.length },
+      { label: 'Parse errors', value: c.parse_errors },
+    ].filter((tile) => tile.value > 0),
+  );
 
   function sourceCategory(row: PreviewRow): string {
     return [row.src_category, row.src_subcategory].filter(Boolean).join(' › ');
@@ -96,11 +106,9 @@
 
   <div class="card-grid tiles">
     <StatTile label="New" value={c.new} />
-    <StatTile label="Already imported" value={c.already_imported} />
-    <StatTile label="Before start date" value={c.before_start} />
-    <StatTile label="Possible duplicates" value={c.possible_duplicate} />
-    <StatTile label="Unmapped accounts" value={preview.unmapped_accounts.length} />
-    <StatTile label="Parse errors" value={c.parse_errors} />
+    {#each otherTiles as tile (tile.label)}
+      <StatTile label={tile.label} value={tile.value} />
+    {/each}
   </div>
 
   {#each preview.notices as notice, i (i)}
@@ -125,7 +133,11 @@
   {/if}
 
   {#if preview.rows.length === 0}
-    <EmptyState size="sm">No new transactions in this file.</EmptyState>
+    <EmptyState size="sm">
+      {preview.unmapped_accounts.length > 0
+        ? 'The rows appear here once their account is mapped.'
+        : 'No new transactions in this file.'}
+    </EmptyState>
   {:else}
     <div class="toolbar">
       <ToggleGroup
@@ -181,7 +193,7 @@
                     {/if}
                   </span>
                   {#if kind(row) !== 'rule' && sourceCategory(row)}
-                    <span class="caption">Fidelity: {sourceCategory(row)}</span>
+                    <span class="caption">In the file: {sourceCategory(row)}</span>
                   {/if}
                 {/if}
               </td>

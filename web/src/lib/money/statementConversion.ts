@@ -1,4 +1,10 @@
-import type { Conversion, ConversionChecks, ConversionRow, ImportAccount } from './api';
+import type {
+  Conversion,
+  ConversionChecks,
+  ConversionKind,
+  ConversionRow,
+  ImportAccount,
+} from './api';
 
 /** The source every converted statement is staged as; its import accounts are the Account field's choices. */
 export const STANDARD_SOURCE = 'standard-csv';
@@ -9,6 +15,18 @@ export const NEW_ACCOUNT = '__new__';
 /** A conversion the daemon has not finished with: the page polls it. */
 export function conversionOpen(conversion: Conversion): boolean {
   return conversion.state === 'pending' || conversion.state === 'running';
+}
+
+const KIND_LABELS: Record<ConversionKind, string> = {
+  ofx: 'OFX',
+  pdf: 'PDF',
+  delimited: 'CSV',
+  xlsx: 'XLSX',
+};
+
+/** The file's format, for the badge beside the statement's name. */
+export function kindLabel(kind: ConversionKind): string {
+  return KIND_LABELS[kind] ?? kind;
 }
 
 /** How the rows were read, for the line under the card's title. */
@@ -29,6 +47,38 @@ export function methodLabel(conversion: Conversion): string {
     default:
       return '';
   }
+}
+
+function shortDate(iso: string, withYear: boolean): string {
+  const d = new Date(`${iso}T00:00:00`);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleDateString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    ...(withYear ? { year: 'numeric' } : {}),
+  });
+}
+
+/** The rows' date range, the year once when both ends share it. */
+export function periodLabel(checks: ConversionChecks): string {
+  const first = checks.first_date;
+  const last = checks.last_date;
+  if (!first || !last) return '—';
+  if (first === last) return shortDate(first, true);
+  const sameYear = first.slice(0, 4) === last.slice(0, 4);
+  return `${shortDate(first, !sameYear)} – ${shortDate(last, true)}`;
+}
+
+/** The checks that came back clean, as lines; a failed one is an alert instead. */
+export function passedChecks(checks: ConversionChecks): string[] {
+  const lines: string[] = [];
+  if (checks.reconciliation?.state === 'reconciled') {
+    lines.push('Opening and closing balances reconcile with the rows');
+  }
+  if (checks.balance_check === 'consistent') {
+    lines.push('The running balance follows the amounts');
+  }
+  return lines;
 }
 
 /** A decimal string with its sign turned over; zero stays unsigned. */

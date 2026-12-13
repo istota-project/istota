@@ -191,7 +191,7 @@ describe('the transaction import page', () => {
     render(Page);
     await dropFile();
     expect(await screen.findByText('Travel Card (Example Bank)')).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Import 5 transactions' })).toHaveProperty(
+    expect(screen.getByRole('button', { name: 'Map the new account first' })).toHaveProperty(
       'disabled',
       true,
     );
@@ -454,12 +454,11 @@ describe('a statement that needs converting', () => {
     expect(getConversion).toHaveBeenCalledWith(31);
     await act(() => vi.advanceTimersByTimeAsync(2000));
     expect(getConversion).toHaveBeenCalledTimes(2);
-    expect(
-      await screen.findByText('3 rows · 2026-11-02 to 2026-11-05 · Layout written by the model'),
-    ).toBeTruthy();
+    expect(await screen.findByText('Layout written by the model')).toBeTruthy();
+    expect(screen.getByText('3 rows')).toBeTruthy();
     expect(screen.getByText('RIVERSIDE COFFEE 123')).toBeTruthy();
     // The account is new: its text starts from the hint.
-    expect((screen.getByLabelText('New account name') as HTMLInputElement).value).toBe(HINT);
+    expect((screen.getByLabelText(/^Account name/) as HTMLInputElement).value).toBe(HINT);
 
     await act(() => vi.advanceTimersByTimeAsync(10_000));
     expect(getConversion).toHaveBeenCalledTimes(2);
@@ -483,11 +482,11 @@ describe('a statement that needs converting', () => {
     expect(
       await screen.findByText(/Read with your saved layout “Example Bank checking CSV”/),
     ).toBeTruthy();
-    expect(screen.queryByLabelText('New account name')).toBeNull();
+    expect(screen.queryByLabelText(/account name/i)).toBeNull();
     expect(screen.queryByLabelText('Layout name')).toBeNull();
     expect(screen.getByText(/1 row could not be read/)).toBeTruthy();
 
-    await fireEvent.click(screen.getByRole('button', { name: 'Continue to preview' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
     await waitFor(() =>
       expect(stageConversion).toHaveBeenCalledWith(31, { flip_signs: false, account: HINT }),
     );
@@ -531,10 +530,10 @@ describe('a statement that needs converting', () => {
     const name = (await screen.findByLabelText('Layout name')) as HTMLInputElement;
     expect(name.value).toBe('Example Bank checking CSV');
     await fireEvent.input(name, { target: { value: 'My checking' } });
-    await fireEvent.input(screen.getByLabelText('New account name'), {
+    await fireEvent.input(screen.getByLabelText(/^Account name/), {
       target: { value: 'Example Checking 0042' },
     });
-    await fireEvent.click(screen.getByRole('button', { name: 'Continue to preview' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
     await waitFor(() =>
       expect(stageConversion).toHaveBeenCalledWith(31, {
         flip_signs: false,
@@ -555,9 +554,9 @@ describe('a statement that needs converting', () => {
     );
     render(Page);
     await dropFile();
-    await fireEvent.click(await screen.findByRole('button', { name: 'Continue to preview' }));
+    await fireEvent.click(await screen.findByRole('button', { name: 'Continue' }));
     expect(await screen.findByText(/Name the account this statement is for/)).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Continue to preview' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Continue' })).toBeTruthy();
   });
 
   it('offers every statement format in the picker, XLSX included', () => {
@@ -577,7 +576,7 @@ describe('a statement that needs converting', () => {
     await dropFile();
     await fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }));
     await waitFor(() => expect(cancelConversion).toHaveBeenCalledWith(31));
-    expect(await screen.findByText(/Drop a bank or card statement here/)).toBeTruthy();
+    expect(await screen.findByText(/Drop a statement here/)).toBeTruthy();
     expect(screen.getByText('Recent imports')).toBeTruthy();
   });
 
@@ -599,7 +598,7 @@ describe('a statement that needs converting', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     await waitFor(() => expect(stageTransactionImport).toHaveBeenCalledTimes(2));
     expect(cancelConversion).toHaveBeenCalledWith(31);
-    expect(await screen.findByRole('button', { name: 'Continue to preview' })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: 'Continue' })).toBeTruthy();
   });
 
   it('offers the source picker beside a file that needs the model', async () => {

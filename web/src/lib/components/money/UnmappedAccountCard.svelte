@@ -1,8 +1,19 @@
 <script lang="ts">
-  import { AutocompleteInput, Button, Card, Disclosure, Field, Input, Select } from '@minot/ui';
+  import {
+    Alert,
+    AutocompleteInput,
+    Badge,
+    Button,
+    Card,
+    Disclosure,
+    Field,
+    Input,
+    Select,
+  } from '@minot/ui';
   import { notifySuccess } from '@minot/ui/stores/notices';
   import { createImportAccount, type ImportAccount, type UnmappedAccount } from '$lib/money/api';
   import { fieldError } from '$lib/money/categories';
+  import { sameAccountElsewhere } from '$lib/money/importAccounts';
   import { sourceLabel } from '$lib/money/importSources';
 
   /**
@@ -112,6 +123,18 @@
   const description = $derived(
     `${account.rows} ${account.rows === 1 ? 'row' : 'rows'}, ${formatDate(account.first_date)} to ${formatDate(account.last_date)}`,
   );
+  const lookalikes = $derived(
+    sameAccountElsewhere(account, source, importAccounts, household).slice(0, 2),
+  );
+
+  /** Books to the look-alike's account and takes over from it on this account's first date. */
+  function useLookalike(match: ImportAccount) {
+    householdAccount = match.ledgers[household] ?? '';
+    replaces = String(match.id);
+    if (!startsOn) startsOn = account.first_date;
+    errors = {};
+  }
+
   const replaceOptions = $derived([
     { value: '', label: 'None' },
     ...importAccounts.map((a) => ({
@@ -123,82 +146,120 @@
 </script>
 
 <Card variant="inset" padding="sm" {title} {description} level={3}>
-  <div class="vstack" style:--vstack-gap="var(--space-2)">
-    <Field label="Label" optional error={errors.label}>
-      <Input
-        bind:value={label}
-        autocomplete="off"
-        placeholder={name || undefined}
-        invalid={!!errors.label}
-      />
-    </Field>
-    <Field
-      label="Account in {household}"
-      error={errors[`ledgers.${household}`] ?? errors.ledgers}
-      description="What this account's rows book against, such as the card's liability account."
-    >
-      <AutocompleteInput
-        bind:value={householdAccount}
-        options={accountOptions}
-        monospace
-        placeholder="Liabilities:Card"
-        invalid={!!(errors[`ledgers.${household}`] ?? errors.ledgers)}
-      />
-    </Field>
-    <Field
-      label="Starts on"
-      optional
-      error={errors.starts_on}
-      description="Rows dated before it are not imported, such as the months Monarch already booked."
-    >
-      <Input type="date" bind:value={startsOn} invalid={!!errors.starts_on} />
-    </Field>
-    {#if importAccounts.length > 0}
-      <Field
-        label="Replaces"
-        optional
-        error={errors.replaces}
-        description="Ends the chosen account on this one's start date, so one source imports the account at a time. Needs a start date."
-      >
-        <Select bind:value={replaces} options={replaceOptions} fullWidth />
-      </Field>
-    {/if}
-    <Disclosure summary="More">
-      <div class="vstack more" style:--vstack-gap="var(--space-2)">
-        {#each otherLedgers as ledger (ledger)}
-          <Field
-            label="Account in {ledger}"
-            optional
-            error={errors[`ledgers.${ledger}`]}
-            description="Blank uses that ledger's default contra."
+  {#snippet status()}
+    <Badge size="sm" variant="neutral" tone="subtle">{sourceLabel(source)}</Badge>
+  {/snippet}
+  <div class="vstack body">
+    {#each lookalikes as match (match.id)}
+      <Alert appearance="inline" variant="info">
+        This looks like <strong>{match.label || match.source_account}</strong>, which {sourceLabel(
+          match.source,
+        )} imports into <span class="mono">{match.ledgers[household]}</span>.
+        {#snippet actions()}
+          <Button variant="secondary" size="sm" onclick={() => useLookalike(match)}
+            >Use its account</Button
           >
-            <Input
-              value={overrides[ledger] ?? ''}
-              oninput={(e) => (overrides[ledger] = e.currentTarget.value)}
-              monospace
-              autocomplete="off"
-              invalid={!!errors[`ledgers.${ledger}`]}
-            />
-          </Field>
-        {/each}
+        {/snippet}
+      </Alert>
+    {/each}
+    <ul class="list-reset divided-list">
+      <li>
         <Field
-          label="Replaces Monarch account"
-          optional
-          error={errors.monarch_account}
-          description="Monarch stops booking this account from the start date."
+          label="Account in {household}"
+          layout="inline"
+          wide
+          error={errors[`ledgers.${household}`] ?? errors.ledgers}
+          description="The ledger account its rows book against, such as the card's liability account."
         >
-          <Input
-            bind:value={monarchAccount}
-            autocomplete="off"
-            invalid={!!errors.monarch_account}
+          <AutocompleteInput
+            bind:value={householdAccount}
+            options={accountOptions}
+            monospace
+            placeholder="Liabilities:Card"
+            invalid={!!(errors[`ledgers.${household}`] ?? errors.ledgers)}
           />
         </Field>
-      </div>
+      </li>
+      <li>
+        <Field
+          label="Starts on"
+          layout="inline"
+          optional
+          error={errors.starts_on}
+          description="Rows dated before it are not imported, such as months another source already booked."
+        >
+          <Input type="date" bind:value={startsOn} invalid={!!errors.starts_on} />
+        </Field>
+      </li>
+      {#if importAccounts.length > 0}
+        <li>
+          <Field
+            label="Replaces"
+            layout="inline"
+            optional
+            error={errors.replaces}
+            description="Ends that import account on the start date, so one source imports the account at a time."
+          >
+            <Select bind:value={replaces} options={replaceOptions} fullWidth />
+          </Field>
+        </li>
+      {/if}
+    </ul>
+    <Disclosure summary="More">
+      <ul class="list-reset divided-list more">
+        <li>
+          <Field label="Label" layout="inline" optional error={errors.label}>
+            <Input
+              bind:value={label}
+              autocomplete="off"
+              placeholder={name || undefined}
+              invalid={!!errors.label}
+            />
+          </Field>
+        </li>
+        {#each otherLedgers as ledger (ledger)}
+          <li>
+            <Field
+              label="Account in {ledger}"
+              layout="inline"
+              optional
+              error={errors[`ledgers.${ledger}`]}
+              description="Blank uses that ledger's default contra."
+            >
+              <Input
+                value={overrides[ledger] ?? ''}
+                oninput={(e) => (overrides[ledger] = e.currentTarget.value)}
+                monospace
+                autocomplete="off"
+                invalid={!!errors[`ledgers.${ledger}`]}
+              />
+            </Field>
+          </li>
+        {/each}
+        <li>
+          <Field
+            label="Replaces Monarch account"
+            layout="inline"
+            optional
+            error={errors.monarch_account}
+            description="Monarch stops booking this account from the start date."
+          >
+            <Input
+              bind:value={monarchAccount}
+              autocomplete="off"
+              invalid={!!errors.monarch_account}
+            />
+          </Field>
+        </li>
+      </ul>
     </Disclosure>
     {#if errors.form || errors.source_account}
       <div class="form-error">{errors.form ?? errors.source_account}</div>
     {/if}
-    <div class="hstack wrap actions">
+    <div class="form-actions">
+      <Button variant="secondary" size="sm" disabled={saving} onclick={() => write(false)}
+        >Don't import this account</Button
+      >
       <Button
         variant="primary"
         size="sm"
@@ -206,19 +267,16 @@
         disabled={!householdAccount.trim()}
         onclick={() => write(true)}>Save mapping</Button
       >
-      <Button variant="secondary" size="sm" disabled={saving} onclick={() => write(false)}
-        >Don't import this account</Button
-      >
     </div>
   </div>
 </Card>
 
 <style>
-  .more {
-    padding-top: var(--space-2);
+  .body {
+    --vstack-gap: var(--space-3);
   }
 
-  .actions {
-    justify-content: flex-end;
+  .more {
+    padding-top: var(--space-2);
   }
 </style>
