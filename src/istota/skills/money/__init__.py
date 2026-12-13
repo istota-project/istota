@@ -20,7 +20,7 @@ import sys
 
 from istota.sandbox.host_paths import stage_resolved
 from istota.skills._cli import emit as _output, invoke_click, parse_and_resolve, run_skill_cli
-from istota.skills._hostpath import READ, WRITE, host_path
+from istota.skills._hostpath import NOT_A_PATH, READ, WRITE, host_path
 
 
 def _unwrap_inner_error(raw: str) -> str:
@@ -1956,8 +1956,9 @@ def build_parser():
     )
     host_path(p_if, "file", mode=READ, help="The exported statement file")
     p_if.add_argument("--source", help="Importer name (detected from the header when absent)")
-    p_if.add_argument(
-        "--account",
+    host_path(
+        p_if, "--account", mode=NOT_A_PATH,
+        note="an import account name matched against stored account names; nothing opens it",
         help="The account a converted statement (OFX, saved layout) is for, as its import "
              "account names it; needed when the file names none",
     )
