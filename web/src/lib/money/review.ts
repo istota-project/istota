@@ -3,6 +3,7 @@ import type {
   BookingState,
   ImportedBooking,
   ImportedTransaction,
+  LedgerEntryDifference,
   ResetPreviewLedger,
   ReviewFlag,
   RuleAction,
@@ -214,16 +215,34 @@ export function divergedLine(booking: ImportedBooking): string {
     return `Removed from ${booking.ledger} by hand; it was booked to ${joinAccounts(stored)}.`;
   }
   if (view?.status !== 'present') return `Edited in ${booking.ledger} by hand.`;
+  const header = (view.differs ?? []).map(differenceText);
   const was = stored.filter((a) => !view.accounts.includes(a));
   const now = view.accounts.filter((a) => !stored.includes(a));
+  let accounts: string;
   if (was.length === 0 && now.length === 0) {
+    if (header.length > 0) return `Edited in ${booking.ledger}: ${header.join('; ')}.`;
     return `Edited in ${booking.ledger}, on the accounts it was booked to.`;
   }
-  if (was.length === 0)
-    return `Edited in ${booking.ledger}: the ledger now also has ${joinAccounts(now)}.`;
-  if (now.length === 0)
-    return `Edited in ${booking.ledger}: the ledger no longer has ${joinAccounts(was)}.`;
-  return `Edited in ${booking.ledger}: booked to ${joinAccounts(was)}, the ledger now has ${joinAccounts(now)}.`;
+  if (was.length === 0) accounts = `the ledger now also has ${joinAccounts(now)}`;
+  else if (now.length === 0) accounts = `the ledger no longer has ${joinAccounts(was)}`;
+  else accounts = `booked to ${joinAccounts(was)}, the ledger now has ${joinAccounts(now)}`;
+  return `Edited in ${booking.ledger}: ${[accounts, ...header].join('; ')}.`;
+}
+
+function tagList(tags: string[]): string {
+  return tags.length === 0 ? 'no tags' : tags.map((t) => `#${t}`).join(' ');
+}
+
+/**
+ * One header field where the ledger's entry and the transaction disagree.
+ * The stored side is the transaction as classified now, which is what Reset
+ * would write, not necessarily what was booked.
+ */
+function differenceText(difference: LedgerEntryDifference): string {
+  if (difference.field === 'tags') {
+    return `the ledger has ${tagList(difference.ledger)}, the transaction ${tagList(difference.stored)}`;
+  }
+  return `the ledger's ${difference.field} is "${difference.ledger}", the transaction's "${difference.stored}"`;
 }
 
 /** What Reset would do in one ledger, as one sentence for its confirmation. */

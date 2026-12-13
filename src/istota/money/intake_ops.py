@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from istota.money import config_store
-from istota.money.core import intake
+from istota.money.core import intake, tag_rename
 from istota.money.core.categories import category_label, validate_tag_name, with_field
 from istota.money.core.conversion.result import ConversionError
 from istota.money.db import get_db
@@ -295,40 +295,60 @@ def rebook_unmapped(ctx, account: dict) -> dict:
 
 
 def update_tag(ctx, tag_id: int, **fields) -> dict:
-    """Change a tag; a rename also re-books every stored row that carries it.
+    """Change a tag; a rename also carries it into every ledger entry.
 
-    `{"tag", "booking"}`: `tag` None for an unknown id, `booking` None when
-    the name stayed. A rename holds the import lock across the store rewrite
-    and the booking pass, so a commit or sync classifying under the old name
-    cannot land between them; `ImportBusy` when one holds it. Raises as
-    `config_store.update_tag` otherwise.
+    `{"tag", "booking", "entries"}`: `tag` None for an unknown id; `booking`
+    the pass over the stored rows that carry the tag, None when there were
+    none; `entries` None when the name stayed, else `{"rebooked",
+    "in_place", "left"}`: entries the booking pass rewrote, entries whose tag
+    was rewritten in their text (an `edited:` or `legacy` entry, one typed
+    by hand), and each entry still carrying the old name
+    (`tag_rename.rename_tag_in_ledgers`). A rename holds the import lock
+    across the store rewrite, the booking pass and the text pass, so a
+    commit or sync classifying under the old name cannot land between them;
+    `ImportBusy` when one holds it. Raises as `config_store.update_tag`
+    otherwise.
     """
     current = config_store.get_tag(ctx.db_path, tag_id)
     if current is None:
-        return {"tag": None, "booking": None}
+        return {"tag": None, "booking": None, "entries": None}
     if "name" not in fields or not _renames(current["name"], fields["name"]):
-        return {"tag": config_store.update_tag(ctx.db_path, tag_id, **fields), "booking": None}
+        return {
+            "tag": config_store.update_tag(ctx.db_path, tag_id, **fields),
+            "booking": None, "entries": None,
+        }
     with import_lock(ctx.db_path):
         tag = config_store.update_tag(ctx.db_path, tag_id, **fields)
         if tag is None:
-            return {"tag": None, "booking": None}
-        config = load_config(ctx, rules=False)
-        with get_db(ctx.db_path) as conn:
-            stored = conn.execute(
-                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'money_transactions'"
-            ).fetchone()
-            if stored is None:
-                return {"tag": tag, "booking": None}
-            ids = [row[0] for row in conn.execute(
-                "SELECT id FROM money_transactions t WHERE"
-                " EXISTS (SELECT 1 FROM json_each(t.tags_json) WHERE value = ?) OR"
-                " EXISTS (SELECT 1 FROM json_each(t.rule_tags_json) WHERE value = ?)",
-                (tag["name"], tag["name"]),
-            )]
-            if not ids:
-                return {"tag": tag, "booking": None}
-            result = intake.sync_rows(conn, ids, **_booking_config(config))
-    return {"tag": tag, "booking": result.as_dict()}
+            return {"tag": None, "booking": None, "entries": None}
+        booking = _rebook_tagged(ctx, tag["name"])
+        rewritten = tag_rename.rename_tag_in_ledgers(ctx.ledgers, current["name"], tag["name"])
+    entries = {"rebooked": booking.replaced if booking is not None else 0, **rewritten}
+    return {
+        "tag": tag,
+        "booking": booking.as_dict() if booking is not None else None,
+        "entries": entries,
+    }
+
+
+def _rebook_tagged(ctx, name: str) -> intake.BookingResult | None:
+    """`sync_rows` over every stored row carrying the tag; None when there are none."""
+    config = load_config(ctx, rules=False)
+    with get_db(ctx.db_path) as conn:
+        stored = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'money_transactions'"
+        ).fetchone()
+        if stored is None:
+            return None
+        ids = [row[0] for row in conn.execute(
+            "SELECT id FROM money_transactions t WHERE"
+            " EXISTS (SELECT 1 FROM json_each(t.tags_json) WHERE value = ?) OR"
+            " EXISTS (SELECT 1 FROM json_each(t.rule_tags_json) WHERE value = ?)",
+            (name, name),
+        )]
+        if not ids:
+            return None
+        return intake.sync_rows(conn, ids, **_booking_config(config))
 
 
 def _renames(stored: str, requested: Any) -> bool:

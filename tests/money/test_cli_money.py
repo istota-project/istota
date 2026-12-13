@@ -1467,6 +1467,29 @@ class TestTags:
         rule = config_store.list_transaction_rules(patched_loader.db_path, origin="user")[0]
         assert {"type": "tags", "add": ["trips"]} in rule["actions"]
 
+    def test_a_rename_rewrites_a_hand_typed_entry_and_says_so(self, patched_loader):
+        """ISSUE-1294: no stored row carries it, so only the text pass reaches it."""
+        config_store.create_tag(patched_loader.db_path, name="travel")
+        path = patched_loader.data_dir / "ledgers" / "household.beancount"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            'option "operating_currency" "USD"\n'
+            "2020-01-01 open Assets:Cash\n2020-01-01 open Expenses:Travel\n"
+            '2026-11-02 * "Rail Co" "Fare" #travel\n  id: "hand-1"\n  edited: "2026-12-12"\n'
+            "  Expenses:Travel  12.00 USD\n  Assets:Cash\n"
+        )
+        patched_loader.ledgers.append({"name": "household", "path": path})
+
+        rc, out, err = _run([
+            "money", "tags", "update", "--user", "u1", "--name", "travel", "--rename", "trips",
+        ])
+
+        assert rc == 0, err
+        assert '"in_place": 1' in out
+        text = path.read_text()
+        assert '"Fare" #trips\n' in text
+        assert 'edited: "2026-12-12"' in text
+
     def test_a_refusal_naming_only_a_ledger_route_lists_no_empty_ids(self, patched_loader):
         exc = config_store.InUseError([], ["business"])
         err = io.StringIO()

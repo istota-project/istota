@@ -964,8 +964,10 @@ def read_entries(ledger_path: Path, txn_ids) -> dict[str, dict] | None:
 
     ``{id: {"status", "accounts"}}``: ``status`` is ``present``, ``missing``
     or ``ambiguous`` (more than one entry carries the id), and ``accounts``
-    the present entry's posting accounts in order, each once. None when the
-    ledger is not there or refused to load.
+    the present entry's posting accounts in order, each once. A present
+    entry also carries its header: ``payee`` (``""`` for none),
+    ``narration`` and ``tags`` (sorted). None when the ledger is not there or
+    refused to load.
     """
     from beancount.core.data import Transaction
 
@@ -985,8 +987,14 @@ def read_entries(ledger_path: Path, txn_ids) -> dict[str, dict] | None:
     out: dict[str, dict] = {}
     for txn_id, matches in found.items():
         if len(matches) == 1:
-            accounts = list(dict.fromkeys(p.account for p in matches[0].postings))
-            out[txn_id] = {"status": "present", "accounts": accounts}
+            entry = matches[0]
+            out[txn_id] = {
+                "status": "present",
+                "accounts": list(dict.fromkeys(p.account for p in entry.postings)),
+                "payee": entry.payee or "",
+                "narration": entry.narration or "",
+                "tags": sorted(entry.tags or ()),
+            }
         else:
             out[txn_id] = {"status": "ambiguous" if matches else "missing", "accounts": []}
     return out

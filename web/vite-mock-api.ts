@@ -19310,6 +19310,8 @@ const handlers: MockHandler[] = [
       edited.bookings[0].in_ledger = {
         status: 'present',
         accounts: ['Expenses:Home:Tools', edited.bookings[0].contra_account],
+        tags: ['renovation'],
+        differs: [{ field: 'tags', stored: [], ledger: ['renovation'] }],
       };
       seed.push(edited);
       const codehost = stored({
