@@ -242,6 +242,19 @@ class TestSavedLayout:
         assert json.loads(result.layout_json)["header_line"] == 2
         assert len(result.rows) == 5
 
+    def test_found_under_a_preamble_as_wide_as_the_data(self, db_path, tmp_path):
+        """A layout is saved under the model's header line; the guess alone stops
+        at a preamble row with as many cells as the header."""
+        text = "Statement for,Example Checking,Period,November\n\n" + sf.checking_csv(title=())
+        records = [cells for _line, cells in layouts.read_records(text, ",")]
+        assert layouts.guess_header_line(records) == 1
+        layout_id = self.save(db_path, data=sf.checking_layout(header_line=3))
+        result = self.convert(db_path, sf.write(tmp_path / "c.csv", text))
+        assert result is not None and result.method == "layout"
+        assert result.layout_id == layout_id
+        assert json.loads(result.layout_json)["header_line"] == 3
+        assert len(result.rows) == 5
+
     def test_a_cp1252_file_reads_with_its_own_encoding(self, db_path, tmp_path):
         self.save(db_path)
         text = sf.checking_csv().replace("Riverside Coffee", "Caf\xe9 Riverside")

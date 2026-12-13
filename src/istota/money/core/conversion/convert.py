@@ -103,13 +103,11 @@ def _saved_layout(
         except ConversionError:
             continue
         records = [cells for _line, cells in head]
-        header_line = layouts.guess_header_line(records)
-        if header_line is None:
+        found = _saved_at_any_line(conn, text_file, delimiter, records)
+        if found is None:
             continue
+        saved, header_line = found
         header = records[header_line - 1]
-        saved = store.find_layout(conn, layouts.file_signature(text_file, delimiter, header))
-        if saved is None:
-            continue
         try:
             layout = layouts.validate_layout(json.loads(saved["layout_json"]), header)
         except (ValueError, TypeError):
@@ -117,6 +115,27 @@ def _saved_layout(
         return saved, replace(
             layout, header_line=header_line, delimiter=delimiter, encoding=text_file.encoding,
         )
+    return None
+
+
+def _saved_at_any_line(
+    conn: sqlite3.Connection, text_file: layouts.TextFile, delimiter: str,
+    records: list[list[str]],
+) -> tuple[dict, int] | None:
+    """The saved layout and its 1-based header line, trying the guessed header
+    first and then every other line a header can be on. A layout is saved
+    under the model's header line, which the guess misses when a preamble row
+    is as wide as the data."""
+    guess = layouts.guess_header_line(records)
+    lines = [guess] if guess is not None else []
+    for index, cells in enumerate(records[:layouts.MAX_HEADER_LINE]):
+        if index + 1 != guess and sum(1 for cell in cells if cell.strip()) >= 2:
+            lines.append(index + 1)
+    for line in lines:
+        signature = layouts.file_signature(text_file, delimiter, records[line - 1])
+        saved = store.find_layout(conn, signature)
+        if saved is not None:
+            return saved, line
     return None
 
 
