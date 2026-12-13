@@ -18,6 +18,7 @@ export function importedRow(over: Partial<ImportedTransaction> = {}): ImportedTr
     date: '2026-12-03',
     amount: '-12.50',
     description: 'EXAMPLE MERCHANT',
+    src_payee: '',
     src_category: 'Food & Dining',
     src_subcategory: 'Groceries',
     src_type: 'expense',

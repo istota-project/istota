@@ -8,11 +8,13 @@ import {
   heldLedgers,
   resetLine,
   ruleDraftFromRow,
+  ruleProposal,
   sourceChangeLines,
   sourceChangeReasons,
 } from './review';
+import { DEFAULT_PRIORITY } from './rules';
 import { importedRow } from '$lib/components/money/reviewFixtures';
-import type { ResetPreviewLedger } from './api';
+import type { ResetPreviewLedger, TransactionRule } from './api';
 
 describe('groupReviewRows', () => {
   it('puts each row in the first group its flags reach, in the page order', () => {
@@ -100,6 +102,134 @@ describe('ruleDraftFromRow', () => {
       { field: 'description', op: 'contains', value: 'MYSTERY VENDOR' },
     ]);
     expect(rule.actions).toEqual([]);
+  });
+
+  it("matches on the source's payee when the description does not carry it", () => {
+    const rule = ruleDraftFromRow(
+      importedRow({
+        source: 'monarch-api',
+        description: 'POS PURCHASE 03/14 #4417',
+        src_payee: 'Riverside Coffee',
+        model: { ...MODEL, keyword: 'POS PURCHASE' },
+      }),
+    );
+    expect(rule.conditions).toEqual([{ field: 'payee', op: 'iexact', value: 'Riverside Coffee' }]);
+  });
+
+  it('keeps the keyword when the source payee is only the description again', () => {
+    const rule = ruleDraftFromRow(
+      importedRow({
+        description: 'Riverside Coffee',
+        src_payee: 'Riverside Coffee',
+        model: { ...MODEL, keyword: 'Riverside' },
+      }),
+    );
+    expect(rule.conditions).toEqual([{ field: 'description', op: 'contains', value: 'Riverside' }]);
+  });
+});
+
+const MODEL = {
+  category_id: null,
+  tags: [],
+  payee: null,
+  keyword: null,
+  confidence: 0.9,
+  reason: '',
+};
+
+function rule(over: Partial<TransactionRule>): TransactionRule {
+  return {
+    id: 1,
+    name: '',
+    source: '',
+    priority: 100,
+    enabled: true,
+    origin: 'user',
+    note: '',
+    hint: false,
+    conditions: [{ field: 'description', op: 'contains', value: 'SOMETHING' }],
+    actions: [{ type: 'category', category_id: 5 }],
+    created_at: '',
+    updated_at: '',
+    ...over,
+  };
+}
+
+describe('ruleProposal', () => {
+  const row = importedRow({
+    source: 'monarch-api',
+    description: 'POS PURCHASE 03/14 #4417',
+    src_payee: 'Riverside Coffee',
+    category_id: 12,
+    rule_ids: [30, 31],
+  });
+
+  it('proposes a new rule at the default priority when no rule set the category', () => {
+    const proposal = ruleProposal(row, [
+      rule({ id: 30, actions: [{ type: 'rename', payee: 'Riverside' }] }),
+    ]);
+    expect(proposal.mode).toBe('new');
+    expect(proposal.rule.priority).toBe(DEFAULT_PRIORITY);
+    expect(proposal.rule.actions).toContainEqual({ type: 'category', category_id: 12 });
+  });
+
+  it('puts a new rule ahead of the broader rule that set the category', () => {
+    const proposal = ruleProposal(row, [
+      rule({
+        id: 31,
+        priority: 50,
+        conditions: [{ field: 'category', op: 'iexact', value: 'Shopping' }],
+      }),
+      rule({ id: 30, priority: 80, actions: [{ type: 'category', category_id: 9 }] }),
+      rule({ id: 44, priority: 10 }),
+    ]);
+    expect(proposal.mode).toBe('new');
+    expect(proposal.decidedBy?.id).toBe(31);
+    expect(proposal.rule.priority).toBe(49);
+  });
+
+  it('edits the rule that set the category when it matches the same way', () => {
+    const own = rule({
+      id: 30,
+      source: 'monarch-api',
+      conditions: [{ field: 'payee', op: 'iexact', value: 'Riverside Coffee' }],
+      actions: [
+        { type: 'category', category_id: 9 },
+        { type: 'notes', notes: 'kept' },
+      ],
+    });
+    const proposal = ruleProposal(row, [own]);
+    expect(proposal.mode).toBe('edit');
+    expect(proposal.rule.id).toBe(30);
+    expect(proposal.rule.actions).toEqual([
+      { type: 'category', category_id: 12 },
+      { type: 'notes', notes: 'kept' },
+    ]);
+  });
+
+  it('leaves a broader rule at the lowest priority alone and says it still runs first', () => {
+    const proposal = ruleProposal(row, [rule({ id: 30, priority: 0 })]);
+    expect(proposal.mode).toBe('new');
+    expect(proposal.rule.priority).toBe(0);
+    expect(proposal.shadowed).toBe(true);
+    expect(proposal.decidedBy?.id).toBe(30);
+  });
+
+  it("adds the row's tags to the rule it edits, and renames only where it already did", () => {
+    const tagged = importedRow({ ...row, payee: 'Grocer', tags: ['trip'] });
+    const own = rule({
+      id: 30,
+      source: 'monarch-api',
+      conditions: [{ field: 'payee', op: 'iexact', value: 'Riverside Coffee' }],
+      actions: [
+        { type: 'category', category_id: 9 },
+        { type: 'tags', add: ['food'] },
+      ],
+    });
+    expect(ruleProposal(tagged, [own]).rule.actions).toEqual([
+      { type: 'category', category_id: 12 },
+      { type: 'tags', add: ['food', 'trip'] },
+    ]);
   });
 });
 

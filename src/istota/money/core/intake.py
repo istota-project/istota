@@ -3325,6 +3325,7 @@ def _row_view(
         "date": row["txn_date"],
         "amount": row["amount"],
         "description": row["description"],
+        "src_payee": row["src_payee"],
         "src_category": row["src_category"],
         "src_subcategory": row["src_subcategory"],
         "src_type": row["src_type"],

@@ -17,7 +17,6 @@
     getLedgerSettings,
     getLedgers,
     getTags,
-    getTransactionRules,
     leaveImportedOutOf,
     classifyImportsAgain,
     previewResetImportedTransaction,
@@ -31,7 +30,6 @@
     type ImportedTransaction,
     type LedgerSettingsRow,
     type Tag,
-    type TransactionRule,
   } from '$lib/money/api';
   import {
     balanceSheetAccounts,
@@ -39,11 +37,10 @@
     otherLedgerNames,
     unmappedSourceAccounts,
   } from '$lib/money/importAccounts';
-  import { resetLine, ruleDraftFromRow } from '$lib/money/review';
+  import { resetLine } from '$lib/money/review';
   import ClassifyDrawer from '$lib/components/money/ClassifyDrawer.svelte';
   import ReviewList from '$lib/components/money/ReviewList.svelte';
-  import RuleApplyOffer from '$lib/components/money/RuleApplyOffer.svelte';
-  import TransactionRuleEditor from '$lib/components/money/TransactionRuleEditor.svelte';
+  import RuleFromRow from '$lib/components/money/RuleFromRow.svelte';
   import UnmappedAccountCard from '$lib/components/money/UnmappedAccountCard.svelte';
 
   /**
@@ -66,7 +63,6 @@
   let categories: Category[] = $state([]);
   let tags: Tag[] = $state([]);
   let ledgers: string[] = $state([]);
-  let rules: TransactionRule[] = $state([]);
 
   // For mapping an account rows wait on; loaded only when some row does.
   let ledgerSettings: LedgerSettingsRow[] = $state([]);
@@ -107,8 +103,8 @@
   filterSel.start();
 
   let classifying: ImportedTransaction | null = $state(null);
-  let ruleDraft: TransactionRule | null = $state(null);
-  let offering: TransactionRule | null = $state(null);
+  // The row "Always do this" draws a rule from.
+  let ruleRow: ImportedTransaction | null = $state(null);
 
   const loads = latest();
   onDestroy(() => loads.dispose());
@@ -301,27 +297,20 @@
     await load();
   }
 
-  async function openRule(row: ImportedTransaction) {
-    if (rules.length === 0) {
-      try {
-        rules = (await getTransactionRules()).rules;
-      } catch {
-        // The editor only uses them to offer the sources and ledgers in use.
-        rules = [];
-      }
-    }
-    ruleDraft = ruleDraftFromRow(row);
+  function classifiedForRule(row: ImportedTransaction, saved: boolean) {
+    openRule(row);
+    if (!saved) return;
+    notifySuccess('Saved the classification', NOTICE);
+    void load();
   }
 
-  function ruleSaved(rule: TransactionRule) {
-    ruleDraft = null;
-    rules = [...rules, rule];
-    notifySuccess(`Saved rule ${rule.id}`, NOTICE);
-    offering = rule;
+  function openRule(row: ImportedTransaction) {
+    classifying = null;
+    ruleRow = row;
   }
 
-  async function offerClosed(applied: boolean) {
-    offering = null;
+  async function ruleDone(applied: boolean) {
+    ruleRow = null;
     if (applied) await load();
   }
 
@@ -437,24 +426,20 @@
     onCancel={() => (classifying = null)}
     onCategoryCreated={(c) => (categories = [...categories, c])}
     onBooked={() => void load()}
+    onMakeRule={classifiedForRule}
   />
 {/if}
 
-{#if ruleDraft}
-  <TransactionRuleEditor
-    rule={ruleDraft}
-    mode="new"
+{#if ruleRow}
+  <RuleFromRow
+    transaction={ruleRow}
     {categories}
     {tags}
     {ledgers}
-    {rules}
-    onSaved={ruleSaved}
-    onCancel={() => (ruleDraft = null)}
+    onDone={ruleDone}
     onCategoryCreated={(c) => (categories = [...categories, c])}
   />
 {/if}
-
-<RuleApplyOffer rule={offering} onClose={offerClosed} />
 
 <ConfirmDialog
   bind:open={resetOpen}
