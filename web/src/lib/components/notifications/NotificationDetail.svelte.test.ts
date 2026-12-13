@@ -180,6 +180,33 @@ describe('actions', () => {
     expect(screen.queryByText('Dismiss')).not.toBeInTheDocument();
   });
 
+  it('offers Dismiss beside link actions on a row marked dismissible', async () => {
+    // ISSUE-1297: an assignment notice's actions only open pages, so none of them
+    // answers it, and without Dismiss nothing on the modal would clear it.
+    const seen: string[] = [];
+    render(NotificationDetail, {
+      item: item({
+        dismissible: true,
+        actions: [
+          action({
+            id: 'open-assignment',
+            label: 'Open assignment',
+            method: 'LINK',
+            endpoint: null,
+            href: '/settings/assignments/open/41',
+          }),
+        ],
+      }),
+      open: true,
+      onOpenChange: noop,
+      onAction: noop,
+      onDismiss: () => seen.push('dismiss'),
+    });
+    expect(screen.getByText('Open assignment')).toBeInTheDocument();
+    await fireEvent.click(screen.getByText('Dismiss'));
+    expect(seen).toEqual(['dismiss']);
+  });
+
   it('does not offer an action whose path fails the allowlist', () => {
     // The modal renders every action, so nothing is being truncated here — an
     // action that cannot be issued is simply not offered, rather than rendered

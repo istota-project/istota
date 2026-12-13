@@ -69,6 +69,10 @@ When a wake proposes completion, the host runs every check first. If any mechani
 
 You can also finish it without a wake. Confirming the last item you were asked to confirm completes the assignment when every mechanical check passes at that moment, since your confirmation is the answer a proposal would ask for. `close --completed` does the same when nothing has been proposed, from a sleeping assignment or one waiting on you, and names the failing items if any check fails.
 
+Neither finishes it while a wake is running, since that wake may still be changing files in its folder. A last confirmation made during a wake is saved at once and completes the assignment when the wake ends, if every check still passes then; `close --completed` is refused with `wake_running` until the wake is over. The Assignments page asks before the confirmation that would finish it.
+
+A completed assignment can be reopened with `reopen`, or Reopen on its page. It goes back to paused with its budget, wakes and folder as they were, the confirmations its completion rested on are open again, and the next wake gets a note saying it was reopened. Resume starts it again.
+
 ## Notices
 
 What needs you reaches the [notifications](notifications.md) bell, under the push category "Assignments". Routine wakes post nothing.
@@ -83,6 +87,8 @@ What needs you reaches the [notifications](notifications.md) bell, under the pus
 | Completed | It completes | You see it |
 
 Each notice in the bell starts with the assignment's number and slug (`Assignment 1 · heat-pump-quotes`), so you can name it in chat. It has three links: Open assignment goes to its page in Settings, Open in chat goes to the assignment's home room (below), or your default room when it has none, the room is gone or you have left it, and Open folder opens the assignment's folder on the Files page.
+
+None of these links answers a notice, so each one also has Dismiss in its detail view. Dismiss only takes it out of the bell: the step, the pause or the proposal stays on the assignment's page until you deal with it, and a notice that comes back later (a second pause, say) is shown again.
 
 A notice's text may quote what a wake wrote, such as the step or the report. That text stays in the bell and the home room. A push names the assignment and points to the bell. When you confirm completion yourself, in chat or on its page, the completed notice goes to the bell without a push and to no room.
 
@@ -102,12 +108,15 @@ The list has the active assignments, drafts included, each with its state, its n
 
 | Part | What it has |
 |---|---|
-| Now | The state and why, when it wakes and the deadline, and where notices go (a link to the home room, the home room as not available, or none), with Pause, Resume, Wake now and Abandon where the state allows them. A proposed completion shows its evidence, with Complete and Send back |
-| Hand-offs | Each open step, with a report field and Mark done |
-| Done when | Each item and its status, and Confirm on an item you were asked to confirm |
+| Header | The state and one line on what it is doing, with Pause, Resume, Wake now, Abandon and Reopen where the state allows them |
+| It says it is done | A proposed completion's evidence, with Complete and Send back |
+| Steps for you | Each open hand-off, with a report field and Mark done |
+| Done when | Each item, whether the host checks it or you confirm it, its status, and Confirm on an item you confirm. Confirming the item that would finish the assignment asks first |
+| Schedule | Whether a wake is running or due, the next wake, how often it checks in, the deadline and when it closed |
+| Notices | What goes to the bell, and a picker for the chat they are also posted to (a link to the home room, a warning when it can no longer take them, or None), while it is not finished |
 | Budget | Cost and wakes against their limits, wakes that could not be measured, and Top up |
 | Note | A field for a note, which the next wake reads as your words |
-| Charter | The goal, what it may do without asking, frozen commitments and the deadline, read only, with Open folder |
+| Charter | The goal, what it may do without asking and frozen commitments, read only, with Open chat and Open folder |
 | Recent wakes | Up to 20 wakes: when, what started each one, how it ended, its cost and its summary |
 | Network access | The hosts and skills it may use, while it is not finished |
 
@@ -127,9 +136,9 @@ Each wake's time limit is the charter's per-wake minutes, never past `task_timeo
 
 All verbs are `istota-skill assignment <verb>`, normally run by the bot for you. `<id>` is the number or the slug.
 
-From your own turn: `create`, `set`, `item add|remove|confirm`, `frozen add|remove`, `activate`, `pause`, `resume`, `abandon`, `wake`, `topup --usd N | --wakes N`, `note`, `handoff done <id> <action-id> --report`, `close --completed | --reject "what is missing"`, and `home <id> here|whatsapp|sms|none`. From your own SMS chat, only `pause`. From any task of yours: `list` and `show`. From a wake, on its own assignment only: `next`, `handoff`, `report`, `attempt` and `complete`.
+From your own turn: `create`, `set`, `item add|remove|confirm`, `frozen add|remove`, `activate`, `pause`, `resume`, `abandon`, `reopen`, `wake`, `topup --usd N | --wakes N`, `note`, `handoff done <id> <action-id> --report`, `close --completed | --reject "what is missing"`, and `home <id> here|whatsapp|sms|none`. From your own SMS chat, only `pause`. From any task of yours: `list` and `show`. From a wake, on its own assignment only: `next`, `handoff`, `report`, `attempt` and `complete`.
 
-`show` and the replies of the other verbs include `wake_due`: why the scheduler will wake the assignment on its next pass (`inbox`, `time` or `deadline`), or empty when it will not. An assignment waiting on you that shows `inbox` has already been answered and is about to wake.
+`show` and the replies of the other verbs include `wake_due`: why the scheduler will wake the assignment on its next pass (`inbox`, `time` or `deadline`), or empty when it will not. An assignment waiting on you that shows `inbox` has already been answered and is about to wake. `show` also says whether a wake is running (`wake_running`), whether a completion is waiting for it to end (`completion_after_wake`), and marks the item whose confirmation would finish the assignment (`completes`).
 
 Errors are `{"status": "error", "error": "<code>", "message": "..."}`:
 
@@ -146,6 +155,7 @@ Errors are `{"status": "error", "error": "<code>", "message": "..."}`:
 | `bad_state` | Not allowed in the current state, which the error names |
 | `not_met` | `close --completed` with nothing proposed, while a mechanical check fails; the message names the items |
 | `items_changed` | The assignment or its done-when list changed while `close` was checking it; run it again |
+| `wake_running` | `close --completed` with nothing proposed while a wake is running; try again once it ends |
 | `over_ceiling` | A budget above the deployment's ceiling |
 | `too_many_active` | The user is at the limit of running assignments |
 | `invalid_charter` | A charter field is missing or not valid |

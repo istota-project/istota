@@ -1604,7 +1604,9 @@ class TestTheLastConfirmation:
                 "SELECT dedup_key FROM notifications WHERE source = 'assignment'",
             ).fetchall()]
         assert [i.status for i in items] == ["passing", "confirmed"]
-        assert (completed.actor, completed.payload) == ("user", {"via": "item_confirm"})
+        assert (completed.actor, completed.payload) == (
+            "user", {"via": "item_confirm", "confirmed": [ids["The table is usable"]]},
+        )
         assert f"closed:{a}" in keys
 
     def test_auto_complete_off_still_completes_on_the_users_confirmation(self, config):
@@ -1648,6 +1650,183 @@ class TestTheLastConfirmation:
             item = store.insert_item(conn, a, text="ok", kind="confirmed")
             lifecycle.confirm_item(conn, config, a, user_id="alice", item_id=item)
         assert _get(config, a).state == "draft"
+
+
+# ISSUE-1297: a confirmation made while a wake runs waits for that wake to end,
+# so the wake's late writes never land in the folder of a closed assignment.
+
+
+class TestAConfirmationDuringAWake:
+    ITEMS = TestTheLastConfirmation.ITEMS
+
+    def _confirm_mid_wake(self, config):
+        a = _live(config, items=self.ITEMS)
+        _file(config, a, "quotes.csv").write_text(GOOD_CSV)
+        made = _start(config, a)
+        ids = _item_ids(config, a)
+        with db.get_db(config.db_path) as conn:
+            lifecycle.confirm_item(conn, config, a, user_id="alice", item_id=ids["The table is usable"])
+        return a, made, ids
+
+    def test_it_does_not_complete_while_the_wake_runs(self, config):
+        a, _made, ids = self._confirm_mid_wake(config)
+        after = _get(config, a)
+        assert (after.state, after.closed_at) == ("active", None)
+        with db.get_db(config.db_path) as conn:
+            assert wakes.user_completion_pending(conn, a) is True
+            assert store.get_item(conn, a, ids["The table is usable"]).status == "confirmed"
+
+    def test_the_wake_ending_with_the_checks_passing_completes_it_for_the_user(self, config):
+        a, made, ids = self._confirm_mid_wake(config)
+        _next(config, made, mode="wait", requested="user", wait="user")
+
+        _end(config, made)
+
+        after = _get(config, a)
+        assert (after.state, after.state_reason, after.closed_at is not None) == ("completed", "user", True)
+        with db.get_db(config.db_path) as conn:
+            [completed] = [e for e in store.list_events(conn, a) if e.kind == "completed"]
+        assert completed.actor == "user"
+        assert completed.payload["via"] == "item_confirm"
+        assert completed.payload["confirmed"] == [ids["The table is usable"]]
+        assert ["closed", None] in _finished_event(config, a, made.wake_id)["notices"]
+
+    def test_a_wake_that_breaks_a_check_leaves_it_running(self, config):
+        a, made, _ids = self._confirm_mid_wake(config)
+        _file(config, a, "quotes.csv").write_text("source,price\n")
+
+        _end(config, made)
+
+        assert _get(config, a).state == "sleeping"
+        # The confirmation is still unread, so the next wake sees it and the failing check.
+        with db.get_db(config.db_path) as conn:
+            assert [e.kind for e in store.list_inbox(conn, a, unconsumed=True)] == ["item_confirmed"]
+            assert wakes.user_completion_pending(conn, a) is False
+
+    def test_a_failed_wake_does_not_complete_it(self, config):
+        a, made, _ids = self._confirm_mid_wake(config)
+        _end(config, made, status="failed", result=None, error="boom")
+        assert _get(config, a).state != "completed"
+
+    def test_a_pause_set_during_the_wake_is_kept(self, config):
+        a, made, _ids = self._confirm_mid_wake(config)
+        with db.get_db(config.db_path) as conn:
+            lifecycle.pause(conn, a, user_id="alice")
+        _end(config, made)
+        assert _get(config, a).state == "paused"
+
+    def test_a_queued_wake_that_has_not_started_does_not_hold_it(self, config):
+        # The wake row exists from dispatch; pickup would claim a deferred
+        # confirmation and lose it. A wake that has not started has not touched
+        # the folder, so the confirmation completes at once (review of #1297).
+        a = _live(config, items=self.ITEMS)
+        _file(config, a, "quotes.csv").write_text(GOOD_CSV)
+        [made] = [c for c in _dispatch(config) if c.assignment_id == a]
+        ids = _item_ids(config, a)
+        with db.get_db(config.db_path) as conn:
+            lifecycle.confirm_item(conn, config, a, user_id="alice", item_id=ids["The table is usable"])
+            task = db.get_task(conn, made.task_id)
+        assert _get(config, a).state == "completed"
+        # Pickup turns the queued wake away rather than running it.
+        assert wakes.start_wake(config, task) is None
+        assert _get(config, a).state == "completed"
+
+    def test_a_pause_and_resume_during_the_wake_still_completes_at_its_end(self, config):
+        a, made, _ids = self._confirm_mid_wake(config)
+        with db.get_db(config.db_path) as conn:
+            lifecycle.pause(conn, a, user_id="alice")
+            lifecycle.resume(conn, config.assignments, a, user_id="alice")
+        _end(config, made)
+        assert _get(config, a).state == "completed"
+
+    def test_close_completed_says_a_wake_is_running_while_it_is_active(self, config):
+        a = _live(config, items=self.ITEMS)
+        _file(config, a, "quotes.csv").write_text(GOOD_CSV)
+        _start(config, a)
+        with db.get_db(config.db_path) as conn:
+            with pytest.raises(lifecycle.TransitionError) as refused:
+                lifecycle.close(conn, config, a, user_id="alice", completed=True)
+        assert refused.value.code == "wake_running"
+
+    def test_close_completed_is_refused_while_a_wake_is_open(self, config):
+        a = _live(config, items=self.ITEMS)
+        _file(config, a, "quotes.csv").write_text(GOOD_CSV)
+        _start(config, a)
+        with db.get_db(config.db_path) as conn:
+            # Paused and resumed mid-wake: sleeping, with the wake still open.
+            lifecycle.pause(conn, a, user_id="alice")
+            lifecycle.resume(conn, config.assignments, a, user_id="alice")
+            with pytest.raises(lifecycle.TransitionError) as refused:
+                lifecycle.close(conn, config, a, user_id="alice", completed=True)
+        assert refused.value.code == "wake_running"
+        assert _get(config, a).state == "sleeping"
+
+
+class TestReopen:
+    ITEMS = TestTheLastConfirmation.ITEMS
+
+    def _completed_by_confirmation(self, config):
+        a = _waiting_on_the_user(config, items=self.ITEMS)
+        _file(config, a, "quotes.csv").write_text(GOOD_CSV)
+        ids = _item_ids(config, a)
+        with db.get_db(config.db_path) as conn:
+            lifecycle.confirm_item(conn, config, a, user_id="alice", item_id=ids["The table is usable"])
+        assert _get(config, a).state == "completed"
+        return a, ids
+
+    def test_reopen_puts_it_back_paused_with_its_history_and_ledger(self, config):
+        a, ids = self._completed_by_confirmation(config)
+        with db.get_db(config.db_path) as conn:
+            spent_before = budget.totals(conn, a)
+            lifecycle.reopen(conn, config.assignments, a, user_id="alice")
+            items = {i.id: i for i in store.list_items(conn, a)}
+            spent_after = budget.totals(conn, a)
+            notes = [e for e in store.list_inbox(conn, a, unconsumed=True) if e.kind == "user_note"]
+            [reopened] = [e for e in store.list_events(conn, a) if e.kind == "reopened"]
+
+        after = _get(config, a)
+        assert (after.state, after.state_reason, after.closed_at) == ("paused", "user", None)
+        # The confirmation that completed it is undone; the passing check is not.
+        assert items[ids["The table is usable"]].status == "open"
+        assert items[ids["Three quotes"]].status == "passing"
+        assert (spent_after.wakes, spent_after.cost_usd) == (spent_before.wakes, spent_before.cost_usd)
+        assert len(_wakes(config, a)) == 1
+        assert len(notes) == 1 and "reopened" in notes[0].payload["text"]
+        assert reopened.payload["reopened_items"] == [ids["The table is usable"]]
+
+    def test_a_reopened_assignment_resumes(self, config):
+        a, _ids = self._completed_by_confirmation(config)
+        with db.get_db(config.db_path) as conn:
+            lifecycle.reopen(conn, config.assignments, a, user_id="alice")
+            lifecycle.resume(conn, config.assignments, a, user_id="alice")
+        assert _get(config, a).state == "sleeping"
+
+    def test_reopen_is_refused_on_anything_but_a_completed_assignment(self, config):
+        a = _live(config)
+        with db.get_db(config.db_path) as conn:
+            with pytest.raises(lifecycle.TransitionError) as live:
+                lifecycle.reopen(conn, config.assignments, a, user_id="alice")
+            lifecycle.abandon(conn, a, user_id="alice")
+            with pytest.raises(lifecycle.TransitionError) as abandoned:
+                lifecycle.reopen(conn, config.assignments, a, user_id="alice")
+        assert live.value.code == abandoned.value.code == "bad_state"
+
+    def test_reopen_is_held_to_the_active_ceiling(self, config):
+        a, _ids = self._completed_by_confirmation(config)
+        _live(config)
+        config.assignments.max_active_per_user = 1
+        with db.get_db(config.db_path) as conn:
+            with pytest.raises(lifecycle.TransitionError) as refused:
+                lifecycle.reopen(conn, config.assignments, a, user_id="alice")
+        assert refused.value.code == "too_many_active"
+        assert _get(config, a).state == "completed"
+
+    def test_another_users_assignment_is_not_found(self, config):
+        a, _ids = self._completed_by_confirmation(config)
+        with db.get_db(config.db_path) as conn:
+            with pytest.raises(lifecycle.TransitionError) as refused:
+                lifecycle.reopen(conn, config.assignments, a, user_id="bob")
+        assert refused.value.code == "not_found"
 
 
 class TestClosingEarly:

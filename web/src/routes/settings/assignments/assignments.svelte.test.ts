@@ -30,7 +30,7 @@ import InShell from '../inShell.test.svelte';
 import SidebarHarness from './assignmentsSidebarHarness.test.svelte';
 
 const LIST = '/istota/settings/assignments';
-const CHAT_NOTE = /Assignments are started and changed in chat/;
+const CHAT_NOTE = /started and changed in chat/;
 const currentUrl = () => __history.entries[__history.index].url;
 
 const ledger = {
@@ -159,6 +159,7 @@ beforeEach(() => {
     'confirmAssignmentItem',
     'completeAssignmentHandoff',
     'setAssignmentHomeRoom',
+    'reopenAssignment',
   ] as const)
     api[name].mockResolvedValue({ status: 'ok' });
 });
@@ -196,8 +197,8 @@ describe('the list', () => {
     cleanup();
 
     openDetail();
-    expect(await screen.findByRole('heading', { name: 'Now' })).toBeInTheDocument();
-    expect(screen.getByText(CHAT_NOTE)).toBeInTheDocument();
+    const charter = await cardNamed('Charter');
+    expect(charter.getByText(/Set in chat/)).toBeInTheDocument();
   });
 
   it('shows state, reason, what it waits on, budget and open hand-offs', async () => {
@@ -332,7 +333,7 @@ describe('the detail', () => {
 
   it('offers the buttons each state allows', async () => {
     const names = () =>
-      ['Pause', 'Resume', 'Wake now', 'Abandon', 'Complete', 'Send back'].filter((name) =>
+      ['Pause', 'Resume', 'Wake now', 'Abandon', 'Reopen', 'Complete', 'Send back'].filter((name) =>
         screen.queryByRole('button', { name }),
       );
     const cases: [Record<string, unknown>, string[]][] = [
@@ -346,12 +347,12 @@ describe('the detail', () => {
       [{ state: 'paused', state_reason: 'user' }, ['Resume', 'Abandon']],
       [{ state: 'paused', state_reason: 'budget' }, ['Abandon']],
       [{ state: 'draft' }, []],
-      [{ state: 'completed' }, []],
+      [{ state: 'completed' }, ['Reopen']],
       [{ state: 'abandoned' }, []],
     ];
     for (const [assignment, expected] of cases) {
       openDetail(assignment);
-      await screen.findByRole('heading', { name: 'Now' });
+      await screen.findByRole('heading', { name: 'Schedule' });
       expect(names(), JSON.stringify(assignment)).toEqual(expected);
       cleanup();
     }
@@ -359,12 +360,10 @@ describe('the detail', () => {
 
   it('sends a draft to chat and offers no steering', async () => {
     openDetail({ state: 'draft' });
-    const now = await cardNamed('Now');
-    expect(now.getByText(/Continue this in chat to activate it/)).toBeInTheDocument();
-    expect(now.getByRole('link', { name: 'Open chat' })).toHaveAttribute(
-      'href',
-      '/istota/chat/r/room1',
-    );
+    expect(await screen.findByText(/Continue it in chat to activate it/)).toBeInTheDocument();
+    const links = screen.getAllByRole('link', { name: 'Open chat' });
+    expect(links.length).toBeGreaterThan(0);
+    for (const link of links) expect(link).toHaveAttribute('href', '/istota/chat/r/room1');
     expect(screen.queryByRole('heading', { name: 'Note' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Top up' })).toBeNull();
     expect(screen.getByRole('heading', { name: 'Network access' })).toBeInTheDocument();
@@ -379,22 +378,23 @@ describe('the detail', () => {
       href: '/chat/r/wa1',
     };
     openDetail({}, { home_room: home });
-    let now = await cardNamed('Now');
-    expect(now.getByRole('link', { name: 'WhatsApp' })).toHaveAttribute(
+    let card = await cardNamed('Notices');
+    expect(card.getByText(/you get a notice in your notifications/)).toBeInTheDocument();
+    expect(card.getByRole('link', { name: 'WhatsApp' })).toHaveAttribute(
       'href',
       '/istota/chat/r/wa1',
     );
     cleanup();
 
     openDetail({}, { home_room: { ...home, surface: null, usable: false, href: null } });
-    now = await cardNamed('Now');
-    expect(now.getByText('WhatsApp: not available, notices go to the bell')).toBeInTheDocument();
-    expect(now.queryByRole('link', { name: 'WhatsApp' })).toBeNull();
+    card = await cardNamed('Notices');
+    expect(card.getByText(/WhatsApp can no longer take notices/)).toBeInTheDocument();
+    expect(card.queryByRole('link', { name: 'WhatsApp' })).toBeNull();
     cleanup();
 
     openDetail();
-    now = await cardNamed('Now');
-    expect(now.getByText('None, notices go to the bell')).toBeInTheDocument();
+    card = await cardNamed('Notices');
+    expect(card.getByLabelText('Post notices to')).toHaveTextContent('None, the bell only');
   });
 
   it('sets the home room from the rooms offered, or clears it', async () => {
@@ -430,7 +430,7 @@ describe('the detail', () => {
     cleanup();
 
     openDetail({ state: 'completed' }, { network: null });
-    await cardNamed('Now');
+    await cardNamed('Schedule');
     expect(screen.queryByLabelText('Post notices to')).toBeNull();
   });
 
@@ -524,7 +524,7 @@ describe('the detail', () => {
         ],
       },
     );
-    const card = await cardNamed('Hand-offs');
+    const card = await cardNamed('Steps for you');
     expect(card.getByText('Photograph the label')).toBeInTheDocument();
     expect(card.getByText(/The model number/)).toBeInTheDocument();
     const done = card.getByRole('button', { name: 'Mark done' });
@@ -564,6 +564,66 @@ describe('the detail', () => {
     expect(card.getByText('Passing')).toBeInTheDocument();
     await fireEvent.click(confirms[0]);
     await waitFor(() => expect(api.confirmAssignmentItem).toHaveBeenCalledWith(1, 2));
+  });
+
+  it('asks before the confirmation that finishes the assignment', async () => {
+    // ISSUE-1297: the one-click Confirm on the last item completed it by accident.
+    const items = [
+      {
+        id: 2,
+        position: 1,
+        kind: 'confirmed',
+        text: 'Picked an option',
+        status: 'open',
+        detail: null,
+        checked_at: null,
+        completes: true,
+      },
+    ];
+    openDetail({}, { items });
+    const card = await cardNamed('Done when');
+    await fireEvent.click(
+      card.getByRole('button', { name: 'Confirm and finish: Picked an option' }),
+    );
+    const dialog = within(await screen.findByRole('dialog'));
+    expect(dialog.getByText(/completes Heat pump quotes/)).toBeInTheDocument();
+    expect(api.confirmAssignmentItem).not.toHaveBeenCalled();
+    await fireEvent.click(dialog.getByRole('button', { name: 'Confirm and finish' }));
+    await waitFor(() => expect(api.confirmAssignmentItem).toHaveBeenCalledWith(1, 2));
+  });
+
+  it('says a confirmation during a wake waits for the wake to end', async () => {
+    const items = [
+      {
+        id: 2,
+        position: 1,
+        kind: 'confirmed',
+        text: 'Picked an option',
+        status: 'open',
+        detail: null,
+        checked_at: null,
+        completes: true,
+      },
+    ];
+    openDetail({ state: 'active' }, { items, wake_running: true });
+    const card = await cardNamed('Done when');
+    await fireEvent.click(
+      card.getByRole('button', { name: 'Confirm and finish: Picked an option' }),
+    );
+    const dialog = within(await screen.findByRole('dialog'));
+    expect(dialog.getByText(/completes when that wake ends/)).toBeInTheDocument();
+    cleanup();
+
+    openDetail({ state: 'active' }, { wake_running: true, completion_after_wake: true });
+    expect(await screen.findByText('Completes when this wake ends')).toBeInTheDocument();
+  });
+
+  it('reopens a completed assignment', async () => {
+    openDetail({ state: 'completed', closed_at: '2026-11-01T00:00:00Z' }, { network: null });
+    expect(await screen.findByText(/Reopen puts it back, paused/)).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole('button', { name: 'Reopen' }));
+    await waitFor(() => expect(api.reopenAssignment).toHaveBeenCalledWith(1));
+    await waitFor(() => expect(api.getAssignment).toHaveBeenCalledTimes(2));
   });
 
   it('shows the budget in list price with unmeasured wakes, and tops up', async () => {
@@ -672,7 +732,7 @@ describe('the detail', () => {
     expect(section.querySelector('strong')).toBeNull();
     expect(card.getByText(/\$0\.42/)).toBeInTheDocument();
     expect(card.getByText(/cut short/i)).toBeInTheDocument();
-    const steps = await cardNamed('Hand-offs');
+    const steps = await cardNamed('Steps for you');
     expect(steps.getByText(hostile + ' step').querySelector('script')).toBeNull();
   });
 
@@ -681,13 +741,13 @@ describe('the detail', () => {
     expect(await screen.findByRole('heading', { name: 'Network access' })).toBeInTheDocument();
     cleanup();
     openDetail({ state: 'completed' }, { network: null });
-    await screen.findByRole('heading', { name: 'Now' });
+    await screen.findByRole('heading', { name: 'Schedule' });
     expect(screen.queryByRole('heading', { name: 'Network access' })).toBeNull();
   });
 
   it('refreshes the assignment when the user comes back to the tab', async () => {
     openDetail();
-    await screen.findByRole('heading', { name: 'Now' });
+    await screen.findByRole('heading', { name: 'Schedule' });
     api.getAssignment.mockClear();
     visibility.fire();
     await waitFor(() => expect(api.getAssignment).toHaveBeenCalledWith(1));

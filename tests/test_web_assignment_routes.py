@@ -80,6 +80,7 @@ def _every_write(assignment_id):
         (f"{base}/items/1/confirm", None),
         (f"{base}/handoffs/1/done", {"report": "done"}),
         (f"{base}/home", {"token": None}),
+        (f"{base}/reopen", None),
     ]
 
 
@@ -143,7 +144,7 @@ class TestTheGate:
         }
         assert writes == {
             "pause", "resume", "wake", "abandon", "topup", "note", "close", "confirm", "done",
-            "home",
+            "home", "reopen",
         }
         for path, body in (
             (BASE, {"title": "New"}),
@@ -294,6 +295,32 @@ class TestActions:
         assert response.status_code == 200, response.text
         found = _get(config, a)
         assert (found.state, found.state_reason) == ("abandoned", "Bought one.")
+
+    async def test_reopen_takes_a_completed_assignment_back_to_paused(self, admin, config):  # noqa: F811
+        a = _seed(config, "completed")
+        response = await self._post(admin, f"{a}/reopen")
+        assert response.status_code == 200, response.text
+        assert response.json()["assignment"]["state"] == "paused"
+        assert (_get(config, a).state_reason, _get(config, a).closed_at) == ("user", None)
+        # Paused now, so a second reopen is a state refusal, not a 404.
+        assert (await self._post(admin, f"{a}/reopen")).status_code == 409
+
+    async def test_the_detail_says_which_confirmation_completes_it(self, admin, config):  # noqa: F811
+        a = _seed(config)
+        with db.get_db(config.db_path) as conn:
+            first = store.insert_item(conn, a, text="Picked one", kind="confirmed", validator=None)
+            last = store.insert_item(conn, a, text="Signed", kind="confirmed", validator=None)
+        data = (await admin.get(f"{BASE}/{a}")).json()
+        assert [item["completes"] for item in data["items"]] == [False, False]
+        assert (data["wake_running"], data["completion_after_wake"]) == (False, False)
+
+        with db.get_db(config.db_path) as conn:
+            store.set_item_status(conn, first, "confirmed")
+            wake = store.insert_wake(conn, a, fired_by="time")
+            store.update_wake(conn, wake, started_at=db.iso_utc_now())
+        data = (await admin.get(f"{BASE}/{a}")).json()
+        assert {item["id"]: item["completes"] for item in data["items"]} == {first: False, last: True}
+        assert data["wake_running"] is True
 
     async def test_abandon_needs_no_reason(self, admin, config):  # noqa: F811
         a = _seed(config)

@@ -16,7 +16,7 @@ Every command is `istota-skill assignment <verb>` and answers one JSON object. A
 
 ## Who may do what
 
-The charter (title, goal, what you may do without asking, done-when items, frozen commitments, budget, deadline, check-in interval) belongs to the user. Only the user's own turn in their private web or Talk chat, or their own WhatsApp chat, may change it, or activate, pause, resume, wake, top up, abandon, close, leave a note, report a hand-off done or set the home room. Anywhere else (email, a scheduled job, a shared room, a WhatsApp group, a wake) those verbs answer `not_a_user_turn`. Do not try to work round that: tell the user to say it in their own chat.
+The charter (title, goal, what you may do without asking, done-when items, frozen commitments, budget, deadline, check-in interval) belongs to the user. Only the user's own turn in their private web or Talk chat, or their own WhatsApp chat, may change it, or activate, pause, resume, wake, top up, abandon, close, reopen, leave a note, report a hand-off done or set the home room. Anywhere else (email, a scheduled job, a shared room, a WhatsApp group, a wake) those verbs answer `not_a_user_turn`. Do not try to work round that: tell the user to say it in their own chat.
 
 By SMS the user may pause an assignment and nothing else: every other one of those verbs answers `weak_surface`, since a text message's sender can be faked. Tell them pause works by SMS and anything else is done on web, Talk or WhatsApp.
 
@@ -67,14 +67,16 @@ istota-skill assignment topup heat-pump-quotes --wakes 20
 istota-skill assignment close heat-pump-quotes --completed
 istota-skill assignment close heat-pump-quotes --reject "the third quote has no capacity figure"
 istota-skill assignment abandon heat-pump-quotes --reason "bought a different system"
+istota-skill assignment reopen heat-pump-quotes           # a completed one, back to paused
 istota-skill assignment home heat-pump-quotes here        # or whatsapp, sms, none
 ```
 
 - A charter change after approval applies at once, and the next wake is told what changed. Raising the budget is `topup`, not `set`. A budget pause also covers less left than the cheapest wake so far; a top-up that leaves less than that answers `still_paused` with what is left and that cost.
 - `note` is the way to steer: the next wake reads it as the user's words. When the user reports something a hand-off asked for, use `handoff done` with the hand-off's id from `show`.
 - `wake` makes the assignment due now; the scheduler starts the wake shortly. A pause lets a running wake finish.
-- `close` answers a proposed completion: `--completed` confirms it, `--reject` sends it back with what is missing. `--completed` also works with nothing proposed, from sleeping or a wait on the user, when every mechanical check passes now; otherwise it answers `not_met` with the failing item ids.
-- `item confirm` on the last open confirmed item completes the assignment when every mechanical check passes, with no further wake. Otherwise the next wake reads the confirmation.
+- `close` answers a proposed completion: `--completed` confirms it, `--reject` sends it back with what is missing. `--completed` also works with nothing proposed, from sleeping or a wait on the user, when every mechanical check passes now; otherwise it answers `not_met` with the failing item ids, and `wake_running` while a wake runs.
+- `item confirm` on the last open confirmed item completes the assignment when every mechanical check passes, with no further wake. Otherwise the next wake reads the confirmation. `show` marks that item `completes: true`. Before you confirm it, tell the user this finishes the assignment and make sure that is what they mean: a user clearing a notice or answering a hand-off about the same decision has not necessarily said the goal is met. While a wake runs (`wake_running: true`), the completion waits for that wake to end and happens then only if every check still passes; `completion_after_wake: true` says one is waiting.
+- `reopen` takes a completed assignment back to `paused`, with its ledger, wakes and folder as they were. The confirmations its completion rested on are open again, and the next wake gets a note saying so. `resume` then starts it.
 - `show` and the other verbs return `wake_due`: why the scheduler will wake it on its next pass (`inbox`, `time`, `deadline`), or `null`. A wait on the user with `wake_due: "inbox"` is about to wake, not stuck.
 - `show` reports spend as list-price dollars. `unmeasured_wakes` counts wakes whose cost could not be measured; they count as zero against the dollar budget, and the wake cap still binds.
 - The home room is the chat the assignment's notices go to. Approval sets it to the chat the user approved in, when that is their own private chat. `home <id> here` makes it the chat you are in, `home <id> whatsapp` or `home <id> sms` the user's own WhatsApp or SMS chat, and `home <id> none` clears it, so notices stay in the notification bell. A room that is shared, an email room, or a chat that has not been created answers `no_home_room`; nothing creates a chat for it.
@@ -100,4 +102,4 @@ istota-skill assignment complete --evidence "quotes.csv has three quotes with so
 - `handoff` and `report` take `--file NAME`, repeatable, up to five: a file in the assignment's folder (a path below it, such as `options.csv` or `data/plan.md`) that the user's notice links to. A name that is missing, not a regular file or outside the folder is refused with `invalid_input`. Name the files the step or report is about rather than describing where they are.
 - `report` and `handoff` are refused once the assignment is completed or abandoned.
 
-Error codes: `feature_disabled`, `not_admin`, `not_found`, `not_a_user_turn`, `weak_surface`, `not_a_wake`, `wrong_assignment`, `bad_state` (with `state`), `over_ceiling`, `too_many_active`, `invalid_charter`, `invalid_validator`, `invalid_duration`, `invalid_input`, `deadline_passed`, `confirmation_pending`, `no_home_room`.
+Error codes: `feature_disabled`, `not_admin`, `not_found`, `not_a_user_turn`, `weak_surface`, `not_a_wake`, `wrong_assignment`, `bad_state` (with `state`), `over_ceiling`, `too_many_active`, `invalid_charter`, `invalid_validator`, `invalid_duration`, `invalid_input`, `deadline_passed`, `confirmation_pending`, `no_home_room`, `wake_running`.

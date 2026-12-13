@@ -664,6 +664,45 @@ const mockNotifications = [
     status_note: 'Nothing to do — this is a record of something that already happened.',
     dismissed: false,
   },
+  // An assignment hand-off: link actions only, so the row carries `dismissible`
+  // and the detail offers Dismiss beside them (ISSUE-1297).
+  {
+    id: 94,
+    source: 'assignment',
+    severity: 'info' as const,
+    actionable: true,
+    title: 'Heat pump quotes: a step for you',
+    body: 'Assignment 41 · heat-pump-quotes\nPhotograph the label on the furnace and tell me the model number.\nReport back: The model number and the year on the label',
+    link: null,
+    occurrences: 1,
+    created_at: new Date(Date.now() - 3 * 3600_000).toISOString(),
+    updated_at: new Date(Date.now() - 3 * 3600_000).toISOString(),
+    seen_at: null,
+    object_type: 'assignment',
+    object_id: '41',
+    actions: [
+      {
+        id: 'open-assignment',
+        label: 'Open assignment',
+        kind: 'primary' as const,
+        method: 'LINK' as const,
+        endpoint: null,
+        href: '/settings/assignments/open/41',
+      },
+      {
+        id: 'open-chat',
+        label: 'Open in chat',
+        kind: 'default' as const,
+        method: 'LINK' as const,
+        endpoint: null,
+        href: '/chat',
+      },
+    ],
+    status_note:
+      "Clears when you report the step done, on its page or in chat. Dismiss only hides it here: the step stays open on the assignment's page.",
+    dismissible: true,
+    dismissed: false,
+  },
 ];
 
 const mockChatRooms: MockChatRoom[] = [
@@ -9685,6 +9724,7 @@ type MockAssignment = {
   wakes: number;
   unmeasured_wakes: number;
   evidence?: string | null;
+  wake_running?: boolean;
   items: Record<string, unknown>[];
   handoffs: Record<string, unknown>[];
   wake_rows: Record<string, unknown>[];
@@ -9797,6 +9837,43 @@ const mockAssignments: MockAssignment[] = [
     wakes: 5,
     evidence: 'venues.csv lists four rooms with prices, and the two you asked about are held.',
   }),
+  mockAssignment({
+    id: 47,
+    title: 'Grant funding options',
+    state: 'active',
+    cost_usd: 1.9,
+    wakes: 3,
+    wake_running: true,
+    items: [
+      {
+        id: 11,
+        position: 1,
+        kind: 'mechanical',
+        text: 'options.csv lists at least ten funders',
+        status: 'passing',
+        detail: null,
+        checked_at: '2026-11-01T21:50:00Z',
+      },
+      {
+        id: 12,
+        position: 2,
+        kind: 'confirmed',
+        text: 'You have picked an option to pursue',
+        status: 'open',
+        detail: null,
+        checked_at: null,
+      },
+    ],
+    handoffs: [
+      {
+        id: 21,
+        text: 'Pick one of the options in options.csv to pursue first.',
+        report: 'The option you picked and why',
+        due_at: '2026-11-08T00:00:00Z',
+        created_at: '2026-11-01T21:50:00Z',
+      },
+    ],
+  }),
   mockAssignment({ id: 44, title: 'Sort out the bike insurance', state: 'draft' }),
   mockAssignment({
     id: 45,
@@ -9870,12 +9947,39 @@ function mockAssignmentRoutes(url: string, method: string, body: any): unknown |
   if (!item) return { __status: 404, error: 'not_found', detail: 'There is no such item.' };
   const finished = ['completed', 'abandoned'].includes(item.state);
   if (method === 'GET' && !match[2]) {
+    const live = !finished && item.state !== 'draft';
+    const openConfirmed = item.items.filter(
+      (row) => row.kind === 'confirmed' && row.status !== 'confirmed',
+    );
+    const confirmedDuringWake =
+      item.state === 'active' && !!item.wake_running && openConfirmed.length === 0;
     return {
       assignment: mockAssignmentSummary(item),
       wake_due: item.state === 'sleeping' && item.wakes > 8 ? 'inbox' : null,
+      wake_running: !!item.wake_running,
+      completion_after_wake: confirmedDuringWake && item.items.some((r) => r.kind === 'confirmed'),
       charter: '',
       ledger: mockAssignmentLedger(item),
-      items: item.items,
+      items: item.items.map((row) => ({
+        ...row,
+        completes: live && openConfirmed.length === 1 && openConfirmed[0] === row,
+      })),
+      home_room:
+        item.id === 41
+          ? {
+              token: 'web-carol-general',
+              surface: 'web',
+              label: 'general',
+              usable: true,
+              href: '/chat/r/web-carol-general',
+            }
+          : null,
+      home_room_choices: finished
+        ? []
+        : [
+            { token: 'web-carol-general', surface: 'web', label: 'general' },
+            { token: 'wa-carol', surface: 'whatsapp', label: 'your WhatsApp chat' },
+          ],
       frozen: item.id === 41 ? [{ id: 1, name: 'Price ceiling', value: '12000 EUR' }] : [],
       open_handoffs: item.handoffs,
       wakes: item.wake_rows,
@@ -9901,6 +10005,21 @@ function mockAssignmentRoutes(url: string, method: string, body: any): unknown |
   if (method !== 'POST') return undefined;
   const verb = match[2] ?? '';
   const ok = () => ({ status: 'ok', assignment: mockAssignmentSummary(item), wake_due: null });
+  if (verb === 'reopen') {
+    if (item.state !== 'completed')
+      return {
+        __status: 409,
+        error: 'bad_state',
+        state: item.state,
+        detail: `cannot reopen an assignment that is ${item.state}`,
+      };
+    item.state = 'paused';
+    item.state_reason = 'user';
+    item.closed_at = null;
+    for (const row of item.items) if (row.kind === 'confirmed') row.status = 'open';
+    return ok();
+  }
+  if (verb === 'home') return ok();
   if (finished)
     return {
       __status: 409,
@@ -9963,6 +10082,15 @@ function mockAssignmentRoutes(url: string, method: string, body: any): unknown |
   if (confirm) {
     const found = item.items.find((row) => row.id === Number(confirm[1]));
     if (found) found.status = 'confirmed';
+    // As the server: the last confirmation completes it when every check passes,
+    // unless a wake is running, which then completes it as it ends.
+    const allMet = item.items.every((row) =>
+      row.kind === 'confirmed' ? row.status === 'confirmed' : row.status === 'passing',
+    );
+    if (allMet && !item.wake_running) {
+      item.state = 'completed';
+      item.closed_at = new Date().toISOString();
+    }
     return ok();
   }
   const done = verb.match(/^handoffs\/(\d+)\/done$/);

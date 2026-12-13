@@ -29,7 +29,9 @@ No generic check can tell whether a string is "the answer", so each producer has
 
 ## notifications/sources.py
 
-The resolver seam: `NotificationRow`/`NotificationView`/`NotificationAction`, the registry, and `SAFE_PATH_RE`. A resolver returning `None` means the object is gone — that single value is the whole anti-staleness story, so an item answered over Talk can never render stale. Resolvers are a backstop, not the primary close path. `auto_resolve_on_seen` splits object-backed rows (something closes them) from fire-and-forget ones (nothing will, so seeing them closes them). Runs in the **web process**: no heavy module-scope imports, registration explicit rather than by import side effect. Imports nothing from the package
+The resolver seam: `NotificationRow`/`NotificationView`/`NotificationAction`, the registry, and `SAFE_PATH_RE`. A resolver returning `None` means the object is gone — that single value is the whole anti-staleness story, so an item answered over Talk can never render stale. Resolvers are a backstop, not the primary close path. `auto_resolve_on_seen` splits object-backed rows (something closes them) from fire-and-forget ones (nothing will, so seeing them closes them). Runs in the **web process**: no heavy module-scope imports, registration explicit rather than by import side effect. Imports nothing from the package.
+
+**Dismiss beside actions** is `NotificationView.dismissible`, carried to `ResolvedNotification` and the payload. `NotificationDetail` offers Dismiss on a row with no actions, or on one the view marks dismissible: a source whose actions are all links, none of which answers the row. Only `assignment` sets it (ISSUE-1297).
 
 ## notifications/resolvers/
 

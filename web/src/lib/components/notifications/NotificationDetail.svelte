@@ -5,12 +5,14 @@
    * The full body, the `status_note` where there is one, and **every** action —
    * the row above shows at most two.
    *
-   * Close is always there and does nothing but close. Dismiss appears **only on
-   * a row with no actions**, which is the case it exists for: a row whose source
-   * is no longer registered is one nobody can explain, and the user still has to
-   * be able to clear it. On a row that has actions, answering *is* how it
-   * closes, and offering Dismiss beside Confirm and Discard asks the reader to
-   * tell apart two pairs of buttons that look alike and are not.
+   * Close is always there and does nothing but close. Dismiss appears on a row
+   * with no actions, which is the case it exists for: a row whose source is no
+   * longer registered is one nobody can explain, and the user still has to be
+   * able to clear it. On a row that has actions, answering *is* how it closes,
+   * and offering Dismiss beside Confirm and Discard asks the reader to tell
+   * apart two pairs of buttons that look alike and are not. The exception is a
+   * row the server marks `dismissible`: its actions are links, none of which
+   * answers it, so without Dismiss nothing here would clear it (ISSUE-1297).
    *
    * **No `{@html}`, here or anywhere in this feature.** `title` and `body` carry
    * a stranger's subject line and a bot-composed question built from it, so both
@@ -90,9 +92,10 @@
            Dismiss survives for the one case it was written for -- a row with no
            actions at all, including one whose source is no longer registered.
            A notification nobody can explain is still one the user has to be able
-           to clear, and there is nothing else on that modal that would. -->
+           to clear, and there is nothing else on that modal that would. A
+           `dismissible` row is the same case: its actions only open pages. -->
       <Button variant="secondary" size="sm" onclick={() => onOpenChange(false)}>Close</Button>
-      {#if actions.length === 0}
+      {#if actions.length === 0 || item.dismissible}
         <Button
           variant="secondary"
           size="sm"

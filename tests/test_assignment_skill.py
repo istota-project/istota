@@ -672,6 +672,13 @@ class TestStateVerbs:
             kinds = [e.kind for e in store.list_events(conn, a)]
         assert kinds == ["created", "paused", "resumed", "abandoned"]
 
+    def test_reopen_a_completed_assignment(self, config, turn):
+        a = _create()["assignment"]["id"]
+        assert _run("reopen", str(a))[1]["error"] == "bad_state"
+        _state(config, a, "completed")
+        code, out = _run("reopen", str(a))
+        assert (code, out["assignment"]["state"], out["assignment"]["state_reason"]) == (0, "paused", "user")
+
     def test_a_draft_can_be_abandoned(self, config, turn):
         a = _create()["assignment"]["id"]
         assert _run("abandon", str(a))[1]["assignment"]["state"] == "abandoned"
@@ -897,7 +904,8 @@ class TestTheJsonIsUnchanged:
         code, out = _run("show", str(a))
         assert code == 0, out
         assert list(out) == [
-            "status", "assignment", "wake_due", "charter", "ledger", "items", "frozen",
+            "status", "assignment", "wake_due", "wake_running", "completion_after_wake",
+            "charter", "ledger", "items", "frozen",
             "open_handoffs", "wakes", "home_room", "notice",
         ]
         assert out["home_room"] is None
@@ -907,7 +915,11 @@ class TestTheJsonIsUnchanged:
             "cost_usd", "wakes", "unmeasured_wakes", "billed_input_tokens", "output_tokens",
             "remaining", "cheapest_wake_usd",
         ]
-        assert list(out["items"][0]) == ["id", "position", "kind", "text", "status", "detail", "checked_at"]
+        assert list(out["items"][0]) == [
+            "id", "position", "kind", "text", "status", "detail", "checked_at", "completes",
+        ]
+        # The one confirmed item of a live assignment: confirming it may complete it.
+        assert out["items"][0]["completes"] is True
         assert list(out["frozen"][0]) == ["id", "name", "value"]
         assert list(out["open_handoffs"][0]) == ["id", "text", "report", "due_at", "created_at"]
         assert list(out["wakes"][0]) == [

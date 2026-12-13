@@ -510,6 +510,14 @@ def open_wake(conn: sqlite3.Connection, assignment_id: int) -> Wake | None:
     return _wake(row) if row else None
 
 
+def running_wake(conn: sqlite3.Connection, assignment_id: int) -> Wake | None:
+    """The open wake once pickup has started it. A wake queued in the lane has
+    a row but has not touched the folder, and its pickup turns it away if the
+    assignment is no longer active (ISSUE-1297)."""
+    wake = open_wake(conn, assignment_id)
+    return wake if wake is not None and wake.started_at is not None else None
+
+
 def latest_complete_request(conn: sqlite3.Connection, assignment_id: int) -> str | None:
     """The evidence of the newest completion a wake asked for, or None."""
     row = conn.execute(

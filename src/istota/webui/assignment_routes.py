@@ -236,6 +236,11 @@ def _wake(conn, config, assignment, body: dict) -> dict:
     return view.state_result(conn, config, updated)
 
 
+def _reopen(conn, config, assignment, body: dict) -> dict:
+    updated = lifecycle.reopen(conn, config.assignments, assignment.id, user_id=assignment.user_id)
+    return view.state_result(conn, config, updated)
+
+
 def _abandon(conn, config, assignment, body: dict) -> dict:
     reason = _text_field(body, "reason", "The reason")
     updated = lifecycle.abandon(conn, assignment.id, user_id=assignment.user_id, reason=reason)
@@ -346,6 +351,14 @@ async def assignment_wake(
     user: dict = Depends(require_auth), _csrf: None = Depends(verify_origin),
 ):
     return await _act(request, user, assignment_id, _wake)
+
+
+@router.post("/assignments/{assignment_id}/reopen")
+async def assignment_reopen(
+    assignment_id: str, request: Request,
+    user: dict = Depends(require_auth), _csrf: None = Depends(verify_origin),
+):
+    return await _act(request, user, assignment_id, _reopen)
 
 
 @router.post("/assignments/{assignment_id}/abandon")
